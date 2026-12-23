@@ -1,6 +1,6 @@
 import { syncWindowTheme } from '@/features/window-chrome/window-host'
 import { os, type HostOs } from '@/lib/host'
-import type { AppearanceSettings, AttachmentPosition, ListDensity, MailboxLabel, MailTheme, PreviewLines, ThemeMode, ThreadExpand, ThreadOrder, WeekStartsOn } from '@/generated/accounts'
+import type { AppIcon, AppearanceSettings, AttachmentPosition, ListDensity, MailboxLabel, MailTheme, PreviewLines, ThemeMode, ThreadExpand, ThreadOrder, WeekStartsOn } from '@/generated/accounts'
 
 export const INTERFACE_FONT_SIZE_MIN = 14
 export const INTERFACE_FONT_SIZE_MAX = 20
@@ -12,6 +12,7 @@ export const MAIL_FONT_SIZE_DEFAULT = 14
 
 export const DEFAULT_APPEARANCE: AppearanceSettings = {
   theme: 'system',
+  appIcon: 'dark',
   accentColor: '',
   interfaceFont: '',
   mailFont: '',
@@ -183,12 +184,17 @@ function applyTheme(theme: ThemeMode) {
   stopFollowingSystem = () => query.removeEventListener('change', update)
 }
 
+export function appLogoUrl(appIcon: AppIcon = 'dark'): string {
+  return `${import.meta.env.BASE_URL}${appIcon === 'light' ? 'logo-light.svg' : 'logo.svg'}`
+}
+
 /**
  * Applies appearance through CSSOM custom properties on `<html>`, which the
  * `style-src 'self'` CSP allows, and which override both light and dark tokens.
  */
 export function applyAppearance(appearance: AppearanceSettings) {
   const style = document.documentElement.style
+  document.documentElement.dataset.appIcon = appearance.appIcon
   applyTheme(appearance.theme)
   const hasAccent = /^#[0-9a-f]{6}$/i.test(appearance.accentColor)
   if (hasAccent) {
@@ -244,6 +250,7 @@ export function cachedAppearance(): AppearanceSettings {
       const legacy = legacyFontSizes(cached.fontSize)
       return {
         theme: THEMES.includes(cached.theme as string) ? (cached.theme as ThemeMode) : 'system',
+        appIcon: cached.appIcon === 'light' ? 'light' : 'dark',
         accentColor: typeof cached.accentColor === 'string' ? cached.accentColor : '',
         interfaceFont: typeof cached.interfaceFont === 'string' ? cached.interfaceFont : '',
         mailFont: typeof cached.mailFont === 'string' ? cached.mailFont : '',

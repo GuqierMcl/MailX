@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { StartupGate } from './startup-gate'
 import { testClient } from '@/features/accounts/test-fixtures'
+import { DEFAULT_APPEARANCE, cacheAppearance } from '@/lib/appearance'
 import type { MailxClient } from '@/lib/mailx-client'
 
 function deferred<T>() {
@@ -40,6 +41,21 @@ describe('startup gate', () => {
     await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: '欢迎使用 MailX' })).toBeInTheDocument())
     expect(screen.getByText('ready content')).toBeInTheDocument()
     expect(client.listAccounts).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses the cached light app logo during startup initialization', () => {
+    localStorage.clear()
+    cacheAppearance({ ...DEFAULT_APPEARANCE, appIcon: 'light' })
+    try {
+      const pending = deferred<Awaited<ReturnType<MailxClient['getStartupStatus']>>>()
+      const client = testClient()
+      client.getStartupStatus.mockReturnValueOnce(pending.promise)
+      render(<StartupGate client={client} />)
+      const status = screen.getByRole('status', { name: '正在初始化本地数据' })
+      expect(status.querySelector('img[src$="logo-light.svg"]')).toBeInTheDocument()
+    } finally {
+      localStorage.clear()
+    }
   })
 
   it('polls an initializing host and stops after ready', async () => {

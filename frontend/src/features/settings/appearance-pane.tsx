@@ -14,7 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { Delayed } from '@/components/ui/delayed'
 import { Spinner } from '@/components/ui/spinner'
-import type { AppearanceSettings, ListDensity, MailboxLabel, MailTheme, PreviewLines, ReadingMode, ThemeMode, WeekStartsOn } from '@/generated/accounts'
+import type { AppIcon, AppearanceSettings, ListDensity, MailboxLabel, MailTheme, PreviewLines, ReadingMode, ThemeMode, WeekStartsOn } from '@/generated/accounts'
 import {
   ACCENT_PRESETS,
   DEFAULT_MAIL_FONTS,
@@ -24,8 +24,10 @@ import {
   MAIL_FONT_SIZE_DEFAULT,
   MAIL_FONT_SIZE_MAX,
   MAIL_FONT_SIZE_MIN,
+  appLogoUrl,
   defaultInterfaceFonts,
 } from '@/lib/appearance'
+import { supports } from '@/lib/host'
 import { clientFailure, type MailxClient } from '@/lib/mailx-client'
 import { AccountBar, AccountTag } from '@/features/accounts/account-mark'
 import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
@@ -106,6 +108,7 @@ export function AppearancePane({ client }: { client: MailxClient }) {
 
       <SettingsGroup title={t('settings:color')}>
         <ThemeChoice value={appearance.theme} onChange={(theme) => change({ theme })} />
+        <AppIconChoice value={appearance.appIcon} onChange={(appIcon) => change({ appIcon })} />
         <SettingsRow label={t('settings:accent')}>
           <AccentChoice value={appearance.accentColor} onChange={(accentColor) => change({ accentColor })} />
         </SettingsRow>
@@ -117,7 +120,7 @@ export function AppearancePane({ client }: { client: MailxClient }) {
             onChange={(mailTheme) => change({ mailTheme })}
           />
         </SettingsRow>
-        <SettingsSaveError update={update} fields={['theme', 'mailTheme', 'accentColor']} message={t('settings:saveFailed')} />
+        <SettingsSaveError update={update} fields={['theme', 'appIcon', 'mailTheme', 'accentColor']} message={t('settings:saveFailed')} />
       </SettingsGroup>
 
       <SettingsGroup title={t('settings:mailList')}>
@@ -236,6 +239,58 @@ export function AppearancePane({ client }: { client: MailxClient }) {
         {!mailFontRejected && <SettingsSaveError update={update} fields={['mailFontSize', 'mailFont']} message={t('settings:saveFailed')} />}
       </SettingsGroup>
     </SettingsPage>
+  )
+}
+
+function AppIconChoice({ value, onChange }: { value: AppIcon; onChange: (icon: AppIcon) => void }) {
+  useTranslation()
+  const labelId = useId()
+  const descId = useId()
+  const options: { value: AppIcon; label: string }[] = [
+    { value: 'dark', label: t('settings:appIconDark') },
+    { value: 'light', label: t('settings:appIconLight') },
+  ]
+  return (
+    <div role="group" aria-labelledby={labelId} aria-describedby={descId} className="flex flex-col gap-2.5">
+      <div className="flex flex-col gap-0.5">
+        <p id={labelId} className="text-sm font-medium">{t('settings:appIcon')}</p>
+        <p id={descId} className="text-xs text-muted-foreground">
+          {supports('tray') ? t('settings:appIconDesktopHint') : t('settings:appIconWebHint')}
+        </p>
+      </div>
+      <RadioGroup
+        aria-labelledby={labelId}
+        aria-describedby={descId}
+        value={value}
+        onValueChange={(next) => onChange(next as AppIcon)}
+        className="grid grid-cols-2 gap-2.5"
+      >
+        {options.map((option) => (
+          <Radio.Root
+            key={option.value}
+            value={option.value}
+            className="group/app-icon flex flex-col gap-1.5 rounded-xl bg-muted/45 p-1.5 text-left outline-none transition-colors hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring data-checked:bg-muted/80 data-checked:ring-2 data-checked:ring-primary"
+          >
+            <div
+              aria-hidden="true"
+              className="flex h-16 w-full items-center justify-center rounded-lg bg-(--settings-canvas) ring-1 ring-foreground/[0.06]"
+            >
+              <img
+                src={appLogoUrl(option.value)}
+                alt=""
+                width={44}
+                height={44}
+                draggable={false}
+                className="size-11 drop-shadow-xs"
+              />
+            </div>
+            <span className="px-1 text-xs font-medium text-muted-foreground group-data-checked/app-icon:text-foreground">
+              {option.label}
+            </span>
+          </Radio.Root>
+        ))}
+      </RadioGroup>
+    </div>
   )
 }
 

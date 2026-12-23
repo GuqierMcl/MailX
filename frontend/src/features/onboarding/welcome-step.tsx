@@ -7,6 +7,7 @@ import { AiMark } from '@/features/ai/ai-mark'
 import { GreetingIcon } from '@/features/now/greeting-icon'
 import type { DaySegment } from '@/features/now/greeting'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
+import { appLogoUrl, cachedAppearance } from '@/lib/appearance'
 import { cn } from '@/lib/utils'
 
 type WelcomeStepProps = {
@@ -68,7 +69,7 @@ export function WelcomeStep({ segment, onStart, onOpenSettings }: WelcomeStepPro
             )}
           />
           <img
-            src={`${import.meta.env.BASE_URL}logo.svg`}
+            src={appLogoUrl(cachedAppearance().appIcon)}
             alt=""
             width={76}
             height={76}

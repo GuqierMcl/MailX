@@ -826,6 +826,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 "mail": { "offlineWindow": "off", "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "quickReplyBar": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false },
                 "appearance": {
                     "theme": "system",
+                    "appIcon": "dark",
                     "accentColor": "",
                     "interfaceFont": "",
                     "mailFont": "",
@@ -4693,4 +4694,71 @@ fn network_settings_validate_repair_and_migrate_legacy_service_routes() {
         .unwrap();
     assert!(!repaired.recovered);
     assert_eq!(repaired.settings.network.route, DefaultNetworkRoute::System);
+}
+
+#[test]
+fn app_icon_defaults_persists_validates_and_sanitizes() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    assert_eq!(
+        store.get().unwrap().settings.appearance.app_icon,
+        AppIcon::Dark
+    );
+
+    // Legacy file without `appIcon` loads as Dark.
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark"}}}"#,
+    )
+    .unwrap();
+    let legacy = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!legacy.recovered);
+    assert_eq!(legacy.settings.appearance.app_icon, AppIcon::Dark);
+
+    // Persisting Light round-trips cleanly.
+    let updated = store
+        .patch(SettingsPatch {
+            appearance: Some(AppearanceSettings {
+                app_icon: AppIcon::Light,
+                ..AppearanceSettings::default()
+            }),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    assert_eq!(updated.settings.appearance.app_icon, AppIcon::Light);
+    assert!(file_text(&directory, SETTINGS_FILE_NAME).contains("\"appIcon\": \"light\""));
+    assert_eq!(
+        SettingsStore::open(directory.path())
+            .unwrap()
+            .get()
+            .unwrap()
+            .settings
+            .appearance
+            .app_icon,
+        AppIcon::Light
+    );
+
+    // Invalid value via API update is rejected with appearance.appIcon validation error.
+    let invalid_patch: SettingsPatch =
+        serde_json::from_str(r#"{"appearance":{"appIcon":"neon"}}"#).unwrap();
+    let err = store.patch(invalid_patch).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Validation);
+    assert_eq!(err.field.as_deref(), Some("appearance.appIcon"));
+
+    // Hand-edited invalid appIcon falls back to Dark while keeping sibling fields intact.
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark","appIcon":"neon"}}}"#,
+    )
+    .unwrap();
+    let sanitized = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!sanitized.recovered);
+    assert_eq!(sanitized.settings.appearance.theme, ThemeMode::Dark);
+    assert_eq!(sanitized.settings.appearance.app_icon, AppIcon::Dark);
 }

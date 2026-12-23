@@ -1234,6 +1234,8 @@ export type SyncWindow = "days30" | "days90" | "year1" | "all";
 
 export type ThemeMode = "system" | "light" | "dark";
 
+export type AppIcon = "dark" | "light";
+
 export type MailTheme = "follow" | "light";
 
 export type WeekStartsOn = "sunday" | "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday";
@@ -1242,7 +1244,7 @@ export type ThreadOrder = "oldestFirst" | "newestFirst";
 
 export type ThreadExpand = "all" | "unreadAndLatest";
 
-export type AppearanceSettings = { theme: ThemeMode,
+export type AppearanceSettings = { theme: ThemeMode, appIcon: AppIcon,
 /**
  * `""` or a lowercase `#rrggbb` color.
  */

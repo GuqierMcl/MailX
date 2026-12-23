@@ -292,6 +292,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           appearance: {
             ...DEFAULT_APPEARANCE,
             ...value.settings.appearance,
+            appIcon: value.settings.appearance.appIcon === 'light' ? 'light' : 'dark',
             interfaceFontSize: clampInterfaceFontSize(value.settings.appearance.interfaceFontSize),
             mailFontSize: clampMailFontSize(value.settings.appearance.mailFontSize),
           },
@@ -5167,6 +5168,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         next = { ...next, notifications: { ...next.notifications, scope, priorityOnly: scope === 'priorityOnly' } }
       }
       const appearance = next.appearance ?? settings.settings.appearance
+      if (appearance.appIcon !== 'dark' && appearance.appIcon !== 'light') {
+        throw new MailxClientError({ code: 'validation', field: 'appearance.appIcon', message: '配置参数无效。' })
+      }
       if (!Number.isInteger(appearance.interfaceFontSize) || appearance.interfaceFontSize < INTERFACE_FONT_SIZE_MIN || appearance.interfaceFontSize > INTERFACE_FONT_SIZE_MAX) {
         throw new MailxClientError({ code: 'validation', field: 'appearance.interfaceFontSize', message: '配置参数无效。' })
       }

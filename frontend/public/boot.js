@@ -34,6 +34,7 @@
     docEl.lang = bootLocale;
 
     var theme = "system";
+    var appIcon = "dark";
     try {
       var cachedApp = JSON.parse(localStorage.getItem("mailx.appearance") || "null");
       if (cachedApp && (cachedApp.theme === "light" || cachedApp.theme === "dark" || cachedApp.theme === "system")) {
@@ -42,7 +43,12 @@
         var legacy = localStorage.getItem("mailx.theme");
         if (legacy === "light" || legacy === "dark") theme = legacy;
       }
+      if (cachedApp && cachedApp.appIcon === "light") {
+        appIcon = "light";
+      }
     } catch (_e2) {}
+
+    docEl.setAttribute("data-app-icon", appIcon);
 
     var prefersDark = Boolean(
       window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches,

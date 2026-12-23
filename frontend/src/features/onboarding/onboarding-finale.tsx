@@ -8,6 +8,7 @@ import { AiMark } from '@/features/ai/ai-mark'
 import type { DaySegment } from '@/features/now/greeting'
 import { GreetingIcon } from '@/features/now/greeting-icon'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
+import { appLogoUrl, cachedAppearance } from '@/lib/appearance'
 import { cn } from '@/lib/utils'
 
 export type OnboardingFinaleProps = {
@@ -112,7 +113,7 @@ export function OnboardingFinale({
             </>
           )}
           <img
-            src={`${import.meta.env.BASE_URL}logo.svg`}
+            src={appLogoUrl(cachedAppearance().appIcon)}
             alt=""
             width={76}
             height={76}

@@ -206,8 +206,16 @@ describe('settings dialog', () => {
     expect(client.updateSettings).toHaveBeenLastCalledWith({ appearance: { ...DEFAULT_APPEARANCE, theme: 'dark' } })
     expect(await screen.findByRole('radio', { name: '深色' })).toBeChecked()
 
+    const appIconGroup = screen.getByRole('radiogroup', { name: '应用图标' })
+    expect(within(appIconGroup).getByRole('radio', { name: '黑色' })).toBeChecked()
+    await userEvent.click(within(appIconGroup).getByRole('radio', { name: '白色' }))
+    expect(client.updateSettings).toHaveBeenLastCalledWith({ appearance: expect.objectContaining({ theme: 'dark', appIcon: 'light' }) })
+    await waitFor(() => expect(within(appIconGroup).getByRole('radio', { name: '白色' })).toBeChecked())
+    await userEvent.click(within(appIconGroup).getByRole('radio', { name: '黑色' }))
+    expect(client.updateSettings).toHaveBeenLastCalledWith({ appearance: expect.objectContaining({ theme: 'dark', appIcon: 'dark' }) })
+
     await userEvent.click(screen.getByRole('radio', { name: '紫' }))
-    expect(client.updateSettings).toHaveBeenLastCalledWith({ appearance: expect.objectContaining({ theme: 'dark', accentColor: '#7c3aed' }) })
+    expect(client.updateSettings).toHaveBeenLastCalledWith({ appearance: expect.objectContaining({ theme: 'dark', appIcon: 'dark', accentColor: '#7c3aed' }) })
   })
 
   it('picks an installed family and clears back to the default', async () => {
