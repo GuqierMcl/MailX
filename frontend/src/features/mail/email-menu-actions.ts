@@ -1,21 +1,18 @@
 import type { IconSvgElement } from '@hugeicons/react'
 import {
-  Archive02Icon,
-  ArchiveRestoreIcon,
+  Archive03Icon,
   Delete02Icon,
-  File01Icon,
+  FileExportIcon,
   FilterHorizontalIcon,
   FlashIcon,
-  Folder01Icon,
+  FolderDownloadIcon,
   FolderExportIcon,
-  Forward01Icon,
   InboxIcon,
   Mail01Icon,
   MailOpen01Icon,
-  MailReply01Icon,
-  MailReplyAll01Icon,
   PencilEdit02Icon,
   StarIcon,
+  Unarchive03Icon,
   UnavailableIcon,
   UserMultiple02Icon,
   UserSearch01Icon,
@@ -23,6 +20,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { EmailSummary, MailCategory, MailTag } from '@/generated/accounts'
 import { openIntent, type OpenIntent } from '@/features/outbox/use-compose'
+import { MailForwardIcon, ReplyAllIcon, ReplyIcon } from './mail-action-icons'
 
 export type RespondKind = 'reply' | 'replyAll' | 'forward' | 'editAsNew'
 
@@ -127,9 +125,9 @@ export function emailMenuActions(email: EmailSummary, available: EmailMenuCallba
   const open: EmailMenuAction[] = onOpen ? [{ kind: 'open', label: 'mail:openMessage', icon: ViewIcon, run: () => onOpen(email) }] : []
   const respond: EmailMenuAction[] = onRespond
     ? ([
-        ['reply', 'mail:reply', MailReply01Icon],
-        ['replyAll', 'mail:replyAll', MailReplyAll01Icon],
-        ['forward', 'mail:forward', Forward01Icon],
+        ['reply', 'mail:reply', ReplyIcon],
+        ['replyAll', 'mail:replyAll', ReplyAllIcon],
+        ['forward', 'mail:forward', MailForwardIcon],
         ['editAsNew', 'mail:editAsNew', PencilEdit02Icon],
       ] as const).map(([kind, label, icon]) => ({ kind, label, icon, run: (event) => onRespond(email, kind, openIntent(event)) }))
     : []
@@ -156,7 +154,7 @@ export function emailMenuActions(email: EmailSummary, available: EmailMenuCallba
   const subject = email.senderGroup?.subject || (sameViewedContact && typeof viewingContact === 'object' && viewingContact?.subject)
   if (subject && available.onSubjectAction) {
     contact.push({ kind: 'subjectRead', label: 'mail:subjectGroupRead', icon: MailOpen01Icon, run: () => available.onSubjectAction?.(email, 'read') })
-    contact.push({ kind: 'subjectArchive', label: 'mail:subjectGroupArchive', icon: Archive02Icon, run: () => available.onSubjectAction?.(email, 'archive') })
+    contact.push({ kind: 'subjectArchive', label: 'mail:subjectGroupArchive', icon: Archive03Icon, run: () => available.onSubjectAction?.(email, 'archive') })
   }
   if (hasContact && available.onGroupMode && (email.senderGroup || (sameViewedContact && isAggregated?.(email)))) {
     contact.push({ kind: 'groupMode', label: subject ? 'mail:switchToSenderGrouping' : 'mail:switchToSubjectGrouping', icon: UserMultiple02Icon, run: () => available.onGroupMode?.(email, !subject) })
@@ -193,8 +191,8 @@ export function emailMenuActions(email: EmailSummary, available: EmailMenuCallba
     : []
   const archive: EmailMenuAction[] = onArchive && !localOnly && canArchive?.(email)
     ? [email.archived
-        ? { kind: 'unarchive', label: 'mail:unarchive', icon: ArchiveRestoreIcon, run: () => onArchive(email, false) }
-        : { kind: 'archive', label: 'mail:archive', icon: Archive02Icon, run: () => onArchive(email, true) }]
+        ? { kind: 'unarchive', label: 'mail:unarchive', icon: Unarchive03Icon, run: () => onArchive(email, false) }
+        : { kind: 'archive', label: 'mail:archive', icon: Archive03Icon, run: () => onArchive(email, true) }]
     : []
   if (onMoveToInbox && !localOnly && canMoveToInbox?.(email)) {
     archive.push({ kind: 'moveToInbox', label: 'mail:moveToInbox', icon: InboxIcon, run: () => onMoveToInbox(email) })
@@ -203,10 +201,10 @@ export function emailMenuActions(email: EmailSummary, available: EmailMenuCallba
     archive.push({ kind: 'move', label: 'mail:moveTo', icon: FolderExportIcon, run: () => onMove(email) })
   }
   if (onSaveToLocal && (canSaveToLocal?.(email) ?? true)) {
-    archive.push({ kind: 'saveToLocal', label: 'mail:saveToLocal', icon: Folder01Icon, run: () => onSaveToLocal(email) })
+    archive.push({ kind: 'saveToLocal', label: 'mail:saveToLocal', icon: FolderDownloadIcon, run: () => onSaveToLocal(email) })
   }
   if (onExportLocal && canExportLocal?.(email)) {
-    archive.push({ kind: 'exportLocal', label: 'mail:exportEml', icon: File01Icon, run: () => onExportLocal(email) })
+    archive.push({ kind: 'exportLocal', label: 'mail:exportEml', icon: FileExportIcon, run: () => onExportLocal(email) })
   }
   const remove: EmailMenuAction[] = localOnly
     ? onRemoveLocal ? [{ kind: 'removeLocal', label: 'mail:removeLocalCopy', icon: Delete02Icon, destructive: true, run: () => onRemoveLocal(email) }] : []

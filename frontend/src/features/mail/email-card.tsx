@@ -5,7 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useDraggable } from '@dnd-kit/react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Archive02Icon, ArchiveRestoreIcon, ArrowRight01Icon, Attachment01Icon, Cancel01Icon, Clock01Icon, Delete02Icon, FlashIcon, News01Icon, Notification03Icon, StarIcon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { Archive03Icon, ArrowRight01Icon, Attachment01Icon, Cancel01Icon, Clock01Icon, Delete02Icon, FlashIcon, News01Icon, Notification03Icon, StarIcon, Tick02Icon, Unarchive03Icon } from '@hugeicons/core-free-icons'
 import type { Account, EmailRecipients, EmailSummary, ListDensity, MailboxLabel, MailTag, PreviewLines } from '@/generated/accounts'
 import { IconButton } from '@/components/icon-button'
 import { Button } from '@/components/ui/button'
@@ -341,7 +341,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
       className={QUICK_ACTION_CLASS}
       onClick={() => onArchive?.(email, !email.archived)}
     >
-      <HugeiconsIcon icon={email.archived ? ArchiveRestoreIcon : Archive02Icon} />
+      <HugeiconsIcon icon={email.archived ? Unarchive03Icon : Archive03Icon} />
     </IconButton>
   )
   const unsnoozeButton = (
@@ -649,7 +649,10 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 )}
               </div>
               {/* The blue dot is the only visual read-state marker in the row. */}
-              <div className={cn('flex min-w-0 items-center gap-1.5 text-xs text-foreground/75', isGroup && 'pr-5')}>
+              <div data-slot="email-subject-row" className={cn('flex min-w-0 items-center gap-1.5 text-xs text-foreground/75', isGroup && 'pr-5')}>
+                {!isGroup && !email.localOnly && (email.isReplied || email.isForwarded) && (
+                  <ResponseMarker isReplied={email.isReplied} isForwarded={email.isForwarded} />
+                )}
                 {priorityMarker}
                 {starMarker}
                 {!isGroup && <EmailRowTags tagIds={email.tagIds} tagsById={tagsById} activeTagId={activeTagId} />}
@@ -684,19 +687,10 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
             )}
           </div>
         </button>
-        {/* A fixed narrow strip, the same on every row so the dots line up.
-            Unread stays centered; replied / forwarded stays fixed 4px beneath it
-            so toggling read state never shifts its position. */}
-        <div data-slot="email-state" className="order-1 relative flex h-2 w-3 shrink-0 items-center justify-center">
+        {/* A fixed narrow strip, the same on every row so the dots line up. */}
+        <div data-slot="email-state" className="order-1 flex w-3 shrink-0 items-center justify-center">
           {(categoryGroup ? categoryGroup.unread > 0 : group ? group.unread > 0 : !email.isRead) && (
             <span role="img" aria-label={t('mail:unread')} className="pointer-events-none size-2 rounded-full bg-blue-500 dark:bg-blue-400" />
-          )}
-          {!isGroup && !email.localOnly && (email.isReplied || email.isForwarded) && (
-            <ResponseMarker
-              isReplied={email.isReplied}
-              isForwarded={email.isForwarded}
-              className="absolute top-[calc(100%+4px)] left-1/2 -translate-x-1/2"
-            />
           )}
         </div>
         <div className={cn('order-4 absolute right-3 flex h-7 items-center justify-end', density.actions)}>

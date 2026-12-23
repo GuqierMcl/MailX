@@ -5,7 +5,7 @@ import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
-  Archive02Icon,
+  Archive03Icon,
   ArrowDown01Icon,
   ArrowLeft01Icon,
   CheckmarkSquare02Icon,
@@ -405,7 +405,7 @@ export function EmailList(props: EmailListProps) {
                       disabled={emails.length === 0}
                       onClick={categoryHeading.onArchiveAll}
                     >
-                      <HugeiconsIcon icon={Archive02Icon} className="size-3.5" aria-hidden />
+                      <HugeiconsIcon icon={Archive03Icon} className="size-3.5" aria-hidden />
                       <span>{t('mail:archiveAllShort')}</span>
                     </Button>
                   )}
@@ -458,7 +458,7 @@ export function EmailList(props: EmailListProps) {
                             disabled={emails.length === 0}
                             onClick={categoryHeading.onArchiveAll}
                           >
-                            <HugeiconsIcon icon={Archive02Icon} />
+                            <HugeiconsIcon icon={Archive03Icon} />
                             <span>{t('mail:archiveAllShort')}</span>
                           </DropdownMenuItem>
                         )}
