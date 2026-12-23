@@ -48,8 +48,10 @@ use tokio_rustls::TlsConnector;
 
 use crate::accounts::types::ProxyKind;
 use crate::secrets::SecretValue;
+#[cfg(test)]
+use certificate::CertificateProblem;
 use certificate::MailVerifier;
-pub(crate) use certificate::{CertificateDetails, CertificatePin, CertificateProblem};
+pub(crate) use certificate::{CertificateDetails, CertificatePin};
 
 /// Initial connection budget from docs/architecture/mail-sync.md §2.
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -136,15 +138,49 @@ pub(crate) enum NetError {
 /// suite. Kept inside `Tls` so every existing mapping treats it as a TLS failure.
 const TLS_INCOMPATIBLE: &str = "no TLS parameters in common with the server";
 
+/// Generic sanitized reason recorded for TLS handshake or verification errors.
+const TLS_HANDSHAKE_FAILED: &str = "handshake or certificate verification failed";
+
+/// Internal marker recorded when an unpinned platform TLS handshake fails.
+/// Displays identically to [`TLS_HANDSHAKE_FAILED`], while letting
+/// [`with_tls_fallback`] run one isolated certificate-inspection pass.
+const PLATFORM_TLS_UNPINNED_FAILED: &str = "platform handshake or certificate verification failed";
+
 /// Reason recorded when the stream was closed or reset before the TLS
 /// handshake finished. Reported as a connection failure, not a TLS one.
 const TLS_TRANSPORT_CLOSED: &str = "connection closed during TLS handshake";
 
+/// Next recovery step [`with_tls_fallback`] may take after an attempt fails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TlsFallbackStep {
+    /// Server shared no TLS parameters with rustls; retry once on `Platform`.
+    RetryOnPlatform,
+    /// Unpinned `Platform` handshake failed; probe the presented certificate
+    /// once without returning an open stream or sending credentials.
+    InspectPlatformCertificate,
+    /// Certificate refusal described by `PlatformInspectCertificate`.
+    CertificateDescribed,
+}
+
 impl NetError {
+    /// Classifies how [`with_tls_fallback`] should react to this network error.
+    pub(crate) fn tls_fallback_step(&self) -> Option<TlsFallbackStep> {
+        match self {
+            Self::Tls(reason) if reason == TLS_INCOMPATIBLE => {
+                Some(TlsFallbackStep::RetryOnPlatform)
+            }
+            Self::Tls(reason) if reason == PLATFORM_TLS_UNPINNED_FAILED => {
+                Some(TlsFallbackStep::InspectPlatformCertificate)
+            }
+            Self::Certificate(_) => Some(TlsFallbackStep::CertificateDescribed),
+            _ => None,
+        }
+    }
+
     /// The server rejected every TLS version and cipher suite rustls offered.
     /// Certificate, timeout and connection failures never qualify.
     pub(crate) fn is_tls_incompatible(&self) -> bool {
-        matches!(self, Self::Tls(reason) if reason == TLS_INCOMPATIBLE)
+        self.tls_fallback_step() == Some(TlsFallbackStep::RetryOnPlatform)
     }
 }
 
@@ -153,6 +189,9 @@ impl fmt::Display for NetError {
         match self {
             Self::Connect(reason) => write!(formatter, "connection failed: {reason}"),
             Self::Proxy(reason) => write!(formatter, "proxy failed: {reason}"),
+            Self::Tls(reason) if reason == PLATFORM_TLS_UNPINNED_FAILED => {
+                write!(formatter, "TLS failed: {TLS_HANDSHAKE_FAILED}")
+            }
             Self::Tls(reason) => write!(formatter, "TLS failed: {reason}"),
             Self::Certificate(_) => {
                 formatter.write_str("TLS failed: server certificate not trusted")
@@ -334,12 +373,17 @@ pub(crate) enum TlsStack {
     /// Secure Transport on macOS, SChannel on Windows, OpenSSL elsewhere.
     /// Certificates are verified by the platform; TLS 1.2 is the floor.
     Platform,
+    /// Diagnostic-only pass after an unpinned `Platform` handshake fails:
+    /// reads the peer certificate to classify the rejection, drops the stream
+    /// immediately without sending credentials, and always returns `Err`.
+    PlatformInspectCertificate,
 }
 
 /// Runs a mail protocol TLS handshake for `host` with the requested stack.
 /// `pin` is the certificate the user trusted for this account endpoint; it is
 /// accepted even though the system refuses it. Any other refused certificate
-/// fails as [`NetError::Certificate`] on the rustls stack.
+/// fails as [`NetError::Certificate`] on the rustls stack, or after one
+/// isolated inspection pass on the platform fallback stack.
 pub(crate) async fn upgrade_tls_on(
     stream: BoxedStream,
     host: &str,
@@ -349,6 +393,9 @@ pub(crate) async fn upgrade_tls_on(
     match stack {
         TlsStack::Rustls => mail_handshake(stream, host, platform_verifier()?, pin).await,
         TlsStack::Platform => platform_handshake(stream, host, pin).await,
+        TlsStack::PlatformInspectCertificate => {
+            Err(platform_inspect_certificate(stream, host).await)
+        }
     }
 }
 
@@ -484,48 +531,70 @@ fn learn_stack(key: (String, u16), stack: TlsStack) {
         TlsStack::Platform => {
             stacks.entry(key).or_insert(TlsStack::Platform);
         }
+        // Diagnostic-only certificate inspection is never remembered as a stack.
+        TlsStack::PlatformInspectCertificate => {}
     }
 }
 
 /// Runs one mail connection attempt (`attempt` connects along the account
 /// route and performs the TLS handshake with the stack it is given).
 ///
-/// An endpoint starts with rustls. Only if `incompatible` says the server
-/// shared no TLS parameters with rustls is the whole attempt repeated once on
-/// the platform stack, which then serves that endpoint for the rest of the
-/// process. An endpoint that has completed a rustls attempt never falls back,
-/// so a forged alert cannot downgrade a server known to work with rustls.
+/// An endpoint starts with rustls. Only if `step` reports `RetryOnPlatform` is
+/// the whole attempt repeated once on the platform stack, which then serves
+/// that endpoint for the rest of the process. If an unpinned platform
+/// handshake itself fails (`InspectPlatformCertificate`), one isolated
+/// `PlatformInspectCertificate` pass runs solely to surface
+/// `NetError::Certificate` without returning a usable stream or sending
+/// credentials; any non-certificate result falls back to the original platform
+/// error. An endpoint that has completed a rustls attempt never falls back, so
+/// a forged alert cannot downgrade a server known to work with rustls.
 pub(crate) async fn with_tls_fallback<T, E, Fut>(
     host: &str,
     port: u16,
     mut attempt: impl FnMut(TlsStack) -> Fut,
-    incompatible: impl Fn(&E) -> bool,
+    step: impl Fn(&E) -> Option<TlsFallbackStep>,
 ) -> Result<T, E>
 where
     Fut: Future<Output = Result<T, E>>,
 {
     let key = (host.to_ascii_lowercase(), port);
     let known = learned_stack(&key);
-    match attempt(known.unwrap_or(TlsStack::Rustls)).await {
-        Ok(value) => {
-            if known.is_none() {
-                learn_stack(key, TlsStack::Rustls);
+    let platform_error = match known {
+        Some(TlsStack::Platform) => match attempt(TlsStack::Platform).await {
+            Ok(value) => return Ok(value),
+            Err(error) => error,
+        },
+        _ => match attempt(TlsStack::Rustls).await {
+            Ok(value) => {
+                if known.is_none() {
+                    learn_stack(key, TlsStack::Rustls);
+                }
+                return Ok(value);
             }
-            Ok(value)
-        }
-        Err(error)
-            if known.is_none()
-                && incompatible(&error)
-                && learned_stack(&key) != Some(TlsStack::Rustls) =>
-        {
-            let result = attempt(TlsStack::Platform).await;
-            if result.is_ok() {
-                learn_stack(key, TlsStack::Platform);
+            Err(error)
+                if known.is_none()
+                    && step(&error) == Some(TlsFallbackStep::RetryOnPlatform)
+                    && learned_stack(&key) != Some(TlsStack::Rustls) =>
+            {
+                match attempt(TlsStack::Platform).await {
+                    Ok(value) => {
+                        learn_stack(key, TlsStack::Platform);
+                        return Ok(value);
+                    }
+                    Err(error) => error,
+                }
             }
-            result
-        }
-        Err(error) => Err(error),
+            Err(error) => return Err(error),
+        },
+    };
+    if step(&platform_error) == Some(TlsFallbackStep::InspectPlatformCertificate)
+        && learned_stack(&key) != Some(TlsStack::Rustls)
+        && let Err(inspect_error) = attempt(TlsStack::PlatformInspectCertificate).await
+        && step(&inspect_error) == Some(TlsFallbackStep::CertificateDescribed)
+    {
+        return Err(inspect_error);
     }
+    Err(platform_error)
 }
 
 struct PlatformTlsRoots {
@@ -615,9 +684,11 @@ fn platform_tls_connector(pinned: bool) -> Result<tokio_native_tls::TlsConnector
         .map_err(|reason| NetError::Tls(reason.into()))
 }
 
-/// The platform library cannot report which certificate it refused, so an
-/// unpinned failure stays a plain TLS error. With a pin, only the exact
-/// trusted certificate is accepted.
+/// Runs the platform TLS handshake. When `pin` is `None`, the operating system
+/// verifies the certificate chain and hostname; a handshake failure returns
+/// [`PLATFORM_TLS_UNPINNED_FAILED`] so [`with_tls_fallback`] can inspect the
+/// refused certificate once. With a pin, only the exact trusted certificate is
+/// accepted.
 async fn platform_handshake(
     stream: BoxedStream,
     host: &str,
@@ -629,7 +700,13 @@ async fn platform_handshake(
         .await
         .map_err(|_| NetError::Timeout)?
         // Platform diagnostics can name peer certificates, like rustls ones.
-        .map_err(|_| tls_handshake_error_message())?;
+        .map_err(|_| {
+            if pin.is_none() {
+                NetError::Tls(PLATFORM_TLS_UNPINNED_FAILED.into())
+            } else {
+                tls_handshake_error_message()
+            }
+        })?;
     if let Some(pin) = pin {
         let presented = stream
             .get_ref()
@@ -640,14 +717,49 @@ async fn platform_handshake(
         match presented {
             Some(der) if CertificatePin::of(&der) == pin => {}
             Some(der) => {
-                return Err(NetError::Certificate(Box::new(
-                    CertificateDetails::describe(&der, CertificateProblem::Other),
-                )));
+                let verifier = platform_verifier().ok();
+                return match certificate::describe_platform_rejected(
+                    &der,
+                    host,
+                    verifier.as_deref(),
+                    false,
+                ) {
+                    Some(details) => Err(NetError::Certificate(Box::new(details))),
+                    None => Err(tls_handshake_error_message()),
+                };
             }
             None => return Err(tls_handshake_error_message()),
         }
     }
     Ok(Box::new(stream))
+}
+
+/// Performs an unverified TLS 1.2+ platform handshake solely to read the leaf
+/// certificate the server presented when [`platform_handshake`] rejected an
+/// unpinned connection, then drops the stream immediately without returning it.
+async fn platform_inspect_certificate(stream: BoxedStream, host: &str) -> NetError {
+    let connector = match platform_tls_connector(true) {
+        Ok(connector) => connector,
+        Err(error) => return error,
+    };
+    let Ok(Ok(tls_stream)) = timeout(CONNECT_TIMEOUT, connector.connect(host, stream)).await else {
+        return tls_handshake_error_message();
+    };
+    let presented = tls_stream
+        .get_ref()
+        .peer_certificate()
+        .ok()
+        .flatten()
+        .and_then(|certificate| certificate.to_der().ok());
+    drop(tls_stream);
+    let Some(der) = presented else {
+        return tls_handshake_error_message();
+    };
+    let verifier = platform_verifier().ok();
+    match certificate::describe_platform_rejected(&der, host, verifier.as_deref(), true) {
+        Some(details) => NetError::Certificate(Box::new(details)),
+        None => tls_handshake_error_message(),
+    }
 }
 
 /// Runs a TLS handshake for `host` over an established stream.
@@ -747,7 +859,7 @@ fn transport_dropped(kind: std::io::ErrorKind) -> bool {
 }
 
 fn tls_handshake_error_message() -> NetError {
-    NetError::Tls("handshake or certificate verification failed".into())
+    NetError::Tls(TLS_HANDSHAKE_FAILED.into())
 }
 
 fn tls_config() -> Result<Arc<ClientConfig>, NetError> {
@@ -885,6 +997,15 @@ mod tests {
         rustls: Result<(), NetError>,
         platform: Result<(), NetError>,
     ) -> (Result<(), NetError>, Vec<TlsStack>) {
+        fallback_with_inspect(host, rustls, platform, Err(tls_handshake_error_message())).await
+    }
+
+    async fn fallback_with_inspect(
+        host: &str,
+        rustls: Result<(), NetError>,
+        platform: Result<(), NetError>,
+        inspect: Result<(), NetError>,
+    ) -> (Result<(), NetError>, Vec<TlsStack>) {
         let tried = Mutex::new(Vec::new());
         let result = with_tls_fallback(
             host,
@@ -894,10 +1015,11 @@ mod tests {
                 let result = match stack {
                     TlsStack::Rustls => rustls.clone(),
                     TlsStack::Platform => platform.clone(),
+                    TlsStack::PlatformInspectCertificate => inspect.clone(),
                 };
                 async move { result }
             },
-            NetError::is_tls_incompatible,
+            NetError::tls_fallback_step,
         )
         .await;
         (result, tried.into_inner().unwrap())
@@ -905,6 +1027,10 @@ mod tests {
 
     fn incompatible() -> Result<(), NetError> {
         Err(NetError::Tls(TLS_INCOMPATIBLE.into()))
+    }
+
+    fn unpinned_platform_failed() -> Result<(), NetError> {
+        Err(NetError::Tls(PLATFORM_TLS_UNPINNED_FAILED.into()))
     }
 
     #[tokio::test]
@@ -1175,10 +1301,11 @@ mod tests {
                         match stack {
                             Rustls => incompatible(),
                             Platform => Ok(()),
+                            TlsStack::PlatformInspectCertificate => unreachable!(),
                         }
                     }
                 },
-                NetError::is_tls_incompatible,
+                NetError::tls_fallback_step,
             )
             .await
         });
@@ -1221,10 +1348,11 @@ mod tests {
                                 }
                                 Ok(())
                             }
+                            TlsStack::PlatformInspectCertificate => unreachable!(),
                         }
                     }
                 },
-                NetError::is_tls_incompatible,
+                NetError::tls_fallback_step,
             )
             .await
         });
@@ -1239,6 +1367,68 @@ mod tests {
         let (after, tried) = fallback(host2, incompatible(), Ok(())).await;
         assert!(after.unwrap_err().is_tls_incompatible());
         assert_eq!(tried, [Rustls]);
+    }
+
+    #[tokio::test]
+    async fn unpinned_platform_tls_failure_inspects_certificate_without_learning_platform() {
+        use TlsStack::{Platform, PlatformInspectCertificate, Rustls};
+
+        let described = CertificateDetails::describe(b"x", CertificateProblem::NameMismatch);
+        let cert_err = Err(NetError::Certificate(Box::new(described.clone())));
+
+        // Rustls incompatible -> unpinned Platform failure -> PlatformInspectCertificate
+        // surfaces the refused certificate without caching Platform.
+        let host = "fallback-inspect-cert.example";
+        let (result, tried) = fallback_with_inspect(
+            host,
+            incompatible(),
+            unpinned_platform_failed(),
+            cert_err.clone(),
+        )
+        .await;
+        assert_eq!(result, cert_err);
+        assert_eq!(tried, [Rustls, Platform, PlatformInspectCertificate]);
+        assert_eq!(learned_stack(&(host.to_owned(), 993)), None);
+
+        // If inspection cannot describe a certificate (e.g. TLS 1.0 or timeout), the
+        // original Platform error is returned with the standard sanitized Display text.
+        let host_plain = "fallback-inspect-plain.example";
+        for inspect_outcome in [
+            Err(tls_handshake_error_message()),
+            Err(NetError::Timeout),
+            Ok(()), // Defensive: Ok from an inspect pass is never accepted.
+        ] {
+            let (result, tried) = fallback_with_inspect(
+                host_plain,
+                incompatible(),
+                unpinned_platform_failed(),
+                inspect_outcome,
+            )
+            .await;
+            let err = result.unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "TLS failed: handshake or certificate verification failed"
+            );
+            assert_eq!(tried, [Rustls, Platform, PlatformInspectCertificate]);
+        }
+
+        // Once Platform was learned for an endpoint, a subsequent unpinned Platform
+        // failure (e.g. after removing a pin or rotating to a mismatched cert) still
+        // inspects and reports the certificate.
+        let host_learned = "fallback-learned-inspect.example";
+        let (ok, tried) = fallback(host_learned, incompatible(), Ok(())).await;
+        assert!(ok.is_ok());
+        assert_eq!(tried, [Rustls, Platform]);
+        let (result, tried) = fallback_with_inspect(
+            host_learned,
+            incompatible(),
+            unpinned_platform_failed(),
+            cert_err.clone(),
+        )
+        .await;
+        assert_eq!(result, cert_err);
+        assert_eq!(tried, [Platform, PlatformInspectCertificate]);
     }
 }
 
@@ -1525,6 +1715,65 @@ mod certificate_tests {
             try_platform("wrong.example.test", None).await,
             Err(NetError::Tls(_))
         ));
+
+        // Through `with_tls_fallback`, an unpinned Platform hostname mismatch runs
+        // `PlatformInspectCertificate` and reports NameMismatch with the served SANs,
+        // without sending application bytes; trusting that fingerprint then succeeds.
+        let fallback_host = "wrong.example.test";
+        let fallback_port = 1993;
+        let run_fallback = |pin: Option<CertificatePin>| {
+            let server_cfg = server_cfg.clone();
+            async move {
+                with_tls_fallback(
+                    fallback_host,
+                    fallback_port,
+                    |stack| {
+                        let server_cfg = server_cfg.clone();
+                        let pin = pin.clone();
+                        async move {
+                            if stack == TlsStack::Rustls {
+                                return Err(NetError::Tls(TLS_INCOMPATIBLE.into()));
+                            }
+                            let (client, server) = tokio::io::duplex(16 * 1024);
+                            let acceptor = tokio_rustls::TlsAcceptor::from(server_cfg);
+                            let task = tokio::spawn(async move {
+                                if let Ok(mut stream) = acceptor.accept(server).await {
+                                    let mut byte = [0];
+                                    if stream.read_exact(&mut byte).await.is_ok() {
+                                        let _ = stream.write_all(&byte).await;
+                                    }
+                                }
+                            });
+                            let outcome = async {
+                                let mut stream =
+                                    upgrade_tls_on(Box::new(client), fallback_host, stack, pin)
+                                        .await?;
+                                stream.write_all(b"p").await.unwrap();
+                                let mut byte = [0];
+                                stream.read_exact(&mut byte).await.unwrap();
+                                Ok::<(), NetError>(())
+                            }
+                            .await;
+                            task.abort();
+                            outcome
+                        }
+                    },
+                    NetError::tls_fallback_step,
+                )
+                .await
+            }
+        };
+        let Err(NetError::Certificate(details)) = run_fallback(None).await else {
+            panic!("expected platform fallback to report refused certificate");
+        };
+        assert_eq!(details.problem, CertificateProblem::NameMismatch);
+        assert_eq!(details.names, ["legacy.example.test"]);
+        assert_eq!(
+            details.sha256,
+            CertificatePin::of(leaf_der.as_ref()).to_hex()
+        );
+        let trusted_pin = CertificatePin::parse(&details.sha256).unwrap();
+        assert_eq!(run_fallback(Some(trusted_pin)).await, Ok(()));
 
         // Explicit certificate pin checking remains exact and unaffected by injected CAs.
         let wrong_pin = CertificatePin::of(b"different-pin");

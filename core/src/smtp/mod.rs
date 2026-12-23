@@ -330,26 +330,25 @@ impl TlsSource {
     }
 }
 
-/// A connection setup failure, remembering whether the TLS handshake found no
-/// parameters in common with the server (the only case that retries on the
-/// platform TLS stack).
+/// A connection setup failure, remembering whether the TLS handshake triggers a
+/// platform fallback or certificate-inspection pass.
 struct SetupFailure {
     outcome: SmtpOutcome,
-    tls_incompatible: bool,
+    tls_step: Option<net::TlsFallbackStep>,
 }
 
 impl From<SmtpOutcome> for SetupFailure {
     fn from(outcome: SmtpOutcome) -> Self {
         Self {
             outcome,
-            tls_incompatible: false,
+            tls_step: None,
         }
     }
 }
 
 fn tls_setup_failure(error: NetError) -> SetupFailure {
     SetupFailure {
-        tls_incompatible: error.is_tls_incompatible(),
+        tls_step: error.tls_fallback_step(),
         outcome: net_outcome(error),
     }
 }
@@ -777,7 +776,7 @@ async fn connect_and_authenticate(
         &login.host,
         login.port,
         |stack| connect_and_ehlo_on(route, login, timeouts, tls, stack),
-        |failure: &SetupFailure| failure.tls_incompatible,
+        |failure: &SetupFailure| failure.tls_step,
     )
     .await
     .map_err(|failure| failure.outcome)?;

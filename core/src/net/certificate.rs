@@ -181,6 +181,170 @@ impl CertificateDetails {
     }
 }
 
+/// Describes a leaf certificate that the operating system TLS stack refused on
+/// a fallback connection. Returns `None` when the DER bytes cannot be parsed
+/// (so unparsable certificates are never offered for trust), or when
+/// `reject_if_verified` is `true` and `verifier` itself trusts the leaf for
+/// `host` (e.g. a transient drop on an unpinned handshake to a valid server).
+pub(super) fn describe_platform_rejected(
+    der: &[u8],
+    host: &str,
+    verifier: Option<&dyn ServerCertVerifier>,
+    reject_if_verified: bool,
+) -> Option<CertificateDetails> {
+    let (_, certificate) = x509_parser::parse_x509_certificate(der).ok()?;
+    let problem = classify_platform_problem(&certificate, der, host, verifier, reject_if_verified)?;
+    Some(CertificateDetails::describe(der, problem))
+}
+
+fn classify_platform_problem(
+    certificate: &x509_parser::certificate::X509Certificate<'_>,
+    der: &[u8],
+    host: &str,
+    verifier: Option<&dyn ServerCertVerifier>,
+    reject_if_verified: bool,
+) -> Option<CertificateProblem> {
+    // Check serious problems first so a revoked, badly signed or wrong-purpose
+    // certificate is never downgraded to a milder warning.
+    if let Ok(Some(eku)) = certificate.extended_key_usage()
+        && !eku.value.any
+        && !eku.value.server_auth
+    {
+        return Some(CertificateProblem::WrongPurpose);
+    }
+    let host = super::bare_host(host);
+    // Only take serious findings (or an outright `Ok`) from the platform
+    // verifier here: `native_tls` only exposes the leaf certificate without
+    // intermediates, so `UnknownIssuer` against an empty intermediate list
+    // would falsely flag valid public CAs.
+    if let Some(verifier) = verifier
+        && let Ok(server_name) = ServerName::try_from(host.to_owned())
+    {
+        match verifier.verify_server_cert(
+            &CertificateDer::from(der),
+            &[],
+            &server_name,
+            &[],
+            UnixTime::now(),
+        ) {
+            Ok(_) if reject_if_verified => return None,
+            Err(rustls::Error::InvalidCertificate(cert_error)) => {
+                if let Some(
+                    serious @ (CertificateProblem::Revoked
+                    | CertificateProblem::BadSignature
+                    | CertificateProblem::WrongPurpose),
+                ) = problem_of(&cert_error)
+                {
+                    return Some(serious);
+                }
+            }
+            _ => {}
+        }
+    }
+    let now = x509_parser::time::ASN1Time::now();
+    let validity = certificate.validity();
+    if validity.not_after < now {
+        return Some(CertificateProblem::Expired);
+    }
+    if validity.not_before > now {
+        return Some(CertificateProblem::NotYetValid);
+    }
+    if !certificate_matches_host(certificate, host) {
+        return Some(CertificateProblem::NameMismatch);
+    }
+    Some(CertificateProblem::Other)
+}
+
+fn certificate_matches_host(
+    certificate: &x509_parser::certificate::X509Certificate<'_>,
+    host: &str,
+) -> bool {
+    let host = super::bare_host(host);
+    if host.is_empty() {
+        return false;
+    }
+    if let Ok(target_ip) = host.parse::<std::net::IpAddr>() {
+        let target_ip = target_ip.to_canonical();
+        let Ok(Some(san)) = certificate.subject_alternative_name() else {
+            return false;
+        };
+        return san.value.general_names.iter().any(|name| match name {
+            x509_parser::extensions::GeneralName::IPAddress(bytes) => {
+                let parsed = match bytes.len() {
+                    4 => <[u8; 4]>::try_from(*bytes)
+                        .ok()
+                        .map(|octets| std::net::IpAddr::V4(std::net::Ipv4Addr::from(octets))),
+                    16 => <[u8; 16]>::try_from(*bytes)
+                        .ok()
+                        .map(|octets| std::net::IpAddr::V6(std::net::Ipv6Addr::from(octets))),
+                    _ => None,
+                };
+                parsed.is_some_and(|ip| ip.to_canonical() == target_ip)
+            }
+            _ => false,
+        });
+    }
+
+    let mut has_san_names = false;
+    if let Ok(Some(san)) = certificate.subject_alternative_name() {
+        for name in &san.value.general_names {
+            match name {
+                x509_parser::extensions::GeneralName::DNSName(pattern) => {
+                    has_san_names = true;
+                    if dns_name_matches(pattern, host) {
+                        return true;
+                    }
+                }
+                x509_parser::extensions::GeneralName::IPAddress(_) => {
+                    has_san_names = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    if has_san_names {
+        return false;
+    }
+    certificate
+        .subject()
+        .iter_common_name()
+        .filter_map(|cn| cn.as_str().ok())
+        .any(|cn| dns_name_matches(cn, host))
+}
+
+fn dns_name_matches(pattern: &str, host: &str) -> bool {
+    let pattern = pattern.trim_end_matches('.');
+    let host = host.trim_end_matches('.');
+    if pattern.is_empty()
+        || host.is_empty()
+        || pattern.starts_with('.')
+        || host.starts_with('.')
+        || pattern.contains("..")
+        || host.contains("..")
+    {
+        return false;
+    }
+    if pattern.eq_ignore_ascii_case(host) {
+        return true;
+    }
+    let Some(suffix) = pattern.strip_prefix('*') else {
+        return false;
+    };
+    if !suffix.starts_with('.')
+        || !suffix[1..].contains('.')
+        || suffix.contains('*')
+        || host.len() <= suffix.len()
+    {
+        return false;
+    }
+    let split = host.len() - suffix.len();
+    if !host.is_char_boundary(split) {
+        return false;
+    }
+    let (prefix, rest) = host.split_at(split);
+    !prefix.is_empty() && !prefix.contains('.') && rest.eq_ignore_ascii_case(suffix)
+}
+
 fn clean(text: &str) -> String {
     text.chars()
         .filter(|character| !character.is_control())
@@ -372,6 +536,264 @@ mod tests {
         assert_eq!(
             problem_of(&CertificateError::ApplicationVerificationFailure),
             Some(CertificateProblem::Other)
+        );
+    }
+
+    #[test]
+    fn platform_rejected_certificates_classify_name_dates_purpose_and_unparsable_der() {
+        use chrono::{Datelike, Duration as ChronoDuration, Utc};
+
+        let ymd = |offset_days: i64| {
+            let date = (Utc::now() + ChronoDuration::days(offset_days)).date_naive();
+            rcgen::date_time_ymd(date.year(), date.month() as u8, date.day() as u8)
+        };
+        let make_cert = |sans: Vec<String>,
+                         cn: &str,
+                         not_before_days: i64,
+                         not_after_days: i64,
+                         ekus: Vec<rcgen::ExtendedKeyUsagePurpose>,
+                         signed_by_ca: bool| {
+            let mut params = rcgen::CertificateParams::new(sans).unwrap();
+            params.distinguished_name = {
+                let mut dn = rcgen::DistinguishedName::new();
+                dn.push(rcgen::DnType::CommonName, cn);
+                dn
+            };
+            params.not_before = ymd(not_before_days);
+            params.not_after = ymd(not_after_days);
+            params.extended_key_usages = ekus;
+            let key = rcgen::KeyPair::generate().unwrap();
+            if signed_by_ca {
+                let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+                ca_params.distinguished_name = {
+                    let mut dn = rcgen::DistinguishedName::new();
+                    dn.push(rcgen::DnType::CommonName, "Example Root CA");
+                    dn
+                };
+                ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+                let ca_key = rcgen::KeyPair::generate().unwrap();
+                let issuer = rcgen::Issuer::new(ca_params, ca_key);
+                params.signed_by(&key, &issuer).unwrap().der().to_vec()
+            } else {
+                params.self_signed(&key).unwrap().der().to_vec()
+            }
+        };
+
+        // Wildcard provider certificate served on a customer CNAME -> NameMismatch.
+        let hosted_der = make_cert(
+            vec!["*.global-mail.cn".into(), "global-mail.cn".into()],
+            "*.global-mail.cn",
+            -7,
+            30,
+            vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth],
+            true,
+        );
+        let mismatch =
+            describe_platform_rejected(&hosted_der, "imap.infox.com.cn", None, true).unwrap();
+        assert_eq!(mismatch.problem, CertificateProblem::NameMismatch);
+        assert_eq!(mismatch.names, ["*.global-mail.cn", "global-mail.cn"]);
+        assert!(!mismatch.self_signed);
+
+        // Matching wildcard host (single label) -> not NameMismatch, stays Other for CA-signed.
+        let matched =
+            describe_platform_rejected(&hosted_der, "IMAP-U.global-mail.cn.", None, true).unwrap();
+        assert_eq!(matched.problem, CertificateProblem::Other);
+
+        // Multi-level subdomain does not match single-label wildcard.
+        let deep =
+            describe_platform_rejected(&hosted_der, "a.b.global-mail.cn", None, true).unwrap();
+        assert_eq!(deep.problem, CertificateProblem::NameMismatch);
+
+        // SAN takes precedence over a matching CN when SAN entries exist.
+        let san_overrides_cn = make_cert(
+            vec!["other.example.test".into()],
+            "imap.example.test",
+            -7,
+            30,
+            vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth],
+            true,
+        );
+        assert_eq!(
+            describe_platform_rejected(&san_overrides_cn, "imap.example.test", None, true)
+                .unwrap()
+                .problem,
+            CertificateProblem::NameMismatch
+        );
+
+        // Legacy certificate without SAN falls back to CN.
+        let cn_only = make_cert(
+            Vec::new(),
+            "imap.legacy.test",
+            -7,
+            30,
+            vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth],
+            false,
+        );
+        assert_eq!(
+            describe_platform_rejected(&cn_only, "imap.legacy.test", None, true)
+                .unwrap()
+                .problem,
+            CertificateProblem::UntrustedIssuer
+        );
+        assert_eq!(
+            describe_platform_rejected(&cn_only, "other.legacy.test", None, true)
+                .unwrap()
+                .problem,
+            CertificateProblem::NameMismatch
+        );
+
+        // Top-level, partial, multi-wildcard patterns and non-ASCII hosts never match or panic.
+        assert!(!dns_name_matches("*.cn", "imap.cn"));
+        assert!(!dns_name_matches("a*.example.com", "ab.example.com"));
+        assert!(!dns_name_matches("*.*.example.com", "a.b.example.com"));
+        assert!(!dns_name_matches("*.example.com", "测试测试test.com"));
+
+        // IP literal only matches IP SAN (IPv4 and IPv6), never DNS or CN.
+        let ip_cert = make_cert(
+            vec!["192.0.2.7".into(), "2001:db8::1".into()],
+            "192.0.2.9",
+            -7,
+            30,
+            vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth],
+            false,
+        );
+        assert_eq!(
+            describe_platform_rejected(&ip_cert, "192.0.2.7", None, true)
+                .unwrap()
+                .problem,
+            CertificateProblem::UntrustedIssuer
+        );
+        assert_eq!(
+            describe_platform_rejected(&ip_cert, "[2001:db8::1]", None, true)
+                .unwrap()
+                .problem,
+            CertificateProblem::UntrustedIssuer
+        );
+        assert_eq!(
+            describe_platform_rejected(&ip_cert, "192.0.2.9", None, true)
+                .unwrap()
+                .problem,
+            CertificateProblem::NameMismatch
+        );
+
+        // Expired, NotYetValid, WrongPurpose (clientAuth-only EKU), and unparsable DER.
+        let expired = make_cert(
+            vec!["imap.example.test".into()],
+            "imap.example.test",
+            -30,
+            -2,
+            vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth],
+            false,
+        );
+        assert_eq!(
+            describe_platform_rejected(&expired, "imap.example.test", None, true)
+                .unwrap()
+                .problem,
+            CertificateProblem::Expired
+        );
+        let future = make_cert(
+            vec!["imap.example.test".into()],
+            "imap.example.test",
+            5,
+            30,
+            vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth],
+            false,
+        );
+        assert_eq!(
+            describe_platform_rejected(&future, "imap.example.test", None, true)
+                .unwrap()
+                .problem,
+            CertificateProblem::NotYetValid
+        );
+        let wrong_purpose = make_cert(
+            vec!["imap.example.test".into()],
+            "imap.example.test",
+            -7,
+            30,
+            vec![rcgen::ExtendedKeyUsagePurpose::ClientAuth],
+            false,
+        );
+        assert_eq!(
+            describe_platform_rejected(&wrong_purpose, "other.example.test", None, true)
+                .unwrap()
+                .problem,
+            CertificateProblem::WrongPurpose
+        );
+        assert!(
+            describe_platform_rejected(b"not-a-certificate", "imap.example.test", None, true)
+                .is_none()
+        );
+
+        // Serious verifier error (e.g. Revoked) overrides milder host/date classification,
+        // and an outright verifier `Ok` returns `None` when `reject_if_verified` is true
+        // (avoiding a fake certificate error on a transient handshake drop) while still
+        // returning `Other` when `reject_if_verified` is false (pinned cert rotation).
+        #[derive(Debug)]
+        struct ScriptedVerifier(Result<(), CertificateError>);
+        impl ServerCertVerifier for ScriptedVerifier {
+            fn verify_server_cert(
+                &self,
+                _: &CertificateDer<'_>,
+                _: &[CertificateDer<'_>],
+                _: &ServerName<'_>,
+                _: &[u8],
+                _: UnixTime,
+            ) -> Result<ServerCertVerified, rustls::Error> {
+                match &self.0 {
+                    Ok(()) => Ok(ServerCertVerified::assertion()),
+                    Err(error) => Err(rustls::Error::InvalidCertificate(error.clone())),
+                }
+            }
+            fn verify_tls12_signature(
+                &self,
+                _: &[u8],
+                _: &CertificateDer<'_>,
+                _: &DigitallySignedStruct,
+            ) -> Result<HandshakeSignatureValid, rustls::Error> {
+                unreachable!()
+            }
+            fn verify_tls13_signature(
+                &self,
+                _: &[u8],
+                _: &CertificateDer<'_>,
+                _: &DigitallySignedStruct,
+            ) -> Result<HandshakeSignatureValid, rustls::Error> {
+                unreachable!()
+            }
+            fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+                Vec::new()
+            }
+        }
+        assert_eq!(
+            describe_platform_rejected(
+                &hosted_der,
+                "imap.infox.com.cn",
+                Some(&ScriptedVerifier(Err(CertificateError::Revoked))),
+                true,
+            )
+            .unwrap()
+            .problem,
+            CertificateProblem::Revoked
+        );
+        assert!(
+            describe_platform_rejected(
+                &hosted_der,
+                "imap.global-mail.cn",
+                Some(&ScriptedVerifier(Ok(()))),
+                true,
+            )
+            .is_none()
+        );
+        assert_eq!(
+            describe_platform_rejected(
+                &hosted_der,
+                "imap.global-mail.cn",
+                Some(&ScriptedVerifier(Ok(()))),
+                false,
+            )
+            .unwrap()
+            .problem,
+            CertificateProblem::Other
         );
     }
 }

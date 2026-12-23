@@ -92,8 +92,11 @@ pub(crate) enum Pop3Error {
 }
 
 impl Pop3Error {
-    fn is_tls_incompatible(&self) -> bool {
-        matches!(self, Self::Net(error) if error.is_tls_incompatible())
+    fn tls_fallback_step(&self) -> Option<net::TlsFallbackStep> {
+        match self {
+            Self::Net(error) => error.tls_fallback_step(),
+            _ => None,
+        }
     }
 
     /// Whether the same command could succeed later without the account
@@ -167,7 +170,7 @@ pub(crate) async fn connect_with(
         &login.host,
         login.port,
         |stack| connect_on(route, login, timeouts, stack),
-        |error: &Pop3Error| error.is_tls_incompatible(),
+        |error: &Pop3Error| error.tls_fallback_step(),
     )
     .await
 }
