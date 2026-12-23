@@ -102,7 +102,7 @@ fn header(content_type: &str) -> Vec<u8> {
 
 fn fetched_with_text_section(uid: u32, header: &[u8], section: &str, text: &[u8]) -> Vec<u8> {
     let mut reply = format!(
-        "* {uid} FETCH (UID {uid} BODY[HEADER.FIELDS (CONTENT-TYPE CONTENT-TRANSFER-ENCODING MIME-VERSION)] {{{}}}\r\n",
+        "* {uid} FETCH (UID {uid} BODY[HEADER] {{{}}}\r\n",
         header.len()
     )
     .into_bytes();
@@ -139,9 +139,8 @@ async fn preview_session_validity(
 ) -> (imap::Session, oneshot::Sender<()>, JoinHandle<()>) {
     let (client, server): (DuplexStream, DuplexStream) = tokio::io::duplex(64 * 1024);
     let (release, released) = oneshot::channel();
-    let expected = format!(
-        "UID FETCH {uids} (UID BODY.PEEK[HEADER.FIELDS (CONTENT-TYPE CONTENT-TRANSFER-ENCODING MIME-VERSION)] BODY.PEEK[TEXT]<0.{PREVIEW_BYTES}>)"
-    );
+    let expected =
+        format!("UID FETCH {uids} (UID BODY.PEEK[HEADER] BODY.PEEK[TEXT]<0.{PREVIEW_BYTES}>)");
     let server = tokio::spawn(async move {
         let mut server = BufReader::new(server);
         server

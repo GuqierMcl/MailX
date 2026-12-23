@@ -2398,15 +2398,15 @@ const SUMMARY_COLUMNS: &str = concat!(
     blocked_sql!(),
     ", ",
     effective_category_sql!(),
-    ", EXISTS (SELECT 1 FROM message_bodies b WHERE b.message_id = m.id AND b.is_partial = 1), m.is_replied, m.is_forwarded"
+    ", EXISTS (SELECT 1 FROM message_bodies b WHERE b.message_id = m.id AND b.is_partial = 1), m.is_replied, m.is_forwarded, m.preview_version, a.protocol_kind"
 );
-pub(super) const SUMMARY_LEN: usize = 27;
-/// Same 27 columns for a local Sent copy; `to` is the stored recipient preview
+pub(super) const SUMMARY_LEN: usize = 29;
+/// Same 29 columns for a local Sent copy; `to` is the stored recipient preview
 /// (plain addresses) and the id carries the `local-sent:` prefix.
 const LOCAL_SUMMARY_COLUMNS: &str = concat!(
     "'local-sent:' || o.id, o.account_id, f.id, o.subject, json_extract(o.envelope, '$.fromName'), json_extract(o.envelope, '$.from'), o.accepted_at, 1, 0, COALESCE(o.attachment_count, 0) > 0, COALESCE(o.preview, ''), 'ready', 0, 'ready', o.recipients_preview, COALESCE(json_extract(o.envelope, '$.explicitRecipientCount'), o.recipient_count), 1, 0, 0, NULL, 'local_only', ",
     local_priority_sql!(),
-    ", 0, 'personal', 0, 0, 0"
+    ", 0, 'personal', 0, 0, 0, 1, NULL"
 );
 /// `select_emails` columns; the fourth is the sort key, as in a summary row.
 const SELECTED_COLUMNS: &str = concat!(
@@ -2587,6 +2587,28 @@ fn summary_with_anomaly(row: &Row<'_>) -> rusqlite::Result<Result<(EmailSummary,
     let is_partial = row.get::<_, bool>(24)?;
     let (offline_state, anomaly) =
         OfflineState::derive(state, is_partial, failure, sync_link_state);
+    let preview_version: i64 = row.get(27)?;
+    let protocol_kind: Option<String> = row.get(28)?;
+    let is_imap = protocol_kind.as_deref().is_none_or(|kind| {
+        crate::accounts::backend::MailBackend::from_db_str(kind)
+            == Some(crate::accounts::backend::MailBackend::ImapSmtp)
+    });
+    let mut preview: String = row.get(10)?;
+    let mut preview_state = match row.get::<_, String>(13)?.as_str() {
+        "missing" => PreviewState::Missing,
+        "ready" => PreviewState::Ready,
+        "failed" => PreviewState::Failed,
+        _ => return Err(rusqlite::Error::InvalidQuery),
+    };
+    if is_imap
+        && preview_version == 0
+        && state != BodyState::Ready
+        && preview_state == PreviewState::Ready
+        && crate::mail::preview::looks_like_undecoded_base64_preview(&preview)
+    {
+        preview.clear();
+        preview_state = PreviewState::Missing;
+    }
     Ok(Ok((
         EmailSummary {
             id: row.get(0)?,
@@ -2604,15 +2626,10 @@ fn summary_with_anomaly(row: &Row<'_>) -> rusqlite::Result<Result<(EmailSummary,
             is_replied: row.get(25)?,
             is_forwarded: row.get(26)?,
             has_attachment: row.get(9)?,
-            preview: row.get(10)?,
+            preview,
             body_state: state,
             pending_changes: row.get(12)?,
-            preview_state: match row.get::<_, String>(13)?.as_str() {
-                "missing" => PreviewState::Missing,
-                "ready" => PreviewState::Ready,
-                "failed" => PreviewState::Failed,
-                _ => return Err(rusqlite::Error::InvalidQuery),
-            },
+            preview_state,
             offline_state,
             local_only: row.get(16)?,
             archived: row.get(17)?,

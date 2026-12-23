@@ -2,6 +2,8 @@
 //!
 //! A preview only ever fills a row whose body has not been downloaded: once
 //! `body_state` is `ready`, the preview written by `body_commit` is final.
+use rusqlite::OptionalExtension;
+
 use super::{
     Storage,
     bodies::{BodyIdentity, current, read_identity},
@@ -34,12 +36,42 @@ impl Storage {
     ) -> Result<Vec<BodyIdentity>, AppError> {
         let mut targets = Vec::new();
         for id in message_ids {
-            let wanted: bool = self.db.query_row(
-                "SELECT EXISTS (SELECT 1 FROM messages
-                 WHERE id = ?1 AND preview_state = 'missing' AND body_state != 'ready')",
-                [id],
-                |row| row.get(0),
-            )?;
+            let row: Option<(String, String, i64, String, String)> = self
+                .db
+                .query_row(
+                    "SELECT preview_state, body_state, preview_version, account_id, preview
+                     FROM messages WHERE id = ?1",
+                    [id],
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let wanted = match row {
+                Some((preview_state, body_state, preview_version, account_id, preview))
+                    if body_state != "ready" =>
+                {
+                    if preview_state == "missing" {
+                        true
+                    } else if preview_version == 0
+                        && preview_state == "ready"
+                        && self.account_backend(&account_id).is_ok_and(|profile| {
+                            profile.backend == crate::accounts::backend::MailBackend::ImapSmtp
+                        })
+                    {
+                        crate::mail::preview::looks_like_undecoded_base64_preview(&preview)
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            };
             if wanted && let Some(identity) = read_identity(&self.db, id)? {
                 targets.push(identity);
             }
@@ -65,7 +97,7 @@ impl Storage {
                 None => ("", PreviewState::Failed, "failed"),
             };
             let changed = tx.execute(
-                "UPDATE messages SET preview = ?2, preview_state = ?3
+                "UPDATE messages SET preview = ?2, preview_state = ?3, preview_version = 1
                  WHERE id = ?1 AND body_state != 'ready'",
                 rusqlite::params![outcome.identity.message_id, preview, value],
             )?;

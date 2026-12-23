@@ -437,7 +437,9 @@ impl Storage {
                     (SELECT length(CAST(b.plain_text AS BLOB)) FROM message_bodies b
                       WHERE b.message_id = m.id),
                     (SELECT b.plain_text FROM message_bodies b
-                      WHERE b.message_id = m.id AND length(CAST(b.plain_text AS BLOB)) <= ?3)
+                      WHERE b.message_id = m.id AND length(CAST(b.plain_text AS BLOB)) <= ?3),
+                    m.preview_version,
+                    a.protocol_kind
              {VISIBLE_MESSAGES} {filter} AND {INBOX} AND m.received_at >= ?1
              ORDER BY m.received_at DESC, m.id DESC LIMIT ?2"
         ))?;
@@ -448,10 +450,20 @@ impl Storage {
                 let preview: String = row.get(8)?;
                 let body_size: Option<i64> = row.get(9)?;
                 let body: Option<String> = row.get(10)?;
+                let preview_version: i64 = row.get(11)?;
+                let protocol_kind: Option<String> = row.get(12)?;
+                let is_imap = protocol_kind.as_deref().is_none_or(|kind| {
+                    crate::accounts::backend::MailBackend::from_db_str(kind)
+                        == Some(crate::accounts::backend::MailBackend::ImapSmtp)
+                });
                 let text = match (ready, body_size) {
                     // A downloaded body with plain text: use it, or skip the
                     // message when it exceeds the detector's budget.
                     (true, Some(_)) => body,
+                    (false, _) if is_imap && preview_version == 0 => Some(
+                        crate::mail::preview::decode_undecoded_base64_preview(&preview)
+                            .unwrap_or(preview),
+                    ),
                     _ => Some(preview),
                 };
                 Ok(CodeSource {
