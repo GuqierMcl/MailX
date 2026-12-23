@@ -127,6 +127,55 @@ describe('signature dialog text color', () => {
   })
 })
 
+describe('signature dialog dividers', () => {
+  const signature: Signature = {
+    id: 'sig-divider',
+    name: '个人签名',
+    bodyHtml: '<p>Best Regards,</p>',
+    bodyText: 'Best Regards,',
+    editorMode: 'visual',
+    images: [],
+    isDefault: false,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+  }
+
+  it('inserts the short blue divider from the signature toolbar and saves it', async () => {
+    const client = testClient([])
+    render(<SignatureDialog client={client} editing={signature} onClose={() => undefined} />)
+    const body = await screen.findByRole('textbox', { name: '内容' })
+
+    await userEvent.click(body)
+    await userEvent.click(screen.getByRole('button', { name: '分隔线' }))
+    await userEvent.click(await screen.findByRole('radio', { name: '短分隔线' }))
+    await userEvent.click(screen.getByRole('button', { name: '应用' }))
+    expect(body.querySelector('hr')?.style.width).toBe('210px')
+
+    await userEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(client.saveSignature).toHaveBeenCalled())
+    const savedHtml = client.saveSignature.mock.calls.at(-1)?.[0].bodyHtml ?? ''
+    expect(savedHtml).toContain('data-rule-color="#b5c4df"')
+    expect(savedHtml).toContain('data-rule-width="210px"')
+    expect(savedHtml).toContain('data-rule-height="1px"')
+  })
+
+  it('closes only the divider dialog on Escape while the colour input is focused', async () => {
+    const client = testClient([])
+    const onClose = vi.fn()
+    render(<SignatureDialog client={client} editing={signature} onClose={onClose} />)
+    const body = await screen.findByRole('textbox', { name: '内容' })
+
+    await userEvent.click(body)
+    await userEvent.click(screen.getByRole('button', { name: '分隔线' }))
+    const input = await screen.findByLabelText('自定义颜色')
+    input.focus()
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog', { name: '分隔线' })).toBeNull()
+    expect(screen.getByRole('textbox', { name: '内容' })).toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
+  })
+})
+
 describe('signature dialog editor mode', () => {
   const sourceSignature: Signature = {
     id: 'sig-source',

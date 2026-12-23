@@ -171,6 +171,12 @@
     "inlineCode": "Inline code",
     "codeBlock": "Code block",
     "horizontalRule": "Divider",
+    "dividerFull": "Full-width divider",
+    "dividerShort": "Short divider",
+    "dividerLength": "Style",
+    "dividerColor": "Color",
+    "dividerDefaultColor": "Default",
+    "dividerCustomColor": "Custom color",
     "indent": "Increase indent",
     "outdent": "Decrease indent",
     "firstIndent": "First-line indent",
@@ -218,7 +224,8 @@
     "green": "Green",
     "blue": "Blue",
     "purple": "Purple",
-    "pink": "Pink"
+    "pink": "Pink",
+    "lightBlue": "Light blue"
   },
   "list": {
     "drafts": "Drafts",

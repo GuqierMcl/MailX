@@ -98,8 +98,10 @@
 .mail-body-content ul ul { list-style-type: circle; }
 .mail-body-content ol { list-style-type: decimal; }
 .mail-body-content blockquote { margin: 0 0 0 0.8ex; padding-left: 1ex; border-left: 1px solid var(--muted-foreground); }
-.mail-body-content hr { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
-.mail-body-content hr.ProseMirror-selectednode { border-top-color: var(--primary); }
+.mail-body-content hr:where(:not([data-mailx-signature-mode="source"] *)) { position: relative; overflow: visible; max-width: 100%; border: none; border-top: 1px solid var(--border); margin: 12px 0; }
+/* Extend the click target of a 1px rule so it is easy to pick in the editor. */
+.mail-body-content hr:where(:not([data-mailx-signature-mode="source"] *))::after { content: ''; position: absolute; inset: -6px 0; cursor: pointer; }
+.mail-body-content hr.ProseMirror-selectednode { border-top-color: var(--primary); outline: 2px solid var(--ring); outline-offset: 3px; border-radius: 2px; }
 .mail-body-content code {
   font-family: 'SF Mono', Menlo, Consolas, 'Courier New', monospace;
   font-size: 0.9em;
@@ -221,6 +223,14 @@
 .mail-choice-button > svg:last-child { margin-left: auto; width: 12px; }
 .mail-color-swatch { display: inline-block; width: 12px; height: 12px; flex-shrink: 0; border-radius: 3px; box-shadow: inset 0 0 0 1px #8884; background: var(--background); }
 .mail-format-color-indicator { display: inline-flex; border-radius: 3px; }
+
+.mail-rule-menu { display: flex; flex-direction: column; gap: 4px; width: 280px; max-height: none; overflow: visible; }
+.mail-rule-group-label { padding: 2px 6px 0; font-size: 11px; font-weight: 500; color: var(--muted-foreground); user-select: none; }
+.mail-rule-colors { width: 100%; }
+.mail-rule-swatch { gap: 4px; }
+.mail-rule-custom { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 6px; font-size: 12px; color: var(--popover-foreground); }
+.mail-rule-custom input[type="color"] { width: 32px; height: 22px; padding: 0; border: 1px solid var(--border); border-radius: 4px; background: transparent; cursor: pointer; }
+.mail-rule-actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 2px; }
 .mail-menu-typography { display: none; }
 .mail-menu-colors { display: none; }
 .mail-menu-tertiary { display: none; }

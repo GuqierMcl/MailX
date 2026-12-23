@@ -217,3 +217,43 @@ export function parseMailIndent(value: unknown): MailIndent | null {
 export function isMailFirstIndent(value: unknown): value is MailFirstIndent {
   return value === MAIL_FIRST_INDENT
 }
+
+/** A horizontal rule's colour as `#rrggbb`; hex and `rgb()` / opaque `rgba()` are accepted, anything else is dropped. */
+export function normalizeMailRuleColor(value: string | null | undefined): string | null {
+  const text = (value ?? '').trim().toLowerCase()
+  if (!text || text.length > 40) return null
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.exec(text)
+  if (hex) return `#${hex[1].length === 3 ? [...hex[1]].map((character) => character + character).join('') : hex[1]}`
+  const match = /^(rgba?)\((.*)\)$/.exec(text)
+  if (!match) return null
+  const parts = match[2].split(/[\s,]+/).filter(Boolean)
+  if (parts.length !== (match[1] === 'rgba' ? 4 : 3)) return null
+  const channels = parts.slice(0, 3).map((part) => (/^\d{1,3}$/.test(part) ? Number(part) : Number.NaN))
+  if (channels.some((channel) => !Number.isInteger(channel) || channel > 255)) return null
+  // Transparency cannot be represented by a solid `#rrggbb` rule; drop it rather than paint it black.
+  if (match[1] === 'rgba' && !['1', '1.0', '100%'].includes(parts[3])) return null
+  return `#${channels.map((channel) => channel.toString(16).padStart(2, '0')).join('')}`
+}
+
+/** A horizontal rule's length: 1–4096 px (a bare number counts as pixels) or 1–100 %. */
+export function normalizeMailRuleWidth(value: string | null | undefined): string | null {
+  const text = (value ?? '').trim().toLowerCase()
+  const percent = /^(\d+)%$/.exec(text)
+  if (percent) {
+    const number = Number(percent[1])
+    return number >= 1 && number <= 100 ? `${number}%` : null
+  }
+  const pixels = /^(\d+)(?:px)?$/.exec(text)
+  if (!pixels) return null
+  const number = Number(pixels[1])
+  return number >= 1 && number <= 4096 ? `${number}px` : null
+}
+
+/** A horizontal rule's thickness: 1–10 px (a bare number counts as pixels; fractions round to whole pixels). */
+export function normalizeMailRuleHeight(value: string | null | undefined): string | null {
+  const text = (value ?? '').trim().toLowerCase()
+  const pixels = /^(\d+(?:\.\d+)?)(?:px)?$/.exec(text)
+  if (!pixels) return null
+  const number = Math.round(Number(pixels[1]))
+  return number >= 1 && number <= 10 ? `${number}px` : null
+}

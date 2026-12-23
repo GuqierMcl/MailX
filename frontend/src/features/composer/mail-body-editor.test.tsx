@@ -598,9 +598,14 @@ describe('MailBodyEditor', () => {
     await userEvent.click(screen.getByRole('button', { name: '代码块' }))
     expect(onChange).toHaveBeenLastCalledWith('<p>run test</p>')
 
-    // Horizontal rule insertion.
+    // Divider dialog: pick the full-width style, then apply it.
     await userEvent.click(screen.getByRole('button', { name: '分隔线' }))
+    await userEvent.click(await screen.findByRole('radio', { name: '整行分隔线' }))
+    expect(body.querySelector('hr')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: '应用' }))
     expect(body.querySelector('hr')).not.toBeNull()
+    expect(body.querySelector<HTMLHRElement>('hr')?.style.width).toBe('')
+    expect(editor.getHTML()).not.toContain('data-rule-width')
 
     // Tab outside a list never traps keyboard navigation; inside a list it nests and Shift+Tab lifts.
     // On an unindented plain paragraph, Increase indent is enabled (for block indent) while Decrease indent stays disabled.
@@ -735,6 +740,73 @@ describe('MailBodyEditor', () => {
     })
     await userEvent.click(screen.getByRole('button', { name: '清除格式' }))
     expect(editor.getHTML()).toBe('<p>Styled</p>')
+  })
+
+  it('inserts a short light-blue divider, switches its length and changes its colour', async () => {
+    renderEditor('<p>Hello</p>')
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    const editor = (body as HTMLElement & { editor: Editor }).editor
+
+    // Picking a style or colour only changes the draft; nothing is inserted until 应用.
+    act(() => editor.commands.setTextSelection(3))
+    await userEvent.click(screen.getByRole('button', { name: '分隔线' }))
+    const shortChoice = await screen.findByRole('radio', { name: '短分隔线' })
+    expect(shortChoice).toHaveAttribute('aria-checked', 'true')
+    await userEvent.click(shortChoice)
+    // Choosing an option moves focus with the selection, so only the checked item looks selected.
+    fireEvent.click(screen.getByRole('radio', { name: '浅蓝' }))
+    expect(screen.getByRole('radio', { name: '浅蓝' })).toHaveFocus()
+    expect(body.querySelector('hr')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: '应用' }))
+    const rule = body.querySelector('hr')!
+    // The line's own length and colour are applied through the CSSOM, not a style attribute.
+    expect(rule.style.width).toBe('210px')
+    expect(rule.style.borderTopColor).toBe('rgb(181, 196, 223)')
+    expect(rule.style.borderTopWidth).toBe('1px')
+    expect(editor.getHTML()).toContain('<hr data-rule-color="#b5c4df" data-rule-width="210px" data-rule-height="1px">')
+
+    let rulePos = -1
+    editor.state.doc.descendants((node, pos) => { if (node.type.name === 'horizontalRule') rulePos = pos })
+    act(() => { editor.commands.setNodeSelection(rulePos) })
+    await userEvent.click(screen.getByRole('button', { name: '分隔线' }))
+    expect(await screen.findByRole('radio', { name: '短分隔线' })).toHaveAttribute('aria-checked', 'true')
+    await userEvent.click(screen.getByRole('radio', { name: '整行分隔线' }))
+    await userEvent.click(screen.getByRole('button', { name: '应用' }))
+    expect(editor.getHTML()).toContain('data-rule-color="#b5c4df"')
+    expect(editor.getHTML()).not.toContain('data-rule-width')
+    expect(body.querySelector('hr')?.style.width).toBe('')
+
+    // Switching to a preset colour or a custom colour updates the selected rule.
+    await userEvent.click(screen.getByRole('button', { name: '分隔线' }))
+    await userEvent.click(await screen.findByRole('radio', { name: '红色' }))
+    await userEvent.click(screen.getByRole('button', { name: '应用' }))
+    expect(editor.getHTML()).toContain('data-rule-color="#dc2626"')
+    await userEvent.click(screen.getByRole('button', { name: '分隔线' }))
+    fireEvent.change(await screen.findByLabelText('自定义颜色'), { target: { value: '#123456' } })
+    await userEvent.click(screen.getByRole('button', { name: '应用' }))
+    expect(editor.getHTML()).toContain('data-rule-color="#123456"')
+    expect(body.querySelector('hr')?.style.borderTopColor).toBe('rgb(18, 52, 86)')
+  })
+
+  it('selects a divider by clicking it and changes it in place from the dialog', async () => {
+    renderEditor('<p>Before</p><hr data-rule-color="#b5c4df" data-rule-width="210px" data-rule-height="1px"><p>After</p>')
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    const editor = (body as HTMLElement & { editor: Editor }).editor
+
+    fireEvent.mouseDown(body.querySelector('hr')!)
+    expect(editor.isActive('horizontalRule')).toBe(true)
+
+    await userEvent.click(screen.getByRole('button', { name: '分隔线' }))
+    expect(await screen.findByRole('radio', { name: '短分隔线' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('radio', { name: '浅蓝' })).toHaveAttribute('aria-checked', 'true')
+    await userEvent.click(screen.getByRole('radio', { name: '整行分隔线' }))
+    fireEvent.change(screen.getByLabelText('自定义颜色'), { target: { value: '#000000' } })
+    await userEvent.click(screen.getByRole('button', { name: '应用' }))
+
+    // The existing line is updated rather than a second divider being added.
+    expect(body.querySelectorAll('hr')).toHaveLength(1)
+    expect(editor.getHTML()).toContain('data-rule-color="#000000"')
+    expect(editor.getHTML()).not.toContain('data-rule-width')
   })
 
 })

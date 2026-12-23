@@ -93,8 +93,27 @@ const quoteAction: FormatAction = {
 const codeActions: FormatAction[] = [
   { get label() { return t('composer:toolbar.inlineCode') }, shortcut: 'E', icon: CodeIcon, mark: 'code', execute: (editor) => editor.commands.toggleCode() },
   { get label() { return t('composer:toolbar.codeBlock') }, icon: SourceCodeIcon, mark: 'codeBlock', execute: (editor) => editor.commands.toggleCodeBlock() },
-  { get label() { return t('composer:toolbar.horizontalRule') }, icon: MinusSignIcon, execute: (editor) => editor.commands.setHorizontalRule() },
 ]
+
+/** Length choices in the divider menu: a full-width rule or the short signature line. */
+const dividerLengths = [
+  { name: 'full', get label() { return t('composer:toolbar.dividerFull') }, width: null as string | null, height: null as string | null },
+  { name: 'short', get label() { return t('composer:toolbar.dividerShort') }, width: '210px' as string | null, height: '1px' as string | null },
+] as const
+
+/** Colour swatches for dividers: the signature light blue plus the shared text-colour palette. */
+const dividerColors = [
+  { name: 'default', hex: null as string | null, get label() { return t('composer:toolbar.dividerDefaultColor') } },
+  { name: 'lightBlue', hex: '#b5c4df', get label() { return t('composer:color.lightBlue') } },
+  { name: 'gray', hex: '#6b7280', get label() { return t('composer:color.gray') } },
+  { name: 'red', hex: '#dc2626', get label() { return t('composer:color.red') } },
+  { name: 'orange', hex: '#ea580c', get label() { return t('composer:color.orange') } },
+  { name: 'yellow', hex: '#ca8a04', get label() { return t('composer:color.yellow') } },
+  { name: 'green', hex: '#16a34a', get label() { return t('composer:color.green') } },
+  { name: 'blue', hex: '#2563eb', get label() { return t('composer:color.blue') } },
+  { name: 'purple', hex: '#9333ea', get label() { return t('composer:color.purple') } },
+  { name: 'pink', hex: '#db2777', get label() { return t('composer:color.pink') } },
+] as const
 
 const clearAction: FormatAction = {
   get label() { return t('composer:toolbar.clearFormatting') },
@@ -170,6 +189,13 @@ export function MailFormatToolbar({
   const [moreOpen, setMoreOpen] = useState(false)
   const [formatPopup, setFormatPopup] = useState<FormatPopup | null>(null)
   const [tablePopup, setTablePopup] = useState<TablePopup | null>(null)
+  const [rulePopup, setRulePopup] = useState(false)
+  const [ruleWidth, setRuleWidth] = useState<string | null>('210px')
+  const [ruleHeight, setRuleHeight] = useState<string | null>('1px')
+  const [ruleAlign, setRuleAlign] = useState<'center' | 'right' | null>(null)
+  const [ruleColor, setRuleColor] = useState<string | null>('#b5c4df')
+  const ruleLengthLabelId = useId()
+  const ruleColorLabelId = useId()
   const [fontSearch, setFontSearch] = useState('')
   const [loadedFonts, setLoadedFonts] = useState<{ client: MailxClient; fonts: SystemFont[] } | null>(null)
   const toolbarEl = useRef<HTMLDivElement>(null)
@@ -191,6 +217,7 @@ export function MailFormatToolbar({
     setMoreOpen(false)
     setFormatPopup(null)
     setTablePopup(null)
+    setRulePopup(false)
   }
 
   const state = useEditorState({
@@ -256,6 +283,7 @@ export function MailFormatToolbar({
       setMoreOpen(false)
       setFormatPopup(null)
       setTablePopup(null)
+      setRulePopup(false)
     }
   }
 
@@ -268,6 +296,7 @@ export function MailFormatToolbar({
     setMoreOpen(false)
     setFormatPopup(null)
     setTablePopup(null)
+    setRulePopup(false)
     setLinkPopup({ from, to, href: String(editor.getAttributes('link').href ?? '') })
   }
 
@@ -278,7 +307,72 @@ export function MailFormatToolbar({
     setLinkPopup(null)
     setMoreOpen(false)
     setFormatPopup(null)
+    setRulePopup(false)
     setTablePopup(tablePopup !== null ? null : { from, to, mode })
+  }
+
+  function openRule() {
+    if (!editor || !editor.isEditable) return
+    setLinkPopup(null)
+    setMoreOpen(false)
+    setFormatPopup(null)
+    setTablePopup(null)
+    if (!rulePopup) {
+      if (editor.isActive('horizontalRule')) {
+        const attrs = editor.getAttributes('horizontalRule')
+        setRuleWidth(attrs.width ?? null)
+        setRuleHeight(attrs.height ?? null)
+        setRuleAlign(attrs.align ?? null)
+        setRuleColor(attrs.color ?? null)
+      } else {
+        // Opening without a selected rule always starts from the default short divider,
+        // so a pasted rule's custom size or alignment never leaks into the next insert.
+        setRuleWidth('210px')
+        setRuleHeight('1px')
+        setRuleAlign(null)
+        setRuleColor('#b5c4df')
+      }
+    }
+    setRulePopup(!rulePopup)
+  }
+
+  function applyRule() {
+    if (!editor?.isEditable) return
+    const attrs = { width: ruleWidth, height: ruleHeight, color: ruleColor, align: ruleAlign }
+    if (editor.isActive('horizontalRule')) editor.chain().focus().updateAttributes('horizontalRule', attrs).run()
+    else editor.chain().focus().insertMailDivider(attrs).run()
+    closePopup()
+  }
+
+  /** Arrow keys move inside the focused radio group and follow the selection, so focus matches the choice. */
+  function ruleDialogKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.target instanceof HTMLElement && event.target.tagName === 'INPUT') {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        event.nativeEvent.stopPropagation()
+        closePopup()
+      }
+      return
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      const current = document.activeElement
+      const group = current instanceof HTMLElement ? current.closest<HTMLElement>('[role="radiogroup"]') : null
+      if (group) {
+        const buttons = popupButtons(group)
+        const index = buttons.findIndex((button) => button === current)
+        if (index >= 0) {
+          const step = event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 1
+          const next = buttons[(index + step + buttons.length) % buttons.length]
+          event.preventDefault()
+          event.stopPropagation()
+          next.focus()
+          next.click()
+        }
+        return
+      }
+    }
+    menuKeyDown(event)
   }
 
   useImperativeHandle(toolbarRef, () => ({
@@ -286,7 +380,7 @@ export function MailFormatToolbar({
     hasPopup: () => Boolean(popup.current),
   }))
 
-  const hasPopup = !readOnly && (linkPopup !== null || formatPopup !== null || tablePopup !== null || moreOpen)
+  const hasPopup = !readOnly && (linkPopup !== null || formatPopup !== null || tablePopup !== null || rulePopup || moreOpen)
   useLayoutEffect(() => {
     if (!hasPopup) return
     const outside = (event: PointerEvent) => {
@@ -299,6 +393,7 @@ export function MailFormatToolbar({
         setMoreOpen(false)
         setFormatPopup(null)
         setTablePopup(null)
+        setRulePopup(false)
       }
     }
     document.addEventListener('pointerdown', outside)
@@ -308,13 +403,13 @@ export function MailFormatToolbar({
   useEffect(() => {
     if (linkPopup && !readOnly) linkInput.current?.focus()
     else if (!readOnly && formatPopup?.kind === 'font') fontSearchInput.current?.focus()
-    else if (!readOnly && popup.current && (moreOpen || formatPopup || tablePopup)) {
+    else if (!readOnly && popup.current && (moreOpen || formatPopup || tablePopup || rulePopup)) {
       const buttons = popupButtons(popup.current)
       ;(buttons.find((button) => button.getAttribute('aria-checked') === 'true')
         ?? buttons.find((button) => button.getAttribute('role') === 'gridcell' && button.getAttribute('tabindex') === '0')
         ?? buttons[0])?.focus()
     }
-  }, [linkPopup, moreOpen, formatPopup, tablePopup, readOnly])
+  }, [linkPopup, moreOpen, formatPopup, tablePopup, rulePopup, readOnly])
 
   function closePopup() {
     dismissPopups()
@@ -329,6 +424,7 @@ export function MailFormatToolbar({
     setLinkPopup(null)
     setMoreOpen(false)
     setTablePopup(null)
+    setRulePopup(false)
     setFormatPopup(formatPopup?.kind === kind ? null : { kind, from, to })
   }
 
@@ -753,6 +849,19 @@ export function MailFormatToolbar({
               <HugeiconsIcon icon={Table01Icon} strokeWidth={1.8} aria-hidden="true" />
             </IconButton>
           )}
+          <IconButton
+            label={t('composer:toolbar.horizontalRule')}
+            tip={t('composer:toolbar.horizontalRule')}
+            size="icon-sm"
+            disabled={readOnly || !editor}
+            aria-haspopup="menu"
+            aria-expanded={rulePopup}
+            className="mail-format-button"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={openRule}
+          >
+            <HugeiconsIcon icon={MinusSignIcon} strokeWidth={1.8} aria-hidden="true" />
+          </IconButton>
           {extraInsertTools && (
             <div className="mail-format-group" onPointerDownCapture={dismissPopups}>
               {extraInsertTools}
@@ -771,7 +880,7 @@ export function MailFormatToolbar({
         <div className="mail-format-group mail-format-secondary">{historyButtons()}</div>
         <div className="mail-format-more">
           <IconButton label={t('composer:toolbar.more')} size="icon-sm" disabled={readOnly || !editor} aria-haspopup="menu" aria-expanded={moreOpen}
-            onMouseDown={(event) => event.preventDefault()} onClick={() => { setLinkPopup(null); setFormatPopup(null); setTablePopup(null); setMoreOpen(!moreOpen) }}>
+            onMouseDown={(event) => event.preventDefault()} onClick={() => { setLinkPopup(null); setFormatPopup(null); setTablePopup(null); setRulePopup(false); setMoreOpen(!moreOpen) }}>
             <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={1.8} aria-hidden="true" />
           </IconButton>
         </div>
@@ -834,6 +943,55 @@ export function MailFormatToolbar({
           ) : (
             <TableToolbarMenu editor={editor} onClose={closePopup} />
           )}
+        </div>
+      )}
+      {!readOnly && rulePopup && (
+        <div ref={popup} role="dialog" aria-label={t('composer:toolbar.horizontalRule')}
+          className="mail-editor-popup mail-choice-popup mail-rule-menu"
+          onKeyDownCapture={ruleDialogKeyDown}>
+          <div className="mail-rule-group-label" id={ruleLengthLabelId}>{t('composer:toolbar.dividerLength')}</div>
+          <div role="radiogroup" aria-labelledby={ruleLengthLabelId}>
+            {dividerLengths.map((length) => {
+              const checked = length.width === null ? ruleWidth === null : ruleWidth === length.width
+              return (
+                <IconButton key={length.name} label={length.label} tip={length.label} role="radio" aria-checked={checked}
+                  className="mail-choice-button" size="sm" onMouseDown={(event) => event.preventDefault()}
+                  onClick={(event) => {
+                    event.currentTarget.focus()
+                    setRuleWidth(length.width)
+                    setRuleHeight(length.height)
+                    setRuleAlign(null)
+                  }}>
+                  <span>{length.label}</span>
+                  {checked && <HugeiconsIcon icon={Tick02Icon} strokeWidth={1.8} aria-hidden="true" />}
+                </IconButton>
+              )
+            })}
+          </div>
+          <div className="mail-rule-group-label" id={ruleColorLabelId}>{t('composer:toolbar.dividerColor')}</div>
+          <div className="mail-palette-menu mail-rule-colors" role="radiogroup" aria-labelledby={ruleColorLabelId}>
+            {dividerColors.map((choice) => {
+              const checked = ruleColor === choice.hex
+              return (
+                <IconButton key={choice.name} label={choice.label} tip={choice.label} role="radio" aria-checked={checked}
+                  className="mail-choice-button mail-rule-swatch" size="sm"
+                  onMouseDown={(event) => event.preventDefault()} onClick={(event) => { event.currentTarget.focus(); setRuleColor(choice.hex) }}>
+                  <span aria-hidden="true" className="mail-color-swatch" style={{ background: choice.hex ?? 'var(--border)' }} />
+                  <span className="min-w-0 truncate">{choice.label}</span>
+                </IconButton>
+              )
+            })}
+          </div>
+          <label className="mail-rule-custom">
+            <span>{t('composer:toolbar.dividerCustomColor')}</span>
+            <input type="color" aria-label={t('composer:toolbar.dividerCustomColor')}
+              value={ruleColor ?? '#b5c4df'}
+              onChange={(event) => setRuleColor(event.target.value)} />
+          </label>
+          <div className="mail-rule-actions">
+            <Button type="button" variant="ghost" size="sm" onClick={closePopup}>{t('composer:action.cancel')}</Button>
+            <Button type="button" size="sm" onClick={applyRule}>{t('composer:action.apply')}</Button>
+          </div>
         </div>
       )}
       {!readOnly && formatPopup && formatPopup.kind === 'font' && (
