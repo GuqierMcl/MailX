@@ -288,12 +288,15 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           ['appearance', 'security', 'layout', 'notifications', 'compose'].every((key) =>
             typeof value.settings[key as keyof typeof value.settings] === 'object')) {
         // Like the core, fields a stored copy lacks (saved by an older preview) take their defaults.
-        settings = { ...value, settings: { ...value.settings, network: value.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(value.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(value.settings.mail?.offlineWindow as never) ? value.settings.mail!.offlineWindow : ((value.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', detectActionItems: value.settings.mail?.detectActionItems !== false, quickReplyBar: value.settings.mail?.quickReplyBar !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: value.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: value.settings.mail?.inboxView === 'simple' || value.settings.mail?.inboxView === 'focused' ? value.settings.mail.inboxView : ((value.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: value.settings.mail?.unreadCountsMainListOnly === true }, notifications: { ...DEFAULT_NOTIFICATIONS, ...value.settings.notifications, scope: value.settings.notifications?.scope ?? (value.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, translation: value.settings.translation ?? settings.settings.translation,
+        settings = { ...value, settings: { ...value.settings, network: value.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(value.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(value.settings.mail?.offlineWindow as never) ? value.settings.mail!.offlineWindow : ((value.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', detectActionItems: value.settings.mail?.detectActionItems !== false, quickReplyBar: value.settings.mail?.quickReplyBar !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: value.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: value.settings.mail?.inboxView === 'simple' || value.settings.mail?.inboxView === 'focused' ? value.settings.mail.inboxView : ((value.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: value.settings.mail?.unreadCountsMainListOnly === true, subjectChangeThreading: value.settings.mail?.subjectChangeThreading === 'split' ? 'split' : 'keep' }, notifications: { ...DEFAULT_NOTIFICATIONS, ...value.settings.notifications, scope: value.settings.notifications?.scope ?? (value.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, translation: value.settings.translation ?? settings.settings.translation,
           assistant: { ...settings.settings.assistant, ...value.settings.assistant },
           appearance: {
             ...DEFAULT_APPEARANCE,
             ...value.settings.appearance,
             appIcon: value.settings.appearance.appIcon === 'light' ? 'light' : 'dark',
+            conversationMode: value.settings.appearance.conversationMode === 'listAndReader' || value.settings.appearance.conversationMode === 'off'
+              ? value.settings.appearance.conversationMode
+              : 'readerOnly',
             sidebarMotion: value.settings.appearance.sidebarMotion === 'selection' || value.settings.appearance.sidebarMotion === 'off'
               ? value.settings.appearance.sidebarMotion
               : 'full',
@@ -944,9 +947,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     })
     return replyDraft
   }
-  function newDraft(draft: Omit<Draft, 'id' | 'createdAt' | 'updatedAt' | 'revision' | 'attachments' | 'templateId' | 'untouchedFingerprint' | 'senderAddress'> & Partial<Pick<Draft, 'templateId' | 'untouchedFingerprint' | 'senderAddress'>>, signature?: Signature | null) {
+  function newDraft(draft: Omit<Draft, 'id' | 'createdAt' | 'updatedAt' | 'revision' | 'attachments' | 'templateId' | 'untouchedFingerprint' | 'senderAddress' | 'sourceSubject' | 'threadDetached'> & Partial<Pick<Draft, 'templateId' | 'untouchedFingerprint' | 'senderAddress' | 'sourceSubject' | 'threadDetached'>>, signature?: Signature | null) {
     const now = new Date().toISOString()
-    const created: Draft = { templateId: null, untouchedFingerprint: null, senderAddress: null, ...draft, id: crypto.randomUUID(), createdAt: now, updatedAt: now, revision: 1, attachments: [] }
+    const created: Draft = { templateId: null, untouchedFingerprint: null, senderAddress: null, threadDetached: false, ...draft, id: crypto.randomUUID(), createdAt: now, updatedAt: now, revision: 1, attachments: [] }
     if (signature?.images.length) {
       const html = document.createElement('template')
       html.innerHTML = created.bodyHtml
@@ -4236,6 +4239,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         : (signature ? replaceSignatureBlock(intro, signature) : intro) + quoted)
       const draft = newDraft({
         accountId: email.summary.accountId, senderAddress, kind: request.kind, origin: 'user', sourceEmailId: email.summary.id,
+        ...(reply ? { sourceSubject: email.summary.subject } : {}),
+        threadDetached: false,
         to: merged.to, cc: merged.cc, bcc: merged.bcc, templateRecipients: merged.templateRecipients,
         subject, ...body, inReplyTo: null, references: null,
         templateId: template?.id ?? null,
@@ -4259,8 +4264,11 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (request.accountId && !accounts.some((account) => account.id === request.accountId)) throw notFound()
       if (lockedDrafts.has(draft.id)) throw new MailxClientError({ code: 'draftLocked', message: '草稿已进入发送队列，不能修改。', field: null })
       if (draft.revision !== request.expectedRevision) throw new MailxClientError({ code: 'conflict', message: '草稿已被修改，请重新加载后重试。', field: null })
-      const { id: _id, expectedRevision: _revision, accountId, senderAddress: requested, ...content } = request
+      const { id: _id, expectedRevision: _revision, accountId, senderAddress: requested, detachThread, ...content } = request
       void _id; void _revision
+      const nextThreadDetached = detachThread !== undefined
+        ? Boolean(detachThread) && (draft.kind === 'reply' || draft.kind === 'replyAll')
+        : Boolean(draft.threadDetached)
       const nextAccount = accountId ?? draft.accountId
       // `null` is the primary address; omitted keeps it, or takes the new account's default.
       const senderAddress = requested === null
@@ -4274,7 +4282,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const activeRecipCount = prunedRecipients ? prunedRecipients.to.length + prunedRecipients.cc.length + prunedRecipients.bcc.length : 0
       const untouchedBefore = draftIsUntouched(request.subject, request.bodyHtml, draft.untouchedFingerprint, templateFiles(draft), activeRecipCount)
       const bodyHtml = mockFillVariables(request.bodyHtml, variableValues(nextAccount, senderAddress, request.to, draft.sourceEmailId))
-      Object.assign(draft, content, mockDraftBody(bodyHtml), { accountId: nextAccount, senderAddress, templateRecipients: prunedRecipients, revision: draft.revision + 1, updatedAt: new Date().toISOString() })
+      Object.assign(draft, content, mockDraftBody(bodyHtml), { accountId: nextAccount, senderAddress, templateRecipients: prunedRecipients, threadDetached: nextThreadDetached, revision: draft.revision + 1, updatedAt: new Date().toISOString() })
       if (untouchedBefore && bodyHtml !== request.bodyHtml) draft.untouchedFingerprint = untouchedFingerprint(draft.subject, draft.bodyHtml, templateFiles(draft), activeRecipCount)
       announceDraft({ draftId: draft.id, accountId: draft.accountId, change: 'updated' })
       return clone(draft)
@@ -5141,7 +5149,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           const next = JSON.parse(event.newValue) as typeof settings
           if (typeof next.revision === 'number' && next.revision > settings.revision &&
               (next.effectiveLocale === 'en' || next.effectiveLocale === 'zh-CN') && next.settings?.general) {
-            settings = { ...next, settings: { ...next.settings, network: next.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(next.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(next.settings.mail?.offlineWindow as never) ? next.settings.mail!.offlineWindow : ((next.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', detectActionItems: next.settings.mail?.detectActionItems !== false, quickReplyBar: next.settings.mail?.quickReplyBar !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: next.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: next.settings.mail?.inboxView === 'simple' || next.settings.mail?.inboxView === 'focused' ? next.settings.mail.inboxView : ((next.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: next.settings.mail?.unreadCountsMainListOnly === true }, notifications: { ...DEFAULT_NOTIFICATIONS, ...next.settings.notifications, scope: next.settings.notifications?.scope ?? (next.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, now: { ...DEFAULT_NOW, ...next.settings.now }, layout: { ...DEFAULT_LAYOUT, ...next.settings.layout, sidebar: normalizeSidebarSettings(next.settings.layout?.sidebar) } } }
+            settings = { ...next, settings: { ...next.settings, network: next.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(next.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(next.settings.mail?.offlineWindow as never) ? next.settings.mail!.offlineWindow : ((next.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', detectActionItems: next.settings.mail?.detectActionItems !== false, quickReplyBar: next.settings.mail?.quickReplyBar !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: next.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: next.settings.mail?.inboxView === 'simple' || next.settings.mail?.inboxView === 'focused' ? next.settings.mail.inboxView : ((next.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: next.settings.mail?.unreadCountsMainListOnly === true, subjectChangeThreading: next.settings.mail?.subjectChangeThreading === 'split' ? 'split' : 'keep' }, notifications: { ...DEFAULT_NOTIFICATIONS, ...next.settings.notifications, scope: next.settings.notifications?.scope ?? (next.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, now: { ...DEFAULT_NOW, ...next.settings.now }, layout: { ...DEFAULT_LAYOUT, ...next.settings.layout, sidebar: normalizeSidebarSettings(next.settings.layout?.sidebar) } } }
             listener({ revision: settings.revision })
           }
         } catch { /* Ignore an invalid preview cache. */ }
@@ -5176,8 +5184,14 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (appearance.appIcon !== 'dark' && appearance.appIcon !== 'light') {
         throw new MailxClientError({ code: 'validation', field: 'appearance.appIcon', message: '配置参数无效。' })
       }
+      if (appearance.conversationMode !== 'readerOnly' && appearance.conversationMode !== 'listAndReader' && appearance.conversationMode !== 'off') {
+        throw new MailxClientError({ code: 'validation', field: 'appearance.conversationMode', message: '配置参数无效。' })
+      }
       if (appearance.sidebarMotion !== 'full' && appearance.sidebarMotion !== 'selection' && appearance.sidebarMotion !== 'off') {
         throw new MailxClientError({ code: 'validation', field: 'appearance.sidebarMotion', message: '配置参数无效。' })
+      }
+      if (next.mail && next.mail.subjectChangeThreading !== undefined && next.mail.subjectChangeThreading !== 'keep' && next.mail.subjectChangeThreading !== 'split') {
+        throw new MailxClientError({ code: 'validation', field: 'mail.subjectChangeThreading', message: '配置参数无效。' })
       }
       if (!Number.isInteger(appearance.interfaceFontSize) || appearance.interfaceFontSize < INTERFACE_FONT_SIZE_MIN || appearance.interfaceFontSize > INTERFACE_FONT_SIZE_MAX) {
         throw new MailxClientError({ code: 'validation', field: 'appearance.interfaceFontSize', message: '配置参数无效。' })

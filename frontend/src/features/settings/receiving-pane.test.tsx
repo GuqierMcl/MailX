@@ -179,4 +179,33 @@ describe('receiving settings', () => {
     const viewGroup = await screen.findByRole('radiogroup', { name: '默认收件箱视图' })
     expect(within(viewGroup).getByRole('radio', { name: /聚焦列表/ })).toBeChecked()
   })
+
+  it('persists conversationMode and subjectChangeThreading and disables sub-options when conversation view is off', async () => {
+    const { client } = show()
+    const modeGroup = await screen.findByRole('radiogroup', { name: '对话视图' })
+    const subjectGroup = screen.getByRole('radiogroup', { name: '修改主题时' })
+    const orderGroup = screen.getByRole('radiogroup', { name: '对话内的邮件顺序' })
+    const expandGroup = screen.getByRole('radiogroup', { name: '默认展开邮件' })
+
+    await waitFor(() => expect(within(modeGroup).getByRole('radio', { name: '仅阅读区' })).toBeChecked())
+    expect(within(subjectGroup).getByRole('radio', { name: '保持同一对话' })).toBeChecked()
+
+    await userEvent.click(within(modeGroup).getByRole('radio', { name: '列表和阅读区' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      appearance: { ...DEFAULT_APPEARANCE, conversationMode: 'listAndReader' },
+    }))
+
+    await userEvent.click(within(subjectGroup).getByRole('radio', { name: '拆分为新对话' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      mail: { ...DEFAULT_MAIL_SETTINGS, subjectChangeThreading: 'split' },
+    }))
+
+    await userEvent.click(within(modeGroup).getByRole('radio', { name: '关闭' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      appearance: { ...DEFAULT_APPEARANCE, conversationMode: 'off' },
+    }))
+    expect(within(subjectGroup).getByRole('radio', { name: '拆分为新对话' })).toHaveAttribute('aria-disabled', 'true')
+    expect(within(orderGroup).getByRole('radio', { name: '最新在下' })).toHaveAttribute('aria-disabled', 'true')
+    expect(within(expandGroup).getByRole('radio', { name: '全部邮件' })).toHaveAttribute('aria-disabled', 'true')
+  })
 })

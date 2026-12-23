@@ -122,6 +122,10 @@ export type EmailMenuAction = {
 export function emailMenuActions(email: EmailSummary, available: EmailMenuCallbacks): EmailMenuAction[][] {
   const { onOpen, onRespond, onFlag, onArchive, onDelete, onMove, canMove, onMoveToInbox, canMoveToInbox, onSaveToLocal, canSaveToLocal, onExportLocal, canExportLocal, onRemoveLocal, canArchive, onViewContact, onAggregate, onRenameAggregation, isAggregated, onSetPriority, isPriority, onCreateRule, onBlockSender, onUnblockSender, isBlocked, isOwnSender, viewingContact } = available
   const localOnly = email.localOnly
+  const hasServerMember = email.threadGroup && email.threadGroup.members.length > 0
+    ? email.threadGroup.members.some((member) => !member.localOnly)
+    : !localOnly
+  const rowLocalOnly = !hasServerMember
   const open: EmailMenuAction[] = onOpen ? [{ kind: 'open', label: 'mail:openMessage', icon: ViewIcon, run: () => onOpen(email) }] : []
   const respond: EmailMenuAction[] = onRespond
     ? ([
@@ -179,7 +183,7 @@ export function emailMenuActions(email: EmailSummary, available: EmailMenuCallba
   } else if (hasContact && !senderBlocked && !isOwnSender?.(email) && onBlockSender) {
     contact.push({ kind: 'blockSender', label: 'mail:blockSender', icon: UnavailableIcon, destructive: true, run: () => onBlockSender(email) })
   }
-  const flags: EmailMenuAction[] = onFlag && !localOnly
+  const flags: EmailMenuAction[] = onFlag && hasServerMember
     ? [
         email.isRead
           ? { kind: 'unread', label: 'mail:markUnread', icon: Mail01Icon, run: () => onFlag(email, 'read', false) }
@@ -189,15 +193,15 @@ export function emailMenuActions(email: EmailSummary, available: EmailMenuCallba
           : { kind: 'star', label: 'mail:star', icon: StarIcon, run: () => onFlag(email, 'starred', true) },
       ]
     : []
-  const archive: EmailMenuAction[] = onArchive && !localOnly && canArchive?.(email)
+  const archive: EmailMenuAction[] = onArchive && hasServerMember && canArchive?.(email)
     ? [email.archived
         ? { kind: 'unarchive', label: 'mail:unarchive', icon: Unarchive03Icon, run: () => onArchive(email, false) }
         : { kind: 'archive', label: 'mail:archive', icon: Archive03Icon, run: () => onArchive(email, true) }]
     : []
-  if (onMoveToInbox && !localOnly && canMoveToInbox?.(email)) {
+  if (onMoveToInbox && hasServerMember && canMoveToInbox?.(email)) {
     archive.push({ kind: 'moveToInbox', label: 'mail:moveToInbox', icon: InboxIcon, run: () => onMoveToInbox(email) })
   }
-  if (onMove && !localOnly && canMove?.(email)) {
+  if (onMove && hasServerMember && canMove?.(email)) {
     archive.push({ kind: 'move', label: 'mail:moveTo', icon: FolderExportIcon, run: () => onMove(email) })
   }
   if (onSaveToLocal && (canSaveToLocal?.(email) ?? true)) {
@@ -206,7 +210,7 @@ export function emailMenuActions(email: EmailSummary, available: EmailMenuCallba
   if (onExportLocal && canExportLocal?.(email)) {
     archive.push({ kind: 'exportLocal', label: 'mail:exportEml', icon: FileExportIcon, run: () => onExportLocal(email) })
   }
-  const remove: EmailMenuAction[] = localOnly
+  const remove: EmailMenuAction[] = rowLocalOnly
     ? onRemoveLocal ? [{ kind: 'removeLocal', label: 'mail:removeLocalCopy', icon: Delete02Icon, destructive: true, run: () => onRemoveLocal(email) }] : []
     : onDelete ? [{ kind: 'delete', label: 'mail:delete', icon: Delete02Icon, destructive: true, run: () => onDelete(email) }] : []
   return [open, respond, contact, flags, archive, remove].filter((group) => group.length > 0)

@@ -226,6 +226,77 @@ pub enum WeekStartsOn {
     Saturday,
 }
 
+/// Where conversation grouping applies across the mail list and reading pane.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ConversationMode {
+    /// Mail list shows individual messages; reader opens conversations by default.
+    #[default]
+    ReaderOnly,
+    /// Both the mail list and the reading pane collapse messages into conversations.
+    ListAndReader,
+    /// Conversations disabled: mail list is flat and reader defaults to single-message view.
+    Off,
+    /// Retained until field validation or recovery runs.
+    #[doc(hidden)]
+    #[ts(skip)]
+    #[serde(skip_serializing)]
+    Invalid,
+}
+
+impl<'de> Deserialize<'de> for ConversationMode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(value) if value == "readerOnly" => Self::ReaderOnly,
+            serde_json::Value::String(value) if value == "listAndReader" => Self::ListAndReader,
+            serde_json::Value::String(value) if value == "off" => Self::Off,
+            _ => Self::Invalid,
+        })
+    }
+}
+
+/// How conversation threading treats a reply whose normalized base subject changed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SubjectChangeThreading {
+    /// Keep replies in the same conversation via References / In-Reply-To even when subject changes.
+    #[default]
+    Keep,
+    /// Split a reply into a new conversation when its normalized base subject differs.
+    Split,
+    /// Retained until field validation or recovery runs.
+    #[doc(hidden)]
+    #[ts(skip)]
+    #[serde(skip_serializing)]
+    Invalid,
+}
+
+impl SubjectChangeThreading {
+    pub(crate) fn as_db_str(self) -> &'static str {
+        match self {
+            Self::Split => "split",
+            Self::Keep | Self::Invalid => "keep",
+        }
+    }
+
+    pub(crate) fn from_db_str(value: &str) -> Self {
+        match value {
+            "split" => Self::Split,
+            _ => Self::Keep,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SubjectChangeThreading {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(value) if value == "keep" => Self::Keep,
+            serde_json::Value::String(value) if value == "split" => Self::Split,
+            _ => Self::Invalid,
+        })
+    }
+}
+
 /// Which end of a conversation the newest message sits at.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -305,6 +376,10 @@ pub struct AppearanceSettings {
     pub show_offline_marker: bool,
     pub preview_lines: PreviewLines,
     pub mailbox_label: MailboxLabel,
+    /// Where conversation grouping applies across the list and reading pane.
+    #[serde(default)]
+    #[ts(as = "Option<ConversationMode>", optional)]
+    pub conversation_mode: ConversationMode,
     /// Which end of a conversation shows the newest message.
     pub thread_order: ThreadOrder,
     /// Which messages open expanded by default when entering a conversation.
@@ -333,6 +408,7 @@ impl Default for AppearanceSettings {
             show_offline_marker: true,
             preview_lines: PreviewLines::default(),
             mailbox_label: MailboxLabel::default(),
+            conversation_mode: ConversationMode::default(),
             thread_order: ThreadOrder::default(),
             thread_expand: ThreadExpand::default(),
             group_by_date: true,
@@ -1892,6 +1968,10 @@ pub struct MailSettings {
     #[serde(default)]
     #[ts(as = "Option<InboxView>", optional)]
     pub inbox_view: InboxView,
+    /// How conversation threading handles replies whose normalized base subject changed.
+    #[serde(default)]
+    #[ts(as = "Option<SubjectChangeThreading>", optional)]
+    pub subject_change_threading: SubjectChangeThreading,
     /// Exclude folded non-main-list categories from Inbox folder unread counts and badge.
     #[ts(as = "Option<bool>", optional)]
     pub unread_counts_main_list_only: bool,
@@ -1911,6 +1991,7 @@ impl Default for MailSettings {
             auto_mark_as_read: true,
             mark_read_on_archive_or_delete: false,
             inbox_view: InboxView::default(),
+            subject_change_threading: SubjectChangeThreading::default(),
             unread_counts_main_list_only: false,
         }
     }
@@ -2063,6 +2144,9 @@ impl AppSettings {
         if self.mail.offline_window == OfflineWindow::Invalid {
             return Err(AppError::validation("mail.offlineWindow"));
         }
+        if self.mail.subject_change_threading == SubjectChangeThreading::Invalid {
+            return Err(AppError::validation("mail.subjectChangeThreading"));
+        }
         let appearance = self.appearance;
         if !(INTERFACE_FONT_SIZE_MIN..=INTERFACE_FONT_SIZE_MAX)
             .contains(&appearance.interface_font_size)
@@ -2077,6 +2161,9 @@ impl AppSettings {
         }
         if appearance.app_icon == AppIcon::Invalid {
             return Err(AppError::validation("appearance.appIcon"));
+        }
+        if appearance.conversation_mode == ConversationMode::Invalid {
+            return Err(AppError::validation("appearance.conversationMode"));
         }
         if appearance.thread_order == ThreadOrder::Invalid {
             return Err(AppError::validation("appearance.threadOrder"));
@@ -2217,6 +2304,10 @@ impl AppSettings {
                     OfflineWindow::Invalid => OfflineWindow::Off,
                     window => window,
                 },
+                subject_change_threading: match self.mail.subject_change_threading {
+                    SubjectChangeThreading::Invalid => SubjectChangeThreading::default(),
+                    policy => policy,
+                },
                 ..self.mail
             },
             general: if valid_language(&self.general.language) {
@@ -2286,6 +2377,10 @@ impl AppSettings {
                 app_icon: match appearance.app_icon {
                     AppIcon::Invalid => AppIcon::default(),
                     icon => icon,
+                },
+                conversation_mode: match appearance.conversation_mode {
+                    ConversationMode::Invalid => ConversationMode::default(),
+                    mode => mode,
                 },
                 thread_order: match appearance.thread_order {
                     ThreadOrder::Invalid => ThreadOrder::default(),
@@ -2994,6 +3089,14 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
             {
                 appearance.remove("weekStartsOn");
             }
+            if appearance.get("conversationMode").is_some_and(|value| {
+                matches!(
+                    serde_json::from_value::<ConversationMode>(value.clone()),
+                    Ok(ConversationMode::Invalid) | Err(_)
+                )
+            }) {
+                appearance.remove("conversationMode");
+            }
         }
         if let Some(mail) = settings.get_mut("mail") {
             if let Some(mail) = mail.as_object_mut() {
@@ -3053,6 +3156,14 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                     )
                 }) {
                     mail.remove("syncWindow");
+                }
+                if mail.get("subjectChangeThreading").is_some_and(|value| {
+                    matches!(
+                        serde_json::from_value::<SubjectChangeThreading>(value.clone()),
+                        Ok(SubjectChangeThreading::Invalid) | Err(_)
+                    )
+                }) {
+                    mail.remove("subjectChangeThreading");
                 }
             } else {
                 settings.remove("mail");

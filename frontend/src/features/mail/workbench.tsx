@@ -319,7 +319,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const threadSessionSeq = useRef(0)
   const [threadSession, setThreadSession] = useState<{ sessionId: number; anchorId: string; entryId: string; preferEntry?: boolean } | null>(null)
   const anchorId = threadSession?.anchorId ?? null
-  const [threadMode, setThreadMode] = useState<ThreadMode>('thread')
+  const [threadModeOverride, setThreadModeOverride] = useState<{ sessionId: number; mode: ThreadMode } | null>(null)
   const savedThreadStates = useRef(new Map<number, SavedThreadUiState>())
   // Tracks message IDs already confirmed missing in this session so background
   // deletion of multiple messages in a thread can never bounce focus A <-> B.
@@ -397,6 +397,14 @@ export function Workbench({ client }: { client: MailxClient }) {
   const showOfflineMarker = settingsQuery.data?.settings.appearance.showOfflineMarker ?? true
   const previewLines = settingsQuery.data?.settings.appearance.previewLines ?? 'one'
   const mailboxLabel = settingsQuery.data?.settings.appearance.mailboxLabel ?? 'name'
+  const conversationMode = settingsQuery.data?.settings.appearance.conversationMode ?? 'readerOnly'
+  const defaultThreadMode: ThreadMode = conversationMode === 'off' ? 'single' : 'thread'
+  const threadMode: ThreadMode = threadModeOverride && threadSession && threadModeOverride.sessionId === threadSession.sessionId
+    ? threadModeOverride.mode
+    : defaultThreadMode
+  const setThreadMode = useCallback((mode: ThreadMode) => {
+    if (threadSession) setThreadModeOverride({ sessionId: threadSession.sessionId, mode })
+  }, [threadSession])
   const [cachedThreadExpand] = useState(() => cachedAppearance().threadExpand)
   const [cachedSidebarMotion] = useState(() => cachedAppearance().sidebarMotion)
   const threadOrder = settingsQuery.data?.settings.appearance.threadOrder ?? 'oldestFirst'
@@ -598,6 +606,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const refetchSentLists = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.emailDetails() })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
     void queryClient.invalidateQueries({ queryKey: tagKeys.all })
   }, [queryClient])
   useComposeEvents(client, selectOutboxItem, {
@@ -857,6 +866,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     const unique = [...new Set(addresses.map((item) => item.trim().toLowerCase()).filter(Boolean))]
     return unique.slice(0, 32)
   }, [contactView, contactsQuery.data])
+  const groupConversations = conversationMode === 'listAndReader'
   const underlyingListQuery = useMemo(() => contactView && !contactView.subject ? (
     contactView.senderName
       ? emailQuery({
@@ -911,6 +921,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     receivedAfter,
     receivedBefore,
     groupSenders: false,
+    groupConversations,
     limit: PAGE_SIZE,
   }) : emailQuery({
     folderId,
@@ -934,13 +945,14 @@ export function Workbench({ client }: { client: MailxClient }) {
     focusedInbox: focusedInboxActive,
     // Grouped senders collapse into one row, in inbox views (including category sub-views) only.
     groupSenders: inboxView && !hasActiveSearch,
+    groupConversations,
     ...(contactView?.subject ? {
       fromAddress: contactView.address,
       fromSenderName: contactView.senderName,
       exactSubject: contactView.subject,
     } : {}),
     limit: PAGE_SIZE,
-  }), [contactView, contactViewAddresses, blockedView, tagView, activeTagId, folderId, folderRole, archivedView, serverArchive, serverAccountIds, snoozedView, unreadView, starredView, inboxView, showingCategoryList, focusedInboxActive, selectedAccountId, effectiveFilter, underlyingPriorityFilter, queryText, hasActiveSearch, receivedAfter, receivedBefore, workspaceAccountIds])
+  }), [contactView, contactViewAddresses, blockedView, tagView, activeTagId, folderId, folderRole, archivedView, serverArchive, serverAccountIds, snoozedView, unreadView, starredView, inboxView, showingCategoryList, focusedInboxActive, selectedAccountId, effectiveFilter, underlyingPriorityFilter, queryText, hasActiveSearch, receivedAfter, receivedBefore, workspaceAccountIds, groupConversations])
   const globalListQuery = useMemo(() => emailQuery({
     accountIds: profileAccountIds,
     archive: 'include',
@@ -1158,22 +1170,19 @@ export function Workbench({ client }: { client: MailxClient }) {
   // boundary; the palette, list, Now page and reader read them through `ReaderAddons`.
   const addons = useReaderAddonSlots()
   const openTranslationSettings = useCallback(() => setSettings({ section: 'translation' }), [])
-  // The list only highlights the opened message (or its thread anchor) when listed.
+  // The list highlights whichever row represents the opened message (directly or inside a collapsed thread).
   const highlighted = opened
-    ? emails.some((email) => email.id === opened.id)
-      ? opened.id
-      : anchorId && emails.some((email) => email.id === anchorId)
-        ? anchorId
-        : null
+    ? emails.find((email) => email.id === opened.id || email.threadGroup?.members.some((member) => member.id === opened.id))?.id
+      ?? (anchorId
+        ? emails.find((email) => email.id === anchorId || email.threadGroup?.members.some((member) => member.id === anchorId))?.id ?? null
+        : null)
     : null
   const threadPage = opened && rawThreadPage ? rawThreadPage : null
   const threadPosition = threadPage?.messages.find((message) => message.id === opened?.id)
-  // Check localOnly on the entry message (not the currently focused card) so
-  // activating a local sent copy inside a conversation never tears down the thread.
-  const entryMessage = threadPage?.messages.find((message) => message.id === threadSession?.entryId) ?? threadPosition
-  // One-message threads, local-only entry copies, and loading or failed lookups keep the single-message view.
-  const threaded = Boolean(threadPage && threadPage.messages.length >= 2 && threadPosition && !entryMessage?.localOnly)
-  const conversationPending = Boolean(anchorId && opened && !closedByAccount && conversation.isPending && !entryMessage?.localOnly)
+  // One-message threads and loading or failed lookups keep the single-message view;
+  // local Sent replies linked to a conversation participate directly in conversation view.
+  const threaded = Boolean(threadPage && threadPage.messages.length >= 2 && threadPosition)
+  const conversationPending = Boolean(anchorId && opened && !closedByAccount && conversation.isPending)
   const openedFallbackSummary = useMemo(() => {
     if (!opened) return null
     if (body.email?.summary.id === opened.id) return body.email.summary
@@ -1226,10 +1235,10 @@ export function Workbench({ client }: { client: MailxClient }) {
       ? (body.email?.summary ?? emails.find((item) => item.id === openedState.id) ?? null)
       : null
   }, [body.email?.summary, emails, openedState])
-  const threadStateRef = useRef({ threadPage: rawThreadPage, threadSession, threaded, threadMode, threadOrder, entryLocalOnly: entryMessage?.localOnly === true, accounts })
+  const threadStateRef = useRef({ threadPage: rawThreadPage, threadSession, threaded, threadMode, threadOrder, accounts })
   useLayoutEffect(() => {
-    threadStateRef.current = { threadPage: rawThreadPage, threadSession, threaded, threadMode, threadOrder, entryLocalOnly: entryMessage?.localOnly === true, accounts }
-  }, [rawThreadPage, threadSession, threaded, threadMode, threadOrder, entryMessage, accounts])
+    threadStateRef.current = { threadPage: rawThreadPage, threadSession, threaded, threadMode, threadOrder, accounts }
+  }, [rawThreadPage, threadSession, threaded, threadMode, threadOrder, accounts])
   const openRef = useRef<(email: EmailSummary) => void>(() => undefined)
   const letGo = useCallback((email: { id: string }) => {
     navigationHistory.pruneEmail(email.id)
@@ -1239,7 +1248,6 @@ export function Workbench({ client }: { client: MailxClient }) {
       threaded: isThreaded,
       threadMode: currentMode,
       threadOrder: currentOrder,
-      entryLocalOnly,
       accounts: currentAccounts,
     } = threadStateRef.current
     const inThread = Boolean(currentPage?.messages.some((message) => message.id === email.id))
@@ -1249,7 +1257,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     // When a background sync deletes the active card, the conversation query may
     // refresh and drop that ID BEFORE the active card's detail reports `notFound`.
     // Still migrate focus to a surviving sibling instead of closing the thread.
-    const backgroundLossOfActive = lostInSession.current.has(email.id) && isOpened && !entryLocalOnly
+    const backgroundLossOfActive = lostInSession.current.has(email.id) && isOpened
     if (currentMode === 'thread' && currentPage && currentSession && ((isThreaded && inThread) || backgroundLossOfActive)) {
       const remaining = currentPage.messages.filter(
         (message) => message.id !== email.id && !lostInSession.current.has(message.id),
@@ -1375,6 +1383,39 @@ export function Workbench({ client }: { client: MailxClient }) {
     canExportLocal: (email) => email.offlineState === 'offlineReady'
       || (email.bodyState === 'ready' && email.offlineState !== 'bodyUnavailable'),
   }), [canMoveItems, folders, moveAbilityOf, moveEmail, saveLocal, canSaveToLocal, exportLocal])
+  const listRowMoving: MoveMenu = useMemo(() => ({
+    onMove: (email) => {
+      const members = email.threadGroup && email.threadGroup.members.length > 0 ? email.threadGroup.members : [email]
+      const targets = members.filter((member) => !member.localOnly)
+      if (targets.length > 0) moveEmail.choose(targets)
+    },
+    canMove: (email) => {
+      const members = email.threadGroup && email.threadGroup.members.length > 0 ? email.threadGroup.members : [email]
+      const targets = members.filter((member) => !member.localOnly)
+      return targets.length > 0 && canMoveItems(targets)
+    },
+    onMoveToInbox: (email) => {
+      const members = email.threadGroup && email.threadGroup.members.length > 0 ? email.threadGroup.members : [email]
+      const eligible = members.filter((member) => !member.localOnly && canItemRestoreToInbox(member, folders, moveAbilityOf))
+      const inbox = inboxOf(folders, email.accountId)
+      if (inbox && eligible.length > 0) void moveEmail.moveTo(eligible, inbox)
+    },
+    canMoveToInbox: (email) => {
+      const members = email.threadGroup && email.threadGroup.members.length > 0 ? email.threadGroup.members : [email]
+      return members.some((member) => !member.localOnly && canItemRestoreToInbox(member, folders, moveAbilityOf))
+    },
+    onSaveToLocal: (email) => {
+      const ids = email.threadGroup && email.threadGroup.members.length > 0
+        ? email.threadGroup.members.filter((member) => canSaveToLocal(member)).map((member) => member.id)
+        : [email.id]
+      if (ids.length > 0) saveLocal.choose(ids)
+    },
+    canSaveToLocal: (email) => email.threadGroup && email.threadGroup.members.length > 0
+      ? email.threadGroup.members.some((member) => canSaveToLocal(member))
+      : canSaveToLocal(email),
+    onExportLocal: moving.onExportLocal,
+    canExportLocal: moving.canExportLocal,
+  }), [canMoveItems, canSaveToLocal, folders, moveAbilityOf, moveEmail, moving.canExportLocal, moving.onExportLocal, saveLocal])
   const changeArchive = useArchiveEmail(client, letGo)
   // A server archive thread can also contain Inbox messages. Keep local archive
   // actions out of the entire reader, including shortcuts for the active card.
@@ -3409,6 +3450,19 @@ export function Workbench({ client }: { client: MailxClient }) {
                     },
                   })
                 },
+                groupConversations: {
+                  checked: conversationMode === 'listAndReader',
+                  onChange: (checked) => {
+                    updateAppearance.mutate({ conversationMode: checked ? 'listAndReader' : 'readerOnly' }, {
+                      onSuccess: () => {
+                        void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
+                      },
+                      onError: (error) => {
+                        toast.error(t('settings:saveFailed'), { description: errorText(error) })
+                      },
+                    })
+                  },
+                },
                 onOpenSettings: () => setSettings({ section: 'receiving' }),
               } : undefined}
               initialScrollTop={contactView && !subjectView ? undefined : restoreScroll}
@@ -3482,8 +3536,18 @@ export function Workbench({ client }: { client: MailxClient }) {
               activeTag={!globalSearchActive && activeTagId ? (mailTags.tagsById.get(activeTagId) ?? null) : null}
               tags={mailTags.tags}
               tagsById={mailTags.tagsById}
-              onToggleTag={(email, tagId, attach) => { void toggleTagForIds([email.id], tagId, attach) }}
-              onOpenTagPicker={(email) => setTagPickerIds([email.id])}
+              onToggleTag={(email, tagId, attach) => {
+                const ids = email.threadGroup && email.threadGroup.members.length > 0
+                  ? email.threadGroup.members.map((member) => member.id)
+                  : [email.id]
+                void toggleTagForIds(ids, tagId, attach, ids.length > 1)
+              }}
+              onOpenTagPicker={(email) => {
+                const ids = email.threadGroup && email.threadGroup.members.length > 0
+                  ? email.threadGroup.members.map((member) => member.id)
+                  : [email.id]
+                setTagPickerIds(ids)
+              }}
               emails={emails}
               accounts={showAccountBadges ? accounts : null}
               loading={treeLoading || (!listLoadError && list.isPending)}
@@ -3538,21 +3602,87 @@ export function Workbench({ client }: { client: MailxClient }) {
                   } else openEmail(email, action)
                 },
               } : undefined}
-              onFlag={(email, flag, wanted) => void setFlag(email, flag, wanted)}
-              onArchive={archiveEmail}
-              onSnooze={handleSnoozeOne}
-              onUnsnooze={handleUnsnoozeOne}
-              onOpenCustomSnooze={(email, mode) => setSnoozeDialog({
-                emailIds: [email.id],
-                currentUntil: email.snoozedUntil ?? null,
-                initialMode: mode ?? 'presets',
-                onDone: () => { if (!snoozedView) letGo(email) },
-              })}
-              canSnooze={(email) => canSnoozeEmail(email, folders)}
-              onDelete={deleteEmail.request}
-              onRemoveLocal={requestRemoveLocal}
-              canArchive={(email) => Boolean(archiveEmail && canArchive(email, folders))}
-              moving={moving}
+              onFlag={(email, flag, wanted) => {
+                const serverMembers = email.threadGroup?.members.filter((member) => !member.localOnly)
+                if (serverMembers && serverMembers.length > 0) {
+                  if (serverMembers.length === 1 && serverMembers[0]!.id === email.id) {
+                    void setFlag(email, flag, wanted)
+                  } else {
+                    void setFlags(serverMembers, flag, wanted, () => undefined)
+                  }
+                } else if (!email.localOnly) {
+                  void setFlag(email, flag, wanted)
+                }
+              }}
+              onArchive={archiveEmail ? (email, archive) => {
+                const serverMembers = email.threadGroup?.members.filter((member) => !member.localOnly)
+                if (serverMembers && serverMembers.length > 0) {
+                  if (serverMembers.length === 1 && serverMembers[0]!.id === email.id) {
+                    void archiveEmail(email, archive)
+                  } else {
+                    void archiveEmails(serverMembers, archive, (item) => canArchive(item, folders), () => undefined)
+                  }
+                } else if (!email.localOnly) {
+                  void archiveEmail(email, archive)
+                }
+              } : undefined}
+              onSnooze={(email, until) => {
+                const serverMembers = email.threadGroup?.members.filter((member) => !member.localOnly)
+                if (serverMembers && serverMembers.length > 0) {
+                  if (serverMembers.length === 1 && serverMembers[0]!.id === email.id) {
+                    handleSnoozeOne(email, until)
+                  } else {
+                    void snoozeMany(serverMembers, until, (item) => canSnoozeEmail(item, folders), () => undefined)
+                  }
+                } else if (!email.localOnly) {
+                  handleSnoozeOne(email, until)
+                }
+              }}
+              onUnsnooze={(email) => {
+                const serverMembers = email.threadGroup?.members.filter((member) => !member.localOnly)
+                if (serverMembers && serverMembers.length > 0) {
+                  if (serverMembers.length === 1 && serverMembers[0]!.id === email.id) {
+                    handleUnsnoozeOne(email)
+                  } else {
+                    void unsnoozeMany(serverMembers, (item) => Boolean(item.snoozed), () => undefined)
+                  }
+                } else if (!email.localOnly) {
+                  handleUnsnoozeOne(email)
+                }
+              }}
+              onOpenCustomSnooze={(email, mode) => {
+                const targetIds = email.threadGroup && email.threadGroup.members.length > 0
+                  ? email.threadGroup.members.filter((member) => !member.localOnly && canSnoozeEmail(member, folders)).map((member) => member.id)
+                  : [email.id]
+                const ids = targetIds.length > 0 ? targetIds : [email.id]
+                setSnoozeDialog({
+                  emailIds: ids,
+                  currentUntil: email.snoozedUntil ?? null,
+                  initialMode: mode ?? 'presets',
+                  onDone: () => { if (!snoozedView) for (const id of ids) letGo({ id }) },
+                })
+              }}
+              canSnooze={(email) => email.threadGroup && email.threadGroup.members.length > 0
+                ? email.threadGroup.members.some((member) => !member.localOnly && canSnoozeEmail(member, folders))
+                : canSnoozeEmail(email, folders)}
+              onDelete={(email) => {
+                if (email.threadGroup && email.threadGroup.members.length > 1) {
+                  deleteEmail.requestBatch(email.threadGroup.members, () => undefined)
+                } else {
+                  deleteEmail.request(email)
+                }
+              }}
+              onRemoveLocal={(email) => {
+                if (email.threadGroup && email.threadGroup.members.length > 1) {
+                  deleteEmail.requestBatch(email.threadGroup.members, () => undefined)
+                } else {
+                  requestRemoveLocal(email)
+                }
+              }}
+              canArchive={(email) => Boolean(archiveEmail && (email.threadGroup && email.threadGroup.members.length > 0
+                ? email.threadGroup.members.some((member) => !member.localOnly && canArchive(member, folders))
+                : canArchive(email, folders)))}
+              moving={listRowMoving}
               onRespond={(email, kind, intent) => void compose.respond(email.id, kind, intent)}
               onLoadMore={loadMore}
               selection={selection}

@@ -48,28 +48,76 @@ pub(crate) fn spawn_search_backfill(
     task.abort_handle()
 }
 
-/// Re-threads messages stored under older threading rules, in short batches
-/// with the service lock released in between. Errors are non-fatal: the rows
-/// stay on the old version and are retried at the next start.
+/// Re-threads messages stored under older threading rules or after a
+/// subject-change policy switch, in short batches with the service lock
+/// released in between. Parks on `notify` once caught up and wakes whenever
+/// settings or cloud sync change the threading policy.
 pub(crate) fn spawn_rethread_backfill(
     service: &std::sync::Arc<std::sync::Mutex<AccountService>>,
+    events: crate::events::Events,
+    notify: std::sync::Arc<tokio::sync::Notify>,
     runtime: &tokio::runtime::Handle,
 ) -> tokio::task::AbortHandle {
     const PAUSE: std::time::Duration = std::time::Duration::from_millis(20);
+    const MAX_CONSECUTIVE_RETRIES: u32 = 3;
     let weak = std::sync::Arc::downgrade(service);
     let task = runtime.spawn(async move {
+        let mut consecutive_failures = 0u32;
         loop {
-            let Some(service) = weak.upgrade() else {
+            let mut rebuild_finished = false;
+            loop {
+                let Some(service) = weak.upgrade() else {
+                    return;
+                };
+                let step = tokio::task::spawn_blocking(move || {
+                    let mut service = super::lock_service(&service);
+                    service.rethread_step_detailed(RETHREAD_BATCH)
+                })
+                .await;
+                match step {
+                    Ok(Ok(outcome)) => {
+                        consecutive_failures = 0;
+                        rebuild_finished |= outcome.rebuild_finished;
+                        if outcome.has_more {
+                            tokio::time::sleep(PAUSE).await;
+                        } else {
+                            break;
+                        }
+                    }
+                    // Transient errors are non-fatal: stop this sweep and retry
+                    // with bounded backoff (or wake immediately on notify).
+                    _ => {
+                        consecutive_failures = consecutive_failures.saturating_add(1);
+                        break;
+                    }
+                }
+            }
+            if rebuild_finished {
+                events.emit(&crate::events::CoreEvent::MailStateChanged(
+                    crate::events::MailStateChanged {
+                        kind: crate::events::MailStateChangeKind::Flags,
+                        source: crate::events::MailChangeSource::User,
+                        account_ids: Vec::new(),
+                        changed_count: 1,
+                        email_ids: Vec::new(),
+                        undo_token: None,
+                    },
+                ));
+            }
+            if weak.upgrade().is_none() {
                 return;
-            };
-            let step = tokio::task::spawn_blocking(move || {
-                let mut service = super::lock_service(&service);
-                service.rethread_step(RETHREAD_BATCH)
-            })
-            .await;
-            match step {
-                Ok(Ok(processed)) if processed > 0 => tokio::time::sleep(PAUSE).await,
-                _ => return,
+            }
+            if consecutive_failures > 0 && consecutive_failures <= MAX_CONSECUTIVE_RETRIES {
+                let backoff = std::time::Duration::from_secs(1u64 << (consecutive_failures - 1));
+                tokio::select! {
+                    _ = notify.notified() => {
+                        consecutive_failures = 0;
+                    }
+                    _ = tokio::time::sleep(backoff) => {}
+                }
+            } else {
+                notify.notified().await;
+                consecutive_failures = 0;
             }
         }
     });
@@ -79,8 +127,23 @@ pub(crate) fn spawn_rethread_backfill(
 const RETHREAD_BATCH: usize = 200;
 
 impl AccountService {
+    #[cfg(test)]
     pub(crate) fn rethread_step(&mut self, limit: usize) -> Result<usize, AppError> {
         self.storage.rethread_step(limit)
+    }
+
+    pub(crate) fn rethread_step_detailed(
+        &mut self,
+        limit: usize,
+    ) -> Result<crate::storage::conversations::RethreadStepOutcome, AppError> {
+        self.storage.rethread_step_detailed(limit)
+    }
+
+    pub(crate) fn set_subject_change_threading(
+        &mut self,
+        policy: crate::settings::SubjectChangeThreading,
+    ) -> Result<bool, AppError> {
+        self.storage.set_subject_change_threading(policy)
     }
 
     pub(crate) fn search_index_backfill_step(&mut self) -> Result<bool, AppError> {

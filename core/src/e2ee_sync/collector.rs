@@ -1995,6 +1995,7 @@ fn apply_remote_winners_inner(
             }
         })?;
         report.settings_revision = Some(snap.revision);
+        let _ = service.set_subject_change_threading(snap.settings.mail.subject_change_threading);
     }
     let network_route_changed = applied_network
         .map(|network| service.set_default_route(network.route))

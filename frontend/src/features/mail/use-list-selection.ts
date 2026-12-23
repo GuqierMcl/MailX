@@ -70,6 +70,20 @@ function leaveIfImplicitEmpty(s: State, picked: Map<string, SelectedEmail>, patc
   return { ...s, ...patch, picked }
 }
 
+/** All in-scope messages represented by a single list row (a collapsed conversation expands to its in-scope members). */
+export function rowMembers(row: SelectedEmail | EmailSummary): SelectedEmail[] {
+  if ('threadGroup' in row && row.threadGroup && row.threadGroup.members.length > 0) {
+    return row.threadGroup.members
+  }
+  return [toSelected(row)]
+}
+
+/** Whether every in-scope member represented by a list row is currently selected. */
+export function isRowPicked(isSelected: (id: string) => boolean, email: EmailSummary): boolean {
+  if (email.senderGroup || email.categoryGroup) return false
+  return rowMembers(email).every((member) => isSelected(member.id))
+}
+
 /** Adds rows up to the cap; reports whether anything was left out. */
 function add(picked: Map<string, SelectedEmail>, rows: Array<SelectedEmail | EmailSummary>) {
   const next = new Map(picked)
@@ -77,14 +91,28 @@ function add(picked: Map<string, SelectedEmail>, rows: Array<SelectedEmail | Ema
   for (const row of rows) {
     // A sender's or category's group row stands for many messages and is never picked itself.
     if (('senderGroup' in row && row.senderGroup) || ('categoryGroup' in row && row.categoryGroup)) continue
-    if (next.has(row.id)) continue
-    if (next.size >= SELECTION_LIMIT) {
-      truncated = true
-      break
+    for (const member of rowMembers(row)) {
+      if (next.has(member.id)) continue
+      if (next.size >= SELECTION_LIMIT) {
+        truncated = true
+        break
+      }
+      next.set(member.id, member)
     }
-    next.set(row.id, toSelected(row))
+    if (truncated) break
   }
   return { next, truncated }
+}
+
+function collectListedIds(rows: EmailSummary[]): Set<string> {
+  const ids = new Set<string>()
+  for (const email of rows) {
+    ids.add(email.id)
+    if (email.threadGroup) {
+      for (const member of email.threadGroup.members) ids.add(member.id)
+    }
+  }
+  return ids
 }
 
 /**
@@ -103,12 +131,16 @@ export function useListSelection(emails: EmailSummary[], scope: string) {
     current = initial(scope, emails, state.session + 1)
     setState(current)
   } else if (state.listed !== emails) {
-    const listed = new Set(emails.map((email) => email.id))
-    const gone = state.listed.filter((email) => !listed.has(email.id) && state.picked.has(email.id))
+    const listed = collectListedIds(emails)
+    const previousListed = collectListedIds(state.listed)
+    const gone: string[] = []
+    for (const id of previousListed) {
+      if (!listed.has(id) && state.picked.has(id)) gone.push(id)
+    }
     let picked = state.picked
     if (gone.length > 0) {
       picked = new Map(picked)
-      for (const email of gone) picked.delete(email.id)
+      for (const id of gone) picked.delete(id)
     }
     current = leaveIfImplicitEmpty(state, picked, { listed: emails })
     setState(current)
@@ -120,17 +152,25 @@ export function useListSelection(emails: EmailSummary[], scope: string) {
   }, [current.scope, current.session, current.active])
 
   const items = useMemo(() => {
-    const live = new Map(emails.map((email) => [email.id, email]))
-    return [...current.picked.values()].map((item) => {
-      const row = live.get(item.id)
-      return row ? toSelected(row) : item
-    })
+    const live = new Map<string, SelectedEmail>()
+    for (const email of emails) {
+      if (email.threadGroup && email.threadGroup.members.length > 0) {
+        for (const member of email.threadGroup.members) live.set(member.id, member)
+      } else {
+        live.set(email.id, toSelected(email))
+      }
+    }
+    return [...current.picked.values()].map((item) => live.get(item.id) ?? item)
   }, [current.picked, emails])
 
   /** Avatar click or Cmd/Ctrl/Shift+click outside the mode: only that row, never the opened message. */
-  const start = useCallback((email: EmailSummary) => setState((s) => email.senderGroup ? s : ({
-    ...s, active: true, enteredExplicitly: false, session: s.session + 1, picked: new Map([[email.id, toSelected(email)]]), anchor: email.id, all: false, subset: 'none', truncated: false,
-  })), [])
+  const start = useCallback((email: EmailSummary) => setState((s) => {
+    if (email.senderGroup || email.categoryGroup) return s
+    const { next, truncated } = add(EMPTY, [email])
+    return {
+      ...s, active: true, enteredExplicitly: false, session: s.session + 1, picked: next, anchor: email.id, all: false, subset: 'none', truncated,
+    }
+  }), [])
   const enter = useCallback(() => setState((s) => s.active ? s : ({
     ...s, active: true, enteredExplicitly: true, session: s.session + 1, picked: EMPTY, anchor: null, all: false, subset: 'none', truncated: false,
   })), [])
@@ -138,10 +178,12 @@ export function useListSelection(emails: EmailSummary[], scope: string) {
     ...s, active: false, enteredExplicitly: false, session: s.session + 1, picked: EMPTY, anchor: null, all: false, subset: 'none', truncated: false,
   }) : s), [])
   const toggle = useCallback((email: EmailSummary) => setState((s) => {
-    if (email.senderGroup) return s
-    if (s.picked.has(email.id)) {
+    if (email.senderGroup || email.categoryGroup) return s
+    const members = rowMembers(email)
+    const allPicked = members.every((member) => s.picked.has(member.id))
+    if (allPicked) {
       const picked = new Map(s.picked)
-      picked.delete(email.id)
+      for (const member of members) picked.delete(member.id)
       return leaveIfImplicitEmpty(s, picked, { anchor: email.id, all: false, subset: 'none' })
     }
     const { next, truncated } = add(s.picked, [email])
@@ -149,7 +191,7 @@ export function useListSelection(emails: EmailSummary[], scope: string) {
   }), [])
   /** Shift+click: every row from the anchor to this one, in list order. */
   const extend = useCallback((email: EmailSummary, rows: EmailSummary[]) => setState((s) => {
-    if (email.senderGroup) return s
+    if (email.senderGroup || email.categoryGroup) return s
     const from = s.anchor === null ? -1 : rows.findIndex((row) => row.id === s.anchor)
     const to = rows.findIndex((row) => row.id === email.id)
     if (to < 0) return s
@@ -249,7 +291,7 @@ export function useListSelection(emails: EmailSummary[], scope: string) {
   const isSelected = useCallback((id: string) => picked.has(id), [picked])
   // "Everything" stops being true once a listed row is outside the selection,
   // e.g. new mail that arrived after selecting all.
-  const allSelected = current.active && current.all && picked.size > 0 && emails.every((email) => email.senderGroup || picked.has(email.id))
+  const allSelected = current.active && current.all && picked.size > 0 && emails.every((email) => email.senderGroup || email.categoryGroup || rowMembers(email).every((member) => picked.has(member.id)))
   const unreadSelected = current.active && current.subset === 'unread' && picked.size > 0
 
   return {

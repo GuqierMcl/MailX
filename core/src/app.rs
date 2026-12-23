@@ -158,6 +158,7 @@ pub struct MailxCore {
     folder_transfers: Arc<folder_transfer::FolderTransferRegistry>,
     mark_read_on_archive_or_delete: Arc<std::sync::atomic::AtomicBool>,
     unread_counts_main_list_only: Arc<std::sync::atomic::AtomicBool>,
+    rethread_notify: Arc<tokio::sync::Notify>,
 }
 
 /// Shared by every clone of a `MailxCore`. When the last clone goes, it stops
@@ -305,6 +306,8 @@ impl MailxCore {
             .map(|snap| snap.settings)
             .unwrap_or_default();
         service.set_default_route(initial_settings.network.route.clone());
+        let _ =
+            service.set_subject_change_threading(initial_settings.mail.subject_change_threading);
         let readers = Arc::new(crate::accounts::ReadServicePool::open(
             path,
             &service,
@@ -313,9 +316,14 @@ impl MailxCore {
         let images = Arc::new(crate::storage::image_cache::ImageCache::open(path)?);
         let accounts = service.list()?;
         let service = Arc::new(Mutex::new(service));
+        let rethread_notify = Arc::new(tokio::sync::Notify::new());
         let search_backfill = crate::accounts::messages::spawn_search_backfill(&service, &runtime);
-        let rethread_backfill =
-            crate::accounts::messages::spawn_rethread_backfill(&service, &runtime);
+        let rethread_backfill = crate::accounts::messages::spawn_rethread_backfill(
+            &service,
+            events.clone(),
+            rethread_notify.clone(),
+            &runtime,
+        );
         let retired_blob_pruner = crate::accounts::spawn_retired_blob_pruner(&service, &runtime);
         let bodies = Arc::new(
             BodyManager::new(&service, runtime.clone(), diagnostics).with_events(events.clone()),
@@ -405,6 +413,7 @@ impl MailxCore {
             secrets,
             events.clone(),
             runtime.clone(),
+            rethread_notify.clone(),
             Arc::new(move |affected_ids| {
                 let (
                     Some(reconcile_service),
@@ -530,18 +539,25 @@ impl MailxCore {
             folder_transfers: Arc::default(),
             mark_read_on_archive_or_delete,
             unread_counts_main_list_only,
+            rethread_notify,
         })
     }
 
     /// Binds the host's canonical `SettingsStore` so E2EE sync shares its
     /// in-memory snapshot and monotonic revision counter.
     pub fn attach_settings_store(&self, store: Arc<SettingsStore>) {
-        let initial_network = store.get().ok().map(|snap| snap.settings.network);
+        let initial = store.get().ok().map(|snap| {
+            (
+                snap.settings.network,
+                snap.settings.mail.subject_change_threading,
+            )
+        });
         if let Ok(mut guard) = self.settings.write() {
             *guard = store;
         }
-        if let Some(network) = initial_network {
+        if let Some((network, threading_policy)) = initial {
             let _ = self.apply_network_settings(network);
+            let _ = self.set_subject_change_threading(threading_policy);
         }
     }
 
@@ -3083,6 +3099,22 @@ impl MailxCore {
     pub(crate) fn unread_counts_main_list_only(&self) -> bool {
         self.unread_counts_main_list_only
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Reconciles the conversation subject-change threading policy and wakes
+    /// the background re-threading worker when a rebuild is needed.
+    pub fn set_subject_change_threading(
+        &self,
+        policy: crate::settings::SubjectChangeThreading,
+    ) -> Result<(), AppError> {
+        let needs_rethread = {
+            let mut service = crate::accounts::lock_service(&self.service);
+            service.set_subject_change_threading(policy)?
+        };
+        if needs_rethread {
+            self.rethread_notify.notify_one();
+        }
+        Ok(())
     }
 }
 

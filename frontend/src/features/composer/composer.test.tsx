@@ -1156,3 +1156,52 @@ describe('recipient suggestions in the composer', () => {
     expect(rowsCollapsed()).toBe(false)
   })
 })
+
+describe('reply subject change detach pill', () => {
+  it('shows the keep/detach pill when editing a reply subject, toggles detachThread, and auto-reattaches on revert', async () => {
+    const { client } = setup(draft({
+      kind: 'reply',
+      sourceEmailId: 'orig-1',
+      sourceSubject: '测试222',
+      threadDetached: false,
+      to: [zhang],
+      subject: 'Re: 测试222',
+    }))
+    await body()
+    const subjectInput = screen.getByRole('textbox', { name: '主题' })
+    expect(screen.queryByRole('button', { name: '保持原对话' })).not.toBeInTheDocument()
+
+    // Editing the base subject reveals the inline pill.
+    await userEvent.clear(subjectInput)
+    await userEvent.type(subjectInput, 'Re: 测试222的方法')
+    const pill = await screen.findByRole('button', { name: '保持原对话' })
+    expect(pill).toHaveAttribute('aria-pressed', 'false')
+
+    // Toggling switches to "作为新对话" and sends `detachThread: true`.
+    client.updateDraft.mockImplementation(async (req) => draft({
+      kind: 'reply',
+      sourceEmailId: 'orig-1',
+      sourceSubject: '测试222',
+      threadDetached: req.detachThread ?? false,
+      to: req.to,
+      subject: req.subject,
+      bodyHtml: req.bodyHtml,
+      revision: req.expectedRevision + 1,
+    }))
+    await userEvent.click(pill)
+    await waitFor(() => expect(screen.getByRole('button', { name: '作为新对话' })).toHaveAttribute('aria-pressed', 'true'))
+    await waitFor(() => expect(client.updateDraft).toHaveBeenLastCalledWith(expect.objectContaining({
+      subject: 'Re: 测试222的方法',
+      detachThread: true,
+    })))
+
+    // Reverting the subject back to match sourceSubject hides the pill and auto-reattaches.
+    await userEvent.clear(subjectInput)
+    await userEvent.type(subjectInput, 'Re: 测试222')
+    expect(screen.queryByRole('button', { name: '作为新对话' })).not.toBeInTheDocument()
+    await waitFor(() => expect(client.updateDraft).toHaveBeenLastCalledWith(expect.objectContaining({
+      subject: 'Re: 测试222',
+      detachThread: false,
+    })), { timeout: 3000 })
+  })
+})
