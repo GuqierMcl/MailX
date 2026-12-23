@@ -159,6 +159,7 @@ fn parse_token_response(
             expires_at: now().saturating_add(lifetime),
             scopes,
             target: Some(TokenTarget::new(resource, required_scopes.to_vec())),
+            client_secret: None,
         },
         id_token,
     })

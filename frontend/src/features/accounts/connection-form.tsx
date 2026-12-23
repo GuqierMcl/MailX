@@ -39,6 +39,8 @@ type FormProps = {
   initialError?: ClientFailure | null
   /** Shown above the fields. */
   intro: { title: string; description: ReactNode }
+  /** Optional header element rendered above the intro card (e.g. sign-in method switch). */
+  headerSlot?: ReactNode
   submitLabel: string
   submittingLabel: string
   /**
@@ -280,7 +282,7 @@ export function RouteFields({ draft, change, error, oldProxyAuth, embedded = fal
  * decides what submitting means.
  */
 export function ConnectionForm({
-  account, provider: selectedProvider, onOpenHelp, initialDraft: resume, initialError = null, intro, submitLabel, submittingLabel,
+  account, provider: selectedProvider, onOpenHelp, initialDraft: resume, initialError = null, intro, headerSlot, submitLabel, submittingLabel,
   onSubmit, onBusyChange, onDirtyChange, onReload, unavailable, onBack, verificationClient, verificationResetKey = '', onVerifiedChange,
 }: FormProps) {
   useTranslation()
@@ -481,6 +483,7 @@ export function ConnectionForm({
         <Button onClick={() => { void save() }} disabled={saving || unavailable}>{saving ? submittingLabel : submitLabel}</Button>
       </div>
     </>}>
+        {headerSlot}
         <div role="status" className={cn(SETTINGS_CARD_CLASS, 'flex flex-col gap-1.5 px-4 py-3.5')}>
           <p className="text-sm font-medium">{intro.title}</p>
           <p className="text-xs leading-relaxed text-muted-foreground">{intro.description}</p>

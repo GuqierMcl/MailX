@@ -7,7 +7,9 @@ import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
 import { DialogTitle } from '@/components/ui/dialog'
 import { FieldDescription } from '@/components/ui/field'
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { SETTINGS_CARD_CLASS, SettingsPage } from '@/features/settings/settings-layout'
+import { supports } from '@/lib/host/capabilities'
 import { clientFailure, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
 import { clearSecrets, type AccountDraft } from './account-draft'
@@ -187,17 +189,81 @@ export function AddAccountFlow({
     })
   }, [onStateChange, previewStep, previewProvider, verified, previewEmail, displayName, color, useProviderIcon])
 
-  const showConnection = (method: MailProvider, resume?: AccountDraft, error?: ClientFailure, way: 'forward' | 'back' = 'forward') => {
+  const showConnection = (
+    method: MailProvider,
+    resume?: AccountDraft,
+    error?: ClientFailure,
+    way: 'forward' | 'back' = 'forward',
+    preferCustomOAuth = false,
+  ) => {
     setDirection(way)
     setVerified(false)
     setStep(method.connectionKind === 'ews'
       ? { kind: 'ews', method, resume, error }
       : method.connectionKind === 'pop3'
       ? { kind: 'pop3', method, resume, error }
-      : method.signIn
+      : method.signIn || (preferCustomOAuth && Boolean(method.customOAuth) && supports('customOAuthClient'))
       ? { kind: 'signIn', method, resume, error }
       : { kind: 'connection', method, resume, error })
     setFormVersion((version) => version + 1)
+  }
+
+  const switchGmailMethod = (method: MailProvider, mode: 'appPassword' | 'customOAuth') => {
+    setVerificationResetVersion((version) => version + 1)
+    setDirection('forward')
+    setVerified(false)
+    guard.setDirty(false)
+    setStep(mode === 'customOAuth'
+      ? { kind: 'signIn', method }
+      : { kind: 'connection', method })
+    setFormVersion((version) => version + 1)
+  }
+
+  const renderMethodSwitcher = (method: MailProvider, current: 'appPassword' | 'customOAuth') => {
+    if (!method.customOAuth || !supports('customOAuthClient')) return null
+    return (
+      <div className={cn(SETTINGS_CARD_CLASS, 'flex flex-col gap-3 px-4 py-3.5')}>
+        <p className="text-sm font-medium">{t('accounts:signInMethodLabel')}</p>
+        <RadioGroup
+          value={current}
+          disabled={guard.busy}
+          onValueChange={(value) => {
+            if (value === 'appPassword' || value === 'customOAuth') {
+              if (value !== current) switchGmailMethod(method, value)
+            }
+          }}
+          aria-label={t('accounts:signInMethodLabel')}
+          className="grid gap-2.5 sm:grid-cols-2"
+        >
+          <label
+            htmlFor="gmail-method-app-password"
+            className={cn(
+              'flex cursor-pointer items-start gap-2.5 rounded-lg p-2.5 transition-colors hover:bg-foreground/[0.03]',
+              current === 'appPassword' ? 'bg-foreground/[0.05]' : 'bg-foreground/[0.015]',
+            )}
+          >
+            <RadioGroupItem id="gmail-method-app-password" value="appPassword" className="mt-0.5" />
+            <span className="flex flex-col gap-0.5">
+              <span className="text-sm leading-snug font-medium">{t('accounts:signInMethodAppPassword')}</span>
+              <span className="text-xs leading-relaxed text-muted-foreground">{t('accounts:signInMethodAppPasswordHint')}</span>
+            </span>
+          </label>
+          <label
+            htmlFor="gmail-method-custom-oauth"
+            className={cn(
+              'flex cursor-pointer items-start gap-2.5 rounded-lg p-2.5 transition-colors hover:bg-foreground/[0.03]',
+              current === 'customOAuth' ? 'bg-foreground/[0.05]' : 'bg-foreground/[0.015]',
+            )}
+          >
+            <RadioGroupItem id="gmail-method-custom-oauth" value="customOAuth" className="mt-0.5" />
+            <span className="flex flex-col gap-0.5">
+              <span className="text-sm leading-snug font-medium">{t('accounts:signInMethodCustomOAuth')}</span>
+              <span className="text-xs leading-relaxed text-muted-foreground">{t('accounts:signInMethodCustomOAuthHint')}</span>
+            </span>
+          </label>
+        </RadioGroup>
+      </div>
+    )
   }
 
   const back = () => {
@@ -213,7 +279,7 @@ export function AddAccountFlow({
     else if (step.kind === 'profile') {
       // Going back from a browser sign-in ends that session; signing in again is a new one.
       dropSignedIn()
-      showConnection(step.method, step.draft, undefined, 'back')
+      showConnection(step.method, step.draft, undefined, 'back', Boolean(step.signedIn))
     }
   }
 
@@ -245,7 +311,7 @@ export function AddAccountFlow({
       if (failure.code === 'oauthSessionExpired') {
         // The signed-in session ran out (or ended): sign in again from the step before.
         signedInSession.current = null
-        showConnection(step.method, clearSecrets(step.draft), failure, 'back')
+        showConnection(step.method, clearSecrets(step.draft), failure, 'back', Boolean(step.signedIn))
       } else if (failure.field === 'displayName') setNameError(failure)
       else if (failure.field === 'senderName') setSenderNameError(failure)
       else if (step.connection && failure.field && !PROFILE_FIELDS.has(failure.field)) {
@@ -333,6 +399,7 @@ export function AddAccountFlow({
               onOpenHelp={() => client.openProviderHelp(step.method.id ?? '')}
               initialDraft={step.resume}
               initialError={step.error}
+              headerSlot={renderMethodSwitcher(step.method, 'appPassword')}
               intro={step.method.signIn
                 ? { title: step.method.signIn.title, description: step.method.signIn.description }
                 : step.method.setup
@@ -360,6 +427,7 @@ export function AddAccountFlow({
               key={formVersion}
               client={client}
               provider={step.method}
+              headerSlot={renderMethodSwitcher(step.method, 'customOAuth')}
               initialDraft={step.resume}
               initialError={step.error}
               onBack={back}

@@ -147,6 +147,8 @@ fn legacy_registration(audience: Audience) -> ProviderRegistration {
         redirect_path: String::new(),
         extra_authorize_params: vec![("prompt".into(), "select_account".into())],
         login_hint: true,
+        requires_client_secret: false,
+        omit_refresh_scope: false,
     }
 }
 
@@ -180,6 +182,8 @@ fn graph_registration(audience: Audience) -> ProviderRegistration {
         redirect_path: String::new(),
         extra_authorize_params: vec![("prompt".into(), "select_account".into())],
         login_hint: true,
+        requires_client_secret: false,
+        omit_refresh_scope: false,
     }
 }
 

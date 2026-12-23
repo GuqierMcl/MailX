@@ -126,6 +126,7 @@ describe('POP3 connection form', () => {
         pop3: { host: 'pop3.example.com', port: '110', tls: 'none', username: '' },
         pop3Smtp: false, pop3MarkHistoryRead: false, mode: 'shared', sharedPassword: { replace: true, value: '' }, imapPassword: { replace: true, value: '' },
         smtpPassword: { replace: true, value: '' }, pop3Password: { replace: true, value: 'synthetic-secret' },
+        oauthClientId: '', oauthClientSecret: '',
         routeKind: 'direct', proxyKind: 'socks5', proxyHost: '', proxyPort: '1080', proxyAuth: false,
         proxyUsername: '', proxyPassword: { replace: true, value: '' }, imageProxyDns: false, confirmImageProxyDns: false,
       }} />)

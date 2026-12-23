@@ -8,6 +8,17 @@ use crate::accounts::{
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+/// User-supplied Desktop OAuth 2.0 client credentials for providers that allow
+/// bring-your-own OAuth client apps (currently Gmail on desktop).
+/// `client_secret` is write-only and never serialized back to callers.
+#[derive(Clone, Debug, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OAuthClientCredentialsInput {
+    pub client_id: String,
+    #[ts(type = "string")]
+    pub client_secret: crate::secrets::SecretValue,
+}
+
 /// Starts browser sign-in for a new account. There is no address yet: it is
 /// learned from the sign-in and confirmed against the mail server. Servers and
 /// login names come from the reviewed provider entry, never from the caller.
@@ -17,6 +28,10 @@ pub struct BeginOAuthAccount {
     pub provider_id: String,
     /// How MailX reaches the provider; also the new account's route.
     pub route: RouteInput,
+    /// Optional user-supplied Desktop OAuth client credentials (Gmail only).
+    #[serde(default)]
+    #[ts(optional)]
+    pub custom_client: Option<OAuthClientCredentialsInput>,
 }
 /// An address typed by the user after sign-in. It counts only once the mail
 /// server opens that mailbox with the session's own token.
@@ -56,6 +71,11 @@ pub struct BeginOAuthReauthorization {
     pub account_id: String,
     #[ts(type = "number")]
     pub expected_revision: u32,
+    /// Optional replacement Desktop OAuth client credentials (Gmail only).
+    /// When omitted on the same device, MailX reuses the stored client secret.
+    #[serde(default)]
+    #[ts(optional)]
+    pub custom_client: Option<OAuthClientCredentialsInput>,
 }
 #[derive(Clone, Debug, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -177,10 +197,35 @@ impl MailxCore {
     ) -> Result<OAuthBrowserAuthorization, AppError> {
         let result = async {
             // Lookup precedes validation, proxy credential access and loopback bind.
-            // Empty production registries therefore cause no observable side effect.
-            let provider = crate::providers::oauth::lookup(&input.provider_id).map_err(error)?;
-            let registration = provider.registration().clone();
-            let verifier = provider.identity_verifier();
+            let (registration, client_secret, verifier) =
+                if crate::providers::oauth::is_custom_client_provider(&input.provider_id) {
+                    let custom = input
+                        .custom_client
+                        .ok_or_else(|| AppError::validation("customClient.clientId"))?;
+                    let client_id = crate::providers::gmail::validate_client_id(&custom.client_id)
+                        .map_err(|_| AppError::validation("customClient.clientId"))?;
+                    let client_secret =
+                        crate::providers::gmail::validate_client_secret(&custom.client_secret)
+                            .map_err(|_| AppError::validation("customClient.clientSecret"))?;
+                    let registration =
+                        crate::providers::gmail::custom_registration(&client_id).map_err(error)?;
+                    (
+                        registration,
+                        Some(client_secret),
+                        crate::providers::gmail::identity_verifier(),
+                    )
+                } else {
+                    let provider =
+                        crate::providers::oauth::lookup(&input.provider_id).map_err(error)?;
+                    if input.custom_client.is_some() {
+                        return Err(AppError::validation("customClient"));
+                    }
+                    (
+                        provider.registration().clone(),
+                        None,
+                        provider.identity_verifier(),
+                    )
+                };
             // The route is checked and resolved before the listener binds; a proxy
             // that fails never falls back to a direct connection.
             let default_route = if matches!(input.route, crate::RouteInput::Inherit) {
@@ -191,7 +236,7 @@ impl MailxCore {
             let route = crate::accounts::oauth::authorization_route(&input.route, default_route)?;
             let start = self
                 .oauth_sessions
-                .begin(registration, verifier, route, input.route)
+                .begin_with_secret(registration, verifier, client_secret, route, input.route)
                 .await
                 .map_err(error)?;
             Ok(OAuthBrowserAuthorization {
@@ -207,6 +252,11 @@ impl MailxCore {
         input: BeginOAuthAccount,
     ) -> Result<OAuthDeviceAuthorization, AppError> {
         let result = async {
+            if input.custom_client.is_some()
+                || crate::providers::oauth::is_custom_client_provider(&input.provider_id)
+            {
+                return Err(AppError::new(ErrorCode::Unsupported));
+            }
             let provider = crate::providers::oauth::lookup(&input.provider_id).map_err(error)?;
             let registration = provider.registration().clone();
             let verifier = provider.identity_verifier();
@@ -238,8 +288,13 @@ impl MailxCore {
         input: BeginOAuthReauthorization,
     ) -> Result<OAuthDeviceAuthorization, AppError> {
         let result = async {
+            if input.custom_client.is_some()
+                || crate::providers::oauth::is_custom_client_provider(&input.provider_id)
+            {
+                return Err(AppError::new(ErrorCode::Unsupported));
+            }
             let _ = crate::providers::oauth::lookup(&input.provider_id).map_err(error)?;
-            let (request, route) = self
+            let (request, route, _, _) = self
                 .prepare_reauth(
                     &input.account_id,
                     input.expected_revision,
@@ -289,49 +344,102 @@ impl MailxCore {
         account_id: &str,
         expected_revision: u32,
         expected_provider_id: &str,
-    ) -> Result<(CreateAccountRequest, crate::net::NetRoute), AppError> {
+    ) -> Result<
+        (
+            CreateAccountRequest,
+            crate::net::NetRoute,
+            crate::auth::GrantBinding,
+            Option<crate::secrets::SecretValue>,
+        ),
+        AppError,
+    > {
         let service = self.service.clone();
         let account_id = account_id.to_owned();
-        let (request, route) = tokio::task::spawn_blocking(move || {
-            crate::accounts::lock_service(&service)
-                .prepare_oauth_reauthorization(&account_id, expected_revision)
-        })
-        .await
-        .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        let (request, route, binding, stored_client_secret) =
+            tokio::task::spawn_blocking(move || {
+                crate::accounts::lock_service(&service)
+                    .prepare_oauth_reauthorization(&account_id, expected_revision)
+            })
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))??;
         if request.config.provider_id.as_deref() != Some(expected_provider_id) {
             return Err(AppError::validation("providerId"));
         }
-        Ok((request, route))
+        Ok((request, route, binding, stored_client_secret))
     }
     pub async fn begin_oauth_reauthorization(
         &self,
         input: BeginOAuthReauthorization,
     ) -> Result<OAuthBrowserAuthorization, AppError> {
         let result = async {
-            let _ = crate::providers::oauth::lookup(&input.provider_id).map_err(error)?;
-            let (request, route) = self
-                .prepare_reauth(
-                    &input.account_id,
-                    input.expected_revision,
-                    &input.provider_id,
-                )
-                .await?;
-            let registration_id = match &request.config.authentication {
-                crate::accounts::types::AuthenticationInput::OAuth2 { configuration } => {
-                    configuration.client_registration_id.as_str()
-                }
-                _ => return Err(AppError::new(ErrorCode::Unsupported)),
-            };
-            let provider =
-                crate::providers::oauth::lookup_registration(&input.provider_id, registration_id)
+            let (request, route, registration, client_secret, verifier) =
+                if crate::providers::oauth::is_custom_client_provider(&input.provider_id) {
+                    let (request, route, old_binding, stored_client_secret) = self
+                        .prepare_reauth(
+                            &input.account_id,
+                            input.expected_revision,
+                            &input.provider_id,
+                        )
+                        .await?;
+                    let (client_id, client_secret) = if let Some(custom) = input.custom_client {
+                        let client_id =
+                            crate::providers::gmail::validate_client_id(&custom.client_id)
+                                .map_err(|_| AppError::validation("customClient.clientId"))?;
+                        let client_secret =
+                            crate::providers::gmail::validate_client_secret(&custom.client_secret)
+                                .map_err(|_| AppError::validation("customClient.clientSecret"))?;
+                        (client_id, client_secret)
+                    } else {
+                        let secret = stored_client_secret
+                            .ok_or_else(|| AppError::new(ErrorCode::SecretMissing))?;
+                        (old_binding.client_id, secret)
+                    };
+                    let registration =
+                        crate::providers::gmail::custom_registration(&client_id).map_err(error)?;
+                    (
+                        request,
+                        route,
+                        registration,
+                        Some(client_secret),
+                        crate::providers::gmail::identity_verifier(),
+                    )
+                } else {
+                    let _ = crate::providers::oauth::lookup(&input.provider_id).map_err(error)?;
+                    if input.custom_client.is_some() {
+                        return Err(AppError::validation("customClient"));
+                    }
+                    let (request, route, _, _) = self
+                        .prepare_reauth(
+                            &input.account_id,
+                            input.expected_revision,
+                            &input.provider_id,
+                        )
+                        .await?;
+                    let registration_id = match &request.config.authentication {
+                        crate::accounts::types::AuthenticationInput::OAuth2 { configuration } => {
+                            configuration.client_registration_id.as_str()
+                        }
+                        _ => return Err(AppError::new(ErrorCode::Unsupported)),
+                    };
+                    let provider = crate::providers::oauth::lookup_registration(
+                        &input.provider_id,
+                        registration_id,
+                    )
                     .map_err(error)?;
-            let registration = provider.registration().clone();
-            let verifier = provider.identity_verifier();
+                    (
+                        request,
+                        route,
+                        provider.registration().clone(),
+                        None,
+                        provider.identity_verifier(),
+                    )
+                };
             let start = self
                 .oauth_sessions
-                .begin_reauthorization(
+                .begin_reauthorization_with_secret(
                     registration,
                     verifier,
+                    client_secret,
                     route,
                     request,
                     input.account_id,
@@ -648,6 +756,7 @@ mod tests {
             .begin_oauth_account(BeginOAuthAccount {
                 provider_id: "https://untrusted.example/authorize".into(),
                 route: RouteInput::Direct,
+                custom_client: None,
             })
             .await
         {
@@ -660,6 +769,7 @@ mod tests {
                 provider_id: "unknown".into(),
                 account_id: "not-an-account".into(),
                 expected_revision: 1,
+                custom_client: None,
             })
             .await
         {
@@ -667,6 +777,74 @@ mod tests {
             Err(error) => error,
         };
         assert_eq!(error.code, ErrorCode::Unsupported);
+        // Gmail requires valid custom client credentials and rejects device flow.
+        let gmail_missing = core
+            .begin_oauth_account(BeginOAuthAccount {
+                provider_id: "gmail".into(),
+                route: RouteInput::Direct,
+                custom_client: None,
+            })
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(gmail_missing.code, ErrorCode::Validation);
+        assert_eq!(
+            gmail_missing.field.as_deref(),
+            Some("customClient.clientId")
+        );
+        let gmail_device = core
+            .begin_oauth_account_device(BeginOAuthAccount {
+                provider_id: "gmail".into(),
+                route: RouteInput::Direct,
+                custom_client: Some(OAuthClientCredentialsInput {
+                    client_id: "fixture-abc.apps.googleusercontent.com".into(),
+                    client_secret: crate::secrets::SecretValue::new("synthetic-secret".into()),
+                }),
+            })
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(gmail_device.code, ErrorCode::Unsupported);
+        let gmail_reauth_device = core
+            .begin_oauth_reauthorization_device(BeginOAuthReauthorization {
+                provider_id: "gmail".into(),
+                account_id: uuid::Uuid::new_v4().to_string(),
+                expected_revision: 1,
+                custom_client: None,
+            })
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(gmail_reauth_device.code, ErrorCode::Unsupported);
+        let ms_custom = core
+            .begin_oauth_account(BeginOAuthAccount {
+                provider_id: "microsoft-personal".into(),
+                route: RouteInput::Direct,
+                custom_client: Some(OAuthClientCredentialsInput {
+                    client_id: "fixture-abc.apps.googleusercontent.com".into(),
+                    client_secret: crate::secrets::SecretValue::new("synthetic-secret".into()),
+                }),
+            })
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(ms_custom.code, ErrorCode::Validation);
+        assert_eq!(ms_custom.field.as_deref(), Some("customClient"));
+        let ms_reauth_custom = core
+            .begin_oauth_reauthorization(BeginOAuthReauthorization {
+                provider_id: "microsoft-personal".into(),
+                account_id: uuid::Uuid::new_v4().to_string(),
+                expected_revision: 1,
+                custom_client: Some(OAuthClientCredentialsInput {
+                    client_id: "fixture-abc.apps.googleusercontent.com".into(),
+                    client_secret: crate::secrets::SecretValue::new("synthetic-secret".into()),
+                }),
+            })
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(ms_reauth_custom.code, ErrorCode::Validation);
+        assert_eq!(ms_reauth_custom.field.as_deref(), Some("customClient"));
         assert!(core.accounts().unwrap().list().unwrap().is_empty());
         core.settle_oauth_authorizations().await.unwrap();
     }
@@ -701,6 +879,7 @@ mod tests {
             .begin_oauth_account(BeginOAuthAccount {
                 provider_id: "https://secret-provider.example/authorize".into(),
                 route: RouteInput::Inherit,
+                custom_client: None,
             })
             .await;
         let _ = core

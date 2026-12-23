@@ -13,13 +13,6 @@ const CLOCK_SKEW_SECS: u64 = 120;
 #[derive(Clone, Debug)]
 pub(crate) struct IdTokenClaims {
     pub issuer: String,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Providers whose `sub` is pairwise take the subject from other claims; kept for providers that use it"
-        )
-    )]
     pub subject: String,
     claims: serde_json::Map<String, serde_json::Value>,
 }

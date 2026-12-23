@@ -1,6 +1,6 @@
 //! Endpoint-scoped provider compatibility implementations.
 
-mod gmail;
+pub(crate) mod gmail;
 pub(crate) mod microsoft;
 pub(crate) mod oauth;
 mod qq;

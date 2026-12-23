@@ -663,6 +663,10 @@ impl Storage {
                             provider_id: binding.provider_id.clone(),
                             issuer: binding.issuer.clone(),
                             client_registration_id: binding.client_registration_id.clone(),
+                            custom_client_id: crate::providers::oauth::is_custom_client_provider(
+                                &binding.provider_id,
+                            )
+                            .then(|| binding.client_id.clone()),
                             authorization_subject: Some(binding.subject.clone()),
                             target_mailbox_resource: Some(binding.mailbox.clone()),
                         },

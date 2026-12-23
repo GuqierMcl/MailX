@@ -101,15 +101,31 @@ export type AuthenticationMode = "shared" | "separate";
 
 export type PasswordAuthenticationInput = { "mode": "shared", password: SecretUpdate, } | { "mode": "separate", imapPassword: SecretUpdate, smtpPassword: SecretUpdate, } | { "mode": "pop3", password: SecretUpdate, smtpPassword: SecretUpdate | null, };
 
-export type OAuth2Configuration = { providerId: string, issuer: string, clientRegistrationId: string, authorizationSubject: string | null, targetMailboxResource: string | null, };
+export type OAuth2Configuration = { providerId: string, issuer: string, clientRegistrationId: string,
+/**
+ * Non-secret OAuth client ID for providers that use a user-supplied client
+ * (currently Gmail BYO OAuth). Never contains a client secret.
+ */
+customClientId?: string, authorizationSubject: string | null, targetMailboxResource: string | null, };
+
+export type OAuthClientCredentialsInput = { clientId: string, clientSecret: string, };
 
 export type BeginOAuthAccount = { providerId: string,
 /**
  * How MailX reaches the provider; also the new account's route.
  */
-route: RouteInput, };
+route: RouteInput,
+/**
+ * Optional user-supplied Desktop OAuth client credentials (Gmail only).
+ */
+customClient?: OAuthClientCredentialsInput, };
 
-export type BeginOAuthReauthorization = { providerId: string, accountId: string, expectedRevision: number, };
+export type BeginOAuthReauthorization = { providerId: string, accountId: string, expectedRevision: number,
+/**
+ * Optional replacement Desktop OAuth client credentials (Gmail only).
+ * When omitted on the same device, MailX reuses the stored client secret.
+ */
+customClient?: OAuthClientCredentialsInput, };
 
 export type OAuthSessionRequest = { sessionId: string, };
 

@@ -1,23 +1,28 @@
 import { errorText } from '@/i18n/errors'
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
-import { FieldDescription, FieldSet } from '@/components/ui/field'
+import { Field, FieldDescription, FieldError, FieldLabel, FieldSet } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
+import { toast } from '@/components/ui/toast'
 import { SETTINGS_CARD_CLASS, SettingsPage } from '@/features/settings/settings-layout'
 import { clientFailure, type ClientFailure, type MailxClient, type OAuthDeviceCodePrompt } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
 import { changeDraft, draftToRoute, initialDraft, type AccountDraft } from './account-draft'
 import { RouteFields, TextField } from './connection-form'
+import { isValidGoogleClientId, isValidGoogleClientSecret, MAX_GOOGLE_CLIENT_JSON_BYTES, parseGoogleOAuthClientJson } from './google-oauth-client-json'
 import type { MailProvider } from './providers'
 
 type SignInStepProps = {
   client: MailxClient
-  /** A provider that signs in in the browser (`signIn` is set). */
+  /** A provider that signs in in the browser (`signIn` or `customOAuth` is set). */
   provider: MailProvider
+  /** Optional header slot rendered above the intro card (e.g. sign-in method switch). */
+  headerSlot?: ReactNode
   /** Network settings to come back to, e.g. after the last step sent the user back here. */
   initialDraft?: AccountDraft
   /** Why the user is back here, e.g. the signed-in session ran out. */
@@ -63,15 +68,20 @@ function openVerificationUrl(rawUrl: string): void {
  * and then it reuses the sign-in it already has instead of opening the browser
  * again.
  */
-export function SignInStep({ client, provider, initialDraft: resume, initialError = null, onSignedIn, onBack, onBusyChange, onDirtyChange }: SignInStepProps) {
+export function SignInStep({ client, provider, headerSlot, initialDraft: resume, initialError = null, onSignedIn, onBack, onBusyChange, onDirtyChange }: SignInStepProps) {
   useTranslation()
-  const setup = provider.signIn
+  const customOAuth = provider.customOAuth
+  const setup = provider.signIn ?? customOAuth?.signIn
+  const isGmail = provider.id === 'gmail'
+  const errorContext = { providerId: provider.id }
   const [draft, setDraft] = useState(() => resume ?? initialDraft(null, provider))
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' })
   const [address, setAddress] = useState('')
   const [copiedCode, setCopiedCode] = useState(false)
   const [error, setError] = useState<ClientFailure | null>(initialError)
+  const [jsonError, setJsonError] = useState<string | null>(null)
   const [advanced, setAdvanced] = useState(!!resume)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
   // The live host session, and whether the user already gave up on it.
   const session = useRef<{ id: string | null; canceled: boolean } | null>(null)
   const alive = useRef(true)
@@ -100,6 +110,49 @@ export function SignInStep({ client, provider, initialDraft: resume, initialErro
     setDraft((current) => changeDraft(current, key, value))
     onDirtyChange(true)
     setError(null)
+    setJsonError(null)
+  }
+
+  function applyClientJson(raw: string): boolean {
+    const parsed = parseGoogleOAuthClientJson(raw)
+    if (parsed.ok) {
+      setDraft((current) => ({
+        ...current,
+        oauthClientId: parsed.clientId,
+        oauthClientSecret: parsed.clientSecret,
+      }))
+      onDirtyChange(true)
+      setError(null)
+      setJsonError(null)
+      toast.success(t('accounts:oauthClientJsonImported'))
+      return true
+    }
+    setError(null)
+    setJsonError(t(parsed.reason === 'webClient' ? 'accounts:oauthClientJsonWebUnsupported' : 'accounts:oauthClientJsonInvalid'))
+    return false
+  }
+
+  function handleClientIdChange(value: string) {
+    if (value.trim().startsWith('{')) {
+      applyClientJson(value)
+      return
+    }
+    change('oauthClientId', value)
+  }
+
+  async function handleFileSelected(file: File | undefined) {
+    if (!file) return
+    if (file.size > MAX_GOOGLE_CLIENT_JSON_BYTES) {
+      setError(null)
+      setJsonError(t('accounts:oauthClientJsonInvalid'))
+      return
+    }
+    try {
+      const text = await file.text()
+      if (alive.current) applyClientJson(text)
+    } catch {
+      if (alive.current) setJsonError(t('accounts:oauthClientJsonInvalid'))
+    }
   }
 
   function finished(sessionId: string, emailAddress: string) {
@@ -122,6 +175,21 @@ export function SignInStep({ client, provider, initialDraft: resume, initialErro
   async function start() {
     if (phase.kind !== 'idle') return
     setError(null)
+    setJsonError(null)
+    let customClient: { clientId: string; clientSecret: string } | undefined
+    if (customOAuth) {
+      const clientId = draft.oauthClientId.trim()
+      const clientSecret = draft.oauthClientSecret.trim()
+      if (!isValidGoogleClientId(clientId)) {
+        fail({ code: 'validation', field: 'customClient.clientId', message: '' })
+        return
+      }
+      if (!isValidGoogleClientSecret(clientSecret)) {
+        fail({ code: 'validation', field: 'customClient.clientSecret', message: '' })
+        return
+      }
+      customClient = { clientId, clientSecret }
+    }
     let route
     try {
       route = draftToRoute(draft)
@@ -135,7 +203,11 @@ export function SignInStep({ client, provider, initialDraft: resume, initialErro
     setCopiedCode(false)
     setPhase({ kind: 'waiting' })
     try {
-      const handle = await client.beginOAuthAccount({ providerId: provider.id ?? '', route })
+      const handle = await client.beginOAuthAccount({
+        providerId: provider.id ?? '',
+        route,
+        ...(customClient ? { customClient } : {}),
+      })
       mine.id = handle.sessionId
       // Canceled while the page was still opening.
       if (mine.canceled) {
@@ -200,6 +272,9 @@ export function SignInStep({ client, provider, initialDraft: resume, initialErro
   const askingAddress = phase.kind === 'needsMailbox' || phase.kind === 'checking'
   const checking = phase.kind === 'checking'
   const addressError = askingAddress && error?.code === 'oauthMailboxRefused' ? { ...error, field: 'emailAddress' } as ClientFailure : null
+  const fieldError = error?.field === 'customClient.clientId' || error?.field === 'customClient.clientSecret'
+  const clientSecretInvalid = error?.field === 'customClient.clientSecret'
+  const browserSignInNote = t(isGmail ? 'accounts:gmailBrowserSignInNote' : 'accounts:browserSignInNote')
 
   async function copyDeviceCode(code: string) {
     try {
@@ -216,26 +291,101 @@ export function SignInStep({ client, provider, initialDraft: resume, initialErro
   }
 
   return (
-    <SettingsPage footerNotice={error && !addressError && <ErrorNotice message={errorText(error)} />} footer={waiting ? <>
-      <FieldDescription>{t('accounts:browserSignInNote')}</FieldDescription>
-      <Button variant="outline" onClick={cancel}>{t('accounts:cancelSignIn')}</Button>
-    </> : askingAddress ? <>
-      <FieldDescription>{t('accounts:browserSignInNote')}</FieldDescription>
-      <div className="flex shrink-0 gap-2">
-        <Button variant="outline" onClick={() => { abandon(); onBack() }} disabled={checking}>{t('accounts:back')}</Button>
-        <Button onClick={() => void confirm()} disabled={checking || !address.trim()}>{checking ? t('accounts:checkingAddress') : t('accounts:next')}</Button>
-      </div>
-    </> : <>
-      <FieldDescription>{t('accounts:browserSignInNote')}</FieldDescription>
-      <div className="flex shrink-0 gap-2">
-        <Button variant="outline" onClick={onBack}>{t('accounts:back')}</Button>
-        <Button onClick={() => void start()} disabled={!client.available}>{t('accounts:signInInBrowser')}</Button>
-      </div>
-    </>}>
+    <SettingsPage
+      footerNotice={jsonError
+        ? <ErrorNotice message={jsonError} />
+        : error && !addressError && !fieldError && <ErrorNotice message={errorText(error, errorContext)} />}
+      footer={waiting ? <>
+        <FieldDescription>{browserSignInNote}</FieldDescription>
+        <Button variant="outline" onClick={cancel}>{t('accounts:cancelSignIn')}</Button>
+      </> : askingAddress ? <>
+        <FieldDescription>{browserSignInNote}</FieldDescription>
+        <div className="flex shrink-0 gap-2">
+          <Button variant="outline" onClick={() => { abandon(); onBack() }} disabled={checking}>{t('accounts:back')}</Button>
+          <Button onClick={() => void confirm()} disabled={checking || !address.trim()}>{checking ? t('accounts:checkingAddress') : t('accounts:next')}</Button>
+        </div>
+      </> : <>
+        <FieldDescription>{browserSignInNote}</FieldDescription>
+        <div className="flex shrink-0 gap-2">
+          <Button variant="outline" onClick={onBack}>{t('accounts:back')}</Button>
+          <Button onClick={() => void start()} disabled={!client.available}>{t('accounts:signInInBrowser')}</Button>
+        </div>
+      </>}
+    >
+      {phase.kind === 'idle' && headerSlot}
       <div role="status" className={cn(SETTINGS_CARD_CLASS, 'flex flex-col gap-1 px-4 py-3.5')}>
         <p className="text-sm font-medium">{setup?.title}</p>
         <p className="text-xs leading-relaxed text-muted-foreground">{setup?.description}</p>
       </div>
+      {phase.kind === 'idle' && customOAuth && (
+        <div className={cn(SETTINGS_CARD_CLASS, 'flex flex-col gap-4 p-4')}>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <p className="text-sm font-medium">{t('accounts:oauthClientCredentialsTitle')}</p>
+              <p className="text-xs leading-relaxed text-muted-foreground">{t('accounts:oauthClientCredentialsDescription')}</p>
+            </div>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,application/json"
+              className="sr-only"
+              aria-label={t('accounts:oauthImportClientJson')}
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0]
+                event.currentTarget.value = ''
+                void handleFileSelected(file)
+              }}
+            />
+            <Button type="button" variant="outline" size="sm" onClick={() => fileInputRef.current?.click()}>
+              {t('accounts:oauthImportClientJson')}
+            </Button>
+          </div>
+          <FieldSet className="gap-4">
+            <TextField
+              id="customClient.clientId"
+              label={t('accounts:oauthClientIdLabel')}
+              value={draft.oauthClientId}
+              onChange={handleClientIdChange}
+              placeholder={customOAuth.clientIdPlaceholder}
+              error={error}
+              errorContext={errorContext}
+            />
+            <Field data-invalid={clientSecretInvalid}>
+              <FieldLabel htmlFor="customClient.clientSecret" className="text-sm leading-snug font-medium">
+                {t('accounts:oauthClientSecretLabel')}
+              </FieldLabel>
+              <Input
+                id="customClient.clientSecret"
+                type="password"
+                value={draft.oauthClientSecret}
+                onChange={(event) => change('oauthClientSecret', event.target.value)}
+                placeholder={customOAuth.clientSecretPlaceholder}
+                autoComplete="new-password"
+                autoCapitalize="none"
+                spellCheck={false}
+                aria-invalid={clientSecretInvalid}
+                aria-describedby={clientSecretInvalid ? 'customClient.clientSecret-error' : undefined}
+                className="h-8"
+              />
+              {clientSecretInvalid && (
+                <FieldError id="customClient.clientSecret-error">{errorText(error, errorContext)}</FieldError>
+              )}
+            </Field>
+          </FieldSet>
+          <details className="group/guide rounded-lg bg-foreground/[0.025] px-3 py-2.5 text-xs">
+            <summary className="flex cursor-pointer list-none items-center gap-2 font-medium text-foreground outline-none [&::-webkit-details-marker]:hidden">
+              <span>{t('accounts:oauthGmailSetupGuideSummary')}</span>
+              <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} aria-hidden
+                className="ml-auto size-3.5 shrink-0 text-muted-foreground transition-transform group-open/guide:rotate-90" />
+            </summary>
+            <div className="mt-2 flex flex-col gap-1.5 leading-relaxed text-muted-foreground">
+              <p>{t('accounts:oauthGmailSetupGuideStep1')}</p>
+              <p>{t('accounts:oauthGmailSetupGuideStep2')}</p>
+              <p>{t('accounts:oauthGmailSetupGuideStep3')}</p>
+            </div>
+          </details>
+        </div>
+      )}
       {waiting && deviceCode ? (
         <div role="status" className={cn(SETTINGS_CARD_CLASS, 'flex flex-col gap-3 px-4 py-3.5')}>
           <div className="flex flex-col gap-1">
@@ -266,12 +416,14 @@ export function SignInStep({ client, provider, initialDraft: resume, initialErro
       {askingAddress && (
         <FieldSet disabled={checking} aria-busy={checking} className="gap-5">
           <div role="status" className="rounded-xl bg-amber-500/10 px-4 py-3 text-xs leading-relaxed text-foreground">
-            {t(phase.refusedSuggestion ? 'accounts:signInNeedsAddress' : 'accounts:signInEnterAddress')}
+            {t(phase.refusedSuggestion
+              ? (isGmail ? 'accounts:gmailSignInNeedsAddress' : 'accounts:signInNeedsAddress')
+              : (isGmail ? 'accounts:gmailSignInEnterAddress' : 'accounts:signInEnterAddress'))}
           </div>
           <div className={cn(SETTINGS_CARD_CLASS, 'p-4')}>
             <TextField id="emailAddress" label={t('accounts:emailAddress')} description={setup?.emailHint} value={address}
               onChange={(value) => { setAddress(value); setError(null) }}
-              placeholder={setup?.emailPlaceholder} inputMode="email" error={addressError} />
+              placeholder={setup?.emailPlaceholder} inputMode="email" error={addressError} errorContext={errorContext} />
           </div>
         </FieldSet>
       )}

@@ -60,6 +60,8 @@ fn registration(port: u16) -> ProviderRegistration {
         redirect_path: "/callback".into(),
         extra_authorize_params: vec![],
         login_hint: false,
+        requires_client_secret: false,
+        omit_refresh_scope: false,
     }
 }
 #[test]
@@ -209,6 +211,7 @@ async fn concurrent_refresh_is_singleflight_and_persists_rotation() {
                 expires_at: 0,
                 target: None,
                 scopes: vec!["mail".into()],
+                client_secret: None,
             }
             .encode_secret()
             .unwrap(),
@@ -252,6 +255,7 @@ async fn concurrent_failed_refreshes_share_one_attempt() {
             expires_at: 0,
             target: None,
             scopes: vec!["mail".into()],
+            client_secret: None,
         })
         .unwrap();
     let manager = Arc::new(manager);
@@ -298,6 +302,7 @@ async fn cancelled_waiter_does_not_lose_rotated_refresh_token() {
             expires_at: 0,
             target: None,
             scopes: vec!["mail".into()],
+            client_secret: None,
         })
         .unwrap();
     let manager = Arc::new(manager);
@@ -801,6 +806,7 @@ async fn keychain_failure_retains_unpublished_rotation_for_durable_retry() {
             expires_at: 0,
             target: None,
             scopes: vec!["mail".into()],
+            client_secret: None,
         })
         .unwrap();
     let manager = Arc::new(manager);
@@ -882,6 +888,7 @@ async fn definitive_invalid_grant_is_persisted_and_survives_restart() {
             expires_at: 0,
             target: None,
             scopes: vec!["mail".into()],
+            client_secret: None,
         })
         .unwrap();
     let manager = Arc::new(manager);
@@ -971,6 +978,7 @@ async fn invalidated_grant_cannot_resurrect_during_blocked_keychain_write() {
             expires_at: 0,
             target: None,
             scopes: vec!["mail".into()],
+            client_secret: None,
         })
         .unwrap();
     let manager = Arc::new(manager);
@@ -1063,6 +1071,7 @@ async fn one_grant_isolates_resource_scope_caches_and_shares_rotations() {
             expires_at: 0,
             target: None,
             scopes: vec!["mail".into(), "read".into()],
+            client_secret: None,
         })
         .unwrap();
     let manager = Arc::new(manager);
@@ -1124,6 +1133,7 @@ async fn failed_compensation_remains_a_storage_failure_until_account_cleanup() {
             expires_at: 0,
             target: None,
             scopes: vec!["mail".into()],
+            client_secret: None,
         })
         .unwrap();
     let manager = Arc::new(manager);
@@ -1159,6 +1169,7 @@ async fn closed_admission_prevents_old_plan_refresh_without_revoking_stored_gran
         expires_at: 0,
         target: None,
         scopes: vec!["mail".into()],
+        client_secret: None,
     };
     store
         .set("shutdown-grant", &tokens.encode_secret().unwrap())
@@ -1255,6 +1266,7 @@ async fn shutdown_waits_for_keychain_recovery_before_discarding_a_received_rotat
             expires_at: 0,
             scopes: vec!["mail".into()],
             target: None,
+            client_secret: None,
         })
         .unwrap();
     let manager = Arc::new(manager);
@@ -1302,6 +1314,7 @@ async fn persistent_keychain_failure_during_shutdown_has_bounded_retries() {
             expires_at: 0,
             scopes: vec!["mail".into()],
             target: None,
+            client_secret: None,
         })
         .unwrap();
     let manager = Arc::new(manager);
@@ -1336,6 +1349,7 @@ async fn cancelling_a_shutdown_waiter_does_not_mark_an_in_progress_write_drained
             expires_at: 0,
             scopes: vec!["mail".into()],
             target: None,
+            client_secret: None,
         })
         .unwrap();
     manager
@@ -1370,6 +1384,7 @@ async fn an_unpolled_shutdown_owner_is_registered_before_its_waiter_can_be_cance
             expires_at: 0,
             scopes: vec!["mail".into()],
             target: None,
+            client_secret: None,
         })
         .unwrap();
     manager
@@ -1450,6 +1465,7 @@ async fn rejected_access_token_is_forgotten_and_the_next_resolution_refreshes() 
             expires_at: now() + 3600,
             target: Some(TokenTarget::new(None, vec!["mail".into()])),
             scopes: vec!["mail".into()],
+            client_secret: None,
         })
         .unwrap();
     let manager = Arc::new(manager);
@@ -1509,6 +1525,7 @@ async fn rejection_cooldown_suppresses_immediate_re_refresh_and_inflight_clears_
             expires_at: now() + 3600,
             target: Some(TokenTarget::new(None, vec!["mail".into()])),
             scopes: vec!["mail".into()],
+            client_secret: None,
         })
         .unwrap();
     let manager = Arc::new(manager);
@@ -1733,6 +1750,7 @@ fn expired_grant(store: &Arc<WindowsLimitSecrets>, key: &str, port: u16) -> Arc<
             expires_at: 0,
             target: None,
             scopes: vec!["mail".into()],
+            client_secret: None,
         })
         .unwrap();
     Arc::new(manager)
@@ -1799,6 +1817,7 @@ fn expired_secret(refresh: &str) -> SecretValue {
         expires_at: 0,
         target: None,
         scopes: vec!["mail".into()],
+        client_secret: None,
     }
     .encode_secret()
     .unwrap()
@@ -1811,6 +1830,7 @@ fn stored_grants_hold_no_access_token_and_old_records_are_rejected_safely() {
         expires_at: 123,
         target: Some(TokenTarget::new(None, vec!["mail".into()])),
         scopes: vec!["mail".into()],
+        client_secret: None,
     };
     let stored = tokens.encode_secret().unwrap();
     assert!(!stored.expose_secret().contains("access-marker"));
@@ -2044,4 +2064,298 @@ async fn device_code_flow_maps_access_denied_and_expired_token() {
         assert_eq!(err, Some(expected), "{err_code}");
         server.await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn confidential_session_sends_client_secret_and_rejects_missing_secret() {
+    let (port, task) = server(
+        r#"{"access_token":"access-secret","refresh_token":"refresh-secret","token_type":"Bearer","expires_in":3600,"scope":"mail"}"#,
+    )
+    .await;
+    let mut reg = registration(port);
+    reg.requires_client_secret = true;
+    let redirect = Url::parse("http://127.0.0.1:41234/callback").unwrap();
+
+    // Missing secret is rejected before opening any browser URL.
+    assert!(matches!(
+        OAuthSession::begin_with_secret(reg.clone(), None, redirect.as_str(), None),
+        Err(OAuthError::InvalidRegistration)
+    ));
+    // Public registration rejects a supplied secret.
+    assert!(matches!(
+        OAuthSession::begin_with_secret(
+            registration(port),
+            Some(SecretValue::new("unexpected".into())),
+            redirect.as_str(),
+            None
+        ),
+        Err(OAuthError::InvalidRegistration)
+    ));
+
+    let (session, authorization) = OAuthSession::begin_with_secret(
+        reg,
+        Some(SecretValue::new("synthetic-test-secret".into())),
+        redirect.as_str(),
+        None,
+    )
+    .unwrap();
+    let params: std::collections::HashMap<_, _> =
+        authorization.query_pairs().into_owned().collect();
+    let mut callback = redirect;
+    callback
+        .query_pairs_mut()
+        .extend_pairs([("code", "auth-code-1"), ("state", params["state"].as_str())]);
+    let signed = session
+        .complete(&callback, &NetRoute::default(), &Identity, None)
+        .await
+        .unwrap();
+    let auth = signed.authorization().unwrap();
+    assert_eq!(
+        auth.tokens
+            .client_secret
+            .as_ref()
+            .map(SecretValue::expose_secret),
+        Some("synthetic-test-secret")
+    );
+    let request_text = task.await.unwrap();
+    assert!(
+        request_text.contains("client_secret=synthetic-test-secret"),
+        "{request_text}"
+    );
+}
+
+#[test]
+fn stored_grants_roundtrip_client_secret_and_omit_when_absent() {
+    let public = TokenSet {
+        access_token: SecretValue::new("access".into()),
+        refresh_token: Some(SecretValue::new("refresh".into())),
+        expires_at: 100,
+        target: None,
+        scopes: vec!["mail".into()],
+        client_secret: None,
+    };
+    let public_encoded = public.encode_secret().unwrap();
+    assert!(!public_encoded.expose_secret().contains("client_secret"));
+    assert!(
+        TokenSet::decode_secret(&public_encoded)
+            .unwrap()
+            .client_secret
+            .is_none()
+    );
+
+    let confidential = TokenSet {
+        client_secret: Some(SecretValue::new("synthetic-roundtrip".into())),
+        ..public
+    };
+    let encoded = confidential.encode_secret().unwrap();
+    assert!(!encoded.expose_secret().contains("access"));
+    let restored = TokenSet::decode_secret(&encoded).unwrap();
+    assert_eq!(
+        restored
+            .client_secret
+            .as_ref()
+            .map(SecretValue::expose_secret),
+        Some("synthetic-roundtrip")
+    );
+}
+
+#[tokio::test]
+async fn confidential_refresh_sends_client_secret_omits_scope_and_preserves_secret_on_invalid_grant()
+ {
+    use crate::secrets::test_support::MemorySecrets;
+    let (port, task) =
+        server(r#"{"access_token":"refreshed-access","token_type":"Bearer","expires_in":3600}"#)
+            .await;
+    let mut reg = registration(port);
+    reg.requires_client_secret = true;
+    reg.omit_refresh_scope = true;
+    let store = Arc::new(MemorySecrets::default());
+    store
+        .set(
+            "gmail-grant",
+            &TokenSet {
+                access_token: SecretValue::new(String::new()),
+                refresh_token: Some(SecretValue::new("gmail-refresh".into())),
+                expires_at: 0,
+                target: None,
+                scopes: vec!["mail".into()],
+                client_secret: Some(SecretValue::new("synthetic-keep-me".into())),
+            }
+            .encode_secret()
+            .unwrap(),
+        )
+        .unwrap();
+    let manager =
+        Arc::new(TokenManager::new(reg.clone(), store.clone(), "gmail-grant".into()).unwrap());
+    let access = manager.access_token(&NetRoute::default()).await.unwrap();
+    assert_eq!(access.expose_secret(), "refreshed-access");
+    let request_text = task.await.unwrap();
+    assert!(
+        request_text.contains("client_secret=synthetic-keep-me"),
+        "{request_text}"
+    );
+    assert!(
+        !request_text.contains("scope="),
+        "omit_refresh_scope should omit scope on default target: {request_text}"
+    );
+    let stored = TokenSet::decode_secret(&store.get("gmail-grant").unwrap().unwrap()).unwrap();
+    assert_eq!(
+        stored
+            .client_secret
+            .as_ref()
+            .map(SecretValue::expose_secret),
+        Some("synthetic-keep-me")
+    );
+
+    // On invalid_grant, refresh_token is cleared but client_secret stays persisted
+    // so same-device re-sign-in can reuse it.
+    let (revoked_port, revoked_task) =
+        server_status(r#"{"error":"invalid_grant"}"#, "400 Bad Request").await;
+    let mut revoked_reg = reg.clone();
+    revoked_reg.token_endpoint =
+        Url::parse(&format!("http://127.0.0.1:{revoked_port}/token")).unwrap();
+    let revoked_manager =
+        Arc::new(TokenManager::new(revoked_reg, store.clone(), "gmail-grant".into()).unwrap());
+    let err = revoked_manager
+        .access_token(&NetRoute::default())
+        .await
+        .err();
+    assert_eq!(err, Some(OAuthError::ReauthenticationRequired));
+    revoked_task.await.unwrap();
+    let after_revoke =
+        TokenSet::decode_secret(&store.get("gmail-grant").unwrap().unwrap()).unwrap();
+    assert!(after_revoke.refresh_token.is_none());
+    assert_eq!(
+        after_revoke
+            .client_secret
+            .as_ref()
+            .map(SecretValue::expose_secret),
+        Some("synthetic-keep-me")
+    );
+
+    // Restoring a grant without client_secret when required marks reauthorization needed.
+    let mut missing_secret = TokenManager::new(
+        reg.clone(),
+        Arc::new(MemorySecrets::default()),
+        "missing".into(),
+    )
+    .unwrap();
+    missing_secret
+        .restore(TokenSet {
+            access_token: SecretValue::new(String::new()),
+            refresh_token: Some(SecretValue::new("refresh".into())),
+            expires_at: 0,
+            target: None,
+            scopes: vec!["mail".into()],
+            client_secret: None,
+        })
+        .unwrap();
+    assert!(missing_secret.needs_reauthorization());
+
+    // Loading a grant from SecretStore without client_secret during refresh_owned
+    // also marks needs_reauthorization and returns ReauthenticationRequired.
+    let missing_store = Arc::new(MemorySecrets::default());
+    missing_store
+        .set(
+            "missing-on-disk",
+            &TokenSet {
+                access_token: SecretValue::new(String::new()),
+                refresh_token: Some(SecretValue::new("refresh".into())),
+                expires_at: 0,
+                target: None,
+                scopes: vec!["mail".into()],
+                client_secret: None,
+            }
+            .encode_secret()
+            .unwrap(),
+        )
+        .unwrap();
+    let lazy_manager =
+        Arc::new(TokenManager::new(reg, missing_store, "missing-on-disk".into()).unwrap());
+    assert_eq!(
+        lazy_manager.access_token(&NetRoute::default()).await.err(),
+        Some(OAuthError::ReauthenticationRequired)
+    );
+    assert!(lazy_manager.needs_reauthorization());
+}
+
+#[tokio::test]
+async fn google_scope_echo_and_device_flow_rejection_for_confidential_clients() {
+    let (port, task) = server(
+        r#"{"access_token":"g-access","refresh_token":"g-refresh","token_type":"Bearer","expires_in":3600,"scope":"https://mail.google.com/ https://www.googleapis.com/auth/userinfo.email openid"}"#,
+    )
+    .await;
+    let mut reg = registration(port);
+    reg.requires_client_secret = true;
+    reg.scopes = vec![
+        "openid".into(),
+        "email".into(),
+        "https://mail.google.com/".into(),
+    ];
+    let redirect = Url::parse("http://127.0.0.1:41234/callback").unwrap();
+    let (session, auth_url) = OAuthSession::begin_with_secret(
+        reg.clone(),
+        Some(SecretValue::new("synthetic-scope-test".into())),
+        redirect.as_str(),
+        None,
+    )
+    .unwrap();
+    let params: std::collections::HashMap<_, _> = auth_url.query_pairs().into_owned().collect();
+    let mut callback = redirect.clone();
+    callback
+        .query_pairs_mut()
+        .extend_pairs([("code", "code-1"), ("state", params["state"].as_str())]);
+    let signed = session
+        .complete(&callback, &NetRoute::default(), &Identity, None)
+        .await
+        .unwrap();
+    let auth = signed.authorization().unwrap();
+    let mut manager = TokenManager::new(
+        reg.clone(),
+        Arc::new(crate::secrets::test_support::MemorySecrets::default()),
+        "google-scopes".into(),
+    )
+    .unwrap();
+    manager.restore(auth.tokens).unwrap();
+    task.await.unwrap();
+
+    // Missing required resource scope https://mail.google.com/ is rejected.
+    let (missing_port, missing_task) = server(
+        r#"{"access_token":"g-access","refresh_token":"g-refresh","token_type":"Bearer","expires_in":3600,"scope":"https://www.googleapis.com/auth/userinfo.email openid"}"#,
+    )
+    .await;
+    let mut missing_reg = reg.clone();
+    missing_reg.token_endpoint =
+        Url::parse(&format!("http://127.0.0.1:{missing_port}/token")).unwrap();
+    let (session, auth_url) = OAuthSession::begin_with_secret(
+        missing_reg,
+        Some(SecretValue::new("synthetic-scope-test".into())),
+        redirect.as_str(),
+        None,
+    )
+    .unwrap();
+    let params: std::collections::HashMap<_, _> = auth_url.query_pairs().into_owned().collect();
+    let mut callback = redirect;
+    callback
+        .query_pairs_mut()
+        .extend_pairs([("code", "code-2"), ("state", params["state"].as_str())]);
+    assert_eq!(
+        session
+            .complete(&callback, &NetRoute::default(), &Identity, None)
+            .await
+            .err(),
+        Some(OAuthError::InvalidResponse)
+    );
+    missing_task.await.unwrap();
+
+    // DeviceCodeSession rejects registrations requiring client_secret.
+    let mut device_reg = reg;
+    device_reg.device_authorization_endpoint =
+        Some(Url::parse(&format!("http://127.0.0.1:{port}/device")).unwrap());
+    assert_eq!(
+        DeviceCodeSession::begin(device_reg, &NetRoute::default())
+            .await
+            .err(),
+        Some(OAuthError::UnsupportedProvider)
+    );
 }

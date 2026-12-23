@@ -2,7 +2,7 @@ import { MailxClientError } from '@/lib/mailx-client'
 import { t } from './index'
 import messages from '../../../locales/zh-CN/errors.json'
 
-export type ErrorContext = 'account' | { emailAddress?: string }
+export type ErrorContext = 'account' | { emailAddress?: string; providerId?: string | null }
 
 export function errorText(error: unknown, context?: ErrorContext): string {
   return errorDetail(error, context) ?? t('errors:internal')
@@ -13,12 +13,15 @@ export function errorDetail(error: unknown, context?: ErrorContext): string | un
   const failure: unknown = error instanceof MailxClientError ? error.failure : error
   if (failure && typeof failure === 'object' && 'code' in failure && typeof failure.code === 'string') {
     const code = failure.code as keyof typeof messages
+    const providerId = typeof context === 'object' ? context.providerId : undefined
     if ('field' in failure && failure.field === 'autostart') return t('settings:autostartSystemError')
     if ('field' in failure && failure.field === 'defaultMail') return t('settings:defaultMailSystemError')
     if (code === 'validation' && 'field' in failure && typeof failure.field === 'string') {
       const field = failure.field
       if (field === 'ews.url') return t('accounts:ewsInvalidUrl')
       if (field === 'targetGrant') return t('accounts:ewsDiscoveryExpired')
+      if (field === 'customClient.clientId') return t('accounts:oauthClientIdInvalid')
+      if (field === 'customClient.clientSecret') return t('accounts:oauthClientSecretRequired')
       if (/\.port$|^proxyPort$/.test(field)) return t('accounts:invalidPort')
       if (/\.host$|^proxyHost$/.test(field)) return t('accounts:invalidHost')
       if (/\.username$/.test(field)) return t('accounts:loginRequired')
@@ -40,6 +43,8 @@ export function errorDetail(error: unknown, context?: ErrorContext): string | un
       if (field === 'folder.duplicate') return t('errors:folderAlreadyExists')
     }
     if (context === 'account' && code === 'notFound') return t('errors:accountNotFound')
+    if (providerId === 'gmail' && code === 'oauthMailboxRefused') return t('errors:oauthGmailMailboxRefused')
+    if (providerId === 'gmail' && code === 'oauthInvalidResponse') return t('errors:oauthGmailInvalidResponse')
     // Only controlled catalog entries can be shown, never raw IPC/OS error text.
     if (code !== 'internal' && Object.prototype.hasOwnProperty.call(messages, code)) return t(`errors:${code}`)
   }

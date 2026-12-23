@@ -550,6 +550,8 @@ fn mock_graph_registration(base_url: &Url) -> ProviderRegistration {
         redirect_path: String::new(),
         extra_authorize_params: vec![],
         login_hint: true,
+        requires_client_secret: false,
+        omit_refresh_scope: false,
     }
 }
 
@@ -578,6 +580,7 @@ fn create_test_graph_account(
         expires_at: u64::MAX / 2,
         target: None,
         scopes: reg.scopes.clone(),
+        client_secret: None,
     };
     let req = create_request(
         &reg,
@@ -914,6 +917,7 @@ async fn graph_client_refreshes_once_on_401_and_retries() {
         expires_at: 0,
         target: None,
         scopes: reg.scopes.clone(),
+        client_secret: None,
     };
     store
         .set("grant-401", &initial.encode_secret().unwrap())

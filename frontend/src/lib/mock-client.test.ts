@@ -384,6 +384,27 @@ describe('mock OAuth sign-in, translation, assistant, signatures and proxy fallb
     })
 
     await expect(client.beginOAuthAccount({ providerId: 'other', route })).rejects.toMatchObject({ failure: { code: 'unsupported' } })
+
+    // Gmail BYO OAuth requires customClient and creates an IMAP/SMTP account with customClientId.
+    await expect(client.beginOAuthAccount({ providerId: 'gmail', route })).rejects.toMatchObject({
+      failure: { code: 'validation', field: 'customClient.clientId' },
+    })
+    localStorage.removeItem('mailx.mock.oauthAddress')
+    const gmailStart = await client.beginOAuthAccount({
+      providerId: 'gmail',
+      route,
+      customClient: { clientId: 'fixture-demo.apps.googleusercontent.com', clientSecret: 'synthetic-demo' },
+    })
+    const gmailFinish = client.finishOAuthAccount(gmailStart.sessionId)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(await gmailFinish).toEqual({ kind: 'verified', emailAddress: 'lin@gmail.com' })
+    const gmailAccount = await client.createOAuthAccount({
+      sessionId: gmailStart.sessionId,
+      requestId: crypto.randomUUID(),
+      profile: { ...profile, displayName: 'Gmail' },
+    })
+    expect('imap' in gmailAccount && gmailAccount.imap.host).toBe('imap.gmail.com')
+    expect(gmailAccount.authentication.kind === 'oauth2' && gmailAccount.authentication.configuration.customClientId).toBe('fixture-demo.apps.googleusercontent.com')
   })
 
   it('enforces translation consent, caches results and supports cancel/clear', async () => {

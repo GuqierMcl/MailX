@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { toast } from '@/components/ui/toast'
+import * as capabilitiesModule from '@/lib/host/capabilities'
 import { MailxClientError } from '@/lib/mailx-client'
 import { i18n } from '@/i18n'
 import { exampleAccount, testClient } from './test-fixtures'
@@ -1022,6 +1023,74 @@ describe('add account wizard', () => {
         expect(await within(dialog).findByText('第 3 步，共 3 步')).toBeInTheDocument()
       } finally {
         openSpy.mockRestore()
+      }
+    })
+
+    it('lets desktop users switch Gmail to custom OAuth, paste client_secret.json, reject web JSON, and sign in', async () => {
+      const client = testClient()
+      client.finishOAuthAccount.mockResolvedValue({ kind: 'verified', emailAddress: 'alice@gmail.com' })
+      const { dialog, onCreated } = renderDialog(client)
+
+      await userEvent.click(within(dialog).getByRole('radio', { name: new RegExp(GMAIL_PROVIDER.name) }))
+      await userEvent.click(within(dialog).getByRole('button', { name: '下一步' }))
+      // Defaults to App Password mode while showing the desktop mode switcher.
+      expect(within(dialog).getByLabelText('邮箱地址')).toBeInTheDocument()
+      const methodGroup = within(dialog).getByRole('radiogroup', { name: '登录方式' })
+      expect(within(methodGroup).getByRole('radio', { name: /^应用专用密码/ })).toBeChecked()
+
+      // Switch to Custom OAuth browser sign-in.
+      await userEvent.click(within(methodGroup).getByRole('radio', { name: /^浏览器登录（自建 OAuth）/ }))
+      expect(await within(dialog).findByLabelText('客户端 ID（Client ID）')).toBeInTheDocument()
+
+      // Pasting a "web" OAuth client JSON shows a clear desktop-app error.
+      const clientIdInput = within(dialog).getByLabelText('客户端 ID（Client ID）')
+      fireEvent.change(clientIdInput, {
+        target: {
+          value: JSON.stringify({
+            web: { client_id: 'fixture-web.apps.googleusercontent.com', client_secret: 'synthetic-web-secret' },
+          }),
+        },
+      })
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent(/桌面应用（Desktop app）/)
+
+      // Pasting a valid "installed" JSON auto-fills both Client ID and Client Secret.
+      fireEvent.change(clientIdInput, {
+        target: {
+          value: JSON.stringify({
+            installed: {
+              client_id: 'fixture-desktop.apps.googleusercontent.com',
+              client_secret: 'synthetic-desktop-secret',
+            },
+          }),
+        },
+      })
+      expect(within(dialog).getByLabelText('客户端 ID（Client ID）')).toHaveValue('fixture-desktop.apps.googleusercontent.com')
+      expect(within(dialog).getByLabelText('客户端密钥（Client Secret）')).toHaveValue('synthetic-desktop-secret')
+
+      await userEvent.click(within(dialog).getByRole('button', { name: '在浏览器中登录' }))
+      expect(await within(dialog).findByText('第 3 步，共 3 步')).toBeInTheDocument()
+      expect(client.beginOAuthAccount).toHaveBeenCalledExactlyOnceWith({
+        providerId: 'gmail',
+        route: { kind: 'inherit' },
+        customClient: {
+          clientId: 'fixture-desktop.apps.googleusercontent.com',
+          clientSecret: 'synthetic-desktop-secret',
+        },
+      })
+      await userEvent.click(within(dialog).getByRole('button', { name: '完成' }))
+      await waitFor(() => expect(onCreated).toHaveBeenCalledOnce())
+    })
+
+    it('hides Gmail custom OAuth mode when customOAuthClient capability is unavailable (web host)', async () => {
+      const spy = vi.spyOn(capabilitiesModule, 'supports').mockImplementation((cap) => cap !== 'customOAuthClient')
+      try {
+        const { dialog } = renderDialog(testClient())
+        await userEvent.click(within(dialog).getByRole('radio', { name: new RegExp(GMAIL_PROVIDER.name) }))
+        await userEvent.click(within(dialog).getByRole('button', { name: '下一步' }))
+        expect(within(dialog).getByLabelText('邮箱地址')).toBeInTheDocument()
+        expect(within(dialog).queryByRole('radio', { name: /浏览器登录（自建 OAuth）/ })).not.toBeInTheDocument()
+      } finally {
+        spy.mockRestore()
       }
     })
   })

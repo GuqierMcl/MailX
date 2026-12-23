@@ -2820,6 +2820,7 @@ mod tests {
                         provider_id: registration.id.clone(),
                         issuer: "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0".into(),
                         client_registration_id: registration.registration_id.clone(),
+                        custom_client_id: None,
                         authorization_subject: Some("9188040d-6c67-4c5b-b112-36a304b66dad/00000000-0000-0000-0000-000000000001".into()),
                         target_mailbox_resource: Some("lin@outlook.com".into()),
                     },
@@ -2850,6 +2851,7 @@ mod tests {
                 expires_at: 3600,
                 target: None,
                 scopes: registration.scopes.clone(),
+                client_secret: None,
             },
         };
         let account = service
@@ -2908,6 +2910,7 @@ mod tests {
                 expires_at: 0,
                 target: None,
                 scopes: registration.scopes.clone(),
+                client_secret: None,
             },
         };
         let revoked_account = {
