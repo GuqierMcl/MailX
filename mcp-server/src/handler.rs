@@ -37,6 +37,7 @@ pub(crate) struct MailxMcp {
     shared: Arc<Shared>,
     connection_id: String,
     session: u64,
+    disconnected: tokio::sync::watch::Receiver<bool>,
 }
 
 impl MailxMcp {
@@ -45,12 +46,14 @@ impl MailxMcp {
         shared: Arc<Shared>,
         connection_id: String,
         session: u64,
+        disconnected: tokio::sync::watch::Receiver<bool>,
     ) -> Self {
         Self {
             backend,
             shared,
             connection_id,
             session,
+            disconnected,
         }
     }
 }
@@ -133,7 +136,14 @@ impl ServerHandler for MailxMcp {
                     client.as_deref(),
                     &format!("{:?}", context.id),
                 );
-                return preview.call(request, context.ct.cancelled(), audit).await;
+                let mut peer = self.disconnected.clone();
+                let cancelled = async {
+                    tokio::select! {
+                        _ = context.ct.cancelled() => {}
+                        _ = peer.wait_for(|closed| *closed) => {}
+                    }
+                };
+                return preview.call(request, cancelled, audit).await;
             }
             Backend::Mail(tools) => Arc::clone(tools),
         };

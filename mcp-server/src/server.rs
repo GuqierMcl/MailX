@@ -391,17 +391,21 @@ async fn run_connection(
         Err(_) => return,
     };
     let connection_id = uuid::Uuid::new_v4().simple().to_string();
-    let handler = MailxMcp::new(backend, shared, connection_id, guard.id);
-    serve_stream(handler, stream).await;
+    let (signal, disconnected) = watch::channel(false);
+    let handler = MailxMcp::new(backend, shared, connection_id, guard.id, disconnected);
+    serve_stream(handler, stream, crate::limited::Disconnect(signal)).await;
     drop(guard);
 }
 
-async fn serve_stream<S>(handler: MailxMcp, stream: S)
+async fn serve_stream<S>(handler: MailxMcp, stream: S, session: crate::limited::Disconnect)
 where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
     let (read, write) = tokio::io::split(stream);
-    let read = LimitedRead::new(read, MAX_MESSAGE_BYTES);
+    let mut read = LimitedRead::new(read, MAX_MESSAGE_BYTES);
+    // The reader signals EOF; the session guard also signals stop/abort
+    // even if the transport remains in a separately spawned rmcp task.
+    read.disconnect = Some(session.clone());
     let transport = AsyncRwTransport::new_server(read, write)
         .with_max_line_length(MAX_MESSAGE_BYTES + TRANSPORT_LINE_SLACK);
     if let Ok(running) = handler.serve(transport).await {

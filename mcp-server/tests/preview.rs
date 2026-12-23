@@ -209,7 +209,7 @@ async fn notification_disconnect_and_stop_drop_in_flight_models() {
                     .write_all(format!("{cancel}\n").as_bytes())
                     .await
                     .unwrap();
-                timeout(Duration::from_secs(5), stopped.notified())
+                timeout(Duration::from_secs(1), stopped.notified())
                     .await
                     .expect(step);
                 continue;
@@ -217,7 +217,7 @@ async fn notification_disconnect_and_stop_drop_in_flight_models() {
             "disconnect" => drop(stream),
             _ => server.stop().await,
         }
-        timeout(Duration::from_secs(5), stopped.notified())
+        timeout(Duration::from_secs(1), stopped.notified())
             .await
             .expect(step);
     }

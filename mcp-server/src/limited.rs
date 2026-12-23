@@ -21,10 +21,22 @@ use tokio::io::{AsyncRead, ReadBuf};
 /// to about 28 MiB.
 pub const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
 
+// rmcp drains pending responses before cancelling request tokens on EOF.
+// A paid preview cannot usefully continue once the peer has disappeared.
+#[derive(Clone)]
+pub(crate) struct Disconnect(pub(crate) tokio::sync::watch::Sender<bool>);
+
+impl Drop for Disconnect {
+    fn drop(&mut self) {
+        self.0.send_replace(true);
+    }
+}
+
 pub(crate) struct LimitedRead<R> {
     inner: R,
     limit: usize,
     line_len: usize,
+    pub(crate) disconnect: Option<Disconnect>,
 }
 
 impl<R> LimitedRead<R> {
@@ -33,6 +45,7 @@ impl<R> LimitedRead<R> {
             inner,
             limit,
             line_len: 0,
+            disconnect: None,
         }
     }
 }
@@ -44,9 +57,13 @@ impl<R: AsyncRead + Unpin> AsyncRead for LimitedRead<R> {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let before = buf.filled().len();
+        let has_room = buf.remaining() != 0;
         match Pin::new(&mut self.inner).poll_read(cx, buf) {
             Poll::Ready(Ok(())) => {
                 let this = &mut *self;
+                if has_room && buf.filled().len() == before {
+                    this.disconnect.take();
+                }
                 let mut exceeded = false;
                 for &byte in &buf.filled()[before..] {
                     if byte == b'\n' {
@@ -58,6 +75,7 @@ impl<R: AsyncRead + Unpin> AsyncRead for LimitedRead<R> {
                 }
                 if exceeded {
                     // Do not hand the offending bytes to the parser.
+                    this.disconnect.take();
                     buf.set_filled(before);
                     return Poll::Ready(Err(io::Error::new(
                         io::ErrorKind::InvalidData,
@@ -66,7 +84,11 @@ impl<R: AsyncRead + Unpin> AsyncRead for LimitedRead<R> {
                 }
                 Poll::Ready(Ok(()))
             }
-            other => other,
+            Poll::Ready(Err(err)) => {
+                self.disconnect.take();
+                Poll::Ready(Err(err))
+            }
+            Poll::Pending => Poll::Pending,
         }
     }
 }
