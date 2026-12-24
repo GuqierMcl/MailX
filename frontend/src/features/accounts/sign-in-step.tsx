@@ -10,7 +10,7 @@ import { Field, FieldDescription, FieldError, FieldLabel, FieldSet } from '@/com
 import { Input } from '@/components/ui/input'
 import { toast } from '@/components/ui/toast'
 import { SETTINGS_CARD_CLASS, SettingsPage } from '@/features/settings/settings-layout'
-import { clientFailure, type ClientFailure, type MailxClient, type OAuthDeviceCodePrompt } from '@/lib/mailx-client'
+import { clientFailure, MailxClientError, type ClientFailure, type MailxClient, type OAuthDeviceCodePrompt } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
 import { changeDraft, draftToRoute, initialDraft, type AccountDraft } from './account-draft'
 import { RouteFields, TextField } from './connection-form'
@@ -181,11 +181,11 @@ export function SignInStep({ client, provider, headerSlot, initialDraft: resume,
       const clientId = draft.oauthClientId.trim()
       const clientSecret = draft.oauthClientSecret.trim()
       if (!isValidGoogleClientId(clientId)) {
-        fail({ code: 'validation', field: 'customClient.clientId', message: '' })
+        fail(new MailxClientError({ code: 'validation', field: 'customClient.clientId', message: '' }))
         return
       }
       if (!isValidGoogleClientSecret(clientSecret)) {
-        fail({ code: 'validation', field: 'customClient.clientSecret', message: '' })
+        fail(new MailxClientError({ code: 'validation', field: 'customClient.clientSecret', message: '' }))
         return
       }
       customClient = { clientId, clientSecret }

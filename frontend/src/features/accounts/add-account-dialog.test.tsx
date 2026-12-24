@@ -1081,6 +1081,31 @@ describe('add account wizard', () => {
       await waitFor(() => expect(onCreated).toHaveBeenCalledOnce())
     })
 
+    it('shows field validation errors instead of transport error when custom Gmail OAuth credentials are missing or invalid', async () => {
+      const client = testClient()
+      const { dialog } = renderDialog(client)
+
+      await userEvent.click(within(dialog).getByRole('radio', { name: new RegExp(GMAIL_PROVIDER.name) }))
+      await userEvent.click(within(dialog).getByRole('button', { name: '下一步' }))
+      await userEvent.click(within(dialog).getByRole('radio', { name: /浏览器登录（自建 OAuth）/ }))
+
+      // Empty Client ID shows the field error instead of falling back to transport error.
+      await userEvent.click(within(dialog).getByRole('button', { name: '在浏览器中登录' }))
+      expect(await within(dialog).findByText(/请填写有效的 Google OAuth 客户端 ID/)).toBeInTheDocument()
+      expect(within(dialog).queryByText(/与桌面应用的通信中断/)).not.toBeInTheDocument()
+      expect(client.beginOAuthAccount).not.toHaveBeenCalled()
+
+      // Valid Client ID with empty Client Secret shows the secret field error.
+      await userEvent.type(
+        within(dialog).getByLabelText('客户端 ID（Client ID）'),
+        'fixture-desktop.apps.googleusercontent.com',
+      )
+      await userEvent.click(within(dialog).getByRole('button', { name: '在浏览器中登录' }))
+      expect(await within(dialog).findByText(/请填写 Google OAuth 客户端密钥/)).toBeInTheDocument()
+      expect(within(dialog).queryByText(/与桌面应用的通信中断/)).not.toBeInTheDocument()
+      expect(client.beginOAuthAccount).not.toHaveBeenCalled()
+    })
+
     it('hides Gmail custom OAuth mode when customOAuthClient capability is unavailable (web host)', async () => {
       const spy = vi.spyOn(capabilitiesModule, 'supports').mockImplementation((cap) => cap !== 'customOAuthClient')
       try {
