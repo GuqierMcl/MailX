@@ -784,6 +784,10 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 - **代价。** 只读本地数据库、不访问网络、不改变已读或星标；每项都有上限，可在每次同步事件后调用。星标未读计数使用部分索引 `messages_starred_unread`（迁移 0030），未读发件人汇总使用部分索引 `messages_unread_by_sender`（迁移 0036）。命令只开放给主窗口，与 `emails_list` 相同的来源与启动 Ready 准入。
 - **TypeScript。** 类型由 Rust 生成（`MailOverviewQuery`、`MailOverview`、`NewMailOverview`、`OverviewSender`、`AccountMailCount`、`OverviewCode`、`RecentAttachment`、`OverviewActivity`、`DayActivity`、`OverviewContact`、`TodayActivity`）；`mock-client` 按同样范围规则从模拟数据计算，验证码只认模拟数据自己的措辞。
 
+### Web 复制待办文本
+
+浏览器的 `copyActionItemText(input)` 先调用共享 RPC `mail_format_action_item_text`，参数为 `{ request: ActionItemExportInput }`。该命令仅返回核心层清洗和格式化后的纯文本。浏览器写入剪贴板成功后，通过 `mail_set_action_item_status` 提交 `{ emailId, itemId, status: "added" }`。服务端确认保存后，Web 客户端返回 `added`，阅读区据此更新本地显示。格式化或写入剪贴板失败时保留待办原状态。交互见[日程与待办](../architecture/action-items.md)。
+
 ### 联系人聚合（主窗口）
 
 用户可以把某个发件地址，或共用通知地址下的某一位发件人（`address + senderName`）“聚合”：之后在收件箱类视图中，匹配该规则的邮件默认折叠成一行，点击后打开对应范围的联系人视图（`fromAddress` / `fromSenderName` 查询）。规则保存在本机 `contact_aggregations` 表（迁移 0026、0066、0080），对所有账号生效，同一地址下“整地址聚合”与“单发件人子聚合”互斥（设置整地址聚合时自动合并取代该地址原有单发件人子规则，设置单发件人子规则时自动移除该地址的整地址规则）。MCP 搜索通过 `fromAddress` 复用精确发件人筛选，但不使用界面的发件人聚合显示；接口见 [MCP 契约](mcp.md)。
@@ -1247,6 +1251,8 @@ Linux 使用 Tauri / tao 的 Unity LauncherEntry 实现：需要系统能加载 
 三个命令均通过主窗口权限与来源检查，不向 composer、邮件正文 iframe 或 MCP 开放。`state` 为 `unchecked | ready | notFound | ambiguous | unavailable`；只有 `ready` 携带码值和识别凭据。凭据绑定当前邮件身份及原始正文版本，失效后需重读状态；前端不提交码值、清理开关或永久删除确认。
 
 复制服务在核心服务锁内验证身份、调用宿主剪贴板回调，再根据实际写入时的 `mail.trashVerificationMailAfterCopy` 安排清理。返回成功只表示剪贴板写入成功，清理单独表达：`disabled` 为未开启，`queued` 携带 `EmailDeletion`，`unavailable` 为无 Trash 或已在 Trash，`failed` 为复制成功但清理未完成。复制失败不进入删除队列；删除排队始终拒绝永久删除。应用内 Toast 与原生通知撤销共用后端 5 秒期限，后台提示和失效行为见[复制后清理](../architecture/verification-codes.md#8-复制后移到已删除与撤销)。
+
+Web 端先以 `allowFetch: false` 查询当前识别结果。仅当状态为 `ready`、码值非空且 `emailId` 和 `recognitionId` 均与点击时一致时，才尝试写入浏览器剪贴板。写入成功后再调用 `emails_copy_verification_code`，由服务端复核识别凭据并按设置处理邮件。
 
 ### 验证码通知（桌面）
 

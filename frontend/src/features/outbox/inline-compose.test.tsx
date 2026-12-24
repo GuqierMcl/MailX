@@ -6,6 +6,7 @@ import { exampleAccount, exampleFolderSyncState, exampleSyncState, testClient } 
 import { Workbench } from '@/features/mail/workbench'
 import type { ComposeOpenMode, Draft, DraftSummary, EmailDetail, EmailSummary, Folder, OutboxItem, ReadingMode } from '@/generated/accounts'
 import { MailxClientError } from '@/lib/mailx-client'
+import { mockMissingRandomUUID, uuidV4Pattern } from '@/test/crypto'
 import { withTitleBar } from '@/test/title-bar'
 
 vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => true, convertFileSrc: () => 'mailx-body://localhost/' }))
@@ -92,9 +93,11 @@ afterEach(() => vi.restoreAllMocks())
 
 describe('where compose opens', () => {
   it('opens inline in the reader when the setting says so, and no window', async () => {
+    mockMissingRandomUUID()
     const { client } = await setup()
     await userEvent.click(composeButton())
     const region = await composer()
+    expect(client.createDraft.mock.calls[0][0].clientMutationId).toMatch(uuidV4Pattern)
     expect(within(region).getByRole('textbox', { name: '主题' })).toBeInTheDocument()
     expect(within(region).getByRole('button', { name: '在新窗口中打开' })).toBeInTheDocument()
     expect(within(region).getByRole('button', { name: '关闭' })).toBeInTheDocument()
@@ -126,12 +129,15 @@ describe('where compose opens', () => {
   })
 
   it('a reply opens inline with the reply draft', async () => {
+    mockMissingRandomUUID()
     const { client } = await setup()
     await userEvent.click(rows()[0])
     await screen.findByRole('heading', { level: 2, name: '季度计划' })
     await userEvent.click(screen.getByRole('button', { name: '回复' }))
     const region = await composer()
-    expect(client.createDraftFrom).toHaveBeenCalledWith(expect.objectContaining({ emailId: 'mail-1', kind: 'reply' }))
+    expect(client.createDraftFrom).toHaveBeenCalledWith(expect.objectContaining({
+      emailId: 'mail-1', kind: 'reply', clientMutationId: expect.stringMatching(uuidV4Pattern),
+    }))
     expect(await within(region).findByDisplayValue('回复：季度计划')).toBeInTheDocument()
   })
 })

@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { createDesktopClient, MailxClientError } from './mailx-client'
 import { createHttpClient } from './http-client'
+import * as clipboard from './clipboard'
 import { setActiveCsrfToken } from '@/features/web-auth/auth-api'
 import { emailQuery } from '@/features/mail/format'
 import type { ConnectionInput } from '@/generated/accounts'
@@ -483,6 +484,75 @@ describe('desktop assistant commands', () => {
   it('maps a refused answer to its stable code', async () => {
     vi.mocked(invoke).mockResolvedValue({ ok: false, error: { code: 'conflict', message: 'x', field: null }, requestId: 'request' })
     await expect(createDesktopClient().assistantRespond('run', 'old', false)).rejects.toMatchObject({ failure: { code: 'conflict' } })
+  })
+})
+
+describe('http client clipboard confirmations', () => {
+  const status = { emailId: 'email', recognitionId: 'current', state: 'ready', code: '123456' }
+  const task = {
+    emailId: 'email', itemId: 'item', kind: 'task' as const, title: 'Review',
+    startAt: null, endAt: null, allDay: false, rrule: null, location: null, url: null, notes: null,
+  }
+  const request = vi.fn<typeof fetch>()
+  function respond(data: unknown) {
+    request.mockResolvedValueOnce(Response.json({ ok: true, data, requestId: 'test' }))
+  }
+
+  beforeEach(() => {
+    setActiveCsrfToken('csrf-copy-test')
+    vi.stubGlobal('fetch', request)
+    vi.spyOn(clipboard, 'writeClipboardText').mockResolvedValue(true)
+  })
+
+  afterEach(() => {
+    request.mockReset()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    setActiveCsrfToken(null)
+  })
+
+  it.each([{ code: null }, { state: 'unavailable' }, { recognitionId: 'new' }, { emailId: 'other' }])(
+    'skips copying and confirmation for an unavailable or stale code (%o)', async (patch) => {
+      respond({ ...status, ...patch })
+      await expect(createHttpClient().copyVerificationCode('email', 'current')).rejects.toMatchObject({
+        failure: { code: 'notFound' },
+      })
+      expect(clipboard.writeClipboardText).not.toHaveBeenCalled()
+      expect(request).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it('skips both confirmations if the browser cannot copy', async () => {
+    vi.mocked(clipboard.writeClipboardText).mockResolvedValue(false)
+    const client = createHttpClient()
+    respond(status)
+    respond('- [ ] Review')
+    const failure = { failure: { field: 'clipboard.write' } }
+    await expect(client.copyVerificationCode('email', 'current')).rejects.toMatchObject(failure)
+    await expect(client.copyActionItemText(task)).rejects.toMatchObject(failure)
+    expect(request.mock.calls.map(([url]) => url)).toEqual([
+      '/api/v1/rpc/emails_verification_code_status', '/api/v1/rpc/mail_format_action_item_text',
+    ])
+  })
+
+  it('copies the current code and formatted task before confirming each operation', async () => {
+    const client = createHttpClient()
+    respond(status)
+    respond({ emailId: 'email' })
+    respond('- [ ] Review')
+    respond(null)
+    await client.copyVerificationCode('email', 'current')
+    await expect(client.copyActionItemText(task)).resolves.toBe('added')
+    const write = vi.mocked(clipboard.writeClipboardText)
+    expect(write.mock.calls).toEqual([['123456'], ['- [ ] Review']])
+    expect(request.mock.calls.map(([url, init]) => [url, JSON.parse(String(init?.body))])).toEqual([
+      ['/api/v1/rpc/emails_verification_code_status', { emailId: 'email', allowFetch: false }],
+      ['/api/v1/rpc/emails_copy_verification_code', { emailId: 'email', recognitionId: 'current' }],
+      ['/api/v1/rpc/mail_format_action_item_text', { request: task }],
+      ['/api/v1/rpc/mail_set_action_item_status', { emailId: 'email', itemId: 'item', status: 'added' }],
+    ])
+    expect(write.mock.invocationCallOrder[0]).toBeLessThan(request.mock.invocationCallOrder[1]!)
+    expect(write.mock.invocationCallOrder[1]).toBeLessThan(request.mock.invocationCallOrder[3]!)
   })
 })
 

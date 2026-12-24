@@ -15,7 +15,12 @@ import { sortAccountsForDisplay } from '@/features/accounts/account-order'
 import type { Account, NotificationAction, NotificationScope, NotificationSound } from '@/generated/accounts'
 import { useLifecycle } from '@/features/lifecycle/lifecycle-context'
 import { ALL_NOTIFICATION_ACTIONS, effectiveNotificationActions, effectiveNotificationScope } from '@/features/notifications/defaults'
-import { browserNotificationPermission, type BrowserNotificationPermission } from '@/features/notifications/web-notification-model'
+import {
+  browserNotificationHint,
+  browserNotificationPermission,
+  requestBrowserNotificationPermission,
+  type BrowserNotificationPermission,
+} from '@/features/notifications/web-notification-model'
 import { supports } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
@@ -59,11 +64,10 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
     return () => window.removeEventListener('focus', syncPermission)
   }, [systemNotification])
   const requestBrowserPermission = async () => {
-    if (typeof window === 'undefined' || !('Notification' in window) || requestingPermission) return
+    if (requestingPermission) return
     setRequestingPermission(true)
     try {
-      const next = await window.Notification.requestPermission()
-      setBrowserPermission(next)
+      setBrowserPermission(await requestBrowserNotificationPermission())
     } finally {
       setRequestingPermission(false)
     }
@@ -115,15 +119,7 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
       {!systemNotification && (
         <SettingsRow
           label={t('settings:webNotificationPermission')}
-          description={
-            browserPermission === 'granted'
-              ? t('settings:webNotificationGrantedHint')
-              : browserPermission === 'denied'
-                ? t('settings:webNotificationDeniedHint')
-                : browserPermission === 'unsupported'
-                  ? t('settings:webNotificationUnsupportedHint')
-                  : t('settings:webNotificationDefaultHint')
-          }
+          description={browserNotificationHint(browserPermission)}
         >
           {browserPermission === 'default' ? (
             <Button
@@ -234,7 +230,7 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
           </Select>
         </SettingsRow>
       )}
-      {(systemNotification || browserPermission !== 'unsupported') && (
+      {(systemNotification || (browserPermission !== 'unsupported' && browserPermission !== 'insecure')) && (
         <SettingsRow
           label={t('settings:testNotification')}
           description={systemNotification ? t('settings:testNotificationHint') : t('settings:webTestNotificationHint')}

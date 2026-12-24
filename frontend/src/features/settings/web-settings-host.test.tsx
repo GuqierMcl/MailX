@@ -9,6 +9,7 @@ import { AboutPane } from './about-pane'
 import { ComposePane } from './compose-pane'
 import { NetworkPane } from './network-pane'
 import { NotificationsPane } from './notifications-pane'
+import { createHttpClient } from '@/lib/http-client'
 
 vi.mock('@/lib/host', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/host')>()),
@@ -18,12 +19,29 @@ vi.mock('@/lib/host', async (importOriginal) => ({
 const originalNotification = Object.getOwnPropertyDescriptor(window, 'Notification')
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   if (originalNotification) Object.defineProperty(window, 'Notification', originalNotification)
   else Reflect.deleteProperty(window, 'Notification')
   vi.restoreAllMocks()
 })
 
 describe('Web host-scoped settings panes', () => {
+  it('explains insecure browser contexts even when notifications report denied', async () => {
+    vi.stubGlobal('isSecureContext', false)
+    const requestPermission = vi.fn()
+    vi.stubGlobal('Notification', { permission: 'denied', requestPermission })
+    render(<NotificationsPane client={testClient()} />)
+
+    expect(await screen.findByText(/当前连接下，浏览器限制了系统通知/)).toBeInTheDocument()
+    expect(screen.queryByText('已阻止')).not.toBeInTheDocument()
+    expect(screen.queryByText('请求浏览器授权')).not.toBeInTheDocument()
+    expect(screen.queryByText('测试通知')).not.toBeInTheDocument()
+    await expect(createHttpClient().testNotification()).rejects.toMatchObject({
+      message: expect.stringContaining('浏览器限制了系统通知'),
+    })
+    expect(requestPermission).not.toHaveBeenCalled()
+  })
+
   it('hides desktop updater/sound controls and shows Web permission, tab badge, modal labels, and proxy notice', async () => {
     class FakeNotification {
       static permission: NotificationPermission = 'default'

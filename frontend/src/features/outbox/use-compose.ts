@@ -8,6 +8,7 @@ import { toast } from '@/components/ui/toast'
 import { formatFullTime } from '@/features/mail/format'
 import { supports } from '@/lib/host'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
+import { randomUuid } from '@/lib/uuid'
 import { canSend } from '@/features/accounts/account-status'
 import { composeKeys } from '@/lib/query-client'
 import { reasonText, visibleOutbox } from './outbox-text'
@@ -129,7 +130,7 @@ export function useComposeActions(
           bcc: intent.prefill?.bcc ?? [],
           subject: intent.prefill?.subject ?? '',
           bodyHtml: intent.prefill?.bodyHtml ?? '',
-          clientMutationId: crypto.randomUUID(),
+          clientMutationId: randomUuid(),
         })
         return draft.id
       }, intent)
@@ -149,7 +150,7 @@ export function useComposeActions(
         bcc: intent?.prefill?.bcc ?? [],
         subject: intent?.prefill?.subject ?? '',
         bodyHtml: intent?.prefill?.bodyHtml ?? '',
-        clientMutationId: crypto.randomUUID(),
+        clientMutationId: randomUuid(),
       })
       return draft.id
     }, intent)
@@ -160,7 +161,7 @@ export function useComposeActions(
       emailId,
       // `new` on this endpoint means "edit the message as a brand-new mail".
       kind: kind === 'editAsNew' ? 'new' as const : kind,
-      clientMutationId: crypto.randomUUID(),
+      clientMutationId: randomUuid(),
       ...(intent?.quotedText ? { quotedText: intent.quotedText } : {}),
     }
     try {

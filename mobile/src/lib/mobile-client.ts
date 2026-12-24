@@ -1,3 +1,4 @@
+import { uuid } from "expo";
 import type {
   AccountSyncState,
   ApiResult,
@@ -147,10 +148,11 @@ async function rpcCall<T>(
   return unwrapApiResult<T>(raw);
 }
 
-const coreRpc = createCoreRpcMethods({
-  call: rpcCall,
-  subscribe: () => () => undefined,
-});
+// Use the native UUID generator on hosts without Web Crypto.
+const coreRpc = createCoreRpcMethods(
+  { call: rpcCall, subscribe: () => () => undefined },
+  uuid.v4,
+);
 
 export function generateUuidV4(): string {
   const bytes = new Uint8Array(16);

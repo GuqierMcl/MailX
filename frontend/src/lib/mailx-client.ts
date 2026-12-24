@@ -807,8 +807,8 @@ export interface MailxClient {
   openActionItemCalendar(input: ActionItemExportInput): Promise<'saved' | 'cancelled'>
   /** Generates a safe `.ics` file and saves it through the system save dialog. */
   saveActionItemIcs(input: ActionItemExportInput): Promise<'saved' | 'cancelled'>
-  /** Formats a task as plain text and copies it to the system clipboard. */
-  copyActionItemText(input: ActionItemExportInput): Promise<void>
+  /** Returns 'added' only if the host confirmed that it saved the status after copying. */
+  copyActionItemText(input: ActionItemExportInput): Promise<'added' | void>
   /** Reports whether this platform supports native direct write to Calendar / Reminders (macOS EventKit). */
   getActionItemCapabilities(): Promise<NativeCalendarCapabilities>
   /** Writes a confirmed event or task directly via native EventKit on macOS. */

@@ -46,7 +46,7 @@ function previewMainWindow(): Window | null {
 }
 
 export function AppMenu({ host, chrome }: { host: WindowHost | null; chrome: WindowChrome | null }) {
-  const { t } = useTranslation(['appMenu', 'profiles'])
+  const { t } = useTranslation(['appMenu', 'profiles', 'common'])
   const commands = useAppMenuState()
   const desktop = chrome !== null && onDesktopShell()
   const composer = windowRole().kind === 'composer'
@@ -211,7 +211,9 @@ export function AppMenu({ host, chrome }: { host: WindowHost | null; chrome: Win
         return
       }
       const target = restoreTo.current
-      const run = () => void runEdit(id as typeof editCommands[number], target).catch((error: unknown) => toast.error(errorText(error)))
+      const run = () => void runEdit(id as typeof editCommands[number], target).catch((error: unknown) => {
+        toast.error(id === 'paste' ? t('common:pasteFailed') : errorText(error))
+      })
       if (open) {
         selectedEdit.current = true
         requestAnimationFrame(run)

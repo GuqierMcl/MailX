@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { HOST_EVENTS, MailxClientError, createCoreRpcMethods, type RpcTransport } from './core-rpc-client'
 import type { ConnectionInput } from '@/generated/accounts'
+import { mockMissingRandomUUID, uuidV4Pattern } from '@/test/crypto'
 
 function createMockTransport() {
   const call = vi.fn<(command: string, args?: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>>()
@@ -213,6 +214,7 @@ describe('createCoreRpcMethods', () => {
   })
 
   it('forwards AbortSignal and cancels saved account and alias SMTP verification attempts', async () => {
+    mockMissingRandomUUID()
     const { transport, call } = createMockTransport()
     let finishVerify!: (value: unknown) => void
     call.mockImplementation((command) => {
@@ -232,7 +234,7 @@ describe('createCoreRpcMethods', () => {
 
     expect(verifyCmd).toBe('accounts_verify_connection')
     expect(passedSignal).toBe(controller.signal)
-    expect(verificationId).toMatch(/^[0-9a-f-]{36}$/)
+    expect(verificationId).toMatch(uuidV4Pattern)
 
     controller.abort()
     expect(call).toHaveBeenLastCalledWith('accounts_cancel_verification', {
@@ -245,6 +247,8 @@ describe('createCoreRpcMethods', () => {
     const smtpController = new AbortController()
     const smtpPending = rpc.verifyIdentitySmtp({ accountId: 'acc-9', identityId: 'id-1' }, smtpController.signal)
     const smtpArgs = call.mock.lastCall![1] as { request: { verificationId: string } }
+    expect(smtpArgs.request.verificationId).toMatch(uuidV4Pattern)
+    expect(smtpArgs.request.verificationId).not.toBe(verificationId)
     smtpController.abort()
     expect(call).toHaveBeenLastCalledWith('accounts_cancel_verification', {
       request: { accountId: 'acc-9', verificationId: smtpArgs.request.verificationId },
@@ -254,6 +258,7 @@ describe('createCoreRpcMethods', () => {
   })
 
   it('cancels draft verification on abort and rejects mismatched verification receipts', async () => {
+    mockMissingRandomUUID()
     const connection: ConnectionInput = {
       emailAddress: 'user@example.com',
       providerId: null,
@@ -281,6 +286,7 @@ describe('createCoreRpcMethods', () => {
     const controller = new AbortController()
     const pending = rpc.verifyDraftConnection(connection, controller.signal)
     const draftArgs = call.mock.lastCall![1] as { request: { verificationId: string } }
+    expect(draftArgs.request.verificationId).toMatch(uuidV4Pattern)
     controller.abort()
     expect(call).toHaveBeenLastCalledWith('accounts_cancel_draft_verification', {
       request: { verificationId: draftArgs.request.verificationId },

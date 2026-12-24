@@ -32,6 +32,12 @@ docker compose -f compose.example.yaml logs mailx
 
 > Local mode creates a single administrator account: once the token is consumed, no additional local accounts can be added; multi-user hosting requires OIDC. By default the server generates and persists a 32-byte master key at `/data/auth/master.key` (`0600`) — include it in your backup plan alongside `/data`.
 
+### Access over a local network
+
+Open `http://<server IP>:8080` on a device on the same network to add accounts, send and receive mail, and copy text. Over HTTP, the setup, sign-in, and account security pages remind you that the connection is unencrypted. Make sure you trust the network.
+
+Some browsers restrict system notifications. You can still check the unread count in the browser tab, or connect over HTTPS and grant notification permission. You can use the local address and an HTTPS reverse proxy at the same time.
+
 ### NAS bind mounts and `PUID` / `PGID`
 
 When binding a host directory on fnOS, Synology, Unraid, or another NAS, the container entrypoint automatically aligns `/data` ownership at startup and drops privileges with `gosu` to the requested UID/GID (default `10001:10001`), so manual `chown` is unnecessary:

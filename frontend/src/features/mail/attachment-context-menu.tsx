@@ -20,6 +20,7 @@ import {
 import { toast } from '@/components/ui/toast'
 import { t } from '@/i18n'
 import { anchorContextMenuAt } from '@/lib/context-menu-anchor'
+import { writeClipboardText } from '@/lib/clipboard'
 import { supports } from '@/lib/host/capabilities'
 import type { MailxClient } from '@/lib/mailx-client'
 
@@ -28,11 +29,13 @@ async function copyAttachmentFilename(client: MailxClient, rawFilename: string):
   if (!rawFilename) return
   try {
     if (client.copyText) await client.copyText(rawFilename)
-    else if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(rawFilename)
-    else return
+    else if (!(await writeClipboardText(rawFilename))) {
+      toast.error(t('common:copyFailed'))
+      return
+    }
     toast.success(t('mail:attachmentFilenameCopied'))
   } catch {
-    // Clipboard may be unavailable outside interactive focus.
+    toast.error(t('common:copyFailed'))
   }
 }
 

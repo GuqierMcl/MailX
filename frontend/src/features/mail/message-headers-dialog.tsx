@@ -32,6 +32,7 @@ import { ErrorNotice } from '@/components/error-notice'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
+import { writeClipboardText } from '@/lib/clipboard'
 import type { MailxClient } from '@/lib/mailx-client'
 import { reportFailureTo } from '@/lib/report-failure'
 import { cn } from '@/lib/utils'
@@ -52,19 +53,13 @@ export type MessageHeadersDialogProps = {
   onDownload?: () => void
 }
 
-function copyClipboardText(text: string, successMessage: string, onSuccess?: () => void) {
-  const clipboard = globalThis.navigator?.clipboard
-  if (!clipboard?.writeText) {
+async function copyClipboardText(text: string, successMessage: string, onSuccess?: () => void) {
+  if (!(await writeClipboardText(text))) {
     toast.error(t('mail:headersCopyFailed'))
     return
   }
-  void clipboard.writeText(text).then(
-    () => {
-      onSuccess?.()
-      toast.success(successMessage)
-    },
-    () => { toast.error(t('mail:headersCopyFailed')) },
-  )
+  onSuccess?.()
+  toast.success(successMessage)
 }
 
 function authBadgeClass(status: AuthMechanismStatus): string {
