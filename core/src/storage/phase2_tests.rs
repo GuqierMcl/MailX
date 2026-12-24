@@ -52,6 +52,7 @@ fn remote_folder(name: &str, role: FolderRole, unseen: u32, total: u32) -> Folde
             unseen,
             uid_next: Some(total + 1),
             uid_validity: Some(10),
+            highest_modseq: None,
         }),
     }
 }

@@ -340,6 +340,18 @@ frontend/src/features/startup/
 
 `0082_preview_version.sql` 做纯 $O(1)$ DDL 结构变更（无历史扫描与回填），为 `messages` 增加 `preview_version INTEGER NOT NULL DEFAULT 0`。新写入或重抓成功的预览（`preview_commit`、`body_commit` 及带正文的新建/更新行）写入 `1`；升级前既有 IMAP 邮件保持 `0`，仅在列表分页、验证码来源读取或预览队列命中 `body_state != 'ready'` 且疑似未解码原始 Base64 的旧缓存时触发一次惰性隐藏与重抓自愈，随后升至 `1` 不再重复请求（同时避免误伤 Microsoft Graph / EWS 或显式 `7bit` 含字面 Base64 的正文）。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 对话归组 v2、本机已发送回显与回复脱离草稿元数据
+
+`0083_conversation_threading_v2.sql` 不对 `messages` 做任何 DDL 或 DML 扫描，新增：
+
+- `outbox` 三列 `conversation_id TEXT`、`in_reply_to TEXT`、`references_header TEXT` 及部分索引 `outbox_by_conversation(account_id, conversation_id) WHERE conversation_id IS NOT NULL AND state = 'accepted' AND server_copy_message_id IS NULL AND deleted_locally_at IS NULL`（迁移瞬间新增列全为 `NULL`，索引构建不写入任何条目），用于未对账的本机已发送副本即时加入会话与策略切换时重算归组。
+- `drafts` 四列 `source_subject TEXT`、`reply_in_reply_to TEXT`、`reply_references TEXT`、`thread_detached INTEGER NOT NULL DEFAULT 0 CHECK (thread_detached IN (0, 1))`，保存回复原主题、原始线索头备份与脱离原对话标记，支持修改回复主题后在「保持原对话 / 作为新对话」之间无损来回切换。
+- 单例表 `threading_state(id, generation, rule_version, policy, rebuild_done, cursor_account_id, cursor_received_at, cursor_id)`（初始行 `(1, 2, 2, 'keep', 0, '', '', '')`），记录当前会话规则代数、主题变更归组策略（`keep` / `split`）与可断点续传的后台分批重算游标；启动 `StartupReady` 后由持久化后台工作协程在 `messages_pending_rethread` 与 `messages_by_account` 上增量推进并在完成后广播 `MailStateChanged`。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
+### 单账号检查新邮件频率覆盖
+
+`0084_sync_interval.sql` 做纯 $O(1)$ DDL 结构变更（无历史扫描与回填），为 `accounts` 增加可空列 `sync_interval TEXT CHECK (sync_interval IS NULL OR sync_interval IN ('seconds30', 'minute1', 'minutes3', 'minutes5', 'minutes15', 'manual'))`。`NULL` 表示跟随全局设置 `mail.syncInterval`（默认 `minute1`），单独设置后随账号资料写入并参与端到端加密同步（旧设备记录缺省按 `NULL` 兼容）。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

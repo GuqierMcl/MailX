@@ -63,6 +63,7 @@ pub(crate) fn seed(
                     unseen: sizes.len() as u32,
                     uid_next: Some(sizes.len() as u32 + 1),
                     uid_validity: Some(7),
+                    highest_modseq: None,
                 }),
             }],
         )

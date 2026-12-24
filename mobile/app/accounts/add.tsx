@@ -364,6 +364,7 @@ export default function AddEditAccountScreen() {
             senderName: existing.senderName ?? null,
             useProviderIcon: true,
             syncWindow: existing.syncWindow ?? null,
+            syncInterval: existing.syncInterval ?? null,
           },
         });
         await mobileClient.accountsUpdateConnection({
@@ -381,6 +382,7 @@ export default function AddEditAccountScreen() {
             senderName: null,
             useProviderIcon: true,
             syncWindow: null,
+            syncInterval: null,
             ...connection,
           },
         });

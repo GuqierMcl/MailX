@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { Fragment, useId, useMemo, useState } from 'react'
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
@@ -15,14 +15,22 @@ import {
   PencilEdit02Icon,
   SentIcon,
   Settings01Icon,
+  SidebarLeftIcon,
   SpamIcon,
   StarIcon,
   SunriseIcon,
   Tag01Icon,
+  Tick02Icon,
   UnavailableIcon,
   UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
 import type { FolderRole } from '@/generated/accounts'
+import {
+  ContextMenuItem,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
+} from '@/components/ui/context-menu'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -40,11 +48,19 @@ import { buildFolderTree, countedUnread, type FolderNode } from './folder-tree'
 import { folderLabel, mailboxAccountId, type Mailbox } from './mailbox'
 import { openIntent } from '@/features/outbox/use-compose'
 import { AccountContextMenu } from './account-context-menu'
-import { FolderContextMenu } from './folder-context-menu'
+import { FolderContextMenu, type MarkAllReadMenuAction } from './folder-context-menu'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import { SidebarIcon } from './sidebar-icon'
 import { useSidebarMotion } from './sidebar-motion'
 import { COMPOSE_SHORTCUT, ROLE_ICONS, type MailSidebarProps } from './sidebar-shared'
+import {
+  allowedZonesForSidebarItem,
+  moveSidebarItemToZone,
+  resolveSidebarLayout,
+  toSidebarSettings,
+  type SidebarItemId,
+  type SidebarZone,
+} from './sidebar-layout'
 import { useDroppable } from '@dnd-kit/react'
 import { MAIL_DRAG_TYPE, useMailDnd, type SidebarDropData, type SidebarDropTarget } from './folder-dnd'
 import { TagDot } from './tag-badge'
@@ -153,160 +169,411 @@ function flatten(nodes: FolderNode[], depth = 0): { node: FolderNode; depth: num
  * 更多 and each account open a menu rather than a tree, so the rail stays one
  * column wide.
  */
-export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onOpenWebAccount, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, onMarkScopeRead, tags = [] }: Omit<MailSidebarProps, 'loading'>) {
+export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onOpenWebAccount, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, onMarkScopeRead, tags = [], sidebar, onUpdateSidebar, onCustomizeSidebar, sidebarMotion = 'full' }: Omit<MailSidebarProps, 'loading'>) {
   useTranslation()
   const { activeMailDrag } = useMailDnd()
   const reducedMotion = usePrefersReducedMotion()
-  const motionRoot = useSidebarMotion(reducedMotion || Boolean(activeMailDrag))
+  const motionRoot = useSidebarMotion(reducedMotion || Boolean(activeMailDrag), sidebarMotion)
   const [prevScopeKey, setPrevScopeKey] = useState(profileScopeKey)
   const [swapPhase, setSwapPhase] = useState<'a' | 'b' | null>(null)
   if (profileScopeKey !== undefined && profileScopeKey !== prevScopeKey) {
     setPrevScopeKey(profileScopeKey)
     setSwapPhase((current) => (current === 'a' ? 'b' : 'a'))
   }
+  const resolvedSidebar = useMemo(() => resolveSidebarLayout(sidebar), [sidebar])
   const inboxes = folders.filter((folder) => folder.selectable && folder.role === 'inbox')
   const unifiedUnread = inboxes.reduce((total, folder) => total + folder.unreadCount, 0)
   const unifiedCountsKnown = inboxes.every((folder) => folder.countsKnown)
   const archivedUnread = inboxes.reduce((total, folder) => total + folder.archivedUnreadCount, 0)
   const snoozedTotal = inboxes.reduce((total, folder) => total + (folder.snoozedCount ?? 0), 0)
   const showSnoozed = snoozedTotal > 0 || mailbox.kind === 'snoozed'
+  const showOutbox = outboxCount > 0 || mailbox.kind === 'outbox'
+  const junkFolders = folders.filter((folder) => folder.selectable && folder.origin === 'remote' && folder.role === 'junk')
+  const junkUnreadCount = junkFolders.reduce((total, folder) => total + folder.unreadCount, 0)
+  const junkCountsKnown = junkFolders.every((folder) => folder.countsKnown)
+  const trashFolders = folders.filter((folder) => folder.selectable && folder.origin === 'remote' && folder.role === 'trash')
+  const trashUnreadCount = trashFolders.reduce((total, folder) => total + folder.unreadCount, 0)
+  const trashCountsKnown = trashFolders.every((folder) => folder.countsKnown)
   const junkUnread = folders.some((folder) => folder.selectable && folder.role === 'junk' && folder.countsKnown && folder.unreadCount > 0)
   const hasSyncFailure = accounts.some((account) => visibleSyncFailure(syncStates[account.id]))
   const isUnified = (role: FolderRole) => mailbox.kind === 'unified' && mailbox.role === role
-  const moreActive = isUnified('junk') || isUnified('trash') || (mailbox.kind === 'archived' && !mailbox.accountId) || (mailbox.kind === 'blocked' && !mailbox.accountId)
+  const isItemActive = (id: SidebarItemId): boolean => {
+    switch (id) {
+      case 'now': return mailbox.kind === 'now'
+      case 'contacts': return mailbox.kind === 'contacts'
+      case 'inbox': return isUnified('inbox')
+      case 'unread': return mailbox.kind === 'unread' && !mailbox.accountId
+      case 'starred': return mailbox.kind === 'starred' && !mailbox.accountId
+      case 'drafts': return mailbox.kind === 'drafts' && !mailbox.accountId
+      case 'sent': return isUnified('sent')
+      case 'archived': return mailbox.kind === 'archived' && !mailbox.accountId
+      case 'junk': return isUnified('junk')
+      case 'trash': return isUnified('trash')
+    }
+  }
+  const moreActive = resolvedSidebar.more.some(isItemActive) || (mailbox.kind === 'blocked' && !mailbox.accountId)
   const tagsActive = mailbox.kind === 'tag'
   const tagsUnread = tags.reduce((total, tag) => total + tag.unreadCount, 0)
   const choose = (next: Mailbox) => () => onSelect(next)
-
-  return (
-    <div ref={motionRoot} data-sidebar-drag={Boolean(activeMailDrag) || undefined} data-slot="mail-rail" className="flex h-full min-h-0 flex-col items-center gap-1 py-2">
-      <RailItem icon={PencilEdit02Icon} label={t('mail:composeShortcut', { shortcut: COMPOSE_SHORTCUT })} onClick={(event) => onCompose(openIntent(event))} />
-      <div className="mt-3 flex flex-col items-center gap-1">
-        <RailItem icon={SunriseIcon} label={t('mail:nowView')} active={mailbox.kind === 'now'} onClick={choose({ kind: 'now' })} />
-        <RailItem icon={UserMultiple02Icon} label={t('mail:contactsView')} active={mailbox.kind === 'contacts'} onClick={choose({ kind: 'contacts' })} />
-        {onMarkScopeRead ? (
-          <FolderContextMenu
-            label={t('mail:inbox')}
-            onOpen={choose({ kind: 'unified', role: 'inbox' })}
-            markAllRead={{
-              enabled: !unifiedCountsKnown || unifiedUnread > 0,
-              onTrigger: () => onMarkScopeRead({
-                scope: { kind: 'unifiedRole', role: 'inbox' },
-                label: t('mail:inbox'),
-                unreadCount: unifiedUnread,
-                countsKnown: unifiedCountsKnown,
-                alwaysConfirm: true,
-              }),
-            }}
-          >
-            <div className="flex items-center justify-center">
-              <RailItem
-                icon={InboxIcon} label={t('mail:inbox')} name={withUnread(t('mail:inbox'), unifiedUnread)}
-                active={isUnified('inbox')} onClick={choose({ kind: 'unified', role: 'inbox' })}
-                mark={unifiedUnread > 0 && <RailCount count={unifiedUnread} />}
-                dropId="drop-rail:inbox"
-                dropTarget={{ kind: 'unifiedRole', role: 'inbox' }}
-              />
-            </div>
-          </FolderContextMenu>
-        ) : (
+  const zoneLabel = (zone: SidebarZone) => {
+    switch (zone) {
+      case 'header': return t('mail:sidebarMenu.zoneHeader')
+      case 'main': return t('mail:sidebarMenu.zoneMain')
+      case 'more': return t('mail:sidebarMenu.zoneMore')
+      case 'hidden': return t('mail:sidebarMenu.zoneHidden')
+    }
+  }
+  const sidebarItemMenuActions = (id: SidebarItemId, currentZone: SidebarZone): React.ReactNode => {
+    if (!onUpdateSidebar && !onCustomizeSidebar) return undefined
+    const zones = allowedZonesForSidebarItem(id)
+    return (
+      <>
+        {onUpdateSidebar && (
+          <ContextMenuSub>
+            <ContextMenuSubTrigger>
+              <HugeiconsIcon icon={SidebarLeftIcon} />
+              <span>{t('mail:sidebarMenu.position')}</span>
+            </ContextMenuSubTrigger>
+            <ContextMenuSubContent className="w-40">
+              {zones.map((zone) => (
+                <ContextMenuItem
+                  key={zone}
+                  disabled={zone === currentZone}
+                  onClick={() => onUpdateSidebar(toSidebarSettings(moveSidebarItemToZone(resolvedSidebar, id, zone), sidebar))}
+                  className="justify-between"
+                >
+                  <span>{zoneLabel(zone)}</span>
+                  {zone === currentZone && <HugeiconsIcon icon={Tick02Icon} className="size-3.5 text-primary" />}
+                </ContextMenuItem>
+              ))}
+            </ContextMenuSubContent>
+          </ContextMenuSub>
+        )}
+        {onCustomizeSidebar && (
+          <ContextMenuItem onClick={onCustomizeSidebar}>
+            <HugeiconsIcon icon={Settings01Icon} />
+            <span>{t('mail:sidebarMenu.customize')}</span>
+          </ContextMenuItem>
+        )}
+      </>
+    )
+  }
+  const itemMarkAllRead = (id: SidebarItemId): MarkAllReadMenuAction | undefined => {
+    if (!onMarkScopeRead) return undefined
+    if (id === 'inbox') {
+      return {
+        enabled: !unifiedCountsKnown || unifiedUnread > 0,
+        onTrigger: () => onMarkScopeRead({
+          scope: { kind: 'unifiedRole', role: 'inbox' },
+          label: t('mail:inbox'),
+          unreadCount: unifiedUnread,
+          countsKnown: unifiedCountsKnown,
+          alwaysConfirm: true,
+        }),
+      }
+    }
+    if (id === 'archived') {
+      return {
+        enabled: archivedUnread > 0,
+        onTrigger: () => onMarkScopeRead({
+          scope: { kind: 'archived', accountId: null },
+          label: t('mail:archive'),
+          unreadCount: archivedUnread,
+          countsKnown: true,
+          alwaysConfirm: true,
+        }),
+      }
+    }
+    if (id === 'junk') {
+      return {
+        enabled: !junkCountsKnown || junkUnreadCount > 0,
+        onTrigger: () => onMarkScopeRead({
+          scope: { kind: 'unifiedRole', role: 'junk' },
+          label: t('mail:junk'),
+          unreadCount: junkUnreadCount,
+          countsKnown: junkCountsKnown,
+          alwaysConfirm: true,
+        }),
+      }
+    }
+    if (id === 'trash') {
+      return {
+        enabled: !trashCountsKnown || trashUnreadCount > 0,
+        onTrigger: () => onMarkScopeRead({
+          scope: { kind: 'unifiedRole', role: 'trash' },
+          label: t('mail:trash'),
+          unreadCount: trashUnreadCount,
+          countsKnown: trashCountsKnown,
+          alwaysConfirm: true,
+        }),
+      }
+    }
+    return undefined
+  }
+  const renderRailStaticItem = (id: SidebarItemId, zone: SidebarZone): React.ReactNode => {
+    const extraActions = sidebarItemMenuActions(id, zone)
+    const markAllRead = itemMarkAllRead(id)
+    const wrap = (label: string, onOpen: () => void, node: React.ReactNode) => (
+      markAllRead || extraActions ? (
+        <FolderContextMenu label={label} onOpen={onOpen} markAllRead={markAllRead} folderActions={extraActions}>
+          <div className="flex items-center justify-center">{node}</div>
+        </FolderContextMenu>
+      ) : node
+    )
+    switch (id) {
+      case 'now': {
+        const label = t('mail:nowView')
+        const open = choose({ kind: 'now' })
+        return wrap(label, open, <RailItem icon={SunriseIcon} label={label} active={isItemActive('now')} onClick={open} />)
+      }
+      case 'contacts': {
+        const label = t('mail:contactsView')
+        const open = choose({ kind: 'contacts' })
+        return wrap(label, open, <RailItem icon={UserMultiple02Icon} label={label} active={isItemActive('contacts')} onClick={open} />)
+      }
+      case 'inbox': {
+        const label = t('mail:inbox')
+        const open = choose({ kind: 'unified', role: 'inbox' })
+        return wrap(label, open, (
           <RailItem
-            icon={InboxIcon} label={t('mail:inbox')} name={withUnread(t('mail:inbox'), unifiedUnread)}
-            active={isUnified('inbox')} onClick={choose({ kind: 'unified', role: 'inbox' })}
+            icon={InboxIcon} label={label} name={withUnread(label, unifiedUnread)}
+            active={isItemActive('inbox')} onClick={open}
             mark={unifiedUnread > 0 && <RailCount count={unifiedUnread} />}
             dropId="drop-rail:inbox"
             dropTarget={{ kind: 'unifiedRole', role: 'inbox' }}
           />
-        )}
-        <RailItem icon={Mail01Icon} label={t('mail:allUnread')} active={mailbox.kind === 'unread' && !mailbox.accountId} onClick={choose({ kind: 'unread' })} />
-        <RailItem
-          icon={StarIcon}
-          label={t('mail:starredView')}
-          active={mailbox.kind === 'starred' && !mailbox.accountId}
-          onClick={choose({ kind: 'starred' })}
-          dropId="drop-rail:star"
-          dropTarget={{ kind: 'star', accountId: null }}
-        />
-        {showSnoozed && (
+        ))
+      }
+      case 'unread': {
+        const label = t('mail:allUnread')
+        const open = choose({ kind: 'unread' })
+        return wrap(label, open, <RailItem icon={Mail01Icon} label={label} active={isItemActive('unread')} onClick={open} />)
+      }
+      case 'starred': {
+        const label = t('mail:starredView')
+        const open = choose({ kind: 'starred' })
+        return wrap(label, open, (
           <RailItem
-            icon={Clock01Icon}
-            label={t('mail:snoozedView')}
-            name={snoozedTotal > 0 ? `${t('mail:snoozedView')} · ${t('mail:snoozedCount', { count: snoozedTotal })}` : t('mail:snoozedView')}
-            active={mailbox.kind === 'snoozed' && !mailbox.accountId}
-            onClick={choose({ kind: 'snoozed', accountId: null })}
-            mark={snoozedTotal > 0 && <RailCount count={snoozedTotal} />}
+            icon={StarIcon}
+            label={label}
+            active={isItemActive('starred')}
+            onClick={open}
+            dropId="drop-rail:star"
+            dropTarget={{ kind: 'star', accountId: null }}
           />
-        )}
-        {/* No number on the icon: drafts pile up and never clear themselves, so a
-            standing badge turns into noise. The count is still in the tooltip. */}
-        <RailItem
-          icon={File01Icon} label={t('mail:drafts')} name={draftCount > 0 ? `${t('mail:drafts')} · ${t('mail:draftCount', { count: draftCount })}` : undefined}
-          active={mailbox.kind === 'drafts' && !mailbox.accountId} onClick={choose({ kind: 'drafts' })}
-        />
-        <RailItem icon={SentIcon} label={t('mail:sent')} active={isUnified('sent')} onClick={choose({ kind: 'unified', role: 'sent' })} />
-        {(outboxCount > 0 || mailbox.kind === 'outbox') && (
+        ))
+      }
+      case 'drafts': {
+        const label = t('mail:drafts')
+        const open = choose({ kind: 'drafts' })
+        // No number on the icon: drafts pile up and never clear themselves, so a
+        // standing badge turns into noise. The count is still in the tooltip.
+        return wrap(label, open, (
           <RailItem
-            icon={MailUpload01Icon} label={t('mail:outbox')} name={outboxCount > 0 ? `${t('mail:outbox')} · ${t('mail:outboxCount', { count: outboxCount })}` : t('mail:outbox')}
-            active={mailbox.kind === 'outbox' && !mailbox.accountId} onClick={choose({ kind: 'outbox' })}
-            mark={outboxCount > 0 && <RailCount count={outboxCount} />}
+            icon={File01Icon} label={label} name={draftCount > 0 ? `${label} · ${t('mail:draftCount', { count: draftCount })}` : undefined}
+            active={isItemActive('drafts')} onClick={open}
           />
-        )}
-        <DropdownMenu>
-          <Tooltip>
-            <TooltipTrigger
-              render={<DropdownMenuTrigger render={<button type="button" data-rail-item="" aria-label={t('mail:more')} data-active={moreActive || undefined} className={railButton(moreActive)} />} />}
-            >
-              <SidebarIcon icon={MoreHorizontalIcon} />
-            </TooltipTrigger>
-            <TooltipContent side="right">{t('mail:more')}</TooltipContent>
-          </Tooltip>
-          <DropdownMenuContent side="right" align="start" className="w-44">
-            <MenuRow icon={Archive03Icon} label={t('mail:archive')} count={archivedUnread} active={mailbox.kind === 'archived' && !mailbox.accountId} onClick={choose({ kind: 'archived', accountId: null })} />
-            <MenuRow icon={SpamIcon} label={t('mail:junk')} dot={junkUnread} active={isUnified('junk')} onClick={choose({ kind: 'unified', role: 'junk' })} />
-            <MenuRow icon={Delete02Icon} label={t('mail:trash')} active={isUnified('trash')} onClick={choose({ kind: 'unified', role: 'trash' })} />
-            {(showBlocked || mailbox.kind === 'blocked') && (
-              <MenuRow icon={UnavailableIcon} label={t('mail:blockedView')} active={mailbox.kind === 'blocked' && !mailbox.accountId} onClick={choose({ kind: 'blocked' })} />
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
-        {tags.length > 0 && (
-          <DropdownMenu>
-            <Tooltip>
-              <TooltipTrigger
-                render={<DropdownMenuTrigger render={<button type="button" data-rail-item="" aria-label={t('mail:tagsGroup')} data-active={tagsActive || undefined} className={railButton(tagsActive)} />} />}
-              >
-                <SidebarIcon icon={Tag01Icon} />
-                {tagsUnread > 0 && <RailDot />}
-              </TooltipTrigger>
-              <TooltipContent side="right">{t('mail:tagsGroup')}</TooltipContent>
-            </Tooltip>
-            <DropdownMenuContent side="right" align="start" className="max-h-[min(28rem,var(--available-height))] w-48">
-              <DropdownMenuGroup>
-                <DropdownMenuLabel>{t('mail:tagsGroup')}</DropdownMenuLabel>
-                {tags.map((tag) => {
-                  const active = mailbox.kind === 'tag' && mailbox.tagId === tag.id
-                  return (
-                    <DropdownMenuItem
-                      key={tag.id}
-                      aria-current={active ? 'page' : undefined}
-                      onClick={choose({ kind: 'tag', tagId: tag.id })}
-                      className={cn(active && 'font-medium text-primary')}
-                    >
-                      <TagDot color={tag.color} />
-                      <span className="min-w-0 flex-1 truncate">{tag.name}</span>
-                      {tag.unreadCount > 0 && (
-                        <span className="ml-auto text-xs text-muted-foreground tabular-nums">{tag.unreadCount}</span>
-                      )}
-                    </DropdownMenuItem>
-                  )
-                })}
-              </DropdownMenuGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
+        ))
+      }
+      case 'sent': {
+        const label = t('mail:sent')
+        const open = choose({ kind: 'unified', role: 'sent' })
+        return wrap(label, open, <RailItem icon={SentIcon} label={label} active={isItemActive('sent')} onClick={open} />)
+      }
+      case 'archived': {
+        const label = t('mail:archive')
+        const open = choose({ kind: 'archived', accountId: null })
+        return wrap(label, open, (
+          <RailItem
+            icon={Archive03Icon} label={label} name={withUnread(label, archivedUnread)}
+            active={isItemActive('archived')} onClick={open}
+            mark={archivedUnread > 0 && <RailCount count={archivedUnread} />}
+            dropId="drop-rail:archive"
+            dropTarget={{ kind: 'archive', accountId: null }}
+          />
+        ))
+      }
+      case 'junk': {
+        const label = t('mail:junk')
+        const open = choose({ kind: 'unified', role: 'junk' })
+        return wrap(label, open, (
+          <RailItem
+            icon={SpamIcon} label={label}
+            active={isItemActive('junk')} onClick={open}
+            mark={junkUnread && <RailDot />}
+            dropId="drop-rail:junk"
+            dropTarget={{ kind: 'unifiedRole', role: 'junk' }}
+          />
+        ))
+      }
+      case 'trash': {
+        const label = t('mail:trash')
+        const open = choose({ kind: 'unified', role: 'trash' })
+        return wrap(label, open, (
+          <RailItem
+            icon={Delete02Icon} label={label}
+            active={isItemActive('trash')} onClick={open}
+            dropId="drop-rail:trash"
+            dropTarget={{ kind: 'unifiedRole', role: 'trash' }}
+          />
+        ))
+      }
+    }
+  }
+  const renderMoreMenuRow = (id: SidebarItemId): React.ReactNode => {
+    switch (id) {
+      case 'now':
+        return <MenuRow icon={SunriseIcon} label={t('mail:nowView')} active={isItemActive('now')} onClick={choose({ kind: 'now' })} />
+      case 'contacts':
+        return <MenuRow icon={UserMultiple02Icon} label={t('mail:contactsView')} active={isItemActive('contacts')} onClick={choose({ kind: 'contacts' })} />
+      case 'inbox':
+        return <MenuRow icon={InboxIcon} label={t('mail:inbox')} count={unifiedUnread} active={isItemActive('inbox')} onClick={choose({ kind: 'unified', role: 'inbox' })} />
+      case 'unread':
+        return <MenuRow icon={Mail01Icon} label={t('mail:allUnread')} active={isItemActive('unread')} onClick={choose({ kind: 'unread' })} />
+      case 'starred':
+        return <MenuRow icon={StarIcon} label={t('mail:starredView')} active={isItemActive('starred')} onClick={choose({ kind: 'starred' })} />
+      case 'drafts':
+        return <MenuRow icon={File01Icon} label={t('mail:drafts')} active={isItemActive('drafts')} onClick={choose({ kind: 'drafts' })} />
+      case 'sent':
+        return <MenuRow icon={SentIcon} label={t('mail:sent')} active={isItemActive('sent')} onClick={choose({ kind: 'unified', role: 'sent' })} />
+      case 'archived':
+        return <MenuRow icon={Archive03Icon} label={t('mail:archive')} count={archivedUnread} active={isItemActive('archived')} onClick={choose({ kind: 'archived', accountId: null })} />
+      case 'junk':
+        return <MenuRow icon={SpamIcon} label={t('mail:junk')} dot={junkUnread} active={isItemActive('junk')} onClick={choose({ kind: 'unified', role: 'junk' })} />
+      case 'trash':
+        return <MenuRow icon={Delete02Icon} label={t('mail:trash')} active={isItemActive('trash')} onClick={choose({ kind: 'unified', role: 'trash' })} />
+    }
+  }
+  const renderSnoozedRail = () => (
+    <RailItem
+      icon={Clock01Icon}
+      label={t('mail:snoozedView')}
+      name={snoozedTotal > 0 ? `${t('mail:snoozedView')} · ${t('mail:snoozedCount', { count: snoozedTotal })}` : t('mail:snoozedView')}
+      active={mailbox.kind === 'snoozed' && !mailbox.accountId}
+      onClick={choose({ kind: 'snoozed', accountId: null })}
+      mark={snoozedTotal > 0 && <RailCount count={snoozedTotal} />}
+    />
+  )
+  const renderOutboxRail = () => (
+    <RailItem
+      icon={MailUpload01Icon} label={t('mail:outbox')} name={outboxCount > 0 ? `${t('mail:outbox')} · ${t('mail:outboxCount', { count: outboxCount })}` : t('mail:outbox')}
+      active={mailbox.kind === 'outbox' && !mailbox.accountId} onClick={choose({ kind: 'outbox' })}
+      mark={outboxCount > 0 && <RailCount count={outboxCount} />}
+    />
+  )
+  const snoozedAnchor: SidebarItemId | null = resolvedSidebar.main.includes('starred')
+    ? 'starred'
+    : resolvedSidebar.main.includes('inbox')
+      ? 'inbox'
+      : null
+  const outboxAnchor: SidebarItemId | null = resolvedSidebar.main.includes('sent')
+    ? 'sent'
+    : resolvedSidebar.main.includes('drafts')
+      ? 'drafts'
+      : null
+  const mainRailNodes: [string, () => React.ReactNode][] = []
+  if (showSnoozed && snoozedAnchor === null) {
+    mainRailNodes.push(['snoozed', renderSnoozedRail])
+  }
+  for (const id of resolvedSidebar.main) {
+    mainRailNodes.push([id, () => renderRailStaticItem(id, 'main')])
+    if (showSnoozed && id === snoozedAnchor) {
+      mainRailNodes.push(['snoozed', renderSnoozedRail])
+    }
+    if (showOutbox && id === outboxAnchor) {
+      mainRailNodes.push(['outbox', renderOutboxRail])
+    }
+  }
+  if (showOutbox && outboxAnchor === null) {
+    mainRailNodes.push(['outbox', renderOutboxRail])
+  }
+  const moreMenuNodes: [string, () => React.ReactNode][] = [
+    ...resolvedSidebar.more.map((id): [string, () => React.ReactNode] => [
+      id,
+      () => renderMoreMenuRow(id),
+    ]),
+    ...(showBlocked || mailbox.kind === 'blocked'
+      ? [['blocked', () => (
+        <MenuRow icon={UnavailableIcon} label={t('mail:blockedView')} active={mailbox.kind === 'blocked' && !mailbox.accountId} onClick={choose({ kind: 'blocked' })} />
+      )] as [string, () => React.ReactNode]]
+      : []),
+  ]
+  const hasScrollingTopIcons = mainRailNodes.length > 0 || moreMenuNodes.length > 0 || tags.length > 0
+
+  return (
+    <div ref={motionRoot} data-sidebar-drag={Boolean(activeMailDrag) || undefined} data-slot="mail-rail" className="flex h-full min-h-0 flex-col items-center gap-1 py-2">
+      <div className="flex w-full shrink-0 flex-col items-center gap-1">
+        <RailItem icon={PencilEdit02Icon} label={t('mail:composeShortcut', { shortcut: COMPOSE_SHORTCUT })} onClick={(event) => onCompose(openIntent(event))} />
+        {resolvedSidebar.header.length > 0 && (
+          <div data-sidebar-header-scroll="" className="mt-2 flex max-h-[40vh] w-full flex-col items-center gap-1 overflow-y-auto py-1 [scrollbar-width:none]">
+            {resolvedSidebar.header.map((id) => (
+              <Fragment key={id}>{renderRailStaticItem(id, 'header')}</Fragment>
+            ))}
+          </div>
         )}
       </div>
-      {/* Accounts scroll on their own, so compose and the footer stay put. */}
-      <div data-profile-swap={swapPhase ?? undefined} className="mt-3 flex min-h-0 w-full flex-1 flex-col items-stretch gap-1 overflow-y-auto py-1 [scrollbar-width:none]">
+      {/* Main views, tags, and accounts scroll together so compose, fixed header items, and the footer stay put. */}
+      <div data-sidebar="content" className="mt-2 flex min-h-0 w-full flex-1 flex-col items-stretch gap-1 overflow-y-auto py-1 [scrollbar-width:none]">
+        {hasScrollingTopIcons && (
+          <div className="flex flex-col items-center gap-1">
+            {mainRailNodes.map(([key, renderNode]) => (
+              <Fragment key={key}>{renderNode()}</Fragment>
+            ))}
+            {moreMenuNodes.length > 0 && (
+              <DropdownMenu>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={<DropdownMenuTrigger render={<button type="button" data-rail-item="" aria-label={t('mail:more')} data-active={moreActive || undefined} className={railButton(moreActive)} />} />}
+                  >
+                    <SidebarIcon icon={MoreHorizontalIcon} />
+                  </TooltipTrigger>
+                  <TooltipContent side="right">{t('mail:more')}</TooltipContent>
+                </Tooltip>
+                <DropdownMenuContent side="right" align="start" className="w-44">
+                  {moreMenuNodes.map(([key, renderNode]) => (
+                    <Fragment key={key}>{renderNode()}</Fragment>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+            {tags.length > 0 && (
+              <DropdownMenu>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={<DropdownMenuTrigger render={<button type="button" data-rail-item="" aria-label={t('mail:tagsGroup')} data-active={tagsActive || undefined} className={railButton(tagsActive)} />} />}
+                  >
+                    <SidebarIcon icon={Tag01Icon} />
+                    {tagsUnread > 0 && <RailDot />}
+                  </TooltipTrigger>
+                  <TooltipContent side="right">{t('mail:tagsGroup')}</TooltipContent>
+                </Tooltip>
+                <DropdownMenuContent side="right" align="start" className="max-h-[min(28rem,var(--available-height))] w-48">
+                  <DropdownMenuGroup>
+                    <DropdownMenuLabel>{t('mail:tagsGroup')}</DropdownMenuLabel>
+                    {tags.map((tag) => {
+                      const active = mailbox.kind === 'tag' && mailbox.tagId === tag.id
+                      return (
+                        <DropdownMenuItem
+                          key={tag.id}
+                          aria-current={active ? 'page' : undefined}
+                          onClick={choose({ kind: 'tag', tagId: tag.id })}
+                          className={cn(active && 'font-medium text-primary')}
+                        >
+                          <TagDot color={tag.color} />
+                          <span className="min-w-0 flex-1 truncate">{tag.name}</span>
+                          {tag.unreadCount > 0 && (
+                            <span className="ml-auto text-xs text-muted-foreground tabular-nums">{tag.unreadCount}</span>
+                          )}
+                        </DropdownMenuItem>
+                      )
+                    })}
+                  </DropdownMenuGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+          </div>
+        )}
+        <div data-profile-swap={swapPhase ?? undefined} className={cn(hasScrollingTopIcons && 'mt-2', 'flex flex-col items-stretch gap-1')}>
         {accounts.filter((account) => account.authentication.kind !== 'local').map((account) => {
           const own = folders.filter((folder) => folder.accountId === account.id)
           const tree = buildFolderTree(own)
@@ -411,8 +678,9 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
             </AccountContextMenu>
           )
         })}
+        </div>
       </div>
-      <div className="flex flex-col items-center gap-1 pt-1">
+      <div className="flex shrink-0 flex-col items-center gap-1 pt-1">
         <RailItem
           icon={AtSignIcon} label={t('mail:accounts')} name={hasSyncFailure ? `${t('mail:accounts')} · ${t('mail:someAccountsSyncFailed')}` : undefined}
           onClick={() => onOpenAccounts()} mark={hasSyncFailure && <RailDot alert />}

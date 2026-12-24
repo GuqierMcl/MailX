@@ -305,6 +305,8 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "sync_backfill_tasks",
     "sync_load_older_folder",
     "sync_control_backfill",
+    "sync_focus_folder",
+    "sync_network_online",
     // contacts (28)
     "contacts_list",
     "contacts_upsert",
@@ -575,7 +577,9 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "sync_refresh"
         | "sync_backfill_tasks"
         | "sync_load_older_folder"
-        | "sync_control_backfill" => Some(RpcDomain::Sync),
+        | "sync_control_backfill"
+        | "sync_focus_folder"
+        | "sync_network_online" => Some(RpcDomain::Sync),
 
         "contacts_list"
         | "contacts_upsert"

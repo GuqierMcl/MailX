@@ -147,6 +147,14 @@ pub struct Draft {
     /// Advances on every saved change; updates must present the one they saw.
     #[ts(type = "number")]
     pub revision: u32,
+    /// Original subject of the message being replied to (for subject-change detection in composer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source_subject: Option<String>,
+    /// True when the user explicitly detached a reply draft from its original conversation.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub thread_detached: bool,
     pub attachments: Vec<DraftAttachmentSummary>,
     pub origin: DraftOrigin,
     /// The template last applied to this draft, if it still exists.
@@ -354,6 +362,10 @@ pub struct UpdateDraftRequest {
     pub bcc: Vec<MailAddress>,
     pub subject: String,
     pub body_html: String,
+    /// Explicitly detach (`Some(true)`) or re-attach (`Some(false)`) a reply draft's threading headers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub detach_thread: Option<bool>,
 }
 
 /// Tells an explicit `null` (`Some(None)`) from a missing field (`None`).

@@ -656,6 +656,8 @@ async fn a_built_message_survives_the_session_and_parses_back() {
         untouched_fingerprint: None,
         template_recipients: Default::default(),
         source_email_id: None,
+        source_subject: None,
+        thread_detached: false,
         to: vec![MailAddress {
             name: Some("李四".into()),
             address: "li@example.org".into(),

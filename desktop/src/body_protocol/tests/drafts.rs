@@ -32,6 +32,7 @@ fn update(core: &MailxCore, draft: &Draft, html: &str) -> Draft {
         bcc: draft.bcc.clone(),
         subject: draft.subject.clone(),
         body_html: html.into(),
+        detach_thread: None,
     })
     .unwrap()
 }

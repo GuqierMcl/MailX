@@ -2,8 +2,7 @@ import { Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
   Add01Icon,
-  Archive02Icon,
-  ArchiveRestoreIcon,
+  Archive03Icon,
   Calendar03Icon,
   Cancel01Icon,
   CheckListIcon,
@@ -11,19 +10,16 @@ import {
   Copy01Icon,
   Delete02Icon,
   Download04Icon,
-  File01Icon,
+  FileExportIcon,
   FilterHorizontalIcon,
-  Folder01Icon,
+  FolderDownloadIcon,
   FolderExportIcon,
-  Forward01Icon,
   Image01Icon,
   InboxIcon,
   LanguagesIcon,
   Link01Icon,
   Mail01Icon,
   MailOpen01Icon,
-  MailReply01Icon,
-  MailReplyAll01Icon,
   Moon02Icon,
   PencilEdit02Icon,
   QuoteDownIcon,
@@ -35,9 +31,11 @@ import {
   Sun02Icon,
   Tag01Icon,
   Tick02Icon,
+  Unarchive03Icon,
   ViewIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { MailForwardIcon, ReplyAllIcon, ReplyIcon } from './mail-action-icons'
 import type { MailxClient } from '@/lib/mailx-client'
 import {
   DropdownMenu,
@@ -396,7 +394,7 @@ export function BodyContextMenu({
             actions.onRespond('reply', openIntent(event))
           }}
         >
-          <HugeiconsIcon icon={MailReply01Icon} />
+          <HugeiconsIcon icon={ReplyIcon} />
           {t('mail:reply')}
         </DropdownMenuItem>,
         <DropdownMenuItem
@@ -406,7 +404,7 @@ export function BodyContextMenu({
             actions.onRespond('replyAll', openIntent(event))
           }}
         >
-          <HugeiconsIcon icon={MailReplyAll01Icon} />
+          <HugeiconsIcon icon={ReplyAllIcon} />
           {t('mail:replyAll')}
         </DropdownMenuItem>,
         <DropdownMenuItem
@@ -416,7 +414,7 @@ export function BodyContextMenu({
             actions.onRespond('forward', openIntent(event))
           }}
         >
-          <HugeiconsIcon icon={Forward01Icon} />
+          <HugeiconsIcon icon={MailForwardIcon} />
           {t('mail:forward')}
         </DropdownMenuItem>,
         <DropdownMenuItem
@@ -463,7 +461,7 @@ export function BodyContextMenu({
               key="archive"
               onClick={() => runAndClose(() => onArchive(summary, !summary.archived))}
             >
-              <HugeiconsIcon icon={summary.archived ? ArchiveRestoreIcon : Archive02Icon} />
+              <HugeiconsIcon icon={summary.archived ? Unarchive03Icon : Archive03Icon} />
               {summary.archived ? t('mail:unarchive') : t('mail:archive')}
             </DropdownMenuItem>,
           )
@@ -569,7 +567,7 @@ export function BodyContextMenu({
         if (moving?.onSaveToLocal && (moving.canSaveToLocal?.(summary) ?? true)) {
           organizeGroup.push(
             <DropdownMenuItem key="save-to-local" onClick={() => runAndClose(() => moving.onSaveToLocal?.(summary))}>
-              <HugeiconsIcon icon={Folder01Icon} />
+              <HugeiconsIcon icon={FolderDownloadIcon} />
               {t('mail:saveToLocal')}
             </DropdownMenuItem>,
           )
@@ -577,7 +575,7 @@ export function BodyContextMenu({
         if (moving?.onExportLocal && moving.canExportLocal?.(summary)) {
           organizeGroup.push(
             <DropdownMenuItem key="export-eml" onClick={() => runAndClose(() => moving.onExportLocal?.(summary))}>
-              <HugeiconsIcon icon={File01Icon} />
+              <HugeiconsIcon icon={FileExportIcon} />
               {t('mail:exportEml')}
             </DropdownMenuItem>,
           )

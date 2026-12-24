@@ -87,7 +87,27 @@ struct MessageIdPage {
     value: Vec<BatchFolderBody>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawFolderCounts {
+    #[serde(default)]
+    unread_item_count: u32,
+    #[serde(default)]
+    total_item_count: u32,
+}
+
 impl GraphClient {
+    /// Lightweight single-folder `(unread, total)` query used by fast inbox
+    /// rounds without listing the entire folder tree.
+    pub(crate) async fn folder_counts(&self, folder_id: &str) -> Result<(u32, u32), GraphError> {
+        let encoded = encode_path_segment(folder_id);
+        let url = self.endpoint(&format!(
+            "/me/mailFolders/{encoded}?$select=unreadItemCount,totalItemCount"
+        ))?;
+        let counts: RawFolderCounts = self.get_json(&url).await?;
+        Ok((counts.unread_item_count, counts.total_item_count))
+    }
+
     /// Lists all mail folders (top-level + nested child folders) and resolves
     /// well-known folder roles reliably on Microsoft Graph v1.0.
     pub(crate) async fn list_folders(&self) -> Result<Vec<GraphFolder>, GraphError> {

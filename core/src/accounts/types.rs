@@ -1,7 +1,7 @@
 //! Public wire contract. Input secrets cannot be serialized back to clients.
 use crate::accounts::backend::{BackendCapabilities, MailBackend};
 use crate::secrets::SecretValue;
-use crate::settings::SyncWindow;
+use crate::settings::{SyncInterval, SyncWindow};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -424,6 +424,9 @@ pub struct AccountProfileInput {
     /// Optional per-account override of the global history sync window.
     #[serde(default)]
     pub sync_window: Option<SyncWindow>,
+    /// Optional per-account override of the global mail sync interval.
+    #[serde(default)]
+    pub sync_interval: Option<SyncInterval>,
 }
 
 fn default_use_provider_icon() -> bool {
@@ -463,6 +466,9 @@ pub struct AccountConfigInput {
     /// Optional per-account override of the global history sync window.
     #[serde(default)]
     pub sync_window: Option<SyncWindow>,
+    /// Optional per-account override of the global mail sync interval.
+    #[serde(default)]
+    pub sync_interval: Option<SyncInterval>,
     pub email_address: String,
     pub provider_id: Option<String>,
     #[serde(flatten)]
@@ -480,6 +486,7 @@ impl AccountConfigInput {
                 sender_name: self.sender_name,
                 use_provider_icon: self.use_provider_icon,
                 sync_window: self.sync_window,
+                sync_interval: self.sync_interval,
             },
             ConnectionInput {
                 email_address: self.email_address,
@@ -805,6 +812,9 @@ pub struct Account {
     /// Optional per-account override of the global history sync window.
     #[serde(default)]
     pub sync_window: Option<SyncWindow>,
+    /// Optional per-account override of the global mail sync interval.
+    #[serde(default)]
+    pub sync_interval: Option<SyncInterval>,
     pub email_address: String,
     pub provider_id: Option<String>,
     pub mailbox_source_id: String,

@@ -20,7 +20,7 @@ function sample(time: number, distance: number, velocity: number) {
 
 function visible(row: HTMLElement) {
   if (!row.isConnected || row.closest('[inert], [hidden]')) return false
-  const clip = row.closest('[data-sidebar="content"]')
+  const clip = row.closest('[data-sidebar="content"], [data-sidebar-header-scroll]')
   if (!clip) return true
   const box = row.getBoundingClientRect()
   const area = clip.getBoundingClientRect()

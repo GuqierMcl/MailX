@@ -172,7 +172,11 @@ useProviderIcon: boolean,
 /**
  * Optional per-account override of the global history sync window.
  */
-syncWindow: SyncWindow | null, };
+syncWindow: SyncWindow | null,
+/**
+ * Optional per-account override of the global mail sync interval.
+ */
+syncInterval: SyncInterval | null, };
 
 export type ConnectionInput = { emailAddress: string, providerId: string | null, authentication: AuthenticationInput, route: RouteInput, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: GraphBackend, } | { backend: LocalBackend, } | { backend: Pop3Backend, pop3: Pop3Connection,
 /**
@@ -197,7 +201,11 @@ useProviderIcon: boolean,
 /**
  * Optional per-account override of the global history sync window.
  */
-syncWindow: SyncWindow | null, emailAddress: string, providerId: string | null, authentication: AuthenticationInput, route: RouteInput, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: GraphBackend, } | { backend: LocalBackend, } | { backend: Pop3Backend, pop3: Pop3Connection,
+syncWindow: SyncWindow | null,
+/**
+ * Optional per-account override of the global mail sync interval.
+ */
+syncInterval: SyncInterval | null, emailAddress: string, providerId: string | null, authentication: AuthenticationInput, route: RouteInput, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: GraphBackend, } | { backend: LocalBackend, } | { backend: Pop3Backend, pop3: Pop3Connection,
 /**
  * POP3 accounts may send through an optional SMTP server. Without one
  * the account is receive-only and the outbox never starts.
@@ -275,7 +283,11 @@ useProviderIcon: boolean,
 /**
  * Optional per-account override of the global history sync window.
  */
-syncWindow: SyncWindow | null, emailAddress: string, providerId: string | null, mailboxSourceId: string, authentication: AccountAuthenticationSummary, route: RouteConfig, routeRevision: number,
+syncWindow: SyncWindow | null,
+/**
+ * Optional per-account override of the global mail sync interval.
+ */
+syncInterval: SyncInterval | null, emailAddress: string, providerId: string | null, mailboxSourceId: string, authentication: AccountAuthenticationSummary, route: RouteConfig, routeRevision: number,
 /**
  * The initial application default is direct at revision 1.
  */
@@ -504,7 +516,12 @@ matchSnippet: Array<SnippetSegment> | null,
  * the list (see [`EmailListQuery::group_senders`]); the row itself is
  * that sender's newest message in scope.
  */
-senderGroup: SenderGroup | null, };
+senderGroup: SenderGroup | null,
+/**
+ * Set when this row stands for a collapsed conversation in the list
+ * (see [`EmailListQuery::group_conversations`]).
+ */
+threadGroup?: ThreadGroup, };
 
 export type SenderGroup = {
 /**
@@ -529,6 +546,34 @@ displayName?: string,
  * User-defined custom display name for this group, if set.
  */
 customName?: string, total: number, unread: number, };
+
+export type ThreadParticipant = { name: string | null, address: string, isSelf: boolean, hasUnread: boolean, };
+
+export type ThreadGroup = { conversationId: string,
+/**
+ * Total deduplicated messages in the conversation (matching `mail_conversation`).
+ */
+total: number,
+/**
+ * Unread messages of this conversation within the current list scope.
+ */
+unread: number,
+/**
+ * Ordered distinct participants (up to 4) for rendering the participant chain.
+ */
+participants: Array<ThreadParticipant>,
+/**
+ * Total distinct participants in the conversation.
+ */
+participantCount: number,
+/**
+ * Newest external (non-own) participant, used for the row avatar in non-Sent views.
+ */
+counterpart?: MailAddress,
+/**
+ * Visible messages of this conversation within the current list query's scope (newest first).
+ */
+members: Array<SelectedEmail>, };
 
 export type ContactAggregation = {
 /**
@@ -849,7 +894,12 @@ correspondentAddresses?: Array<string>,
  * Collapse messages of aggregated senders into one row each. Ignored in
  * a text search and together with `from_address`.
  */
-groupSenders: boolean, receivedAfter: string | null, receivedBefore: string | null, limit: number | null, cursor: string | null, };
+groupSenders: boolean,
+/**
+ * Collapse messages sharing a conversation into one row each. Ignored in
+ * search, single-contact, snoozed, blocked, junk, and trash views.
+ */
+groupConversations?: boolean, receivedAfter: string | null, receivedBefore: string | null, limit: number | null, cursor: string | null, };
 
 export type Coverage = { headersComplete: boolean,
 /**
@@ -1240,9 +1290,13 @@ export type MailTheme = "follow" | "light";
 
 export type WeekStartsOn = "sunday" | "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday";
 
+export type ConversationMode = "readerOnly" | "listAndReader" | "off";
+
 export type ThreadOrder = "oldestFirst" | "newestFirst";
 
 export type ThreadExpand = "all" | "unreadAndLatest";
+
+export type SidebarMotion = "full" | "selection" | "off";
 
 export type AppearanceSettings = { theme: ThemeMode, appIcon: AppIcon,
 /**
@@ -1278,13 +1332,21 @@ listDividers: boolean,
  */
 showOfflineMarker: boolean, previewLines: PreviewLines, mailboxLabel: MailboxLabel,
 /**
+ * Where conversation grouping applies across the list and reading pane.
+ */
+conversationMode?: ConversationMode,
+/**
  * Which end of a conversation shows the newest message.
  */
 threadOrder: ThreadOrder,
 /**
  * Which messages open expanded by default when entering a conversation.
  */
-threadExpand: ThreadExpand, groupByDate: boolean, weekStartsOn: WeekStartsOn, };
+threadExpand: ThreadExpand, groupByDate: boolean, weekStartsOn: WeekStartsOn,
+/**
+ * Interactive motion level for the sidebar and folded icon rail.
+ */
+sidebarMotion: SidebarMotion, };
 
 export type SystemFont = { family: string, label: string, };
 
@@ -1318,6 +1380,24 @@ trustedImageSenders?: Array<string>,
 trustedImageDomains?: Array<string>, };
 
 export type ReadingMode = "split" | "single";
+
+export type SidebarSettings = {
+/**
+ * Item ids fixed in the non-scrolling top header (below Compose).
+ */
+header: Array<string>,
+/**
+ * Item ids in the primary scrolling list.
+ */
+main: Array<string>,
+/**
+ * Item ids tucked inside the collapsible "More" section.
+ */
+more: Array<string>,
+/**
+ * Item ids hidden from the sidebar and folded rail.
+ */
+hidden: Array<string>, };
 
 export type LayoutSettings = {
 /**
@@ -1359,9 +1439,13 @@ contextInspectorOpen: boolean,
 /**
  * Display order only; unknown account ids are ignored by the UI.
  */
-accountOrder: Array<string>, };
+accountOrder: Array<string>,
+/**
+ * User placement and ordering of top-level sidebar views.
+ */
+sidebar: SidebarSettings, };
 
-export type LayoutSettingsPatch = { navWidth?: number, navCollapsed?: boolean, listWidth?: number, readerCollapsed?: boolean, readingMode?: ReadingMode, assistantWidth?: number, contactsListWidth?: number, contextInspectorOpen?: boolean, accountOrder?: Array<string>, };
+export type LayoutSettingsPatch = { navWidth?: number, navCollapsed?: boolean, listWidth?: number, readerCollapsed?: boolean, readingMode?: ReadingMode, assistantWidth?: number, contactsListWidth?: number, contextInspectorOpen?: boolean, accountOrder?: Array<string>, sidebar?: SidebarSettings, };
 
 export type AttachmentDisplay = "full" | "compact" | "hover";
 
@@ -1578,7 +1662,11 @@ export type NetworkRouteTestResult = { ok: boolean, targetHost: string, targetPo
 
 export type InboxView = "focused" | "simple";
 
+export type SubjectChangeThreading = "keep" | "split";
+
 export type OfflineWindow = "off" | "days7" | "days30" | "days90" | "year1" | "all";
+
+export type SyncInterval = "seconds30" | "minute1" | "minutes3" | "minutes5" | "minutes15" | "manual";
 
 export type SwipeAction = "none" | "read" | "archive" | "snooze" | "delete" | "star" | "summary" | "aiTranslate";
 
@@ -1601,6 +1689,10 @@ trashVerificationMailAfterCopy: boolean,
  * Global default synchronization history depth; individual accounts may override.
  */
 syncWindow: SyncWindow,
+/**
+ * Global default mail check frequency; individual accounts may override.
+ */
+syncInterval?: SyncInterval,
 /**
  * Highlight detected dates and high-signal action phrases in the reader body.
  */
@@ -1629,6 +1721,10 @@ markReadOnArchiveOrDelete: boolean,
  * Inbox list presentation mode (`focused`, `simple`).
  */
 inboxView?: InboxView,
+/**
+ * How conversation threading handles replies whose normalized base subject changed.
+ */
+subjectChangeThreading?: SubjectChangeThreading,
 /**
  * Exclude folded non-main-list categories from Inbox folder unread counts and badge.
  */
@@ -1963,7 +2059,15 @@ references: string | null, createdAt: string, updatedAt: string,
 /**
  * Advances on every saved change; updates must present the one they saw.
  */
-revision: number, attachments: Array<DraftAttachmentSummary>, origin: DraftOrigin,
+revision: number,
+/**
+ * Original subject of the message being replied to (for subject-change detection in composer).
+ */
+sourceSubject?: string,
+/**
+ * True when the user explicitly detached a reply draft from its original conversation.
+ */
+threadDetached?: boolean, attachments: Array<DraftAttachmentSummary>, origin: DraftOrigin,
 /**
  * The template last applied to this draft, if it still exists.
  */
@@ -2049,7 +2153,11 @@ accountId: string | null,
  * address. Omitted keeps the current one, or uses the new account's
  * default address when `accountId` changes the account.
  */
-senderAddress?: string | null, to: Array<MailAddress>, cc: Array<MailAddress>, bcc: Array<MailAddress>, subject: string, bodyHtml: string, };
+senderAddress?: string | null, to: Array<MailAddress>, cc: Array<MailAddress>, bcc: Array<MailAddress>, subject: string, bodyHtml: string,
+/**
+ * Explicitly detach (`Some(true)`) or re-attach (`Some(false)`) a reply draft's threading headers.
+ */
+detachThread?: boolean, };
 
 export type AddAttachmentRequest = { draftId: string, expectedRevision: number,
 /**

@@ -59,6 +59,7 @@ import { AccountBar } from '@/features/accounts/account-mark'
 import { displayName, emailQuery, formatListTime } from './format'
 import { useContactDirectory, withContactName } from '@/features/contacts/contact-directory'
 import { folderLabel, totalSnoozedCount, type Mailbox } from './mailbox'
+import { resolveSidebarLayout, type SidebarItemId } from './sidebar-layout'
 import { pinnedFolderLabel } from './folder-tree'
 import { cn } from '@/lib/utils'
 import { DateSearchCalendar } from './date-search-calendar'
@@ -288,21 +289,46 @@ function PaletteBody({
   const orderedFolders = [...folders].sort((left, right) =>
     (accountPosition.get(left.accountId) ?? accounts.length) - (accountPosition.get(right.accountId) ?? accounts.length))
   const snoozedTotal = totalSnoozedCount(folders)
-  // The same views, in the same order, as the top of the sidebar.
+  // The same views, in the same order, as the top of the sidebar (hidden views remain jumpable at the end).
+  const resolvedSidebar = resolveSidebarLayout(settings.data?.settings.layout.sidebar)
+  const viewById: Record<SidebarItemId, [string, string, Entry['icon'], Mailbox]> = {
+    now: ['now', t('mail:nowView'), SunriseIcon, { kind: 'now' }],
+    inbox: ['inbox', t('mail:allInboxes'), InboxIcon, { kind: 'unified', role: 'inbox' }],
+    unread: ['unread', t('mail:allUnread'), Mail01Icon, { kind: 'unread' }],
+    starred: ['starred', t('mail:starredView'), StarIcon, { kind: 'starred' }],
+    drafts: ['drafts', t('mail:drafts'), File01Icon, { kind: 'drafts' }],
+    sent: ['sent', t('mail:allSent'), SentIcon, { kind: 'unified', role: 'sent' }],
+    contacts: ['contacts', t('mail:contactsView'), UserMultiple02Icon, { kind: 'contacts' }],
+    archived: ['archived', t('mail:allArchived'), Archive03Icon, { kind: 'archived', accountId: null }],
+    junk: ['junk', t('mail:allJunk'), SpamIcon, { kind: 'unified', role: 'junk' }],
+    trash: ['trash', t('mail:allTrash'), Delete02Icon, { kind: 'unified', role: 'trash' }],
+  }
+  const snoozedAnchor: SidebarItemId | null = resolvedSidebar.main.includes('starred')
+    ? 'starred'
+    : resolvedSidebar.main.includes('inbox')
+      ? 'inbox'
+      : null
   const views: [string, string, Entry['icon'], Mailbox][] = [
-    ['now', t('mail:nowView'), SunriseIcon, { kind: 'now' }],
-    ['contacts', t('mail:contactsView'), UserMultiple02Icon, { kind: 'contacts' }],
-    ['inbox', t('mail:allInboxes'), InboxIcon, { kind: 'unified', role: 'inbox' }],
-    ['unread', t('mail:allUnread'), Mail01Icon, { kind: 'unread' }],
-    ['starred', t('mail:starredView'), StarIcon, { kind: 'starred' }],
-    ...(snoozedTotal > 0 ? [['snoozed', t('mail:allSnoozed'), Clock01Icon, { kind: 'snoozed', accountId: null }] as [string, string, Entry['icon'], Mailbox]] : []),
-    ['drafts', t('mail:drafts'), File01Icon, { kind: 'drafts' }],
-    ['sent', t('mail:allSent'), SentIcon, { kind: 'unified', role: 'sent' }],
-    ['archived', t('mail:allArchived'), Archive03Icon, { kind: 'archived', accountId: null }],
-    ['junk', t('mail:allJunk'), SpamIcon, { kind: 'unified', role: 'junk' }],
-    ['trash', t('mail:allTrash'), Delete02Icon, { kind: 'unified', role: 'trash' }],
-    ...(showBlocked ? [['blocked', t('mail:blockedView'), UnavailableIcon, { kind: 'blocked' }] as [string, string, Entry['icon'], Mailbox]] : []),
+    ...resolvedSidebar.header.map((id) => viewById[id]),
   ]
+  if (snoozedTotal > 0 && snoozedAnchor === null) {
+    views.push(['snoozed', t('mail:allSnoozed'), Clock01Icon, { kind: 'snoozed', accountId: null }])
+  }
+  for (const id of resolvedSidebar.main) {
+    views.push(viewById[id])
+    if (snoozedTotal > 0 && id === snoozedAnchor) {
+      views.push(['snoozed', t('mail:allSnoozed'), Clock01Icon, { kind: 'snoozed', accountId: null }])
+    }
+  }
+  for (const id of resolvedSidebar.more) {
+    views.push(viewById[id])
+  }
+  if (showBlocked) {
+    views.push(['blocked', t('mail:blockedView'), UnavailableIcon, { kind: 'blocked' }])
+  }
+  for (const id of resolvedSidebar.hidden) {
+    views.push(viewById[id])
+  }
   const jumps: Entry[] = [
     ...views.map(([id, title, icon, mailbox]): Entry => ({
       id: `jump:view:${id}`,

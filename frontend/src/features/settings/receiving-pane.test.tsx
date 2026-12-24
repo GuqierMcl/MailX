@@ -41,6 +41,23 @@ describe('receiving settings', () => {
     })
   })
 
+  it('defaults syncInterval to minute1 and persists changes', async () => {
+    const { client, unmount } = show()
+    const select = await screen.findByRole('combobox', { name: '检查新邮件频率' })
+    await waitFor(() => expect(select).toBeEnabled())
+    expect(select).toHaveTextContent('每 1 分钟')
+
+    await userEvent.click(select)
+    await userEvent.click(await screen.findByRole('option', { name: '每 30 秒' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      mail: { ...DEFAULT_MAIL_SETTINGS, syncInterval: 'seconds30' },
+    }))
+
+    unmount()
+    show(client)
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '检查新邮件频率' })).toHaveTextContent('每 30 秒'))
+  })
+
   it('defaults offlineWindow to off, persists range changes, hints when exceeding syncWindow, and toggles the offline marker', async () => {
     const { client, unmount } = show()
     const offlineSelect = await screen.findByRole('combobox', { name: '提前下载离线邮件' })
@@ -178,5 +195,34 @@ describe('receiving settings', () => {
     await userEvent.click(screen.getByRole('button', { name: '重试' }))
     const viewGroup = await screen.findByRole('radiogroup', { name: '默认收件箱视图' })
     expect(within(viewGroup).getByRole('radio', { name: /聚焦列表/ })).toBeChecked()
+  })
+
+  it('persists conversationMode and subjectChangeThreading and disables sub-options when conversation view is off', async () => {
+    const { client } = show()
+    const modeGroup = await screen.findByRole('radiogroup', { name: '对话视图' })
+    const subjectGroup = screen.getByRole('radiogroup', { name: '修改主题时' })
+    const orderGroup = screen.getByRole('radiogroup', { name: '对话内的邮件顺序' })
+    const expandGroup = screen.getByRole('radiogroup', { name: '默认展开邮件' })
+
+    await waitFor(() => expect(within(modeGroup).getByRole('radio', { name: '仅阅读区' })).toBeChecked())
+    expect(within(subjectGroup).getByRole('radio', { name: '保持同一对话' })).toBeChecked()
+
+    await userEvent.click(within(modeGroup).getByRole('radio', { name: '列表和阅读区' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      appearance: { ...DEFAULT_APPEARANCE, conversationMode: 'listAndReader' },
+    }))
+
+    await userEvent.click(within(subjectGroup).getByRole('radio', { name: '拆分为新对话' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      mail: { ...DEFAULT_MAIL_SETTINGS, subjectChangeThreading: 'split' },
+    }))
+
+    await userEvent.click(within(modeGroup).getByRole('radio', { name: '关闭' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      appearance: { ...DEFAULT_APPEARANCE, conversationMode: 'off' },
+    }))
+    expect(within(subjectGroup).getByRole('radio', { name: '拆分为新对话' })).toHaveAttribute('aria-disabled', 'true')
+    expect(within(orderGroup).getByRole('radio', { name: '最新在下' })).toHaveAttribute('aria-disabled', 'true')
+    expect(within(expandGroup).getByRole('radio', { name: '全部邮件' })).toHaveAttribute('aria-disabled', 'true')
   })
 })

@@ -6,6 +6,7 @@ use std::{
 };
 
 use chrono::{DateTime, Duration, NaiveDate, SecondsFormat, Utc};
+use tokio::time::Instant;
 
 use super::{
     folders::FolderRecord,
@@ -36,9 +37,19 @@ const MAX_DELTA_PAGES_PER_ROUND: usize = 10;
 pub(super) async fn sync_once(
     shared: &Arc<Shared>,
     token: &WorkerToken,
+    last_folder_refresh: &mut Option<Instant>,
+    fast_folder_ids: Option<&HashSet<String>>,
     requested_folders: &HashSet<String>,
 ) -> Outcome {
-    match round(shared, token, requested_folders).await {
+    match round(
+        shared,
+        token,
+        last_folder_refresh,
+        fast_folder_ids,
+        requested_folders,
+    )
+    .await
+    {
         Ok(outcome) => outcome,
         Err(error) => manager::from_sync_error(error),
     }
@@ -47,6 +58,8 @@ pub(super) async fn sync_once(
 async fn round(
     shared: &Arc<Shared>,
     token: &WorkerToken,
+    last_folder_refresh: &mut Option<Instant>,
+    fast_folder_ids: Option<&HashSet<String>>,
     requested_folders: &HashSet<String>,
 ) -> Result<Outcome, SyncError> {
     let id = token.account_id.clone();
@@ -71,6 +84,157 @@ async fn round(
         Err(PlanError::Account(error)) => return Err(error.into()),
     };
     let client = GraphClient::from_plan(&plan);
+    let do_list = fast_folder_ids.is_none() || manager::folders_due(*last_folder_refresh);
+    let (mut all_targets, mut preserved, mut listed, mut counts) = if do_list {
+        list_and_store_folders(
+            shared,
+            token,
+            &client,
+            requested_folders,
+            last_folder_refresh,
+        )
+        .await?
+    } else {
+        let account = token.account_id.clone();
+        let source = token.source.clone();
+        let requested = requested_folders.clone();
+        let (targets, preserved) = with_store(shared, token, move |service| {
+            Ok((
+                service.sync_folders_with_requested(&account, &source, &requested)?,
+                service.on_demand_mirror_folder_ids(&account, &source)?,
+            ))
+        })
+        .await?;
+        (targets, preserved, false, HashMap::new())
+    };
+    let mut fast_targets: Option<Vec<(String, String)>> = match fast_folder_ids {
+        Some(fast_ids) if !do_list => Some(
+            all_targets
+                .iter()
+                .filter(|(folder_id, _)| fast_ids.contains(folder_id))
+                .cloned()
+                .collect(),
+        ),
+        _ => None,
+    };
+    if !do_list {
+        let probe_targets = fast_targets.as_deref().unwrap_or(&all_targets);
+        let mut missing_remote = false;
+        for (_, remote_name) in probe_targets {
+            match client.folder_counts(remote_name).await {
+                Ok(pair) => {
+                    counts.insert(remote_name.clone(), pair);
+                }
+                Err(GraphError::NotFound) => {
+                    missing_remote = true;
+                    break;
+                }
+                Err(err) => return Err(error(err).into()),
+            }
+        }
+        if missing_remote {
+            // A target folder disappeared or was renamed remotely; fall back
+            // to a full directory listing in this same round so deleted folders
+            // are pruned without surfacing a spurious error.
+            let (fresh_targets, fresh_preserved, fresh_listed, fresh_counts) =
+                list_and_store_folders(
+                    shared,
+                    token,
+                    &client,
+                    requested_folders,
+                    last_folder_refresh,
+                )
+                .await?;
+            all_targets = fresh_targets;
+            preserved = fresh_preserved;
+            listed = fresh_listed;
+            counts = fresh_counts;
+            fast_targets = None;
+        }
+    }
+    shared.reconcile_targets_with_preserved(token, &all_targets, &preserved, listed);
+    let targets = fast_targets.unwrap_or(all_targets);
+    let mut failure = None;
+    for (folder_id, remote_name) in targets {
+        shared.folder_update(token, &folder_id, |folder| {
+            folder.phase = manager::FolderSyncPhase::Syncing;
+            folder.failure = None;
+        });
+        let mut round = FolderRound::default();
+        let result = sync_folder(
+            shared,
+            token,
+            &client,
+            &folder_id,
+            &remote_name,
+            counts.get(&remote_name).copied(),
+            &mut round,
+        )
+        .await;
+        shared.emit_rule_effects(&round.rule_effects);
+        shared.announce(token, round.arrivals).await;
+        match result {
+            Ok(()) => shared.folder_update(token, &folder_id, |folder| {
+                folder.phase = manager::FolderSyncPhase::Idle;
+                folder.last_synced_at =
+                    Some(Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true));
+                folder.failure = None;
+                if round.changed {
+                    folder.data_revision = folder.data_revision.saturating_add(1);
+                }
+            }),
+            Err(err) => {
+                if matches!(err, SyncError::Imap(ImapError::Rejected)) {
+                    *last_folder_refresh = None;
+                }
+                let outcome = manager::from_sync_error(err);
+                let next = match outcome {
+                    Outcome::Transient(failure) | Outcome::Partial(failure) => failure,
+                    Outcome::Blocked(failure) => {
+                        shared.folder_update(token, &folder_id, |folder| {
+                            folder.phase = manager::FolderSyncPhase::Failed;
+                            folder.failure = Some(failure.clone());
+                            folder.failure_since.get_or_insert_with(|| {
+                                Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+                            });
+                            folder.data_revision = folder.data_revision.saturating_add(1);
+                        });
+                        return Ok(Outcome::Blocked(failure));
+                    }
+                    Outcome::OAuthRejected => return Ok(Outcome::OAuthRejected),
+                    Outcome::Gone => return Err(SyncError::Stale),
+                    Outcome::Synced => unreachable!(),
+                };
+                shared.folder_update(token, &folder_id, |folder| {
+                    folder.phase = manager::FolderSyncPhase::Failed;
+                    folder.failure = Some(next.clone());
+                    if round.changed {
+                        folder.data_revision = folder.data_revision.saturating_add(1);
+                    }
+                });
+                failure.get_or_insert(next);
+            }
+        }
+    }
+    Ok(failure.map_or(Outcome::Synced, Outcome::Partial))
+}
+
+#[allow(clippy::type_complexity)]
+async fn list_and_store_folders(
+    shared: &Arc<Shared>,
+    token: &WorkerToken,
+    client: &GraphClient,
+    requested_folders: &HashSet<String>,
+    last_folder_refresh: &mut Option<Instant>,
+) -> Result<
+    (
+        Vec<(String, String)>,
+        HashSet<String>,
+        bool,
+        HashMap<String, (u32, u32)>,
+    ),
+    SyncError,
+> {
     let folders = client.list_folders().await.map_err(error)?;
     let records = folder_records(&folders);
     let account = token.account_id.clone();
@@ -105,71 +269,12 @@ async fn round(
         ))
     })
     .await?;
-    shared.reconcile_targets_with_preserved(token, &targets, &preserved, listed);
+    *last_folder_refresh = Some(Instant::now());
     let counts: HashMap<_, _> = folders
         .into_iter()
         .map(|folder| (folder.id, (folder.unread, folder.total)))
         .collect();
-    let mut failure = None;
-    for (folder_id, remote_name) in targets {
-        shared.folder_update(token, &folder_id, |folder| {
-            folder.phase = manager::FolderSyncPhase::Syncing;
-            folder.failure = None;
-        });
-        let mut round = FolderRound::default();
-        let result = sync_folder(
-            shared,
-            token,
-            &client,
-            &folder_id,
-            &remote_name,
-            counts.get(&remote_name).copied(),
-            &mut round,
-        )
-        .await;
-        shared.emit_rule_effects(&round.rule_effects);
-        shared.announce(token, round.arrivals).await;
-        match result {
-            Ok(()) => shared.folder_update(token, &folder_id, |folder| {
-                folder.phase = manager::FolderSyncPhase::Idle;
-                folder.last_synced_at =
-                    Some(Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true));
-                folder.failure = None;
-                if round.changed {
-                    folder.data_revision = folder.data_revision.saturating_add(1);
-                }
-            }),
-            Err(err) => {
-                let outcome = manager::from_sync_error(err);
-                let next = match outcome {
-                    Outcome::Transient(failure) | Outcome::Partial(failure) => failure,
-                    Outcome::Blocked(failure) => {
-                        shared.folder_update(token, &folder_id, |folder| {
-                            folder.phase = manager::FolderSyncPhase::Failed;
-                            folder.failure = Some(failure.clone());
-                            folder.failure_since.get_or_insert_with(|| {
-                                Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
-                            });
-                            folder.data_revision = folder.data_revision.saturating_add(1);
-                        });
-                        return Ok(Outcome::Blocked(failure));
-                    }
-                    Outcome::OAuthRejected => return Ok(Outcome::OAuthRejected),
-                    Outcome::Gone => return Err(SyncError::Stale),
-                    Outcome::Synced => unreachable!(),
-                };
-                shared.folder_update(token, &folder_id, |folder| {
-                    folder.phase = manager::FolderSyncPhase::Failed;
-                    folder.failure = Some(next.clone());
-                    if round.changed {
-                        folder.data_revision = folder.data_revision.saturating_add(1);
-                    }
-                });
-                failure.get_or_insert(next);
-            }
-        }
-    }
-    Ok(failure.map_or(Outcome::Synced, Outcome::Partial))
+    Ok((targets, preserved, listed, counts))
 }
 
 async fn sync_folder(

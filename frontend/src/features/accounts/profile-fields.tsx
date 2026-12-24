@@ -8,7 +8,7 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { SettingsRow } from '@/features/settings/settings-layout'
-import type { SyncWindow } from '@/generated/accounts'
+import type { SyncInterval, SyncWindow } from '@/generated/accounts'
 import { cn } from '@/lib/utils'
 import { ACCOUNT_COLORS } from './account-color'
 import { AccountAvatar } from './account-avatar'
@@ -41,14 +41,18 @@ type ProfileFieldsProps = {
   syncWindow?: SyncWindow | null
   globalSyncWindow?: SyncWindow
   onSyncWindowChange?(value: SyncWindow | null): void
+  syncInterval?: SyncInterval | null
+  globalSyncInterval?: SyncInterval
+  onSyncIntervalChange?(value: SyncInterval | null): void
   disabled?: boolean
 }
 
 const SYNC_WINDOWS: SyncWindow[] = ['days30', 'days90', 'year1', 'all']
+const SYNC_INTERVALS: SyncInterval[] = ['seconds30', 'minute1', 'minutes3', 'minutes5', 'minutes15', 'manual']
 const FOLLOW_GLOBAL = 'follow'
 
 /** Name and identification color: how the account looks in MailX, nothing more. */
-export function ProfileFields({ layout = 'form', displayName, color, providerId, useProviderIcon = true, onUseProviderIconChange, nameError, senderName, senderNameError, onSenderNameChange, onSenderNameCommit, onDisplayNameChange, onDisplayNameCommit, onColorChange, onColorPreview, syncWindow, globalSyncWindow, onSyncWindowChange, disabled }: ProfileFieldsProps) {
+export function ProfileFields({ layout = 'form', displayName, color, providerId, useProviderIcon = true, onUseProviderIconChange, nameError, senderName, senderNameError, onSenderNameChange, onSenderNameCommit, onDisplayNameChange, onDisplayNameCommit, onColorChange, onColorPreview, syncWindow, globalSyncWindow, onSyncWindowChange, syncInterval, globalSyncInterval, onSyncIntervalChange, disabled }: ProfileFieldsProps) {
   useTranslation()
   const customColor = color !== null && !ACCOUNT_COLORS.some((preset) => preset.value === color)
   const choices: { value: string | null; name: string }[] = [{ value: null, name: t('accounts:noColor') }, ...ACCOUNT_COLORS]
@@ -59,6 +63,13 @@ export function ProfileFields({ layout = 'form', displayName, color, providerId,
   const syncWindowItems: Record<string, string> = {
     [FOLLOW_GLOBAL]: followLabel,
     ...Object.fromEntries(SYNC_WINDOWS.map((option) => [option, t(`settings:syncWindowOption.${option}`)])),
+  }
+  const followIntervalLabel = globalSyncInterval
+    ? t('accounts:syncIntervalFollowGlobal', { value: t(`settings:syncIntervalOption.${globalSyncInterval}`) })
+    : t('accounts:syncIntervalFollow')
+  const syncIntervalItems: Record<string, string> = {
+    [FOLLOW_GLOBAL]: followIntervalLabel,
+    ...Object.fromEntries(SYNC_INTERVALS.map((option) => [option, t(`settings:syncIntervalOption.${option}`)])),
   }
 
   const swatches = (size: 'sm' | 'md') => {
@@ -159,6 +170,30 @@ export function ProfileFields({ layout = 'form', displayName, color, providerId,
             </Select>
           </SettingsRow>
         )}
+        {onSyncIntervalChange && (
+          <SettingsRow label={t('accounts:syncInterval')} description={t('accounts:syncIntervalHint')} htmlFor="accountSyncInterval">
+            <Select
+              value={syncInterval ?? FOLLOW_GLOBAL}
+              items={syncIntervalItems}
+              disabled={disabled}
+              onValueChange={(value) => onSyncIntervalChange(value === FOLLOW_GLOBAL ? null : value as SyncInterval)}
+            >
+              <SelectTrigger id="accountSyncInterval" aria-label={t('accounts:syncInterval')} className="w-56">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={FOLLOW_GLOBAL}>
+                  {followIntervalLabel}
+                </SelectItem>
+                {SYNC_INTERVALS.map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {syncIntervalItems[option]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </SettingsRow>
+        )}
       </>
     )
   }
@@ -237,6 +272,32 @@ export function ProfileFields({ layout = 'form', displayName, color, providerId,
             </SelectContent>
           </Select>
           <FieldDescription>{t('accounts:syncWindowHint')}</FieldDescription>
+        </Field>
+      )}
+      {onSyncIntervalChange && (
+        <Field>
+          <FieldLabel htmlFor="accountSyncInterval" className="text-sm leading-snug font-medium">{t('accounts:syncInterval')}</FieldLabel>
+          <Select
+            value={syncInterval ?? FOLLOW_GLOBAL}
+            items={syncIntervalItems}
+            disabled={disabled}
+            onValueChange={(value) => onSyncIntervalChange(value === FOLLOW_GLOBAL ? null : value as SyncInterval)}
+          >
+            <SelectTrigger id="accountSyncInterval" aria-label={t('accounts:syncInterval')} className="w-56 data-[size=default]:h-8">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={FOLLOW_GLOBAL}>
+                {followIntervalLabel}
+              </SelectItem>
+              {SYNC_INTERVALS.map((option) => (
+                <SelectItem key={option} value={option}>
+                  {syncIntervalItems[option]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <FieldDescription>{t('accounts:syncIntervalHint')}</FieldDescription>
         </Field>
       )}
     </div>

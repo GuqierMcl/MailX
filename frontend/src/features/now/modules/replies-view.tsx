@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { File01Icon, MailReply01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { File01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { ReplyIcon } from '@/features/mail/mail-action-icons'
 import { t } from '@/i18n'
 import type { AwaitingReplyItem } from '@/generated/accounts'
 import { FailureBoundary } from '@/components/failure-boundary'
@@ -124,7 +125,7 @@ function ReplyRow({ entry, env }: { entry: AwaitingReplyItem; env: NowRenderEnv 
               else actions.onReplyEmail?.(email.id, openIntent(event))
             }}
           >
-            <HugeiconsIcon icon={draftId ? File01Icon : MailReply01Icon} className="size-3.5" aria-hidden />
+            <HugeiconsIcon icon={draftId ? File01Icon : ReplyIcon} className="size-3.5" aria-hidden />
           </IconButton>
         ) : null}
         {canSnooze && (

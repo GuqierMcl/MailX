@@ -490,10 +490,11 @@ function ProfileEditor({ client, account, profiles, onSaved, onPreview, removal 
   const [senderName, setSenderName] = useState(account.senderName ?? '')
   const [useProviderIcon, setUseProviderIcon] = useState(account.useProviderIcon)
   const [syncWindow, setSyncWindow] = useState(account.syncWindow)
+  const [syncInterval, setSyncInterval] = useState(account.syncInterval ?? null)
   const [nameError, setNameError] = useState<ClientFailure | null>(null)
   const [senderNameError, setSenderNameError] = useState<ClientFailure | null>(null)
   const [status, setStatus] = useState<SaveStatus>({ kind: 'idle' })
-  const committed = useRef({ displayName: account.displayName, color: account.color, senderName: account.senderName, useProviderIcon: account.useProviderIcon, syncWindow: account.syncWindow })
+  const committed = useRef({ displayName: account.displayName, color: account.color, senderName: account.senderName, useProviderIcon: account.useProviderIcon, syncWindow: account.syncWindow, syncInterval: account.syncInterval ?? null })
   const queue = useRef<Promise<void>>(Promise.resolve())
   const typed = useRef(displayName)
   const alive = useRef(true)
@@ -503,7 +504,7 @@ function ProfileEditor({ client, account, profiles, onSaved, onPreview, removal 
     const profile = { ...committed.current, ...patch }
     if (profile.displayName === committed.current.displayName && profile.color === committed.current.color &&
       profile.senderName === committed.current.senderName && profile.useProviderIcon === committed.current.useProviderIcon &&
-      profile.syncWindow === committed.current.syncWindow) return
+      profile.syncWindow === committed.current.syncWindow && profile.syncInterval === committed.current.syncInterval) return
     committed.current = profile
     if (alive.current) setStatus({ kind: 'saving' })
     queue.current = queue.current.then(async () => {
@@ -616,6 +617,12 @@ function ProfileEditor({ client, account, profiles, onSaved, onPreview, removal 
         onSyncWindowChange={(next) => {
           setSyncWindow(next)
           save({ syncWindow: next })
+        }}
+        syncInterval={syncInterval}
+        globalSyncInterval={settings.data?.settings.mail.syncInterval ?? 'minute1'}
+        onSyncIntervalChange={(next) => {
+          setSyncInterval(next)
+          save({ syncInterval: next })
         }}
       />
       {profiles && profiles.items.length > 0 && profiles.onToggleAccount && (

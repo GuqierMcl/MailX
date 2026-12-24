@@ -51,6 +51,7 @@ fn with_to(f: &Fixture, draft: &Draft, to: Vec<MailAddress>) -> Draft {
             bcc: vec![],
             subject: draft.subject.clone(),
             body_html: draft.body_html.clone(),
+            detach_thread: None,
         })
         .unwrap()
 }
@@ -435,6 +436,7 @@ async fn applying_again_refills_values_for_a_new_sender_and_new_recipients() {
             bcc: vec![],
             subject: draft.subject.clone(),
             body_html: draft.body_html.clone(),
+            detach_thread: None,
         })
         .unwrap();
     assert!(moved.is_untouched(), "a sender or recipient is not an edit");
@@ -470,6 +472,7 @@ fn edit_body(f: &Fixture, draft: &Draft, body_html: String) -> Draft {
             bcc: vec![],
             subject: draft.subject.clone(),
             body_html,
+            detach_thread: None,
         })
         .unwrap()
 }
@@ -486,6 +489,7 @@ fn switch_sender(f: &Fixture, draft: &Draft, address: &str) -> Draft {
             bcc: vec![],
             subject: draft.subject.clone(),
             body_html: draft.body_html.clone(),
+            detach_thread: None,
         })
         .unwrap()
 }
