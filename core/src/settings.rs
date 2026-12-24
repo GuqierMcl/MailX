@@ -2558,8 +2558,9 @@ const QUOTE_FOLD_CSS: &str = concat!(
     "details.mailx-quote[open]>summary{margin-bottom:12px}",
 );
 
-/// Passive, layout-preserving placeholders for locally blocked remote images
-/// (`render::bind_resources` / `bind_resources_with_prefix` / `bind_numbered_resources`).
+/// Layout-preserving placeholders for locally blocked remote images
+/// (`render::bind_resources` / `bind_resources_with_prefix` / `bind_numbered_resources`)
+/// and for embedded images that are too large to show.
 /// Uses translucent neutral surfaces so both light mode and `DARK_BODY_CSS`
 /// inversion remain subtle and readable.
 const BLOCKED_IMAGE_CSS: &str = concat!(
@@ -2589,6 +2590,15 @@ const BLOCKED_IMAGE_CSS: &str = concat!(
     "min-width:0!important;max-width:100%!important;overflow:hidden!important;text-overflow:ellipsis!important;overflow-wrap:break-word!important;",
     "color:inherit!important;font-size:12px!important;line-height:16px!important;text-decoration:none!important}",
     ".mailx-blocked-image--tall>.mailx-blocked-image__alt,.mailx-blocked-image--unsized>.mailx-blocked-image__alt{-webkit-line-clamp:2!important}",
+    // Embedded images too large to show (`BodySource::explain_oversized_images`)
+    // say why, so their text takes as many lines as there is room for, and may
+    // be a button that saves the file.
+    ".mailx-oversized-image>.mailx-blocked-image__alt{display:block!important;max-block-size:100%!important}",
+    ".mailx-oversized-image__save{display:inline-block!important;max-width:100%!important;color:inherit!important;font-size:12px!important;",
+    "line-height:16px!important;font-weight:500!important;text-decoration:underline!important;text-underline-offset:2px!important}",
+    ".mailx-oversized-image[role=button]{cursor:pointer!important}",
+    ".mailx-oversized-image[role=button]:hover{background-color:rgba(100,116,139,0.16)!important}",
+    ".mailx-oversized-image[role=button]:focus-visible{outline:2px solid #1a73e8!important;outline-offset:2px!important}",
 );
 
 /// Base style for the message document: only what the message itself does not

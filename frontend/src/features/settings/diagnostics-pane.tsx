@@ -26,6 +26,7 @@ const ERROR_EVENT_KEYS = {
   remote_image_failure: 'remoteImageFailure',
   inbox_prefetch_failure: 'inboxPrefetchFailure',
   received_as_failure: 'receivedAsFailure',
+  oversized_image_failure: 'oversizedImageFailure',
   auto_save_contacts_failure: 'autoSaveContactsFailure',
   mail_rule_execution_failure: 'mailRuleExecutionFailure',
   local_body_unavailable: 'localBodyUnavailable',

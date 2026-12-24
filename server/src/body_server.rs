@@ -600,6 +600,13 @@ impl BodyTokenStore {
             html
         };
 
+        // Web documents run no script, so the notice explains without an action.
+        let html = document
+            .binding
+            .explain_oversized_images(core, html, locale, false)
+            .await;
+        self.resolve(email_id, token)?;
+
         let encoded_email =
             percent_encoding::utf8_percent_encode(email_id, percent_encoding::NON_ALPHANUMERIC)
                 .to_string();
@@ -1243,6 +1250,57 @@ mod tests {
                 .unwrap_err();
             assert_eq!(unknown_index.code, ErrorCode::NotFound);
         }
+    }
+
+    #[tokio::test]
+    async fn an_embedded_picture_over_the_pixel_limit_is_explained_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let fine = MailxCore::body_test_picture(&MailxCore::body_test_png(6000, 6000));
+        let large = MailxCore::body_test_picture(&MailxCore::body_test_png(6000, 6100));
+        let (core, ids) = MailxCore::body_test_fixture(
+            dir.path(),
+            tokio::runtime::Handle::current(),
+            &[&fine, &large],
+        )
+        .unwrap();
+        let store = BodyTokenStore::new(Uuid::new_v4().to_string());
+        let csp = sandbox_csp("https://mail.example");
+        let mut served = Vec::new();
+        for email_id in &ids {
+            let prepared = store
+                .prepare_email(&core, email_id.clone(), false, false, None)
+                .await
+                .unwrap();
+            let response = store
+                .serve_document(
+                    &core,
+                    ServeDocumentOptions {
+                        email_id,
+                        token: &prepared.document_token,
+                        dark: false,
+                        bilingual: None,
+                        base_css: "",
+                        locale: SupportedLocale::ZhCn,
+                        detect_action_items: false,
+                        body_origin: "",
+                        csp: &csp,
+                    },
+                )
+                .await
+                .unwrap();
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            served.push(String::from_utf8(bytes.to_vec()).unwrap());
+        }
+        let [fine, large] = served.try_into().unwrap();
+        assert!(fine.contains("/part/picture%40example%2Einvalid"), "{fine}");
+        assert!(!fine.contains("mailx-blocked-image"), "{fine}");
+
+        assert!(large.contains("Picture below"), "{large}");
+        assert!(large.contains("图片分辨率过高，无法直接预览"), "{large}");
+        assert!(!large.contains("<img"), "{large}");
+        // The page has no script and no Save As, so it must not offer one.
+        assert!(!large.contains("role=\"button\""), "{large}");
+        assert!(!large.contains("保存原图"), "{large}");
     }
 
     #[tokio::test]

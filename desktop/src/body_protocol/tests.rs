@@ -1677,6 +1677,148 @@ async fn preview_image_resolves_bound_parts_and_enforces_token_and_remote_policy
     assert_eq!(err.code, ErrorCode::NotFound);
 }
 
+/// The body of the served page, without the host's own styles and scripts.
+async fn served_body(
+    protocol: &BodyProtocol,
+    core: &MailxCore,
+    id: &str,
+    query: &str,
+) -> (String, String) {
+    let token = protocol
+        .prepare(core, id.to_owned())
+        .await
+        .unwrap()
+        .document_token;
+    let url = format!("{BODY_ORIGIN}/document/{id}?token={token}{query}");
+    let (response, _) = protocol
+        .serve(core, request(Method::GET, &url), APP_ORIGIN)
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let page = String::from_utf8(response.into_body()).unwrap();
+    let (_, body) = page.split_once("<div class=\"mailx-page\">").unwrap();
+    (body.to_owned(), token)
+}
+
+#[tokio::test]
+async fn a_picture_over_the_pixel_limit_is_explained_and_saved_but_never_served() {
+    let fine = MailxCore::body_test_png(6000, 6000);
+    let large = MailxCore::body_test_png(6000, 6100);
+    let directory = TempDir::new().unwrap();
+    let (core, ids) = MailxCore::body_test_fixture(
+        directory.path(),
+        tokio::runtime::Handle::current(),
+        &[
+            &MailxCore::body_test_picture(&fine),
+            &MailxCore::body_test_picture(&large),
+        ],
+    )
+    .unwrap();
+    let protocol = BodyProtocol::default();
+    protocol.set_locale(mailx_core::SupportedLocale::ZhCn);
+    let policy = mailx_core::RemoteImagePolicy::Never;
+    let source = BodyImageSource::Part {
+        cid: "picture@example.invalid".into(),
+    };
+
+    // At the limit nothing changes: the picture is bound, shown and saved.
+    let (body, token) = served_body(&protocol, &core, &ids[0], "").await;
+    assert!(
+        attribute(&body, "src").starts_with(&format!("{BODY_ORIGIN}/part/{}/", ids[0])),
+        "{body}"
+    );
+    assert!(!body.contains("mailx-blocked-image"), "{body}");
+    let (bytes, mime) = protocol
+        .image_to_save(&core, &ids[0], &token, &source, policy)
+        .await
+        .unwrap();
+    assert_eq!((bytes, mime.as_str()), (fine, "image/png"));
+
+    // One row of pixels too many: the text and a notice, in both layouts.
+    for query in ["", "&autosize=1"] {
+        let (body, _) = served_body(&protocol, &core, &ids[1], query).await;
+        assert!(body.contains("Picture below"), "{body}");
+        assert!(body.contains("图片分辨率过高，无法直接预览"), "{body}");
+        assert!(body.contains("保存原图"), "{body}");
+        assert_eq!(
+            attribute(&body, "data-oversized-cid"),
+            "picture@example.invalid"
+        );
+        assert_eq!(attribute(&body, "role"), "button");
+        assert!(!body.contains("<img"), "{body}");
+        assert!(!body.contains("/part/"), "{body}");
+    }
+
+    let (_, token) = served_body(&protocol, &core, &ids[1], "").await;
+    let (bytes, mime) = protocol
+        .image_to_save(&core, &ids[1], &token, &source, policy)
+        .await
+        .unwrap();
+    assert_eq!((bytes, mime.as_str()), (large, "image/png"));
+    assert_eq!(
+        protocol
+            .suggested_image_filename(&core, &ids[1], &token, &source, &mime)
+            .await,
+        ("photo.png".to_owned(), "png")
+    );
+    assert_eq!(image_extension_for_mime("image/tiff"), "tif");
+
+    // The WebView, the lightbox and the clipboard still never receive it.
+    assert_eq!(
+        protocol
+            .preview_image(&core, &ids[1], &token, source.clone(), policy)
+            .await
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::NotFound
+    );
+    let part = resource_url(
+        BODY_ORIGIN,
+        "part",
+        &ids[1],
+        "picture@example.invalid",
+        &token,
+    );
+    let (response, _) = protocol
+        .serve(&core, request(Method::GET, &part), APP_ORIGIN)
+        .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    // Saving needs the token of this message and never turns into another image.
+    for (id, source) in [
+        (&ids[0], source.clone()),
+        (
+            &ids[1],
+            BodyImageSource::Part {
+                cid: "unknown@example.invalid".into(),
+            },
+        ),
+        (&ids[1], BodyImageSource::PartIndex { index: 1 }),
+        (&ids[1], BodyImageSource::Remote { index: 0 }),
+        (&ids[1], BodyImageSource::Data { index: 0 }),
+    ] {
+        assert!(
+            protocol
+                .image_to_save(&core, id, &token, &source, policy)
+                .await
+                .is_err(),
+            "{source:?}"
+        );
+    }
+    protocol.release(&ids[1], &token).unwrap();
+    assert!(
+        protocol
+            .image_to_save(&core, &ids[1], &token, &source, policy)
+            .await
+            .is_err()
+    );
+
+    // Documents with numbered links carry no script to handle a click.
+    let (body, _) = served_body(&BodyProtocol::new(true), &core, &ids[1], "").await;
+    assert_eq!(attribute(&body, "role"), "img");
+    assert!(!body.contains("data-oversized"), "{body}");
+}
+
 #[tokio::test]
 async fn resolve_remote_image_url_and_data_image_preview_respect_document_tokens() {
     let raw = format!(

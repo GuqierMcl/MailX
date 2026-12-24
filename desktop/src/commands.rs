@@ -1986,8 +1986,9 @@ pub(crate) async fn emails_copy_body_image(
     Ok(respond(result))
 }
 
-/// Saves a validated body image through the native Save As dialog (always
-/// prompting for destination) and returns an opaque reveal token on success.
+/// Saves a body image, or the original of one too large to show, through the
+/// native Save As dialog (always prompting for destination) and returns an
+/// opaque reveal token on success.
 #[tauri::command]
 pub(crate) async fn emails_save_body_image(
     window: WebviewWindow,
@@ -2010,12 +2011,12 @@ pub(crate) async fn emails_save_body_image(
             .as_ref()
             .map(|snap| snap.settings.security.remote_images)
             .unwrap_or(mailx_core::RemoteImagePolicy::Never);
-        let image = protocol
-            .preview_image(
+        let (bytes, mime_type) = protocol
+            .image_to_save(
                 &core,
                 &args.email_id,
                 &args.document_token,
-                args.source.clone(),
+                &args.source,
                 policy,
             )
             .await?;
@@ -2025,7 +2026,7 @@ pub(crate) async fn emails_save_body_image(
                 &args.email_id,
                 &args.document_token,
                 &args.source,
-                &image.mime_type,
+                &mime_type,
             )
             .await;
         let configured_dir = snapshot
@@ -2063,7 +2064,6 @@ pub(crate) async fn emails_save_body_image(
             ext,
         );
         let saved_path = destination.clone();
-        let bytes = image.bytes;
         tauri::async_runtime::spawn_blocking(move || write_atomically(&destination, &bytes))
             .await
             .map_err(|_| AppError::new(ErrorCode::Internal))??;

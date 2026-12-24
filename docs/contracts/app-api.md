@@ -127,7 +127,7 @@ type EmailPage = {
 | `bodyLinks(emailId, documentToken)` | `emails_body_links`，`{ emailId, documentToken }` | `{ documentToken, links: [{ emailId, index, url }] }` |
 | `bodyImagePreview({ emailId, documentToken, source })`（桌面可选） | `emails_preview_body_image`，`{ emailId, documentToken, source }`（仅 main 窗口） | 经过栅格解码校验的静态图像二进制响应（`ArrayBuffer`），`source` 为 `part` / `partIndex` / `remote` / `data`；远程图复核文档授权、远程图片策略与屏蔽状态 |
 | `copyBodyImage({ emailId, documentToken, source })`（桌面可选） | `emails_copy_body_image`，`{ emailId, documentToken, source }`（仅 main 窗口） | `null`；复核文档令牌与图片策略后解码受限 RGBA8 位图写入系统剪贴板 |
-| `saveBodyImage({ emailId, documentToken, source })`（桌面可选） | `emails_save_body_image`，`{ emailId, documentToken, source }`（仅 main 窗口） | `AttachmentSaveOutcome`；始终弹出系统原生保存对话框（预填推断文件名与校验后扩展名），原子写入并返回不透明 `revealToken` |
+| `saveBodyImage({ emailId, documentToken, source })`（桌面可选） | `emails_save_body_image`，`{ emailId, documentToken, source }`（仅 main 窗口） | `AttachmentSaveOutcome`；始终弹出系统原生保存对话框（预填推断文件名与校验后扩展名），原子写入并返回不透明 `revealToken`；`part` / `partIndex` 指向因分辨率或文件过大而未显示的内嵌图片时，写入邮件里的原始字节，预览与复制对这类图片仍返回 `notFound` |
 | `copyBodyImageUrl({ emailId, documentToken, index })`（桌面可选） | `emails_copy_body_image_url`，`{ emailId, documentToken, index }`（仅 main 窗口） | `null`；仅从本地净化缓存解析指定远程图片槽位的原始 `http(s)` 地址并写入系统剪贴板，不发起网络请求（拦截占位块亦可用） |
 | `copyText(text)`（桌面可选） | `clipboard_write_text`，`{ text }`（仅 main 窗口） | `null`；将纯文本（非空且不超过 2 MiB）写入系统剪贴板 |
 | `attachmentImagePreview(emailId, attachmentId)`（桌面可选） | `attachments_preview_image`，`{ emailId, attachmentId }`（仅 main 窗口） | 经过栅格解码校验的静态 JPEG/PNG 图像二进制响应（`ArrayBuffer`），拒绝 SVG、HTML 与脚本伪装文件 |

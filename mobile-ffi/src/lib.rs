@@ -1071,6 +1071,70 @@ mod tests {
     }
 
     #[test]
+    fn embedded_pictures_over_the_pixel_limit_are_explained_in_place() {
+        let _lock = test_lock();
+        let _ = take_json(mailx_shutdown());
+        install_test_secrets();
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(call_init(dir.path())["ok"], true);
+
+        // PNG headers claiming 6000x6000, exactly the limit, and 6000x6100.
+        const AT_LIMIT: &str =
+            "iVBORw0KGgoAAAANSUhEUgAAF3AAABdwCAIAAAAAAAAAAAAAAUlEQVR4AAAAAAAAAABJRU5EAAAAAA==";
+        const OVER_LIMIT: &str =
+            "iVBORw0KGgoAAAANSUhEUgAAF3AAABfUCAIAAAAAAAAAAAAAAUlEQVR4AAAAAAAAAABJRU5EAAAAAA==";
+        let eml = dir.path().join("pictures.eml");
+        fs::write(
+            &eml,
+            format!(
+                "From: Sender <sender@example.com>\r\nTo: Reader <reader@example.com>\r\n\
+                 Subject: Pictures\r\nMessage-ID: <pictures@example.com>\r\n\
+                 MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=rel\r\n\r\n\
+                 --rel\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+                 <p>Pictures below</p><img src=\"cid:fine@x\"><img src=\"cid:large@x\">\r\n\
+                 --rel\r\nContent-Type: image/png\r\nContent-ID: <fine@x>\r\n\
+                 Content-Transfer-Encoding: base64\r\n\r\n{AT_LIMIT}\r\n\
+                 --rel\r\nContent-Type: image/png\r\nContent-ID: <large@x>\r\n\
+                 Content-Transfer-Encoding: base64\r\n\r\n{OVER_LIMIT}\r\n--rel--\r\n"
+            ),
+        )
+        .unwrap();
+        let host = clone_handles().unwrap();
+        let folder = host.core.create_local_folder("Pictures", None).unwrap();
+        host.core.import_local_messages(&folder.id, &[eml]).unwrap();
+        let page = call_invoke(
+            "emails_list",
+            Some(json!({ "query": { "folderId": folder.id } })),
+        );
+        let email_id = page["data"]["items"][0]["id"].as_str().unwrap();
+        let prepared = call_invoke("emails_prepare_body", Some(json!({ "emailId": email_id })));
+        assert_eq!(prepared["ok"], true, "{prepared}");
+        let url = CString::new(prepared["data"]["bodyUrl"].as_str().unwrap()).unwrap();
+        let response = unsafe { mailx_body_fetch(url.as_ptr()) };
+        assert_eq!(response.status, 200);
+        let body = unsafe {
+            std::str::from_utf8(slice::from_raw_parts(response.body_ptr, response.body_len))
+                .unwrap()
+                .to_owned()
+        };
+        unsafe { mailx_body_response_free(response) };
+
+        assert!(body.contains("Pictures below"), "{body}");
+        assert!(body.contains("/part/"), "the picture at the limit is bound");
+        assert_eq!(body.matches("<img").count(), 1, "{body}");
+        assert_eq!(
+            body.matches(" mailx-oversized-image\"").count(),
+            1,
+            "{body}"
+        );
+        // No script runs here, so nothing may look like a button.
+        assert!(!body.contains("role=\"button\""), "{body}");
+        assert!(!body.contains("data-oversized"), "{body}");
+
+        let _ = take_json(mailx_shutdown());
+    }
+
+    #[test]
     fn attachment_export_to_cache_writes_sandboxed_file_with_exact_bytes() {
         let _lock = test_lock();
         let _ = take_json(mailx_shutdown());
