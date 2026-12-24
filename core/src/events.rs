@@ -376,14 +376,19 @@ impl NewMail {
                     .as_deref()
                     .map(str::trim)
                     .filter(|name| !name.is_empty())
-                    .unwrap_or(&message.from.address);
+                    .unwrap_or(&message.from.address)
+                    .trim();
+                let account = self.account_name.trim();
+                let title = if from.is_empty() {
+                    self.account_name.clone()
+                } else if account.is_empty() || from.eq_ignore_ascii_case(account) {
+                    from.to_owned()
+                } else {
+                    format!("{from} · {account}")
+                };
                 let subject = message.subject.trim();
                 (
-                    if from.is_empty() {
-                        self.account_name.clone()
-                    } else {
-                        from.to_owned()
-                    },
+                    title,
                     if subject.is_empty() {
                         locale.no_subject()
                     } else {
@@ -476,9 +481,17 @@ mod tests {
     #[test]
     fn one_message_names_its_sender_and_subject() {
         let one = mail(1, vec![message("e", Some("Lin"), "lin@x.io", " 周报 ")]);
-        assert_eq!(one.summary(), ("Lin".into(), "周报".into()));
+        assert_eq!(one.summary(), ("Lin · 工作".into(), "周报".into()));
         let bare = mail(1, vec![message("e", Some(" "), "lin@x.io", "")]);
-        assert_eq!(bare.summary(), ("lin@x.io".into(), "（无主题）".into()));
+        assert_eq!(
+            bare.summary(),
+            ("lin@x.io · 工作".into(), "（无主题）".into())
+        );
+        let same_as_account = mail(1, vec![message("e", Some("工作"), "lin@x.io", "周报")]);
+        assert_eq!(same_as_account.summary(), ("工作".into(), "周报".into()));
+        let mut no_account = mail(1, vec![message("e", Some("Lin"), "lin@x.io", "周报")]);
+        no_account.account_name = " ".into();
+        assert_eq!(no_account.summary(), ("Lin".into(), "周报".into()));
     }
 
     #[test]
@@ -568,7 +581,7 @@ mod tests {
         assert_eq!(kept.count, 1);
         assert_eq!(kept.messages.len(), 1);
         assert_eq!(kept.messages[0].email_id, "2");
-        assert_eq!(kept.summary(), ("Bob".into(), "kept 1".into()));
+        assert_eq!(kept.summary(), ("Bob · 工作".into(), "kept 1".into()));
 
         let private_muted = NotificationSettings {
             show_preview: false,
@@ -612,7 +625,7 @@ mod tests {
         assert_eq!(delivered.count, 1);
         assert_eq!(delivered.messages.len(), 1);
         assert_eq!(delivered.messages[0].email_id, "3");
-        assert_eq!(delivered.summary(), ("Boss".into(), "urgent".into()));
+        assert_eq!(delivered.summary(), ("Boss · 工作".into(), "urgent".into()));
 
         let non_priority = mail(1, vec![msg("4", Some("Regular"), "reg@x.io", "fyi", false)]);
         assert_eq!(non_priority.for_delivery(&priority_only), None);

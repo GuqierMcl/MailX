@@ -165,6 +165,7 @@ fn main() {
                     mailx_core::CoreEvent::Sync(sync_state) => {
                         if badge_sync.needs_refresh(sync_state) {
                             badge::refresh(&handle);
+                            tray::reconcile_flashing(&handle);
                         }
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
@@ -182,6 +183,7 @@ fn main() {
                     }
                     mailx_core::CoreEvent::MailStateChanged(change) => {
                         badge::refresh(&handle);
+                        tray::reconcile_flashing(&handle);
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
                             event.wire_name(),
@@ -190,6 +192,7 @@ fn main() {
                     }
                     mailx_core::CoreEvent::Deletions(deleted) => {
                         badge::refresh(&handle);
+                        tray::reconcile_flashing(&handle);
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
                             event.wire_name(),
@@ -198,6 +201,7 @@ fn main() {
                     }
                     mailx_core::CoreEvent::Moves(moved) => {
                         badge::refresh(&handle);
+                        tray::reconcile_flashing(&handle);
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
                             event.wire_name(),
@@ -250,6 +254,7 @@ fn main() {
                     mailx_core::CoreEvent::AccountRemoved(removed) => {
                         badge::refresh(&handle);
                         badge_sync.retire(&removed.account_id);
+                        tray::retire_account(&handle, &removed.account_id);
                         notification_accounts.retire(&removed.account_id);
                         notifications::retire_codes(&handle, &removed.account_id);
                         notifications::retire_open_targets(&handle, &removed.account_id);

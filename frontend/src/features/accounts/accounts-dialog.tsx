@@ -24,8 +24,9 @@ import {
   SidebarProvider,
 } from '@/components/ui/sidebar'
 import { Skeleton } from '@/components/ui/skeleton'
-import { SETTINGS_CARD_CLASS, SettingsDisclosure, SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow } from '@/features/settings/settings-layout'
-import { useSettings, useUpdateLayout } from '@/features/settings/settings-queries'
+import { Switch } from '@/components/ui/switch'
+import { SETTINGS_CARD_CLASS, SettingsDisclosure, SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError } from '@/features/settings/settings-layout'
+import { useSettings, useUpdateLayout, useUpdateNotifications } from '@/features/settings/settings-queries'
 import { clientFailure, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
 import { networkKeys } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
@@ -485,6 +486,18 @@ type SaveStatus = { kind: 'idle' } | { kind: 'saving' } | { kind: 'saved' }
 function ProfileEditor({ client, account, profiles, onSaved, onPreview, removal }: ProfileEditorProps) {
   useTranslation()
   const settings = useSettings(client)
+  const updateNotifications = useUpdateNotifications(client)
+  const notifications = settings.data?.settings.notifications
+  const isRemoteAccount = account.authentication.kind !== 'local'
+  const notificationsOff = notifications ? !notifications.enabled : false
+  const notificationsMuted = notifications ? notifications.mutedAccounts.includes(account.id) : false
+  const setAccountNotifications = (enabled: boolean) => {
+    if (!notifications) return
+    const next = new Set(notifications.mutedAccounts)
+    if (enabled) next.delete(account.id)
+    else next.add(account.id)
+    updateNotifications.mutate({ mutedAccounts: [...next].sort() })
+  }
   const [displayName, setDisplayName] = useState(account.displayName)
   const [color, setColor] = useState(account.color)
   const [senderName, setSenderName] = useState(account.senderName ?? '')
@@ -625,6 +638,25 @@ function ProfileEditor({ client, account, profiles, onSaved, onPreview, removal 
           save({ syncInterval: next })
         }}
       />
+      {isRemoteAccount && notifications && (
+        <>
+          <SettingsRow
+            htmlFor={`account-notifications-${account.id}`}
+            label={t('accounts:newMailNotifications')}
+            description={notificationsOff
+              ? t('accounts:newMailNotificationsGlobalOffHint')
+              : t('accounts:newMailNotificationsHint')}
+          >
+            <Switch
+              id={`account-notifications-${account.id}`}
+              checked={!notificationsOff && !notificationsMuted}
+              disabled={notificationsOff || !client.available}
+              onCheckedChange={setAccountNotifications}
+            />
+          </SettingsRow>
+          <SettingsSaveError update={updateNotifications} fields={['mutedAccounts']} />
+        </>
+      )}
       {profiles && profiles.items.length > 0 && profiles.onToggleAccount && (
         <AccountProfileMembership accountId={account.id} profiles={profiles} />
       )}

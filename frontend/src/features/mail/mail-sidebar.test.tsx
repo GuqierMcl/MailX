@@ -353,6 +353,30 @@ describe('sidebar unread numbers follow read changes', () => {
     await user.click(within(containerMenu).getByRole('menuitem', { name: '全部标为已读' }))
     await waitFor(() => expect(markScopeRead).toHaveBeenCalledWith({ kind: 'folder', folderId: clientsContainer.id }))
   })
+
+  it('toggles per-account new-mail notification mute from the sidebar account context menu', async () => {
+    const user = userEvent.setup()
+    const client = createMockClient()
+    const [work] = await client.listAccounts()
+    const updateSettings = vi.spyOn(client, 'updateSettings')
+
+    const nav = await renderSidebar(client)
+    fireEvent.contextMenu(nav.getByRole('button', { name: '工作邮箱' }))
+    const menu = await screen.findByRole('menu', { name: '工作邮箱 的邮箱菜单' })
+    await user.click(within(menu).getByRole('menuitem', { name: '静音新邮件通知' }))
+
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+      notifications: expect.objectContaining({ mutedAccounts: [work.id] }),
+    })))
+
+    // Opening the menu again now offers Unmute.
+    fireEvent.contextMenu(nav.getByRole('button', { name: '工作邮箱' }))
+    const mutedMenu = await screen.findByRole('menu', { name: '工作邮箱 的邮箱菜单' })
+    await user.click(within(mutedMenu).getByRole('menuitem', { name: '开启新邮件通知' }))
+    await waitFor(() => expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+      notifications: expect.objectContaining({ mutedAccounts: [] }),
+    })))
+  })
 })
 
 describe('expandable top-level views and scope subtitles', () => {

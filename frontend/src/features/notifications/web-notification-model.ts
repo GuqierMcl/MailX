@@ -109,9 +109,15 @@ export function formatWebNewMailNotification(
 
   if (single) {
     const from = single.from.name?.trim() || single.from.address.trim()
+    const account = mail.accountName.trim()
+    const title = !from
+      ? account || 'MailX'
+      : !account || from.toLowerCase() === account.toLowerCase()
+        ? from
+        : `${from} · ${account}`
     const subject = single.subject.trim()
     return {
-      title: from || mail.accountName || 'MailX',
+      title,
       body: subject || t('notifications:noSubject'),
       tag,
       open,

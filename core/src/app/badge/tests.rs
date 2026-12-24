@@ -194,3 +194,75 @@ async fn badge_query_skips_excluded_accounts_and_empty_or_non_inbox_folders() {
         .unwrap();
     assert!(candidates(&[]).is_empty());
 }
+
+#[tokio::test]
+async fn unread_inbox_email_ids_tracks_read_archive_delete_move_and_blocked() {
+    let directory = TempDir::new().unwrap();
+    let raw_a = b"From: alice@example.com\r\nSubject: A\r\nContent-Type: text/plain\r\n\r\nbody";
+    let raw_b = b"From: bob@example.com\r\nSubject: B\r\nContent-Type: text/plain\r\n\r\nbody";
+    let raw_c = b"From: carol@example.com\r\nSubject: C\r\nContent-Type: text/plain\r\n\r\nbody";
+    let raw_d = b"From: dave@example.com\r\nSubject: D\r\nContent-Type: text/plain\r\n\r\nbody";
+    let raw_e = b"From: eve@example.com\r\nSubject: E\r\nContent-Type: text/plain\r\n\r\nbody";
+    let (core, ids) = MailxCore::body_test_fixture(
+        directory.path(),
+        tokio::runtime::Handle::current(),
+        &[raw_a, raw_b, raw_c, raw_d, raw_e],
+    )
+    .unwrap();
+
+    assert!(core.unread_inbox_email_ids(&[]).unwrap().is_empty());
+    let all = core.unread_inbox_email_ids(&ids).unwrap();
+    assert_eq!(all.len(), 5);
+
+    // Mark first as read -> dropped.
+    core.mail_flags(&ids[0..1], Some(true), None, MailChangeSource::User)
+        .unwrap();
+    assert!(!core.unread_inbox_email_ids(&ids).unwrap().contains(&ids[0]));
+
+    // Archive second -> dropped.
+    core.mail_archive(&ids[1..2]).unwrap();
+    assert!(!core.unread_inbox_email_ids(&ids).unwrap().contains(&ids[1]));
+
+    // Pending soft-delete third -> dropped during undo window, returns if undone.
+    let deletion = core.delete_emails(&ids[2..3], true).unwrap();
+    assert!(!core.unread_inbox_email_ids(&ids).unwrap().contains(&ids[2]));
+    core.undo_delete(&deletion.batch_id).unwrap();
+    assert!(core.unread_inbox_email_ids(&ids).unwrap().contains(&ids[2]));
+
+    // Pending move out of Inbox -> dropped.
+    let account_id = core.account_identities().unwrap()[0].id.clone();
+    let db = Connection::open(directory.path().join("mailx.sqlite3")).unwrap();
+    let source_id: String = db
+        .query_row(
+            "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+            [&account_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    db.execute(
+        "INSERT INTO folders (id, account_id, mailbox_source_id, parent_id, name, remote_name, role, selectable, unread_count, total_count, synced_at, origin, attributes)
+         VALUES ('other-folder', ?1, ?2, NULL, 'Projects', 'Projects', 'other', 1, 0, 0, '2026-01-01T00:00:00Z', 'remote', '[]')",
+        rusqlite::params![account_id, source_id],
+    )
+    .unwrap();
+    core.move_emails(&ids[3..4], "other-folder", false).unwrap();
+    assert!(!core.unread_inbox_email_ids(&ids).unwrap().contains(&ids[3]));
+
+    // Blocked sender -> dropped.
+    db.execute(
+        "UPDATE messages SET from_address = 'eve@example.com' WHERE id = ?1",
+        [&ids[4]],
+    )
+    .unwrap();
+    core.set_sender_rule(
+        "eve@example.com",
+        crate::SenderRuleState {
+            is_blocked: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let remaining = core.unread_inbox_email_ids(&ids).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert!(remaining.contains(&ids[2]));
+}

@@ -169,7 +169,7 @@ function flatten(nodes: FolderNode[], depth = 0): { node: FolderNode; depth: num
  * 更多 and each account open a menu rather than a tree, so the rail stays one
  * column wide.
  */
-export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onOpenWebAccount, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, onMarkScopeRead, tags = [], sidebar, onUpdateSidebar, onCustomizeSidebar, sidebarMotion = 'full' }: Omit<MailSidebarProps, 'loading'>) {
+export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onOpenWebAccount, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, notificationsEnabled, mutedAccountIds, onToggleAccountMute, onMarkScopeRead, tags = [], sidebar, onUpdateSidebar, onCustomizeSidebar, sidebarMotion = 'full' }: Omit<MailSidebarProps, 'loading'>) {
   useTranslation()
   const { activeMailDrag } = useMailDnd()
   const reducedMotion = usePrefersReducedMotion()
@@ -595,6 +595,9 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
               onCompose={onCompose}
               onOpenAccounts={onOpenAccounts}
               onChangeAccountColor={onChangeAccountColor}
+              notificationsEnabled={notificationsEnabled}
+              mutedAccountIds={mutedAccountIds}
+              onToggleAccountMute={onToggleAccountMute}
               markAllRead={onMarkScopeRead ? {
                 enabled: own.length > 0 && (!countsKnown || accountTotalUnread > 0),
                 onTrigger: () => onMarkScopeRead({

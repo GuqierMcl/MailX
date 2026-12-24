@@ -268,4 +268,15 @@ describe('notification settings', () => {
     rerender(<SettingsDialog client={client} target={{ section: 'contacts', contactsTab: 'muted' }} onClose={() => undefined} />)
     expect(await within(dialog).findByRole('tab', { name: /静音通知/ })).toHaveAttribute('aria-selected', 'true')
   })
+
+  it('explains per-account notification muting and toggles mutedAccounts', async () => {
+    const { client, dialog } = renderPane(testClient([work, home]))
+    expect(await within(dialog).findByText('关闭后，该账号的新邮件将不再弹出系统通知、提醒验证码或触发托盘闪烁。')).toBeInTheDocument()
+    expect(within(dialog).getByText('仅控制未读角标统计哪些账号，不会静音新邮件系统通知。')).toBeInTheDocument()
+    const byAccount = within(dialog).getByRole('group', { name: '按账号' })
+    const workSwitch = within(byAccount).getByRole('switch', { name: /工作/ })
+    expect(workSwitch).toBeChecked()
+    await userEvent.click(workSwitch)
+    await waitFor(() => expect(lastNotifications(client)).toEqual({ ...DEFAULT_NOTIFICATIONS, mutedAccounts: [work.id] }))
+  })
 })

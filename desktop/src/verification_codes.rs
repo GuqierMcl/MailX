@@ -191,6 +191,7 @@ pub(crate) fn finish_copy(
         }
     }
     if background {
+        crate::tray::acknowledge_mail(app, &outcome.email_id);
         let _ = app.emit_to(
             EventTarget::webview_window(MAIN_WINDOW),
             "mailx://verification-code-copied",

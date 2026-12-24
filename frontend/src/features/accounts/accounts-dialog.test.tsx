@@ -927,3 +927,24 @@ it('keeps per-account network routing folded under Advanced for both IMAP and OA
     },
   }))
 })
+
+it('toggles per-account new-mail notifications from account details', async () => {
+  const user = userEvent.setup()
+  const account = exampleAccount()
+  const client = testClient([account])
+  const { dialog } = renderDialog([account], { accountId: account.id }, client)
+
+  const toggle = await within(dialog).findByRole('switch', { name: '新邮件通知' })
+  expect(toggle).toBeChecked()
+  await user.click(toggle)
+  await waitFor(() => expect(client.updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+    notifications: expect.objectContaining({ mutedAccounts: [account.id] }),
+  })))
+  await waitFor(() => expect(toggle).not.toBeChecked())
+
+  await user.click(toggle)
+  await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+    notifications: expect.objectContaining({ mutedAccounts: [] }),
+  })))
+  await waitFor(() => expect(toggle).toBeChecked())
+})

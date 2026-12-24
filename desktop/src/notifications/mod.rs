@@ -824,7 +824,10 @@ mod tests {
         let settings = NotificationSettings::default();
         let one = plan(&mail(1, &["e1"]), &settings, false).unwrap();
         assert_eq!(one.email_id.as_deref(), Some("e1"));
-        assert_eq!((one.title.as_str(), one.body.as_str()), ("Lin", "周报"));
+        assert_eq!(
+            (one.title.as_str(), one.body.as_str()),
+            ("Lin · 工作", "周报")
+        );
         let many = plan(&mail(4, &["e1", "e2", "e3"]), &settings, false).unwrap();
         assert_eq!(many.email_id, None);
         assert_eq!(many.account_id, "a1");

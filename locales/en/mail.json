@@ -837,6 +837,11 @@
     "copyFailed": "Could not copy email address",
     "color": "Identification color",
     "colorUpdateFailed": "Could not update identification color",
+    "muteNotifications": "Mute new-mail notifications",
+    "unmuteNotifications": "Unmute new-mail notifications",
+    "notificationsMuted": "Muted new-mail notifications for {{name}}",
+    "notificationsUnmuted": "Enabled new-mail notifications for {{name}}",
+    "notificationsUpdateFailed": "Could not update notification settings",
     "settings": "Account settings…"
   },
   "folderMenu": {

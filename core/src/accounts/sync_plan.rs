@@ -800,6 +800,13 @@ impl AccountService {
         Ok(folders)
     }
 
+    pub(crate) fn unread_inbox_email_ids(
+        &self,
+        email_ids: &[String],
+    ) -> Result<std::collections::HashSet<String>, AppError> {
+        self.storage.unread_inbox_email_ids(email_ids)
+    }
+
     #[cfg(test)]
     pub(crate) fn all_folders_with_options(
         &self,
