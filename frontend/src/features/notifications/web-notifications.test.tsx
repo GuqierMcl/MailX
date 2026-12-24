@@ -85,7 +85,7 @@ describe('formatWebNewMailNotification', () => {
 
     const detailed = formatWebNewMailNotification(sampleMail, DEFAULT_NOTIFICATIONS)
     expect(detailed).toEqual({
-      title: 'Bob',
+      title: 'Bob · Work',
       body: 'Quarterly review',
       tag: 'mailx-mail-email-1',
       open: { accountId: 'acc-1', emailId: 'email-1' },

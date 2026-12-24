@@ -46,7 +46,7 @@ import { MailProfileDialog } from '@/features/accounts/mail-profile-dialog'
 import { AddAccountDialog } from '@/features/accounts/add-account-dialog'
 import { sortAccountsForDisplay } from '@/features/accounts/account-order'
 import { canSend } from '@/features/accounts/account-status'
-import { useDebouncedLayoutSave, useSettings, useUpdateAppearance, useUpdateLayout, useUpdateMailSettings, useUpdateProfiles } from '@/features/settings/settings-queries'
+import { useDebouncedLayoutSave, useSettings, useUpdateAppearance, useUpdateLayout, useUpdateMailSettings, useUpdateNotifications, useUpdateProfiles } from '@/features/settings/settings-queries'
 import { AvatarSourceProvider } from './sender-avatar'
 import { ContactDirectoryProvider } from '@/features/contacts/contact-directory'
 import { isMac, onDesktopShell, supports } from '@/lib/host'
@@ -413,6 +413,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   }, [saveProfiles])
   const updateAppearance = useUpdateAppearance(client)
   const updateLayout = useUpdateLayout(client)
+  const updateNotifications = useUpdateNotifications(client)
   const updateMailSettings = useUpdateMailSettings(client)
   const resolvedSidebar = useMemo(
     () => resolveSidebarLayout(settingsQuery.data?.settings.layout.sidebar),
@@ -3090,6 +3091,32 @@ export function Workbench({ client }: { client: MailxClient }) {
     showBlocked: senderRules.blockedCount > 0 || blockedView,
     onRefresh: (accountId: string) => client.refreshSync(accountId),
     onChangeAccountColor: changeAccountColor,
+    notificationsEnabled: settingsQuery.data?.settings.notifications.enabled ?? false,
+    mutedAccountIds: settingsQuery.data?.settings.notifications.mutedAccounts,
+    onToggleAccountMute: settingsQuery.data
+      ? (account: Account, muted: boolean) => {
+          const current = settingsQuery.data?.settings.notifications.mutedAccounts
+          if (!current) return
+          const next = new Set(current)
+          if (muted) next.add(account.id)
+          else next.delete(account.id)
+          updateNotifications.mutate(
+            { mutedAccounts: [...next].sort() },
+            {
+              onSuccess: () => {
+                toast.success(
+                  muted
+                    ? t('mail:accountMenu.notificationsMuted', { name: account.displayName })
+                    : t('mail:accountMenu.notificationsUnmuted', { name: account.displayName }),
+                )
+              },
+              onError: (cause) => {
+                toast.error(t('mail:accountMenu.notificationsUpdateFailed'), { description: errorText(cause) })
+              },
+            },
+          )
+        }
+      : undefined,
     client,
     onFoldersChanged: refreshAccounts,
     onMarkScopeRead: requestScopedMarkRead,

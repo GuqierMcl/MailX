@@ -24,6 +24,18 @@ impl MailxCore {
             self.unread_counts_main_list_only(),
         )
     }
+
+    /// Returns which of `email_ids` are still unread and visible in a
+    /// selectable Inbox folder. Reads only local data.
+    pub fn unread_inbox_email_ids(
+        &self,
+        email_ids: &[String],
+    ) -> Result<std::collections::HashSet<String>, AppError> {
+        if email_ids.is_empty() {
+            return Ok(std::collections::HashSet::new());
+        }
+        self.read_accounts()?.unread_inbox_email_ids(email_ids)
+    }
 }
 
 pub(crate) fn badge_count_in(

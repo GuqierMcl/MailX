@@ -55,6 +55,12 @@ export type MailSidebarProps = {
   onRefresh: (accountId: string) => Promise<void>
   /** Updates the account's identification color directly from the sidebar menu. */
   onChangeAccountColor?: (account: Account, color: string | null) => Promise<void>
+  /** Whether global new-mail notifications are enabled. */
+  notificationsEnabled?: boolean
+  /** Account IDs whose new-mail notifications are currently muted. */
+  mutedAccountIds?: readonly string[]
+  /** Toggles per-account new-mail notification mute from the sidebar menu. */
+  onToggleAccountMute?: (account: Account, muted: boolean) => void
   /** Local folder management; omitted leaves the group read-only. */
   client?: MailxClient
   /** Re-reads accounts and folders after a local folder changes. */

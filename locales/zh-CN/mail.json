@@ -785,6 +785,11 @@
     "copyFailed": "无法复制邮箱地址",
     "color": "标识颜色",
     "colorUpdateFailed": "无法更新标识颜色",
+    "muteNotifications": "静音新邮件通知",
+    "unmuteNotifications": "开启新邮件通知",
+    "notificationsMuted": "已静音「{{name}}」的新邮件通知",
+    "notificationsUnmuted": "已开启「{{name}}」的新邮件通知",
+    "notificationsUpdateFailed": "无法更新通知设置",
     "settings": "邮箱设置…"
   },
   "folderMenu": {

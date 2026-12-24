@@ -17,9 +17,12 @@ fn snapshot(revision: u64, enabled: bool) -> SettingsSnapshot {
 
 fn message(id: &str, seconds: i64) -> Message {
     Message {
+        account_id: "account".into(),
         email_id: id.into(),
+        sender_address: "sender@example.test".into(),
         received_at: DateTime::from_timestamp(seconds, 0).unwrap(),
         is_priority: false,
+        in_main_list: true,
     }
 }
 
@@ -372,4 +375,57 @@ fn priority_only_filters_non_priority_candidates_and_admissions() {
             .admit(policy.epoch, &message("ordinary-after", 4), deadline())
             .is_ok()
     );
+}
+
+#[test]
+fn muted_accounts_muted_senders_and_main_list_scope_filter_candidates_and_in_flight_admissions() {
+    let mut policy = Policy::default();
+    policy.apply(&snapshot(1, true));
+    let epoch = policy.epoch;
+
+    let acc1_msg = Message {
+        account_id: "acc-1".into(),
+        sender_address: "alerts@example.test".into(),
+        ..message("m-1", 10)
+    };
+    let acc2_msg = Message {
+        account_id: "acc-2".into(),
+        sender_address: "codes@example.test".into(),
+        ..message("m-2", 11)
+    };
+    let folded_msg = Message {
+        account_id: "acc-2".into(),
+        sender_address: "folded@example.test".into(),
+        in_main_list: false,
+        ..message("m-3", 12)
+    };
+
+    // Enqueue both accounts, then mute acc-1 before worker pulls pending batch.
+    assert!(policy.enqueue(vec![acc1_msg.clone(), acc2_msg.clone()]));
+    let mut muted_acc_snap = snapshot(2, true);
+    muted_acc_snap.settings.notifications.muted_accounts = vec!["acc-1".into()];
+    policy.apply(&muted_acc_snap);
+
+    // acc-1 was pruned from pending and rejected at both enqueue and admit; acc-2 survives.
+    let pending = policy.next_batch().unwrap();
+    assert_eq!(pending.messages.len(), 1);
+    assert_eq!(pending.messages[0].email_id, "m-2");
+    assert!(!policy.enqueue(vec![acc1_msg.clone()]));
+    assert!(policy.admit(epoch, &acc1_msg, deadline()).is_err());
+    assert!(policy.admit(epoch, &acc2_msg, deadline()).is_ok());
+
+    // Muted sender (case-insensitive) is rejected at enqueue and admit.
+    let mut muted_sender_snap = snapshot(3, true);
+    muted_sender_snap.settings.notifications.muted_senders = vec!["CODES@Example.Test".into()];
+    policy.apply(&muted_sender_snap);
+    assert!(!policy.enqueue(vec![acc2_msg.clone()]));
+    assert!(policy.admit(epoch, &acc2_msg, deadline()).is_err());
+
+    // MainList scope filters folded messages while allowing main-list ones.
+    let mut main_list_snap = snapshot(4, true);
+    main_list_snap.settings.notifications.scope = NotificationScope::MainList;
+    policy.apply(&main_list_snap);
+    assert!(!policy.enqueue(vec![folded_msg.clone()]));
+    assert!(policy.admit(policy.epoch, &folded_msg, deadline()).is_err());
+    assert!(policy.admit(policy.epoch, &acc1_msg, deadline()).is_ok());
 }

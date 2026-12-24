@@ -525,6 +525,49 @@ impl Storage {
         self.folder_counts(account_id, main_list_only, true)
     }
 
+    /// Returns the subset of `email_ids` that are still locally unread and
+    /// effectively visible in a selectable Inbox folder (not deleted, not
+    /// moved out of Inbox, not locally archived or snoozed, and not from a
+    /// blocked sender).
+    pub(crate) fn unread_inbox_email_ids(
+        &self,
+        email_ids: &[String],
+    ) -> Result<HashSet<String>, AppError> {
+        if email_ids.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let mut stmt = self.db.prepare_cached(&format!(
+            "SELECT 1
+             FROM messages m
+             JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+             JOIN folders f ON f.id = COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
+                  AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+             WHERE m.id = ?1
+               AND m.is_read = 0
+               AND m.remote_state = 'present'
+               AND f.role = 'inbox'
+               AND f.selectable = 1
+               AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+               AND NOT {}
+               AND NOT {}
+               AND NOT {}",
+            archived_sql!(),
+            snoozed_sql!(),
+            blocked_sql!(),
+        ))?;
+        let mut remaining = HashSet::new();
+        for id in email_ids {
+            if stmt
+                .query_row([id.as_str()], |_| Ok(()))
+                .optional()?
+                .is_some()
+            {
+                remaining.insert(id.clone());
+            }
+        }
+        Ok(remaining)
+    }
+
     fn folder_counts(
         &self,
         account_id: &str,

@@ -313,7 +313,6 @@ fn plan_batch(
         let Some(mut shown) = plan_localized(&one, settings, focused, locale) else {
             continue;
         };
-        shown.title = format!("{} · {}", shown.title, mail.account_name);
         shown.body = format!("{}\n{}", locale.verification_code(&code.code), shown.body);
         deliveries.push(Delivery {
             shown,
@@ -798,6 +797,7 @@ fn handle_mail_action(
                 });
             match result {
                 Ok(()) => {
+                    crate::tray::acknowledge_mail(app, &email_id);
                     if action == mailx_core::NotificationAction::Delete {
                         super::remove_open_target(app, token);
                         if let Some(state) = app.try_state::<CodeState>() {
@@ -807,6 +807,21 @@ fn handle_mail_action(
                                 .unwrap_or_else(|e| e.into_inner())
                                 .remove(token);
                         }
+                        crate::badge::refresh(app);
+                        let change = mailx_core::MailStateChanged {
+                            account_ids: vec![account_id],
+                            email_ids: vec![email_id],
+                            source: mailx_core::MailChangeSource::User,
+                            kind: mailx_core::MailStateChangeKind::Flags,
+                            changed_count: 1,
+                            undo_token: None,
+                        };
+                        let _ = tauri::Emitter::emit_to(
+                            app,
+                            tauri::EventTarget::webview_window(crate::window_chrome::MAIN_WINDOW),
+                            mailx_core::CoreEvent::MailStateChanged(change.clone()).wire_name(),
+                            &change,
+                        );
                     }
                 }
                 Err(_) => {

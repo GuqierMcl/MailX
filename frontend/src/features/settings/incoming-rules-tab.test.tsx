@@ -152,6 +152,46 @@ describe('incoming mail rules tab', () => {
     }))
   })
 
+  it('constrains rule preview dialog width when sample subjects and senders are very long', async () => {
+    const r1 = sampleRule()
+    const { client } = renderTab({ rules: [r1] })
+    const longSender = `very-long-automated-notification-sender-${'x'.repeat(120)}@example.com`
+    const longSubject = `unbreakable_subject_${'A'.repeat(240)}`
+    client.previewMailRule.mockResolvedValue({
+      totalMatched: 70,
+      actionableCount: 70,
+      capped: false,
+      samples: [{
+        id: 'msg-long',
+        accountId: 'acc-1',
+        from: { name: longSender, address: longSender },
+        subject: longSubject,
+        receivedAt: '2026-10-18T09:00:00.000Z',
+      }],
+    })
+    client.runMailRule.mockResolvedValue({ matchedCount: 70, appliedCount: 70, capped: false })
+
+    await userEvent.click(await screen.findByRole('button', { name: '对现有收件箱运行规则 财务发票自动分流' }))
+    const subjectEl = await screen.findByText(longSubject)
+    const senderEl = screen.getByText(longSender)
+    const dialogContent = subjectEl.closest('[data-slot="dialog-content"]')
+    const sampleRow = subjectEl.closest('li')
+
+    expect(dialogContent).not.toBeNull()
+    expect(dialogContent).toHaveClass('grid-cols-1')
+    expect(sampleRow).toHaveClass('min-w-0')
+    expect(senderEl).toHaveClass('min-w-0', 'truncate')
+    expect(subjectEl).toHaveClass('truncate')
+
+    expect(screen.getByRole('button', { name: '取消' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '立即应用（70 封）' }))
+    await waitFor(() => expect(client.runMailRule).toHaveBeenCalledWith({
+      ruleId: r1.id,
+      draft: null,
+      includeArchived: false,
+    }))
+  })
+
   it('creates a multi-keyword rule with smart stopProcessing default and supports prefill subject chip', async () => {
     const { client } = renderTab({
       pendingDraft: {
