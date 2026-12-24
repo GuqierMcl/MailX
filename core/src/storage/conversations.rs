@@ -22,7 +22,10 @@ const REFERENCE_LIMIT: usize = 20;
 /// Bumped whenever the threading rules change in a way that needs a rebuild:
 /// `conversation_id` is derived data, and rows below the active generation in
 /// `threading_state` are re-threaded in the background (see [`Storage::rethread_step_detailed`]).
-pub(crate) const THREADING_VERSION: i64 = 2;
+/// - v2: multi-mode conversation threading, subject-change policy, outbox linkage.
+/// - v3: backfill `in_reply_to` / `references_header` / `conversation_id` for
+///   pre-v2 unreconciled `outbox` local-sent snapshots.
+pub(crate) const THREADING_VERSION: i64 = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ThreadingState {
@@ -537,10 +540,53 @@ fn by_subject(tx: &Connection, message: &Row, generation: i64) -> Result<Option<
     )?))
 }
 
+/// Best-effort extraction of `In-Reply-To` and `References` from an unreconciled
+/// outbox row's frozen MIME snapshot on disk (used to backfill historical rows
+/// created before `outbox.in_reply_to` / `references_header` existed).
+fn extract_outbox_thread_headers(
+    blobs: &super::bodies::BlobStore,
+    sha256: &str,
+    size: u64,
+) -> (Option<String>, Option<String>) {
+    const HEADER_PREFIX_LIMIT: usize = 65_536;
+    let Some(prefix) = blobs.read_header_prefix(
+        &super::bodies::StoredBlob {
+            sha256: sha256.to_owned(),
+            size,
+        },
+        HEADER_PREFIX_LIMIT,
+    ) else {
+        return (None, None);
+    };
+    let header_slice = prefix
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|p| &prefix[..p + 4])
+        .or_else(|| {
+            prefix
+                .windows(2)
+                .position(|w| w == b"\n\n")
+                .map(|p| &prefix[..p + 2])
+        })
+        .unwrap_or(&prefix);
+    let Some(parsed) = mail_parser::MessageParser::default().parse_headers(header_slice) else {
+        return (None, None);
+    };
+    let in_reply_to = crate::sync::headers::thread_ids(parsed.in_reply_to())
+        .into_iter()
+        .next();
+    let references = {
+        let joined = crate::sync::headers::thread_ids(parsed.references()).join(" ");
+        (!joined.is_empty()).then_some(joined)
+    };
+    (in_reply_to, references)
+}
+
 /// Re-links live/accepted outbox rows of `account_id` against the rebuilt
 /// `messages` rows (and earlier outbox rows) under `(policy, generation)`.
 fn rethread_outbox_for_account(
     tx: &Connection,
+    blobs: &super::bodies::BlobStore,
     account_id: &str,
     policy: SubjectChangeThreading,
     generation: i64,
@@ -549,18 +595,22 @@ fn rethread_outbox_for_account(
         id: String,
         message_id: Option<String>,
         subject: String,
+        conversation_id: Option<String>,
         in_reply_to: Option<String>,
         references_header: Option<String>,
+        snapshot_hash: Option<String>,
+        snapshot_size: Option<i64>,
+        snapshot_released_at: Option<String>,
     }
     let rows: Vec<OutboxRethreadRow> = tx
         .prepare(
-            "SELECT id, message_id, subject, in_reply_to, references_header
+            "SELECT id, message_id, subject, conversation_id, in_reply_to, references_header,
+                    snapshot_hash, snapshot_size, snapshot_released_at
              FROM outbox
              WHERE account_id = ?1
                AND state IN ('queued', 'sending', 'accepted', 'unknown')
                AND server_copy_message_id IS NULL
                AND deleted_locally_at IS NULL
-               AND (in_reply_to IS NOT NULL OR references_header IS NOT NULL OR conversation_id IS NOT NULL)
              ORDER BY COALESCE(accepted_at, created_at) ASC, id ASC",
         )?
         .query_map([account_id], |row| {
@@ -568,15 +618,39 @@ fn rethread_outbox_for_account(
                 id: row.get(0)?,
                 message_id: row.get(1)?,
                 subject: row.get(2)?,
-                in_reply_to: row.get(3)?,
-                references_header: row.get(4)?,
+                conversation_id: row.get(3)?,
+                in_reply_to: row.get(4)?,
+                references_header: row.get(5)?,
+                snapshot_hash: row.get(6)?,
+                snapshot_size: row.get(7)?,
+                snapshot_released_at: row.get(8)?,
             })
         })?
         .collect::<Result<_, _>>()?;
     if rows.is_empty() {
         return Ok(());
     }
-    for row in rows {
+    for mut row in rows {
+        if row.in_reply_to.is_none()
+            && row.references_header.is_none()
+            && row.snapshot_released_at.is_none()
+            && let (Some(sha256), Some(size)) = (
+                row.snapshot_hash.as_deref(),
+                row.snapshot_size.and_then(|s| u64::try_from(s).ok()),
+            )
+        {
+            let (parsed_reply, parsed_refs) = extract_outbox_thread_headers(blobs, sha256, size);
+            if parsed_reply.is_some() || parsed_refs.is_some() {
+                tx.execute(
+                    "UPDATE outbox
+                     SET in_reply_to = ?1, references_header = ?2
+                     WHERE id = ?3 AND in_reply_to IS NULL AND references_header IS NULL",
+                    params![parsed_reply, parsed_refs, row.id],
+                )?;
+                row.in_reply_to = parsed_reply;
+                row.references_header = parsed_refs;
+            }
+        }
         let mut new_cid = resolve_outbox_conversation_id(
             tx,
             account_id,
@@ -631,10 +705,12 @@ fn rethread_outbox_for_account(
                 new_cid = Some(cid);
             }
         }
-        tx.execute(
-            "UPDATE outbox SET conversation_id = ?1 WHERE id = ?2",
-            params![new_cid, row.id],
-        )?;
+        if new_cid != row.conversation_id {
+            tx.execute(
+                "UPDATE outbox SET conversation_id = ?1 WHERE id = ?2",
+                params![new_cid, row.id],
+            )?;
+        }
     }
     Ok(())
 }
@@ -1105,7 +1181,13 @@ impl Storage {
             }
 
             // Finished this account: reconcile any active outbox rows for it.
-            rethread_outbox_for_account(&tx, account_id, state.policy, state.generation)?;
+            rethread_outbox_for_account(
+                &tx,
+                &self.blobs,
+                account_id,
+                state.policy,
+                state.generation,
+            )?;
 
             if let Some(next_account) = accounts.get(idx + 1) {
                 tx.execute(
