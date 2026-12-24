@@ -187,7 +187,7 @@ pub(crate) fn parse_file_header(raw: &[u8], imported_at: DateTime<Utc>) -> Messa
 /// Message identifiers of a threading header: brackets removed, empty values
 /// and values over the 998-byte line limit skipped. Anything else that does not
 /// parse yields nothing rather than failing the message.
-fn thread_ids(value: &mail_parser::HeaderValue<'_>) -> Vec<String> {
+pub(crate) fn thread_ids(value: &mail_parser::HeaderValue<'_>) -> Vec<String> {
     const MAX_ID_BYTES: usize = 998;
     value
         .as_text_list()

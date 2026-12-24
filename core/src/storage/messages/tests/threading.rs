@@ -351,7 +351,14 @@ fn processed_rows_are_marked_even_when_they_stay_solo() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(version, crate::storage::conversations::THREADING_VERSION);
+    let generation: i64 =
+        f.db.query_row(
+            "SELECT generation FROM threading_state WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(version, generation);
 }
 
 #[test]
@@ -1154,4 +1161,124 @@ fn list_emails_thread_group_tracks_turn_based_replied_state_across_views() {
         .find(|item| item.id == local_id(&f, 11))
         .expect("outbound thread row");
     assert!(!outbound_row.is_replied);
+}
+
+#[test]
+fn rethread_backfills_legacy_outbox_headers_from_mime_snapshot() {
+    let mut f = setup();
+    put(
+        &mut f,
+        &[mail(
+            1,
+            "Sync",
+            "2026-10-01T00:00:00.000Z",
+            "alice@example.test",
+            &[ME],
+        )],
+    );
+
+    // Store two pre-v2 unreconciled outbox rows (conversation_id / in_reply_to / references_header all NULL):
+    // 1. A reply whose frozen MIME snapshot carries In-Reply-To & References pointing to msg 1.
+    // 2. A brand-new / detached message whose frozen MIME snapshot has no threading headers.
+    let reply_raw = format!(
+        "From: {ME}\r\nTo: alice@example.test\r\nSubject: Re: Sync\r\nMessage-ID: <legacy-reply@example.test>\r\nIn-Reply-To: <{}>\r\nReferences: <{}>\r\n\r\nGot it",
+        mid(1),
+        mid(1),
+    );
+    let reply_blob = f.service.body_blobs().put(reply_raw.as_bytes()).unwrap();
+    let reply_outbox_id = "00000000-0000-4000-8000-000000000301";
+    let reply_local_id = format!("local-sent:{reply_outbox_id}");
+
+    let solo_raw = format!(
+        "From: {ME}\r\nTo: bob@example.test\r\nSubject: Standalone\r\nMessage-ID: <legacy-solo@example.test>\r\n\r\nHello",
+    );
+    let solo_blob = f.service.body_blobs().put(solo_raw.as_bytes()).unwrap();
+    let solo_outbox_id = "00000000-0000-4000-8000-000000000302";
+
+    let envelope = format!(
+        r#"{{"from":"{ME}","fromName":"Me","recipients":["alice@example.test"],"explicitRecipientCount":1}}"#
+    );
+    f.db.execute(
+        "INSERT INTO outbox (id, account_id, client_mutation_id, queue_canonical, message_id,
+            mime, envelope, subject, recipients_preview, recipient_count, state, not_before,
+            first_queued_at, accepted_at, snapshot_hash, snapshot_size, attachment_count, preview,
+            created_at, updated_at)
+         VALUES (?1, ?2, '00000000-0000-4000-8000-000000000401', '{}', '<legacy-reply@example.test>', x'00', ?3, 'Re: Sync',
+            '[\"alice@example.test\"]', 1, 'accepted', '2026-10-02T00:00:00.000Z',
+            '2026-10-02T00:00:00.000Z', '2026-10-02T00:00:00.000Z', ?4, ?5, 0,
+            'Got it', '2026-10-02T00:00:00.000Z', '2026-10-02T00:00:00.000Z')",
+        params![
+            reply_outbox_id,
+            f.account.id,
+            envelope,
+            reply_blob.sha256,
+            reply_blob.size as i64,
+        ],
+    )
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO outbox (id, account_id, client_mutation_id, queue_canonical, message_id,
+            mime, envelope, subject, recipients_preview, recipient_count, state, not_before,
+            first_queued_at, accepted_at, snapshot_hash, snapshot_size, attachment_count, preview,
+            created_at, updated_at)
+         VALUES (?1, ?2, '00000000-0000-4000-8000-000000000402', '{}', '<legacy-solo@example.test>', x'00', ?3, 'Standalone',
+            '[\"bob@example.test\"]', 1, 'accepted', '2026-10-02T01:00:00.000Z',
+            '2026-10-02T01:00:00.000Z', '2026-10-02T01:00:00.000Z', ?4, ?5, 0,
+            'Hello', '2026-10-02T01:00:00.000Z', '2026-10-02T01:00:00.000Z')",
+        params![
+            solo_outbox_id,
+            f.account.id,
+            envelope,
+            solo_blob.sha256,
+            solo_blob.size as i64,
+        ],
+    )
+    .unwrap();
+
+    // Simulate a database upgraded from rule_version = 2 where rebuild_done was already 1.
+    f.db.execute(
+        "UPDATE threading_state SET generation = 2, rule_version = 2, policy = 'keep', rebuild_done = 1 WHERE id = 1",
+        [],
+    )
+    .unwrap();
+    assert!(
+        f.service
+            .set_subject_change_threading(crate::settings::SubjectChangeThreading::Keep)
+            .unwrap(),
+        "rule_version bump must schedule background rethread"
+    );
+    while f.service.rethread_step_detailed(50).unwrap().has_more {}
+
+    let (backfilled_cid, backfilled_reply, backfilled_refs): (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) =
+        f.db.query_row(
+            "SELECT conversation_id, in_reply_to, references_header FROM outbox WHERE id = ?1",
+            [reply_outbox_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert!(backfilled_cid.is_some());
+    assert_eq!(backfilled_cid, cid(&f, 1));
+    assert_eq!(backfilled_reply.as_deref(), Some(mid(1).as_str()));
+    assert_eq!(backfilled_refs.as_deref(), Some(mid(1).as_str()));
+
+    let solo_cid: Option<String> =
+        f.db.query_row(
+            "SELECT conversation_id FROM outbox WHERE id = ?1",
+            [solo_outbox_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        solo_cid.is_none(),
+        "standalone outbox row must stay unlinked"
+    );
+
+    // Both the inbox message and the legacy local-sent reply now appear in the conversation.
+    let conv = f.service.mail_conversation(&local_id(&f, 1)).unwrap();
+    let ids: Vec<&str> = conv.messages.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, vec![local_id(&f, 1), reply_local_id]);
 }
