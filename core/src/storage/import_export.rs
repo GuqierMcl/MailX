@@ -364,7 +364,8 @@ impl Storage {
         let mut statement = self.db.prepare(
             "SELECT m.id, b.raw_sha256, b.raw_size, m.from_address, m.received_at
              FROM messages m JOIN message_bodies b ON b.message_id = m.id
-             WHERE m.folder_id = ?1 AND m.remote_state = 'present' AND m.body_state = 'ready' AND b.is_partial = 0
+             WHERE m.folder_id = ?1 AND m.remote_state = 'present' AND m.hidden = 0
+               AND m.body_state = 'ready' AND b.is_partial = 0
              ORDER BY m.received_at, m.uid",
         )?;
         let rows = statement
@@ -436,6 +437,7 @@ impl Storage {
              FROM messages m JOIN message_bodies b ON b.message_id = m.id
              WHERE m.folder_id = ?1
                AND m.remote_state = 'present'
+               AND m.hidden = 0
                AND m.body_state = 'ready'
                AND b.is_partial = 0
                AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
@@ -524,7 +526,7 @@ impl Storage {
              FROM messages m
              LEFT JOIN message_bodies b ON b.message_id = m.id
              WHERE m.folder_id = ?1
-               AND m.remote_state = 'present'
+               AND m.remote_state = 'present' AND m.hidden = 0
                AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
              ORDER BY m.received_at, m.uid"
@@ -534,7 +536,7 @@ impl Storage {
              FROM messages m
              LEFT JOIN message_bodies b ON b.message_id = m.id
              WHERE m.folder_id = ?1
-               AND m.remote_state = 'present'
+               AND m.remote_state = 'present' AND m.hidden = 0
                AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
              ORDER BY m.received_at, m.uid"
         };

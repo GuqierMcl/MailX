@@ -715,7 +715,7 @@ impl Storage {
         // touching the `messages` table heap, and drive `u` via `messages_by_folder`.
         let (p_acct, u_acct, o_acct) = if account_ids.is_some() {
             (
-                " WHERE account_id IN (SELECT value FROM json_each(?6))",
+                " AND account_id IN (SELECT value FROM json_each(?6))",
                 " AND m.account_id IN (SELECT value FROM json_each(?6))",
                 " AND o.account_id IN (SELECT value FROM json_each(?6))",
             )
@@ -724,11 +724,11 @@ impl Storage {
         };
         let sql = format!(
             "WITH p AS MATERIALIZED (SELECT DISTINCT from_address AS address, from_name AS name
-                                       FROM messages{p_acct}),
+                                       FROM messages WHERE hidden = 0{p_acct}),
                   u AS MATERIALIZED (SELECT DISTINCT m.to_addresses AS to_list, m.cc_addresses AS cc_list
                                        FROM folders f
                                        CROSS JOIN messages m INDEXED BY messages_by_folder ON m.folder_id = f.id
-                                      WHERE f.role = 'sent' AND m.remote_state = 'present'{u_acct}),
+                                      WHERE f.role = 'sent' AND m.remote_state = 'present' AND m.hidden = 0{u_acct}),
                   t AS (SELECT to_list AS list FROM u UNION SELECT cc_list FROM u)
              SELECT lower(p.address) FROM p WHERE p.address <> '' AND ({})
              UNION

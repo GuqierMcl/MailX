@@ -2297,6 +2297,12 @@ pub struct MailSettings {
     #[serde(default)]
     #[ts(as = "Option<bool>", optional)]
     pub auto_group_senders: bool,
+    /// Mirror local drafts into the account's server Drafts folder so other mail
+    /// clients can see them. Off by default and one-way: edits made in other
+    /// clients are not written back to MailX. OpenPGP-encrypted drafts are
+    /// never mirrored.
+    #[ts(as = "Option<bool>", optional)]
+    pub mirror_drafts_to_server: bool,
 }
 
 impl Default for MailSettings {
@@ -2321,6 +2327,7 @@ impl Default for MailSettings {
             unread_counts_main_list_only: false,
             resurface_overdue_watch_in_inbox: true,
             auto_group_senders: false,
+            mirror_drafts_to_server: false,
         }
     }
 }
@@ -3557,6 +3564,7 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                     "unreadCountsMainListOnly",
                     "resurfaceOverdueWatchInInbox",
                     "autoGroupSenders",
+                    "mirrorDraftsToServer",
                 ] {
                     if mail.get(key).is_some_and(|value| !value.is_boolean()) {
                         mail.remove(key);

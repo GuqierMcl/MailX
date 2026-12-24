@@ -510,7 +510,7 @@ impl QueryTablePresence {
         format!(
             "{source} JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id \
              JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id \
-             WHERE m.remote_state = 'present' AND f.selectable = 1{del_guard}"
+             WHERE m.remote_state = 'present' AND m.hidden = 0 AND f.selectable = 1{del_guard}"
         )
     }
 
@@ -756,8 +756,8 @@ fn folder_waiting_unread_writeback(
                   AND m.mailbox_source_id = sm.mailbox_source_id
                   AND m.message_id_header = sm.message_id_header
              WHERE m.folder_id = ?1 AND c.flag = 'seen' AND c.state = 'pending'
-               AND c.attempts < ?2 AND m.remote_state = 'present'
-               AND sm.remote_state = 'present'
+               AND c.attempts < ?2 AND m.remote_state = 'present' AND m.hidden = 0
+               AND sm.remote_state = 'present' AND sm.hidden = 0
                AND COALESCE(sm.message_id_header, '') <> ''
          )"
     } else {
@@ -767,7 +767,7 @@ fn folder_waiting_unread_writeback(
         &format!(
             "SELECT EXISTS(SELECT 1 FROM flag_changes c JOIN messages m ON m.id = c.message_id
                            WHERE m.folder_id = ?1 AND c.flag = 'seen' AND c.state = 'pending'
-                             AND c.attempts < ?2 AND m.remote_state = 'present')
+                             AND c.attempts < ?2 AND m.remote_state = 'present' AND m.hidden = 0)
                  OR EXISTS(SELECT 1 FROM message_deletions d JOIN messages m ON m.id = d.message_id
                            WHERE d.folder_id = ?1 AND m.is_read = 0)
                  OR EXISTS(SELECT 1 FROM message_moves v JOIN messages m ON m.id = v.message_id
@@ -1128,13 +1128,30 @@ impl Storage {
             return Ok(None);
         }
         let timestamp = now();
+        // Only a copy whose folder is a Drafts folder (or that carries the
+        // \Draft flag) and whose Message-ID exactly matches a recorded mirror
+        // copy is hidden. A reused Message-ID elsewhere, or an external sender
+        // forging one, stays visible.
+        let folder_is_drafts: bool = tx
+            .query_row(
+                "SELECT role = 'drafts' FROM folders WHERE id = ?1",
+                [&target.folder_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false);
+        let mut tracked_copy = tx.prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM draft_server_copies
+                           WHERE message_id = ?1 OR pending_delete_message_id = ?1)",
+        )?;
+        let mut hidden_uids: Vec<u32> = Vec::new();
         let mut statement = tx.prepare(
             "INSERT INTO messages (id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
              message_id_header, subject, from_name, from_address, to_addresses, cc_addresses, reply_to_addresses,
              received_at, sent_at, size, is_read, is_flagged, is_replied, is_forwarded, flags, has_attachment, remote_state, updated_at,
              original_message_id, sent_identity_policy, in_reply_to, references_header,
-             detected_category, is_code_candidate, list_unsubscribe)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?29, ?30, ?19, ?20, 'present', ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)
+             detected_category, is_code_candidate, list_unsubscribe, hidden)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?29, ?30, ?19, ?20, 'present', ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?31)
              ON CONFLICT (folder_id, uid_validity, uid) DO UPDATE SET
              in_reply_to = excluded.in_reply_to, references_header = excluded.references_header,
              message_id_header = excluded.message_id_header, subject = excluded.subject,
@@ -1154,12 +1171,29 @@ impl Storage {
              list_unsubscribe = COALESCE(excluded.list_unsubscribe, NULLIF(messages.list_unsubscribe, '')),
              threading_version = CASE WHEN messages.remote_state <> 'present' THEN 0 ELSE messages.threading_version END,
              conversation_id = CASE WHEN messages.remote_state <> 'present' THEN NULL ELSE messages.conversation_id END,
+             hidden = excluded.hidden,
              remote_state = 'present', updated_at = excluded.updated_at
              RETURNING id, body_state, preview",
         )?;
         let mut stored_rows: Vec<(String, String, String, usize)> =
             Vec::with_capacity(records.len());
         for (idx, record) in records.iter().enumerate() {
+            let mirrored = if folder_is_drafts
+                || record
+                    .flags
+                    .iter()
+                    .any(|flag| flag.eq_ignore_ascii_case("\\Draft"))
+            {
+                match record.message_id_header.as_deref() {
+                    Some(id) => tracked_copy.query_row([id], |row| row.get::<_, bool>(0))?,
+                    None => false,
+                }
+            } else {
+                false
+            };
+            if mirrored {
+                hidden_uids.push(record.uid);
+            }
             let (stored_id, body_state, preview): (String, String, String) = statement.query_row(
                 params![
                     Uuid::new_v4().to_string(),
@@ -1192,12 +1226,14 @@ impl Storage {
                     record.list_unsubscribe,
                     flags_have_answered(&record.flags),
                     flags_have_forwarded(&record.flags),
+                    mirrored,
                 ],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )?;
             stored_rows.push((stored_id, body_state, preview, idx));
         }
         drop(statement);
+        drop(tracked_copy);
         let target_is_sent: bool = tx
             .query_row(
                 "SELECT role = 'sent' FROM folders WHERE id = ?1",
@@ -1233,16 +1269,20 @@ impl Storage {
                 record.references_header.as_deref(),
             )?;
             if body_state != "ready" {
-                super::search_index::index_new_header_record(
-                    &tx,
-                    stored_id,
-                    &record.subject,
-                    record.from_name.as_deref(),
-                    &record.from_address,
-                    &record.to_addresses,
-                    &record.cc_addresses,
-                    preview,
-                )?;
+                // A hidden mirrored draft copy is never searchable, so it gets
+                // no header-only index row either.
+                if !hidden_uids.contains(&record.uid) {
+                    super::search_index::index_new_header_record(
+                        &tx,
+                        stored_id,
+                        &record.subject,
+                        record.from_name.as_deref(),
+                        &record.from_address,
+                        &record.to_addresses,
+                        &record.cc_addresses,
+                        preview,
+                    )?;
+                }
             } else {
                 super::search_index::refresh_message(&tx, stored_id)?;
             }
@@ -1286,7 +1326,11 @@ impl Storage {
             )?;
         }
         tx.commit()?;
-        let uids: Vec<u32> = records.iter().map(|record| record.uid).collect();
+        let uids: Vec<u32> = records
+            .iter()
+            .filter(|record| !hidden_uids.contains(&record.uid))
+            .map(|record| record.uid)
+            .collect();
         self.thread_stored(&target.folder_id, target.uid_validity, &uids);
         // Sync only fetches UIDs that are not cached as present, so each record
         // is a new or revived message.
@@ -1310,7 +1354,7 @@ impl Storage {
             "SELECT m.id, m.from_name, m.from_address, m.subject, m.received_at, {}
              FROM messages m JOIN folders f ON f.id = m.folder_id
              WHERE m.folder_id = ? AND m.uid_validity = ? AND m.remote_state = 'present'
-               AND f.role = 'inbox' AND m.is_read = 0 AND m.received_at >= ?
+               AND f.role = 'inbox' AND m.is_read = 0 AND m.hidden = 0 AND m.received_at >= ?
                AND m.uid IN ({placeholders})
                -- A copy of a message the user is moving here is not new mail,
                -- even when this sync stores it before the move lands.
@@ -1446,7 +1490,7 @@ impl Storage {
                                       JOIN messages sm ON sm.id = c.message_id
                                       WHERE c.flag = 'seen' AND c.state = 'pending'
                                         AND c.attempts < {max_attempts}
-                                        AND sm.remote_state = 'present'
+                                        AND sm.remote_state = 'present' AND sm.hidden = 0
                                         AND sm.account_id = messages.account_id
                                         AND sm.mailbox_source_id = messages.mailbox_source_id
                                         AND sm.message_id_header = messages.message_id_header)))"
@@ -1458,7 +1502,7 @@ impl Storage {
                                       JOIN messages sm ON sm.id = c.message_id
                                       WHERE c.flag = 'flagged' AND c.state = 'pending'
                                         AND c.attempts < {max_attempts}
-                                        AND sm.remote_state = 'present'
+                                        AND sm.remote_state = 'present' AND sm.hidden = 0
                                         AND sm.account_id = messages.account_id
                                         AND sm.mailbox_source_id = messages.mailbox_source_id
                                         AND sm.message_id_header = messages.message_id_header)))"
@@ -2073,7 +2117,7 @@ impl Storage {
                              AND inf.account_id = im.account_id AND inf.mailbox_source_id = im.mailbox_source_id
                         WHERE im.account_id = m.account_id AND im.mailbox_source_id = m.mailbox_source_id
                           AND im.conversation_id = m.conversation_id AND im.conversation_id IS NOT NULL
-                          AND im.remote_state = 'present' AND inf.selectable = 1 AND inf.role = 'inbox'
+                          AND im.remote_state = 'present' AND im.hidden = 0 AND inf.selectable = 1 AND inf.role = 'inbox'
                           AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = im.id)
                           AND NOT EXISTS (SELECT 1 FROM message_archives ar WHERE ar.account_id = im.account_id AND ar.mailbox_source_id = im.mailbox_source_id AND ar.archive_key = CASE WHEN COALESCE(im.message_id_header, '') <> '' THEN 'm:' || im.message_id_header ELSE 'i:' || im.id END)
                           AND NOT EXISTS (SELECT 1 FROM message_snoozes sn WHERE sn.account_id = im.account_id AND sn.mailbox_source_id = im.mailbox_source_id AND sn.archive_key = CASE WHEN COALESCE(im.message_id_header, '') <> '' THEN 'm:' || im.message_id_header ELSE 'i:' || im.id END AND sn.snoozed_until IS NOT NULL)
@@ -2122,7 +2166,7 @@ impl Storage {
                              AND inf.account_id = im.account_id AND inf.mailbox_source_id = im.mailbox_source_id
                         WHERE im.account_id = o.account_id AND im.mailbox_source_id = a.mailbox_source_id
                           AND im.conversation_id = o.conversation_id AND im.conversation_id IS NOT NULL
-                          AND im.remote_state = 'present' AND inf.selectable = 1 AND inf.role = 'inbox'
+                          AND im.remote_state = 'present' AND im.hidden = 0 AND inf.selectable = 1 AND inf.role = 'inbox'
                           AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = im.id)
                           AND NOT EXISTS (SELECT 1 FROM message_archives ar WHERE ar.account_id = im.account_id AND ar.mailbox_source_id = im.mailbox_source_id AND ar.archive_key = CASE WHEN COALESCE(im.message_id_header, '') <> '' THEN 'm:' || im.message_id_header ELSE 'i:' || im.id END)
                           AND NOT EXISTS (SELECT 1 FROM message_snoozes sn WHERE sn.account_id = im.account_id AND sn.mailbox_source_id = im.mailbox_source_id AND sn.archive_key = CASE WHEN COALESCE(im.message_id_header, '') <> '' THEN 'm:' || im.message_id_header ELSE 'i:' || im.id END AND sn.snoozed_until IS NOT NULL)
@@ -2786,7 +2830,7 @@ impl Storage {
                  JOIN accounts aga ON aga.id = agm.account_id AND aga.mailbox_source_id = agm.mailbox_source_id
                  JOIN folders agf ON agf.id = agm.folder_id AND agf.account_id = agm.account_id AND agf.mailbox_source_id = agm.mailbox_source_id
                  WHERE lower(agm.from_address) = ?
-                   AND agm.remote_state = 'present'
+                   AND agm.remote_state = 'present' AND agm.hidden = 0
                    AND agf.selectable = 1{del_guard}{not_moving}
                    AND {agm_clauses}",
                 del_guard = spec.agm_del_guard,
@@ -2817,7 +2861,7 @@ impl Storage {
                  JOIN accounts aga ON aga.id = agm.account_id AND aga.mailbox_source_id = agm.mailbox_source_id
                  JOIN folders agf ON agf.id = agm.folder_id AND agf.account_id = agm.account_id AND agf.mailbox_source_id = agm.mailbox_source_id
                  WHERE lower(agm.from_address) IN ({marks})
-                   AND agm.remote_state = 'present'
+                   AND agm.remote_state = 'present' AND agm.hidden = 0
                    AND agf.selectable = 1{del_guard}{not_moving}
                    AND {agm_clauses}
                  GROUP BY lower(agm.from_address)",
@@ -3011,7 +3055,7 @@ impl Storage {
              JOIN folders sf ON sf.id = {shown_sm}
                   AND sf.account_id = sm.account_id AND sf.mailbox_source_id = sm.mailbox_source_id
              WHERE sm.account_id = ? AND sm.conversation_id = ? AND sm.conversation_id IS NOT NULL
-               AND sm.remote_state = 'present' AND sf.selectable = 1{del_guard_sm}
+               AND sm.remote_state = 'present' AND sm.hidden = 0 AND sf.selectable = 1{del_guard_sm}
                AND {clauses}",
             eff_at = spec.sm_eff_at,
             archived = presence.archived_sql("sm", "sf"),
@@ -4534,7 +4578,7 @@ pub(super) const OVERDUE_WATCH_MESSAGES_BY_HEADER: &str = "FROM message_reply_wa
  WHERE w.due_at IS NULL AND w.overdue_at IS NOT NULL AND w.reminder_dismissed = 0
    AND w.archive_key GLOB 'm:*' AND w.archive_key <> 'm:'
    AND m.mailbox_source_id = w.mailbox_source_id
-   AND m.remote_state = 'present' AND f.selectable = 1
+   AND m.remote_state = 'present' AND m.hidden = 0 AND f.selectable = 1
    AND f.role NOT IN ('inbox', 'drafts', 'trash', 'junk')
    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
    AND NOT EXISTS (
@@ -4543,7 +4587,7 @@ pub(super) const OVERDUE_WATCH_MESSAGES_BY_HEADER: &str = "FROM message_reply_wa
             AND fi.mailbox_source_id = mi.mailbox_source_id
        WHERE mi.account_id = w.account_id AND mi.mailbox_source_id = w.mailbox_source_id
          AND mi.message_id_header = substr(w.archive_key, 3)
-         AND mi.remote_state = 'present' AND fi.selectable = 1 AND fi.role = 'inbox'
+         AND mi.remote_state = 'present' AND mi.hidden = 0 AND fi.selectable = 1 AND fi.role = 'inbox'
          AND NOT EXISTS (SELECT 1 FROM message_deletions di WHERE di.message_id = mi.id)
    )
    AND m.id = (
@@ -4552,7 +4596,7 @@ pub(super) const OVERDUE_WATCH_MESSAGES_BY_HEADER: &str = "FROM message_reply_wa
             AND f2.mailbox_source_id = m2.mailbox_source_id
        WHERE m2.account_id = w.account_id AND m2.mailbox_source_id = w.mailbox_source_id
          AND m2.message_id_header = substr(w.archive_key, 3)
-         AND m2.remote_state = 'present' AND f2.selectable = 1
+         AND m2.remote_state = 'present' AND m2.hidden = 0 AND f2.selectable = 1
          AND f2.role NOT IN ('inbox', 'drafts', 'trash', 'junk')
          AND NOT EXISTS (SELECT 1 FROM message_deletions d2 WHERE d2.message_id = m2.id)
        ORDER BY CASE WHEN f2.role = 'sent' THEN 0 ELSE 1 END, m2.received_at DESC, m2.id DESC
@@ -4567,7 +4611,7 @@ pub(super) const OVERDUE_WATCH_MESSAGES_BY_ID: &str = "FROM message_reply_watche
    AND w.archive_key GLOB 'i:*'
    AND COALESCE(m.message_id_header, '') = ''
    AND m.account_id = w.account_id AND m.mailbox_source_id = w.mailbox_source_id
-   AND m.remote_state = 'present' AND f.selectable = 1
+   AND m.remote_state = 'present' AND m.hidden = 0 AND f.selectable = 1
    AND f.role NOT IN ('inbox', 'drafts', 'trash', 'junk')
    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
 
@@ -4578,7 +4622,7 @@ pub(super) const ALL_OVERDUE_WATCH_MESSAGES_BY_HEADER: &str = "FROM message_repl
  WHERE w.due_at IS NULL AND w.overdue_at IS NOT NULL AND w.reminder_dismissed = 0
    AND w.archive_key GLOB 'm:*' AND w.archive_key <> 'm:'
    AND m.mailbox_source_id = w.mailbox_source_id
-   AND m.remote_state = 'present' AND f.selectable = 1
+   AND m.remote_state = 'present' AND m.hidden = 0 AND f.selectable = 1
    AND f.role NOT IN ('drafts', 'trash', 'junk')
    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
    AND m.id = (
@@ -4587,7 +4631,7 @@ pub(super) const ALL_OVERDUE_WATCH_MESSAGES_BY_HEADER: &str = "FROM message_repl
             AND f2.mailbox_source_id = m2.mailbox_source_id
        WHERE m2.account_id = w.account_id AND m2.mailbox_source_id = w.mailbox_source_id
          AND m2.message_id_header = substr(w.archive_key, 3)
-         AND m2.remote_state = 'present' AND f2.selectable = 1
+         AND m2.remote_state = 'present' AND m2.hidden = 0 AND f2.selectable = 1
          AND f2.role NOT IN ('drafts', 'trash', 'junk')
          AND NOT EXISTS (SELECT 1 FROM message_deletions d2 WHERE d2.message_id = m2.id)
        ORDER BY CASE WHEN f2.role = 'sent' THEN 0 ELSE 1 END, m2.received_at DESC, m2.id DESC
@@ -4602,7 +4646,7 @@ pub(super) const ALL_OVERDUE_WATCH_MESSAGES_BY_ID: &str = "FROM message_reply_wa
    AND w.archive_key GLOB 'i:*'
    AND COALESCE(m.message_id_header, '') = ''
    AND m.account_id = w.account_id AND m.mailbox_source_id = w.mailbox_source_id
-   AND m.remote_state = 'present' AND f.selectable = 1
+   AND m.remote_state = 'present' AND m.hidden = 0 AND f.selectable = 1
    AND f.role NOT IN ('drafts', 'trash', 'junk')
    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
 
@@ -4613,7 +4657,7 @@ pub(super) const ACTIVE_WATCH_MESSAGES_BY_HEADER: &str = "FROM message_reply_wat
  WHERE w.due_at IS NOT NULL
    AND w.archive_key GLOB 'm:*' AND w.archive_key <> 'm:'
    AND m.mailbox_source_id = w.mailbox_source_id
-   AND m.remote_state = 'present' AND f.selectable = 1
+   AND m.remote_state = 'present' AND m.hidden = 0 AND f.selectable = 1
    AND f.role NOT IN ('drafts', 'trash', 'junk')
    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
    AND m.id = (
@@ -4622,7 +4666,7 @@ pub(super) const ACTIVE_WATCH_MESSAGES_BY_HEADER: &str = "FROM message_reply_wat
             AND f2.mailbox_source_id = m2.mailbox_source_id
        WHERE m2.account_id = w.account_id AND m2.mailbox_source_id = w.mailbox_source_id
          AND m2.message_id_header = substr(w.archive_key, 3)
-         AND m2.remote_state = 'present' AND f2.selectable = 1
+         AND m2.remote_state = 'present' AND m2.hidden = 0 AND f2.selectable = 1
          AND f2.role NOT IN ('drafts', 'trash', 'junk')
          AND NOT EXISTS (SELECT 1 FROM message_deletions d2 WHERE d2.message_id = m2.id)
        ORDER BY CASE WHEN f2.role = 'sent' THEN 0 ELSE 1 END, m2.received_at DESC, m2.id DESC
@@ -4637,7 +4681,7 @@ pub(super) const ACTIVE_WATCH_MESSAGES_BY_ID: &str = "FROM message_reply_watches
    AND w.archive_key GLOB 'i:*'
    AND COALESCE(m.message_id_header, '') = ''
    AND m.account_id = w.account_id AND m.mailbox_source_id = w.mailbox_source_id
-   AND m.remote_state = 'present' AND f.selectable = 1
+   AND m.remote_state = 'present' AND m.hidden = 0 AND f.selectable = 1
    AND f.role NOT IN ('drafts', 'trash', 'junk')
    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
 
@@ -4707,7 +4751,7 @@ pub(super) const SNOOZED_MESSAGES_BY_HEADER: &str = "FROM message_snoozes s
  WHERE s.snoozed_until IS NOT NULL
    AND s.archive_key GLOB 'm:*' AND s.archive_key <> 'm:'
    AND m.mailbox_source_id = s.mailbox_source_id
-   AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
+   AND m.remote_state = 'present' AND m.hidden = 0 AND f.selectable = 1 AND f.role = 'inbox'
    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
 
 pub(super) const SNOOZED_MESSAGES_BY_ID: &str = "FROM message_snoozes s
@@ -4718,7 +4762,7 @@ pub(super) const SNOOZED_MESSAGES_BY_ID: &str = "FROM message_snoozes s
    AND s.archive_key GLOB 'i:*'
    AND COALESCE(m.message_id_header, '') = ''
    AND m.account_id = s.account_id AND m.mailbox_source_id = s.mailbox_source_id
-   AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
+   AND m.remote_state = 'present' AND m.hidden = 0 AND f.selectable = 1 AND f.role = 'inbox'
    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
 
 pub(super) const AWAKENED_MESSAGES_BY_HEADER: &str = "FROM message_snoozes s
@@ -4728,7 +4772,7 @@ pub(super) const AWAKENED_MESSAGES_BY_HEADER: &str = "FROM message_snoozes s
  WHERE s.snoozed_until IS NULL AND s.awakened_at IS NOT NULL
    AND s.archive_key GLOB 'm:*' AND s.archive_key <> 'm:'
    AND m.mailbox_source_id = s.mailbox_source_id
-   AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
+   AND m.remote_state = 'present' AND m.hidden = 0 AND f.selectable = 1 AND f.role = 'inbox'
    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
 
 pub(super) const AWAKENED_MESSAGES_BY_ID: &str = "FROM message_snoozes s
@@ -4739,7 +4783,7 @@ pub(super) const AWAKENED_MESSAGES_BY_ID: &str = "FROM message_snoozes s
    AND s.archive_key GLOB 'i:*'
    AND COALESCE(m.message_id_header, '') = ''
    AND m.account_id = s.account_id AND m.mailbox_source_id = s.mailbox_source_id
-   AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
+   AND m.remote_state = 'present' AND m.hidden = 0 AND f.selectable = 1 AND f.role = 'inbox'
    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
 
 const TAGGED_MESSAGES_BY_HEADER: &str = "FROM message_tags mt INDEXED BY message_tags_by_tag
@@ -4750,7 +4794,7 @@ const TAGGED_MESSAGES_BY_HEADER: &str = "FROM message_tags mt INDEXED BY message
  WHERE mt.tag_id = ?
    AND mt.archive_key GLOB 'm:*' AND mt.archive_key <> 'm:'
    AND m.mailbox_source_id = mt.mailbox_source_id
-   AND m.remote_state = 'present' AND f.selectable = 1";
+   AND m.remote_state = 'present' AND m.hidden = 0 AND f.selectable = 1";
 
 const TAGGED_MESSAGES_BY_ID: &str = "FROM message_tags mt INDEXED BY message_tags_by_tag
  CROSS JOIN messages m ON m.id = substr(mt.archive_key, 3)
@@ -4760,7 +4804,7 @@ const TAGGED_MESSAGES_BY_ID: &str = "FROM message_tags mt INDEXED BY message_tag
    AND mt.archive_key GLOB 'i:*'
    AND COALESCE(m.message_id_header, '') = ''
    AND m.account_id = mt.account_id AND m.mailbox_source_id = mt.mailbox_source_id
-   AND m.remote_state = 'present' AND f.selectable = 1";
+   AND m.remote_state = 'present' AND m.hidden = 0 AND f.selectable = 1";
 
 const SUMMARY_COLUMNS: &str = concat!(
     "m.id, m.account_id, ",
@@ -4815,7 +4859,7 @@ const LOCAL_SELECTED_COLUMNS: &str =
 pub(super) const MOVING_MESSAGES: &str = "FROM message_moves mv JOIN messages m ON m.id = mv.message_id
  JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
  JOIN folders f ON f.id = mv.target_folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
- WHERE m.remote_state = 'present' AND f.selectable = 1
+ WHERE m.remote_state = 'present' AND m.hidden = 0 AND f.selectable = 1
  AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
 pub(super) const NOT_MOVING: &str =
     "NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)";
@@ -4826,16 +4870,16 @@ pub(super) const LOCAL_COPIES: &str = "FROM outbox o JOIN accounts a ON a.id = o
    AND f.id = (SELECT MIN(s.id) FROM folders s WHERE s.account_id = o.account_id AND s.mailbox_source_id = a.mailbox_source_id AND s.role = 'sent' AND s.selectable = 1)
  WHERE o.state = 'accepted' AND o.server_copy_message_id IS NULL AND o.deleted_locally_at IS NULL
    AND o.snapshot_released_at IS NULL AND o.snapshot_hash IS NOT NULL";
-/// Visibility is the local row's own state: present, under the account's
-/// current source, in a selectable folder and not hidden by a queued
-/// deletion. `ensure_generation` atomically marks the replaced generation
-/// stale, so read paths must not join `folder_sync_cursors`; cursorless local
-/// folders are visible by the same rule.
+/// Visibility is the local row's own state: present, not a hidden mirrored
+/// draft, under the account's current source, in a selectable folder and not
+/// hidden by a queued deletion. `ensure_generation` atomically marks the
+/// replaced generation stale, so read paths must not join
+/// `folder_sync_cursors`; cursorless local folders are visible by the same rule.
 macro_rules! visible_messages {
     ($source:literal) => {
         concat!($source, " JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
  JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
- WHERE m.remote_state = 'present' AND f.selectable = 1
+ WHERE m.remote_state = 'present' AND m.hidden = 0 AND f.selectable = 1
  AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)")
     };
 }
@@ -5238,7 +5282,7 @@ impl AutoSenderSiblingSpec {
                 JOIN accounts aga ON aga.id = agm.account_id AND aga.mailbox_source_id = agm.mailbox_source_id
                 JOIN folders agf ON agf.id = agm.folder_id AND agf.account_id = agm.account_id AND agf.mailbox_source_id = agm.mailbox_source_id
                 WHERE lower(agm.from_address) = +lower({outer_alias}.from_address)
-                  AND agm.remote_state = 'present'
+                  AND agm.remote_state = 'present' AND agm.hidden = 0
                   AND agf.selectable = 1{del_guard}{not_moving}
                   AND {agm_clauses}
                   AND ({agm_eff_at} > {outer_sort_at} OR ({agm_eff_at} = {outer_sort_at} AND agm.id > {outer_alias}.id))
@@ -5280,7 +5324,7 @@ impl AutoSenderSiblingSpec {
                 JOIN folders agf ON agf.id = agm.folder_id AND agf.account_id = agm.account_id AND agf.mailbox_source_id = agm.mailbox_source_id
                 WHERE lower(agm.from_address) = +lower({alias}.from_address)
                   AND agm.id <> {alias}.id
-                  AND agm.remote_state = 'present'
+                  AND agm.remote_state = 'present' AND agm.hidden = 0
                   AND agf.selectable = 1{del_guard}{not_moving}
                   AND {agm_clauses}
             ))",
@@ -5479,7 +5523,7 @@ impl ConversationSiblingSpec {
                 WHERE sm.account_id = {outer_acct}
                   AND sm.conversation_id = {outer_conv}
                   AND sm.conversation_id IS NOT NULL
-                  AND sm.remote_state = 'present'
+                  AND sm.remote_state = 'present' AND sm.hidden = 0
                   AND sf.selectable = 1{del_guard}
                   AND {sm_clauses}
                   AND ({sm_eff_at} > {outer_sort_at} OR ({sm_eff_at} = {outer_sort_at} AND sm.id > {outer_id}))
@@ -5619,7 +5663,7 @@ pub(super) fn indexed_bodies_query(
     };
     let sql = format!(
         "SELECT COUNT(*) FROM {source}
-         WHERE s.has_body = 1 AND m.remote_state = 'present'
+         WHERE s.has_body = 1 AND m.remote_state = 'present' AND m.hidden = 0
            AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
            AND {}",
         filter.sql()
@@ -5748,12 +5792,12 @@ fn build_correspondent_matched_ids_sql(
 
     let sql = format!(
         "SELECT m2.id FROM messages m2 INDEXED BY messages_by_sender
-          WHERE m2.remote_state = 'present'{m2_acct}
+          WHERE m2.remote_state = 'present' AND m2.hidden = 0{m2_acct}
             AND lower(m2.from_address) IN (SELECT value FROM json_each(?))
          UNION
          SELECT m3.id FROM folders sf3
          CROSS JOIN messages m3 INDEXED BY messages_by_folder ON m3.folder_id = sf3.id
-          WHERE sf3.role = 'sent' AND m3.remote_state = 'present'{m3_acct}
+          WHERE sf3.role = 'sent' AND m3.remote_state = 'present' AND m3.hidden = 0{m3_acct}
             AND {m3_pre}
             AND (
               EXISTS (SELECT 1 FROM json_each(m3.to_addresses) j WHERE lower(json_extract(j.value, '$.address')) IN (SELECT value FROM json_each(?)))
@@ -5761,7 +5805,7 @@ fn build_correspondent_matched_ids_sql(
             )
          UNION
          SELECT m4.id FROM messages m4 INDEXED BY messages_by_sender
-          WHERE m4.remote_state = 'present'{m4_acct}
+          WHERE m4.remote_state = 'present' AND m4.hidden = 0{m4_acct}
             AND lower(m4.from_address) IN (SELECT value FROM json_each(?))
             AND {m4_pre}
             AND (
@@ -6176,7 +6220,7 @@ fn collapse_overlapping_label_copies(
                       AND cf.account_id = cm.account_id AND cf.mailbox_source_id = cm.mailbox_source_id
                  WHERE cm.account_id = {m_alias}.account_id
                    AND cm.message_id_header = {m_alias}.message_id_header
-                   AND cm.remote_state = 'present'
+                   AND cm.remote_state = 'present' AND cm.hidden = 0
                    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = cm.id)
                    AND {scope_sql}{terms_clause}
                  ORDER BY CASE

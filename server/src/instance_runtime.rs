@@ -235,6 +235,7 @@ impl InstanceRuntime {
         let mail = &snapshot.settings.mail;
         core.set_mark_read_on_archive_or_delete(mail.mark_read_on_archive_or_delete);
         core.set_unread_counts_main_list_only(mail.unread_counts_main_list_only);
+        let _ = core.set_mirror_drafts_to_server(mail.mirror_drafts_to_server);
         let _ = core.set_sync_window(mail.sync_window);
         core.set_sync_interval(mail.sync_interval);
         let _ = core.set_offline_window(mail.offline_window, snapshot.revision);

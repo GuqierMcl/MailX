@@ -1994,7 +1994,14 @@ resurfaceOverdueWatchInInbox?: boolean,
  * Automatically collapse messages from any non-exempt sender with two or
  * more matching messages into one row in Inbox and custom folders.
  */
-autoGroupSenders?: boolean, };
+autoGroupSenders?: boolean,
+/**
+ * Mirror local drafts into the account's server Drafts folder so other mail
+ * clients can see them. Off by default and one-way: edits made in other
+ * clients are not written back to MailX. OpenPGP-encrypted drafts are
+ * never mirrored.
+ */
+mirrorDraftsToServer?: boolean, };
 
 export type MailProfile = { id: string, name: string, color: string, accountIds: string[], defaultSenderAccountId: string | null, };
 

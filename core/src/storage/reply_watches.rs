@@ -2103,7 +2103,7 @@ impl Storage {
                  JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
                  JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
                       AND f.mailbox_source_id = m.mailbox_source_id
-                 WHERE m.id = ?1 AND m.remote_state = 'present' AND f.selectable = 1
+                 WHERE m.id = ?1 AND m.remote_state = 'present' AND m.hidden = 0 AND f.selectable = 1
                    AND f.role NOT IN ('drafts', 'trash', 'junk')
                    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)",
             )?

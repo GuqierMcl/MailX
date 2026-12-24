@@ -764,7 +764,7 @@ impl Storage {
                    WHERE r.account_id = ?1 AND r.mailbox_source_id = ?2
                      AND r.archive_key GLOB 'm:*' AND r.archive_key <> 'm:'
                      AND m.mailbox_source_id = r.mailbox_source_id
-                     AND m.folder_id = ?3 AND m.remote_state = 'present'
+                     AND m.folder_id = ?3 AND m.remote_state = 'present' AND m.hidden = 0
                      AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                      AND NOT EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)
                    UNION ALL
@@ -775,7 +775,7 @@ impl Storage {
                      AND r.archive_key GLOB 'i:*'
                      AND COALESCE(m.message_id_header, '') = ''
                      AND m.account_id = r.account_id AND m.mailbox_source_id = r.mailbox_source_id
-                     AND m.folder_id = ?3 AND m.remote_state = 'present'
+                     AND m.folder_id = ?3 AND m.remote_state = 'present' AND m.hidden = 0
                      AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                      AND NOT EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)
                  )",
@@ -794,7 +794,7 @@ impl Storage {
                      AND s.snoozed_until IS NOT NULL
                      AND s.archive_key GLOB 'm:*' AND s.archive_key <> 'm:'
                      AND m.mailbox_source_id = s.mailbox_source_id
-                     AND m.folder_id = ?3 AND m.remote_state = 'present'
+                     AND m.folder_id = ?3 AND m.remote_state = 'present' AND m.hidden = 0
                      AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                      AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
                      AND NOT EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)
@@ -807,7 +807,7 @@ impl Storage {
                      AND s.archive_key GLOB 'i:*'
                      AND COALESCE(m.message_id_header, '') = ''
                      AND m.account_id = s.account_id AND m.mailbox_source_id = s.mailbox_source_id
-                     AND m.folder_id = ?3 AND m.remote_state = 'present'
+                     AND m.folder_id = ?3 AND m.remote_state = 'present' AND m.hidden = 0
                      AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                      AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
                      AND NOT EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)
@@ -826,7 +826,7 @@ impl Storage {
                    WHERE sa.account_id = ?1 AND sa.mailbox_source_id = ?2
                      AND sa.archive_key GLOB 'm:*' AND sa.archive_key <> 'm:'
                      AND m.mailbox_source_id = sa.mailbox_source_id
-                     AND m.folder_id = ?3 AND m.remote_state = 'present'
+                     AND m.folder_id = ?3 AND m.remote_state = 'present' AND m.hidden = 0
                      AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                      AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
                      AND NOT EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)
@@ -838,7 +838,7 @@ impl Storage {
                      AND sa.archive_key GLOB 'i:*'
                      AND COALESCE(m.message_id_header, '') = ''
                      AND m.account_id = sa.account_id AND m.mailbox_source_id = sa.mailbox_source_id
-                     AND m.folder_id = ?3 AND m.remote_state = 'present'
+                     AND m.folder_id = ?3 AND m.remote_state = 'present' AND m.hidden = 0
                      AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                      AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
                      AND NOT EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)
@@ -873,7 +873,7 @@ impl Storage {
                    ON m.folder_id = ?3 AND lower(m.from_address) = +sr.address
                  WHERE sr.is_blocked = 1
                    AND m.account_id = ?1 AND m.mailbox_source_id = ?2
-                   AND m.is_read = 0 AND m.remote_state = 'present'{del_guard}{move_guard}"
+                   AND m.is_read = 0 AND m.remote_state = 'present' AND m.hidden = 0{del_guard}{move_guard}"
             ))?)
         } else {
             None

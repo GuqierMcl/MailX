@@ -646,6 +646,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["accounts"],
         sql: include_str!("migrations/0093_account_offline_window.sql"),
     },
+    Migration {
+        version: 94,
+        description: "local drafts mirrored into the server Drafts folder",
+        required_tables: &["draft_server_copies", "messages"],
+        sql: include_str!("migrations/0094_draft_server_copies.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -1674,7 +1680,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -2590,7 +2596,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            93
+            94
         );
     }
 
@@ -2817,7 +2823,7 @@ mod tests {
         // the same file: the second run must see both tables and do nothing.
         apply(&mut db, &manifest_up_to(58)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
         for table in ["pop3_connections", "pop3_uidl_state"] {
             assert!(
                 db.query_row(
@@ -3017,7 +3023,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(66)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
         db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
         db.execute(
             "INSERT INTO openpgp_keys(fingerprint, public_key, imported_at, updated_at)
@@ -3062,7 +3068,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(60)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
         db.execute(
             "INSERT INTO sender_rules(address, is_priority, is_blocked, updated_at)
              VALUES ('vip@example.test', 1, 0, '2026-12-07T00:00:00.000Z')",
@@ -3131,7 +3137,7 @@ mod tests {
         insert("m4", 4, "auth@service.example", "Your login code is 123456");
 
         apply(&mut db, &manifest_up_to(62)).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
 
         let fetch = |id: &str| -> (String, i64) {
             db.query_row(
@@ -3174,7 +3180,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(62)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
         db.execute(
             "INSERT INTO mail_tags(id, name, color, sort_order, created_at, updated_at)
              VALUES ('11111111-1111-4111-8111-111111111111', 'To reply', '#d97706', 0, '2026-12-08T00:00:00.000Z', '2026-12-08T00:00:00.000Z')",
@@ -3198,7 +3204,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(63)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
         let has_column: bool = db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = 'list_unsubscribe')",
@@ -3215,7 +3221,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(64)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
         for table in [
             "e2ee_sync_state",
             "e2ee_sync_records",
@@ -3301,7 +3307,7 @@ mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
         let preserved: (String, String, Option<String>, Option<String>, String) = db
             .query_row(
                 "SELECT address, sender_name_key, sender_name, custom_name, created_at
@@ -3388,7 +3394,7 @@ mod tests {
         .unwrap();
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
 
         let direct_route: (u32, String) = db
             .query_row(
@@ -3491,7 +3497,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(69)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
         let (not_null, default): (bool, String) = db
             .query_row(
                 "SELECT [notnull], dflt_value FROM pragma_table_info('message_bodies')
@@ -3598,7 +3604,7 @@ mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
         db.execute(
             "INSERT INTO folder_preferences(folder_id, pinned_position, pinned_alias, hidden, sync_paused, sort_order, updated_at)
              VALUES ('f-72', 0, 'Tech', 1, 1, 2, '2026-12-16T00:00:00.000Z')",
@@ -3720,7 +3726,7 @@ mod tests {
         db.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
         db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
 
         // keep_offline defaults to 0, accepts 1, and rejects other values.
         db.execute(
@@ -3802,7 +3808,7 @@ mod tests {
         db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
 
         // Default local address book is seeded.
         let book_kind: String = db
@@ -3908,7 +3914,7 @@ mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
         let (trash_copy, attempts): (i64, i64) = db
             .query_row(
                 "SELECT trash_copy, attempts FROM message_deletions WHERE message_id = 'm-73'",
@@ -3943,7 +3949,7 @@ mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
         db.execute(
             "INSERT INTO message_reply_dismissals(account_id, mailbox_source_id, archive_key, dismissed_at)
              VALUES ('acct-77', 'src-77', 'm:abc@example.test', '2026-12-20T01:00:00.000Z')",
@@ -4000,7 +4006,7 @@ mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
         let (to, cc, bcc): (String, String, String) = db
             .query_row(
                 "SELECT to_addresses, cc_addresses, bcc_addresses FROM templates WHERE id = ?1",
@@ -4217,7 +4223,7 @@ mod tests {
         .unwrap();
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 93);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
 
         let flags_of = |id: &str| -> (bool, bool) {
             db.query_row(
@@ -5443,7 +5449,7 @@ mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 93);
+        assert_eq!(version, 94);
         let preview_version: i64 = db
             .query_row(
                 "SELECT preview_version FROM messages WHERE id = 'm1'",
@@ -5509,7 +5515,7 @@ mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 93);
+        assert_eq!(version, 94);
         let interval: Option<String> = db
             .query_row(
                 "SELECT sync_interval FROM accounts WHERE id = 'a1'",
@@ -5550,7 +5556,7 @@ mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 93);
+        assert_eq!(version, 94);
         let (state_version, done, cursor): (i64, i64, String) = db
             .query_row(
                 "SELECT version, done, cursor FROM category_backfill_state WHERE id = 1",
@@ -5590,7 +5596,7 @@ mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 93);
+        assert_eq!(version, 94);
 
         db.execute(
             "INSERT INTO signature_reply_default(id,mode,signature_id) VALUES (1,'specific','s2')",
@@ -5638,7 +5644,7 @@ mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 93);
+        assert_eq!(version, 94);
 
         let cols: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('accounts')")
@@ -5679,7 +5685,7 @@ mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 93);
+        assert_eq!(version, 94);
 
         let active_notified: Option<String> = db
             .query_row(
@@ -5730,7 +5736,7 @@ mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 93);
+        assert_eq!(version, 94);
 
         let has_index: Option<i64> = db
             .query_row(
@@ -5788,7 +5794,7 @@ mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 93);
+        assert_eq!(version, 94);
 
         // Built-in categories seeded with expected defaults.
         let seeded: Vec<(String, i64, i64, i64)> = {
@@ -5896,7 +5902,7 @@ mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 93);
+        assert_eq!(version, 94);
 
         let (custom_name, group_by_subject, exempt): (Option<String>, i64, i64) = db
             .query_row(
@@ -5940,7 +5946,7 @@ mod tests {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 93);
+        assert_eq!(version, 94);
 
         let initial: Option<String> = db
             .query_row(
@@ -5965,5 +5971,139 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn draft_mirror_migration_does_not_enqueue_existing_drafts_and_enforces_hidden_check() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(93)).unwrap();
+        let acct = "11111111-1111-4111-8111-111111111111";
+        let src = "22222222-2222-4222-8222-222222222222";
+        let draft = "33333333-3333-4333-8333-333333333333";
+        let mut_id = "44444444-4444-4444-8444-444444444444";
+        db.execute(
+            "INSERT INTO accounts(id, revision, display_name, email_address, mailbox_source_id, created_at, updated_at)
+             VALUES (?1, 1, 'Test', 'u@example.test', ?2, '2026-12-24T00:00:00.000Z', '2026-12-24T00:00:00.000Z')",
+            [acct, src],
+        )
+        .unwrap();
+        let insert_draft = |db: &Connection, id: &str, mutation: &str| {
+            db.execute(
+                "INSERT INTO drafts(id, account_id, kind, to_addresses, cc_addresses, bcc_addresses, subject, body_text, created_at, updated_at, revision, client_mutation_id, create_canonical)
+                 VALUES (?1, ?2, 'new', '[]', '[]', '[]', '', '', '2026-12-24T00:00:00.000Z', '2026-12-24T00:00:00.000Z', 1, ?3, '{}')",
+                rusqlite::params![id, acct, mutation],
+            )
+            .unwrap();
+        };
+        insert_draft(&db, draft, mut_id);
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 94);
+
+        // Existing drafts are not queued by the upgrade: the mirror is opt-in
+        // and starts off, so nothing is uploaded until the user turns it on.
+        let rows: i64 = db
+            .query_row("SELECT count(*) FROM draft_server_copies", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(rows, 0);
+
+        // A new draft is queued by the trigger and revision changes keep it due.
+        let draft2 = "55555555-5555-4555-8555-555555555555";
+        insert_draft(&db, draft2, "66666666-6666-4666-8666-666666666666");
+        let desired: Option<i64> = db
+            .query_row(
+                "SELECT desired_revision FROM draft_server_copies WHERE draft_id = ?1",
+                [draft2],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(desired, Some(1));
+        db.execute("UPDATE drafts SET revision = 2 WHERE id = ?1", [draft2])
+            .unwrap();
+        let desired: Option<i64> = db
+            .query_row(
+                "SELECT desired_revision FROM draft_server_copies WHERE draft_id = ?1",
+                [draft2],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(desired, Some(2));
+
+        // Editing the account unblocks rows that stopped after a failure.
+        db.execute(
+            "UPDATE draft_server_copies SET state = 'blocked', last_error = 'authentication' WHERE draft_id = ?1",
+            [draft2],
+        )
+        .unwrap();
+        db.execute("UPDATE accounts SET revision = 2 WHERE id = ?1", [acct])
+            .unwrap();
+        let state: String = db
+            .query_row(
+                "SELECT state FROM draft_server_copies WHERE draft_id = ?1",
+                [draft2],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "pending");
+
+        // Deleting a draft clears desired_revision but keeps the copy identity
+        // so the worker can remove the server copy.
+        db.execute(
+            "UPDATE draft_server_copies SET message_id = '<x@example.test>', copy_account_id = ?2,
+                    copy_remote_name = 'Drafts', state = 'synced' WHERE draft_id = ?1",
+            rusqlite::params![draft2, acct],
+        )
+        .unwrap();
+        db.execute("DELETE FROM drafts WHERE id = ?1", [draft2])
+            .unwrap();
+        let (desired, message_id): (Option<i64>, Option<String>) = db
+            .query_row(
+                "SELECT desired_revision, message_id FROM draft_server_copies WHERE draft_id = ?1",
+                [draft2],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(desired, None);
+        assert_eq!(message_id.as_deref(), Some("<x@example.test>"));
+
+        // Deleting an account drops its own rows and clears copies owned by it
+        // that another account's draft now points at.
+        let other_acct = "77777777-7777-4777-8777-777777777777";
+        db.execute(
+            "INSERT INTO accounts(id, revision, display_name, email_address, mailbox_source_id, created_at, updated_at)
+             VALUES (?1, 1, 'Other', 'o@example.test', '88888888-8888-4888-8888-888888888888', '2026-12-24T00:00:00.000Z', '2026-12-24T00:00:00.000Z')",
+            [other_acct],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO draft_server_copies(draft_id, account_id, desired_revision, state, updated_at,
+                    message_id, copy_account_id, copy_remote_name)
+             VALUES ('orphan', ?1, 1, 'synced', '2026-12-24T00:00:00.000Z', '<y@example.test>', ?2, 'Drafts')",
+            rusqlite::params![other_acct, acct],
+        )
+        .unwrap();
+        db.execute("DELETE FROM accounts WHERE id = ?1", [acct])
+            .unwrap();
+        let (message_id, copy_account): (Option<String>, Option<String>) = db
+            .query_row(
+                "SELECT message_id, copy_account_id FROM draft_server_copies WHERE draft_id = 'orphan'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(message_id, None);
+        assert_eq!(copy_account, None);
+
+        // messages.hidden only accepts 0 or 1.
+        let mem = Connection::open_in_memory().unwrap();
+        mem.execute_batch(
+            "CREATE TABLE messages(id TEXT);
+             ALTER TABLE messages ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1));
+             INSERT INTO messages(id) VALUES ('a');",
+        )
+        .unwrap();
+        assert!(mem.execute("UPDATE messages SET hidden = 2", []).is_err());
+        assert!(mem.execute("UPDATE messages SET hidden = 1", []).is_ok());
     }
 }

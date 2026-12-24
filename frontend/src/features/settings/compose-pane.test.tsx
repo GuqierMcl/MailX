@@ -32,6 +32,16 @@ describe('compose account choices', () => {
     expect(toggle).not.toBeChecked()
   })
 
+  it('keeps the server draft mirror off by default and saves turning it on', async () => {
+    const client = testClient([exampleAccount()])
+    render(<ComposePane client={client} />)
+    const toggle = await screen.findByRole('switch', { name: '在服务器草稿箱保留草稿副本' })
+    expect(toggle).not.toBeChecked()
+    await userEvent.click(toggle)
+    await waitFor(() => expect(client.updateSettings).toHaveBeenCalledWith({ mail: expect.objectContaining({ mirrorDraftsToServer: true }) }))
+    expect(toggle).toBeChecked()
+  })
+
   it('offers where the composer opens and saves the choice', async () => {
     const client = testClient([exampleAccount()])
     render(<ComposePane client={client} />)
