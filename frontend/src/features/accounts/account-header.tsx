@@ -82,7 +82,7 @@ export function AccountHeader({ client, account, profile, sync, issues, defaultN
       {!needsTrust && stoppedHere && (
         <StatusLine tone="bad">
           <p className="font-medium text-destructive">{t('accounts:syncStopped')}</p>
-          <p className="text-muted-foreground">{errorText(stoppedHere)}  {!oauth && stoppedHere.code !== 'providerPolicy' && stoppedHere.code !== 'certificate' && t('accounts:retryAfterConnectionChange')}</p>
+          <p className="text-muted-foreground">{errorText(stoppedHere)}  {!oauth && stoppedHere.code !== 'providerPolicy' && stoppedHere.code !== 'certificate' && t(stoppedHere.code === 'authentication' ? 'accounts:retryAfterAuthOrRefresh' : 'accounts:retryAfterConnectionChange')}</p>
           {stoppedHint && <p className="mt-0.5 text-muted-foreground">{syncFailureHintText(stoppedHint)}</p>}
           {renderDiagnosticActions(stoppedHere.code)}
         </StatusLine>

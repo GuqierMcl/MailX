@@ -568,6 +568,22 @@ impl Storage {
         Ok(remaining)
     }
 
+    pub(crate) fn has_remote_folders(
+        &self,
+        account_id: &str,
+        mailbox_source_id: &str,
+    ) -> Result<bool, AppError> {
+        let exists: bool = self.db.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM folders
+                WHERE account_id = ?1 AND mailbox_source_id = ?2 AND origin = 'remote'
+            )",
+            params![account_id, mailbox_source_id],
+            |row| row.get(0),
+        )?;
+        Ok(exists)
+    }
+
     fn folder_counts(
         &self,
         account_id: &str,

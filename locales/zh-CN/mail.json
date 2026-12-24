@@ -272,6 +272,7 @@
   "syncFailure": "同步失败：{{reason}}",
   "willRetryAutomatically": "稍后会自动重试。",
   "retryAfterAccountChange": "修改账号设置后会重新尝试。",
+  "retryAfterAuthOrRefresh": "修改账号设置或手动同步后会重新尝试。",
   "retryAfterProviderPolicy": "按服务商指引处理后，可手动同步此账号重试。",
   "allDrafts": "草稿",
   "allSent": "已发送",

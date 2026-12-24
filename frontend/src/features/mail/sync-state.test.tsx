@@ -64,7 +64,7 @@ describe('folder sync in the workbench', () => {
     expect(screen.getByText('暂无文件夹')).toBeInTheDocument()
     await userEvent.hover(action)
     expect(await screen.findByText('login rejected: Invalid credentials', {}, { timeout: 3000 })).toBeInTheDocument()
-    expect(screen.getByText('修改账号设置后会重新尝试。')).toBeInTheDocument()
+    expect(screen.getByText('修改账号设置或手动同步后会重新尝试。')).toBeInTheDocument()
   })
 
   it('explains a provider policy refusal without implying that editing credentials alone will fix it', async () => {
