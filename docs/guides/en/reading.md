@@ -119,7 +119,7 @@ Hover over a message (or right-click it) for quick actions:
 
 When a sign-in or verification code arrives, you don't need to open the email and highlight it:
 
-- **In the message list**: a **Copy code** button appears right on the row without marking the email as read.
+- **In the message list**: a compact badge displaying the recognized code appears right at the start of the preview line (or at the end of the subject line when previews are hidden)—softly highlighted on unread mail and muted on read mail—so you can spot or copy it with one click without opening or marking the email as read, while keeping all standard hover quick actions intact.
 - **At the top of the message**: opening the email shows a compact bar with the code and a copy button.
 - **From system notifications**: with notification contents enabled, macOS and Windows let you click **Copy code** right on the notification (while MailX runs in the background).
 - **Copy on arrival**: under **Settings → Mail → Enhancements**, enable **Automatically copy incoming verification codes** (off by default). While MailX is running, a unique code recognized in a new email replaces your system clipboard, ready for Ctrl+V on Windows. It also works with the window closed if MailX stays running in the background; quitting stops it. Notification and preview settings do not affect it. When the MailX window is in front, a “Code copied” message appears. Initial synchronization, historical mail and ambiguous results do not trigger a copy.

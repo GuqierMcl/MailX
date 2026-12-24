@@ -655,6 +655,7 @@
   "verificationCodeBar": "Verification code",
   "verificationCodeLabel": "Verification code",
   "verificationCopy": "Copy code",
+  "verificationCopyCode": "Copy code {{code}}",
   "verificationCopiedShort": "Copied",
   "verificationCopying": "Copying…",
   "verificationCopied": "Code copied",

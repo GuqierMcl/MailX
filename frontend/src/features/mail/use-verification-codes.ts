@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQueries, useQueryClient } from '@tanstack/react-query'
-import type { EmailSummary, VerificationCodeCopyOutcome, VerificationCodeStatus } from '@/generated/accounts'
+import type { EmailSummary, UiArea, VerificationCodeCopyOutcome, VerificationCodeStatus } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys, verificationCodeKeys } from '@/lib/query-client'
+import { reportFailureTo } from '@/lib/report-failure'
 import { errorText } from '@/i18n/errors'
 import { t } from '@/i18n'
 import { toast } from '@/components/ui/toast'
@@ -23,6 +24,7 @@ export type VerificationCodes = {
   copy: (emailId: string, recognitionId: string) => Promise<void>
   busy: (emailId: string) => boolean
   copied: (emailId: string, recognitionId: string) => boolean
+  reportFailure?: (area: UiArea) => void
 }
 
 /** Queued requests whose rows disappeared are discarded before IPC starts. */
@@ -153,6 +155,7 @@ export function useVerificationCodes(client: MailxClient, reader: EmailSummary |
       setBusyIds(new Set(busyRef.current))
     }
   }, [client, finish, queryClient])
+  const reportFailure = useMemo(() => reportFailureTo(client), [client])
   // A stable result: it is published to the list, the Now page and the reader only when it changed.
   return useMemo((): VerificationCodes => ({
     status: (emailId) => {
@@ -161,5 +164,6 @@ export function useVerificationCodes(client: MailxClient, reader: EmailSummary |
     }, requestVisible, copy,
     busy: (emailId) => busyIds.has(emailId),
     copied: (emailId, recognitionId) => copiedIds.has(`${emailId}:${recognitionId}`),
-  }), [statuses, requestVisible, copy, busyIds, copiedIds])
+    reportFailure,
+  }), [statuses, requestVisible, copy, busyIds, copiedIds, reportFailure])
 }

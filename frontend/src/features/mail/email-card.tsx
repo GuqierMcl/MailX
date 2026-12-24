@@ -7,8 +7,8 @@ import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Archive03Icon, ArrowRight01Icon, Attachment01Icon, Cancel01Icon, Clock01Icon, Delete02Icon, FlashIcon, Layers01Icon, News01Icon, Notification03Icon, StarIcon, Tick02Icon, Unarchive03Icon } from '@hugeicons/core-free-icons'
 import type { Account, EmailRecipients, EmailSummary, ListDensity, MailboxLabel, MailTag, PreviewLines } from '@/generated/accounts'
+import { FailureBoundary } from '@/components/failure-boundary'
 import { IconButton } from '@/components/icon-button'
-import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { displayName, formatFullTime, formatListTime, formatScheduledTime, recipientsLabel } from './format'
 import { EmailRowTags } from './tag-badge'
@@ -19,7 +19,8 @@ import { SenderAvatar } from './sender-avatar'
 import { useContactDirectory, withContactName } from '@/features/contacts/contact-directory'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AccountBar, AccountTag } from '@/features/accounts/account-mark'
-import { readyVerificationCode, type ReadyVerificationCode, type VerificationCodes } from './use-verification-codes'
+import type { VerificationCodes } from './use-verification-codes'
+import { VerificationCodeChip, VerificationCodeChipSpacer } from './verification-code-chip'
 import type { HighlightTerm } from './search-highlight'
 import { HighlightText, SnippetText } from './search-highlight-text'
 import { MAIL_DRAG_TYPE, type MailDragData } from './folder-dnd'
@@ -220,15 +221,13 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   )
   const canDelete = !selectionMode && !isGroup && Boolean(onDelete) && hasServerMember
   const canRemoveLocal = !selectionMode && !isGroup && Boolean(onRemoveLocal) && rowLocalOnly
-  const proposedCode = !selectionMode && !isGroup && !email.localOnly ? readyVerificationCode(verification?.status(email.id)) : null
-  const hasActions = canChangeFlags || canChangeArchive || canQuickUnsnooze || canDelete || canRemoveLocal || Boolean(proposedCode)
+  const canShowCodeChip = !selectionMode && !isGroup && !email.localOnly && Boolean(verification)
+  const hasOfflineMarker = showOfflineMarker && !isGroup && email.offlineState === 'offlineReady'
+  const hasActions = canChangeFlags || canChangeArchive || canQuickUnsnooze || canDelete || canRemoveLocal
   const [actionsMounted, setActionsMounted] = useState(false)
   const [actionsVisible, setActionsVisible] = useState(false)
   const [actionsArmed, setActionsArmed] = useState(false)
   const [hoverOrigin, setHoverOrigin] = useState<'enter' | 'shift'>('enter')
-  // A result arriving under the pointer must not replace a button the user was
-  // about to press. Adopt a new code only when a new toolbar session opens.
-  const [actionCode, setActionCode] = useState<ReadyVerificationCode | null>(null)
   const wantsActionsVisible = useRef(false)
   const actionsMountedRef = useRef(false)
   const pointerHovered = useRef(false)
@@ -284,7 +283,6 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
       }
     } else {
       actionsMountedRef.current = true
-      setActionCode(proposedCode)
       setHoverOrigin(origin)
       setActionsVisible(false)
       setActionsMounted(true)
@@ -626,156 +624,188 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
             </span>
           )}
         </span>
-        <button
-          type="button"
-          data-email-id={isGroup ? undefined : email.id}
-          role={selectionMode && !isGroup ? 'checkbox' : undefined}
-          aria-checked={selectionMode && !isGroup ? picked : undefined}
-          aria-description={dateGroupLabel}
-          aria-label={categoryGroup
-            ? t(categoryGroup.unread > 0 ? 'mail:categoryGroupLabelUnread' : 'mail:categoryGroupLabel', {
-                name: categoryTitle,
-                total: categoryGroup.total,
-                unread: categoryGroup.unread,
-              })
-            : group
-              ? t(group.unread > 0 ? 'mail:senderGroupLabelUnread' : 'mail:senderGroupLabel', { name: [groupDisplayName ?? displayName(email.from), group.subject].filter(Boolean).join(' · '), total: group.total, unread: group.unread })
-              : undefined}
-          className="order-3 flex min-w-0 flex-1 items-center gap-3 text-left outline-none"
-        >
-          {(mailboxBar || mailboxBadge) && <span className="sr-only">{t('mail:mailboxLabel', { name: mailboxName })}</span>}
-          <div className={cn('flex min-w-0 flex-1 flex-col items-start', density.content)}>
-            <div className={cn('flex w-full flex-col', density.header)}>
-              <div className={cn('flex items-center gap-2', (!mailboxNameMode || rowLocalOnly || email.archived) ? 'pr-16' : 'pr-1')}>
-                {/* Sender first; in cross-account name mode, sender + mailbox flow as one
-                    stream that fades smoothly under the right-hand timestamp (matching .row-actions). */}
-                <span className={cn('flex min-w-0 flex-1 items-center gap-1.5', mailboxNameMode && 'overflow-hidden whitespace-nowrap')}>
-                  <span className={cn(
-                    isGroup
-                      ? (bundleUnread > 0 ? 'font-medium' : 'font-normal')
-                      : 'font-normal',
-                    mailboxNameMode ? 'shrink-0' : 'min-w-0 shrink truncate',
-                  )}>
-                    {categoryTitle
-                      ? categoryTitle
-                      : sentView
-                        ? <HighlightedRecipients to={email.to} terms={highlightTerms} />
-                        : shownThreadParticipants && shownThreadParticipants.length > 0
-                          ? (
-                            <span data-slot="thread-participants">
-                              {shownThreadParticipants.map((participant, idx) => (
-                                <span key={participant.key}>
-                                  {idx > 0 && <span className="text-muted-foreground">{t('mail:threadParticipantSeparator')}</span>}
-                                  {hasMoreThreadParticipants && shownThreadParticipants.length > 1 && idx === 1 && (
-                                    <span className="text-muted-foreground">…{t('mail:threadParticipantSeparator')}</span>
-                                  )}
-                                  <span className={cn(participant.hasUnread && 'font-medium text-foreground')}>
-                                    {participant.label}
-                                  </span>
+        <div className={cn('order-3 relative flex min-w-0 flex-1 flex-col items-start', density.content)}>
+          <button
+            type="button"
+            data-email-id={isGroup ? undefined : email.id}
+            role={selectionMode && !isGroup ? 'checkbox' : undefined}
+            aria-checked={selectionMode && !isGroup ? picked : undefined}
+            aria-description={dateGroupLabel}
+            aria-label={categoryGroup
+              ? t(categoryGroup.unread > 0 ? 'mail:categoryGroupLabelUnread' : 'mail:categoryGroupLabel', {
+                  name: categoryTitle,
+                  total: categoryGroup.total,
+                  unread: categoryGroup.unread,
+                })
+              : group
+                ? t(group.unread > 0 ? 'mail:senderGroupLabelUnread' : 'mail:senderGroupLabel', { name: [groupDisplayName ?? displayName(email.from), group.subject].filter(Boolean).join(' · '), total: group.total, unread: group.unread })
+                : undefined}
+            className={cn('flex w-full min-w-0 flex-col text-left outline-none', density.header)}
+          >
+            {(mailboxBar || mailboxBadge) && <span className="sr-only">{t('mail:mailboxLabel', { name: mailboxName })}</span>}
+            <div className={cn('flex items-center gap-2', (!mailboxNameMode || rowLocalOnly || email.archived) ? 'pr-16' : 'pr-1')}>
+              {/* Sender first; in cross-account name mode, sender + mailbox flow as one
+                  stream that fades smoothly under the right-hand timestamp (matching .row-actions). */}
+              <span className={cn('flex min-w-0 flex-1 items-center gap-1.5', mailboxNameMode && 'overflow-hidden whitespace-nowrap')}>
+                <span className={cn(
+                  isGroup
+                    ? (bundleUnread > 0 ? 'font-medium' : 'font-normal')
+                    : 'font-normal',
+                  mailboxNameMode ? 'shrink-0' : 'min-w-0 shrink truncate',
+                )}>
+                  {categoryTitle
+                    ? categoryTitle
+                    : sentView
+                      ? <HighlightedRecipients to={email.to} terms={highlightTerms} />
+                      : shownThreadParticipants && shownThreadParticipants.length > 0
+                        ? (
+                          <span data-slot="thread-participants">
+                            {shownThreadParticipants.map((participant, idx) => (
+                              <span key={participant.key}>
+                                {idx > 0 && <span className="text-muted-foreground">{t('mail:threadParticipantSeparator')}</span>}
+                                {hasMoreThreadParticipants && shownThreadParticipants.length > 1 && idx === 1 && (
+                                  <span className="text-muted-foreground">…{t('mail:threadParticipantSeparator')}</span>
+                                )}
+                                <span className={cn(participant.hasUnread && 'font-medium text-foreground')}>
+                                  {participant.label}
                                 </span>
-                              ))}
-                              {hasMoreThreadParticipants && shownThreadParticipants.length <= 1 && (
-                                <span className="text-muted-foreground">{t('mail:threadParticipantSeparator')}…</span>
-                              )}
-                            </span>
-                          )
-                          : <HighlightText text={groupDisplayName ?? displayName(resolvedFrom)} terms={highlightTerms} />}
-                  </span>
-                  {isGroup && bundleCountText && (
-                    <span
-                      data-slot="bundle-count-pill"
-                      className={cn(
-                        'inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-px text-[11px] leading-4 tabular-nums',
-                        bundleUnread > 0
-                          ? 'bg-blue-500/12 font-medium text-blue-600 dark:bg-blue-400/15 dark:text-blue-400'
-                          : 'bg-foreground/[0.06] text-muted-foreground dark:bg-white/[0.08]',
-                      )}
-                    >
-                      <HugeiconsIcon icon={Layers01Icon} aria-hidden="true" className="size-3 shrink-0" />
-                      <span>{bundleCountText}</span>
-                    </span>
-                  )}
-                  {threadGroup && (
-                    <span
-                      data-slot="thread-count-badge"
-                      aria-label={t('mail:threadGroupBadgeLabel', { count: threadGroup.total })}
-                      className={cn(
-                        'inline-flex shrink-0 items-center justify-center rounded-[5px] px-1.5 py-px text-[11px] leading-4 tabular-nums',
-                        threadGroup.unread > 0
-                          ? 'bg-blue-500/12 font-medium text-blue-600 dark:bg-blue-400/15 dark:text-blue-400'
-                          : 'bg-foreground/[0.06] text-muted-foreground dark:bg-white/[0.08]',
-                      )}
-                    >
-                      {threadGroup.total}
-                    </span>
-                  )}
-                  {mailboxNameMode && (
-                    <AccountTag
-                      name={account.displayName}
-                      color={account.color}
-                      title={mailboxName}
-                      variant="inline"
-                      className="shrink-0"
-                    />
-                  )}
+                              </span>
+                            ))}
+                            {hasMoreThreadParticipants && shownThreadParticipants.length <= 1 && (
+                              <span className="text-muted-foreground">{t('mail:threadParticipantSeparator')}…</span>
+                            )}
+                          </span>
+                        )
+                        : <HighlightText text={groupDisplayName ?? displayName(resolvedFrom)} terms={highlightTerms} />}
                 </span>
-                {rowLocalOnly && !isGroup && <LocalOnlyMarker className="shrink-0" />}
-                {email.archived && !isGroup && <span className="shrink-0 text-xs text-muted-foreground">{t('mail:archivedMarker')}</span>}
-                {email.snoozePending && !isGroup && (
+                {isGroup && bundleCountText && (
                   <span
-                    data-slot="snooze-awakened-badge"
-                    className="inline-flex shrink-0 items-center gap-1 rounded-sm bg-amber-500/12 px-1.5 py-0.5 text-[0.6875rem] font-medium text-amber-700 dark:text-amber-400"
+                    data-slot="bundle-count-pill"
+                    className={cn(
+                      'inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-px text-[11px] leading-4 tabular-nums',
+                      bundleUnread > 0
+                        ? 'bg-blue-500/12 font-medium text-blue-600 dark:bg-blue-400/15 dark:text-blue-400'
+                        : 'bg-foreground/[0.06] text-muted-foreground dark:bg-white/[0.08]',
+                    )}
                   >
-                    <HugeiconsIcon icon={Clock01Icon} className="size-3" aria-hidden="true" />
-                    <span>{t('mail:snoozeAwakenedBadge')}</span>
+                    <HugeiconsIcon icon={Layers01Icon} aria-hidden="true" className="size-3 shrink-0" />
+                    <span>{bundleCountText}</span>
                   </span>
                 )}
-                {email.snoozedUntil && !snoozedView && !isGroup && (
-                  <span className="inline-flex shrink-0 items-center gap-1 text-xs text-primary tabular-nums">
-                    <HugeiconsIcon icon={Clock01Icon} className="size-3" aria-hidden="true" />
-                    <span>{formatScheduledTime(new Date(email.snoozedUntil))}</span>
+                {threadGroup && (
+                  <span
+                    data-slot="thread-count-badge"
+                    aria-label={t('mail:threadGroupBadgeLabel', { count: threadGroup.total })}
+                    className={cn(
+                      'inline-flex shrink-0 items-center justify-center rounded-[5px] px-1.5 py-px text-[11px] leading-4 tabular-nums',
+                      threadGroup.unread > 0
+                        ? 'bg-blue-500/12 font-medium text-blue-600 dark:bg-blue-400/15 dark:text-blue-400'
+                        : 'bg-foreground/[0.06] text-muted-foreground dark:bg-white/[0.08]',
+                    )}
+                  >
+                    {threadGroup.total}
                   </span>
                 )}
-              </div>
-              {/* The blue dot is the only visual read-state marker in the row. */}
-              <div data-slot="email-subject-row" className="flex min-w-0 items-center gap-1.5 text-xs text-foreground/75">
-                {!isGroup && !rowLocalOnly && ((!(sentView && threadGroup) && email.isReplied) || email.isForwarded) && (
-                  <ResponseMarker isReplied={!(sentView && threadGroup) && email.isReplied} isForwarded={email.isForwarded} />
+                {mailboxNameMode && (
+                  <AccountTag
+                    name={account.displayName}
+                    color={account.color}
+                    title={mailboxName}
+                    variant="inline"
+                    className="shrink-0"
+                  />
                 )}
-                {priorityMarker}
-                {starMarker}
-                {!isGroup && <EmailRowTags tagIds={email.tagIds} tagsById={tagsById} activeTagId={activeTagId} />}
-                <span className="min-w-0 truncate">
-                  {categoryGroup
-                    ? categorySendersLine
-                      ? previewLines === 'none'
-                        ? `${categorySendersLine} · ${email.subject || t('mail:noSubject')}`
-                        : categorySendersLine
-                      : (email.subject || t('mail:noSubject'))
-                    : email.subject
-                      ? <HighlightText text={email.subject} terms={highlightTerms} />
-                      : t('mail:noSubject')}
+              </span>
+              {rowLocalOnly && !isGroup && <LocalOnlyMarker className="shrink-0" />}
+              {email.archived && !isGroup && <span className="shrink-0 text-xs text-muted-foreground">{t('mail:archivedMarker')}</span>}
+              {email.snoozePending && !isGroup && (
+                <span
+                  data-slot="snooze-awakened-badge"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-sm bg-amber-500/12 px-1.5 py-0.5 text-[0.6875rem] font-medium text-amber-700 dark:text-amber-400"
+                >
+                  <HugeiconsIcon icon={Clock01Icon} className="size-3" aria-hidden="true" />
+                  <span>{t('mail:snoozeAwakenedBadge')}</span>
                 </span>
-                {!categoryGroup && email.hasAttachment && (
-                  <HugeiconsIcon icon={Attachment01Icon} aria-label={t('mail:hasAttachment')} className="size-3.5 shrink-0 text-muted-foreground" />
-                )}
-                {showOfflineMarker && !isGroup && email.offlineState === 'offlineReady' && <OfflineReadyMarker className="ml-auto shrink-0" />}
-              </div>
+              )}
+              {email.snoozedUntil && !snoozedView && !isGroup && (
+                <span className="inline-flex shrink-0 items-center gap-1 text-xs text-primary tabular-nums">
+                  <HugeiconsIcon icon={Clock01Icon} className="size-3" aria-hidden="true" />
+                  <span>{formatScheduledTime(new Date(email.snoozedUntil))}</span>
+                </span>
+              )}
             </div>
-            {/* The slot is always reserved, even without a preview, so every row has one height. */}
-            {previewLines !== 'none' && (
-              <p className={cn(PREVIEW_CLAMP[previewLines], PREVIEW_HEIGHT[previewLines], 'w-full overflow-hidden text-xs text-muted-foreground')}>
+            {/* The blue dot is the only visual read-state marker in the row. */}
+            <div data-slot="email-subject-row" className="flex min-w-0 items-center gap-1.5 text-xs text-foreground/75">
+              {!isGroup && !rowLocalOnly && ((!(sentView && threadGroup) && email.isReplied) || email.isForwarded) && (
+                <ResponseMarker isReplied={!(sentView && threadGroup) && email.isReplied} isForwarded={email.isForwarded} />
+              )}
+              {priorityMarker}
+              {starMarker}
+              {!isGroup && <EmailRowTags tagIds={email.tagIds} tagsById={tagsById} activeTagId={activeTagId} />}
+              <span className="min-w-0 truncate">
                 {categoryGroup
-                  ? categoryPreviewLine
-                  : email.matchSnippet && email.matchSnippet.length > 0
-                    ? <SnippetText segments={email.matchSnippet} previewLines={previewLines} />
-                    : (email.bodyState === 'ready' || email.previewState === 'ready')
-                      ? <HighlightText text={email.preview} terms={highlightTerms} previewLines={previewLines} />
-                      : previewText(email)}
-              </p>
-            )}
-          </div>
-        </button>
+                  ? categorySendersLine
+                    ? previewLines === 'none'
+                      ? `${categorySendersLine} · ${email.subject || t('mail:noSubject')}`
+                      : categorySendersLine
+                    : (email.subject || t('mail:noSubject'))
+                  : email.subject
+                    ? <HighlightText text={email.subject} terms={highlightTerms} />
+                    : t('mail:noSubject')}
+              </span>
+              {!categoryGroup && email.hasAttachment && (
+                <HugeiconsIcon icon={Attachment01Icon} aria-label={t('mail:hasAttachment')} className="size-3.5 shrink-0 text-muted-foreground" />
+              )}
+              {previewLines === 'none' && canShowCodeChip && verification && (
+                <FailureBoundary area="verificationCode" resetKey={email.id}>
+                  <VerificationCodeChipSpacer emailId={email.id} verification={verification} />
+                </FailureBoundary>
+              )}
+              {hasOfflineMarker && (
+                <OfflineReadyMarker className="ml-auto shrink-0 peer-data-[slot=email-verification-chip-spacer]:ml-0" />
+              )}
+            </div>
+          </button>
+          {previewLines === 'none' && canShowCodeChip && verification && (
+            <FailureBoundary area="verificationCode" onFailure={verification.reportFailure} resetKey={email.id}>
+              <VerificationCodeChip
+                emailId={email.id}
+                isRead={email.isRead}
+                selected={selected}
+                armDelayMs={ACTION_ARM_MS}
+                verification={verification}
+                className={cn('absolute bottom-0', hasOfflineMarker ? 'right-5' : 'right-0')}
+              />
+            </FailureBoundary>
+          )}
+          {/* The slot is always reserved, even without a preview, so every row has one height. */}
+          {previewLines !== 'none' && (
+            <p
+              data-slot="email-preview-row"
+              className={cn(PREVIEW_CLAMP[previewLines], PREVIEW_HEIGHT[previewLines], 'w-full overflow-hidden text-xs text-muted-foreground')}
+            >
+              {canShowCodeChip && verification && (
+                <FailureBoundary area="verificationCode" onFailure={verification.reportFailure} resetKey={email.id}>
+                  <VerificationCodeChip
+                    emailId={email.id}
+                    isRead={email.isRead}
+                    selected={selected}
+                    armDelayMs={ACTION_ARM_MS}
+                    verification={verification}
+                    className="mr-1.5 align-top"
+                  />
+                </FailureBoundary>
+              )}
+              {categoryGroup
+                ? categoryPreviewLine
+                : email.matchSnippet && email.matchSnippet.length > 0
+                  ? <SnippetText segments={email.matchSnippet} previewLines={previewLines} />
+                  : (email.bodyState === 'ready' || email.previewState === 'ready')
+                    ? <HighlightText text={email.preview} terms={highlightTerms} previewLines={previewLines} />
+                    : previewText(email)}
+            </p>
+          )}
+        </div>
         {/* A fixed narrow strip, the same on every row so the dots line up. */}
         <div data-slot="email-state" className="order-1 flex w-3 shrink-0 items-center justify-center">
           {(categoryGroup ? categoryGroup.unread > 0 : group ? group.unread > 0 : !email.isRead) && (
@@ -824,22 +854,10 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 actionVisibility,
               )}
             >
-              {actionCode && verification && !selectionMode && !group && !email.localOnly ? (
-                <Button data-row-action variant="ghost" size="sm"
-                  className="h-6 min-h-[24px] px-1.5 text-xs"
-                  aria-label={t('mail:verificationCopy')}
-                  disabled={verification.busy(email.id)}
-                  onClick={() => void verification.copy(email.id, actionCode.recognitionId)}>
-                  {verification.busy(email.id) ? t('mail:verificationCopying')
-                    : verification.copied(email.id, actionCode.recognitionId) ? t('mail:verificationCopiedShort')
-                      : t('mail:verificationCopy')}
-                </Button>
-              ) : <>
-                {canChangeFlags && starButton}
-                {canChangeFlags && readButton}
-                {canChangeArchive && archiveButton}
-                {canQuickUnsnooze && unsnoozeButton}
-              </>}
+              {canChangeFlags && starButton}
+              {canChangeFlags && readButton}
+              {canChangeArchive && archiveButton}
+              {canQuickUnsnooze && unsnoozeButton}
               {canDelete && (
                 <IconButton
                   data-row-action

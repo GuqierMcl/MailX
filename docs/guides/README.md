@@ -296,7 +296,7 @@ A client may send the mail it reads to the AI service it uses, so choose clients
 
 ### Copy in MailX
 
-When MailX recognizes one verification code in a message, its list-row quick actions show **Copy code** in place of star, read and archive, with Delete still available. Right-click actions, keyboard shortcuts and the star marker remain available. Copying from the row does not open the message or mark it read. Sender groups and multi-select rows do not offer a single-message copy action.
+When MailX recognizes one verification code in a message, a compact quick-copy code badge appears directly at the start of the message preview line in the list (or at the end of the subject line when previews are hidden)—highlighted softly on unread mail and muted on read mail—so you can read or copy it with one click while keeping all standard hover quick actions (star, read, archive, and delete). Copying from the badge does not open the message or mark it read. Sender groups, category groups, local sent copies, and multi-select rows do not offer a single-message copy badge.
 
 The reading pane shows a compact verification-code bar above the message, with the code and a **Copy code** button. A successful copy briefly shows **Copied**. This also works for recognized codes in older, read or archived mail, even when system notifications are off. MailX cannot tell whether the sender still accepts an old code. Unsupported formats or several possible codes do not offer a quick-copy answer.
 
