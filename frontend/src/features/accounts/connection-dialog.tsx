@@ -76,6 +76,8 @@ export function ConnectionDialog({ client, accountId, onClose, onSaved }: Connec
               <ConnectionForm
                 key={version}
                 account={account}
+                verificationClient={client}
+                verificationResetKey={String(version)}
                 onOpenHelp={() => client.openProviderHelp(account.providerId ?? '')}
                 intro={{
                   title: t('accounts:reconnectAfterSave'),

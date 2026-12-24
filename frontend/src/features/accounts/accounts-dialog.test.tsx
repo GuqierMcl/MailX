@@ -187,6 +187,7 @@ describe('accounts dialog', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: '修改连接' }))
     const connection = await screen.findByRole('dialog', { name: '修改连接' })
     expect(await within(connection).findByText('IMAP/SMTP')).toBeInTheDocument()
+    expect(within(connection).queryByRole('button', { name: '测试登录' })).not.toBeInTheDocument()
     fireEvent.change(await within(connection).findByLabelText('IMAP 主机'), { target: { value: 'imap.moved.example' } })
     await userEvent.click(within(connection).getByRole('button', { name: '保存并重新连接' }))
     await waitFor(() => expect(client.updateConnection).toHaveBeenCalledOnce())
@@ -194,6 +195,62 @@ describe('accounts dialog', () => {
     expect(client.updateProfile).not.toHaveBeenCalled()
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '修改连接' })).not.toBeInTheDocument())
     expect(onAccountsChanged).toHaveBeenCalled()
+  })
+
+  it('lets an edited connection test login and trust a refused certificate before saving atomically', async () => {
+    const account = exampleAccount()
+    const client = testClient([account])
+    const sha256 = 'ef'.repeat(32)
+    client.verifyDraftConnection
+      .mockResolvedValueOnce({
+        verificationId: 'draft-1',
+        imap: {
+          status: 'failed',
+          stage: 'tls',
+          code: 'certificate',
+          certificate: {
+            problem: 'untrustedIssuer',
+            subject: 'CN=imap.moved.example',
+            issuer: 'CN=imap.moved.example',
+            names: ['imap.moved.example'],
+            notBefore: '',
+            notAfter: '',
+            selfSigned: true,
+            sha256,
+          },
+        },
+        smtp: { status: 'verified', stage: 'complete', code: null },
+      })
+      .mockResolvedValueOnce({
+        verificationId: 'draft-2',
+        imap: { status: 'verified', stage: 'complete', code: null },
+        smtp: { status: 'verified', stage: 'complete', code: null },
+      })
+    const { dialog } = renderDialog([account], {}, client)
+    await within(dialog).findByLabelText('账号名称')
+    await userEvent.click(within(dialog).getByRole('button', { name: '修改连接' }))
+    const connection = await screen.findByRole('dialog', { name: '修改连接' })
+    fireEvent.change(await within(connection).findByLabelText('IMAP 主机'), { target: { value: 'imap.moved.example' } })
+    await userEvent.click(within(connection).getByRole('switch', { name: '替换收发密码' }))
+    fireEvent.change(within(connection).getByLabelText('收发密码'), { target: { value: 'new-corp-pass' } })
+    await userEvent.click(within(connection).getByRole('button', { name: '测试登录' }))
+    await userEvent.click(await within(connection).findByRole('button', { name: '查看证书' }))
+    const certDialog = await screen.findByRole('alertdialog', { name: '服务器证书无法验证' })
+    await userEvent.click(within(certDialog).getByRole('button', { name: '信任此证书' }))
+    await waitFor(() => expect(client.verifyDraftConnection).toHaveBeenCalledTimes(2))
+    expect(client.verifyDraftConnection.mock.calls[1][0]).toMatchObject({
+      imap: { host: 'imap.moved.example', trustedCertificate: sha256 },
+    })
+    await userEvent.click(within(connection).getByRole('button', { name: '保存并重新连接' }))
+    await waitFor(() => expect(client.updateConnection).toHaveBeenCalledOnce())
+    expect(client.updateConnection.mock.calls[0][0]).toMatchObject({
+      accountId: account.id,
+      expectedRevision: account.revision,
+      connection: {
+        imap: { host: 'imap.moved.example', trustedCertificate: sha256 },
+        authentication: { kind: 'password', mode: 'shared', password: { action: 'replace', value: 'new-corp-pass' } },
+      },
+    })
   })
 
   it('points to the connection when credentials need confirming or sync stopped', async () => {

@@ -47,7 +47,7 @@
    - `settings.mcp`（MCP 总开关、`allowTrash` 与发现路径——遵循本机显式授权边界）；
    - 云同步后端自身配置、云端 Token/密码、同步口令/DEK、同步专用网络路由；
    - 本机文件路径（导出目录、附件保存目录等）。
-4. **邮件账号的危险连接生效态**：按[网络与安全](network-security.md#用户自定义服务器的危险选项)，IMAP / SMTP / POP3 / 自建 Exchange 的 `none`（不加密）与 `trustedCertificate`（信任单张证书）**不能通过同步或导入静默生效**。详见第 2.3 节。
+4. **邮件账号的明文连接生效态**：按[网络与安全](network-security.md#用户自定义服务器的危险选项)，IMAP / SMTP / POP3 / 自建 Exchange 的 `none` / `http://`（不加密明文传输）**不能通过同步或导入静默生效**；用户在任一设备亲手确认的加密连接单张证书指纹（`trustedCertificate`）则在端到端加密认证信封内按精确端点同步。详见第 2.3 节。
 
 ### 2.2 可同步范围（5 组显式分类开关）
 
@@ -70,9 +70,9 @@ Layer 1 所有核心表均已使用稳定 `TEXT` UUID 或自然键（`address`�
 当一台新设备从远端同步或从 `.mailxbak` 导入账号时：
 
 1. **OAuth 账号**：同步载荷中 `auth_profiles.kind = oauth` 永不携带 `refresh_token` / `access_token`。导入到新设备后，该账号进入 `needs_reauth` 状态（后台同步任务暂停，账号列表与「设置 → 同步与备份」展示“需在本机重新登录”提示），待用户走完本机 OAuth 授权后恢复正常。
-2. **自定义服务器的危险选项**：
-   - 若远端账号配置声明了 `connectionSecurity = none` 或存在 `trustedCertificate` 指纹，**远端只记录 `requiresLocalSecurityConfirmation` 意图，不直接将 `trustedCertificate` 写入本机生效态，也不自动启动明文连接**。
-   - 导入后该账号进入 `needs_security_confirmation` 状态并暂停收发连接；用户在当前设备的账号设置中显式走完 MailX 原有的危险选项确认弹窗后，才在当前设备生效并启动同步。
+2. **自定义服务器的明文连接与证书指纹**：
+   - **不加密明文传输（`connectionSecurity = none` / `http://`）**：**不会在同步或导入的新设备上静默启动明文连接**；落地后该端点进入 `needs_security_confirmation`（`CredentialTrust::NeedsConfirmation`）状态并暂停连接，需用户在当前设备的账号设置中显式确认后才生效。
+   - **已确认的单张证书指纹（`trustedCertificate`）**：用户在任一设备通过证书确认弹窗亲手固定下来的 64 位小写十六进制 SHA-256 指纹，随端到端加密且受 AEAD / HMAC 认证的同步载荷（`certificatePinsSynced = true`）与 `.mailxbak` 同步到同一同步库的其他设备；落地时严格校验 64 位小写十六进制格式并拒绝 OAuth 与明文端点携带指纹，既避免多设备重复确认或配置变更后的同步死循环，也保持跨设备精确指纹固定（证书续期/替换或端点变更时仍会拦截并询问）。收到旧版客户端剥离了指纹的记录（`certificatePinsSynced = false`）时，按单端点 `(host, port, tls)`（EWS 为 `https://` URL，忽略用户名与 POP3 运行态探测字段）保留本机已有指纹。
 3. **本机环回代理提示**：若同步过来的账号 `network_routes` 指向 `127.0.0.1` / `localhost` / `::1`，允许同步结构保留，但若连接失败时在诊断文案中明确提示代理来自跨设备配置，遵循“代理失败绝不回退直连”。
 
 ---
