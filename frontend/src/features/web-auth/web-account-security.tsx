@@ -9,6 +9,7 @@ import {
   Shield01Icon,
 } from '@hugeicons/core-free-icons'
 import { Badge } from '@/components/ui/badge'
+import { writeClipboardText } from '@/lib/clipboard'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -31,6 +32,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { SettingsGroup, SettingsPage, SettingsRow } from '@/features/settings/settings-layout'
 import type { SettingsSection } from '@/features/settings/settings-dialog'
 import { WebInstanceSecurityContext, WebUserSessionContext } from './web-instance-security-context'
+import { InsecureConnectionNotice } from './insecure-connection-notice'
 import {
   createMcpOAuthClient,
   createMcpToken,
@@ -58,8 +60,8 @@ async function copyTextWithToast(
   errorMessage: string,
 ): Promise<void> {
   try {
-    await navigator.clipboard.writeText(value)
-    toast.success(successMessage)
+    if (await writeClipboardText(value)) toast.success(successMessage)
+    else toast.error(errorMessage)
   } catch {
     toast.error(errorMessage)
   }
@@ -757,6 +759,8 @@ export function WebAccountPane({ onNavigate }: { onNavigate?: (section: Settings
 
   return (
     <SettingsPage>
+      <InsecureConnectionNotice />
+
       <SettingsGroup title={t('webAccountIdentityGroup')}>
         <SettingsRow
           label={
@@ -927,6 +931,7 @@ export function WebAccountButton({
           </DialogHeader>
 
           <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pt-2 pb-4">
+            <InsecureConnectionNotice />
             <div className="flex items-center justify-between rounded-lg border border-border/70 p-3 text-xs">
               <div className="flex flex-col gap-0.5">
                 <span className="font-medium">{user.displayName}</span>

@@ -228,6 +228,9 @@ describe('reader address chips and popovers', () => {
       await user.click(within(card).getByRole('button', { name: '复制邮箱地址' }))
       await waitFor(() => expect(writeText).toHaveBeenCalledWith('alice@example.com'))
       expect(await screen.findByText('已复制邮箱地址')).toBeInTheDocument()
+      await user.click(within(card).getByRole('button', { name: '复制姓名与地址' }))
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith('Alice <alice@example.com>'))
+      expect(await screen.findByText('已复制姓名与邮箱地址')).toBeInTheDocument()
 
       rerender(
         <TooltipProvider>

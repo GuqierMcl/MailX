@@ -5,6 +5,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { Alert02Icon, CheckmarkCircle02Icon, CloudSyncIcon, Shield01Icon } from '@hugeicons/core-free-icons'
 import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
+import { writeClipboardText } from '@/lib/clipboard'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -2532,8 +2533,8 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                   variant="outline"
                   onClick={async () => {
                     try {
-                      await navigator.clipboard.writeText(recoveryWords.join(' '))
-                      setRecoveryCopyState('copied')
+                      if (await writeClipboardText(recoveryWords.join(' '))) setRecoveryCopyState('copied')
+                      else setRecoveryCopyState('failed')
                     } catch {
                       setRecoveryCopyState('failed')
                     }

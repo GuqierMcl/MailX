@@ -52,7 +52,7 @@ export function ActionItemDialog({
   emailSummary: EmailSummary
   item: DetectedActionItem | null
   onClose: () => void
-  onAdded: (itemId: string) => void
+  onAdded: (itemId: string, statusSaved?: boolean) => void
 }) {
   if (!item) return null
   return (
@@ -78,7 +78,7 @@ function ActionItemDialogBody({
   emailSummary: EmailSummary
   item: DetectedActionItem
   onClose: () => void
-  onAdded: (itemId: string) => void
+  onAdded: (itemId: string, statusSaved?: boolean) => void
 }) {
   useTranslation()
   const [kind, setKind] = useState<ActionItemKind>(item.kind)
@@ -180,12 +180,14 @@ function ActionItemDialogBody({
     }
   })
 
-  const copyTask = () => runAction(async () => {
-    await client.copyActionItemText(buildPayload())
-    onAdded(item.id)
+  const copyTaskText = async (payload: ActionItemExportInput) => {
+    const result = await client.copyActionItemText(payload)
+    onAdded(item.id, result === 'added')
     toast.success(t('mail:actionItemTaskCopied'))
     onClose()
-  })
+  }
+
+  const copyTask = () => runAction(() => copyTaskText(buildPayload()))
 
   const addTaskPrimary = () => runAction(async () => {
     const payload = buildPayload()
@@ -202,10 +204,7 @@ function ActionItemDialogBody({
         return
       }
     }
-    await client.copyActionItemText(payload)
-    onAdded(item.id)
-    toast.success(t('mail:actionItemTaskCopied'))
-    onClose()
+    await copyTaskText(payload)
   })
 
   const canSubmitEvent = title.trim().length > 0 && startValue.trim().length > 0

@@ -23,6 +23,7 @@ import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { toast } from '@/components/ui/toast'
+import { randomUuid } from '@/lib/uuid'
 import { formatFullTime } from '@/features/mail/format'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
 import { composeKeys } from '@/lib/query-client'
@@ -240,7 +241,7 @@ export function OutboxDetail({ client, item, accounts, onEdit, onRetryCopy, onMa
       toast.info(t('composer:toast.scheduleCanceled'))
     },
   })
-  const resolve = (resolution: 'markSent' | 'resend') => act.mutate({ run: () => client.resolveUnknown({ id: item.id, resolution, clientMutationId: crypto.randomUUID() }) })
+  const resolve = (resolution: 'markSent' | 'resend') => act.mutate({ run: () => client.resolveUnknown({ id: item.id, resolution, clientMutationId: randomUuid() }) })
   const previewDraft = draftId ? draft.data ?? null : null
   const showBodyPreview = Boolean(previewDraft && (previewDraft.bodyText.trim() || /<img\b/i.test(previewDraft.bodyHtml) || previewDraft.attachments.length > 0))
   const held = heldReason(item)

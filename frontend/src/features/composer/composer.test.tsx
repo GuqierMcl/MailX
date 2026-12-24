@@ -6,6 +6,7 @@ import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import type { Account, AppSettings, Draft, SenderIdentity, Signature } from '@/generated/accounts'
 import { MailxClientError, type FileDragEvent } from '@/lib/mailx-client'
 import { MOD_KEY } from '@/features/mail/shortcuts'
+import { mockMissingRandomUUID, uuidV4Pattern } from '@/test/crypto'
 import { Composer } from './composer'
 import { invokeAppMenuCommand } from '@/features/app-menu/commands'
 import { AUTOSAVE_DELAY_MS, SAVING_INDICATOR_DELAY_MS } from './use-draft-editor'
@@ -246,6 +247,7 @@ describe('sending', () => {
   })
 
   it('saves first, then queues the saved revision with a fresh mutation id and closes', async () => {
+    mockMissingRandomUUID()
     const { client, onSent } = setup()
     client.queueSend.mockResolvedValue({} as never)
     await fillAndPrepare(client)
@@ -253,10 +255,11 @@ describe('sending', () => {
     await new Promise((resolve) => setTimeout(resolve, 450))
     await userEvent.click(screen.getByRole('button', { name: '确认发送' }))
     await waitFor(() => expect(onSent).toHaveBeenCalled())
-    expect(client.queueSend).toHaveBeenCalledWith({ draftId: DRAFT_ID, expectedRevision: saved, clientMutationId: expect.stringMatching(/^[0-9a-f-]{36}$/) })
+    expect(client.queueSend).toHaveBeenCalledWith({ draftId: DRAFT_ID, expectedRevision: saved, clientMutationId: expect.stringMatching(uuidV4Pattern) })
   })
 
   it('reloads and reverts on a revision conflict instead of sending', async () => {
+    mockMissingRandomUUID()
     const { client, onSent } = setup()
     client.queueSend.mockRejectedValue(new MailxClientError({ code: 'conflict', message: 'x', field: null }))
     await fillAndPrepare(client)

@@ -15,6 +15,7 @@ import {
 import { WebAuthControls } from './web-auth-controls'
 import { WebBrandMark } from './web-branding-chrome'
 import { WebServerSetupStage } from './web-server-setup-stage'
+import { InsecureConnectionNotice } from './insecure-connection-notice'
 
 export function WebAuthGate({
   children,
@@ -170,12 +171,12 @@ export function WebAuthGate({
   return (
     <div
       data-slot="web-auth-gate"
-      className="app-canvas relative flex min-h-svh items-center justify-center bg-sidebar p-4 text-foreground"
+      className="app-canvas relative flex h-svh justify-center overflow-y-auto bg-sidebar p-4 text-foreground"
     >
       <WebAuthControls recordPreauth />
       <div
         data-slot="web-auth-card"
-        className="flex w-full max-w-sm flex-col gap-5 rounded-2xl bg-card p-6 shadow-sm ring-1 ring-foreground/10 sm:p-7"
+        className="my-auto flex w-full max-w-sm flex-col gap-5 rounded-2xl bg-card p-6 shadow-sm ring-1 ring-foreground/10 sm:p-7"
       >
         <div data-slot="web-auth-brand" className="flex flex-col items-center gap-2 text-center">
           <WebBrandMark
@@ -189,6 +190,8 @@ export function WebAuthGate({
             <p className="text-xs text-muted-foreground">{t('webSignInSubtitle')}</p>
           </div>
         </div>
+
+        <InsecureConnectionNotice />
 
         {error && (
           <div

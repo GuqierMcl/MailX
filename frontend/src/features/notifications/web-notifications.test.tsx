@@ -5,6 +5,8 @@ import type { Folder, NewMail, SnoozeDue } from '@/generated/accounts'
 import { DEFAULT_BADGE, DEFAULT_NOTIFICATIONS } from './defaults'
 import { WebNotificationsSync } from './web-notifications'
 import {
+  browserNotificationPermission,
+  requestBrowserNotificationPermission,
   computeWebBadgeCount,
   formatWebNewMailNotification,
   formatWebSnoozeNotification,
@@ -45,6 +47,27 @@ describe('computeWebBadgeCount', () => {
     expect(computeWebBadgeCount(folders, DEFAULT_BADGE)).toBe(7)
     expect(computeWebBadgeCount(folders, { enabled: true, excludedAccounts: ['b'] })).toBe(4)
     expect(computeWebBadgeCount(folders, { enabled: false, excludedAccounts: [] })).toBe(0)
+  })
+})
+
+describe('browser notification permissions', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it.each(['granted', 'denied', 'default'] as const)('reads %s on a secure context', async (permission) => {
+    vi.stubGlobal('isSecureContext', true)
+    const requestPermission = vi.fn().mockResolvedValue('granted')
+    vi.stubGlobal('Notification', { permission, requestPermission })
+    expect(browserNotificationPermission()).toBe(permission)
+    expect(await requestBrowserNotificationPermission()).toBe(permission === 'default' ? 'granted' : permission)
+    expect(requestPermission).toHaveBeenCalledTimes(permission === 'default' ? 1 : 0)
+  })
+
+  it('distinguishes missing APIs from an insecure context', () => {
+    vi.stubGlobal('Notification', undefined)
+    vi.stubGlobal('isSecureContext', true)
+    expect(browserNotificationPermission()).toBe('unsupported')
+    vi.stubGlobal('isSecureContext', false)
+    expect(browserNotificationPermission()).toBe('insecure')
   })
 })
 

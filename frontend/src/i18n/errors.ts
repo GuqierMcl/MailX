@@ -1,4 +1,5 @@
 import { MailxClientError } from '@/lib/mailx-client'
+import { RandomSourceUnavailable } from '@/lib/uuid'
 import { t } from './index'
 import messages from '../../../locales/zh-CN/errors.json'
 
@@ -11,7 +12,9 @@ export function errorText(error: unknown, context?: ErrorContext): string {
 /** A supplementary reason for a notice that already names the failed operation. */
 export function errorDetail(error: unknown, context?: ErrorContext): string | undefined {
   const failure: unknown = error instanceof MailxClientError ? error.failure : error
+  if (failure instanceof RandomSourceUnavailable) return t('common:randomUnavailable')
   if (failure && typeof failure === 'object' && 'code' in failure && typeof failure.code === 'string') {
+    if ('field' in failure && failure.field === 'clipboard.write') return t('common:copyFailed')
     const code = failure.code as keyof typeof messages
     const providerId = typeof context === 'object' ? context.providerId : undefined
     if ('field' in failure && failure.field === 'autostart') return t('settings:autostartSystemError')

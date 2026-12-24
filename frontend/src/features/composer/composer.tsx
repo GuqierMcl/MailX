@@ -41,6 +41,7 @@ import { supports } from '@/lib/host'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
 import { reportFailureTo } from '@/lib/report-failure'
 import { cn } from '@/lib/utils'
+import { randomUuid } from '@/lib/uuid'
 import { mergeRecipients, type Recipient } from './address-parse'
 import {
   ComposerContactsSidebar,
@@ -704,8 +705,8 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       const protection = protectionRef.current ? { openpgp: protectionRef.current } : {}
       await client.queueSend(
         scheduledAt
-          ? { draftId, expectedRevision, clientMutationId: crypto.randomUUID(), scheduledAt: scheduledAt.toISOString(), ...protection }
-          : { draftId, expectedRevision, clientMutationId: crypto.randomUUID(), ...protection },
+          ? { draftId, expectedRevision, clientMutationId: randomUuid(), scheduledAt: scheduledAt.toISOString(), ...protection }
+          : { draftId, expectedRevision, clientMutationId: randomUuid(), ...protection },
       )
       if (!editor.isAvailable()) return
       onSent()

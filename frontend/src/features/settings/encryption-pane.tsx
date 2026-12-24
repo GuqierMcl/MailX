@@ -7,6 +7,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { i18n, t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
+import { writeClipboardText } from '@/lib/clipboard'
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -63,8 +64,9 @@ export function EncryptionPane({ client }: { client: MailxClient }) {
 
   const copyPublicKey = async (key: OpenPgpKeyInfo) => {
     try {
-      await navigator.clipboard.writeText(await client.exportOpenPgpPublicKey(key.fingerprint))
-      toast.success(t('settings:openpgpPublicKeyCopied'))
+      const publicKey = await client.exportOpenPgpPublicKey(key.fingerprint)
+      if (await writeClipboardText(publicKey)) toast.success(t('settings:openpgpPublicKeyCopied'))
+      else toast.error(t('settings:openpgpCopyFailed'))
     } catch (cause) {
       toast.error(t('settings:openpgpCopyFailed'), { description: errorText(cause) })
     }

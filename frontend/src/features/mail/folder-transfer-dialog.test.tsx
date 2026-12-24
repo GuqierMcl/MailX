@@ -213,6 +213,27 @@ describe('folder transfer dialog and sidebar menu', () => {
     expect(onOpenFolder).toHaveBeenCalledWith(backedUpFolder)
   })
 
+  it('keeps the transfer dialog open when it cannot generate a job ID', async () => {
+    const client = testClient([imapAccount])
+    vi.stubGlobal('crypto', undefined)
+    try {
+      render(
+        <FolderTransferDialog
+          client={client}
+          request={{ kind: 'export', folder: remoteFolder }}
+          onClose={vi.fn()}
+        />,
+      )
+      expect(await screen.findByText('导出文件夹失败')).toBeInTheDocument()
+      expect(client.exportFolderMbox).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+
+    await userEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(client.exportFolderMbox).toHaveBeenCalledOnce()
+  })
+
   it('shows ErrorNotice on failure and allows retry', async () => {
     const client = testClient([imapAccount])
     vi.mocked(client.exportFolderMbox)

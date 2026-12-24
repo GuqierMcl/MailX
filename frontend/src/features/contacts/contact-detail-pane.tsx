@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { writeClipboardText } from '@/lib/clipboard'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
   ArrowDown01Icon,
@@ -196,7 +197,7 @@ export function ContactDetailPane({
   const copyAddress = async (address: string) => {
     try {
       if (client.copyText) await client.copyText(address)
-      else await navigator.clipboard?.writeText(address)
+      else if (!(await writeClipboardText(address))) throw new Error('clipboard unavailable')
       setCopiedAddress(address)
       toast.success(t('contacts:emailCopied'))
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
@@ -205,7 +206,7 @@ export function ContactDetailPane({
         setCopiedAddress((current) => (current === address ? null : current))
       }, 1500)
     } catch {
-      // Clipboard may be unavailable outside interactive focus.
+      toast.error(t('mail:copyEmailAddressFailed'))
     }
   }
 

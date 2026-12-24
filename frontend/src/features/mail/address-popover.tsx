@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { writeClipboardText } from '@/lib/clipboard'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import {
@@ -86,6 +87,13 @@ function formattedAddress(address: MailAddress): string {
   const email = address.address.trim()
   const name = address.name?.trim()
   return name ? `${name} <${email}>` : email
+}
+
+async function copyAddressText(text: string, successMessage: string): Promise<boolean> {
+  const copied = await writeClipboardText(text)
+  if (copied) toast.success(successMessage)
+  else toast.error(t('mail:copyEmailAddressFailed'))
+  return copied
 }
 
 export function PlainAddress({
@@ -220,18 +228,6 @@ export function AddressChip({
   const canViewContact = Boolean(actions?.onViewContact && !sameViewedContact)
   const canSearch = Boolean(actions?.onSearchAddress)
 
-  const copyText = (text: string, successMessage: string) => {
-    const clipboard = globalThis.navigator?.clipboard
-    if (!clipboard?.writeText) {
-      toast.error(t('mail:copyEmailAddressFailed'))
-      return
-    }
-    void clipboard.writeText(text).then(
-      () => { toast.success(successMessage) },
-      () => { toast.error(t('mail:copyEmailAddressFailed')) },
-    )
-  }
-
   const wrapClass = 'break-words [overflow-wrap:anywhere]'
   const triggerContent = variant === 'sender'
     ? label !== undefined
@@ -347,12 +343,12 @@ export function AddressChip({
         aria-label={t('mail:addressMenuLabel', { address: trimmedAddress })}
         className="w-52"
       >
-        <ContextMenuItem onClick={() => copyText(trimmedAddress, t('mail:emailAddressCopied'))}>
+        <ContextMenuItem onClick={() => void copyAddressText(trimmedAddress, t('mail:emailAddressCopied'))}>
           <HugeiconsIcon icon={Copy01Icon} />
           <span>{t('mail:copyEmailAddress')}</span>
         </ContextMenuItem>
         {hasCopyDisplayName && (
-          <ContextMenuItem onClick={() => copyText(`${copyDisplayName} <${trimmedAddress}>`, t('mail:nameAndAddressCopied'))}>
+          <ContextMenuItem onClick={() => void copyAddressText(`${copyDisplayName} <${trimmedAddress}>`, t('mail:nameAndAddressCopied'))}>
             <HugeiconsIcon icon={Copy01Icon} />
             <span>{t('mail:copyNameAndAddress')}</span>
           </ContextMenuItem>
@@ -602,21 +598,8 @@ function AddressPopoverBody({
   const summaryChecked = summaryPrefs.senders.some((item) => item.trim().toLowerCase() === canonicalLower)
   const summaryDisabled = settings.isPending || settings.isError || updateAssistant.isPending
 
-  const copyAddress = () => {
-    const clipboard = globalThis.navigator?.clipboard
-    if (!clipboard?.writeText) {
-      toast.error(t('mail:copyEmailAddressFailed'))
-      return
-    }
-    void clipboard.writeText(canonical).then(
-      () => {
-        setCopied(true)
-        toast.success(t('mail:emailAddressCopied'))
-      },
-      () => {
-        toast.error(t('mail:copyEmailAddressFailed'))
-      },
-    )
+  const copyAddress = async () => {
+    setCopied(await copyAddressText(canonical, t('mail:emailAddressCopied')))
   }
 
   const toggleNotifications = (wanted: boolean) => {
@@ -900,17 +883,7 @@ function AddressPopoverBody({
             <ActionRow
               icon={Copy01Icon}
               label={t('mail:copyNameAndAddress')}
-              onClick={() => {
-                const clipboard = globalThis.navigator?.clipboard
-                if (!clipboard?.writeText) {
-                  toast.error(t('mail:copyEmailAddressFailed'))
-                  return
-                }
-                void clipboard.writeText(`${headingName} <${canonical}>`).then(
-                  () => { toast.success(t('mail:nameAndAddressCopied')) },
-                  () => { toast.error(t('mail:copyEmailAddressFailed')) },
-                )
-              }}
+              onClick={() => void copyAddressText(`${headingName} <${canonical}>`, t('mail:nameAndAddressCopied'))}
             />
           )}
           {canCompose && draftRecipient && (
