@@ -1540,7 +1540,7 @@
     "autoSyncLabel": "Background silent sync",
     "autoSyncDescription": "Automatically syncs quietly after startup, wake-up, and debounced local edits without interrupting reading or composing.",
     "oauthAttention": "These OAuth accounts were synced as metadata only — sign in again on this device: {{accounts}}",
-    "securityAttention": "These accounts use unencrypted connections or custom certificates and are paused until confirmed in Account Settings: {{accounts}}",
+    "securityAttention": "These accounts use unencrypted connections (or need connection confirmation) and are paused until confirmed in Account Settings: {{accounts}}",
     "skippedAttachments": "{{count}} large attachment(s) exceeded the single-file backend inline size budget and were skipped. Use WebDAV or S3 to sync large attachments.",
     "storageSection": "Cloud Storage",
     "storageDescription": "Bring your own WebDAV server, S3-compatible storage, GitHub Gist, Gitee, Gitea, GitLab, or CNB to store encrypted ciphertext.",

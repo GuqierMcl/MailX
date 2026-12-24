@@ -1530,7 +1530,7 @@
     "autoSyncLabel": "后台静默同步",
     "autoSyncDescription": "启动、恢复前台及本地配置变更后自动防抖静默同步，不打扰日常阅读与写信。",
     "oauthAttention": "以下 OAuth 账号已同步配置，请在本机重新登录授权：{{accounts}}",
-    "securityAttention": "以下账号使用了不加密连接或自签名证书，已暂停自动连接，请在账号设置中确认：{{accounts}}",
+    "securityAttention": "以下账号使用了不加密连接（或连接安全待确认），已暂停自动连接，请在账号设置中确认：{{accounts}}",
     "skippedAttachments": "有 {{count}} 个较大附件超出单文件后端内联体积上限，已跳过上传；如需同步大附件请改用 WebDAV 或 S3。",
     "storageSection": "云端存储",
     "storageDescription": "选择你自己的 WebDAV、S3 兼容存储、GitHub Gist、Gitee、Gitea、GitLab 或 CNB 作为密文存储后端。",
