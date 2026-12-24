@@ -653,10 +653,11 @@ impl Storage {
         // distinct recipient lists of sent-role rows.
         let sql = format!(
             "WITH p AS MATERIALIZED (SELECT DISTINCT from_address AS address, from_name AS name
-                                       FROM messages WHERE (?6 IS NULL OR account_id IN (SELECT value FROM json_each(?6)))),
+                                       FROM messages WHERE hidden = 0 AND (?6 IS NULL OR account_id IN (SELECT value FROM json_each(?6)))),
                   u AS MATERIALIZED (SELECT DISTINCT to_addresses AS to_list, cc_addresses AS cc_list
                                        FROM messages
-                                      WHERE folder_id IN (SELECT id FROM folders WHERE role = 'sent')
+                                      WHERE hidden = 0
+                                        AND folder_id IN (SELECT id FROM folders WHERE role = 'sent')
                                         AND (?6 IS NULL OR account_id IN (SELECT value FROM json_each(?6)))),
                   t AS (SELECT to_list AS list FROM u UNION SELECT cc_list FROM u)
              SELECT lower(p.address) FROM p WHERE p.address <> '' AND ({})

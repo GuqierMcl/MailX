@@ -26,6 +26,7 @@ pub(crate) mod contacts_book;
 pub(crate) mod contacts_context;
 pub(crate) mod conversations;
 pub(crate) mod deletions;
+pub(crate) mod draft_mirror;
 pub(crate) mod drafts;
 pub(crate) mod e2ee_sync;
 pub(crate) mod ews;

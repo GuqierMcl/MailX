@@ -462,6 +462,9 @@ impl DesktopState {
                         core.set_unread_counts_main_list_only(
                             snapshot.settings.mail.unread_counts_main_list_only,
                         );
+                        let _ = core.set_mirror_drafts_to_server(
+                            snapshot.settings.mail.mirror_drafts_to_server,
+                        );
                         let _ = core.set_sync_window(snapshot.settings.mail.sync_window);
                         core.set_sync_interval(snapshot.settings.mail.sync_interval);
                         let _ = core.set_offline_window(

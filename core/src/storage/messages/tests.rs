@@ -158,6 +158,15 @@ fn put(fixture: &mut Fixture, records: &[MessageRecord]) {
     );
 }
 
+fn track_copy(f: &Fixture, draft_id: &str, message_id: &str) {
+    f.db.execute(
+        "INSERT INTO draft_server_copies (draft_id, account_id, desired_revision, message_id, state, updated_at)
+         VALUES (?1, ?2, 1, ?3, 'synced', '2026-12-24T00:00:00.000Z')",
+        params![draft_id, f.account.id, message_id],
+    )
+    .unwrap();
+}
+
 #[test]
 fn repeated_uid_keeps_local_id_and_reopens_with_header_only_detail() {
     let mut f = setup();
@@ -2983,4 +2992,41 @@ fn list_unsubscribe_persists_from_headers_backfills_from_bodies_and_degrades_saf
     let d4 = f.service.get_email(&id_for_uid(4)).unwrap();
     assert_eq!(d4.summary.subject, "Subject 4");
     assert_eq!(d4.unsubscribe, None);
+}
+
+mod draft_mirror;
+
+#[test]
+fn mirrored_draft_copies_are_cached_but_hidden_from_mail_views() {
+    let mut f = setup();
+    let mut mirrored = record(2);
+    mirrored.message_id_header = Some("<tracked@example.test>".into());
+    mirrored.flags = vec!["\\Draft".into()];
+    track_copy(&f, "draft-1", "<tracked@example.test>");
+    put(&mut f, &[record(1), mirrored]);
+
+    let listed = f.service.list_emails(&inbox_query()).unwrap();
+    assert_eq!(listed.items.len(), 1);
+    assert_eq!(listed.items[0].subject, "Subject 1");
+
+    // The hidden copy still occupies its UID so sync does not fetch it again.
+    assert_eq!(f.service.cached_uids(&f.target).unwrap().len(), 2);
+
+    let hidden_id: String =
+        f.db.query_row("SELECT id FROM messages WHERE uid = 2", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        f.service.get_email(&hidden_id).unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    let indexed: i64 =
+        f.db.query_row(
+            "SELECT count(*) FROM search_docs WHERE email_id = ?1",
+            [&hidden_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(indexed, 0);
 }

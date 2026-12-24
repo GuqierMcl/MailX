@@ -77,6 +77,7 @@ pub async fn apply_settings_patch<C: HostRpcContext>(
         let interval = snapshot.settings.mail.sync_interval;
         let mark_read_on_archive_or_delete = snapshot.settings.mail.mark_read_on_archive_or_delete;
         let unread_counts_main_list_only = snapshot.settings.mail.unread_counts_main_list_only;
+        let mirror_drafts_to_server = snapshot.settings.mail.mirror_drafts_to_server;
         let offline_window = snapshot.settings.mail.offline_window;
         let subject_change_threading = snapshot.settings.mail.subject_change_threading;
         let revision = snapshot.revision;
@@ -84,6 +85,7 @@ pub async fn apply_settings_patch<C: HostRpcContext>(
             .run_core(move |core| {
                 core.set_mark_read_on_archive_or_delete(mark_read_on_archive_or_delete);
                 core.set_unread_counts_main_list_only(unread_counts_main_list_only);
+                let _ = core.set_mirror_drafts_to_server(mirror_drafts_to_server);
                 let _ = core.set_offline_window(offline_window, revision);
                 let _ = core.set_sync_window(window);
                 let _ = core.set_subject_change_threading(subject_change_threading);

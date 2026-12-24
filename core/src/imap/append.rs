@@ -59,6 +59,29 @@ impl Session {
         accepted_at: DateTime<Utc>,
         mime: &[u8],
     ) -> Result<Option<AppendUid>, ImapError> {
+        self.append_with_flags(mailbox, accepted_at, "(\\Seen)", mime)
+            .await
+    }
+
+    /// Saves a local draft into the server Drafts folder with the `\Draft`
+    /// flag, so other mail clients can see and continue it.
+    pub(crate) async fn append_draft_copy(
+        &mut self,
+        mailbox: &str,
+        updated_at: DateTime<Utc>,
+        mime: &[u8],
+    ) -> Result<Option<AppendUid>, ImapError> {
+        self.append_with_flags(mailbox, updated_at, "(\\Draft \\Seen)", mime)
+            .await
+    }
+
+    async fn append_with_flags(
+        &mut self,
+        mailbox: &str,
+        at: DateTime<Utc>,
+        flags: &str,
+        mime: &[u8],
+    ) -> Result<Option<AppendUid>, ImapError> {
         let target = quoted_mailbox(mailbox)?;
         // IMAP literal lengths are unsigned 32-bit numbers. Servers may set
         // a lower global APPENDLIMIT or enforce a per-mailbox limit themselves.
@@ -76,8 +99,8 @@ impl Session {
             && !self.supports("APPENDLIMIT")
             && (self.supports("LITERAL+") || (len <= 4096 && self.supports("LITERAL-")));
         let marker = if non_sync { "+" } else { "" };
-        let date = accepted_at.format("%d-%b-%Y %H:%M:%S +0000");
-        let command = format!("APPEND {target} (\\Seen) \"{date}\" {{{len}{marker}}}");
+        let date = at.format("%d-%b-%Y %H:%M:%S +0000");
+        let command = format!("APPEND {target} {flags} \"{date}\" {{{len}{marker}}}");
         let tag = step(self.inner.run_command(command)).await?;
         if !non_sync && !matches!(self.append_reply(&tag).await?, AppendReply::Continue) {
             return Err(ImapError::Protocol(
@@ -108,6 +131,64 @@ impl Session {
                 Err(ImapError::Protocol("unexpected APPEND continuation".into()))
             }
         }
+    }
+
+    /// Removes the server copy of a mirrored draft.
+    ///
+    /// When the recorded UIDVALIDITY still matches, the recorded UID is only
+    /// trusted after its `Message-ID` header confirms it still holds our copy;
+    /// a UIDVALIDITY match alone can belong to an unrelated draft after an
+    /// account, mailbox source or Drafts mapping change. Otherwise the exact
+    /// Message-ID is searched, so a copy from an earlier generation still goes.
+    ///
+    /// A plain `EXPUNGE` is never sent: it would also remove what other clients
+    /// marked `\Deleted` in the Drafts folder. A server without `UIDPLUS` only
+    /// gets the copy flagged `\Deleted`, left for the server or another client
+    /// to expunge.
+    pub(crate) async fn delete_draft_copy(
+        &mut self,
+        mailbox: &str,
+        message_id: &str,
+        uid: Option<(u32, u32)>,
+    ) -> Result<usize, ImapError> {
+        if message_id.is_empty() || !message_id.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(ImapError::Rejected);
+        }
+        let selected = self.select(mailbox).await?;
+        let mut info = super::MailboxInfo {
+            uid_validity: selected.uid_validity,
+            uid_next: None,
+            exists: selected.exists,
+            highest_modseq: None,
+        };
+        let mut uids = Vec::new();
+        if let Some((validity, id)) = uid
+            && validity != 0
+            && validity == selected.uid_validity
+            && id > 0
+        {
+            uids = self
+                .exact_copy_uids(&[id], info.uid_validity, message_id)
+                .await?;
+        }
+        if uids.is_empty() {
+            let quoted = message_id.replace('\\', "\\\\").replace('"', "\\\"");
+            let query = format!("UID SEARCH HEADER Message-ID \"{quoted}\"");
+            let found = self
+                .search(&query, Some(&mut info), None, ImapSearchKind::SentCopy)
+                .await?;
+            uids = self
+                .exact_copy_uids(&found, info.uid_validity, message_id)
+                .await?;
+        }
+        if uids.is_empty() {
+            return Ok(0);
+        }
+        self.mark_deleted(&uids).await?;
+        if self.supports("UIDPLUS") {
+            self.uid_expunge(&uids).await?;
+        }
+        Ok(uids.len())
     }
 
     /// HEADER searches are case-insensitive substring matches. Fetch only the
@@ -357,6 +438,187 @@ mod tests {
             assert_eq!(result, Some((9, 12)));
             peer.await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn append_draft_copy_marks_the_message_as_a_seen_draft() {
+        let (mut session, peer) = scripted_session("IMAP4rev1", |mut peer| async move {
+            let (tag, cmd) = peer.line().await.unwrap();
+            assert_eq!(
+                cmd,
+                format!(
+                    "APPEND \"Drafts\" (\\Draft \\Seen) \"02-Dec-2026 03:04:05 +0000\" {{{}}}",
+                    CONTENT.len()
+                )
+            );
+            peer.send("+ ready\r\n").await;
+            peer.expect_literal(CONTENT).await;
+            peer.send(&format!("{tag} OK [APPENDUID 9 12] saved\r\n"))
+                .await;
+        })
+        .await;
+        assert_eq!(
+            session
+                .append_draft_copy("Drafts", timestamp(), CONTENT)
+                .await
+                .unwrap(),
+            Some((9, 12))
+        );
+        peer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn delete_draft_copy_verifies_the_recorded_uid_and_expunges_only_it() {
+        let (mut session, peer) =
+            scripted_session("IMAP4rev1 UIDPLUS", |mut peer| async move {
+                let (tag, cmd) = peer.line().await.unwrap();
+                assert_eq!(cmd, "SELECT \"Drafts\"");
+                peer.send(&format!(
+                    "* 5 EXISTS\r\n* OK [UIDVALIDITY 9] UIDs valid\r\n{tag} OK [READ-WRITE] SELECT completed\r\n"
+                ))
+                .await;
+                let (tag, cmd) = peer.line().await.unwrap();
+                assert_eq!(
+                    cmd,
+                    "UID FETCH 12 (UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]<0.4096>)"
+                );
+                let header = "Message-ID: <draft@example.test>\r\n\r\n";
+                peer.send(&format!(
+                    "* 1 FETCH (UID 12 BODY[HEADER.FIELDS (MESSAGE-ID)]<0> {{{}}}\r\n{header})\r\n{tag} OK fetched\r\n",
+                    header.len()
+                ))
+                .await;
+                let (tag, cmd) = peer.line().await.unwrap();
+                assert_eq!(cmd, "UID STORE 12 +FLAGS.SILENT (\\Deleted)");
+                peer.send(&format!("{tag} OK stored\r\n")).await;
+                let (tag, cmd) = peer.line().await.unwrap();
+                assert_eq!(cmd, "UID EXPUNGE 12");
+                peer.send(&format!("{tag} OK expunged\r\n")).await;
+                peer.logout().await;
+            })
+            .await;
+        assert_eq!(
+            session
+                .delete_draft_copy("Drafts", "<draft@example.test>", Some((9, 12)))
+                .await
+                .unwrap(),
+            1
+        );
+        session.logout().await.unwrap();
+        peer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn delete_draft_copy_without_uidplus_never_sends_bare_expunge() {
+        let (mut session, peer) = scripted_session("IMAP4rev1", |mut peer| async move {
+            let (tag, cmd) = peer.line().await.unwrap();
+            assert_eq!(cmd, "SELECT \"Drafts\"");
+            peer.send(&format!(
+                "* 5 EXISTS\r\n* OK [UIDVALIDITY 9] UIDs valid\r\n{tag} OK [READ-WRITE] SELECT completed\r\n"
+            ))
+            .await;
+            let (tag, cmd) = peer.line().await.unwrap();
+            assert_eq!(
+                cmd,
+                "UID FETCH 12 (UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]<0.4096>)"
+            );
+            let header = "Message-ID: <draft@example.test>\r\n\r\n";
+            peer.send(&format!(
+                "* 1 FETCH (UID 12 BODY[HEADER.FIELDS (MESSAGE-ID)]<0> {{{}}}\r\n{header})\r\n{tag} OK fetched\r\n",
+                header.len()
+            ))
+            .await;
+            let (tag, cmd) = peer.line().await.unwrap();
+            assert_eq!(cmd, "UID STORE 12 +FLAGS.SILENT (\\Deleted)");
+            peer.send(&format!("{tag} OK stored\r\n")).await;
+            // No EXPUNGE follows: the next command is the client's LOGOUT.
+            peer.logout().await;
+        })
+        .await;
+        assert_eq!(
+            session
+                .delete_draft_copy("Drafts", "<draft@example.test>", Some((9, 12)))
+                .await
+                .unwrap(),
+            1
+        );
+        session.logout().await.unwrap();
+        peer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn delete_draft_copy_ignores_a_recorded_uid_holding_another_message() {
+        let (mut session, peer) =
+            scripted_session("IMAP4rev1 UIDPLUS", |mut peer| async move {
+                let (tag, cmd) = peer.line().await.unwrap();
+                assert_eq!(cmd, "SELECT \"Drafts\"");
+                peer.send(&format!(
+                    "* 5 EXISTS\r\n* OK [UIDVALIDITY 9] UIDs valid\r\n{tag} OK [READ-WRITE] SELECT completed\r\n"
+                ))
+                .await;
+                // The recorded UID now holds an unrelated message.
+                let (tag, cmd) = peer.line().await.unwrap();
+                assert_eq!(
+                    cmd,
+                    "UID FETCH 12 (UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]<0.4096>)"
+                );
+                let other = "Message-ID: <unrelated@example.test>\r\n\r\n";
+                peer.send(&format!(
+                    "* 1 FETCH (UID 12 BODY[HEADER.FIELDS (MESSAGE-ID)]<0> {{{}}}\r\n{other})\r\n{tag} OK fetched\r\n",
+                    other.len()
+                ))
+                .await;
+                // Falls back to an exact Message-ID search instead of deleting UID 12.
+                let (tag, cmd) = peer.line().await.unwrap();
+                assert_eq!(
+                    cmd,
+                    "UID SEARCH HEADER Message-ID \"<draft@example.test>\""
+                );
+                peer.send(&format!("* SEARCH\r\n{tag} OK search complete\r\n"))
+                    .await;
+                peer.logout().await;
+            })
+            .await;
+        assert_eq!(
+            session
+                .delete_draft_copy("Drafts", "<draft@example.test>", Some((9, 12)))
+                .await
+                .unwrap(),
+            0
+        );
+        session.logout().await.unwrap();
+        peer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn delete_draft_copy_without_a_match_does_not_store_or_expunge() {
+        let (mut session, peer) =
+            scripted_session("IMAP4rev1 UIDPLUS", |mut peer| async move {
+                let (tag, cmd) = peer.line().await.unwrap();
+                assert_eq!(cmd, "SELECT \"Drafts\"");
+                peer.send(&format!(
+                    "* 0 EXISTS\r\n* OK [UIDVALIDITY 3] UIDs valid\r\n{tag} OK [READ-WRITE] SELECT completed\r\n"
+                ))
+                .await;
+                let (tag, cmd) = peer.line().await.unwrap();
+                assert_eq!(
+                    cmd,
+                    "UID SEARCH HEADER Message-ID \"<mailx-draft-gone@mailx.local>\""
+                );
+                peer.send(&format!("* SEARCH\r\n{tag} OK search complete\r\n"))
+                    .await;
+                peer.logout().await;
+            })
+            .await;
+        assert_eq!(
+            session
+                .delete_draft_copy("Drafts", "<mailx-draft-gone@mailx.local>", None)
+                .await
+                .unwrap(),
+            0
+        );
+        session.logout().await.unwrap();
+        peer.await.unwrap();
     }
 
     #[tokio::test]

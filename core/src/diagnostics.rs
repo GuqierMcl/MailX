@@ -359,6 +359,11 @@ pub enum DiagnosticEvent {
         code: crate::ErrorCode,
     },
     /// Unretired orphan blobs found at startup and moved into `blobs/orphans/<YYYYMMDD>/`.
+    /// The background draft mirror could not update a draft's server copy.
+    /// `code` is a controlled failure code, never server text.
+    DraftMirrorFailure {
+        code: String,
+    },
     OrphanBlobsQuarantined {
         count: usize,
     },

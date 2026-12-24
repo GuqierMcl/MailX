@@ -692,7 +692,7 @@ impl Storage {
                    WHERE r.account_id = ?1 AND r.mailbox_source_id = ?2
                      AND r.archive_key GLOB 'm:*' AND r.archive_key <> 'm:'
                      AND m.mailbox_source_id = r.mailbox_source_id
-                     AND m.folder_id = ?3 AND m.remote_state = 'present'
+                     AND m.folder_id = ?3 AND m.remote_state = 'present' AND m.hidden = 0
                      AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                      AND NOT EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)
                    UNION ALL
@@ -703,7 +703,7 @@ impl Storage {
                      AND r.archive_key GLOB 'i:*'
                      AND COALESCE(m.message_id_header, '') = ''
                      AND m.account_id = r.account_id AND m.mailbox_source_id = r.mailbox_source_id
-                     AND m.folder_id = ?3 AND m.remote_state = 'present'
+                     AND m.folder_id = ?3 AND m.remote_state = 'present' AND m.hidden = 0
                      AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                      AND NOT EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)
                  )",
@@ -722,7 +722,7 @@ impl Storage {
                      AND s.snoozed_until IS NOT NULL
                      AND s.archive_key GLOB 'm:*' AND s.archive_key <> 'm:'
                      AND m.mailbox_source_id = s.mailbox_source_id
-                     AND m.folder_id = ?3 AND m.remote_state = 'present'
+                     AND m.folder_id = ?3 AND m.remote_state = 'present' AND m.hidden = 0
                      AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                      AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
                      AND NOT EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)
@@ -735,7 +735,7 @@ impl Storage {
                      AND s.archive_key GLOB 'i:*'
                      AND COALESCE(m.message_id_header, '') = ''
                      AND m.account_id = s.account_id AND m.mailbox_source_id = s.mailbox_source_id
-                     AND m.folder_id = ?3 AND m.remote_state = 'present'
+                     AND m.folder_id = ?3 AND m.remote_state = 'present' AND m.hidden = 0
                      AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                      AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
                      AND NOT EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)
@@ -748,7 +748,7 @@ impl Storage {
             Some(self.db.prepare_cached(
                 "SELECT COUNT(*) FROM messages m
                  WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
-                   AND m.is_read = 0 AND m.remote_state = 'present'
+                   AND m.is_read = 0 AND m.remote_state = 'present' AND m.hidden = 0
                    AND COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id) = ?3
                    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                    AND EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)",
@@ -765,7 +765,7 @@ impl Storage {
                  JOIN folders f ON f.id = COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
                       AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
                  WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
-                   AND m.is_read = 0 AND m.remote_state = 'present'
+                   AND m.is_read = 0 AND m.remote_state = 'present' AND m.hidden = 0
                    AND f.id = ?3 AND f.role = 'inbox'
                    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                    AND NOT {}

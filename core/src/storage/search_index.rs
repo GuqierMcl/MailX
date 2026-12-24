@@ -251,7 +251,7 @@ pub(crate) fn refresh_message(db: &Connection, message_id: &str) -> rusqlite::Re
         .query_row(
             "SELECT m.subject, m.from_name, m.from_address, m.to_addresses, m.cc_addresses,
                     m.preview, m.remote_state, m.body_state,
-                    substr(b.plain_text, 1, ?2)
+                    substr(b.plain_text, 1, ?2), m.hidden
              FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id
              WHERE m.id = ?1",
             params![message_id, BODY_LIMIT as i64],
@@ -266,16 +266,27 @@ pub(crate) fn refresh_message(db: &Connection, message_id: &str) -> rusqlite::Re
                     row.get::<_, String>(6)?,
                     row.get::<_, String>(7)?,
                     row.get::<_, Option<String>>(8)?,
+                    row.get::<_, bool>(9)?,
                 ))
             },
         )
         .optional()?;
-    let Some((subject, from_name, from_address, to, cc, preview, remote_state, body_state, body)) =
-        row
+    let Some((
+        subject,
+        from_name,
+        from_address,
+        to,
+        cc,
+        preview,
+        remote_state,
+        body_state,
+        body,
+        hidden,
+    )) = row
     else {
         return remove_email(db, message_id);
     };
-    if remote_state != "present" {
+    if remote_state != "present" || hidden {
         return remove_email(db, message_id);
     }
     let mut people = Vec::new();
@@ -427,7 +438,8 @@ impl Storage {
         let tx = self.db.transaction()?;
         let ids = {
             let mut statement = tx.prepare(
-                "SELECT id FROM messages WHERE remote_state = 'present' AND id > ?1
+                "SELECT id FROM messages WHERE remote_state = 'present' AND hidden = 0
+                   AND id > ?1
                  ORDER BY id LIMIT ?2",
             )?;
             statement
@@ -477,14 +489,15 @@ impl Storage {
     #[allow(dead_code)]
     pub(crate) fn search_index_consistency(&self) -> Result<IndexConsistency, AppError> {
         let missing: i64 = self.db.query_row(
-            "SELECT COUNT(*) FROM messages m WHERE m.remote_state = 'present'
+            "SELECT COUNT(*) FROM messages m WHERE m.remote_state = 'present' AND m.hidden = 0
                AND NOT EXISTS (SELECT 1 FROM search_docs d WHERE d.email_id = m.id)",
             [],
             |row| row.get(0),
         )?;
         let orphans: i64 = self.db.query_row(
             "SELECT COUNT(*) FROM search_docs d WHERE d.email_id NOT LIKE 'local-sent:%'
-               AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = d.email_id AND m.remote_state = 'present')",
+               AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = d.email_id
+                               AND m.remote_state = 'present' AND m.hidden = 0)",
             [],
             |row| row.get(0),
         )?;

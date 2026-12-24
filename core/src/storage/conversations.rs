@@ -262,7 +262,7 @@ fn by_references(
     .join(" OR ");
     let sql = format!(
         "SELECT id, conversation_id, threading_version, subject FROM messages
-         WHERE account_id = ? AND id <> ?
+         WHERE account_id = ? AND id <> ? AND hidden = 0
            AND (message_id_header IN ({marks}) OR in_reply_to IN ({marks}) OR {tokens})
          ORDER BY received_at ASC, id ASC"
     );
@@ -352,7 +352,7 @@ fn by_children(
     let raw_matched: Vec<(String, Option<String>, i64, String)> = tx
         .prepare(
             "SELECT id, conversation_id, threading_version, subject FROM messages
-             WHERE account_id = ?1 AND id <> ?2
+             WHERE account_id = ?1 AND id <> ?2 AND hidden = 0
                AND (in_reply_to = ?3 OR instr(' ' || COALESCE(references_header, '') || ' ', ' ' || ?3 || ' ') > 0)
              ORDER BY received_at ASC, id ASC",
         )?
@@ -484,7 +484,7 @@ fn by_subject(tx: &Connection, message: &Row, generation: i64) -> Result<Option<
     let prefilter = strip_prefixes(&message.subject).to_ascii_lowercase();
     let mut statement = tx.prepare(
         "SELECT id, conversation_id, threading_version, subject, from_address, to_addresses, cc_addresses FROM messages
-         WHERE account_id = ?1 AND id <> ?2 AND in_reply_to IS NULL AND references_header IS NULL
+         WHERE account_id = ?1 AND id <> ?2 AND hidden = 0 AND in_reply_to IS NULL AND references_header IS NULL
            AND abs(julianday(received_at) - julianday(?3)) <= ?4
            AND instr(lower(subject), ?5) > 0
          ORDER BY received_at ASC, id ASC",
@@ -601,7 +601,7 @@ fn rethread_outbox_for_account(
             let child_rows: Vec<(String, String, Option<String>)> = tx
                 .prepare(
                     "SELECT id, subject, conversation_id FROM messages
-                     WHERE account_id = ?1 AND remote_state = 'present' AND threading_version >= ?2
+                     WHERE account_id = ?1 AND remote_state = 'present' AND hidden = 0 AND threading_version >= ?2
                        AND (in_reply_to = ?3 OR instr(' ' || COALESCE(references_header, '') || ' ', ' ' || ?3 || ' ') > 0)
                      ORDER BY received_at ASC, id ASC",
                 )?
@@ -663,7 +663,8 @@ pub(crate) fn resolve_outbox_conversation_id(
         && let Some((id, mid, parent_subject, cid)) = tx
             .query_row(
                 "SELECT id, message_id_header, subject, conversation_id
-                 FROM messages WHERE id = ?1 AND account_id = ?2 AND remote_state = 'present'",
+                 FROM messages WHERE id = ?1 AND account_id = ?2 AND remote_state = 'present'
+                   AND hidden = 0",
                 params![source_id, account_id],
                 |row| {
                     Ok((
@@ -716,7 +717,7 @@ pub(crate) fn resolve_outbox_conversation_id(
     let marks = vec!["?"; wanted.len()].join(",");
     let sql = format!(
         "SELECT id, subject, conversation_id, threading_version FROM messages
-         WHERE account_id = ? AND remote_state = 'present' AND message_id_header IN ({marks})
+         WHERE account_id = ? AND remote_state = 'present' AND hidden = 0 AND message_id_header IN ({marks})
          ORDER BY received_at ASC, id ASC"
     );
     let mut values: Vec<Value> = vec![account_id.to_owned().into()];
@@ -868,7 +869,7 @@ fn assign_conversations_in_tx(
             let child_candidates: Vec<(String, Option<String>, i64, String)> = tx
                 .prepare(
                     "SELECT id, conversation_id, threading_version, subject FROM messages
-                     WHERE account_id = ?1 AND id <> ?2
+                     WHERE account_id = ?1 AND id <> ?2 AND hidden = 0
                        AND (in_reply_to = ?3 OR instr(' ' || COALESCE(references_header, '') || ' ', ' ' || ?3 || ' ') > 0)
                      ORDER BY received_at ASC, id ASC",
                 )?
@@ -1017,7 +1018,8 @@ impl Storage {
             .db
             .prepare(
                 "SELECT id FROM messages WHERE threading_version < 1
-                 AND remote_state = 'present' ORDER BY received_at ASC, id ASC LIMIT ?1",
+                 AND remote_state = 'present' AND hidden = 0
+                 ORDER BY received_at ASC, id ASC LIMIT ?1",
             )?
             .query_map([limit_i64], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
@@ -1058,7 +1060,7 @@ impl Storage {
             let batch: Vec<(String, String, i64)> = if after_at.is_empty() {
                 tx.prepare(
                     "SELECT id, received_at, threading_version FROM messages
-                     WHERE account_id = ?1 AND remote_state = 'present'
+                     WHERE account_id = ?1 AND remote_state = 'present' AND hidden = 0
                      ORDER BY received_at ASC, id ASC LIMIT ?2",
                 )?
                 .query_map(params![account_id, limit_i64], |row| {
@@ -1068,7 +1070,7 @@ impl Storage {
             } else {
                 tx.prepare(
                     "SELECT id, received_at, threading_version FROM messages
-                     WHERE account_id = ?1 AND remote_state = 'present'
+                     WHERE account_id = ?1 AND remote_state = 'present' AND hidden = 0
                        AND (received_at, id) > (?2, ?3)
                      ORDER BY received_at ASC, id ASC LIMIT ?4",
                 )?
@@ -1173,7 +1175,7 @@ impl Storage {
         let ids = (|| -> Result<Vec<String>, AppError> {
             let sql = format!(
                 "SELECT id FROM messages WHERE folder_id = ? AND uid_validity = ? AND conversation_id IS NULL
-                 AND uid IN ({})",
+                 AND hidden = 0 AND uid IN ({})",
                 vec!["?"; uids.len()].join(",")
             );
             let mut values: Vec<Value> =

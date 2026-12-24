@@ -623,7 +623,7 @@ const BODY_IDENTITY: &str = "SELECT m.id, m.account_id, m.mailbox_source_id, a.r
     JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
     JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
         AND f.mailbox_source_id = m.mailbox_source_id AND f.selectable = 1
-    WHERE m.remote_state = 'present' AND m.id = ?1";
+    WHERE m.remote_state = 'present' AND m.hidden = 0 AND m.id = ?1";
 
 /// Identity of a local Sent copy (sending.md section 9.3). It has no UID:
 /// the snapshot, not the server, is the raw message.

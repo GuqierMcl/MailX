@@ -347,7 +347,6 @@ frontend/src/features/startup/
 - `outbox` 三列 `conversation_id TEXT`、`in_reply_to TEXT`、`references_header TEXT` 及部分索引 `outbox_by_conversation(account_id, conversation_id) WHERE conversation_id IS NOT NULL AND state = 'accepted' AND server_copy_message_id IS NULL AND deleted_locally_at IS NULL`（迁移瞬间新增列全为 `NULL`，索引构建不写入任何条目），用于未对账的本机已发送副本即时加入会话与策略切换时重算归组。
 - `drafts` 四列 `source_subject TEXT`、`reply_in_reply_to TEXT`、`reply_references TEXT`、`thread_detached INTEGER NOT NULL DEFAULT 0 CHECK (thread_detached IN (0, 1))`，保存回复原主题、原始线索头备份与脱离原对话标记，支持修改回复主题后在「保持原对话 / 作为新对话」之间无损来回切换。
 - 单例表 `threading_state(id, generation, rule_version, policy, rebuild_done, cursor_account_id, cursor_received_at, cursor_id)`（初始行 `(1, 2, 2, 'keep', 0, '', '', '')`），记录当前会话规则代数、主题变更归组策略（`keep` / `split`）与可断点续传的后台分批重算游标；启动 `StartupReady` 后由持久化后台工作协程在 `messages_pending_rethread` 与 `messages_by_account` 上增量推进并在完成后广播 `MailStateChanged`。旧版应用按前向迁移规则拒绝打开更高版本数据库。
-
 ### 单账号检查新邮件频率覆盖
 
 `0084_sync_interval.sql` 做纯 $O(1)$ DDL 结构变更（无历史扫描与回填），为 `accounts` 增加可空列 `sync_interval TEXT CHECK (sync_interval IS NULL OR sync_interval IN ('seconds30', 'minute1', 'minutes3', 'minutes5', 'minutes15', 'manual'))`。`NULL` 表示跟随全局设置 `mail.syncInterval`（默认 `minute1`），单独设置后随账号资料写入并参与端到端加密同步（旧设备记录缺省按 `NULL` 兼容）。旧版应用按前向迁移规则拒绝打开更高版本数据库。
@@ -355,6 +354,10 @@ frontend/src/features/startup/
 ### 批量发送子域分类的后台重算
 
 `0085_category_backfill.sql` 新建单行 `STRICT` 状态表 `category_backfill_state(id, version, done, cursor)` 并写入初始行，不改动 `messages`，也不做阻塞启动的回填。收件分类规则新增「批量发送子域」判定（只匹配注册域之前的标签，如 `message.example.com`、`notify.example.com`、`news.example.com`；`.com.cn` / `.co.uk` 等多段后缀按启发式取 eTLD+1）后，`StartupReady` 后的后台任务用 `messages` 已保存的发件地址与 `in_reply_to`（去空白后非空视为回信，保持与实时入库一致的回信保护语义）按当前发件人规则（本地部分与批量发送子域）分批重算，经 `cursor` 断点续跑、完成后把 `done` 置 1；已提交批次实际改写行数大于 0 时，在完成、间隔达到节流窗口或后续批次异常退出前发射 `MailStateChanged`（`source = user`、`kind = senderRule`）让列表、汇总行与角标刷新。重算只在行仍为 `personal` 且新规则判定为 `notifications` / `newsletters` 时升级，从不降级既有分类，也不覆盖用户手动分类与邮件规则，也不重算主题与信头特征（它们到达时已判定，且 `List-Id`、`Precedence`、`Auto-Submitted` 等从未持久化）。`version` 列与 `storage::category_backfill::VERSION` 对应：以后调整子域词表只需在 Rust 中递增该常量，启动时的 `ensure_category_backfill_version` 会把状态重置为 `done = 0`、`cursor = ''`，无需新增 SQL 迁移，也不扫描 `messages`。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
+### 本地草稿镜像到服务器草稿箱
+
+`0086_draft_server_copies.sql` 新建 `STRICT` 表 `draft_server_copies`（主键 `draft_id`，记录 `account_id`、`desired_revision`、`synced_revision`、`message_id`、`uid_validity`、`uid`，当前副本所在的 `copy_account_id` / `copy_mailbox_source_id` / `copy_remote_name`，待删除旧副本的 `pending_delete_*`（同样带账号、邮箱来源与目录名），`state`（`pending` / `synced` / `failed` / `blocked`）、`attempts`、`last_error`、`next_attempt_at`、`updated_at`，索引 `draft_server_copies_due(state, next_attempt_at)`），并为 `drafts` 建立插入 / 更新 / 删除触发器、为 `accounts` 建立删除与更新触发器，让任意写入路径自动把对应行标为待镜像，账号修改后解除 `blocked` 行。迁移**不**把升级时已有的本地草稿入队：镜像默认关闭，由用户在设置中开启时才把当时已有的草稿一次性入队。同时给 `messages` 增加 `hidden INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1))` 列，用于隐藏回传的镜像草稿（仍保留 UID 缓存，避免重复拉取），不修改已有邮件行。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
 ## 4. 版本与执行规则
 

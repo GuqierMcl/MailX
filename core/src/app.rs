@@ -51,6 +51,7 @@ mod bodies;
 #[cfg(any(test, feature = "test-support"))]
 mod body_fixture;
 mod draft_bodies;
+mod draft_mirror;
 mod ews_discovery;
 pub use ews_discovery::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
 mod flags;
@@ -158,6 +159,8 @@ pub struct MailxCore {
     folder_transfers: Arc<folder_transfer::FolderTransferRegistry>,
     mark_read_on_archive_or_delete: Arc<std::sync::atomic::AtomicBool>,
     unread_counts_main_list_only: Arc<std::sync::atomic::AtomicBool>,
+    mirror_drafts_to_server: Arc<std::sync::atomic::AtomicBool>,
+    draft_mirror: draft_mirror::DraftMirror,
     rethread_notify: Arc<tokio::sync::Notify>,
 }
 
@@ -174,6 +177,7 @@ struct Closing {
     rethread_backfill: tokio::task::AbortHandle,
     category_backfill: tokio::task::AbortHandle,
     retired_blob_pruner: tokio::task::AbortHandle,
+    draft_mirror: draft_mirror::DraftMirror,
     sync: Arc<SyncManager>,
     pop3: Arc<crate::sync::pop3::Pop3Manager>,
     outbox: Arc<OutboxManager>,
@@ -211,6 +215,9 @@ impl Drop for Closing {
         self.rethread_backfill.abort();
         self.category_backfill.abort();
         self.retired_blob_pruner.abort();
+        // The draft mirror finishes its current IMAP step and exits at its next
+        // wait point instead of being aborted mid-session.
+        self.draft_mirror.stop();
         stopped.extend(self.sync.shutdown());
         stopped.extend(self.pop3.shutdown());
         stopped.extend(self.outbox.shutdown());
@@ -223,7 +230,9 @@ impl Drop for Closing {
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         let pause = || std::thread::sleep(std::time::Duration::from_millis(5));
-        while !stopped.iter().all(|task| task.is_finished()) && std::time::Instant::now() < deadline
+        while !stopped.iter().all(|task| task.is_finished())
+            && !self.draft_mirror.is_finished()
+            && std::time::Instant::now() < deadline
         {
             pause();
         }
@@ -330,6 +339,10 @@ impl MailxCore {
         let category_backfill =
             crate::accounts::messages::spawn_category_backfill(&service, &runtime, &events);
         let retired_blob_pruner = crate::accounts::spawn_retired_blob_pruner(&service, &runtime);
+        let mirror_drafts_to_server = Arc::new(std::sync::atomic::AtomicBool::new(
+            initial_settings.mail.mirror_drafts_to_server,
+        ));
+        let draft_mirror = draft_mirror::spawn(&service, &runtime, mirror_drafts_to_server.clone());
         let bodies = Arc::new(
             BodyManager::new(&service, runtime.clone(), diagnostics).with_events(events.clone()),
         );
@@ -514,6 +527,7 @@ impl MailxCore {
                 rethread_backfill,
                 category_backfill,
                 retired_blob_pruner,
+                draft_mirror: draft_mirror.clone(),
                 sync: sync.clone(),
                 pop3: pop3.clone(),
                 outbox: outbox.clone(),
@@ -547,6 +561,8 @@ impl MailxCore {
             folder_transfers: Arc::default(),
             mark_read_on_archive_or_delete,
             unread_counts_main_list_only,
+            mirror_drafts_to_server,
+            draft_mirror,
             rethread_notify,
         })
     }
@@ -2219,6 +2235,7 @@ impl MailxCore {
     }
 
     fn announce_draft(&self, draft: &Draft, change: DraftChange) {
+        self.draft_mirror.wake();
         self.events.emit(&CoreEvent::DraftChanged(DraftChanged {
             draft_id: draft.id.clone(),
             account_id: draft.account_id.clone(),
@@ -3149,6 +3166,24 @@ impl MailxCore {
     pub(crate) fn unread_counts_main_list_only(&self) -> bool {
         self.unread_counts_main_list_only
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Turns the opt-in server-side draft mirror on or off. Turning it on
+    /// queues the drafts that already exist; turning it off stops uploading and
+    /// leaves existing server copies alone.
+    pub fn set_mirror_drafts_to_server(&self, enabled: bool) -> Result<(), AppError> {
+        let was_enabled = self
+            .mirror_drafts_to_server
+            .swap(enabled, std::sync::atomic::Ordering::Relaxed);
+        if enabled && !was_enabled {
+            let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            let mut service = self.accounts()?;
+            service.draft_mirror_enqueue_existing(&now)?;
+        }
+        if enabled {
+            self.draft_mirror.wake();
+        }
+        Ok(())
     }
 
     /// Reconciles the conversation subject-change threading policy and wakes

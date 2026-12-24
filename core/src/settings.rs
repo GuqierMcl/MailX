@@ -2052,6 +2052,12 @@ pub struct MailSettings {
     /// Exclude folded non-main-list categories from Inbox folder unread counts and badge.
     #[ts(as = "Option<bool>", optional)]
     pub unread_counts_main_list_only: bool,
+    /// Mirror local drafts into the account's server Drafts folder so other mail
+    /// clients can see them. Off by default and one-way: edits made in other
+    /// clients are not written back to MailX. OpenPGP-encrypted drafts are
+    /// never mirrored.
+    #[ts(as = "Option<bool>", optional)]
+    pub mirror_drafts_to_server: bool,
 }
 
 impl Default for MailSettings {
@@ -2071,6 +2077,7 @@ impl Default for MailSettings {
             inbox_view: InboxView::default(),
             subject_change_threading: SubjectChangeThreading::default(),
             unread_counts_main_list_only: false,
+            mirror_drafts_to_server: false,
         }
     }
 }
@@ -3191,6 +3198,7 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                     "autoMarkAsRead",
                     "markReadOnArchiveOrDelete",
                     "unreadCountsMainListOnly",
+                    "mirrorDraftsToServer",
                 ] {
                     if mail.get(key).is_some_and(|value| !value.is_boolean()) {
                         mail.remove(key);
