@@ -174,11 +174,14 @@ type ReaderFold = {
 /**
  * The width the reader's content holds while its panel glides: the share it opens back
  * to, bounded by what the split can actually give it after a window resize.
+ * When the split is narrower than both panels' minimums combined (`min > max`),
+ * return 0 so the reader falls back to reflowing instead of holding a distorted width.
  */
 function readerFoldWidth(share: number, groupWidth: number) {
-  if (share <= 0 || groupWidth <= 0) return 0
-  const min = Math.min(READER_MIN, groupWidth)
-  const max = Math.max(0, groupWidth - LIST_MIN)
+  if (!Number.isFinite(share) || !Number.isFinite(groupWidth) || share <= 0 || groupWidth <= 0) return 0
+  const min = READER_MIN
+  const max = groupWidth - LIST_MIN
+  if (min > max) return 0
   return Math.round(Math.min(Math.max(share / 100 * groupWidth, min), max))
 }
 const PAGE_SIZE = 100
@@ -533,11 +536,16 @@ export function Workbench({ client }: { client: MailxClient }) {
     const abort = () => clearReaderFold()
     window.addEventListener('resize', abort)
     const group = readerGroup.current
-    const startWidth = group ? Math.round(group.clientWidth) : 0
+    let baselineWidth: number | null = null
     const observer = group && typeof ResizeObserver === 'function'
       ? new ResizeObserver((entries) => {
-          const width = entries[0]?.contentRect.width
-          if (width !== undefined && Math.round(width) !== startWidth) abort()
+          const width = entries.at(-1)?.contentRect.width
+          if (width === undefined) return
+          if (baselineWidth === null) {
+            baselineWidth = width
+            return
+          }
+          if (Math.abs(width - baselineWidth) > 1) abort()
         })
       : null
     if (group) observer?.observe(group)

@@ -1432,6 +1432,76 @@ describe('folding the reader away', () => {
     expect(readerContent().style.width).toBe('500px')
   })
 
+  it.each([628, 350])('reflows instead of holding a distorted width when expanding at %ipx', async (narrowWidth) => {
+    const widths = pinSplitWidths({ group: 1200, list: 420, reader: 780 })
+    const { client } = setup([email('one')])
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(toggle())
+    expect(readerContent().style.width).toBe('780px')
+    await settled()
+
+    // Below LIST_MIN + READER_MIN (660px), clamping would invert min > max.
+    widths.group = narrowWidth
+    await userEvent.click(toggle())
+    expect(group()?.className).toContain('transition-[flex-grow]')
+    expect(readerPanel().className).toContain('overflow-hidden!')
+    expect(readerPanel().className).not.toContain('flex justify-end')
+    expect(readerContent().className).toContain('w-full')
+    expect(readerContent().className).not.toContain('shrink-0')
+    expect(readerContent().style.width).toBe('')
+  })
+
+  it('keeps the held width at the exact combined minimum width (660px)', async () => {
+    const widths = pinSplitWidths({ group: 1200, list: 420, reader: 780 })
+    const { client } = setup([email('one')])
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(toggle())
+    await settled()
+
+    widths.group = 660
+    await userEvent.click(toggle())
+    expect(readerContent().style.width).toBe('360px')
+    expect(readerPanel().className).toContain('flex justify-end')
+  })
+
+  it('reflows when collapsing directly inside a 628px split', async () => {
+    pinSplitWidths({ group: 628, list: 300, reader: 328 })
+    const { client } = setup([email('one')])
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('list', { name: '邮件列表' })
+
+    await userEvent.click(toggle())
+    expect(group()?.className).toContain('transition-[flex-grow]')
+    expect(readerPanel().className).toContain('overflow-hidden!')
+    expect(readerPanel().className).not.toContain('flex justify-end')
+    expect(readerContent().className).toContain('w-full')
+    expect(readerContent().className).not.toContain('shrink-0')
+    expect(readerContent().style.width).toBe('')
+  })
+
+  it('reflows when collapsing after the open split shrinks to 350px', async () => {
+    // Mounting directly at 350px makes react-resizable-panels start collapsed because
+    // list.defaultSize (420) and reader.minSize (360) both exceed 350px; shrink while open
+    // to exercise readerFoldWidth(share, 350) === 0 on the collapse path.
+    const widths = pinSplitWidths({ group: 1200, list: 420, reader: 780 })
+    const { client } = setup([email('one')])
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('list', { name: '邮件列表' })
+
+    widths.group = 350
+    widths.list = 300
+    widths.reader = 50
+    await userEvent.click(toggle())
+    expect(group()?.className).toContain('transition-[flex-grow]')
+    expect(readerPanel().className).toContain('overflow-hidden!')
+    expect(readerPanel().className).not.toContain('flex justify-end')
+    expect(readerContent().className).toContain('w-full')
+    expect(readerContent().className).not.toContain('shrink-0')
+    expect(readerContent().style.width).toBe('')
+  })
+
   it('reflows instead of holding a width when the split has not been measured yet', async () => {
     const { client } = setup([email('one')])
     render(withTitleBar(<Workbench client={client} />))
@@ -1511,8 +1581,15 @@ describe('folding the reader away', () => {
     const OriginalResizeObserver = globalThis.ResizeObserver
     const observers: ResizeObserverCallback[] = []
     class CapturingResizeObserver {
-      constructor(callback: ResizeObserverCallback) { observers.push(callback) }
-      observe() {}
+      callback: ResizeObserverCallback
+      constructor(callback: ResizeObserverCallback) { this.callback = callback }
+      observe(target: Element) {
+        if (target !== group()) return
+        observers.push(this.callback)
+        // Simulate the browser's immediate initial observe() callback at 125%/150% DPI,
+        // where contentRect.width can round 1px away from the integer clientWidth.
+        this.callback([{ target, contentRect: { width: (target as HTMLElement).clientWidth + 0.6 } }] as unknown as ResizeObserverEntry[], this as unknown as ResizeObserver)
+      }
       unobserve() {}
       disconnect() {}
     }
@@ -1521,9 +1598,16 @@ describe('folding the reader away', () => {
       await userEvent.click(toggle())
       await settled()
       await userEvent.click(toggle())
-      expect(group()?.className).toContain('transition-[flex-grow]')
       expect(observers.length).toBeGreaterThan(0)
-      act(() => { observers[observers.length - 1]([{ contentRect: { width: 900 } }] as unknown as ResizeObserverEntry[], null as never) })
+      expect(group()?.className).toContain('transition-[flex-grow]')
+      expect(readerContent().style.width).toBe('780px')
+      const observer = observers[observers.length - 1]
+      // Subpixel jitter within 1px of the observer baseline must not cancel the glide.
+      act(() => { observer([{ contentRect: { width: 1201.4 } }] as unknown as ResizeObserverEntry[], null as never) })
+      expect(group()?.className).toContain('transition-[flex-grow]')
+      expect(readerContent().style.width).toBe('780px')
+      // A real width change interrupts the glide immediately.
+      act(() => { observer([{ contentRect: { width: 900 } }] as unknown as ResizeObserverEntry[], null as never) })
       expect(group()?.className).not.toContain('transition-[flex-grow]')
       expect(readerContent().style.width).toBe('')
     } finally {
