@@ -579,6 +579,22 @@ pub(super) fn collect_local_records(
                 serde_json::to_vec(&binding).map_err(|_| AppError::new(ErrorCode::Internal))?;
             plain_entries.push((record_kinds::SIGNATURE_BINDING.to_owned(), rec_id, bytes));
         }
+        for mut binding in storage.export_synced_reply_signature_bindings()? {
+            if binding.scope == "account" {
+                binding.target_id = map_account_id(&binding.target_id);
+                if remotely_tombstoned_accounts.contains(&binding.target_id) {
+                    continue;
+                }
+            }
+            let rec_id = format!("{}:{}", binding.scope, binding.target_id);
+            let bytes =
+                serde_json::to_vec(&binding).map_err(|_| AppError::new(ErrorCode::Internal))?;
+            plain_entries.push((
+                record_kinds::SIGNATURE_REPLY_BINDING.to_owned(),
+                rec_id,
+                bytes,
+            ));
+        }
         for tmpl in storage.export_synced_templates()? {
             for file in &tmpl.files {
                 if !blobs.contains_key(&file.blob_hash)
@@ -1250,6 +1266,7 @@ fn apply_remote_winners_inner(
             record_kinds::SENDER_IDENTITY => 1,
             record_kinds::SIGNATURE | record_kinds::TEMPLATE => 2,
             record_kinds::SIGNATURE_BINDING
+            | record_kinds::SIGNATURE_REPLY_BINDING
             | record_kinds::TEMPLATE_BINDING
             | record_kinds::IDENTITY_DISMISSAL => 3,
             record_kinds::MAIL_TAG | record_kinds::SENDER_RULE | record_kinds::CONTACT_GROUP => 4,
@@ -1471,6 +1488,45 @@ fn apply_remote_winners_inner(
                         binding.target_id = mapped.clone();
                     }
                     match service.storage().apply_synced_signature_binding(&binding) {
+                        Ok(()) => report.applied_records += 1,
+                        Err(e) if e.code == ErrorCode::NotFound => {
+                            service
+                                .storage()
+                                .upsert_e2ee_pending(key, &env.kind, &env.hlc, env)?;
+                            applied_ok = false;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            record_kinds::SIGNATURE_REPLY_BINDING => {
+                if env.deleted {
+                    if let Some((scope, raw_target)) = env.id.split_once(':') {
+                        let target = if scope == "account" {
+                            account_id_remap
+                                .get(raw_target)
+                                .map(String::as_str)
+                                .unwrap_or(raw_target)
+                        } else {
+                            raw_target
+                        };
+                        service
+                            .storage()
+                            .delete_synced_reply_signature_binding(scope, target)?;
+                    }
+                    report.applied_records += 1;
+                } else {
+                    let mut binding: SyncedSignatureBindingPayload = serde_json::from_slice(plain)
+                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                    if binding.scope == "account"
+                        && let Some(mapped) = account_id_remap.get(&binding.target_id)
+                    {
+                        binding.target_id = mapped.clone();
+                    }
+                    match service
+                        .storage()
+                        .apply_synced_reply_signature_binding(&binding)
+                    {
                         Ok(()) => report.applied_records += 1,
                         Err(e) if e.code == ErrorCode::NotFound => {
                             service

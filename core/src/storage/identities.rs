@@ -6,7 +6,8 @@ use crate::{
     AccountTemplateMode, AppError, ErrorCode,
     drafts::types::DraftKind,
     identities::{
-        IdentitySignature, IdentityTemplateDefault, MAX_IDENTITIES_PER_ACCOUNT, SenderIdentity,
+        IdentityReplySignature, IdentitySignature, IdentityTemplateDefault,
+        MAX_IDENTITIES_PER_ACCOUNT, SenderIdentity,
     },
 };
 
@@ -20,6 +21,7 @@ pub(crate) struct IdentityRow<'a> {
     pub reply_to: Option<&'a str>,
     pub bcc: Option<&'a [String]>,
     pub signature: &'a IdentitySignature,
+    pub reply_signature: Option<&'a IdentityReplySignature>,
     pub template: Option<&'a [IdentityTemplateDefault]>,
     pub hidden: bool,
     pub now: &'a str,
@@ -30,6 +32,16 @@ fn signature(mode: Option<String>, signature_id: Option<String>) -> IdentitySign
         (Some("none"), _) => IdentitySignature::None,
         (Some("specific"), Some(signature_id)) => IdentitySignature::Specific { signature_id },
         _ => IdentitySignature::FollowAccount,
+    }
+}
+
+fn reply_signature(mode: Option<String>, signature_id: Option<String>) -> IdentityReplySignature {
+    match (mode.as_deref(), signature_id) {
+        (Some("followAccount"), _) => IdentityReplySignature::FollowAccount,
+        (Some("sameAsNew"), _) => IdentityReplySignature::SameAsNew,
+        (Some("none"), _) => IdentityReplySignature::None,
+        (Some("specific"), Some(signature_id)) => IdentityReplySignature::Specific { signature_id },
+        _ => IdentityReplySignature::Auto,
     }
 }
 
@@ -85,6 +97,7 @@ impl Storage {
                 bcc: decode(&row.get::<_, String>(5)?)?,
                 is_wildcard: false,
                 signature: IdentitySignature::FollowAccount,
+                reply_signature: IdentityReplySignature::Auto,
                 template: Vec::new(),
                 hidden: false,
                 is_primary: true,
@@ -93,9 +106,11 @@ impl Storage {
         }
         let mut aliases = self.db.prepare(
             "SELECT s.id, s.account_id, s.address, s.sender_name, s.reply_to, s.hidden,
-                    s.is_default, g.mode, g.signature_id, s.bcc, s.is_wildcard, s.sent_folder
+                    s.is_default, g.mode, g.signature_id, s.bcc, s.is_wildcard, s.sent_folder,
+                    rg.mode, rg.signature_id
              FROM sender_identities s
              LEFT JOIN identity_signatures g ON g.identity_id = s.id
+             LEFT JOIN identity_reply_signatures rg ON rg.identity_id = s.id
              WHERE ?1 IS NULL OR s.account_id IN (SELECT value FROM json_each(?1))
              ORDER BY s.created_at, s.rowid",
         )?;
@@ -116,6 +131,7 @@ impl Storage {
                 hidden: row.get(5)?,
                 is_default: row.get(6)?,
                 signature: signature(row.get(7)?, row.get(8)?),
+                reply_signature: reply_signature(row.get(12)?, row.get(13)?),
                 template: Vec::new(),
                 is_primary: false,
             });
@@ -324,6 +340,57 @@ impl Storage {
                      SET mode = 'specific', signature_id = excluded.signature_id",
                     params![row.id, signature_id],
                 )?;
+            }
+        }
+        if let Some(reply_sig) = row.reply_signature {
+            match reply_sig {
+                IdentityReplySignature::Auto => {
+                    tx.execute(
+                        "DELETE FROM identity_reply_signatures WHERE identity_id = ?1",
+                        [row.id],
+                    )?;
+                }
+                IdentityReplySignature::FollowAccount => {
+                    tx.execute(
+                        "INSERT INTO identity_reply_signatures (identity_id, mode, signature_id)
+                         VALUES (?1, 'followAccount', NULL)
+                         ON CONFLICT(identity_id) DO UPDATE SET mode = 'followAccount', signature_id = NULL",
+                        [row.id],
+                    )?;
+                }
+                IdentityReplySignature::SameAsNew => {
+                    tx.execute(
+                        "INSERT INTO identity_reply_signatures (identity_id, mode, signature_id)
+                         VALUES (?1, 'sameAsNew', NULL)
+                         ON CONFLICT(identity_id) DO UPDATE SET mode = 'sameAsNew', signature_id = NULL",
+                        [row.id],
+                    )?;
+                }
+                IdentityReplySignature::None => {
+                    tx.execute(
+                        "INSERT INTO identity_reply_signatures (identity_id, mode, signature_id)
+                         VALUES (?1, 'none', NULL)
+                         ON CONFLICT(identity_id) DO UPDATE SET mode = 'none', signature_id = NULL",
+                        [row.id],
+                    )?;
+                }
+                IdentityReplySignature::Specific { signature_id } => {
+                    let exists: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM signatures WHERE id = ?1)",
+                        [signature_id],
+                        |r| r.get(0),
+                    )?;
+                    if !exists {
+                        return Err(AppError::new(ErrorCode::NotFound));
+                    }
+                    tx.execute(
+                        "INSERT INTO identity_reply_signatures (identity_id, mode, signature_id)
+                         VALUES (?1, 'specific', ?2)
+                         ON CONFLICT(identity_id) DO UPDATE
+                         SET mode = 'specific', signature_id = excluded.signature_id",
+                        params![row.id, signature_id],
+                    )?;
+                }
             }
         }
         if let Some(list) = row.template {

@@ -30,7 +30,7 @@
 ## 3. 数据（迁移 v46、v48）
 
 - `sender_identities`：`id`、`account_id`（账号删除时级联删除）、`address`、`sender_name`（可空，空时用账号的发件人名称）、`reply_to`（可空，单个地址）、`hidden`、`is_default`、`created_at`、`updated_at`。同一账号内地址不分大小写唯一；每个账号最多一行 `is_default = 1`。
-- `identity_signatures`：只存覆盖，结构同 `account_signatures`（`mode` 为 `none` / `specific`）；没有行表示跟随账号的签名设置，签名被删除时该行级联删除。
+- `identity_signatures` / `identity_reply_signatures`：只存覆盖，分别对应新邮件签名（`mode` 为 `none` / `specific`，无行表示跟随账号）与回复 / 转发签名（`mode` 为 `followAccount` / `sameAsNew` / `none` / `specific`，无行表示 `auto`：该别名覆写了新邮件签名时沿用其新邮件签名，否则跟随账号回复默认）；签名被删除时仅对应行级联删除。
 - `identity_templates`：每个别名的默认模板覆盖，按草稿类型各一行（`mode` 为 `none` / `specific`）；没有行表示跟随账号的模板设置，模板被删除时该行级联删除（见[发信模板](sending.md#1710-发信模板)）。
 - 主地址不存行，始终是 `accounts.email_address`，名称、签名、默认模板都沿用账号设置。主地址的回复地址和自动密送分别保存在 `accounts.reply_to` 与 `accounts.bcc`；没有别名被设为默认时它就是默认。别名地址不能与主地址相同。
 - `drafts.sender_address`：草稿选用的发件地址，`NULL` 表示主地址（跟随账号地址变化）。

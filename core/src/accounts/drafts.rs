@@ -207,6 +207,7 @@ impl AccountService {
         let sig_images = match self.prepare_signature_for_draft(
             &account_id,
             sender.as_deref(),
+            DraftKind::New,
             request.signature.as_ref(),
         )? {
             Some((block, images)) if !block.is_empty() => {
@@ -523,6 +524,7 @@ impl AccountService {
         let sig_images = match self.prepare_signature_for_draft(
             &detail.summary.account_id,
             sender.as_deref(),
+            request.kind,
             request.signature.as_ref().or(no_signature),
         )? {
             Some((block, images)) if !block.is_empty() => {

@@ -136,6 +136,8 @@ describe('the template follows an untouched draft', () => {
     client.listSignatures.mockResolvedValue({
       signatures: [{ id: 'sig-work', name: '工作', bodyHtml: '<p>工作签名</p>', bodyText: '工作签名', editorMode: 'visual', images: [], isDefault: true, createdAt: 't', updatedAt: 't' }],
       accountDefaults: [{ accountId: home.id, selection: { mode: 'none' } }],
+      replyDefault: { mode: 'followNew' },
+      accountReplyDefaults: [],
     })
     const order: string[] = []
     let finish: (() => void) | undefined
@@ -160,7 +162,7 @@ describe('the template follows an untouched draft', () => {
   it('uses the address its own template when the sender changes', async () => {
     const primary: SenderIdentity = {
       id: null, accountId: work.id, address: work.emailAddress, senderName: work.senderName ?? null, replyTo: null,
-      signature: { mode: 'followAccount' }, smtp: null, sentFolder: null, template: [], bcc: [], isWildcard: false, hidden: false, isPrimary: true, isDefault: true,
+      signature: { mode: 'followAccount' }, replySignature: { mode: 'auto' }, smtp: null, sentFolder: null, template: [], bcc: [], isWildcard: false, hidden: false, isPrimary: true, isDefault: true,
     }
     const sales: SenderIdentity = {
       ...primary, id: 'id-sales', address: 'sales@example.com', isPrimary: false, isDefault: false,

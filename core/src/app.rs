@@ -1003,6 +1003,11 @@ impl MailxCore {
             request.signature,
             Some(crate::identities::IdentitySignature::FollowAccount)
         );
+        let reply_sig_touched = request.reply_signature.is_some();
+        let reply_sig_is_auto = matches!(
+            request.reply_signature,
+            Some(crate::identities::IdentityReplySignature::Auto)
+        );
         let tmpl_touched = request.template.is_some();
         let identities = self.accounts()?.identity_save(request)?;
         self.outbox.wake(&account_id);
@@ -1028,6 +1033,13 @@ impl MailxCore {
                     crate::e2ee_sync::model::record_kinds::SIGNATURE_BINDING,
                     &format!("identity:{real_id}"),
                     sig_is_follow,
+                );
+            }
+            if reply_sig_touched {
+                self.notify_e2ee_dirty(
+                    crate::e2ee_sync::model::record_kinds::SIGNATURE_REPLY_BINDING,
+                    &format!("identity:{real_id}"),
+                    reply_sig_is_auto,
                 );
             }
             if tmpl_touched {
@@ -2428,6 +2440,7 @@ impl MailxCore {
         &self,
         request: crate::SetDefaultSignatureRequest,
     ) -> Result<crate::SignaturesState, AppError> {
+        let reply_selection = request.reply_selection.clone();
         let (before_defaults, state) = {
             let mut accounts = self.accounts()?;
             let before: std::collections::HashSet<String> = accounts
@@ -2440,13 +2453,24 @@ impl MailxCore {
             let state = accounts.set_default_signature(request)?;
             (before, state)
         };
-        for sig in &state.signatures {
-            if sig.is_default != before_defaults.contains(&sig.id) {
-                self.notify_e2ee_dirty(
-                    crate::e2ee_sync::model::record_kinds::SIGNATURE,
-                    &sig.id,
-                    false,
-                );
+        if let Some(reply) = reply_selection {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::SIGNATURE_REPLY_BINDING,
+                "global:default",
+                matches!(
+                    reply,
+                    crate::drafts::signatures::GlobalReplySignatureMode::FollowNew
+                ),
+            );
+        } else {
+            for sig in &state.signatures {
+                if sig.is_default != before_defaults.contains(&sig.id) {
+                    self.notify_e2ee_dirty(
+                        crate::e2ee_sync::model::record_kinds::SIGNATURE,
+                        &sig.id,
+                        false,
+                    );
+                }
             }
         }
         Ok(state)
@@ -2457,16 +2481,29 @@ impl MailxCore {
         request: crate::SetAccountSignatureRequest,
     ) -> Result<crate::SignaturesState, AppError> {
         let acct = request.account_id.clone();
-        let deleted = matches!(
-            request.selection,
-            crate::drafts::signatures::AccountSignatureMode::FollowDefault
-        );
+        let selection = request.selection.clone();
+        let reply_selection = request.reply_selection.clone();
         let state = self.accounts()?.set_account_default_signature(request)?;
-        self.notify_e2ee_dirty(
-            crate::e2ee_sync::model::record_kinds::SIGNATURE_BINDING,
-            &format!("account:{acct}"),
-            deleted,
-        );
+        if let Some(sel) = selection {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::SIGNATURE_BINDING,
+                &format!("account:{acct}"),
+                matches!(
+                    sel,
+                    crate::drafts::signatures::AccountSignatureMode::FollowDefault
+                ),
+            );
+        }
+        if let Some(reply_sel) = reply_selection {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::SIGNATURE_REPLY_BINDING,
+                &format!("account:{acct}"),
+                matches!(
+                    reply_sel,
+                    crate::drafts::signatures::AccountReplySignatureMode::Auto
+                ),
+            );
+        }
         Ok(state)
     }
 

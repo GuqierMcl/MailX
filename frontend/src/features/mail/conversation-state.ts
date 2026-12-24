@@ -6,9 +6,9 @@ export type ThreadMode = 'thread' | 'single'
 export const MAX_EXPANDED_CARDS = 16
 
 /** Conversations with up to this many messages open with every card expanded by default. */
-export const DEFAULT_EXPAND_ALL_LIMIT = 10
+export const DEFAULT_EXPAND_ALL_LIMIT = 16
 
-/** Maximum unread messages expanded automatically in `unreadAndLatest` mode or very long (>10) threads. */
+/** Maximum unread messages expanded automatically in `unreadAndLatest` mode or very long (>16) threads. */
 export const DEFAULT_UNREAD_EXPAND_LIMIT = 5
 
 /** Minimum contiguous hidden collapsed rows before folding them into a single pill. */
@@ -43,7 +43,7 @@ export function initialExpandedIds(
     }
     return [anchorId]
   }
-  // Normal conversations (<= 10 messages) expand completely on open so the full
+  // Normal conversations (<= 16 messages) expand completely on open so the full
   // thread reads continuously without extra clicks.
   if (messages.length <= DEFAULT_EXPAND_ALL_LIMIT) {
     return messages.map((message) => message.id)
@@ -51,7 +51,7 @@ export function initialExpandedIds(
   const ids = new Set<string>()
   // Keep the active/entry card expanded alongside the latest 5 messages.
   ids.add(hasEntry ? entryId : messages[messages.length - 1].id)
-  // For long (>10) threads, expand latest 5 messages plus up to 5 latest unread messages.
+  // For long (>16) threads, expand latest 5 messages plus up to 5 latest unread messages.
   for (const message of messages.slice(-5)) {
     if (ids.size >= MAX_EXPANDED_CARDS) break
     ids.add(message.id)

@@ -9,7 +9,7 @@ import { SenderAddresses } from './sender-addresses'
 const account = exampleAccount({ senderName: '林薇' })
 const primary: SenderIdentity = {
   id: null, accountId: account.id, address: account.emailAddress, senderName: '林薇', replyTo: null,
-  signature: { mode: 'followAccount' }, smtp: null, sentFolder: null, template: [], bcc: [], isWildcard: false, hidden: false, isPrimary: true, isDefault: true,
+  signature: { mode: 'followAccount' }, replySignature: { mode: 'auto' }, smtp: null, sentFolder: null, template: [], bcc: [], isWildcard: false, hidden: false, isPrimary: true, isDefault: true,
 }
 const sales: SenderIdentity = {
   ...primary, id: 'alias-1', address: 'sales@example.com', senderName: null, replyTo: 'team@example.com', isPrimary: false, isDefault: false,
@@ -52,13 +52,39 @@ describe('sending addresses', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '添加别名' })).not.toBeInTheDocument())
     expect(client.saveIdentity).toHaveBeenLastCalledWith({
       accountId: account.id, id: undefined, address: 'sales@other.example', senderName: undefined, replyTo: 'team@example.com',
-      bcc: [], signature: { mode: 'followAccount' }, template: [
+      bcc: [], signature: { mode: 'followAccount' }, replySignature: { mode: 'auto' }, template: [
         { kind: 'new', selection: { mode: 'followDefault' } },
         { kind: 'reply', selection: { mode: 'followDefault' } },
         { kind: 'replyAll', selection: { mode: 'followDefault' } },
         { kind: 'forward', selection: { mode: 'followDefault' } },
       ], hidden: true,
     })
+  })
+
+  it('sets separate new-mail and reply/forward signatures for an alias', async () => {
+    const client = setup([primary])
+    client.listSignatures.mockResolvedValue({
+      signatures: [
+        { id: 'sig-full', name: '完整签名', bodyHtml: '<p>Full</p>', bodyText: 'Full', editorMode: 'visual', images: [], isDefault: true, createdAt: 't', updatedAt: 't' },
+        { id: 'sig-short', name: '简短回复', bodyHtml: '<p>Short</p>', bodyText: 'Short', editorMode: 'visual', images: [], isDefault: false, createdAt: 't', updatedAt: 't' },
+      ],
+      accountDefaults: [],
+      replyDefault: { mode: 'followNew' },
+      accountReplyDefaults: [],
+    })
+    await userEvent.click(await screen.findByRole('button', { name: '添加别名' }))
+    const dialog = await screen.findByRole('dialog', { name: '添加别名' })
+    await userEvent.type(within(dialog).getByLabelText('邮箱地址'), 'sales@example.com')
+    await userEvent.click(within(dialog).getByLabelText('新邮件签名'))
+    await userEvent.click(await screen.findByRole('option', { name: '完整签名' }))
+    await userEvent.click(within(dialog).getByLabelText('回复 / 转发签名'))
+    await userEvent.click(await screen.findByRole('option', { name: '简短回复' }))
+    await userEvent.click(within(dialog).getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(client.saveIdentity).toHaveBeenLastCalledWith(expect.objectContaining({
+      address: 'sales@example.com',
+      signature: { mode: 'specific', signatureId: 'sig-full' },
+      replySignature: { mode: 'specific', signatureId: 'sig-short' },
+    })))
   })
 
   it('sets a template for the address per kind of mail', async () => {

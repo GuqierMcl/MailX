@@ -130,18 +130,32 @@ describe('receiving settings', () => {
       appearance: { ...DEFAULT_APPEARANCE, threadOrder: 'newestFirst', threadExpand: 'unreadAndLatest' },
     }))
 
+    const collapseSwitch = screen.getByRole('switch', { name: '折叠长对话的中间邮件' })
+    expect(collapseSwitch).toBeChecked()
+    await userEvent.click(collapseSwitch)
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      appearance: { ...DEFAULT_APPEARANCE, threadOrder: 'newestFirst', threadExpand: 'unreadAndLatest', collapseLongThreads: false },
+    }))
+
+    // Turning conversation view off disables the long-thread middle-folding switch.
+    const modeGroup = screen.getByRole('radiogroup', { name: '对话视图' })
+    await userEvent.click(within(modeGroup).getByRole('radio', { name: '关闭' }))
+    await waitFor(() => expect(collapseSwitch).toHaveAttribute('aria-disabled', 'true'))
+    await userEvent.click(within(modeGroup).getByRole('radio', { name: '仅阅读区' }))
+    await waitFor(() => expect(collapseSwitch).not.toHaveAttribute('aria-disabled', 'true'))
+
     const posGroup = screen.getByRole('radiogroup', { name: '附件位置' })
     expect(within(posGroup).getByRole('radio', { name: '正文下方' })).toBeChecked()
     await userEvent.click(within(posGroup).getByRole('radio', { name: '正文上方' }))
     await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
-      appearance: { ...DEFAULT_APPEARANCE, threadOrder: 'newestFirst', threadExpand: 'unreadAndLatest', attachmentPosition: 'top' },
+      appearance: { ...DEFAULT_APPEARANCE, threadOrder: 'newestFirst', threadExpand: 'unreadAndLatest', collapseLongThreads: false, attachmentPosition: 'top' },
     }))
 
     const attachGroup = screen.getByRole('radiogroup', { name: '附件显示方式' })
     expect(within(attachGroup).getByRole('radio', { name: '完整列表' })).toBeChecked()
     await userEvent.click(within(attachGroup).getByRole('radio', { name: '紧凑' }))
     await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
-      appearance: { ...DEFAULT_APPEARANCE, threadOrder: 'newestFirst', threadExpand: 'unreadAndLatest', attachmentPosition: 'top', attachmentDisplay: 'compact' },
+      appearance: { ...DEFAULT_APPEARANCE, threadOrder: 'newestFirst', threadExpand: 'unreadAndLatest', collapseLongThreads: false, attachmentPosition: 'top', attachmentDisplay: 'compact' },
     }))
     expect(screen.getByRole('button', { name: '查看全部' })).toBeInTheDocument()
   })

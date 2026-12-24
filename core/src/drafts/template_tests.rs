@@ -303,6 +303,7 @@ async fn switching_templates_replaces_only_what_the_user_writes() {
     f.core
         .set_default_signature(crate::SetDefaultSignatureRequest {
             signature_id: Some(signature),
+            ..Default::default()
         })
         .unwrap();
     let (first, _) = save(&f, "First", "First subject", "<p>First template</p>");

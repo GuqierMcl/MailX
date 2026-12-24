@@ -1,5 +1,6 @@
 import { DEFAULT_MAIL_SETTINGS } from '@/features/mail/mail-defaults'
 import { normalizeSidebarSettings } from '@/features/mail/sidebar-layout'
+import { resolveEffectiveSignatureId } from '@/features/settings/signature-defaults'
 import { createMockOpenPgp } from './mock-openpgp'
 import { matchNameRange } from './pinyin-match'
 import type {
@@ -21,8 +22,11 @@ import type {
   InlineImage,
   DraftChanged,
   DraftSummary,
+  AccountReplySignatureMode,
   AccountSignatureMode,
   DraftSignatureSelection,
+  GlobalReplySignatureMode,
+  IdentityReplySignature,
   IdentitySignature,
   IdentitySuggestion,
   IdentitySmtpTarget,
@@ -382,7 +386,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   const currentIdentities = (): SenderIdentity[] => accounts.flatMap((account) => [
     {
       id: null, accountId: account.id, address: account.emailAddress, senderName: account.senderName, replyTo: null,
-      signature: { mode: 'followAccount' } as IdentitySignature, smtp: null, sentFolder: null, template: [], bcc: [], isWildcard: false, hidden: false, isPrimary: true,
+      signature: { mode: 'followAccount' } as IdentitySignature, replySignature: { mode: 'auto' } as IdentityReplySignature, smtp: null, sentFolder: null, template: [], bcc: [], isWildcard: false, hidden: false, isPrimary: true,
       isDefault: !aliases.some((alias) => alias.accountId === account.id && alias.isDefault),
       ...clone(primarySettings.get(account.id) ?? {}),
     },
@@ -481,27 +485,30 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   }
   const signatures = new Map<string, Signature>()
   const accountSignatures = new Map<string, AccountSignatureMode>()
+  let globalReplySignature: GlobalReplySignatureMode = { mode: 'followNew' }
+  const accountReplySignatures = new Map<string, AccountReplySignatureMode>()
   const signatureImageBytes = new Map<string, Uint8Array>()
   const signatureListeners = new Set<(state: SignaturesState) => void>()
   const currentSignaturesState = (): SignaturesState => ({
     signatures: [...signatures.values()].map(clone),
     accountDefaults: [...accountSignatures.entries()].map(([accountId, selection]) => ({ accountId, selection: clone(selection) })),
+    replyDefault: clone(globalReplySignature),
+    accountReplyDefaults: [...accountReplySignatures.entries()].map(([accountId, selection]) => ({ accountId, selection: clone(selection) })),
   })
   const emitSignatures = () => {
     const snap = currentSignaturesState()
     signatureListeners.forEach((listener) => listener(clone(snap)))
   }
-  function startingSignature(accountId: string, address: string | null, requested?: DraftSignatureSelection) {
-    const selected = requested && requested.mode !== 'default' ? requested
-      : resolveSenderIdentity(currentIdentities(), accountId, address)?.signature
-    const choice = !selected || selected.mode === 'followAccount' ? accountSignatures.get(accountId) : selected
-    if (choice?.mode === 'none') return null
-    if (choice?.mode === 'specific') {
-      const signature = signatures.get(choice.signatureId)
+  function startingSignature(accountId: string, address: string | null, kind: DraftKind, requested?: DraftSignatureSelection) {
+    if (requested && requested.mode !== 'default') {
+      if (requested.mode === 'none') return null
+      const signature = signatures.get(requested.signatureId)
       if (!signature) throw notFound()
       return signature
     }
-    return [...signatures.values()].find((sig) => sig.isDefault) ?? null
+    const alias = resolveSenderIdentity(currentIdentities(), accountId, address)
+    const sigId = resolveEffectiveSignatureId(currentSignaturesState(), accountId, kind, alias)
+    return sigId ? signatures.get(sigId) ?? null : null
   }
   const replaceSignatureBlock = (bodyHtml: string, sig: Signature | null): string => {
     // DOM, not a regex: a source signature may contain nested divs and tables, which a lazy
@@ -4176,7 +4183,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const values = variableValues(accountId, senderAddress, merged.to, null)
       const unsigned = template ? mockDraftBody(`${mockFillVariables(template.bodyHtml, values)}${hasBody ? given.bodyHtml : ''}`) : given
       const subject = request.subject.trim() || !template ? request.subject : mockFillSubject(template.subject, values)
-      const signature = startingSignature(accountId, senderAddress, request.signature)
+      const signature = startingSignature(accountId, senderAddress, 'new', request.signature)
       const body = signature ? mockDraftBody(replaceSignatureBlock(unsigned.bodyHtml, signature)) : unsigned
       const draft = newDraft({
         accountId, senderAddress, kind: 'new', origin: 'user', sourceEmailId: null,
@@ -4222,7 +4229,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         : startingTemplate(email.summary.accountId, senderAddress, request.kind, request.template, false)
       const signature = editAsNew && request.signature === undefined
         ? null
-        : startingSignature(email.summary.accountId, senderAddress, request.signature)
+        : startingSignature(email.summary.accountId, senderAddress, request.kind, request.signature)
       const excluded = own.filter((identity) => !identity.isWildcard).map((identity) => identity.address)
       if (senderAddress) excluded.push(senderAddress)
       const seen = new Set<string>()
@@ -4363,7 +4370,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const fields = {
         address, senderName, replyTo, bcc: request.bcc == null ? existing?.bcc ?? [] : cleanBcc(request.bcc), isWildcard: address.startsWith('*@'),
         sentFolder: sentFolder(request.accountId, request.sentFolder, existing?.sentFolder ?? null),
-        signature: request.signature ?? { mode: 'followAccount' as const }, hidden: request.hidden ?? false,
+        signature: request.signature ?? { mode: 'followAccount' as const },
+        replySignature: request.replySignature ?? existing?.replySignature ?? { mode: 'auto' as const },
+        hidden: request.hidden ?? false,
         template: request.template ?? existing?.template ?? [],
       }
       if (existing) {
@@ -4483,32 +4492,57 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     },
     async deleteSignature(id) {
       if (!signatures.delete(id)) throw notFound()
+      if (globalReplySignature.mode === 'specific' && globalReplySignature.signatureId === id) {
+        globalReplySignature = { mode: 'followNew' }
+      }
       for (const [accId, mode] of accountSignatures.entries()) {
         if (mode.mode === 'specific' && mode.signatureId === id) accountSignatures.delete(accId)
       }
+      for (const [accId, mode] of accountReplySignatures.entries()) {
+        if (mode.mode === 'specific' && mode.signatureId === id) accountReplySignatures.delete(accId)
+      }
       for (const alias of aliases) {
         if (alias.signature.mode === 'specific' && alias.signature.signatureId === id) alias.signature = { mode: 'followAccount' }
+        if (alias.replySignature.mode === 'specific' && alias.replySignature.signatureId === id) alias.replySignature = { mode: 'auto' }
       }
       emitSignatures()
       return currentSignaturesState()
     },
-    async setDefaultSignature({ signatureId }) {
-      if (signatureId && !signatures.has(signatureId)) throw notFound()
-      for (const sig of signatures.values()) {
-        sig.isDefault = sig.id === signatureId
-      }
-      emitSignatures()
-      return currentSignaturesState()
-    },
-    async setAccountDefaultSignature({ accountId, selection }) {
-      if (!accounts.some((a) => a.id === accountId)) throw notFound()
-      if (selection.mode === 'followDefault') {
-        accountSignatures.delete(accountId)
-      } else if (selection.mode === 'none') {
-        accountSignatures.set(accountId, { mode: 'none' })
+    async setDefaultSignature({ signatureId, replySelection }) {
+      if (replySelection) {
+        if (replySelection.mode === 'specific' && !signatures.has(replySelection.signatureId)) throw notFound()
+        globalReplySignature = clone(replySelection)
       } else {
-        if (!signatures.has(selection.signatureId)) throw notFound()
-        accountSignatures.set(accountId, { mode: 'specific', signatureId: selection.signatureId })
+        const nextId = signatureId ?? null
+        if (nextId && !signatures.has(nextId)) throw notFound()
+        for (const sig of signatures.values()) {
+          sig.isDefault = sig.id === nextId
+        }
+      }
+      emitSignatures()
+      return currentSignaturesState()
+    },
+    async setAccountDefaultSignature({ accountId, selection, replySelection }) {
+      if (!accounts.some((a) => a.id === accountId)) throw notFound()
+      if (selection) {
+        if (selection.mode === 'followDefault') {
+          accountSignatures.delete(accountId)
+        } else if (selection.mode === 'none') {
+          accountSignatures.set(accountId, { mode: 'none' })
+        } else {
+          if (!signatures.has(selection.signatureId)) throw notFound()
+          accountSignatures.set(accountId, { mode: 'specific', signatureId: selection.signatureId })
+        }
+      }
+      if (replySelection) {
+        if (replySelection.mode === 'auto') {
+          accountReplySignatures.delete(accountId)
+        } else if (replySelection.mode === 'specific') {
+          if (!signatures.has(replySelection.signatureId)) throw notFound()
+          accountReplySignatures.set(accountId, { mode: 'specific', signatureId: replySelection.signatureId })
+        } else {
+          accountReplySignatures.set(accountId, clone(replySelection))
+        }
       }
       emitSignatures()
       return currentSignaturesState()

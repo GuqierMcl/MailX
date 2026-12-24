@@ -356,6 +356,16 @@ frontend/src/features/startup/
 
 `0085_category_backfill.sql` 新建单行 `STRICT` 状态表 `category_backfill_state(id, version, done, cursor)` 并写入初始行，不改动 `messages`，也不做阻塞启动的回填。收件分类规则新增「批量发送子域」判定（只匹配注册域之前的标签，如 `message.example.com`、`notify.example.com`、`news.example.com`；`.com.cn` / `.co.uk` 等多段后缀按启发式取 eTLD+1）后，`StartupReady` 后的后台任务用 `messages` 已保存的发件地址与 `in_reply_to`（去空白后非空视为回信，保持与实时入库一致的回信保护语义）按当前发件人规则（本地部分与批量发送子域）分批重算，经 `cursor` 断点续跑、完成后把 `done` 置 1；已提交批次实际改写行数大于 0 时，在完成、间隔达到节流窗口或后续批次异常退出前发射 `MailStateChanged`（`source = user`、`kind = senderRule`）让列表、汇总行与角标刷新。重算只在行仍为 `personal` 且新规则判定为 `notifications` / `newsletters` 时升级，从不降级既有分类，也不覆盖用户手动分类与邮件规则，也不重算主题与信头特征（它们到达时已判定，且 `List-Id`、`Precedence`、`Auto-Submitted` 等从未持久化）。`version` 列与 `storage::category_backfill::VERSION` 对应：以后调整子域词表只需在 Rust 中递增该常量，启动时的 `ensure_category_backfill_version` 会把状态重置为 `done = 0`、`cursor = ''`，无需新增 SQL 迁移，也不扫描 `messages`。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 回复 / 转发独立默认签名
+
+`0086_signature_reply_defaults.sql` 做纯 $O(1)$ DDL 结构变更（不改动 `messages` 或既有签名表），新建三张 `STRICT` 表及对应 `signature_id` 索引：
+
+- `signature_reply_default(id, mode, signature_id)`：单行表（`id = 1`），记录全局回复 / 转发默认签名覆盖（`none` / `specific`，缺行表示 `followNew` 跟随全局新邮件默认）。
+- `account_reply_signatures(account_id, mode, signature_id)`：按账号记录回复 / 转发默认签名覆盖（`followGlobal` / `sameAsNew` / `none` / `specific`，缺行表示 `auto`：该账号覆写了新邮件签名时沿用其新邮件签名，否则跟随全局回复默认）。
+- `identity_reply_signatures(identity_id, mode, signature_id)`：按发件别名记录回复 / 转发默认签名覆盖（`followAccount` / `sameAsNew` / `none` / `specific`，缺行表示 `auto`：该别名覆写了新邮件签名时沿用其新邮件签名，否则跟随账号回复默认）。
+
+三张表均通过独立外键 `ON DELETE CASCADE` 引用 `signatures(id)`（以及账号 / 别名主键），删除某份仅用于回复的签名时只级联清理回复默认行，不影响账号或别名的新邮件签名绑定。端到端加密同步以独立记录类型 `signature_reply_binding`（`compose_assets` 分类）同步，旧版本客户端安全跳过未知记录类型。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

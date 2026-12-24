@@ -1342,7 +1342,11 @@ threadOrder: ThreadOrder,
 /**
  * Which messages open expanded by default when entering a conversation.
  */
-threadExpand: ThreadExpand, groupByDate: boolean, weekStartsOn: WeekStartsOn,
+threadExpand: ThreadExpand,
+/**
+ * Collapse long runs of middle collapsed messages in long conversations.
+ */
+collapseLongThreads: boolean, groupByDate: boolean, weekStartsOn: WeekStartsOn,
 /**
  * Interactive motion level for the sidebar and folded icon rail.
  */
@@ -2209,11 +2213,25 @@ isDefault: boolean, createdAt: string, updatedAt: string, };
 
 export type SignatureEditorMode = "visual" | "source";
 
+export type GlobalReplySignatureMode = { "mode": "followNew" } | { "mode": "none" } | { "mode": "specific", signatureId: string, };
+
 export type AccountSignatureMode = { "mode": "followDefault" } | { "mode": "none" } | { "mode": "specific", signatureId: string, };
+
+export type AccountReplySignatureMode = { "mode": "auto" } | { "mode": "followGlobal" } | { "mode": "sameAsNew" } | { "mode": "none" } | { "mode": "specific", signatureId: string, };
 
 export type AccountSignatureDefault = { accountId: string, selection: AccountSignatureMode, };
 
-export type SignaturesState = { signatures: Array<Signature>, accountDefaults: Array<AccountSignatureDefault>, };
+export type AccountReplySignatureDefault = { accountId: string, selection: AccountReplySignatureMode, };
+
+export type SignaturesState = { signatures: Array<Signature>, accountDefaults: Array<AccountSignatureDefault>,
+/**
+ * Global reply/forward default signature (`followNew` when omitted).
+ */
+replyDefault: GlobalReplySignatureMode,
+/**
+ * Per-account reply/forward signature overrides (omitted accounts use `auto`).
+ */
+accountReplyDefaults: Array<AccountReplySignatureDefault>, };
 
 export type SaveSignatureRequest = { id: string | null, name: string, bodyHtml: string,
 /**
@@ -2222,9 +2240,9 @@ export type SaveSignatureRequest = { id: string | null, name: string, bodyHtml: 
  */
 editorMode?: SignatureEditorMode, stagedImages: Array<StagedSignatureImage>, };
 
-export type SetDefaultSignatureRequest = { signatureId: string | null, };
+export type SetDefaultSignatureRequest = { signatureId: string | null, replySelection?: GlobalReplySignatureMode, };
 
-export type SetAccountSignatureRequest = { accountId: string, selection: AccountSignatureMode, };
+export type SetAccountSignatureRequest = { accountId: string, selection?: AccountSignatureMode, replySelection?: AccountReplySignatureMode, };
 
 export type ApplyDraftSignatureRequest = { draftId: string, expectedRevision: number,
 /**
@@ -2235,6 +2253,8 @@ signatureId: string | null, };
 export type DraftSignatureSelection = { "mode": "default" } | { "mode": "none" } | { "mode": "specific", signatureId: string, };
 
 export type IdentitySignature = { "mode": "followAccount" } | { "mode": "none" } | { "mode": "specific", signatureId: string, };
+
+export type IdentityReplySignature = { "mode": "auto" } | { "mode": "followAccount" } | { "mode": "sameAsNew" } | { "mode": "none" } | { "mode": "specific", signatureId: string, };
 
 export type IdentityTemplateDefault = { kind: DraftKind, selection: AccountTemplateMode, };
 
@@ -2256,6 +2276,10 @@ replyTo: string | null, bcc: Array<string>, isWildcard: boolean,
  * Always `followAccount` on the primary address.
  */
 signature: IdentitySignature,
+/**
+ * Reply/forward signature override; always `auto` on the primary address.
+ */
+replySignature: IdentityReplySignature,
 /**
  * Per-kind template overrides; empty on the primary address, which
  * follows the account.
@@ -2293,6 +2317,10 @@ export type IdentitySmtpTarget = { accountId: string, identityId: string, };
 export type IdentitySuggestion = { accountId: string, address: string, count: number, lastSentAt: string, };
 
 export type SaveIdentityRequest = { accountId: string, sentFolder?: string | null, id?: string, address: string, senderName?: string, replyTo?: string, bcc?: Array<string>, signature?: IdentitySignature,
+/**
+ * Omit to keep the stored reply/forward signature override.
+ */
+replySignature?: IdentityReplySignature,
 /**
  * Omit to keep the overrides, or use an empty list to follow the account.
  */

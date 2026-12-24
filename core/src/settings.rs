@@ -384,6 +384,8 @@ pub struct AppearanceSettings {
     pub thread_order: ThreadOrder,
     /// Which messages open expanded by default when entering a conversation.
     pub thread_expand: ThreadExpand,
+    /// Collapse long runs of middle collapsed messages in long conversations.
+    pub collapse_long_threads: bool,
     pub group_by_date: bool,
     pub week_starts_on: WeekStartsOn,
     /// Interactive motion level for the sidebar and folded icon rail.
@@ -411,6 +413,7 @@ impl Default for AppearanceSettings {
             conversation_mode: ConversationMode::default(),
             thread_order: ThreadOrder::default(),
             thread_expand: ThreadExpand::default(),
+            collapse_long_threads: true,
             group_by_date: true,
             week_starts_on: WeekStartsOn::default(),
             sidebar_motion: SidebarMotion::default(),
@@ -3161,6 +3164,12 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                 .is_some_and(|value| !value.is_boolean())
             {
                 appearance.remove("listDividers");
+            }
+            if appearance
+                .get("collapseLongThreads")
+                .is_some_and(|value| !value.is_boolean())
+            {
+                appearance.remove("collapseLongThreads");
             }
             if appearance
                 .get("groupByDate")

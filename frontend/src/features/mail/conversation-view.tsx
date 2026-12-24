@@ -135,6 +135,8 @@ export type ConversationViewProps = {
   threadOrder: ThreadOrder
   /** Which messages expand automatically on initial open. */
   threadExpand?: ThreadExpand
+  /** Whether consecutive collapsed middle rows fold into a single pill in long threads. */
+  collapseLongThreads?: boolean
   onThreadOrderChange?: (order: ThreadOrder) => void
   hidden?: boolean
   /** Suppresses the internal toolbar when a persistent parent shell renders `ReaderToolbar`. */
@@ -203,6 +205,7 @@ export function ConversationView({
   attachmentPosition = 'bottom',
   threadOrder,
   threadExpand = 'all',
+  collapseLongThreads = true,
   onThreadOrderChange,
   hidden = false,
   hideToolbar = false,
@@ -481,8 +484,8 @@ export function ConversationView({
   }, [displayed, threadOrder])
 
   const items = useMemo(
-    () => buildVisibleItems(displayed, expandedIds, showAllMiddle),
-    [displayed, expandedIds, showAllMiddle],
+    () => buildVisibleItems(displayed, expandedIds, showAllMiddle || !collapseLongThreads),
+    [displayed, expandedIds, showAllMiddle, collapseLongThreads],
   )
 
   // Request previews for visible collapsed messages whose preview is not yet cached.

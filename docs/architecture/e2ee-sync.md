@@ -57,7 +57,7 @@ Layer 1 所有核心表均已使用稳定 `TEXT` UUID 或自然键（`address`�
 | --- | --- | --- | --- |
 | **账号配置**（`accounts`） | 开启 | `account`（`accounts` + `mail_connections` / `ews_connections` / `pop3_connections` + `auth_profiles` 元数据 + `network_routes`）、`sender_identity`（`sender_identities` + `identity_smtp` 元数据）、`identity_suggestion_dismissal` | 仅含脱敏元数据与端点配置，不含任何密码或 Token；OAuth 账号同步到新设备后标为“需重新登录” |
 | **凭据与 API 密钥**（`secrets`） | **关闭**（需用户显式开启） | `secret_account`（密码/授权码、账号自定义代理密码）、`secret_identity_smtp`（别名独立 SMTP 密码）、`secret_ai`（AI 服务商 API Key）、`secret_translation`（翻译服务 API Key 与翻译代理密码） | **独立于业务记录存储**；不含 OAuth `refresh_token`；关闭该开关的设备既不读取也不写入/删除远端 `secret_*` 记录 |
-| **签名与模板**（`composeAssets`） | 开启 | `signature`（`signatures` + `signature_images` 元数据）、`signature_binding`（`account_signatures`、`identity_signatures`）、`template`（`templates` + `template_files` 元数据）、`template_binding`（`template_defaults`、`account_templates`、`identity_templates`） | 内嵌图片与模板附件按内容哈希引用（WebDAV/S3 走独立加密 Blob；Gist/Gitee 受体积上限约束） |
+| **签名与模板**（`composeAssets`） | 开启 | `signature`（`signatures` + `signature_images` 元数据）、`signature_binding`（`account_signatures`、`identity_signatures`）、`signature_reply_binding`（`signature_reply_default`、`account_reply_signatures`、`identity_reply_signatures`）、`template`（`templates` + `template_files` 元数据）、`template_binding`（`template_defaults`、`account_templates`、`identity_templates`） | 内嵌图片与模板附件按内容哈希引用（WebDAV/S3 走独立加密 Blob；Gist/Gitee 受体积上限约束） |
 | **标签与发件人规则**（`organize`） | 开启 | `mail_tag`（`mail_tags` 定义）、`sender_rule`（`sender_rules` 优先/屏蔽规则） | 仅同步标签定义与发件人规则，本期不同步 `message_tags` 绑定 |
 | **应用偏好**（`preferences`） | 开启 | 拆分为独立偏好组记录：`pref_general`、`pref_appearance`、`pref_mail`、`pref_security`、`pref_compose`、`pref_profiles`、`pref_translation`、`pref_assistant`、`pref_now`、`pref_ai` | 仅同步跨设备有意义的字段，剔除本机布局、MCP、自启、代理本机特化与“首次发送数据同意”以外的机器绑定项 |
 
@@ -215,7 +215,7 @@ RPC 层面新增 `e2ee_sync_recovery_key`（查看）与 `e2ee_sync_reset_passph
 单轮同步执行严格的 **Pull → Merge → Apply → Push** 流程：
 
 1. **拓扑顺序应用**：解密并合并后，所有数据库变更在**同一个 SQLite 短事务**内按依赖顺序写入，避免外键违约：
-   `accounts / connections / auth_profiles / routes` → `sender_identities / identity_smtp` → `signatures` / `templates` → `account_signatures` / `identity_signatures` / `template_defaults` / `account_templates` / `identity_templates` → `mail_tags` → `sender_rules` → `settings.json` 偏好组。
+   `accounts / connections / auth_profiles / routes` → `sender_identities / identity_smtp` → `signatures` / `templates` → `account_signatures` / `identity_signatures` / `signature_reply_default` / `account_reply_signatures` / `identity_reply_signatures` / `template_defaults` / `account_templates` / `identity_templates` → `mail_tags` → `sender_rules` → `settings.json` 偏好组。
    若因分类开关差异（例如关闭了“账号配置”但开启了“签名与模板”）导致某条绑定记录引用的父实体在本机不存在，该绑定记录保留在 `sync_pending_records` 中且不影响其他记录应用。
 2. **首次接入双已有设备去重**：
    - 当远端已有 Vault 且本机也已有本地数据时，首次连接前先下载并解密远端元数据做**预检（Dry-Run Preview）**，向用户展示摘要（远端账号数/签名数/规则数）并检测潜在重复账号（按规范化 `email_address + protocol + host` 匹配但 `account.id` 不同）。
