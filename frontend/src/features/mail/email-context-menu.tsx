@@ -2,7 +2,7 @@ import { Fragment, useMemo } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
   Add01Icon,
-  Archive02Icon,
+  Archive03Icon,
   Calendar03Icon,
   Cancel01Icon,
   Clock01Icon,
@@ -80,7 +80,7 @@ export function EmailContextMenuContent({ email, openedAt, finalFocus, ...callba
         )}
         {callbacks.onArchiveCategory && (
           <ContextMenuItem onClick={() => callbacks.onArchiveCategory?.(category)}>
-            <HugeiconsIcon icon={Archive02Icon} />
+            <HugeiconsIcon icon={Archive03Icon} />
             {t('mail:archiveAllInCategory')}
           </ContextMenuItem>
         )}

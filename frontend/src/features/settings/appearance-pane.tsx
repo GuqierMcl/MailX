@@ -3,7 +3,8 @@ import { t } from '@/i18n'
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Add01Icon, Forward01Icon, MailReply01Icon, MinusSignIcon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { Add01Icon, MinusSignIcon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { MailForwardIcon, ReplyIcon } from '@/features/mail/mail-action-icons'
 import { Radio } from '@base-ui/react/radio'
 import { RadioGroup } from '@base-ui/react/radio-group'
 import { cn } from 'cn'
@@ -576,19 +577,8 @@ function MailListPreview({ groupByDate, listDensity, listDividers, previewLines,
               {mailboxLabel === 'bar' && (
                 <AccountBar color={row.mailboxColor} className="pointer-events-none absolute top-1/2 left-0.5 h-[56%] w-[3px] -translate-y-1/2" />
               )}
-              <span className="relative flex h-2 w-3 shrink-0 items-center justify-center">
+              <span className="flex h-2 w-3 shrink-0 items-center justify-center">
                 {row.unread && <span className="size-1.5 rounded-full bg-blue-500 dark:bg-blue-400" />}
-                {(row.replied || row.forwarded) && (
-                  <HugeiconsIcon
-                    icon={row.replied ? MailReply01Icon : Forward01Icon}
-                    className={cn(
-                      'absolute top-[calc(100%+3px)] left-1/2 size-2.5 -translate-x-1/2',
-                      row.replied
-                        ? 'text-violet-600/75 dark:text-violet-400/75'
-                        : 'text-orange-600/75 dark:text-orange-400/75',
-                    )}
-                  />
-                )}
               </span>
               <span className={cn('relative flex shrink-0 items-center justify-center rounded-full font-medium text-white', density.avatar)} style={{ backgroundColor: row.avatarBg }}>
                 {row.initial}
@@ -609,7 +599,20 @@ function MailListPreview({ groupByDate, listDensity, listDividers, previewLines,
                   )}
                   <span className="ml-auto shrink-0 text-[0.6875rem] text-muted-foreground tabular-nums">{row.time}</span>
                 </div>
-                <p className="truncate text-foreground/90">{row.subject}</p>
+                <div className="flex min-w-0 items-center gap-1 text-foreground/90">
+                  {(row.replied || row.forwarded) && (
+                    <HugeiconsIcon
+                      icon={row.replied ? ReplyIcon : MailForwardIcon}
+                      className={cn(
+                        'size-3 shrink-0',
+                        row.replied
+                          ? 'text-violet-600/75 dark:text-violet-400/75'
+                          : 'text-orange-600/75 dark:text-orange-400/75',
+                      )}
+                    />
+                  )}
+                  <p className="min-w-0 truncate">{row.subject}</p>
+                </div>
                 {previewLines !== 'none' && (
                   <p className={cn('text-[0.6875rem] leading-snug text-muted-foreground', PREVIEW_LINE_CLAMP[previewLines])}>
                     {row.snippet}

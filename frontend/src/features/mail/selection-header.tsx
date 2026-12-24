@@ -2,13 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
-  Archive02Icon,
-  ArchiveRestoreIcon,
+  Archive03Icon,
   Calendar03Icon,
   Cancel01Icon,
   Clock01Icon,
   Delete02Icon,
-  Folder01Icon,
+  FolderDownloadIcon,
   FolderExportIcon,
   InboxIcon,
   Mail01Icon,
@@ -18,6 +17,7 @@ import {
   StarOffIcon,
   Tag01Icon,
   Tag02Icon,
+  Unarchive03Icon,
   UnavailableIcon,
 } from '@hugeicons/core-free-icons'
 import type { MailTag, SelectedEmail, WeekStartsOn } from '@/generated/accounts'
@@ -188,7 +188,7 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
             disabled={none || archiveBlocked}
             onClick={actions.onArchive}
           >
-            <HugeiconsIcon icon={archiving ? Archive02Icon : ArchiveRestoreIcon} />
+            <HugeiconsIcon icon={archiving ? Archive03Icon : Unarchive03Icon} />
           </IconButton>
         )}
         {!foldSecondary && hasSnooze && (unsnoozing ? (
@@ -260,7 +260,7 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
             disabled={none || !actions.canSavePicked}
             onClick={actions.onSaveToLocal}
           >
-            <HugeiconsIcon icon={Folder01Icon} />
+            <HugeiconsIcon icon={FolderDownloadIcon} />
           </IconButton>
         )}
         <IconButton
@@ -313,7 +313,7 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
                   )}
                   {showArchive && foldTight && (
                     <DropdownMenuItem disabled={none || archiveBlocked} onClick={actions.onArchive}>
-                      <HugeiconsIcon icon={archiving ? Archive02Icon : ArchiveRestoreIcon} />
+                      <HugeiconsIcon icon={archiving ? Archive03Icon : Unarchive03Icon} />
                       <span>{archiveLabel}</span>
                     </DropdownMenuItem>
                   )}
@@ -337,7 +337,7 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
                   )}
                   {foldSecondary && actions.onSaveToLocal && (
                     <DropdownMenuItem disabled={none || !actions.canSavePicked} onClick={actions.onSaveToLocal}>
-                      <HugeiconsIcon icon={Folder01Icon} />
+                      <HugeiconsIcon icon={FolderDownloadIcon} />
                       <span>{t('mail:saveToLocal')}</span>
                     </DropdownMenuItem>
                   )}

@@ -21,6 +21,7 @@ import {
   Download01Icon,
   File01Icon,
   Folder01Icon,
+  FolderDownloadIcon,
   FolderExportIcon,
   InboxIcon,
   Mail01Icon,
@@ -3053,7 +3054,7 @@ function FolderItem({
               {t('mail:exportFolder')}
             </ContextMenuItem>
             <ContextMenuItem onClick={() => onFolderAction(folder, 'backupToLocal')}>
-              <HugeiconsIcon icon={Folder01Icon} />
+              <HugeiconsIcon icon={FolderDownloadIcon} />
               {t('mail:folderMenuBackupToLocal')}
             </ContextMenuItem>
           </>

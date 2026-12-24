@@ -2,21 +2,19 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
-  Archive02Icon,
-  ArchiveRestoreIcon,
+  Archive03Icon,
   ArrowUp01Icon,
   Attachment01Icon,
   Clock01Icon,
   Delete02Icon,
-  Forward01Icon,
-  MailReply01Icon,
-  MailReplyAll01Icon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
   RefreshIcon,
   SourceCodeIcon,
   StarIcon,
+  Unarchive03Icon,
 } from '@hugeicons/core-free-icons'
+import { MailForwardIcon, ReplyAllIcon, ReplyIcon } from './mail-action-icons'
 import type { MoveMenu, RespondKind } from './email-menu-actions'
 import { isSentLikeEmail } from './edit-as-new'
 import { t } from '@/i18n'
@@ -957,7 +955,7 @@ function CollapsedRow({
       <span className={cn('w-28 shrink-0 truncate', !message.isRead && 'font-medium')}>{name}</span>
       <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{preview}</span>
       {!mine && !message.localOnly && (message.isReplied || message.isForwarded) && (
-        <ResponseMarker isReplied={message.isReplied} isForwarded={message.isForwarded} size="list" />
+        <ResponseMarker isReplied={message.isReplied} isForwarded={message.isForwarded} />
       )}
       {message.hasAttachment && <HugeiconsIcon icon={Attachment01Icon} aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />}
       <time
@@ -1338,15 +1336,15 @@ function ExpandedCard({
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 <DropdownMenuItem onClick={(event) => onRespond('reply', openIntent(event))}>
-                  <HugeiconsIcon icon={MailReply01Icon} />
+                  <HugeiconsIcon icon={ReplyIcon} />
                   {t('mail:reply')}
                 </DropdownMenuItem>
                 <DropdownMenuItem onClick={(event) => onRespond('replyAll', openIntent(event))}>
-                  <HugeiconsIcon icon={MailReplyAll01Icon} />
+                  <HugeiconsIcon icon={ReplyAllIcon} />
                   {t('mail:replyAll')}
                 </DropdownMenuItem>
                 <DropdownMenuItem onClick={(event) => onRespond('forward', openIntent(event))}>
-                  <HugeiconsIcon icon={Forward01Icon} />
+                  <HugeiconsIcon icon={MailForwardIcon} />
                   {t('mail:forward')}
                 </DropdownMenuItem>
                 <DropdownMenuItem onClick={(event) => onRespond('editAsNew', openIntent(event))}>
@@ -1365,7 +1363,7 @@ function ExpandedCard({
                     </DropdownMenuItem>
                     {archivable && (
                       <DropdownMenuItem onClick={() => onArchive?.(summary, !summary.archived)}>
-                        <HugeiconsIcon icon={summary.archived ? ArchiveRestoreIcon : Archive02Icon} />
+                        <HugeiconsIcon icon={summary.archived ? Unarchive03Icon : Archive03Icon} />
                         {summary.archived ? t('mail:unarchive') : t('mail:archive')}
                       </DropdownMenuItem>
                     )}

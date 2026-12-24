@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Archive03Icon, FileExportIcon, FolderDownloadIcon, Unarchive03Icon } from '@hugeicons/core-free-icons'
 import { fireEvent, render, screen, waitFor, within } from '@/test/render'
 import type { EmailSummary } from '@/generated/accounts'
 import { installBrowserDefaultGuards } from '@/lib/browser-defaults'
 import { EmailList } from './email-list'
 import { emailMenuActions, type EmailMenuCallbacks } from './email-menu-actions'
+import { MailForwardIcon, ReplyAllIcon, ReplyIcon } from './mail-action-icons'
 
 function email(id: string, overrides: Partial<EmailSummary> = {}): EmailSummary {
   return {
@@ -55,6 +57,24 @@ describe('emailMenuActions', () => {
     expect(kinds(emailMenuActions(email('a'), everything()))).toEqual([
       ['open'], ['reply', 'replyAll', 'forward', 'editAsNew'], ['unread', 'star'], ['archive'], ['delete'],
     ])
+  })
+
+  it('uses unified curved reply/forward, archive/unarchive, and local save/export icons', () => {
+    const all = emailMenuActions(email('a'), {
+      ...everything(),
+      canSaveToLocal: () => true,
+      canExportLocal: () => true,
+    }).flat()
+    const iconOf = (kind: string) => all.find((action) => action.kind === kind)?.icon
+    expect(iconOf('reply')).toBe(ReplyIcon)
+    expect(iconOf('replyAll')).toBe(ReplyAllIcon)
+    expect(iconOf('forward')).toBe(MailForwardIcon)
+    expect(iconOf('archive')).toBe(Archive03Icon)
+    expect(iconOf('saveToLocal')).toBe(FolderDownloadIcon)
+    expect(iconOf('exportLocal')).toBe(FileExportIcon)
+
+    const archived = emailMenuActions(email('b', { archived: true }), everything()).flat()
+    expect(archived.find((action) => action.kind === 'unarchive')?.icon).toBe(Unarchive03Icon)
   })
 
   it('offers create mail rule in the contact group when sender is present and not localOnly', () => {
