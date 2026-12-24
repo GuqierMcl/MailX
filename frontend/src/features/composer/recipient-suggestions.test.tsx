@@ -273,4 +273,41 @@ describe('recipient suggestions', () => {
 
     await act(async () => finishSecond([]))
   })
+
+  it('highlights interior email address substrings when no boundary match exists', async () => {
+    const interiorHit: ContactSuggestion = {
+      name: null,
+      address: 'ABCDEFG@qq.com',
+    }
+    const phoneTailHit: ContactSuggestion = {
+      name: '客户',
+      address: '13812345678@163.com',
+    }
+    const { input } = setup([interiorHit, phoneTailHit])
+    await userEvent.type(input, 'efg')
+    await listbox()
+    expect(options()[0].innerHTML).toContain('ABCD<strong class="font-semibold">EFG</strong>@qq.com')
+    expect(options()[1].querySelectorAll('strong')).toHaveLength(0)
+  })
+
+  it('prefers boundary matches over earlier interior substrings in email addresses', async () => {
+    const boundaryAndInterior: ContactSuggestion = {
+      name: null,
+      address: 'mycorp@corp.test',
+    }
+    const segmentBoundary: ContactSuggestion = {
+      name: null,
+      address: 'xefg.efg@qq.com',
+    }
+    const { input } = setup([boundaryAndInterior, segmentBoundary])
+    await userEvent.type(input, 'corp')
+    await listbox()
+    expect(options()[0].innerHTML).toContain('mycorp@<strong class="font-semibold">corp</strong>.test')
+
+    // Clear and test local segment boundary preference.
+    await userEvent.clear(input)
+    await userEvent.type(input, 'efg')
+    await listbox()
+    expect(options()[1].innerHTML).toContain('xefg.<strong class="font-semibold">efg</strong>@qq.com')
+  })
 })

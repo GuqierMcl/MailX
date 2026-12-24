@@ -47,10 +47,10 @@ fn matches_address_domain_name_words_and_cjk_names() {
     );
     assert_eq!(addresses(&suggest(&f, "ali")), ["alice@example.test"]);
     assert_eq!(addresses(&suggest(&f, "  ALI ")), ["alice@example.test"]);
-    // Domain start, not the middle of the address.
+    // Domain start and address substrings (domain interior and cross-'@').
     assert_eq!(addresses(&suggest(&f, "corp")), ["bob.stone@corp.test"]);
-    assert!(suggest(&f, "orp").is_empty());
-    assert!(suggest(&f, "stone@").is_empty());
+    assert_eq!(addresses(&suggest(&f, "orp")), ["bob.stone@corp.test"]);
+    assert_eq!(addresses(&suggest(&f, "stone@")), ["bob.stone@corp.test"]);
     // Any word of the name.
     assert_eq!(addresses(&suggest(&f, "liu")), ["alice@example.test"]);
     assert_eq!(addresses(&suggest(&f, "rob")), ["bob.stone@corp.test"]);
@@ -583,4 +583,119 @@ fn matches_chinese_contacts_and_groups_by_pinyin_initials_full_pinyin_and_polyph
         .unwrap();
     assert_eq!(collected.len(), 1);
     assert_eq!(collected[0].address, "998877@qq.com");
+}
+
+#[test]
+fn matches_issue_791_address_substrings_phone_tails_and_ranks_tiers() {
+    let mut f = setup();
+    f.put_at(
+        0,
+        "INBOX",
+        &[
+            from("ABCDEFG@qq.com", None, hours(1)),
+            from("13812345678@163.com", None, hours(2)),
+            // Received-only Tier-0 matches for "efg" (address prefix & segment prefix).
+            from("efg@other.test", None, hours(3)),
+            from("dev.efg@other.test", None, hours(4)),
+            // Received-only Tier-2 match for "efg".
+            from("person@xefg.test", None, hours(5)),
+        ],
+    );
+    // Sent-to ("written") contacts that only match "efg" at Tier 1 or Tier 2.
+    f.put_at(
+        0,
+        "Sent",
+        &[
+            sent_to(&[("abcdefg@qq.com", None)], hours(10)),
+            sent_to(&[("zzefg@written.test", None)], hours(12)),
+            sent_to(&[("boss@myefg.test", None)], hours(13)),
+        ],
+    );
+
+    // Issue #791: ABCDEFG@qq.com matches both "ABC" (Tier 0) and "EFG" (Tier 1),
+    // and phone tail "5678" matches 13812345678@163.com (Tier 1).
+    assert_eq!(addresses(&suggest(&f, "ABC")), ["abcdefg@qq.com"]);
+    assert_eq!(addresses(&suggest(&f, "5678")), ["13812345678@163.com"]);
+
+    // History tier ordering: Tier 0 (received-only) > Tier 1 (written) > Tier 2 (written > received).
+    // Even with limit = 2, written Tier-1/Tier-2 matches must NOT starve received-only Tier-0 matches.
+    assert_eq!(
+        addresses(&f.service.mail_contacts("EFG", Some(2)).unwrap()),
+        ["dev.efg@other.test", "efg@other.test"]
+    );
+    assert_eq!(
+        addresses(&suggest(&f, "EFG")),
+        [
+            "dev.efg@other.test", // Tier 0 (received-only, newer)
+            "efg@other.test",     // Tier 0 (received-only)
+            "abcdefg@qq.com",     // Tier 1 (written, score 4)
+            "zzefg@written.test", // Tier 1 (written, score 3)
+            "boss@myefg.test",    // Tier 2 (written)
+            "person@xefg.test",   // Tier 2 (received-only)
+        ]
+    );
+
+    // Saved contacts: Tier 0 (unstarred, secondary) beats Tier 1 (starred, primary),
+    // which beats Tier 2 (starred, primary); saved contacts still precede history.
+    f.service
+        .upsert_contact(crate::contacts::UpsertContactInput {
+            id: None,
+            display_name: "Starred Tier2".into(),
+            emails: vec![crate::contacts::ContactEmailInput {
+                address: "alpha@myefg.test".into(),
+                label: "work".into(),
+                is_primary: true,
+            }],
+            is_starred: true,
+            ..Default::default()
+        })
+        .unwrap();
+    f.service
+        .upsert_contact(crate::contacts::UpsertContactInput {
+            id: None,
+            display_name: "Starred Tier1".into(),
+            emails: vec![crate::contacts::ContactEmailInput {
+                address: "prefefg@saved.test".into(),
+                label: "work".into(),
+                is_primary: true,
+            }],
+            is_starred: true,
+            ..Default::default()
+        })
+        .unwrap();
+    f.service
+        .upsert_contact(crate::contacts::UpsertContactInput {
+            id: None,
+            display_name: "Unstarred Tier0".into(),
+            emails: vec![
+                crate::contacts::ContactEmailInput {
+                    address: "primary@saved.test".into(),
+                    label: "work".into(),
+                    is_primary: true,
+                },
+                crate::contacts::ContactEmailInput {
+                    address: "efg.alias@saved.test".into(),
+                    label: "alt".into(),
+                    is_primary: false,
+                },
+            ],
+            is_starred: false,
+            ..Default::default()
+        })
+        .unwrap();
+
+    assert_eq!(
+        addresses(&f.service.mail_contacts("EFG", Some(10)).unwrap()),
+        [
+            "efg.alias@saved.test", // Saved Tier 0 (unstarred, secondary)
+            "prefefg@saved.test",   // Saved Tier 1 (starred, primary)
+            "alpha@myefg.test",     // Saved Tier 2 (starred, primary)
+            "dev.efg@other.test",   // History Tier 0
+            "efg@other.test",       // History Tier 0
+            "abcdefg@qq.com",       // History Tier 1 (written, score 4)
+            "zzefg@written.test",   // History Tier 1 (written, score 3)
+            "boss@myefg.test",      // History Tier 2 (written)
+            "person@xefg.test",     // History Tier 2 (received-only)
+        ]
+    );
 }

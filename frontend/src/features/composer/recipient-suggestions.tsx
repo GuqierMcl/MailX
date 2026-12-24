@@ -5,7 +5,7 @@ import type { ContactSuggestion } from '@/generated/accounts'
 import { matchNameRange } from '@/lib/pinyin-match'
 import { cn } from '@/lib/utils'
 
-/** Where `query` matches an email address: start, after `@`/punctuation, or CJK. */
+/** Where `query` matches an email address: prefers start, after `@`/punctuation, or CJK, falling back to first substring. */
 function matchAddressAt(text: string, query: string): [number, number] | null {
   const lower = text.toLowerCase()
   const term = query.trim().toLowerCase()
@@ -15,7 +15,8 @@ function matchAddressAt(text: string, query: string): [number, number] | null {
       return [at, at + term.length]
     }
   }
-  return null
+  const first = lower.indexOf(term)
+  return first >= 0 ? [first, first + term.length] : null
 }
 
 function Highlighted({
