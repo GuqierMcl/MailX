@@ -32,14 +32,14 @@ const detail = (summary: EmailSummary): EmailDetail => ({
   body: { text: '会议室已订好', hasHtml: false, truncated: false, remoteImagesBlocked: 0 },
 })
 
-function setup() {
+function setup(extraInbox: EmailSummary[] = []) {
   let stored: EmailSummary[] = [localCopy]
   const client = testClient([account])
   client.listFolders.mockResolvedValue(folders)
   client.listSyncStates.mockResolvedValue([exampleSyncState({ folders: [exampleFolderSyncState('inbox'), exampleFolderSyncState('sent')] })])
-  client.listEmails.mockImplementation(async (query) => page(query.folderRole === 'inbox' ? [] : stored))
+  client.listEmails.mockImplementation(async (query) => page(query.folderRole === 'inbox' ? extraInbox : stored))
   client.getEmail.mockImplementation(async (id) => {
-    const found = stored.find((item) => item.id === id)
+    const found = [...stored, ...extraInbox].find((item) => item.id === id)
     if (!found) throw new MailxClientError({ code: 'notFound', message: '内容不存在。', field: null })
     return detail(found)
   })
@@ -116,6 +116,29 @@ describe('local sent copies in the Sent folder', () => {
     await userEvent.click(within(screen.getByRole('toolbar', { name: '邮件操作' })).getByRole('button', { name: '从本机移除' }))
     await userEvent.click(await screen.findByRole('button', { name: '移除' }))
     expect(await screen.findByText(/内容不存在/)).toBeInTheDocument()
+  })
+
+  it('clears the removal error when opening another message or closing the reader', async () => {
+    const inboxMail: EmailSummary = {
+      ...localCopy,
+      id: 'inbox-1',
+      folderId: 'inbox',
+      subject: 'Domain Registered',
+      from: { name: 'Stackryze', address: 'noreply@stackryze.example' },
+      localOnly: false,
+    }
+    const { client } = setup([inboxMail])
+    client.removeLocalCopy.mockRejectedValue(new MailxClientError({ code: 'notFound', message: '内容不存在。', field: null }))
+    await openSentCopy(client)
+    await userEvent.click(within(screen.getByRole('toolbar', { name: '邮件操作' })).getByRole('button', { name: '从本机移除' }))
+    await userEvent.click(await screen.findByRole('button', { name: '移除' }))
+    expect(await screen.findByText(/内容不存在/)).toBeInTheDocument()
+
+    await userEvent.click((await screen.findAllByRole('button', { name: /收件箱/ }))[0])
+    const list = await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(within(list).getAllByRole('listitem')[0])
+    await screen.findByRole('heading', { level: 2, name: inboxMail.subject })
+    expect(screen.queryByText(/内容不存在/)).not.toBeInTheDocument()
   })
 
   it('refetches on an outbox event and closes the reader once the copy is gone', async () => {
