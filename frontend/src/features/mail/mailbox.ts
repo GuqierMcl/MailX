@@ -51,20 +51,20 @@ export const UNIFIED_TITLES: Record<FolderRole, string> = {
 }
 
 /**
- * Server drafts and archive folders keep their own names: MailX's 草稿 and 归档
- * are local views, and the sidebar must not show two of either.
+ * Every system role needs a label: server names follow the provider's language,
+ * not the interface's. Only ordinary folders keep the server's name.
  */
-const ROLE_LABELS: Record<FolderRole, string | null> = {
+const ROLE_LABELS: Record<Exclude<FolderRole, 'other'>, string> & { other: null } = {
   get inbox() { return t('mail:inbox') },
-  drafts: null,
+  get drafts() { return t('mail:drafts') },
   get sent() { return t('mail:sent') },
-  archive: null,
+  get archive() { return t('mail:archive') },
   get junk() { return t('mail:junk') },
   get trash() { return t('mail:trash') },
   other: null,
 }
 
-/** Inbox, Sent, Junk and Trash get the same label on every server ("Sent Messages", "已发送邮件" → 已发送). */
+/** The one place that names a folder: system folders get the same label on every server ("Sent Messages", "已发送邮件" → 已发送). */
 export function folderLabel(folder: Folder) {
   return ROLE_LABELS[folder.role] ?? folder.name
 }

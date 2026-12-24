@@ -85,14 +85,14 @@ describe('mail and folder references in a reply', () => {
       folder({ id: '22222222-2222-4222-8222-222222222222', name: '草稿箱', role: 'drafts', unreadCount: 5 }),
       folder({ id: '33333333-3333-4333-8333-333333333333', name: 'Sent', role: 'sent', unreadCount: 4 }),
       folder({ id: '44444444-4444-4444-8444-444444444444', name: 'Junk', role: 'junk', unreadCount: 7 }),
-      folder({ id: '55555555-5555-4555-8555-555555555555', name: '归档', role: 'archive', unreadCount: 3 }),
+      folder({ id: '55555555-5555-4555-8555-555555555555', name: 'Archive', role: 'archive', unreadCount: 3 }),
       folder({ id: '66666666-6666-4666-8666-666666666666', name: '项目', role: 'other', unreadCount: 6 }),
       folder({ id: '77777777-7777-4777-8777-777777777777', name: '待同步', role: 'other', unreadCount: 8, countsKnown: false }),
     ]
     const markdown = roles.map((item) => `[x](mailx://folder/${item.id})`).join('\n\n')
     setup(markdown, { folders: roles })
 
-    for (const [label, unwanted] of [['已删除', '9'], ['草稿箱', '5'], ['已发送', '4'], ['垃圾邮件', '7'], ['待同步', '8']] as const) {
+    for (const [label, unwanted] of [['已删除', '9'], ['草稿', '5'], ['已发送', '4'], ['垃圾邮件', '7'], ['待同步', '8']] as const) {
       const card = await screen.findByRole('button', { name: `打开文件夹：${label}` })
       expect(card).not.toHaveTextContent(unwanted)
       expect(card).not.toHaveTextContent('—')

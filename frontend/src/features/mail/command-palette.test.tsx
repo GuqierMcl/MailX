@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { createMockClient } from '@/lib/mock-client'
 import { UpdaterProvider } from '@/features/updater/updater-provider'
+import { withEnglishServerFolders } from '@/test/sidebar'
 import { withTitleBar } from '@/test/title-bar'
 import { Workbench } from './workbench'
 
@@ -264,8 +265,17 @@ describe('command palette', () => {
     const views = ['此刻', '收件箱', '未读', '星标', '草稿', '已发送', '已归档', '垃圾邮件', '已删除']
     expect(jumps.filter((label) => views.includes(label))).toEqual(views)
     expect(jumps.indexOf('已删除')).toBeLessThan(jumps.findIndex((label) => label.includes(' · ')))
-    // A server archive folder keeps its own name, apart from the local archive.
+    // The server's archive folder, apart from the local archive.
     expect(jumps).toContain('工作邮箱 · 归档')
+  })
+
+  it('finds a server archive folder by its server name as well as its label', async () => {
+    const { input } = await openPalette(withEnglishServerFolders(createMockClient()))
+    for (const query of ['Archive', '归档']) {
+      await userEvent.clear(input)
+      await userEvent.type(input, query)
+      expect(await screen.findByRole('option', { name: '工作邮箱 · 归档' })).toBeInTheDocument()
+    }
   })
 
   it('jumps to the Now page', async () => {

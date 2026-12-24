@@ -90,7 +90,7 @@ describe('folder transfer dialog and sidebar menu', () => {
 
     await userEvent.click(screen.getByRole('button', { name: '工作邮箱' }))
 
-    const archiveButton = await screen.findByRole('button', { name: 'Archive' })
+    const archiveButton = await screen.findByRole('button', { name: '归档' })
     fireEvent.contextMenu(archiveButton)
     expect(await screen.findByRole('menuitem', { name: '导出为 mbox…' })).toBeInTheDocument()
     expect(screen.getByRole('menuitem', { name: '备份到本地文件夹…' })).toBeInTheDocument()
