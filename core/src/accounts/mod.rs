@@ -454,6 +454,7 @@ impl AccountService {
             sender_name: old.account.sender_name.clone(),
             use_provider_icon: old.account.use_provider_icon,
             sync_window: old.account.sync_window,
+            sync_interval: old.account.sync_interval,
         };
         let (mut snapshot, writes) = self.build(request.connection, profile, Some(&old))?;
         snapshot.local_folder_source_policy = request.local_folder_source_policy;
@@ -842,6 +843,7 @@ impl AccountService {
             sender_name: profile.sender_name,
             use_provider_icon: profile.use_provider_icon,
             sync_window: profile.sync_window,
+            sync_interval: profile.sync_interval,
             email_address: config.email_address,
             provider_id: config.provider_id,
             mailbox_source_id: source,
@@ -1178,6 +1180,9 @@ fn validate_profile(profile: &mut AccountProfileInput) -> Result<(), AppError> {
     };
     if profile.sync_window == Some(crate::settings::SyncWindow::Invalid) {
         return Err(AppError::validation("syncWindow"));
+    }
+    if profile.sync_interval == Some(crate::settings::SyncInterval::Invalid) {
+        return Err(AppError::validation("syncInterval"));
     }
     Ok(())
 }
@@ -1572,6 +1577,9 @@ fn canonical_config(
     }
     if let Some(sync_window) = profile.sync_window {
         canonical["syncWindow"] = serde_json::json!(sync_window);
+    }
+    if let Some(sync_interval) = profile.sync_interval {
+        canonical["syncInterval"] = serde_json::json!(sync_interval);
     }
     encode(&canonical)
 }

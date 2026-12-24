@@ -253,7 +253,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     const timestamp = new Date().toISOString()
     const account: Account = {
       id: 'local', revision: 1, displayName: 'Local Folders', color: null, senderName: null, useProviderIcon: false,
-      syncWindow: null, emailAddress: '', providerId: null, mailboxSourceId: 'local',
+      syncWindow: null, syncInterval: null, emailAddress: '', providerId: null, mailboxSourceId: 'local',
       authentication: { kind: 'local' }, route: { kind: 'inherit' }, routeRevision: 1, defaultRouteRevision: null,
       connectionStatus: 'unverified', createdAt: timestamp, updatedAt: timestamp, backend: 'local',
     }
@@ -288,7 +288,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           ['appearance', 'security', 'layout', 'notifications', 'compose'].every((key) =>
             typeof value.settings[key as keyof typeof value.settings] === 'object')) {
         // Like the core, fields a stored copy lacks (saved by an older preview) take their defaults.
-        settings = { ...value, settings: { ...value.settings, network: value.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(value.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(value.settings.mail?.offlineWindow as never) ? value.settings.mail!.offlineWindow : ((value.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', detectActionItems: value.settings.mail?.detectActionItems !== false, quickReplyBar: value.settings.mail?.quickReplyBar !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: value.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: value.settings.mail?.inboxView === 'simple' || value.settings.mail?.inboxView === 'focused' ? value.settings.mail.inboxView : ((value.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: value.settings.mail?.unreadCountsMainListOnly === true, subjectChangeThreading: value.settings.mail?.subjectChangeThreading === 'split' ? 'split' : 'keep' }, notifications: { ...DEFAULT_NOTIFICATIONS, ...value.settings.notifications, scope: value.settings.notifications?.scope ?? (value.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, translation: value.settings.translation ?? settings.settings.translation,
+        settings = { ...value, settings: { ...value.settings, network: value.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(value.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(value.settings.mail?.offlineWindow as never) ? value.settings.mail!.offlineWindow : ((value.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', syncInterval: (['seconds30', 'minute1', 'minutes3', 'minutes5', 'minutes15', 'manual'] as const).includes(value.settings.mail?.syncInterval as never) ? value.settings.mail!.syncInterval : 'minute1', detectActionItems: value.settings.mail?.detectActionItems !== false, quickReplyBar: value.settings.mail?.quickReplyBar !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: value.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: value.settings.mail?.inboxView === 'simple' || value.settings.mail?.inboxView === 'focused' ? value.settings.mail.inboxView : ((value.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: value.settings.mail?.unreadCountsMainListOnly === true, subjectChangeThreading: value.settings.mail?.subjectChangeThreading === 'split' ? 'split' : 'keep' }, notifications: { ...DEFAULT_NOTIFICATIONS, ...value.settings.notifications, scope: value.settings.notifications?.scope ?? (value.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, translation: value.settings.translation ?? settings.settings.translation,
           assistant: { ...settings.settings.assistant, ...value.settings.assistant },
           appearance: {
             ...DEFAULT_APPEARANCE,
@@ -1732,7 +1732,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (current.revision !== expectedRevision) {
         throw new MailxClientError({ code: 'conflict', message: '配置已被修改，请重新加载后重试。', field: null })
       }
-      const config = { ...connection, displayName: current.displayName, color: current.color, senderName: current.senderName, useProviderIcon: current.useProviderIcon, syncWindow: current.syncWindow }
+      const config = { ...connection, displayName: current.displayName, color: current.color, senderName: current.senderName, useProviderIcon: current.useProviderIcon, syncWindow: current.syncWindow, syncInterval: current.syncInterval ?? null }
       accounts[index] = { ...accountFromConfig(accountId, expectedRevision + 1, config), createdAt: current.createdAt }
       return structuredClone(accounts[index])
     },
@@ -1741,7 +1741,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (index < 0) throw notFound()
       const displayName = profile.displayName.trim()
       if (!displayName) throw new MailxClientError({ code: 'validation', message: '请填写账号名称。', field: 'displayName' })
-      accounts[index] = { ...accounts[index], displayName, color: profile.color?.toLowerCase() || null, senderName: profile.senderName?.trim() || null, useProviderIcon: profile.useProviderIcon ?? true, syncWindow: profile.syncWindow ?? null, updatedAt: new Date().toISOString() }
+      accounts[index] = { ...accounts[index], displayName, color: profile.color?.toLowerCase() || null, senderName: profile.senderName?.trim() || null, useProviderIcon: profile.useProviderIcon ?? true, syncWindow: profile.syncWindow ?? null, syncInterval: profile.syncInterval ?? null, updatedAt: new Date().toISOString() }
       return structuredClone(accounts[index])
     },
     async updateAccountRoute({ accountId, expectedRevision, route }) {
@@ -3878,6 +3878,10 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       }
       return emitBackfill()
     },
+    async focusSyncFolder() {
+      return false
+    },
+    async notifyNetworkOnline() {},
     onBackfill(listener) {
       backfillListeners.add(listener)
       return () => { backfillListeners.delete(listener) }
@@ -5149,7 +5153,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           const next = JSON.parse(event.newValue) as typeof settings
           if (typeof next.revision === 'number' && next.revision > settings.revision &&
               (next.effectiveLocale === 'en' || next.effectiveLocale === 'zh-CN') && next.settings?.general) {
-            settings = { ...next, settings: { ...next.settings, network: next.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(next.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(next.settings.mail?.offlineWindow as never) ? next.settings.mail!.offlineWindow : ((next.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', detectActionItems: next.settings.mail?.detectActionItems !== false, quickReplyBar: next.settings.mail?.quickReplyBar !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: next.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: next.settings.mail?.inboxView === 'simple' || next.settings.mail?.inboxView === 'focused' ? next.settings.mail.inboxView : ((next.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: next.settings.mail?.unreadCountsMainListOnly === true, subjectChangeThreading: next.settings.mail?.subjectChangeThreading === 'split' ? 'split' : 'keep' }, notifications: { ...DEFAULT_NOTIFICATIONS, ...next.settings.notifications, scope: next.settings.notifications?.scope ?? (next.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, now: { ...DEFAULT_NOW, ...next.settings.now }, layout: { ...DEFAULT_LAYOUT, ...next.settings.layout, sidebar: normalizeSidebarSettings(next.settings.layout?.sidebar) } } }
+            settings = { ...next, settings: { ...next.settings, network: next.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(next.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(next.settings.mail?.offlineWindow as never) ? next.settings.mail!.offlineWindow : ((next.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', syncInterval: (['seconds30', 'minute1', 'minutes3', 'minutes5', 'minutes15', 'manual'] as const).includes(next.settings.mail?.syncInterval as never) ? next.settings.mail!.syncInterval : 'minute1', detectActionItems: next.settings.mail?.detectActionItems !== false, quickReplyBar: next.settings.mail?.quickReplyBar !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: next.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: next.settings.mail?.inboxView === 'simple' || next.settings.mail?.inboxView === 'focused' ? next.settings.mail.inboxView : ((next.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: next.settings.mail?.unreadCountsMainListOnly === true, subjectChangeThreading: next.settings.mail?.subjectChangeThreading === 'split' ? 'split' : 'keep' }, notifications: { ...DEFAULT_NOTIFICATIONS, ...next.settings.notifications, scope: next.settings.notifications?.scope ?? (next.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, now: { ...DEFAULT_NOW, ...next.settings.now }, layout: { ...DEFAULT_LAYOUT, ...next.settings.layout, sidebar: normalizeSidebarSettings(next.settings.layout?.sidebar) } } }
             listener({ revision: settings.revision })
           }
         } catch { /* Ignore an invalid preview cache. */ }
@@ -5469,7 +5473,7 @@ function createOAuthSessions() {
 }
 
 /** Builds the account like the host: address, backend and route from the session, the rest from the profile. */
-function oauthAccountFromSession(id: string, session: CreateSession, profile: Pick<AccountConfigInput, 'displayName' | 'color' | 'senderName' | 'useProviderIcon'> & { syncWindow?: AccountConfigInput['syncWindow'] }): Account {
+function oauthAccountFromSession(id: string, session: CreateSession, profile: Pick<AccountConfigInput, 'displayName' | 'color' | 'senderName' | 'useProviderIcon'> & { syncWindow?: AccountConfigInput['syncWindow']; syncInterval?: AccountConfigInput['syncInterval'] }): Account {
   const endpoint = (suffix: string) => ({ id: `${id}-${suffix}`, generation: 1, credentialConfigured: true, trust: 'trusted' as const })
   const address = session.mailbox ?? ''
   const { providerId } = session
@@ -5477,7 +5481,7 @@ function oauthAccountFromSession(id: string, session: CreateSession, profile: Pi
   if (providerId === 'gmail') {
     return {
       ...accountFromConfig(id, 1, {
-        ...profile, syncWindow: profile.syncWindow ?? null, emailAddress: address, providerId, route: session.route,
+        ...profile, syncWindow: profile.syncWindow ?? null, syncInterval: profile.syncInterval ?? null, emailAddress: address, providerId, route: session.route,
         imap: { host: 'imap.gmail.com', port: 993, tls: 'implicit', username: address },
         smtp: { host: 'smtp.gmail.com', port: 465, tls: 'implicit', username: address },
         authentication: { kind: 'oauth2', configuration: { providerId, ...placeholder } },
@@ -5500,7 +5504,7 @@ function oauthAccountFromSession(id: string, session: CreateSession, profile: Pi
   }
   return {
     ...accountFromConfig(id, 1, {
-      ...profile, syncWindow: profile.syncWindow ?? null, emailAddress: address, providerId, route: session.route,
+      ...profile, syncWindow: profile.syncWindow ?? null, syncInterval: profile.syncInterval ?? null, emailAddress: address, providerId, route: session.route,
       backend: 'graph',
       authentication: { kind: 'oauth2', configuration: { providerId, ...placeholder } },
     }),
@@ -5550,6 +5554,7 @@ function accountFromConfig(id: string, revision: number, config: AccountConfigIn
     color: config.color ?? null,
     useProviderIcon: config.useProviderIcon ?? true,
     syncWindow: config.syncWindow ?? null,
+    syncInterval: config.syncInterval ?? null,
     senderName: config.senderName?.trim() || null,
     emailAddress: config.emailAddress,
     providerId: config.providerId,
@@ -5575,6 +5580,7 @@ const DEFAULT_ACCOUNTS: Account[] = [
     displayName: '工作邮箱',
     useProviderIcon: true,
     syncWindow: null,
+    syncInterval: null,
     color: '#2563eb',
     senderName: null,
     emailAddress: 'lin.wei@example.com',
@@ -5588,6 +5594,7 @@ const DEFAULT_ACCOUNTS: Account[] = [
     displayName: '个人邮箱',
     useProviderIcon: true,
     syncWindow: null,
+    syncInterval: null,
     color: '#16a34a',
     senderName: null,
     emailAddress: 'linwei.home@example.org',

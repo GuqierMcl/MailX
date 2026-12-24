@@ -3561,6 +3561,7 @@ mod integration_tests {
                 sender_name: Some("Alice".into()),
                 use_provider_icon: true,
                 sync_window: None,
+                sync_interval: None,
                 email_address: email.into(),
                 provider_id: None,
                 connection: MailConnection::ImapSmtp {
@@ -4670,6 +4671,7 @@ mod integration_tests {
                 sender_name: None,
                 use_provider_icon: true,
                 sync_window: None,
+                sync_interval: None,
             },
         })
         .unwrap();

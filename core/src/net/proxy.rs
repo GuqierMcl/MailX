@@ -22,6 +22,7 @@ pub(super) async fn connect(
     let stream = TcpStream::connect((proxy.host.trim_matches(['[', ']']), proxy.port))
         .await
         .map_err(|error| NetError::Proxy(error.to_string()))?;
+    super::configure_keepalive(&stream);
     tunnel(stream, proxy, host, port).await
 }
 

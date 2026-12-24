@@ -351,7 +351,7 @@ describe('mock OAuth sign-in, translation, assistant, signatures and proxy fallb
   it('completes OAuth sign-in, alias confirmation, cancel and reauthorization', async () => {
     vi.useFakeTimers()
     const client = createMockClient()
-    const profile = { displayName: 'Outlook', color: null, senderName: null, useProviderIcon: true, syncWindow: null }
+    const profile = { displayName: 'Outlook', color: null, senderName: null, useProviderIcon: true, syncWindow: null, syncInterval: null }
     const route = { kind: 'direct' as const }
 
     const { sessionId } = await client.beginOAuthAccount({ providerId: 'microsoft-personal', route })

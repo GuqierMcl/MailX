@@ -1784,6 +1784,79 @@ pub struct GeneralSettings {
     pub ask_download_location: bool,
 }
 
+/// How often MailX checks each account for new mail and flag updates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncInterval {
+    Seconds30,
+    #[default]
+    Minute1,
+    Minutes3,
+    Minutes5,
+    Minutes15,
+    Manual,
+    /// Retained until validation or sanitization runs.
+    #[doc(hidden)]
+    #[ts(skip)]
+    #[serde(skip_serializing)]
+    Invalid,
+}
+
+impl SyncInterval {
+    pub fn as_db_str(self) -> &'static str {
+        match self {
+            Self::Seconds30 => "seconds30",
+            Self::Minute1 | Self::Invalid => "minute1",
+            Self::Minutes3 => "minutes3",
+            Self::Minutes5 => "minutes5",
+            Self::Minutes15 => "minutes15",
+            Self::Manual => "manual",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "seconds30" => Some(Self::Seconds30),
+            "minute1" => Some(Self::Minute1),
+            "minutes3" => Some(Self::Minutes3),
+            "minutes5" => Some(Self::Minutes5),
+            "minutes15" => Some(Self::Minutes15),
+            "manual" => Some(Self::Manual),
+            _ => None,
+        }
+    }
+
+    pub fn is_manual(self) -> bool {
+        matches!(self, Self::Manual)
+    }
+
+    pub fn poll_duration(self) -> Option<std::time::Duration> {
+        use std::time::Duration;
+        match self {
+            Self::Seconds30 => Some(Duration::from_secs(30)),
+            Self::Minute1 | Self::Invalid => Some(Duration::from_secs(60)),
+            Self::Minutes3 => Some(Duration::from_secs(3 * 60)),
+            Self::Minutes5 => Some(Duration::from_secs(5 * 60)),
+            Self::Minutes15 => Some(Duration::from_secs(15 * 60)),
+            Self::Manual => None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SyncInterval {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(value) if value == "seconds30" => Self::Seconds30,
+            serde_json::Value::String(value) if value == "minute1" => Self::Minute1,
+            serde_json::Value::String(value) if value == "minutes3" => Self::Minutes3,
+            serde_json::Value::String(value) if value == "minutes5" => Self::Minutes5,
+            serde_json::Value::String(value) if value == "minutes15" => Self::Minutes15,
+            serde_json::Value::String(value) if value == "manual" => Self::Manual,
+            _ => Self::Invalid,
+        })
+    }
+}
+
 /// How far back in time each account's folders are synchronized.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -1952,6 +2025,10 @@ pub struct MailSettings {
     pub trash_verification_mail_after_copy: bool,
     /// Global default synchronization history depth; individual accounts may override.
     pub sync_window: SyncWindow,
+    /// Global default mail check frequency; individual accounts may override.
+    #[serde(default)]
+    #[ts(as = "Option<SyncInterval>", optional)]
+    pub sync_interval: SyncInterval,
     /// Highlight detected dates and high-signal action phrases in the reader body.
     pub detect_action_items: bool,
     /// Show the reply / reply all / forward strip at the bottom of a message card in the reader.
@@ -1984,6 +2061,7 @@ impl Default for MailSettings {
             auto_copy_verification_codes: false,
             trash_verification_mail_after_copy: false,
             sync_window: SyncWindow::default(),
+            sync_interval: SyncInterval::default(),
             detect_action_items: true,
             quick_reply_bar: true,
             swipe_left: SwipeAction::Archive,
@@ -2140,6 +2218,9 @@ impl AppSettings {
         }
         if self.mail.sync_window == SyncWindow::Invalid {
             return Err(AppError::validation("mail.syncWindow"));
+        }
+        if self.mail.sync_interval == SyncInterval::Invalid {
+            return Err(AppError::validation("mail.syncInterval"));
         }
         if self.mail.offline_window == OfflineWindow::Invalid {
             return Err(AppError::validation("mail.offlineWindow"));
@@ -2299,6 +2380,10 @@ impl AppSettings {
                 sync_window: match self.mail.sync_window {
                     SyncWindow::Invalid => SyncWindow::Days30,
                     window => window,
+                },
+                sync_interval: match self.mail.sync_interval {
+                    SyncInterval::Invalid => SyncInterval::Minute1,
+                    interval => interval,
                 },
                 offline_window: match self.mail.offline_window {
                     OfflineWindow::Invalid => OfflineWindow::Off,
@@ -3164,6 +3249,14 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                     )
                 }) {
                     mail.remove("subjectChangeThreading");
+                }
+                if mail.get("syncInterval").is_some_and(|value| {
+                    matches!(
+                        serde_json::from_value::<SyncInterval>(value.clone()),
+                        Ok(SyncInterval::Invalid) | Err(_)
+                    )
+                }) {
+                    mail.remove("syncInterval");
                 }
             } else {
                 settings.remove("mail");

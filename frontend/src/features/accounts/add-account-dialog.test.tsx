@@ -791,7 +791,7 @@ describe('add account wizard', () => {
       expect(request.sessionId).toBe(SESSION)
       expect(request.requestId).toMatch(/^[0-9a-f-]{36}$/)
       // Only the profile comes from the page; the host takes the rest from the session.
-      expect(request).toEqual({ sessionId: SESSION, requestId: request.requestId, profile: { displayName: '我的邮箱', color: null, senderName: null, useProviderIcon: true, syncWindow: null } })
+      expect(request).toEqual({ sessionId: SESSION, requestId: request.requestId, profile: { displayName: '我的邮箱', color: null, senderName: null, useProviderIcon: true, syncWindow: null, syncInterval: null } })
     })
 
     it('allows overriding the sign-in route to direct under Advanced settings', async () => {

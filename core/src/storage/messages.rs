@@ -427,6 +427,44 @@ impl Storage {
         }
     }
 
+    /// Returns the owning account id when `folder_id` is any selectable remote
+    /// folder on its account's current `mailbox_source_id`.
+    pub(crate) fn selectable_remote_folder_account(
+        &self,
+        folder_id: &str,
+    ) -> Result<Option<String>, AppError> {
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT f.account_id
+                 FROM folders f
+                 JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+                 WHERE f.id = ?1 AND f.selectable = 1 AND f.origin = 'remote'",
+            )?
+            .query_row([folder_id], |row| row.get(0))
+            .optional()?)
+    }
+
+    /// All selectable remote inbox folder ids on `(account_id, source)` across
+    /// IMAP, Graph, and EWS (matched by role `'inbox'` or literal `'INBOX'`).
+    pub(crate) fn inbox_folder_ids(
+        &self,
+        account_id: &str,
+        source: &str,
+    ) -> Result<std::collections::HashSet<String>, AppError> {
+        let mut statement = self.db.prepare(
+            "SELECT f.id
+             FROM folders f
+             JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+             WHERE f.account_id = ?1 AND f.mailbox_source_id = ?2
+               AND f.selectable = 1 AND f.origin = 'remote'
+               AND (f.role = 'inbox' OR upper(f.remote_name) = 'INBOX')",
+        )?;
+        Ok(statement
+            .query_map(params![account_id, source], |row| row.get(0))?
+            .collect::<Result<_, _>>()?)
+    }
+
     /// Returns the owning account id when `folder_id` is a selectable remote
     /// folder synced on demand when opened directly (either a virtual mirror
     /// folder `\Flagged`/`\Starred`/`\Important` or a user-paused folder).

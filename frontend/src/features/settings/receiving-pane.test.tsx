@@ -41,6 +41,23 @@ describe('receiving settings', () => {
     })
   })
 
+  it('defaults syncInterval to minute1 and persists changes', async () => {
+    const { client, unmount } = show()
+    const select = await screen.findByRole('combobox', { name: '检查新邮件频率' })
+    await waitFor(() => expect(select).toBeEnabled())
+    expect(select).toHaveTextContent('每 1 分钟')
+
+    await userEvent.click(select)
+    await userEvent.click(await screen.findByRole('option', { name: '每 30 秒' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      mail: { ...DEFAULT_MAIL_SETTINGS, syncInterval: 'seconds30' },
+    }))
+
+    unmount()
+    show(client)
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '检查新邮件频率' })).toHaveTextContent('每 30 秒'))
+  })
+
   it('defaults offlineWindow to off, persists range changes, hints when exceeding syncWindow, and toggles the offline marker', async () => {
     const { client, unmount } = show()
     const offlineSelect = await screen.findByRole('combobox', { name: '提前下载离线邮件' })

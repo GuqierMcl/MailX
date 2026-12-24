@@ -172,7 +172,11 @@ useProviderIcon: boolean,
 /**
  * Optional per-account override of the global history sync window.
  */
-syncWindow: SyncWindow | null, };
+syncWindow: SyncWindow | null,
+/**
+ * Optional per-account override of the global mail sync interval.
+ */
+syncInterval: SyncInterval | null, };
 
 export type ConnectionInput = { emailAddress: string, providerId: string | null, authentication: AuthenticationInput, route: RouteInput, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: GraphBackend, } | { backend: LocalBackend, } | { backend: Pop3Backend, pop3: Pop3Connection,
 /**
@@ -197,7 +201,11 @@ useProviderIcon: boolean,
 /**
  * Optional per-account override of the global history sync window.
  */
-syncWindow: SyncWindow | null, emailAddress: string, providerId: string | null, authentication: AuthenticationInput, route: RouteInput, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: GraphBackend, } | { backend: LocalBackend, } | { backend: Pop3Backend, pop3: Pop3Connection,
+syncWindow: SyncWindow | null,
+/**
+ * Optional per-account override of the global mail sync interval.
+ */
+syncInterval: SyncInterval | null, emailAddress: string, providerId: string | null, authentication: AuthenticationInput, route: RouteInput, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: GraphBackend, } | { backend: LocalBackend, } | { backend: Pop3Backend, pop3: Pop3Connection,
 /**
  * POP3 accounts may send through an optional SMTP server. Without one
  * the account is receive-only and the outbox never starts.
@@ -275,7 +283,11 @@ useProviderIcon: boolean,
 /**
  * Optional per-account override of the global history sync window.
  */
-syncWindow: SyncWindow | null, emailAddress: string, providerId: string | null, mailboxSourceId: string, authentication: AccountAuthenticationSummary, route: RouteConfig, routeRevision: number,
+syncWindow: SyncWindow | null,
+/**
+ * Optional per-account override of the global mail sync interval.
+ */
+syncInterval: SyncInterval | null, emailAddress: string, providerId: string | null, mailboxSourceId: string, authentication: AccountAuthenticationSummary, route: RouteConfig, routeRevision: number,
 /**
  * The initial application default is direct at revision 1.
  */
@@ -1654,6 +1666,8 @@ export type SubjectChangeThreading = "keep" | "split";
 
 export type OfflineWindow = "off" | "days7" | "days30" | "days90" | "year1" | "all";
 
+export type SyncInterval = "seconds30" | "minute1" | "minutes3" | "minutes5" | "minutes15" | "manual";
+
 export type SwipeAction = "none" | "read" | "archive" | "snooze" | "delete" | "star" | "summary" | "aiTranslate";
 
 export type MailSettings = {
@@ -1675,6 +1689,10 @@ trashVerificationMailAfterCopy: boolean,
  * Global default synchronization history depth; individual accounts may override.
  */
 syncWindow: SyncWindow,
+/**
+ * Global default mail check frequency; individual accounts may override.
+ */
+syncInterval?: SyncInterval,
 /**
  * Highlight detected dates and high-signal action phrases in the reader body.
  */

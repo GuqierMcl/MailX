@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
-import type { AttachmentDisplay, AttachmentPosition, ConversationMode, InboxView, OfflineWindow, SubjectChangeThreading, SyncWindow, ThreadExpand, ThreadOrder } from '@/generated/accounts'
+import type { AttachmentDisplay, AttachmentPosition, ConversationMode, InboxView, OfflineWindow, SubjectChangeThreading, SyncInterval, SyncWindow, ThreadExpand, ThreadOrder } from '@/generated/accounts'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Image01Icon, Pdf01Icon } from '@hugeicons/core-free-icons'
 import { ErrorNotice } from '@/components/error-notice'
@@ -28,6 +28,7 @@ import {
   useUpdateMailSettings,
 } from './settings-queries'
 
+const SYNC_INTERVALS: SyncInterval[] = ['seconds30', 'minute1', 'minutes3', 'minutes5', 'minutes15', 'manual']
 const SYNC_WINDOWS: SyncWindow[] = ['days30', 'days90', 'year1', 'all']
 const OFFLINE_WINDOWS: OfflineWindow[] = ['off', 'days7', 'days30', 'days90', 'year1', 'all']
 
@@ -106,6 +107,10 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
     )
   }
 
+  const syncInterval: SyncInterval = settings.data.settings.mail.syncInterval ?? 'minute1'
+  const syncIntervalItems: Record<SyncInterval, string> = Object.fromEntries(
+    SYNC_INTERVALS.map((option) => [option, t(`settings:syncIntervalOption.${option}`)]),
+  ) as Record<SyncInterval, string>
   const syncWindow = settings.data.settings.mail.syncWindow ?? 'days30'
   const syncWindowItems: Record<SyncWindow, string> = Object.fromEntries(
     SYNC_WINDOWS.map((option) => [option, t(`settings:syncWindowOption.${option}`)]),
@@ -182,6 +187,23 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
       </SettingsGroup>
 
       <SettingsGroup title={t('settings:syncAndOfflineGroup')}>
+        <SettingsRow label={t('settings:syncInterval')} description={t('settings:syncIntervalDescription')} htmlFor="mail.syncInterval">
+          <Select
+            value={syncInterval}
+            items={syncIntervalItems}
+            disabled={!settings.data}
+            onValueChange={(value) => { if (value) updateMail.mutate({ syncInterval: value as SyncInterval }) }}
+          >
+            <SelectTrigger id="mail.syncInterval" aria-label={t('settings:syncInterval')} className="w-40">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {SYNC_INTERVALS.map((option) => (
+                <SelectItem key={option} value={option}>{syncIntervalItems[option]}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </SettingsRow>
         <SettingsRow label={t('settings:syncWindow')} description={t('settings:syncWindowDescription')} htmlFor="mail.syncWindow">
           <Select
             value={syncWindow}
@@ -244,7 +266,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             onCheckedChange={(next) => updateAppearance.mutate({ showOfflineMarker: next })}
           />
         </SettingsRow>
-        <SettingsSaveError update={updateMail} fields={['syncWindow', 'offlineWindow']} />
+        <SettingsSaveError update={updateMail} fields={['syncInterval', 'syncWindow', 'offlineWindow']} />
         <SettingsSaveError update={updateAppearance} fields={['showOfflineMarker']} />
       </SettingsGroup>
 

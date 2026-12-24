@@ -766,6 +766,32 @@ export function Workbench({ client }: { client: MailxClient }) {
   }
   const folderRole = activeMailbox.kind === 'unified' ? activeMailbox.role : serverArchive ? 'archive' : (archivedView || snoozedView) ? 'inbox' : null
   const explicitLocalFolder = activeMailbox.kind === 'folder' && activeMailbox.folder.origin === 'local'
+  const focusedRemoteFolderId = activeMailbox.kind === 'folder'
+    && activeMailbox.folder.origin === 'remote'
+    && activeMailbox.folder.selectable
+    ? activeMailbox.folder.id
+    : null
+  const lastFocusedRemoteFolderRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (focusedRemoteFolderId === lastFocusedRemoteFolderRef.current) return
+    lastFocusedRemoteFolderRef.current = focusedRemoteFolderId
+    void client.focusSyncFolder(focusedRemoteFolderId).catch(() => {})
+  }, [client, focusedRemoteFolderId])
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const handleOnline = () => {
+      if (timer !== null) clearTimeout(timer)
+      timer = setTimeout(() => {
+        timer = null
+        void client.notifyNetworkOnline().catch(() => {})
+      }, 1500)
+    }
+    window.addEventListener('online', handleOnline)
+    return () => {
+      window.removeEventListener('online', handleOnline)
+      if (timer !== null) clearTimeout(timer)
+    }
+  }, [client])
   const workspaceAccountIds = explicitLocalFolder ? null : profileAccountIds
   const openMode = settingsQuery.data?.settings.compose.openMode ?? 'window'
   const inlineSurface = inline.current?.surface === 'inline'
@@ -2921,6 +2947,7 @@ export function Workbench({ client }: { client: MailxClient }) {
           senderName: account.senderName,
           useProviderIcon: account.useProviderIcon,
           syncWindow: account.syncWindow,
+          syncInterval: account.syncInterval ?? null,
         },
       })
       refreshAccounts()

@@ -348,6 +348,10 @@ frontend/src/features/startup/
 - `drafts` 四列 `source_subject TEXT`、`reply_in_reply_to TEXT`、`reply_references TEXT`、`thread_detached INTEGER NOT NULL DEFAULT 0 CHECK (thread_detached IN (0, 1))`，保存回复原主题、原始线索头备份与脱离原对话标记，支持修改回复主题后在「保持原对话 / 作为新对话」之间无损来回切换。
 - 单例表 `threading_state(id, generation, rule_version, policy, rebuild_done, cursor_account_id, cursor_received_at, cursor_id)`（初始行 `(1, 2, 2, 'keep', 0, '', '', '')`），记录当前会话规则代数、主题变更归组策略（`keep` / `split`）与可断点续传的后台分批重算游标；启动 `StartupReady` 后由持久化后台工作协程在 `messages_pending_rethread` 与 `messages_by_account` 上增量推进并在完成后广播 `MailStateChanged`。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 单账号检查新邮件频率覆盖
+
+`0084_sync_interval.sql` 做纯 $O(1)$ DDL 结构变更（无历史扫描与回填），为 `accounts` 增加可空列 `sync_interval TEXT CHECK (sync_interval IS NULL OR sync_interval IN ('seconds30', 'minute1', 'minutes3', 'minutes5', 'minutes15', 'manual'))`。`NULL` 表示跟随全局设置 `mail.syncInterval`（默认 `minute1`），单独设置后随账号资料写入并参与端到端加密同步（旧设备记录缺省按 `NULL` 兼容）。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

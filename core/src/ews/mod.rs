@@ -204,6 +204,26 @@ impl EwsClient {
         soap::check(&response, "GetFolderResponseMessage")
     }
 
+    /// Lightweight batched `(unread, total)` query for a small set of folders
+    /// during fast rounds without running a full deep `FindFolder` traversal.
+    pub(crate) async fn folder_counts(
+        &mut self,
+        ids: &[&str],
+    ) -> Result<std::collections::HashMap<String, (u32, u32)>, EwsError> {
+        if ids.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        let mut counts = std::collections::HashMap::with_capacity(ids.len());
+        for chunk in ids.chunks(100) {
+            let response = self
+                .http
+                .post("GetFolder", soap::folder_counts(chunk))
+                .await?;
+            counts.extend(soap::parse_folder_counts(&response, chunk)?);
+        }
+        Ok(counts)
+    }
+
     pub(crate) async fn folders(&mut self) -> Result<Vec<EwsFolder>, EwsError> {
         let mut folders = Vec::new();
         let mut ids = std::collections::HashSet::new();

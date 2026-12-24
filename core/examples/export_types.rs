@@ -247,6 +247,7 @@ fn main() {
         InboxView,
         SubjectChangeThreading,
         OfflineWindow,
+        SyncInterval,
         SwipeAction,
         MailSettings,
         MailProfile,
