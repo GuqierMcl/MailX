@@ -4,6 +4,7 @@ import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode
 import { HugeiconsIcon } from '@hugeicons/react'
 import { SidebarLeft01Icon, SidebarLeftIcon } from '@hugeicons/core-free-icons'
 import { Button } from '@/components/ui/button'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { NAV_DEFAULT, NAV_MAX, NAV_MIN, NAV_RAIL, NAV_SNAP, clampNavWidth } from './nav-width'
 import './nav-rail.css'
@@ -130,9 +131,17 @@ export function NavRail({ folded, label, width, resizing, onResizeStart, onResiz
 
 export function NavRailTrigger({ open, onToggle }: { open: boolean; onToggle: () => void }) {
   useTranslation()
+  const label = open ? t('common:collapseSidebar') : t('common:expandSidebar')
   return (
-    <Button variant="ghost" size="icon-sm" aria-label={open ? t('common:collapseSidebar') : t('common:expandSidebar')} onClick={onToggle}>
-      <HugeiconsIcon icon={open ? SidebarLeftIcon : SidebarLeft01Icon} strokeWidth={2} />
-    </Button>
+    <Tooltip>
+      <TooltipTrigger
+        render={(
+          <Button variant="ghost" size="icon-sm" aria-label={label} onClick={onToggle}>
+            <HugeiconsIcon icon={open ? SidebarLeftIcon : SidebarLeft01Icon} strokeWidth={2} />
+          </Button>
+        )}
+      />
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
   )
 }

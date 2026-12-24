@@ -1263,6 +1263,27 @@ describe('folding the reader away', () => {
     await waitFor(() => expect(toggle()).toHaveAttribute('aria-label', '收起邮件内容'))
   })
 
+  it('lets both panels glide to their new widths instead of snapping, and only while folding', async () => {
+    const { client } = setup([email('one')])
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('list', { name: '邮件列表' })
+    const group = () => document.querySelector('[data-slot="resizable-panel-group"]')
+    const readerSurface = () => document.querySelector('[data-slot="workbench-reader"] > div')
+    expect(group()?.className).not.toContain('transition-[flex-grow]')
+    expect(readerSurface()?.className).not.toContain('overflow-hidden!')
+
+    await userEvent.click(toggle())
+    expect(group()?.className).toContain('transition-[flex-grow]')
+    // While folding, the reader clips its held-width content instead of reflowing it.
+    expect(readerSurface()?.className).toContain('overflow-hidden!')
+    // The transition comes off once the panels arrive, so dragging the handle stays direct.
+    await waitFor(() => expect(group()?.className).not.toContain('transition-[flex-grow]'))
+    expect(readerSurface()?.className).not.toContain('overflow-hidden!')
+
+    await userEvent.click(toggle())
+    expect(group()?.className).toContain('transition-[flex-grow]')
+  })
+
   it('opens the reader again when a message is clicked, and keeps it folded otherwise', async () => {
     const one = email('one')
     const { client } = setup([one])
@@ -1308,6 +1329,317 @@ describe('folding the reader away', () => {
     await waitFor(() => expect(toggle()).toHaveAttribute('aria-label', '收起邮件内容'))
     expect(await screen.findByRole('heading', { name: '新到的周报' })).toBeInTheDocument()
   })
+
+  /** jsdom has no layout: pin the split and panel widths the fold reads. */
+  const pinSplitWidths = (widths: { group: number; list: number; reader: number }) => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.getAttribute('data-slot') === 'resizable-panel-group' ? widths.group : 0
+    })
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      const slot = this.getAttribute('data-slot')
+      return slot === 'workbench-list' ? widths.list : slot === 'workbench-reader' ? widths.reader : 0
+    })
+    return widths
+  }
+  const group = () => document.querySelector('[data-slot="resizable-panel-group"]')
+  const readerPanel = () => document.querySelector('[data-slot="workbench-reader"] > div') as HTMLElement
+  const readerContent = () => readerPanel().querySelector(':scope > div') as HTMLElement
+  const nav = () => within(screen.getByRole('navigation', { name: '邮箱导航' }))
+  /** A matchMedia stand-in whose reduced-motion flag the test can flip while mounted. */
+  const reducedMotion = () => {
+    const listeners: (() => void)[] = []
+    let matches = false
+    const media = vi.mocked(window.matchMedia)
+    const baseline = media.getMockImplementation()
+    media.mockImplementation((query: string) => ({
+      get matches() { return query === '(prefers-reduced-motion: reduce)' && matches },
+      media: query, onchange: null,
+      addListener: vi.fn(), removeListener: vi.fn(), dispatchEvent: vi.fn(),
+      addEventListener: (_: string, listener: () => void) => { listeners.push(listener) },
+      removeEventListener: vi.fn(),
+    }) as unknown as MediaQueryList)
+    return {
+      set(next: boolean) {
+        matches = next
+        act(() => listeners.forEach((listener) => listener()))
+      },
+      restore() {
+        if (baseline) media.mockImplementation(baseline)
+        else media.mockReset()
+      },
+    }
+  }
+  const settled = () => waitFor(() => expect(group()?.className).not.toContain('transition-[flex-grow]'))
+
+  it('holds the reader at its open width while folding and eases it back in on expand', async () => {
+    pinSplitWidths({ group: 1200, list: 420, reader: 780 })
+    const { client } = setup([email('one')])
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('list', { name: '邮件列表' })
+
+    await userEvent.click(toggle())
+    expect(readerContent().style.width).toBe('780px')
+    expect(readerContent().className).toContain('shrink-0')
+    expect(readerContent().className).not.toContain('animate-in')
+    expect(readerPanel().className).toContain('flex justify-end')
+    expect(readerPanel().className).toContain('overflow-hidden!')
+    expect(group()?.className).toContain('transition-[flex-grow]')
+    await settled()
+    expect(readerContent().style.width).toBe('')
+
+    await userEvent.click(toggle())
+    expect(readerContent().style.width).toBe('780px')
+    expect(readerContent().className).toContain('animate-in')
+    expect(group()?.className).toContain('transition-[flex-grow]')
+    await settled()
+    expect(readerContent().style.width).toBe('')
+    expect(readerPanel().className).not.toContain('overflow-hidden!')
+  })
+
+  it('clamps the held width to the reader minimum after the window shrinks while folded', async () => {
+    // A narrower saved list puts the reader at 800 of 1200px: 33% instead of 65%.
+    const { client } = setup([email('one')])
+    const snapshot = await client.getSettings()
+    client.getSettings.mockResolvedValue({
+      ...snapshot,
+      settings: { ...snapshot.settings, layout: { ...snapshot.settings.layout, listWidth: 800 } },
+    })
+    const widths = pinSplitWidths({ group: 1200, list: 800, reader: 400 })
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(toggle())
+    expect(readerContent().style.width).toBe('400px')
+    await settled()
+
+    // 33% of 800 would be 267px; the reader never opens narrower than 360px.
+    widths.group = 800
+    await userEvent.click(toggle())
+    expect(readerContent().style.width).toBe('360px')
+  })
+
+  it('leaves the list its minimum when the window shrinks while folded', async () => {
+    const widths = pinSplitWidths({ group: 1200, list: 420, reader: 780 })
+    const { client } = setup([email('one')])
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(toggle())
+    expect(readerContent().style.width).toBe('780px')
+    await settled()
+
+    // 65% of 800 would leave the list 280px; it keeps its 300px minimum instead.
+    widths.group = 800
+    await userEvent.click(toggle())
+    expect(readerContent().style.width).toBe('500px')
+  })
+
+  it.each([628, 350])('reflows instead of holding a distorted width when expanding at %ipx', async (narrowWidth) => {
+    const widths = pinSplitWidths({ group: 1200, list: 420, reader: 780 })
+    const { client } = setup([email('one')])
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(toggle())
+    expect(readerContent().style.width).toBe('780px')
+    await settled()
+
+    // Below LIST_MIN + READER_MIN (660px), clamping would invert min > max.
+    widths.group = narrowWidth
+    await userEvent.click(toggle())
+    expect(group()?.className).toContain('transition-[flex-grow]')
+    expect(readerPanel().className).toContain('overflow-hidden!')
+    expect(readerPanel().className).not.toContain('flex justify-end')
+    expect(readerContent().className).toContain('w-full')
+    expect(readerContent().className).not.toContain('shrink-0')
+    expect(readerContent().style.width).toBe('')
+  })
+
+  it('keeps the held width at the exact combined minimum width (660px)', async () => {
+    const widths = pinSplitWidths({ group: 1200, list: 420, reader: 780 })
+    const { client } = setup([email('one')])
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(toggle())
+    await settled()
+
+    widths.group = 660
+    await userEvent.click(toggle())
+    expect(readerContent().style.width).toBe('360px')
+    expect(readerPanel().className).toContain('flex justify-end')
+  })
+
+  it('reflows when collapsing directly inside a 628px split', async () => {
+    pinSplitWidths({ group: 628, list: 300, reader: 328 })
+    const { client } = setup([email('one')])
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('list', { name: '邮件列表' })
+
+    await userEvent.click(toggle())
+    expect(group()?.className).toContain('transition-[flex-grow]')
+    expect(readerPanel().className).toContain('overflow-hidden!')
+    expect(readerPanel().className).not.toContain('flex justify-end')
+    expect(readerContent().className).toContain('w-full')
+    expect(readerContent().className).not.toContain('shrink-0')
+    expect(readerContent().style.width).toBe('')
+  })
+
+  it('reflows when collapsing after the open split shrinks to 350px', async () => {
+    // Mounting directly at 350px makes react-resizable-panels start collapsed because
+    // list.defaultSize (420) and reader.minSize (360) both exceed 350px; shrink while open
+    // to exercise readerFoldWidth(share, 350) === 0 on the collapse path.
+    const widths = pinSplitWidths({ group: 1200, list: 420, reader: 780 })
+    const { client } = setup([email('one')])
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('list', { name: '邮件列表' })
+
+    widths.group = 350
+    widths.list = 300
+    widths.reader = 50
+    await userEvent.click(toggle())
+    expect(group()?.className).toContain('transition-[flex-grow]')
+    expect(readerPanel().className).toContain('overflow-hidden!')
+    expect(readerPanel().className).not.toContain('flex justify-end')
+    expect(readerContent().className).toContain('w-full')
+    expect(readerContent().className).not.toContain('shrink-0')
+    expect(readerContent().style.width).toBe('')
+  })
+
+  it('reflows instead of holding a width when the split has not been measured yet', async () => {
+    const { client } = setup([email('one')])
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(toggle())
+    expect(group()?.className).toContain('transition-[flex-grow]')
+    expect(readerPanel().className).toContain('overflow-hidden!')
+    expect(readerPanel().className).not.toContain('flex justify-end')
+    expect(readerContent().className).toContain('w-full')
+    expect(readerContent().style.width).toBe('')
+  })
+
+  it('does not fade the reader back in when a collapse is reversed mid-flight', async () => {
+    pinSplitWidths({ group: 1200, list: 420, reader: 780 })
+    const { client } = setup([email('one')])
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(toggle())
+    await userEvent.click(toggle())
+    expect(readerContent().style.width).toBe('780px')
+    expect(readerContent().className).not.toContain('animate-in')
+    await settled()
+    await userEvent.click(toggle())
+    await settled()
+    // Once it has settled folded, the next expand is a fresh entrance.
+    await userEvent.click(toggle())
+    expect(readerContent().className).toContain('animate-in')
+  })
+
+  it('skips the glide in reduced motion and stops one already under way', async () => {
+    pinSplitWidths({ group: 1200, list: 420, reader: 780 })
+    const motion = reducedMotion()
+    try {
+      const { client } = setup([email('one')])
+      render(withTitleBar(<Workbench client={client} />))
+      await screen.findByRole('list', { name: '邮件列表' })
+      await userEvent.click(toggle())
+      expect(group()?.className).toContain('transition-[flex-grow]')
+      motion.set(true)
+      await waitFor(() => expect(group()?.className).not.toContain('transition-[flex-grow]'))
+      expect(readerContent().style.width).toBe('')
+      expect(readerContent().className).not.toContain('animate-in')
+      await userEvent.click(toggle())
+      expect(readerContent().className).not.toContain('animate-in')
+      expect(group()?.className).not.toContain('transition-[flex-grow]')
+      await userEvent.click(toggle())
+      expect(group()?.className).not.toContain('transition-[flex-grow]')
+    } finally {
+      motion.restore()
+    }
+  })
+
+  it('lets a drag, a window resize or the sidebar folding beside it interrupt the glide at once', async () => {
+    pinSplitWidths({ group: 1200, list: 420, reader: 780 })
+    const { client } = setup([email('one')])
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('list', { name: '邮件列表' })
+    const handle = () => document.querySelector('[data-slot="resizable-handle"]') as HTMLElement
+
+    await userEvent.click(toggle())
+    await settled()
+    await userEvent.click(toggle())
+    expect(group()?.className).toContain('transition-[flex-grow]')
+    fireEvent.pointerDown(handle())
+    expect(group()?.className).not.toContain('transition-[flex-grow]')
+    expect(readerContent().style.width).toBe('')
+
+    await userEvent.click(toggle())
+    await settled()
+    await userEvent.click(toggle())
+    expect(group()?.className).toContain('transition-[flex-grow]')
+    act(() => { window.dispatchEvent(new Event('resize')) })
+    expect(group()?.className).not.toContain('transition-[flex-grow]')
+    expect(readerContent().style.width).toBe('')
+
+    // The sidebar folding changes the group's width without a window resize.
+    const OriginalResizeObserver = globalThis.ResizeObserver
+    const observers: ResizeObserverCallback[] = []
+    class CapturingResizeObserver {
+      callback: ResizeObserverCallback
+      constructor(callback: ResizeObserverCallback) { this.callback = callback }
+      observe(target: Element) {
+        if (target !== group()) return
+        observers.push(this.callback)
+        // Simulate the browser's immediate initial observe() callback at 125%/150% DPI,
+        // where contentRect.width can round 1px away from the integer clientWidth.
+        this.callback([{ target, contentRect: { width: (target as HTMLElement).clientWidth + 0.6 } }] as unknown as ResizeObserverEntry[], this as unknown as ResizeObserver)
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+    try {
+      globalThis.ResizeObserver = CapturingResizeObserver as unknown as typeof ResizeObserver
+      await userEvent.click(toggle())
+      await settled()
+      await userEvent.click(toggle())
+      expect(observers.length).toBeGreaterThan(0)
+      expect(group()?.className).toContain('transition-[flex-grow]')
+      expect(readerContent().style.width).toBe('780px')
+      const observer = observers[observers.length - 1]
+      // Subpixel jitter within 1px of the observer baseline must not cancel the glide.
+      act(() => { observer([{ contentRect: { width: 1201.4 } }] as unknown as ResizeObserverEntry[], null as never) })
+      expect(group()?.className).toContain('transition-[flex-grow]')
+      expect(readerContent().style.width).toBe('780px')
+      // A real width change interrupts the glide immediately.
+      act(() => { observer([{ contentRect: { width: 900 } }] as unknown as ResizeObserverEntry[], null as never) })
+      expect(group()?.className).not.toContain('transition-[flex-grow]')
+      expect(readerContent().style.width).toBe('')
+    } finally {
+      globalThis.ResizeObserver = OriginalResizeObserver
+    }
+  })
+
+  it('drops a fold in flight when the split gives way to Now or Contacts', async () => {
+    pinSplitWidths({ group: 1200, list: 420, reader: 780 })
+    const { client } = setup([email('one')])
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(toggle())
+    expect(group()?.className).toContain('transition-[flex-grow]')
+
+    await userEvent.click(nav().getByRole('button', { name: '此刻' }))
+    await userEvent.click(nav().getByRole('button', { name: '收件箱' }))
+    await screen.findByRole('list', { name: '邮件列表' })
+    expect(group()?.className).not.toContain('transition-[flex-grow]')
+    expect(readerPanel().className).not.toContain('overflow-hidden!')
+
+    await userEvent.click(toggle())
+    await settled()
+    await userEvent.click(toggle())
+    expect(group()?.className).toContain('transition-[flex-grow]')
+    await userEvent.click(nav().getByRole('button', { name: '联系人' }))
+    await userEvent.click(nav().getByRole('button', { name: '收件箱' }))
+    await screen.findByRole('list', { name: '邮件列表' })
+    expect(group()?.className).not.toContain('transition-[flex-grow]')
+    expect(readerPanel().className).not.toContain('overflow-hidden!')
+  })
+
 })
 
 
