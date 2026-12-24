@@ -161,6 +161,25 @@ const EMPTY_SEARCH: MailSearchQuery = { text: '', date: null }
 const TREE_RELOAD_DELAY_MS = 250
 /** Same beat as `.nav-rail`'s fold (260ms, cubic-bezier(0.23, 1, 0.32, 1)), which the reader matches. */
 const READER_FOLD_MS = 260
+
+type ReaderFold = {
+  direction: 'collapse' | 'expand'
+  /** Open reader width (px) the content holds during the fold; 0 falls back to reflowing. */
+  contentWidth: number
+  /** Expanding from the settled fold fades the content in; reversing a collapse does not. */
+  enter: boolean
+}
+
+/**
+ * The width the reader's content holds while its panel glides: the share it opens back
+ * to, bounded by what the split can actually give it after a window resize.
+ */
+function readerFoldWidth(share: number, groupWidth: number) {
+  if (share <= 0 || groupWidth <= 0) return 0
+  const min = Math.min(READER_MIN, groupWidth)
+  const max = Math.max(0, groupWidth - LIST_MIN)
+  return Math.round(Math.min(Math.max(share / 100 * groupWidth, min), max))
+}
 const PAGE_SIZE = 100
 /** The core's limit on kept ids (`MAX_KEEP_IDS`); the oldest drop out first. */
 const MAX_KEPT = 500
@@ -251,11 +270,18 @@ export function Workbench({ client }: { client: MailxClient }) {
   // drag of the handle still tracks the pointer. Across that fold the reader's
   // content keeps its open width, so the moving boundary wipes it away instead
   // of reflowing it every frame.
-  const [readerFold, setReaderFold] = useState<{ direction: 'collapse' | 'expand'; contentWidth: number } | null>(null)
+  const [readerFold, setReaderFold] = useState<ReaderFold | null>(null)
   const readerFoldTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const syncedReaderPanel = useRef<PanelImperativeHandle | null>(null)
   const readerGroup = useRef<HTMLDivElement>(null)
   const readerOpenShare = useRef(0)
+  const clearReaderFold = useCallback(() => {
+    if (readerFoldTimer.current !== null) {
+      clearTimeout(readerFoldTimer.current)
+      readerFoldTimer.current = null
+    }
+    setReaderFold(null)
+  }, [])
   const listElement = useRef<HTMLDivElement>(null)
   const backButton = useRef<HTMLButtonElement>(null)
   const lastSingleMessage = useRef<string | null>(null)
@@ -439,9 +465,16 @@ export function Workbench({ client }: { client: MailxClient }) {
   const setReaderCollapsed = setReaderChoice // stable, so effects may use it
   // The Now page replaces the panels; coming back mounts them anew, and they follow the state again.
   const nowPage = mailbox.kind === 'now'
+  const contactsPage = mailbox.kind === 'contacts'
+  // A fold belongs to the split view alone: stepping away from it (Now, contacts, single
+  // pane), or turning reduced motion on mid-fold, drops it before the next paint so the
+  // panels cannot come back carrying its held width and transition classes.
+  if (readerFold !== null && (!layoutReady || nowPage || singlePane || contactsPage || reducedMotion)) {
+    setReaderFold(null)
+  }
   useLayoutEffect(() => {
     const reader = readerPanel.current
-    if (!layoutReady || !reader || nowPage || singlePane) return
+    if (!layoutReady || !reader || nowPage || singlePane || contactsPage) return
     const collapse = readerCollapsed && !reader.isCollapsed()
     const expand = !readerCollapsed && reader.isCollapsed()
     // A panel that is already on screen glides to its new width; one that just
@@ -453,12 +486,14 @@ export function Workbench({ client }: { client: MailxClient }) {
     // only changes the pixels that share works out to, never the share itself.
     if (collapse) readerOpenShare.current = reader.getSize().asPercentage
     if (glide) {
-      const share = readerOpenShare.current
-      const groupWidth = readerGroup.current?.clientWidth ?? 0
-      setReaderFold({
+      const contentWidth = readerFoldWidth(readerOpenShare.current, readerGroup.current?.clientWidth ?? 0)
+      setReaderFold((active) => ({
         direction: collapse ? 'collapse' : 'expand',
-        contentWidth: share > 0 && groupWidth > 0 ? Math.round(share / 100 * groupWidth) : 0,
-      })
+        contentWidth,
+        // Expanding while the collapse is still on screen reverses the glide of a
+        // still-visible reader; only opening from the settled fold fades it in.
+        enter: !collapse && active === null,
+      }))
       if (readerFoldTimer.current !== null) clearTimeout(readerFoldTimer.current)
       readerFoldTimer.current = setTimeout(() => {
         readerFoldTimer.current = null
@@ -467,7 +502,36 @@ export function Workbench({ client }: { client: MailxClient }) {
     }
     if (collapse) reader.collapse()
     else reader.expand()
-  }, [layoutReady, readerCollapsed, readerPanel, nowPage, singlePane, reducedMotion])
+  }, [layoutReady, readerCollapsed, readerPanel, nowPage, singlePane, contactsPage, reducedMotion])
+  // A fold in flight yields to anything else that changes the width: dragging or nudging the
+  // handle, resizing the window, or the sidebar folding beside the group. Letting go of the
+  // held width at once keeps those interactions direct instead of trailing the glide.
+  const foldingReader = readerFold !== null
+  useEffect(() => {
+    if (!foldingReader) return
+    const abort = () => clearReaderFold()
+    window.addEventListener('resize', abort)
+    const group = readerGroup.current
+    const startWidth = group ? Math.round(group.clientWidth) : 0
+    const observer = group && typeof ResizeObserver === 'function'
+      ? new ResizeObserver((entries) => {
+          const width = entries[0]?.contentRect.width
+          if (width !== undefined && Math.round(width) !== startWidth) abort()
+        })
+      : null
+    if (group) observer?.observe(group)
+    return () => {
+      window.removeEventListener('resize', abort)
+      observer?.disconnect()
+    }
+  }, [foldingReader, clearReaderFold])
+  // A fold dropped while rendering (changing views, reduced motion) leaves its timer behind;
+  // clear it once the state is gone so it cannot fire against a later fold.
+  useEffect(() => {
+    if (readerFold !== null || readerFoldTimer.current === null) return
+    clearTimeout(readerFoldTimer.current)
+    readerFoldTimer.current = null
+  }, [readerFold])
   useEffect(() => () => {
     if (readerFoldTimer.current !== null) clearTimeout(readerFoldTimer.current)
   }, [])
@@ -3302,7 +3366,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             'min-h-0',
             // The panels share one flex row, so easing their grow ratio folds the
             // reader away on the sidebar rail's own 260ms curve.
-            readerFold && '[&>[data-panel]]:transition-[flex-grow] [&>[data-panel]]:duration-[260ms] [&>[data-panel]]:ease-[cubic-bezier(0.23,1,0.32,1)]',
+            readerFold && '[&>[data-panel]]:transition-[flex-grow] [&>[data-panel]]:duration-[260ms] [&>[data-panel]]:ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:[&>[data-panel]]:transition-none',
             // Both panels keep their layout and scroll containers in single-pane mode.
             singlePane && 'grid! grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] [&>[data-panel]]:col-start-1 [&>[data-panel]]:row-start-1 [&>[aria-hidden=true]]:invisible',
           )}
@@ -3615,14 +3679,24 @@ export function Workbench({ client }: { client: MailxClient }) {
             </div>
             )}
           </ResizablePanel>
-          <ResizableHandle disabled={singlePane || readerCollapsed} className={cn(singlePane && 'hidden!', readerCollapsed && 'pointer-events-none opacity-0')} />
+          <ResizableHandle
+            disabled={singlePane || readerCollapsed}
+            onPointerDown={clearReaderFold}
+            onKeyDown={clearReaderFold}
+            className={cn(singlePane && 'hidden!', readerCollapsed && 'pointer-events-none opacity-0')}
+          />
           <ResizablePanel
             data-slot="workbench-reader"
             panelRef={readerPanel}
             minSize={READER_MIN}
             collapsible
             collapsedSize={0}
-            className={cn('isolate bg-background [contain:layout_paint]', readerFold && 'flex justify-end overflow-hidden!')}
+            className={cn(
+              'isolate bg-background [contain:layout_paint]',
+              // Only a held open width is anchored to the right; a fallback fold reflows instead.
+              readerFold && 'overflow-hidden!',
+              readerFold && readerFold.contentWidth > 0 && 'flex justify-end',
+            )}
             onResize={(size) => {
               if (singlePane) return
               const collapsed = readerPanel.current?.isCollapsed() ?? false
@@ -3640,9 +3714,9 @@ export function Workbench({ client }: { client: MailxClient }) {
               // instead of reflowing it every frame.
               className={cn(
                 'h-full',
-                readerFold?.contentWidth && readerFold.contentWidth > 0 && 'shrink-0',
-                readerFold?.direction === 'expand' && readerFold.contentWidth > 0 &&
-                  'animate-in fade-in-0 slide-in-from-right-1 duration-200 ease-[cubic-bezier(0.23,1,0.32,1)]',
+                readerFold && (readerFold.contentWidth > 0 ? 'shrink-0' : 'w-full min-w-0'),
+                readerFold?.direction === 'expand' && readerFold.enter && readerFold.contentWidth > 0 &&
+                  'animate-in fade-in-0 slide-in-from-right-1 duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:animate-none',
               )}
               style={readerFold && readerFold.contentWidth > 0 ? { width: readerFold.contentWidth } : undefined}
             >

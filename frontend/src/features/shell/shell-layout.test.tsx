@@ -179,4 +179,16 @@ describe('nav rail trigger', () => {
     await userEvent.hover(screen.getByRole('button', { name: '收起侧边栏' }))
     expect(await screen.findByText('收起侧边栏', { selector: '[data-slot=tooltip-content]' })).toBeInTheDocument()
   })
+
+  it('switches the hint to opening the sidebar once it is folded', async () => {
+    render(withTitleBar(
+      <TooltipProvider>
+        <ShellLayout navLabel="导航" nav={<p>菜单</p>} rail={<p>图标</p>} navWidth={NAV_DEFAULT} navCollapsed onNavChange={() => undefined}>
+          <p>内容</p>
+        </ShellLayout>
+      </TooltipProvider>,
+    ))
+    await userEvent.hover(screen.getByRole('button', { name: '展开侧边栏' }))
+    expect(await screen.findByText('展开侧边栏', { selector: '[data-slot=tooltip-content]' })).toBeInTheDocument()
+  })
 })
