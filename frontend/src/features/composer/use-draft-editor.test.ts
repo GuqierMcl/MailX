@@ -116,4 +116,37 @@ describe('draft editor account removal', () => {
     expect(client.updateDraft).toHaveBeenCalledTimes(1)
     expect(result.current.isAvailable()).toBe(true)
   })
+
+  it('tracks reply threadDetached in changed() and restores it on restoreBaseline()', async () => {
+    const replyDraft: Draft = {
+      ...draft,
+      kind: 'reply',
+      sourceEmailId: 'orig-1',
+      sourceSubject: 'Original',
+      subject: 'Re: Changed topic',
+      threadDetached: false,
+    }
+    const client = testClient([account])
+    client.getDraft.mockResolvedValue(replyDraft)
+    client.updateDraft.mockImplementation(async (request) => ({
+      ...replyDraft,
+      ...request,
+      accountId: request.accountId ?? replyDraft.accountId,
+      threadDetached: request.detachThread ?? replyDraft.threadDetached,
+      revision: request.expectedRevision + 1,
+    }))
+    const { result } = renderHook(() => useDraftEditor(client, replyDraft.id))
+    await waitFor(() => expect(result.current.fields).not.toBeNull())
+    expect(result.current.changed()).toBe(false)
+
+    act(() => result.current.setReplyThreadDetached(true))
+    await waitFor(() => expect(client.updateDraft).toHaveBeenCalledWith(expect.objectContaining({ detachThread: true })))
+    expect(result.current.changed()).toBe(true)
+
+    await act(async () => { await result.current.restoreBaseline() })
+    expect(client.updateDraft).toHaveBeenLastCalledWith(expect.objectContaining({
+      subject: 'Re: Changed topic',
+      detachThread: false,
+    }))
+  })
 })

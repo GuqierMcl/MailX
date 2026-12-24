@@ -77,6 +77,7 @@ pub async fn apply_settings_patch<C: HostRpcContext>(
         let mark_read_on_archive_or_delete = snapshot.settings.mail.mark_read_on_archive_or_delete;
         let unread_counts_main_list_only = snapshot.settings.mail.unread_counts_main_list_only;
         let offline_window = snapshot.settings.mail.offline_window;
+        let subject_change_threading = snapshot.settings.mail.subject_change_threading;
         let revision = snapshot.revision;
         let _ = ctx
             .run_core(move |core| {
@@ -84,6 +85,7 @@ pub async fn apply_settings_patch<C: HostRpcContext>(
                 core.set_unread_counts_main_list_only(unread_counts_main_list_only);
                 let _ = core.set_offline_window(offline_window, revision);
                 let _ = core.set_sync_window(window);
+                let _ = core.set_subject_change_threading(subject_change_threading);
                 Ok(())
             })
             .await;

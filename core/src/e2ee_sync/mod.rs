@@ -176,10 +176,12 @@ pub struct CloudSyncManager {
     runtime_status: Arc<Mutex<RuntimeStatus>>,
     scheduler: Mutex<Option<CloudSyncScheduler>>,
     on_accounts_reconcile: AccountsReconcileFn,
+    rethread_notify: Arc<tokio::sync::Notify>,
     gh_cli_resolver: RwLock<Option<GithubCliTokenResolver>>,
 }
 
 impl CloudSyncManager {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         data_dir: &Path,
         service: &Arc<Mutex<AccountService>>,
@@ -187,6 +189,7 @@ impl CloudSyncManager {
         secrets: Arc<dyn SecretStore>,
         events: Events,
         runtime: Handle,
+        rethread_notify: Arc<tokio::sync::Notify>,
         on_accounts_reconcile: AccountsReconcileFn,
     ) -> Arc<Self> {
         let manager = Arc::new(Self {
@@ -200,6 +203,7 @@ impl CloudSyncManager {
             runtime_status: Arc::new(Mutex::new(RuntimeStatus::default())),
             scheduler: Mutex::new(None),
             on_accounts_reconcile,
+            rethread_notify,
             gh_cli_resolver: RwLock::new(None),
         });
 
@@ -2469,6 +2473,9 @@ impl CloudSyncManager {
         if !affected_accounts.is_empty() {
             (self.on_accounts_reconcile)(&affected_accounts);
         }
+        if settings_revision.is_some() {
+            self.rethread_notify.notify_one();
+        }
 
         if let Ok(st) = self.status() {
             self.emit_status(st, applied_records, settings_revision);
@@ -2758,6 +2765,9 @@ impl CloudSyncManager {
         };
 
         drop(syncing_guard);
+        if settings_revision.is_some() {
+            self.rethread_notify.notify_one();
+        }
         let config_changed = self.config_epoch.load(Ordering::SeqCst) != epoch_start;
         if !config_changed {
             if let Ok(mut rt) = self.runtime_status.lock() {
@@ -3523,6 +3533,9 @@ impl CloudSyncManager {
         };
         if !affected.is_empty() {
             (self.on_accounts_reconcile)(&affected);
+        }
+        if settings_rev.is_some() {
+            self.rethread_notify.notify_one();
         }
         if let Ok(st) = self.status() {
             self.emit_status(st, outcome.applied_records, settings_rev);

@@ -504,7 +504,12 @@ matchSnippet: Array<SnippetSegment> | null,
  * the list (see [`EmailListQuery::group_senders`]); the row itself is
  * that sender's newest message in scope.
  */
-senderGroup: SenderGroup | null, };
+senderGroup: SenderGroup | null,
+/**
+ * Set when this row stands for a collapsed conversation in the list
+ * (see [`EmailListQuery::group_conversations`]).
+ */
+threadGroup?: ThreadGroup, };
 
 export type SenderGroup = {
 /**
@@ -529,6 +534,34 @@ displayName?: string,
  * User-defined custom display name for this group, if set.
  */
 customName?: string, total: number, unread: number, };
+
+export type ThreadParticipant = { name: string | null, address: string, isSelf: boolean, hasUnread: boolean, };
+
+export type ThreadGroup = { conversationId: string,
+/**
+ * Total deduplicated messages in the conversation (matching `mail_conversation`).
+ */
+total: number,
+/**
+ * Unread messages of this conversation within the current list scope.
+ */
+unread: number,
+/**
+ * Ordered distinct participants (up to 4) for rendering the participant chain.
+ */
+participants: Array<ThreadParticipant>,
+/**
+ * Total distinct participants in the conversation.
+ */
+participantCount: number,
+/**
+ * Newest external (non-own) participant, used for the row avatar in non-Sent views.
+ */
+counterpart?: MailAddress,
+/**
+ * Visible messages of this conversation within the current list query's scope (newest first).
+ */
+members: Array<SelectedEmail>, };
 
 export type ContactAggregation = {
 /**
@@ -849,7 +882,12 @@ correspondentAddresses?: Array<string>,
  * Collapse messages of aggregated senders into one row each. Ignored in
  * a text search and together with `from_address`.
  */
-groupSenders: boolean, receivedAfter: string | null, receivedBefore: string | null, limit: number | null, cursor: string | null, };
+groupSenders: boolean,
+/**
+ * Collapse messages sharing a conversation into one row each. Ignored in
+ * search, single-contact, snoozed, blocked, junk, and trash views.
+ */
+groupConversations?: boolean, receivedAfter: string | null, receivedBefore: string | null, limit: number | null, cursor: string | null, };
 
 export type Coverage = { headersComplete: boolean,
 /**
@@ -1240,6 +1278,8 @@ export type MailTheme = "follow" | "light";
 
 export type WeekStartsOn = "sunday" | "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday";
 
+export type ConversationMode = "readerOnly" | "listAndReader" | "off";
+
 export type ThreadOrder = "oldestFirst" | "newestFirst";
 
 export type ThreadExpand = "all" | "unreadAndLatest";
@@ -1279,6 +1319,10 @@ listDividers: boolean,
  * Show the check that marks a message whose complete original is on this device.
  */
 showOfflineMarker: boolean, previewLines: PreviewLines, mailboxLabel: MailboxLabel,
+/**
+ * Where conversation grouping applies across the list and reading pane.
+ */
+conversationMode?: ConversationMode,
 /**
  * Which end of a conversation shows the newest message.
  */
@@ -1606,6 +1650,8 @@ export type NetworkRouteTestResult = { ok: boolean, targetHost: string, targetPo
 
 export type InboxView = "focused" | "simple";
 
+export type SubjectChangeThreading = "keep" | "split";
+
 export type OfflineWindow = "off" | "days7" | "days30" | "days90" | "year1" | "all";
 
 export type SwipeAction = "none" | "read" | "archive" | "snooze" | "delete" | "star" | "summary" | "aiTranslate";
@@ -1657,6 +1703,10 @@ markReadOnArchiveOrDelete: boolean,
  * Inbox list presentation mode (`focused`, `simple`).
  */
 inboxView?: InboxView,
+/**
+ * How conversation threading handles replies whose normalized base subject changed.
+ */
+subjectChangeThreading?: SubjectChangeThreading,
 /**
  * Exclude folded non-main-list categories from Inbox folder unread counts and badge.
  */
@@ -1991,7 +2041,15 @@ references: string | null, createdAt: string, updatedAt: string,
 /**
  * Advances on every saved change; updates must present the one they saw.
  */
-revision: number, attachments: Array<DraftAttachmentSummary>, origin: DraftOrigin,
+revision: number,
+/**
+ * Original subject of the message being replied to (for subject-change detection in composer).
+ */
+sourceSubject?: string,
+/**
+ * True when the user explicitly detached a reply draft from its original conversation.
+ */
+threadDetached?: boolean, attachments: Array<DraftAttachmentSummary>, origin: DraftOrigin,
 /**
  * The template last applied to this draft, if it still exists.
  */
@@ -2077,7 +2135,11 @@ accountId: string | null,
  * address. Omitted keeps the current one, or uses the new account's
  * default address when `accountId` changes the account.
  */
-senderAddress?: string | null, to: Array<MailAddress>, cc: Array<MailAddress>, bcc: Array<MailAddress>, subject: string, bodyHtml: string, };
+senderAddress?: string | null, to: Array<MailAddress>, cc: Array<MailAddress>, bcc: Array<MailAddress>, subject: string, bodyHtml: string,
+/**
+ * Explicitly detach (`Some(true)`) or re-attach (`Some(false)`) a reply draft's threading headers.
+ */
+detachThread?: boolean, };
 
 export type AddAttachmentRequest = { draftId: string, expectedRevision: number,
 /**

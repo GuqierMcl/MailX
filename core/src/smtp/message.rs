@@ -379,6 +379,8 @@ mod tests {
             untouched_fingerprint: None,
             template_recipients: Default::default(),
             source_email_id: None,
+            source_subject: None,
+            thread_detached: false,
             to: vec![who(Some("李四"), "li@example.org")],
             cc: vec![],
             bcc: vec![],

@@ -1,6 +1,6 @@
 import { syncWindowTheme } from '@/features/window-chrome/window-host'
 import { os, type HostOs } from '@/lib/host'
-import type { AppIcon, AppearanceSettings, AttachmentPosition, ListDensity, MailboxLabel, MailTheme, PreviewLines, SidebarMotion, ThemeMode, ThreadExpand, ThreadOrder, WeekStartsOn } from '@/generated/accounts'
+import type { AppIcon, AppearanceSettings, AttachmentPosition, ConversationMode, ListDensity, MailboxLabel, MailTheme, PreviewLines, SidebarMotion, ThemeMode, ThreadExpand, ThreadOrder, WeekStartsOn } from '@/generated/accounts'
 
 export const INTERFACE_FONT_SIZE_MIN = 14
 export const INTERFACE_FONT_SIZE_MAX = 20
@@ -26,6 +26,7 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   showOfflineMarker: true,
   previewLines: 'one',
   mailboxLabel: 'name',
+  conversationMode: 'readerOnly',
   threadOrder: 'oldestFirst',
   threadExpand: 'all',
   groupByDate: true,
@@ -224,6 +225,7 @@ const MAIL_THEMES: readonly string[] = ['follow', 'light'] satisfies MailTheme[]
 const LIST_DENSITIES: readonly string[] = ['compact', 'default', 'comfortable'] satisfies ListDensity[]
 const MAILBOX_LABELS: readonly string[] = ['name', 'bar', 'icon'] satisfies MailboxLabel[]
 const ATTACHMENT_POSITIONS: readonly string[] = ['bottom', 'top'] satisfies AttachmentPosition[]
+const CONVERSATION_MODES: readonly string[] = ['readerOnly', 'listAndReader', 'off'] satisfies ConversationMode[]
 const THREAD_ORDERS: readonly string[] = ['oldestFirst', 'newestFirst'] satisfies ThreadOrder[]
 const THREAD_EXPANDS: readonly string[] = ['all', 'unreadAndLatest'] satisfies ThreadExpand[]
 const PREVIEW_LINES: readonly string[] = ['none', 'one', 'two', 'three'] satisfies PreviewLines[]
@@ -266,6 +268,7 @@ export function cachedAppearance(): AppearanceSettings {
         showOfflineMarker: typeof cached.showOfflineMarker === 'boolean' ? cached.showOfflineMarker : DEFAULT_APPEARANCE.showOfflineMarker,
         previewLines: PREVIEW_LINES.includes(cached.previewLines as string) ? (cached.previewLines as PreviewLines) : 'one',
         mailboxLabel: MAILBOX_LABELS.includes(cached.mailboxLabel as string) ? (cached.mailboxLabel as MailboxLabel) : 'name',
+        conversationMode: CONVERSATION_MODES.includes(cached.conversationMode as string) ? (cached.conversationMode as ConversationMode) : DEFAULT_APPEARANCE.conversationMode,
         threadOrder: THREAD_ORDERS.includes(cached.threadOrder as string) ? (cached.threadOrder as ThreadOrder) : DEFAULT_APPEARANCE.threadOrder,
         threadExpand: THREAD_EXPANDS.includes(cached.threadExpand as string) ? (cached.threadExpand as ThreadExpand) : DEFAULT_APPEARANCE.threadExpand,
         groupByDate: typeof cached.groupByDate === 'boolean' ? cached.groupByDate : DEFAULT_APPEARANCE.groupByDate,

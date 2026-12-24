@@ -1220,6 +1220,7 @@ async fn draft_operations_emit_events_and_blank_drafts_are_hidden() {
         bcc: vec![],
         subject: subject.into(),
         body_html: String::new(),
+        detach_thread: None,
     };
     let edited = fx.core.draft_update(update(&blank, "hi")).unwrap();
     assert_eq!(fx.core.draft_list(None).unwrap().len(), 1);
@@ -1377,6 +1378,7 @@ fn with_body(fx: &Fx, draft: &Draft, body_html: String) -> Draft {
             bcc: vec![],
             subject: draft.subject.clone(),
             body_html,
+            detach_thread: None,
         })
         .unwrap()
 }
@@ -2387,6 +2389,7 @@ async fn accepted_reply_and_forward_mark_source_messages_and_queue_writeback() {
             bcc: vec![],
             subject: fwd_draft.subject.clone(),
             body_html: "<p>FYI</p>".into(),
+            detach_thread: None,
         })
         .unwrap();
     let fwd_outbox = fx.queue(&fwd_draft, 0);

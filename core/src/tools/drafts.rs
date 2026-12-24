@@ -1062,6 +1062,7 @@ fn draft_update(
         bcc: bcc.unwrap_or(current.bcc),
         subject: input.subject.unwrap_or(current.subject),
         body_html: input.body_html.unwrap_or(current.body_html),
+        detach_thread: None,
     })?;
     Ok(UpdateDraftOutput {
         draft_id: updated.id,

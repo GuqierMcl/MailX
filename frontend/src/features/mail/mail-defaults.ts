@@ -13,4 +13,5 @@ export const DEFAULT_MAIL_SETTINGS: MailSettings = {
   markReadOnArchiveOrDelete: false,
   inboxView: 'focused',
   unreadCountsMainListOnly: false,
+  subjectChangeThreading: 'keep',
 }
