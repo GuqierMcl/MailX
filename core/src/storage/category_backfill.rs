@@ -5,6 +5,8 @@
 //! were classified when the message arrived, and headers such as `List-Id`,
 //! `Precedence` or `Auto-Submitted` were never persisted for cached rows. A
 //! row can therefore only move out of `personal` and is never downgraded.
+use std::collections::BTreeSet;
+
 use rusqlite::params;
 
 use super::Storage;
@@ -14,29 +16,70 @@ use crate::mail::category::classify_sender_hint;
 
 pub(crate) const BATCH: usize = 200;
 
+/// Bump when the sender word lists in `mail::category` change: the startup
+/// check resets `done` / `cursor` so the background pass re-derives cached rows
+/// again, without adding a SQL migration for every word list tweak.
+pub(crate) const VERSION: i64 = 1;
+
+/// One batch of the background category pass.
+pub(crate) struct CategoryBackfillStep {
+    /// Whether the pass has reached the end of the table.
+    pub(crate) finished: bool,
+    /// Rows whose stored `detected_category` was actually rewritten.
+    pub(crate) updated: usize,
+    /// Accounts owning those rows, deduplicated and sorted.
+    pub(crate) account_ids: Vec<String>,
+}
+
 impl Storage {
-    /// Re-derives one batch of cached rows with the current sender rules and
-    /// returns whether the pass is finished. Resumable through
-    /// `category_backfill_state`.
-    pub(crate) fn category_backfill_step(&mut self, batch: usize) -> Result<bool, AppError> {
+    /// Restarts the pass when the word list in this binary is newer than the
+    /// one the stored state was written for. Cheap: one single-row read.
+    pub(crate) fn ensure_category_backfill_version(&mut self) -> Result<(), AppError> {
+        let stored: i64 = self.db.query_row(
+            "SELECT version FROM category_backfill_state WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )?;
+        if stored == VERSION {
+            return Ok(());
+        }
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "UPDATE category_backfill_state SET version = ?1, done = 0, cursor = '' WHERE id = 1",
+            [VERSION],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Re-derives one batch of cached rows with the current sender rules.
+    /// Resumable through `category_backfill_state`.
+    pub(crate) fn category_backfill_step(
+        &mut self,
+        batch: usize,
+    ) -> Result<CategoryBackfillStep, AppError> {
         let (done, cursor): (bool, String) = self.db.query_row(
             "SELECT done, cursor FROM category_backfill_state WHERE id = 1",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         if done {
-            return Ok(true);
+            return Ok(CategoryBackfillStep {
+                finished: true,
+                updated: 0,
+                account_ids: Vec::new(),
+            });
         }
         let tx = self.db.transaction()?;
-        let rows: Vec<(String, String, String)> = {
+        let rows: Vec<(String, String, String, String)> = {
             let mut statement = tx.prepare(
-                "SELECT id, from_address, detected_category FROM messages
+                "SELECT id, account_id, from_address, detected_category FROM messages
                  WHERE remote_state = 'present' AND id > ?1
                  ORDER BY id LIMIT ?2",
             )?;
             statement
                 .query_map(params![cursor, batch as i64], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
@@ -46,19 +89,29 @@ impl Storage {
                 [],
             )?;
             tx.commit()?;
-            return Ok(true);
+            return Ok(CategoryBackfillStep {
+                finished: true,
+                updated: 0,
+                account_ids: Vec::new(),
+            });
         };
-        for (id, from_address, current) in &rows {
+        let mut updated = 0usize;
+        let mut account_ids = BTreeSet::new();
+        for (id, account_id, from_address, current) in &rows {
             if current != "personal" {
                 continue;
             }
             let derived = classify_sender_hint(from_address);
             if derived != MailCategory::Personal {
-                tx.execute(
+                let changed = tx.execute(
                     "UPDATE messages SET detected_category = ?1
                      WHERE id = ?2 AND detected_category = 'personal'",
                     params![derived.as_db_str(), id],
                 )?;
+                if changed > 0 {
+                    updated += 1;
+                    account_ids.insert(account_id.clone());
+                }
             }
         }
         tx.execute(
@@ -66,6 +119,10 @@ impl Storage {
             [&last],
         )?;
         tx.commit()?;
-        Ok(false)
+        Ok(CategoryBackfillStep {
+            finished: false,
+            updated,
+            account_ids: account_ids.into_iter().collect(),
+        })
     }
 }

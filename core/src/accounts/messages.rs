@@ -78,14 +78,24 @@ pub(crate) fn spawn_rethread_backfill(
 
 /// Re-derives stored inbox categories with the current sender rules, in short
 /// batches with the service lock released in between. Errors are non-fatal:
-/// the pass resumes from its stored cursor at the next start.
+/// the pass resumes from its stored cursor at the next start. Rows that were
+/// actually rewritten are announced with a throttled `MailStateChanged` so
+/// open lists, the summary rows and badge counts catch up.
 pub(crate) fn spawn_category_backfill(
     service: &std::sync::Arc<std::sync::Mutex<AccountService>>,
     runtime: &tokio::runtime::Handle,
+    events: &crate::events::Events,
 ) -> tokio::task::AbortHandle {
+    use crate::events::{CoreEvent, MailChangeSource, MailStateChangeKind, MailStateChanged};
+
     const PAUSE: std::time::Duration = std::time::Duration::from_millis(20);
+    const ANNOUNCE_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
     let weak = std::sync::Arc::downgrade(service);
+    let events = std::sync::Arc::clone(events);
     let task = runtime.spawn(async move {
+        let mut updated = 0usize;
+        let mut account_ids: Vec<String> = Vec::new();
+        let mut announced = std::time::Instant::now();
         loop {
             let Some(service) = weak.upgrade() else {
                 return;
@@ -95,11 +105,38 @@ pub(crate) fn spawn_category_backfill(
                 service.category_backfill_step()
             })
             .await;
-            match step {
-                Ok(Ok(true)) => return,
-                Ok(Ok(false)) => tokio::time::sleep(PAUSE).await,
-                _ => return,
+            let Ok(Ok(step)) = step else {
+                // Failed or panicked: the pass resumes from its stored cursor
+                // at the next start.
+                return;
+            };
+            let crate::storage::category_backfill::CategoryBackfillStep {
+                finished,
+                updated: step_updated,
+                account_ids: step_accounts,
+            } = step;
+            updated += step_updated;
+            for account_id in step_accounts {
+                if !account_ids.contains(&account_id) {
+                    account_ids.push(account_id);
+                }
             }
+            if updated > 0 && (finished || announced.elapsed() >= ANNOUNCE_EVERY) {
+                events.emit(&CoreEvent::MailStateChanged(MailStateChanged {
+                    account_ids: std::mem::take(&mut account_ids),
+                    email_ids: Vec::new(),
+                    source: MailChangeSource::User,
+                    kind: MailStateChangeKind::SenderRule,
+                    changed_count: u32::try_from(updated).unwrap_or(u32::MAX),
+                    undo_token: None,
+                }));
+                updated = 0;
+                announced = std::time::Instant::now();
+            }
+            if finished {
+                return;
+            }
+            tokio::time::sleep(PAUSE).await;
         }
     });
     task.abort_handle()
@@ -112,7 +149,9 @@ impl AccountService {
         self.storage.rethread_step(limit)
     }
 
-    pub(crate) fn category_backfill_step(&mut self) -> Result<bool, AppError> {
+    pub(crate) fn category_backfill_step(
+        &mut self,
+    ) -> Result<crate::storage::category_backfill::CategoryBackfillStep, AppError> {
         self.storage
             .category_backfill_step(crate::storage::category_backfill::BATCH)
     }

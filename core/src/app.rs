@@ -320,7 +320,7 @@ impl MailxCore {
         let rethread_backfill =
             crate::accounts::messages::spawn_rethread_backfill(&service, &runtime);
         let category_backfill =
-            crate::accounts::messages::spawn_category_backfill(&service, &runtime);
+            crate::accounts::messages::spawn_category_backfill(&service, &runtime, &events);
         let retired_blob_pruner = crate::accounts::spawn_retired_blob_pruner(&service, &runtime);
         let bodies = Arc::new(
             BodyManager::new(&service, runtime.clone(), diagnostics).with_events(events.clone()),

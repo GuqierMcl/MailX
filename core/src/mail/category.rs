@@ -138,13 +138,13 @@ const NEWSLETTER_SUBDOMAINS: &[&str] = &[
     "newsletter",
     "newsletters",
     "promo",
+    "promos",
     "promotions",
 ];
 
 const NOTIFICATION_SUBDOMAINS: &[&str] = &[
     "alert",
     "alerts",
-    "auto",
     "automated",
     "bill",
     "bills",
@@ -243,20 +243,37 @@ fn is_newsletter_domain(domain: &str) -> bool {
         })
 }
 
-/// A label in front of the registrable domain names a bulk sending host
-/// (`message.example.com`, `notify.example.co.uk`) rather than a mailbox.
-fn has_bulk_sender_subdomain(domain: &str, tokens: &[&str]) -> bool {
+/// Second-level labels that make `example.com.cn` rather than `com.cn` the
+/// registrable name. A heuristic in place of the public suffix list, in line
+/// with the avatar lookup in `app::avatars`: a two-letter ccTLD below one of
+/// these keeps three labels (e.g. `.co.uk`, `.com.cn`, `.com.au`).
+const COMPOUND_SECOND_LEVELS: &[&str] =
+    &["com", "net", "org", "edu", "gov", "ac", "co", "ne", "or"];
+
+/// The labels in front of the registrable (eTLD+1) domain: `message` for
+/// `message.example.com` or `message.example.co.uk`, none for a mailbox on the
+/// registrable domain itself (`news.com.cn`, `billing.co.uk`).
+fn sender_subdomain_labels(domain: &str) -> impl Iterator<Item = &str> {
     let labels: Vec<&str> = domain
         .split('.')
         .filter(|label| !label.is_empty())
         .collect();
-    labels
-        .iter()
-        .take(labels.len().saturating_sub(2))
-        .any(|label| {
-            // `e-bill` and `ebill` name the same kind of sending host.
-            tokens.contains(label) || tokens.contains(&label.replace('-', "").as_str())
-        })
+    let compound = labels.len() >= 3
+        && labels[labels.len() - 1].len() == 2
+        && COMPOUND_SECOND_LEVELS.contains(&labels[labels.len() - 2]);
+    let keep = if compound { 3 } else { 2 };
+    let subdomain_len = labels.len().saturating_sub(keep);
+    labels.into_iter().take(subdomain_len)
+}
+
+/// A label in front of the registrable domain names a bulk sending host
+/// (`message.example.com`, `notify.example.co.uk`) rather than a mailbox.
+fn has_bulk_sender_subdomain(domain: &str, tokens: &[&str]) -> bool {
+    sender_subdomain_labels(domain).any(|label| {
+        // `e-bill` and `ebill` name the same kind of sending host.
+        tokens.contains(&label)
+            || (label.contains('-') && tokens.contains(&label.replace('-', "").as_str()))
+    })
 }
 
 fn non_empty_header(value: Option<&str>) -> Option<&str> {
@@ -308,6 +325,12 @@ pub(crate) fn classify_message(input: ClassificationInput<'_>) -> (MailCategory,
     let has_newsletter_subject = NEWSLETTER_SUBJECT_TERMS
         .iter()
         .any(|term| subject_lower.contains(term) || input.subject.contains(term));
+    // A reply from a bulk sending subdomain is a person answering, not a new
+    // broadcast: the subdomain alone does not file it into a folded category.
+    let bulk_newsletter_subdomain =
+        !input.in_reply_to_present && has_bulk_sender_subdomain(&domain, NEWSLETTER_SUBDOMAINS);
+    let bulk_notification_subdomain =
+        !input.in_reply_to_present && has_bulk_sender_subdomain(&domain, NOTIFICATION_SUBDOMAINS);
 
     // Explicit verification-code phrases ("verification code", "login code", "otp", "验证码", ...)
     // always classify as Notifications with the short-window main-list passthrough flag, unless
@@ -321,7 +344,7 @@ pub(crate) fn classify_message(input: ClassificationInput<'_>) -> (MailCategory,
     let has_explicit_newsletter_signal = has_local_token(&local, NEWSLETTER_LOCAL_TOKENS)
         || local.contains("newsletter")
         || is_newsletter_domain(&domain)
-        || has_bulk_sender_subdomain(&domain, NEWSLETTER_SUBDOMAINS)
+        || bulk_newsletter_subdomain
         || has_newsletter_subject
         || from_name_lower
             .as_deref()
@@ -337,7 +360,7 @@ pub(crate) fn classify_message(input: ClassificationInput<'_>) -> (MailCategory,
                 input.auto_response_suppress,
                 input.in_reply_to_present,
             )
-            || has_bulk_sender_subdomain(&domain, NOTIFICATION_SUBDOMAINS))
+            || bulk_notification_subdomain)
     {
         let is_code_candidate = crate::mail::verification_code::is_candidate_subject(input.subject);
         return (MailCategory::Notifications, is_code_candidate);
@@ -451,6 +474,18 @@ mod tests {
             "alice@message.com",
             "partner@submessages.example.com",
             "alice@ebill.example",
+            // A high-ambiguity business subdomain is not a bulk sender.
+            "alice@auto.company.com",
+            // Multi-part public suffixes: the registrable domain itself is not a
+            // subdomain, and employee subdomains of such a domain are not bulk
+            // sending hosts either.
+            "alice@news.com.cn",
+            "hr@auto.com.cn",
+            "sales@billing.co.uk",
+            "contact@alerts.com.cn",
+            "alice@hr.auto.com.cn",
+            "bob@eng.news.com.au",
+            "service@news.com.au",
         ] {
             let (category, _) = classify_message(ClassificationInput {
                 from_address: from,
@@ -458,6 +493,47 @@ mod tests {
                 ..Default::default()
             });
             assert_eq!(category, MailCategory::Personal, "{from}");
+        }
+    }
+
+    #[test]
+    fn bulk_subdomains_keep_notifications_out_of_newsletters_and_honour_replies() {
+        // `news.com.cn` / `news.com.au` are registrable domains, not a `news`
+        // subdomain: these stay Notifications with their code candidate intact.
+        for from in ["security@news.com.au", "alerts@news.com.cn"] {
+            let (category, is_code) = classify_message(ClassificationInput {
+                from_address: from,
+                subject: "请登录",
+                ..Default::default()
+            });
+            assert_eq!(category, MailCategory::Notifications, "{from}");
+            assert!(is_code, "{from}");
+        }
+
+        // `promos` is part of the newsletter vocabulary.
+        let (category, _) = classify_message(ClassificationInput {
+            from_address: "editor@promos.example.com",
+            subject: "",
+            ..Default::default()
+        });
+        assert_eq!(category, MailCategory::Newsletters);
+
+        // A reply from a bulk sending subdomain is a person answering, not a
+        // new broadcast: the subdomain alone no longer folds it away.
+        for from in ["contact@message.example.com", "editor@news.example.com"] {
+            let (reply, _) = classify_message(ClassificationInput {
+                from_address: from,
+                subject: "Monthly statement notice",
+                in_reply_to_present: true,
+                ..Default::default()
+            });
+            assert_eq!(reply, MailCategory::Personal, "{from}");
+            let (fresh, _) = classify_message(ClassificationInput {
+                from_address: from,
+                subject: "Monthly statement notice",
+                ..Default::default()
+            });
+            assert_ne!(fresh, MailCategory::Personal, "{from}");
         }
     }
 

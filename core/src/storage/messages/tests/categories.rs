@@ -629,8 +629,14 @@ fn category_backfill_reclassifies_bulk_sender_subdomains_once() {
     assert_eq!(category(2), "personal");
 
     // One batch leaves the pass open; the next call finds no rows left.
-    assert!(!f.service.category_backfill_step().unwrap());
-    assert!(f.service.category_backfill_step().unwrap());
+    let first = f.service.category_backfill_step().unwrap();
+    assert!(!first.finished);
+    assert_eq!(first.updated, 2);
+    assert_eq!(first.account_ids, vec![f.account.id.clone()]);
+    let second = f.service.category_backfill_step().unwrap();
+    assert!(second.finished);
+    assert_eq!(second.updated, 0);
+    assert!(second.account_ids.is_empty());
     assert_eq!(category(1), "notifications");
     assert_eq!(category(2), "newsletters");
     assert_eq!(category(3), "personal");
@@ -649,5 +655,289 @@ fn category_backfill_reclassifies_bulk_sender_subdomains_once() {
     assert_eq!(done, 1);
     assert!(!cursor.is_empty());
     // A finished pass is a no-op for later calls.
-    assert!(f.service.category_backfill_step().unwrap());
+    let done_again = f.service.category_backfill_step().unwrap();
+    assert!(done_again.finished);
+    assert_eq!(done_again.updated, 0);
+}
+
+#[test]
+fn category_backfill_pages_by_cursor_while_rows_change() {
+    let mut f = setup();
+    let records: Vec<_> = (1..=205u32)
+        .map(|uid| {
+            rec(
+                uid,
+                Some("服务号"),
+                "contact@message.example.com",
+                "Monthly statement notice",
+                "2026-10-18T12:00:00.000Z",
+                false,
+                MailCategory::Personal,
+                false,
+            )
+        })
+        .collect();
+    put(&mut f, &records);
+    // Deterministic ids so the cursor order is known across batches.
+    f.db.execute("UPDATE messages SET id = printf('row-%03d', uid)", [])
+        .unwrap();
+
+    let first = f.service.category_backfill_step().unwrap();
+    assert!(!first.finished);
+    assert_eq!(first.updated, 200);
+    assert_eq!(first.account_ids, vec![f.account.id.clone()]);
+    let (cursor, done): (String, i64) =
+        f.db.query_row(
+            "SELECT cursor, done FROM category_backfill_state WHERE id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(cursor, "row-200");
+    assert_eq!(done, 0);
+
+    // Between batches a scanned row and an unscanned row are deleted and a new
+    // mail lands ahead of the cursor. The pass must pick up exactly the rows
+    // still ahead of it and leave the deleted rows alone.
+    f.db.execute(
+        "DELETE FROM messages WHERE id IN ('row-001', 'row-203')",
+        [],
+    )
+    .unwrap();
+    put(
+        &mut f,
+        &[rec(
+            300,
+            Some("服务号"),
+            "contact@message.example.com",
+            "A new statement",
+            "2026-10-18T13:00:00.000Z",
+            false,
+            MailCategory::Personal,
+            false,
+        )],
+    );
+    f.db.execute("UPDATE messages SET id = 'row-201b' WHERE uid = 300", [])
+        .unwrap();
+
+    let second = f.service.category_backfill_step().unwrap();
+    assert!(!second.finished);
+    assert_eq!(second.updated, 5);
+    assert_eq!(second.account_ids, vec![f.account.id.clone()]);
+    let third = f.service.category_backfill_step().unwrap();
+    assert!(third.finished);
+    assert_eq!(third.updated, 0);
+
+    let (total, upgraded): (i64, i64) =
+        f.db.query_row(
+            "SELECT COUNT(*), SUM(detected_category = 'notifications') FROM messages",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(total, 204);
+    assert_eq!(upgraded, 204);
+}
+
+#[test]
+fn category_backfill_keeps_user_and_rule_overrides() {
+    let mut f = setup();
+    put(
+        &mut f,
+        &[
+            rec(
+                1,
+                Some("服务号"),
+                "contact@message.example.com",
+                "Statement",
+                "2026-10-18T12:00:00.000Z",
+                false,
+                MailCategory::Personal,
+                false,
+            ),
+            rec(
+                2,
+                Some("服务号"),
+                "quote@notify.example.com",
+                "Notice",
+                "2026-10-18T11:00:00.000Z",
+                false,
+                MailCategory::Personal,
+                false,
+            ),
+        ],
+    );
+    f.service
+        .set_sender_rule(
+            "contact@message.example.com",
+            SenderRuleState {
+                category_override: Some(MailCategory::Personal),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    f.db.execute(
+        "UPDATE messages SET rule_category = 'personal' WHERE uid = 2",
+        [],
+    )
+    .unwrap();
+
+    let step = f.service.category_backfill_step().unwrap();
+    assert_eq!(step.updated, 2);
+    assert!(!step.finished);
+    assert!(f.service.category_backfill_step().unwrap().finished);
+
+    // The stored detection is upgraded for future rules, but the matches and
+    // the sender's own override still take precedence in every view.
+    let stored = |uid: u32| -> String {
+        f.db.query_row(
+            "SELECT detected_category FROM messages WHERE uid = ?1",
+            [uid],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(stored(1), "notifications");
+    assert_eq!(stored(2), "notifications");
+    let category_of = |address: &str| {
+        f.service
+            .list_emails(&inbox_query())
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|item| item.from.address == address)
+            .unwrap()
+            .category
+    };
+    assert_eq!(
+        category_of("contact@message.example.com"),
+        MailCategory::Personal
+    );
+    assert_eq!(
+        category_of("quote@notify.example.com"),
+        MailCategory::Personal
+    );
+}
+
+#[tokio::test]
+async fn category_backfill_announces_actual_changes() {
+    use crate::events::{CoreEvent, MailChangeSource, MailStateChangeKind, MailStateChanged};
+    use std::sync::Mutex;
+
+    let mut f = setup();
+    put(
+        &mut f,
+        &[
+            rec(
+                1,
+                Some("服务号"),
+                "contact@message.example.com",
+                "Monthly statement notice",
+                "2026-10-18T12:00:00.000Z",
+                false,
+                MailCategory::Personal,
+                false,
+            ),
+            rec(
+                2,
+                Some("Alice"),
+                "alice@example.com",
+                "Lunch tomorrow?",
+                "2026-10-18T11:00:00.000Z",
+                false,
+                MailCategory::Personal,
+                false,
+            ),
+        ],
+    );
+    let recorded: Arc<Mutex<Vec<MailStateChanged>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&recorded);
+    let events: crate::events::Events = Arc::new(move |event: &CoreEvent| {
+        if let CoreEvent::MailStateChanged(change) = event {
+            sink.lock().unwrap().push(change.clone());
+        }
+    });
+    let Fixture {
+        service,
+        db,
+        account,
+        ..
+    } = f;
+    let service = Arc::new(Mutex::new(service));
+    let task = crate::accounts::messages::spawn_category_backfill(
+        &service,
+        &tokio::runtime::Handle::current(),
+        &events,
+    );
+    let mut waited = 0;
+    while recorded.lock().unwrap().is_empty() && waited < 200 {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        waited += 1;
+    }
+    task.abort();
+    let changes = recorded.lock().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].changed_count, 1);
+    assert_eq!(changes[0].account_ids, vec![account.id.clone()]);
+    assert!(changes[0].email_ids.is_empty());
+    assert_eq!(changes[0].source, MailChangeSource::User);
+    assert_eq!(changes[0].kind, MailStateChangeKind::SenderRule);
+    assert!(changes[0].undo_token.is_none());
+    assert_eq!(
+        db.query_row(
+            "SELECT detected_category FROM messages WHERE uid = 1",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap(),
+        "notifications"
+    );
+}
+
+#[test]
+fn category_backfill_version_bump_restarts_a_finished_pass() {
+    let mut f = setup();
+    put(
+        &mut f,
+        &[rec(
+            1,
+            Some("服务号"),
+            "contact@message.example.com",
+            "Monthly statement notice",
+            "2026-10-18T12:00:00.000Z",
+            false,
+            MailCategory::Personal,
+            false,
+        )],
+    );
+    f.db.execute(
+        "UPDATE category_backfill_state SET version = 0, done = 1, cursor = 'row-999' WHERE id = 1",
+        [],
+    )
+    .unwrap();
+    let Fixture {
+        service,
+        db,
+        directory,
+        secrets,
+        ..
+    } = f;
+    drop(db);
+    drop(service);
+    let mut service = AccountService::open(directory.path(), secrets).unwrap();
+    let step = service.category_backfill_step().unwrap();
+    assert_eq!(step.updated, 1);
+    assert!(service.category_backfill_step().unwrap().finished);
+    let restored: (i64, i64, String) = {
+        let db = Connection::open(directory.path().join("mailx.sqlite3")).unwrap();
+        db.query_row(
+            "SELECT version, done, cursor FROM category_backfill_state WHERE id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(restored.0, crate::storage::category_backfill::VERSION);
+    assert_eq!(restored.1, 1);
+    assert!(!restored.2.is_empty());
 }
