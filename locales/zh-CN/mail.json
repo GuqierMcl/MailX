@@ -603,6 +603,7 @@
   "verificationCodeBar": "验证码",
   "verificationCodeLabel": "验证码",
   "verificationCopy": "复制验证码",
+  "verificationCopyCode": "复制验证码 {{code}}",
   "verificationCopiedShort": "已复制",
   "verificationCopying": "正在复制…",
   "verificationCopied": "验证码已复制",
