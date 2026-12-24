@@ -352,6 +352,10 @@ frontend/src/features/startup/
 
 `0084_sync_interval.sql` 做纯 $O(1)$ DDL 结构变更（无历史扫描与回填），为 `accounts` 增加可空列 `sync_interval TEXT CHECK (sync_interval IS NULL OR sync_interval IN ('seconds30', 'minute1', 'minutes3', 'minutes5', 'minutes15', 'manual'))`。`NULL` 表示跟随全局设置 `mail.syncInterval`（默认 `minute1`），单独设置后随账号资料写入并参与端到端加密同步（旧设备记录缺省按 `NULL` 兼容）。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 批量发送子域分类的后台重算
+
+`0085_category_backfill.sql` 新建单行 `STRICT` 状态表 `category_backfill_state(id, version, done, cursor)` 并写入初始行，不改动 `messages`，也不做阻塞启动的回填。收件分类规则新增「批量发送子域」判定（只匹配注册域之前的标签，如 `message.example.com`、`notify.example.com`、`news.example.com`；`.com.cn` / `.co.uk` 等多段后缀按启发式取 eTLD+1）后，`StartupReady` 后的后台任务用 `messages` 已保存的发件地址与 `in_reply_to`（去空白后非空视为回信，保持与实时入库一致的回信保护语义）按当前发件人规则（本地部分与批量发送子域）分批重算，经 `cursor` 断点续跑、完成后把 `done` 置 1；已提交批次实际改写行数大于 0 时，在完成、间隔达到节流窗口或后续批次异常退出前发射 `MailStateChanged`（`source = user`、`kind = senderRule`）让列表、汇总行与角标刷新。重算只在行仍为 `personal` 且新规则判定为 `notifications` / `newsletters` 时升级，从不降级既有分类，也不覆盖用户手动分类与邮件规则，也不重算主题与信头特征（它们到达时已判定，且 `List-Id`、`Precedence`、`Auto-Submitted` 等从未持久化）。`version` 列与 `storage::category_backfill::VERSION` 对应：以后调整子域词表只需在 Rust 中递增该常量，启动时的 `ensure_category_backfill_version` 会把状态重置为 `done = 0`、`cursor = ''`，无需新增 SQL 迁移，也不扫描 `messages`。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

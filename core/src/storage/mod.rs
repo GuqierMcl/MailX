@@ -20,6 +20,7 @@ pub(crate) mod archives;
 pub(crate) mod assistant_chats;
 pub(crate) mod attachments;
 pub(crate) mod bodies;
+pub(crate) mod category_backfill;
 pub(crate) mod contacts;
 pub(crate) mod contacts_book;
 pub(crate) mod contacts_context;
@@ -214,6 +215,7 @@ impl Storage {
         storage.backfill_outbox_list_fields()?;
         storage.recover_bodies()?;
         storage.ensure_search_index_version()?;
+        storage.ensure_category_backfill_version()?;
         storage.reconcile_cached_sent_copies()?;
         Ok(storage)
     }

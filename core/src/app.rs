@@ -172,6 +172,7 @@ struct Closing {
     service: std::sync::Weak<Mutex<AccountService>>,
     search_backfill: tokio::task::AbortHandle,
     rethread_backfill: tokio::task::AbortHandle,
+    category_backfill: tokio::task::AbortHandle,
     retired_blob_pruner: tokio::task::AbortHandle,
     sync: Arc<SyncManager>,
     pop3: Arc<crate::sync::pop3::Pop3Manager>,
@@ -203,10 +204,12 @@ impl Drop for Closing {
         let mut stopped = vec![
             self.search_backfill.clone(),
             self.rethread_backfill.clone(),
+            self.category_backfill.clone(),
             self.retired_blob_pruner.clone(),
         ];
         self.search_backfill.abort();
         self.rethread_backfill.abort();
+        self.category_backfill.abort();
         self.retired_blob_pruner.abort();
         stopped.extend(self.sync.shutdown());
         stopped.extend(self.pop3.shutdown());
@@ -324,6 +327,8 @@ impl MailxCore {
             rethread_notify.clone(),
             &runtime,
         );
+        let category_backfill =
+            crate::accounts::messages::spawn_category_backfill(&service, &runtime, &events);
         let retired_blob_pruner = crate::accounts::spawn_retired_blob_pruner(&service, &runtime);
         let bodies = Arc::new(
             BodyManager::new(&service, runtime.clone(), diagnostics).with_events(events.clone()),
@@ -507,6 +512,7 @@ impl MailxCore {
                 readers: Arc::downgrade(&readers),
                 search_backfill,
                 rethread_backfill,
+                category_backfill,
                 retired_blob_pruner,
                 sync: sync.clone(),
                 pop3: pop3.clone(),

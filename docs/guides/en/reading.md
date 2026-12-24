@@ -56,7 +56,7 @@ Local folders can be opened from any profile. Your accounts keep syncing and sen
 
 ## Inbox views and smart categories
 
-MailX automatically sorts incoming Inbox mail into **Personal**, **Notifications**, and **Newsletters** completely locally on your computer, without uploading anything.
+MailX automatically sorts incoming Inbox mail into **Personal**, **Notifications**, and **Newsletters** completely locally on your computer, without uploading anything. Mail from a dedicated bulk-sending subdomain (such as `message.example.com`, `notify.example.com` or `news.example.com`) is sorted into **Notifications** or **Newsletters** as well.
 
 - **Switch modes anytime**: in the unified Inbox or an account's Inbox, click the header title (**Inbox ▾**) to preview and switch between **Focused List** (default) and **Simple List**, or toggle **Group messages by conversation** right below to collapse replies into one row in the list. You can also click the gear button in the popover to open **Settings → Mail → Receiving**, or switch via `Cmd/Ctrl + K`.
 - **Important mail stays in the main list**: in Focused List, **Notifications** and **Newsletters** fold into at most two summary rows ordered by their newest arrival, while the following messages always remain directly in the main list without being double-counted:

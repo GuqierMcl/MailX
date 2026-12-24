@@ -124,6 +124,96 @@ pub(crate) fn spawn_rethread_backfill(
     task.abort_handle()
 }
 
+/// Re-derives stored inbox categories with the current sender rules, in short
+/// batches with the service lock released in between. Errors are non-fatal:
+/// the pass resumes from its stored cursor at the next start. Rows that were
+/// actually rewritten are announced with a throttled `MailStateChanged` so
+/// open lists, the summary rows and badge counts catch up.
+pub(crate) fn spawn_category_backfill(
+    service: &std::sync::Arc<std::sync::Mutex<AccountService>>,
+    runtime: &tokio::runtime::Handle,
+    events: &crate::events::Events,
+) -> tokio::task::AbortHandle {
+    spawn_category_backfill_with(
+        service,
+        runtime,
+        events,
+        std::time::Duration::from_millis(20),
+        std::time::Duration::from_millis(500),
+    )
+}
+
+pub(crate) fn spawn_category_backfill_with(
+    service: &std::sync::Arc<std::sync::Mutex<AccountService>>,
+    runtime: &tokio::runtime::Handle,
+    events: &crate::events::Events,
+    pause: std::time::Duration,
+    announce_every: std::time::Duration,
+) -> tokio::task::AbortHandle {
+    use crate::events::{CoreEvent, MailChangeSource, MailStateChangeKind, MailStateChanged};
+
+    let weak = std::sync::Arc::downgrade(service);
+    let events = std::sync::Arc::clone(events);
+    let task = runtime.spawn(async move {
+        let mut updated = 0usize;
+        let mut account_ids: Vec<String> = Vec::new();
+        let mut announced = std::time::Instant::now();
+        let flush = |updated: &mut usize,
+                     account_ids: &mut Vec<String>,
+                     announced: &mut std::time::Instant| {
+            if *updated == 0 {
+                return;
+            }
+            events.emit(&CoreEvent::MailStateChanged(MailStateChanged {
+                account_ids: std::mem::take(account_ids),
+                email_ids: Vec::new(),
+                source: MailChangeSource::User,
+                kind: MailStateChangeKind::SenderRule,
+                changed_count: u32::try_from(*updated).unwrap_or(u32::MAX),
+                undo_token: None,
+            }));
+            *updated = 0;
+            *announced = std::time::Instant::now();
+        };
+        loop {
+            let Some(service) = weak.upgrade() else {
+                return;
+            };
+            let step = tokio::task::spawn_blocking(move || {
+                let mut service = super::lock_service(&service);
+                service.category_backfill_step()
+            })
+            .await;
+            let Ok(Ok(step)) = step else {
+                // Failed or panicked: announce rows already committed by
+                // earlier batches; the pass resumes from its stored cursor at
+                // the next start.
+                flush(&mut updated, &mut account_ids, &mut announced);
+                return;
+            };
+            let crate::storage::category_backfill::CategoryBackfillStep {
+                finished,
+                updated: step_updated,
+                account_ids: step_accounts,
+            } = step;
+            updated += step_updated;
+            for account_id in step_accounts {
+                if !account_ids.contains(&account_id) {
+                    account_ids.push(account_id);
+                }
+            }
+            if finished || announced.elapsed() >= announce_every {
+                flush(&mut updated, &mut account_ids, &mut announced);
+            }
+            if finished {
+                return;
+            }
+            tokio::time::sleep(pause).await;
+        }
+    });
+    task.abort_handle()
+}
+
 const RETHREAD_BATCH: usize = 200;
 
 impl AccountService {
@@ -144,6 +234,13 @@ impl AccountService {
         policy: crate::settings::SubjectChangeThreading,
     ) -> Result<bool, AppError> {
         self.storage.set_subject_change_threading(policy)
+    }
+
+    pub(crate) fn category_backfill_step(
+        &mut self,
+    ) -> Result<crate::storage::category_backfill::CategoryBackfillStep, AppError> {
+        self.storage
+            .category_backfill_step(crate::storage::category_backfill::BATCH)
     }
 
     pub(crate) fn search_index_backfill_step(&mut self) -> Result<bool, AppError> {
