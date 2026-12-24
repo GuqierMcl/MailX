@@ -1,6 +1,6 @@
 import type { IconSvgElement } from '@hugeicons/react'
 import { Delete02Icon, Folder01Icon, InboxIcon, SentIcon, SpamIcon } from '@hugeicons/core-free-icons'
-import type { Account, AccountSyncState, CreateMailTagRequest, DefaultNetworkRoute, Folder, FolderOfflineStatus, FolderRole, MailTag, UpdateMailTagRequest } from '@/generated/accounts'
+import type { Account, AccountSyncState, CreateMailTagRequest, DefaultNetworkRoute, Folder, FolderOfflineStatus, FolderRole, MailTag, SidebarMotion, SidebarSettings, UpdateMailTagRequest } from '@/generated/accounts'
 import { isMac } from '@/lib/host'
 import type { OpenIntent } from '@/features/outbox/use-compose'
 import type { MailxClient } from '@/lib/mailx-client'
@@ -70,4 +70,12 @@ export type MailSidebarProps = {
   offlineStatuses?: Record<string, FolderOfflineStatus>
   /** True when global `offlineWindow` is enabled (shown in per-folder clear warning). */
   globalOfflineActive?: boolean
+  /** Customizable top-level sidebar placement and ordering (`layout.sidebar`). */
+  sidebar?: SidebarSettings
+  /** Persists discrete sidebar placement edits from context menus. */
+  onUpdateSidebar?: (sidebar: SidebarSettings) => void
+  /** Opens Settings directly to the Sidebar customization section in Appearance. */
+  onCustomizeSidebar?: () => void
+  /** Interactive sidebar motion level (`appearance.sidebarMotion`). */
+  sidebarMotion?: SidebarMotion
 }

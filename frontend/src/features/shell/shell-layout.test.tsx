@@ -1,5 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { withTitleBar } from '@/test/title-bar'
 import { ShellLayout } from './shell-layout'
 import { NAV_DEFAULT, NAV_MAX, NAV_MIN, NAV_RAIL } from './nav-width'
@@ -164,5 +166,29 @@ describe('nav rail trigger', () => {
     fireEvent.click(open)
     const closed = screen.getByRole('button', { name: '展开侧边栏' })
     expect(closed.innerHTML).not.toBe(openIcon)
+  })
+
+  it('explains the button on hover', async () => {
+    render(withTitleBar(
+      <TooltipProvider>
+        <ShellLayout navLabel="导航" nav={<p>菜单</p>} rail={<p>图标</p>} navWidth={NAV_DEFAULT} navCollapsed={false} onNavChange={() => undefined}>
+          <p>内容</p>
+        </ShellLayout>
+      </TooltipProvider>,
+    ))
+    await userEvent.hover(screen.getByRole('button', { name: '收起侧边栏' }))
+    expect(await screen.findByText('收起侧边栏', { selector: '[data-slot=tooltip-content]' })).toBeInTheDocument()
+  })
+
+  it('switches the hint to opening the sidebar once it is folded', async () => {
+    render(withTitleBar(
+      <TooltipProvider>
+        <ShellLayout navLabel="导航" nav={<p>菜单</p>} rail={<p>图标</p>} navWidth={NAV_DEFAULT} navCollapsed onNavChange={() => undefined}>
+          <p>内容</p>
+        </ShellLayout>
+      </TooltipProvider>,
+    ))
+    await userEvent.hover(screen.getByRole('button', { name: '展开侧边栏' }))
+    expect(await screen.findByText('展开侧边栏', { selector: '[data-slot=tooltip-content]' })).toBeInTheDocument()
   })
 })

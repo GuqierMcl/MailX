@@ -1,9 +1,10 @@
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
-import { useEffect, useId, useState, type KeyboardEvent } from 'react'
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Add01Icon, Forward01Icon, MailReply01Icon, MinusSignIcon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { Add01Icon, MinusSignIcon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { MailForwardIcon, ReplyIcon } from '@/features/mail/mail-action-icons'
 import { Radio } from '@base-ui/react/radio'
 import { RadioGroup } from '@base-ui/react/radio-group'
 import { cn } from 'cn'
@@ -33,13 +34,15 @@ import { AccountBar, AccountTag } from '@/features/accounts/account-mark'
 import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
 import { useSettings, useUpdateAppearance, useUpdateLayout } from './settings-queries'
 import { FontPicker } from './font-picker'
+import { SidebarCustomization } from './sidebar-customization'
 
-export function AppearancePane({ client }: { client: MailxClient }) {
+export function AppearancePane({ client, focusRequest }: { client: MailxClient; focusRequest?: { section: 'sidebar'; nonce: number } }) {
   useTranslation()
   // Keep the value a rejected write tried to apply, so it can be corrected in
   // the text field instead of being lost with the rolled-back setting.
   const [interfaceFontAttempt, setInterfaceFontAttempt] = useState('')
   const [mailFontAttempt, setMailFontAttempt] = useState('')
+  const sidebarSectionRef = useRef<HTMLDivElement>(null)
   const LIST_DENSITY_OPTIONS: { value: ListDensity; label: string }[] = [
     { value: 'compact', label: t('settings:listDensityCompact') },
     { value: 'default', label: t('settings:listDensityDefault') },
@@ -81,6 +84,11 @@ export function AppearancePane({ client }: { client: MailxClient }) {
     gcTime: Infinity,
     retry: false,
   })
+  const ready = settings.isSuccess
+  useEffect(() => {
+    if (!ready || focusRequest?.section !== 'sidebar') return
+    sidebarSectionRef.current?.scrollIntoView?.({ block: 'start' })
+  }, [ready, focusRequest?.section, focusRequest?.nonce])
 
   if (settings.isPending) {
     return <Delayed><div className="flex justify-center p-10"><Spinner className="size-5 text-muted-foreground" /></div></Delayed>
@@ -122,6 +130,20 @@ export function AppearancePane({ client }: { client: MailxClient }) {
         </SettingsRow>
         <SettingsSaveError update={update} fields={['theme', 'appIcon', 'mailTheme', 'accentColor']} message={t('settings:saveFailed')} />
       </SettingsGroup>
+
+      <SidebarCustomization
+        sectionRef={sidebarSectionRef}
+        sidebar={layout.sidebar}
+        sidebarMotion={appearance.sidebarMotion}
+        onChange={(sidebar) => updateLayout.mutate({ sidebar })}
+        onMotionChange={(sidebarMotion) => change({ sidebarMotion })}
+        saveError={(
+          <>
+            <SettingsSaveError update={update} fields={['sidebarMotion']} message={t('settings:saveFailed')} />
+            <SettingsSaveError update={updateLayout} fields={['sidebar']} message={t('settings:saveFailed')} />
+          </>
+        )}
+      />
 
       <SettingsGroup title={t('settings:mailList')}>
         <ReadingModeChoice value={layout.readingMode} onChange={(readingMode) => updateLayout.mutate({ readingMode })} />
@@ -177,7 +199,7 @@ export function AppearancePane({ client }: { client: MailxClient }) {
           />
         </SettingsRow>
         <SettingsSaveError update={update} fields={['groupByDate', 'weekStartsOn', 'listDensity', 'listDividers', 'previewLines', 'mailboxLabel']} message={t('settings:saveFailed')} />
-        <SettingsSaveError update={updateLayout} message={t('settings:saveFailed')} />
+        <SettingsSaveError update={updateLayout} fields={['readingMode']} message={t('settings:saveFailed')} />
       </SettingsGroup>
 
       <SettingsGroup title={t('settings:interfaceText')}>
@@ -555,19 +577,8 @@ function MailListPreview({ groupByDate, listDensity, listDividers, previewLines,
               {mailboxLabel === 'bar' && (
                 <AccountBar color={row.mailboxColor} className="pointer-events-none absolute top-1/2 left-0.5 h-[56%] w-[3px] -translate-y-1/2" />
               )}
-              <span className="relative flex h-2 w-3 shrink-0 items-center justify-center">
+              <span className="flex h-2 w-3 shrink-0 items-center justify-center">
                 {row.unread && <span className="size-1.5 rounded-full bg-blue-500 dark:bg-blue-400" />}
-                {(row.replied || row.forwarded) && (
-                  <HugeiconsIcon
-                    icon={row.replied ? MailReply01Icon : Forward01Icon}
-                    className={cn(
-                      'absolute top-[calc(100%+3px)] left-1/2 size-2.5 -translate-x-1/2',
-                      row.replied
-                        ? 'text-violet-600/75 dark:text-violet-400/75'
-                        : 'text-orange-600/75 dark:text-orange-400/75',
-                    )}
-                  />
-                )}
               </span>
               <span className={cn('relative flex shrink-0 items-center justify-center rounded-full font-medium text-white', density.avatar)} style={{ backgroundColor: row.avatarBg }}>
                 {row.initial}
@@ -588,7 +599,20 @@ function MailListPreview({ groupByDate, listDensity, listDividers, previewLines,
                   )}
                   <span className="ml-auto shrink-0 text-[0.6875rem] text-muted-foreground tabular-nums">{row.time}</span>
                 </div>
-                <p className="truncate text-foreground/90">{row.subject}</p>
+                <div className="flex min-w-0 items-center gap-1 text-foreground/90">
+                  {(row.replied || row.forwarded) && (
+                    <HugeiconsIcon
+                      icon={row.replied ? ReplyIcon : MailForwardIcon}
+                      className={cn(
+                        'size-3 shrink-0',
+                        row.replied
+                          ? 'text-violet-600/75 dark:text-violet-400/75'
+                          : 'text-orange-600/75 dark:text-orange-400/75',
+                      )}
+                    />
+                  )}
+                  <p className="min-w-0 truncate">{row.subject}</p>
+                </div>
                 {previewLines !== 'none' && (
                   <p className={cn('text-[0.6875rem] leading-snug text-muted-foreground', PREVIEW_LINE_CLAMP[previewLines])}>
                     {row.snippet}

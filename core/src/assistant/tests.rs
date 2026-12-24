@@ -1005,6 +1005,7 @@ async fn a_draft_changed_after_the_question_makes_the_approved_send_fail() {
             bcc: vec![],
             subject: "Changed meanwhile".into(),
             body_html: "<p>Other</p>".into(),
+            detach_thread: None,
         })
         .unwrap();
     fx.assistant

@@ -558,6 +558,7 @@ async fn backup_folder_commits_across_multiple_batches() {
                         unseen: 27,
                         uid_next: Some(56),
                         uid_validity: Some(7),
+                        highest_modseq: None,
                     }),
                 }],
             )

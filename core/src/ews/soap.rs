@@ -62,6 +62,17 @@ pub(super) fn archive_properties(candidates: &[&str]) -> String {
     ))
 }
 
+pub(super) fn folder_counts(ids: &[&str]) -> String {
+    let folders = ids
+        .iter()
+        .map(|id| format!(r#"<t:FolderId Id="{}"/>"#, escape(id)))
+        .collect::<String>();
+    envelope(format!(
+        "<m:GetFolder><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>{}</t:AdditionalProperties></m:FolderShape><m:FolderIds>{folders}</m:FolderIds></m:GetFolder>",
+        fields(&["folder:TotalCount", "folder:UnreadCount"])
+    ))
+}
+
 pub(super) fn folders(offset: usize) -> String {
     envelope(format!(
         "<m:FindFolder Traversal=\"Deep\"><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>{}</t:AdditionalProperties></m:FolderShape><m:IndexedPageFolderView MaxEntriesReturned=\"256\" Offset=\"{offset}\" BasePoint=\"Beginning\"/><m:ParentFolderIds><t:DistinguishedFolderId Id=\"msgfolderroot\"/></m:ParentFolderIds></m:FindFolder>",
@@ -522,7 +533,15 @@ fn server_error(code: &str) -> EwsError {
         | "ErrorMoveCopyFailed"
         | "ErrorInvalidFolderId"
         | "ErrorInvalidRequest"
-        | "ErrorNonExistentMailbox" => EwsError::Server {
+        | "ErrorNonExistentMailbox"
+        | "ErrorSubscriptionNotFound"
+        | "ErrorInvalidSubscription"
+        | "ErrorInvalidSubscriptionRequest"
+        | "ErrorSubscriptionAccessDenied"
+        | "ErrorExceededSubscriptionCount"
+        | "ErrorConnectionFailed"
+        | "ErrorSchemaValidation"
+        | "ErrorInvalidServerVersion" => EwsError::Server {
             code: code.to_owned(),
         },
         _ => EwsError::Server {
@@ -613,6 +632,51 @@ pub(super) fn parse_folders(
     }
     let next = page_offset(root, offset, count)?;
     Ok((folders, next))
+}
+
+/// Parses `(unread, total)` counts from a batched `GetFolder` request.
+/// Folders missing remotely return `EwsError::NotFound` so callers can trigger
+/// a directory refresh on the next round.
+pub(super) fn parse_folder_counts(
+    bytes: &[u8],
+    expected: &[&str],
+) -> Result<std::collections::HashMap<String, (u32, u32)>, EwsError> {
+    let doc = document(bytes)?;
+    let messages = response_messages(&doc, "GetFolderResponseMessage")?;
+    let responses: Vec<_> = messages.children().filter(Node::is_element).collect();
+    if responses.len() != expected.len() {
+        return Err(EwsError::Protocol);
+    }
+    let mut counts = std::collections::HashMap::with_capacity(expected.len());
+    for (response, expected_id) in responses.into_iter().zip(expected) {
+        match check_response(response, "GetFolderResponseMessage") {
+            Ok(()) => {}
+            Err(EwsError::Server { code }) if code == "ErrorFolderNotFound" => {
+                return Err(EwsError::NotFound);
+            }
+            Err(error) => return Err(error),
+        }
+        let folders = child(response, MESSAGES, "Folders").ok_or(EwsError::Protocol)?;
+        let mut nodes = folders.children().filter(Node::is_element);
+        let folder = nodes.next().ok_or(EwsError::Protocol)?;
+        if nodes.next().is_some() {
+            return Err(EwsError::Protocol);
+        }
+        let returned_id = child(folder, TYPES, "FolderId")
+            .and_then(|node| node.attribute("Id"))
+            .ok_or(EwsError::Protocol)?;
+        if returned_id != *expected_id {
+            return Err(EwsError::Protocol);
+        }
+        let total = text(folder, "TotalCount")
+            .and_then(|value| value.parse().ok())
+            .ok_or(EwsError::Protocol)?;
+        let unread = text(folder, "UnreadCount")
+            .and_then(|value| value.parse().ok())
+            .ok_or(EwsError::Protocol)?;
+        counts.insert((*expected_id).to_owned(), (unread, total));
+    }
+    Ok(counts)
 }
 
 /// One result per requested folder, in request order. A malformed or
@@ -960,4 +1024,274 @@ fn preview_body(item: Node<'_, '_>, limit: usize) -> Result<Option<String>, EwsE
         .take(limit.min(4096))
         .collect();
     Ok((!preview.is_empty()).then_some(preview))
+}
+
+/// Outcome of one SOAP envelope received on a `GetStreamingEvents` HTTP stream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum StreamingEnvelope {
+    /// One or more inbox change notifications (or `MoreEvents`) arrived.
+    Changed,
+    /// Periodic keepalive heartbeat (`ConnectionStatus = OK` with no changes).
+    Heartbeat,
+    /// Server cleanly closed the streaming window (`ConnectionStatus = Closed`).
+    Closed { changed: bool },
+}
+
+pub(super) fn subscribe_streaming_inbox() -> String {
+    envelope(
+        concat!(
+            "<m:Subscribe><m:StreamingSubscriptionRequest>",
+            "<t:FolderIds><t:DistinguishedFolderId Id=\"inbox\"/></t:FolderIds>",
+            "<t:EventTypes>",
+            "<t:EventType>NewMailEvent</t:EventType>",
+            "<t:EventType>CreatedEvent</t:EventType>",
+            "<t:EventType>DeletedEvent</t:EventType>",
+            "<t:EventType>ModifiedEvent</t:EventType>",
+            "<t:EventType>MovedEvent</t:EventType>",
+            "<t:EventType>CopiedEvent</t:EventType>",
+            "</t:EventTypes>",
+            "</m:StreamingSubscriptionRequest></m:Subscribe>"
+        )
+        .to_owned(),
+    )
+}
+
+pub(super) fn parse_subscription_id(bytes: &[u8]) -> Result<String, EwsError> {
+    let doc = document(bytes)?;
+    let msg = response(&doc, "SubscribeResponseMessage")?;
+    let id = child(msg, MESSAGES, "SubscriptionId")
+        .and_then(|node| node.text())
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && id.len() <= 512 && !id.chars().any(char::is_control))
+        .ok_or(EwsError::Protocol)?;
+    Ok(id.to_owned())
+}
+
+pub(super) fn get_streaming_events(subscription_id: &str, timeout_minutes: u8) -> String {
+    let clamped = timeout_minutes.clamp(1, 30);
+    envelope(format!(
+        concat!(
+            "<m:GetStreamingEvents>",
+            "<m:SubscriptionIds><t:SubscriptionId>{}</t:SubscriptionId></m:SubscriptionIds>",
+            "<m:ConnectionTimeout>{}</m:ConnectionTimeout>",
+            "</m:GetStreamingEvents>"
+        ),
+        escape(subscription_id),
+        clamped
+    ))
+}
+
+pub(super) fn unsubscribe(subscription_id: &str) -> String {
+    envelope(format!(
+        "<m:Unsubscribe><m:SubscriptionId>{}</m:SubscriptionId></m:Unsubscribe>",
+        escape(subscription_id)
+    ))
+}
+
+pub(super) fn parse_streaming_envelope(bytes: &[u8]) -> Result<StreamingEnvelope, EwsError> {
+    let trimmed = trim_envelope_prefix(bytes);
+    let doc = document(trimmed)?;
+    let msg = response(&doc, "GetStreamingEventsResponseMessage")?;
+    let mut changed = false;
+    if let Some(notifications) = child(msg, MESSAGES, "Notifications") {
+        for notification in notifications.children().filter(|n| {
+            n.has_tag_name((TYPES, "Notification")) || n.has_tag_name((MESSAGES, "Notification"))
+        }) {
+            for event in notification.children().filter(Node::is_element) {
+                if event.tag_name().namespace() != Some(TYPES) {
+                    continue;
+                }
+                match event.tag_name().name() {
+                    "NewMailEvent" | "CreatedEvent" | "DeletedEvent" | "ModifiedEvent"
+                    | "MovedEvent" | "CopiedEvent" => {
+                        changed = true;
+                    }
+                    "MoreEvents" => {
+                        if event
+                            .text()
+                            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+                        {
+                            changed = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let status = child(msg, MESSAGES, "ConnectionStatus")
+        .and_then(|node| node.text())
+        .map(str::trim);
+    match status {
+        Some("Closed") => Ok(StreamingEnvelope::Closed { changed }),
+        Some("OK") | None => Ok(if changed {
+            StreamingEnvelope::Changed
+        } else {
+            StreamingEnvelope::Heartbeat
+        }),
+        Some(_) => Err(EwsError::Protocol),
+    }
+}
+
+fn trim_envelope_prefix(mut bytes: &[u8]) -> &[u8] {
+    loop {
+        if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+            bytes = rest;
+            continue;
+        }
+        if let Some((first, rest)) = bytes.split_first()
+            && first.is_ascii_whitespace()
+        {
+            bytes = rest;
+            continue;
+        }
+        return bytes;
+    }
+}
+
+#[cfg(test)]
+mod count_tests {
+    use super::*;
+
+    fn envelope(body: &str) -> Vec<u8> {
+        format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+            <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
+              <s:Body>
+                <m:GetFolderResponse xmlns:m="{MESSAGES}" xmlns:t="{TYPES}">
+                  <m:ResponseMessages>{body}</m:ResponseMessages>
+                </m:GetFolderResponse>
+              </s:Body>
+            </s:Envelope>"#
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn parse_folder_counts_validates_id_and_required_count_tags() {
+        let ok = envelope(
+            r#"<m:GetFolderResponseMessage ResponseClass="Success">
+                 <m:ResponseCode>NoError</m:ResponseCode>
+                 <m:Folders>
+                   <t:Folder>
+                     <t:FolderId Id="f-inbox" ChangeKey="ck1"/>
+                     <t:TotalCount>12</t:TotalCount>
+                     <t:UnreadCount>3</t:UnreadCount>
+                   </t:Folder>
+                 </m:Folders>
+               </m:GetFolderResponseMessage>"#,
+        );
+        let parsed = parse_folder_counts(&ok, &["f-inbox"]).unwrap();
+        assert_eq!(parsed.get("f-inbox"), Some(&(3, 12)));
+
+        let mismatched = envelope(
+            r#"<m:GetFolderResponseMessage ResponseClass="Success">
+                 <m:ResponseCode>NoError</m:ResponseCode>
+                 <m:Folders>
+                   <t:Folder>
+                     <t:FolderId Id="f-other" ChangeKey="ck1"/>
+                     <t:TotalCount>12</t:TotalCount>
+                     <t:UnreadCount>3</t:UnreadCount>
+                   </t:Folder>
+                 </m:Folders>
+               </m:GetFolderResponseMessage>"#,
+        );
+        assert_eq!(
+            parse_folder_counts(&mismatched, &["f-inbox"]),
+            Err(EwsError::Protocol)
+        );
+
+        let missing_counts = envelope(
+            r#"<m:GetFolderResponseMessage ResponseClass="Success">
+                 <m:ResponseCode>NoError</m:ResponseCode>
+                 <m:Folders>
+                   <t:Folder>
+                     <t:FolderId Id="f-inbox" ChangeKey="ck1"/>
+                   </t:Folder>
+                 </m:Folders>
+               </m:GetFolderResponseMessage>"#,
+        );
+        assert_eq!(
+            parse_folder_counts(&missing_counts, &["f-inbox"]),
+            Err(EwsError::Protocol)
+        );
+
+        let not_found = envelope(
+            r#"<m:GetFolderResponseMessage ResponseClass="Error">
+                 <m:ResponseCode>ErrorFolderNotFound</m:ResponseCode>
+               </m:GetFolderResponseMessage>"#,
+        );
+        assert_eq!(
+            parse_folder_counts(&not_found, &["f-inbox"]),
+            Err(EwsError::NotFound)
+        );
+    }
+
+    fn streaming_envelope(inner: &str) -> Vec<u8> {
+        format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+            <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
+              <s:Body>
+                <m:GetStreamingEventsResponse xmlns:m="{MESSAGES}" xmlns:t="{TYPES}">
+                  <m:ResponseMessages>{inner}</m:ResponseMessages>
+                </m:GetStreamingEventsResponse>
+              </s:Body>
+            </s:Envelope>"#
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn parse_streaming_envelope_handles_heartbeats_events_closed_and_errors() {
+        let hb = streaming_envelope(
+            r#"<m:GetStreamingEventsResponseMessage ResponseClass="Success">
+                 <m:ResponseCode>NoError</m:ResponseCode>
+                 <m:Notifications><t:Notification><t:StatusEvent/></t:Notification></m:Notifications>
+                 <m:ConnectionStatus>OK</m:ConnectionStatus>
+               </m:GetStreamingEventsResponseMessage>"#,
+        );
+        assert_eq!(
+            parse_streaming_envelope(&hb),
+            Ok(StreamingEnvelope::Heartbeat)
+        );
+
+        let new_mail = streaming_envelope(
+            r#"<m:GetStreamingEventsResponseMessage ResponseClass="Success">
+                 <m:ResponseCode>NoError</m:ResponseCode>
+                 <m:Notifications><t:Notification><t:SubscriptionId>sub-1</t:SubscriptionId><t:NewMailEvent/></t:Notification></m:Notifications>
+                 <m:ConnectionStatus>OK</m:ConnectionStatus>
+               </m:GetStreamingEventsResponseMessage>"#,
+        );
+        assert_eq!(
+            parse_streaming_envelope(&new_mail),
+            Ok(StreamingEnvelope::Changed)
+        );
+
+        let closed_with_change = streaming_envelope(
+            r#"<m:GetStreamingEventsResponseMessage ResponseClass="Success">
+                 <m:ResponseCode>NoError</m:ResponseCode>
+                 <m:Notifications><t:Notification><t:MoreEvents>true</t:MoreEvents></t:Notification></m:Notifications>
+                 <m:ConnectionStatus>Closed</m:ConnectionStatus>
+               </m:GetStreamingEventsResponseMessage>"#,
+        );
+        assert_eq!(
+            parse_streaming_envelope(&closed_with_change),
+            Ok(StreamingEnvelope::Closed { changed: true })
+        );
+
+        let expired = streaming_envelope(
+            r#"<m:GetStreamingEventsResponseMessage ResponseClass="Error">
+                 <m:ResponseCode>ErrorSubscriptionNotFound</m:ResponseCode>
+               </m:GetStreamingEventsResponseMessage>"#,
+        );
+        assert_eq!(
+            parse_streaming_envelope(&expired),
+            Err(EwsError::Server {
+                code: "ErrorSubscriptionNotFound".into()
+            })
+        );
+
+        let dtd = b"<!DOCTYPE foo [<!ENTITY x \"y\">]><s:Envelope/>";
+        assert_eq!(parse_streaming_envelope(dtd), Err(EwsError::Protocol));
+    }
 }

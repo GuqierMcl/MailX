@@ -16,6 +16,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { MOD_KEY } from '@/features/mail/shortcuts'
+import { normalizeThreadSubject } from '@/features/mail/format'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -906,6 +907,30 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
             onChange={(event) => editor.update({ subject: event.target.value })}
             className="h-6 min-w-0 flex-1 bg-transparent text-[0.9375rem] font-medium outline-none disabled:cursor-not-allowed"
           />
+          {(editor.kind === 'reply' || editor.kind === 'replyAll')
+            && editor.sourceSubject !== null
+            && normalizeThreadSubject(fields.subject) !== normalizeThreadSubject(editor.sourceSubject) && (
+            <Tooltip>
+              <TooltipTrigger
+                type="button"
+                data-slot="composer-thread-pill"
+                aria-pressed={editor.threadDetached}
+                disabled={readOnly}
+                onClick={() => editor.setReplyThreadDetached(!editor.threadDetached)}
+                className={cn(
+                  'inline-flex shrink-0 cursor-pointer items-center rounded-full px-2 py-0.5 text-[11px] leading-4 font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50',
+                  editor.threadDetached
+                    ? 'bg-blue-500/12 text-blue-600 hover:bg-blue-500/20 dark:bg-blue-400/15 dark:text-blue-400 dark:hover:bg-blue-400/25'
+                    : 'bg-foreground/[0.06] text-muted-foreground hover:bg-foreground/[0.1] hover:text-foreground dark:bg-white/[0.08] dark:hover:bg-white/[0.14]',
+                )}
+              >
+                {editor.threadDetached ? t('composer:thread.detach') : t('composer:thread.keep')}
+              </TooltipTrigger>
+              <TooltipContent>
+                {editor.threadDetached ? t('composer:thread.detachHint') : t('composer:thread.keepHint')}
+              </TooltipContent>
+            </Tooltip>
+          )}
         </div>
       </div>
       {showAutoSaveHint && (

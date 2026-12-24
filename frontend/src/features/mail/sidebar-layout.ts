@@ -1,0 +1,279 @@
+import type { SidebarSettings } from '@/generated/accounts'
+import type { Mailbox } from './mailbox'
+
+export type SidebarItemId =
+  | 'now'
+  | 'inbox'
+  | 'unread'
+  | 'starred'
+  | 'drafts'
+  | 'sent'
+  | 'contacts'
+  | 'archived'
+  | 'junk'
+  | 'trash'
+
+export type SidebarZone = 'header' | 'main' | 'more' | 'hidden'
+
+export type ResolvedSidebarLayout = Record<SidebarZone, SidebarItemId[]>
+
+export const SIDEBAR_ZONES: readonly SidebarZone[] = ['header', 'main', 'more', 'hidden']
+
+type SidebarItemSpec = {
+  id: SidebarItemId
+  defaultZone: SidebarZone
+  /** Inbox must remain directly visible in either the fixed header or the main list. */
+  lockedToVisible?: boolean
+}
+
+export const SIDEBAR_ITEM_SPECS: readonly SidebarItemSpec[] = [
+  { id: 'now', defaultZone: 'header' },
+  { id: 'inbox', defaultZone: 'header', lockedToVisible: true },
+  { id: 'unread', defaultZone: 'main' },
+  { id: 'starred', defaultZone: 'main' },
+  { id: 'drafts', defaultZone: 'main' },
+  { id: 'sent', defaultZone: 'main' },
+  { id: 'contacts', defaultZone: 'main' },
+  { id: 'archived', defaultZone: 'more' },
+  { id: 'junk', defaultZone: 'more' },
+  { id: 'trash', defaultZone: 'more' },
+]
+
+const SIDEBAR_ITEM_IDS = new Set<string>(SIDEBAR_ITEM_SPECS.map((spec) => spec.id))
+
+export const EMPTY_SIDEBAR_SETTINGS: SidebarSettings = {
+  header: [],
+  main: [],
+  more: [],
+  hidden: [],
+}
+
+export const DEFAULT_RESOLVED_SIDEBAR_LAYOUT: ResolvedSidebarLayout = {
+  header: ['now', 'inbox'],
+  main: ['unread', 'starred', 'drafts', 'sent', 'contacts'],
+  more: ['archived', 'junk', 'trash'],
+  hidden: [],
+}
+
+const MAX_IDS = 32
+const MAX_ID_CHARS = 32
+const VALID_ID_RE = /^[a-z][a-zA-Z]*$/
+
+export function isSidebarItemId(value: string): value is SidebarItemId {
+  return SIDEBAR_ITEM_IDS.has(value)
+}
+
+export function allowedZonesForSidebarItem(id: SidebarItemId): readonly SidebarZone[] {
+  return id === 'inbox' ? ['header', 'main'] : SIDEBAR_ZONES
+}
+
+export function isSidebarZoneAllowed(id: SidebarItemId, zone: SidebarZone): boolean {
+  return allowedZonesForSidebarItem(id).includes(zone)
+}
+
+/** Mirrors core's `SidebarSettings::normalized`. */
+export function normalizeSidebarSettings(raw?: Partial<SidebarSettings> | null): SidebarSettings {
+  const seen = new Set<string>()
+  const takeZone = (ids: unknown, forbidInbox: boolean): string[] => {
+    if (!Array.isArray(ids)) return []
+    const kept: string[] = []
+    for (const entry of ids) {
+      if (seen.size >= MAX_IDS) break
+      if (typeof entry !== 'string') continue
+      if (forbidInbox && entry === 'inbox') continue
+      if (entry.length <= MAX_ID_CHARS && VALID_ID_RE.test(entry) && !seen.has(entry)) {
+        seen.add(entry)
+        kept.push(entry)
+      }
+    }
+    return kept
+  }
+  return {
+    header: takeZone(raw?.header, false),
+    main: takeZone(raw?.main, false),
+    more: takeZone(raw?.more, true),
+    hidden: takeZone(raw?.hidden, true),
+  }
+}
+
+/**
+ * Resolves persisted zone lists into complete, deduplicated known items.
+ * Unassigned items (including future built-in items absent from older settings)
+ * automatically land in their built-in default zone.
+ */
+export function resolveSidebarLayout(settings?: SidebarSettings | null): ResolvedSidebarLayout {
+  const result: ResolvedSidebarLayout = {
+    header: [],
+    main: [],
+    more: [],
+    hidden: [],
+  }
+  const seen = new Set<SidebarItemId>()
+  for (const zone of SIDEBAR_ZONES) {
+    const rawIds = settings?.[zone] ?? []
+    for (const rawId of rawIds) {
+      if (!isSidebarItemId(rawId) || seen.has(rawId)) continue
+      if (!isSidebarZoneAllowed(rawId, zone)) continue
+      result[zone].push(rawId)
+      seen.add(rawId)
+    }
+  }
+  for (const spec of SIDEBAR_ITEM_SPECS) {
+    if (!seen.has(spec.id)) {
+      result[spec.defaultZone].push(spec.id)
+    }
+  }
+  return result
+}
+
+export function isDefaultSidebarLayout(resolved: ResolvedSidebarLayout): boolean {
+  return SIDEBAR_ZONES.every((zone) => {
+    const current = resolved[zone]
+    const expected = DEFAULT_RESOLVED_SIDEBAR_LAYOUT[zone]
+    return current.length === expected.length && current.every((id, index) => id === expected[index])
+  })
+}
+
+export function equalSidebarLayouts(a: ResolvedSidebarLayout, b: ResolvedSidebarLayout): boolean {
+  return SIDEBAR_ZONES.every((zone) => (
+    a[zone].length === b[zone].length && a[zone].every((id, index) => id === b[zone][index])
+  ))
+}
+
+/**
+ * Converts a resolved layout back into persisted settings. Unknown valid ids
+ * from a newer version are preserved in their previous zones; a clean default
+ * layout without unknown ids serializes as empty arrays.
+ */
+export function toSidebarSettings(
+  resolved: ResolvedSidebarLayout,
+  previousRaw?: SidebarSettings | null,
+): SidebarSettings {
+  const unknownByZone: Record<SidebarZone, string[]> = {
+    header: [],
+    main: [],
+    more: [],
+    hidden: [],
+  }
+  let hasUnknown = false
+  if (previousRaw) {
+    const normalizedPrev = normalizeSidebarSettings(previousRaw)
+    for (const zone of SIDEBAR_ZONES) {
+      for (const id of normalizedPrev[zone]) {
+        if (!isSidebarItemId(id)) {
+          unknownByZone[zone].push(id)
+          hasUnknown = true
+        }
+      }
+    }
+  }
+  if (!hasUnknown && isDefaultSidebarLayout(resolved)) {
+    return { header: [], main: [], more: [], hidden: [] }
+  }
+  return {
+    header: [...resolved.header, ...unknownByZone.header],
+    main: [...resolved.main, ...unknownByZone.main],
+    more: [...resolved.more, ...unknownByZone.more],
+    hidden: [...resolved.hidden, ...unknownByZone.hidden],
+  }
+}
+
+export function findSidebarItemZone(resolved: ResolvedSidebarLayout, id: SidebarItemId): SidebarZone {
+  for (const zone of SIDEBAR_ZONES) {
+    if (resolved[zone].includes(id)) return zone
+  }
+  return SIDEBAR_ITEM_SPECS.find((spec) => spec.id === id)?.defaultZone ?? 'main'
+}
+
+export function moveSidebarItemToZone(
+  resolved: ResolvedSidebarLayout,
+  id: SidebarItemId,
+  targetZone: SidebarZone,
+  targetIndex?: number,
+): ResolvedSidebarLayout {
+  if (!isSidebarZoneAllowed(id, targetZone)) return resolved
+  const next: ResolvedSidebarLayout = {
+    header: resolved.header.filter((item) => item !== id),
+    main: resolved.main.filter((item) => item !== id),
+    more: resolved.more.filter((item) => item !== id),
+    hidden: resolved.hidden.filter((item) => item !== id),
+  }
+  const dest = next[targetZone]
+  const index = targetIndex === undefined
+    ? dest.length
+    : Math.max(0, Math.min(dest.length, targetIndex))
+  dest.splice(index, 0, id)
+  return next
+}
+
+export function canMoveSidebarItemByOffset(
+  resolved: ResolvedSidebarLayout,
+  id: SidebarItemId,
+  offset: -1 | 1,
+): boolean {
+  const allowed = allowedZonesForSidebarItem(id)
+  const zone = findSidebarItemZone(resolved, id)
+  const zoneIndex = allowed.indexOf(zone)
+  const items = resolved[zone]
+  const itemIndex = items.indexOf(id)
+  if (zoneIndex < 0 || itemIndex < 0) return false
+  if (offset === -1) return itemIndex > 0 || zoneIndex > 0
+  return itemIndex < items.length - 1 || zoneIndex < allowed.length - 1
+}
+
+/**
+ * Moves an item one slot up or down, crossing smoothly into the previous or
+ * next allowed zone when stepping past the edge of its current zone.
+ */
+export function moveSidebarItemByOffset(
+  resolved: ResolvedSidebarLayout,
+  id: SidebarItemId,
+  offset: -1 | 1,
+): ResolvedSidebarLayout {
+  const allowed = allowedZonesForSidebarItem(id)
+  const zone = findSidebarItemZone(resolved, id)
+  const zoneIndex = allowed.indexOf(zone)
+  const items = resolved[zone]
+  const itemIndex = items.indexOf(id)
+  if (zoneIndex < 0 || itemIndex < 0) return resolved
+
+  const nextIndex = itemIndex + offset
+  if (nextIndex >= 0 && nextIndex < items.length) {
+    const reordered = [...items]
+    reordered.splice(nextIndex, 0, reordered.splice(itemIndex, 1)[0])
+    return { ...resolved, [zone]: reordered }
+  }
+  const nextZone = allowed[zoneIndex + offset]
+  if (!nextZone) return resolved
+  const insertAt = offset === -1 ? resolved[nextZone].length : 0
+  return moveSidebarItemToZone(resolved, id, nextZone, insertAt)
+}
+
+/** Maps a mailbox selection to its top-level customizable sidebar item id, if any. */
+export function mailboxToSidebarItemId(mailbox: Mailbox): SidebarItemId | null {
+  switch (mailbox.kind) {
+    case 'now':
+      return 'now'
+    case 'contacts':
+      return 'contacts'
+    case 'unread':
+      return 'unread'
+    case 'starred':
+      return 'starred'
+    case 'drafts':
+      return 'drafts'
+    case 'archived':
+      return 'archived'
+    case 'unified':
+      if (mailbox.role === 'inbox' || mailbox.role === 'sent' || mailbox.role === 'junk' || mailbox.role === 'trash') {
+        return mailbox.role
+      }
+      return null
+    case 'folder':
+    case 'snoozed':
+    case 'outbox':
+    case 'blocked':
+    case 'tag':
+      return null
+  }
+}

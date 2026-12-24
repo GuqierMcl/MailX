@@ -14,7 +14,7 @@ use crate::{
 const COLUMNS: &str = "id, account_id, kind, source_email_id, to_addresses, cc_addresses,
     bcc_addresses, subject, body_text, in_reply_to, references_header, created_at,
     updated_at, revision, body_html, origin, template_id, untouched_fingerprint, sender_address,
-    template_recipients";
+    template_recipients, source_subject, thread_detached";
 
 /// Everything a new row needs besides the content.
 pub(crate) struct NewDraft<'a> {
@@ -24,6 +24,7 @@ pub(crate) struct NewDraft<'a> {
     pub kind: DraftKind,
     pub origin: DraftOrigin,
     pub source_email_id: Option<&'a str>,
+    pub source_subject: Option<&'a str>,
     pub content: &'a DraftContent,
     pub in_reply_to: Option<&'a str>,
     pub references: Option<&'a str>,
@@ -58,6 +59,8 @@ fn parse(row: &Row<'_>) -> rusqlite::Result<Result<Draft, AppError>> {
     let untouched_fingerprint: Option<String> = row.get(17)?;
     let sender_address: Option<String> = row.get(18)?;
     let template_recipients_raw: String = row.get(19)?;
+    let source_subject: Option<String> = row.get(20)?;
+    let thread_detached: bool = row.get(21)?;
     Ok((|| {
         Ok(Draft {
             id,
@@ -77,6 +80,8 @@ fn parse(row: &Row<'_>) -> rusqlite::Result<Result<Draft, AppError>> {
             created_at: created,
             updated_at: updated,
             revision,
+            source_subject,
+            thread_detached,
             attachments: Vec::new(),
             origin: DraftOrigin::parse(&origin)
                 .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?,
@@ -157,9 +162,10 @@ impl Storage {
                 cc_addresses, bcc_addresses, subject, body_text, in_reply_to,
                 references_header, created_at, updated_at, revision, client_mutation_id,
                 create_canonical, body_html, origin, template_id, untouched_fingerprint,
-                sender_address, template_recipients)
+                sender_address, template_recipients, source_subject, reply_in_reply_to,
+                reply_references, thread_detached)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, 1, ?13, ?14, ?15, ?16,
-                ?17, ?18, ?19, ?20)",
+                ?17, ?18, ?19, ?20, ?21, ?10, ?11, 0)",
             params![
                 draft.id,
                 draft.account_id,
@@ -181,6 +187,7 @@ impl Storage {
                 draft.untouched_fingerprint,
                 draft.sender_address,
                 encode(draft.template_recipients)?,
+                draft.source_subject,
             ],
         )?;
         for attachment in attachments {
@@ -225,11 +232,16 @@ impl Storage {
                      WHERE client_mutation_id = ?1 ORDER BY created_at, id LIMIT 1"
                 ),
                 [client_mutation_id],
-                |row| Ok((parse(row)?, row.get::<_, String>(20)?)),
+                |row| Ok((parse(row)?, row.get::<_, String>(22)?)),
             )
             .optional()?;
         found
-            .map(|(draft, canonical)| Ok((self.with_attachments(draft?)?, canonical)))
+            .map(|(draft, canonical)| {
+                Ok((
+                    self.hydrate_draft(self.with_attachments(draft?)?)?,
+                    canonical,
+                ))
+            })
             .transpose()
     }
 
@@ -243,7 +255,25 @@ impl Storage {
             )
             .optional()?
             .ok_or_else(|| AppError::new(ErrorCode::NotFound))??;
-        self.with_attachments(draft)
+        self.hydrate_draft(self.with_attachments(draft)?)
+    }
+
+    /// Lazily resolves `source_subject` from `messages` for pre-v83 reply drafts.
+    fn hydrate_draft(&self, mut draft: Draft) -> Result<Draft, AppError> {
+        if draft.source_subject.is_none()
+            && matches!(draft.kind, DraftKind::Reply | DraftKind::ReplyAll)
+            && let Some(source_id) = draft.source_email_id.as_deref()
+        {
+            draft.source_subject = self
+                .db
+                .query_row(
+                    "SELECT subject FROM messages WHERE id = ?1",
+                    [source_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?;
+        }
+        Ok(draft)
     }
 
     pub(crate) fn draft_list(
@@ -399,6 +429,7 @@ impl Storage {
         // itself changed (variables filled in), in the same write.
         untouched_fingerprint: Option<&str>,
         template_recipients: &DraftTemplateRecipients,
+        detach_thread: Option<bool>,
     ) -> Result<Draft, AppError> {
         let tx = self.db.transaction()?;
         let current: Option<u32> = tx
@@ -442,6 +473,33 @@ impl Storage {
                 encode(template_recipients)?,
             ],
         )?;
+        match detach_thread {
+            Some(true) => {
+                // Preserve pre-v83 reply headers into `reply_in_reply_to` / `reply_references`
+                // before clearing active threading headers so toggling back can restore them.
+                tx.execute(
+                    "UPDATE drafts
+                     SET reply_in_reply_to = COALESCE(reply_in_reply_to, in_reply_to),
+                         reply_references = COALESCE(reply_references, references_header),
+                         in_reply_to = NULL,
+                         references_header = NULL,
+                         thread_detached = 1
+                     WHERE id = ?1 AND kind IN ('reply', 'replyAll')",
+                    [id],
+                )?;
+            }
+            Some(false) => {
+                tx.execute(
+                    "UPDATE drafts
+                     SET in_reply_to = COALESCE(reply_in_reply_to, in_reply_to),
+                         references_header = COALESCE(reply_references, references_header),
+                         thread_detached = 0
+                     WHERE id = ?1 AND kind IN ('reply', 'replyAll')",
+                    [id],
+                )?;
+            }
+            None => {}
+        }
         tx.commit()?;
         self.get_draft(id)
     }

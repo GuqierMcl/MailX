@@ -3,12 +3,10 @@ import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
   ArrowDown01Icon,
-  Forward01Icon,
-  MailReply01Icon,
-  MailReplyAll01Icon,
   PencilEdit02Icon,
   StarIcon,
 } from '@hugeicons/core-free-icons'
+import { MailForwardIcon, ReplyAllIcon, ReplyIcon } from './mail-action-icons'
 import type { Account, AttachmentSummary, EmailDetail, EmailSummary, Folder, MailAddress, MailTag } from '@/generated/accounts'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { IconButton } from '@/components/icon-button'
@@ -292,7 +290,6 @@ export function MessageCardHeader({
             <ResponseMarker
               isReplied={summary.isReplied}
               isForwarded={summary.isForwarded}
-              size="reader"
               className="mr-0.5"
             />
           )}
@@ -328,7 +325,7 @@ export function MessageCardHeader({
           className="flex flex-wrap items-center gap-1.5 px-4 pb-1.5 pl-[58px] text-xs text-muted-foreground"
         >
           <HugeiconsIcon
-            icon={summary.isReplied ? MailReply01Icon : Forward01Icon}
+            icon={summary.isReplied ? ReplyIcon : MailForwardIcon}
             aria-hidden="true"
             className={cn(
               'size-3.5 shrink-0',
@@ -585,13 +582,13 @@ export function CardQuickReplyBar({
     return (
       <div className="flex items-center justify-end gap-0.5 px-3 pt-0.5 pb-2.5 text-muted-foreground">
         <IconButton label={t('mail:quickReply')} onClick={(event) => onRespond('reply', openIntent(event))}>
-          <HugeiconsIcon icon={MailReply01Icon} />
+          <HugeiconsIcon icon={ReplyIcon} />
         </IconButton>
         <IconButton label={t('mail:quickReplyAll')} onClick={(event) => onRespond('replyAll', openIntent(event))}>
-          <HugeiconsIcon icon={MailReplyAll01Icon} />
+          <HugeiconsIcon icon={ReplyAllIcon} />
         </IconButton>
         <IconButton label={t('mail:quickForward')} onClick={(event) => onRespond('forward', openIntent(event))}>
-          <HugeiconsIcon icon={Forward01Icon} />
+          <HugeiconsIcon icon={MailForwardIcon} />
         </IconButton>
         {editAsNew && (
           <IconButton label={t('mail:editAsNew')} onClick={(event) => onRespond('editAsNew', openIntent(event))}>
@@ -612,7 +609,7 @@ export function CardQuickReplyBar({
         onClick={(event) => onRespond('reply', openIntent(event))}
         className={pillClass}
       >
-        <HugeiconsIcon icon={MailReply01Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
+        <HugeiconsIcon icon={ReplyIcon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
         <span>{t('mail:reply')}</span>
       </button>
       {showReplyAll && (
@@ -622,7 +619,7 @@ export function CardQuickReplyBar({
           onClick={(event) => onRespond('replyAll', openIntent(event))}
           className={pillClass}
         >
-          <HugeiconsIcon icon={MailReplyAll01Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
+          <HugeiconsIcon icon={ReplyAllIcon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
           <span>{t('mail:replyAll')}</span>
         </button>
       )}
@@ -632,7 +629,7 @@ export function CardQuickReplyBar({
         onClick={(event) => onRespond('forward', openIntent(event))}
         className={pillClass}
       >
-        <HugeiconsIcon icon={Forward01Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
+        <HugeiconsIcon icon={MailForwardIcon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
         <span>{t('mail:forward')}</span>
       </button>
       {editAsNew && (

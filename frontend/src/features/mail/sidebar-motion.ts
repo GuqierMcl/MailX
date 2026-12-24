@@ -1,5 +1,6 @@
 // Sidebar gestures inspired by yetone/magpie (MIT), implemented with MailX icons.
 import { useLayoutEffect, useRef } from 'react'
+import type { SidebarMotion } from '@/generated/accounts'
 import { attachSelection } from './sidebar-selection'
 import './sidebar-motion.css'
 
@@ -109,15 +110,15 @@ function attachHover(root: HTMLElement, signal: AbortSignal) {
 }
 
 /** One set of delegated listeners per mounted sidebar, including dynamic folders. */
-export function useSidebarMotion(disabled: boolean) {
+export function useSidebarMotion(disabled: boolean, mode: SidebarMotion = 'full') {
   const root = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const element = root.current
-    if (!element || disabled || !element.animate) return
+    if (!element || disabled || mode === 'off' || !element.animate) return
     const controller = new AbortController()
-    attachHover(element, controller.signal)
+    if (mode === 'full') attachHover(element, controller.signal)
     attachSelection(element, controller.signal)
     return () => controller.abort()
-  }, [disabled])
+  }, [disabled, mode])
   return root
 }

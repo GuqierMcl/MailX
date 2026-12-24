@@ -836,6 +836,7 @@ mod tests {
                 unseen: 1,
                 uid_next: Some(100),
                 uid_validity: Some(10),
+                highest_modseq: None,
             }),
         }
     }

@@ -457,13 +457,18 @@ export function ConnectionForm({
   )
 
   const reload = error && ['conflict', 'transport', 'idempotencyConflict'].includes(error.code) ? onReload : undefined
+  const proxySecretSupplied = draft.routeKind !== 'custom' || !draft.proxyAuth || draft.proxyPassword.replace
+  const mailSecretsSupplied = draft.mode === 'shared'
+    ? draft.sharedPassword.replace
+    : draft.imapPassword.replace && draft.smtpPassword.replace
+  const canTestLogin = Boolean(verificationClient) && (!account || (!oauth && mailSecretsSupplied && proxySecretSupplied))
   const failureNotice = error && (
     <ErrorNotice message={errorText(error, errorContext)} detail={testError ? undefined : t('accounts:passwordsCleared')}
       actionLabel={reload && t('accounts:reloadSettings')} onAction={reload} />
   )
   return (
     <SettingsPage footerNotice={failureNotice} footer={<>
-      {verificationClient ? (
+      {canTestLogin && verificationClient ? (
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" disabled={saving || unavailable || !verificationClient.available || currentTest.kind === 'checking'} onClick={() => void testLogin()}>
             {t(currentTest.kind === 'checking' ? 'accounts:testingLogin' : 'accounts:testLogin')}
@@ -555,7 +560,7 @@ export function ConnectionForm({
             </>
           )}
         </FieldSet>
-        {verificationClient && currentTest.kind === 'failed' && (
+        {canTestLogin && verificationClient && currentTest.kind === 'failed' && (
           <div role="status" aria-live="polite" className={cn(SETTINGS_CARD_CLASS, 'p-4 text-sm')}>
             <ConnectionVerificationReport report={currentTest.report} client={verificationClient} providerId={provider.id}
               hosts={{ imap: draftServer(draft, 'imap', newProvider).host.trim(), smtp: draftServer(draft, 'smtp', newProvider).host.trim() }}

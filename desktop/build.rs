@@ -120,6 +120,8 @@ fn main() {
             "sync_backfill_tasks",
             "sync_load_older_folder",
             "sync_control_backfill",
+            "sync_focus_folder",
+            "sync_network_online",
             "emails_set_flag",
             "emails_delete",
             "emails_undo_delete",

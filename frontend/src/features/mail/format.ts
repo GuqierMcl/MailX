@@ -15,6 +15,7 @@ export function emailQuery(query: Partial<EmailListQuery>): EmailListQuery {
     hasAttachment: null,
     fromAddress: null,
     groupSenders: false,
+    groupConversations: false,
     category: null,
     focusedInbox: false,
     receivedAfter: null,
@@ -141,4 +142,9 @@ export function threadSubject(subject: string) {
     if (next === rest) return rest
     rest = next.trim()
   }
+}
+
+/** Normalized thread base subject matching core's `normalize_subject` (prefixes stripped, trimmed, lowercased). */
+export function normalizeThreadSubject(subject: string) {
+  return threadSubject(subject).toLowerCase()
 }

@@ -253,6 +253,7 @@ impl AccountService {
                 kind: DraftKind::New,
                 origin,
                 source_email_id: None,
+                source_subject: None,
                 content: &content,
                 in_reply_to: None,
                 references: None,
@@ -600,6 +601,8 @@ impl AccountService {
                 // A local Sent copy is no `messages` row to point at.
                 source_email_id: Some(request.email_id.as_str())
                     .filter(|id| !id.starts_with(crate::mail::LOCAL_SENT_PREFIX)),
+                source_subject: matches!(request.kind, DraftKind::Reply | DraftKind::ReplyAll)
+                    .then(|| detail.summary.subject.as_str()),
                 content: &content,
                 in_reply_to: in_reply_to.as_deref(),
                 references: references.as_deref(),
@@ -771,6 +774,7 @@ impl AccountService {
             &now(),
             refreshed_fingerprint.as_deref(),
             &pruned_template_recipients,
+            request.detach_thread,
         )
     }
 

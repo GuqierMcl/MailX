@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Archive02Icon, FlashIcon, MailOpen01Icon, StarIcon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { Archive03Icon, FlashIcon, MailOpen01Icon, StarIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
 import type { Account, EmailSummary, MailTag, MailboxLabel, UiArea, WeekStartsOn } from '@/generated/accounts'
 import { FailureBoundary } from '@/components/failure-boundary'
@@ -229,7 +229,7 @@ export function MailRowCard({ email, language, now, account, accountColor = null
             className="text-muted-foreground hover:text-foreground"
             onClick={(event) => { event.stopPropagation(); quickActions.onArchive?.() }}
           >
-            <HugeiconsIcon icon={Archive02Icon} className="size-3.5" />
+            <HugeiconsIcon icon={Archive03Icon} className="size-3.5" />
           </IconButton>
         )}
       </div>

@@ -502,6 +502,7 @@ impl TenantManager {
                     snap.settings.mail.unread_counts_main_list_only,
                 );
                 let _ = core.set_sync_window(snap.settings.mail.sync_window);
+                core.set_sync_interval(snap.settings.mail.sync_interval);
                 let _ = core.set_offline_window(snap.settings.mail.offline_window, snap.revision);
             }
 

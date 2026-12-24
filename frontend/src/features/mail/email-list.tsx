@@ -5,7 +5,7 @@ import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
-  Archive02Icon,
+  Archive03Icon,
   ArrowDown01Icon,
   ArrowLeft01Icon,
   CheckmarkSquare02Icon,
@@ -29,6 +29,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Switch } from '@/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -54,7 +55,7 @@ import { SelectionHeader, type SelectionActions } from './selection-header'
 import { TagDot } from './tag-badge'
 import { escapeBelongsToSomethingElse } from './use-close-on-escape'
 import { useLocalDate } from './use-local-date'
-import { toSelected, type ListSelection } from './use-list-selection'
+import { isRowPicked, rowMembers, type ListSelection } from './use-list-selection'
 import { useGaveUpVersion } from './preview-gave-up'
 import { usePreviewRequests } from './use-preview-requests'
 import type { VerificationCodes, VerificationTarget } from './use-verification-codes'
@@ -95,6 +96,10 @@ export type CategoryHeading = {
 export type InboxViewControl = {
   value: InboxView
   onChange: (value: InboxView) => void
+  groupConversations?: {
+    checked: boolean
+    onChange: (checked: boolean) => void
+  }
   onOpenSettings?: () => void
 }
 
@@ -350,6 +355,23 @@ export function EmailList(props: EmailListProps) {
                             setViewMenuOpen(false)
                           }}
                         />
+                        {inboxViewControl.groupConversations && (
+                          <div className="flex items-center justify-between gap-3 rounded-xl bg-muted/45 px-3 py-2.5">
+                            <label htmlFor="inbox-group-conversations" className="flex min-w-0 cursor-pointer flex-col gap-0.5">
+                              <span className="text-xs font-medium text-foreground">
+                                {t('mail:inboxGroupConversations')}
+                              </span>
+                              <span className="text-[11px] leading-snug text-muted-foreground">
+                                {t('mail:inboxGroupConversationsHint')}
+                              </span>
+                            </label>
+                            <Switch
+                              id="inbox-group-conversations"
+                              checked={inboxViewControl.groupConversations.checked}
+                              onCheckedChange={inboxViewControl.groupConversations.onChange}
+                            />
+                          </div>
+                        )}
                       </PopoverContent>
                     </Popover>
                   </h1>
@@ -405,7 +427,7 @@ export function EmailList(props: EmailListProps) {
                       disabled={emails.length === 0}
                       onClick={categoryHeading.onArchiveAll}
                     >
-                      <HugeiconsIcon icon={Archive02Icon} className="size-3.5" aria-hidden />
+                      <HugeiconsIcon icon={Archive03Icon} className="size-3.5" aria-hidden />
                       <span>{t('mail:archiveAllShort')}</span>
                     </Button>
                   )}
@@ -458,7 +480,7 @@ export function EmailList(props: EmailListProps) {
                             disabled={emails.length === 0}
                             onClick={categoryHeading.onArchiveAll}
                           >
-                            <HugeiconsIcon icon={Archive02Icon} />
+                            <HugeiconsIcon icon={Archive03Icon} />
                             <span>{t('mail:archiveAllShort')}</span>
                           </DropdownMenuItem>
                         )}
@@ -1162,7 +1184,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
     const { email } = target
     if (email.id === menuOpenId) return true
     const grouped = Boolean(email.senderGroup || email.categoryGroup)
-    if (selection?.active) return !grouped && selection.isSelected(email.id)
+    if (selection?.active) return !grouped && isRowPicked(selection.isSelected, email)
     return !grouped && email.id === selectedId
   }
 
@@ -1264,11 +1286,11 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
               ? isRowHighlighted(row) || isRowHighlighted(nextRow)
               : false
             const dragData: MailDragData | null = (() => {
-              if (!canDragEmails || stale || email.senderGroup || email.categoryGroup || email.localOnly) return null
-              const fromSelection = Boolean(selection?.active && selection.isSelected(email.id))
+              if (!canDragEmails || stale || email.senderGroup || email.categoryGroup) return null
+              const fromSelection = Boolean(selection?.active && isRowPicked(selection.isSelected, email))
               const dragItems = fromSelection
                 ? selection!.items.filter((pickedItem) => !pickedItem.localOnly)
-                : [toSelected(email)]
+                : rowMembers(email).filter((member) => !member.localOnly)
               if (dragItems.length === 0) return null
               return {
                 kind: 'mail-item',
@@ -1313,7 +1335,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
                   verification={verification}
                   canSelect={Boolean(selection) && !stale}
                   selectionMode={selection?.active ?? false}
-                  picked={selection?.isSelected(email.id) ?? false}
+                  picked={selection ? isRowPicked(selection.isSelected, email) : false}
                   swipes={swipeEnabled ? { left: swipeAction(email, 'left'), right: swipeAction(email, 'right') } : undefined}
                   menuOpen={email.id === menuOpenId}
                   registerHover={registerHover}

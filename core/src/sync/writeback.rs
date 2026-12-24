@@ -2050,6 +2050,7 @@ mod tests {
                 unseen,
                 uid_next: Some(10),
                 uid_validity: Some(9),
+                highest_modseq: None,
             }),
         };
         service

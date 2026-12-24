@@ -1,5 +1,5 @@
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Archive02Icon, MailOpen01Icon, News01Icon, Notification03Icon } from '@hugeicons/core-free-icons'
+import { Archive03Icon, MailOpen01Icon, News01Icon, Notification03Icon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { reportFailureTo } from '@/lib/report-failure'
@@ -76,7 +76,7 @@ export const inboxModule: NowModule = {
                       )}
                       {actions.onArchiveCategory && (
                         <ContextMenuItem onClick={() => actions.onArchiveCategory?.('notifications')}>
-                          <HugeiconsIcon icon={Archive02Icon} className="size-4" aria-hidden />
+                          <HugeiconsIcon icon={Archive03Icon} className="size-4" aria-hidden />
                           {t('now:categoryArchiveAll')}
                         </ContextMenuItem>
                       )}
@@ -110,7 +110,7 @@ export const inboxModule: NowModule = {
                       )}
                       {actions.onArchiveCategory && (
                         <ContextMenuItem onClick={() => actions.onArchiveCategory?.('newsletters')}>
-                          <HugeiconsIcon icon={Archive02Icon} className="size-4" aria-hidden />
+                          <HugeiconsIcon icon={Archive03Icon} className="size-4" aria-hidden />
                           {t('now:categoryArchiveAll')}
                         </ContextMenuItem>
                       )}

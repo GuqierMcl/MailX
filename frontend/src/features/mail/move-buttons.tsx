@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { File01Icon, Folder01Icon, FolderExportIcon, InboxIcon } from '@hugeicons/core-free-icons'
+import { FileExportIcon, FolderDownloadIcon, FolderExportIcon, InboxIcon } from '@hugeicons/core-free-icons'
 import type { EmailSummary } from '@/generated/accounts'
 import { IconButton } from '@/components/icon-button'
 import { t } from '@/i18n'
@@ -36,12 +36,12 @@ export function MoveButtons({ summary, moving }: { summary: EmailSummary | null;
       )}
       {canSave && (
         <IconButton label={t('mail:saveToLocal')} onClick={() => summary && moving?.onSaveToLocal?.(summary)}>
-          <HugeiconsIcon icon={Folder01Icon} />
+          <HugeiconsIcon icon={FolderDownloadIcon} />
         </IconButton>
       )}
       {canExport && (
         <IconButton label={t('mail:exportEml')} onClick={() => summary && moving?.onExportLocal?.(summary)}>
-          <HugeiconsIcon icon={File01Icon} />
+          <HugeiconsIcon icon={FileExportIcon} />
         </IconButton>
       )}
     </>

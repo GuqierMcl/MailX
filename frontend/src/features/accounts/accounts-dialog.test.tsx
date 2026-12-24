@@ -77,7 +77,7 @@ describe('accounts dialog', () => {
     fireEvent.change(name, { target: { value: '  新名称 ' } })
     fireEvent.blur(name)
     await waitFor(() => expect(onAccountsChanged).toHaveBeenCalledOnce())
-    expect(client.updateProfile).toHaveBeenCalledWith({ accountId: exampleAccount().id, profile: { displayName: '新名称', color: null, senderName: null, useProviderIcon: true, syncWindow: null } })
+    expect(client.updateProfile).toHaveBeenCalledWith({ accountId: exampleAccount().id, profile: { displayName: '新名称', color: null, senderName: null, useProviderIcon: true, syncWindow: null, syncInterval: null } })
     expect(client.updateConnection).not.toHaveBeenCalled()
     expect(await within(dialog).findByText('已保存')).toBeInTheDocument()
   })
@@ -86,7 +86,7 @@ describe('accounts dialog', () => {
     const { client, dialog } = renderDialog()
     await within(dialog).findByLabelText('账号名称')
     await userEvent.click(within(dialog).getByRole('radio', { name: '紫' }))
-    await waitFor(() => expect(client.updateProfile).toHaveBeenCalledWith({ accountId: exampleAccount().id, profile: { displayName: '工作邮箱', color: '#7c3aed', senderName: null, useProviderIcon: true, syncWindow: null } }))
+    await waitFor(() => expect(client.updateProfile).toHaveBeenCalledWith({ accountId: exampleAccount().id, profile: { displayName: '工作邮箱', color: '#7c3aed', senderName: null, useProviderIcon: true, syncWindow: null, syncInterval: null } }))
     expect(within(dialog).getByRole('radio', { name: '紫' })).toHaveAttribute('aria-checked', 'true')
   })
 
@@ -99,7 +99,7 @@ describe('accounts dialog', () => {
     await userEvent.click(preference)
     await waitFor(() => expect(client.updateProfile).toHaveBeenCalledWith({
       accountId: first.id,
-      profile: { displayName: first.displayName, color: first.color, senderName: first.senderName, useProviderIcon: false, syncWindow: null },
+      profile: { displayName: first.displayName, color: first.color, senderName: first.senderName, useProviderIcon: false, syncWindow: null, syncInterval: null },
     }))
     await userEvent.click(within(dialog).getByRole('button', { name: new RegExp('^' + other.displayName) }))
     const otherPreference = await within(dialog).findByRole('switch', { name: '使用服务商图标' })
@@ -107,7 +107,7 @@ describe('accounts dialog', () => {
     await userEvent.click(otherPreference)
     await waitFor(() => expect(client.updateProfile).toHaveBeenLastCalledWith({
       accountId: other.id,
-      profile: { displayName: other.displayName, color: other.color, senderName: other.senderName, useProviderIcon: true, syncWindow: null },
+      profile: { displayName: other.displayName, color: other.color, senderName: other.senderName, useProviderIcon: true, syncWindow: null, syncInterval: null },
     }))
     expect(client.updateConnection).not.toHaveBeenCalled()
   })
@@ -126,14 +126,14 @@ describe('accounts dialog', () => {
     fireEvent.change(field, { target: { value: '  Lin Wei ' } })
     fireEvent.blur(field)
     await waitFor(() => expect(client.updateProfile).toHaveBeenCalledWith({
-      accountId: exampleAccount().id, profile: { displayName: '工作邮箱', color: null, senderName: 'Lin Wei', useProviderIcon: true, syncWindow: null },
+      accountId: exampleAccount().id, profile: { displayName: '工作邮箱', color: null, senderName: 'Lin Wei', useProviderIcon: true, syncWindow: null, syncInterval: null },
     }))
     expect(field).toHaveValue('Lin Wei')
 
     fireEvent.change(field, { target: { value: ' ' } })
     fireEvent.keyDown(field, { key: 'Enter' })
     await waitFor(() => expect(client.updateProfile).toHaveBeenLastCalledWith({
-      accountId: exampleAccount().id, profile: { displayName: '工作邮箱', color: null, senderName: null, useProviderIcon: true, syncWindow: null },
+      accountId: exampleAccount().id, profile: { displayName: '工作邮箱', color: null, senderName: null, useProviderIcon: true, syncWindow: null, syncInterval: null },
     }))
   })
 
@@ -172,7 +172,7 @@ describe('accounts dialog', () => {
     const { client, dialog } = renderDialog([exampleAccount(), second])
     fireEvent.change(await within(dialog).findByLabelText('账号名称'), { target: { value: '没按回车' } })
     await userEvent.click(within(dialog).getByRole('button', { name: /^个人邮箱/ }))
-    await waitFor(() => expect(client.updateProfile).toHaveBeenCalledWith({ accountId: exampleAccount().id, profile: { displayName: '没按回车', color: null, senderName: null, useProviderIcon: true, syncWindow: null } }))
+    await waitFor(() => expect(client.updateProfile).toHaveBeenCalledWith({ accountId: exampleAccount().id, profile: { displayName: '没按回车', color: null, senderName: null, useProviderIcon: true, syncWindow: null, syncInterval: null } }))
     await waitFor(() => expect(client.getAccount).toHaveBeenCalledWith(second.id))
   })
 
@@ -187,6 +187,7 @@ describe('accounts dialog', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: '修改连接' }))
     const connection = await screen.findByRole('dialog', { name: '修改连接' })
     expect(await within(connection).findByText('IMAP/SMTP')).toBeInTheDocument()
+    expect(within(connection).queryByRole('button', { name: '测试登录' })).not.toBeInTheDocument()
     fireEvent.change(await within(connection).findByLabelText('IMAP 主机'), { target: { value: 'imap.moved.example' } })
     await userEvent.click(within(connection).getByRole('button', { name: '保存并重新连接' }))
     await waitFor(() => expect(client.updateConnection).toHaveBeenCalledOnce())
@@ -194,6 +195,62 @@ describe('accounts dialog', () => {
     expect(client.updateProfile).not.toHaveBeenCalled()
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '修改连接' })).not.toBeInTheDocument())
     expect(onAccountsChanged).toHaveBeenCalled()
+  })
+
+  it('lets an edited connection test login and trust a refused certificate before saving atomically', async () => {
+    const account = exampleAccount()
+    const client = testClient([account])
+    const sha256 = 'ef'.repeat(32)
+    client.verifyDraftConnection
+      .mockResolvedValueOnce({
+        verificationId: 'draft-1',
+        imap: {
+          status: 'failed',
+          stage: 'tls',
+          code: 'certificate',
+          certificate: {
+            problem: 'untrustedIssuer',
+            subject: 'CN=imap.moved.example',
+            issuer: 'CN=imap.moved.example',
+            names: ['imap.moved.example'],
+            notBefore: '',
+            notAfter: '',
+            selfSigned: true,
+            sha256,
+          },
+        },
+        smtp: { status: 'verified', stage: 'complete', code: null },
+      })
+      .mockResolvedValueOnce({
+        verificationId: 'draft-2',
+        imap: { status: 'verified', stage: 'complete', code: null },
+        smtp: { status: 'verified', stage: 'complete', code: null },
+      })
+    const { dialog } = renderDialog([account], {}, client)
+    await within(dialog).findByLabelText('账号名称')
+    await userEvent.click(within(dialog).getByRole('button', { name: '修改连接' }))
+    const connection = await screen.findByRole('dialog', { name: '修改连接' })
+    fireEvent.change(await within(connection).findByLabelText('IMAP 主机'), { target: { value: 'imap.moved.example' } })
+    await userEvent.click(within(connection).getByRole('switch', { name: '替换收发密码' }))
+    fireEvent.change(within(connection).getByLabelText('收发密码'), { target: { value: 'new-corp-pass' } })
+    await userEvent.click(within(connection).getByRole('button', { name: '测试登录' }))
+    await userEvent.click(await within(connection).findByRole('button', { name: '查看证书' }))
+    const certDialog = await screen.findByRole('alertdialog', { name: '服务器证书无法验证' })
+    await userEvent.click(within(certDialog).getByRole('button', { name: '信任此证书' }))
+    await waitFor(() => expect(client.verifyDraftConnection).toHaveBeenCalledTimes(2))
+    expect(client.verifyDraftConnection.mock.calls[1][0]).toMatchObject({
+      imap: { host: 'imap.moved.example', trustedCertificate: sha256 },
+    })
+    await userEvent.click(within(connection).getByRole('button', { name: '保存并重新连接' }))
+    await waitFor(() => expect(client.updateConnection).toHaveBeenCalledOnce())
+    expect(client.updateConnection.mock.calls[0][0]).toMatchObject({
+      accountId: account.id,
+      expectedRevision: account.revision,
+      connection: {
+        imap: { host: 'imap.moved.example', trustedCertificate: sha256 },
+        authentication: { kind: 'password', mode: 'shared', password: { action: 'replace', value: 'new-corp-pass' } },
+      },
+    })
   })
 
   it('points to the connection when credentials need confirming or sync stopped', async () => {
@@ -426,7 +483,7 @@ describe('accounts dialog', () => {
     expect(client.updateProfile).not.toHaveBeenCalled()
     fireEvent.change(picker)
     await waitFor(() => expect(client.updateProfile).toHaveBeenCalledOnce())
-    expect(client.updateProfile).toHaveBeenCalledWith({ accountId: exampleAccount().id, profile: { displayName: '工作邮箱', color: '#fde68a', senderName: null, useProviderIcon: true, syncWindow: null } })
+    expect(client.updateProfile).toHaveBeenCalledWith({ accountId: exampleAccount().id, profile: { displayName: '工作邮箱', color: '#fde68a', senderName: null, useProviderIcon: true, syncWindow: null, syncInterval: null } })
     // A preset still works and takes the selection from the custom color.
     await userEvent.click(within(dialog).getByRole('radio', { name: '紫' }))
     expect(within(dialog).getByRole('radio', { name: '紫' })).toHaveAttribute('aria-checked', 'true')
@@ -708,7 +765,20 @@ it('saves a per-account sync window override without touching the connection', a
   await userEvent.click(await screen.findByRole('option', { name: '最近 1 年' }))
   await waitFor(() => expect(client.updateProfile).toHaveBeenCalledWith({
     accountId: exampleAccount().id,
-    profile: { displayName: '工作邮箱', color: null, senderName: null, useProviderIcon: true, syncWindow: 'year1' },
+    profile: { displayName: '工作邮箱', color: null, senderName: null, useProviderIcon: true, syncWindow: 'year1', syncInterval: null },
+  }))
+  expect(client.updateConnection).not.toHaveBeenCalled()
+})
+
+it('saves a per-account sync interval override without touching the connection', async () => {
+  const { client, dialog } = renderDialog()
+  const select = await within(dialog).findByRole('combobox', { name: '检查新邮件频率' })
+  expect(select).toHaveTextContent(/跟随全局默认/)
+  await userEvent.click(select)
+  await userEvent.click(await screen.findByRole('option', { name: '每 30 秒' }))
+  await waitFor(() => expect(client.updateProfile).toHaveBeenCalledWith({
+    accountId: exampleAccount().id,
+    profile: { displayName: '工作邮箱', color: null, senderName: null, useProviderIcon: true, syncWindow: null, syncInterval: 'seconds30' },
   }))
   expect(client.updateConnection).not.toHaveBeenCalled()
 })

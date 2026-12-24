@@ -58,6 +58,7 @@ fn folder(name: &str, role: FolderRole, unseen: u32, messages: u32) -> FolderRec
             } else {
                 INBOX_GENERATION
             }),
+            highest_modseq: None,
         }),
     }
 }

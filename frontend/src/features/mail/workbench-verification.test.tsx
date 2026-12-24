@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@/test/render'
+import { render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { expect, it } from 'vitest'
 import type { EmailDetail, EmailSummary, Folder } from '@/generated/accounts'
@@ -41,9 +41,8 @@ it('copies from a card without opening or reading, then restores the hidden mail
   const list = await screen.findByRole('list', { name: t('mail:messageList') })
   await waitFor(() => expect(client.getVerificationCode).toHaveBeenCalledWith('otp', true))
   const row = within(list).getByRole('listitem')
-  fireEvent.mouseEnter(row)
-  const button = await within(row).findByRole('button', { name: t('mail:verificationCopy') })
-  await waitFor(() => expect(row.querySelector('[data-slot="email-quick-actions"]')).toHaveAttribute('data-armed'))
+  const button = await within(row).findByRole('button', { name: t('mail:verificationCopyCode', { code: '001234' }) })
+  await waitFor(() => expect(button).toHaveAttribute('data-armed'))
   await userEvent.click(button)
   expect(client.copyVerificationCode).toHaveBeenCalledWith('otp', 'recognized')
   // Resting on the card may read it into the reader's cache ahead of time, but

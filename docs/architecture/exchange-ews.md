@@ -49,3 +49,11 @@ EWS 通过既有 `net::connect` 建立直连、SOCKS5 或 HTTP CONNECT 流，再
 服务器已发送副本与本机快照继续按确定身份对账；服务器改写 Message-ID 或缺少足够证据时保留本机副本，不依据主题、时间猜测，也不触发重新发送。
 
 新建和已保存账号都提供 EWS 连接诊断。诊断显示单条 Exchange 结果，仅代表登录和实际测试的读取操作，不证明邮件投递成功。
+
+## 流式推送（Streaming Notifications）
+
+Exchange EWS 账号通过 `core/src/sync/ews_push.rs` 复用与 IMAP IDLE 相同的 `IdleHealth` / `SyncWake` 推送监视架构，提供收件箱新邮件与状态变更的秒级唤醒：
+
+- **订阅与流式连接**：按账号路由、TLS 证书固定与 NTLMv2/SPNEGO 通道绑定建立独立 HTTP/1.1 长连接（不绕过代理，不回退直连），先向 `inbox` 发送 `Subscribe`（`StreamingSubscriptionRequest`，监听 `NewMailEvent`、`CreatedEvent`、`DeletedEvent`、`ModifiedEvent`、`MovedEvent`、`CopiedEvent`），再在同一认证连接上以 15 分钟窗口循环调用 `GetStreamingEvents`。
+- **CAS 亲和性 Cookie**：`core/src/ews/http.rs` 在同连接内保留经清洗与容量受限（≤ 16 条 / 4 KiB）的 `Set-Cookie` → `Cookie` 亲和头（如 `X-BackEndCookie`），保证 Exchange 2013+ / DAG 负载均衡器把 `GetStreamingEvents` 路由回创建订阅的同一后端节点。
+- **有界流式解析与保活**：HTTP/1.1 chunked 响应流按 `</Envelope>` 边界拆分连续 SOAP 信封，单信封缓冲上限 1 MiB，默认 3 分钟无心跳超时断流重连；`ConnectionStatus=Closed` 时平滑续开下一轮 15 分钟窗口，订阅过期（`ErrorSubscriptionNotFound` / `ErrorInvalidSubscription`）时自动重新订阅；遇到不支持流式订阅的服务器错误时转入 `IdleHealth::Unsupported`，自动退回配置的定时轮询，且 `SyncInterval::Manual` 下不启动推送连接。

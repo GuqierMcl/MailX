@@ -318,11 +318,10 @@ describe('conversation reader', () => {
     expect(screen.queryByRole('tablist', { name: '阅读方式' })).not.toBeInTheDocument()
   })
 
-  it('keeps the normal reader for a local-only copy', async () => {
-    const thread = threeMessages()
-    thread[2] = { ...thread[2], localOnly: true }
-    await open(setup(thread, thread[2]))
-    expect(await screen.findByText('正文 m3')).toBeInTheDocument()
+  it('keeps the normal reader for a solo local-only copy and opens threads for linked local-only replies', async () => {
+    const solo = email('local-sent:solo', 10, { localOnly: true })
+    await open(setup([solo], solo))
+    expect(await screen.findByText('正文 local-sent:solo')).toBeInTheDocument()
     expect(screen.queryByRole('tablist', { name: '阅读方式' })).not.toBeInTheDocument()
   })
 
@@ -763,5 +762,152 @@ describe('conversation reader', () => {
     const rowM1 = collapsedRows('m1')[0]
     const timeM1 = within(rowM1).getByText(formatListTime(thread[0].receivedAt))
     expect(timeM1).toHaveAttribute('title', formatFullTime(thread[0].receivedAt))
+  })
+
+  it('shows distinct per-card sub-subjects only when a card subject differs from the entry heading and allows local-sent messages in threads', async () => {
+    const thread = [
+      email('m1', 8, { subject: '测试222' }),
+      email('local-sent:o1', 9, { from: mine, subject: 'Re: 测试222的方法', localOnly: true }),
+      email('m3', 10, { subject: 'Re: 测试222' }),
+    ]
+    const client = setup(thread, thread[1])
+    await open(client)
+
+    // Entry heading follows entryId (`local-sent:o1` -> '测试222的方法').
+    expect(await screen.findByRole('heading', { name: '测试222的方法' })).toBeInTheDocument()
+    expect(await screen.findByText('正文 local-sent:o1')).toBeInTheDocument()
+    expect(await screen.findByText('正文 m1')).toBeInTheDocument()
+
+    // m1 and m3 have a different base subject ('测试222') from the entry heading ('测试222的方法'),
+    // whereas local-sent:o1 matches the heading and must not duplicate its own subject.
+    const m1Card = screen.getByText('正文 m1').closest('article')!
+    const localCard = screen.getByText('正文 local-sent:o1').closest('article')!
+    expect(m1Card.querySelector('[data-slot="card-distinct-subject"]')).toHaveTextContent('主题：测试222')
+    expect(localCard.querySelector('[data-slot="card-distinct-subject"]')).toBeNull()
+  })
+
+  it('opens in single-message mode by default when conversationMode is off and supports listAndReader thread rows', async () => {
+    const thread = [
+      email('m1', 8, { isRead: false, subject: '项目排期' }),
+      email('m2', 9, { from: mine, subject: 'Re: 项目排期', folderId: 'sent' }),
+    ]
+    const threadRow: EmailSummary = {
+      ...thread[0],
+      threadGroup: {
+        conversationId: 'conv-1',
+        total: 2,
+        unread: 1,
+        participants: [
+          { name: '王芳', address: 'wang@example.com', isSelf: false, hasUnread: true },
+          { name: '我自己', address: 'work@example.com', isSelf: true, hasUnread: false },
+        ],
+        participantCount: 2,
+        counterpart: { name: '王芳', address: 'wang@example.com' },
+        members: [{
+          id: 'm1', accountId: account.id, folderId: inbox.id, isRead: false, isStarred: false, archived: false, localOnly: false,
+        }],
+      },
+    }
+    const client = setup(thread, threadRow)
+    const trash: Folder = { ...inbox, id: 'trash', name: 'Trash', role: 'trash' }
+    client.listFolders.mockResolvedValue([inbox, trash])
+    const snapshot = await client.getSettings()
+    await client.updateSettings({
+      appearance: { ...snapshot.settings.appearance, conversationMode: 'listAndReader' },
+    })
+
+    const { unmount } = render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
+    const list = await screen.findByRole('list', { name: '邮件列表' })
+    const row = within(list).getAllByRole('listitem')[0]
+    expect(row).toHaveAttribute('data-thread-group')
+    expect(row.querySelector('[data-slot="thread-count-badge"]')).toHaveTextContent('2')
+    expect(row.querySelector('[data-slot="thread-participants"]')).toHaveTextContent('王芳、我')
+    expect(row.querySelector('[data-slot="bundle-chevron"]')).toBeNull()
+
+    // Deleting the collapsed Inbox thread row only deletes the in-scope Inbox member (m1), never Sent m2.
+    await userEvent.hover(row)
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    await userEvent.click(within(row).getByRole('button', { name: '删除' }))
+    await waitFor(() => expect(client.deleteEmails).toHaveBeenCalledWith(['m1'], false))
+
+    unmount()
+
+    // When conversationMode is 'off', opening a multi-message email defaults to single-message view.
+    const offClient = setup(thread, thread[0])
+    const offSnap = await offClient.getSettings()
+    await offClient.updateSettings({
+      appearance: { ...offSnap.settings.appearance, conversationMode: 'off' },
+    })
+    await open(offClient)
+    expect(await screen.findByText('正文 m1')).toBeInTheDocument()
+    expect(screen.queryByText('正文 m2')).not.toBeInTheDocument()
+  })
+
+  it('keeps server thread actions available when the newest row is a local-sent echo, filters localOnly members on setFlags, updates participant unread state, and preserves newest participants', async () => {
+    const serverMsg = email('m1', 8, { isRead: false, subject: '合作确认' })
+    const localReply = email('local-sent:o1', 9, {
+      from: mine,
+      subject: 'Re: 合作确认',
+      folderId: 'sent',
+      localOnly: true,
+      isRead: true,
+    })
+    const threadRow: EmailSummary = {
+      ...localReply,
+      isRead: false,
+      threadGroup: {
+        conversationId: 'conv-mixed-local',
+        total: 4,
+        unread: 1,
+        participants: [
+          { name: '王芳', address: 'wang@example.com', isSelf: false, hasUnread: true },
+          { name: '李明', address: 'li@example.com', isSelf: false, hasUnread: false },
+          { name: '张华', address: 'zhang@example.com', isSelf: false, hasUnread: false },
+          { name: '我自己', address: 'work@example.com', isSelf: true, hasUnread: false },
+        ],
+        participantCount: 4,
+        counterpart: { name: '王芳', address: 'wang@example.com' },
+        members: [
+          {
+            id: 'local-sent:o1', accountId: account.id, folderId: 'sent',
+            isRead: true, isStarred: false, archived: false, localOnly: true,
+            senderAddress: 'work@example.com',
+          },
+          {
+            id: 'm1', accountId: account.id, folderId: inbox.id,
+            isRead: false, isStarred: false, archived: false, localOnly: false,
+            senderAddress: 'wang@example.com',
+          },
+        ],
+      },
+    }
+    const client = setup([serverMsg, localReply], threadRow)
+    const snapshot = await client.getSettings()
+    await client.updateSettings({
+      appearance: { ...snapshot.settings.appearance, conversationMode: 'listAndReader' },
+    })
+    client.setFlags.mockResolvedValue({ results: [{ emailId: 'm1', outcome: 'queued', code: null }] })
+
+    render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
+    const list = await screen.findByRole('list', { name: '邮件列表' })
+    const row = within(list).getAllByRole('listitem')[0]
+
+    // 4-participant chain preserves initiator + 2 newest with middle ellipsis.
+    const chain = row.querySelector('[data-slot="thread-participants"]')!
+    expect(chain).toHaveTextContent('王芳、…、张华、我')
+    expect(within(chain as HTMLElement).getByText('王芳')).toHaveClass('font-medium')
+
+    // Hover actions still expose mark-read / star / delete (not treated as pure localOnly).
+    await userEvent.hover(row)
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    const markRead = within(row).getByRole('button', { name: '标为已读' })
+    expect(within(row).getByRole('button', { name: '删除' })).toBeInTheDocument()
+    expect(within(row).queryByRole('button', { name: '从本机移除' })).not.toBeInTheDocument()
+
+    // Marking read only sends server member ['m1'] (never local-sent:o1) and clears participant unread styling.
+    await userEvent.click(markRead)
+    await waitFor(() => expect(client.setFlags).toHaveBeenCalledWith(['m1'], 'read', true))
+    await waitFor(() => expect(within(chain as HTMLElement).getByText('王芳')).not.toHaveClass('font-medium'))
+    expect(screen.queryByText(/未能更改/)).not.toBeInTheDocument()
   })
 })
