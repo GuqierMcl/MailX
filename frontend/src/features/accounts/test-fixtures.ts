@@ -15,7 +15,7 @@ export function exampleAccount(overrides: Partial<Account>): Account & { imap: i
 export function exampleAccount(overrides: Partial<Account> = {}): Account {
   return {
     id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 3,
-    displayName: '工作邮箱', color: null, senderName: null, useProviderIcon: true, syncWindow: null, emailAddress: 'work@example.com', providerId: null,
+    displayName: '工作邮箱', color: null, senderName: null, useProviderIcon: true, syncWindow: null, syncInterval: null, emailAddress: 'work@example.com', providerId: null,
     mailboxSourceId: 'source-a', imap: { host: 'imap.example.com', port: 993, tls: 'implicit', username: 'receive@example.com' },
     smtp: { host: 'smtp.example.com', port: 465, tls: 'implicit', username: 'send@example.com' },
     authentication: { kind: 'password', mode: 'shared', imap: { id: 'auth-a', generation: 1, passwordConfigured: true, trust: 'trusted' }, smtp: { id: 'auth-a', generation: 1, passwordConfigured: true, trust: 'trusted' } },
@@ -42,7 +42,7 @@ export function exampleFolderSyncState(folderId: string, overrides: Partial<Fold
 export function examplePop3Account(overrides: Partial<Extract<Account, { backend: 'pop3' }>> = {}): Extract<Account, { backend: 'pop3' }> {
   const base: Account = {
     id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', revision: 4,
-    displayName: '旧邮箱', color: null, senderName: null, useProviderIcon: false, syncWindow: null,
+    displayName: '旧邮箱', color: null, senderName: null, useProviderIcon: false, syncWindow: null, syncInterval: null,
     emailAddress: 'me@pop3.example.com', providerId: 'pop3', mailboxSourceId: 'source-p',
     backend: 'pop3',
     pop3: {
@@ -83,16 +83,16 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     listAccounts: vi.fn<MailxClient['listAccounts']>().mockResolvedValue(rows),
     discoverEwsSettings: vi.fn<MailxClient['discoverEwsSettings']>().mockResolvedValue({ status: 'notFound', endpoint: null, source: null, targetGrant: null }),
     getAccount: vi.fn<MailxClient['getAccount']>().mockImplementation(async (id) => rows.find((row) => row.id === id) ?? exampleAccount()),
-    createAccount: vi.fn<MailxClient['createAccount']>().mockImplementation(async ({ config }) => exampleAccount({ useProviderIcon: config.useProviderIcon ?? true, syncWindow: config.syncWindow ?? null })),
+    createAccount: vi.fn<MailxClient['createAccount']>().mockImplementation(async ({ config }) => exampleAccount({ useProviderIcon: config.useProviderIcon ?? true, syncWindow: config.syncWindow ?? null, syncInterval: config.syncInterval ?? null })),
     beginOAuthAccount: vi.fn<MailxClient['beginOAuthAccount']>().mockResolvedValue({ sessionId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' }),
     finishOAuthAccount: vi.fn<MailxClient['finishOAuthAccount']>().mockResolvedValue({ kind: 'verified', emailAddress: 'lin@outlook.com' }),
     confirmOAuthMailbox: vi.fn<MailxClient['confirmOAuthMailbox']>().mockImplementation(async ({ emailAddress }) => ({ kind: 'verified', emailAddress })),
-    createOAuthAccount: vi.fn<MailxClient['createOAuthAccount']>().mockImplementation(async ({ profile }) => exampleAccount({ useProviderIcon: profile.useProviderIcon, syncWindow: profile.syncWindow ?? null })),
+    createOAuthAccount: vi.fn<MailxClient['createOAuthAccount']>().mockImplementation(async ({ profile }) => exampleAccount({ useProviderIcon: profile.useProviderIcon, syncWindow: profile.syncWindow ?? null, syncInterval: profile.syncInterval ?? null })),
     finishOAuthReauthorization: vi.fn<MailxClient['finishOAuthReauthorization']>().mockImplementation(async () => exampleAccount()),
     cancelOAuthAccount: vi.fn<MailxClient['cancelOAuthAccount']>().mockResolvedValue(undefined),
     reauthorizeOAuthAccount: vi.fn<MailxClient['reauthorizeOAuthAccount']>().mockResolvedValue({ sessionId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' }),
     updateConnection: vi.fn<MailxClient['updateConnection']>().mockImplementation(async ({ accountId, expectedRevision }) => ({ ...(rows.find((row) => row.id === accountId) ?? exampleAccount()), revision: expectedRevision + 1 })),
-    updateProfile: vi.fn<MailxClient['updateProfile']>().mockImplementation(async ({ accountId, profile }) => ({ ...(rows.find((row) => row.id === accountId) ?? exampleAccount()), ...profile, useProviderIcon: profile.useProviderIcon ?? true, syncWindow: profile.syncWindow ?? null })),
+    updateProfile: vi.fn<MailxClient['updateProfile']>().mockImplementation(async ({ accountId, profile }) => ({ ...(rows.find((row) => row.id === accountId) ?? exampleAccount()), ...profile, useProviderIcon: profile.useProviderIcon ?? true, syncWindow: profile.syncWindow ?? null, syncInterval: profile.syncInterval ?? null })),
     updateAccountRoute: vi.fn<MailxClient['updateAccountRoute']>().mockImplementation(async ({ accountId, expectedRevision, route }) => {
       const base = rows.find((row) => row.id === accountId) ?? exampleAccount()
       const nextRoute: Account['route'] = route.kind === 'custom'
@@ -417,6 +417,8 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     listBackfillTasks: vi.fn<MailxClient['listBackfillTasks']>().mockResolvedValue([]),
     loadOlderFolder: vi.fn<MailxClient['loadOlderFolder']>().mockResolvedValue([]),
     controlBackfill: vi.fn<MailxClient['controlBackfill']>().mockResolvedValue([]),
+    focusSyncFolder: vi.fn<MailxClient['focusSyncFolder']>().mockResolvedValue(false),
+    notifyNetworkOnline: vi.fn<MailxClient['notifyNetworkOnline']>().mockResolvedValue(undefined),
     onBackfill: vi.fn<MailxClient['onBackfill']>().mockReturnValue(() => undefined),
     getAvatar: vi.fn<MailxClient['getAvatar']>().mockResolvedValue(null),
     saveAttachmentArchive: vi.fn<MailxClient['saveAttachmentArchive']>().mockResolvedValue({

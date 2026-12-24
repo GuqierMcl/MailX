@@ -311,6 +311,7 @@ pub(crate) fn init_inner(data_dir: &str) -> Result<MobileHostStatus, AppError> {
         core.set_mark_read_on_archive_or_delete(snap.settings.mail.mark_read_on_archive_or_delete);
         core.set_unread_counts_main_list_only(snap.settings.mail.unread_counts_main_list_only);
         let _ = core.set_sync_window(snap.settings.mail.sync_window);
+        core.set_sync_interval(snap.settings.mail.sync_interval);
         let _ = core.set_offline_window(snap.settings.mail.offline_window, snap.revision);
     }
 

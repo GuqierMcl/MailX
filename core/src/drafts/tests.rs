@@ -191,6 +191,7 @@ async fn origin_survives_updates_and_reply_drafts_are_the_users() {
             bcc: vec![],
             subject: "Edited".into(),
             body_html: "<p>text</p>".into(),
+            detach_thread: None,
         })
         .unwrap();
     assert_eq!(updated.origin, DraftOrigin::Mcp);
@@ -263,6 +264,7 @@ async fn create_is_idempotent_for_the_same_content_and_conflicts_otherwise() {
             bcc: vec![],
             subject: "Edited".into(),
             body_html: "text".into(),
+            detach_thread: None,
         })
         .unwrap();
     let again = f.core.draft_create(request.clone(), NONE).unwrap();
@@ -392,6 +394,7 @@ async fn update_checks_the_revision_and_may_move_the_draft_to_another_account() 
         bcc: vec![],
         subject: "S".into(),
         body_html: body.into(),
+        detach_thread: None,
     };
     let saved = f.core.draft_update(update(1, None, "one")).unwrap();
     assert_eq!(saved.revision, 2);
@@ -562,6 +565,7 @@ async fn content_limits_and_header_injection_are_rejected() {
         bcc: vec![],
         subject: String::new(),
         body_html: String::new(),
+        detach_thread: None,
     };
     assert_eq!(
         code(f.core.draft_update(update)),
@@ -1106,6 +1110,7 @@ async fn legacy_plain_text_drafts_upgrade_on_read_and_persist_on_save() {
             bcc: legacy.bcc,
             subject: legacy.subject,
             body_html: legacy.body_html,
+            detach_thread: None,
         })
         .unwrap();
     assert_eq!(saved.body_text, text);
@@ -1185,6 +1190,7 @@ async fn oversized_legacy_html_keeps_all_text_when_only_headers_change_or_it_is_
         bcc: vec![],
         subject: "header edit".into(),
         body_html: html,
+        detach_thread: None,
     };
     let saved = f
         .core
@@ -1736,6 +1742,7 @@ fn set_body(f: &Fixture, draft: &Draft, body_html: String) -> Draft {
             bcc: vec![],
             subject: draft.subject.clone(),
             body_html,
+            detach_thread: None,
         })
         .unwrap()
 }
@@ -2754,6 +2761,7 @@ async fn a_source_signature_keeps_its_table_through_draft_round_trips() {
             bcc: vec![],
             subject: String::new(),
             body_html: format!("<p>Hello</p>{}", draft.body_html),
+            detach_thread: None,
         })
         .unwrap();
     assert!(
@@ -2775,6 +2783,7 @@ async fn a_source_signature_keeps_its_table_through_draft_round_trips() {
             bcc: vec![],
             subject: String::new(),
             body_html: updated.body_html.clone(),
+            detach_thread: None,
         })
         .unwrap();
     assert_eq!(resaved.body_html, updated.body_html);
@@ -2796,6 +2805,7 @@ async fn a_source_signature_keeps_its_table_through_draft_round_trips() {
             bcc: vec![],
             subject: String::new(),
             body_html: without_mode,
+            detach_thread: None,
         })
         .unwrap();
     assert!(
@@ -3115,6 +3125,7 @@ async fn wildcard_senders_use_concrete_addresses_and_prefer_exact_owners() {
         sender_address: Some(Some("Other@example.invalid".into())),
         subject: String::new(),
         body_html: String::new(),
+        detach_thread: None,
     };
     assert_eq!(
         f.core
@@ -3439,6 +3450,7 @@ async fn updates_change_or_reset_the_address() {
         bcc: vec![],
         subject: "s".into(),
         body_html: String::new(),
+        detach_thread: None,
     };
     let draft = f
         .core
@@ -3738,6 +3750,7 @@ async fn a_draft_keeps_saving_after_its_alias_is_removed_but_cannot_be_sent() {
             bcc: vec![],
             subject: "kept".into(),
             body_html: "<p>still here</p>".into(),
+            detach_thread: None,
         })
         .unwrap();
     assert_eq!(saved.subject, "kept");
@@ -4371,6 +4384,66 @@ async fn edit_as_new_restores_explicit_bcc_from_local_sent_envelope_only() {
         .map(|a| a.address.as_str())
         .collect();
     assert_eq!(legacy_bcc, ["legacy-bcc@example.com"]);
+}
+
+#[tokio::test]
+async fn reply_draft_detach_thread_toggles_and_restores_headers() {
+    let f = fixture(&[plain("hello")]);
+    f.set_headers(
+        0,
+        "Original Topic",
+        ("Ann", "ann@example.com"),
+        ("[]", "[]", "[]"),
+        Some("orig-1@example.test"),
+    );
+    let reply = f.derive(0, DraftKind::Reply).unwrap();
+    assert_eq!(reply.source_subject.as_deref(), Some("Original Topic"));
+    assert!(!reply.thread_detached);
+    assert_eq!(reply.in_reply_to.as_deref(), Some("<orig-1@example.test>"));
+    let original_refs = reply.references.clone();
+
+    // Detach the reply into a new conversation.
+    let detached = f
+        .core
+        .draft_update(UpdateDraftRequest {
+            sender_address: None,
+            id: reply.id.clone(),
+            expected_revision: reply.revision,
+            account_id: None,
+            to: reply.to.clone(),
+            cc: reply.cc.clone(),
+            bcc: reply.bcc.clone(),
+            subject: "Brand New Topic".into(),
+            body_html: reply.body_html.clone(),
+            detach_thread: Some(true),
+        })
+        .unwrap();
+    assert!(detached.thread_detached);
+    assert!(detached.in_reply_to.is_none());
+    assert!(detached.references.is_none());
+
+    // Re-attach the reply: original reply headers are restored losslessly.
+    let reattached = f
+        .core
+        .draft_update(UpdateDraftRequest {
+            sender_address: None,
+            id: detached.id.clone(),
+            expected_revision: detached.revision,
+            account_id: None,
+            to: detached.to.clone(),
+            cc: detached.cc.clone(),
+            bcc: detached.bcc.clone(),
+            subject: "Re: Original Topic".into(),
+            body_html: detached.body_html.clone(),
+            detach_thread: Some(false),
+        })
+        .unwrap();
+    assert!(!reattached.thread_detached);
+    assert_eq!(
+        reattached.in_reply_to.as_deref(),
+        Some("<orig-1@example.test>")
+    );
+    assert_eq!(reattached.references, original_refs);
 }
 
 #[path = "variable_tests.rs"]

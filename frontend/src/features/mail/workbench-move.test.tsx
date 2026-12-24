@@ -130,7 +130,7 @@ describe('moving mail to a folder', () => {
 describe('moving mail into a local folder', () => {
   const pop3: Account = {
     id: 'pop3-account', revision: 1, displayName: 'POP3 邮箱', color: null, senderName: null,
-    useProviderIcon: false, syncWindow: null, emailAddress: 'alice@example.com', providerId: null,
+    useProviderIcon: false, syncWindow: null, syncInterval: null, emailAddress: 'alice@example.com', providerId: null,
     mailboxSourceId: 'source-pop3',
     authentication: { kind: 'pop3', pop3: { id: 'auth-p', generation: 1, credentialConfigured: true, trust: 'trusted' } },
     route: { kind: 'inherit' }, routeRevision: 1, defaultRouteRevision: null, connectionStatus: 'unverified',
@@ -220,7 +220,7 @@ describe('moving mail into a local folder', () => {
   it('offers no "move back to inbox" for the local container, which has no inbox', async () => {
     const container: Account = {
       id: 'local-account', revision: 1, displayName: '本机', color: null, senderName: null,
-      useProviderIcon: false, syncWindow: null, emailAddress: '', providerId: null,
+      useProviderIcon: false, syncWindow: null, syncInterval: null, emailAddress: '', providerId: null,
       mailboxSourceId: 'local', authentication: { kind: 'local' }, route: { kind: 'inherit' },
       routeRevision: 1, defaultRouteRevision: null, connectionStatus: 'unverified', backend: 'local',
       createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z',

@@ -58,48 +58,143 @@ describe('verification code quick actions', () => {
     await waitFor(() => expect(last().some(({ emailId }) => emailId === 'mail-0')).toBe(false))
     expect(screen.getByText('subject 0')).toBeInTheDocument()
   })
-  it('replaces three controls, retains delete and star marker, and does not open or mark read', async () => {
+  it('shows a persistent inline code chip in the preview row, keeps all standard hover actions, and does not open or mark read', async () => {
     const props = cardProps()
-    render(<TooltipProvider><EmailCard {...props} /></TooltipProvider>)
+    render(<TooltipProvider><EmailCard {...props} email={email({ preview: 'Use 001234 to sign in' })} /></TooltipProvider>)
     const row = screen.getByRole('listitem')
-    fireEvent.mouseEnter(row)
-    const copy = await screen.findByRole('button', { name: t('mail:verificationCopy') })
-    await waitFor(() => expect(row.querySelector('[data-slot="email-quick-actions"]')).toHaveAttribute('data-armed'))
-    expect(within(row).queryByRole('button', { name: t('mail:unstar') })).not.toBeInTheDocument()
-    expect(within(row).queryByRole('button', { name: t('mail:markRead') })).not.toBeInTheDocument()
-    expect(within(row).queryByRole('button', { name: t('mail:archive') })).not.toBeInTheDocument()
-    expect(within(row).getByRole('button', { name: t('mail:delete') })).toBeInTheDocument()
+    const preview = row.querySelector('[data-slot="email-preview-row"]') as HTMLElement
+    const chip = within(preview).getByRole('button', { name: t('mail:verificationCopyCode', { code: '001234' }) })
+    expect(chip).toHaveAttribute('data-slot', 'email-verification-chip')
+    expect(chip).toHaveAttribute('data-armed')
+    expect(chip).toHaveAttribute('data-tone', 'unread')
+    expect(chip).toHaveClass('font-mono')
+    expect(chip).toHaveTextContent('001234')
+    expect(chip.parentElement?.closest('button[data-email-id]')).toBeNull()
     expect(within(row).getByLabelText(t('mail:starred'))).toBeInTheDocument()
-    fireEvent.click(copy)
+
+    fireEvent.click(chip)
     expect(props.verification.copy).toHaveBeenCalledWith('otp', 'recognition-otp')
     expect(props.onFlag).not.toHaveBeenCalled()
     expect(props.onSelect).not.toHaveBeenCalled()
+
+    // Hovering still exposes all four standard quick actions instead of replacing them.
+    fireEvent.mouseEnter(row)
+    await waitFor(() => expect(row.querySelector('[data-slot="email-quick-actions"]')).toHaveAttribute('data-armed'))
+    expect(within(row).getByRole('button', { name: t('mail:unstar') })).toBeInTheDocument()
+    expect(within(row).getByRole('button', { name: t('mail:markRead') })).toBeInTheDocument()
+    expect(within(row).getByRole('button', { name: t('mail:archive') })).toBeInTheDocument()
+    expect(within(row).getByRole('button', { name: t('mail:delete') })).toBeInTheDocument()
   })
 
-  it('adopts a late recognition only after the active toolbar closes', async () => {
-    const props = cardProps(controls(undefined))
-    // Passing undefined uses the factory default; this status is explicitly unknown.
-    props.verification.status = () => undefined
-    const { rerender } = render(<TooltipProvider><EmailCard {...props} /></TooltipProvider>)
-    const row = screen.getByRole('listitem')
-    fireEvent.mouseEnter(row)
-    expect(await screen.findByRole('button', { name: t('mail:unstar') })).toBeInTheDocument()
-    props.verification.status = () => ready()
-    rerender(<TooltipProvider><EmailCard {...props} /></TooltipProvider>)
-    expect(screen.queryByRole('button', { name: t('mail:verificationCopy') })).not.toBeInTheDocument()
-    fireEvent.mouseLeave(row)
-    await waitFor(() => expect(row.querySelector('[data-slot="email-quick-actions"]')).not.toBeInTheDocument())
-    fireEvent.mouseEnter(row)
-    expect(await screen.findByRole('button', { name: t('mail:verificationCopy') })).toBeInTheDocument()
+  it('uses muted styling on read mail and preserves code text in the copied state', () => {
+    const verification = controls()
+    const props = cardProps(verification)
+    const { rerender } = render(<TooltipProvider><EmailCard {...props} email={email({ isRead: true })} /></TooltipProvider>)
+    const readChip = screen.getByRole('button', { name: t('mail:verificationCopyCode', { code: '001234' }) })
+    expect(readChip).toHaveAttribute('data-tone', 'muted')
+
+    verification.copied = () => true
+    rerender(<TooltipProvider><EmailCard {...props} email={email({ isRead: false })} /></TooltipProvider>)
+    const copiedChip = screen.getByRole('button', { name: `${t('mail:verificationCopiedShort')} 001234` })
+    expect(copiedChip).toHaveAttribute('data-tone', 'copied')
+    expect(copiedChip).toHaveAttribute('data-copied')
+    expect(copiedChip).toHaveTextContent('001234')
   })
 
-  it.each(['group', 'selection', 'local'] as const)('never exposes copy on a %s row', async (kind) => {
+  it('guards against misclicks for 200ms when recognition arrives asynchronously after mount', () => {
+    vi.useFakeTimers()
+    try {
+      const props = cardProps(controls(undefined))
+      props.verification.status = () => undefined
+      const { rerender } = render(<TooltipProvider><EmailCard {...props} /></TooltipProvider>)
+      expect(screen.queryByRole('button', { name: /001234/ })).not.toBeInTheDocument()
+
+      props.verification.status = () => ready()
+      rerender(<TooltipProvider><EmailCard {...props} /></TooltipProvider>)
+      const chip = screen.getByRole('button', { name: t('mail:verificationCopyCode', { code: '001234' }) })
+      expect(chip).not.toHaveAttribute('data-armed')
+      expect(chip).toHaveClass('pointer-events-none')
+
+      act(() => { vi.advanceTimersByTime(199) })
+      expect(chip).not.toHaveAttribute('data-armed')
+
+      act(() => { vi.advanceTimersByTime(1) })
+      expect(chip).toHaveAttribute('data-armed')
+      expect(chip).not.toHaveClass('pointer-events-none')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('falls back to the trailing edge of the subject row when previewLines is none', () => {
     const props = cardProps()
-    const item = kind === 'group' ? email({ senderGroup: { address: 'login@example.test', total: 3, unread: 2 } })
-      : kind === 'local' ? email({ localOnly: true }) : email()
+    const { rerender } = render(
+      <TooltipProvider><EmailCard {...props} previewLines="none" email={email({ offlineState: 'offlineReady' })} /></TooltipProvider>,
+    )
+    const row = screen.getByRole('listitem')
+    expect(row.querySelector('[data-slot="email-preview-row"]')).toBeNull()
+    expect(row.querySelector('[data-slot="email-subject-row"] [data-slot="email-verification-chip-spacer"]')).toBeInTheDocument()
+    const chipWithOffline = screen.getByRole('button', { name: t('mail:verificationCopyCode', { code: '001234' }) })
+    expect(chipWithOffline).toHaveClass('right-5')
+    expect(chipWithOffline.parentElement?.closest('button[data-email-id]')).toBeNull()
+
+    rerender(
+      <TooltipProvider><EmailCard {...props} previewLines="none" email={email({ offlineState: 'headersOnly' })} /></TooltipProvider>,
+    )
+    const chipWithoutOffline = screen.getByRole('button', { name: t('mail:verificationCopyCode', { code: '001234' }) })
+    expect(chipWithoutOffline).toHaveClass('right-0')
+  })
+
+  it.each(['group', 'category', 'selection', 'local'] as const)('never exposes the inline code chip on a %s row', (kind) => {
+    const props = cardProps()
+    const item = kind === 'group'
+      ? email({ senderGroup: { address: 'login@example.test', total: 3, unread: 2 } })
+      : kind === 'category'
+        ? email({ categoryGroup: { category: 'notifications', total: 4, unread: 2, senders: ['Example'] } })
+        : kind === 'local'
+          ? email({ localOnly: true })
+          : email()
     render(<TooltipProvider><EmailCard {...props} email={item} selectionMode={kind === 'selection'} /></TooltipProvider>)
-    fireEvent.mouseEnter(screen.getByRole('listitem'))
-    expect(screen.queryByRole('button', { name: t('mail:verificationCopy') })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /001234/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('listitem').querySelector('[data-slot="email-verification-chip"]')).toBeNull()
+  })
+
+  it('absorbs clicks while busy without duplicating copy or opening the message row', () => {
+    const verification = controls()
+    verification.busy = () => true
+    const props = cardProps(verification)
+    render(<TooltipProvider><EmailCard {...props} email={email({ preview: 'Use 001234 to sign in' })} /></TooltipProvider>)
+    const chip = screen.getByRole('button', { name: t('mail:verificationCopying') })
+    expect(chip).toHaveAttribute('aria-disabled', 'true')
+    expect(chip).not.toHaveClass('pointer-events-none')
+    fireEvent.click(chip)
+    expect(verification.copy).not.toHaveBeenCalled()
+    expect(props.onSelect).not.toHaveBeenCalled()
+  })
+
+  it('keeps the message row readable and operable if verification status or chip rendering throws', () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const reportFailure = vi.fn()
+      const verification: VerificationCodes = {
+        ...controls(),
+        status: () => { throw new Error('verification status bug') },
+        reportFailure,
+      }
+      const props = cardProps(verification)
+      render(<TooltipProvider><EmailCard {...props} email={email({ preview: 'Use 001234 to sign in' })} /></TooltipProvider>)
+      const row = screen.getByRole('listitem')
+      expect(within(row).getByText('Example')).toBeInTheDocument()
+      expect(within(row).getByText('Your verification code')).toBeInTheDocument()
+      expect(within(row).getByText('Use 001234 to sign in')).toBeInTheDocument()
+      expect(row.querySelector('[data-slot="email-verification-chip"]')).toBeNull()
+      expect(reportFailure).toHaveBeenCalledTimes(1)
+      expect(reportFailure).toHaveBeenCalledWith('verificationCode')
+      fireEvent.click(within(row).getByText('Your verification code'))
+      expect(props.onSelect).toHaveBeenCalled()
+    } finally {
+      consoleError.mockRestore()
+    }
   })
 })
 

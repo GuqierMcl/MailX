@@ -116,4 +116,44 @@ describe('mail rail', () => {
       expect(within(within(menu).getByRole('menuitem', { name })).queryByText(/^\d+$/)).not.toBeInTheDocument()
     }
   })
+
+  it('follows customized sidebar placement and hides More when empty', async () => {
+    const client = createMockClient()
+    await client.updateSettings({
+      layout: {
+        sidebar: {
+          header: ['inbox', 'junk'],
+          main: ['unread', 'starred', 'sent'],
+          more: ['drafts', 'archived', 'trash'],
+          hidden: ['now', 'contacts'],
+        },
+      },
+    })
+    const rail = await renderRail(client)
+    expect(rail.queryByRole('button', { name: '此刻' })).not.toBeInTheDocument()
+    expect(rail.queryByRole('button', { name: '联系人' })).not.toBeInTheDocument()
+    expect(rail.getByRole('button', { name: '垃圾邮件' })).toBeInTheDocument()
+
+    const names = rail.getAllByRole('button').map((button) => button.getAttribute('aria-label') ?? '')
+    expect(names[1]).toMatch(/^收件箱/)
+    expect(names[2]).toBe('垃圾邮件')
+
+    openMenu(rail.getByRole('button', { name: '更多' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '草稿' }))
+    expect(await screen.findByRole('heading', { name: '草稿' })).toBeInTheDocument()
+    expect(rail.getByRole('button', { name: '更多' })).toHaveAttribute('data-active')
+
+    // Emptying `more` hides the More icon button completely.
+    await client.updateSettings({
+      layout: {
+        sidebar: {
+          header: ['inbox', 'junk'],
+          main: ['unread', 'starred', 'sent', 'drafts', 'archived', 'trash'],
+          more: [],
+          hidden: ['now', 'contacts'],
+        },
+      },
+    })
+    await waitFor(() => expect(rail.queryByRole('button', { name: '更多' })).not.toBeInTheDocument())
+  })
 })

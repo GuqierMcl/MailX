@@ -1,33 +1,36 @@
 //! How long a healthy account waits before its next sync round.
 //!
-//! A fixed interval is too slow while someone is reading and wasteful while
-//! nobody is. The host tells the core whether the app is in front ([`Activity`]);
-//! this module turns that, and whether the last round found anything, into a
-//! wait. There is deliberately no "asleep" or "locked" state: a locked screen is
-//! exactly when a new-mail notification is wanted, so it counts as background,
-//! and a computer that is really asleep does not run timers anyway. It only decides durations: no clocks, no network, so every rule is a
-//! plain test. Failures are not its business: they keep their own exponential
-//! backoff in the worker.
+//! Desktop mail clients stay responsive while running in the background or tray:
+//! instead of backing off exponentially whenever the window loses focus, each
+//! account follows its effective [`SyncInterval`] (global default or per-account
+//! override). Fast rounds check only `INBOX` plus any focused/requested folder,
+//! while full folder sweeps run on a slower cadence (`FULL_SWEEP_MIN_INTERVAL`).
+//!
+//! This module only decides durations: no clocks, no network, so every rule is
+//! a plain unit test. Failures keep their own exponential backoff in the worker.
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-/// Wait between rounds while the app is in front.
-pub(crate) const ACTIVE_INTERVAL: Duration = Duration::from_secs(20);
-/// First wait between rounds while the app is in the background.
-pub(crate) const BACKGROUND_BASE: Duration = Duration::from_secs(3 * 60);
-/// The background wait never grows past this, however quiet the mailbox is.
-pub(crate) const BACKGROUND_CAP: Duration = Duration::from_secs(10 * 60);
-/// Wait between rounds while the app is in front and IDLE is watching the
-/// inbox. New inbox mail wakes the worker directly, so the poll only has to
-/// catch the folders IDLE does not cover and a missed push.
-pub(crate) const ACTIVE_INTERVAL_WITH_IDLE: Duration = Duration::from_secs(3 * 60);
-/// Coming to the front starts a round at once, but never sooner than this after
-/// the previous one ended: every round logs in again, and flicking between
-/// windows must not turn into a stream of logins.
-pub(crate) const FRONT_WAKE_MIN_GAP: Duration = Duration::from_secs(10);
-/// Quiet rounds in a row before the background wait starts to grow.
-const QUIET_ROUNDS_BEFORE_GROWTH: u32 = 2;
+use crate::settings::SyncInterval;
+
+/// Fast foreground check wait for the 30-second preset when no push channel is live.
+pub(crate) const ACTIVE_INTERVAL_FAST: Duration = Duration::from_secs(15);
+/// Foreground check wait for the default 1-minute preset when no push channel is live.
+pub(crate) const ACTIVE_INTERVAL_DEFAULT: Duration = Duration::from_secs(20);
+/// Foreground status check wait while a push watcher (IMAP IDLE / EWS streaming)
+/// is live, to catch cross-client `\Seen` / `\Flagged` updates on servers that
+/// do not push flag changes over the push channel.
+pub(crate) const PUSH_LIVE_ACTIVE_FLOOR: Duration = Duration::from_secs(60);
+/// Background status check floor while a push watcher is live.
+pub(crate) const PUSH_LIVE_BACKGROUND_FLOOR: Duration = Duration::from_secs(2 * 60);
+/// Minimum interval between full all-folder sweeps. Intermediate ticks run fast
+/// rounds targeting only `INBOX` plus any focused/requested folder.
+pub(crate) const FULL_SWEEP_MIN_INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// Coming to the front starts a fast round right away, but never sooner than
+/// this after the previous round ended, so rapid window switching cannot turn
+/// into a stream of logins.
+pub(crate) const FRONT_WAKE_MIN_GAP: Duration = Duration::from_secs(3);
 
 /// How the app is being used right now, as told by the host.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,49 +43,42 @@ pub enum Activity {
     Background,
 }
 
-/// Per-account scheduling state. One value lives in each account's worker.
+/// Pure cadence helper for a single account worker.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Cadence {
-    /// Rounds in a row that found nothing new.
-    quiet_rounds: u32,
-}
+pub(crate) struct Cadence;
 
 impl Cadence {
-    /// Records how the last successful round went.
-    pub(crate) fn record(&mut self, changed: bool) {
-        self.quiet_rounds = if changed {
-            0
-        } else {
-            self.quiet_rounds.saturating_add(1)
-        };
-    }
+    /// Kept for call sites that notify cadence after a round; steady desktop
+    /// intervals no longer back off exponentially during quiet background periods.
+    pub(crate) fn record(&mut self, _changed: bool) {}
 
-    /// Anyone looking at the app wants the newest state and a short wait: the
-    /// quiet streak of the background does not carry over to the front.
-    pub(crate) fn reset(&mut self) {
-        self.quiet_rounds = 0;
-    }
+    /// Kept for call sites that reset cadence on wake or foreground return.
+    pub(crate) fn reset(&mut self) {}
 
-    /// Wait before the next round, without IDLE.
-    #[cfg(test)]
-    pub(crate) fn wait(&self, activity: Activity) -> Duration {
-        self.wait_with(activity, false)
-    }
-
-    /// Wait before the next round. `idle_live` is true only while the account's
-    /// IDLE connection is established; in every other state the wait is the
-    /// plain polling one, so a broken IDLE never makes mail later than before.
-    pub(crate) fn wait_with(&self, activity: Activity, idle_live: bool) -> Duration {
-        match activity {
-            Activity::Active if idle_live => ACTIVE_INTERVAL_WITH_IDLE,
-            Activity::Active => ACTIVE_INTERVAL,
-            Activity::Background => {
-                // Doubling per quiet round beyond the first few, up to the cap.
-                let growth = self.quiet_rounds.saturating_sub(QUIET_ROUNDS_BEFORE_GROWTH);
-                let factor = 1u32 << growth.min(8);
-                BACKGROUND_BASE.saturating_mul(factor).min(BACKGROUND_CAP)
+    /// Wait before the next scheduled round, or `None` when configured for
+    /// [`SyncInterval::Manual`] (wait indefinitely for explicit user/action wakes).
+    pub(crate) fn wait_for(
+        &self,
+        activity: Activity,
+        interval: SyncInterval,
+        push_live: bool,
+    ) -> Option<Duration> {
+        let base = interval.poll_duration()?;
+        let wait = if push_live {
+            match activity {
+                Activity::Active => base.max(PUSH_LIVE_ACTIVE_FLOOR),
+                Activity::Background => base.max(PUSH_LIVE_BACKGROUND_FLOOR),
             }
-        }
+        } else {
+            match (activity, interval) {
+                (Activity::Active, SyncInterval::Seconds30) => ACTIVE_INTERVAL_FAST,
+                (Activity::Active, SyncInterval::Minute1 | SyncInterval::Invalid) => {
+                    ACTIVE_INTERVAL_DEFAULT
+                }
+                _ => base,
+            }
+        };
+        Some(wait)
     }
 }
 
@@ -90,85 +86,99 @@ impl Cadence {
 mod tests {
     use super::*;
 
-    fn quiet(rounds: u32) -> Cadence {
-        // Long streaks are set directly: recording `u32::MAX` rounds one by one
-        // takes half a minute in a debug build.
-        if rounds > 1_000 {
-            return Cadence {
-                quiet_rounds: rounds,
-            };
+    #[test]
+    fn manual_never_schedules_a_periodic_timer() {
+        let cadence = Cadence;
+        for activity in [Activity::Active, Activity::Background] {
+            for push_live in [false, true] {
+                assert_eq!(
+                    cadence.wait_for(activity, SyncInterval::Manual, push_live),
+                    None
+                );
+            }
         }
-        let mut cadence = Cadence::default();
-        for _ in 0..rounds {
+    }
+
+    #[test]
+    fn background_without_push_follows_configured_interval_without_quiet_backoff() {
+        let mut cadence = Cadence;
+        for _ in 0..20 {
             cadence.record(false);
         }
-        cadence
+        assert_eq!(
+            cadence.wait_for(Activity::Background, SyncInterval::Seconds30, false),
+            Some(Duration::from_secs(30))
+        );
+        assert_eq!(
+            cadence.wait_for(Activity::Background, SyncInterval::Minute1, false),
+            Some(Duration::from_secs(60))
+        );
+        assert_eq!(
+            cadence.wait_for(Activity::Background, SyncInterval::Minutes3, false),
+            Some(Duration::from_secs(180))
+        );
+        assert_eq!(
+            cadence.wait_for(Activity::Background, SyncInterval::Minutes5, false),
+            Some(Duration::from_secs(300))
+        );
+        assert_eq!(
+            cadence.wait_for(Activity::Background, SyncInterval::Minutes15, false),
+            Some(Duration::from_secs(900))
+        );
     }
 
     #[test]
-    fn in_front_the_wait_is_short_and_ignores_how_quiet_it_has_been() {
-        for rounds in [0, 1, 5, 50, u32::MAX] {
-            assert_eq!(quiet(rounds).wait(Activity::Active), ACTIVE_INTERVAL);
-        }
+    fn foreground_without_push_stays_snappy_for_short_presets_and_respects_long_presets() {
+        let cadence = Cadence;
+        assert_eq!(
+            cadence.wait_for(Activity::Active, SyncInterval::Seconds30, false),
+            Some(Duration::from_secs(15))
+        );
+        assert_eq!(
+            cadence.wait_for(Activity::Active, SyncInterval::Minute1, false),
+            Some(Duration::from_secs(20))
+        );
+        assert_eq!(
+            cadence.wait_for(Activity::Active, SyncInterval::Minutes3, false),
+            Some(Duration::from_secs(180))
+        );
+        assert_eq!(
+            cadence.wait_for(Activity::Active, SyncInterval::Minutes5, false),
+            Some(Duration::from_secs(300))
+        );
+        assert_eq!(
+            cadence.wait_for(Activity::Active, SyncInterval::Minutes15, false),
+            Some(Duration::from_secs(900))
+        );
     }
 
     #[test]
-    fn in_the_background_it_starts_slow_then_backs_off_in_steps_up_to_the_cap() {
-        let waits: Vec<u64> = (0..8)
-            .map(|rounds| quiet(rounds).wait(Activity::Background).as_secs())
-            .collect();
-        // The first quiet rounds keep the base wait; then it doubles, never past ten minutes.
-        assert_eq!(waits, [180, 180, 180, 360, 600, 600, 600, 600]);
-        assert!(waits.windows(2).all(|pair| pair[0] <= pair[1]));
-        assert_eq!(quiet(u32::MAX).wait(Activity::Background), BACKGROUND_CAP);
-    }
-
-    #[test]
-    fn a_round_that_finds_something_starts_the_backing_off_over() {
-        let mut cadence = quiet(10);
-        assert_eq!(cadence.wait(Activity::Background), BACKGROUND_CAP);
-        cadence.record(true);
-        assert_eq!(cadence.wait(Activity::Background), BACKGROUND_BASE);
-    }
-
-    #[test]
-    fn a_quiet_streak_stops_counting_at_the_limit() {
-        let mut cadence = quiet(u32::MAX);
-        cadence.record(false);
-        assert_eq!(cadence, quiet(u32::MAX));
-    }
-
-    #[test]
-    fn coming_to_the_front_resets_the_streak_so_going_back_starts_fresh() {
-        let mut cadence = quiet(10);
-        cadence.reset();
-        assert_eq!(cadence.wait(Activity::Background), BACKGROUND_BASE);
-    }
-
-    #[test]
-    fn the_wait_is_never_shorter_in_the_background_than_in_front() {
-        for rounds in 0..20 {
-            let background = quiet(rounds).wait(Activity::Background);
-            assert!(background > ACTIVE_INTERVAL);
-        }
-    }
-
-    #[test]
-    fn with_live_idle_the_front_polls_every_three_minutes_and_the_background_is_unchanged() {
-        for rounds in [0, 5, 50] {
-            let cadence = quiet(rounds);
-            assert_eq!(
-                cadence.wait_with(Activity::Active, true),
-                Duration::from_secs(180)
-            );
-            for activity in [Activity::Active, Activity::Background] {
-                assert_eq!(cadence.wait_with(activity, false), cadence.wait(activity));
-            }
-            assert_eq!(
-                cadence.wait_with(Activity::Background, true),
-                cadence.wait(Activity::Background)
-            );
-        }
+    fn push_live_keeps_lightweight_status_checks_for_flag_convergence() {
+        let cadence = Cadence;
+        assert_eq!(
+            cadence.wait_for(Activity::Active, SyncInterval::Seconds30, true),
+            Some(Duration::from_secs(60))
+        );
+        assert_eq!(
+            cadence.wait_for(Activity::Background, SyncInterval::Seconds30, true),
+            Some(Duration::from_secs(120))
+        );
+        assert_eq!(
+            cadence.wait_for(Activity::Active, SyncInterval::Minute1, true),
+            Some(Duration::from_secs(60))
+        );
+        assert_eq!(
+            cadence.wait_for(Activity::Background, SyncInterval::Minute1, true),
+            Some(Duration::from_secs(120))
+        );
+        assert_eq!(
+            cadence.wait_for(Activity::Active, SyncInterval::Minutes5, true),
+            Some(Duration::from_secs(300))
+        );
+        assert_eq!(
+            cadence.wait_for(Activity::Background, SyncInterval::Minutes15, true),
+            Some(Duration::from_secs(900))
+        );
     }
 
     #[test]

@@ -1,17 +1,19 @@
 import { StarIcon } from '@hugeicons/core-free-icons'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { SidebarMotion } from '@/generated/accounts'
 import { fireEvent, render, screen, waitFor } from '@/test/render'
 import { SidebarIcon } from './sidebar-icon'
 import { useSidebarMotion } from './sidebar-motion'
 
 type View = 'Inbox' | 'Starred' | 'Sent'
-function Navigation({ disabled = false, active = 'Inbox', duplicate = false, sortable = false }: {
+function Navigation({ disabled = false, mode = 'full', active = 'Inbox', duplicate = false, sortable = false }: {
   disabled?: boolean
+  mode?: SidebarMotion
   active?: View | null
   duplicate?: boolean
   sortable?: boolean
 }) {
-  const ref = useSidebarMotion(disabled)
+  const ref = useSidebarMotion(disabled, mode)
   return (
     <div data-slot="nav-rail">
       <nav ref={ref}>
@@ -271,4 +273,45 @@ it('reaches the same brightness after equal time at 60, 120 and 240 Hz', () => {
   expect(samples[0]).toBeGreaterThan(82)
   expect(samples[0]).toBeLessThan(100)
   expect(new Set(samples).size).toBe(1)
+})
+
+it('disables hover icon motion and cursor lighting in selection mode while keeping sliding selection', () => {
+  const { rerender } = render(<Navigation mode="selection" />)
+  const nav = screen.getByRole('navigation')
+  const row = screen.getByRole('button', { name: 'Starred' })
+  const svg = row.querySelector('svg')!
+
+  expect(nav).not.toHaveAttribute('data-sidebar-motion')
+  fireEvent.pointerOver(row, { pointerType: 'mouse', clientX: 20 })
+  expect(svg).not.toHaveClass('nav-play')
+  expect(row).not.toHaveAttribute('data-lit')
+  expect(row.style.getPropertyValue('--lamp-icon')).toBe('')
+
+  fireEvent.pointerDown(row)
+  expect(nav).toHaveAttribute('data-gliding')
+  expect(nav.querySelectorAll('.sidebar-glide')).toHaveLength(1)
+
+  rerender(<Navigation mode="off" />)
+  expect(nav).not.toHaveAttribute('data-gliding')
+  expect(nav.querySelector('.sidebar-glide')).toBeNull()
+  fireEvent.pointerDown(row)
+  expect(nav).not.toHaveAttribute('data-gliding')
+})
+
+it('cleans up active hover state immediately when switching live from full to selection or off', async () => {
+  const { rerender } = render(<Navigation mode="full" />)
+  const nav = screen.getByRole('navigation')
+  const row = screen.getByRole('button', { name: 'Starred' })
+  const svg = row.querySelector('svg')!
+
+  expect(nav).toHaveAttribute('data-sidebar-motion')
+  fireEvent.pointerOver(row, { pointerType: 'mouse', clientX: 20 })
+  expect(svg).toHaveClass('nav-play')
+  expect(row).toHaveAttribute('data-lit')
+
+  rerender(<Navigation mode="selection" />)
+  expect(nav).not.toHaveAttribute('data-sidebar-motion')
+  expect(svg).not.toHaveClass('nav-play')
+  expect(row).not.toHaveAttribute('data-lit')
+  expect(row.style.getPropertyValue('--lamp-label')).toBe('')
 })

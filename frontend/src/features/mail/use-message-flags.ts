@@ -29,13 +29,61 @@ function patchListsMany(
     if (!data) return data
     let changed = false
     const pages = data.pages.map((page) => {
-      if (!page.items.some((item) => changes.has(item.id))) return page
+      const pageAffected = page.items.some((item) =>
+        changes.has(item.id) || Boolean(item.threadGroup?.members.some((member) => changes.has(member.id))),
+      )
+      if (!pageAffected) return page
       changed = true
       return {
         ...page,
         items: page.items.map((item) => {
-          const patch = changes.get(item.id)
-          return patch ? patch(item) : item
+          const direct = changes.get(item.id)
+          const patched = direct ? direct(item) : item
+          if (!patched.threadGroup) return patched
+          const membersAffected = patched.threadGroup.members.some((member) => changes.has(member.id))
+          if (!membersAffected) return patched
+          const members = patched.threadGroup.members.map((member) => {
+            const memberPatch = changes.get(member.id)
+            if (!memberPatch) return member
+            const probe = memberPatch({ ...patched, id: member.id, isRead: member.isRead, isStarred: member.isStarred })
+            return { ...member, isRead: probe.isRead, isStarred: probe.isStarred }
+          })
+          const unread = members.filter((member) => !member.isRead).length
+          const isStarred = members.some((member) => member.isStarred)
+          const participants = (() => {
+            if (unread === 0) {
+              return patched.threadGroup.participants.map((participant) =>
+                participant.hasUnread ? { ...participant, hasUnread: false } : participant,
+              )
+            }
+            const unreadAddrs = new Set<string>()
+            const knownMemberAddrs = new Set<string>()
+            let hasUnreadWithoutAddr = false
+            for (const member of members) {
+              const addr = member.senderAddress?.trim().toLowerCase() ?? ''
+              if (addr) {
+                knownMemberAddrs.add(addr)
+                if (!member.isRead) unreadAddrs.add(addr)
+              } else if (!member.isRead) {
+                hasUnreadWithoutAddr = true
+              }
+            }
+            return patched.threadGroup.participants.map((participant) => {
+              const addr = participant.address.trim().toLowerCase()
+              const nextUnread = participant.isSelf
+                ? (addr && unreadAddrs.has(addr)
+                  ? true
+                  : (addr && knownMemberAddrs.has(addr) ? false : participant.hasUnread))
+                : (addr ? unreadAddrs.has(addr) : hasUnreadWithoutAddr)
+              return nextUnread === participant.hasUnread ? participant : { ...participant, hasUnread: nextUnread }
+            })
+          })()
+          return {
+            ...patched,
+            isRead: unread === 0,
+            isStarred,
+            threadGroup: { ...patched.threadGroup, unread, participants, members },
+          }
         }),
       }
     })

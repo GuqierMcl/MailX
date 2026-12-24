@@ -502,6 +502,8 @@ fn main() {
             commands::sync_backfill_tasks,
             commands::sync_load_older_folder,
             commands::sync_control_backfill,
+            commands::sync_focus_folder,
+            commands::sync_network_online,
             commands::emails_set_flag,
             commands::emails_delete,
             commands::emails_undo_delete,

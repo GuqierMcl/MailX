@@ -851,6 +851,7 @@ impl BodyBenchFixture {
                             unseen: 50,
                             uid_next: Some(50_001),
                             uid_validity: Some(7),
+                            highest_modseq: None,
                         }),
                     }],
                 )

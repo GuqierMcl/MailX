@@ -2,21 +2,19 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
-  Archive02Icon,
-  ArchiveRestoreIcon,
+  Archive03Icon,
   ArrowUp01Icon,
   Attachment01Icon,
   Clock01Icon,
   Delete02Icon,
-  Forward01Icon,
-  MailReply01Icon,
-  MailReplyAll01Icon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
   RefreshIcon,
   SourceCodeIcon,
   StarIcon,
+  Unarchive03Icon,
 } from '@hugeicons/core-free-icons'
+import { MailForwardIcon, ReplyAllIcon, ReplyIcon } from './mail-action-icons'
 import type { MoveMenu, RespondKind } from './email-menu-actions'
 import { isSentLikeEmail } from './edit-as-new'
 import { t } from '@/i18n'
@@ -79,7 +77,7 @@ import { RemoveLocalCopyDialog } from './email-view'
 import type { AddressActions } from './address-popover'
 import { BlockedBannerSlot } from './blocked-sender-banner'
 import { isSenderBlockedSafe } from './use-sender-rules'
-import { displayName, formatFullTime, formatListTime, formatScheduledTime, threadSubject } from './format'
+import { displayName, formatFullTime, formatListTime, formatScheduledTime, normalizeThreadSubject, threadSubject } from './format'
 import { ImageDetailsSlot } from './image-status'
 import { ReaderToolbar, type ReaderToolbarThreadControls } from './reader-toolbar'
 import { SnoozePickerDialog, SnoozePopover } from './snooze-picker'
@@ -603,7 +601,9 @@ export function ConversationView({
   const activeLocalOnly = activeSummary?.localOnly === true
   const activeArchivable = Boolean(activeSummary && !activeLocalOnly && onArchive && canArchive(activeSummary, folders))
   const activeSnoozable = Boolean(activeSummary && !activeLocalOnly && onSnooze && canArchive(activeSummary, folders))
-  const subjectText = threadSubject(messages[0]?.subject ?? '') || t('mail:noSubject')
+  const anchorMessage = messages.find((m) => m.id === entryId) ?? messages[messages.length - 1] ?? messages[0]
+  const subjectText = threadSubject(anchorMessage?.subject ?? '') || t('mail:noSubject')
+  const normalizedHeaderSubject = normalizeThreadSubject(anchorMessage?.subject ?? '')
   const lastExpandedMessageId = useMemo(() => {
     for (let i = items.length - 1; i >= 0; i -= 1) {
       const candidate = items[i]
@@ -747,13 +747,20 @@ export function ConversationView({
               }
               const { message } = item
               const expanded = expandedIds.has(message.id)
-              const mine = selfAddress !== null && message.from.address.toLowerCase() === selfAddress.toLowerCase()
+              const mine = Boolean(
+                isOwnSender?.(message)
+                || (selfAddress !== null && message.from.address.toLowerCase() === selfAddress.toLowerCase()),
+              )
+              const distinctSubject = message.subject.trim() !== '' && normalizeThreadSubject(message.subject) !== normalizedHeaderSubject
+                ? message.subject.trim()
+                : null
               if (!expanded) {
                 return (
                   <CollapsedRow
                     key={message.id}
                     message={message}
                     mine={mine}
+                    distinctSubject={distinctSubject}
                     onExpand={expandCard}
                   />
                 )
@@ -781,6 +788,7 @@ export function ConversationView({
                     attachmentPosition={attachmentPosition}
                     message={message}
                     mine={mine}
+                    distinctSubject={distinctSubject}
                     isActive={isActive}
                     isLastExpanded={isLastExpanded}
                     showQuickReplyBar={showQuickReplyBar}
@@ -932,10 +940,12 @@ function HiddenMiddleRow({ count, onReveal }: { count: number; onReveal: () => v
 function CollapsedRow({
   message,
   mine,
+  distinctSubject,
   onExpand,
 }: {
   message: EmailSummary
   mine: boolean
+  distinctSubject?: string | null
   onExpand: (message: EmailSummary) => void
 }) {
   useTranslation()
@@ -955,9 +965,20 @@ function CollapsedRow({
     >
       <SenderAvatar sender={resolvedSender} accountId={message.accountId} size="default" />
       <span className={cn('w-28 shrink-0 truncate', !message.isRead && 'font-medium')}>{name}</span>
-      <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{preview}</span>
+      <span className="flex min-w-0 flex-1 items-center gap-1.5 text-xs text-muted-foreground">
+        {distinctSubject && (
+          <span
+            data-slot="collapsed-distinct-subject"
+            title={distinctSubject}
+            className="max-w-[45%] shrink-0 truncate rounded bg-foreground/[0.06] px-1.5 py-0.5 text-[11px] font-medium text-foreground/80 dark:bg-white/[0.08]"
+          >
+            {distinctSubject}
+          </span>
+        )}
+        <span className="min-w-0 flex-1 truncate">{preview}</span>
+      </span>
       {!mine && !message.localOnly && (message.isReplied || message.isForwarded) && (
-        <ResponseMarker isReplied={message.isReplied} isForwarded={message.isForwarded} size="list" />
+        <ResponseMarker isReplied={message.isReplied} isForwarded={message.isForwarded} />
       )}
       {message.hasAttachment && <HugeiconsIcon icon={Attachment01Icon} aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />}
       <time
@@ -977,6 +998,7 @@ function ExpandedCard({
   attachmentPosition = 'bottom',
   message,
   mine,
+  distinctSubject,
   isActive,
   isLastExpanded,
   showQuickReplyBar,
@@ -1030,6 +1052,7 @@ function ExpandedCard({
 }: {
   message: EmailSummary
   mine: boolean
+  distinctSubject?: string | null
   isActive: boolean
   isLastExpanded: boolean
   showQuickReplyBar: boolean
@@ -1338,15 +1361,15 @@ function ExpandedCard({
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 <DropdownMenuItem onClick={(event) => onRespond('reply', openIntent(event))}>
-                  <HugeiconsIcon icon={MailReply01Icon} />
+                  <HugeiconsIcon icon={ReplyIcon} />
                   {t('mail:reply')}
                 </DropdownMenuItem>
                 <DropdownMenuItem onClick={(event) => onRespond('replyAll', openIntent(event))}>
-                  <HugeiconsIcon icon={MailReplyAll01Icon} />
+                  <HugeiconsIcon icon={ReplyAllIcon} />
                   {t('mail:replyAll')}
                 </DropdownMenuItem>
                 <DropdownMenuItem onClick={(event) => onRespond('forward', openIntent(event))}>
-                  <HugeiconsIcon icon={Forward01Icon} />
+                  <HugeiconsIcon icon={MailForwardIcon} />
                   {t('mail:forward')}
                 </DropdownMenuItem>
                 <DropdownMenuItem onClick={(event) => onRespond('editAsNew', openIntent(event))}>
@@ -1365,7 +1388,7 @@ function ExpandedCard({
                     </DropdownMenuItem>
                     {archivable && (
                       <DropdownMenuItem onClick={() => onArchive?.(summary, !summary.archived)}>
-                        <HugeiconsIcon icon={summary.archived ? ArchiveRestoreIcon : Archive02Icon} />
+                        <HugeiconsIcon icon={summary.archived ? Unarchive03Icon : Archive03Icon} />
                         {summary.archived ? t('mail:unarchive') : t('mail:archive')}
                       </DropdownMenuItem>
                     )}
@@ -1410,6 +1433,16 @@ function ExpandedCard({
           </>
         )}
       />
+
+      {/* Distinct sub-subject shown only when this message's base subject differs from the thread heading. */}
+      {distinctSubject && (
+        <div
+          data-slot="card-distinct-subject"
+          className="pr-4 pb-1.5 pl-[58px] text-xs font-medium text-foreground/85 select-text break-words"
+        >
+          {t('mail:threadSubjectChangedLabel', { subject: distinctSubject })}
+        </div>
+      )}
 
       {/* Card Body & Add-ons */}
       <div className="flex flex-col gap-2 pb-1 text-sm">

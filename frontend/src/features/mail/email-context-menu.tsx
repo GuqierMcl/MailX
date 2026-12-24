@@ -2,7 +2,7 @@ import { Fragment, useMemo } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
   Add01Icon,
-  Archive02Icon,
+  Archive03Icon,
   Calendar03Icon,
   Cancel01Icon,
   Clock01Icon,
@@ -44,9 +44,12 @@ export function EmailContextMenuContent({ email, openedAt, finalFocus, ...callba
   useTranslation()
   const categoryGroup = email.categoryGroup ?? null
   const groups = useMemo(() => (categoryGroup ? [] : emailMenuActions(email, callbacks)), [categoryGroup, email, callbacks])
+  const hasServerMember = email.threadGroup && email.threadGroup.members.length > 0
+    ? email.threadGroup.members.some((member) => !member.localOnly)
+    : !email.localOnly
   const canSnooze = Boolean(
     !categoryGroup
-    && !email.localOnly
+    && hasServerMember
     && !email.senderGroup
     && callbacks.onSnooze
     && (callbacks.canSnooze?.(email) ?? callbacks.canArchive?.(email)),
@@ -80,7 +83,7 @@ export function EmailContextMenuContent({ email, openedAt, finalFocus, ...callba
         )}
         {callbacks.onArchiveCategory && (
           <ContextMenuItem onClick={() => callbacks.onArchiveCategory?.(category)}>
-            <HugeiconsIcon icon={Archive02Icon} />
+            <HugeiconsIcon icon={Archive03Icon} />
             {t('mail:archiveAllInCategory')}
           </ContextMenuItem>
         )}

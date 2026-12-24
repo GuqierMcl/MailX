@@ -1,25 +1,23 @@
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Forward01Icon, MailReply01Icon } from '@hugeicons/core-free-icons'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { t } from '@/i18n'
 import { cn } from '@/lib/utils'
+import { MailForwardIcon, ReplyIcon } from './mail-action-icons'
 
 /**
- * Low-saturation replied / forwarded indicator used in the fixed left-gutter
- * slot of list rows and in compact reader headers.
+ * Low-saturation replied / forwarded indicator used at the start of list
+ * subject rows, in collapsed conversation rows, and in compact reader headers.
  * - Replied (including replied + forwarded): muted violet `↩`
  * - Forwarded only: muted warm orange `↪`
  */
 export function ResponseMarker({
   isReplied = false,
   isForwarded = false,
-  size = 'list',
   className,
 }: {
   isReplied?: boolean
   isForwarded?: boolean
-  size?: 'list' | 'reader'
   className?: string
 }) {
   useTranslation()
@@ -37,7 +35,7 @@ export function ResponseMarker({
     : isReplied
       ? t('mail:repliedTip')
       : t('mail:forwardedTip')
-  const icon = isReplied ? MailReply01Icon : Forward01Icon
+  const icon = isReplied ? ReplyIcon : MailForwardIcon
   const colorClass = isReplied
     ? 'text-violet-600/75 dark:text-violet-400/75'
     : 'text-orange-600/75 dark:text-orange-400/75'
@@ -57,7 +55,7 @@ export function ResponseMarker({
         <HugeiconsIcon
           icon={icon}
           aria-hidden="true"
-          className={size === 'reader' ? 'size-3.5' : 'size-3'}
+          className="size-3.5"
         />
       </TooltipTrigger>
       <TooltipContent>{tip}</TooltipContent>

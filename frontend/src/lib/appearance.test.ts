@@ -115,7 +115,7 @@ describe('applyAppearance', () => {
 
 describe('first-paint cache', () => {
   it('round-trips, migrates legacy fontSize presets, and tolerates corrupt or out-of-range data', () => {
-    const appearance = { ...DEFAULT_APPEARANCE, theme: 'light' as const, appIcon: 'light' as const, interfaceFont: 'Georgia', interfaceFontSize: 18, mailFontSize: 15, attachmentPosition: 'top' as const, listDividers: true, threadExpand: 'unreadAndLatest' as const, groupByDate: false, weekStartsOn: 'sunday' as const }
+    const appearance = { ...DEFAULT_APPEARANCE, theme: 'light' as const, appIcon: 'light' as const, interfaceFont: 'Georgia', interfaceFontSize: 18, mailFontSize: 15, attachmentPosition: 'top' as const, listDividers: true, threadExpand: 'unreadAndLatest' as const, groupByDate: false, weekStartsOn: 'sunday' as const, sidebarMotion: 'selection' as const }
     cacheAppearance(appearance)
     expect(cachedAppearance()).toEqual(appearance)
 
@@ -124,7 +124,7 @@ describe('first-paint cache', () => {
     localStorage.setItem('mailx.appearance', '{"fontSize":"small"}')
     expect(cachedAppearance()).toEqual({ ...DEFAULT_APPEARANCE, interfaceFontSize: 15, mailFontSize: 13 })
 
-    localStorage.setItem('mailx.appearance', '{"theme":"sepia","appIcon":"neon","interfaceFontSize":99,"mailFontSize":3,"attachmentPosition":"side","threadExpand":"none","listDividers":"yes"}')
+    localStorage.setItem('mailx.appearance', '{"theme":"sepia","appIcon":"neon","interfaceFontSize":99,"mailFontSize":3,"attachmentPosition":"side","threadExpand":"none","listDividers":"yes","sidebarMotion":"bouncy"}')
     expect(cachedAppearance()).toEqual(DEFAULT_APPEARANCE)
     localStorage.setItem('mailx.appearance', '{oops')
     expect(cachedAppearance()).toEqual(DEFAULT_APPEARANCE)

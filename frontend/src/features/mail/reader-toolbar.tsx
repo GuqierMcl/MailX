@@ -2,24 +2,20 @@ import { useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } 
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import {
-  Archive02Icon,
-  ArchiveRestoreIcon,
+  Archive03Icon,
   ArrowLeft01Icon,
   Calendar03Icon,
   Cancel01Icon,
   Clock01Icon,
   Delete02Icon,
-  File01Icon,
+  FileExportIcon,
   FilterHorizontalIcon,
-  Folder01Icon,
+  FolderDownloadIcon,
   FolderExportIcon,
-  Forward01Icon,
   InboxIcon,
   LanguagesIcon,
   Mail01Icon,
   MailOpen01Icon,
-  MailReply01Icon,
-  MailReplyAll01Icon,
   Moon02Icon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
@@ -31,10 +27,12 @@ import {
   StarOffIcon,
   Sun02Icon,
   Tag01Icon,
+  Unarchive03Icon,
   UnfoldLessIcon,
   UnfoldMoreIcon,
   UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
+import { MailForwardIcon, ReplyAllIcon, ReplyIcon } from './mail-action-icons'
 import type { EmailSummary, MailTag, ThreadOrder, UiArea, WeekStartsOn } from '@/generated/accounts'
 import { Button } from '@/components/ui/button'
 import {
@@ -130,9 +128,9 @@ export type ReaderToolbarProps = {
 }
 
 const RESPOND_ACTIONS = [
-  ['reply', 'mail:reply', MailReply01Icon],
-  ['replyAll', 'mail:replyAll', MailReplyAll01Icon],
-  ['forward', 'mail:forward', Forward01Icon],
+  ['reply', 'mail:reply', ReplyIcon],
+  ['replyAll', 'mail:replyAll', ReplyAllIcon],
+  ['forward', 'mail:forward', MailForwardIcon],
 ] as const satisfies readonly (readonly ['reply' | 'replyAll' | 'forward', string, IconSvgElement])[]
 
 /**
@@ -367,7 +365,7 @@ export function ReaderToolbar({
                     disabled={!summary || !onArchive}
                     onClick={() => summary && onArchive?.(summary, !summary.archived)}
                   >
-                    <HugeiconsIcon icon={summary?.archived ? ArchiveRestoreIcon : Archive02Icon} />
+                    <HugeiconsIcon icon={summary?.archived ? Unarchive03Icon : Archive03Icon} />
                   </IconButton>
                 )}
                 {showT4 && showSnoozeControl && (
@@ -553,7 +551,7 @@ export function ReaderToolbar({
                           disabled={!summary || !onArchive}
                           onClick={() => summary && onArchive?.(summary, !summary.archived)}
                         >
-                          <HugeiconsIcon icon={summary?.archived ? ArchiveRestoreIcon : Archive02Icon} />
+                          <HugeiconsIcon icon={summary?.archived ? Unarchive03Icon : Archive03Icon} />
                           <span>{summary?.archived ? t('mail:unarchive') : t('mail:archive')}</span>
                         </DropdownMenuItem>
                         {snoozeEnabled && summary ? (
@@ -607,7 +605,7 @@ export function ReaderToolbar({
                       </>
                     )}
                     <DropdownMenuItem disabled={!summary} onClick={(event) => onRespond('reply', openIntent(event))}>
-                      <HugeiconsIcon icon={MailReply01Icon} />
+                      <HugeiconsIcon icon={ReplyIcon} />
                       <span>{t('mail:reply')}</span>
                     </DropdownMenuItem>
                   </DropdownMenuGroup>
@@ -619,11 +617,11 @@ export function ReaderToolbar({
                 <>
                   <DropdownMenuGroup>
                     <DropdownMenuItem disabled={!summary} onClick={(event) => onRespond('replyAll', openIntent(event))}>
-                      <HugeiconsIcon icon={MailReplyAll01Icon} />
+                      <HugeiconsIcon icon={ReplyAllIcon} />
                       <span>{t('mail:replyAll')}</span>
                     </DropdownMenuItem>
                     <DropdownMenuItem disabled={!summary} onClick={(event) => onRespond('forward', openIntent(event))}>
-                      <HugeiconsIcon icon={Forward01Icon} />
+                      <HugeiconsIcon icon={MailForwardIcon} />
                       <span>{t('mail:forward')}</span>
                     </DropdownMenuItem>
                     {canMoveToInbox && summary && (
@@ -643,13 +641,13 @@ export function ReaderToolbar({
                     )}
                     {canSave && summary && (
                       <DropdownMenuItem onClick={() => moving?.onSaveToLocal?.(summary)}>
-                        <HugeiconsIcon icon={Folder01Icon} />
+                        <HugeiconsIcon icon={FolderDownloadIcon} />
                         <span>{t('mail:saveToLocal')}</span>
                       </DropdownMenuItem>
                     )}
                     {canExport && summary && (
                       <DropdownMenuItem onClick={() => moving?.onExportLocal?.(summary)}>
-                        <HugeiconsIcon icon={File01Icon} />
+                        <HugeiconsIcon icon={FileExportIcon} />
                         <span>{t('mail:exportEml')}</span>
                       </DropdownMenuItem>
                     )}

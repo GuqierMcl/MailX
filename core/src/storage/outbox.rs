@@ -655,14 +655,77 @@ impl Storage {
                 return Err(AppError::new(ErrorCode::Conflict));
             }
         }
+        struct DraftThreadMeta {
+            kind: String,
+            source_email_id: Option<String>,
+            in_reply_to: Option<String>,
+            references_header: Option<String>,
+            detached: bool,
+        }
+        let (mut outbox_conversation_id, mut outbox_in_reply_to, mut outbox_references) =
+            (None, None, None);
+        if let Some(draft_id) = new.draft_id {
+            let draft_thread: Option<DraftThreadMeta> = tx
+                .query_row(
+                    "SELECT kind, source_email_id, in_reply_to, references_header, thread_detached
+                     FROM drafts WHERE id = ?1",
+                    [draft_id],
+                    |row| {
+                        Ok(DraftThreadMeta {
+                            kind: row.get(0)?,
+                            source_email_id: row.get(1)?,
+                            in_reply_to: row.get(2)?,
+                            references_header: row.get(3)?,
+                            detached: row.get(4)?,
+                        })
+                    },
+                )
+                .optional()?;
+            if let Some(meta) = draft_thread
+                && matches!(meta.kind.as_str(), "reply" | "replyAll")
+                && !meta.detached
+            {
+                let trimmed_reply = meta
+                    .in_reply_to
+                    .as_deref()
+                    .map(|id| id.trim().trim_matches(['<', '>']).to_owned())
+                    .filter(|id| !id.is_empty());
+                let trimmed_refs = meta
+                    .references_header
+                    .as_deref()
+                    .map(|list| {
+                        list.split_whitespace()
+                            .map(|id| id.trim_matches(['<', '>']))
+                            .filter(|id| !id.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .filter(|list| !list.is_empty());
+                let state = super::conversations::read_threading_state(&tx)?;
+                outbox_conversation_id = super::conversations::resolve_outbox_conversation_id(
+                    &tx,
+                    new.account_id,
+                    meta.source_email_id.as_deref(),
+                    new.subject,
+                    trimmed_reply.as_deref(),
+                    trimmed_refs.as_deref(),
+                    Some(new.id),
+                    state.policy,
+                    state.generation,
+                )?;
+                outbox_in_reply_to = trimmed_reply;
+                outbox_references = trimmed_refs;
+            }
+        }
         let now = stamp(new.now);
         tx.execute(
             "INSERT INTO outbox (id, draft_id, account_id, client_mutation_id, queue_canonical,
                 message_id, snapshot_hash, snapshot_size, envelope, subject, recipients_preview,
                 recipient_count, state, not_before, scheduled_at, attempts, first_queued_at, created_at,
-                updated_at, preview, attachment_count, copy_folder_id, copy_source_id, copy_status, copy_error)
+                updated_at, preview, attachment_count, copy_folder_id, copy_source_id, copy_status, copy_error,
+                conversation_id, in_reply_to, references_header)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?14, ?8, ?9, ?10, ?11, 'queued', ?12, ?21, 0, ?13, ?13, ?13,
-                ?15, ?16, ?17, ?18, ?19, ?20)",
+                ?15, ?16, ?17, ?18, ?19, ?20, ?22, ?23, ?24)",
             params![
                 new.id,
                 new.draft_id,
@@ -682,6 +745,9 @@ impl Storage {
                 i64::from(new.attachment_count),
                 target.folder, target.source, super::enum_name(&target.status)?, target.error,
                 new.scheduled_at.map(stamp),
+                outbox_conversation_id,
+                outbox_in_reply_to,
+                outbox_references,
             ],
         )?;
         if target.status == crate::SentCopyStatus::Pending {
@@ -1556,12 +1622,14 @@ impl Storage {
                 message_id, snapshot_hash, snapshot_size, envelope, subject, recipients_preview,
                 recipient_count, state, not_before, attempts, first_queued_at, created_at,
                 updated_at, copy_folder_id, copy_source_id, copy_status, copy_error,
-                copy_remote_name, copy_target_uid_validity)
+                copy_remote_name, copy_target_uid_validity, conversation_id, in_reply_to,
+                references_header)
              SELECT ?2, draft_id, account_id, ?3, ?4, message_id, snapshot_hash, snapshot_size,
                     envelope, subject,
                     recipients_preview, recipient_count, 'queued', ?5, 0, ?5, ?5, ?5,
                     copy_folder_id, copy_source_id, copy_status, copy_error,
-                    copy_remote_name, copy_target_uid_validity
+                    copy_remote_name, copy_target_uid_validity, conversation_id, in_reply_to,
+                    references_header
              FROM outbox WHERE id = ?1",
             params![id, new_id, mutation_id, canonical, stamp_now],
         )?;

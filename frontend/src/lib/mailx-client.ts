@@ -662,6 +662,10 @@ export interface MailxClient {
   loadOlderFolder(folderId: string): Promise<AccountBackfillTask[]>
   /** Pauses, resumes, or cancels one account's historical backfill. */
   controlBackfill(accountId: string, action: BackfillControlAction): Promise<AccountBackfillTask[]>
+  /** Records the active selectable remote folder for fast rounds and triggers a throttled check. */
+  focusSyncFolder(folderId: string | null): Promise<boolean>
+  /** Signals that network connectivity returned, breaking transient backoff and nudging IDLE. */
+  notifyNetworkOnline(): Promise<void>
   /** Receives historical backfill progress snapshots. */
   onBackfill(listener: (tasks: AccountBackfillTask[]) => void): () => void
   /** `null` unless the user enabled sender avatars and the sender has one. */

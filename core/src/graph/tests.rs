@@ -593,6 +593,7 @@ fn create_test_graph_account(
             sender_name: None,
             use_provider_icon: true,
             sync_window: None,
+            sync_interval: None,
         },
     );
     service

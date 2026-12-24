@@ -21,6 +21,7 @@ import {
   Download01Icon,
   File01Icon,
   Folder01Icon,
+  FolderDownloadIcon,
   FolderExportIcon,
   InboxIcon,
   Mail01Icon,
@@ -35,6 +36,7 @@ import {
   RefreshIcon,
   SentIcon,
   Settings01Icon,
+  SidebarLeftIcon,
   SpamIcon,
   StarIcon,
   SunriseIcon,
@@ -109,6 +111,16 @@ import { FolderContextMenu, type MarkAllReadMenuAction } from './folder-context-
 import { SidebarIcon } from './sidebar-icon'
 import { useSidebarMotion } from './sidebar-motion'
 import { COMPOSE_SHORTCUT, ROLE_ICONS, type MailSidebarProps } from './sidebar-shared'
+import {
+  allowedZonesForSidebarItem,
+  findSidebarItemZone,
+  mailboxToSidebarItemId,
+  moveSidebarItemToZone,
+  resolveSidebarLayout,
+  toSidebarSettings,
+  type SidebarItemId,
+  type SidebarZone,
+} from './sidebar-layout'
 import type { MarkScopeReadRequest } from './use-mark-scope-read'
 import { LocalFolderDialog } from './local-folder-dialog'
 import {
@@ -328,13 +340,13 @@ export function MailSidebar(props: MailSidebarProps) {
   )
 }
 
-function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncStates, defaultNetworkRoute, mailbox, onSelect, onOpenAccounts, onOpenSettings, onOpenWebAccount, onCompose, draftCount, draftCountsByAccount, outboxCount, outboxCountsByAccount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag, offlineStatuses: externalOfflineStatuses, globalOfflineActive = false }: MailSidebarProps) {
+function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncStates, defaultNetworkRoute, mailbox, onSelect, onOpenAccounts, onOpenSettings, onOpenWebAccount, onCompose, draftCount, draftCountsByAccount, outboxCount, outboxCountsByAccount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag, offlineStatuses: externalOfflineStatuses, globalOfflineActive = false, sidebar, onUpdateSidebar, onCustomizeSidebar, sidebarMotion = 'full' }: MailSidebarProps) {
   useTranslation()
   const reducedMotion = usePrefersReducedMotion()
   const { activeMailDrag } = useMailDnd()
   const [sortingFolders, setSortingFolders] = useState(false)
   const dragging = Boolean(activeMailDrag) || sortingFolders
-  const motionRoot = useSidebarMotion(reducedMotion || dragging)
+  const motionRoot = useSidebarMotion(reducedMotion || dragging, sidebarMotion)
   const [prevScopeKey, setPrevScopeKey] = useState(profileScopeKey)
   const [swapPhase, setSwapPhase] = useState<'a' | 'b' | null>(null)
   if (profileScopeKey !== undefined && profileScopeKey !== prevScopeKey) {
@@ -914,7 +926,57 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
     }
     return undefined
   }
-  const roleRow = (role: FolderRole, icon: IconSvgElement, label: string, badge: React.ReactNode = null) => {
+  const resolvedSidebar = useMemo(() => resolveSidebarLayout(sidebar), [sidebar])
+  const zoneLabel = (zone: SidebarZone) => {
+    switch (zone) {
+      case 'header': return t('mail:sidebarMenu.zoneHeader')
+      case 'main': return t('mail:sidebarMenu.zoneMain')
+      case 'more': return t('mail:sidebarMenu.zoneMore')
+      case 'hidden': return t('mail:sidebarMenu.zoneHidden')
+    }
+  }
+  const sidebarItemMenuActions = (id: SidebarItemId, currentZone: SidebarZone): React.ReactNode => {
+    if (!onUpdateSidebar && !onCustomizeSidebar) return undefined
+    const zones = allowedZonesForSidebarItem(id)
+    return (
+      <>
+        {onUpdateSidebar && (
+          <ContextMenuSub>
+            <ContextMenuSubTrigger>
+              <HugeiconsIcon icon={SidebarLeftIcon} />
+              <span>{t('mail:sidebarMenu.position')}</span>
+            </ContextMenuSubTrigger>
+            <ContextMenuSubContent className="w-40">
+              {zones.map((zone) => (
+                <ContextMenuItem
+                  key={zone}
+                  disabled={zone === currentZone}
+                  onClick={() => onUpdateSidebar(toSidebarSettings(moveSidebarItemToZone(resolvedSidebar, id, zone), sidebar))}
+                  className="justify-between"
+                >
+                  <span>{zoneLabel(zone)}</span>
+                  {zone === currentZone && <HugeiconsIcon icon={Tick02Icon} className="size-3.5 text-primary" />}
+                </ContextMenuItem>
+              ))}
+            </ContextMenuSubContent>
+          </ContextMenuSub>
+        )}
+        {onCustomizeSidebar && (
+          <ContextMenuItem onClick={onCustomizeSidebar}>
+            <HugeiconsIcon icon={Settings01Icon} />
+            <span>{t('mail:sidebarMenu.customize')}</span>
+          </ContextMenuItem>
+        )}
+      </>
+    )
+  }
+  const roleRow = (
+    role: 'inbox' | 'sent' | 'junk' | 'trash',
+    icon: IconSvgElement,
+    label: string,
+    zone: SidebarZone,
+    badge: React.ReactNode = null,
+  ) => {
     const dropTarget: SidebarDropTarget | undefined = (role === 'inbox' || role === 'junk' || role === 'trash')
       ? { kind: 'unifiedRole', role }
       : undefined
@@ -924,27 +986,181 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
         active={isUnified(role)} onSelect={() => onSelect({ kind: 'unified', role })}
         accounts={byAccount(role)} open={isOpen(`role:${role}`)} onOpenChange={(next) => setOpen(`role:${role}`, next)} onSelectChild={onSelect}
         markAllRead={unifiedMarkAllRead(role, label)}
+        extraActions={sidebarItemMenuActions(role, zone)}
         dropId={dropTarget ? `drop-top-role:${role}` : undefined}
         dropTarget={dropTarget}
       />
     )
   }
+  const renderStaticRow = (id: SidebarItemId, zone: SidebarZone): React.ReactNode => {
+    switch (id) {
+      case 'now':
+        return (
+          <TopRow
+            icon={SunriseIcon}
+            label={t('mail:nowView')}
+            badge={null}
+            active={mailbox.kind === 'now'}
+            onSelect={() => onSelect({ kind: 'now' })}
+            accounts={[]}
+            open={false}
+            onOpenChange={() => undefined}
+            onSelectChild={onSelect}
+            extraActions={sidebarItemMenuActions('now', zone)}
+          />
+        )
+      case 'contacts':
+        return (
+          <TopRow
+            icon={UserMultiple02Icon}
+            label={t('mail:contactsView')}
+            badge={null}
+            active={mailbox.kind === 'contacts'}
+            onSelect={() => onSelect({ kind: 'contacts' })}
+            accounts={[]}
+            open={false}
+            onOpenChange={() => undefined}
+            onSelectChild={onSelect}
+            extraActions={sidebarItemMenuActions('contacts', zone)}
+          />
+        )
+      case 'inbox':
+        return roleRow('inbox', InboxIcon, t('mail:inbox'), zone, unifiedCountsKnown ? countBadge(unifiedUnread, true) : countBadge(0, false))
+      case 'unread':
+        return (
+          <TopRow
+            icon={Mail01Icon}
+            label={t('mail:allUnread')}
+            badge={null}
+            active={mailbox.kind === 'unread' && !mailbox.accountId}
+            onSelect={() => onSelect({ kind: 'unread' })}
+            accounts={unreadByAccount}
+            open={isOpen('role:unread')}
+            onOpenChange={(next) => setOpen('role:unread', next)}
+            onSelectChild={onSelect}
+            extraActions={sidebarItemMenuActions('unread', zone)}
+          />
+        )
+      case 'starred':
+        return (
+          <TopRow
+            icon={StarIcon}
+            label={t('mail:starredView')}
+            badge={null}
+            active={mailbox.kind === 'starred' && !mailbox.accountId}
+            onSelect={() => onSelect({ kind: 'starred' })}
+            accounts={starredByAccount}
+            open={isOpen('role:starred')}
+            onOpenChange={(next) => setOpen('role:starred', next)}
+            onSelectChild={onSelect}
+            extraActions={sidebarItemMenuActions('starred', zone)}
+            dropId="drop-top-star:all"
+            dropTarget={{ kind: 'star', accountId: null }}
+          />
+        )
+      case 'drafts':
+        // Drafts never clear themselves, so a standing number would turn into
+        // noise. The count stays in the tooltip and the drafts view's own header.
+        return (
+          <TopRow
+            icon={File01Icon}
+            label={t('mail:drafts')}
+            title={draftCount > 0 ? `${t('mail:drafts')} · ${t('mail:draftCount', { count: draftCount })}` : undefined}
+            badge={null}
+            active={mailbox.kind === 'drafts' && !mailbox.accountId}
+            onSelect={() => onSelect({ kind: 'drafts' })}
+            accounts={draftsByAccount}
+            open={isOpen('role:drafts')}
+            onOpenChange={(next) => setOpen('role:drafts', next)}
+            onSelectChild={onSelect}
+            extraActions={sidebarItemMenuActions('drafts', zone)}
+          />
+        )
+      case 'sent':
+        return roleRow('sent', SentIcon, t('mail:sent'), zone)
+      case 'archived':
+        return (
+          <TopRow
+            icon={Archive03Icon} label={t('mail:archive')} badge={countBadge(archivedUnread, true)}
+            active={mailbox.kind === 'archived' && !mailbox.accountId} onSelect={() => onSelect({ kind: 'archived', accountId: null })}
+            accounts={archivedByAccount} open={isOpen('role:archived')} onOpenChange={(next) => setOpen('role:archived', next)} onSelectChild={onSelect}
+            dropId="drop-top-archive:all"
+            dropTarget={{ kind: 'archive', accountId: null }}
+            markAllRead={onMarkScopeRead ? {
+              enabled: archivedUnread > 0,
+              onTrigger: () => onMarkScopeRead({ scope: { kind: 'archived', accountId: null }, label: t('mail:archive'), unreadCount: archivedUnread, countsKnown: true, alwaysConfirm: true }),
+            } : undefined}
+            extraActions={sidebarItemMenuActions('archived', zone)}
+          />
+        )
+      case 'junk':
+        return roleRow('junk', SpamIcon, t('mail:junk'), zone, junkUnread ? <UnreadDot /> : null)
+      case 'trash':
+        return roleRow('trash', Delete02Icon, t('mail:trash'), zone)
+    }
+  }
+  const renderSnoozedRow = () => (
+    <TopRow
+      icon={Clock01Icon}
+      label={t('mail:snoozedView')}
+      badge={snoozedTotal > 0 ? <span aria-label={t('mail:snoozedCount', { count: snoozedTotal })}>{snoozedTotal}</span> : null}
+      active={mailbox.kind === 'snoozed' && !mailbox.accountId}
+      onSelect={() => onSelect({ kind: 'snoozed', accountId: null })}
+      accounts={snoozedByAccount}
+      open={isOpen('role:snoozed')}
+      onOpenChange={(next) => setOpen('role:snoozed', next)}
+      onSelectChild={onSelect}
+    />
+  )
+  const renderOutboxRow = () => (
+    <TopRow
+      icon={MailUpload01Icon}
+      label={t('mail:outbox')}
+      badge={outboxCount > 0 ? <span aria-label={t('mail:outboxCount', { count: outboxCount })}>{outboxCount}</span> : null}
+      active={mailbox.kind === 'outbox' && !mailbox.accountId}
+      onSelect={() => onSelect({ kind: 'outbox' })}
+      accounts={outboxByAccount}
+      open={isOpen('role:outbox')}
+      onOpenChange={(next) => setOpen('role:outbox', next)}
+      onSelectChild={onSelect}
+    />
+  )
+  const showOutbox = outboxCount > 0 || mailbox.kind === 'outbox'
+  const snoozedAnchor: SidebarItemId | null = resolvedSidebar.main.includes('starred')
+    ? 'starred'
+    : resolvedSidebar.main.includes('inbox')
+      ? 'inbox'
+      : null
+  const outboxAnchor: SidebarItemId | null = resolvedSidebar.main.includes('sent')
+    ? 'sent'
+    : resolvedSidebar.main.includes('drafts')
+      ? 'drafts'
+      : null
+  const headerRows: [string, () => React.ReactNode][] = resolvedSidebar.header.map((id) => [
+    id,
+    () => renderStaticRow(id, 'header'),
+  ])
+  const mainRows: [string, () => React.ReactNode][] = []
+  if (showSnoozed && snoozedAnchor === null) {
+    mainRows.push(['snoozed', renderSnoozedRow])
+  }
+  for (const id of resolvedSidebar.main) {
+    mainRows.push([id, () => renderStaticRow(id, 'main')])
+    if (showSnoozed && id === snoozedAnchor) {
+      mainRows.push(['snoozed', renderSnoozedRow])
+    }
+    if (showOutbox && id === outboxAnchor) {
+      mainRows.push(['outbox', renderOutboxRow])
+    }
+  }
+  if (showOutbox && outboxAnchor === null) {
+    mainRows.push(['outbox', renderOutboxRow])
+  }
   const moreRows: [string, () => React.ReactNode][] = [
-    ['archived', () => (
-      <TopRow
-        icon={Archive03Icon} label={t('mail:archive')} badge={countBadge(archivedUnread, true)}
-        active={mailbox.kind === 'archived' && !mailbox.accountId} onSelect={() => onSelect({ kind: 'archived', accountId: null })}
-        accounts={archivedByAccount} open={isOpen('role:archived')} onOpenChange={(next) => setOpen('role:archived', next)} onSelectChild={onSelect}
-        dropId="drop-top-archive:all"
-        dropTarget={{ kind: 'archive', accountId: null }}
-        markAllRead={onMarkScopeRead ? {
-          enabled: archivedUnread > 0,
-          onTrigger: () => onMarkScopeRead({ scope: { kind: 'archived', accountId: null }, label: t('mail:archive'), unreadCount: archivedUnread, countsKnown: true, alwaysConfirm: true }),
-        } : undefined}
-      />
-    )],
-    ['junk', () => roleRow('junk', SpamIcon, t('mail:junk'), junkUnread ? <UnreadDot /> : null)],
-    ['trash', () => roleRow('trash', Delete02Icon, t('mail:trash'))],
+    ...resolvedSidebar.more.map((id): [string, () => React.ReactNode] => [
+      id,
+      () => renderStaticRow(id, 'more'),
+    ]),
     ...(showBlocked || mailbox.kind === 'blocked'
       ? [['blocked', () => (
         <TopRow
@@ -967,23 +1183,54 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
   // already: a view under 更多 opens 更多; a folder opens its account, unless the
   // top row it belongs to lists it.
   const shownUnderTop = (role: FolderRole, children: AccountChild[]) => {
-    const rowId = role === 'inbox' || role === 'sent' || role === 'junk' || role === 'trash' ? `role:${role}` : null
-    return rowId !== null && children.length > 1 && isOpen(rowId) && (role === 'inbox' || role === 'sent' || moreOpen)
+    if (role !== 'inbox' && role !== 'sent' && role !== 'junk' && role !== 'trash') return false
+    const zone = findSidebarItemZone(resolvedSidebar, role)
+    if (zone === 'hidden') return false
+    return children.length > 1 && isOpen(`role:${role}`) && (zone !== 'more' || moreOpen)
   }
   const shownInPinned = mailbox.kind === 'folder' && pinnedFolders.some((folder) => folder.id === mailbox.folder.id)
-  const reveal: string[] = mailbox.kind === 'unified' && (mailbox.role === 'junk' || mailbox.role === 'trash') ? ['more']
-    : mailbox.kind === 'archived' && !mailbox.accountId ? ['more']
-      : mailbox.kind === 'blocked'
-        ? mailbox.accountId && blockedByAccount.length > 1 ? ['more', 'role:blocked'] : ['more']
-        : mailbox.kind === 'unread' && mailbox.accountId && unreadByAccount.length > 1 ? ['role:unread']
-          : mailbox.kind === 'starred' && mailbox.accountId && starredByAccount.length > 1 ? ['role:starred']
-            : mailbox.kind === 'drafts' && mailbox.accountId && draftsByAccount.length > 1 ? ['role:drafts']
-              : mailbox.kind === 'outbox' && mailbox.accountId && outboxByAccount.length > 1 ? ['role:outbox']
-                : mailbox.kind === 'snoozed' && mailbox.accountId && !(snoozedByAccount.length > 1 && isOpen('role:snoozed'))
-                  ? snoozedByAccount.length > 1 ? ['role:snoozed'] : [`account:${mailbox.accountId}`]
-                  : mailbox.kind === 'folder' && !shownInPinned && !shownUnderTop(mailbox.folder.role, byAccount(mailbox.folder.role)) ? [`account:${mailbox.folder.accountId}`]
-                    : mailbox.kind === 'archived' && mailbox.accountId && !(archivedByAccount.length > 1 && isOpen('role:archived') && moreOpen) ? [`account:${mailbox.accountId}`]
-                      : []
+  const reveal: string[] = (() => {
+    const topItemId = mailboxToSidebarItemId(mailbox)
+    if (topItemId !== null) {
+      const zone = findSidebarItemZone(resolvedSidebar, topItemId)
+      const selectedAccount = mailboxAccountId(mailbox)
+      if (!selectedAccount) {
+        return zone === 'more' ? ['more'] : []
+      }
+      if (mailbox.kind === 'archived') {
+        const shownInTopArchived = zone !== 'hidden'
+          && archivedByAccount.length > 1
+          && isOpen('role:archived')
+          && (zone !== 'more' || moreOpen)
+        return shownInTopArchived ? [] : [`account:${selectedAccount}`]
+      }
+      const children = mailbox.kind === 'unread'
+        ? unreadByAccount
+        : mailbox.kind === 'starred'
+          ? starredByAccount
+          : mailbox.kind === 'drafts'
+            ? draftsByAccount
+            : []
+      if (zone === 'hidden' || children.length <= 1) return []
+      return zone === 'more' ? ['more', `role:${topItemId}`] : [`role:${topItemId}`]
+    }
+    if (mailbox.kind === 'blocked') {
+      return mailbox.accountId && blockedByAccount.length > 1 ? ['more', 'role:blocked'] : ['more']
+    }
+    if (mailbox.kind === 'outbox') {
+      return mailbox.accountId && outboxByAccount.length > 1 ? ['role:outbox'] : []
+    }
+    if (mailbox.kind === 'snoozed') {
+      if (mailbox.accountId && !(snoozedByAccount.length > 1 && isOpen('role:snoozed'))) {
+        return snoozedByAccount.length > 1 ? ['role:snoozed'] : [`account:${mailbox.accountId}`]
+      }
+      return []
+    }
+    if (mailbox.kind === 'folder' && !shownInPinned && !shownUnderTop(mailbox.folder.role, byAccount(mailbox.folder.role))) {
+      return [`account:${mailbox.folder.accountId}`]
+    }
+    return []
+  })()
   const selectionKey = JSON.stringify([
     mailbox.kind,
     mailbox.kind === 'folder'
@@ -1005,110 +1252,45 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
 
   return (
     <div ref={motionRoot} data-sidebar-drag={dragging || undefined} data-slot="mail-sidebar" className="flex h-full min-h-0 flex-col">
-      <SidebarHeader>
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton onClick={(event) => onCompose(openIntent(event))} className="font-medium" title={t('mail:composeShortcut', { shortcut: COMPOSE_SHORTCUT })}>
-              <SidebarIcon icon={PencilEdit02Icon} />
-              <span>{t('mail:compose')}</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-          {/* No count: the page itself is the summary. */}
-          <SidebarMenuItem>
-            <SidebarMenuButton data-nav-target="" isActive={mailbox.kind === 'now'} onClick={() => onSelect({ kind: 'now' })}>
-              <SidebarIcon icon={SunriseIcon} />
-              <span>{t('mail:nowView')}</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-          <SidebarMenuItem>
-            <SidebarMenuButton data-nav-target="" isActive={mailbox.kind === 'contacts'} onClick={() => onSelect({ kind: 'contacts' })}>
-              <SidebarIcon icon={UserMultiple02Icon} />
-              <span>{t('mail:contactsView')}</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
+      <SidebarHeader className="gap-px px-0 pt-2 pb-1">
+        <div className="px-2">
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <SidebarMenuButton onClick={(event) => onCompose(openIntent(event))} className="font-medium" title={t('mail:composeShortcut', { shortcut: COMPOSE_SHORTCUT })}>
+                <SidebarIcon icon={PencilEdit02Icon} />
+                <span>{t('mail:compose')}</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          </SidebarMenu>
+        </div>
+        {headerRows.length > 0 && (
+          <div data-sidebar-header-scroll="" className="no-scrollbar max-h-[45vh] overflow-y-auto px-2 py-0.5">
+            <SidebarMenu>
+              {headerRows.map(([key, row]) => <Fragment key={key}>{row()}</Fragment>)}
+            </SidebarMenu>
+          </div>
+        )}
       </SidebarHeader>
       <SidebarContent ref={scroller} onScroll={updateFade} style={fadeMask(fade)}>
-        <SidebarGroup>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              {roleRow('inbox', InboxIcon, t('mail:inbox'), unifiedCountsKnown ? countBadge(unifiedUnread, true) : countBadge(0, false))}
-              <TopRow
-                icon={Mail01Icon}
-                label={t('mail:allUnread')}
-                badge={null}
-                active={mailbox.kind === 'unread' && !mailbox.accountId}
-                onSelect={() => onSelect({ kind: 'unread' })}
-                accounts={unreadByAccount}
-                open={isOpen('role:unread')}
-                onOpenChange={(next) => setOpen('role:unread', next)}
-                onSelectChild={onSelect}
-              />
-              <TopRow
-                icon={StarIcon}
-                label={t('mail:starredView')}
-                badge={null}
-                active={mailbox.kind === 'starred' && !mailbox.accountId}
-                onSelect={() => onSelect({ kind: 'starred' })}
-                accounts={starredByAccount}
-                open={isOpen('role:starred')}
-                onOpenChange={(next) => setOpen('role:starred', next)}
-                onSelectChild={onSelect}
-                dropId="drop-top-star:all"
-                dropTarget={{ kind: 'star', accountId: null }}
-              />
-              {showSnoozed && (
-                <TopRow
-                  icon={Clock01Icon}
-                  label={t('mail:snoozedView')}
-                  badge={snoozedTotal > 0 ? <span aria-label={t('mail:snoozedCount', { count: snoozedTotal })}>{snoozedTotal}</span> : null}
-                  active={mailbox.kind === 'snoozed' && !mailbox.accountId}
-                  onSelect={() => onSelect({ kind: 'snoozed', accountId: null })}
-                  accounts={snoozedByAccount}
-                  open={isOpen('role:snoozed')}
-                  onOpenChange={(next) => setOpen('role:snoozed', next)}
-                  onSelectChild={onSelect}
-                />
-              )}
-              {/* Drafts never clear themselves, so a standing number would turn into
-                  noise. The count stays in the tooltip and the drafts view's own header. */}
-              <TopRow
-                icon={File01Icon}
-                label={t('mail:drafts')}
-                title={draftCount > 0 ? `${t('mail:drafts')} · ${t('mail:draftCount', { count: draftCount })}` : undefined}
-                badge={null}
-                active={mailbox.kind === 'drafts' && !mailbox.accountId}
-                onSelect={() => onSelect({ kind: 'drafts' })}
-                accounts={draftsByAccount}
-                open={isOpen('role:drafts')}
-                onOpenChange={(next) => setOpen('role:drafts', next)}
-                onSelectChild={onSelect}
-              />
-              {roleRow('sent', SentIcon, t('mail:sent'))}
-              {(outboxCount > 0 || mailbox.kind === 'outbox') && (
-                <TopRow
-                  icon={MailUpload01Icon}
-                  label={t('mail:outbox')}
-                  badge={outboxCount > 0 ? <span aria-label={t('mail:outboxCount', { count: outboxCount })}>{outboxCount}</span> : null}
-                  active={mailbox.kind === 'outbox' && !mailbox.accountId}
-                  onSelect={() => onSelect({ kind: 'outbox' })}
-                  accounts={outboxByAccount}
-                  open={isOpen('role:outbox')}
-                  onOpenChange={(next) => setOpen('role:outbox', next)}
-                  onSelectChild={onSelect}
-                />
-              )}
-              <Collapsible open={moreOpen} onOpenChange={(next) => setOpen('more', next)} render={<SidebarMenuItem />}>
-                <MoreAutoExpandTrigger open={moreOpen} activeMailDrag={Boolean(activeMailDrag)} />
-                <SidebarPanel>
-                  <SidebarMenuSub>
-                    {moreRows.map(([key, row]) => <Fragment key={key}>{row()}</Fragment>)}
-                  </SidebarMenuSub>
-                </SidebarPanel>
-              </Collapsible>
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
+        {(mainRows.length > 0 || moreRows.length > 0) && (
+          <SidebarGroup>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                {mainRows.map(([key, row]) => <Fragment key={key}>{row()}</Fragment>)}
+                {moreRows.length > 0 && (
+                  <Collapsible open={moreOpen} onOpenChange={(next) => setOpen('more', next)} render={<SidebarMenuItem />}>
+                    <MoreAutoExpandTrigger open={moreOpen} activeMailDrag={Boolean(activeMailDrag)} />
+                    <SidebarPanel>
+                      <SidebarMenuSub>
+                        {moreRows.map(([key, row]) => <Fragment key={key}>{row()}</Fragment>)}
+                      </SidebarMenuSub>
+                    </SidebarPanel>
+                  </Collapsible>
+                )}
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        )}
         {displayedPinned.length > 0 && (
           <SidebarGroup data-slot="sidebar-pinned-group">
             <SidebarGroupLabel>{t('mail:pinnedFoldersGroup')}</SidebarGroupLabel>
@@ -2077,7 +2259,7 @@ function UnreadDot() {
  * the badge slides left to make room rather than being covered. `--show` is set
  * by this row's own button or slot only, since the item holds its children too.
  */
-function TopRow({ icon, label, title, badge, active, onSelect, accounts, open: wanted, onOpenChange, onSelectChild, markAllRead, dropId, dropTarget }: {
+function TopRow({ icon, label, title, badge, active, onSelect, accounts, open: wanted, onOpenChange, onSelectChild, markAllRead, extraActions, dropId, dropTarget }: {
   icon: IconSvgElement
   label: string
   title?: string
@@ -2089,6 +2271,7 @@ function TopRow({ icon, label, title, badge, active, onSelect, accounts, open: w
   onOpenChange: (open: boolean) => void
   onSelectChild: (mailbox: Mailbox) => void
   markAllRead?: MarkAllReadMenuAction
+  extraActions?: React.ReactNode
   dropId?: string
   dropTarget?: SidebarDropTarget
 }) {
@@ -2124,8 +2307,8 @@ function TopRow({ icon, label, title, badge, active, onSelect, accounts, open: w
   )
   return (
     <Collapsible open={open} onOpenChange={onOpenChange} render={<SidebarMenuItem />}>
-      {markAllRead ? (
-        <FolderContextMenu label={label} onOpen={onSelect} markAllRead={markAllRead}>
+      {markAllRead || extraActions ? (
+        <FolderContextMenu label={label} onOpen={onSelect} markAllRead={markAllRead} folderActions={extraActions}>
           {rowButton}
         </FolderContextMenu>
       ) : rowButton}
@@ -2871,7 +3054,7 @@ function FolderItem({
               {t('mail:exportFolder')}
             </ContextMenuItem>
             <ContextMenuItem onClick={() => onFolderAction(folder, 'backupToLocal')}>
-              <HugeiconsIcon icon={Folder01Icon} />
+              <HugeiconsIcon icon={FolderDownloadIcon} />
               {t('mail:folderMenuBackupToLocal')}
             </ContextMenuItem>
           </>

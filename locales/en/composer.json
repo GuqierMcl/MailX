@@ -79,6 +79,12 @@
     "ccShortcut": "Cc ({{mod}}+Alt+C)",
     "bccShortcut": "Bcc ({{mod}}+Alt+B)"
   },
+  "thread": {
+    "keep": "Keep in thread",
+    "detach": "New conversation",
+    "keepHint": "Subject edited, still linked to the original conversation. Click to send as a new conversation",
+    "detachHint": "Detached from the original conversation and will send as a new thread. Click to keep in thread"
+  },
   "header": {
     "expand": "Show sender and recipients: {{summary}}",
     "separator": ", ",

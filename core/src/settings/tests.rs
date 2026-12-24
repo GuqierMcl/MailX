@@ -823,7 +823,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "inherit" } },
                 "general": { "language": "system", "autoUpdate": true, "updateSource": "github", "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "showMenuBarUnreadCount": false, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
                 "network": { "route": { "kind": "system" } },
-                "mail": { "offlineWindow": "off", "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "quickReplyBar": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false },
+                "mail": { "offlineWindow": "off", "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "syncInterval": "minute1", "detectActionItems": true, "quickReplyBar": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false, "subjectChangeThreading": "keep" },
                 "appearance": {
                     "theme": "system",
                     "appIcon": "dark",
@@ -840,13 +840,15 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "showOfflineMarker": true,
                     "previewLines": "one",
                     "mailboxLabel": "name",
+                    "conversationMode": "readerOnly",
                     "threadOrder": "oldestFirst",
                     "threadExpand": "all",
                     "groupByDate": true,
-                    "weekStartsOn": "monday"
+                    "weekStartsOn": "monday",
+                    "sidebarMotion": "full"
                 },
                 "security": { "remoteImages": "ask", "senderAvatars": false, "trustedImageSenders": [], "trustedImageDomains": [] },
-                "layout": { "navWidth": 256, "navCollapsed": false, "listWidth": 420, "readerCollapsed": false, "readingMode": "split", "assistantWidth": 380, "contactsListWidth": 320, "contextInspectorOpen": false, "accountOrder": [] },
+                "layout": { "navWidth": 256, "navCollapsed": false, "listWidth": 420, "readerCollapsed": false, "readingMode": "split", "assistantWidth": 380, "contactsListWidth": 320, "contextInspectorOpen": false, "accountOrder": [], "sidebar": { "header": [], "main": [], "more": [], "hidden": [] } },
                 "notifications": {
                     "enabled": true,
                     "showPreview": true,
@@ -4215,6 +4217,85 @@ fn now_settings_default_for_old_files_patch_normalized_and_repair_per_field() {
 }
 
 #[test]
+fn sidebar_settings_default_patch_merge_and_repair_per_field() {
+    let directory = TempDir::new().unwrap();
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"layout":{"navWidth":300}}}"#,
+    )
+    .unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let initial = store.get().unwrap();
+    assert_eq!(initial.settings.layout.nav_width, 300);
+    assert_eq!(initial.settings.layout.sidebar, SidebarSettings::default());
+
+    let saved = store
+        .patch(SettingsPatch {
+            layout: Some(LayoutSettingsPatch {
+                sidebar: Some(SidebarSettings {
+                    header: vec!["inbox".into(), "junk".into(), "Bad".into()],
+                    main: vec!["unread".into(), "junk".into(), "starred".into()],
+                    more: vec!["inbox".into(), "drafts".into()],
+                    hidden: vec!["inbox".into(), "now".into(), "contacts".into()],
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(saved.settings.layout.nav_width, 300);
+    assert_eq!(saved.settings.layout.sidebar.header, ["inbox", "junk"]);
+    assert_eq!(saved.settings.layout.sidebar.main, ["unread", "starred"]);
+    assert_eq!(saved.settings.layout.sidebar.more, ["drafts"]);
+    assert_eq!(saved.settings.layout.sidebar.hidden, ["now", "contacts"]);
+
+    // Updating another layout field leaves `sidebar` intact.
+    let other = store
+        .patch(SettingsPatch {
+            layout: Some(LayoutSettingsPatch {
+                nav_width: Some(320),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(other.settings.layout.nav_width, 320);
+    assert_eq!(other.settings.layout.sidebar, saved.settings.layout.sidebar);
+
+    for (text, expected) in [
+        (
+            r#"{"version":1,"settings":{"layout":{"navWidth":300,"sidebar":{"header":7,"main":["inbox"],"more":["drafts"],"hidden":["now"]}}}}"#,
+            SidebarSettings {
+                header: vec![],
+                main: vec!["inbox".into()],
+                more: vec!["drafts".into()],
+                hidden: vec!["now".into()],
+            },
+        ),
+        (
+            r#"{"version":1,"settings":{"layout":{"navWidth":300,"sidebar":{"header":["inbox",2],"main":["starred"],"more":["inbox","trash"]}}}}"#,
+            SidebarSettings {
+                header: vec![],
+                main: vec!["starred".into()],
+                more: vec!["trash".into()],
+                hidden: vec![],
+            },
+        ),
+        (
+            r#"{"version":1,"settings":{"layout":{"navWidth":300,"sidebar":"bad"}}}"#,
+            SidebarSettings::default(),
+        ),
+    ] {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join(SETTINGS_FILE_NAME), text).unwrap();
+        let snapshot = SettingsStore::open(dir.path()).unwrap().get().unwrap();
+        assert!(!snapshot.recovered, "{text}");
+        assert_eq!(snapshot.settings.layout.nav_width, 300, "{text}");
+        assert_eq!(snapshot.settings.layout.sidebar, expected, "{text}");
+    }
+}
+
+#[test]
 fn download_directory_is_host_controlled_and_recovers_safely() {
     let directory = TempDir::new().unwrap();
     let store = SettingsStore::open(directory.path()).unwrap();
@@ -4761,4 +4842,136 @@ fn app_icon_defaults_persists_validates_and_sanitizes() {
     assert!(!sanitized.recovered);
     assert_eq!(sanitized.settings.appearance.theme, ThemeMode::Dark);
     assert_eq!(sanitized.settings.appearance.app_icon, AppIcon::Dark);
+}
+
+#[test]
+fn sidebar_motion_defaults_persists_validates_and_sanitizes() {
+    let directory = TempDir::new().unwrap();
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark"}}}"#,
+    )
+    .unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let legacy = store.get().unwrap();
+    assert!(!legacy.recovered);
+    assert_eq!(
+        legacy.settings.appearance.sidebar_motion,
+        SidebarMotion::Full
+    );
+
+    for (mode, wire) in [
+        (SidebarMotion::Selection, "\"sidebarMotion\": \"selection\""),
+        (SidebarMotion::Off, "\"sidebarMotion\": \"off\""),
+    ] {
+        let updated = store
+            .patch(SettingsPatch {
+                appearance: Some(AppearanceSettings {
+                    sidebar_motion: mode,
+                    ..AppearanceSettings::default()
+                }),
+                ..SettingsPatch::default()
+            })
+            .unwrap();
+        assert_eq!(updated.settings.appearance.sidebar_motion, mode);
+        assert!(file_text(&directory, SETTINGS_FILE_NAME).contains(wire));
+        assert_eq!(
+            SettingsStore::open(directory.path())
+                .unwrap()
+                .get()
+                .unwrap()
+                .settings
+                .appearance
+                .sidebar_motion,
+            mode
+        );
+    }
+
+    let invalid_patch: SettingsPatch =
+        serde_json::from_str(r#"{"appearance":{"sidebarMotion":"bouncy"}}"#).unwrap();
+    let err = store.patch(invalid_patch).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Validation);
+    assert_eq!(err.field.as_deref(), Some("appearance.sidebarMotion"));
+
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark","sidebarMotion":"bouncy"}}}"#,
+    )
+    .unwrap();
+    let sanitized = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!sanitized.recovered);
+    assert_eq!(sanitized.settings.appearance.theme, ThemeMode::Dark);
+    assert_eq!(
+        sanitized.settings.appearance.sidebar_motion,
+        SidebarMotion::Full
+    );
+}
+
+#[test]
+fn mail_sync_interval_defaults_persists_validates_and_repairs() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    assert_eq!(
+        store.get().unwrap().settings.mail.sync_interval,
+        SyncInterval::Minute1
+    );
+
+    // Persisting Seconds30 round-trips cleanly.
+    let updated = store
+        .patch(SettingsPatch {
+            mail: Some(MailSettings {
+                sync_interval: SyncInterval::Seconds30,
+                ..MailSettings::default()
+            }),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    assert_eq!(updated.settings.mail.sync_interval, SyncInterval::Seconds30);
+    assert!(file_text(&directory, SETTINGS_FILE_NAME).contains("\"syncInterval\": \"seconds30\""));
+    assert_eq!(
+        SettingsStore::open(directory.path())
+            .unwrap()
+            .get()
+            .unwrap()
+            .settings
+            .mail
+            .sync_interval,
+        SyncInterval::Seconds30
+    );
+
+    // Manual round-trips cleanly.
+    let manual = store
+        .patch(SettingsPatch {
+            mail: Some(MailSettings {
+                sync_interval: SyncInterval::Manual,
+                ..MailSettings::default()
+            }),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    assert_eq!(manual.settings.mail.sync_interval, SyncInterval::Manual);
+
+    // Invalid value via API update is rejected with mail.syncInterval validation error.
+    let invalid_patch: SettingsPatch =
+        serde_json::from_str(r#"{"mail":{"syncInterval":"hourly"}}"#).unwrap();
+    let err = store.patch(invalid_patch).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Validation);
+    assert_eq!(err.field.as_deref(), Some("mail.syncInterval"));
+
+    // Hand-edited invalid syncInterval falls back to Minute1 while preserving sibling fields.
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"mail":{"syncWindow":"days90","syncInterval":"hourly"}}}"#,
+    )
+    .unwrap();
+    let sanitized = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!sanitized.recovered);
+    assert_eq!(sanitized.settings.mail.sync_window, SyncWindow::Days90);
+    assert_eq!(sanitized.settings.mail.sync_interval, SyncInterval::Minute1);
 }

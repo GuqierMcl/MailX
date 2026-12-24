@@ -8,7 +8,7 @@ import { MailSidebar } from './mail-sidebar'
 
 const localAccount: Account = {
   id: 'local', revision: 1, displayName: 'Local Folders', color: null, senderName: null, useProviderIcon: false,
-  syncWindow: null, emailAddress: '', providerId: null, mailboxSourceId: 'local',
+  syncWindow: null, syncInterval: null, emailAddress: '', providerId: null, mailboxSourceId: 'local',
   authentication: { kind: 'local' }, route: { kind: 'inherit' }, routeRevision: 1, defaultRouteRevision: null,
   connectionStatus: 'unverified', createdAt: '2026-10-16T00:00:00Z', updatedAt: '2026-10-16T00:00:00Z', backend: 'local',
 }
