@@ -706,7 +706,7 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 - **复制而非移动。** 每封邮件在目标本地文件夹产生一条新行（新 `messages.id`，`local_only` + `authoritative`），复用源邮件的 `raw_sha256` 正文与附件，原邮件保持不动；`copiedIds` 按输入顺序。
 - **正文完整。** 源正文未缓存时先抓齐整封 RFC 5322 MIME 再复制；抓取失败整批返回错误且不落库。目标必须是可选的本机文件夹（不能是「已删除」），否则 `validation`；源已在同一本机容器时为 `unsupported`，应改用「移动到…」。
 - **可选删除原信。** `deleteOriginal: true` 时复制成功后按删除流程把原邮件移入各自账号的「已删除」，返回的 `deletion` 带 `batchId`、`undoUntil` 与 `permanent`，撤销窗口内可用 `emails_undo_delete`；原邮件已在「已删除」时整批返回 `confirmationRequired`（那是永久删除，需要单独确认），复制也不会发生。
-- **两个独立入口。** 右键菜单、阅读区工具栏与多选工具栏分别列出「移动到…」与「保存到本地文件夹…」，本机容器内的邮件只提供移动。
+- **两个独立入口。** 右键菜单、阅读区工具栏（位于 `···` 更多菜单内）与多选工具栏分别提供「移动到…」与「保存到本地文件夹…」，本机容器内的邮件只提供移动。
 - **Web 宿主 HTTP 端点。** `folders_create`、`folders_rename`、`folders_delete`、`folders_empty`、`folders_role_overrides_get`、`folders_role_overrides_set`、`folders_preferences_set`、`folders_offline_status`、`folders_offline_estimate`、`folders_offline_download`、`folders_offline_clear`、`folders_offline_clear_all`、`folders_offline_storage`、`folders_pinned_reorder`、`folders_reorder`、`folders_order_reset`、`folders_create_local`、`folders_rename_local`、`folders_delete_local`、`emails_save_to_local` 与 `local_import_undo` 经 `/api/v1/rpc/{command}` 走共享 `mailx-host-rpc`；文件导入导出由 `mailx-server` 的 3 个专用端点承担（需已登录会话，写接口校验 `Origin` 与 `X-CSRF-Token`，跨租户与不存在资源统一返回 HTTP 404）：
 
 | 端点 | 方法与输入 | 成功响应与边界 |

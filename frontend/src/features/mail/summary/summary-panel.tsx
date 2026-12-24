@@ -98,7 +98,7 @@ export function SummaryToolbarButton({
     else actionItems.extract(actionItems.aiItems.length > 0)
   }
   return (
-    <div ref={anchor} className="flex items-center not-first:ml-3">
+    <div ref={anchor} className="flex items-center">
       <IconButton
         label={showTabs ? t('mail:aiToolbarButton') : t('mail:summaryButton')}
         aria-expanded={open}
