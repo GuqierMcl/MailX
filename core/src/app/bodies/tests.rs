@@ -793,8 +793,9 @@ async fn tiny_declared_remote_images_do_not_fetch_or_report_failures() {
     assert!(core.body_image_status(binding).await.unwrap().is_empty());
 }
 
-#[tokio::test]
-async fn a_visible_image_after_a_same_url_tracking_pixel_still_reports_failure() {
+async fn visible_image_after_skipped_first_slot_reports_failure(
+    first: impl FnOnce(&str) -> String,
+) {
     use crate::diagnostics::{DiagnosticEvent, DiagnosticSink};
     use crate::events::EventSink;
 
@@ -813,9 +814,9 @@ async fn a_visible_image_after_a_same_url_tracking_pixel_still_reports_failure()
     let recorded = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let url = "https://images.example.invalid/shared";
     let raw = format!(
-        "Content-Type: text/html\r\n\r\n\
-         <img width=\"1\" height=\"1\" src=\"{url}\">\
-         <img width=\"610\" height=\"348\" src=\"{url}\">"
+        "Content-Type: text/html\r\n\r\n{}\
+         <img width=\"610\" height=\"348\" src=\"{url}\">",
+        first(url)
     );
     let (core, ids) = MailxCore::body_test_fixture_with_events(
         directory.path(),
@@ -832,7 +833,7 @@ async fn a_visible_image_after_a_same_url_tracking_pixel_still_reports_failure()
             content_type: None,
         },
     );
-    // The tracking pixel keeps its slot but is never requested and never
+    // The skipped slot keeps its place but is never requested and never
     // recorded, so the visible copy owns its own group.
     let pixel = core
         .body_remote_image_detailed(binding.clone(), 0)
@@ -860,6 +861,22 @@ async fn a_visible_image_after_a_same_url_tracking_pixel_still_reports_failure()
             ..
         }
     ));
+}
+
+#[tokio::test]
+async fn a_visible_image_after_a_same_url_tracking_pixel_still_reports_failure() {
+    visible_image_after_skipped_first_slot_reports_failure(|url| {
+        format!("<img width=\"1\" height=\"1\" src=\"{url}\">")
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_visible_image_after_a_same_url_hidden_beacon_still_reports_failure() {
+    visible_image_after_skipped_first_slot_reports_failure(|url| {
+        format!("<img style=\"display:none\" src=\"{url}\">")
+    })
+    .await;
 }
 
 #[tokio::test]

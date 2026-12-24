@@ -117,12 +117,13 @@ pub(super) fn replace_unresolved_remote_img(
 ) {
     let ok = crate::diagnostics::addon(
         || {
+            let hidden = hidden_in_tree(tree, id);
             let placeholder = {
                 let node = tree.get(id)?;
                 let Node::Element(element) = node.value() else {
                     return Some(());
                 };
-                Placeholder::from_img(element)
+                Placeholder::from_img(element, hidden)
             };
             placeholder.apply(tree, id, remote_index);
             Some(())
@@ -141,8 +142,46 @@ pub(super) fn replace_unresolved_remote_img(
     }
 }
 
+/// Whether the element or an ancestor hides it (`display:none`, `hidden`,
+/// zero opacity, `visibility:hidden`, or inside `head` / `style` / `script` /
+/// `template`). Mirrors the inheritance in `image_layout::remote_image_slots`,
+/// including a descendant's `visibility:visible` override, so the blocked
+/// placeholder and the loaded document agree on which slots are hidden.
+fn hidden_in_tree(tree: &Tree<Node>, id: NodeId) -> bool {
+    let mut suppressed = false;
+    let mut visibility: Option<bool> = None;
+    let mut cursor = tree.get(id);
+    while let Some(node) = cursor {
+        if let Node::Element(element) = node.value() {
+            let style = StyleDecls::parse(element.attr("style").unwrap_or(""));
+            suppressed |= matches!(element.name(), "head" | "style" | "script" | "template")
+                || element.attr("hidden").is_some()
+                || style
+                    .get("display")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("none"))
+                || style
+                    .get("opacity")
+                    .is_some_and(|v| v.trim_end_matches('%').trim().parse::<f32>() == Ok(0.0));
+            if visibility.is_none() {
+                match style.get("visibility") {
+                    Some(v) if v.eq_ignore_ascii_case("visible") => visibility = Some(false),
+                    Some(v)
+                        if v.eq_ignore_ascii_case("hidden")
+                            || v.eq_ignore_ascii_case("collapse") =>
+                    {
+                        visibility = Some(true)
+                    }
+                    _ => {}
+                }
+            }
+        }
+        cursor = node.parent();
+    }
+    suppressed || visibility.unwrap_or(false)
+}
+
 impl Placeholder {
-    pub(super) fn from_img(element: &Element) -> Self {
+    pub(super) fn from_img(element: &Element, hidden_in_document: bool) -> Self {
         let style = StyleDecls::parse(element.attr("style").unwrap_or(""));
 
         let display = style.get("display");
@@ -154,7 +193,8 @@ impl Placeholder {
         let is_opacity_zero = style
             .get("opacity")
             .is_some_and(|v| v.trim_end_matches('%').trim().parse::<f32>() == Ok(0.0));
-        let hidden = element.attr("hidden").is_some()
+        let hidden = hidden_in_document
+            || element.attr("hidden").is_some()
             || is_display_none
             || is_visibility_hidden
             || is_opacity_zero;
@@ -187,11 +227,17 @@ impl Placeholder {
             };
 
         let has_non_zero_width = effective_width_px.is_some_and(|w| w > 2.0)
-            || style_width_raw.is_some_and(is_positive_non_px_len)
-            || (style_width_raw.is_none() && attr_width_raw.is_some_and(is_positive_percent));
+            || if style_width_raw.is_some_and(|v| !v.eq_ignore_ascii_case("auto")) {
+                style_width_raw.is_some_and(is_positive_non_px_len)
+            } else {
+                attr_width_raw.is_some_and(is_positive_percent)
+            };
         let has_non_zero_height = effective_height_px.is_some_and(|h| h > 2.0)
-            || style_height_raw.is_some_and(is_positive_non_px_len)
-            || (style_height_raw.is_none() && attr_height_raw.is_some_and(is_positive_percent));
+            || if style_height_raw.is_some_and(|v| !v.eq_ignore_ascii_case("auto")) {
+                style_height_raw.is_some_and(is_positive_non_px_len)
+            } else {
+                attr_height_raw.is_some_and(is_positive_percent)
+            };
 
         let is_pixel = hidden
             || effective_width_px == Some(0.0)
@@ -723,6 +769,33 @@ mod tests {
             placeholder_html(r#"<img height="2">"#),
             r#"<span class="mailx-blocked-pixel" aria-hidden="true"></span>"#
         );
+    }
+
+    #[test]
+    fn ancestor_hidden_images_collapse_and_style_auto_falls_back_to_attribute_width() {
+        assert_eq!(
+            placeholder_html(
+                r#"<div style="display:none"><img width="300" height="200" src="https://example.com/hidden.png"></div>"#
+            ),
+            r#"<div style="display:none"><span class="mailx-blocked-pixel" aria-hidden="true"></span></div>"#
+        );
+        assert_eq!(
+            placeholder_html(
+                r#"<div style="visibility:hidden"><img width="300" height="200" src="https://example.com/hidden.png"></div>"#
+            ),
+            r#"<div style="visibility:hidden"><span class="mailx-blocked-pixel" aria-hidden="true"></span></div>"#
+        );
+        // A descendant that restores visibility is not hidden.
+        let restored = placeholder_html(
+            r#"<div style="visibility:hidden"><img width="300" height="200" style="visibility:visible" src="https://example.com/visible.png"></div>"#,
+        );
+        assert!(restored.contains("mailx-blocked-image"), "{restored}");
+        // `style="width:auto"` falls back to the HTML width attribute for the
+        // relative-length check as well as for pixels.
+        let auto = placeholder_html(
+            r#"<img width="100%" height="2" style="width:auto" src="https://example.com/auto.png">"#,
+        );
+        assert!(auto.contains("mailx-blocked-spacer"), "{auto}");
     }
 
     #[test]
