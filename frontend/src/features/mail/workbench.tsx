@@ -813,9 +813,12 @@ export function Workbench({ client }: { client: MailxClient }) {
   const baseInboxView = mailView && !archivedView && !snoozedView && !starredView && !blockedView && !tagView
     && (activeMailbox.kind === 'unified' ? activeMailbox.role === 'inbox' : activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'inbox')
   const inboxView = baseInboxView && !contactView
+  const customFolder = activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'other'
+  const groupSenders = (inboxView || (customFolder && !contactView)) && !hasActiveSearch
   const subjectView = Boolean(contactView?.subject)
+  const inboxList = inboxView || (baseInboxView && subjectView)
   const activeCategoryView = baseInboxView ? categoryView : null
-  const showingCategoryList = inboxView || subjectView ? categoryView : null
+  const showingCategoryList = inboxList ? categoryView : null
   const inboxViewSetting = settingsQuery.data?.settings.mail.inboxView ?? 'focused'
   const focusedInboxSetting = inboxViewSetting === 'focused'
   const prevFocusedInboxRef = useRef(focusedInboxSetting)
@@ -848,16 +851,16 @@ export function Workbench({ client }: { client: MailxClient }) {
   const underlyingPriorityFilter = effectiveFilter === 'priority' && !blockedView && !rawSentView && !tagView && !showingCategoryList
   const globalPriorityFilter = effectiveFilter === 'priority'
   const listPriorityFilter = globalSearchActive ? globalPriorityFilter : underlyingPriorityFilter
-  const focusedInboxActive = (inboxView || subjectView) && !showingCategoryList && focusedInboxSetting && !hasActiveSearch && !listPriorityFilter
+  const focusedInboxActive = inboxList && !showingCategoryList && focusedInboxSetting && !hasActiveSearch && !listPriorityFilter
   const contactViewAddresses = useMemo(() => {
-    if (!contactView || contactView.senderName || contactView.subject) return null
+    if (!contactView || contactView.senderName || contactView.subject || contactView.folderGroup) return null
     const lower = contactView.address.trim().toLowerCase()
     const saved = (contactsQuery.data ?? []).find((contact) => contact.emails.some((email) => email.address.trim().toLowerCase() === lower))
     const addresses = saved ? saved.emails.map((email) => email.address) : [contactView.address]
     const unique = [...new Set(addresses.map((item) => item.trim().toLowerCase()).filter(Boolean))]
     return unique.slice(0, 32)
   }, [contactView, contactsQuery.data])
-  const underlyingListQuery = useMemo(() => contactView && !contactView.subject ? (
+  const underlyingListQuery = useMemo(() => contactView && !contactView.subject && !contactView.folderGroup ? (
     contactView.senderName
       ? emailQuery({
           fromAddress: contactView.address,
@@ -932,15 +935,14 @@ export function Workbench({ client }: { client: MailxClient }) {
     receivedBefore,
     category: showingCategoryList,
     focusedInbox: focusedInboxActive,
-    // Grouped senders collapse into one row, in inbox views (including category sub-views) only.
-    groupSenders: inboxView && !hasActiveSearch,
-    ...(contactView?.subject ? {
+    groupSenders,
+    ...(contactView?.subject || contactView?.folderGroup ? {
       fromAddress: contactView.address,
       fromSenderName: contactView.senderName,
       exactSubject: contactView.subject,
     } : {}),
     limit: PAGE_SIZE,
-  }), [contactView, contactViewAddresses, blockedView, tagView, activeTagId, folderId, folderRole, archivedView, serverArchive, serverAccountIds, snoozedView, unreadView, starredView, inboxView, showingCategoryList, focusedInboxActive, selectedAccountId, effectiveFilter, underlyingPriorityFilter, queryText, hasActiveSearch, receivedAfter, receivedBefore, workspaceAccountIds])
+  }), [contactView, contactViewAddresses, blockedView, tagView, activeTagId, folderId, folderRole, archivedView, serverArchive, serverAccountIds, snoozedView, unreadView, starredView, groupSenders, showingCategoryList, focusedInboxActive, selectedAccountId, effectiveFilter, underlyingPriorityFilter, queryText, hasActiveSearch, receivedAfter, receivedBefore, workspaceAccountIds])
   const globalListQuery = useMemo(() => emailQuery({
     accountIds: profileAccountIds,
     archive: 'include',
@@ -1755,6 +1757,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   }, [])
   // Into the contact view: remember where the list was, then slide to the sender's mail.
   const openScopedContactView = useCallback((target: {
+    folderGroup?: boolean
     subject?: string | null
     address: string
     senderName?: string | null
@@ -1776,6 +1779,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     setContact({
       address,
       subject: target.subject,
+      folderGroup: target.folderGroup,
       senderName: target.senderName?.trim() || null,
       name: target.name?.trim() || null,
       accountId: target.accountId !== undefined ? target.accountId : (globalSearchActive ? null : selectedAccountId),
@@ -1826,6 +1830,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       const group = email.senderGroup
       openScopedContactView({
         address: group.address,
+        folderGroup: customFolder,
         subject: group.subject,
         senderName: group.senderName ?? null,
         name: group.customName?.trim() || group.displayName?.trim() || email.from.name?.trim() || null,
@@ -1833,7 +1838,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       return
     }
     openContactView(email.from)
-  }, [openContactView, openScopedContactView])
+  }, [customFolder, openContactView, openScopedContactView])
   const openContactInWorkspace = useCallback((contactId: string, edit = false) => {
     setContactReturnTarget(null)
     setContactsSession((prev) => ({

@@ -190,7 +190,7 @@
   "addressCardCompose": "Compose email",
   "addressCardSearchMail": "Search mail with this address",
   "addressCardGroupMail": "Group mail",
-  "addressCardGroupHint": "Fold into one row in Inbox",
+  "addressCardGroupHint": "Group in the inbox and custom folders",
   "addressCardSaveContact": "Save as contact",
   "addressCardSaveContactName": "Contact name",
   "addressCardSave": "Save",

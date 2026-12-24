@@ -190,7 +190,7 @@
   "addressCardCompose": "撰写邮件",
   "addressCardSearchMail": "搜索相关邮件",
   "addressCardGroupMail": "聚合邮件",
-  "addressCardGroupHint": "在收件箱中合并为一行",
+  "addressCardGroupHint": "在收件箱和自定义文件夹中聚合",
   "addressCardSaveContact": "保存为联系人",
   "addressCardSaveContactName": "联系人名称",
   "addressCardSave": "保存",

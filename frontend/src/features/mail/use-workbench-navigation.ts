@@ -13,6 +13,7 @@ import {
 export const MAX_NAVIGATION_HISTORY = 30
 
 export type NavigationContact = {
+  folderGroup?: boolean
   subject?: string | null
   address: string
   senderName: string | null
@@ -63,6 +64,7 @@ export function sameContact(a: NavigationContact | null, b: NavigationContact | 
   if (a === null && b === null) return true
   if (a === null || b === null) return false
   return (a.subject ?? null) === (b.subject ?? null)
+    && Boolean(a.folderGroup) === Boolean(b.folderGroup)
     && a.address.toLowerCase() === b.address.toLowerCase()
     && (a.senderName ?? '').toLowerCase() === (b.senderName ?? '').toLowerCase()
     && (a.accountId ?? null) === (b.accountId ?? null)
