@@ -32,15 +32,13 @@ pub(crate) struct RemoteImageSlot {
 
 /// Retain the cascade among the few useful inline declarations. The CSS parser
 /// skips separators in quoted strings and functions. Relative lengths remain unknown.
-fn inline_hints(style: &str) -> HashMap<&str, (&str, bool)> {
+fn inline_hints(style: &str) -> HashMap<String, (&str, bool)> {
     let mut hints = HashMap::new();
     let mut input = ParserInput::new(style);
     let mut parser = Parser::new(&mut input);
     while !parser.is_exhausted() {
         let _ = parser.parse_until_after(Delimiter::Semicolon, |decl| {
-            let start = decl.position();
-            decl.expect_ident()?;
-            let name = decl.slice_from(start).trim();
+            let name = decl.expect_ident()?.to_ascii_lowercase();
             decl.expect_colon()?;
             let value = decl.parse_until_before(Delimiter::Bang, |value| {
                 let start = value.position();
@@ -50,7 +48,7 @@ fn inline_hints(style: &str) -> HashMap<&str, (&str, bool)> {
             let important = decl.try_parse(parse_important).is_ok();
             decl.expect_exhausted()?;
             if matches!(
-                name,
+                name.as_str(),
                 "width"
                     | "height"
                     | "min-width"
@@ -60,7 +58,7 @@ fn inline_hints(style: &str) -> HashMap<&str, (&str, bool)> {
                     | "display"
                     | "visibility"
                     | "opacity"
-            ) && (important || !matches!(hints.get(name), Some((_, true))))
+            ) && (important || !matches!(hints.get(name.as_str()), Some((_, true))))
             {
                 hints.insert(name, (value, important));
             }
@@ -165,8 +163,11 @@ impl ImageHints {
     }
 
     fn hidden_tracking(&self) -> bool {
-        // Same rules as the blocked placeholder so a slot never changes
-        // meaning between the blocked and the allowed document.
+        // Decide whether an allowed remote slot should skip fetching and failure
+        // reporting. Unlike `blocked_image.rs` (which only inspects the `<img>`
+        // itself so ancestor visibility stays under CSS control), this considers
+        // inherited hiding along with size bounds, `alt`, and restyling hooks so
+        // hidden open-tracking beacons stay silent while responsive images still load.
         if self.hidden {
             // A pixel side is a tracking pixel even when hidden.
             if self.width.tiny() || self.height.tiny() {
@@ -255,18 +256,23 @@ pub(crate) fn remote_image_slots(html: &str) -> Vec<RemoteImageSlot> {
                         matches!(element.name(), "head" | "style" | "script" | "template")
                             || element.attr("hidden").is_some()
                             || property("display").is_some_and(|v| v.eq_ignore_ascii_case("none"))
-                            || property("opacity")
-                                .is_some_and(|v| v.trim_end_matches('%').parse::<f32>() == Ok(0.0));
-                    let invisible_here = match property("visibility") {
-                        Some(v) if v.eq_ignore_ascii_case("visible") => false,
-                        Some(v)
-                            if v.eq_ignore_ascii_case("hidden")
-                                || v.eq_ignore_ascii_case("collapse") =>
-                        {
-                            true
-                        }
-                        _ => visible.invisible,
+                            || property("opacity").is_some_and(|v| {
+                                v.trim_end_matches('%').trim().parse::<f32>() == Ok(0.0)
+                            });
+                    let visibility_restored =
+                        property("visibility").is_some_and(|v| v.eq_ignore_ascii_case("visible"));
+                    let invisible_here = if visibility_restored {
+                        false
+                    } else if property("visibility").is_some_and(|v| {
+                        v.eq_ignore_ascii_case("hidden") || v.eq_ignore_ascii_case("collapse")
+                    }) {
+                        true
+                    } else {
+                        visible.invisible
                     };
+                    if visibility_restored && !visible.suppressed {
+                        visible.styled = false;
+                    }
                     visible.suppressed |= suppressed_here;
                     visible.invisible = invisible_here;
                     visible.styled |=
@@ -295,10 +301,17 @@ pub(crate) fn remote_image_slots(html: &str) -> Vec<RemoteImageSlot> {
                             Dimension { px, relative }
                         };
                         let bound = |name: &str| match property(name) {
-                            Some(value) if !value.eq_ignore_ascii_case("auto") => Dimension {
-                                px: parse_px(value),
-                                relative: is_positive_non_px_len(value),
-                            },
+                            Some(value)
+                                if !value.eq_ignore_ascii_case("auto")
+                                    && !value.eq_ignore_ascii_case("none")
+                                    && !value.eq_ignore_ascii_case("revert")
+                                    && !value.eq_ignore_ascii_case("revert-layer") =>
+                            {
+                                Dimension {
+                                    px: parse_px(value),
+                                    relative: is_positive_non_px_len(value),
+                                }
+                            }
                             _ => Dimension::default(),
                         };
                         let alt = element.attr("alt").unwrap_or("").trim();

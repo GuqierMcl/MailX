@@ -764,17 +764,21 @@ async fn hidden_remote_images_do_not_fetch_or_report_failures() {
 
 #[tokio::test]
 async fn hidden_remote_images_without_declared_size_do_not_fetch_or_report_failures() {
-    // An open-tracking beacon: hidden, no width/height anywhere.
+    // Open-tracking beacons: hidden, no width/height anywhere, or only CSS reset bounds.
     let raw = br#"Content-Type: text/html
 
-<img style="display:none" src="https://127.0.0.1/open-beacon">"#;
+<img style="display:none" src="https://127.0.0.1/open-beacon">
+<img style="display:none;max-width:none" src="https://127.0.0.1/open-beacon-max-width-none">
+<img style="display:none;max-height:none" src="https://127.0.0.1/open-beacon-max-height-none">"#;
     let (_directory, core, ids, _db) = fixture(&[raw]);
     let binding = core.body_document(ids[0].clone()).await.unwrap().binding;
-    let image = core
-        .body_remote_image_detailed(binding.clone(), 0)
-        .await
-        .unwrap();
-    assert_eq!(image.bytes, HIDDEN_REMOTE_PIXEL_PNG);
+    for index in 0..3 {
+        let image = core
+            .body_remote_image_detailed(binding.clone(), index)
+            .await
+            .unwrap();
+        assert_eq!(image.bytes, HIDDEN_REMOTE_PIXEL_PNG, "slot {index}");
+    }
     assert!(core.body_image_status(binding).await.unwrap().is_empty());
 }
 
