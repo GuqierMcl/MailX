@@ -345,6 +345,8 @@
   "verificationCodes": "Verification codes",
   "autoCopyVerificationCodes": "Automatically copy incoming verification codes",
   "autoCopyVerificationCodesHint": "While MailX is running, copy the unique code recognized in a new email, replacing your current clipboard. Works independently of notifications and never marks mail as read or deletes it. Linked clipboard apps can sync the text; availability depends on your keyboard and device settings.",
+  "markVerificationMailReadAfterCopy": "Mark email as read after copying a code",
+  "markVerificationMailReadAfterCopyHint": "Applies after copying with the Copy code button. Leaves the email unread if copying fails.",
   "trashVerificationMailAfterCopy": "Move email to Trash after copying a code",
   "trashVerificationMailAfterCopyHint": "Applies after copying with the Copy code button. Keeps the email if copying fails or there is no Trash folder; never deletes permanently.",
   "silentStart": "Start silently",

@@ -2023,6 +2023,8 @@ pub struct MailSettings {
     /// Copy newly arrived, unambiguous verification codes to the system clipboard.
     /// Independent of notification delivery; never cleans up the email.
     pub auto_copy_verification_codes: bool,
+    /// After a dedicated verification-code copy succeeds, mark that email as read.
+    pub mark_verification_mail_read_after_copy: bool,
     /// After a dedicated verification-code copy succeeds, move that email to
     /// the account's Trash. Never authorizes a permanent deletion.
     pub trash_verification_mail_after_copy: bool,
@@ -2062,6 +2064,7 @@ impl Default for MailSettings {
         Self {
             offline_window: OfflineWindow::default(),
             auto_copy_verification_codes: false,
+            mark_verification_mail_read_after_copy: false,
             trash_verification_mail_after_copy: false,
             sync_window: SyncWindow::default(),
             sync_interval: SyncInterval::default(),
@@ -3196,6 +3199,7 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
             if let Some(mail) = mail.as_object_mut() {
                 for key in [
                     "autoCopyVerificationCodes",
+                    "markVerificationMailReadAfterCopy",
                     "trashVerificationMailAfterCopy",
                     "autoMarkAsRead",
                     "markReadOnArchiveOrDelete",

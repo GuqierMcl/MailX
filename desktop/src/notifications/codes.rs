@@ -34,7 +34,7 @@ pub(crate) fn write_verification_code(
     recognition_id: &str,
     native_token: Option<&str>,
     write: impl FnOnce() -> Result<(), mailx_core::AppError>,
-) -> Result<bool, mailx_core::AppError> {
+) -> Result<mailx_core::VerificationCodeCopyPolicy, mailx_core::AppError> {
     let state = app.state::<CodeState>();
     let mut policy = state
         .policy
@@ -45,9 +45,17 @@ pub(crate) fn write_verification_code(
         snapshot.revision,
         &snapshot.settings.notifications,
         snapshot.effective_locale,
+        snapshot
+            .settings
+            .mail
+            .mark_verification_mail_read_after_copy,
         snapshot.settings.mail.trash_verification_mail_after_copy,
     );
     let policy = policy.as_ref().unwrap();
+    let copy_policy = mailx_core::VerificationCodeCopyPolicy {
+        mark_read_after_copy: policy.mark_read_after_copy,
+        trash_after_copy: policy.trash_after_copy,
+    };
     #[cfg(any(target_os = "macos", windows))]
     if let Some(token) = native_token {
         let mut actions = state
@@ -70,7 +78,7 @@ pub(crate) fn write_verification_code(
         let _ = entry;
         write()?;
         actions.remove(token);
-        return Ok(policy.trash_after_copy);
+        return Ok(copy_policy);
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
@@ -80,13 +88,14 @@ pub(crate) fn write_verification_code(
         }
     }
     write()?;
-    Ok(policy.trash_after_copy)
+    Ok(copy_policy)
 }
 
 struct Policy {
     revision: u64,
     settings: NotificationSettings,
     locale: SupportedLocale,
+    mark_read_after_copy: bool,
     trash_after_copy: bool,
 }
 
@@ -95,6 +104,7 @@ fn apply_policy(
     revision: u64,
     settings: &NotificationSettings,
     locale: SupportedLocale,
+    mark_read_after_copy: bool,
     trash_after_copy: bool,
 ) {
     if policy
@@ -105,6 +115,7 @@ fn apply_policy(
             revision,
             settings: settings.clone(),
             locale,
+            mark_read_after_copy,
             trash_after_copy,
         });
     }
@@ -246,6 +257,10 @@ pub(crate) fn new_mail(app: &AppHandle, mail: NewMail, accounts: Arc<AccountNoti
                         snapshot.revision,
                         &snapshot.settings.notifications,
                         snapshot.effective_locale,
+                        snapshot
+                            .settings
+                            .mail
+                            .mark_verification_mail_read_after_copy,
                         snapshot.settings.mail.trash_verification_mail_after_copy,
                     );
                     let policy = policy.as_ref().unwrap();
@@ -430,6 +445,10 @@ pub(crate) fn settings_changed(app: &AppHandle, snapshot: &SettingsSnapshot) {
             snapshot.revision,
             &snapshot.settings.notifications,
             snapshot.effective_locale,
+            snapshot
+                .settings
+                .mail
+                .mark_verification_mail_read_after_copy,
             snapshot.settings.mail.trash_verification_mail_after_copy,
         );
         #[cfg(any(target_os = "macos", windows))]
@@ -635,6 +654,10 @@ fn handle_action(app: &AppHandle, accounts: &AccountNotifications, action: super
             snapshot.revision,
             &snapshot.settings.notifications,
             snapshot.effective_locale,
+            snapshot
+                .settings
+                .mail
+                .mark_verification_mail_read_after_copy,
             snapshot.settings.mail.trash_verification_mail_after_copy,
         );
         let policy = policy.as_ref().unwrap();

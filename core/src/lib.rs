@@ -69,8 +69,9 @@ pub use app::{
     SavedAiConnection, SnoozeOutcome, StageRequest, StagedCopy, TodayActivity,
     TranslationCacheStats, TranslationInfo, TranslationKeyState, TranslationProxyPasswordState,
     TranslationStatus, TranslationTest, VerificationCodeCleanup, VerificationCodeCopyOutcome,
-    VerificationCodeState, VerificationCodeStatus, VerifyAccountConnection, VerifyDraftConnection,
-    VerifyIdentitySmtp, attachment_part_index, unix_now,
+    VerificationCodeCopyPolicy, VerificationCodeState, VerificationCodeStatus,
+    VerifyAccountConnection, VerifyDraftConnection, VerifyIdentitySmtp, attachment_part_index,
+    unix_now,
 };
 pub use app::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
 pub use assistant::{

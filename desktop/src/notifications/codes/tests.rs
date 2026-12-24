@@ -125,15 +125,18 @@ fn a_late_settings_read_cannot_restore_revoked_notification_content() {
         show_preview: false,
         ..NotificationSettings::default()
     };
-    apply_policy(&mut policy, 2, &private, SupportedLocale::ZhCn, false);
+    apply_policy(&mut policy, 2, &private, SupportedLocale::ZhCn, true, false);
     apply_policy(
         &mut policy,
         1,
         &NotificationSettings::default(),
         SupportedLocale::En,
         false,
+        true,
     );
     let policy = policy.unwrap();
+    assert!(policy.mark_read_after_copy);
+    assert!(!policy.trash_after_copy);
     let deliveries = plan_batch(&mail(), &policy.settings, false, policy.locale, &found());
     assert_eq!(deliveries.len(), 1);
     assert_eq!(deliveries[0].shown.body, "5 封新邮件");

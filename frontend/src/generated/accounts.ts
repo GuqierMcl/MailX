@@ -1225,7 +1225,7 @@ export type VerificationCodeStatus = { emailId: string, state: VerificationCodeS
 
 export type VerificationCodeCleanup = "disabled" | "queued" | "unavailable" | "failed";
 
-export type VerificationCodeCopyOutcome = { emailId: string, accountId: string, cleanup: VerificationCodeCleanup, deletion: EmailDeletion | null, };
+export type VerificationCodeCopyOutcome = { emailId: string, accountId: string, markedRead: boolean, cleanup: VerificationCodeCleanup, deletion: EmailDeletion | null, };
 
 export type SyncPhase = "syncing" | "idle" | "failed";
 
@@ -1684,6 +1684,10 @@ offlineWindow?: OfflineWindow,
  * Independent of notification delivery; never cleans up the email.
  */
 autoCopyVerificationCodes: boolean,
+/**
+ * After a dedicated verification-code copy succeeds, mark that email as read.
+ */
+markVerificationMailReadAfterCopy: boolean,
 /**
  * After a dedicated verification-code copy succeeds, move that email to
  * the account's Trash. Never authorizes a permanent deletion.

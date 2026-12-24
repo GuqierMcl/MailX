@@ -311,6 +311,22 @@ export default function SettingsScreen() {
           <View style={styles.switchRow}>
             <Text style={[styles.switchLabel, { color: palette.text }]}>
               {isZh
+                ? "复制验证码后标为已读"
+                : "Mark verification mail as read after copy"}
+            </Text>
+            <Switch
+              value={current.mail.markVerificationMailReadAfterCopy}
+              onValueChange={(markVerificationMailReadAfterCopy) =>
+                void update({
+                  mail: { ...current.mail, markVerificationMailReadAfterCopy },
+                })
+              }
+            />
+          </View>
+
+          <View style={styles.switchRow}>
+            <Text style={[styles.switchLabel, { color: palette.text }]}>
+              {isZh
                 ? "复制验证码后移到已删除"
                 : "Move verification mail to Trash after copy"}
             </Text>

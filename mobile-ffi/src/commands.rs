@@ -115,6 +115,8 @@ struct VerificationCodeCopyArgs {
     email_id: String,
     recognition_id: String,
     #[serde(default)]
+    mark_read_after_copy: Option<bool>,
+    #[serde(default)]
     trash_after_copy: Option<bool>,
 }
 
@@ -480,18 +482,22 @@ pub(crate) fn dispatch(
         // Verification code copy (returns `{ code, outcome }` for native clipboard write)
         "emails_copy_verification_code" => {
             let args: VerificationCodeCopyArgs = parse_args(payload)?;
-            let trash_after = match args.trash_after_copy {
-                Some(flag) => flag,
-                None => host
-                    .settings
-                    .get()
-                    .is_ok_and(|snap| snap.settings.mail.trash_verification_mail_after_copy),
+            let snap = host.settings.get().ok();
+            let policy = mailx_core::VerificationCodeCopyPolicy {
+                mark_read_after_copy: args.mark_read_after_copy.unwrap_or_else(|| {
+                    snap.as_ref()
+                        .is_some_and(|s| s.settings.mail.mark_verification_mail_read_after_copy)
+                }),
+                trash_after_copy: args.trash_after_copy.unwrap_or_else(|| {
+                    snap.as_ref()
+                        .is_some_and(|s| s.settings.mail.trash_verification_mail_after_copy)
+                }),
             };
             let mut copied = String::new();
-            let outcome = host.core.copy_verification_code(
+            let outcome = host.core.copy_verification_code_with_options(
                 &args.email_id,
                 &args.recognition_id,
-                trash_after,
+                policy,
                 |code| {
                     copied = code.to_owned();
                     Ok(())

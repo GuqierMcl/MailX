@@ -29,7 +29,7 @@ function setup() {
   client.getVerificationCode.mockImplementation(async (emailId) => ({ emailId, state: 'ready', code: '001234', recognitionId: 'recognized' }))
   client.copyVerificationCode.mockImplementation(async (emailId) => {
     visible = false
-    return { emailId, accountId: account.id, cleanup: 'queued', deletion: { batchId: 'cleanup', undoUntil: new Date(Date.now() + 5000).toISOString(), permanent: false, skippedIds: [] } }
+    return { emailId, accountId: account.id, markedRead: false, cleanup: 'queued', deletion: { batchId: 'cleanup', undoUntil: new Date(Date.now() + 5000).toISOString(), permanent: false, skippedIds: [] } }
   })
   client.undoVerificationCodeDelete.mockImplementation(async () => { visible = true })
   render(withTitleBar(<><Workbench client={client} /><Toaster /></>))

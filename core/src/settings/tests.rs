@@ -823,7 +823,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "inherit" } },
                 "general": { "language": "system", "autoUpdate": true, "updateSource": "github", "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "showMenuBarUnreadCount": false, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
                 "network": { "route": { "kind": "system" } },
-                "mail": { "offlineWindow": "off", "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "syncInterval": "minute1", "detectActionItems": true, "quickReplyBar": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false, "subjectChangeThreading": "keep" },
+                "mail": { "offlineWindow": "off", "autoCopyVerificationCodes": false, "markVerificationMailReadAfterCopy": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "syncInterval": "minute1", "detectActionItems": true, "quickReplyBar": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false, "subjectChangeThreading": "keep" },
                 "appearance": {
                     "theme": "system",
                     "appIcon": "dark",
@@ -3213,6 +3213,94 @@ fn notification_actions_default_canonicalize_allow_empty_and_repair_invalid_valu
     let loaded = repaired.get().unwrap().settings.notifications;
     assert!(!loaded.enabled);
     assert_eq!(loaded.actions, default_actions);
+}
+
+#[test]
+fn verification_mail_mark_read_defaults_off_repairs_invalid_values_and_persists() {
+    assert!(!MailSettings::default().mark_verification_mail_read_after_copy);
+    for value in [
+        None,
+        Some(serde_json::json!({})),
+        Some(serde_json::json!({"markVerificationMailReadAfterCopy": "yes"})),
+        Some(serde_json::json!({"markVerificationMailReadAfterCopy": 1})),
+        Some(serde_json::json!({"markVerificationMailReadAfterCopy": null})),
+        Some(serde_json::Value::Null),
+    ] {
+        let directory = TempDir::new().unwrap();
+        let mut settings =
+            serde_json::json!({"general":{"language":"en"},"appearance":{"theme":"dark"}});
+        if let Some(value) = value {
+            settings["mail"] = value;
+        }
+        fs::write(
+            directory.path().join(SETTINGS_FILE_NAME),
+            serde_json::json!({"version":1,"settings":settings}).to_string(),
+        )
+        .unwrap();
+        let store = SettingsStore::open(directory.path()).unwrap();
+        let snapshot = store.get().unwrap();
+        assert!(
+            !snapshot
+                .settings
+                .mail
+                .mark_verification_mail_read_after_copy
+        );
+        assert!(!snapshot.recovered);
+        let mut mail = snapshot.settings.mail;
+        mail.mark_verification_mail_read_after_copy = true;
+        store
+            .patch(SettingsPatch {
+                mail: Some(mail),
+                ..Default::default()
+            })
+            .unwrap();
+        let reopened = SettingsStore::open(directory.path()).unwrap();
+        let restored = reopened.get().unwrap();
+        assert!(
+            restored
+                .settings
+                .mail
+                .mark_verification_mail_read_after_copy
+        );
+        assert!(!restored.settings.mail.trash_verification_mail_after_copy);
+        assert_eq!(restored.settings.general.language, "en");
+        assert_eq!(restored.settings.appearance.theme, ThemeMode::Dark);
+        let mut mail = restored.settings.mail;
+        mail.mark_verification_mail_read_after_copy = false;
+        reopened
+            .patch(SettingsPatch {
+                mail: Some(mail),
+                ..Default::default()
+            })
+            .unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&file_text(&directory, SETTINGS_FILE_NAME)).unwrap();
+        assert_eq!(
+            saved["settings"]["mail"]["markVerificationMailReadAfterCopy"],
+            false
+        );
+        assert!(
+            saved["settings"]["general"]
+                .get("markVerificationMailReadAfterCopy")
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn malformed_verification_mark_read_ipc_is_rejected() {
+    for value in [
+        serde_json::json!("yes"),
+        serde_json::json!(1),
+        serde_json::Value::Null,
+    ] {
+        assert!(
+            serde_json::from_value::<SettingsPatch>(serde_json::json!({
+                "mail": {"markVerificationMailReadAfterCopy": value}
+            }))
+            .is_err()
+        );
+    }
 }
 
 #[test]

@@ -3,6 +3,7 @@ import type { MailSettings } from '@/generated/accounts'
 export const DEFAULT_MAIL_SETTINGS: MailSettings = {
   offlineWindow: 'off',
   autoCopyVerificationCodes: false,
+  markVerificationMailReadAfterCopy: false,
   trashVerificationMailAfterCopy: false,
   syncWindow: 'days30',
   syncInterval: 'minute1',
