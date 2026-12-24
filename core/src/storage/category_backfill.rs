@@ -1,10 +1,12 @@
 //! One-time background re-derivation of stored inbox categories after the
 //! sender classification rules changed.
 //!
-//! Only the sender address is re-evaluated: the subject and header signatures
-//! were classified when the message arrived, and headers such as `List-Id`,
-//! `Precedence` or `Auto-Submitted` were never persisted for cached rows. A
-//! row can therefore only move out of `personal` and is never downgraded.
+//! Only the sender address and `In-Reply-To` presence are re-evaluated: the
+//! subject and header signatures were classified when the message arrived, and
+//! headers such as `List-Id`, `Precedence` or `Auto-Submitted` were never
+//! persisted for cached rows. A row can therefore only move out of `personal`
+//! and is never downgraded, and replies with a non-blank `In-Reply-To` stay
+//! `personal` for bulk-sending subdomains just like on live ingestion.
 use std::collections::BTreeSet;
 
 use rusqlite::params;
@@ -12,7 +14,7 @@ use rusqlite::params;
 use super::Storage;
 use crate::AppError;
 use crate::mail::MailCategory;
-use crate::mail::category::classify_sender_hint;
+use crate::mail::category::{ClassificationInput, classify_message};
 
 pub(crate) const BATCH: usize = 200;
 
@@ -71,15 +73,21 @@ impl Storage {
             });
         }
         let tx = self.db.transaction()?;
-        let rows: Vec<(String, String, String, String)> = {
+        let rows: Vec<(String, String, String, String, Option<String>)> = {
             let mut statement = tx.prepare(
-                "SELECT id, account_id, from_address, detected_category FROM messages
+                "SELECT id, account_id, from_address, detected_category, in_reply_to FROM messages
                  WHERE remote_state = 'present' AND id > ?1
                  ORDER BY id LIMIT ?2",
             )?;
             statement
                 .query_map(params![cursor, batch as i64], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
@@ -97,11 +105,18 @@ impl Storage {
         };
         let mut updated = 0usize;
         let mut account_ids = BTreeSet::new();
-        for (id, account_id, from_address, current) in &rows {
+        for (id, account_id, from_address, current, in_reply_to) in &rows {
             if current != "personal" {
                 continue;
             }
-            let derived = classify_sender_hint(from_address);
+            let in_reply_to_present = in_reply_to
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty());
+            let (derived, _) = classify_message(ClassificationInput {
+                from_address,
+                in_reply_to_present,
+                ..Default::default()
+            });
             if derived != MailCategory::Personal {
                 let changed = tx.execute(
                     "UPDATE messages SET detected_category = ?1

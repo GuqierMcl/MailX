@@ -134,16 +134,47 @@ pub(crate) fn spawn_category_backfill(
     runtime: &tokio::runtime::Handle,
     events: &crate::events::Events,
 ) -> tokio::task::AbortHandle {
+    spawn_category_backfill_with(
+        service,
+        runtime,
+        events,
+        std::time::Duration::from_millis(20),
+        std::time::Duration::from_millis(500),
+    )
+}
+
+pub(crate) fn spawn_category_backfill_with(
+    service: &std::sync::Arc<std::sync::Mutex<AccountService>>,
+    runtime: &tokio::runtime::Handle,
+    events: &crate::events::Events,
+    pause: std::time::Duration,
+    announce_every: std::time::Duration,
+) -> tokio::task::AbortHandle {
     use crate::events::{CoreEvent, MailChangeSource, MailStateChangeKind, MailStateChanged};
 
-    const PAUSE: std::time::Duration = std::time::Duration::from_millis(20);
-    const ANNOUNCE_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
     let weak = std::sync::Arc::downgrade(service);
     let events = std::sync::Arc::clone(events);
     let task = runtime.spawn(async move {
         let mut updated = 0usize;
         let mut account_ids: Vec<String> = Vec::new();
         let mut announced = std::time::Instant::now();
+        let flush = |updated: &mut usize,
+                     account_ids: &mut Vec<String>,
+                     announced: &mut std::time::Instant| {
+            if *updated == 0 {
+                return;
+            }
+            events.emit(&CoreEvent::MailStateChanged(MailStateChanged {
+                account_ids: std::mem::take(account_ids),
+                email_ids: Vec::new(),
+                source: MailChangeSource::User,
+                kind: MailStateChangeKind::SenderRule,
+                changed_count: u32::try_from(*updated).unwrap_or(u32::MAX),
+                undo_token: None,
+            }));
+            *updated = 0;
+            *announced = std::time::Instant::now();
+        };
         loop {
             let Some(service) = weak.upgrade() else {
                 return;
@@ -154,8 +185,10 @@ pub(crate) fn spawn_category_backfill(
             })
             .await;
             let Ok(Ok(step)) = step else {
-                // Failed or panicked: the pass resumes from its stored cursor
-                // at the next start.
+                // Failed or panicked: announce rows already committed by
+                // earlier batches; the pass resumes from its stored cursor at
+                // the next start.
+                flush(&mut updated, &mut account_ids, &mut announced);
                 return;
             };
             let crate::storage::category_backfill::CategoryBackfillStep {
@@ -169,22 +202,13 @@ pub(crate) fn spawn_category_backfill(
                     account_ids.push(account_id);
                 }
             }
-            if updated > 0 && (finished || announced.elapsed() >= ANNOUNCE_EVERY) {
-                events.emit(&CoreEvent::MailStateChanged(MailStateChanged {
-                    account_ids: std::mem::take(&mut account_ids),
-                    email_ids: Vec::new(),
-                    source: MailChangeSource::User,
-                    kind: MailStateChangeKind::SenderRule,
-                    changed_count: u32::try_from(updated).unwrap_or(u32::MAX),
-                    undo_token: None,
-                }));
-                updated = 0;
-                announced = std::time::Instant::now();
+            if finished || announced.elapsed() >= announce_every {
+                flush(&mut updated, &mut account_ids, &mut announced);
             }
             if finished {
                 return;
             }
-            tokio::time::sleep(PAUSE).await;
+            tokio::time::sleep(pause).await;
         }
     });
     task.abort_handle()
