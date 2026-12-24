@@ -16,6 +16,7 @@ export function useMailStateChanges(client: MailxClient) {
     void queryClient.invalidateQueries({ queryKey: tagKeys.all })
     void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.reminders() })
     // A shared Message-ID can affect more rows than fit in the event's ID
     // sample; always refresh cached details as well as lists and counts.
     void queryClient.invalidateQueries({

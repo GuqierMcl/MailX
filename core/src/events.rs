@@ -47,6 +47,8 @@ pub enum CoreEvent {
     NewMail(NewMail),
     /// One or more snoozed inbox messages reached their reminder time and woke back into Inbox.
     SnoozeDue(SnoozeDue),
+    /// One or more persistent reminders (snoozes, reply watches, etc.) became due or overdue.
+    RemindersDue(RemindersDue),
     /// A send queue item changed state (queued, sending, accepted, ...).
     Outbox(OutboxChanged),
     /// A draft was locked, unlocked or deleted by the send queue.
@@ -90,6 +92,7 @@ impl CoreEvent {
             Self::BodyDownloadProgress(_) => "mailx://body-download-progress",
             Self::NewMail(_) => "mailx://new-mail",
             Self::SnoozeDue(_) => "mailx://snooze-due",
+            Self::RemindersDue(_) => "mailx://reminders-due",
             Self::Outbox(_) => "mailx://outbox",
             Self::DraftChanged(_) => "mailx://drafts",
             Self::SentCopies(_) => "mailx://sent-copies",
@@ -122,6 +125,11 @@ pub enum MailStateChangeKind {
     Unsnooze,
     UndoSnooze,
     SnoozeAwakened,
+    WatchReply,
+    UnwatchReply,
+    UndoWatchReply,
+    ReminderDue,
+    ReminderDismissed,
     SenderRule,
     Tags,
 }
@@ -318,6 +326,98 @@ impl SnoozeDue {
                 (title, body)
             }
             _ => (title, locale.snooze_due_count(self.count)),
+        }
+    }
+}
+
+/// One or more persistent reminders (snooze due, watch-for-reply overdue, etc.)
+/// became due together and need attention.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RemindersDue {
+    #[ts(type = "number")]
+    pub count: u32,
+    pub items: Vec<crate::mail::ReminderItem>,
+}
+
+impl RemindersDue {
+    /// Filters due reminders for OS/browser notification delivery.
+    ///
+    /// Unlike passive `NewMail`, user-scheduled reminders bypass `priority_only`,
+    /// `muted_senders`, and `muted_accounts` and are controlled by
+    /// `settings.reminders_enabled`. Privacy (`show_preview`) is still honored.
+    pub fn for_delivery(&self, settings: &NotificationSettings) -> Option<RemindersDue> {
+        if !settings.reminders_enabled || self.count == 0 || self.items.is_empty() {
+            return None;
+        }
+        let mut items = self.items.clone();
+        let count = u32::try_from(items.len()).unwrap_or(u32::MAX);
+        if !settings.show_preview {
+            for item in &mut items {
+                item.id.clear();
+                item.account_name.clear();
+                item.email_id.clear();
+                item.conversation_id = None;
+                item.counterpart.name = None;
+                item.counterpart.address.clear();
+                item.additional_recipients = 0;
+                item.subject.clear();
+            }
+        }
+        Some(RemindersDue { count, items })
+    }
+
+    pub fn summary_localized(
+        &self,
+        show_preview: bool,
+        locale: crate::SupportedLocale,
+    ) -> (String, String) {
+        if !show_preview {
+            return (
+                locale.reminders_due_title(),
+                locale.reminders_due_count(self.count),
+            );
+        }
+        match self.items.as_slice() {
+            [item] if self.count == 1 => {
+                let counterpart = item
+                    .counterpart
+                    .name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(&item.counterpart.address);
+                let subject = item.subject.trim();
+                let subject = if subject.is_empty() {
+                    locale.no_subject()
+                } else {
+                    subject.to_owned()
+                };
+                match item.kind {
+                    crate::mail::ReminderKind::Snooze => {
+                        let title = locale.snooze_due_title();
+                        let body = if counterpart.is_empty() {
+                            subject
+                        } else {
+                            locale.snooze_due_single(counterpart, &subject)
+                        };
+                        (title, body)
+                    }
+                    crate::mail::ReminderKind::WatchReply => {
+                        let title = locale.watch_reply_due_title();
+                        let body = if counterpart.is_empty() {
+                            subject
+                        } else {
+                            locale.watch_reply_due_single(counterpart, &subject)
+                        };
+                        (title, body)
+                    }
+                }
+            }
+            _ => (
+                locale.reminders_due_title(),
+                locale.reminders_due_count(self.count),
+            ),
         }
     }
 }
@@ -681,5 +781,45 @@ mod tests {
         assert_eq!(delivered.messages[0].email_id, "1");
 
         assert_eq!(mail(1, vec![folded]).for_delivery(&main_only), None);
+    }
+
+    #[test]
+    fn reminders_due_bypasses_priority_only_and_muted_filters() {
+        use crate::mail::{ReminderItem, ReminderKind};
+        let strict = NotificationSettings {
+            enabled: false,
+            reminders_enabled: true,
+            scope: crate::NotificationScope::PriorityOnly,
+            muted_accounts: vec!["a1".into()],
+            ..NotificationSettings::default()
+        };
+        let due = RemindersDue {
+            count: 1,
+            items: vec![ReminderItem {
+                id: "watchReply:a1:m:x".into(),
+                kind: ReminderKind::WatchReply,
+                account_id: "a1".into(),
+                account_name: "工作".into(),
+                email_id: "e1".into(),
+                counterpart: MailAddress {
+                    name: Some("Bob".into()),
+                    address: "bob@x.io".into(),
+                },
+                conversation_id: None,
+                additional_recipients: 0,
+                subject: "Contract".into(),
+                message_at: "2026-10-21T09:00:00.000Z".into(),
+                due_at: "2026-10-24T09:00:00.000Z".into(),
+                is_due: true,
+                is_read: true,
+            }],
+        };
+        assert_eq!(due.for_delivery(&strict).map(|d| d.count), Some(1));
+
+        let disabled = NotificationSettings {
+            reminders_enabled: false,
+            ..NotificationSettings::default()
+        };
+        assert_eq!(due.for_delivery(&disabled), None);
     }
 }

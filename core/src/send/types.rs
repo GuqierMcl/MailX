@@ -184,6 +184,10 @@ pub struct QueueSendRequest {
     #[serde(default)]
     #[ts(optional)]
     pub scheduled_at: Option<String>,
+    /// Optional RFC 3339 future deadline to remind the user if no reply arrives.
+    #[serde(default)]
+    #[ts(optional)]
+    pub watch_reply_until: Option<String>,
     /// Sign and/or encrypt with OpenPGP (docs/architecture/openpgp.md).
     /// Absent sends the message as composed.
     #[serde(default)]

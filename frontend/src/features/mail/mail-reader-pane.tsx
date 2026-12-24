@@ -42,6 +42,7 @@ import { useBodyEnvironment } from './use-body-environment'
 import { useCloseOnEscape } from './use-close-on-escape'
 import { canRefetchEmailBody, type OpenedEmail } from './use-email-body'
 import { canSnoozeEmail } from './use-snooze-email'
+import { canWatchReplyEmail } from './use-watch-reply-email'
 import type { VerificationCodes } from './use-verification-codes'
 
 const MAX_LIGHT_PREVIEW_IDS = 100
@@ -84,6 +85,9 @@ export type MailReaderPaneProps = {
   onArchive?: (email: EmailSummary, archive: boolean) => void
   onSnooze: (email: EmailSummary, until: Date) => void
   onUnsnooze: (email: EmailSummary) => void
+  onAcknowledgeSnooze?: (email: EmailSummary) => void
+  onWatchReply?: (email: EmailSummary, until: Date) => void
+  onUnwatchReply?: (email: EmailSummary) => void
   weekStartsOn?: WeekStartsOn
   moving?: MoveMenu
   onRequestPreviews: (ids: string[]) => void
@@ -159,6 +163,9 @@ export function MailReaderPane({
   onArchive,
   onSnooze,
   onUnsnooze,
+  onAcknowledgeSnooze,
+  onWatchReply,
+  onUnwatchReply,
   weekStartsOn,
   moving,
   onRequestPreviews,
@@ -258,6 +265,7 @@ export function MailReaderPane({
   const activeLocalOnly = activeSummary?.localOnly === true
   const activeArchivable = Boolean(activeSummary && !activeLocalOnly && canArchive(activeSummary, folders))
   const activeSnoozable = Boolean(activeSummary && !activeLocalOnly && canSnoozeEmail(activeSummary, folders))
+  const activeWatchable = Boolean(activeSummary && onWatchReply && canWatchReplyEmail(activeSummary, folders, isOwnSender))
   const canRefetchActive = canRefetchEmailBody(activeSummary, accounts, folders)
 
   const lightPreview = useMemo(() => {
@@ -317,6 +325,8 @@ export function MailReaderPane({
               onArchive={activeArchivable ? onArchive : undefined}
               onSnooze={activeSnoozable ? onSnooze : undefined}
               onUnsnooze={activeSummary?.snoozedUntil ? onUnsnooze : undefined}
+              onWatchReply={activeWatchable ? onWatchReply : undefined}
+              onUnwatchReply={activeSummary?.watchReplyUntil || activeSummary?.watchReplyPending ? onUnwatchReply : undefined}
               weekStartsOn={weekStartsOn}
               moving={moving}
               tags={tags}
@@ -392,6 +402,9 @@ export function MailReaderPane({
                 onArchive={onArchive}
                 onSnooze={onSnooze}
                 onUnsnooze={onUnsnooze}
+                onAcknowledgeSnooze={onAcknowledgeSnooze}
+                onWatchReply={onWatchReply}
+                onUnwatchReply={onUnwatchReply}
                 weekStartsOn={weekStartsOn}
                 moving={moving}
                 onRequestPreviews={onRequestPreviews}
@@ -474,6 +487,9 @@ export function MailReaderPane({
                 onArchive={activeArchivable ? onArchive : undefined}
                 onSnooze={activeSnoozable ? onSnooze : undefined}
                 onUnsnooze={activeSummary?.snoozedUntil ? onUnsnooze : undefined}
+                onAcknowledgeSnooze={onAcknowledgeSnooze}
+                onWatchReply={activeWatchable ? onWatchReply : undefined}
+                onUnwatchReply={activeSummary?.watchReplyUntil || activeSummary?.watchReplyPending ? onUnwatchReply : undefined}
                 weekStartsOn={weekStartsOn}
                 addressActions={addressActions}
                 onMailto={onMailto ? (url) => onMailto(url, activeEmail?.summary.accountId ?? opened?.accountId) : undefined}

@@ -953,6 +953,14 @@ fn assign_conversations_in_tx(
             &message.id,
             &message.received_at,
         )?;
+        // A newer non-self reply automatically resolves active or overdue Watch-for-Reply tracking.
+        super::reply_watches::resolve_on_incoming_reply(
+            tx,
+            &message.account_id,
+            &cid,
+            &message.id,
+            &message.received_at,
+        )?;
     }
     Ok(())
 }

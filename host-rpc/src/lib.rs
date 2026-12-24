@@ -279,6 +279,12 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "emails_unsnooze",
     "emails_undo_snooze",
     "emails_acknowledge_snooze",
+    "emails_watch_reply",
+    "emails_unwatch_reply",
+    "emails_undo_watch_reply",
+    "reminders_list",
+    "reminders_dismiss",
+    "reminders_snooze",
     "emails_set_reply_dismissed",
     "emails_set_flags",
     "emails_set_tags",
@@ -558,6 +564,12 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "emails_unsnooze"
         | "emails_undo_snooze"
         | "emails_acknowledge_snooze"
+        | "emails_watch_reply"
+        | "emails_unwatch_reply"
+        | "emails_undo_watch_reply"
+        | "reminders_list"
+        | "reminders_dismiss"
+        | "reminders_snooze"
         | "emails_set_reply_dismissed"
         | "emails_set_flags"
         | "emails_set_tags"

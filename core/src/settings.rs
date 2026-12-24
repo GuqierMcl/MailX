@@ -636,6 +636,10 @@ impl NotificationAction {
     pub const ALL: [Self; 4] = [Self::Star, Self::Read, Self::Archive, Self::Delete];
 }
 
+fn default_setting_true() -> bool {
+    true
+}
+
 fn default_notification_actions() -> Vec<NotificationAction> {
     NotificationAction::DEFAULT_ACTIONS.to_vec()
 }
@@ -705,6 +709,20 @@ pub struct NotificationSettings {
     #[serde(default = "default_notification_actions")]
     #[ts(as = "Option<Vec<NotificationAction>>", optional)]
     pub actions: Vec<NotificationAction>,
+    /// System/browser notifications when user-scheduled reminders (snooze,
+    /// watch-for-reply, etc.) become due. Independent of passive new-mail mutes
+    /// and foreground suppression.
+    #[serde(default = "default_setting_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub reminders_enabled: bool,
+    /// Persistent top-center in-app reminder banner when reminders become due.
+    #[serde(default = "default_setting_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub reminders_in_app_banner: bool,
+    /// Flash the Windows tray icon when reminders become due while MailX is not focused.
+    #[serde(default = "default_setting_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub reminders_tray_flash: bool,
 }
 
 impl Default for NotificationSettings {
@@ -720,6 +738,9 @@ impl Default for NotificationSettings {
             priority_only: false,
             scope: NotificationScope::default(),
             actions: default_notification_actions(),
+            reminders_enabled: true,
+            reminders_in_app_banner: true,
+            reminders_tray_flash: true,
         }
     }
 }
@@ -790,7 +811,14 @@ fn repair_notifications(value: &mut serde_json::Value) {
         return;
     };
     section.retain(|key, v| match key.as_str() {
-        "enabled" | "showPreview" | "whenFocused" | "trayFlash" | "priorityOnly" => v.is_boolean(),
+        "enabled"
+        | "showPreview"
+        | "whenFocused"
+        | "trayFlash"
+        | "priorityOnly"
+        | "remindersEnabled"
+        | "remindersInAppBanner"
+        | "remindersTrayFlash" => v.is_boolean(),
         "sound" => serde_json::from_value::<NotificationSound>(v.clone()).is_ok(),
         "scope" => serde_json::from_value::<NotificationScope>(v.clone()).is_ok(),
         "actions" => v.as_array().is_some_and(|a| {
@@ -838,6 +866,11 @@ pub struct BadgeSettings {
     pub enabled: bool,
     /// Accounts whose unread mail is left out of the number.
     pub excluded_accounts: Vec<String>,
+    /// Include unacknowledged due reminders (awakened read snoozes and overdue
+    /// watch-for-reply messages) in the app badge count.
+    #[serde(default = "default_setting_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub include_reminders: bool,
 }
 
 impl Default for BadgeSettings {
@@ -845,6 +878,7 @@ impl Default for BadgeSettings {
         Self {
             enabled: true,
             excluded_accounts: Vec::new(),
+            include_reminders: true,
         }
     }
 }
@@ -862,7 +896,7 @@ fn repair_badge(value: &mut serde_json::Value) {
         return;
     };
     section.retain(|key, v| match key.as_str() {
-        "enabled" => v.is_boolean(),
+        "enabled" | "includeReminders" => v.is_boolean(),
         "excludedAccounts" => v
             .as_array()
             .is_some_and(|a| a.iter().all(serde_json::Value::is_string)),
@@ -2057,6 +2091,10 @@ pub struct MailSettings {
     /// Exclude folded non-main-list categories from Inbox folder unread counts and badge.
     #[ts(as = "Option<bool>", optional)]
     pub unread_counts_main_list_only: bool,
+    /// Resurface overdue Watch-for-Reply sent messages at the top of Inbox.
+    #[serde(default = "default_setting_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub resurface_overdue_watch_in_inbox: bool,
 }
 
 impl Default for MailSettings {
@@ -2077,6 +2115,7 @@ impl Default for MailSettings {
             inbox_view: InboxView::default(),
             subject_change_threading: SubjectChangeThreading::default(),
             unread_counts_main_list_only: false,
+            resurface_overdue_watch_in_inbox: true,
         }
     }
 }
@@ -3204,6 +3243,7 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                     "autoMarkAsRead",
                     "markReadOnArchiveOrDelete",
                     "unreadCountsMainListOnly",
+                    "resurfaceOverdueWatchInInbox",
                 ] {
                     if mail.get(key).is_some_and(|value| !value.is_boolean()) {
                         mail.remove(key);

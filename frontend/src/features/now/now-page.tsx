@@ -300,7 +300,9 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
   const nothingPending = data !== undefined && attention.length === 0 && draftCount === 0 && newMail === 0 && unread === 0
     && starredUnread === 0 && priorityUnread === 0 && (categoryUnread?.notifications ?? 0) === 0 && (categoryUnread?.newsletters ?? 0) === 0
     && codes.length === 0 && attachments.length === 0
-    && (snoozes?.awakened.length ?? 0) === 0 && (snoozes?.activeCount ?? 0) === 0 && scheduledOutbox.length === 0
+    && (snoozes?.awakened.length ?? 0) === 0 && (snoozes?.activeCount ?? 0) === 0
+    && (snoozes?.overdueWatches?.length ?? 0) === 0 && (snoozes?.activeWatchCount ?? 0) === 0
+    && scheduledOutbox.length === 0
     && actionItems.length === 0 && awaitingReplies.length === 0
 
   const defaultId = settings.data?.settings.compose.defaultAccountId
@@ -358,13 +360,17 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
   const acknowledgeSnooze = (emailId: string) => {
     if (workflowBusyIds.has(emailId)) return
     setWorkflowBusy(emailId, true)
-    void client.acknowledgeSnooze([emailId])
+    const work = typeof client.dismissReminders === 'function'
+      ? client.dismissReminders({ emailIds: [emailId] })
+      : client.acknowledgeSnooze([emailId])
+    void work
       .then(() => {
         void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
         void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
         void queryClient.invalidateQueries({ queryKey: mailKeys.emailDetails() })
         void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
         void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
+        void queryClient.invalidateQueries({ queryKey: mailKeys.reminders() })
       })
       .catch((error) => toast.error(t('now:snoozeAcknowledgeFailed'), { description: errorDetail(error) }))
       .finally(() => setWorkflowBusy(emailId, false))
@@ -458,7 +464,7 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
   // Adjacent compact modules pair into two columns on wide screens without changing order.
   const isPairable = (id: NowModuleId) => PAIRABLE_MODULES.has(id)
     && (id !== 'drafts' || (drafts?.length ?? 0) <= 1)
-    && (id !== 'schedule' || (snoozes?.awakened.length ?? 0) === 0)
+    && (id !== 'schedule' || ((snoozes?.awakened.length ?? 0) === 0 && (snoozes?.overdueWatches?.length ?? 0) === 0))
   const paired = new Set<NowModuleId>()
   for (let i = 0; i < visibleModules.length - 1; i += 1) {
     const current = visibleModules[i]
@@ -521,6 +527,7 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
     contacts: contactDirectory.contacts,
     emails: [
       ...(snoozes?.awakened ?? []),
+      ...(snoozes?.overdueWatches ?? []),
       ...awaitingReplies.map((item) => item.email),
       ...actionItems.map((item) => item.email),
       ...inboxRows,

@@ -823,7 +823,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "inherit" } },
                 "general": { "language": "system", "autoUpdate": true, "updateSource": "github", "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "showMenuBarUnreadCount": false, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
                 "network": { "route": { "kind": "system" } },
-                "mail": { "offlineWindow": "off", "autoCopyVerificationCodes": false, "markVerificationMailReadAfterCopy": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "syncInterval": "minute1", "detectActionItems": true, "quickReplyBar": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false, "subjectChangeThreading": "keep" },
+                "mail": { "offlineWindow": "off", "autoCopyVerificationCodes": false, "markVerificationMailReadAfterCopy": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "syncInterval": "minute1", "detectActionItems": true, "quickReplyBar": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false, "subjectChangeThreading": "keep", "resurfaceOverdueWatchInInbox": true },
                 "appearance": {
                     "theme": "system",
                     "appIcon": "dark",
@@ -860,9 +860,12 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "trayFlash": false,
                     "priorityOnly": false,
                     "scope": "all",
-                    "actions": ["star", "read", "archive"]
+                    "actions": ["star", "read", "archive"],
+                    "remindersEnabled": true,
+                    "remindersInAppBanner": true,
+                    "remindersTrayFlash": true
                 },
-                "badge": { "enabled": true, "excludedAccounts": [] },
+                "badge": { "enabled": true, "excludedAccounts": [], "includeReminders": true },
                 "now": { "arrangement": "auto", "order": [], "hidden": [] },
                 "profiles": { "profiles": [], "activeProfileId": null, "shortcutSlots": [] },
                 "compose": { "defaultAccountId": "", "undoSendSeconds": 0, "openMode": "window", "autoSaveContacts": false, "autoSaveContactsPromptDismissed": false, "collapseHeader": true },
@@ -1378,6 +1381,7 @@ fn badge_defaults_on_for_old_files_and_excluded_accounts_are_cleaned_or_rejected
             badge: Some(BadgeSettings {
                 enabled: false,
                 excluded_accounts: vec!["b".into(), " a ".into(), "b".into()],
+                ..BadgeSettings::default()
             }),
             ..SettingsPatch::default()
         })

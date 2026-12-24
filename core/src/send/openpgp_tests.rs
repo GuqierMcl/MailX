@@ -16,6 +16,7 @@ fn request(draft: &Draft, options: OpenPgpSendOptions) -> QueueSendRequest {
         expected_revision: draft.revision,
         client_mutation_id: id(),
         scheduled_at: None,
+        watch_reply_until: None,
         openpgp: Some(options),
     }
 }

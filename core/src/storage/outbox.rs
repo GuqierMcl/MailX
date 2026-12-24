@@ -56,6 +56,7 @@ pub(crate) struct NewOutbox<'a> {
     pub attachment_count: u32,
     pub not_before: DateTime<Utc>,
     pub scheduled_at: Option<DateTime<Utc>>,
+    pub watch_reply_until: Option<DateTime<Utc>>,
     pub now: DateTime<Utc>,
 }
 
@@ -396,6 +397,58 @@ pub(super) fn reconcile_sent_copies(
                        AND trim(direct.message_id, '<>') = m.message_id_header)))",
             params![id, policy, folder_id, server_saves_sent],
         )?;
+        // Carry forward any local "Watch for Reply" tracking onto the server copy
+        // when the provider rewrote or stripped the outgoing Message-ID.
+        let carried_watch = tx.execute(
+            "INSERT OR IGNORE INTO message_reply_watches
+                (account_id, mailbox_source_id, archive_key, watched_at, due_at, overdue_at, notified_at, reminder_dismissed)
+             SELECT w.account_id, w.mailbox_source_id,
+                    CASE WHEN COALESCE(m.message_id_header, '') <> '' THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END,
+                    w.watched_at, w.due_at, w.overdue_at, w.notified_at, w.reminder_dismissed
+             FROM outbox o
+             JOIN accounts a ON a.id = o.account_id
+             JOIN message_reply_watches w
+               ON w.account_id = o.account_id
+              AND w.mailbox_source_id = a.mailbox_source_id
+              AND w.archive_key = CASE WHEN trim(o.message_id, '<>') <> '' THEN 'm:' || trim(o.message_id, '<>') ELSE 'o:' || o.id END
+             JOIN messages m
+               ON m.account_id = o.account_id
+              AND m.mailbox_source_id = a.mailbox_source_id
+              AND (?3 IS NULL OR m.folder_id = ?3)
+              AND m.remote_state = 'present'
+              AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+             JOIN folders f
+               ON f.id = m.folder_id AND f.account_id = m.account_id
+              AND f.mailbox_source_id = m.mailbox_source_id
+              AND f.selectable = 1 AND f.origin = 'remote' AND f.role NOT IN ('junk', 'trash')
+              AND (o.copy_source_id IS NULL OR o.copy_source_id = m.mailbox_source_id
+                   OR (o.copy_status = 'notNeeded' AND o.copy_folder_id IS NULL AND ?4))
+              AND (o.copy_remote_name IS NULL OR o.copy_remote_name = f.remote_name)
+              AND (o.copy_target_uid_validity IS NULL OR o.copy_target_uid_validity = m.uid_validity)
+              AND (f.id = o.copy_folder_id OR
+                   (o.copy_folder_id IS NULL AND o.copy_status = 'notNeeded' AND f.role = 'sent'))
+             WHERE o.id = ?1
+               AND (COALESCE(m.message_id_header, '') = '' OR m.message_id_header <> trim(o.message_id, '<>'))
+               AND ((o.copy_status = 'written' AND m.uid_validity = o.copy_uid_validity AND m.uid = o.copy_uid)
+                 OR (m.original_message_id = trim(o.message_id, '<>') AND m.sent_identity_policy = ?2
+                     AND lower(m.from_address) = lower(json_extract(o.envelope, '$.from'))
+                     AND NOT EXISTS (SELECT 1 FROM outbox direct WHERE direct.account_id = m.account_id
+                       AND trim(direct.message_id, '<>') = m.message_id_header)))",
+            params![id, policy, folder_id, server_saves_sent],
+        )?;
+        if carried_watch > 0 {
+            tx.execute(
+                "DELETE FROM message_reply_watches
+                 WHERE (account_id, mailbox_source_id, archive_key) IN (
+                     SELECT o.account_id, a.mailbox_source_id,
+                            CASE WHEN trim(o.message_id, '<>') <> '' THEN 'm:' || trim(o.message_id, '<>') ELSE 'o:' || o.id END
+                     FROM outbox o
+                     JOIN accounts a ON a.id = o.account_id
+                     WHERE o.id = ?1
+                 )",
+                [id],
+            )?;
+        }
         if let Some(hash) = tx
             .query_row(
                 "SELECT snapshot_hash FROM outbox
@@ -619,7 +672,10 @@ impl Storage {
         })
     }
 
-    pub(crate) fn insert_outbox(&mut self, new: &NewOutbox<'_>) -> Result<OutboxItem, AppError> {
+    pub(crate) fn insert_outbox(
+        &mut self,
+        new: &NewOutbox<'_>,
+    ) -> Result<(OutboxItem, bool), AppError> {
         let target = self.sent_copy_target(new.account_id, &new.envelope.from)?;
         let tx = self.db.transaction()?;
         if let Some(draft_id) = new.draft_id
@@ -757,9 +813,30 @@ impl Storage {
             // A re-queue supersedes this draft's earlier failed or canceled tries.
             release_snapshots(&tx, draft_id, &now)?;
         }
+        // Auto-close awakened snoozes on the replied-to message and overdue reply
+        // watches on earlier messages in the same thread.
+        let resolved_reminder = super::reply_watches::resolve_on_user_reply_in_tx(
+            &tx,
+            new.account_id,
+            new.message_id,
+            outbox_conversation_id.as_deref(),
+            outbox_in_reply_to.as_deref(),
+            outbox_references.as_deref(),
+        )?;
+        if let Some(watch_until) = new.watch_reply_until {
+            let watch_due = stamp(watch_until);
+            super::reply_watches::upsert_for_outbox_in_tx(
+                &tx,
+                new.account_id,
+                new.message_id,
+                new.id,
+                &now,
+                &watch_due,
+            )?;
+        }
         let item = item_in(&tx, new.id)?;
         tx.commit()?;
-        Ok(item)
+        Ok((item, resolved_reminder))
     }
 
     /// Called inside the transaction that assigned the local destination ID.
@@ -1185,6 +1262,12 @@ impl Storage {
                 ErrorCode::Conflict
             }));
         }
+        super::reply_watches::clear_orphaned_for_outbox(
+            &tx,
+            &item.account_id,
+            &item.message_id,
+            &item.id,
+        )?;
         tx.commit()?;
         let draft = unlocked(&item);
         Ok(Changed::plain(item, draft))
@@ -1227,6 +1310,12 @@ impl Storage {
                 tx.execute("DELETE FROM outbox WHERE id = ?1", [id])?;
             }
         }
+        super::reply_watches::clear_orphaned_for_outbox(
+            &tx,
+            &item.account_id,
+            &item.message_id,
+            &item.id,
+        )?;
         tx.commit()?;
         Ok(draft)
     }
@@ -1309,6 +1398,12 @@ impl Storage {
                 tx.execute("DELETE FROM outbox WHERE id = ?1", [id])?;
             }
         }
+        super::reply_watches::clear_orphaned_for_outbox(
+            &tx,
+            &item.account_id,
+            &item.message_id,
+            &item.id,
+        )?;
         tx.commit()?;
         Ok((draft, was_queued.then_some(item.account_id)))
     }
@@ -1471,6 +1566,13 @@ impl Storage {
                 super::bodies::retire_blob_hashes(&tx, [hash], "remove_local_sent_copy", &stamped)?;
             }
             super::search_index::remove_local(&tx, id)?;
+            let item = item_in(&tx, id)?;
+            super::reply_watches::clear_orphaned_for_outbox(
+                &tx,
+                &item.account_id,
+                &item.message_id,
+                &item.id,
+            )?;
         }
         if rows == 0 {
             let removed: Option<bool> = tx
@@ -1512,6 +1614,12 @@ impl Storage {
                 ErrorCode::Conflict
             }));
         }
+        super::reply_watches::clear_orphaned_for_outbox(
+            &tx,
+            &item.account_id,
+            &item.message_id,
+            &item.id,
+        )?;
         tx.commit()?;
         Ok(item)
     }

@@ -478,3 +478,220 @@ fn finishing_deletion_clears_orphaned_snooze() {
             .unwrap();
     assert_eq!(after, 0);
 }
+
+#[test]
+fn watch_reply_lifecycle_undo_filters_and_inbox_resurfacing() {
+    use crate::mail::{MailAddress, ReminderKind, ReminderViewFilter};
+    let mut f = setup();
+    let sent_folders = vec![
+        folder("INBOX", FolderRole::Inbox, 2),
+        folder("Sent", FolderRole::Sent, 0),
+    ];
+    let source_id = f.inbox.mailbox_source_id.clone();
+    f.service
+        .store_folders(&f.account_id, &source_id, &sent_folders)
+        .unwrap();
+    let sent_folder_id: String =
+        f.db.query_row(
+            "SELECT id FROM folders WHERE account_id = ?1 AND role = 'sent'",
+            [&f.account_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let sent_target = SyncTarget {
+        account_id: f.account_id.clone(),
+        mailbox_source_id: source_id,
+        folder_id: sent_folder_id.clone(),
+        uid_validity: 20,
+    };
+    f.service
+        .ensure_generation(&sent_target, "2026-09-18")
+        .unwrap()
+        .unwrap();
+    let mut sent_rec = record(10, true, "2026-10-21T09:00:00.000Z");
+    sent_rec.message_id_header = Some("watch-sent-10@example.test".into());
+    sent_rec.from_name = Some("Me".into());
+    sent_rec.from_address = "me@example.test".into();
+    sent_rec.to_addresses = vec![MailAddress {
+        name: Some("Bob".into()),
+        address: "bob@example.test".into(),
+    }];
+    sent_rec.subject = "Contract review".into();
+    f.service
+        .store_message_batch(&sent_target, &[sent_rec], 1)
+        .unwrap()
+        .unwrap();
+    let sent_id: String =
+        f.db.query_row(
+            "SELECT id FROM messages WHERE folder_id = ?1 AND uid = 10",
+            [&sent_folder_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+
+    // Non-sent inbox message from another sender cannot be watched for reply.
+    let inbox_m1 = id(&f, 1);
+    assert!(
+        f.service
+            .change_reply_watch(
+                std::slice::from_ref(&inbox_m1),
+                Some("2099-05-01T09:00:00.000Z"),
+                false,
+            )
+            .is_err()
+    );
+
+    // Watch sent message -> appears under Watching & All reminder filters.
+    let set_change = f
+        .service
+        .change_reply_watch(
+            std::slice::from_ref(&sent_id),
+            Some("2099-05-01T09:00:00.000Z"),
+            false,
+        )
+        .unwrap();
+    assert_eq!(set_change.entries.len(), 1);
+    let watching = f
+        .service
+        .list_emails(&EmailListQuery {
+            reminder_filter: Some(ReminderViewFilter::Watching),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(watching.items.len(), 1);
+    assert_eq!(watching.items[0].id, sent_id);
+    assert_eq!(
+        watching.items[0].watch_reply_until.as_deref(),
+        Some("2099-05-01T09:00:00.000Z")
+    );
+
+    // Undo clears it back; re-applying sets it again.
+    f.service.restore_reply_watch(&set_change.entries).unwrap();
+    assert!(
+        f.service
+            .list_emails(&EmailListQuery {
+                reminder_filter: Some(ReminderViewFilter::All),
+                ..Default::default()
+            })
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    f.service
+        .change_reply_watch(
+            std::slice::from_ref(&sent_id),
+            Some("2099-05-01T09:00:00.000Z"),
+            false,
+        )
+        .unwrap();
+
+    // Snooze an unread inbox message (m1) and a read inbox message (m2).
+    let inbox_m2 = id(&f, 2);
+    f.service
+        .change_snooze(
+            std::slice::from_ref(&inbox_m1),
+            Some("2099-05-01T08:00:00.000Z"),
+            false,
+        )
+        .unwrap();
+    f.service
+        .change_snooze(
+            std::slice::from_ref(&inbox_m2),
+            Some("2099-05-01T08:30:00.000Z"),
+            false,
+        )
+        .unwrap();
+
+    // Wake all 3 at once: catch-up fires once and stamps notified_at.
+    let (due_items, _, _) = f
+        .service
+        .wake_and_collect_due_reminders("2099-05-01T10:00:00.000Z")
+        .unwrap();
+    assert_eq!(due_items.len(), 3);
+    assert!(
+        due_items
+            .iter()
+            .any(|i| i.kind == ReminderKind::WatchReply && i.email_id == sent_id)
+    );
+    assert!(
+        due_items
+            .iter()
+            .any(|i| i.kind == ReminderKind::Snooze && i.email_id == inbox_m1)
+    );
+    assert!(
+        due_items
+            .iter()
+            .any(|i| i.kind == ReminderKind::Snooze && i.email_id == inbox_m2)
+    );
+
+    // Second wake call returns 0 new items because notified_at was stamped.
+    let (second_wake, _, _) = f
+        .service
+        .wake_and_collect_due_reminders("2099-05-01T10:05:00.000Z")
+        .unwrap();
+    assert!(second_wake.is_empty());
+
+    // Snapshot lists all 3 due items; badge extra count excludes unread m1 (no double-count)
+    // and includes read m2 + overdue watch sent_id = 2.
+    let snapshot = f.service.reminders_snapshot(None).unwrap();
+    assert_eq!(snapshot.due.len(), 3);
+    assert_eq!(snapshot.upcoming_count, 0);
+    let extra = f
+        .service
+        .badge_extra_due_reminder_count(&[], false)
+        .unwrap();
+    assert_eq!(extra, 2);
+    let extra_excluded = f
+        .service
+        .badge_extra_due_reminder_count(&[f.account_id.clone()], false)
+        .unwrap();
+    assert_eq!(extra_excluded, 0);
+
+    // Inbox with include_overdue_watches resurfaces the overdue sent watch.
+    let inbox_resurfaced = f
+        .service
+        .list_emails(&EmailListQuery {
+            folder_role: Some(FolderRole::Inbox),
+            include_overdue_watches: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        inbox_resurfaced
+            .items
+            .iter()
+            .any(|item| item.id == sent_id && item.watch_reply_pending == Some(true))
+    );
+
+    // Incoming non-self reply referencing the watched Message-ID (even with changed subject)
+    // automatically resolves the watch.
+    let mut reply_rec = record(4, false, "2026-10-24T11:00:00.000Z");
+    reply_rec.message_id_header = Some("bob-reply-4@example.test".into());
+    reply_rec.in_reply_to = Some("<watch-sent-10@example.test>".into());
+    reply_rec.subject = "Updated contract terms".into();
+    reply_rec.from_address = "bob@example.test".into();
+    f.service
+        .store_message_batch(&f.inbox, &[reply_rec], 1)
+        .unwrap()
+        .unwrap();
+    let after_reply = f.service.reminders_snapshot(None).unwrap();
+    assert!(!after_reply.due.iter().any(|item| item.email_id == sent_id));
+
+    // Re-snooze m1 by reminder id, and dismiss m2 by email id.
+    let m1_rem = after_reply
+        .due
+        .iter()
+        .find(|item| item.email_id == inbox_m1)
+        .unwrap()
+        .id
+        .clone();
+    f.service
+        .snooze_reminder_by_id(&m1_rem, "2099-06-01T09:00:00.000Z")
+        .unwrap();
+    f.service
+        .dismiss_reminders(&[], std::slice::from_ref(&inbox_m2))
+        .unwrap();
+    let final_snap = f.service.reminders_snapshot(None).unwrap();
+    assert!(final_snap.due.is_empty());
+    assert_eq!(final_snap.upcoming_count, 1);
+}

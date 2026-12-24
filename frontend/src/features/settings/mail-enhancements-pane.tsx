@@ -40,6 +40,21 @@ export function MailEnhancementsPane({ client }: { client: MailxClient }) {
       ))}
       <SettingsSaveError update={update} fields={['swipeLeft', 'swipeRight']} />
     </SettingsGroup>
+    <SettingsGroup title={t('followUpSection')}>
+      <SettingsRow
+        label={t('resurfaceOverdueWatchInInbox')}
+        description={t('resurfaceOverdueWatchInInboxHint')}
+        htmlFor="mail.resurfaceOverdueWatchInInbox"
+      >
+        <Switch
+          id="mail.resurfaceOverdueWatchInInbox"
+          checked={settings.data?.settings.mail.resurfaceOverdueWatchInInbox !== false}
+          disabled={!settings.data}
+          onCheckedChange={(resurfaceOverdueWatchInInbox) => update.mutate({ resurfaceOverdueWatchInInbox })}
+        />
+      </SettingsRow>
+      <SettingsSaveError update={update} fields={['resurfaceOverdueWatchInInbox']} />
+    </SettingsGroup>
     <SettingsGroup title={t('actionItemsDetection')}>
       <SettingsRow label={t('detectActionItems')} description={t('detectActionItemsHint')} htmlFor="mail.detectActionItems">
         <Switch id="mail.detectActionItems" checked={settings.data?.settings.mail.detectActionItems ?? true}

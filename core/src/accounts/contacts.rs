@@ -379,6 +379,7 @@ impl AccountService {
         }))
     }
 
+    #[allow(dead_code)]
     pub(crate) fn sender_rules_for_addresses(
         &self,
         addresses: &[String],

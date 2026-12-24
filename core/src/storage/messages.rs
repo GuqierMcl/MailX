@@ -12,8 +12,9 @@ use crate::{
         ArchiveScope, AttachmentSummary, BlockedScope, BodyFailureCode, BodyRetention, BodyState,
         CategoryGroup, ConversationPage, Coverage, EmailBody, EmailDetail, EmailListQuery,
         EmailPage, EmailRecipients, EmailSelection, EmailSummary, FolderOrigin, FolderRole,
-        LOCAL_SENT_PREFIX, MailAddress, MailCategory, OfflineState, PreviewState, SelectedEmail,
-        SenderGroup, SnoozeScope, SyncLinkState, ThreadGroup, ThreadParticipant,
+        LOCAL_SENT_PREFIX, MailAddress, MailCategory, OfflineState, PreviewState,
+        ReminderViewFilter, SelectedEmail, SenderGroup, SnoozeScope, SyncLinkState, ThreadGroup,
+        ThreadParticipant,
     },
     sync::headers::MessageRecord,
 };
@@ -1161,6 +1162,9 @@ impl Storage {
             has_deletions,
             &own_addresses,
         )?;
+        if let Some(reminder_filter) = query.reminder_filter {
+            return self.list_reminder_emails(validated, reminder_filter, terms);
+        }
         if scoped_folders.is_empty() {
             return Ok(EmailPage {
                 items: Vec::new(),
@@ -1190,6 +1194,21 @@ impl Storage {
         let has_awakened = !matches!(query.archive, Some(ArchiveScope::Only))
             && scoped_folders.iter().any(|folder| folder.role == "inbox")
             && self.has_awakened_snoozes()?;
+        let has_overdue_watches = query.include_overdue_watches == Some(true)
+            && !matches!(query.archive, Some(ArchiveScope::Only))
+            && scoped_folders.iter().any(|folder| folder.role == "inbox")
+            && query.unread != Some(true)
+            && query.starred != Some(true)
+            && query.priority != Some(true)
+            && query.has_attachment.is_none()
+            && query.from_address.is_none()
+            && query.correspondent_addresses.is_empty()
+            && query.received_after.is_none()
+            && query.received_before.is_none()
+            && terms.is_none()
+            && query.category.is_none_or(|c| c == MailCategory::Personal)
+            && !matches!(blocked_scope, BlockedScope::Only)
+            && self.has_overdue_reply_watches()?;
         let page_limit = i64::from(validated.limit) + 1;
         let include_local = scoped_folders.iter().any(|folder| folder.role == "sent")
             && query.unread != Some(true)
@@ -1390,6 +1409,103 @@ impl Storage {
             }
         }
 
+        if has_overdue_watches {
+            let mut watch_clauses: Vec<String> = Vec::new();
+            let mut watch_values: Vec<Value> = Vec::new();
+            if let Some(account_ids) = &query.account_ids {
+                watch_clauses.push("m.account_id IN (SELECT value FROM json_each(?))".into());
+                watch_values.push(encode(account_ids)?.into());
+            }
+            if let Some(tag_id) = &query.tag_id {
+                watch_clauses.push(
+                    "EXISTS (SELECT 1 FROM message_tags mt WHERE mt.account_id = m.account_id AND mt.mailbox_source_id = m.mailbox_source_id AND mt.tag_id = ? AND mt.archive_key = CASE WHEN COALESCE(m.message_id_header, '') <> '' THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END)".into(),
+                );
+                watch_values.push(tag_id.clone().into());
+            }
+            if conv_sibling.is_some() {
+                watch_clauses.push(
+                    "(m.conversation_id IS NULL OR NOT EXISTS (
+                        SELECT 1 FROM messages im
+                        JOIN folders inf ON inf.id = COALESCE((SELECT mv.target_folder_id FROM message_moves mv WHERE mv.message_id = im.id), im.folder_id)
+                             AND inf.account_id = im.account_id AND inf.mailbox_source_id = im.mailbox_source_id
+                        WHERE im.account_id = m.account_id AND im.mailbox_source_id = m.mailbox_source_id
+                          AND im.conversation_id = m.conversation_id
+                          AND im.remote_state = 'present' AND inf.selectable = 1 AND inf.role = 'inbox'
+                          AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = im.id)
+                          AND NOT EXISTS (SELECT 1 FROM message_archives ar WHERE ar.account_id = im.account_id AND ar.mailbox_source_id = im.mailbox_source_id AND ar.archive_key = CASE WHEN COALESCE(im.message_id_header, '') <> '' THEN 'm:' || im.message_id_header ELSE 'i:' || im.id END)
+                          AND NOT EXISTS (SELECT 1 FROM message_snoozes sn WHERE sn.account_id = im.account_id AND sn.mailbox_source_id = im.mailbox_source_id AND sn.archive_key = CASE WHEN COALESCE(im.message_id_header, '') <> '' THEN 'm:' || im.message_id_header ELSE 'i:' || im.id END AND sn.snoozed_until IS NOT NULL)
+                    ))"
+                    .into(),
+                );
+            }
+            if let Some(cursor) = &validated.cursor {
+                watch_clauses.push(format!("({OVERDUE_WATCH_SORT_AT}, m.id) < (?, ?)"));
+                watch_values.extend([cursor.r.clone().into(), cursor.i.clone().into()]);
+            }
+            let extra_sql = if watch_clauses.is_empty() {
+                String::new()
+            } else {
+                format!(" AND {}", watch_clauses.join(" AND "))
+            };
+            for source in [
+                OVERDUE_WATCH_MESSAGES_BY_HEADER,
+                OVERDUE_WATCH_MESSAGES_BY_ID,
+            ] {
+                arms.push(format!(
+                    "SELECT {SUMMARY_COLUMNS}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, {OVERDUE_WATCH_SORT_AT} {source}{not_moving}{extra_sql} ORDER BY {OVERDUE_WATCH_SORT_AT} DESC, m.id DESC LIMIT ?"
+                ));
+                values.extend(watch_values.iter().cloned());
+                values.push(page_limit.into());
+            }
+
+            let mut local_watch_clauses: Vec<String> = Vec::new();
+            let mut local_watch_values: Vec<Value> = Vec::new();
+            if let Some(account_ids) = &query.account_ids {
+                local_watch_clauses.push("o.account_id IN (SELECT value FROM json_each(?))".into());
+                local_watch_values.push(encode(account_ids)?.into());
+            }
+            if let Some(tag_id) = &query.tag_id {
+                local_watch_clauses.push(
+                    "EXISTS (SELECT 1 FROM message_tags mt WHERE mt.account_id = o.account_id AND mt.mailbox_source_id = a.mailbox_source_id AND mt.tag_id = ? AND mt.archive_key = CASE WHEN trim(o.message_id, '<>') <> '' THEN 'm:' || trim(o.message_id, '<>') ELSE 'o:' || o.id END)".into(),
+                );
+                local_watch_values.push(tag_id.clone().into());
+            }
+            if conv_sibling.is_some() {
+                local_watch_clauses.push(
+                    "(o.conversation_id IS NULL OR NOT EXISTS (
+                        SELECT 1 FROM messages im
+                        JOIN folders inf ON inf.id = COALESCE((SELECT mv.target_folder_id FROM message_moves mv WHERE mv.message_id = im.id), im.folder_id)
+                             AND inf.account_id = im.account_id AND inf.mailbox_source_id = im.mailbox_source_id
+                        WHERE im.account_id = o.account_id AND im.mailbox_source_id = a.mailbox_source_id
+                          AND im.conversation_id = o.conversation_id
+                          AND im.remote_state = 'present' AND inf.selectable = 1 AND inf.role = 'inbox'
+                          AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = im.id)
+                          AND NOT EXISTS (SELECT 1 FROM message_archives ar WHERE ar.account_id = im.account_id AND ar.mailbox_source_id = im.mailbox_source_id AND ar.archive_key = CASE WHEN COALESCE(im.message_id_header, '') <> '' THEN 'm:' || im.message_id_header ELSE 'i:' || im.id END)
+                          AND NOT EXISTS (SELECT 1 FROM message_snoozes sn WHERE sn.account_id = im.account_id AND sn.mailbox_source_id = im.mailbox_source_id AND sn.archive_key = CASE WHEN COALESCE(im.message_id_header, '') <> '' THEN 'm:' || im.message_id_header ELSE 'i:' || im.id END AND sn.snoozed_until IS NOT NULL)
+                    ))"
+                    .into(),
+                );
+            }
+            if let Some(cursor) = &validated.cursor {
+                local_watch_clauses.push(format!(
+                    "({OVERDUE_WATCH_LOCAL_SORT_AT}, 'local-sent:' || o.id) < (?, ?)"
+                ));
+                local_watch_values.extend([cursor.r.clone().into(), cursor.i.clone().into()]);
+            }
+            let local_extra_sql = if local_watch_clauses.is_empty() {
+                String::new()
+            } else {
+                format!(" AND {}", local_watch_clauses.join(" AND "))
+            };
+            for source in [OVERDUE_WATCH_LOCAL_BY_HEADER, OVERDUE_WATCH_LOCAL_BY_ID] {
+                arms.push(format!(
+                    "SELECT {LOCAL_SUMMARY_COLUMNS}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, {OVERDUE_WATCH_LOCAL_SORT_AT} {source}{local_extra_sql} ORDER BY {OVERDUE_WATCH_LOCAL_SORT_AT} DESC, 'local-sent:' || o.id DESC LIMIT ?"
+                ));
+                values.extend(local_watch_values.iter().cloned());
+                values.push(page_limit.into());
+            }
+        }
+
         if include_local {
             let scope = ScopeFilter::new(query)?;
             let mut clauses = scope.clauses;
@@ -1526,6 +1642,7 @@ impl Storage {
             None
         };
         self.attach_snoozes(&mut items)?;
+        self.attach_reply_watches(&mut items)?;
         self.attach_tags(&mut items)?;
         if let Some(sibling) = &conv_sibling {
             self.attach_thread_groups(sibling, &mut items)?;
@@ -1663,6 +1780,7 @@ impl Storage {
             None
         };
         self.attach_snoozes(&mut items)?;
+        self.attach_reply_watches(&mut items)?;
         self.attach_tags(&mut items)?;
         if let Some(terms) = &terms {
             let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
@@ -1702,6 +1820,275 @@ impl Storage {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn attach_reply_watches(&self, items: &mut [EmailSummary]) -> Result<(), AppError> {
+        if items.is_empty() || !self.has_any_reply_watches()? {
+            return Ok(());
+        }
+        let mut normal_ids = Vec::new();
+        let mut local_outbox_ids = Vec::new();
+        for item in items.iter() {
+            if item.sender_group.is_some() || item.category_group.is_some() {
+                continue;
+            }
+            if let Some(outbox_id) = item.id.strip_prefix(LOCAL_SENT_PREFIX) {
+                local_outbox_ids.push(outbox_id.to_owned());
+            } else {
+                normal_ids.push(item.id.clone());
+            }
+        }
+        let mut map = self.lookup_reply_watches_for_ids(&normal_ids, &local_outbox_ids)?;
+        if map.is_empty() {
+            return Ok(());
+        }
+        for item in items {
+            if let Some(info) = map.remove(&item.id) {
+                item.watch_reply_until = info.due_at;
+                item.watch_reply_overdue_at = info.overdue_at;
+                item.watch_reply_pending = (item.watch_reply_until.is_none()
+                    && item.watch_reply_overdue_at.is_some()
+                    && !info.reminder_dismissed)
+                    .then_some(true);
+            }
+        }
+        Ok(())
+    }
+
+    /// Unified "Reminders & Follow-ups" list driven directly from the indexed
+    /// `message_snoozes` and `message_reply_watches` tables.
+    fn list_reminder_emails(
+        &self,
+        validated: &ValidatedEmailQuery,
+        filter: ReminderViewFilter,
+        terms: Option<super::search_index::SearchTerms>,
+    ) -> Result<EmailPage, AppError> {
+        let query = &validated.query;
+        let scoped_folders = self.scoped_folders(query)?;
+        let rows = self.collect_reminder_rows(query, filter)?;
+        let total_after_cursor: Vec<(bool, String, EmailSummary)> =
+            if let Some(cursor) = &validated.cursor {
+                let (cursor_due, cursor_ts) = match cursor.r.split_once(':') {
+                    Some(("0", ts)) => (true, ts),
+                    Some(("1", ts)) => (false, ts),
+                    _ => (true, cursor.r.as_str()),
+                };
+                rows.into_iter()
+                    .filter(|(is_due, ts, item)| {
+                        cmp_reminder_key(
+                            (*is_due, ts.as_str(), item.id.as_str()),
+                            (cursor_due, cursor_ts, cursor.i.as_str()),
+                        ) == std::cmp::Ordering::Greater
+                    })
+                    .collect()
+            } else {
+                rows
+            };
+
+        let limit = validated.limit as usize;
+        let has_more = total_after_cursor.len() > limit;
+        let mut sliced: Vec<(bool, String, EmailSummary)> =
+            total_after_cursor.into_iter().take(limit).collect();
+        let next_cursor = if has_more {
+            sliced
+                .last()
+                .map(|(is_due, ts, item)| {
+                    encode(&PageCursor {
+                        r: format!("{}:{ts}", if *is_due { "0" } else { "1" }),
+                        i: item.id.clone(),
+                    })
+                    .map(|json| URL_SAFE_NO_PAD.encode(json))
+                })
+                .transpose()?
+        } else {
+            None
+        };
+        let mut items: Vec<EmailSummary> = sliced.drain(..).map(|(_, _, item)| item).collect();
+        self.attach_snoozes(&mut items)?;
+        self.attach_reply_watches(&mut items)?;
+        self.attach_tags(&mut items)?;
+        if let Some(terms) = &terms {
+            let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
+            let mut snippets = self.search_snippets(terms, &ids)?;
+            for item in &mut items {
+                item.match_snippet = snippets.remove(&item.id);
+            }
+        }
+        Ok(EmailPage {
+            items,
+            next_cursor,
+            coverage: self.email_coverage(query, &scoped_folders)?,
+        })
+    }
+
+    fn collect_reminder_rows(
+        &self,
+        query: &EmailListQuery,
+        filter: ReminderViewFilter,
+    ) -> Result<Vec<(bool, String, EmailSummary)>, AppError> {
+        if !self.has_any_snoozes()? && !self.has_any_reply_watches()? {
+            return Ok(Vec::new());
+        }
+        let has_moves = self.has_pending_moves()?;
+        let not_moving = if has_moves {
+            format!(" AND {NOT_MOVING}")
+        } else {
+            String::new()
+        };
+        let account_filter = query.account_ids.as_ref().map(encode).transpose()?;
+        let blocked = blocked_sql!();
+        let archived = archived_sql!();
+        let mut collected: Vec<(bool, String, EmailSummary)> = Vec::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+        let include_due_snooze =
+            matches!(filter, ReminderViewFilter::All | ReminderViewFilter::Due);
+        let include_upcoming_snooze = matches!(
+            filter,
+            ReminderViewFilter::All | ReminderViewFilter::Snoozed
+        );
+        let include_due_watch = matches!(filter, ReminderViewFilter::All | ReminderViewFilter::Due);
+        let include_upcoming_watch = matches!(
+            filter,
+            ReminderViewFilter::All | ReminderViewFilter::Watching
+        );
+
+        let mut push_query = |sql: &str, is_due: bool| -> Result<(), AppError> {
+            let mut stmt = self.db.prepare(sql)?;
+            let params_vec: Vec<Value> = match &account_filter {
+                Some(json) => vec![json.clone().into()],
+                None => Vec::new(),
+            };
+            let mapped = stmt
+                .query_map(params_from_iter(params_vec), |row| {
+                    Ok((
+                        summary_with_anomaly(row)?,
+                        row.get::<_, String>(SUMMARY_LEN)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for (checked, ts) in mapped {
+                let (item, anomaly) = checked?;
+                if anomaly {
+                    self.emit_local_body_unavailable(&item.id);
+                }
+                if query.unread == Some(true) && item.is_read {
+                    continue;
+                }
+                if query.starred == Some(true) && !item.is_starred {
+                    continue;
+                }
+                if query.priority == Some(true) && !item.is_priority {
+                    continue;
+                }
+                if seen.insert(item.id.clone()) {
+                    collected.push((is_due, ts, item));
+                }
+            }
+            Ok(())
+        };
+
+        let msg_acct = if account_filter.is_some() {
+            " AND m.account_id IN (SELECT value FROM json_each(?1))"
+        } else {
+            ""
+        };
+        let local_acct = if account_filter.is_some() {
+            " AND o.account_id IN (SELECT value FROM json_each(?1))"
+        } else {
+            ""
+        };
+
+        if include_due_snooze && self.has_awakened_snoozes()? {
+            for source in [AWAKENED_MESSAGES_BY_HEADER, AWAKENED_MESSAGES_BY_ID] {
+                let sql = format!(
+                    "SELECT {SUMMARY_COLUMNS}, s.awakened_at {source}{not_moving} AND s.reminder_dismissed = 0 AND NOT {archived} AND NOT {blocked}{msg_acct}"
+                );
+                push_query(&sql, true)?;
+            }
+        }
+        if include_due_watch && self.has_overdue_reply_watches()? {
+            for source in [
+                ALL_OVERDUE_WATCH_MESSAGES_BY_HEADER,
+                ALL_OVERDUE_WATCH_MESSAGES_BY_ID,
+            ] {
+                let sql = format!(
+                    "SELECT {SUMMARY_COLUMNS}, w.overdue_at {source}{not_moving}{msg_acct}"
+                );
+                push_query(&sql, true)?;
+            }
+            for source in [OVERDUE_WATCH_LOCAL_BY_HEADER, OVERDUE_WATCH_LOCAL_BY_ID] {
+                let sql =
+                    format!("SELECT {LOCAL_SUMMARY_COLUMNS}, w.overdue_at {source}{local_acct}");
+                push_query(&sql, true)?;
+            }
+        }
+        if include_upcoming_snooze && self.has_any_snoozes()? {
+            for source in [SNOOZED_MESSAGES_BY_HEADER, SNOOZED_MESSAGES_BY_ID] {
+                let sql = format!(
+                    "SELECT {SUMMARY_COLUMNS}, s.snoozed_until {source}{not_moving} AND NOT {archived} AND NOT {blocked}{msg_acct}"
+                );
+                push_query(&sql, false)?;
+            }
+        }
+        if include_upcoming_watch && self.has_any_reply_watches()? {
+            for source in [ACTIVE_WATCH_MESSAGES_BY_HEADER, ACTIVE_WATCH_MESSAGES_BY_ID] {
+                let sql =
+                    format!("SELECT {SUMMARY_COLUMNS}, w.due_at {source}{not_moving}{msg_acct}");
+                push_query(&sql, false)?;
+            }
+            for source in [ACTIVE_WATCH_LOCAL_BY_HEADER, ACTIVE_WATCH_LOCAL_BY_ID] {
+                let sql = format!("SELECT {LOCAL_SUMMARY_COLUMNS}, w.due_at {source}{local_acct}");
+                push_query(&sql, false)?;
+            }
+        }
+
+        if let Some(tag_id) = &query.tag_id {
+            let mut summaries: Vec<EmailSummary> =
+                collected.iter().map(|(_, _, item)| item.clone()).collect();
+            self.attach_tags(&mut summaries)?;
+            let mut keep = std::collections::HashSet::new();
+            for item in summaries {
+                if item.tag_ids.iter().any(|t| t == tag_id) {
+                    keep.insert(item.id);
+                }
+            }
+            collected.retain(|(_, _, item)| keep.contains(&item.id));
+        }
+        if let Some(raw_text) = query.text.as_deref() {
+            let search_terms: Vec<String> = raw_text
+                .split_whitespace()
+                .map(|part| part.to_lowercase())
+                .filter(|part| !part.is_empty())
+                .collect();
+            if !search_terms.is_empty() {
+                collected.retain(|(_, _, item)| {
+                    let haystack = format!(
+                        "{} {} {} {} {}",
+                        item.subject,
+                        item.from.name.as_deref().unwrap_or(""),
+                        item.from.address,
+                        item.preview,
+                        item.to
+                            .addresses
+                            .iter()
+                            .map(|a| format!("{} {}", a.name.as_deref().unwrap_or(""), a.address))
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    )
+                    .to_lowercase();
+                    search_terms.iter().all(|term| haystack.contains(term))
+                });
+            }
+        }
+
+        collected.sort_by(|a, b| {
+            cmp_reminder_key(
+                (a.0, a.1.as_str(), a.2.id.as_str()),
+                (b.0, b.1.as_str(), b.2.id.as_str()),
+            )
+        });
+        Ok(collected)
     }
 
     fn attach_thread_groups(
@@ -2029,6 +2416,50 @@ impl Storage {
             item.is_read = unread == 0;
             item.is_starred = any_starred;
             item.has_attachment = item.has_attachment || thread_has_attachment;
+            // Surface active/due reminder cues from any message in this thread so
+            // collapsed conversation rows never hide snooze or watch-for-reply badges.
+            if (self.has_any_snoozes()? || self.has_any_reply_watches()?) && !collapsed.is_empty() {
+                let mut normal_ids = Vec::new();
+                let mut local_ids = Vec::new();
+                for row in &collapsed {
+                    if let Some(outbox_id) = row.id.strip_prefix(LOCAL_SENT_PREFIX) {
+                        local_ids.push(outbox_id.to_owned());
+                    } else {
+                        normal_ids.push(row.id.clone());
+                    }
+                }
+                if item.snooze_pending != Some(true) && !normal_ids.is_empty() {
+                    let snooze_map = self.lookup_snoozes_for_ids(&normal_ids)?;
+                    for info in snooze_map.values() {
+                        if info.snoozed_until.is_none()
+                            && info.awakened_at.is_some()
+                            && !info.reminder_dismissed
+                        {
+                            item.snooze_pending = Some(true);
+                            if item.snooze_awakened_at.is_none() {
+                                item.snooze_awakened_at = info.awakened_at.clone();
+                            }
+                            break;
+                        }
+                    }
+                }
+                if item.watch_reply_pending != Some(true) {
+                    let watch_map = self.lookup_reply_watches_for_ids(&normal_ids, &local_ids)?;
+                    for info in watch_map.values() {
+                        if info.due_at.is_none()
+                            && info.overdue_at.is_some()
+                            && !info.reminder_dismissed
+                        {
+                            item.watch_reply_pending = Some(true);
+                            if item.watch_reply_overdue_at.is_none() {
+                                item.watch_reply_overdue_at = info.overdue_at.clone();
+                            }
+                        } else if item.watch_reply_until.is_none() && info.due_at.is_some() {
+                            item.watch_reply_until = info.due_at.clone();
+                        }
+                    }
+                }
+            }
             // Turn-based response state for collapsed conversation rows: reflect whether
             // the latest external incoming turn has already been replied to / forwarded,
             // consistently across Inbox, Tags, Archive, and cross-folder views.
@@ -2090,6 +2521,37 @@ impl Storage {
             has_deletions,
             &own_addresses,
         )?;
+        if let Some(reminder_filter) = query.reminder_filter {
+            let rows = self.collect_reminder_rows(query, reminder_filter)?;
+            let truncated = rows.len() > limit as usize;
+            let mut page_items: Vec<EmailSummary> = rows
+                .into_iter()
+                .take(limit as usize)
+                .map(|(_, _, item)| item)
+                .collect();
+            self.attach_snoozes(&mut page_items)?;
+            self.attach_reply_watches(&mut page_items)?;
+            let mut items: Vec<SelectedEmail> = page_items
+                .into_iter()
+                .map(|item| SelectedEmail {
+                    id: item.id,
+                    account_id: item.account_id,
+                    folder_id: item.folder_id,
+                    is_read: item.is_read,
+                    is_starred: item.is_starred,
+                    archived: item.archived,
+                    local_only: item.local_only,
+                    snoozed: item.snoozed_until.is_some().then_some(true),
+                    watching_reply: (item.watch_reply_until.is_some()
+                        || item.watch_reply_pending == Some(true))
+                    .then_some(true),
+                    tag_ids: item.tag_ids,
+                    sender_address: Some(item.from.address),
+                })
+                .collect();
+            self.attach_selected_tags(&mut items)?;
+            return Ok(EmailSelection { items, truncated });
+        }
         if scoped_folders.is_empty() {
             return Ok(EmailSelection {
                 items: Vec::new(),
@@ -2428,6 +2890,7 @@ impl Storage {
         }
         let Some(conversation_id) = conversation_id else {
             self.attach_snoozes(std::slice::from_mut(&mut own))?;
+            self.attach_reply_watches(std::slice::from_mut(&mut own))?;
             self.attach_tags(std::slice::from_mut(&mut own))?;
             return Ok(ConversationPage {
                 messages: vec![own],
@@ -2700,6 +3163,7 @@ impl Storage {
             self.emit_local_body_unavailable(&item.id);
         }
         self.attach_snoozes(std::slice::from_mut(&mut item))?;
+        self.attach_reply_watches(std::slice::from_mut(&mut item))?;
         self.attach_tags(std::slice::from_mut(&mut item))?;
         Ok(item)
     }
@@ -2750,6 +3214,7 @@ impl Storage {
             self.emit_local_body_unavailable(&summary.id);
         }
         self.attach_snoozes(std::slice::from_mut(&mut summary))?;
+        self.attach_reply_watches(std::slice::from_mut(&mut summary))?;
         self.attach_tags(std::slice::from_mut(&mut summary))?;
         let retention = BodyRetention::from_db_str(&retention_raw)
             .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
@@ -2908,6 +3373,7 @@ impl Storage {
             )
             .optional()?
             .ok_or_else(not_found)??;
+        self.attach_reply_watches(std::slice::from_mut(&mut summary))?;
         self.attach_tags(std::slice::from_mut(&mut summary))?;
         let identity = super::bodies::read_identity(&self.db, &id)?.ok_or_else(not_found)?;
         let (_, rendered) = self.local_rendered(&identity)?;
@@ -2976,6 +3442,140 @@ impl Storage {
 
 pub(super) const AWAKENED_SORT_AT: &str =
     "CASE WHEN s.awakened_at > m.received_at THEN s.awakened_at ELSE m.received_at END";
+
+pub(super) const OVERDUE_WATCH_SORT_AT: &str =
+    "CASE WHEN w.overdue_at > m.received_at THEN w.overdue_at ELSE m.received_at END";
+
+pub(super) const OVERDUE_WATCH_LOCAL_SORT_AT: &str =
+    "CASE WHEN w.overdue_at > o.accepted_at THEN w.overdue_at ELSE o.accepted_at END";
+
+pub(super) const OVERDUE_WATCH_MESSAGES_BY_HEADER: &str = "FROM message_reply_watches w
+ CROSS JOIN messages m ON m.account_id = w.account_id AND m.message_id_header = substr(w.archive_key, 3)
+ JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+ JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+ WHERE w.due_at IS NULL AND w.overdue_at IS NOT NULL AND w.reminder_dismissed = 0
+   AND w.archive_key GLOB 'm:*' AND w.archive_key <> 'm:'
+   AND m.mailbox_source_id = w.mailbox_source_id
+   AND m.remote_state = 'present' AND f.selectable = 1
+   AND f.role NOT IN ('inbox', 'drafts', 'trash', 'junk')
+   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
+
+pub(super) const OVERDUE_WATCH_MESSAGES_BY_ID: &str = "FROM message_reply_watches w
+ CROSS JOIN messages m ON m.id = substr(w.archive_key, 3)
+ JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+ JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+ WHERE w.due_at IS NULL AND w.overdue_at IS NOT NULL AND w.reminder_dismissed = 0
+   AND w.archive_key GLOB 'i:*'
+   AND COALESCE(m.message_id_header, '') = ''
+   AND m.account_id = w.account_id AND m.mailbox_source_id = w.mailbox_source_id
+   AND m.remote_state = 'present' AND f.selectable = 1
+   AND f.role NOT IN ('inbox', 'drafts', 'trash', 'junk')
+   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
+
+pub(super) const ALL_OVERDUE_WATCH_MESSAGES_BY_HEADER: &str = "FROM message_reply_watches w
+ CROSS JOIN messages m ON m.account_id = w.account_id AND m.message_id_header = substr(w.archive_key, 3)
+ JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+ JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+ WHERE w.due_at IS NULL AND w.overdue_at IS NOT NULL AND w.reminder_dismissed = 0
+   AND w.archive_key GLOB 'm:*' AND w.archive_key <> 'm:'
+   AND m.mailbox_source_id = w.mailbox_source_id
+   AND m.remote_state = 'present' AND f.selectable = 1
+   AND f.role NOT IN ('drafts', 'trash', 'junk')
+   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
+
+pub(super) const ALL_OVERDUE_WATCH_MESSAGES_BY_ID: &str = "FROM message_reply_watches w
+ CROSS JOIN messages m ON m.id = substr(w.archive_key, 3)
+ JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+ JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+ WHERE w.due_at IS NULL AND w.overdue_at IS NOT NULL AND w.reminder_dismissed = 0
+   AND w.archive_key GLOB 'i:*'
+   AND COALESCE(m.message_id_header, '') = ''
+   AND m.account_id = w.account_id AND m.mailbox_source_id = w.mailbox_source_id
+   AND m.remote_state = 'present' AND f.selectable = 1
+   AND f.role NOT IN ('drafts', 'trash', 'junk')
+   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
+
+pub(super) const ACTIVE_WATCH_MESSAGES_BY_HEADER: &str = "FROM message_reply_watches w
+ CROSS JOIN messages m ON m.account_id = w.account_id AND m.message_id_header = substr(w.archive_key, 3)
+ JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+ JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+ WHERE w.due_at IS NOT NULL
+   AND w.archive_key GLOB 'm:*' AND w.archive_key <> 'm:'
+   AND m.mailbox_source_id = w.mailbox_source_id
+   AND m.remote_state = 'present' AND f.selectable = 1
+   AND f.role NOT IN ('drafts', 'trash', 'junk')
+   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
+
+pub(super) const ACTIVE_WATCH_MESSAGES_BY_ID: &str = "FROM message_reply_watches w
+ CROSS JOIN messages m ON m.id = substr(w.archive_key, 3)
+ JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+ JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+ WHERE w.due_at IS NOT NULL
+   AND w.archive_key GLOB 'i:*'
+   AND COALESCE(m.message_id_header, '') = ''
+   AND m.account_id = w.account_id AND m.mailbox_source_id = w.mailbox_source_id
+   AND m.remote_state = 'present' AND f.selectable = 1
+   AND f.role NOT IN ('drafts', 'trash', 'junk')
+   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
+
+pub(super) const OVERDUE_WATCH_LOCAL_BY_HEADER: &str = "FROM message_reply_watches w
+ JOIN accounts a ON a.id = w.account_id AND a.mailbox_source_id = w.mailbox_source_id
+ JOIN outbox o ON o.account_id = w.account_id AND trim(o.message_id, '<>') = substr(w.archive_key, 3)
+ JOIN folders f ON f.account_id = o.account_id AND f.mailbox_source_id = a.mailbox_source_id
+      AND f.role = 'sent' AND f.selectable = 1
+      AND f.id = (SELECT MIN(f2.id) FROM folders f2 WHERE f2.account_id = o.account_id AND f2.mailbox_source_id = a.mailbox_source_id AND f2.role = 'sent' AND f2.selectable = 1)
+ WHERE w.due_at IS NULL AND w.overdue_at IS NOT NULL AND w.reminder_dismissed = 0
+   AND w.archive_key GLOB 'm:*' AND w.archive_key <> 'm:'
+   AND o.state = 'accepted' AND o.server_copy_message_id IS NULL
+   AND o.deleted_locally_at IS NULL AND o.snapshot_released_at IS NULL
+   AND o.snapshot_hash IS NOT NULL";
+
+pub(super) const OVERDUE_WATCH_LOCAL_BY_ID: &str = "FROM message_reply_watches w
+ JOIN accounts a ON a.id = w.account_id AND a.mailbox_source_id = w.mailbox_source_id
+ JOIN outbox o ON o.id = substr(w.archive_key, 3) AND o.account_id = w.account_id
+ JOIN folders f ON f.account_id = o.account_id AND f.mailbox_source_id = a.mailbox_source_id
+      AND f.role = 'sent' AND f.selectable = 1
+      AND f.id = (SELECT MIN(f2.id) FROM folders f2 WHERE f2.account_id = o.account_id AND f2.mailbox_source_id = a.mailbox_source_id AND f2.role = 'sent' AND f2.selectable = 1)
+ WHERE w.due_at IS NULL AND w.overdue_at IS NOT NULL AND w.reminder_dismissed = 0
+   AND w.archive_key GLOB 'o:*'
+   AND o.state = 'accepted' AND o.server_copy_message_id IS NULL
+   AND o.deleted_locally_at IS NULL AND o.snapshot_released_at IS NULL
+   AND o.snapshot_hash IS NOT NULL";
+
+pub(super) const ACTIVE_WATCH_LOCAL_BY_HEADER: &str = "FROM message_reply_watches w
+ JOIN accounts a ON a.id = w.account_id AND a.mailbox_source_id = w.mailbox_source_id
+ JOIN outbox o ON o.account_id = w.account_id AND trim(o.message_id, '<>') = substr(w.archive_key, 3)
+ JOIN folders f ON f.account_id = o.account_id AND f.mailbox_source_id = a.mailbox_source_id
+      AND f.role = 'sent' AND f.selectable = 1
+      AND f.id = (SELECT MIN(f2.id) FROM folders f2 WHERE f2.account_id = o.account_id AND f2.mailbox_source_id = a.mailbox_source_id AND f2.role = 'sent' AND f2.selectable = 1)
+ WHERE w.due_at IS NOT NULL
+   AND w.archive_key GLOB 'm:*' AND w.archive_key <> 'm:'
+   AND o.state = 'accepted' AND o.server_copy_message_id IS NULL
+   AND o.deleted_locally_at IS NULL AND o.snapshot_released_at IS NULL
+   AND o.snapshot_hash IS NOT NULL";
+
+pub(super) const ACTIVE_WATCH_LOCAL_BY_ID: &str = "FROM message_reply_watches w
+ JOIN accounts a ON a.id = w.account_id AND a.mailbox_source_id = w.mailbox_source_id
+ JOIN outbox o ON o.id = substr(w.archive_key, 3) AND o.account_id = w.account_id
+ JOIN folders f ON f.account_id = o.account_id AND f.mailbox_source_id = a.mailbox_source_id
+      AND f.role = 'sent' AND f.selectable = 1
+      AND f.id = (SELECT MIN(f2.id) FROM folders f2 WHERE f2.account_id = o.account_id AND f2.mailbox_source_id = a.mailbox_source_id AND f2.role = 'sent' AND f2.selectable = 1)
+ WHERE w.due_at IS NOT NULL
+   AND w.archive_key GLOB 'o:*'
+   AND o.state = 'accepted' AND o.server_copy_message_id IS NULL
+   AND o.deleted_locally_at IS NULL AND o.snapshot_released_at IS NULL
+   AND o.snapshot_hash IS NOT NULL";
+
+fn cmp_reminder_key(a: (bool, &str, &str), b: (bool, &str, &str)) -> std::cmp::Ordering {
+    match (a.0, b.0) {
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        // Due items: newest due_at first.
+        (true, true) => b.1.cmp(a.1).then_with(|| b.2.cmp(a.2)),
+        // Upcoming items: soonest due_at first.
+        (false, false) => a.1.cmp(b.1).then_with(|| a.2.cmp(b.2)),
+    }
+}
 
 pub(super) const SNOOZED_MESSAGES_BY_HEADER: &str = "FROM message_snoozes s
  CROSS JOIN messages m ON m.account_id = s.account_id AND m.message_id_header = substr(s.archive_key, 3)
@@ -3277,6 +3877,9 @@ fn summary_with_anomaly(row: &Row<'_>) -> rusqlite::Result<Result<(EmailSummary,
             snoozed_until: None,
             snooze_awakened_at: None,
             snooze_pending: None,
+            watch_reply_until: None,
+            watch_reply_overdue_at: None,
+            watch_reply_pending: None,
             is_priority: row.get(21)?,
             is_blocked: row.get(22)?,
             category: MailCategory::from_db_str(&row.get::<_, String>(23)?)
@@ -3301,6 +3904,7 @@ fn selected_row(row: &Row<'_>) -> rusqlite::Result<SelectedEmail> {
         archived: row.get(6)?,
         local_only: row.get(7)?,
         snoozed: row.get::<_, bool>(8)?.then_some(true),
+        watching_reply: None,
         tag_ids: Vec::new(),
         sender_address: row
             .get::<_, Option<String>>(9)?

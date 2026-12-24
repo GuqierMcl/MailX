@@ -259,6 +259,52 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
       )}
       <SettingsSaveError update={update} fields={['enabled', 'showPreview', 'whenFocused', 'scope', 'priorityOnly', 'trayFlash', 'actions', 'sound']} />
     </SettingsGroup>
+    <SettingsGroup
+      title={t('settings:remindersAndFollowUps')}
+      description={t('settings:remindersAndFollowUpsDescription')}
+    >
+      <SettingsRow
+        label={t('settings:remindersSystemNotification')}
+        description={t('settings:remindersSystemNotificationHint')}
+        htmlFor="notifications.remindersEnabled"
+      >
+        <Switch
+          id="notifications.remindersEnabled"
+          checked={notifications.remindersEnabled !== false}
+          onCheckedChange={(remindersEnabled) => {
+            update.mutate({ remindersEnabled })
+            if (remindersEnabled && !systemNotification && browserPermission === 'default') {
+              void requestBrowserPermission()
+            }
+          }}
+        />
+      </SettingsRow>
+      <SettingsRow
+        label={t('settings:remindersInAppBanner')}
+        description={t('settings:remindersInAppBannerHint')}
+        htmlFor="notifications.remindersInAppBanner"
+      >
+        <Switch
+          id="notifications.remindersInAppBanner"
+          checked={notifications.remindersInAppBanner !== false}
+          onCheckedChange={(remindersInAppBanner) => update.mutate({ remindersInAppBanner })}
+        />
+      </SettingsRow>
+      {trayFlashAvailable && (
+        <SettingsRow
+          label={t('settings:remindersTrayFlash')}
+          description={t('settings:remindersTrayFlashHint')}
+          htmlFor="notifications.remindersTrayFlash"
+        >
+          <Switch
+            id="notifications.remindersTrayFlash"
+            checked={notifications.remindersTrayFlash !== false}
+            onCheckedChange={(remindersTrayFlash) => update.mutate({ remindersTrayFlash })}
+          />
+        </SettingsRow>
+      )}
+      <SettingsSaveError update={update} fields={['remindersEnabled', 'remindersInAppBanner', 'remindersTrayFlash']} />
+    </SettingsGroup>
     {orderedAccounts.length > 0 && (
       <SettingsGroup title={t('settings:byAccount')} description={t('settings:byAccountDescription')}>
         {orderedAccounts.map((account) => (
@@ -312,7 +358,19 @@ function BadgeSettingsGroups({ client, accounts, windows, webTabBadge = false }:
       >
         <Switch id="badge.enabled" checked={badge.enabled} onCheckedChange={(enabled) => update.mutate({ enabled })} />
       </SettingsRow>
-      <SettingsSaveError update={update} fields={['enabled']} />
+      <SettingsRow
+        label={t('settings:appBadgeIncludeReminders')}
+        description={t('settings:appBadgeIncludeRemindersHint')}
+        htmlFor="badge.includeReminders"
+      >
+        <Switch
+          id="badge.includeReminders"
+          checked={badge.includeReminders !== false}
+          disabled={!badge.enabled}
+          onCheckedChange={(includeReminders) => update.mutate({ includeReminders })}
+        />
+      </SettingsRow>
+      <SettingsSaveError update={update} fields={['enabled', 'includeReminders']} />
     </SettingsGroup>
     {accounts.length > 0 && (
       <SettingsGroup title={t('settings:appBadgeAccounts')} description={t('settings:appBadgeAccountsDescription')}>

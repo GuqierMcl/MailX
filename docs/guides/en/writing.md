@@ -55,6 +55,14 @@ To have a message go out at a later time, click the clock button to the right of
 Scheduled sends run locally in MailX. Keep MailX running (or minimized to the background) so messages go out on time; if MailX is closed at the scheduled time, they are sent the next time you open the app.
 :::
 
+## Watch for reply
+
+When sending an important message that needs an answer, turn on **Watch for reply** so nothing slips through the cracks:
+
+- **Enable while composing**: click the **Watch for reply** button next to Schedule send in the composer bottom bar, and pick **In 1 day / In 2 days / In 3 days / In 1 week** or a custom date and time (when combined with Schedule send, presets count from the scheduled send time). Canceling a scheduled send clears the watch automatically.
+- **Enable on already-sent mail**: right-click any sent message, use the reading pane toolbar, or open the command palette to start, adjust, or stop watching for a reply at any time.
+- **Automatic resolution and reminders**: if someone replies in the same conversation before the deadline—or you send a follow-up reply yourself—the watch clears quietly. If no reply arrives by the deadline, MailX sends a system notification (including startup catch-up if missed while closed), shows a persistent top-center reminder banner and title bar reminder capsule, and resurfaces the message at the top of your Inbox by default (toggleable under **Settings → Mail → Enhancements → Follow-up & reply watch**) so you can write a follow-up, snooze again, or end the watch in one click.
+
 ## Encrypting and signing
 
 If the address you send from has a personal OpenPGP key (see [Settings](settings.md#openpgp-keys)), the bottom bar shows an OpenPGP button. Use it to encrypt or sign this message; new messages start with the defaults you chose for the address.

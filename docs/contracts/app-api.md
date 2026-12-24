@@ -1448,7 +1448,24 @@ type AccountRemoval = { accountId: string; draftIds: string[]; credentialsPendin
 
 ### MCP 整理工具的本地状态事件（2026-11-03）
 
-`CoreEvent::MailStateChanged` 由 desktop 转发为 `mailx://mail-state-changed`，包含 `accountIds, emailIds, source, kind, changedCount, undoToken`。账号与邮件引用只用于刷新，不含正文；emailIds 是有界提示，前端同时刷新列表、详情和目录计数，不能只依赖提示列表覆盖全部共享 Message-ID 副本。source 为 user / mcp / ai；kind 为 flags / archive / unarchive / undoArchive / snooze / unsnooze / undoSnooze / snoozeAwakened / tags。
+`CoreEvent::MailStateChanged` 由 desktop 转发为 `mailx://mail-state-changed`，包含 `accountIds, emailIds, source, kind, changedCount, undoToken`。账号与邮件引用只用于刷新，不含正文；emailIds 是有界提示，前端同时刷新列表、详情和目录计数，不能只依赖提示列表覆盖全部共享 Message-ID 副本。source 为 user / mcp / ai；kind 为 flags / archive / unarchive / undoArchive / snooze / unsnooze / undoSnooze / snoozeAwakened / watchReply / unwatchReply / undoWatchReply / reminderDue / reminderDismissed / tags。
+
+### 统一提醒与关注回复（多宿主共享 RPC 与事件）
+
+延后提醒（`snooze`）与发件关注回复（`watchReply`）统一纳入提醒通道，通过 `host-rpc` 向桌面端、自托管服务端与移动端提供共享命令：
+
+| MailxClient 方法 | 共享 RPC 命令 | 行为 |
+| --- | --- | --- |
+| `watchReplyEmails(emailIds, dueAt, partial?)` | `emails_watch_reply` | 为已发送 / 本机发件副本开启或修改关注回复截止时间（RFC 3339 UTC，未来 1 年内），返回精确撤销令牌 |
+| `unwatchReplyEmails(emailIds, partial?)` | `emails_unwatch_reply` | 取消或结束关注回复，返回精确撤销令牌 |
+| `undoWatchReply(undoToken)` | `emails_undo_watch_reply` | 撤销最近一次关注回复变更 |
+| `listReminders(accountIds?)` | `reminders_list` | 返回 `RemindersSnapshot`（当前到期列表 `due`、未到期计数 `upcomingCount` 与按账号汇总 `accounts`） |
+| `dismissReminders({ reminderIds, emailIds })` | `reminders_dismiss` | 显式确认已到期的延后提醒或结束超期关注回复 |
+| `snoozeReminder(reminderId, until)` | `reminders_snooze` | 将到期提醒再次延后至指定时间 |
+
+写信入队请求 `QueueSendRequest` 增加可选字段 `watchReplyUntil`（必须在 `scheduledAt ?? now` 之后且不超过 1 年），发件箱投递并在服务器副本核对（含服务商重写 `Message-ID`）时自动延续关注；取消定时发件或删除发件箱项时自动清理未发出的关注。列表查询 `EmailListQuery` 新增 `reminderFilter`（`all` / `due` / `snoozed` / `watching`）供「提醒与跟进」统一视图使用，以及 `includeOverdueWatches` 供收件箱置顶展示超期未获回复发件（受 `mail.resurfaceOverdueWatchInInbox` 控制，默认开启）。
+
+后台提醒调度循环将到达截止时间的延后邮件与关注回复汇总为 `CoreEvent::RemindersDue`（desktop 转发为 `mailx://reminders-due`），并通过持久化的 `notified_at` 保证离线/关机后重启补发一次。提醒通知独立于被动新邮件过滤（不受 `priorityOnly`、账号静音、发件人静音及前台静默抑制限制），由 `notifications.remindersEnabled`、`notifications.remindersInAppBanner`、`notifications.remindersTrayFlash`（Windows）与 `badge.includeReminders`（默认开启，自动避免与未读邮件重复计数）控制；Windows 原生提醒通知在允许预览时提供「延后 1 小时」与「已知悉 / 结束关注」快捷操作按钮。
 
 UI、MCP / AI 的归档或取消归档都使用精确撤销回执；Agent 变更经事件显示提示，UI 自己的调用使用返回回执避免重复提示。可选 undoToken 经主窗口 `emails_undo_archive` 命令（`{ undoToken }`，返回空）调用核心 `undo_archive`，只恢复该批次真实改变的归档键。已有状态不反转；后续对同一键的操作、账号来源改变、回执过期或重复使用使撤销失败。内存回执最多 100 条，有效 10 分钟，重启失效；token 不出现在 MCP 结果中。正常归档数据仍持久化。
 

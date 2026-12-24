@@ -292,6 +292,20 @@ fn main() {
                             notification_accounts.clone(),
                         );
                     }
+                    mailx_core::CoreEvent::RemindersDue(due) => {
+                        badge::refresh(&handle);
+                        tray::reminders_due(&handle, due);
+                        let _ = handle.emit_to(
+                            EventTarget::webview_window(window_chrome::MAIN_WINDOW),
+                            event.wire_name(),
+                            due,
+                        );
+                        notifications::reminders_due(
+                            &handle,
+                            due.clone(),
+                            notification_accounts.clone(),
+                        );
+                    }
                     // Run state, text, tools and confirmation requests; the
                     // main window is the only one that can answer them. A
                     // compose run's events go only to the window that has its
@@ -567,6 +581,12 @@ fn main() {
             commands::emails_unsnooze,
             commands::emails_undo_snooze,
             commands::emails_acknowledge_snooze,
+            commands::emails_watch_reply,
+            commands::emails_unwatch_reply,
+            commands::emails_undo_watch_reply,
+            commands::reminders_list,
+            commands::reminders_dismiss,
+            commands::reminders_snooze,
             commands::emails_set_reply_dismissed,
             commands::attachments_save,
             commands::attachments_reveal,

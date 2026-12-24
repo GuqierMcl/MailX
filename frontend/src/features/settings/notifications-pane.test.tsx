@@ -133,7 +133,7 @@ describe('notification settings', () => {
     expect(lastBadge(client)?.excludedAccounts).toEqual([work.id])
 
     await userEvent.click(show)
-    expect(lastBadge(client)).toEqual({ enabled: false, excludedAccounts: [work.id] })
+    expect(lastBadge(client)).toEqual({ ...DEFAULT_BADGE, enabled: false, excludedAccounts: [work.id] })
     await waitFor(() => expect(personal).toHaveAttribute('aria-disabled', 'true'))
   })
 

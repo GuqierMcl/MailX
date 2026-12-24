@@ -886,6 +886,18 @@ pub struct EmailSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub snooze_pending: Option<bool>,
+    /// When actively watching a sent message for a reply (not yet overdue), the RFC 3339 deadline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub watch_reply_until: Option<String>,
+    /// When a watched sent message passed its deadline without a reply, the RFC 3339 overdue timestamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub watch_reply_overdue_at: Option<String>,
+    /// True while an overdue watched sent message awaits user follow-up or dismissal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub watch_reply_pending: Option<bool>,
     #[serde(default)]
     #[ts(as = "Option<bool>", optional)]
     pub is_priority: bool,
@@ -1195,6 +1207,79 @@ pub enum SnoozeScope {
     Include,
 }
 
+/// Source kind of a persistent user reminder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ReminderKind {
+    Snooze,
+    WatchReply,
+}
+
+/// Filter tabs for the unified "Reminders & Follow-ups" view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ReminderViewFilter {
+    All,
+    Due,
+    Snoozed,
+    Watching,
+}
+
+/// One persistent reminder item surfaced in the Titlebar, Top-Center banner,
+/// and OS notifications.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ReminderItem {
+    /// Stable reminder identifier (`snooze:<account_id>:<archive_key>` or `watchReply:<account_id>:<archive_key>`).
+    pub id: String,
+    pub kind: ReminderKind,
+    pub account_id: String,
+    pub account_name: String,
+    /// Current message id to open (`messages.id` or `local-sent:<outbox_id>`).
+    pub email_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub conversation_id: Option<String>,
+    /// Counterpart to display: sender for Snooze; primary recipient for WatchReply.
+    pub counterpart: MailAddress,
+    #[serde(default)]
+    #[ts(as = "Option<u32>", optional)]
+    pub additional_recipients: u32,
+    pub subject: String,
+    /// Original message timestamp (`received_at` or `sent_at` / `accepted_at`).
+    pub message_at: String,
+    /// Scheduled deadline while upcoming, or wake/overdue timestamp once due.
+    pub due_at: String,
+    /// True when due/overdue and awaiting user attention; false when upcoming.
+    pub is_due: bool,
+    /// Whether the underlying message is already read (always true for sent watches;
+    /// used by Web badge calculation to avoid double-counting unread awakened snoozes).
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub is_read: bool,
+}
+
+/// Per-account counts powering the dynamic "Reminders & Follow-ups" sidebar entry.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountReminderCounts {
+    pub account_id: String,
+    #[ts(type = "number")]
+    pub due_count: u32,
+    #[ts(type = "number")]
+    pub upcoming_count: u32,
+}
+
+/// Authoritative snapshot of currently due reminders and upcoming counts.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RemindersSnapshot {
+    pub due: Vec<ReminderItem>,
+    #[ts(type = "number")]
+    pub upcoming_count: u32,
+    pub accounts: Vec<AccountReminderCounts>,
+}
+
 /// Which locally blocked senders' messages a list contains.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -1225,6 +1310,14 @@ pub struct EmailListQuery {
     #[serde(default)]
     #[ts(optional)]
     pub snooze: Option<SnoozeScope>,
+    /// When true on an Inbox query, also resurface overdue watched Sent messages at top of Inbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub include_overdue_watches: Option<bool>,
+    /// Unified "Reminders & Follow-ups" list filter (`all`, `due`, `snoozed`, `watching`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reminder_filter: Option<ReminderViewFilter>,
     pub text: Option<String>,
     pub unread: Option<bool>,
     /// Messages that pass the `unread` filter whatever their read state, so
@@ -1336,6 +1429,9 @@ pub struct SelectedEmail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub snoozed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub watching_reply: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<String>>", optional)]
     pub tag_ids: Vec<String>,

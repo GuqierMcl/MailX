@@ -2527,6 +2527,7 @@ async fn locked_drafts_refuse_update_and_delete_and_show_locked() {
                 expected_revision: draft.revision,
                 client_mutation_id: Uuid::new_v4().to_string(),
                 scheduled_at: None,
+                watch_reply_until: None,
                 openpgp: None,
             },
             30,

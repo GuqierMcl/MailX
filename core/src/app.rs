@@ -149,6 +149,7 @@ pub struct MailxCore {
     ews_discovery: Arc<ews_discovery::DiscoveryRegistry>,
     archive_undo: Arc<Mutex<organize::ArchiveUndoRegistry>>,
     snooze_undo: Arc<Mutex<snooze::SnoozeUndoRegistry>>,
+    watch_reply_undo: Arc<Mutex<snooze::WatchReplyUndoRegistry>>,
     snooze: Arc<snooze::SnoozeManager>,
     oauth_sessions: Arc<crate::accounts::oauth_sessions::SessionCoordinator>,
     translation: Arc<translation::Translations>,
@@ -382,8 +383,14 @@ impl MailxCore {
         // account's sync once so the server's Sent copy replaces the local
         // one. Nothing is retried or reported when it does not help.
         let weak_sync = Arc::downgrade(&sync);
+        let weak_snooze = Arc::downgrade(&snooze);
         let handle = runtime.clone();
         outbox.on_accepted(move |account_id| {
+            // Wake the unified reminder scheduler so any accepted watch-for-reply
+            // email enters due-time tracking immediately.
+            if let Some(snooze) = weak_snooze.upgrade() {
+                snooze.wake();
+            }
             // Push any queued `\Answered` / `$Forwarded` flag changes right away
             // without waiting for the Sent-copy sync delay (safe no-op on POP3).
             if let Some(sync) = weak_sync.upgrade() {
@@ -538,6 +545,7 @@ impl MailxCore {
             ews_discovery: Arc::default(),
             archive_undo: Arc::default(),
             snooze_undo: Arc::default(),
+            watch_reply_undo: Arc::default(),
             snooze,
             oauth_sessions: Arc::default(),
             translation,
@@ -2809,8 +2817,8 @@ impl MailxCore {
             now,
             allowed_accounts,
         )?;
-        let (item, locked) = match plan {
-            SendPlan::Replay(item) => (*item, None),
+        let (item, locked, resolved_reminder) = match plan {
+            SendPlan::Replay(item) => (*item, None, false),
             SendPlan::Build(build) => {
                 let frozen = build.freeze()?;
                 self.accounts()?.commit_send_scoped(
@@ -2831,6 +2839,22 @@ impl MailxCore {
                 .shared
                 .announce(vec![Changed::plain(item.clone(), Some(locked))]);
             self.outbox.wake(&item.account_id);
+            if request.watch_reply_until.is_some() || resolved_reminder {
+                self.snooze.wake();
+                self.events
+                    .emit(&CoreEvent::MailStateChanged(crate::MailStateChanged {
+                        account_ids: vec![item.account_id.clone()],
+                        email_ids: vec![format!("{}{}", crate::LOCAL_SENT_PREFIX, item.id)],
+                        source: crate::MailChangeSource::User,
+                        kind: if request.watch_reply_until.is_some() {
+                            crate::MailStateChangeKind::WatchReply
+                        } else {
+                            crate::MailStateChangeKind::ReminderDismissed
+                        },
+                        changed_count: 1,
+                        undo_token: None,
+                    }));
+            }
         }
         Ok(item)
     }

@@ -13,6 +13,7 @@ import {
   browserNotificationPermission,
   computeWebBadgeCount,
   formatWebNewMailNotification,
+  formatWebReminderNotification,
   formatWebSnoozeNotification,
   type WebNotificationPayload,
 } from './web-notification-model'
@@ -58,6 +59,10 @@ export function WebNotificationsSync({ client }: { client: MailxClient }) {
     queryKey: mailKeys.tree(),
     queryFn: () => loadMailTree(client),
   })
+  const { data: reminders } = useQuery({
+    queryKey: mailKeys.remindersScoped(null),
+    queryFn: () => client.listReminders(null),
+  })
 
   const notificationSettings = settingsSnapshot?.settings.notifications ?? DEFAULT_NOTIFICATIONS
   const badgeSettings = settingsSnapshot?.settings.badge ?? DEFAULT_BADGE
@@ -73,7 +78,7 @@ export function WebNotificationsSync({ client }: { client: MailxClient }) {
     branding?.iconUrl?.trim() ||
     `${import.meta.env.BASE_URL}apple-touch-icon.png`
 
-  const unreadCount = tree ? computeWebBadgeCount(tree.folders, badgeSettings) : 0
+  const unreadCount = tree ? computeWebBadgeCount(tree.folders, badgeSettings, reminders) : 0
   useEffect(() => {
     document.title = unreadCount > 0 ? `(${unreadCount}) ${baseTitle}` : baseTitle
     return () => {
@@ -94,9 +99,16 @@ export function WebNotificationsSync({ client }: { client: MailxClient }) {
       const payload = formatWebSnoozeNotification(due, current)
       if (payload) showBrowserNotification(payload, notificationIcon)
     })
+    const stopReminders = client.onRemindersDue((due) => {
+      if (browserNotificationPermission() !== 'granted') return
+      const current = notificationsRef.current
+      const payload = formatWebReminderNotification(due, current)
+      if (payload) showBrowserNotification(payload, notificationIcon)
+    })
     return () => {
       stopNewMail()
       stopSnooze()
+      stopReminders()
     }
   }, [client, notificationIcon])
 

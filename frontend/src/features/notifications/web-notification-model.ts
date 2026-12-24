@@ -3,6 +3,8 @@ import type {
   Folder,
   NewMail,
   NotificationSettings,
+  RemindersDue,
+  RemindersSnapshot,
   SnoozeDue,
 } from '@/generated/accounts'
 import { t } from '@/i18n'
@@ -31,6 +33,7 @@ function isSenderMuted(settings: NotificationSettings, address: string): boolean
 export function computeWebBadgeCount(
   folders: readonly Folder[],
   badge: BadgeSettings,
+  reminders?: RemindersSnapshot | null,
 ): number {
   if (!badge.enabled) return 0
   const excluded = new Set(badge.excludedAccounts)
@@ -43,6 +46,14 @@ export function computeWebBadgeCount(
       !excluded.has(folder.accountId)
     ) {
       total += Math.max(0, folder.unreadCount)
+    }
+  }
+  if (badge.includeReminders !== false && reminders) {
+    for (const item of reminders.due) {
+      if (excluded.has(item.accountId)) continue
+      // Unread awakened snoozes are already counted in `folder.unreadCount`.
+      if (item.kind === 'snooze' && item.isRead !== true) continue
+      total += 1
     }
   }
   return total
@@ -193,4 +204,48 @@ export function formatWebSnoozeNotification(
   const subject = single.subject.trim() || t('notifications:noSubject')
   const body = sender ? t('notifications:snoozeDueSingle', { sender, subject }) : subject
   return { title, body, tag, open }
+}
+
+/**
+ * Mirrors `core/src/events.rs` (`RemindersDue::for_delivery`) for browser notifications.
+ * Unlike passive new-mail notifications, user reminders bypass `priorityOnly`,
+ * `mutedSenders`, `mutedAccounts`, and foreground suppression.
+ */
+export function formatWebReminderNotification(
+  due: RemindersDue,
+  settings: NotificationSettings,
+): WebNotificationPayload | null {
+  if (settings.remindersEnabled === false || due.count <= 0 || due.items.length === 0) return null
+  const count = due.items.length
+  const single = count === 1 ? due.items[0] : null
+  const tag = single ? `mailx-reminder-${single.id}` : `mailx-reminder-batch-${due.items[0]!.id}`
+  const open: NotificationOpen | null = single
+    ? { accountId: single.accountId, emailId: single.emailId || null }
+    : { accountId: due.items[0]!.accountId, emailId: null }
+
+  if (!settings.showPreview || !single) {
+    return {
+      title: t('notifications:remindersDueTitle'),
+      body: t('notifications:remindersDueCount', { count }),
+      tag,
+      open,
+    }
+  }
+
+  const counterpart = single.counterpart.name?.trim() || single.counterpart.address.trim()
+  const subject = single.subject.trim() || t('notifications:noSubject')
+  if (single.kind === 'watchReply') {
+    return {
+      title: t('notifications:watchReplyDueTitle'),
+      body: counterpart ? t('notifications:watchReplyDueSingle', { recipient: counterpart, subject }) : subject,
+      tag,
+      open,
+    }
+  }
+  return {
+    title: t('notifications:snoozeDueTitle'),
+    body: counterpart ? t('notifications:snoozeDueSingle', { sender: counterpart, subject }) : subject,
+    tag,
+    open,
+  }
 }

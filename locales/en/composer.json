@@ -482,6 +482,22 @@
     "cancel": "Cancel schedule",
     "sendNow": "Send now"
   },
+  "watchReply": {
+    "button": "Watch for reply",
+    "tooltip": "Remind you to follow up if there is no reply by the chosen time",
+    "current": "Watch for reply: {{date}}",
+    "title": "Watch for reply",
+    "description": "MailX will remind you to follow up if nobody replies before this time.",
+    "in1Day": "In 1 day",
+    "in2Days": "In 2 days",
+    "in3Days": "In 3 days",
+    "in1Week": "In 1 week",
+    "custom": "Pick date & time…",
+    "apply": "Set reminder",
+    "clear": "Stop watching for reply",
+    "pastError": "Choose a date and time after the message is sent.",
+    "tooFarError": "Watch time can be up to one year ahead."
+  },
   "template": {
     "button": "Template",
     "choose": "Choose a template",

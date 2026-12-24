@@ -16,6 +16,7 @@ import {
   LanguagesIcon,
   Layers01Icon,
   Mail01Icon,
+  MailReply01Icon,
   News01Icon,
   Notification03Icon,
   PaintBoardIcon,
@@ -118,6 +119,12 @@ export type CommandPaletteProps = {
   onSnoozeCurrent?: () => void
   /** Cancels snooze on the currently open snoozed email. */
   onUnsnoozeCurrent?: () => void
+  /** Opens Watch-for-Reply picker for the currently open sent/own-sent email. */
+  onWatchReplyCurrent?: () => void
+  /** Cancels Watch-for-Reply on the currently open watched email. */
+  onUnwatchReplyCurrent?: () => void
+  /** Total active/due reminders across the current workspace scope. */
+  remindersTotal?: number
   /** Opens the currently open message as a brand-new draft ("Edit as New"). */
   onEditAsNewCurrent?: () => void
   /** "连接 AI": offered while the assistant is enabled but no model is configured yet. */
@@ -154,7 +161,7 @@ export function CommandPalette(props: CommandPaletteProps) {
 
 function PaletteBody({
   client, open, onOpenChange, scope, search, now, scopeQuery, sourceIdentity, allScope, allScopeQuery, allSourceIdentity, preferCurrentScope = false, preferredScope, onPreferredScopeChange, accounts, folders,
-  onApplySearch, onOpenEmail, onSelectMailbox, onOpenCategory, onOpenAccounts, onAddAccount, onOpenSettings, onCompose, onComposeTo, onComposeToGroup, onOpenContact, onAskAi, onSnoozeCurrent, onUnsnoozeCurrent, onEditAsNewCurrent, onConnectAi, translation, showBlocked = false, tags = [], profileCommands = [], syncAccounts = accounts,
+  onApplySearch, onOpenEmail, onSelectMailbox, onOpenCategory, onOpenAccounts, onAddAccount, onOpenSettings, onCompose, onComposeTo, onComposeToGroup, onOpenContact, onAskAi, onSnoozeCurrent, onUnsnoozeCurrent, onWatchReplyCurrent, onUnwatchReplyCurrent, remindersTotal, onEditAsNewCurrent, onConnectAi, translation, showBlocked = false, tags = [], profileCommands = [], syncAccounts = accounts,
 }: CommandPaletteProps) {
   const { i18n } = useTranslation()
   const [text, setText] = useState('')
@@ -288,7 +295,7 @@ function PaletteBody({
     .sort((left, right) => ((left.pinnedPosition ?? 0) - (right.pinnedPosition ?? 0)) || left.id.localeCompare(right.id))
   const orderedFolders = [...folders].sort((left, right) =>
     (accountPosition.get(left.accountId) ?? accounts.length) - (accountPosition.get(right.accountId) ?? accounts.length))
-  const snoozedTotal = totalSnoozedCount(folders)
+  const snoozedTotal = Math.max(totalSnoozedCount(folders), remindersTotal ?? 0)
   // The same views, in the same order, as the top of the sidebar (hidden views remain jumpable at the end).
   const resolvedSidebar = resolveSidebarLayout(settings.data?.settings.layout.sidebar)
   const viewById: Record<SidebarItemId, [string, string, Entry['icon'], Mailbox]> = {
@@ -333,7 +340,11 @@ function PaletteBody({
     ...views.map(([id, title, icon, mailbox]): Entry => ({
       id: `jump:view:${id}`,
       title,
-      keywords: id === 'now' ? undefined : `全部${title} 所有${title} all${id === 'trash' ? ' deleted' : ''}`,
+      keywords: id === 'now'
+        ? undefined
+        : id === 'snoozed'
+          ? 'reminder reminders follow up watch snooze 提醒 跟进 延后 已延后 关注回复'
+          : `全部${title} 所有${title} all${id === 'trash' ? ' deleted' : ''}`,
       icon,
       run: () => onSelectMailbox(mailbox),
     })),
@@ -434,6 +445,8 @@ function PaletteBody({
     ...(!assistant.usable && (settings.data?.settings.assistant.enabled ?? true) && onConnectAi ? [{ id: 'cmd:connect-ai', title: t('mail:connectAi'), keywords: 'ai ask assistant chat connect setup 助手 连接 配置', icon: SparklesIcon, run: onConnectAi }] : []),
     ...(onSnoozeCurrent ? [{ id: 'cmd:snooze', title: t('mail:snoozeCommand'), keywords: 'snooze remind later 延后 稍后提醒', icon: Clock01Icon, run: onSnoozeCurrent }] : []),
     ...(onUnsnoozeCurrent ? [{ id: 'cmd:unsnooze', title: t('mail:unsnooze'), keywords: 'unsnooze cancel snooze 取消延后 移回收件箱', icon: Cancel01Icon, run: onUnsnoozeCurrent }] : []),
+    ...(onWatchReplyCurrent ? [{ id: 'cmd:watch-reply', title: t('mail:watchReplyCommand'), keywords: 'watch reply follow up remind 关注回复 跟进 提醒', icon: MailReply01Icon, run: onWatchReplyCurrent }] : []),
+    ...(onUnwatchReplyCurrent ? [{ id: 'cmd:unwatch-reply', title: t('mail:watchReplyClear'), keywords: 'unwatch cancel watch reply 取消关注回复 结束关注', icon: Cancel01Icon, run: onUnwatchReplyCurrent }] : []),
     ...(onEditAsNewCurrent ? [{ id: 'cmd:edit-as-new', title: t('mail:editAsNew'), keywords: 'edit as new reuse resend copy 再次编辑 作为新邮件 复用 重新发送', icon: PencilEdit02Icon, run: onEditAsNewCurrent }] : []),
     ...translationCommand,
     ...(accounts.length > 0 ? [{ id: 'cmd:compose', title: t('mail:compose'), keywords: 'compose new mail 新邮件 撰写 发信', icon: PencilEdit02Icon, run: onCompose }] : []),

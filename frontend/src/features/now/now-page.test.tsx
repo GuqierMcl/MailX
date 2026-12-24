@@ -1268,7 +1268,7 @@ describe('Now page', () => {
       const section = await screen.findByRole('region', { name: '排期与延后' })
       expect(within(section).getByText('回访提醒')).toBeInTheDocument()
       await userEvent.click(within(section).getByRole('button', { name: '知道了' }))
-      await waitFor(() => expect(client.acknowledgeSnooze).toHaveBeenCalledWith(['woken-1']))
+      await waitFor(() => expect(client.dismissReminders).toHaveBeenCalledWith({ emailIds: ['woken-1'] }))
 
       await userEvent.click(within(section).getByRole('button', { name: /今日有 1 封延后邮件到期/ }))
       expect(onSelectMailbox).toHaveBeenCalledWith({ kind: 'snoozed', accountId: null })

@@ -313,6 +313,7 @@ fn outbox_send(call: &ToolCall<'_>, input: SendEmailInput) -> Result<OutboxInfo,
                 expected_revision,
                 client_mutation_id,
                 scheduled_at: input.scheduled_at,
+                watch_reply_until: None,
                 openpgp: None,
             };
             // A successful send deletes its draft. Look up the scoped mutation

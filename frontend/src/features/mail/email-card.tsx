@@ -5,7 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useDraggable } from '@dnd-kit/react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Archive03Icon, ArrowRight01Icon, Attachment01Icon, Cancel01Icon, Clock01Icon, Delete02Icon, FlashIcon, Layers01Icon, News01Icon, Notification03Icon, StarIcon, Tick02Icon, Unarchive03Icon } from '@hugeicons/core-free-icons'
+import { Archive03Icon, ArrowRight01Icon, Attachment01Icon, Cancel01Icon, Clock01Icon, Delete02Icon, FlashIcon, Layers01Icon, MailReply01Icon, News01Icon, Notification03Icon, StarIcon, Tick02Icon, Unarchive03Icon } from '@hugeicons/core-free-icons'
 import type { Account, EmailRecipients, EmailSummary, ListDensity, MailboxLabel, MailTag, PreviewLines } from '@/generated/accounts'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { IconButton } from '@/components/icon-button'
@@ -727,10 +727,28 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                   <span>{t('mail:snoozeAwakenedBadge')}</span>
                 </span>
               )}
+              {email.watchReplyPending && !isGroup && (
+                <span
+                  data-slot="watch-reply-due-badge"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-sm bg-amber-500/12 px-1.5 py-0.5 text-[0.6875rem] font-medium text-amber-700 dark:text-amber-400"
+                >
+                  <HugeiconsIcon icon={MailReply01Icon} className="size-3" aria-hidden="true" />
+                  <span>{t('mail:watchReplyDueBadge')}</span>
+                </span>
+              )}
               {email.snoozedUntil && !snoozedView && !isGroup && (
                 <span className="inline-flex shrink-0 items-center gap-1 text-xs text-primary tabular-nums">
                   <HugeiconsIcon icon={Clock01Icon} className="size-3" aria-hidden="true" />
                   <span>{formatScheduledTime(new Date(email.snoozedUntil))}</span>
+                </span>
+              )}
+              {email.watchReplyUntil && !email.watchReplyPending && !isGroup && (
+                <span
+                  data-slot="watch-reply-active-badge"
+                  className="inline-flex shrink-0 items-center gap-1 text-xs text-amber-700/85 dark:text-amber-400/85 tabular-nums"
+                >
+                  <HugeiconsIcon icon={MailReply01Icon} className="size-3" aria-hidden="true" />
+                  <span>{formatScheduledTime(new Date(email.watchReplyUntil))}</span>
                 </span>
               )}
             </div>

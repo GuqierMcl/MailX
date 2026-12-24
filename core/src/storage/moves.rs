@@ -197,6 +197,9 @@ fn move_into_local_folder(
     if target_role != "inbox" {
         super::snoozes::clear_orphaned_for_message(tx, message_id)?;
     }
+    if matches!(target_role, "trash" | "junk" | "drafts") {
+        super::reply_watches::clear_orphaned_for_message(tx, message_id)?;
+    }
     if pop3 && target_role == "trash" {
         // The same rule a delete to Trash follows: mark the ledger so the
         // server copy is never fetched back, and advance the UIDL for a

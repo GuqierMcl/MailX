@@ -65,6 +65,7 @@ import type { MailBodyEditorHandle } from './mail-body-editor'
 import { clipboardMayContainFiles } from './mail-body-editor-schema'
 import { DraftUnsavedError, fieldsAreBlank, useDraftEditor, type SaveStatus } from './use-draft-editor'
 import { ScheduleSendMenu } from './schedule-send-menu'
+import { WatchReplyMenu } from './watch-reply-menu'
 import { TemplateMenu } from './template-menu'
 import { useTemplateFollow } from './use-template-follow'
 import { useTemplates } from '@/features/settings/template-queries'
@@ -130,7 +131,7 @@ type ComposerProps = {
   initialScheduledAt?: string | null
 }
 
-type ValidationKey = 'composer:validation.recipientsRequired' | 'composer:validation.invalidRecipients' | 'composer:validation.senderUnavailable' | 'composer:validation.receiveOnly' | 'composer:validation.credentials' | 'composer:validation.aliasCredentials' | 'composer:validation.unsaved' | 'composer:validation.alreadyQueued' | 'composer:schedule.pastError' | 'composer:schedule.tooFarError' | 'composer:openpgp.blocked' | 'composer:openpgp.statusFailed' | 'composer:openpgp.noSenderKey'
+type ValidationKey = 'composer:validation.recipientsRequired' | 'composer:validation.invalidRecipients' | 'composer:validation.senderUnavailable' | 'composer:validation.receiveOnly' | 'composer:validation.credentials' | 'composer:validation.aliasCredentials' | 'composer:validation.unsaved' | 'composer:validation.alreadyQueued' | 'composer:schedule.pastError' | 'composer:schedule.tooFarError' | 'composer:watchReply.pastError' | 'composer:watchReply.tooFarError' | 'composer:openpgp.blocked' | 'composer:openpgp.statusFailed' | 'composer:openpgp.noSenderKey'
 type ComposerProblem = { key: ValidationKey } | { cause: unknown }
 
 const STATUS_TEXT: Record<SaveStatus, string> = { idle: '', get saved() { return t('composer:save.saved') }, get saving() { return t('composer:save.saving') }, get failed() { return t('composer:save.failed') } }
@@ -171,6 +172,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     const parsed = new Date(initialScheduledAt)
     return Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now() ? null : parsed
   })
+  const [watchReplyAt, setWatchReplyAt] = useState<Date | null>(null)
   const settingsQuery = useSettings(client)
   const weekStartsOn = settingsQuery.data?.settings.appearance.weekStartsOn ?? 'monday'
   const contactDirectory = useContactDirectory()
@@ -648,6 +650,17 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
         return null
       }
     }
+    if (watchReplyAt !== null) {
+      const baseMs = scheduledAt ? scheduledAt.getTime() : Date.now()
+      if (watchReplyAt.getTime() <= baseMs + 5_000) {
+        setError({ key: 'composer:watchReply.pastError' })
+        return null
+      }
+      if (watchReplyAt.getTime() > baseMs + 366 * 86_400_000) {
+        setError({ key: 'composer:watchReply.tooFarError' })
+        return null
+      }
+    }
     // Encrypted mail is never sent to someone who cannot read it, nor silently
     // in plain text: the check reads the status afresh and fails closed.
     const openPgpCheck = await openPgp.check()
@@ -698,14 +711,19 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       setError({ key: 'composer:schedule.pastError' })
       return
     }
+    if (watchReplyAt && watchReplyAt.getTime() <= (scheduledAt ? scheduledAt.getTime() : Date.now())) {
+      setError({ key: 'composer:watchReply.pastError' })
+      return
+    }
     setBusy(true)
     try {
       // Exactly what the send check approved.
       const protection = protectionRef.current ? { openpgp: protectionRef.current } : {}
+      const watchOption = watchReplyAt ? { watchReplyUntil: watchReplyAt.toISOString() } : {}
       await client.queueSend(
         scheduledAt
-          ? { draftId, expectedRevision, clientMutationId: crypto.randomUUID(), scheduledAt: scheduledAt.toISOString(), ...protection }
-          : { draftId, expectedRevision, clientMutationId: crypto.randomUUID(), ...protection },
+          ? { draftId, expectedRevision, clientMutationId: crypto.randomUUID(), scheduledAt: scheduledAt.toISOString(), ...watchOption, ...protection }
+          : { draftId, expectedRevision, clientMutationId: crypto.randomUUID(), ...watchOption, ...protection },
       )
       if (!editor.isAvailable()) return
       onSent()
@@ -1104,6 +1122,13 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
           disabled={!canAttach}
           onChange={(next) => { setScheduledAt(next); setError(null) }}
         />
+        <WatchReplyMenu
+          value={watchReplyAt}
+          baseDate={scheduledAt}
+          weekStartsOn={weekStartsOn}
+          disabled={!canAttach}
+          onChange={(next) => { setWatchReplyAt(next); setError(null) }}
+        />
         <OpenPgpSendMenu openPgp={openPgp} disabled={!canAttach} />
         <div className="flex min-w-0 flex-1 items-center gap-2 text-xs">
           {/* The width and height are reserved so the status coming and going never moves the buttons. */}
@@ -1135,7 +1160,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
           subjectEmpty={!fields.subject.trim()}
           scheduled={scheduledAt !== null}
           disabled={readOnly || busy || editor.attaching || confirmDiscard || Boolean(wildcard)}
-          resetToken={`${wildcard?.id ?? ''}:${editor.changeToken}:${scheduledAt?.getTime() ?? 0}:${openPgp.encrypt}:${openPgp.sign}`}
+          resetToken={`${wildcard?.id ?? ''}:${editor.changeToken}:${scheduledAt?.getTime() ?? 0}:${watchReplyAt?.getTime() ?? 0}:${openPgp.encrypt}:${openPgp.sign}`}
           onPrepare={prepare}
           onConfirm={send}
           controlRef={sendRef}

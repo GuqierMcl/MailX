@@ -62,6 +62,8 @@ import { SummaryToolbarButton } from './summary/summary-panel'
 import type { EmailSummaryState } from './summary/use-email-summary'
 import type { EmailActionItemsState } from './action-items/use-email-action-items'
 import { SnoozePickerDialog, SnoozePopover } from './snooze-picker'
+import { WatchReplyPopover } from '@/features/composer/watch-reply-menu'
+import { MailReply01Icon } from '@hugeicons/core-free-icons'
 import { buildSnoozePresets, snoozePresetLabelKey } from './snooze-presets'
 import { TagPickerDialog, TagPickerPopover } from './tag-picker'
 import {
@@ -96,6 +98,8 @@ export type ReaderToolbarProps = {
   onArchive?: (email: EmailSummary, archive: boolean) => void
   onSnooze?: (email: EmailSummary, until: Date) => void
   onUnsnooze?: (email: EmailSummary) => void
+  onWatchReply?: (email: EmailSummary, until: Date) => void
+  onUnwatchReply?: (email: EmailSummary) => void
   weekStartsOn?: WeekStartsOn
   moving?: MoveMenu
   tags?: MailTag[]
@@ -205,6 +209,8 @@ export function ReaderToolbar({
   onArchive,
   onSnooze,
   onUnsnooze,
+  onWatchReply,
+  onUnwatchReply,
   weekStartsOn = 'monday',
   moving,
   tags,
@@ -325,6 +331,8 @@ export function ReaderToolbar({
 
   const snoozePresets = useMemo(() => buildSnoozePresets(menuOpenedAt), [menuOpenedAt])
   const snoozeEnabled = Boolean(summary && onSnooze && !localOnly)
+  const watchReplyEnabled = Boolean(summary && onWatchReply && !snoozeEnabled)
+  const watchReplyActive = Boolean(summary?.watchReplyUntil || summary?.watchReplyPending)
 
   return (
     <div
@@ -351,11 +359,28 @@ export function ReaderToolbar({
         {(showT4 || (showT3 && !localOnly && (canMoveToInbox || canMove || canSave || canExport))) && (
           <div className="flex shrink-0 items-center gap-1">
             {localOnly ? (
-              showT4 && onRemoveLocal && (
-                <IconButton label={t('mail:removeLocalCopy')} onClick={onRemoveLocal}>
-                  <HugeiconsIcon icon={Delete02Icon} />
-                </IconButton>
-              )
+              <>
+                {showT4 && watchReplyEnabled && summary && (
+                  <WatchReplyPopover
+                    currentUntil={summary.watchReplyUntil ?? null}
+                    weekStartsOn={weekStartsOn}
+                    onPick={(date) => onWatchReply?.(summary, date)}
+                    onClear={watchReplyActive && onUnwatchReply ? () => onUnwatchReply(summary) : undefined}
+                  >
+                    <IconButton
+                      label={watchReplyActive ? t('mail:watchReplyChange') : t('mail:watchReplyAction')}
+                      className={watchReplyActive ? 'text-amber-600 dark:text-amber-400' : undefined}
+                    >
+                      <HugeiconsIcon icon={MailReply01Icon} />
+                    </IconButton>
+                  </WatchReplyPopover>
+                )}
+                {showT4 && onRemoveLocal && (
+                  <IconButton label={t('mail:removeLocalCopy')} onClick={onRemoveLocal}>
+                    <HugeiconsIcon icon={Delete02Icon} />
+                  </IconButton>
+                )}
+              </>
             ) : (
               <>
                 {showT4 && (
@@ -368,7 +393,21 @@ export function ReaderToolbar({
                     <HugeiconsIcon icon={summary?.archived ? Unarchive03Icon : Archive03Icon} />
                   </IconButton>
                 )}
-                {showT4 && showSnoozeControl && (
+                {showT4 && watchReplyEnabled && summary ? (
+                  <WatchReplyPopover
+                    currentUntil={summary.watchReplyUntil ?? null}
+                    weekStartsOn={weekStartsOn}
+                    onPick={(date) => onWatchReply?.(summary, date)}
+                    onClear={watchReplyActive && onUnwatchReply ? () => onUnwatchReply(summary) : undefined}
+                  >
+                    <IconButton
+                      label={watchReplyActive ? t('mail:watchReplyChange') : t('mail:watchReplyAction')}
+                      className={watchReplyActive ? 'text-amber-600 dark:text-amber-400' : undefined}
+                    >
+                      <HugeiconsIcon icon={MailReply01Icon} />
+                    </IconButton>
+                  </WatchReplyPopover>
+                ) : showT4 && showSnoozeControl ? (
                   <SnoozePopover
                     disabled={!snoozeEnabled}
                     tip={summary && !onSnooze ? t('mail:snoozeInboxOnly') : undefined}
@@ -377,7 +416,7 @@ export function ReaderToolbar({
                     onPick={(date) => summary && onSnooze?.(summary, date)}
                     onUnsnooze={summary?.snoozedUntil && onUnsnooze ? () => onUnsnooze(summary) : undefined}
                   />
-                )}
+                ) : null}
                 {showT3 && <MoveButtons summary={summary} moving={moving} />}
                 {showT4 && (
                   <IconButton

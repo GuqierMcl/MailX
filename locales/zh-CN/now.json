@@ -207,6 +207,7 @@
   "scheduleTitle": "排期与延后",
   "scheduleSnoozedToday_other": "今日有 {{count}} 封延后邮件到期（共 {{total}} 封）",
   "scheduleSnoozedCount_other": "{{count}} 封延后邮件待唤醒",
+  "scheduleWatchingCount_other": "{{count}} 封发件正在等待回复",
   "scheduleOutboxCount_other": "{{count}} 封定时邮件待发出",
   "scheduleNextAt": "最近 {{time}}",
   "actionsTitle": "日程与待办",

@@ -11,7 +11,7 @@ import { Accessibility } from '@dnd-kit/dom'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { File01Icon, Mail01Icon, MailUpload01Icon } from '@hugeicons/core-free-icons'
 import { hashKey, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { Account, AccountSyncState, EmailListQuery, EmailSummary, Folder, FolderRole, MailAddress, MailCategory, MailProfile, OutboxItem, SidebarSettings } from '@/generated/accounts'
+import type { Account, AccountSyncState, EmailListQuery, EmailSummary, Folder, FolderRole, MailAddress, MailCategory, MailProfile, OutboxItem, ReminderViewFilter, SidebarSettings } from '@/generated/accounts'
 import { cn } from '@/lib/utils'
 import { toast } from '@/components/ui/toast'
 import { usePanelRef, type PanelImperativeHandle } from 'react-resizable-panels'
@@ -74,7 +74,12 @@ import { loadMailTree } from './mail-tree'
 import { DeleteForGoodDialog } from './delete-for-good-dialog'
 import { canArchive, useArchiveEmail, useArchiveEmails, useArchiveInboxCategory } from './use-archive-email'
 import { canSnoozeEmail, useSnoozeEmail } from './use-snooze-email'
+import { canWatchReplyEmail, useWatchReplyEmail } from './use-watch-reply-email'
 import { SnoozePickerDialog } from './snooze-picker'
+import { WatchReplyPickerDialog } from '@/features/composer/watch-reply-menu'
+import { useReminders } from '@/features/reminders/use-reminders'
+import { ReminderTopBanner } from '@/features/reminders/reminder-top-banner'
+import { RemindersTitleButton } from '@/features/reminders/reminders-title-button'
 import { TagPickerDialog } from './tag-picker'
 import type { TagTarget } from './tag-utils'
 import { useMailTags } from './use-mail-tags'
@@ -642,6 +647,8 @@ export function Workbench({ client }: { client: MailxClient }) {
     for (const item of visibleOutbox ?? []) counts[item.accountId] = (counts[item.accountId] ?? 0) + 1
     return counts
   }, [visibleOutbox])
+  const [remindersPopoverOpen, setRemindersPopoverOpen] = useState(false)
+  const [reminderFilter, setReminderFilter] = useState<ReminderViewFilter>('all')
   // The outbox entry exists only while something is unfinished; if the view is open
   // when the last item completes, fall back to the inbox.
   // Picking a mailbox from anywhere (sidebar, rail, palette, notification) ends the contact view.
@@ -661,6 +668,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     if (next.kind === 'blocked' || next.kind === 'tag' || nextIsSent) {
       setFilter((current) => current === 'priority' ? 'all' : current)
     }
+    if (next.kind !== 'snoozed') setReminderFilter('all')
     if (isMailView(next)) {
       setSearch((current) => current.scope === 'all' ? { ...current, scope: 'current' } : current)
     }
@@ -720,6 +728,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.emailDetails() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.reminders() })
     void queryClient.invalidateQueries({ queryKey: tagKeys.all })
   }, [queryClient])
   useComposeEvents(client, selectOutboxItem, {
@@ -746,8 +755,9 @@ export function Workbench({ client }: { client: MailxClient }) {
     treeReloadTimer.current = setTimeout(() => {
       void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
       void queryClient.invalidateQueries({ queryKey: tagKeys.all })
-      // The Now page's counts change with the same rounds.
+      // The Now page's counts and due reminders change with the same rounds.
       void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
+      void queryClient.invalidateQueries({ queryKey: mailKeys.reminders() })
       // A synced server message can settle a pending or failed copy even if its writer is idle.
       const outstanding = queryClient.getQueryData<OutboxItem[]>(composeKeys.outbox())
       if (outstanding?.some((item) => item.state === 'accepted' && (item.copyStatus === 'pending' || item.copyStatus === 'failed'))) {
@@ -820,6 +830,7 @@ export function Workbench({ client }: { client: MailxClient }) {
 
   const senderRules = useSenderRules(client)
   const mailTags = useMailTags(client, !settingsQuery.isPending && !treeLoading, profileAccountIds)
+  const reminders = useReminders(client, profileAccountIds)
   const rawSelectedAccountId = mailboxAccountId(mailbox)
   const excludedMailbox = profileAccountIds !== null && rawSelectedAccountId !== null && (
     mailbox.kind === 'folder'
@@ -830,9 +841,15 @@ export function Workbench({ client }: { client: MailxClient }) {
     && !accounts.some((account) => account.id === rawSelectedAccountId)
   const currentFolder = mailbox.kind === 'folder' ? folders.find((folder) => folder.id === mailbox.folder.id && folder.selectable) : null
   const folderGone = mailbox.kind === 'folder' && !treeLoading && !currentFolder
-  const snoozedGone = mailbox.kind === 'snoozed' && !treeLoading && (
+  const scopedReminderTotal = (accountId: string | null) => {
+    const folderSnoozed = totalSnoozedCount(profileFolders, accountId)
+    if (!accountId) return Math.max(folderSnoozed, reminders.totalCount)
+    const entry = reminders.snapshot.accounts.find((item) => item.accountId === accountId)
+    return Math.max(folderSnoozed, (entry?.dueCount ?? 0) + (entry?.upcomingCount ?? 0))
+  }
+  const snoozedGone = mailbox.kind === 'snoozed' && !treeLoading && !reminders.isLoading && (
     (mailbox.accountId !== null && !accounts.some((account) => account.id === mailbox.accountId))
-    || totalSnoozedCount(profileFolders, mailbox.accountId) === 0
+    || scopedReminderTotal(mailbox.accountId) === 0
   )
   const blockedGone = mailbox.kind === 'blocked' && !senderRules.isLoading && !senderRules.isError && senderRules.blockedCount === 0
   const tagGone = mailbox.kind === 'tag' && !mailTags.isPending && !mailTags.isError && !mailTags.tagsById.has(mailbox.tagId)
@@ -877,7 +894,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     setThreadSession(null)
     setRestoreScroll(0)
   }
-  const folderRole = activeMailbox.kind === 'unified' ? activeMailbox.role : serverArchive ? 'archive' : (archivedView || snoozedView) ? 'inbox' : null
+  const folderRole = activeMailbox.kind === 'unified' ? activeMailbox.role : serverArchive ? 'archive' : archivedView ? 'inbox' : null
   const explicitLocalFolder = activeMailbox.kind === 'folder' && activeMailbox.folder.origin === 'local'
   const focusedRemoteFolderId = activeMailbox.kind === 'folder'
     && activeMailbox.folder.origin === 'remote'
@@ -1006,6 +1023,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     return unique.slice(0, 32)
   }, [contactView, contactsQuery.data])
   const groupConversations = conversationMode === 'listAndReader'
+  const resurfaceOverdueWatchInInbox = settingsQuery.data?.settings.mail.resurfaceOverdueWatchInInbox ?? true
   const underlyingListQuery = useMemo(() => contactView && !contactView.subject ? (
     contactView.senderName
       ? emailQuery({
@@ -1071,7 +1089,8 @@ export function Workbench({ client }: { client: MailxClient }) {
       excludeFolderRoles: [...UNCOUNTED_ROLES], archive: 'exclude', snooze: 'exclude', blocked: 'exclude',
     } : {
       archive: archivedView && !serverArchive ? 'only' : (starredView || hasActiveSearch) ? 'include' : null,
-      ...(snoozedView ? { snooze: 'only' as const } : (starredView || hasActiveSearch) ? { snooze: 'include' as const } : {}),
+      ...(snoozedView ? { reminderFilter } : (starredView || hasActiveSearch) ? { snooze: 'include' as const } : {}),
+      ...(inboxView && !showingCategoryList && !hasActiveSearch && effectiveFilter === 'all' && resurfaceOverdueWatchInInbox ? { includeOverdueWatches: true } : {}),
       excludeFolderRoles: starredView ? STARRED_EXCLUDED_ROLES : [],
     }),
     starred: starredView ? true : null,
@@ -1091,7 +1110,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       exactSubject: contactView.subject,
     } : {}),
     limit: PAGE_SIZE,
-  }), [contactView, contactViewAddresses, blockedView, tagView, activeTagId, folderId, folderRole, archivedView, serverArchive, serverAccountIds, snoozedView, unreadView, starredView, inboxView, showingCategoryList, focusedInboxActive, selectedAccountId, effectiveFilter, underlyingPriorityFilter, queryText, hasActiveSearch, receivedAfter, receivedBefore, workspaceAccountIds, groupConversations])
+  }), [contactView, contactViewAddresses, blockedView, tagView, activeTagId, folderId, folderRole, archivedView, serverArchive, serverAccountIds, snoozedView, reminderFilter, unreadView, starredView, inboxView, showingCategoryList, focusedInboxActive, resurfaceOverdueWatchInInbox, selectedAccountId, effectiveFilter, underlyingPriorityFilter, queryText, hasActiveSearch, receivedAfter, receivedBefore, workspaceAccountIds, groupConversations])
   const globalListQuery = useMemo(() => emailQuery({
     accountIds: profileAccountIds,
     archive: 'include',
@@ -1565,6 +1584,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const archiveEmail = serverArchive && !contactView && !globalSearchActive ? undefined : changeArchive
   const archiveInboxCategory = useArchiveInboxCategory(client)
   const snoozeAction = useSnoozeEmail(client)
+  const watchReplyAction = useWatchReplyEmail(client)
   const markScopeRead = useMarkScopeRead(client)
   const scopeAccountsFor = (scope: Parameters<typeof markScopeRead.requestMarkScopeRead>[0]['scope']) =>
     scope.kind === 'folder' && folders.some((folder) => folder.id === scope.folderId && folder.origin === 'local')
@@ -1582,6 +1602,12 @@ export function Workbench({ client }: { client: MailxClient }) {
     initialMode: 'presets' | 'custom'
     onDone?: () => void
   } | null>(null)
+  const [watchReplyDialog, setWatchReplyDialog] = useState<{
+    emailIds: string[]
+    currentUntil: string | null
+    isWatching: boolean
+    initialMode: 'presets' | 'custom'
+  } | null>(null)
   const handleSnoozeOne = useCallback((email: EmailSummary, until: Date) => {
     void snoozeAction.snooze([email.id], until, {
       onSuccess: () => {
@@ -1596,6 +1622,15 @@ export function Workbench({ client }: { client: MailxClient }) {
       },
     })
   }, [globalSearchActive, letGo, snoozeAction, snoozedView])
+  const handleWatchReplyOne = useCallback((email: EmailSummary, until: Date) => {
+    void watchReplyAction.watch([email.id], until)
+  }, [watchReplyAction])
+  const handleUnwatchReplyOne = useCallback((email: EmailSummary) => {
+    void watchReplyAction.unwatch([email.id])
+  }, [watchReplyAction])
+  const handleAcknowledgeReminder = useCallback((email: EmailSummary) => {
+    void reminders.dismiss({ emailIds: [email.id] })
+  }, [reminders])
   const hideOpened = useCallback((email: { id: string }) => {
     navigationHistory.pruneEmail(email.id)
     if (openedRef.current?.id === email.id) {
@@ -1792,32 +1827,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     return () => { active = false; stop() }
   }, [client, openNotification])
 
-  useEffect(() => client.onSnoozeDue((due) => {
-    void queryClient.invalidateQueries({ queryKey: mailKeys.all })
-    void queryClient.invalidateQueries({ queryKey: tagKeys.all })
-    if (due.count === 1 && due.items[0]) {
-      const item = due.items[0]
-      const sender = item.from.name?.trim() || item.from.address
-      const subject = item.subject.trim() || t('mail:noSubject')
-      toast.info(t('mail:snoozeDueToastSingle', { sender, subject }), {
-        action: {
-          label: t('mail:openMessage'),
-          onClick: () => { openNotification({ accountId: item.accountId, emailId: item.emailId }) },
-        },
-      })
-    } else if (due.count > 1) {
-      toast.info(t('mail:snoozeDueToastCount', { count: due.count }))
-    }
-  }), [client, openNotification, queryClient])
-
-  // Dismiss the awakened pending-reminder cue once the user actively views the
-  // email in the visible reader pane, while keeping its Today sort position.
   const readerActive = mailView && Boolean(opened) && !readerHidden && !selecting && !inlineShown
-  const pendingAckId = readerActive && body.email?.summary.snoozePending ? body.email.summary.id : null
-  useEffect(() => {
-    if (!pendingAckId) return
-    void client.acknowledgeSnooze([pendingAckId]).catch(() => undefined)
-  }, [client, pendingAckId])
   useEffect(() => {
     const pending = pendingNotificationRef.current
     if (!pending) return
@@ -2458,7 +2468,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     }
   }
   useMailShortcuts(singleKeys && activeMailbox.kind !== 'contacts' && !draftSelecting && !outboxSelecting, runShortcut)
-  const menuBlocked = Boolean(profileEditor || senderChoice || settings || accountsTarget || addingAccount || aiSetupOpen || onboarding || paletteOpen || helpOpen || snoozeDialog || tagPickerIds ||
+  const menuBlocked = Boolean(profileEditor || senderChoice || settings || accountsTarget || addingAccount || aiSetupOpen || onboarding || paletteOpen || helpOpen || snoozeDialog || watchReplyDialog || tagPickerIds ||
     deleteEmail.confirmation.open || removeLocalChoice || moveEmail.picker.request)
   const canRestoreSnapshot = (entry: NavigationSnapshot): boolean => {
     const targetMailbox = entry.mailbox
@@ -2480,7 +2490,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     if (targetMailbox.kind === 'outbox' && !outbox.isPending && !outbox.isError && outboxCount === 0) {
       return false
     }
-    if (targetMailbox.kind === 'snoozed' && !treeLoading && totalSnoozedCount(profileFolders, targetMailbox.accountId) === 0) {
+    if (targetMailbox.kind === 'snoozed' && !treeLoading && !reminders.isLoading && scopedReminderTotal(targetMailbox.accountId) === 0) {
       return false
     }
     if (targetMailbox.kind === 'blocked' && !senderRules.isLoading && !senderRules.isError && senderRules.blockedCount === 0) {
@@ -2506,6 +2516,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       if (target.mailbox.kind === 'blocked' || target.mailbox.kind === 'tag' || nextIsSent) {
         setFilter((current) => current === 'priority' ? 'all' : current)
       }
+      if (target.mailbox.kind !== 'snoozed') setReminderFilter('all')
       setMailbox(target.mailbox)
     }
     if (
@@ -2712,6 +2723,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     exitAnySelection()
     markScopeRead.cancel()
     setSnoozeDialog(null)
+    setWatchReplyDialog(null)
     setTagPickerIds(null)
     setDraftChoice(null)
     setOutboxChoice(null)
@@ -2937,6 +2949,27 @@ export function Workbench({ client }: { client: MailxClient }) {
           })
         } : undefined}
       />
+      <WatchReplyPickerDialog
+        open={watchReplyDialog !== null}
+        initialMode={watchReplyDialog?.initialMode ?? 'presets'}
+        currentUntil={watchReplyDialog?.currentUntil ?? null}
+        weekStartsOn={weekStartsOn}
+        onOpenChange={(open) => { if (!open) setWatchReplyDialog(null) }}
+        onPick={(date) => {
+          const target = watchReplyDialog
+          if (!target) return
+          void watchReplyAction.watch(target.emailIds, date, {
+            partial: target.emailIds.length > 1,
+          })
+        }}
+        onClear={watchReplyDialog?.isWatching ? () => {
+          const target = watchReplyDialog
+          if (!target) return
+          void watchReplyAction.unwatch(target.emailIds, {
+            partial: target.emailIds.length > 1,
+          })
+        } : undefined}
+      />
     </>
   )
   const activeOnboarding = onboarding ?? (!treeLoading && !tree.isError && accounts.length === 0
@@ -3090,6 +3123,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     draftCountsByAccount,
     outboxCount,
     outboxCountsByAccount,
+    reminders: reminders.snapshot,
     showBlocked: senderRules.blockedCount > 0 || blockedView,
     onRefresh: (accountId: string) => client.refreshSync(accountId),
     onChangeAccountColor: changeAccountColor,
@@ -3288,6 +3322,56 @@ export function Workbench({ client }: { client: MailxClient }) {
         <TitleBarActions side="center">
           <MailSearch value={mailView ? search : EMPTY_SEARCH} scope={inactiveSearchScope} allScope={allMailSearchScope} onOpen={() => setPaletteOpen(true)} onClear={() => setSearch(EMPTY_SEARCH)} />
         </TitleBarActions>
+        <FailureBoundary area="app" onFailure={reportFailureTo(client)}>
+          <RemindersTitleButton
+            items={reminders.due}
+            open={remindersPopoverOpen}
+            onOpenChange={setRemindersPopoverOpen}
+            weekStartsOn={weekStartsOn}
+            busy={reminders.busy}
+            onOpenItem={(item) => {
+              openNotification({ accountId: item.accountId, emailId: item.emailId })
+            }}
+            onFollowUp={(item) => {
+              openNotification({ accountId: item.accountId, emailId: item.emailId })
+              void compose.respond(item.emailId, 'reply')
+            }}
+            onSnooze={(item, until) => {
+              void reminders.snooze(item.id, until)
+            }}
+            onDismiss={(items) => {
+              void reminders.dismiss({ reminderIds: items.map((entry) => entry.id) })
+            }}
+            onOpenAllRemindersView={() => {
+              setReminderFilter('all')
+              selectMailbox({ kind: 'snoozed', accountId: null })
+            }}
+          />
+        </FailureBoundary>
+        {(settingsQuery.data?.settings.notifications.remindersInAppBanner ?? true) && !remindersPopoverOpen && reminders.unseenDue.length > 0 && (
+          <FailureBoundary area="app" onFailure={reportFailureTo(client)}>
+            <ReminderTopBanner
+              items={reminders.unseenDue}
+              weekStartsOn={weekStartsOn}
+              busy={reminders.busy}
+              onOpen={(item) => {
+                openNotification({ accountId: item.accountId, emailId: item.emailId })
+              }}
+              onFollowUp={(item) => {
+                openNotification({ accountId: item.accountId, emailId: item.emailId })
+                void compose.respond(item.emailId, 'reply')
+              }}
+              onSnooze={(item, until) => {
+                void reminders.snooze(item.id, until)
+              }}
+              onDismiss={(items) => {
+                void reminders.dismiss({ reminderIds: items.map((entry) => entry.id) })
+              }}
+              onCollapse={reminders.collapseBanner}
+              onViewAll={() => setRemindersPopoverOpen(true)}
+            />
+          </FailureBoundary>
+        )}
         <FailureBoundary area="e2eeSync" onFailure={reportFailureTo(client)}>
           <E2eeSyncTitleIcon client={client} />
         </FailureBoundary>
@@ -3314,6 +3398,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             folderRole: underlyingListQuery.folderRole,
             archive: underlyingListQuery.archive,
             ...(underlyingListQuery.snooze ? { snooze: underlyingListQuery.snooze } : {}),
+            ...(underlyingListQuery.reminderFilter ? { reminderFilter: underlyingListQuery.reminderFilter } : {}),
             ...(underlyingListQuery.blocked ? { blocked: underlyingListQuery.blocked } : {}),
             ...(underlyingListQuery.priority !== undefined ? { priority: underlyingListQuery.priority } : {}),
             ...(underlyingListQuery.tagId ? { tagId: underlyingListQuery.tagId } : {}),
@@ -3391,6 +3476,14 @@ export function Workbench({ client }: { client: MailxClient }) {
             onDone: () => { if (!snoozedView) letGo(actionSummary) },
           }) : undefined}
           onUnsnoozeCurrent={actionSummary?.snoozedUntil ? () => handleUnsnoozeOne(actionSummary) : undefined}
+          onWatchReplyCurrent={actionSummary && canWatchReplyEmail(actionSummary, folders, (item) => senderRules.isOwnAddress(item.from.address)) ? () => setWatchReplyDialog({
+            emailIds: [actionSummary.id],
+            currentUntil: actionSummary.watchReplyUntil ?? null,
+            isWatching: Boolean(actionSummary.watchReplyUntil || actionSummary.watchReplyPending),
+            initialMode: 'presets',
+          }) : undefined}
+          onUnwatchReplyCurrent={actionSummary && (actionSummary.watchReplyUntil || actionSummary.watchReplyPending) ? () => handleUnwatchReplyOne(actionSummary) : undefined}
+          remindersTotal={reminders.totalCount}
           onEditAsNewCurrent={actionSummary ? () => void compose.respond(actionSummary.id, 'editAsNew') : undefined}
           onConnectAi={() => setAiSetupOpen(true)}
           onSelectMailbox={selectMailbox}
@@ -3707,6 +3800,10 @@ export function Workbench({ client }: { client: MailxClient }) {
               } : undefined}
               blockedView={blockedView && !contactView && !globalSearchActive}
               snoozedView={snoozedView && !contactView && !globalSearchActive}
+              reminderFilter={snoozedView && !contactView && !globalSearchActive ? {
+                value: reminderFilter,
+                onChange: setReminderFilter,
+              } : undefined}
               activeTag={!globalSearchActive && activeTagId ? (mailTags.tagsById.get(activeTagId) ?? null) : null}
               tags={mailTags.tags}
               tagsById={mailTags.tagsById}
@@ -3839,6 +3936,17 @@ export function Workbench({ client }: { client: MailxClient }) {
               canSnooze={(email) => email.threadGroup && email.threadGroup.members.length > 0
                 ? email.threadGroup.members.some((member) => !member.localOnly && canSnoozeEmail(member, folders))
                 : canSnoozeEmail(email, folders)}
+              onWatchReply={handleWatchReplyOne}
+              onUnwatchReply={handleUnwatchReplyOne}
+              onOpenCustomWatchReply={(email, mode) => {
+                setWatchReplyDialog({
+                  emailIds: [email.id],
+                  currentUntil: email.watchReplyUntil ?? null,
+                  isWatching: Boolean(email.watchReplyUntil || email.watchReplyPending),
+                  initialMode: mode ?? 'presets',
+                })
+              }}
+              canWatchReply={(email) => canWatchReplyEmail(email, folders, (item) => senderRules.isOwnAddress(item.from.address))}
               onDelete={(email) => {
                 if (email.threadGroup && email.threadGroup.members.length > 1) {
                   deleteEmail.requestBatch(email.threadGroup.members, () => undefined)
@@ -4026,6 +4134,9 @@ export function Workbench({ client }: { client: MailxClient }) {
               onArchive={archiveEmail}
               onSnooze={handleSnoozeOne}
               onUnsnooze={handleUnsnoozeOne}
+              onAcknowledgeSnooze={handleAcknowledgeReminder}
+              onWatchReply={handleWatchReplyOne}
+              onUnwatchReply={handleUnwatchReplyOne}
               weekStartsOn={weekStartsOn}
               moving={moving}
               onRequestPreviews={requestPreviews}
