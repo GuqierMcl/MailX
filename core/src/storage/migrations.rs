@@ -588,6 +588,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         ],
         sql: include_str!("migrations/0086_signature_reply_defaults.sql"),
     },
+    Migration {
+        version: 87,
+        description: "per-account custom icon (preset, emoji, or normalized blob image)",
+        required_tables: &["accounts"],
+        sql: include_str!("migrations/0087_account_custom_icon.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {

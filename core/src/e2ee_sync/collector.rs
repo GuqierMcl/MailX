@@ -447,6 +447,16 @@ pub(super) fn collect_local_records(
                 acct.route = RouteConfig::Inherit;
             }
             if categories.accounts {
+                if let (Some(crate::accounts::types::AccountIcon::Custom { hash, .. }), Some(size)) =
+                    (&acct.icon, acct.icon_blob_size)
+                    && !blobs.contains_key(hash)
+                    && let Ok(raw) = storage.blobs.read(&StoredBlob {
+                        sha256: hash.clone(),
+                        size,
+                    })
+                {
+                    blobs.insert(hash.clone(), raw);
+                }
                 let bytes =
                     serde_json::to_vec(&acct).map_err(|_| AppError::new(ErrorCode::Internal))?;
                 plain_entries.push((
@@ -1364,6 +1374,34 @@ fn apply_remote_winners_inner(
                             .load(&acct.id)
                             .map(|snap| snap.account.route)
                             .unwrap_or(RouteConfig::Inherit);
+                    }
+                    if let Some(crate::accounts::types::AccountIcon::Custom { hash, .. }) =
+                        &acct.icon
+                    {
+                        if let Some(raw) = decrypted_blobs.get(hash) {
+                            match service.storage().blobs.put(raw) {
+                                Ok(stored) => acct.icon_blob_size = Some(stored.size),
+                                Err(_) => {
+                                    acct.icon = None;
+                                    acct.icon_blob_size = None;
+                                }
+                            }
+                        } else {
+                            let local_present = acct.icon_blob_size.is_some_and(|size| {
+                                service
+                                    .storage()
+                                    .blobs
+                                    .read(&StoredBlob {
+                                        sha256: hash.clone(),
+                                        size,
+                                    })
+                                    .is_ok()
+                            });
+                            if !local_present {
+                                acct.icon = None;
+                                acct.icon_blob_size = None;
+                            }
+                        }
                     }
                     let refs = service.storage_mut().apply_synced_account(&acct, &now)?;
                     account_secret_refs.insert(acct.id.clone(), refs);

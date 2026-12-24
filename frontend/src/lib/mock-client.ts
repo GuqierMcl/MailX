@@ -14,7 +14,9 @@ import type {
   EmailListQuery,
   Account,
   AccountBackfillTask,
+  AccountCustomIconData,
   AccountFolderRoles,
+  AccountIcon,
   AccountRemoval,
   AccountConfigInput,
   OAuthSessionHandle,
@@ -251,6 +253,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     }
     e2eeSyncListeners.forEach((listener) => listener(payload))
   }
+  const accountCustomIcons = new Map<string, AccountCustomIconData>()
   const folders = accounts.flatMap((account) => buildFolders(account.id, emails, dataset.customFolders))
   /** The local container, created the first time a local folder needs it. */
   const localAccount = (): Account => {
@@ -1752,6 +1755,38 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (!displayName) throw new MailxClientError({ code: 'validation', message: '请填写账号名称。', field: 'displayName' })
       accounts[index] = { ...accounts[index], displayName, color: profile.color?.toLowerCase() || null, senderName: profile.senderName?.trim() || null, useProviderIcon: profile.useProviderIcon ?? true, syncWindow: profile.syncWindow ?? null, syncInterval: profile.syncInterval ?? null, updatedAt: new Date().toISOString() }
       return structuredClone(accounts[index])
+    },
+    async setAccountIcon({ accountId, icon }) {
+      const index = accounts.findIndex((row) => row.id === accountId)
+      if (index < 0) throw notFound()
+      let nextIcon: AccountIcon | undefined
+      if (!icon) {
+        nextIcon = undefined
+        accountCustomIcons.delete(accountId)
+      } else if (icon.kind === 'preset') {
+        nextIcon = { kind: 'preset', id: icon.id }
+        accountCustomIcons.delete(accountId)
+      } else if (icon.kind === 'emoji') {
+        const value = icon.value.trim()
+        if (!value) throw new MailxClientError({ code: 'validation', message: '无效的表情图标。', field: 'icon' })
+        nextIcon = { kind: 'emoji', value }
+        accountCustomIcons.delete(accountId)
+      } else if (icon.kind === 'upload') {
+        const data = icon.dataBase64.trim()
+        if (!data) throw new MailxClientError({ code: 'validation', message: '无效的图片数据。', field: 'icon' })
+        const hash = `mock-${randomUuid().replace(/-/g, '')}`
+        const mimeType = data.startsWith('PHN2Zy') || data.startsWith('PD94bWw') ? 'image/svg+xml' : 'image/png'
+        accountCustomIcons.set(accountId, { hash, mimeType, data })
+        nextIcon = { kind: 'custom', hash, mimeType }
+      }
+      const next = { ...accounts[index], updatedAt: new Date().toISOString() }
+      if (nextIcon) next.icon = nextIcon
+      else delete next.icon
+      accounts[index] = next
+      return structuredClone(accounts[index])
+    },
+    async getAccountIcon(accountId) {
+      return structuredClone(accountCustomIcons.get(accountId) ?? null)
     },
     async updateAccountRoute({ accountId, expectedRevision, route }) {
       const index = accounts.findIndex((row) => row.id === accountId)

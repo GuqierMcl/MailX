@@ -366,6 +366,8 @@ frontend/src/features/startup/
 
 三张表均通过独立外键 `ON DELETE CASCADE` 引用 `signatures(id)`（以及账号 / 别名主键），删除某份仅用于回复的签名时只级联清理回复默认行，不影响账号或别名的新邮件签名绑定。端到端加密同步以独立记录类型 `signature_reply_binding`（`compose_assets` 分类）同步，旧版本客户端安全跳过未知记录类型。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+`0087_account_custom_icon.sql` 做纯 $O(1)$ DDL 结构变更（无历史扫描与回填），为 `accounts` 增加四个可空列 `custom_icon TEXT`、`icon_blob_hash TEXT`、`icon_blob_mime TEXT`、`icon_blob_size INTEGER`。`custom_icon` 为 `NULL` 时沿用原有的服务商图标 / 首字母规则；为 `preset:<id>` 时展示内置精选矢量图标；为 `emoji:<value>` 时展示表情图标；为 `blob` 时引用 `BlobStore` 中经后端归一化（光栅图裁切缩放至 `128×128` PNG 并去除 EXIF，SVG 经 `valid_svg` 校验）的用户上传图片，替换或清除时旧 `icon_blob_hash` 进入 `blob_retirements` 延迟回收，`BlobStore` 启动恢复与 GC 均保护当前引用的 `accounts.icon_blob_hash`。自定义图标随账号记录参与端到端加密同步及 `.mailxbak` 备份（自定义图片复用现有 blob / inline_blob 通道，旧设备记录缺省按 `NULL` 兼容）。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

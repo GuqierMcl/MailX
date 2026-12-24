@@ -1,6 +1,9 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { waitFor } from '@testing-library/react'
 import { render } from '@/test/render'
-import { describe, expect, it } from 'vitest'
-import { AccountAvatar } from './account-avatar'
+import { describe, expect, it, vi } from 'vitest'
+import type { MailxClient } from '@/lib/mailx-client'
+import { AccountAvatar, AccountIconSourceProvider } from './account-avatar'
 import { ACCOUNT_COLORS, accountTextColor } from './account-color'
 import { FEISHU_PROVIDER, ICLOUD_PROVIDER, SINA_PROVIDER, LARK_PROVIDER, MAIL_139_PROVIDER, MAIL_189_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, QQ_PROVIDER } from './providers'
 
@@ -92,5 +95,77 @@ describe('account avatar', () => {
     expect(avatar.querySelector('img')).toHaveAttribute('src', QQ_PROVIDER.logo)
     expect(avatar).not.toHaveAttribute('style')
     expect(avatar).not.toHaveClass('border-2', 'p-px')
+  })
+
+  it('renders a curated preset vector icon with identification color overriding the provider logo', () => {
+    const { container } = render(
+      <AccountAvatar
+        displayName="工作邮箱"
+        color="#2563eb"
+        providerId="qq"
+        useProviderIcon
+        icon={{ kind: 'preset', id: 'briefcase' }}
+      />,
+    )
+    const avatar = container.querySelector('[data-slot="account-avatar"]')!
+    expect(avatar).toHaveAttribute('data-icon-kind', 'preset')
+    expect(avatar).toHaveAttribute('data-icon-id', 'briefcase')
+    expect(avatar.querySelector('svg')).not.toBeNull()
+    expect(avatar.querySelector('img')).toBeNull()
+    expect(avatar).toHaveStyle({ backgroundColor: '#2563eb', color: '#ffffff' })
+  })
+
+  it('renders an emoji icon and falls back gracefully on an unknown future preset id', () => {
+    const { container, rerender } = render(
+      <AccountAvatar
+        displayName="工作邮箱"
+        color="#2563eb"
+        providerId="qq"
+        icon={{ kind: 'emoji', value: '🚀' }}
+      />,
+    )
+    const avatar = container.querySelector('[data-slot="account-avatar"]')!
+    expect(avatar).toHaveAttribute('data-icon-kind', 'emoji')
+    expect(avatar).toHaveTextContent('🚀')
+    expect(avatar.querySelector('img')).toBeNull()
+
+    rerender(
+      <AccountAvatar
+        displayName="工作邮箱"
+        color="#2563eb"
+        providerId={null}
+        icon={{ kind: 'preset', id: 'future-unknown-icon' }}
+      />,
+    )
+    expect(container.querySelector('[data-slot="account-avatar"]')).toHaveTextContent(/^工$/)
+  })
+
+  it('loads and renders a custom uploaded icon via AccountIconSourceProvider', async () => {
+    const getAccountIcon = vi.fn().mockResolvedValue({
+      hash: 'abc123',
+      mimeType: 'image/png',
+      data: 'iVBORw0KGgo=',
+    })
+    const mockClient = { getAccountIcon } as unknown as MailxClient
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <AccountIconSourceProvider client={mockClient}>
+          <AccountAvatar
+            accountId="acc-1"
+            displayName="自建邮箱"
+            color="#16a34a"
+            providerId={null}
+            icon={{ kind: 'custom', hash: 'abc123', mimeType: 'image/png' }}
+          />
+        </AccountIconSourceProvider>
+      </QueryClientProvider>,
+    )
+    await waitFor(() => {
+      const img = container.querySelector('[data-slot="account-avatar"] img')
+      expect(img).not.toBeNull()
+      expect(img).toHaveAttribute('src', 'data:image/png;base64,iVBORw0KGgo=')
+    })
+    expect(getAccountIcon).toHaveBeenCalledWith('acc-1')
   })
 })

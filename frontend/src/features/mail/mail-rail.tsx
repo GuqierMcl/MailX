@@ -621,7 +621,7 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
                         />
                       )}
                     >
-                      <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} showColorRing={false} className="size-[18px] text-[10px]" />
+                      <AccountAvatar accountId={account.id} displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} icon={account.icon} showColorRing={false} className="size-[18px] text-[10px]" />
                       {(failure || unread > 0) && <RailDot alert={failure} />}
                     </TooltipTrigger>
                     <TooltipContent side="right">{name}</TooltipContent>

@@ -200,10 +200,12 @@ export function MailProfileDialog({ profile, accounts, profiles, shortcutSlots, 
                       />
                       <AccountBar color={account.color} className="h-4 w-[3px]" />
                       <AccountAvatar
+                        accountId={account.id}
                         displayName={account.displayName}
                         color={account.color}
                         providerId={account.providerId}
                         useProviderIcon={account.useProviderIcon}
+                        icon={account.icon}
                         showColorRing={false}
                         className="size-[18px] text-[10px]"
                       />

@@ -1433,6 +1433,34 @@ impl MailxCore {
         Ok(account)
     }
 
+    /// Sets or clears an account's custom icon (preset, emoji, or normalized upload).
+    pub fn set_account_icon(
+        &self,
+        request: crate::accounts::types::SetAccountIconRequest,
+    ) -> Result<Account, AppError> {
+        let account = {
+            let mut service = self.accounts()?;
+            service.set_icon(request)?
+        };
+        if account.connection.backend() != crate::accounts::backend::MailBackend::Local {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::ACCOUNT,
+                &account.id,
+                false,
+            );
+        }
+        Ok(account)
+    }
+
+    /// Returns the normalized custom uploaded icon for an account, if configured.
+    pub fn get_account_icon(
+        &self,
+        account_id: &str,
+    ) -> Result<Option<crate::accounts::types::AccountCustomIconData>, AppError> {
+        let service = self.accounts()?;
+        service.get_icon(account_id)
+    }
+
     pub fn mail_folders(&self, account_id: &str) -> Result<Vec<Folder>, AppError> {
         self.read_accounts()?
             .mail_folders_with_options(account_id, self.unread_counts_main_list_only())
@@ -3445,6 +3473,105 @@ mod tests {
         assert_eq!(moved.display_name, "Renamed");
         assert!(!moved.use_provider_icon);
         assert_eq!(core.sync_states()[0].generation, generation + 1);
+    }
+
+    #[test]
+    fn account_custom_icon_supports_preset_emoji_upload_and_preserves_across_profile_updates() {
+        use base64::Engine as _;
+
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let directory = TempDir::new().unwrap();
+        let (core, _states) = open(&directory, &runtime);
+        let account = create(&core, closed_port());
+        assert_eq!(account.icon, None);
+        assert_eq!(core.get_account_icon(&account.id).unwrap(), None);
+
+        // 1. Preset icon
+        let with_preset = core
+            .set_account_icon(crate::SetAccountIconRequest {
+                account_id: account.id.clone(),
+                icon: Some(crate::AccountIconInput::Preset {
+                    id: "briefcase".into(),
+                }),
+            })
+            .unwrap();
+        assert_eq!(
+            with_preset.icon,
+            Some(crate::AccountIcon::Preset {
+                id: "briefcase".into()
+            })
+        );
+
+        // 2. Emoji icon
+        let with_emoji = core
+            .set_account_icon(crate::SetAccountIconRequest {
+                account_id: account.id.clone(),
+                icon: Some(crate::AccountIconInput::Emoji {
+                    value: "🚀".into()
+                }),
+            })
+            .unwrap();
+        assert_eq!(
+            with_emoji.icon,
+            Some(crate::AccountIcon::Emoji {
+                value: "🚀".into()
+            })
+        );
+
+        // 3. Uploaded raster PNG (normalized to 128x128 PNG in BlobStore)
+        let img = image::RgbaImage::from_pixel(160, 80, image::Rgba([22, 163, 74, 255]));
+        let mut raw_png = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(
+                &mut std::io::Cursor::new(&mut raw_png),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        let with_upload = core
+            .set_account_icon(crate::SetAccountIconRequest {
+                account_id: account.id.clone(),
+                icon: Some(crate::AccountIconInput::Upload {
+                    data_base64: base64::engine::general_purpose::STANDARD.encode(&raw_png),
+                }),
+            })
+            .unwrap();
+        let uploaded_hash = match &with_upload.icon {
+            Some(crate::AccountIcon::Custom { hash, mime_type }) => {
+                assert_eq!(mime_type, "image/png");
+                hash.clone()
+            }
+            other => panic!("expected custom icon, got {other:?}"),
+        };
+        let fetched = core.get_account_icon(&account.id).unwrap().unwrap();
+        assert_eq!(fetched.hash, uploaded_hash);
+        assert_eq!(fetched.mime_type, "image/png");
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(&fetched.data)
+            .unwrap();
+        let parsed = image::load_from_memory(&decoded).unwrap();
+        assert_eq!((parsed.width(), parsed.height()), (128, 128));
+
+        // 4. Profile update preserves the custom icon
+        let renamed = core
+            .update_account_profile(
+                serde_json::from_value(json!({
+                    "accountId": account.id,
+                    "profile": {"displayName": "Work", "color": "#16a34a", "useProviderIcon": true},
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(renamed.icon, with_upload.icon);
+
+        // 5. Clearing removes the custom icon and returns None from get_account_icon
+        let cleared = core
+            .set_account_icon(crate::SetAccountIconRequest {
+                account_id: account.id.clone(),
+                icon: None,
+            })
+            .unwrap();
+        assert_eq!(cleared.icon, None);
+        assert_eq!(core.get_account_icon(&account.id).unwrap(), None);
     }
 
     #[test]

@@ -899,7 +899,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
                 )}
                 <span aria-hidden="true" className="w-14 shrink-0 text-xs leading-6 text-muted-foreground">{t('composer:field.from')}</span>
                 <span aria-hidden="true" className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
-                  {account && <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} showColorRing={false} className="size-5 text-[10px]" />}
+                  {account && <AccountAvatar accountId={account.id} displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} icon={account.icon} showColorRing={false} className="size-5 text-[10px]" />}
                   <span className="max-w-[45%] shrink-0 truncate">{account?.displayName}</span>
                   <span className="shrink-0 text-muted-foreground">→</span>
                   <span className="min-w-0 truncate">{summaryText}</span>

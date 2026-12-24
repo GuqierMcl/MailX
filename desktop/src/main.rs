@@ -436,6 +436,8 @@ fn main() {
             commands::accounts_remove,
             commands::accounts_update_connection,
             commands::accounts_update_profile,
+            commands::accounts_set_icon,
+            commands::accounts_get_icon,
             commands::accounts_update_route,
             commands::accounts_oauth_reauthorize,
             commands::accounts_oauth_begin,
