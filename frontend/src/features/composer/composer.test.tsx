@@ -19,10 +19,24 @@ const bodyHandle = vi.hoisted(() => ({
 }))
 vi.mock('./mail-body-editor', async () => {
   const { useImperativeHandle } = await import('react')
+  const { clipboardMayContainFiles } = await import('./mail-body-editor-schema')
   return {
-    default: function MockBodyEditor({ value, onChange, readOnly, editorRef }: { value: string; onChange: (html: string) => void; readOnly?: boolean; editorRef?: React.Ref<unknown> }) {
+    default: function MockBodyEditor({ value, onChange, readOnly, editorRef, onPasteClipboard }: { value: string; onChange: (html: string) => void; readOnly?: boolean; editorRef?: React.Ref<unknown>; onPasteClipboard?: (files: File[]) => void }) {
       useImperativeHandle(editorRef, () => ({ focus: () => undefined, getSelection: () => null, setSelection: () => undefined, ...bodyHandle }), [])
-      return <textarea aria-label="正文" value={value} disabled={readOnly} onChange={(event) => onChange(event.target.value)} />
+      return (
+        <textarea
+          aria-label="正文"
+          value={value}
+          disabled={readOnly}
+          onChange={(event) => onChange(event.target.value)}
+          onPaste={(event) => {
+            if (readOnly || !onPasteClipboard) return
+            if (!clipboardMayContainFiles(event.clipboardData, true)) return
+            event.preventDefault()
+            onPasteClipboard(Array.from(event.clipboardData?.files ?? []))
+          }}
+        />
+      )
     },
   }
 })
@@ -512,6 +526,111 @@ describe('attachments', () => {
       client.addDroppedAttachments.mockRejectedValue(new MailxClientError({ code: 'attachmentTooLarge', message: 'x', field: null }))
       act(() => listener(drag()))
       expect(await screen.findByText('附件总大小超过上限。')).toBeInTheDocument()
+    })
+  })
+
+  describe('pasting files from the OS clipboard', () => {
+    const pngFile = { id: 'a2', fileName: 'photo.png', mediaType: 'image/png', size: 2048, origin: 'user' as const, inline: false, contentId: null, fromTemplate: false }
+    const dispatchPaste = (target: Element, { files = [] as File[], types = [] as string[], html = '', text = '' } = {}) => {
+      const event = createEvent.paste(target)
+      Object.defineProperty(event, 'clipboardData', {
+        value: {
+          files,
+          types,
+          getData: (mime: string) => (mime === 'text/html' ? html : mime === 'text/plain' ? text : ''),
+        },
+      })
+      fireEvent(target, event)
+      return event
+    }
+
+    afterEach(() => { bodyHandle.insertInlineImages.mockClear() })
+
+    it('attaches copied OS files (including .png images) as regular attachments, shows foldersSkipped toast, and skips inline image insertion', async () => {
+      const { client } = setup()
+      const text = await body()
+      client.addClipboardAttachments.mockResolvedValue({
+        draft: draft({ revision: 2, attachments: [file, pngFile] }),
+        folders: 1,
+      })
+      const png = new File([new Uint8Array([1, 2, 3])], 'photo.png', { type: 'image/png' })
+      const event = dispatchPaste(text, { files: [png], types: ['Files'] })
+      expect(event.defaultPrevented).toBe(true)
+      await waitFor(() => expect(client.addClipboardAttachments).toHaveBeenCalledWith(DRAFT_ID, 1))
+      expect(await screen.findByText('报表.pdf')).toBeInTheDocument()
+      expect(screen.getByText('photo.png')).toBeInTheDocument()
+      expect(await screen.findByText('文件夹不能作为附件，已跳过 1 个')).toBeInTheDocument()
+      expect(client.addInlineImageBytes).not.toHaveBeenCalled()
+      expect(client.addAttachmentBytes).not.toHaveBeenCalled()
+      expect(bodyHandle.insertInlineImages).not.toHaveBeenCalled()
+    })
+
+    it('shows foldersSkipped toast without falling back when OS clipboard holds only folders', async () => {
+      const { client } = setup()
+      const text = await body()
+      client.addClipboardAttachments.mockResolvedValue({ draft: null, folders: 2 })
+      dispatchPaste(text, { types: ['Files'] })
+      await waitFor(() => expect(client.addClipboardAttachments).toHaveBeenCalledWith(DRAFT_ID, 1))
+      expect(await screen.findByText('文件夹不能作为附件，已跳过 2 个')).toBeInTheDocument()
+      expect(client.addAttachmentBytes).not.toHaveBeenCalled()
+      expect(client.addInlineImageBytes).not.toHaveBeenCalled()
+    })
+
+    it('falls back to inline image insertion for in-memory screenshot bitmaps when OS file clipboard is empty', async () => {
+      const { client } = setup()
+      const text = await body()
+      client.addClipboardAttachments.mockResolvedValue(null)
+      const inserted = [{ attachmentId: 'i1', contentId: 'shot@example.com', fileName: 'shot.png' }]
+      client.addInlineImageBytes.mockResolvedValue({ draft: draft({ revision: 2 }), inserted })
+      const shot = new File([new Uint8Array([1, 2, 3])], 'shot.png', { type: 'image/png' })
+      dispatchPaste(text, { files: [shot], types: ['Files'] })
+      await waitFor(() => expect(client.addClipboardAttachments).toHaveBeenCalledWith(DRAFT_ID, 1))
+      await waitFor(() => expect(client.addInlineImageBytes).toHaveBeenCalledWith(DRAFT_ID, 1, 'shot.png', expect.any(Uint8Array)))
+      expect(bodyHandle.insertInlineImages).toHaveBeenCalledWith(inserted)
+      expect(client.addAttachmentBytes).not.toHaveBeenCalled()
+    })
+
+    it('falls back to addAttachmentBytes for non-image virtual files and adds them before inline images', async () => {
+      const { client } = setup()
+      const text = await body()
+      client.addClipboardAttachments.mockResolvedValue(null)
+      const order: string[] = []
+      client.addAttachmentBytes.mockImplementation(async (_id, expectedRevision, fileName) => {
+        order.push(`attach:${fileName}:${expectedRevision}`)
+        return draft({ revision: expectedRevision + 1, attachments: [file] })
+      })
+      const inserted = [{ attachmentId: 'i1', contentId: 'shot@example.com', fileName: 'shot.png' }]
+      client.addInlineImageBytes.mockImplementation(async (_id, expectedRevision, fileName) => {
+        order.push(`inline:${fileName}:${expectedRevision}`)
+        return { draft: draft({ revision: expectedRevision + 1, attachments: [file] }), inserted }
+      })
+      const pdf = new File([new Uint8Array([37, 80, 68, 70])], 'report.pdf', { type: 'application/pdf' })
+      const shot = new File([new Uint8Array([1, 2, 3])], 'shot.png', { type: 'image/png' })
+      dispatchPaste(text, { files: [shot, pdf], types: ['Files'] })
+      await waitFor(() => expect(client.addInlineImageBytes).toHaveBeenCalled())
+      expect(order).toEqual(['attach:report.pdf:1', 'inline:shot.png:2'])
+      expect(await screen.findByText('报表.pdf')).toBeInTheDocument()
+      expect(bodyHandle.insertInlineImages).toHaveBeenCalledWith(inserted)
+    })
+
+    it('attaches clipboard files pasted on the composer shell outside inputs, while leaving subject input paste alone', async () => {
+      const { client } = setup()
+      await body()
+      client.addClipboardAttachments.mockResolvedValue({
+        draft: draft({ revision: 2, attachments: [file] }),
+        folders: 0,
+      })
+
+      const subject = screen.getByRole('textbox', { name: '主题' })
+      const inputEvent = dispatchPaste(subject, { types: ['Files'], text: '报表.pdf' })
+      expect(inputEvent.defaultPrevented).toBe(false)
+      expect(client.addClipboardAttachments).not.toHaveBeenCalled()
+
+      const region = document.querySelector('[data-slot="composer"]') as HTMLElement
+      const shellEvent = dispatchPaste(region, { types: ['Files'] })
+      expect(shellEvent.defaultPrevented).toBe(true)
+      await waitFor(() => expect(client.addClipboardAttachments).toHaveBeenCalledWith(DRAFT_ID, 1))
+      expect(await screen.findByText('报表.pdf')).toBeInTheDocument()
     })
   })
 

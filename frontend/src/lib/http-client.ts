@@ -48,6 +48,7 @@ import {
   type BodyLinkRequest,
   type BodyLinks,
   type ClientFailure,
+  type ClipboardFilesAdded,
   type DocumentActions,
   type DroppedFilesAdded,
   type LocalSaveOutcome,
@@ -932,6 +933,16 @@ export function createHttpClient(): MailxClient {
       )
     },
     addDroppedAttachments: async (): Promise<DroppedFilesAdded | null> => null,
+    addClipboardAttachments: () => unsupportedInWeb<ClipboardFilesAdded | null>(),
+    async addAttachmentBytes(draftId, expectedRevision, fileName, bytes): Promise<Draft> {
+      const form = new FormData()
+      const file = new File([Uint8Array.from(bytes)], fileName || 'attachment')
+      form.append('files', file, file.name)
+      return requestJson<Draft>(
+        `/api/v1/drafts/${encodeURIComponent(draftId)}/attachments?expectedRevision=${expectedRevision}`,
+        { method: 'POST', body: form },
+      )
+    },
     async addInlineImages(draftId, expectedRevision): Promise<{ draft: Draft; inserted: InlineImage[] } | null> {
       const files = await pickBrowserFiles({ accept: 'image/png,image/jpeg,image/gif,image/webp,image/avif,image/bmp,image/x-icon,image/vnd.microsoft.icon', multiple: true })
       if (!files) return null

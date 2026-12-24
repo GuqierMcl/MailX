@@ -10,11 +10,12 @@ import { MoreHorizontalIcon } from '@hugeicons/core-free-icons'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { IconButton } from '@/components/icon-button'
 import type { DraftAttachmentSummary, InlineImage } from '@/generated/accounts'
+import { supports } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { reportFailureTo } from '@/lib/report-failure'
 import { ComposeAi, type ComposeAiProps } from './ai/compose-ai-layer'
 import { InlineImageController } from './inline-image'
-import { mailEditorOptions, shouldPreferHtmlPaste } from './mail-body-editor-schema'
+import { clipboardMayContainFiles, mailEditorOptions, shouldPreferHtmlPaste } from './mail-body-editor-schema'
 import { MailFormatToolbar, type MailFormatToolbarHandle } from './mail-format-toolbar'
 import { TableControlsBoundary, TableInteractiveLayer } from './mail-table-controls'
 import { expandReplyQuote, ReplyQuoteFold, replyQuoteFoldKey } from './reply-quote-fold'
@@ -49,6 +50,8 @@ type MailBodyEditorProps = {
   inlineImages?: { attachments: readonly DraftAttachmentSummary[]; loadPreview: (attachmentId: string) => Promise<ArrayBuffer> }
   /** Shows the image button when set. */
   onInsertImage?: () => void
+  /** Files or OS clipboard paste handled by the composer (regular attachments first, else inline images). */
+  onPasteClipboard?: (files: File[]) => void
   /** Image files found on the clipboard; the host stores them and inserts the nodes. */
   onPasteImages?: (files: File[]) => void
   /** Fold the quoted original of a reply (display only); read when the editor starts. */
@@ -60,11 +63,13 @@ type MailBodyEditorProps = {
 }
 
 /** A host-independent editor. Draft revisions, saving and sending live outside. */
-export default function MailBodyEditor({ value, onChange, readOnly = false, editorRef, inlineImages, onInsertImage, onPasteImages, foldReplyQuote = false, ai, client }: MailBodyEditorProps) {
+export default function MailBodyEditor({ value, onChange, readOnly = false, editorRef, inlineImages, onInsertImage, onPasteClipboard, onPasteImages, foldReplyQuote = false, ai, client }: MailBodyEditorProps) {
   const { i18n } = useTranslation('composer')
   const [aiSlot, setAiSlot] = useState<HTMLDivElement | null>(null)
   const root = useRef<HTMLDivElement>(null)
   const toolbarRef = useRef<MailFormatToolbarHandle>(null)
+  const pasteClipboard = useRef(onPasteClipboard)
+  useEffect(() => { pasteClipboard.current = onPasteClipboard }, [onPasteClipboard])
   const pasteImages = useRef(onPasteImages)
   useEffect(() => { pasteImages.current = onPasteImages }, [onPasteImages])
   const [images] = useState(() => new InlineImageController())
@@ -92,9 +97,14 @@ export default function MailBodyEditor({ value, onChange, readOnly = false, edit
     editorProps: {
       ...options.editorProps,
       handlePaste(view, event) {
+        if (!view.editable || shouldPreferHtmlPaste(event.clipboardData)) return false
+        if (pasteClipboard.current && clipboardMayContainFiles(event.clipboardData, supports('osClipboardFiles'))) {
+          event.preventDefault()
+          pasteClipboard.current(Array.from(event.clipboardData?.files ?? []))
+          return true
+        }
         const files = Array.from(event.clipboardData?.files ?? []).filter((file) => file.type.startsWith('image/'))
-        if (!view.editable || files.length === 0 || !pasteImages.current) return false
-        if (shouldPreferHtmlPaste(event.clipboardData)) return false
+        if (files.length === 0 || !pasteImages.current) return false
         event.preventDefault()
         pasteImages.current(files)
         return true

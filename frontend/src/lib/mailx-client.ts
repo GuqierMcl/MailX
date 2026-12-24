@@ -872,6 +872,14 @@ export interface MailxClient {
    */
   addDroppedAttachments(request: AddDroppedRequest): Promise<DroppedFilesAdded | null>
   /**
+   * Composer window (own draft) or the main window's inline composer. Reads file paths directly from the OS
+   * clipboard in the desktop host (no path crosses IPC) and attaches regular files; `null` when the OS clipboard
+   * holds no file list.
+   */
+  addClipboardAttachments(draftId: string, expectedRevision: number): Promise<ClipboardFilesAdded | null>
+  /** Composer window (own draft) or the main window's inline composer. Attaches one pasted file from its raw bytes. */
+  addAttachmentBytes(draftId: string, expectedRevision: number, fileName: string, bytes: Uint8Array): Promise<Draft>
+  /**
    * Composer window, own draft only. Opens the host's image picker and adds the chosen images as inline images
    * (each gets a Content-ID the body references as `cid:`). `null` when the picker was cancelled.
    */
@@ -1159,6 +1167,7 @@ export type FileDragEvent = {
 }
 export type AddDroppedRequest = { draftId: string; expectedRevision: number; dropId: string; placement: 'attachment' | 'inline' }
 export type DroppedFilesAdded = { draft: Draft; inserted: InlineImage[]; attachedInstead: number }
+export type ClipboardFilesAdded = { draft: Draft | null; folders: number }
 
 export type NotificationOpen = { accountId: string; emailId: string | null; outboxId?: string | null }
 
@@ -1333,6 +1342,27 @@ export function createDesktopClient(): MailxClient {
     prepareDraftBody: (draftId, expectedRevision) => call('drafts_prepare_body', { draftId, expectedRevision }),
     addAttachments: (draftId, expectedRevision) => call<Draft | null>('attachments_add', { request: { draftId, expectedRevision } }),
     addDroppedAttachments: (request) => call<DroppedFilesAdded | null>('attachments_add_dropped', { request }),
+    addClipboardAttachments: (draftId, expectedRevision) =>
+      call<ClipboardFilesAdded | null>('attachments_add_clipboard', { request: { draftId, expectedRevision } }),
+    async addAttachmentBytes(draftId, expectedRevision, fileName, bytes) {
+      if (!available) throw new MailxClientError({ code: 'hostUnavailable', message: '请在 MailX 桌面应用中管理账号。', field: null })
+      const headers = {
+        'x-mailx-draft-id': draftId,
+        'x-mailx-expected-revision': String(expectedRevision),
+        'x-mailx-file-name': encodeURIComponent(fileName),
+      }
+      let result: unknown
+      try {
+        result = await invoke<unknown>('attachments_add_bytes', bytes, { headers })
+      } catch (cause) {
+        throw new MailxClientError(rawFailure(cause))
+      }
+      if (isApiResult(result)) {
+        if (result.ok === false) throw new MailxClientError(result.error)
+        return result.data as Draft
+      }
+      return result as Draft
+    },
     addInlineImages: (draftId, expectedRevision) =>
       call<{ draft: Draft; inserted: InlineImage[] } | null>('inline_images_add', { request: { draftId, expectedRevision } }),
     async addInlineImageBytes(draftId, expectedRevision, fileName, bytes) {

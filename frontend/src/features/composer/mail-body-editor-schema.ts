@@ -473,6 +473,25 @@ export function shouldPreferHtmlPaste(clipboardData: DataTransfer | null): boole
 }
 
 /**
+ * Whether a paste event may carry copied OS files or clipboard file/image items,
+ * while keeping rich HTML / spreadsheet tables and ordinary plain-text paste
+ * completely synchronous and untouched.
+ */
+export function clipboardMayContainFiles(
+  clipboardData: DataTransfer | null,
+  checkOsClipboard: boolean,
+): boolean {
+  if (!clipboardData || shouldPreferHtmlPaste(clipboardData)) return false
+  if ((clipboardData.files?.length ?? 0) > 0) return true
+  const types = Array.from(clipboardData.types ?? [])
+  if (types.includes('Files') || types.includes('text/uri-list')) return true
+  if (checkOsClipboard && !clipboardData.getData('text/html') && !clipboardData.getData('text/plain')) {
+    return true
+  }
+  return false
+}
+
+/**
  * Clipboard HTML is never mounted. Remove active content and all incidental
  * attributes before ProseMirror parses it into the small editing schema. Common
  * table structures and inline formatting from emails / spreadsheets are normalized
