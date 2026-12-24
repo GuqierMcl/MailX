@@ -13,6 +13,7 @@ import type {
   StartRun,
 } from '@/generated/accounts'
 import { MailxClientError } from '@/lib/mailx-client'
+import { randomUuid } from './uuid'
 
 export type MockConversationsDeps = {
   locale: () => string
@@ -83,7 +84,7 @@ export function createMockConversations(deps: MockConversationsDeps) {
           ]
         })
         const at = ago(chat.minutesAgo)
-        store.push({ id: crypto.randomUUID(), title: title(chat.turns[0].user), createdAt: turns[0].at, updatedAt: at, turns })
+        store.push({ id: randomUuid(), title: title(chat.turns[0].user), createdAt: turns[0].at, updatedAt: at, turns })
       }
       newestFirst()
       return
@@ -99,14 +100,14 @@ export function createMockConversations(deps: MockConversationsDeps) {
     const second = zh() ? '把推广邮件归档' : 'Archive the promotional emails'
     store.push(
       {
-        id: crypto.randomUUID(), title: title(second), createdAt: ago(60 * 26), updatedAt: ago(60 * 26),
+        id: randomUuid(), title: title(second), createdAt: ago(60 * 26), updatedAt: ago(60 * 26),
         turns: [
           { role: 'user', text: second, at: ago(60 * 26) },
           { role: 'assistant', text: zh() ? '已经归档了 2 封推广邮件。' : 'Archived 2 promotional emails.', tools: [archived], reasoning: [], confirmations: [asked], state: 'completed', finishedReason: 'stop', error: null, compacted: false, at: ago(60 * 26) },
         ],
       },
       {
-        id: crypto.randomUUID(), title: title(first), createdAt: ago(60 * 5), updatedAt: ago(60 * 5),
+        id: randomUuid(), title: title(first), createdAt: ago(60 * 5), updatedAt: ago(60 * 5),
         turns: [
           { role: 'user', text: first, at: ago(60 * 5) },
           {
