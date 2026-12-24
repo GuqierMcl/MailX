@@ -1184,7 +1184,7 @@ impl SyncManager {
             {
                 wake.notify();
             }
-            let is_push_capable = !token.is_ews() && !token.is_graph();
+            let is_push_capable = !token.is_graph();
             if !is_push_capable {
                 continue;
             }
@@ -1412,8 +1412,8 @@ impl SyncManager {
         if let Ok(mut wakers) = self.wakers.lock() {
             wakers.insert(account_id.to_owned(), wake.clone());
         }
-        let is_imap_idle_capable = !token.is_ews() && !token.is_graph();
-        let start_idle = is_imap_idle_capable && !effective_interval.is_manual();
+        let is_push_capable = !token.is_graph();
+        let start_idle = is_push_capable && !effective_interval.is_manual();
         let writer_token = token.clone();
         let watcher_token = token.clone();
         let stored_token = token.clone();
@@ -1479,7 +1479,12 @@ impl SyncManager {
             timing: idle::Timing::default(),
         };
         let shared = self.shared.clone();
-        let task = self.runtime.spawn(idle::run(shared, token, context));
+        let task = if token.is_ews() {
+            self.runtime
+                .spawn(super::ews_push::run(shared, token, context))
+        } else {
+            self.runtime.spawn(idle::run(shared, token, context))
+        };
         watchers.insert(account_id.to_owned(), (task, control));
     }
 
@@ -3948,6 +3953,75 @@ mod tests {
                 .contains_key(&manual_account.id)
         );
         assert!(manual_wake.notified().now_or_never().is_none());
+
+        manager.shutdown();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ews_account_toggles_push_watcher_with_manual_interval() {
+        let directory = TempDir::new().unwrap();
+        let mut service =
+            AccountService::open(directory.path(), Arc::new(MemorySecrets::default())).unwrap();
+        let ews_account = service
+            .create(
+                serde_json::from_value(json!({
+                    "requestId": uuid::Uuid::new_v4().to_string(),
+                    "config": {
+                        "displayName": "Exchange",
+                        "color": null,
+                        "emailAddress": "alice@corp.example",
+                        "providerId": "exchange",
+                        "backend": "ews",
+                        "ews": {
+                            "url": "https://127.0.0.1:1/EWS/Exchange.asmx",
+                            "username": "alice@corp.example"
+                        },
+                        "authentication": {
+                            "kind": "password",
+                            "mode": "shared",
+                            "password": { "action": "replace", "value": "secret" }
+                        },
+                        "route": { "kind": "direct" }
+                    }
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+
+        let service = Arc::new(Mutex::new(service));
+        let manager = SyncManager::new(
+            service.clone(),
+            Handle::current(),
+            Arc::new(|_: &CoreEvent| {}),
+        );
+
+        manager.set_global_sync_interval(SyncInterval::Manual);
+        manager.restart(&ews_account.id);
+        assert!(
+            !manager
+                .watchers
+                .lock()
+                .unwrap()
+                .contains_key(&ews_account.id)
+        );
+
+        manager.set_global_sync_interval(SyncInterval::Minute1);
+        assert!(
+            manager
+                .watchers
+                .lock()
+                .unwrap()
+                .contains_key(&ews_account.id)
+        );
+
+        manager.set_global_sync_interval(SyncInterval::Manual);
+        assert!(
+            !manager
+                .watchers
+                .lock()
+                .unwrap()
+                .contains_key(&ews_account.id)
+        );
 
         manager.shutdown();
     }

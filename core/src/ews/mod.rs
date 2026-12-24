@@ -4,6 +4,9 @@ pub(crate) mod discovery;
 mod http;
 mod soap;
 
+pub(crate) use http::{EwsEventStream, STREAM_HEARTBEAT_TIMEOUT};
+pub(crate) use soap::StreamingEnvelope;
+
 use chrono::{DateTime, Utc};
 use url::Url;
 
@@ -506,6 +509,42 @@ impl EwsClient {
             .post("MoveItem", soap::move_item(item_id, destination_folder_id))
             .await?;
         soap::parse_moved_item(&response)
+    }
+
+    /// Subscribes to Exchange EWS Streaming Notifications on the mailbox Inbox.
+    pub(crate) async fn subscribe_streaming_inbox(&mut self) -> Result<String, EwsError> {
+        let response = self
+            .http
+            .post("Subscribe", soap::subscribe_streaming_inbox())
+            .await?;
+        soap::parse_subscription_id(&response)
+    }
+
+    /// Opens a long-lived `GetStreamingEvents` chunked HTTP/1.1 response stream
+    /// on the authenticated connection (preserving CAS affinity cookies).
+    pub(crate) async fn open_streaming_events(
+        &mut self,
+        subscription_id: &str,
+        timeout_minutes: u8,
+    ) -> Result<EwsEventStream, EwsError> {
+        self.http
+            .open_stream(
+                "GetStreamingEvents",
+                soap::get_streaming_events(subscription_id, timeout_minutes),
+            )
+            .await
+    }
+
+    /// Best-effort cleanup of an EWS streaming subscription.
+    pub(crate) async fn unsubscribe_streaming(
+        &mut self,
+        subscription_id: &str,
+    ) -> Result<(), EwsError> {
+        let response = self
+            .http
+            .post("Unsubscribe", soap::unsubscribe(subscription_id))
+            .await?;
+        soap::check(&response, "UnsubscribeResponseMessage")
     }
 
     pub(crate) async fn send(

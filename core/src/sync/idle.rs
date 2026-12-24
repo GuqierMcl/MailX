@@ -114,7 +114,7 @@ impl Default for Timing {
 }
 
 impl WatchContext {
-    fn set_health(&self, health: IdleHealth) {
+    pub(super) fn set_health(&self, health: IdleHealth) {
         // `send_if_modified` so the sync worker is only woken by real changes.
         self.health.send_if_modified(|current| {
             let changed = *current != health;
