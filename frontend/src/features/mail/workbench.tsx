@@ -1348,23 +1348,27 @@ export function Workbench({ client }: { client: MailxClient }) {
   // so the subscription does not restart on every tree change.
   const latestTree = useRef({ accounts, folders })
   useLayoutEffect(() => { latestTree.current = { accounts, folders } }, [accounts, folders])
-  const [removeError, setRemoveError] = useState<string | null>(null)
+  const [removeError, setRemoveError] = useState<{ emailId: string; message: string } | null>(null)
+  if (removeError && opened?.id !== removeError.emailId) setRemoveError(null)
+  const scopedRemoveError = opened && removeError?.emailId === opened.id ? removeError.message : null
   const readerActiveBody = useMemo(() => ({
     email: body.email,
     loading: body.detail.isPending,
-    error: body.detail.isError ? errorText(body.detail.error) : removeError,
+    error: body.detail.isError ? (activeNotFound ? null : errorText(body.detail.error)) : scopedRemoveError,
     downloading: body.pending,
     refetching: body.refetching,
     reloadVersion: body.reloadVersion,
     onDownload: body.download,
     onRefetch: body.refetch,
     onRetryDetail: () => { void body.detail.refetch() },
-  }), [body.detail, body.download, body.email, body.pending, body.refetch, body.refetching, body.reloadVersion, removeError])
+  }), [activeNotFound, body.detail, body.download, body.email, body.pending, body.refetch, body.refetching, body.reloadVersion, scopedRemoveError])
   // A message that left the view lets go of the reader. When a keyboard shortcut
   // archived or deleted the opened message, its neighbour in the list opens instead.
   const advanceAfter = useRef<{ id: string; next: EmailSummary | null } | null>(null)
   const openedRef = useRef(openedState)
   useLayoutEffect(() => { openedRef.current = openedState }, [openedState])
+  const readerHiddenRef = useRef(readerHidden)
+  useLayoutEffect(() => { readerHiddenRef.current = readerHidden }, [readerHidden])
   const openedSummaryRef = useRef<EmailSummary | null>(null)
   useLayoutEffect(() => {
     openedSummaryRef.current = openedState
@@ -1453,13 +1457,13 @@ export function Workbench({ client }: { client: MailxClient }) {
       void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
     }).catch((error: unknown) => {
       const message = errorText(error)
-      const readerCanShowError = openedState?.id === email.id && !readerHidden
-      if (readerCanShowError) setRemoveError(message)
+      const readerCanShowError = openedRef.current?.id === email.id && !readerHiddenRef.current
+      if (readerCanShowError) setRemoveError({ emailId: email.id, message })
       else {
         toast.error(t('mail:removeLocalCopyFailed'), { description: message })
       }
     })
-  }, [client, letGo, openedState, queryClient, readerHidden])
+  }, [client, letGo, queryClient])
   const [removeLocalChoice, setRemoveLocalChoice] = useState<EmailSummary | null>(null)
   const [emptyingFolder, setEmptyingFolder] = useState<Folder | null>(null)
   const requestRemoveLocal = useCallback((email: EmailSummary) => setRemoveLocalChoice(email), [setRemoveLocalChoice])
