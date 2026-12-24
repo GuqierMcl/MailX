@@ -99,6 +99,7 @@ export function useVerificationCodes(client: MailxClient, reader: EmailSummary |
     void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.all, predicate: (query) => query.queryKey[1] === 'email' && (!relevant || relevant.includes(String(query.queryKey[2]))) })
     void queryClient.invalidateQueries({ queryKey: verificationCodeKeys.all, predicate: (query) => !relevant || relevant.includes(String(query.queryKey[1])) })
   }, [queryClient])
@@ -114,6 +115,12 @@ export function useVerificationCodes(client: MailxClient, reader: EmailSummary |
     if (outcome.cleanup === 'queued' && outcome.deletion) {
       onHidden({ id: outcome.emailId })
       refresh([outcome.emailId])
+    } else if (outcome.markedRead) {
+      void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
+      void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
+      void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
+      void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
+      void queryClient.invalidateQueries({ queryKey: mailKeys.all, predicate: (query) => query.queryKey[1] === 'email' && String(query.queryKey[2]) === outcome.emailId })
     }
     if (!announce) return
     if (outcome.cleanup === 'queued' && outcome.deletion) {
@@ -126,7 +133,7 @@ export function useVerificationCodes(client: MailxClient, reader: EmailSummary |
     } else if (outcome.cleanup === 'unavailable') toast.info(t('mail:verificationCopiedKept'))
     else if (outcome.cleanup === 'failed') toast.error(t('mail:verificationCleanupFailed'))
     else toast.info(t('mail:verificationCopied'))
-  }, [onHidden, refresh, undo])
+  }, [onHidden, queryClient, refresh, undo])
   useEffect(() => client.onVerificationCodeChanged(({ emailIds }) => refresh(emailIds)), [client, refresh])
   useEffect(() => client.onVerificationCodeCopied((outcome) => {
     finish(outcome, document.visibilityState === 'visible' && document.hasFocus())

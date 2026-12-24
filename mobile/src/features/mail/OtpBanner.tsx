@@ -46,10 +46,13 @@ export function OtpBanner({
     try {
       const trashAfterCopy =
         settings?.settings.mail.trashVerificationMailAfterCopy ?? false;
+      const markReadAfterCopy =
+        settings?.settings.mail.markVerificationMailReadAfterCopy ?? false;
       const res = await mobileClient.verificationCodeCopy(
         emailId,
         data.recognitionId,
         trashAfterCopy,
+        markReadAfterCopy,
       );
       mobileClient.copyToClipboard(res.code);
       if (Platform.OS === "ios") {
@@ -73,6 +76,11 @@ export function OtpBanner({
           },
         );
         onEmailTrashed?.();
+      } else if (res.outcome.markedRead) {
+        void queryClient.invalidateQueries({ queryKey: ["emails"] });
+        void queryClient.invalidateQueries({ queryKey: ["folders"] });
+        void queryClient.invalidateQueries({ queryKey: ["emailDetail", emailId] });
+        void queryClient.invalidateQueries({ queryKey: ["conversation", emailId] });
       }
     } catch {
       // Reading-first: silently fall back without disrupting reading.

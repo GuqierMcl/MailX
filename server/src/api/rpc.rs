@@ -450,16 +450,20 @@ pub async fn dispatch(
         // --- Web Verification Code Copy & Undo ---
         "emails_copy_verification_code" => {
             let args: CopyVerificationArgs = parse_args(payload)?;
-            let trash_after = runtime
+            let policy = runtime
                 .run_settings(|s| s.get())
                 .await
-                .is_ok_and(|snap| snap.settings.mail.trash_verification_mail_after_copy);
+                .map(|snap| mailx_core::VerificationCodeCopyPolicy {
+                    mark_read_after_copy: snap.settings.mail.mark_verification_mail_read_after_copy,
+                    trash_after_copy: snap.settings.mail.trash_verification_mail_after_copy,
+                })
+                .unwrap_or_default();
             let outcome = runtime
                 .run_blocking(move |c| {
-                    c.copy_verification_code(
+                    c.copy_verification_code_with_options(
                         &args.email_id,
                         &args.recognition_id,
-                        trash_after,
+                        policy,
                         |_code| Ok(()),
                     )
                 })

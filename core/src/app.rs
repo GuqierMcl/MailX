@@ -106,8 +106,8 @@ pub use verification::{
     VerifyDraftConnection, VerifyIdentitySmtp,
 };
 pub use verification_codes::{
-    VerificationCodeCleanup, VerificationCodeCopyOutcome, VerificationCodeState,
-    VerificationCodeStatus,
+    VerificationCodeCleanup, VerificationCodeCopyOutcome, VerificationCodeCopyPolicy,
+    VerificationCodeState, VerificationCodeStatus,
 };
 
 /// Whether a password is stored for the global custom proxy.

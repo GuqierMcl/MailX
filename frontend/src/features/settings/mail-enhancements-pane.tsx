@@ -54,6 +54,11 @@ export function MailEnhancementsPane({ client }: { client: MailxClient }) {
           disabled={!settings.data}
           onCheckedChange={(autoCopyVerificationCodes) => update.mutate({ autoCopyVerificationCodes })} />
       </SettingsRow>
+      <SettingsRow label={t('markVerificationMailReadAfterCopy')} description={t('markVerificationMailReadAfterCopyHint')} htmlFor="mail.markVerificationMailReadAfterCopy">
+        <Switch id="mail.markVerificationMailReadAfterCopy" checked={settings.data?.settings.mail.markVerificationMailReadAfterCopy ?? false}
+          disabled={!settings.data}
+          onCheckedChange={(markVerificationMailReadAfterCopy) => update.mutate({ markVerificationMailReadAfterCopy })} />
+      </SettingsRow>
       <SettingsRow label={t('trashVerificationMailAfterCopy')} description={t('trashVerificationMailAfterCopyHint')} htmlFor="mail.trashVerificationMailAfterCopy">
         <Switch id="mail.trashVerificationMailAfterCopy" checked={settings.data?.settings.mail.trashVerificationMailAfterCopy ?? false}
           disabled={!settings.data}
@@ -61,7 +66,7 @@ export function MailEnhancementsPane({ client }: { client: MailxClient }) {
       </SettingsRow>
       {settings.isError && <ErrorNotice message={t('readFailed')} detail={errorText(settings.error)} actionLabel={t('retry')}
         onAction={() => void settings.refetch()} actionDisabled={settings.isFetching} />}
-      <SettingsSaveError update={update} fields={['autoCopyVerificationCodes', 'trashVerificationMailAfterCopy']} />
+      <SettingsSaveError update={update} fields={['autoCopyVerificationCodes', 'markVerificationMailReadAfterCopy', 'trashVerificationMailAfterCopy']} />
     </SettingsGroup>
   </SettingsPage>
 }

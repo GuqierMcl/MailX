@@ -86,6 +86,13 @@ pub enum VerificationCodeCleanup {
     Failed,
 }
 
+/// Post-copy actions requested by a trusted host after a dedicated copy succeeds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VerificationCodeCopyPolicy {
+    pub mark_read_after_copy: bool,
+    pub trash_after_copy: bool,
+}
+
 /// A returned value always means the clipboard callback succeeded. Cleanup
 /// has its own outcome, so a database failure cannot misreport a failed copy.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
@@ -93,6 +100,7 @@ pub enum VerificationCodeCleanup {
 pub struct VerificationCodeCopyOutcome {
     pub email_id: String,
     pub account_id: String,
+    pub marked_read: bool,
     pub cleanup: VerificationCodeCleanup,
     pub deletion: Option<EmailDeletion>,
 }
@@ -294,28 +302,50 @@ impl MailxCore {
         trash_after_copy: bool,
         write: impl FnOnce(&str) -> Result<(), AppError>,
     ) -> Result<VerificationCodeCopyOutcome, AppError> {
+        self.copy_verification_code_with_options(
+            email_id,
+            recognition_id,
+            VerificationCodeCopyPolicy {
+                mark_read_after_copy: false,
+                trash_after_copy,
+            },
+            write,
+        )
+    }
+
+    /// Like [`Self::copy_verification_code`], taking both post-copy preferences
+    /// (mark as read and move to Trash).
+    pub fn copy_verification_code_with_options(
+        &self,
+        email_id: &str,
+        recognition_id: &str,
+        policy: VerificationCodeCopyPolicy,
+        write: impl FnOnce(&str) -> Result<(), AppError>,
+    ) -> Result<VerificationCodeCopyOutcome, AppError> {
         self.copy_verification_code_with_policy(email_id, recognition_id, |code| {
             write(code)?;
-            Ok(trash_after_copy)
+            Ok(policy)
         })
     }
 
     /// The host can sample its latest privacy/cleanup policy after service
-    /// admission, perform the clipboard write, and return whether to clean up.
+    /// admission, perform the clipboard write, and return the post-copy policy.
     /// The callback must not re-enter core; it runs under the same service lock
     /// as identity validation and deletion scheduling. Returning an error means
-    /// no cleanup is scheduled, and the host must not have reported copy success.
+    /// no state mutation is scheduled, and the host must not have reported copy
+    /// success.
     pub fn copy_verification_code_with_policy(
         &self,
         email_id: &str,
         recognition_id: &str,
-        write_and_policy: impl FnOnce(&str) -> Result<bool, AppError>,
+        write_and_policy: impl FnOnce(&str) -> Result<VerificationCodeCopyPolicy, AppError>,
     ) -> Result<VerificationCodeCopyOutcome, AppError> {
         self.copy_verification_code_inner(email_id, recognition_id, false, write_and_policy)
     }
 
     /// Trusted new-mail automation only: recheck freshness, unread INBOX status
-    /// under the same service lock as the write, and never arrange cleanup.
+    /// under the same service lock as the write, and never arrange cleanup or
+    /// mark the email as read.
     pub fn copy_new_verification_code(
         &self,
         email_id: &str,
@@ -324,7 +354,7 @@ impl MailxCore {
     ) -> Result<VerificationCodeCopyOutcome, AppError> {
         self.copy_verification_code_inner(email_id, recognition_id, true, |code| {
             write(code)?;
-            Ok(false)
+            Ok(VerificationCodeCopyPolicy::default())
         })
     }
 
@@ -333,7 +363,7 @@ impl MailxCore {
         email_id: &str,
         recognition_id: &str,
         new_mail_only: bool,
-        write_and_policy: impl FnOnce(&str) -> Result<bool, AppError>,
+        write_and_policy: impl FnOnce(&str) -> Result<VerificationCodeCopyPolicy, AppError>,
     ) -> Result<VerificationCodeCopyOutcome, AppError> {
         if Uuid::parse_str(recognition_id).is_err() {
             return Err(AppError::validation("recognitionId"));
@@ -354,15 +384,27 @@ impl MailxCore {
             return Err(conflict());
         }
         let candidate = entry.candidate.ok_or_else(conflict)?;
-        let trash_after_copy = write_and_policy(&candidate.code)?;
+        let policy = write_and_policy(&candidate.code)?;
         let mut result = VerificationCodeCopyOutcome {
             email_id: email_id.to_owned(),
             account_id: identity.account_id,
+            marked_read: false,
             cleanup: VerificationCodeCleanup::Disabled,
             deletion: None,
         };
-        let mut wake = Vec::new();
-        if trash_after_copy {
+        let mut wake = std::collections::BTreeSet::new();
+        let mut affected_flags = None;
+        if policy.mark_read_after_copy
+            && let Ok(flag_outcome) =
+                service.set_messages_flags(std::slice::from_ref(&result.email_id), Some(true), None)
+        {
+            wake.extend(flag_outcome.wake);
+            if flag_outcome.affected.changed_count > 0 {
+                result.marked_read = true;
+                affected_flags = Some(flag_outcome.affected);
+            }
+        }
+        if policy.trash_after_copy {
             match service.schedule_deletion_with_mark_read(
                 &[email_id.to_owned()],
                 false,
@@ -372,7 +414,7 @@ impl MailxCore {
                 DELETE_UNDO_WINDOW,
             ) {
                 Ok(scheduled) => {
-                    wake = scheduled.account_ids;
+                    wake.extend(scheduled.account_ids);
                     result.cleanup = VerificationCodeCleanup::Queued;
                     result.deletion = Some(EmailDeletion {
                         batch_id: scheduled.batch_id,
@@ -392,6 +434,14 @@ impl MailxCore {
         drop(service);
         for account in wake {
             self.sync.changes_waiting(&account);
+        }
+        if let Some(affected) = affected_flags {
+            self.emit_mail_state(
+                affected,
+                crate::MailChangeSource::User,
+                crate::events::MailStateChangeKind::Flags,
+                None,
+            );
         }
         Ok(result)
     }

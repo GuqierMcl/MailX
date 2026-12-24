@@ -247,11 +247,13 @@ export const mobileClient = {
     emailId: string,
     recognitionId: string,
     trashAfterCopy: boolean,
+    markReadAfterCopy?: boolean,
   ) =>
     rpcCall<MobileVerificationCodeCopy>("emails_copy_verification_code", {
       emailId,
       recognitionId,
       trashAfterCopy,
+      ...(markReadAfterCopy !== undefined ? { markReadAfterCopy } : {}),
     }),
 
   verificationCodeUndoDelete: (batchId: string) =>
