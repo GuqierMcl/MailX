@@ -654,6 +654,8 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     deleteDraft: vi.fn<MailxClient['deleteDraft']>().mockResolvedValue(undefined),
     addAttachments: vi.fn<MailxClient['addAttachments']>().mockResolvedValue(null),
     addDroppedAttachments: vi.fn<MailxClient['addDroppedAttachments']>().mockResolvedValue(null),
+    addClipboardAttachments: vi.fn<MailxClient['addClipboardAttachments']>().mockResolvedValue(null),
+    addAttachmentBytes: vi.fn<MailxClient['addAttachmentBytes']>().mockRejectedValue(new Error('unused')),
     addInlineImages: vi.fn<MailxClient['addInlineImages']>().mockResolvedValue(null),
     addInlineImageBytes: vi.fn<MailxClient['addInlineImageBytes']>().mockRejectedValue(new Error('unused')),
     inlineImagePreview: vi.fn<MailxClient['inlineImagePreview']>().mockRejectedValue(new Error('unused')),

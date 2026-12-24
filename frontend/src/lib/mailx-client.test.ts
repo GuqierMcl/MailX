@@ -304,6 +304,34 @@ describe('drafts and sending commands', () => {
     expect(client.onAppClosing(() => undefined)).toBeTypeOf('function')
     await expect(client.openComposer('d')).rejects.toMatchObject({ failure: { code: 'hostUnavailable' } })
   })
+
+  it('forwards clipboard file attachment and raw-byte attachment commands without file paths', async () => {
+    const added = { draft: { id: 'd', revision: 3 }, folders: 1 }
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(ok(added))
+      .mockResolvedValueOnce(ok(null))
+      .mockResolvedValueOnce(ok({ id: 'd', revision: 4 }))
+    const client = createDesktopClient()
+    await expect(client.addClipboardAttachments('d', 2)).resolves.toEqual(added)
+    await expect(client.addClipboardAttachments('d', 3)).resolves.toBeNull()
+    const bytes = new Uint8Array([1, 2, 3, 4])
+    await expect(client.addAttachmentBytes('d', 3, '报表 a.pdf', bytes)).resolves.toEqual({ id: 'd', revision: 4 })
+    expect(vi.mocked(invoke).mock.calls).toEqual([
+      ['attachments_add_clipboard', { request: { draftId: 'd', expectedRevision: 2 } }],
+      ['attachments_add_clipboard', { request: { draftId: 'd', expectedRevision: 3 } }],
+      [
+        'attachments_add_bytes',
+        bytes,
+        {
+          headers: {
+            'x-mailx-draft-id': 'd',
+            'x-mailx-expected-revision': '3',
+            'x-mailx-file-name': encodeURIComponent('报表 a.pdf'),
+          },
+        },
+      ],
+    ])
+  })
 })
 
 describe('saved connection verification', () => {
@@ -524,6 +552,36 @@ describe('http client attachment downloads', () => {
       createObjectURL.mockRestore()
       revokeObjectURL.mockRestore()
       vi.unstubAllGlobals()
+    }
+  })
+
+  it('rejects OS clipboard file attachment in web mode and uploads pasted bytes as multipart', async () => {
+    setActiveCsrfToken('csrf-attach-bytes')
+    const draft = { id: 'd1', revision: 2 }
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(JSON.stringify({ ok: true, data: draft, requestId: 'r1' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const client = createHttpClient()
+      await expect(client.addClipboardAttachments('d1', 1)).rejects.toMatchObject({
+        failure: { code: 'unsupported' },
+      })
+      await expect(client.addAttachmentBytes('d1', 1, 'report.pdf', new Uint8Array([37, 80, 68, 70]))).resolves.toEqual(draft)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      const [url, init] = fetchMock.mock.calls[0]!
+      expect(url).toBe('/api/v1/drafts/d1/attachments?expectedRevision=1')
+      expect(init?.method).toBe('POST')
+      expect(init?.body).toBeInstanceOf(FormData)
+      const uploaded = (init?.body as FormData).get('files')
+      expect(uploaded).toBeInstanceOf(File)
+      expect((uploaded as File).name).toBe('report.pdf')
+    } finally {
+      vi.unstubAllGlobals()
+      setActiveCsrfToken(null)
     }
   })
 })

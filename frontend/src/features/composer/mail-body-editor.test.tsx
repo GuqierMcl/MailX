@@ -7,7 +7,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { MailxClient } from '@/lib/mailx-client'
 import MailBodyEditor, { type MailBodyEditorHandle } from './mail-body-editor'
-import { allowedMailLink, mailEditorOptions } from './mail-body-editor-schema'
+import { allowedMailLink, clipboardMayContainFiles, mailEditorOptions } from './mail-body-editor-schema'
 
 const editors: Editor[] = []
 beforeAll(() => {
@@ -807,6 +807,70 @@ describe('MailBodyEditor', () => {
     expect(body.querySelectorAll('hr')).toHaveLength(1)
     expect(editor.getHTML()).toContain('data-rule-color="#000000"')
     expect(editor.getHTML()).not.toContain('data-rule-width')
+  })
+
+  it('detects clipboard file paste candidates while leaving rich HTML and plain text untouched', () => {
+    const data = ({
+      files = [] as File[],
+      types = [] as string[],
+      html = '',
+      text = '',
+    } = {}) => ({
+      files,
+      types,
+      getData: (mime: string) => (mime === 'text/html' ? html : mime === 'text/plain' ? text : ''),
+    }) as unknown as DataTransfer
+
+    const png = new File([new Uint8Array([1, 2])], 'shot.png', { type: 'image/png' })
+    const pdf = new File([new Uint8Array([3, 4])], 'report.pdf', { type: 'application/pdf' })
+
+    expect(clipboardMayContainFiles(null, true)).toBe(false)
+    // Rich HTML & spreadsheet table paste (even with preview image) stay HTML paste.
+    expect(clipboardMayContainFiles(data({ html: '<p>Hello</p>', text: 'Hello' }), true)).toBe(false)
+    expect(clipboardMayContainFiles(data({ files: [png], types: ['Files', 'text/html'], html: '<table><tr><td>1</td></tr></table>' }), true)).toBe(false)
+    // Ordinary plain text stays synchronous text paste.
+    expect(clipboardMayContainFiles(data({ types: ['text/plain'], text: 'plain text' }), true)).toBe(false)
+    // Clipboard files, Files / text/uri-list types (even if Finder also populates text/plain filename) are detected.
+    expect(clipboardMayContainFiles(data({ files: [pdf], types: ['Files'] }), false)).toBe(true)
+    expect(clipboardMayContainFiles(data({ types: ['Files', 'text/plain'], text: 'report.pdf' }), false)).toBe(true)
+    expect(clipboardMayContainFiles(data({ types: ['text/uri-list', 'text/plain'], text: 'report.pdf' }), false)).toBe(true)
+    // Empty text/html + text/plain triggers OS clipboard check on desktop (Windows Explorer CF_HDROP), not on web.
+    expect(clipboardMayContainFiles(data(), true)).toBe(true)
+    expect(clipboardMayContainFiles(data(), false)).toBe(false)
+  })
+
+  it('routes file paste to onPasteClipboard without intercepting rich HTML or plain text paste', async () => {
+    const onPasteClipboard = vi.fn()
+    const onChange = vi.fn()
+    render(<TooltipProvider><MailBodyEditor value="<p>Start</p>" onChange={onChange} onPasteClipboard={onPasteClipboard} /></TooltipProvider>)
+    const body = await screen.findByRole('textbox', { name: '正文' })
+
+    const plainEvent = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(plainEvent, 'clipboardData', {
+      value: { files: [], types: ['text/plain'], getData: (type: string) => (type === 'text/plain' ? ' hello' : '') },
+    })
+    act(() => { body.dispatchEvent(plainEvent) })
+    expect(onPasteClipboard).not.toHaveBeenCalled()
+
+    const htmlEvent = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(htmlEvent, 'clipboardData', {
+      value: {
+        files: [new File([new Uint8Array([1])], 'table.png', { type: 'image/png' })],
+        types: ['Files', 'text/html'],
+        getData: (type: string) => (type === 'text/html' ? '<table><tr><td>A</td></tr></table>' : ''),
+      },
+    })
+    act(() => { body.dispatchEvent(htmlEvent) })
+    expect(onPasteClipboard).not.toHaveBeenCalled()
+
+    const pdf = new File([new Uint8Array([1, 2, 3])], 'doc.pdf', { type: 'application/pdf' })
+    const fileEvent = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(fileEvent, 'clipboardData', {
+      value: { files: [pdf], types: ['Files'], getData: () => '' },
+    })
+    act(() => { body.dispatchEvent(fileEvent) })
+    expect(fileEvent.defaultPrevented).toBe(true)
+    expect(onPasteClipboard).toHaveBeenCalledWith([pdf])
   })
 
 })

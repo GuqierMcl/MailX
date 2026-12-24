@@ -19,6 +19,7 @@ export type Capability =
   | 'revealInFileManager'
   | 'downloadDirectory'
   | 'osDragDrop'
+  | 'osClipboardFiles'
   | 'dispatchCopyVerificationCode'
   | 'inAppUpdate'
   | 'localFolders'
@@ -48,6 +49,7 @@ const DESKTOP: Record<Capability, CapabilityState> = {
   revealInFileManager: 'full',
   downloadDirectory: 'full',
   osDragDrop: 'full',
+  osClipboardFiles: 'full',
   dispatchCopyVerificationCode: 'full',
   inAppUpdate: 'full',
   localFolders: 'full',
@@ -73,6 +75,7 @@ const BROWSER: Record<Capability, CapabilityState> = {
   revealInFileManager: 'none',
   downloadDirectory: 'none',
   osDragDrop: 'none',
+  osClipboardFiles: 'none',
   dispatchCopyVerificationCode: 'partial',
   inAppUpdate: 'none',
   localFolders: 'full',

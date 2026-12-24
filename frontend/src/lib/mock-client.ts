@@ -4305,6 +4305,11 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       return addMockAttachment(draft, sample)
     },
     async addDroppedAttachments() { return null },
+    async addClipboardAttachments() { return null },
+    async addAttachmentBytes(draftId, expectedRevision, fileName, bytes) {
+      const draft = mutableDraft(draftId, expectedRevision)
+      return addMockAttachment(draft, [fileName || 'attachment', 'application/octet-stream', bytes.byteLength])
+    },
     async addInlineImages(draftId, expectedRevision) {
       const draft = mutableDraft(draftId, expectedRevision)
       const inserted = [addMockInline(draft, 'image.png', MOCK_PIXEL)]

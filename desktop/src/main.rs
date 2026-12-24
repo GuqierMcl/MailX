@@ -663,6 +663,8 @@ fn main() {
             compose::drafts_update,
             compose_files::attachments_add,
             compose_files::attachments_add_dropped,
+            compose_files::attachments_add_clipboard,
+            compose_files::attachments_add_bytes,
             compose_files::attachments_remove,
             compose_files::attachments_policy,
             compose_files::inline_images_add,

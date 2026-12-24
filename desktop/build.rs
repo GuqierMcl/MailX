@@ -273,6 +273,8 @@ fn main() {
             "drafts_update",
             "attachments_add",
             "attachments_add_dropped",
+            "attachments_add_clipboard",
+            "attachments_add_bytes",
             "attachments_remove",
             "attachments_policy",
             "inline_images_add",
