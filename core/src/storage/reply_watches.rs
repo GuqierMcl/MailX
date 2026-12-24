@@ -484,10 +484,10 @@ pub(super) fn resolve_on_incoming_reply(
     if !ref_keys.is_empty() {
         let mut stmt = tx.prepare_cached(
             "DELETE FROM message_reply_watches
-             WHERE account_id = ?1 AND archive_key = ?2",
+             WHERE account_id = ?1 AND archive_key = ?2 AND watched_at <= ?3",
         )?;
         for key in ref_keys {
-            deleted += stmt.execute(params![account_id, key])?;
+            deleted += stmt.execute(params![account_id, key, new_received_at])?;
         }
     }
     Ok(deleted)
@@ -497,7 +497,7 @@ pub(super) fn resolve_on_incoming_reply(
 /// reply watches on the same thread when the user sends a reply/follow-up.
 /// Returns `true` when at least one snooze or watch reminder was resolved.
 pub(super) fn resolve_on_user_reply_in_tx(
-    tx: &Transaction<'_>,
+    tx: &rusqlite::Connection,
     account_id: &str,
     new_message_id: &str,
     conversation_id: Option<&str>,

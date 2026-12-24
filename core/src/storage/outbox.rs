@@ -814,15 +814,21 @@ impl Storage {
             release_snapshots(&tx, draft_id, &now)?;
         }
         // Auto-close awakened snoozes on the replied-to message and overdue reply
-        // watches on earlier messages in the same thread.
-        let resolved_reminder = super::reply_watches::resolve_on_user_reply_in_tx(
-            &tx,
-            new.account_id,
-            new.message_id,
-            outbox_conversation_id.as_deref(),
-            outbox_in_reply_to.as_deref(),
-            outbox_references.as_deref(),
-        )?;
+        // watches on earlier messages in the same thread for immediate sends.
+        // Scheduled sends defer auto-resolution until actual delivery (`accept_in`)
+        // so canceling a scheduled send never prematurely clears thread reminders.
+        let resolved_reminder = if new.scheduled_at.is_none() {
+            super::reply_watches::resolve_on_user_reply_in_tx(
+                &tx,
+                new.account_id,
+                new.message_id,
+                outbox_conversation_id.as_deref(),
+                outbox_in_reply_to.as_deref(),
+                outbox_references.as_deref(),
+            )?
+        } else {
+            false
+        };
         if let Some(watch_until) = new.watch_reply_until {
             let watch_due = stamp(watch_until);
             super::reply_watches::upsert_for_outbox_in_tx(
@@ -1793,6 +1799,26 @@ fn accept_in(
         return Ok(None);
     }
     reconcile_sent_copies(tx, &before.account_id, None, &stamp_now)?;
+    if let Ok((conv_id, in_reply_to, references_header)) = tx.query_row(
+        "SELECT conversation_id, in_reply_to, references_header FROM outbox WHERE id = ?1",
+        [id],
+        |r| {
+            Ok((
+                r.get::<_, Option<String>>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, Option<String>>(2)?,
+            ))
+        },
+    ) {
+        let _ = super::reply_watches::resolve_on_user_reply_in_tx(
+            tx,
+            &before.account_id,
+            &before.message_id,
+            conv_id.as_deref(),
+            in_reply_to.as_deref(),
+            references_header.as_deref(),
+        )?;
+    }
     super::search_index::refresh_local(tx, id)?;
     let (marked_source_emails, queued_flag_writeback) = match &before.draft_id {
         Some(draft_id) => super::flag_changes::record_accepted_draft_response(

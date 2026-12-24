@@ -351,7 +351,9 @@ impl RemindersDue {
             return None;
         }
         let mut items = self.items.clone();
-        let count = u32::try_from(items.len()).unwrap_or(u32::MAX);
+        let count = self
+            .count
+            .max(u32::try_from(items.len()).unwrap_or(u32::MAX));
         if !settings.show_preview {
             for item in &mut items {
                 item.id.clear();

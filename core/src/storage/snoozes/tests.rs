@@ -482,7 +482,18 @@ fn finishing_deletion_clears_orphaned_snooze() {
 #[test]
 fn watch_reply_lifecycle_undo_filters_and_inbox_resurfacing() {
     use crate::mail::{MailAddress, ReminderKind, ReminderViewFilter};
+    use chrono::{Duration, SecondsFormat, Utc};
     let mut f = setup();
+    let now = Utc::now();
+    let snooze1_due = (now + Duration::days(2)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let snooze2_due = (now + Duration::days(2) + Duration::minutes(30))
+        .to_rfc3339_opts(SecondsFormat::Millis, true);
+    let watch_due = (now + Duration::days(3)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let wake_at = (now + Duration::days(4)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let wake_at_later = (now + Duration::days(4) + Duration::minutes(5))
+        .to_rfc3339_opts(SecondsFormat::Millis, true);
+    let resnooze_due = (now + Duration::days(30)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let too_far_due = (now + Duration::days(400)).to_rfc3339_opts(SecondsFormat::Millis, true);
     let sent_folders = vec![
         folder("INBOX", FolderRole::Inbox, 2),
         folder("Sent", FolderRole::Sent, 0),
@@ -529,26 +540,24 @@ fn watch_reply_lifecycle_undo_filters_and_inbox_resurfacing() {
         )
         .unwrap();
 
-    // Non-sent inbox message from another sender cannot be watched for reply.
+    // Non-sent inbox message from another sender cannot be watched for reply,
+    // and deadlines beyond 1 year (366 days) are rejected.
     let inbox_m1 = id(&f, 1);
     assert!(
         f.service
-            .change_reply_watch(
-                std::slice::from_ref(&inbox_m1),
-                Some("2099-05-01T09:00:00.000Z"),
-                false,
-            )
+            .change_reply_watch(std::slice::from_ref(&inbox_m1), Some(&watch_due), false)
+            .is_err()
+    );
+    assert!(
+        f.service
+            .change_reply_watch(std::slice::from_ref(&sent_id), Some(&too_far_due), false)
             .is_err()
     );
 
     // Watch sent message -> appears under Watching & All reminder filters.
     let set_change = f
         .service
-        .change_reply_watch(
-            std::slice::from_ref(&sent_id),
-            Some("2099-05-01T09:00:00.000Z"),
-            false,
-        )
+        .change_reply_watch(std::slice::from_ref(&sent_id), Some(&watch_due), false)
         .unwrap();
     assert_eq!(set_change.entries.len(), 1);
     let watching = f
@@ -562,7 +571,7 @@ fn watch_reply_lifecycle_undo_filters_and_inbox_resurfacing() {
     assert_eq!(watching.items[0].id, sent_id);
     assert_eq!(
         watching.items[0].watch_reply_until.as_deref(),
-        Some("2099-05-01T09:00:00.000Z")
+        Some(watch_due.as_str())
     );
 
     // Undo clears it back; re-applying sets it again.
@@ -578,35 +587,20 @@ fn watch_reply_lifecycle_undo_filters_and_inbox_resurfacing() {
             .is_empty()
     );
     f.service
-        .change_reply_watch(
-            std::slice::from_ref(&sent_id),
-            Some("2099-05-01T09:00:00.000Z"),
-            false,
-        )
+        .change_reply_watch(std::slice::from_ref(&sent_id), Some(&watch_due), false)
         .unwrap();
 
     // Snooze an unread inbox message (m1) and a read inbox message (m2).
     let inbox_m2 = id(&f, 2);
     f.service
-        .change_snooze(
-            std::slice::from_ref(&inbox_m1),
-            Some("2099-05-01T08:00:00.000Z"),
-            false,
-        )
+        .change_snooze(std::slice::from_ref(&inbox_m1), Some(&snooze1_due), false)
         .unwrap();
     f.service
-        .change_snooze(
-            std::slice::from_ref(&inbox_m2),
-            Some("2099-05-01T08:30:00.000Z"),
-            false,
-        )
+        .change_snooze(std::slice::from_ref(&inbox_m2), Some(&snooze2_due), false)
         .unwrap();
 
     // Wake all 3 at once: catch-up fires once and stamps notified_at.
-    let (due_items, _, _) = f
-        .service
-        .wake_and_collect_due_reminders("2099-05-01T10:00:00.000Z")
-        .unwrap();
+    let (due_items, _, _) = f.service.wake_and_collect_due_reminders(&wake_at).unwrap();
     assert_eq!(due_items.len(), 3);
     assert!(
         due_items
@@ -627,7 +621,7 @@ fn watch_reply_lifecycle_undo_filters_and_inbox_resurfacing() {
     // Second wake call returns 0 new items because notified_at was stamped.
     let (second_wake, _, _) = f
         .service
-        .wake_and_collect_due_reminders("2099-05-01T10:05:00.000Z")
+        .wake_and_collect_due_reminders(&wake_at_later)
         .unwrap();
     assert!(second_wake.is_empty());
 
@@ -664,8 +658,8 @@ fn watch_reply_lifecycle_undo_filters_and_inbox_resurfacing() {
     );
 
     // Incoming non-self reply referencing the watched Message-ID (even with changed subject)
-    // automatically resolves the watch.
-    let mut reply_rec = record(4, false, "2026-10-24T11:00:00.000Z");
+    // automatically resolves the watch (received_at must be >= watched_at).
+    let mut reply_rec = record(4, false, &wake_at_later);
     reply_rec.message_id_header = Some("bob-reply-4@example.test".into());
     reply_rec.in_reply_to = Some("<watch-sent-10@example.test>".into());
     reply_rec.subject = "Updated contract terms".into();
@@ -677,7 +671,7 @@ fn watch_reply_lifecycle_undo_filters_and_inbox_resurfacing() {
     let after_reply = f.service.reminders_snapshot(None).unwrap();
     assert!(!after_reply.due.iter().any(|item| item.email_id == sent_id));
 
-    // Re-snooze m1 by reminder id, and dismiss m2 by email id.
+    // Re-snooze m1 by reminder id (rejecting >1y), and dismiss m2 by email id.
     let m1_rem = after_reply
         .due
         .iter()
@@ -685,8 +679,13 @@ fn watch_reply_lifecycle_undo_filters_and_inbox_resurfacing() {
         .unwrap()
         .id
         .clone();
+    assert!(
+        f.service
+            .snooze_reminder_by_id(&m1_rem, &too_far_due)
+            .is_err()
+    );
     f.service
-        .snooze_reminder_by_id(&m1_rem, "2099-06-01T09:00:00.000Z")
+        .snooze_reminder_by_id(&m1_rem, &resnooze_due)
         .unwrap();
     f.service
         .dismiss_reminders(&[], std::slice::from_ref(&inbox_m2))

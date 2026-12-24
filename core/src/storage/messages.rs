@@ -3458,7 +3458,28 @@ pub(super) const OVERDUE_WATCH_MESSAGES_BY_HEADER: &str = "FROM message_reply_wa
    AND m.mailbox_source_id = w.mailbox_source_id
    AND m.remote_state = 'present' AND f.selectable = 1
    AND f.role NOT IN ('inbox', 'drafts', 'trash', 'junk')
-   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
+   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+   AND NOT EXISTS (
+       SELECT 1 FROM messages mi
+       JOIN folders fi ON fi.id = mi.folder_id AND fi.account_id = mi.account_id
+            AND fi.mailbox_source_id = mi.mailbox_source_id
+       WHERE mi.account_id = w.account_id AND mi.mailbox_source_id = w.mailbox_source_id
+         AND mi.message_id_header = substr(w.archive_key, 3)
+         AND mi.remote_state = 'present' AND fi.selectable = 1 AND fi.role = 'inbox'
+         AND NOT EXISTS (SELECT 1 FROM message_deletions di WHERE di.message_id = mi.id)
+   )
+   AND m.id = (
+       SELECT m2.id FROM messages m2
+       JOIN folders f2 ON f2.id = m2.folder_id AND f2.account_id = m2.account_id
+            AND f2.mailbox_source_id = m2.mailbox_source_id
+       WHERE m2.account_id = w.account_id AND m2.mailbox_source_id = w.mailbox_source_id
+         AND m2.message_id_header = substr(w.archive_key, 3)
+         AND m2.remote_state = 'present' AND f2.selectable = 1
+         AND f2.role NOT IN ('inbox', 'drafts', 'trash', 'junk')
+         AND NOT EXISTS (SELECT 1 FROM message_deletions d2 WHERE d2.message_id = m2.id)
+       ORDER BY CASE WHEN f2.role = 'sent' THEN 0 ELSE 1 END, m2.received_at DESC, m2.id DESC
+       LIMIT 1
+   )";
 
 pub(super) const OVERDUE_WATCH_MESSAGES_BY_ID: &str = "FROM message_reply_watches w
  CROSS JOIN messages m ON m.id = substr(w.archive_key, 3)
@@ -3481,7 +3502,19 @@ pub(super) const ALL_OVERDUE_WATCH_MESSAGES_BY_HEADER: &str = "FROM message_repl
    AND m.mailbox_source_id = w.mailbox_source_id
    AND m.remote_state = 'present' AND f.selectable = 1
    AND f.role NOT IN ('drafts', 'trash', 'junk')
-   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
+   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+   AND m.id = (
+       SELECT m2.id FROM messages m2
+       JOIN folders f2 ON f2.id = m2.folder_id AND f2.account_id = m2.account_id
+            AND f2.mailbox_source_id = m2.mailbox_source_id
+       WHERE m2.account_id = w.account_id AND m2.mailbox_source_id = w.mailbox_source_id
+         AND m2.message_id_header = substr(w.archive_key, 3)
+         AND m2.remote_state = 'present' AND f2.selectable = 1
+         AND f2.role NOT IN ('drafts', 'trash', 'junk')
+         AND NOT EXISTS (SELECT 1 FROM message_deletions d2 WHERE d2.message_id = m2.id)
+       ORDER BY CASE WHEN f2.role = 'sent' THEN 0 ELSE 1 END, m2.received_at DESC, m2.id DESC
+       LIMIT 1
+   )";
 
 pub(super) const ALL_OVERDUE_WATCH_MESSAGES_BY_ID: &str = "FROM message_reply_watches w
  CROSS JOIN messages m ON m.id = substr(w.archive_key, 3)
@@ -3504,7 +3537,19 @@ pub(super) const ACTIVE_WATCH_MESSAGES_BY_HEADER: &str = "FROM message_reply_wat
    AND m.mailbox_source_id = w.mailbox_source_id
    AND m.remote_state = 'present' AND f.selectable = 1
    AND f.role NOT IN ('drafts', 'trash', 'junk')
-   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
+   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+   AND m.id = (
+       SELECT m2.id FROM messages m2
+       JOIN folders f2 ON f2.id = m2.folder_id AND f2.account_id = m2.account_id
+            AND f2.mailbox_source_id = m2.mailbox_source_id
+       WHERE m2.account_id = w.account_id AND m2.mailbox_source_id = w.mailbox_source_id
+         AND m2.message_id_header = substr(w.archive_key, 3)
+         AND m2.remote_state = 'present' AND f2.selectable = 1
+         AND f2.role NOT IN ('drafts', 'trash', 'junk')
+         AND NOT EXISTS (SELECT 1 FROM message_deletions d2 WHERE d2.message_id = m2.id)
+       ORDER BY CASE WHEN f2.role = 'sent' THEN 0 ELSE 1 END, m2.received_at DESC, m2.id DESC
+       LIMIT 1
+   )";
 
 pub(super) const ACTIVE_WATCH_MESSAGES_BY_ID: &str = "FROM message_reply_watches w
  CROSS JOIN messages m ON m.id = substr(w.archive_key, 3)

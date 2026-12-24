@@ -1,6 +1,6 @@
 //! Local-only snooze, watch-for-reply, and unified reminder operations,
 //! including precise restoration receipts.
-use chrono::{SecondsFormat, Utc};
+use chrono::{Duration, SecondsFormat, Utc};
 
 use super::AccountService;
 use super::messages::normalized_time;
@@ -10,8 +10,14 @@ use crate::storage::archives::ArchiveEffects;
 use crate::storage::reply_watches::{ReplyWatchChange, ReplyWatchEntry};
 use crate::storage::snoozes::{AwakenedSnooze, SnoozeChange, SnoozeEntry};
 
+const MAX_REMINDER_DAYS: i64 = 366;
+
 fn now_utc() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+fn max_reminder_utc() -> String {
+    (Utc::now() + Duration::days(MAX_REMINDER_DAYS)).to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 impl AccountService {
@@ -66,10 +72,11 @@ impl AccountService {
         partial: bool,
     ) -> Result<ReplyWatchChange, AppError> {
         let now = now_utc();
+        let max_due = max_reminder_utc();
         let until = match due_at {
             Some(raw) => {
                 let normalized = normalized_time(raw, "dueAt")?;
-                if normalized <= now {
+                if normalized <= now || normalized > max_due {
                     return Err(AppError::validation("dueAt"));
                 }
                 Some(normalized)
@@ -108,8 +115,9 @@ impl AccountService {
         due_at: &str,
     ) -> Result<ArchiveEffects, AppError> {
         let now = now_utc();
+        let max_due = max_reminder_utc();
         let normalized = normalized_time(due_at, "dueAt")?;
-        if normalized <= now {
+        if normalized <= now || normalized > max_due {
             return Err(AppError::validation("dueAt"));
         }
         self.storage
