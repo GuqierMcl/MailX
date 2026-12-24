@@ -20,6 +20,29 @@ export default defineConfig([
     },
   },
   {
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: [
+      'src/**/*.test.{ts,tsx}',
+      'src/test/**',
+      'src/lib/uuid.ts',
+      'src/lib/clipboard.ts',
+      'src/features/app-menu/edit.ts',
+    ],
+    rules: {
+      'no-restricted-properties': [
+        'error',
+        {
+          property: 'randomUUID',
+          message: "Use randomUuid() from '@/lib/uuid' so plain-HTTP non-secure contexts remain functional.",
+        },
+        {
+          property: 'clipboard',
+          message: "Use writeClipboardText() from '@/lib/clipboard' (or host clipboard IPC) so plain-HTTP non-secure contexts remain functional.",
+        },
+      ],
+    },
+  },
+  {
     files: ['src/components/ui/**/*.{ts,tsx}'],
     rules: {
       // shadcn components intentionally export their variant definitions beside the component.
