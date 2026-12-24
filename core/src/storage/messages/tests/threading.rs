@@ -1045,3 +1045,113 @@ fn list_emails_thread_group_dedups_own_aliases_and_aligns_participant_unread() {
     assert_eq!(tg.unread, 0);
     assert!(tg.participants.iter().all(|p| !p.has_unread));
 }
+
+#[test]
+fn list_emails_thread_group_tracks_turn_based_replied_state_across_views() {
+    let mut f = setup();
+    // Alice (m1, without IMAP \Answered) -> Me (m2 in Sent): latest turn was answered by me.
+    let m1 = mail(
+        1,
+        "Quote",
+        "2026-10-01T00:00:00.000Z",
+        "alice@example.test",
+        &[ME],
+    );
+    let mut m2 = mail(
+        2,
+        "Re: Quote",
+        "2026-10-02T00:00:00.000Z",
+        ME,
+        &["alice@example.test"],
+    );
+    m2.in_reply_to = Some(mid(1));
+    put(&mut f, &[m1]);
+    put_sent(&mut f, &[m2]);
+
+    // Both Inbox (representative = m1) and cross-folder (representative = Sent m2) report is_replied = true.
+    let inbox_page = f
+        .service
+        .list_emails(&EmailListQuery {
+            folder_role: Some(FolderRole::Inbox),
+            group_conversations: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(inbox_page.items.len(), 1);
+    assert!(inbox_page.items[0].is_replied);
+
+    let all_page = f
+        .service
+        .list_emails(&EmailListQuery {
+            group_conversations: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(all_page.items.len(), 1);
+    assert_eq!(all_page.items[0].id, local_id(&f, 2));
+    assert!(all_page.items[0].is_replied);
+
+    // Once Alice replies back (m3), the ball returns to us and is_replied clears in both views.
+    let mut m3 = mail(
+        3,
+        "Re: Quote",
+        "2026-10-03T00:00:00.000Z",
+        "alice@example.test",
+        &[ME],
+    );
+    m3.in_reply_to = Some(mid(2));
+    m3.references_header = Some(format!("{} {}", mid(1), mid(2)));
+    put(&mut f, &[m3]);
+
+    let inbox_after = f
+        .service
+        .list_emails(&EmailListQuery {
+            folder_role: Some(FolderRole::Inbox),
+            group_conversations: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(!inbox_after.items[0].is_replied);
+
+    let all_after = f
+        .service
+        .list_emails(&EmailListQuery {
+            group_conversations: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(!all_after.items[0].is_replied);
+
+    // An outbound-only thread (Me -> Me follow-up, no external message) must stay is_replied = false.
+    let o1 = mail(
+        10,
+        "Outbound",
+        "2026-10-04T00:00:00.000Z",
+        ME,
+        &["bob@example.test"],
+    );
+    let mut o2 = mail(
+        11,
+        "Re: Outbound",
+        "2026-10-05T00:00:00.000Z",
+        ME,
+        &["bob@example.test"],
+    );
+    o2.in_reply_to = Some(mid(10));
+    put_sent(&mut f, &[o1, o2]);
+
+    let sent_page = f
+        .service
+        .list_emails(&EmailListQuery {
+            folder_role: Some(FolderRole::Sent),
+            group_conversations: true,
+            ..Default::default()
+        })
+        .unwrap();
+    let outbound_row = sent_page
+        .items
+        .iter()
+        .find(|item| item.id == local_id(&f, 11))
+        .expect("outbound thread row");
+    assert!(!outbound_row.is_replied);
+}

@@ -739,8 +739,8 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
               </div>
               {/* The blue dot is the only visual read-state marker in the row. */}
               <div data-slot="email-subject-row" className="flex min-w-0 items-center gap-1.5 text-xs text-foreground/75">
-                {!isGroup && !rowLocalOnly && (email.isReplied || email.isForwarded) && (
-                  <ResponseMarker isReplied={email.isReplied} isForwarded={email.isForwarded} />
+                {!isGroup && !rowLocalOnly && ((!(sentView && threadGroup) && email.isReplied) || email.isForwarded) && (
+                  <ResponseMarker isReplied={!(sentView && threadGroup) && email.isReplied} isForwarded={email.isForwarded} />
                 )}
                 {priorityMarker}
                 {starMarker}

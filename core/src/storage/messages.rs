@@ -1704,6 +1704,7 @@ impl Storage {
 
         let thread_msg_sql = format!(
             "SELECT m.id, m.from_name, m.from_address, m.received_at, m.is_read, m.has_attachment,
+                    m.is_replied, m.is_forwarded,
                     NULLIF(trim(COALESCE(m.message_id_header, ''), ' <>'), ''),
                     CASE WHEN COALESCE(f.role, '') = 'sent' THEN 1 ELSE 0 END
              {VISIBLE_MESSAGES} AND m.account_id = ?1 AND m.conversation_id = ?2
@@ -1716,6 +1717,7 @@ impl Storage {
             "SELECT 'local-sent:' || o.id, json_extract(o.envelope, '$.fromName'),
                     COALESCE(json_extract(o.envelope, '$.from'), ''),
                     o.accepted_at, 1, COALESCE(o.attachment_count, 0) > 0,
+                    0, 0,
                     NULLIF(trim(COALESCE(o.message_id, ''), ' <>'), ''), 2
              {LOCAL_COPIES} AND o.account_id = ?1 AND o.conversation_id = ?2
              ORDER BY o.accepted_at ASC, 'local-sent:' || o.id ASC"
@@ -1759,6 +1761,8 @@ impl Storage {
             received_at: String,
             is_read: bool,
             has_attachment: bool,
+            is_replied: bool,
+            is_forwarded: bool,
         }
 
         let mut thread_msg_stmt = self.db.prepare(&thread_msg_sql)?;
@@ -1813,9 +1817,11 @@ impl Storage {
                             received_at: row.get(3)?,
                             is_read: row.get(4)?,
                             has_attachment: row.get(5)?,
+                            is_replied: row.get(6)?,
+                            is_forwarded: row.get(7)?,
                         },
-                        row.get::<_, Option<String>>(6)?,
-                        row.get::<_, u8>(7)?,
+                        row.get::<_, Option<String>>(8)?,
+                        row.get::<_, u8>(9)?,
                     ))
                 },
             )? {
@@ -1832,9 +1838,11 @@ impl Storage {
                         received_at: row.get(3)?,
                         is_read: row.get(4)?,
                         has_attachment: row.get(5)?,
+                        is_replied: row.get(6)?,
+                        is_forwarded: row.get(7)?,
                     },
-                    row.get::<_, Option<String>>(6)?,
-                    row.get::<_, u8>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                    row.get::<_, u8>(9)?,
                 ))
             })? {
                 raw_rows.push(row?);
@@ -1983,6 +1991,21 @@ impl Storage {
             item.is_read = unread == 0;
             item.is_starred = any_starred;
             item.has_attachment = item.has_attachment || thread_has_attachment;
+            // Turn-based response state for collapsed conversation rows: reflect whether
+            // the latest external incoming turn has already been replied to / forwarded,
+            // consistently across Inbox, Tags, Archive, and cross-folder views.
+            if let Some(inc_idx) = collapsed
+                .iter()
+                .rposition(|row| !crate::identities::is_own(&own_addresses, &row.from.address))
+            {
+                let inc = &collapsed[inc_idx];
+                let later = &collapsed[inc_idx + 1..];
+                item.is_replied = inc.is_replied
+                    || later
+                        .iter()
+                        .any(|row| crate::identities::is_own(&own_addresses, &row.from.address));
+                item.is_forwarded = inc.is_forwarded || later.iter().any(|row| row.is_forwarded);
+            }
             item.thread_group = Some(ThreadGroup {
                 conversation_id: cid,
                 total,
