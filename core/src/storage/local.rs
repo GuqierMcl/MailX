@@ -892,7 +892,7 @@ fn copy_one_message_to_local(
                 ),
                 m.is_read = 0
              FROM messages m
-             WHERE m.id = ?1 AND m.remote_state = 'present'
+             WHERE m.id = ?1 AND m.remote_state = 'present' AND m.hidden = 0
                AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)",
             [id],

@@ -1728,7 +1728,14 @@ subjectChangeThreading?: SubjectChangeThreading,
 /**
  * Exclude folded non-main-list categories from Inbox folder unread counts and badge.
  */
-unreadCountsMainListOnly?: boolean, };
+unreadCountsMainListOnly?: boolean,
+/**
+ * Mirror local drafts into the account's server Drafts folder so other mail
+ * clients can see them. Off by default and one-way: edits made in other
+ * clients are not written back to MailX. OpenPGP-encrypted drafts are
+ * never mirrored.
+ */
+mirrorDraftsToServer?: boolean, };
 
 export type MailProfile = { id: string, name: string, color: string, accountIds: string[], defaultSenderAccountId: string | null, };
 

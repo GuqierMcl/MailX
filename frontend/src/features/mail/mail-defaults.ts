@@ -15,4 +15,5 @@ export const DEFAULT_MAIL_SETTINGS: MailSettings = {
   inboxView: 'focused',
   unreadCountsMainListOnly: false,
   subjectChangeThreading: 'keep',
+  mirrorDraftsToServer: false,
 }

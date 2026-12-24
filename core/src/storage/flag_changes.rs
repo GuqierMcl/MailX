@@ -210,7 +210,7 @@ fn propagate_overlapping_label_flag_in_tx(
                         COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
                  FROM messages m
                  WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
-                   AND m.message_id_header = ?3 AND m.id <> ?4
+                   AND m.message_id_header = ?3 AND m.id <> ?4 AND m.hidden = 0
                    AND m.remote_state = 'present' AND m.is_read <> ?5
                    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                    AND NOT EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = m.id AND c.flag = 'seen' AND c.state = 'local')"
@@ -220,7 +220,7 @@ fn propagate_overlapping_label_flag_in_tx(
                         COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
                  FROM messages m
                  WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
-                   AND m.message_id_header = ?3 AND m.id <> ?4
+                   AND m.message_id_header = ?3 AND m.id <> ?4 AND m.hidden = 0
                    AND m.remote_state = 'present' AND m.is_flagged <> ?5
                    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                    AND NOT EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = m.id AND c.flag = 'flagged' AND c.state = 'local')"
@@ -230,7 +230,7 @@ fn propagate_overlapping_label_flag_in_tx(
                         COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
                  FROM messages m
                  WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
-                   AND m.message_id_header = ?3 AND m.id <> ?4
+                   AND m.message_id_header = ?3 AND m.id <> ?4 AND m.hidden = 0
                    AND m.remote_state = 'present' AND m.is_replied <> ?5
                    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                    AND NOT EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = m.id AND c.flag = 'answered' AND c.state = 'local')"
@@ -240,7 +240,7 @@ fn propagate_overlapping_label_flag_in_tx(
                         COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
                  FROM messages m
                  WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
-                   AND m.message_id_header = ?3 AND m.id <> ?4
+                   AND m.message_id_header = ?3 AND m.id <> ?4 AND m.hidden = 0
                    AND m.remote_state = 'present' AND m.is_forwarded <> ?5
                    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                    AND NOT EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = m.id AND c.flag = 'forwarded' AND c.state = 'local')"
@@ -363,7 +363,7 @@ const VISIBLE_FLAG_TARGET_SQL: &str = "SELECT m.account_id, m.is_read, m.is_flag
  JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
  JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
       AND f.mailbox_source_id = m.mailbox_source_id
- WHERE m.id = ?1 AND m.remote_state = 'present' AND f.selectable = 1
+ WHERE m.id = ?1 AND m.remote_state = 'present' AND m.hidden = 0 AND f.selectable = 1
    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
 
 type VisibleFlagTargetRow = (
@@ -474,7 +474,7 @@ pub(super) fn record_accepted_draft_response(
              JOIN folders f ON f.id = m.folder_id
                AND f.account_id = m.account_id
                AND f.mailbox_source_id = m.mailbox_source_id
-             WHERE m.account_id = ?1
+             WHERE m.account_id = ?1 AND m.hidden = 0
                AND ((?3 IS NOT NULL AND m.id = ?3)
                     OR (?4 IS NOT NULL AND m.mailbox_source_id = ?2 AND m.message_id_header = ?4))
              ORDER BY (?3 IS NOT NULL AND m.id = ?3) DESC, m.id ASC",
@@ -818,7 +818,7 @@ impl Storage {
                          JOIN folders f ON f.id = COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
                               AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
                          WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
-                           AND m.remote_state = 'present' AND m.is_read = 0 AND f.selectable = 1
+                           AND m.remote_state = 'present' AND m.hidden = 0 AND m.is_read = 0 AND f.selectable = 1
                            AND f.id IN (SELECT value FROM json_each(?3))
                            AND (?4 IS NULL OR m.account_id IN (SELECT value FROM json_each(?4)))
                            AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
@@ -852,7 +852,7 @@ impl Storage {
                      JOIN folders f ON f.id = COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
                           AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
                      WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
-                       AND m.remote_state = 'present' AND m.is_read = 0 AND f.selectable = 1
+                       AND m.remote_state = 'present' AND m.hidden = 0 AND m.is_read = 0 AND f.selectable = 1
                        AND f.role NOT IN ('junk', 'trash', 'drafts', 'sent')
                        AND NOT {virtual_summary_f}
                        AND (?3 IS NULL OR m.account_id IN (SELECT value FROM json_each(?3)))
@@ -873,7 +873,7 @@ impl Storage {
                      JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
                      JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
                           AND f.mailbox_source_id = m.mailbox_source_id
-                     WHERE m.remote_state = 'present' AND m.is_read = 0
+                     WHERE m.remote_state = 'present' AND m.hidden = 0 AND m.is_read = 0
                        AND f.selectable = 1 AND f.role = 'inbox' AND f.origin = 'remote'
                        AND (?1 IS NULL OR m.account_id IN (SELECT value FROM json_each(?1)))
                        AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
@@ -921,7 +921,7 @@ impl Storage {
                      JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
                      JOIN folders f ON f.id = COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
                           AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
-                     WHERE m.remote_state = 'present' AND m.is_read = 0
+                     WHERE m.remote_state = 'present' AND m.hidden = 0 AND m.is_read = 0
                        AND f.selectable = 1 AND f.origin = 'remote' AND f.role = ?1
                        AND (?2 IS NULL OR m.account_id IN (SELECT value FROM json_each(?2)))
                        AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id){role_guards}"
@@ -960,7 +960,7 @@ impl Storage {
                      JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
                      JOIN folders f ON f.id = COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
                           AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
-                     WHERE m.remote_state = 'present' AND m.is_read = 0
+                     WHERE m.remote_state = 'present' AND m.hidden = 0 AND m.is_read = 0
                        AND f.selectable = 1 AND f.origin = 'remote' AND f.role = 'inbox'
                        AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                        AND NOT {}
@@ -992,7 +992,7 @@ impl Storage {
                      JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
                      JOIN folders f ON f.id = COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
                           AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
-                     WHERE m.remote_state = 'present' AND m.is_read = 0
+                     WHERE m.remote_state = 'present' AND m.hidden = 0 AND m.is_read = 0
                        AND f.selectable = 1 AND f.role NOT IN ('junk', 'trash')
                        AND NOT {mirror_f}
                        AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
@@ -1058,7 +1058,7 @@ impl Storage {
                          FROM messages m
                          JOIN folders f ON f.id = COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
                               AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
-                         WHERE f.role = 'inbox'
+                         WHERE f.role = 'inbox' AND m.hidden = 0
                            AND m.id IN (SELECT value FROM json_each(?1))
                        )",
                 )?
@@ -1087,7 +1087,7 @@ impl Storage {
              JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
                   AND f.mailbox_source_id = m.mailbox_source_id
              JOIN folder_sync_cursors s ON s.folder_id = m.folder_id AND s.uid_validity = m.uid_validity
-             WHERE m.account_id = ?1 AND c.state = 'pending' AND c.attempts < ?2 AND m.remote_state = 'present'
+             WHERE m.account_id = ?1 AND c.state = 'pending' AND c.attempts < ?2 AND m.remote_state = 'present' AND m.hidden = 0
                -- A message on its way to another folder gets its flags at
                -- the new place once the move lands.
                AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)

@@ -17,7 +17,9 @@ use crate::{
     send::types::*,
     smtp::{
         attachment::{AttachmentData, InlineImageData},
-        message::{BuiltMessage, OutgoingMessage, build, local_at, new_message_id},
+        message::{
+            BuiltMessage, OutgoingMessage, build, build_for_draft, local_at, new_message_id,
+        },
     },
     storage::{
         attachments::AttachmentFile,
@@ -174,9 +176,10 @@ pub(crate) struct Frozen {
 }
 
 impl SendBuild {
-    /// Reads the attachment blobs (hash verified), builds the MIME and stores
-    /// it as a blob. Touches no database, so it runs outside the store lock.
-    pub(crate) fn freeze(&self) -> Result<Frozen, AppError> {
+    /// Reads the attachment blobs (hash verified) and produces the final draft
+    /// body with inline images resolved. Touches no database, so both the send
+    /// path and the server-side draft mirror can run it outside the store lock.
+    fn prepared(&self) -> Result<(Draft, Vec<AttachmentData>, Vec<InlineImageData>), AppError> {
         let (inline, regular): (Vec<_>, Vec<_>) =
             self.files.iter().partition(|file| file.summary.inline);
         let attachments = regular
@@ -214,6 +217,41 @@ impl SendBuild {
             draft.body_html = body.html;
             draft.body_text = body.text;
         }
+        Ok((draft, attachments, inline_images))
+    }
+
+    /// The exact MIME that would be sent, built for the server-side draft
+    /// mirror. It does not write to the outbox or the blob store. The `Bcc:`
+    /// header is kept so other clients show the Bcc line; a sent message never
+    /// carries it.
+    pub(crate) fn mime_for_mirror(&self, message_id: &str) -> Result<Vec<u8>, AppError> {
+        let (draft, attachments, inline_images) = self.prepared()?;
+        let built = build_for_draft(&OutgoingMessage {
+            sender_address: &self.sender.address,
+            sender_name: self.sender.name.as_deref(),
+            reply_to: self.sender.reply_to.as_deref(),
+            draft: &draft,
+            message_id,
+            date: local_at(self.scheduled_at.unwrap_or(self.now)),
+            attachments: &attachments,
+            inline_images: &inline_images,
+        })?;
+        Ok(built.mime)
+    }
+
+    /// Message-ID for the server-side draft copy of `draft_id` at `revision`.
+    pub(crate) fn mirror_message_id(
+        &self,
+        draft_id: &str,
+        revision: u32,
+    ) -> Result<String, AppError> {
+        crate::smtp::message::mirror_message_id(&self.sender.address, draft_id, revision)
+    }
+
+    /// Reads the attachment blobs (hash verified), builds the MIME and stores
+    /// it as a blob. Touches no database, so it runs outside the store lock.
+    pub(crate) fn freeze(&self) -> Result<Frozen, AppError> {
+        let (draft, attachments, inline_images) = self.prepared()?;
         let mut built = build(&OutgoingMessage {
             sender_address: &self.sender.address,
             sender_name: self.sender.name.as_deref(),

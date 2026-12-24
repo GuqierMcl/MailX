@@ -9,6 +9,7 @@ pub(crate) mod bodies;
 pub(crate) mod contacts;
 mod deletions;
 pub(crate) mod draft_connection;
+pub(crate) mod draft_mirror;
 mod drafts;
 pub(crate) mod ews;
 pub(crate) mod graph;

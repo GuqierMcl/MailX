@@ -823,7 +823,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "inherit" } },
                 "general": { "language": "system", "autoUpdate": true, "updateSource": "github", "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "showMenuBarUnreadCount": false, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
                 "network": { "route": { "kind": "system" } },
-                "mail": { "offlineWindow": "off", "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "syncInterval": "minute1", "detectActionItems": true, "quickReplyBar": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false, "subjectChangeThreading": "keep" },
+                "mail": { "offlineWindow": "off", "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "syncInterval": "minute1", "detectActionItems": true, "quickReplyBar": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false, "subjectChangeThreading": "keep", "mirrorDraftsToServer": false },
                 "appearance": {
                     "theme": "system",
                     "appIcon": "dark",
@@ -2810,6 +2810,50 @@ fn mark_read_on_archive_or_delete_defaults_off_repairs_invalid_values_and_persis
             .settings
             .mail
             .mark_read_on_archive_or_delete
+    );
+}
+
+#[test]
+fn mirror_drafts_to_server_defaults_off_repairs_non_boolean_and_persists() {
+    let defaults = MailSettings::default();
+    assert!(!defaults.mirror_drafts_to_server);
+
+    let directory = TempDir::new().unwrap();
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        serde_json::json!({
+            "version": 1,
+            "settings": { "mail": { "mirrorDraftsToServer": "yes" } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let repaired = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!repaired.settings.mail.mirror_drafts_to_server);
+
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let updated = store
+        .patch(SettingsPatch {
+            mail: Some(MailSettings {
+                mirror_drafts_to_server: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(updated.settings.mail.mirror_drafts_to_server);
+    assert!(
+        SettingsStore::open(directory.path())
+            .unwrap()
+            .get()
+            .unwrap()
+            .settings
+            .mail
+            .mirror_drafts_to_server
     );
 }
 

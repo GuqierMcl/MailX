@@ -13,6 +13,8 @@
 
 use std::str::FromStr;
 
+use sha2::Digest;
+
 use chrono::{DateTime, FixedOffset, Local, Utc};
 use lettre::address::Envelope;
 use lettre::message::header::{ContentType, HeaderName, HeaderValue};
@@ -94,6 +96,30 @@ pub(crate) struct OutgoingMessage<'a> {
 pub(crate) fn new_message_id(sender_address: &str) -> Result<String, AppError> {
     let address = checked_address(sender_address, "account.emailAddress")?;
     Ok(format!("<{}@{}>", Uuid::new_v4(), address.domain()))
+}
+
+/// Message-ID for the server-side copy of a local draft: an opaque digest of
+/// the draft id and revision at the sender's domain. It is stable across
+/// retries of the same revision (so a lost APPEND answer cannot duplicate the
+/// copy), uses a real domain instead of a reserved TLD, and exposes neither
+/// the draft's UUID nor how often it was edited.
+pub(crate) fn mirror_message_id(
+    sender_address: &str,
+    draft_id: &str,
+    revision: u32,
+) -> Result<String, AppError> {
+    let address = checked_address(sender_address, "account.emailAddress")?;
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(b"mailx-draft-mirror:");
+    hasher.update(draft_id.as_bytes());
+    hasher.update(b":");
+    hasher.update(revision.to_le_bytes());
+    let digest = hasher.finalize();
+    let token: String = digest[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok(format!("<{token}@{}>", address.domain()))
 }
 
 /// A Content-ID for an inline image, without angle brackets: 32 lowercase hex
@@ -217,6 +243,17 @@ fn message_id_list(value: &str, field: &str) -> Result<(), AppError> {
 }
 
 pub(crate) fn build(message: &OutgoingMessage<'_>) -> Result<BuiltMessage, AppError> {
+    build_inner(message, false)
+}
+
+/// Like [`build`], but keeps the `Bcc:` header. A sent message never carries
+/// one (Bcc recipients live only in the envelope); a mirrored draft stored in
+/// the server Drafts folder does, so other clients show the Bcc line.
+pub(crate) fn build_for_draft(message: &OutgoingMessage<'_>) -> Result<BuiltMessage, AppError> {
+    build_inner(message, true)
+}
+
+fn build_inner(message: &OutgoingMessage<'_>, include_bcc: bool) -> Result<BuiltMessage, AppError> {
     let draft = message.draft;
     let sender_address = checked_address(message.sender_address, "account.emailAddress")?;
     let sender_name = message
@@ -292,7 +329,15 @@ pub(crate) fn build(message: &OutgoingMessage<'_>) -> Result<BuiltMessage, AppEr
     for entry in cc {
         builder = builder.cc(entry);
     }
-    // No Bcc header is ever written: Bcc recipients exist only in the envelope.
+    // No Bcc header is ever written for a sent message: Bcc recipients exist
+    // only in the envelope. A mirrored draft keeps the header for other clients.
+    if include_bcc {
+        // lettre drops the Bcc header unless asked to keep it.
+        builder = builder.keep_bcc();
+        for entry in bcc {
+            builder = builder.bcc(entry);
+        }
+    }
     if let Some(value) = &draft.in_reply_to {
         builder = builder.in_reply_to(value.clone());
     }
@@ -491,6 +536,76 @@ mod tests {
         assert_eq!(
             parsed.message_id(),
             Some(built.message_id.trim_matches(['<', '>']))
+        );
+    }
+
+    #[test]
+    fn mirrored_draft_keeps_bcc_header_while_sent_message_never_writes_it() {
+        let mut draft = draft();
+        draft.bcc = vec![who(Some("秘密"), "secret@example.net")];
+        let id = new_message_id("zhang@Mail.Example.com").unwrap();
+        fn message<'a>(draft: &'a Draft, id: &'a str) -> OutgoingMessage<'a> {
+            OutgoingMessage {
+                sender_address: "zhang@Mail.Example.com",
+                sender_name: None,
+                reply_to: None,
+                draft,
+                message_id: id,
+                date: date(),
+                attachments: &[],
+                inline_images: &[],
+            }
+        }
+        let sent = build(&message(&draft, &id)).unwrap();
+        assert!(!header_names(&sent.mime).iter().any(|name| name == "bcc"));
+        let mirror = build_for_draft(&message(&draft, &id)).unwrap();
+        assert!(header_names(&mirror.mime).iter().any(|name| name == "bcc"));
+        let parsed = MessageParser::default().parse(&mirror.mime).unwrap();
+        let bcc = parsed.bcc().unwrap().first().unwrap();
+        assert_eq!(
+            (bcc.name(), bcc.address()),
+            (Some("秘密"), Some("secret@example.net"))
+        );
+        // A draft with only Bcc recipients is still a valid message.
+        draft.to.clear();
+        let only_bcc = build_for_draft(&message(&draft, &id)).unwrap();
+        assert!(
+            header_names(&only_bcc.mime)
+                .iter()
+                .any(|name| name == "bcc")
+        );
+    }
+
+    #[test]
+    fn mirror_message_id_is_opaque_stable_and_at_the_sender_domain() {
+        let draft_id = "00000000-0000-4000-8000-000000000001";
+        let first = mirror_message_id("zhang@Mail.Example.com", draft_id, 1).unwrap();
+        let again = mirror_message_id("zhang@Mail.Example.com", draft_id, 1).unwrap();
+        assert_eq!(first, again);
+        assert!(first.starts_with('<') && first.ends_with("@Mail.Example.com>"));
+        assert!(!first.contains("mailx.local"));
+        assert!(!first.contains(draft_id));
+        assert!(!first.contains("-r1"));
+        // Another revision or draft gets a different id.
+        assert_ne!(
+            first,
+            mirror_message_id("zhang@Mail.Example.com", draft_id, 2).unwrap()
+        );
+        assert_ne!(
+            first,
+            mirror_message_id(
+                "zhang@Mail.Example.com",
+                "00000000-0000-4000-8000-000000000002",
+                1
+            )
+            .unwrap()
+        );
+        // Only ASCII graphic characters inside the brackets.
+        let inner = &first[1..first.len() - 1];
+        assert!(
+            inner
+                .bytes()
+                .all(|b| b.is_ascii_graphic() && b != b'<' && b != b'>')
         );
     }
 

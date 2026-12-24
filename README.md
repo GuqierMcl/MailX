@@ -176,7 +176,7 @@ In a self-hosted instance, mail and settings live on the instance disk. Mailbox 
 
 ## Known Limitations
 
-- Archive is local to this computer. Moving messages to arbitrary server folders and synchronizing local drafts to the server are not implemented, and local sent copies do not upload.
+- Archive is local to this computer. Moving messages to arbitrary server folders is not implemented, and local sent copies do not upload. IMAP drafts can be mirrored one-way into the server Drafts folder when you turn on Settings → Sending → Save a copy of drafts in the server Drafts folder (off by default); edits made there are not synced back.
 - Initial synchronization starts with a fixed 30-day window and fills up to the newest 1,000 messages per folder per round, retaining previously cached messages. Search covers local content; unopened message bodies may be missing from results, and attachments are searched by name, not by their contents.
 - Browser sign-in for Gmail and other providers is planned. Self-hosted Web deployments run as a single instance with local storage.
 

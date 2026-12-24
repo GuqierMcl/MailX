@@ -13,7 +13,7 @@ import { supports } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
 import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
-import { useSettings, useUpdateCompose } from './settings-queries'
+import { useSettings, useUpdateCompose, useUpdateMailSettings } from './settings-queries'
 import { SignaturesSection } from './signatures-pane'
 import { TemplatesSection } from './templates-pane'
 
@@ -42,6 +42,7 @@ export function ComposePane({ client }: { client: MailxClient }) {
       ]
   const settings = useSettings(client)
   const update = useUpdateCompose(client)
+  const updateMail = useUpdateMailSettings(client)
   const accounts = useQuery({ queryKey: mailKeys.tree(), queryFn: () => loadMailTree(client), select: (tree) => tree.accounts })
   if (settings.isPending) return <Delayed><div className="flex justify-center p-10"><Spinner className="size-5" /></div></Delayed>
   if (settings.isError) return <SettingsLoadError error={settings.error} onRetry={() => void settings.refetch()} disabled={settings.isFetching} />
@@ -100,6 +101,14 @@ export function ComposePane({ client }: { client: MailxClient }) {
           onCheckedChange={(autoSaveContacts) => update.mutate({ autoSaveContacts })} />
       </SettingsRow>
       <SettingsSaveError update={update} fields={['undoSendSeconds', 'autoSaveContacts']} />
+    </SettingsGroup>
+    <SettingsGroup title={t('settings:draftsGroup')}>
+      <SettingsRow label={t('settings:mirrorDraftsToServer')} htmlFor="mail.mirrorDraftsToServer"
+        description={t('settings:mirrorDraftsToServerHint')}>
+        <Switch id="mail.mirrorDraftsToServer" checked={settings.data.settings.mail.mirrorDraftsToServer ?? false}
+          onCheckedChange={(mirrorDraftsToServer) => updateMail.mutate({ mirrorDraftsToServer })} />
+      </SettingsRow>
+      <SettingsSaveError update={updateMail} fields={['mirrorDraftsToServer']} />
     </SettingsGroup>
     <SignaturesSection client={client} />
     <TemplatesSection client={client} />

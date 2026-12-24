@@ -689,13 +689,30 @@ impl Storage {
             return Ok(None);
         }
         let timestamp = now();
+        // Only a copy whose folder is a Drafts folder (or that carries the
+        // \Draft flag) and whose Message-ID exactly matches a recorded mirror
+        // copy is hidden. A reused Message-ID elsewhere, or an external sender
+        // forging one, stays visible.
+        let folder_is_drafts: bool = tx
+            .query_row(
+                "SELECT role = 'drafts' FROM folders WHERE id = ?1",
+                [&target.folder_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false);
+        let mut tracked_copy = tx.prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM draft_server_copies
+                           WHERE message_id = ?1 OR pending_delete_message_id = ?1)",
+        )?;
+        let mut hidden_uids: Vec<u32> = Vec::new();
         let mut statement = tx.prepare(
             "INSERT INTO messages (id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
              message_id_header, subject, from_name, from_address, to_addresses, cc_addresses, reply_to_addresses,
              received_at, sent_at, size, is_read, is_flagged, is_replied, is_forwarded, flags, has_attachment, remote_state, updated_at,
              original_message_id, sent_identity_policy, in_reply_to, references_header,
-             detected_category, is_code_candidate, list_unsubscribe)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?29, ?30, ?19, ?20, 'present', ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)
+             detected_category, is_code_candidate, list_unsubscribe, hidden)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?29, ?30, ?19, ?20, 'present', ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?31)
              ON CONFLICT (folder_id, uid_validity, uid) DO UPDATE SET
              in_reply_to = excluded.in_reply_to, references_header = excluded.references_header,
              message_id_header = excluded.message_id_header, subject = excluded.subject,
@@ -715,9 +732,26 @@ impl Storage {
              list_unsubscribe = COALESCE(excluded.list_unsubscribe, NULLIF(messages.list_unsubscribe, '')),
              threading_version = CASE WHEN messages.remote_state <> 'present' THEN 0 ELSE messages.threading_version END,
              conversation_id = CASE WHEN messages.remote_state <> 'present' THEN NULL ELSE messages.conversation_id END,
+             hidden = excluded.hidden,
              remote_state = 'present', updated_at = excluded.updated_at",
         )?;
         for record in records {
+            let mirrored = if folder_is_drafts
+                || record
+                    .flags
+                    .iter()
+                    .any(|flag| flag.eq_ignore_ascii_case("\\Draft"))
+            {
+                match record.message_id_header.as_deref() {
+                    Some(id) => tracked_copy.query_row([id], |row| row.get::<_, bool>(0))?,
+                    None => false,
+                }
+            } else {
+                false
+            };
+            if mirrored {
+                hidden_uids.push(record.uid);
+            }
             statement.execute(params![
                 Uuid::new_v4().to_string(),
                 target.account_id,
@@ -749,9 +783,11 @@ impl Storage {
                 record.list_unsubscribe,
                 flags_have_answered(&record.flags),
                 flags_have_forwarded(&record.flags),
+                mirrored,
             ])?;
         }
         drop(statement);
+        drop(tracked_copy);
         let target_is_sent: bool = tx
             .query_row(
                 "SELECT role = 'sent' FROM folders WHERE id = ?1",
@@ -804,7 +840,11 @@ impl Storage {
             )?;
         }
         tx.commit()?;
-        let uids: Vec<u32> = records.iter().map(|record| record.uid).collect();
+        let uids: Vec<u32> = records
+            .iter()
+            .filter(|record| !hidden_uids.contains(&record.uid))
+            .map(|record| record.uid)
+            .collect();
         self.thread_stored(&target.folder_id, target.uid_validity, &uids);
         // Sync only fetches UIDs that are not cached as present, so each record
         // is a new or revived message.
@@ -828,7 +868,7 @@ impl Storage {
             "SELECT m.id, m.from_name, m.from_address, m.subject, m.received_at, {}
              FROM messages m JOIN folders f ON f.id = m.folder_id
              WHERE m.folder_id = ? AND m.uid_validity = ? AND m.remote_state = 'present'
-               AND f.role = 'inbox' AND m.is_read = 0 AND m.received_at >= ?
+               AND f.role = 'inbox' AND m.is_read = 0 AND m.hidden = 0 AND m.received_at >= ?
                AND m.uid IN ({placeholders})
                -- A copy of a message the user is moving here is not new mail,
                -- even when this sync stores it before the move lands.
@@ -1768,7 +1808,7 @@ impl Storage {
              JOIN folders sf ON sf.id = {shown}
                   AND sf.account_id = sm.account_id AND sf.mailbox_source_id = sm.mailbox_source_id
              WHERE sm.account_id = ? AND sm.conversation_id = ?
-               AND sm.remote_state = 'present' AND sf.selectable = 1
+               AND sm.remote_state = 'present' AND sm.hidden = 0 AND sf.selectable = 1
                AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = sm.id)
                AND {clauses}",
             shown = shown_folder!("sm"),
@@ -3080,16 +3120,16 @@ pub(super) const LOCAL_COPIES: &str = "FROM outbox o JOIN accounts a ON a.id = o
    AND f.id = (SELECT MIN(s.id) FROM folders s WHERE s.account_id = o.account_id AND s.mailbox_source_id = a.mailbox_source_id AND s.role = 'sent' AND s.selectable = 1)
  WHERE o.state = 'accepted' AND o.server_copy_message_id IS NULL AND o.deleted_locally_at IS NULL
    AND o.snapshot_released_at IS NULL AND o.snapshot_hash IS NOT NULL";
-/// Visibility is the local row's own state: present, under the account's
-/// current source, in a selectable folder and not hidden by a queued
-/// deletion. `ensure_generation` atomically marks the replaced generation
-/// stale, so read paths must not join `folder_sync_cursors`; cursorless local
-/// folders are visible by the same rule.
+/// Visibility is the local row's own state: present, not a hidden mirrored
+/// draft, under the account's current source, in a selectable folder and not
+/// hidden by a queued deletion. `ensure_generation` atomically marks the
+/// replaced generation stale, so read paths must not join
+/// `folder_sync_cursors`; cursorless local folders are visible by the same rule.
 macro_rules! visible_messages {
     ($source:literal) => {
         concat!($source, " JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
  JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
- WHERE m.remote_state = 'present' AND f.selectable = 1
+ WHERE m.remote_state = 'present' AND m.hidden = 0 AND f.selectable = 1
  AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)")
     };
 }
@@ -3511,7 +3551,7 @@ impl ConversationSiblingSpec {
                      AND sf.account_id = sm.account_id AND sf.mailbox_source_id = sm.mailbox_source_id
                 WHERE sm.account_id = {outer_acct}
                   AND sm.conversation_id = {outer_conv}
-                  AND sm.remote_state = 'present'
+                  AND sm.remote_state = 'present' AND sm.hidden = 0
                   AND sf.selectable = 1
                   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = sm.id)
                   AND {sm_clauses}
@@ -3787,17 +3827,20 @@ fn content_filters_aliased(
         filter.clauses.push(format!(
             "{m}.id IN (
                 SELECT m2.id FROM messages m2
-                 WHERE lower(m2.from_address) IN (SELECT value FROM json_each(?))
+                 WHERE m2.hidden = 0
+                   AND lower(m2.from_address) IN (SELECT value FROM json_each(?))
                 UNION
                 SELECT m3.id FROM messages m3
-                 WHERE m3.folder_id IN (SELECT id FROM folders WHERE role = 'sent')
+                 WHERE m3.hidden = 0
+                   AND m3.folder_id IN (SELECT id FROM folders WHERE role = 'sent')
                    AND (
                      EXISTS (SELECT 1 FROM json_each(m3.to_addresses) j WHERE lower(json_extract(j.value, '$.address')) IN (SELECT value FROM json_each(?)))
                      OR EXISTS (SELECT 1 FROM json_each(m3.cc_addresses) j WHERE lower(json_extract(j.value, '$.address')) IN (SELECT value FROM json_each(?)))
                    )
                 UNION
                 SELECT m4.id FROM messages m4
-                 WHERE lower(m4.from_address) IN (SELECT value FROM json_each(?))
+                 WHERE m4.hidden = 0
+                   AND lower(m4.from_address) IN (SELECT value FROM json_each(?))
                    AND (
                      EXISTS (SELECT 1 FROM json_each(m4.to_addresses) j WHERE lower(json_extract(j.value, '$.address')) IN (SELECT value FROM json_each(?)))
                      OR EXISTS (SELECT 1 FROM json_each(m4.cc_addresses) j WHERE lower(json_extract(j.value, '$.address')) IN (SELECT value FROM json_each(?)))
@@ -3964,7 +4007,7 @@ fn collapse_overlapping_label_copies(
                       AND cf.account_id = cm.account_id AND cf.mailbox_source_id = cm.mailbox_source_id
                  WHERE cm.account_id = {m_alias}.account_id
                    AND cm.message_id_header = {m_alias}.message_id_header
-                   AND cm.remote_state = 'present'
+                   AND cm.remote_state = 'present' AND cm.hidden = 0
                    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = cm.id)
                    AND {scope_sql}{terms_clause}
                  ORDER BY CASE

@@ -90,7 +90,7 @@ const SCOPED_MESSAGES_CTE: &str = "
              COALESCE(m.size, 0) AS size
       FROM messages m
       LEFT JOIN message_bodies b ON b.message_id = m.id
-      WHERE m.folder_id = ?1 AND m.remote_state = 'present'
+      WHERE m.folder_id = ?1 AND m.remote_state = 'present' AND m.hidden = 0
         AND m.sync_link_state = 'linked'
         AND (?2 IS NULL OR m.received_at >= ?2)
         AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
@@ -361,7 +361,7 @@ impl Storage {
                AND COALESCE(fp.sync_paused, 0) = 0
                AND f.role NOT IN ('junk', 'trash')
                AND (?1 IS NULL OR f.account_id = ?1)
-               AND m.remote_state = 'present'
+               AND m.remote_state = 'present' AND m.hidden = 0
                AND m.sync_link_state = 'linked'
                AND (?2 IS NULL OR m.received_at >= ?2)
                AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
@@ -456,7 +456,7 @@ impl Storage {
                  OR EXISTS (
                    SELECT 1 FROM messages m
                    JOIN message_bodies b ON b.message_id = m.id
-                   WHERE m.folder_id = f.id AND m.body_retention = 'pinned'
+                   WHERE m.folder_id = f.id AND m.hidden = 0 AND m.body_retention = 'pinned'
                      AND m.body_state = 'ready' AND b.is_partial = 0
                  )
                )
@@ -551,7 +551,7 @@ impl Storage {
         let mut stmt = self.db.prepare(
             "SELECT m.id FROM messages m
              LEFT JOIN message_bodies b ON b.message_id = m.id
-             WHERE m.folder_id = ?1 AND m.remote_state = 'present'
+             WHERE m.folder_id = ?1 AND m.remote_state = 'present' AND m.hidden = 0
                AND m.sync_link_state = 'linked'
                AND (?2 IS NULL OR m.received_at >= ?2)
                AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
@@ -651,12 +651,14 @@ impl Storage {
                     COALESCE((SELECT SUM(COALESCE(b.raw_size, 0))
                       FROM messages m
                       JOIN message_bodies b ON b.message_id = m.id
-                      WHERE m.folder_id = f.id AND m.body_retention IN ('pinned', 'cache')
+                      WHERE m.folder_id = f.id AND m.hidden = 0
+                        AND m.body_retention IN ('pinned', 'cache')
                         AND m.body_state = 'ready'), 0),
                     COALESCE((SELECT COUNT(*)
                       FROM messages m
                       JOIN message_bodies b ON b.message_id = m.id
-                      WHERE m.folder_id = f.id AND m.body_retention IN ('pinned', 'cache')
+                      WHERE m.folder_id = f.id AND m.hidden = 0
+                        AND m.body_retention IN ('pinned', 'cache')
                         AND m.body_state = 'ready'), 0)
              FROM folders f
              JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
@@ -667,7 +669,8 @@ impl Storage {
                  OR EXISTS (
                    SELECT 1 FROM messages m
                    JOIN message_bodies b ON b.message_id = m.id
-                   WHERE m.folder_id = f.id AND m.body_retention IN ('pinned', 'cache')
+                   WHERE m.folder_id = f.id AND m.hidden = 0
+                     AND m.body_retention IN ('pinned', 'cache')
                      AND m.body_state = 'ready'
                  )
                )
@@ -716,7 +719,7 @@ impl Storage {
             "SELECT DISTINCT m.account_id FROM messages m
              JOIN message_bodies b ON b.message_id = m.id
              WHERE m.body_retention = 'pinned' AND m.body_state = 'ready'
-               AND b.is_partial = 0
+               AND m.hidden = 0 AND b.is_partial = 0
              ORDER BY m.account_id",
         )?;
         Ok(stmt
@@ -740,7 +743,7 @@ impl Storage {
                  LEFT JOIN message_bodies b ON b.message_id = m.id
                  WHERE m.id = ?1
                    AND m.folder_id = ?2
-                   AND m.remote_state = 'present'
+                   AND m.remote_state = 'present' AND m.hidden = 0
                    AND m.sync_link_state = 'linked'
                    AND (?3 IS NULL OR m.received_at >= ?3)
                    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
@@ -770,7 +773,7 @@ impl Storage {
             "SELECT EXISTS (
                    SELECT 1 FROM messages m
                    JOIN message_bodies b ON b.message_id = m.id
-                   WHERE m.id = ?1 AND m.body_state = 'ready' AND b.is_partial = 0
+                   WHERE m.id = ?1 AND m.hidden = 0 AND m.body_state = 'ready' AND b.is_partial = 0
                  )",
             [message_id],
             |row| row.get(0),
