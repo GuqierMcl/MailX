@@ -20,6 +20,7 @@ import { PriorityMarkerSlot } from './blocked-sender-banner'
 import type { RespondKind } from './email-menu-actions'
 import { distinctReplyTo, formatFullTime, formatListTime } from './format'
 import { LocalOnlyMarker } from './local-only-marker'
+import { folderLabel } from './mailbox'
 import { ReceivedAs } from './received-as'
 import { ResponseMarker } from './response-marker'
 import { SenderAvatar } from './sender-avatar'
@@ -52,21 +53,13 @@ function compactRecipientSummary(addresses: MailAddress[], total = addresses.len
 type EmailLocationInfo = {
   accountName: string | null
   accountColor: string | null
-  folderLabel: string | null
+  folderName: string | null
 }
 
 function localizedFolderName(folder: Folder | undefined, summary: EmailSummary): string | null {
   if (summary.archived) return t('mail:archived')
   if (summary.snoozedUntil) return t('mail:snoozedView')
-  if (!folder) return null
-  switch (folder.role) {
-    case 'inbox': return t('mail:inbox')
-    case 'sent': return t('mail:sent')
-    case 'junk': return t('mail:junk')
-    case 'trash': return t('mail:trash')
-    case 'drafts': return t('mail:drafts')
-    default: return folder.name || null
-  }
+  return folder ? folderLabel(folder) || null : null
 }
 
 function resolveEmailLocation(
@@ -77,12 +70,12 @@ function resolveEmailLocation(
   const account = accounts?.find((item) => item.id === summary.accountId)
   const folder = folders?.find((item) => item.id === summary.folderId)
   const accountName = account?.displayName?.trim() || account?.emailAddress?.trim() || null
-  const folderLabel = localizedFolderName(folder, summary)
-  if (!accountName && !folderLabel) return null
+  const folderName = localizedFolderName(folder, summary)
+  if (!accountName && !folderName) return null
   return {
     accountName,
     accountColor: account?.color ?? null,
-    folderLabel,
+    folderName,
   }
 }
 
@@ -436,7 +429,7 @@ export function MessageCardHeader({
                       />
                     )}
                     <span className="min-w-0 break-words text-foreground/80 select-text">
-                      {[location.accountName, location.folderLabel].filter(Boolean).join(' · ')}
+                      {[location.accountName, location.folderName].filter(Boolean).join(' · ')}
                     </span>
                   </dd>
                 </>

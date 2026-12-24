@@ -12,7 +12,7 @@ export const COMPOSE_SHORTCUT = isMac ? '⌘N' : 'Ctrl N'
 
 /**
  * Icons of the folders under an account. Server drafts and archive folders look
- * like any other folder there: the top's 草稿 and 归档 are MailX's local views.
+ * like any other folder there, which sets them apart from MailX's local 草稿 and 归档.
  */
 export const ROLE_ICONS: Record<FolderRole, IconSvgElement> = {
   inbox: InboxIcon,
