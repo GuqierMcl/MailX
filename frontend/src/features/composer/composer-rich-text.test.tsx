@@ -19,7 +19,7 @@ function attachment(id: string, fileName: string, contentId: string | null): Dra
 function setup(bodyHtml = '<p>Hello</p>', attachments: DraftAttachmentSummary[] = [], signatures: Signature[] = []) {
   const account = exampleAccount()
   const client = testClient([account])
-  client.listSignatures.mockResolvedValue({ signatures, accountDefaults: [] })
+  client.listSignatures.mockResolvedValue({ signatures, accountDefaults: [], replyDefault: { mode: 'followNew' }, accountReplyDefaults: [] })
   let saved: Draft = {
     id: 'rich-draft', accountId: account.id, senderAddress: null, kind: 'new', origin: 'user', sourceEmailId: null,
     to: [{ address: 'test@example.org', name: null }], cc: [], bcc: [], subject: 'Rich text',

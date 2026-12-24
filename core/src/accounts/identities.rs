@@ -2,11 +2,12 @@
 //! is sent from (docs/architecture/identities.md).
 use super::{AccountService, new_id, normalize_sender_name, now, validate_uuid};
 use crate::{
-    AccountTemplateMode, AppError, ErrorCode,
+    AccountTemplateMode, AppError, DraftKind, ErrorCode,
     drafts::validate::valid_address,
     identities::{
-        IdentitySignature, IdentityTemplateDefault, ResolvedSender, SaveIdentityRequest,
-        SavePrimaryIdentityRequest, SenderIdentity, SetDefaultIdentityRequest, sender_identity,
+        IdentityReplySignature, IdentitySignature, IdentityTemplateDefault, ResolvedSender,
+        SaveIdentityRequest, SavePrimaryIdentityRequest, SenderIdentity, SetDefaultIdentityRequest,
+        sender_identity,
     },
     storage::identities::IdentityRow,
 };
@@ -144,6 +145,9 @@ impl AccountService {
         if let IdentitySignature::Specific { signature_id } = &signature {
             validate_uuid(signature_id, "signatureId")?;
         }
+        if let Some(IdentityReplySignature::Specific { signature_id }) = &request.reply_signature {
+            validate_uuid(signature_id, "signatureId")?;
+        }
         let template = request
             .template
             .as_deref()
@@ -164,6 +168,7 @@ impl AccountService {
                 reply_to: reply_to.as_deref(),
                 bcc: bcc.as_deref(),
                 signature: &signature,
+                reply_signature: request.reply_signature.as_ref(),
                 template: template.as_deref(),
                 hidden: request.hidden.unwrap_or(false),
                 now: &now(),
@@ -291,27 +296,46 @@ impl AccountService {
         })
     }
 
-    /// The signature a new draft from `sender` starts with when the request
+    /// The signature a draft of `kind` from `sender` starts with when the request
     /// asks for the default: the alias's override, else the account's.
     pub(crate) fn sender_signature_id(
         &self,
         account_id: &str,
         sender: Option<&str>,
+        kind: DraftKind,
     ) -> Result<Option<String>, AppError> {
-        let override_ = match sender {
-            Some(address) => {
-                sender_identity(&self.storage.identities_of_account(account_id)?, address)
-                    .ok_or_else(|| AppError::new(ErrorCode::SenderUnavailable))?
-                    .signature
-                    .clone()
-            }
-            None => IdentitySignature::FollowAccount,
+        let Some(address) = sender else {
+            return self
+                .storage
+                .account_default_signature_id_for_kind(account_id, kind);
         };
-        match override_ {
+        let identities = self.storage.identities_of_account(account_id)?;
+        let identity = sender_identity(&identities, address)
+            .ok_or_else(|| AppError::new(ErrorCode::SenderUnavailable))?;
+        let resolve_new = || match &identity.signature {
             IdentitySignature::None => Ok(None),
-            IdentitySignature::Specific { signature_id } => Ok(Some(signature_id)),
+            IdentitySignature::Specific { signature_id } => Ok(Some(signature_id.clone())),
             IdentitySignature::FollowAccount => {
                 self.storage.account_default_signature_id(account_id)
+            }
+        };
+        if matches!(kind, DraftKind::New) {
+            return resolve_new();
+        }
+        match &identity.reply_signature {
+            IdentityReplySignature::None => Ok(None),
+            IdentityReplySignature::Specific { signature_id } => Ok(Some(signature_id.clone())),
+            IdentityReplySignature::SameAsNew => resolve_new(),
+            IdentityReplySignature::FollowAccount => self
+                .storage
+                .account_default_signature_id_for_kind(account_id, kind),
+            IdentityReplySignature::Auto => {
+                if !matches!(identity.signature, IdentitySignature::FollowAccount) {
+                    resolve_new()
+                } else {
+                    self.storage
+                        .account_default_signature_id_for_kind(account_id, kind)
+                }
             }
         }
     }

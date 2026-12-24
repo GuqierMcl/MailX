@@ -235,19 +235,44 @@ describe('conversation reader', () => {
     expect(client.setFlag).not.toHaveBeenCalledWith('m3', 'read', true)
   })
 
-  it('keeps the root and adjacent message visible and folds long middle runs on threads over 10 messages', async () => {
-    const thread = Array.from({ length: 12 }, (_, index) => email(`m${index + 1}`, index + 1))
-    await open(setup(thread, thread[11]))
-    await screen.findByText('正文 m12')
-    // Latest 5 (m8..m12) are expanded; m1 (root) and m7 (adjacent to m8) stay visible; m2..m6 fold into one pill.
+  it('expands all cards up to 16 messages and folds long middle runs on threads over 16 messages', async () => {
+    const sixteen = Array.from({ length: 16 }, (_, index) => email(`s${index + 1}`, index + 1))
+    const { unmount } = render(<>{withTitleBar(<Workbench client={setup(sixteen, sixteen[15])} />)}<Toaster /></>)
+    const list16 = await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(within(list16).getAllByRole('listitem')[0])
+    expect(await screen.findByText('正文 s16')).toBeInTheDocument()
+    expect(await screen.findByText('正文 s1')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /展开中间的/ })).not.toBeInTheDocument()
+    unmount()
+
+    const thread = Array.from({ length: 18 }, (_, index) => email(`m${index + 1}`, index + 1))
+    await open(setup(thread, thread[17]))
+    await screen.findByText('正文 m18')
+    // Latest 5 (m14..m18) are expanded; m1 (root) and m13 (adjacent to m14) stay visible; m2..m12 fold into one pill.
     expect(collapsedRows('m1')).toHaveLength(1)
     expect(collapsedRows('m2')).toHaveLength(0)
-    expect(collapsedRows('m6')).toHaveLength(0)
-    expect(collapsedRows('m7')).toHaveLength(1)
-    await userEvent.click(screen.getByRole('button', { name: '展开中间的 5 封邮件' }))
+    expect(collapsedRows('m12')).toHaveLength(0)
+    expect(collapsedRows('m13')).toHaveLength(1)
+    await userEvent.click(screen.getByRole('button', { name: '展开中间的 11 封邮件' }))
     expect(collapsedRows('m2')).toHaveLength(1)
-    expect(collapsedRows('m6')).toHaveLength(1)
-    expect(screen.queryByRole('button', { name: '展开中间的 5 封邮件' })).not.toBeInTheDocument()
+    expect(collapsedRows('m12')).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: '展开中间的 11 封邮件' })).not.toBeInTheDocument()
+  })
+
+  it('lists every collapsed row directly without middle folding when collapseLongThreads is false', async () => {
+    const thread = Array.from({ length: 18 }, (_, index) => email(`m${index + 1}`, index + 1))
+    const client = setup(thread, thread[17])
+    const snapshot = await client.getSettings()
+    await client.updateSettings({
+      appearance: { ...snapshot.settings.appearance, collapseLongThreads: false },
+    })
+    await open(client)
+    await screen.findByText('正文 m18')
+    expect(screen.queryByRole('button', { name: /展开中间的/ })).not.toBeInTheDocument()
+    expect(collapsedRows('m1')).toHaveLength(1)
+    expect(collapsedRows('m2')).toHaveLength(1)
+    expect(collapsedRows('m12')).toHaveLength(1)
+    expect(collapsedRows('m13')).toHaveLength(1)
   })
 
   it('collapses all back to the active message and expands all again from the thread toolbar', async () => {

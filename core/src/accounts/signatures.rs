@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::{AccountService, new_id, now, validate_uuid};
 use crate::{
-    AppError, AttachmentOrigin, Draft, ErrorCode,
+    AppError, AttachmentOrigin, Draft, DraftKind, ErrorCode,
     drafts::{
         attachments::sanitize_file_name,
         body::{
@@ -11,10 +11,11 @@ use crate::{
             signature_block_html,
         },
         signatures::{
-            AccountSignatureMode, ApplyDraftSignatureRequest, DraftSignatureSelection,
-            MAX_SIGNATURE_IMAGE_BYTES, MAX_SIGNATURE_IMAGES, MAX_SIGNATURE_NAME_BYTES,
-            SaveSignatureRequest, SetAccountSignatureRequest, SetDefaultSignatureRequest,
-            SignaturesState, StagedSignatureImage,
+            AccountReplySignatureMode, AccountSignatureMode, ApplyDraftSignatureRequest,
+            DraftSignatureSelection, GlobalReplySignatureMode, MAX_SIGNATURE_IMAGE_BYTES,
+            MAX_SIGNATURE_IMAGES, MAX_SIGNATURE_NAME_BYTES, SaveSignatureRequest,
+            SetAccountSignatureRequest, SetDefaultSignatureRequest, SignaturesState,
+            StagedSignatureImage,
         },
         validate::{self, DraftContent},
     },
@@ -218,11 +219,21 @@ impl AccountService {
         &mut self,
         request: SetDefaultSignatureRequest,
     ) -> Result<SignaturesState, AppError> {
-        if let Some(sig_id) = request.signature_id.as_deref() {
-            validate_uuid(sig_id, "signatureId")?;
+        if let Some(reply) = &request.reply_selection {
+            if request.signature_id.is_some() {
+                return Err(AppError::validation("replySelection"));
+            }
+            if let GlobalReplySignatureMode::Specific { signature_id } = reply {
+                validate_uuid(signature_id, "signatureId")?;
+            }
+            self.storage.set_global_reply_default_signature(reply)?;
+        } else {
+            if let Some(sig_id) = request.signature_id.as_deref() {
+                validate_uuid(sig_id, "signatureId")?;
+            }
+            self.storage
+                .set_global_default_signature(request.signature_id.as_deref())?;
         }
-        self.storage
-            .set_global_default_signature(request.signature_id.as_deref())?;
         self.storage.signatures_state()
     }
 
@@ -231,11 +242,18 @@ impl AccountService {
         request: SetAccountSignatureRequest,
     ) -> Result<SignaturesState, AppError> {
         validate_uuid(&request.account_id, "accountId")?;
-        if let AccountSignatureMode::Specific { signature_id } = &request.selection {
+        if let Some(AccountSignatureMode::Specific { signature_id }) = &request.selection {
             validate_uuid(signature_id, "signatureId")?;
         }
-        self.storage
-            .set_account_default_signature(&request.account_id, &request.selection)?;
+        if let Some(AccountReplySignatureMode::Specific { signature_id }) = &request.reply_selection
+        {
+            validate_uuid(signature_id, "signatureId")?;
+        }
+        self.storage.set_account_signature_defaults(
+            &request.account_id,
+            request.selection.as_ref(),
+            request.reply_selection.as_ref(),
+        )?;
         self.storage.signatures_state()
     }
 
@@ -247,12 +265,13 @@ impl AccountService {
         &self,
         account_id: &str,
         sender: Option<&str>,
+        kind: DraftKind,
         selection: Option<&DraftSignatureSelection>,
     ) -> Result<Option<(String, Vec<PreparedSignatureImage>)>, AppError> {
         let sig_id = match selection.unwrap_or(&DraftSignatureSelection::Default) {
             DraftSignatureSelection::None => return Ok(None),
             DraftSignatureSelection::Default => {
-                match self.sender_signature_id(account_id, sender)? {
+                match self.sender_signature_id(account_id, sender, kind)? {
                     Some(id) => id,
                     None => return Ok(None),
                 }

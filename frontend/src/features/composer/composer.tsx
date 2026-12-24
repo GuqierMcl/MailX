@@ -55,6 +55,7 @@ import { useAppMenuCommands } from '@/features/app-menu/commands'
 import { currentMenuWindow, forwardMenuCommand } from '@/features/app-menu/desktop'
 import { requestSettings } from '@/features/settings/settings-requests'
 import { useSignatures } from '@/features/settings/signature-queries'
+import { resolveEffectiveSignatureId } from '@/features/settings/signature-defaults'
 import { useSettings, useUpdateContactAutoSave } from '@/features/settings/settings-queries'
 import { useContactDirectory } from '@/features/contacts/contact-directory'
 import { draftHtmlIsEmpty, extractSignatureBlock } from './draft-html'
@@ -427,20 +428,9 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       && currentBlock === null
       && hasExistingContent
     ) return
-    // An alias's own signature setting comes first, then the account's (identities.md section 5).
+    // An alias's own signature setting comes first, then the account's, matching draft kind.
     const alias = resolveSenderIdentity(identities ?? [], nextAccountId, senderAddress)
-    const override = signaturesState.accountDefaults.find((item) => item.accountId === nextAccountId)?.selection
-    const globalDefaultId = signaturesState.signatures.find((item) => item.isDefault)?.id ?? null
-    const accountDefaultId = !override || override.mode === 'followDefault'
-      ? globalDefaultId
-      : override.mode === 'none'
-        ? null
-        : override.signatureId
-    const nextDefaultId = !alias || alias.signature.mode === 'followAccount'
-      ? accountDefaultId
-      : alias.signature.mode === 'none'
-        ? null
-        : alias.signature.signatureId
+    const nextDefaultId = resolveEffectiveSignatureId(signaturesState, nextAccountId, editor.kind, alias)
     const currentSigId = currentBlock?.signatureId || null
     if (nextDefaultId === currentSigId) return
     void runAttachment(async () => {

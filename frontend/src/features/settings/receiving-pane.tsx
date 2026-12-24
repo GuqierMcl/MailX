@@ -146,6 +146,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
   const subjectChangeThreading = settings.data?.settings.mail.subjectChangeThreading ?? 'keep'
   const threadOrder = settings.data?.settings.appearance.threadOrder ?? 'oldestFirst'
   const threadExpand = settings.data?.settings.appearance.threadExpand ?? 'all'
+  const collapseLongThreads = settings.data?.settings.appearance.collapseLongThreads ?? true
   const attachmentDisplay = settings.data?.settings.appearance.attachmentDisplay ?? 'full'
   const attachmentPosition = settings.data?.settings.appearance.attachmentPosition ?? 'bottom'
   const downloadDirectory = settings.data?.settings.general.downloadDirectory ?? null
@@ -332,8 +333,16 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             onChange={(next) => updateAppearance.mutate({ threadExpand: next })}
           />
         </SettingsRow>
+        <SettingsRow label={t('settings:collapseLongThreads')} description={t('settings:collapseLongThreadsHint')} htmlFor="appearance.collapseLongThreads">
+          <Switch
+            id="appearance.collapseLongThreads"
+            checked={collapseLongThreads}
+            disabled={!settings.data || conversationOff}
+            onCheckedChange={(next) => updateAppearance.mutate({ collapseLongThreads: next })}
+          />
+        </SettingsRow>
         <SettingsSaveError update={updateMail} fields={['autoMarkAsRead', 'markReadOnArchiveOrDelete', 'subjectChangeThreading']} />
-        <SettingsSaveError update={updateAppearance} fields={['conversationMode', 'threadOrder', 'threadExpand']} />
+        <SettingsSaveError update={updateAppearance} fields={['conversationMode', 'threadOrder', 'threadExpand', 'collapseLongThreads']} />
       </SettingsGroup>
 
       <SettingsGroup title={t('settings:attachmentsGroup')}>

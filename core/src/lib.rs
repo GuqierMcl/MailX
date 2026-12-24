@@ -103,8 +103,9 @@ pub use drafts::attachments::{
 };
 pub use drafts::mailto::{MailtoPrefill, parse_mailto_url};
 pub use drafts::signatures::{
-    AccountSignatureDefault, AccountSignatureMode, ApplyDraftSignatureRequest,
-    DraftSignatureSelection, MAX_SIGNATURE_HTML_BYTES, MAX_SIGNATURE_IMAGE_BYTES,
+    AccountReplySignatureDefault, AccountReplySignatureMode, AccountSignatureDefault,
+    AccountSignatureMode, ApplyDraftSignatureRequest, DraftSignatureSelection,
+    GlobalReplySignatureMode, MAX_SIGNATURE_HTML_BYTES, MAX_SIGNATURE_IMAGE_BYTES,
     MAX_SIGNATURE_IMAGES, MAX_SIGNATURE_NAME_BYTES, MAX_SIGNATURES, SaveSignatureRequest,
     SetAccountSignatureRequest, SetDefaultSignatureRequest, Signature, SignatureEditorMode,
     SignatureImage, SignaturesState, StagedSignatureImage,
@@ -141,8 +142,8 @@ pub use events::{
 };
 pub use fonts::SystemFont;
 pub use identities::{
-    IdentitySignature, IdentitySmtpSummary, IdentitySmtpTarget, IdentitySuggestion,
-    IdentityTemplateDefault, MAX_IDENTITIES_PER_ACCOUNT, SaveIdentityRequest,
+    IdentityReplySignature, IdentitySignature, IdentitySmtpSummary, IdentitySmtpTarget,
+    IdentitySuggestion, IdentityTemplateDefault, MAX_IDENTITIES_PER_ACCOUNT, SaveIdentityRequest,
     SaveIdentitySmtpRequest, SavePrimaryIdentityRequest, SenderIdentity, SetDefaultIdentityRequest,
 };
 pub use localization::{LanguagePreference, SupportedLocale};

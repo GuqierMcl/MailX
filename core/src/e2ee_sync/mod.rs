@@ -280,7 +280,7 @@ impl CloudSyncManager {
             };
             let effective_id: String = match kind {
                 record_kinds::ACCOUNT | record_kinds::SECRET_ACCOUNT => alias(record_id),
-                record_kinds::SIGNATURE_BINDING => {
+                record_kinds::SIGNATURE_BINDING | record_kinds::SIGNATURE_REPLY_BINDING => {
                     if let Some(acct) = record_id.strip_prefix("account:") {
                         format!("account:{}", alias(acct))
                     } else {
@@ -2331,6 +2331,26 @@ impl CloudSyncManager {
                     if !is_live_in_remote(&key) {
                         svc.storage()
                             .delete_synced_signature_binding(&binding.scope, &binding.target_id)?;
+                        svc.storage().delete_e2ee_sync_record(&key)?;
+                    }
+                }
+                for binding in svc.storage().export_synced_reply_signature_bindings()? {
+                    let target_for_key = if binding.scope == "account" {
+                        map_acct(&binding.target_id)
+                    } else {
+                        binding.target_id.clone()
+                    };
+                    let key = format!(
+                        "{}:{}:{}",
+                        record_kinds::SIGNATURE_REPLY_BINDING,
+                        binding.scope,
+                        target_for_key
+                    );
+                    if !is_live_in_remote(&key) {
+                        svc.storage().delete_synced_reply_signature_binding(
+                            &binding.scope,
+                            &binding.target_id,
+                        )?;
                         svc.storage().delete_e2ee_sync_record(&key)?;
                     }
                 }
@@ -7147,5 +7167,143 @@ mod integration_tests {
             }
             other => panic!("unexpected OAuth connection: {other:?}"),
         }
+    }
+
+    #[test]
+    fn signature_reply_binding_sync_round_trip_covers_global_account_and_identity() {
+        let src_dir = TempDir::new().unwrap();
+        let dst_dir = TempDir::new().unwrap();
+        let mut src_svc =
+            AccountService::open(src_dir.path(), Arc::new(MemorySecrets::default())).unwrap();
+        let mut dst_svc =
+            AccountService::open(dst_dir.path(), Arc::new(MemorySecrets::default())).unwrap();
+
+        let acct = src_svc
+            .create(make_imap_account_request(
+                "sync-sig@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        let sig_state = src_svc
+            .save_signature(crate::SaveSignatureRequest {
+                id: None,
+                name: "Brief".into(),
+                body_html: "<p>Brief</p>".into(),
+                editor_mode: None,
+                staged_images: vec![],
+            })
+            .unwrap();
+        let sig_id = sig_state.signatures[0].id.clone();
+
+        src_svc
+            .set_default_signature(crate::SetDefaultSignatureRequest {
+                reply_selection: Some(crate::GlobalReplySignatureMode::Specific {
+                    signature_id: sig_id.clone(),
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        src_svc
+            .set_account_default_signature(crate::SetAccountSignatureRequest {
+                account_id: acct.id.clone(),
+                selection: None,
+                reply_selection: Some(crate::AccountReplySignatureMode::None),
+            })
+            .unwrap();
+        let src_idents = src_svc
+            .identity_save(
+                serde_json::from_value(serde_json::json!({
+                    "accountId": acct.id,
+                    "address": "alias@example.test",
+                    "replySignature": { "mode": "specific", "signatureId": sig_id },
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let alias_id = src_idents
+            .iter()
+            .find(|i| !i.is_primary)
+            .unwrap()
+            .id
+            .clone()
+            .unwrap();
+
+        // Replicate account, identity, signature, then reply bindings into dst_svc.
+        let now = "2026-12-24T12:00:00.000Z";
+        for (a, _) in src_svc.storage().export_synced_accounts().unwrap() {
+            dst_svc.storage_mut().apply_synced_account(&a, now).unwrap();
+        }
+        for (i, _) in src_svc.storage().export_synced_identities().unwrap() {
+            dst_svc
+                .storage_mut()
+                .apply_synced_identity(&i, now)
+                .unwrap();
+        }
+        for s in src_svc.storage().export_synced_signatures().unwrap() {
+            dst_svc
+                .storage_mut()
+                .apply_synced_signature(&s, now)
+                .unwrap();
+        }
+        let bindings = src_svc
+            .storage()
+            .export_synced_reply_signature_bindings()
+            .unwrap();
+        assert_eq!(bindings.len(), 3);
+        for b in &bindings {
+            dst_svc
+                .storage()
+                .apply_synced_reply_signature_binding(b)
+                .unwrap();
+        }
+
+        let dst_sigs = dst_svc.signatures_state().unwrap();
+        assert_eq!(
+            dst_sigs.reply_default,
+            crate::GlobalReplySignatureMode::Specific {
+                signature_id: sig_id.clone(),
+            }
+        );
+        assert_eq!(dst_sigs.account_reply_defaults.len(), 1);
+        assert_eq!(
+            dst_sigs.account_reply_defaults[0].selection,
+            crate::AccountReplySignatureMode::None
+        );
+        let dst_alias = dst_svc
+            .identities_list()
+            .unwrap()
+            .into_iter()
+            .find(|i| i.id.as_deref() == Some(alias_id.as_str()))
+            .unwrap();
+        assert_eq!(
+            dst_alias.reply_signature,
+            crate::IdentityReplySignature::Specific {
+                signature_id: sig_id,
+            }
+        );
+
+        // Delete all 3 scopes and confirm fallback to defaults.
+        for b in &bindings {
+            dst_svc
+                .storage()
+                .delete_synced_reply_signature_binding(&b.scope, &b.target_id)
+                .unwrap();
+        }
+        let after_del = dst_svc.signatures_state().unwrap();
+        assert_eq!(
+            after_del.reply_default,
+            crate::GlobalReplySignatureMode::FollowNew
+        );
+        assert!(after_del.account_reply_defaults.is_empty());
+        let dst_alias_after = dst_svc
+            .identities_list()
+            .unwrap()
+            .into_iter()
+            .find(|i| i.id.as_deref() == Some(alias_id.as_str()))
+            .unwrap();
+        assert_eq!(
+            dst_alias_after.reply_signature,
+            crate::IdentityReplySignature::Auto
+        );
     }
 }

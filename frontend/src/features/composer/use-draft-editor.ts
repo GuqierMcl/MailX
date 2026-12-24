@@ -10,6 +10,31 @@ export const AUTOSAVE_DELAY_MS = 1000
 /** How long closing waits for the last write. */
 export const FLUSH_LIMIT_MS = 2000
 
+const COMPOUND_ARCHIVE_SUFFIX = /^(.+)\.(tar\.(?:gz|bz2|xz|zst))$/i
+const DOT_ONLY_COMPOUND_ARCHIVE = /^\.+tar\.(?:gz|bz2|xz|zst)$/i
+
+/**
+ * Derives a default subject from a regular attachment file name by taking its
+ * basename and stripping either a compound archive extension (`.tar.gz`,
+ * `.tar.bz2`, `.tar.xz`, `.tar.zst`) or the final single extension. Leading-dot
+ * filenames like `.env` and dot-only stems like `.tar.gz` or `..pdf` are kept intact.
+ */
+export function subjectFromAttachmentName(fileName: string): string {
+  const base = fileName.trim().split(/[/\\]/).pop()?.trim() ?? ''
+  if (!base || DOT_ONLY_COMPOUND_ARCHIVE.test(base)) return base
+  const compound = COMPOUND_ARCHIVE_SUFFIX.exec(base)
+  if (compound) {
+    const stem = compound[1].trim()
+    if (stem && !/^\.+$/.test(stem)) return stem
+  }
+  const dot = base.lastIndexOf('.')
+  if (dot > 0) {
+    const stem = base.slice(0, dot).trim()
+    if (stem && !/^\.+$/.test(stem)) return stem
+  }
+  return base
+}
+
 export type EditorFields = {
   accountId: string
   /** The sending address; `null` is the account's primary address. */
@@ -157,8 +182,10 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
   const alive = useRef(true)
   const failed = useRef(false)
   const lockedRef = useRef(false)
+  const attachmentsListRef = useRef<DraftAttachmentSummary[]>([])
   // An attachment command in flight; saves wait for it so two writers never name the same revision.
   const applyAttachments = useCallback((list: DraftAttachmentSummary[]) => {
+    attachmentsListRef.current = list
     attachmentCount.current = list.filter((item) => !item.inline && !item.fromTemplate).length
     templateFileCount.current = list.filter((item) => !item.inline && item.fromTemplate).length
     setAttachments(list)
@@ -431,12 +458,20 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
     const run = (async (): Promise<InlineImage[]> => {
       const { ok } = await flush()
       if (!ok) throw new DraftUnsavedError()
+      const previousIds = new Set(attachmentsListRef.current.map((item) => item.id))
       try {
         const result = await command(revision.current)
         if (!result || !alive.current || detached.current) return []
         const draft = 'draft' in result ? result.draft : result
         revision.current = draft.revision
         applyAttachments(draft.attachments)
+        if (kindRef.current === 'new' && !lockedRef.current && latest.current !== null && latest.current.subject.trim() === '') {
+          const addedRegular = draft.attachments.find(
+            (item) => !previousIds.has(item.id) && !item.inline && !item.fromTemplate,
+          )
+          const suggested = addedRegular ? subjectFromAttachmentName(addedRegular.fileName) : ''
+          if (suggested) update({ subject: suggested })
+        }
         return 'draft' in result ? result.inserted : []
       } catch (cause) {
         if (!alive.current || detached.current) throw cause
@@ -462,7 +497,7 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
       mutating.current = null
       if (alive.current) setAttaching(false)
     }
-  }, [applyAttachments, client, draftId, flush, reload, setLocked])
+  }, [applyAttachments, client, draftId, flush, reload, setLocked, update])
 
   /** Opens the host's file picker and attaches the choice. */
   const addAttachments = useCallback(

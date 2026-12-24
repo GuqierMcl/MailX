@@ -55,7 +55,7 @@ function setup(initial: Draft = draft(), accounts: Account[] = [account], { iden
   const client = testClient(accounts)
   if (identities) client.listIdentities.mockResolvedValue(identities)
   if (compose) void client.updateSettings({ compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window', ...compose } })
-  if (signatures) client.listSignatures.mockResolvedValue({ signatures, accountDefaults: [] })
+  if (signatures) client.listSignatures.mockResolvedValue({ signatures, accountDefaults: [], replyDefault: { mode: 'followNew' }, accountReplyDefaults: [] })
   let current = initial
   client.getDraft.mockImplementation(async () => structuredClone(current))
   client.updateDraft.mockImplementation(async (request) => {
@@ -726,7 +726,7 @@ describe('sender picker', () => {
 
   const alias = (address: string, extra: Partial<SenderIdentity> = {}): SenderIdentity => ({
     id: `id-${address}`, accountId: account.id, address, senderName: null, replyTo: null,
-    signature: { mode: 'followAccount' }, smtp: null, sentFolder: null, template: [], bcc: [], isWildcard: false, hidden: false, isPrimary: false, isDefault: false, ...extra,
+    signature: { mode: 'followAccount' }, replySignature: { mode: 'auto' }, smtp: null, sentFolder: null, template: [], bcc: [], isWildcard: false, hidden: false, isPrimary: false, isDefault: false, ...extra,
   })
   const primary: SenderIdentity = { ...alias(account.emailAddress), id: null, isPrimary: true, isDefault: true }
 
@@ -935,6 +935,39 @@ describe('sender picker', () => {
     await userEvent.click(await screen.findByRole('combobox', { name: '发件人' }))
     await userEvent.click(await screen.findByRole('option', { name: /help@team.test/ }))
     await waitFor(() => expect(client.applyDraftSignature).toHaveBeenCalledWith({ draftId: DRAFT_ID, expectedRevision: 2, signatureId: 'team-signature' }))
+  })
+
+  it('uses the sender reply signature when switching sender on a reply draft', async () => {
+    const { client } = setup(draft({
+      kind: 'reply',
+      to: [li],
+      subject: 'Re: Inquiry',
+      bodyHtml: '<p></p><div data-mailx-signature="full-sig"><p>Full</p></div><blockquote>Hi</blockquote>',
+    }), [account], {
+      identities: [
+        primary,
+        alias('help@team.test', {
+          signature: { mode: 'specific', signatureId: 'full-sig' },
+          replySignature: { mode: 'specific', signatureId: 'short-sig' },
+        }),
+      ],
+      signatures: [
+        { id: 'full-sig', name: 'Full', bodyHtml: '<p>Full</p>', bodyText: 'Full', editorMode: 'visual', images: [], isDefault: true, createdAt: '', updatedAt: '' },
+        { id: 'short-sig', name: 'Short', bodyHtml: '<p>Short</p>', bodyText: 'Short', editorMode: 'visual', images: [], isDefault: false, createdAt: '', updatedAt: '' },
+      ],
+    })
+    client.applyDraftSignature.mockResolvedValue(draft({
+      kind: 'reply',
+      to: [li],
+      subject: 'Re: Inquiry',
+      senderAddress: 'help@team.test',
+      bodyHtml: '<p></p><div data-mailx-signature="short-sig"><p>Short</p></div><blockquote>Hi</blockquote>',
+      revision: 3,
+    }))
+    await body()
+    await userEvent.click(await screen.findByRole('combobox', { name: '发件人' }))
+    await userEvent.click(await screen.findByRole('option', { name: /help@team.test/ }))
+    await waitFor(() => expect(client.applyDraftSignature).toHaveBeenCalledWith({ draftId: DRAFT_ID, expectedRevision: 2, signatureId: 'short-sig' }))
   })
 
   it('shows the primary auto-Bcc count and full tooltip only in the expanded header', async () => {

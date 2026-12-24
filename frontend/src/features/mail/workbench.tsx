@@ -448,9 +448,11 @@ export function Workbench({ client }: { client: MailxClient }) {
     if (threadSession) setThreadModeOverride({ sessionId: threadSession.sessionId, mode })
   }, [threadSession])
   const [cachedThreadExpand] = useState(() => cachedAppearance().threadExpand)
+  const [cachedCollapseLongThreads] = useState(() => cachedAppearance().collapseLongThreads)
   const [cachedSidebarMotion] = useState(() => cachedAppearance().sidebarMotion)
   const threadOrder = settingsQuery.data?.settings.appearance.threadOrder ?? 'oldestFirst'
   const threadExpand = settingsQuery.data?.settings.appearance.threadExpand ?? cachedThreadExpand
+  const collapseLongThreads = settingsQuery.data?.settings.appearance.collapseLongThreads ?? cachedCollapseLongThreads
   const sidebarMotion = settingsQuery.data?.settings.appearance.sidebarMotion ?? cachedSidebarMotion
   const groupByDate = settingsQuery.data?.settings.appearance.groupByDate ?? true
   const weekStartsOn = settingsQuery.data?.settings.appearance.weekStartsOn ?? 'monday'
@@ -3999,6 +4001,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               threadMode={threadMode}
               threadOrder={threadOrder}
               threadExpand={threadExpand}
+              collapseLongThreads={collapseLongThreads}
               onThreadModeChange={setThreadMode}
               onThreadOrderChange={(nextOrder) => {
                 updateAppearance.mutate({ threadOrder: nextOrder }, {

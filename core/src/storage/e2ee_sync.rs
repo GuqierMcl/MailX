@@ -1130,6 +1130,55 @@ impl Storage {
         Ok(out)
     }
 
+    pub(crate) fn export_synced_reply_signature_bindings(
+        &self,
+    ) -> Result<Vec<SyncedSignatureBindingPayload>, AppError> {
+        let mut out = Vec::new();
+        if let Some((mode, sig_id)) = self
+            .db
+            .query_row(
+                "SELECT mode, signature_id FROM signature_reply_default WHERE id = 1",
+                [],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+            )
+            .optional()?
+        {
+            out.push(SyncedSignatureBindingPayload {
+                scope: "global".to_owned(),
+                target_id: "default".to_owned(),
+                mode,
+                signature_id: sig_id,
+            });
+        }
+        let mut acct_stmt = self
+            .db
+            .prepare("SELECT account_id, mode, signature_id FROM account_reply_signatures")?;
+        for row in acct_stmt.query_map([], |r| {
+            Ok(SyncedSignatureBindingPayload {
+                scope: "account".to_owned(),
+                target_id: r.get(0)?,
+                mode: r.get(1)?,
+                signature_id: r.get(2)?,
+            })
+        })? {
+            out.push(row?);
+        }
+        let mut id_stmt = self
+            .db
+            .prepare("SELECT identity_id, mode, signature_id FROM identity_reply_signatures")?;
+        for row in id_stmt.query_map([], |r| {
+            Ok(SyncedSignatureBindingPayload {
+                scope: "identity".to_owned(),
+                target_id: r.get(0)?,
+                mode: r.get(1)?,
+                signature_id: r.get(2)?,
+            })
+        })? {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
     pub(crate) fn export_synced_templates(&self) -> Result<Vec<SyncedTemplatePayload>, AppError> {
         let mut stmt = self.db.prepare(
             "SELECT id, name, subject, to_addresses, cc_addresses, bcc_addresses, body_html, body_text, sort_order
@@ -1865,6 +1914,7 @@ impl Storage {
             // devices independently created the same alias with different UUIDs.
             let mut carried_sent_folder: Option<String> = None;
             let mut carried_sig: Option<(String, Option<String>)> = None;
+            let mut carried_reply_sig: Option<(String, Option<String>)> = None;
             let mut carried_tmpls: Vec<(String, String, Option<String>)> = Vec::new();
             let dup_row: Option<(String, Option<String>)> = tx
                 .query_row(
@@ -1879,6 +1929,13 @@ impl Storage {
                 carried_sig = tx
                     .query_row(
                         "SELECT mode, signature_id FROM identity_signatures WHERE identity_id = ?1",
+                        [&dup_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                carried_reply_sig = tx
+                    .query_row(
+                        "SELECT mode, signature_id FROM identity_reply_signatures WHERE identity_id = ?1",
                         [&dup_id],
                         |r| Ok((r.get(0)?, r.get(1)?)),
                     )
@@ -1938,6 +1995,13 @@ impl Storage {
             if let Some((mode, sig_id)) = carried_sig {
                 tx.execute(
                     "INSERT OR IGNORE INTO identity_signatures(identity_id, mode, signature_id)
+                 VALUES (?1, ?2, ?3)",
+                    params![payload.id, mode, sig_id],
+                )?;
+            }
+            if let Some((mode, sig_id)) = carried_reply_sig {
+                tx.execute(
+                    "INSERT OR IGNORE INTO identity_reply_signatures(identity_id, mode, signature_id)
                  VALUES (?1, ?2, ?3)",
                     params![payload.id, mode, sig_id],
                 )?;
@@ -2105,6 +2169,33 @@ impl Storage {
         Ok(())
     }
 
+    pub(crate) fn delete_synced_reply_signature_binding(
+        &self,
+        scope: &str,
+        target_id: &str,
+    ) -> Result<(), AppError> {
+        match scope {
+            "global" => {
+                self.db
+                    .execute("DELETE FROM signature_reply_default WHERE id = 1", [])?;
+            }
+            "account" => {
+                self.db.execute(
+                    "DELETE FROM account_reply_signatures WHERE account_id = ?1",
+                    [target_id],
+                )?;
+            }
+            "identity" => {
+                self.db.execute(
+                    "DELETE FROM identity_reply_signatures WHERE identity_id = ?1",
+                    [target_id],
+                )?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     pub(crate) fn delete_synced_template_binding(
         &self,
         scope: &str,
@@ -2260,6 +2351,85 @@ impl Storage {
                 }
                 self.db.execute(
                     "INSERT INTO identity_signatures(identity_id, mode, signature_id)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(identity_id) DO UPDATE SET
+                         mode = excluded.mode, signature_id = excluded.signature_id",
+                    params![payload.target_id, payload.mode, payload.signature_id],
+                )?;
+            }
+            _ => return Err(AppError::validation("scope")),
+        }
+        Ok(())
+    }
+
+    pub(crate) fn apply_synced_reply_signature_binding(
+        &self,
+        payload: &SyncedSignatureBindingPayload,
+    ) -> Result<(), AppError> {
+        if let Some(sig_id) = &payload.signature_id {
+            let exists: bool = self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM signatures WHERE id = ?1)",
+                [sig_id],
+                |r| r.get(0),
+            )?;
+            if !exists {
+                return Err(AppError::new(ErrorCode::NotFound));
+            }
+        }
+        match payload.scope.as_str() {
+            "global" => {
+                let valid = matches!(
+                    (payload.mode.as_str(), payload.signature_id.is_some()),
+                    ("none", false) | ("specific", true)
+                );
+                if !valid {
+                    return Err(AppError::validation("mode"));
+                }
+                self.db.execute(
+                    "INSERT INTO signature_reply_default(id, mode, signature_id)
+                     VALUES (1, ?1, ?2)
+                     ON CONFLICT(id) DO UPDATE SET
+                         mode = excluded.mode, signature_id = excluded.signature_id",
+                    params![payload.mode, payload.signature_id],
+                )?;
+            }
+            "account" => {
+                if !self.account_exists(&payload.target_id)? {
+                    return Err(AppError::new(ErrorCode::NotFound));
+                }
+                let valid = matches!(
+                    (payload.mode.as_str(), payload.signature_id.is_some()),
+                    ("followGlobal" | "sameAsNew" | "none", false) | ("specific", true)
+                );
+                if !valid {
+                    return Err(AppError::validation("mode"));
+                }
+                self.db.execute(
+                    "INSERT INTO account_reply_signatures(account_id, mode, signature_id)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(account_id) DO UPDATE SET
+                         mode = excluded.mode, signature_id = excluded.signature_id",
+                    params![payload.target_id, payload.mode, payload.signature_id],
+                )?;
+            }
+            "identity" => {
+                let exists: bool = self.db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sender_identities WHERE id = ?1)",
+                    [&payload.target_id],
+                    |r| r.get(0),
+                )?;
+                if !exists {
+                    return Err(AppError::new(ErrorCode::NotFound));
+                }
+                let valid = matches!(
+                    (payload.mode.as_str(), payload.signature_id.is_some()),
+                    ("followAccount" | "sameAsNew" | "none", false) | ("specific", true)
+                );
+                if !valid {
+                    return Err(AppError::validation("mode"));
+                }
+                self.db.execute(
+                    "INSERT INTO identity_reply_signatures(identity_id, mode, signature_id)
                      VALUES (?1, ?2, ?3)
                      ON CONFLICT(identity_id) DO UPDATE SET
                          mode = excluded.mode, signature_id = excluded.signature_id",

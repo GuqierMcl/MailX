@@ -155,6 +155,7 @@ mod tests {
             bcc: vec![],
             is_wildcard: false,
             signature: Default::default(),
+            reply_signature: Default::default(),
             template: vec![],
             hidden: false,
             is_primary: false,

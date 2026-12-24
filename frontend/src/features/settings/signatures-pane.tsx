@@ -18,16 +18,25 @@ import { Spinner } from '@/components/ui/spinner'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { sortAccountsForDisplay } from '@/features/accounts/account-order'
 import { loadMailTree } from '@/features/mail/mail-tree'
-import type { AccountSignatureMode, Signature } from '@/generated/accounts'
+import type {
+  AccountReplySignatureMode,
+  AccountSignatureMode,
+  GlobalReplySignatureMode,
+  Signature,
+} from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
 import { SettingsGroup, SettingsLoadError, SettingsRow } from './settings-layout'
 import { useSettings } from './settings-queries'
 import { SignatureDialog } from './signature-dialog'
+import { resolveGlobalReplySignatureId } from './signature-defaults'
 import { useDeleteSignature, useSetAccountSignature, useSetDefaultSignature, useSignatures } from './signature-queries'
 
 const FOLLOW = '__follow__'
 const NONE = '__none__'
+const AUTO = '__auto__'
+const SAME_AS_NEW = '__same_as_new__'
+const FOLLOW_GLOBAL = '__follow_global__'
 
 function signaturePreview(sig: Signature): string {
   const text = sig.bodyText.replace(/\s+/g, ' ').trim()
@@ -49,7 +58,8 @@ export function SignaturesSection({ client }: { client: MailxClient }) {
   const [dialog, setDialog] = useState<{ kind: 'new' } | { kind: 'edit'; signature: Signature } | null>(null)
   const [removing, setRemoving] = useState<Signature | null>(null)
   const [listError, setListError] = useState<string | null>(null)
-  const [defaultError, setDefaultError] = useState<string | null>(null)
+  const [globalDefaultError, setGlobalDefaultError] = useState<string | null>(null)
+  const [accountDefaultError, setAccountDefaultError] = useState<string | null>(null)
 
   if (signatures.isPending) {
     return <Delayed><div className="flex justify-center p-10"><Spinner className="size-5" /></div></Delayed>
@@ -67,9 +77,33 @@ export function SignaturesSection({ client }: { client: MailxClient }) {
 
   const state = signatures.data
   const globalDefault = state.signatures.find((sig) => sig.isDefault) ?? null
+  const globalReplyMode: GlobalReplySignatureMode = state.replyDefault ?? { mode: 'followNew' }
+  const globalReplySigId = resolveGlobalReplySignatureId(state)
+  const globalReplySig = globalReplySigId
+    ? state.signatures.find((sig) => sig.id === globalReplySigId) ?? null
+    : null
+  const replyDiffersFromNew =
+    globalReplyMode.mode === 'none' ||
+    (globalReplyMode.mode === 'specific' && globalReplyMode.signatureId !== globalDefault?.id)
   const accountOrder = settings.data?.settings.layout.accountOrder ?? []
   const sortedAccounts = sortAccountsForDisplay(accounts.data ?? [], accountOrder)
   const overrideByAccount = new Map(state.accountDefaults.map((item) => [item.accountId, item.selection]))
+  const replyOverrideByAccount = new Map(
+    (state.accountReplyDefaults ?? []).map((item) => [item.accountId, item.selection]),
+  )
+
+  const globalNewItems: Record<string, string> = {
+    [NONE]: t('settings:signaturesNone'),
+    ...Object.fromEntries(state.signatures.map((sig) => [sig.id, sig.name])),
+  }
+  const globalReplyFollowLabel = globalDefault
+    ? t('settings:signaturesFollowNewNamed', { name: globalDefault.name })
+    : t('settings:signaturesFollowNew')
+  const globalReplyItems: Record<string, string> = {
+    [FOLLOW]: globalReplyFollowLabel,
+    [NONE]: t('settings:signaturesNone'),
+    ...Object.fromEntries(state.signatures.map((sig) => [sig.id, sig.name])),
+  }
 
   const followLabel = globalDefault
     ? t('settings:signaturesFollowDefaultNamed', { name: globalDefault.name })
@@ -79,6 +113,9 @@ export function SignaturesSection({ client }: { client: MailxClient }) {
     [NONE]: t('settings:signaturesNone'),
     ...Object.fromEntries(state.signatures.map((sig) => [sig.id, sig.name])),
   }
+  const accountReplyFollowGlobalLabel = globalReplySig
+    ? t('settings:signaturesReplyFollowGlobalNamed', { name: globalReplySig.name })
+    : t('settings:signaturesReplyFollowGlobal')
 
   const addButton = (
     <Button variant="outline" size="sm" onClick={() => setDialog({ kind: 'new' })}>
@@ -88,7 +125,9 @@ export function SignaturesSection({ client }: { client: MailxClient }) {
 
   const removingInUse = removing !== null && (
     removing.isDefault ||
-    state.accountDefaults.some((item) => item.selection.mode === 'specific' && item.selection.signatureId === removing.id)
+    (globalReplyMode.mode === 'specific' && globalReplyMode.signatureId === removing.id) ||
+    state.accountDefaults.some((item) => item.selection.mode === 'specific' && item.selection.signatureId === removing.id) ||
+    (state.accountReplyDefaults ?? []).some((item) => item.selection.mode === 'specific' && item.selection.signatureId === removing.id)
   )
 
   const toggleDefault = (sig: Signature) => {
@@ -102,6 +141,20 @@ export function SignaturesSection({ client }: { client: MailxClient }) {
     if (!selection || selection.mode === 'followDefault') return FOLLOW
     if (selection.mode === 'none') return NONE
     return state.signatures.some((s) => s.id === selection.signatureId) ? selection.signatureId : FOLLOW
+  }
+
+  const globalReplySelectValue = (): string => {
+    if (globalReplyMode.mode === 'followNew') return FOLLOW
+    if (globalReplyMode.mode === 'none') return NONE
+    return state.signatures.some((s) => s.id === globalReplyMode.signatureId) ? globalReplyMode.signatureId : FOLLOW
+  }
+
+  const replySelectValueFor = (selection: AccountReplySignatureMode | undefined): string => {
+    if (!selection || selection.mode === 'auto') return AUTO
+    if (selection.mode === 'sameAsNew') return SAME_AS_NEW
+    if (selection.mode === 'followGlobal') return FOLLOW_GLOBAL
+    if (selection.mode === 'none') return NONE
+    return state.signatures.some((s) => s.id === selection.signatureId) ? selection.signatureId : AUTO
   }
 
   return (
@@ -124,7 +177,12 @@ export function SignaturesSection({ client }: { client: MailxClient }) {
                         <span className="truncate text-sm font-medium">{sig.name}</span>
                         {sig.isDefault && (
                           <Badge variant="secondary" className="h-5 shrink-0 px-1.5 text-[11px] font-normal">
-                            {t('settings:signaturesDefaultBadge')}
+                            {replyDiffersFromNew ? t('settings:signaturesDefaultNewBadge') : t('settings:signaturesDefaultBadge')}
+                          </Badge>
+                        )}
+                        {globalReplyMode.mode === 'specific' && globalReplyMode.signatureId === sig.id && !sig.isDefault && (
+                          <Badge variant="secondary" className="h-5 shrink-0 px-1.5 text-[11px] font-normal">
+                            {t('settings:signaturesDefaultReplyBadge')}
                           </Badge>
                         )}
                       </div>
@@ -165,14 +223,87 @@ export function SignaturesSection({ client }: { client: MailxClient }) {
         {listError && <ErrorNotice message={t('settings:saveFailedTitle')} detail={listError} />}
       </SettingsGroup>
 
+      {state.signatures.length > 0 && (
+        <SettingsGroup title={t('settings:signaturesGlobalDefaults')} description={t('settings:signaturesGlobalDefaultsDescription')}>
+          <SettingsRow htmlFor="signature.global.new" label={t('settings:signaturesNewMail')}>
+            <Select
+              value={globalDefault?.id ?? NONE}
+              items={globalNewItems}
+              disabled={setGlobalDefault.isPending}
+              onValueChange={(next: string | null) => {
+                if (!next) return
+                setGlobalDefaultError(null)
+                void setGlobalDefault
+                  .mutateAsync({ signatureId: next === NONE ? null : next })
+                  .catch((error: unknown) => setGlobalDefaultError(errorText(error)))
+              }}
+            >
+              <SelectTrigger id="signature.global.new" className="w-52">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {Object.entries(globalNewItems).map(([id, label]) => (
+                  <SelectItem key={id} value={id}>{label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </SettingsRow>
+          <SettingsRow htmlFor="signature.global.reply" label={t('settings:signaturesReplyForward')}>
+            <Select
+              value={globalReplySelectValue()}
+              items={globalReplyItems}
+              disabled={setGlobalDefault.isPending}
+              onValueChange={(next: string | null) => {
+                if (!next) return
+                setGlobalDefaultError(null)
+                const replySelection: GlobalReplySignatureMode = next === FOLLOW
+                  ? { mode: 'followNew' }
+                  : next === NONE
+                    ? { mode: 'none' }
+                    : { mode: 'specific', signatureId: next }
+                void setGlobalDefault
+                  .mutateAsync({ signatureId: null, replySelection })
+                  .catch((error: unknown) => setGlobalDefaultError(errorText(error)))
+              }}
+            >
+              <SelectTrigger id="signature.global.reply" className="w-52">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {Object.entries(globalReplyItems).map(([id, label]) => (
+                  <SelectItem key={id} value={id}>{label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </SettingsRow>
+          {globalDefaultError && (
+            <ErrorNotice message={t('settings:saveFailedTitle')} detail={globalDefaultError} />
+          )}
+        </SettingsGroup>
+      )}
+
       {state.signatures.length > 0 && sortedAccounts.length > 0 && (
         <SettingsGroup title={t('settings:signaturesDefaults')} description={t('settings:signaturesDefaultsDescription')}>
           {sortedAccounts.map((account) => {
-            const value = selectValueFor(overrideByAccount.get(account.id))
+            const newOverride = overrideByAccount.get(account.id)
+            const hasNewOverride = Boolean(newOverride && newOverride.mode !== 'followDefault')
+            const value = selectValueFor(newOverride)
+            const replyValue = replySelectValueFor(replyOverrideByAccount.get(account.id))
+            const autoReplyLabel = hasNewOverride
+              ? t('settings:signaturesReplyAutoSameAsNew')
+              : globalReplySig
+                ? t('settings:signaturesReplyAutoFollowGlobalNamed', { name: globalReplySig.name })
+                : t('settings:signaturesReplyAutoFollowGlobal')
+            const accountReplyItems: Record<string, string> = {
+              [AUTO]: autoReplyLabel,
+              [SAME_AS_NEW]: t('settings:signaturesReplySameAsNew'),
+              [FOLLOW_GLOBAL]: accountReplyFollowGlobalLabel,
+              [NONE]: t('settings:signaturesNone'),
+              ...Object.fromEntries(state.signatures.map((sig) => [sig.id, sig.name])),
+            }
             return (
               <SettingsRow
                 key={account.id}
-                htmlFor={`signature.default.${account.id}`}
                 label={
                   <span className="flex min-w-0 items-center gap-2">
                     <AccountAvatar
@@ -187,35 +318,76 @@ export function SignaturesSection({ client }: { client: MailxClient }) {
                 }
                 description={<span className="select-text">{account.emailAddress}</span>}
               >
-                <Select
-                  value={value}
-                  items={signatureItems}
-                  onValueChange={(next: string | null) => {
-                    if (!next) return
-                    setDefaultError(null)
-                    const selection: AccountSignatureMode = next === FOLLOW
-                      ? { mode: 'followDefault' }
-                      : next === NONE
-                        ? { mode: 'none' }
-                        : { mode: 'specific', signatureId: next }
-                    void setAccountDefault
-                      .mutateAsync({ accountId: account.id, selection })
-                      .catch((error: unknown) => setDefaultError(errorText(error)))
-                  }}
-                >
-                  <SelectTrigger id={`signature.default.${account.id}`} className="w-52">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {Object.entries(signatureItems).map(([id, label]) => (
-                      <SelectItem key={id} value={id}>{label}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <div className="flex flex-col gap-1">
+                    <label htmlFor={`signature.default.${account.id}`} className="text-[11px] text-muted-foreground">
+                      {t('settings:signaturesNewMail')}
+                    </label>
+                    <Select
+                      value={value}
+                      items={signatureItems}
+                      onValueChange={(next: string | null) => {
+                        if (!next) return
+                        setAccountDefaultError(null)
+                        const selection: AccountSignatureMode = next === FOLLOW
+                          ? { mode: 'followDefault' }
+                          : next === NONE
+                            ? { mode: 'none' }
+                            : { mode: 'specific', signatureId: next }
+                        void setAccountDefault
+                          .mutateAsync({ accountId: account.id, selection })
+                          .catch((error: unknown) => setAccountDefaultError(errorText(error)))
+                      }}
+                    >
+                      <SelectTrigger id={`signature.default.${account.id}`} className="w-44">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {Object.entries(signatureItems).map(([id, label]) => (
+                          <SelectItem key={id} value={id}>{label}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <label htmlFor={`signature.replyDefault.${account.id}`} className="text-[11px] text-muted-foreground">
+                      {t('settings:signaturesReplyForward')}
+                    </label>
+                    <Select
+                      value={replyValue}
+                      items={accountReplyItems}
+                      onValueChange={(next: string | null) => {
+                        if (!next) return
+                        setAccountDefaultError(null)
+                        const replySelection: AccountReplySignatureMode = next === AUTO
+                          ? { mode: 'auto' }
+                          : next === SAME_AS_NEW
+                            ? { mode: 'sameAsNew' }
+                            : next === FOLLOW_GLOBAL
+                              ? { mode: 'followGlobal' }
+                              : next === NONE
+                                ? { mode: 'none' }
+                                : { mode: 'specific', signatureId: next }
+                        void setAccountDefault
+                          .mutateAsync({ accountId: account.id, replySelection })
+                          .catch((error: unknown) => setAccountDefaultError(errorText(error)))
+                      }}
+                    >
+                      <SelectTrigger id={`signature.replyDefault.${account.id}`} className="w-44">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {Object.entries(accountReplyItems).map(([id, label]) => (
+                          <SelectItem key={id} value={id}>{label}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
               </SettingsRow>
             )
           })}
-          {defaultError && <ErrorNotice message={t('settings:saveFailedTitle')} detail={defaultError} />}
+          {accountDefaultError && <ErrorNotice message={t('settings:saveFailedTitle')} detail={accountDefaultError} />}
         </SettingsGroup>
       )}
 

@@ -23,7 +23,7 @@ import { useTemplates } from '@/features/settings/template-queries'
 import { ALL_TEMPLATE_KINDS } from '@/features/settings/template-defaults'
 import { SentFolderField } from './sent-folder-field'
 import type {
-  Account, AccountTemplateMode, DraftKind, IdentitySignature, SavePrimaryIdentityRequest, SenderIdentity,
+  Account, AccountTemplateMode, DraftKind, IdentityReplySignature, IdentitySignature, SavePrimaryIdentityRequest, SenderIdentity,
 } from '@/generated/accounts'
 import { clientFailure, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
 import { isGraphAccount } from './account-status'
@@ -38,6 +38,9 @@ import {
 
 const FOLLOW = '__follow__'
 const NONE = '__none__'
+const AUTO = '__auto__'
+const SAME_AS_NEW = '__same_as_new__'
+const FOLLOW_ACCOUNT = '__follow_account__'
 
 const domainOf = (address: string) => address.slice(address.lastIndexOf('@') + 1).toLowerCase()
 
@@ -57,7 +60,7 @@ export function SenderAddresses({ client, account }: { client: MailxClient; acco
   const own = (identities.data ?? []).filter((identity) => identity.accountId === account.id)
   const primary: SenderIdentity = own.find((identity) => identity.isPrimary) ?? {
     id: null, accountId: account.id, address: account.emailAddress, senderName: account.senderName, replyTo: null, bcc: [],
-    smtp: null, sentFolder: null, isWildcard: false, signature: { mode: 'followAccount' }, template: [], hidden: false, isPrimary: true, isDefault: true,
+    smtp: null, sentFolder: null, isWildcard: false, signature: { mode: 'followAccount' }, replySignature: { mode: 'auto' }, template: [], hidden: false, isPrimary: true, isDefault: true,
   }
   const aliases = own.filter((identity) => !identity.isPrimary)
   const busy = !client.available || setDefault.isPending || remove.isPending
@@ -187,6 +190,13 @@ function signatureValue(signature: IdentitySignature) {
   return signature.mode === 'followAccount' ? FOLLOW : signature.mode === 'none' ? NONE : signature.signatureId
 }
 
+function replySignatureValue(signature: IdentityReplySignature | undefined) {
+  if (!signature || signature.mode === 'auto') return AUTO
+  if (signature.mode === 'sameAsNew') return SAME_AS_NEW
+  if (signature.mode === 'followAccount') return FOLLOW_ACCOUNT
+  return signature.mode === 'none' ? NONE : signature.signatureId
+}
+
 function templateValue(selection: AccountTemplateMode | undefined) {
   if (!selection || selection.mode === 'followDefault') return FOLLOW
   return selection.mode === 'none' ? NONE : selection.templateId
@@ -232,6 +242,7 @@ function IdentityDialog({ client, account, editing, initialAddress, onClose }: {
   const [savedFolder, setSavedFolder] = useState(sentFolder)
   const folderChanged = sentFolder !== savedFolder
   const [signature, setSignature] = useState(signatureValue(editing?.signature ?? { mode: 'followAccount' }))
+  const [replySignature, setReplySignature] = useState(replySignatureValue(editing?.replySignature))
   const [templateByKind, setTemplateByKind] = useState<Record<DraftKind, string>>(() => {
     const initial = {} as Record<DraftKind, string>
     for (const kind of ALL_TEMPLATE_KINDS) {
@@ -289,6 +300,15 @@ function IdentityDialog({ client, account, editing, initialAddress, onClose }: {
           bcc,
           ...(folderChanged ? { sentFolder } : {}),
           signature: signature === FOLLOW ? { mode: 'followAccount' } : signature === NONE ? { mode: 'none' } : { mode: 'specific', signatureId: signature },
+          replySignature: replySignature === AUTO
+            ? { mode: 'auto' }
+            : replySignature === SAME_AS_NEW
+              ? { mode: 'sameAsNew' }
+              : replySignature === FOLLOW_ACCOUNT
+                ? { mode: 'followAccount' }
+                : replySignature === NONE
+                  ? { mode: 'none' }
+                  : { mode: 'specific', signatureId: replySignature },
           template: ALL_TEMPLATE_KINDS.map((kind) => {
             const choice = templateChoice(kind)
             return {
@@ -334,6 +354,15 @@ function IdentityDialog({ client, account, editing, initialAddress, onClose }: {
 
   const signatureItems: Record<string, string> = {
     [FOLLOW]: t('accounts:senderSignatureFollow'),
+    [NONE]: t('accounts:senderSignatureNone'),
+    ...Object.fromEntries(signatures.map((item) => [item.id, item.name])),
+  }
+  const replySignatureItems: Record<string, string> = {
+    [AUTO]: signature === FOLLOW
+      ? t('accounts:senderReplySignatureAutoFollowAccount')
+      : t('accounts:senderReplySignatureAutoSameAsNew'),
+    [SAME_AS_NEW]: t('accounts:senderReplySignatureSameAsNew'),
+    [FOLLOW_ACCOUNT]: t('accounts:senderReplySignatureFollowAccount'),
     [NONE]: t('accounts:senderSignatureNone'),
     ...Object.fromEntries(signatures.map((item) => [item.id, item.name])),
   }
@@ -394,18 +423,32 @@ function IdentityDialog({ client, account, editing, initialAddress, onClose }: {
             {fieldError('bcc') ? <FieldError>{fieldError('bcc')}</FieldError> : <FieldDescription>{t('accounts:senderBccHint')}</FieldDescription>}
           </Field>
           {!primary && <>
-            <Field>
-              <FieldLabel htmlFor="identity.signature">{t('accounts:senderSignature')}</FieldLabel>
-              <Select value={signature in signatureItems ? signature : FOLLOW} items={signatureItems}
-                onValueChange={(next: string | null) => next && setSignature(next)}>
-                <SelectTrigger id="identity.signature" className="w-full"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  {Object.entries(signatureItems).map(([value, label]) => (
-                    <SelectItem key={value} value={value}>{label}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Field>
+            <div className="grid grid-cols-2 gap-2">
+              <Field>
+                <FieldLabel htmlFor="identity.signature">{t('accounts:senderNewSignature')}</FieldLabel>
+                <Select value={signature in signatureItems ? signature : FOLLOW} items={signatureItems}
+                  onValueChange={(next: string | null) => next && setSignature(next)}>
+                  <SelectTrigger id="identity.signature" className="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {Object.entries(signatureItems).map(([value, label]) => (
+                      <SelectItem key={value} value={value}>{label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="identity.replySignature">{t('accounts:senderReplySignature')}</FieldLabel>
+                <Select value={replySignature in replySignatureItems ? replySignature : AUTO} items={replySignatureItems}
+                  onValueChange={(next: string | null) => next && setReplySignature(next)}>
+                  <SelectTrigger id="identity.replySignature" className="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {Object.entries(replySignatureItems).map(([value, label]) => (
+                      <SelectItem key={value} value={value}>{label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+            </div>
             <div className="flex flex-col gap-2">
               <span className="text-sm font-medium">{t('accounts:senderTemplates')}</span>
               <div className="grid grid-cols-2 gap-2">
