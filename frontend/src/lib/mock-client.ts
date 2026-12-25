@@ -2946,16 +2946,32 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     },
     async listCollectedContacts(options): Promise<CollectedContact[]> {
       const role = (email: EmailDetail) => folders.find((folder) => folder.id === email.summary.folderId)?.role
-      const savedAddrs = new Set([...savedContacts.values()].flatMap((c) => c.emails.map((e) => e.address)))
+      const includeSaved = options?.includeSaved === true
+      const sort = options?.sort ?? 'frequency'
+      const savedAddrs = includeSaved
+        ? new Set<string>()
+        : new Set([...savedContacts.values()].flatMap((c) => c.emails.map((e) => e.address)))
       const own = ownAddresses()
-      const byAddr = new Map<string, { name: string | null; sentCount: number; receivedCount: number; last: string }>()
+      const byAddr = new Map<string, {
+        name: string | null
+        sentCount: number
+        receivedCount: number
+        last: string
+        lastSentAt: string | null
+        lastReceivedAt: string | null
+      }>()
       for (const email of emails) {
         const r = role(email)
         if (r === 'junk' || r === 'trash') continue
         const fromAddr = email.summary.from.address.toLowerCase()
         if (!email.summary.localOnly && !own.has(fromAddr) && !savedAddrs.has(fromAddr) && !suppressedSuggestions.has(fromAddr) && !isBlockedSummary(email.summary)) {
-          const entry = byAddr.get(fromAddr) ?? { name: null, sentCount: 0, receivedCount: 0, last: '' }
+          const entry = byAddr.get(fromAddr) ?? {
+            name: null, sentCount: 0, receivedCount: 0, last: '', lastSentAt: null, lastReceivedAt: null,
+          }
           entry.receivedCount += 1
+          if (!entry.lastReceivedAt || email.summary.receivedAt >= entry.lastReceivedAt) {
+            entry.lastReceivedAt = email.summary.receivedAt
+          }
           if (email.summary.receivedAt >= entry.last) {
             entry.last = email.summary.receivedAt
             if (email.summary.from.name?.trim()) entry.name = email.summary.from.name.trim()
@@ -2966,8 +2982,13 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           for (const rec of [...email.to, ...email.cc]) {
             const addr = rec.address.toLowerCase()
             if (own.has(addr) || savedAddrs.has(addr) || suppressedSuggestions.has(addr)) continue
-            const entry = byAddr.get(addr) ?? { name: null, sentCount: 0, receivedCount: 0, last: '' }
+            const entry = byAddr.get(addr) ?? {
+              name: null, sentCount: 0, receivedCount: 0, last: '', lastSentAt: null, lastReceivedAt: null,
+            }
             entry.sentCount += 1
+            if (!entry.lastSentAt || email.summary.receivedAt >= entry.lastSentAt) {
+              entry.lastSentAt = email.summary.receivedAt
+            }
             if (email.summary.receivedAt >= entry.last) {
               entry.last = email.summary.receivedAt
               if (rec.name?.trim()) entry.name = rec.name.trim()
@@ -2977,7 +2998,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         }
       }
       const q = options?.query?.trim().toLowerCase() ?? ''
-      return [...byAddr.entries()]
+      const rows = [...byAddr.entries()]
         .filter(([addr, info]) => !q || contactMatches(q, addr, info.name))
         .map(([address, info]) => ({
           address,
@@ -2985,8 +3006,35 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           sentCount: info.sentCount,
           receivedCount: info.receivedCount,
           lastInteractionAt: info.last,
+          ...(info.lastSentAt ? { lastSentAt: info.lastSentAt } : {}),
+          ...(info.lastReceivedAt ? { lastReceivedAt: info.lastReceivedAt } : {}),
         }))
-        .slice(0, options?.limit ?? 200)
+      if (sort === 'recent') {
+        rows.sort((a, b) => {
+          const aSent = a.sentCount > 0 ? 0 : 1
+          const bSent = b.sentCount > 0 ? 0 : 1
+          if (aSent !== bSent) return aSent - bSent
+          const aTime = a.sentCount > 0 ? (a.lastSentAt ?? a.lastInteractionAt) : (a.lastReceivedAt ?? a.lastInteractionAt)
+          const bTime = b.sentCount > 0 ? (b.lastSentAt ?? b.lastInteractionAt) : (b.lastReceivedAt ?? b.lastInteractionAt)
+          if (aTime !== bTime) return bTime.localeCompare(aTime)
+          const aCount = a.sentCount > 0 ? a.sentCount : a.receivedCount
+          const bCount = b.sentCount > 0 ? b.sentCount : b.receivedCount
+          if (aCount !== bCount) return bCount - aCount
+          return a.address.localeCompare(b.address)
+        })
+      } else {
+        rows.sort((a, b) => {
+          const aSent = a.sentCount > 0 ? 0 : 1
+          const bSent = b.sentCount > 0 ? 0 : 1
+          if (aSent !== bSent) return aSent - bSent
+          const scoreA = a.sentCount * 3 + a.receivedCount
+          const scoreB = b.sentCount * 3 + b.receivedCount
+          if (scoreA !== scoreB) return scoreB - scoreA
+          if (a.lastInteractionAt !== b.lastInteractionAt) return b.lastInteractionAt.localeCompare(a.lastInteractionAt)
+          return a.address.localeCompare(b.address)
+        })
+      }
+      return rows.slice(0, options?.limit ?? 200)
     },
     async listSuppressedSuggestions(): Promise<string[]> {
       return [...suppressedSuggestions]

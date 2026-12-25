@@ -121,6 +121,7 @@ export const contactKeys = {
   list: () => [...contactKeys.all, 'list'] as const,
   groups: () => [...contactKeys.all, 'groups'] as const,
   collected: (query: string | null) => [...contactKeys.all, 'collected', query] as const,
+  recent: (limit = 30) => [...contactKeys.all, 'recent', limit] as const,
   suppressions: () => [...contactKeys.all, 'suppressions'] as const,
   stats: (accountIds?: readonly string[] | null) => [...contactKeys.all, 'stats', accountIds ?? 'all'] as const,
   attachments: (addresses: readonly string[], accountIds?: readonly string[] | null) =>

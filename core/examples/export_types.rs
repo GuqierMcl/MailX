@@ -132,6 +132,7 @@ fn main() {
         ContactGroup,
         UpsertContactGroupInput,
         CollectedContact,
+        CollectedContactSort,
         VcardImportResult,
         VcardExportResult,
         MergeContactsInput,

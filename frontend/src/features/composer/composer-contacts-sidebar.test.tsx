@@ -6,7 +6,7 @@ import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import { ContactDirectoryProvider } from '@/features/contacts/contact-directory'
 import type { CollectedContact, Contact, ContactGroup, Draft } from '@/generated/accounts'
 import { Composer } from './composer'
-import { COMPOSER_CONTACTS_OPEN_KEY, ComposerContactsSidebar } from './composer-contacts-sidebar'
+import { COMPOSER_CONTACTS_OPEN_KEY, COMPOSER_CONTACTS_TAB_KEY, ComposerContactsSidebar } from './composer-contacts-sidebar'
 
 const dndCallbacks = vi.hoisted(() => ({
   onDragStart: null as ((event: { operation: { source?: { data?: unknown } } }) => void) | null,
@@ -231,6 +231,7 @@ describe('composer contacts sidebar', () => {
 
   it('shows saved multi-email contacts and deduplicated collected correspondents, filtering by Pinyin initials', async () => {
     localStorage.setItem(COMPOSER_CONTACTS_OPEN_KEY, '1')
+    localStorage.setItem(COMPOSER_CONTACTS_TAB_KEY, 'all')
     setup()
     const sidebar = await screen.findByRole('complementary', { name: '联系人' })
 
@@ -255,6 +256,7 @@ describe('composer contacts sidebar', () => {
 
   it('supports switching target row to Cc, rapid click-to-add, status badges, toggle removal, and preserves typed text', async () => {
     localStorage.setItem(COMPOSER_CONTACTS_OPEN_KEY, '1')
+    localStorage.setItem(COMPOSER_CONTACTS_TAB_KEY, 'all')
     setup()
     await screen.findByRole('textbox', { name: '正文' })
     const sidebar = await screen.findByRole('complementary', { name: '联系人' })
@@ -380,6 +382,7 @@ describe('composer contacts sidebar', () => {
 
   it('folds empty Cc cleanly when dragging its sole contact away and ignores no-op same-row drops', async () => {
     localStorage.setItem(COMPOSER_CONTACTS_OPEN_KEY, '1')
+    localStorage.setItem(COMPOSER_CONTACTS_TAB_KEY, 'all')
     const { client } = setup(makeDraft({ cc: [{ name: '李四', address: 'lisi@acme.com' }] }))
     await screen.findByRole('textbox', { name: '正文' })
     const sidebar = await screen.findByRole('complementary', { name: '联系人' })
@@ -421,6 +424,7 @@ describe('composer contacts sidebar', () => {
 
   it('disables sidebar interactions when the draft is locked in the send queue', async () => {
     localStorage.setItem(COMPOSER_CONTACTS_OPEN_KEY, '1')
+    localStorage.setItem(COMPOSER_CONTACTS_TAB_KEY, 'all')
     const { client } = setup()
     const body = await screen.findByRole('textbox', { name: '正文' })
     const sidebar = await screen.findByRole('complementary', { name: '联系人' })
@@ -512,6 +516,7 @@ describe('composer contacts sidebar', () => {
 
   it('defers collected/group queries until draft loads and shows skeleton placeholders while loading', async () => {
     localStorage.setItem(COMPOSER_CONTACTS_OPEN_KEY, '1')
+    localStorage.setItem(COMPOSER_CONTACTS_TAB_KEY, 'all')
     let resolveDraft!: (draft: Draft) => void
     let resolveCollected!: (items: CollectedContact[]) => void
     const client = testClient([account])
@@ -544,16 +549,22 @@ describe('composer contacts sidebar', () => {
     expect(await within(sidebar).findByText('zhangsan@acme.com · 工作')).toBeInTheDocument()
     expect(within(sidebar).getByRole('status', { name: '正在加载联系人' })).toBeInTheDocument()
     await waitFor(() => expect(client.listCollectedContacts).toHaveBeenCalledTimes(1))
-    expect(client.listContactGroups).toHaveBeenCalledTimes(1)
+    // Inactive Groups tab stays lazy until selected.
+    expect(client.listContactGroups).not.toHaveBeenCalled()
     expect(within(sidebar).getByRole('status', { name: '正在加载联系人' })).toBeInTheDocument()
 
     // Resolving collected contacts replaces the skeleton with real rows.
     act(() => resolveCollected(collectedContacts))
     expect(await within(sidebar).findByText('赵六')).toBeInTheDocument()
     expect(within(sidebar).queryByRole('status', { name: '正在加载联系人' })).not.toBeInTheDocument()
+
+    // Switching to Groups lazily triggers listContactGroups.
+    await userEvent.click(within(sidebar).getByRole('tab', { name: '分组' }))
+    await waitFor(() => expect(client.listContactGroups).toHaveBeenCalledTimes(1))
+    expect(await within(sidebar).findByText('研发组')).toBeInTheDocument()
   })
 
-  it('defers collected and group queries by a macrotask after sidebar mount while showing skeletons', async () => {
+  it('defers recent query by a macrotask after sidebar mount while showing skeletons', async () => {
     const client = testClient([account])
     client.listContacts.mockResolvedValue(savedContacts)
     client.listContactGroups.mockResolvedValue(contactGroups)
@@ -576,15 +587,104 @@ describe('composer contacts sidebar', () => {
     )
 
     const sidebar = screen.getByRole('complementary', { name: '联系人' })
+    expect(within(sidebar).getByRole('tab', { name: '最近' })).toHaveAttribute('aria-selected', 'true')
     // Immediately after mount (before the macrotask timer fires), heavy queries have not started yet.
     expect(client.listCollectedContacts).not.toHaveBeenCalled()
     expect(client.listContactGroups).not.toHaveBeenCalled()
     expect(within(sidebar).getByRole('status', { name: '正在加载联系人' })).toBeInTheDocument()
 
-    // Once the macrotask fires, both queries run and replace the skeleton with collected rows.
-    await waitFor(() => expect(client.listCollectedContacts).toHaveBeenCalledTimes(1))
-    expect(client.listContactGroups).toHaveBeenCalledTimes(1)
+    // Once the macrotask fires, only the active Recent tab query runs with includeSaved + sort: 'recent'.
+    await waitFor(() => expect(client.listCollectedContacts).toHaveBeenCalledWith({
+      limit: 30,
+      includeSaved: true,
+      sort: 'recent',
+    }))
+    expect(client.listContactGroups).not.toHaveBeenCalled()
     expect(await within(sidebar).findByText('赵六')).toBeInTheDocument()
     expect(within(sidebar).queryByRole('status', { name: '正在加载联系人' })).not.toBeInTheDocument()
+  })
+
+  it('defaults to Recent tab, ranks by lastSentAt then lastReceivedAt, enriches saved contacts, supports Pinyin search/click, and remembers tab choice', async () => {
+    localStorage.setItem(COMPOSER_CONTACTS_OPEN_KEY, '1')
+    const recentFixtures: CollectedContact[] = [
+      // Received-only with newest overall timestamp -> must still rank AFTER sent contacts.
+      {
+        address: 'inbound@partner.io',
+        name: '周七',
+        sentCount: 0,
+        receivedCount: 4,
+        lastInteractionAt: '2026-12-25T10:00:00Z',
+        lastReceivedAt: '2026-12-25T10:00:00Z',
+      },
+      // Unsaved correspondent with older lastSentAt -> ranks #2.
+      {
+        address: 'zhao@partner.io',
+        name: '赵六',
+        sentCount: 8,
+        receivedCount: 2,
+        lastInteractionAt: '2026-12-20T09:00:00Z',
+        lastSentAt: '2026-12-20T09:00:00Z',
+        lastReceivedAt: '2026-12-19T09:00:00Z',
+      },
+      // Saved contact with newest lastSentAt -> ranks #1 and inherits saved displayName + emailLabel.
+      {
+        address: 'zhangsan@acme.com',
+        name: '张三旧名',
+        sentCount: 1,
+        receivedCount: 1,
+        lastInteractionAt: '2026-12-24T08:00:00Z',
+        lastSentAt: '2026-12-24T08:00:00Z',
+        lastReceivedAt: '2026-12-23T08:00:00Z',
+      },
+      // Own address -> excluded.
+      {
+        address: 'work@example.com',
+        name: '我自己',
+        sentCount: 5,
+        receivedCount: 0,
+        lastInteractionAt: '2026-12-25T11:00:00Z',
+        lastSentAt: '2026-12-25T11:00:00Z',
+      },
+    ]
+    const first = setup()
+    first.client.listCollectedContacts.mockResolvedValue(recentFixtures)
+    await screen.findByRole('textbox', { name: '正文' })
+    const sidebar = await screen.findByRole('complementary', { name: '联系人' })
+
+    expect(within(sidebar).getByRole('tab', { name: '最近' })).toHaveAttribute('aria-selected', 'true')
+    await within(sidebar).findByText('zhangsan@acme.com · 工作')
+
+    // Order: 张三 (saved, newest lastSentAt) -> 赵六 (older lastSentAt) -> 周七 (received-only).
+    const rows = Array.from(sidebar.querySelectorAll<HTMLButtonElement>('[data-slot="sidebar-contact-row"]'))
+    expect(rows.map((row) => row.textContent)).toEqual([
+      expect.stringContaining('张三'),
+      expect.stringContaining('赵六'),
+      expect.stringContaining('周七'),
+    ])
+    expect(within(sidebar).queryByText('张三旧名')).not.toBeInTheDocument()
+    expect(within(sidebar).queryByText('work@example.com')).not.toBeInTheDocument()
+
+    // Pinyin search filters recent contacts (including saved company/name metadata).
+    const search = within(sidebar).getByRole('textbox', { name: '搜索姓名、拼音或邮箱' })
+    await userEvent.type(search, 'zq')
+    expect(within(sidebar).getByText('周七')).toBeInTheDocument()
+    expect(within(sidebar).queryByText('赵六')).not.toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
+
+    // Clicking a recent contact adds it to To and displays the assigned badge.
+    await userEvent.click(within(sidebar).getByRole('button', { name: /周七/ }))
+    const toField = screen.getByRole('combobox', { name: '收件人' }).closest('[data-slot="recipient-field"]') as HTMLElement
+    expect(within(toField).getByRole('button', { name: '周七' })).toBeInTheDocument()
+
+    // Switching to People persists tab preference across remounts.
+    await userEvent.click(within(sidebar).getByRole('tab', { name: '联系人' }))
+    expect(localStorage.getItem(COMPOSER_CONTACTS_TAB_KEY)).toBe('all')
+    first.view.unmount()
+
+    const second = setup()
+    second.client.listCollectedContacts.mockResolvedValue(recentFixtures)
+    await screen.findByRole('textbox', { name: '正文' })
+    const sidebar2 = await screen.findByRole('complementary', { name: '联系人' })
+    expect(within(sidebar2).getByRole('tab', { name: '联系人' })).toHaveAttribute('aria-selected', 'true')
   })
 })

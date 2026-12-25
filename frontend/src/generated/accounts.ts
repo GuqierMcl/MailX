@@ -801,7 +801,17 @@ name: string | null, sentCount: number, receivedCount: number,
 /**
  * RFC 3339 timestamp of the newest exchange with this address.
  */
-lastInteractionAt: string, };
+lastInteractionAt: string,
+/**
+ * RFC 3339 timestamp of the newest message sent to this address, if any.
+ */
+lastSentAt?: string | null,
+/**
+ * RFC 3339 timestamp of the newest message received from this address, if any.
+ */
+lastReceivedAt?: string | null, };
+
+export type CollectedContactSort = "frequency" | "recent";
 
 export type VcardImportResult = { imported: number, updated: number, skipped: number, };
 

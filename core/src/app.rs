@@ -1629,6 +1629,21 @@ impl MailxCore {
         self.read_accounts()?.list_collected_contacts(query, limit)
     }
 
+    pub fn list_collected_contacts_with_options(
+        &self,
+        query: Option<&str>,
+        limit: Option<u32>,
+        include_saved: bool,
+        sort: crate::CollectedContactSort,
+    ) -> Result<Vec<crate::CollectedContact>, AppError> {
+        self.read_accounts()?.list_collected_contacts_with_options(
+            query,
+            limit,
+            include_saved,
+            sort,
+        )
+    }
+
     pub fn list_suppressed_suggestions(&self) -> Result<Vec<String>, AppError> {
         self.read_accounts()?.list_suppressed_suggestions()
     }
