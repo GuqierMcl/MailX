@@ -74,6 +74,15 @@ MailX 不需要你注册新账号，直接把已有的邮箱加进来就能用�
 </details>
 
 <details>
+<summary><strong>LINUX DO 邮箱</strong></summary>
+
+1. 确认你已开通 `@linux.do` 社区邮箱并能登录 `webmail.linux.do`。
+2. 在 MailX 中选择 **LINUX DO 邮箱**，填入完整 `@linux.do` 邮箱地址及邮箱密码（如已开启两步验证，请填写应用专用密码；不是论坛主站密码）。
+3. 收发服务器已默认预填为 `mail.linux.do`（IMAP 993 / SMTP 465，隐式 TLS）；如网络不支持 465，可在**高级设置**中将 SMTP 切换为 `587` 与 `STARTTLS`。
+
+</details>
+
+<details>
 <summary><strong>QQ 邮箱、163 / 126 / Yeah / 139 邮箱</strong></summary>
 
 1. 用浏览器登录对应邮箱的网页版，进入邮箱设置。

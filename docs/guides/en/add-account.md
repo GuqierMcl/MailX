@@ -74,6 +74,15 @@ Changing or resetting your Apple Account password revokes app-specific passwords
 </details>
 
 <details>
+<summary><strong>LINUX DO Mail</strong></summary>
+
+1. Make sure your `@linux.do` mailbox is active and you can sign in on `webmail.linux.do`.
+2. Choose **LINUX DO Mail** in MailX and enter your full `@linux.do` address and mailbox password (or an app-specific password if two-factor authentication is enabled; not your forum login password).
+3. MailX fills in `mail.linux.do` (`993` IMAP / `465` SMTP, implicit TLS). If your network blocks port `465`, open **Advanced settings** and switch SMTP to port `587` with `STARTTLS`.
+
+</details>
+
+<details>
 <summary><strong>QQ Mail, 163 / 126 / Yeah / 139 Mail</strong></summary>
 
 1. Sign in to your provider's webmail in a browser and open its settings.

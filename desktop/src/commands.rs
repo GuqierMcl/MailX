@@ -2497,6 +2497,7 @@ mod tests {
                 "aliyun-qiye",
                 "https://help.aliyun.com/zh/document_detail/36576.html",
             ),
+            ("linuxdo", "https://webmail.linux.do/"),
             ("189", "https://help.189.cn/client/client.html"),
             (
                 "yahoo",
@@ -2526,6 +2527,9 @@ mod tests {
             "yeah",
             "139.com",
             "139/../",
+            "LINUXDO",
+            "linux.do",
+            "linuxdo/../",
             "189.cn",
             "189/../",
             "189.com",
@@ -2567,6 +2571,7 @@ mod tests {
             );
         }
         for provider in [
+            "linuxdo",
             "139",
             "icloud",
             "gmail",
