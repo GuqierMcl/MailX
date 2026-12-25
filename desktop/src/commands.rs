@@ -57,6 +57,8 @@ desktop_rpc_commands!(
     accounts_remove,
     accounts_update_connection,
     accounts_update_profile,
+    accounts_set_icon,
+    accounts_get_icon,
     accounts_update_route,
     accounts_verify_connection,
     accounts_cancel_verification,

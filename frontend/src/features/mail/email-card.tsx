@@ -620,7 +620,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 selectionMode && picked ? 'opacity-0' : avatarSelectable && 'group-hover/avatar-slot:opacity-0',
               )}
             >
-              <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} className={density.mailboxBadge} />
+              <AccountAvatar accountId={account.id} displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} icon={account.icon} className={density.mailboxBadge} />
             </span>
           )}
         </span>

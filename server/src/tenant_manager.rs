@@ -889,11 +889,24 @@ mod tests {
         let (mut rx_b, _guard_b) = rt_b.subscribe_sse();
         rt_a.emit_sse("mailx://drafts", serde_json::json!({"draftId": "secret-a"}));
         rt_a.events.emit(&CoreEvent::Backfill(Vec::new()));
-        let first_ev = rx_a.try_recv().unwrap();
-        let second_ev = rx_a.try_recv().unwrap();
-        assert!(first_ev.id >= 1);
-        assert_eq!(second_ev.id, first_ev.id + 1);
-        assert!(rx_b.try_recv().is_err());
+        let mut events_a = Vec::new();
+        while let Ok(ev) = rx_a.try_recv() {
+            events_a.push(ev);
+        }
+        assert!(events_a.len() >= 2);
+        assert!(events_a[0].id >= 1);
+        for pair in events_a.windows(2) {
+            assert_eq!(pair[1].id, pair[0].id + 1);
+        }
+        assert!(events_a
+            .iter()
+            .any(|ev| ev.event == "mailx://drafts" && ev.data["draftId"] == "secret-a"));
+        assert!(events_a.iter().any(|ev| ev.event == "mailx://backfill"));
+        while let Ok(ev) = rx_b.try_recv() {
+            assert_ne!(ev.event, "mailx://drafts");
+            assert_ne!(ev.event, "mailx://backfill");
+            assert!(!ev.data.to_string().contains("secret-a"));
+        }
 
         mgr.shutdown_all().await;
     }

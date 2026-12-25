@@ -12,6 +12,7 @@ pub(crate) mod draft_connection;
 mod drafts;
 pub(crate) mod ews;
 pub(crate) mod graph;
+pub(crate) mod icon;
 mod identities;
 mod moves;
 pub(crate) mod oauth;
@@ -515,6 +516,47 @@ impl AccountService {
         self.get(&request.account_id)
     }
 
+    /// Sets or clears an account's custom icon (preset vector icon, emoji, or
+    /// normalized BlobStore image). `revision` stays put and no credential changes.
+    pub fn set_icon(&mut self, request: SetAccountIconRequest) -> Result<Account, AppError> {
+        validate_uuid(&request.account_id, "accountId")?;
+        self.recover()?;
+        // Verify the account exists before writing any blob to disk.
+        self.get(&request.account_id)?;
+        let (icon, blob_size) = match request.icon {
+            None => (None, None),
+            Some(AccountIconInput::Preset { id }) => {
+                let valid = icon::validate_preset_id(&id)?;
+                (Some(AccountIcon::Preset { id: valid }), None)
+            }
+            Some(AccountIconInput::Emoji { value }) => {
+                let valid = icon::validate_emoji(&value)?;
+                (Some(AccountIcon::Emoji { value: valid }), None)
+            }
+            Some(AccountIconInput::Upload { data_base64 }) => {
+                let (bytes, mime_type) = icon::normalize_uploaded_icon_base64(&data_base64)?;
+                let stored = self.storage.blobs.put(&bytes)?;
+                (
+                    Some(AccountIcon::Custom {
+                        hash: stored.sha256,
+                        mime_type: mime_type.to_owned(),
+                    }),
+                    Some(stored.size),
+                )
+            }
+        };
+        self.storage
+            .set_account_icon(&request.account_id, icon.as_ref(), blob_size, &now())?;
+        self.get(&request.account_id)
+    }
+
+    /// Reads the normalized custom icon bytes for an account, or `None` if the
+    /// account does not use a custom uploaded image.
+    pub fn get_icon(&self, account_id: &str) -> Result<Option<AccountCustomIconData>, AppError> {
+        validate_uuid(account_id, "accountId")?;
+        self.storage.get_account_icon(account_id)
+    }
+
     /// Replaces only the network route of a non-local account (IMAP/SMTP, OAuth2,
     /// POP3 or EWS) without touching mail credentials or endpoints. Advances
     /// `revision` and `route_revision`; callers must restart workers.
@@ -842,6 +884,7 @@ impl AccountService {
             color: profile.color,
             sender_name: profile.sender_name,
             use_provider_icon: profile.use_provider_icon,
+            icon: old.and_then(|s| s.account.icon.clone()),
             sync_window: profile.sync_window,
             sync_interval: profile.sync_interval,
             email_address: config.email_address,

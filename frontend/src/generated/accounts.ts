@@ -220,6 +220,22 @@ export type UpdateConnectionRequest = { accountId: string, expectedRevision: num
 
 export type UpdateProfileRequest = { accountId: string, profile: AccountProfileInput, };
 
+export type AccountIcon = { "kind": "preset", id: string, } | { "kind": "emoji", value: string, } | { "kind": "custom", hash: string, mimeType: string, };
+
+export type AccountIconInput = { "kind": "preset", id: string, } | { "kind": "emoji", value: string, } | { "kind": "upload", dataBase64: string, };
+
+export type SetAccountIconRequest = { accountId: string,
+/**
+ * `null` clears the custom icon and restores the default provider logo / initial.
+ */
+icon: AccountIconInput | null, };
+
+export type AccountCustomIconData = { hash: string, mimeType: string,
+/**
+ * Base64-encoded image bytes (`image/png` or sanitized `image/svg+xml`).
+ */
+data: string, };
+
 export type UpdateAccountRouteRequest = { accountId: string, expectedRevision: number, route: RouteInput, };
 
 export type RemoveAccountRequest = { accountId: string, expectedRevision: number, confirmAuthoritativeDestroy?: boolean, };
@@ -280,6 +296,10 @@ senderName: string | null,
  * Appearance only. Defaults to true for credential journals from older builds.
  */
 useProviderIcon: boolean,
+/**
+ * Optional custom icon overriding the default provider logo / initial.
+ */
+icon?: AccountIcon,
 /**
  * Optional per-account override of the global history sync window.
  */

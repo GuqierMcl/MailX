@@ -60,7 +60,7 @@ export function AccountHeader({ client, account, profile, sync, issues, defaultN
     <header className={cn(SETTINGS_CARD_CLASS, 'flex flex-col gap-3 p-4')}>
       <div className="flex items-center gap-3.5">
         {profile.color && <AccountBar color={profile.color} className="h-8 w-[3px]" />}
-        <AccountAvatar displayName={profile.displayName} color={profile.color} providerId={account.providerId} useProviderIcon={profile.useProviderIcon} showColorRing={false} className="size-12 text-base" />
+        <AccountAvatar accountId={account.id} displayName={profile.displayName} color={profile.color} providerId={account.providerId} useProviderIcon={profile.useProviderIcon} icon={account.icon} showColorRing={false} className="size-12 text-base" />
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-base font-semibold tracking-tight">{profile.displayName}</h2>
           <p className="truncate text-xs text-muted-foreground select-text">{account.emailAddress}</p>

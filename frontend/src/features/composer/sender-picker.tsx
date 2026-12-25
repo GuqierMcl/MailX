@@ -47,7 +47,7 @@ function senderOptions(accounts: Account[], identities: SenderIdentity[] | undef
 }
 
 function Avatar({ account }: { account: Account }) {
-  return <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} showColorRing={false} className="size-5 text-[10px]" />
+  return <AccountAvatar accountId={account.id} displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} icon={account.icon} showColorRing={false} className="size-5 text-[10px]" />
 }
 
 /** Vertical color bar, avatar, account name, then the sending address in small muted text; the address gives way first. */

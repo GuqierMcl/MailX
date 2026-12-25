@@ -68,7 +68,7 @@
     {
       "path": "branding/mobile/android/mipmap-mdpi/ic_launcher_round.png",
       "bytes": 2814,
-      "sha256": "87713653838285417a0bea06790400f6434c01c765851e157c16f9c300e9e073",
+      "sha256": "60c9671575e86b5b92264a90f783cb6c956bfaff64b008d230a852156da69af9",
       "width": 48,
       "height": 48
     },
@@ -137,15 +137,15 @@
     },
     {
       "path": "branding/mobile/android/mipmap-xxhdpi/ic_launcher_round.png",
-      "bytes": 9992,
-      "sha256": "a7a1cb8e98c85cea43adbab7eda58e5785b44ab365044b10de86bbb5dc86ef36",
+      "bytes": 9999,
+      "sha256": "13810d6b0071ca7e86ce7b1b53b8523e26d07817a722f290932252ccb9864b9d",
       "width": 144,
       "height": 144
     },
     {
       "path": "branding/mobile/android/mipmap-xxhdpi/ic_launcher.png",
-      "bytes": 9745,
-      "sha256": "1cefba17d3f77e7cfa119ba3a7a0f591d3eb7bd73460fd8f02dea8aba0e476d7",
+      "bytes": 9752,
+      "sha256": "69414ab2edb436f2dfb4c2c0c91e0548ed3d3e963055e69515837a053fe81762",
       "width": 144,
       "height": 144
     },
@@ -186,127 +186,127 @@
     },
     {
       "path": "branding/mobile/ios/AppIcon-20x20@1x.png",
-      "bytes": 378,
-      "sha256": "9b094b1238a31732b6835b245bd1b7a10eb8c3df3784ec08b95c112be7773201",
+      "bytes": 368,
+      "sha256": "c234f93b192df6bd4b115dbff44612fa7ca99ce8bbbc1a910640a513c036200a",
       "width": 20,
       "height": 20
     },
     {
       "path": "branding/mobile/ios/AppIcon-20x20@2x-1.png",
-      "bytes": 775,
-      "sha256": "d2568d6a680228b0c3fdeedf72b7691da9e721c6de44ef8a9f7ab071c616ad05",
+      "bytes": 725,
+      "sha256": "1e517657a698bc61248a063dddf14f5ca52e8b9b160b8dab6a54a78fd438e5b4",
       "width": 40,
       "height": 40
     },
     {
       "path": "branding/mobile/ios/AppIcon-20x20@2x.png",
-      "bytes": 775,
-      "sha256": "d2568d6a680228b0c3fdeedf72b7691da9e721c6de44ef8a9f7ab071c616ad05",
+      "bytes": 725,
+      "sha256": "1e517657a698bc61248a063dddf14f5ca52e8b9b160b8dab6a54a78fd438e5b4",
       "width": 40,
       "height": 40
     },
     {
       "path": "branding/mobile/ios/AppIcon-20x20@3x.png",
-      "bytes": 1074,
-      "sha256": "db8ac93d9fcfbd04c253594963635a199799136ce0abc047f19b90c5343c4ba0",
+      "bytes": 1005,
+      "sha256": "d45cbebb0ad5d155203df88b140917862cb538c8bed6a695b27716602d2d5f72",
       "width": 60,
       "height": 60
     },
     {
       "path": "branding/mobile/ios/AppIcon-29x29@1x.png",
-      "bytes": 518,
-      "sha256": "ccf55f0991ed6abca73921f04170fdda26e4d08b353da59b465b4ad3c9398292",
+      "bytes": 501,
+      "sha256": "fca4aea966552dc4332a0309cb91dfe466164030625b440a1ff6e020f6903d99",
       "width": 29,
       "height": 29
     },
     {
       "path": "branding/mobile/ios/AppIcon-29x29@2x-1.png",
-      "bytes": 1047,
-      "sha256": "e68708870fb91557a069891d328f81fb8c67b6e918205ccb2c48c352fe8cc2fa",
+      "bytes": 927,
+      "sha256": "ec75a4895fe43edd2f36aeb49ab1046c8b1570b48ce658ce499626acdae62b4a",
       "width": 58,
       "height": 58
     },
     {
       "path": "branding/mobile/ios/AppIcon-29x29@2x.png",
-      "bytes": 1047,
-      "sha256": "e68708870fb91557a069891d328f81fb8c67b6e918205ccb2c48c352fe8cc2fa",
+      "bytes": 927,
+      "sha256": "ec75a4895fe43edd2f36aeb49ab1046c8b1570b48ce658ce499626acdae62b4a",
       "width": 58,
       "height": 58
     },
     {
       "path": "branding/mobile/ios/AppIcon-29x29@3x.png",
-      "bytes": 1480,
-      "sha256": "4a1317d6b49c4a641bd0e2d91f779f325e09a6893fbae8f1b98165850e54339d",
+      "bytes": 1353,
+      "sha256": "bf8bd7f03bdba8e83e853503b0c5b527264ae58aea14a15a215817e3810629ed",
       "width": 87,
       "height": 87
     },
     {
       "path": "branding/mobile/ios/AppIcon-40x40@1x.png",
-      "bytes": 775,
-      "sha256": "d2568d6a680228b0c3fdeedf72b7691da9e721c6de44ef8a9f7ab071c616ad05",
+      "bytes": 725,
+      "sha256": "1e517657a698bc61248a063dddf14f5ca52e8b9b160b8dab6a54a78fd438e5b4",
       "width": 40,
       "height": 40
     },
     {
       "path": "branding/mobile/ios/AppIcon-40x40@2x-1.png",
-      "bytes": 1218,
-      "sha256": "b08bfb29ada87ba6764a461a54a68b559127e469bc306039a3adfb1d8c267828",
+      "bytes": 1174,
+      "sha256": "2834d1c391993273ae3b789fcb055fb98aeb432b5e22de0edf81654092eff40c",
       "width": 80,
       "height": 80
     },
     {
       "path": "branding/mobile/ios/AppIcon-40x40@2x.png",
-      "bytes": 1218,
-      "sha256": "b08bfb29ada87ba6764a461a54a68b559127e469bc306039a3adfb1d8c267828",
+      "bytes": 1174,
+      "sha256": "2834d1c391993273ae3b789fcb055fb98aeb432b5e22de0edf81654092eff40c",
       "width": 80,
       "height": 80
     },
     {
       "path": "branding/mobile/ios/AppIcon-40x40@3x.png",
-      "bytes": 1964,
-      "sha256": "b3461179a602c80365ad1dbe39564c72a5fd013524042901982a46a1a6c9f566",
+      "bytes": 1817,
+      "sha256": "f32795bd12034ff57e9b657effaa91eabd92912dcbc0d63b998560b356d96ba9",
       "width": 120,
       "height": 120
     },
     {
       "path": "branding/mobile/ios/AppIcon-512@2x.png",
-      "bytes": 14265,
-      "sha256": "cf3a111b0f58d4a01caf20a5c8b3f2fb1a9b2ad209a2334111abdb12ff968813",
+      "bytes": 13702,
+      "sha256": "43fd081290b036ffbdef447648b89a2f63c0376ff3d0051c18055fa335ca3e0a",
       "width": 1024,
       "height": 1024
     },
     {
       "path": "branding/mobile/ios/AppIcon-60x60@2x.png",
-      "bytes": 1964,
-      "sha256": "b3461179a602c80365ad1dbe39564c72a5fd013524042901982a46a1a6c9f566",
+      "bytes": 1817,
+      "sha256": "f32795bd12034ff57e9b657effaa91eabd92912dcbc0d63b998560b356d96ba9",
       "width": 120,
       "height": 120
     },
     {
       "path": "branding/mobile/ios/AppIcon-60x60@3x.png",
-      "bytes": 2666,
-      "sha256": "82755eab2e036560b598672ad7b16c606791d017492d3853e8a3aaf7ee73826b",
+      "bytes": 2535,
+      "sha256": "f477e15dc9b54c6d156a8c5dbac995819834ac3bc488f036251ad341a28fa061",
       "width": 180,
       "height": 180
     },
     {
       "path": "branding/mobile/ios/AppIcon-76x76@1x.png",
-      "bytes": 1273,
-      "sha256": "ae5a4b75c89e6ad92e3f6238fa03625258f25689e9c89c8cdec0d7cac573b24c",
+      "bytes": 1184,
+      "sha256": "6b9b8c7ab7cf933f98fbf31c88909248ac226b33aae05ffabf5c1f36910edfe1",
       "width": 76,
       "height": 76
     },
     {
       "path": "branding/mobile/ios/AppIcon-76x76@2x.png",
-      "bytes": 2402,
-      "sha256": "de28e7b287c0db916023fcba4ec90a1297f925e56ed97ef805bfda3efa3be114",
+      "bytes": 2221,
+      "sha256": "1113860d5a8110a5dba82021690fedbdc84808f4521478a67c67c25f287987eb",
       "width": 152,
       "height": 152
     },
     {
       "path": "branding/mobile/ios/AppIcon-83.5x83.5@2x.png",
-      "bytes": 2280,
-      "sha256": "ba43d5e04f166d8b08b8c90b72a93f45b2efa5dce1ea96bdc82f571cff4f36e2",
+      "bytes": 2149,
+      "sha256": "a2b28a3e9007226cc9c63d5597324af395ff0a3ee0b63757278753110207a100",
       "width": 167,
       "height": 167
     },
@@ -802,6 +802,13 @@
       "height": 64
     },
     {
+      "path": "desktop/icons/icon-light-macos.png",
+      "bytes": 60666,
+      "sha256": "b19fd7b9c8f82be32e7afb40c0fa2fa0d2aa6e8b8b4c545744473a0ad6406881",
+      "width": 1024,
+      "height": 1024
+    },
+    {
       "path": "desktop/icons/icon-light.png",
       "bytes": 18025,
       "sha256": "4331125ee24e9f9ec48031ac85c723cafcde86c6b6b193c791ac6e2ece14f85a",
@@ -810,8 +817,8 @@
     },
     {
       "path": "desktop/icons/icon.icns",
-      "bytes": 87254,
-      "sha256": "4a8bbd16df0f85129e7a147ac5a6689394f92e56ccc944be456d01c2526350de"
+      "bytes": 94561,
+      "sha256": "4fd56d536e416dd4f354c192bdb2882dc489f0901f4053d919d584f7b510b116"
     },
     {
       "path": "desktop/icons/icon.ico",
@@ -1029,8 +1036,8 @@
     },
     {
       "path": "frontend/public/apple-touch-icon.png",
-      "bytes": 2666,
-      "sha256": "82755eab2e036560b598672ad7b16c606791d017492d3853e8a3aaf7ee73826b",
+      "bytes": 2535,
+      "sha256": "f477e15dc9b54c6d156a8c5dbac995819834ac3bc488f036251ad341a28fa061",
       "width": 180,
       "height": 180
     },

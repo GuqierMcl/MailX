@@ -1557,6 +1557,7 @@ impl Storage {
                AND NOT EXISTS (SELECT 1 FROM signature_images i WHERE i.blob_hash = r.raw_sha256)
                AND NOT EXISTS (SELECT 1 FROM template_files t WHERE t.blob_hash = r.raw_sha256)
                AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.snapshot_hash = r.raw_sha256)
+               AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.icon_blob_hash = r.raw_sha256)
              LIMIT ?2",
         )?;
         let hashes = candidates
@@ -1636,7 +1637,8 @@ impl Storage {
                  UNION SELECT blob_hash FROM draft_attachments
                  UNION SELECT blob_hash FROM signature_images
                  UNION SELECT blob_hash FROM template_files
-                 UNION SELECT snapshot_hash FROM outbox WHERE snapshot_hash IS NOT NULL",
+                 UNION SELECT snapshot_hash FROM outbox WHERE snapshot_hash IS NOT NULL
+                 UNION SELECT icon_blob_hash FROM accounts WHERE icon_blob_hash IS NOT NULL",
             )?;
             statement
                 .query_map([], |row| row.get::<_, String>(0))?

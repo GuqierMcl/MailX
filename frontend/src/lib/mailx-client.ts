@@ -2,6 +2,8 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import type {
   ActionItemExportInput,
+  AccountCustomIconData,
+  SetAccountIconRequest,
   DeleteOpenPgpKeyRequest,
   ExportOpenPgpSecretKeyRequest,
   GenerateOpenPgpKeyRequest,
@@ -395,6 +397,10 @@ export interface MailxClient {
   updateConnection(request: UpdateConnectionRequest): Promise<Account>
   /** Renames or recolors the account; sync keeps running. */
   updateProfile(request: UpdateProfileRequest): Promise<Account>
+  /** Sets or clears an account's custom icon (preset, emoji, or normalized upload). */
+  setAccountIcon(request: SetAccountIconRequest): Promise<Account>
+  /** Loads normalized custom uploaded icon bytes for an account, or `null` if none. */
+  getAccountIcon(accountId: string): Promise<AccountCustomIconData | null>
   /** Replaces only the account's network route (works for OAuth2, IMAP/SMTP, POP3 and EWS). */
   updateAccountRoute(request: UpdateAccountRouteRequest): Promise<Account>
   /** Removes local data only. A sending item blocks removal; retries return the same receipt. */

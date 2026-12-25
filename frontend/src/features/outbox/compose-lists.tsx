@@ -296,7 +296,7 @@ function RowAccountMark({ account, mailboxLabel }: { account: Account; mailboxLa
   if (mailboxLabel === 'icon') {
     return (
       <span role="img" aria-label={t('mail:mailboxLabel', { name: full })} title={full} className="shrink-0">
-        <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} className="size-[18px] text-[9px]" />
+        <AccountAvatar accountId={account.id} displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} icon={account.icon} className="size-[18px] text-[9px]" />
       </span>
     )
   }

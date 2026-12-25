@@ -1244,7 +1244,10 @@ impl Storage {
         Ok(RethreadStepOutcome {
             processed: 0,
             has_more: false,
-            rebuild_finished: true,
+            // Only announce completion if an earlier step actually scanned an account;
+            // a brand-new 0-account database should finish quietly without emitting a
+            // synthetic MailStateChanged event on startup.
+            rebuild_finished: !state.cursor_account_id.is_empty(),
         })
     }
 

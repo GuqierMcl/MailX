@@ -58,10 +58,12 @@ function MailboxAvatar({
           className="absolute -right-1 -bottom-1 inline-flex items-center justify-center rounded-full bg-background p-px"
         >
           <AccountAvatar
+            accountId={account.id}
             displayName={account.displayName}
             color={account.color}
             providerId={account.providerId}
             useProviderIcon={account.useProviderIcon}
+            icon={account.icon}
             className="size-[16px] text-[8px]"
           />
         </span>

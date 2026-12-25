@@ -58,6 +58,10 @@ pub(crate) struct SyncedAccountPayload {
     pub color: Option<String>,
     pub sender_name: Option<String>,
     pub use_provider_icon: bool,
+    #[serde(default)]
+    pub icon: Option<crate::accounts::types::AccountIcon>,
+    #[serde(default)]
+    pub icon_blob_size: Option<u64>,
     pub sync_window: Option<SyncWindow>,
     #[serde(default)]
     pub sync_interval: Option<crate::settings::SyncInterval>,
@@ -895,11 +899,13 @@ impl Storage {
                 continue;
             }
             let snap = self.load(&id)?;
-            let (reply_to, bcc_json): (Option<String>, String) = self.db.query_row(
-                "SELECT reply_to, bcc FROM accounts WHERE id = ?1",
-                [&id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
+            let (reply_to, bcc_json, icon_blob_size): (Option<String>, String, Option<i64>) =
+                self.db.query_row(
+                    "SELECT reply_to, bcc, icon_blob_size FROM accounts WHERE id = ?1",
+                    [&id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?;
+            let icon_blob_size = icon_blob_size.and_then(|s| u64::try_from(s).ok());
             let bcc: Vec<String> = serde_json::from_str(&bcc_json).unwrap_or_default();
             let oauth_binding = snap.profiles.iter().find_map(|p| p.oauth.clone());
             let shared_password = match &snap.account.authentication {
@@ -916,6 +922,8 @@ impl Storage {
                 color: snap.account.color.clone(),
                 sender_name: snap.account.sender_name.clone(),
                 use_provider_icon: snap.account.use_provider_icon,
+                icon: snap.account.icon.clone(),
+                icon_blob_size,
                 sync_window: snap.account.sync_window,
                 sync_interval: snap.account.sync_interval,
                 email_address: snap.account.email_address.clone(),
@@ -1412,6 +1420,8 @@ impl Storage {
                 payload.color.as_deref(),
                 payload.sender_name.as_deref(),
                 payload.use_provider_icon,
+                payload.icon.as_ref(),
+                payload.icon_blob_size,
                 sync_window,
                 sync_interval,
                 &payload.email_address,

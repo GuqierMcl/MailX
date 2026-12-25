@@ -217,13 +217,15 @@ pub trait HostRpcContext: Send + Sync {
 
 /// Complete list of host-agnostic domain RPC commands handled by [`dispatch`].
 pub const SHARED_RPC_COMMANDS: &[&str] = &[
-    // accounts (12)
+    // accounts (14)
     "accounts_list",
     "accounts_get",
     "accounts_create",
     "accounts_remove",
     "accounts_update_connection",
     "accounts_update_profile",
+    "accounts_set_icon",
+    "accounts_get_icon",
     "accounts_update_route",
     "accounts_verify_connection",
     "accounts_cancel_verification",
@@ -510,6 +512,8 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "accounts_remove"
         | "accounts_update_connection"
         | "accounts_update_profile"
+        | "accounts_set_icon"
+        | "accounts_get_icon"
         | "accounts_update_route"
         | "accounts_verify_connection"
         | "accounts_cancel_verification"

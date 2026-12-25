@@ -3323,7 +3323,10 @@ impl CloudSyncManager {
             if env.deleted {
                 continue;
             }
-            if env.kind != record_kinds::SIGNATURE && env.kind != record_kinds::TEMPLATE {
+            if env.kind != record_kinds::SIGNATURE
+                && env.kind != record_kinds::TEMPLATE
+                && env.kind != record_kinds::ACCOUNT
+            {
                 continue;
             }
             if let Ok(plain) = crypto::decrypt_record(
@@ -3338,7 +3341,17 @@ impl CloudSyncManager {
                 &env.nonce_b64,
                 &env.ciphertext_b64,
             ) {
-                if env.kind == record_kinds::SIGNATURE
+                if env.kind == record_kinds::ACCOUNT
+                    && let Ok(acct) = serde_json::from_slice::<
+                        crate::storage::e2ee_sync::SyncedAccountPayload,
+                    >(&plain)
+                {
+                    if let Some(crate::accounts::types::AccountIcon::Custom { hash, .. }) =
+                        acct.icon
+                    {
+                        hashes.push(hash);
+                    }
+                } else if env.kind == record_kinds::SIGNATURE
                     && let Ok(sig) = serde_json::from_slice::<
                         crate::storage::e2ee_sync::SyncedSignaturePayload,
                     >(&plain)

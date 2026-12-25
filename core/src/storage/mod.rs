@@ -350,6 +350,8 @@ impl Storage {
         color: Option<&str>,
         sender_name: Option<&str>,
         use_provider_icon: bool,
+        icon: Option<&AccountIcon>,
+        icon_blob_size: Option<u64>,
         sync_window: Option<&str>,
         sync_interval: Option<&str>,
         email_address: &str,
@@ -360,19 +362,24 @@ impl Storage {
         backend: MailBackend,
         now: &str,
     ) -> Result<(), AppError> {
-        let existing_rev: Option<u32> = tx
-            .query_row("SELECT revision FROM accounts WHERE id = ?1", [id], |r| {
-                r.get(0)
-            })
+        let existing: Option<(u32, Option<String>)> = tx
+            .query_row(
+                "SELECT revision, icon_blob_hash FROM accounts WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()?;
-        if let Some(rev) = existing_rev {
+        let (custom_icon, icon_blob_hash, icon_blob_mime, icon_blob_size_i64) =
+            crate::accounts::icon::encode_icon_columns(icon, icon_blob_size);
+        if let Some((rev, previous_blob_hash)) = existing {
             tx.execute(
                 "UPDATE accounts
                  SET revision = ?2, display_name = ?3, color = ?4, sender_name = ?5,
                      use_provider_icon = ?6, sync_window = ?7, sync_interval = ?8,
                      email_address = ?9, provider_id = ?10, mailbox_source_id = ?11,
                      reply_to = ?12, bcc = ?13, updated_at = ?14, mail_backend = ?15,
-                     protocol_kind = ?16
+                     protocol_kind = ?16, custom_icon = ?17, icon_blob_hash = ?18,
+                     icon_blob_mime = ?19, icon_blob_size = ?20
                  WHERE id = ?1",
                 params![
                     id,
@@ -391,15 +398,29 @@ impl Storage {
                     now,
                     backend.legacy_db_str(),
                     backend.as_db_str(),
+                    custom_icon,
+                    icon_blob_hash,
+                    icon_blob_mime,
+                    icon_blob_size_i64,
                 ],
             )?;
+            if let Some(prev) = previous_blob_hash
+                && icon_blob_hash.as_deref() != Some(prev.as_str())
+            {
+                tx.execute(
+                    "INSERT OR IGNORE INTO blob_retirements (raw_sha256, reason, retired_at)
+                     VALUES (?1, 'account_icon', ?2)",
+                    params![prev, now],
+                )?;
+            }
         } else {
             tx.execute(
                 "INSERT INTO accounts(
                      id, revision, display_name, color, sender_name, use_provider_icon,
                      sync_window, sync_interval, email_address, provider_id, mailbox_source_id,
-                     created_at, updated_at, reply_to, bcc, mail_backend, protocol_kind
-                 ) VALUES (?1, 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, ?14, ?15)",
+                     created_at, updated_at, reply_to, bcc, mail_backend, protocol_kind,
+                     custom_icon, icon_blob_hash, icon_blob_mime, icon_blob_size
+                 ) VALUES (?1, 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
                 params![
                     id,
                     display_name,
@@ -416,6 +437,10 @@ impl Storage {
                     bcc_json,
                     backend.legacy_db_str(),
                     backend.as_db_str(),
+                    custom_icon,
+                    icon_blob_hash,
+                    icon_blob_mime,
+                    icon_blob_size_i64,
                 ],
             )?;
         }
@@ -532,9 +557,14 @@ impl Storage {
 
     pub fn load(&self, id: &str) -> Result<Snapshot, AppError> {
         let backend = self.account_backend(id)?.backend;
-        let basic = self.db.query_row("SELECT revision,display_name,email_address,provider_id,mailbox_source_id,created_at,updated_at,color,sender_name,use_provider_icon,sync_window,sync_interval FROM accounts WHERE id=?1", [id], |r| {
-            Ok((r.get::<_, u32>(0)?,r.get::<_, String>(1)?,r.get::<_, String>(2)?,r.get::<_, Option<String>>(3)?,r.get::<_, String>(4)?,r.get::<_, String>(5)?,r.get::<_, String>(6)?,r.get::<_, Option<String>>(7)?,r.get::<_, Option<String>>(8)?,r.get::<_, bool>(9)?,r.get::<_, Option<String>>(10)?,r.get::<_, Option<String>>(11)?))
+        let basic = self.db.query_row("SELECT revision,display_name,email_address,provider_id,mailbox_source_id,created_at,updated_at,color,sender_name,use_provider_icon,sync_window,sync_interval,custom_icon,icon_blob_hash,icon_blob_mime FROM accounts WHERE id=?1", [id], |r| {
+            Ok((r.get::<_, u32>(0)?,r.get::<_, String>(1)?,r.get::<_, String>(2)?,r.get::<_, Option<String>>(3)?,r.get::<_, String>(4)?,r.get::<_, String>(5)?,r.get::<_, String>(6)?,r.get::<_, Option<String>>(7)?,r.get::<_, Option<String>>(8)?,r.get::<_, bool>(9)?,r.get::<_, Option<String>>(10)?,r.get::<_, Option<String>>(11)?,r.get::<_, Option<String>>(12)?,r.get::<_, Option<String>>(13)?,r.get::<_, Option<String>>(14)?))
         }).optional()?.ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+        let icon = crate::accounts::icon::decode_icon_columns(
+            basic.12.as_deref(),
+            basic.13.as_deref(),
+            basic.14.as_deref(),
+        );
         let sync_window = basic
             .10
             .as_deref()
@@ -761,6 +791,7 @@ impl Storage {
                 color: basic.7,
                 sender_name: basic.8,
                 use_provider_icon: basic.9,
+                icon,
                 sync_window,
                 sync_interval,
                 email_address: basic.2,
@@ -915,6 +946,107 @@ impl Storage {
             return Err(AppError::new(ErrorCode::NotFound));
         }
         Ok(())
+    }
+
+    /// Updates only the account's custom icon columns and retires any replaced blob hash.
+    pub fn set_account_icon(
+        &mut self,
+        id: &str,
+        icon: Option<&AccountIcon>,
+        blob_size: Option<u64>,
+        updated_at: &str,
+    ) -> Result<(), AppError> {
+        let tx = self.db.transaction()?;
+        let previous: Option<Option<String>> = tx
+            .query_row(
+                "SELECT icon_blob_hash FROM accounts WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(previous_blob_hash) = previous else {
+            return Err(AppError::new(ErrorCode::NotFound));
+        };
+        let (custom_icon, icon_blob_hash, icon_blob_mime, icon_blob_size_i64) =
+            crate::accounts::icon::encode_icon_columns(icon, blob_size);
+        tx.execute(
+            "UPDATE accounts
+             SET custom_icon = ?2, icon_blob_hash = ?3, icon_blob_mime = ?4,
+                 icon_blob_size = ?5, updated_at = ?6
+             WHERE id = ?1",
+            params![
+                id,
+                custom_icon,
+                icon_blob_hash,
+                icon_blob_mime,
+                icon_blob_size_i64,
+                updated_at,
+            ],
+        )?;
+        if let Some(prev) = previous_blob_hash
+            && icon_blob_hash.as_deref() != Some(prev.as_str())
+        {
+            tx.execute(
+                "INSERT OR IGNORE INTO blob_retirements (raw_sha256, reason, retired_at)
+                 VALUES (?1, 'account_icon', ?2)",
+                params![prev, updated_at],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Loads the custom uploaded icon bytes from `BlobStore` for an account, if any.
+    pub fn get_account_icon(&self, id: &str) -> Result<Option<AccountCustomIconData>, AppError> {
+        struct StoredIconRow {
+            custom_icon: Option<String>,
+            blob_hash: Option<String>,
+            blob_mime: Option<String>,
+            blob_size: Option<i64>,
+        }
+        let row = self
+            .db
+            .query_row(
+                "SELECT custom_icon, icon_blob_hash, icon_blob_mime, icon_blob_size
+                 FROM accounts WHERE id = ?1",
+                [id],
+                |r| {
+                    Ok(StoredIconRow {
+                        custom_icon: r.get(0)?,
+                        blob_hash: r.get(1)?,
+                        blob_mime: r.get(2)?,
+                        blob_size: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?;
+        let Some(StoredIconRow {
+            custom_icon,
+            blob_hash: Some(sha256),
+            blob_mime: Some(mime_type),
+            blob_size: Some(size_i64),
+        }) = row
+        else {
+            return Ok(None);
+        };
+        if custom_icon.as_deref() != Some("blob") {
+            return Ok(None);
+        }
+        let Ok(size) = u64::try_from(size_i64) else {
+            return Ok(None);
+        };
+        let Ok(raw) = self.blobs.read(&bodies::StoredBlob {
+            sha256: sha256.clone(),
+            size,
+        }) else {
+            return Ok(None);
+        };
+        use base64::Engine as _;
+        Ok(Some(AccountCustomIconData {
+            hash: sha256,
+            mime_type,
+            data: base64::engine::general_purpose::STANDARD.encode(raw),
+        }))
     }
 
     pub(crate) fn check_source_switch_guard(

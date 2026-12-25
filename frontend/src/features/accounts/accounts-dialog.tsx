@@ -586,16 +586,41 @@ function ProfileEditor({ client, account, profiles, onSaved, onPreview, removal 
     }
   }, [])
 
+  const [iconBusy, setIconBusy] = useState(false)
+
+  const handleIconSelect = async (next: import('@/generated/accounts').AccountIconInput | null) => {
+    if (removal.current.removed) return
+    setIconBusy(true)
+    if (alive.current) setStatus({ kind: 'saving' })
+    try {
+      const saved = await client.setAccountIcon({ accountId: account.id, icon: next })
+      if (removal.current.removed) return
+      if (alive.current) {
+        onSaved(saved)
+        setStatus({ kind: 'saved' })
+      }
+    } catch (cause) {
+      if (alive.current) setStatus({ kind: 'idle' })
+      throw cause
+    } finally {
+      if (alive.current) setIconBusy(false)
+    }
+  }
+
   return (
     <SettingsGroup
       title={t('accounts:profile')}
       badge={<SaveBadge status={status} />}>
       <ProfileFields
         layout="rows"
+        accountId={account.id}
         displayName={displayName}
         color={color}
         providerId={account.providerId}
         useProviderIcon={useProviderIcon}
+        icon={account.icon}
+        iconBusy={iconBusy}
+        onIconSelect={handleIconSelect}
         onUseProviderIconChange={(next) => {
           setUseProviderIcon(next)
           onPreview({ useProviderIcon: next })
