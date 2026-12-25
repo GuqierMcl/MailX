@@ -789,26 +789,60 @@ describe('conversation reader', () => {
     expect(timeM1).toHaveAttribute('title', formatFullTime(thread[0].receivedAt))
   })
 
-  it('shows distinct per-card sub-subjects only when a card subject differs from the entry heading and allows local-sent messages in threads', async () => {
-    const thread = [
+  it('uses the latest non-empty thread subject on normal open while keeping entryId heading for preferEntry search hits', async () => {
+    // 1) Normal Inbox open (`preferEntry = false`): entryId is older received m1 ('旧主题'),
+    // while our newer local-sent reply changed the subject to 'Re: 新主题' and a trailing
+    // prefix-only reply ('Re:  ') must not clobber the heading.
+    const updatedThread = [
+      email('m1', 8, { subject: '旧主题' }),
+      email('local-sent:o1', 9, { from: mine, subject: 'Re: 新主题', localOnly: true }),
+      email('m3', 10, { from: mine, subject: 'Re:  ', folderId: 'sent' }),
+    ]
+    const normalClient = setup(updatedThread, updatedThread[0])
+    const view1 = render(<>{withTitleBar(<Workbench client={normalClient} />)}<Toaster /></>)
+    const normalList = await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(within(normalList).getAllByRole('listitem')[0])
+
+    // Top conversation heading adopts the newest message with a non-empty base subject ('新主题').
+    expect(await screen.findByRole('heading', { name: '新主题' })).toBeInTheDocument()
+    expect(await screen.findByText('正文 local-sent:o1')).toBeInTheDocument()
+    expect(await screen.findByText('正文 m1')).toBeInTheDocument()
+
+    // Older card with different base subject ('旧主题') displays its distinct sub-subject,
+    // while the latest sent card matches the heading and does not duplicate it.
+    const oldCard = screen.getByText('正文 m1').closest('article')!
+    const sentCard = screen.getByText('正文 local-sent:o1').closest('article')!
+    expect(oldCard.querySelector('[data-slot="card-distinct-subject"]')).toHaveTextContent('主题：旧主题')
+    expect(sentCard.querySelector('[data-slot="card-distinct-subject"]')).toBeNull()
+    view1.unmount()
+
+    // 2) Active search open (`preferEntry = true`): clicking middle hit `local-sent:o1` anchors
+    // the conversation heading on `entryId` ('测试222的方法') rather than newer `m3` ('Re: 测试222').
+    const searchThread = [
       email('m1', 8, { subject: '测试222' }),
       email('local-sent:o1', 9, { from: mine, subject: 'Re: 测试222的方法', localOnly: true }),
       email('m3', 10, { subject: 'Re: 测试222' }),
     ]
-    const client = setup(thread, thread[1])
-    await open(client)
+    const searchClient = setup(searchThread, searchThread[1])
+    render(<>{withTitleBar(<Workbench client={searchClient} />)}<Toaster /></>)
+    await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(screen.getByRole('button', { name: '搜索邮件' }))
+    const searchInput = await screen.findByRole('combobox')
+    await userEvent.type(searchInput, '测试222的方法{Enter}')
 
-    // Entry heading follows entryId (`local-sent:o1` -> '测试222的方法').
+    const searchList = await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(within(searchList).getAllByRole('listitem')[0])
+
     expect(await screen.findByRole('heading', { name: '测试222的方法' })).toBeInTheDocument()
     expect(await screen.findByText('正文 local-sent:o1')).toBeInTheDocument()
     expect(await screen.findByText('正文 m1')).toBeInTheDocument()
 
-    // m1 and m3 have a different base subject ('测试222') from the entry heading ('测试222的方法'),
-    // whereas local-sent:o1 matches the heading and must not duplicate its own subject.
     const m1Card = screen.getByText('正文 m1').closest('article')!
     const localCard = screen.getByText('正文 local-sent:o1').closest('article')!
+    const m3Card = screen.getByText('正文 m3').closest('article')!
     expect(m1Card.querySelector('[data-slot="card-distinct-subject"]')).toHaveTextContent('主题：测试222')
     expect(localCard.querySelector('[data-slot="card-distinct-subject"]')).toBeNull()
+    expect(m3Card.querySelector('[data-slot="card-distinct-subject"]')).toHaveTextContent('主题：Re: 测试222')
   })
 
   it('opens in single-message mode by default when conversationMode is off and supports listAndReader thread rows', async () => {

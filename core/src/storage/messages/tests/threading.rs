@@ -1336,3 +1336,161 @@ fn rethread_step_with_budget_resumes_mid_batch_via_cursor() {
         assert_eq!(cid(&f, i).as_deref(), Some(chain_b.as_str()));
     }
 }
+
+#[test]
+fn list_emails_thread_group_updates_subject_when_sent_or_local_reply_changes_subject() {
+    let mut f = setup();
+    let m1 = mail(
+        1,
+        "项目周报",
+        "2026-10-01T00:00:00.000Z",
+        "alice@example.test",
+        &[ME],
+    );
+    let mut m2_same = mail(
+        2,
+        "Re: 项目周报",
+        "2026-10-02T00:00:00.000Z",
+        ME,
+        &["alice@example.test"],
+    );
+    m2_same.in_reply_to = Some(mid(1));
+    put(&mut f, &[m1]);
+    put_sent(&mut f, &[m2_same]);
+
+    // Ordinary Sent reply with the same base subject keeps the clean Inbox subject.
+    let inbox_same = f
+        .service
+        .list_emails(&EmailListQuery {
+            folder_role: Some(FolderRole::Inbox),
+            group_conversations: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(inbox_same.items.len(), 1);
+    assert_eq!(inbox_same.items[0].subject, "项目周报");
+
+    // An unreconciled local-sent reply that changes the subject updates the Inbox conversation row immediately.
+    let conv_id = cid(&f, 1).expect("conversation id");
+    let envelope = serde_json::json!({
+        "from": ME,
+        "fromName": "Lin",
+        "recipients": ["alice@example.test"],
+        "explicitRecipientCount": 1
+    })
+    .to_string();
+    let outbox_id = Uuid::new_v4().to_string();
+    let cm_id = Uuid::new_v4().to_string();
+    let snapshot_hash = "b".repeat(64);
+    f.db.execute(
+        "INSERT INTO outbox (id, account_id, client_mutation_id, queue_canonical, message_id,
+            mime, envelope, subject, recipients_preview, recipient_count, state, not_before,
+            first_queued_at, accepted_at, snapshot_hash, snapshot_size, attachment_count, preview,
+            conversation_id, in_reply_to, created_at, updated_at)
+         VALUES (?5, ?1, ?6, '{}', '<local-changed@example.test>', x'00', ?2, 'Re: 项目月报确认',
+            '[\"alice@example.test\"]', 1, 'accepted', '2026-10-03T00:00:00.000Z',
+            '2026-10-03T00:00:00.000Z', '2026-10-03T00:00:00.000Z', ?7, 10, 0,
+            'Updated subject', ?3, ?4, '2026-10-03T00:00:00.000Z', '2026-10-03T00:00:00.000Z')",
+        params![
+            f.account.id,
+            envelope,
+            conv_id,
+            mid(1),
+            outbox_id,
+            cm_id,
+            snapshot_hash
+        ],
+    )
+    .unwrap();
+
+    let inbox_after_local = f
+        .service
+        .list_emails(&EmailListQuery {
+            folder_role: Some(FolderRole::Inbox),
+            group_conversations: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(inbox_after_local.items.len(), 1);
+    assert_eq!(inbox_after_local.items[0].subject, "Re: 项目月报确认");
+
+    // A later reconciled server Sent reply that changes the subject again updates the Inbox row.
+    let mut m3_changed = mail(
+        3,
+        "最终方案确认",
+        "2026-10-04T00:00:00.000Z",
+        ME,
+        &["alice@example.test"],
+    );
+    m3_changed.in_reply_to = Some(mid(1));
+    put_sent(&mut f, &[m3_changed]);
+
+    let inbox_after_sent = f
+        .service
+        .list_emails(&EmailListQuery {
+            folder_role: Some(FolderRole::Inbox),
+            group_conversations: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(inbox_after_sent.items.len(), 1);
+    assert_eq!(inbox_after_sent.items[0].subject, "最终方案确认");
+
+    // A subsequent reply with a blank or prefix-only subject must not clobber the conversation subject.
+    let mut m4_blank = mail(
+        4,
+        "   ",
+        "2026-10-05T00:00:00.000Z",
+        ME,
+        &["alice@example.test"],
+    );
+    m4_blank.in_reply_to = Some(mid(3));
+    let mut m5_prefix_only = mail(
+        5,
+        "Re:  ",
+        "2026-10-06T00:00:00.000Z",
+        ME,
+        &["alice@example.test"],
+    );
+    m5_prefix_only.in_reply_to = Some(mid(4));
+    put_sent(&mut f, &[m4_blank, m5_prefix_only]);
+
+    let inbox_after_blank = f
+        .service
+        .list_emails(&EmailListQuery {
+            folder_role: Some(FolderRole::Inbox),
+            group_conversations: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(inbox_after_blank.items.len(), 1);
+    assert_eq!(inbox_after_blank.items[0].subject, "最终方案确认");
+
+    // An empty-subject Inbox representative adopts a non-empty subject from a Sent reply.
+    let m6_empty = mail(6, "", "2026-10-07T00:00:00.000Z", "bob@example.test", &[ME]);
+    let mut m7_named = mail(
+        7,
+        "补充说明",
+        "2026-10-08T00:00:00.000Z",
+        ME,
+        &["bob@example.test"],
+    );
+    m7_named.in_reply_to = Some(mid(6));
+    put(&mut f, &[m6_empty]);
+    put_sent(&mut f, &[m7_named]);
+
+    let inbox_with_empty_seed = f
+        .service
+        .list_emails(&EmailListQuery {
+            folder_role: Some(FolderRole::Inbox),
+            group_conversations: true,
+            ..Default::default()
+        })
+        .unwrap();
+    let bob_row = inbox_with_empty_seed
+        .items
+        .iter()
+        .find(|item| item.id == local_id(&f, 6))
+        .expect("bob conversation row");
+    assert_eq!(bob_row.subject, "补充说明");
+}
