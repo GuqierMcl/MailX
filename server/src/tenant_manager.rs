@@ -898,9 +898,11 @@ mod tests {
         for pair in events_a.windows(2) {
             assert_eq!(pair[1].id, pair[0].id + 1);
         }
-        assert!(events_a
-            .iter()
-            .any(|ev| ev.event == "mailx://drafts" && ev.data["draftId"] == "secret-a"));
+        assert!(
+            events_a
+                .iter()
+                .any(|ev| ev.event == "mailx://drafts" && ev.data["draftId"] == "secret-a")
+        );
         assert!(events_a.iter().any(|ev| ev.event == "mailx://backfill"));
         while let Ok(ev) = rx_b.try_recv() {
             assert_ne!(ev.event, "mailx://drafts");
