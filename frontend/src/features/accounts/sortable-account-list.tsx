@@ -109,7 +109,7 @@ function SortableAccountRow({ account, index, active, problem, disabled, reorder
         <AccountBar color={account.color} className="h-5 w-[3px]" />
       </span>
       <SidebarMenuButton type="button" size="lg" disabled={disabled} isActive={active} title={`${account.emailAddress} · ${providerOf(account.providerId).name}`} onClick={() => onSelect(account.id)} className="rounded-lg">
-        <AccountAvatar accountId={account.id} displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} icon={account.icon} showColorRing={false} className="size-5 text-[10px]" />
+        <AccountAvatar accountId={account.id} displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} icon={account.icon} showColorRing={false} className="size-6 text-xs" />
         <span className="flex min-w-0 flex-1 flex-col gap-0.5 leading-tight">
           <span className="truncate">{account.displayName}</span>
           <span className="truncate font-normal opacity-70">{account.emailAddress}</span>

@@ -145,7 +145,7 @@ export const inboxModule: NowModule = {
                     useProviderIcon={account.useProviderIcon}
                     icon={account.icon}
                     showColorRing={false}
-                    className="size-[16px] text-[9px]"
+                    className="size-[18px] text-[10px]"
                   />
                   <span className="truncate">{account.displayName}</span>
                   <span className={cn('shrink-0 font-semibold tabular-nums', !account.color && 'text-foreground')}>{count}</span>

@@ -93,7 +93,7 @@ function RailDot({ alert = false }: { alert?: boolean }) {
   )
 }
 
-const railBase = 'relative flex size-8 items-center justify-center rounded-[calc(var(--radius-sm)+2px)] outline-hidden ring-sidebar-ring focus-visible:ring-2 [&_svg]:size-4 [&_svg]:shrink-0'
+const railBase = "relative flex size-8 items-center justify-center rounded-[calc(var(--radius-sm)+2px)] outline-hidden ring-sidebar-ring focus-visible:ring-2 [&_svg:not([class*='size-'])]:size-4 [&_svg]:shrink-0"
 
 /**
  * A row's own state decides its colours; hover adds only to the idle one. Mixing
@@ -632,7 +632,7 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
                         />
                       )}
                     >
-                      <AccountAvatar accountId={account.id} displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} icon={account.icon} showColorRing={false} className="size-[18px] text-[10px]" />
+                      <AccountAvatar accountId={account.id} displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} icon={account.icon} showColorRing={false} className="size-[22px] text-[11px]" />
                       {(failure || unread > 0) && <RailDot alert={failure} />}
                     </TooltipTrigger>
                     <TooltipContent side="right">{name}</TooltipContent>
