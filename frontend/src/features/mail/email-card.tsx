@@ -58,7 +58,7 @@ const ROW_DENSITY: Record<ListDensity, {
     header: 'gap-0.5',
     avatar: 'size-7 [&_[data-slot=avatar-fallback]]:text-xs',
     mailboxBadge: 'size-[16px] text-[8px]',
-    actions: 'top-0.5',
+    actions: 'top-1',
     groupArrow: 'bottom-1.5',
   },
   default: {
@@ -67,7 +67,7 @@ const ROW_DENSITY: Record<ListDensity, {
     header: 'gap-0.5',
     avatar: undefined,
     mailboxBadge: 'size-[18px] text-[9px]',
-    actions: 'top-1',
+    actions: 'top-1.5',
     groupArrow: 'bottom-2',
   },
   comfortable: {
@@ -76,7 +76,7 @@ const ROW_DENSITY: Record<ListDensity, {
     header: 'gap-1',
     avatar: undefined,
     mailboxBadge: 'size-[18px] text-[9px]',
-    actions: 'top-2',
+    actions: 'top-2.5',
     groupArrow: 'bottom-3',
   },
 }
@@ -812,7 +812,10 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
             <span role="img" aria-label={t('mail:unread')} className="pointer-events-none size-2 rounded-full bg-blue-500 dark:bg-blue-400" />
           )}
         </div>
-        <div className={cn('order-4 absolute right-3 flex h-7 items-center justify-end', density.actions)}>
+        {/* Out-of-flow flex children ignore `order` in Blink (CSS Flexbox §4.1), so
+            an explicit `z-10` keeps the timestamp and quick actions painted and hit-tested
+            above the `order-3 relative` content column on Windows WebView2 as well as macOS. */}
+        <div data-slot="email-top-right" className={cn('absolute right-3 z-10 flex h-6 items-center justify-end', density.actions)}>
           <time
             dateTime={snoozedView && email.snoozedUntil ? email.snoozedUntil : email.receivedAt}
             title={formatFullTime(snoozedView && email.snoozedUntil ? email.snoozedUntil : email.receivedAt)}
@@ -846,7 +849,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 }
               }}
               className={cn(
-                'row-backing row-actions absolute right-0 flex h-7 items-center',
+                'row-backing row-actions absolute right-0 flex h-6 items-center',
                 // Until armed, an ordinary hover lets clicks fall through to the row; a row
                 // that shifted under a stationary pointer absorbs toolbar clicks instead so
                 // a double click neither acts on nor opens the next message.
