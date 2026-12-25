@@ -98,7 +98,7 @@ export function AccountAvatar({
         style={ringColor ? { borderColor: ringColor } : undefined}
         className={cn(
           'inline-flex size-6 shrink-0 items-center justify-center overflow-hidden rounded-full text-xs font-medium select-none',
-          ringColor ? 'border-2 p-px' : 'bg-muted/40 ring-1 ring-border/60 ring-inset',
+          ringColor ? 'border-[1.5px] p-px' : 'bg-muted/40 ring-1 ring-border/60 ring-inset',
           className,
         )}
       >
@@ -126,7 +126,7 @@ export function AccountAvatar({
             className,
           )}
         >
-          <HugeiconsIcon icon={presetIcon} className="size-[62%]" strokeWidth={2} />
+          <HugeiconsIcon icon={presetIcon} className="size-[56%]" strokeWidth={1.9} />
         </span>
       )
     }
@@ -143,11 +143,11 @@ export function AccountAvatar({
         style={ringColor ? { borderColor: ringColor } : undefined}
         className={cn(
           'inline-flex size-6 shrink-0 items-center justify-center rounded-full bg-muted/70 text-xs leading-none select-none',
-          ringColor ? 'border-2' : 'ring-1 ring-border/70 ring-inset',
+          ringColor ? 'border-[1.5px]' : 'ring-1 ring-border/70 ring-inset',
           className,
         )}
       >
-        <span className="leading-none text-[0.95em]">{icon.value}</span>
+        <span className="leading-none text-[0.85em]">{icon.value}</span>
       </span>
     )
   }
@@ -162,7 +162,7 @@ export function AccountAvatar({
       style={ringColor ? logo ? { borderColor: ringColor } : { backgroundColor: ringColor, color: accountTextColor(ringColor) } : undefined}
       className={cn(
         'inline-flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-medium select-none',
-        logo ? ringColor && 'border-2 p-px'
+        logo ? ringColor && 'border-[1.5px] p-px'
           : ringColor ? '' : 'bg-muted text-muted-foreground ring-1 ring-border ring-inset',
         className,
       )}

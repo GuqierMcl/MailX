@@ -3,6 +3,7 @@ import { waitFor } from '@testing-library/react'
 import { render } from '@/test/render'
 import { describe, expect, it, vi } from 'vitest'
 import type { MailxClient } from '@/lib/mailx-client'
+import { SidebarMenuButton, SidebarProvider } from '@/components/ui/sidebar'
 import { AccountAvatar, AccountIconSourceProvider } from './account-avatar'
 import { ACCOUNT_COLORS, accountTextColor } from './account-color'
 import { FEISHU_PROVIDER, ICLOUD_PROVIDER, SINA_PROVIDER, LARK_PROVIDER, MAIL_139_PROVIDER, MAIL_189_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, QQ_PROVIDER } from './providers'
@@ -17,7 +18,7 @@ describe('account avatar', () => {
     expect(logo).toHaveAttribute('aria-hidden', 'true')
     expect(avatar).toHaveAttribute('aria-hidden', 'true')
     expect(avatar).toHaveStyle({ borderColor: '#2563eb' })
-    expect(avatar).toHaveClass('border-2', 'p-px')
+    expect(avatar).toHaveClass('border-[1.5px]', 'p-px')
     expect(avatar).not.toHaveStyle({ backgroundColor: '#2563eb' })
     expect(avatar).not.toHaveClass('bg-background')
     expect(avatar).toHaveClass('size-[18px]')
@@ -94,7 +95,7 @@ describe('account avatar', () => {
     const avatar = container.querySelector('[data-slot="account-avatar"]')!
     expect(avatar.querySelector('img')).toHaveAttribute('src', QQ_PROVIDER.logo)
     expect(avatar).not.toHaveAttribute('style')
-    expect(avatar).not.toHaveClass('border-2', 'p-px')
+    expect(avatar).not.toHaveClass('border-[1.5px]', 'p-px')
   })
 
   it('renders a curated preset vector icon with identification color overriding the provider logo', () => {
@@ -111,6 +112,7 @@ describe('account avatar', () => {
     expect(avatar).toHaveAttribute('data-icon-kind', 'preset')
     expect(avatar).toHaveAttribute('data-icon-id', 'briefcase')
     expect(avatar.querySelector('svg')).not.toBeNull()
+    expect(avatar.querySelector('svg')).toHaveClass('size-[56%]')
     expect(avatar.querySelector('img')).toBeNull()
     expect(avatar).toHaveStyle({ backgroundColor: '#2563eb', color: '#ffffff' })
   })
@@ -127,6 +129,7 @@ describe('account avatar', () => {
     const avatar = container.querySelector('[data-slot="account-avatar"]')!
     expect(avatar).toHaveAttribute('data-icon-kind', 'emoji')
     expect(avatar).toHaveTextContent('🚀')
+    expect(avatar.querySelector('span')).toHaveClass('text-[0.85em]')
     expect(avatar.querySelector('img')).toBeNull()
 
     rerender(
@@ -167,5 +170,27 @@ describe('account avatar', () => {
       expect(img).toHaveAttribute('src', 'data:image/png;base64,iVBORw0KGgo=')
     })
     expect(getAccountIcon).toHaveBeenCalledWith('acc-1')
+  })
+
+  it('keeps preset vector icon sizing inside SidebarMenuButton instead of letting sidebar [&_svg] force 16px', () => {
+    const { container } = render(
+      <SidebarProvider>
+        <SidebarMenuButton>
+          <AccountAvatar
+            displayName="工作邮箱"
+            color="#2563eb"
+            providerId="qq"
+            icon={{ kind: 'preset', id: 'briefcase' }}
+            showColorRing={false}
+            className="size-5 text-[10px]"
+          />
+        </SidebarMenuButton>
+      </SidebarProvider>,
+    )
+    const button = container.querySelector('[data-slot="sidebar-menu-button"]')!
+    expect(button.className).toContain("[&_svg:not([class*='size-'])]:size-4")
+    expect(button.className).not.toMatch(/(?:^|\s)\[&_svg\]:size-4(?:\s|$)/)
+    const svg = button.querySelector('[data-slot="account-avatar"] svg')!
+    expect(svg).toHaveClass('size-[56%]')
   })
 })
