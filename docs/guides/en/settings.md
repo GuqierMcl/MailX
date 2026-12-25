@@ -56,7 +56,7 @@ Under **Settings → General**:
 
 When you create or edit a signature under **Settings → Sending**, you can pick one of two editing modes:
 
-- **Visual**: the same simple editor you use when writing, good for text, links and ordinary pictures.
+- **Visual**: the same simple editor you use when writing, good for text, links and ordinary pictures. A short light-blue divider is added above visual signatures by default (skipped if one is already present); you can turn this off under **Settings → Sending → Global default signatures**.
 - **HTML source**: write or paste HTML directly, good for layouts from an online signature generator or copied from another mail app. Tables and common inline styles (colors, fonts, spacing, borders and so on) are kept, so the sent message looks the way you wrote it.
 
 A few things to know about source signatures:

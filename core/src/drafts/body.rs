@@ -730,20 +730,137 @@ pub(crate) fn rewrite_cids(html: &str, mapping: &HashMap<String, String>) -> Str
     result
 }
 
+/// Default short light-blue divider placed above visual signatures. Attribute
+/// order matches both our serializer and Tiptap's `MailHorizontalRule.renderHTML`
+/// so an untouched signature block keeps matching `expectedSignatureRef`.
+pub(crate) const DEFAULT_SIGNATURE_DIVIDER_HTML: &str =
+    "<hr data-rule-color=\"#b5c4df\" data-rule-width=\"210px\" data-rule-height=\"1px\">";
+
+fn first_line_text_before_br(el: ElementRef<'_>) -> Option<String> {
+    let mut text = String::new();
+    let mut stack: Vec<ego_tree::NodeRef<'_, Node>> = el.children().rev().collect();
+    while let Some(node) = stack.pop() {
+        match node.value() {
+            Node::Text(t) => text.push_str(&t.text),
+            Node::Element(child) => {
+                let tag = child.name();
+                if tag == "br" {
+                    break;
+                }
+                if tag == "img" {
+                    return None;
+                }
+                stack.extend(node.children().rev());
+            }
+            _ => {}
+        }
+    }
+    Some(text)
+}
+
+fn is_text_divider_line(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed == "--" {
+        return true;
+    }
+    if let Some(rest) = trimmed.strip_prefix("--")
+        && rest.chars().next().is_some_and(char::is_whitespace)
+    {
+        return true;
+    }
+    trimmed.chars().count() >= 2
+        && trimmed
+            .chars()
+            .all(|c| matches!(c, '-' | '_' | '—' | '─' | '━'))
+}
+
+fn inspect_leading_nodes(nodes: &[ego_tree::NodeRef<'_, Node>]) -> Option<bool> {
+    for &node in nodes {
+        if let Node::Text(text) = node.value() {
+            if text.text.trim().is_empty() {
+                continue;
+            }
+            return Some(true);
+        }
+        let Some(el) = ElementRef::wrap(node) else {
+            continue;
+        };
+        let tag = el.value().name();
+        if tag == "hr" {
+            return Some(false);
+        }
+        if is_empty_paragraph(node) {
+            continue;
+        }
+        if tag == "div" {
+            if has_block_children(el) {
+                let children: Vec<_> = node.children().collect();
+                if let Some(result) = inspect_leading_nodes(&children) {
+                    return Some(result);
+                }
+                continue;
+            }
+            let has_img = el
+                .descendants()
+                .any(|d| ElementRef::wrap(d).is_some_and(|e| e.value().name() == "img"));
+            if !has_img && el.text().all(|s| s.trim().is_empty()) {
+                continue;
+            }
+            let Some(line) = first_line_text_before_br(el) else {
+                return Some(true);
+            };
+            if line.trim().is_empty() {
+                return Some(true);
+            }
+            return Some(!is_text_divider_line(&line));
+        }
+        if tag == "p" {
+            let Some(line) = first_line_text_before_br(el) else {
+                return Some(true);
+            };
+            if line.trim().is_empty() {
+                return Some(true);
+            }
+            return Some(!is_text_divider_line(&line));
+        }
+        return Some(true);
+    }
+    None
+}
+
+/// Returns `true` only when `html` has at least one meaningful node and its
+/// first meaningful node is not already a horizontal or text divider.
+fn should_prepend_signature_divider(html: &str) -> bool {
+    let document = Html::parse_fragment(html);
+    inspect_leading_nodes(&top_level_nodes(&document)).unwrap_or(false)
+}
+
 /// Wraps normalized signature HTML in a controlled signature block container.
 /// The mode tells the draft and outgoing serializers whether the contents may
-/// use the source profile.
+/// use the source profile. When `include_divider` is true, non-empty visual
+/// signatures that do not already begin with a divider get
+/// `DEFAULT_SIGNATURE_DIVIDER_HTML` inside the block so swapping or removing
+/// the signature cleans it up too.
 pub(crate) fn signature_block_html(
     signature_id: &str,
     sig_body_html: &str,
     mode: SignatureEditorMode,
+    include_divider: bool,
 ) -> String {
     let trimmed = sig_body_html.trim();
     if trimmed.is_empty() {
         return String::new();
     }
+    let prefix = if include_divider
+        && mode == SignatureEditorMode::Visual
+        && should_prepend_signature_divider(trimmed)
+    {
+        DEFAULT_SIGNATURE_DIVIDER_HTML
+    } else {
+        ""
+    };
     format!(
-        "<div data-mailx-signature=\"{signature_id}\" data-mailx-signature-mode=\"{}\">{trimmed}</div>",
+        "<div data-mailx-signature=\"{signature_id}\" data-mailx-signature-mode=\"{}\">{prefix}{trimmed}</div>",
         mode.as_str()
     )
 }
@@ -4757,17 +4874,96 @@ mod tests {
     #[test]
     fn signature_block_writer_records_the_editor_mode() {
         assert!(
-            signature_block_html(SIG_ID, "<p>x</p>", SignatureEditorMode::Source)
+            signature_block_html(SIG_ID, "<p>x</p>", SignatureEditorMode::Source, true)
                 .contains("data-mailx-signature-mode=\"source\"")
         );
         assert!(
-            signature_block_html(SIG_ID, "<p>x</p>", SignatureEditorMode::Visual)
+            signature_block_html(SIG_ID, "<p>x</p>", SignatureEditorMode::Visual, true)
                 .contains("data-mailx-signature-mode=\"visual\"")
         );
         assert_eq!(
-            signature_block_html(SIG_ID, "   ", SignatureEditorMode::Source),
+            signature_block_html(SIG_ID, "   ", SignatureEditorMode::Source, true),
             ""
         );
+    }
+
+    #[test]
+    fn signature_block_writer_prepends_divider_for_visual_only_with_dedup() {
+        let with_divider =
+            signature_block_html(SIG_ID, "<p>Alice</p>", SignatureEditorMode::Visual, true);
+        assert_eq!(
+            with_divider,
+            format!(
+                "<div data-mailx-signature=\"{SIG_ID}\" data-mailx-signature-mode=\"visual\">{DEFAULT_SIGNATURE_DIVIDER_HTML}<p>Alice</p></div>"
+            )
+        );
+        let email = email_document(&with_divider);
+        assert!(email.contains(
+            "<hr style=\"border:none;border-top:1px solid #b5c4df;width:210px;max-width:100%;margin:12px 0\">"
+        ));
+        assert!(!email.contains("data-mailx-signature"));
+
+        let outgoing = outgoing_body(&with_divider, &[]).unwrap();
+        assert!(
+            outgoing.text.contains("---\n\nAlice") || outgoing.text.contains("---\nAlice"),
+            "expected plain-text divider above signature, got {:?}",
+            outgoing.text
+        );
+
+        let without_divider =
+            signature_block_html(SIG_ID, "<p>Alice</p>", SignatureEditorMode::Visual, false);
+        assert!(!without_divider.contains("<hr"));
+
+        let source =
+            signature_block_html(SIG_ID, "<p>Alice</p>", SignatureEditorMode::Source, true);
+        assert!(!source.contains("<hr"));
+
+        for empty in ["<p></p>", "<p><br></p>", "<p>&nbsp;</p>", "<div></div>"] {
+            let block = signature_block_html(SIG_ID, empty, SignatureEditorMode::Visual, true);
+            assert!(
+                !block.contains("<hr"),
+                "empty visual signature must not get stray divider for {empty}: {block}"
+            );
+        }
+
+        for existing in [
+            "<hr><p>Alice</p>",
+            "<p></p><hr data-rule-width=\"100px\"><p>Alice</p>",
+            "<p><br></p><hr><p>Alice</p>",
+            "<div><hr></div><p>Alice</p>",
+            "<div></div><hr><p>Alice</p>",
+            "<p>-- </p><p>Alice</p>",
+            "<p>--</p><p>Alice</p>",
+            "<p>--&nbsp;</p><p>Alice</p>",
+            "<p>--&nbsp;Alice</p>",
+            "<p>--&nbsp;<br>Alice</p>",
+            "<p>--<br>Alice</p>",
+            "<p>---<br>Alice</p>",
+            "<p>---</p><p>Alice</p>",
+            "<p>———</p><p>Alice</p>",
+        ] {
+            let block = signature_block_html(SIG_ID, existing, SignatureEditorMode::Visual, true);
+            assert!(
+                !block.contains(DEFAULT_SIGNATURE_DIVIDER_HTML),
+                "unexpected duplicate divider for {existing}: {block}"
+            );
+        }
+
+        let leading_text = signature_block_html(
+            SIG_ID,
+            "<p>Best regards,</p><hr><p>Alice</p>",
+            SignatureEditorMode::Visual,
+            true,
+        );
+        assert!(leading_text.contains(DEFAULT_SIGNATURE_DIVIDER_HTML));
+
+        let leading_br = signature_block_html(
+            SIG_ID,
+            "<p><br>Alice</p>",
+            SignatureEditorMode::Visual,
+            true,
+        );
+        assert!(leading_br.contains(DEFAULT_SIGNATURE_DIVIDER_HTML));
     }
 
     #[test]

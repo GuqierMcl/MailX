@@ -693,8 +693,8 @@ function AccountProfileMembership({ accountId, profiles }: { accountId: string; 
   useTranslation('profiles')
   const { items, busy, onToggleAccount } = profiles
   return (
-    <SettingsRow label={t('profiles:memberProfiles')} description={t('profiles:memberProfilesHint')}>
-      <div role="group" aria-label={t('profiles:memberProfiles')} className="flex flex-wrap justify-end gap-1.5">
+    <SettingsRow label={t('profiles:memberProfiles')} description={t('profiles:memberProfilesHint')} stack>
+      <div role="group" aria-label={t('profiles:memberProfiles')} className="flex w-full flex-wrap gap-1.5">
         {items.map((profile) => {
           const included = profile.accountIds.includes(accountId)
           const soleMember = included && profile.accountIds.length === 1
