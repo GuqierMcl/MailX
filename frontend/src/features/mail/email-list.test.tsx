@@ -611,15 +611,37 @@ describe('which mailbox a message belongs to', () => {
   })
 
   it('keeps the time layered over a continuous sender + mailbox stream without double truncation', () => {
-    const [row] = renderList([email('a', { from: { name: 'A very long sender name that cannot fit', address: 'x@y.z' } })], [work])
+    const [row] = renderList(
+      [email('a', { from: { name: 'A very long sender name that cannot fit', address: 'x@y.z' } })],
+      [work],
+      'one',
+      false,
+      { onFlag: vi.fn(), onArchive: vi.fn(), onDelete: vi.fn(), canArchive: () => true },
+    )
     // The time stays on top with a backing fade; sender + mailbox flow as one clipped stream underneath.
     const time = within(row).getByText(formatListTime('2026-10-20T00:00:00Z'))
     expect(time).toHaveClass('shrink-0', 'row-backing', 'row-time')
+    const topRight = row.querySelector('[data-slot="email-top-right"]') as HTMLElement
+    expect(topRight).toBeInTheDocument()
+    expect(topRight.contains(time)).toBe(true)
+    // Blink ignores flex `order` on `position: absolute` children (CSS Flexbox §4.1), so
+    // explicit `z-10` is required to keep time and hover actions above the `order-3 relative` column.
+    expect(topRight).toHaveClass('absolute', 'z-10', 'h-6')
+    expect(topRight).not.toHaveClass('order-4')
+    const contentColumn = row.querySelector('[data-email-id]')!.parentElement as HTMLElement
+    expect(contentColumn).toHaveClass('order-3', 'relative')
+    expect(contentColumn.className).not.toMatch(/\bz-\d+\b/)
     const sender = within(row).getByText(/A very long sender/)
     const tag = row.querySelector('[data-slot="account-tag"]')!
     expect(sender.parentElement).toHaveClass('flex-1', 'overflow-hidden', 'whitespace-nowrap')
     expect(sender).toHaveClass('shrink-0')
     expect(tag).toHaveClass('shrink-0')
+
+    act(() => { fireEvent.mouseEnter(row) })
+    const actions = row.querySelector('[data-slot="email-quick-actions"]') as HTMLElement
+    expect(actions).toBeInTheDocument()
+    expect(topRight.contains(actions)).toBe(true)
+    expect(actions).toHaveClass('row-backing', 'row-actions', 'h-6')
   })
 })
 
