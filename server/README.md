@@ -1,8 +1,8 @@
 # mailx-server
 
-MailX 的自托管多用户宿主：同一进程为浏览器工作台提供 HTTP API 与 SSE，为远程 Agent 提供可选的 Streamable HTTP MCP，并通过沙箱隔离邮件正文，可选用独立正文源。账号、同步、检索、草稿、发送与工具逻辑全部来自 `core/`，宿主无关领域命令由 `host-rpc/`（`mailx-host-rpc`）统一分发，本包只负责认证、租户生命周期、传输与部署边界。
+MailX 的个人自托管 Web 宿主：同一进程为浏览器工作台提供 HTTP API 与 SSE，为远程 Agent 提供可选的 Streamable HTTP MCP，并通过沙箱隔离邮件正文，可选用独立正文源。账号、同步、检索、草稿、发送与工具逻辑全部来自 `core/`，宿主无关领域命令由 `host-rpc/`（`mailx-host-rpc`）统一分发，本包只负责认证、运行时生命周期、传输与部署边界。
 
-状态：**测试中 / 暂未正式发布（Tier 2，排在桌面端迭代之后）**，单实例部署可运行测试。部署与备份见[自托管指南](../docs/guides/zh-CN/self-hosting.md)，宿主设计见 [Web 服务器宿主](../docs/architecture/web-server.md)，验证方式见[验证指引](../docs/development/validation.md)；实际验证结果记录在当次 PR 与 CI。
+状态：**测试中 / 暂未正式发布（Tier 2，排在桌面端迭代之后）**，单实例部署可运行测试。本包定位为与桌面端 1:1 对齐的**个人单用户自托管实例**（多身份通过应用内「空间」区分）；当前代码中的多租户 `TenantManager` 与 OIDC 属于未发布测试阶段的过渡实现，计划在正式发布前移除并收敛为进程内常驻唯一 `MailxCore`（后续不再新增多租户或 OIDC 能力）。部署与备份见[自托管指南](../docs/guides/zh-CN/self-hosting.md)，宿主设计见 [Web 服务器宿主](../docs/architecture/web-server.md)，验证方式见[验证指引](../docs/development/validation.md)；实际验证结果记录在当次 PR 与 CI。
 
 ## 1. 边界
 

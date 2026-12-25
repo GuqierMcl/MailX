@@ -5,7 +5,7 @@ sidebar:
   label: 自托管
 ---
 
-MailX Server 为单个或多个用户提供浏览器工作台，每位用户拥有独立的邮件存储（含服务端持久化的本地文件夹、`.eml`/`.mbox` 浏览器上传导入与流式导出，单次上传最多 100 个文件、总大小不超过 64 MiB，注意 Nginx/Caddy 反代请求体上限同步放行至 64 MiB 以上）。请在具备持久本地存储的机器或 NAS 上运行实例。
+MailX Server 为个人自托管提供浏览器工作台，让你在自己的机器或 NAS 上持久保存邮件与设置，在任意浏览器中打开同一个 MailX（多组邮箱或工作 / 个人身份可通过应用内「空间」区分），并支持服务端持久化的本地文件夹、`.eml`/`.mbox` 浏览器上传导入与流式导出（单次上传最多 100 个文件、总大小不超过 64 MiB，注意 Nginx/Caddy 反代请求体上限同步放行至 64 MiB 以上）。请在具备持久本地存储的机器或 NAS 上运行实例。
 
 MailX Server 默认使用**单端口（`8080`）**。首次启动时会自动生成并保存主密钥。邮件正文在同一端口的隔离沙箱中显示，也可以按需启用双域名模式。
 
@@ -30,7 +30,7 @@ docker compose -f compose.example.yaml up -d --build
 2. **设置两步验证**。默认开启两步验证（TOTP）。请用验证器应用扫码，输入 6 位动态验证码并保存 8 个一次性恢复码。也可以取消勾选，稍后在「账户与安全」中开启。
 3. **连接邮箱或恢复备份**。注册成功后会自动登录。你可以直接连接邮箱，也可以点击页面下方的**从 `.mailxbak` 备份恢复**，导入桌面端或其他实例的邮箱账号、签名、标签和规则。
 
-本地模式只提供一个管理员账号。多用户托管请配置 OIDC。容器默认将 32 字节主密钥保存在 `/data/auth/master.key`（权限 `0600`），请与 `/data` 一同备份。
+MailX Server 面向个人单用户设计，使用本地管理员账号即可管理全部邮箱。当前版本仍保留测试阶段的 OIDC 与多用户配置，但**计划在后续版本移除**，新部署请直接使用本地账号。容器默认将 32 字节主密钥保存在 `/data/auth/master.key`（权限 `0600`），请与 `/data` 一同备份。
 
 ### 登录与账户安全
 
@@ -154,7 +154,7 @@ server {
 
 ### 双域名加固模式（可选）
 
-面向公网多用户部署且希望将邮件正文彻底隔离到独立源时，可在环境变量中同时配置 `MAILX_PUBLIC_ORIGIN=https://mail.example.com` 与 `MAILX_BODY_ORIGIN=https://mail-body.example.net`（并映射 `8081` 端口，以及按需通过 `MAILX_MASTER_KEY_FILE` 将主密钥挂载在 `/data` 之外）：
+面向公网部署且希望将邮件正文彻底隔离到独立源时，可在环境变量中同时配置 `MAILX_PUBLIC_ORIGIN=https://mail.example.com` 与 `MAILX_BODY_ORIGIN=https://mail-body.example.net`（并映射 `8081` 端口，以及按需通过 `MAILX_MASTER_KEY_FILE` 将主密钥挂载在 `/data` 之外）：
 
 ```caddyfile
 mail.example.com {

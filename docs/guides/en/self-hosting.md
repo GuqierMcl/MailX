@@ -5,7 +5,7 @@ sidebar:
   label: Self-hosting
 ---
 
-MailX Server hosts the browser workspace for single or multiple users. Each user gets a separate mailbox store, including server-persisted local folders with `.eml`/`.mbox` browser import (up to 100 files and 64 MiB per upload; keep reverse-proxy body limits at least `64m`) and streaming `.eml`/`.mbox` downloads. Run one instance on a machine or NAS with persistent local storage.
+MailX Server hosts your personal MailX workspace in a browser on your own machine or NAS, keeping your mail and settings persistently available from any browser (use in-app **Spaces** to separate multiple mailboxes or roles). It includes server-persisted local folders with `.eml`/`.mbox` browser import (up to 100 files and 64 MiB per upload; keep reverse-proxy body limits at least `64m`) and streaming `.eml`/`.mbox` downloads. Run one instance on a machine or NAS with persistent local storage.
 
 MailX Server uses **one port (`8080`)** by default. On first startup it generates and saves a master key. Message bodies render in an isolated sandbox on the same port. You can also enable dual-origin isolation.
 
@@ -30,7 +30,7 @@ docker compose -f compose.example.yaml up -d --build
 2. **Set up two-factor authentication.** Two-factor authentication (TOTP) is selected by default. Scan the QR code with an authenticator app, enter the 6-digit code, and save the 8 single-use recovery codes. You can also clear the checkbox and enable it later in Account & Security.
 3. **Connect mailboxes or restore a backup.** MailX signs you in automatically after registration. Connect a mailbox or click **Restore from .mailxbak backup** below the mailbox form to import accounts, signatures, tags, and rules from MailX Desktop or another instance.
 
-Local mode supports one administrator account. Use OIDC for multi-user hosting. By default the container stores a 32-byte master key at `/data/auth/master.key` (permissions `0600`). Back it up together with `/data`.
+MailX Server is designed for a single personal owner using the local administrator account. Pre-release OIDC and multi-user options remain in this version temporarily, but are **planned to be removed in a future update**—new deployments should use the local account directly. By default the container stores a 32-byte master key at `/data/auth/master.key` (permissions `0600`). Back it up together with `/data`.
 
 ### Sign-in and account security
 
@@ -154,7 +154,7 @@ server {
 
 ### Dual-origin hardening (optional)
 
-For public multi-user deployments that require strict cross-origin separation of email HTML, set both `MAILX_PUBLIC_ORIGIN=https://mail.example.com` and `MAILX_BODY_ORIGIN=https://mail-body.example.net`, publish port `8081` to your reverse proxy, and optionally mount an external `MAILX_MASTER_KEY_FILE` outside `/data`:
+For public deployments that require strict cross-origin separation of email HTML, set both `MAILX_PUBLIC_ORIGIN=https://mail.example.com` and `MAILX_BODY_ORIGIN=https://mail-body.example.net`, publish port `8081` to your reverse proxy, and optionally mount an external `MAILX_MASTER_KEY_FILE` outside `/data`:
 
 ```caddyfile
 mail.example.com {

@@ -153,7 +153,7 @@ bun run check                 # 运行版本、i18n、类型生成、类型、Li
 
 ## 自托管 MailX Server
 
-可从本仓库构建服务器，在浏览器中使用 MailX。服务器支持多用户、本地登录或 OIDC，以及可选的远程 MCP。[自托管指南](docs/guides/zh-CN/self-hosting.md)涵盖 Compose、双源 HTTPS、备份及 amd64 / arm64 镜像构建。
+可从本仓库构建服务器，在浏览器中运行个人自托管 MailX 工作台（当前处于测试 / 未发布阶段），支持本地账号登录（可选两步验证与 30 天信任设备）及可选的远程 MCP。[自托管指南](docs/guides/zh-CN/self-hosting.md)涵盖 Compose、可选双域名 HTTPS、备份及 amd64 / arm64 镜像构建。
 
 ## 隐私与数据
 
