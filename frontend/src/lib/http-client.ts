@@ -2,7 +2,7 @@ import type {
   ExportOpenPgpSecretKeyRequest,
   Account,
   ActionItemExportInput,
-  ApiResult,
+  ApiSuccess,
   BeginOAuthAccount,
   BeginOAuthReauthorization,
   ConfirmOAuthMailbox,
@@ -33,7 +33,8 @@ import { IDLE_UPDATE, type UpdateSnapshot } from '@/features/updater/types'
 import { browserNotificationHint, requestBrowserNotificationPermission } from '@/features/notifications/web-notification-model'
 import {
   getActiveCsrfToken,
-  notifyWebSessionExpired,
+  handleWebSessionError,
+  WebAuthApiError,
 } from '@/features/web-auth/auth-api'
 import { t } from '@/i18n'
 import { createCoreRpcMethods } from './core-rpc-client'
@@ -95,8 +96,13 @@ export function subscribeWebComposerOpen(listener: (request: WebComposerOpenRequ
   }
 }
 
-function transportError(message = '与服务器的网络连接中断，请稍后重试。'): ClientFailure {
-  return { code: 'transport', message, field: null }
+type HttpFailure = ClientFailure
+  | { code: 'unauthenticated'; message: string }
+  | { code: 'csrf_invalid'; message: string }
+type HttpResult<T> = ApiSuccess<T> | { ok: false; error: HttpFailure }
+
+function transportError(): ClientFailure {
+  return { code: 'transport', message: '与服务器的网络连接中断，请稍后重试。', field: null }
 }
 
 async function copyTextOrThrow(text: string): Promise<void> {
@@ -203,6 +209,7 @@ const SSE_HIDDEN_DISCONNECT_GRACE_MS = 60_000
 type SessionProbe = () => Promise<{ authenticated: boolean }>
 
 export type SseHubOptions = {
+  session?: AbortSignal
   /** Answers whether the session is still valid after the stream closes; tests replace it. */
   probeSession?: SessionProbe
   hiddenDisconnectGraceMs?: number
@@ -220,10 +227,12 @@ async function fetchSessionVerdict(): Promise<{ authenticated: boolean }> {
     credentials: 'same-origin',
     signal: AbortSignal.timeout(SESSION_PROBE_TIMEOUT_MS),
   })
-  if (response.status === 401) return { authenticated: false }
-  if (!response.ok) return { authenticated: true }
-  const envelope = (await response.json()) as { ok?: boolean; data?: { authenticated?: unknown } }
-  if (envelope.ok === false) return { authenticated: true }
+  const envelope = (await response.json()) as {
+    ok?: boolean
+    data?: { authenticated?: unknown }
+    error?: { code: string }
+  }
+  if (!response.ok || envelope.ok === false) return { authenticated: envelope.error?.code !== 'unauthenticated' }
   return { authenticated: envelope.data?.authenticated !== false }
 }
 
@@ -247,13 +256,17 @@ export class SseHub {
   private needsResyncOnOpen = false
   private visibilityBound = false
   private readonly hiddenDisconnectGraceMs: number
+  private readonly session?: AbortSignal
 
   constructor(options: SseHubOptions = {}) {
+    this.session = options.session
+    this.session?.addEventListener('abort', () => this.close(), { once: true })
     this.probeSession = options.probeSession ?? fetchSessionVerdict
     this.hiddenDisconnectGraceMs = options.hiddenDisconnectGraceMs ?? SSE_HIDDEN_DISCONNECT_GRACE_MS
   }
 
   subscribe<T>(event: string, listener: (payload: T) => void): () => void {
+    if (this.session?.aborted) return () => undefined
     let set = this.listeners.get(event)
     if (!set) {
       set = new Set()
@@ -392,14 +405,13 @@ export class SseHub {
     if (this.probingSession) return
     this.probingSession = true
     const generation = this.generation
+    const requestToken = getActiveCsrfToken()
     try {
       const verdict = await this.probeSession()
       // A probe that answers after the tab reconnected or the user signed in
       // again describes a session that has already been replaced.
       if (this.stopped || generation !== this.generation) return
-      if (!verdict.authenticated) {
-        // The session is gone: cached mail belongs to the previous session.
-        notifyWebSessionExpired()
+      if (!verdict.authenticated && handleWebSessionError('unauthenticated', requestToken)) {
         this.close()
         return
       }
@@ -426,6 +438,7 @@ export class SseHub {
   }
 
   private dispatch(event: string, payload: unknown): void {
+    if (this.session?.aborted) return
     const set = this.listeners.get(event)
     if (!set) return
     set.forEach((fn) => fn(payload))
@@ -453,8 +466,8 @@ export class SseHub {
   }
 }
 
-export function createHttpClient(): MailxClient {
-  const sse = new SseHub()
+export function createHttpClient(session?: AbortSignal): MailxClient {
+  const sse = new SseHub({ session })
   const canceledOAuthSessions = new Set<string>()
   const stagedBackups = new Map<string, File>()
 
@@ -539,14 +552,46 @@ export function createHttpClient(): MailxClient {
     window.removeEventListener('focus', onUpdateFocus)
   }
 
+  // A file picker, queued save or cleanup can resume after the active token
+  // has changed owners. Check the session before reading that token.
+  function requestSignal(signal?: AbortSignal | null) {
+    session?.throwIfAborted()
+    if (session && signal && AbortSignal.any) return AbortSignal.any([session, signal])
+    return signal ?? session
+  }
+
+  function requestFailure(error: HttpFailure, requestToken: string | null) {
+    if (error.code === 'unauthenticated' || error.code === 'csrf_invalid') {
+      if (handleWebSessionError(error.code, requestToken)) sse.close()
+      return new WebAuthApiError(error.code, error.message)
+    }
+    return new MailxClientError(error)
+  }
+
+  async function readResponse<T>(pending: Promise<T>, signal?: AbortSignal | null): Promise<T> {
+    let result: T
+    try {
+      result = await pending
+    } catch (error) {
+      session?.throwIfAborted()
+      signal?.throwIfAborted()
+      if (error instanceof Error && error.name === 'AbortError') throw error
+      throw new MailxClientError(transportError())
+    }
+    session?.throwIfAborted()
+    signal?.throwIfAborted()
+    return result
+  }
+
   async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+    const signal = requestSignal(init?.signal)
     const method = (init?.method ?? 'GET').toUpperCase()
+    const csrf = getActiveCsrfToken()
     const headers = new Headers(init?.headers)
     if (!headers.has('Accept')) {
       headers.set('Accept', 'application/json')
     }
     if (method !== 'GET' && method !== 'HEAD') {
-      const csrf = getActiveCsrfToken()
       if (csrf && !headers.has('X-CSRF-Token')) {
         headers.set('X-CSRF-Token', csrf)
       }
@@ -555,71 +600,36 @@ export function createHttpClient(): MailxClient {
       }
     }
 
-    let response: Response
-    try {
-      response = await fetch(path, {
-        ...init,
-        method,
-        headers,
-        credentials: 'same-origin',
-      })
-    } catch {
-      throw new MailxClientError(transportError())
-    }
-
-    if (response.status === 401) {
-      sse.close()
-      notifyWebSessionExpired()
-      throw new MailxClientError({ code: 'transport', message: '登录状态已过期，请重新登录。', field: null })
-    }
-
-    let envelope: ApiResult<T>
-    try {
-      envelope = (await response.json()) as ApiResult<T>
-    } catch {
-      throw new MailxClientError(transportError())
-    }
+    const response = await readResponse(fetch(path, {
+      ...init, signal, method, headers, credentials: 'same-origin',
+    }), signal)
+    const envelope = await readResponse<HttpResult<T>>(response.json(), signal)
     if (envelope.ok === false) {
-      throw new MailxClientError(envelope.error)
+      throw requestFailure(envelope.error, csrf)
     }
+    if (!response.ok) throw new MailxClientError(transportError())
     return envelope.data
   }
 
   async function requestBinary(path: string, init?: RequestInit): Promise<{ blob: Blob; filename: string }> {
+    const signal = requestSignal(init?.signal)
     const method = (init?.method ?? 'GET').toUpperCase()
+    const csrf = getActiveCsrfToken()
     const headers = new Headers(init?.headers)
     if (method !== 'GET' && method !== 'HEAD') {
-      const csrf = getActiveCsrfToken()
       if (csrf && !headers.has('X-CSRF-Token')) {
         headers.set('X-CSRF-Token', csrf)
       }
     }
-    let response: Response
-    try {
-      response = await fetch(path, {
-        ...init,
-        method,
-        headers,
-        credentials: 'same-origin',
-      })
-    } catch {
-      throw new MailxClientError(transportError())
-    }
-    if (response.status === 401) {
-      sse.close()
-      notifyWebSessionExpired()
-      throw new MailxClientError(transportError('登录状态已过期，请重新登录。'))
-    }
+    const response = await readResponse(fetch(path, {
+      ...init, signal, method, headers, credentials: 'same-origin',
+    }), signal)
     if (!response.ok) {
-      try {
-        const errEnv = (await response.json()) as ApiResult<unknown>
-        if (errEnv.ok === false) throw new MailxClientError(errEnv.error)
-      } catch (inner) {
-        if (inner instanceof MailxClientError) throw inner
-      }
+      const errEnv = await readResponse<HttpResult<unknown>>(response.json(), signal)
+      if (errEnv?.ok === false) throw requestFailure(errEnv.error, csrf)
       throw new MailxClientError(transportError())
     }
-    const blob = await response.blob()
+    const blob = await readResponse(response.blob(), signal)
     const filename = parseContentDispositionFilename(
       response.headers.get('content-disposition'),
       'download.bin',
@@ -1025,6 +1035,7 @@ export function createHttpClient(): MailxClient {
 
     // --- Web Floating Composer Routing ---
     async openComposer(draftId, fresh = false, scheduledAt = null) {
+      session?.throwIfAborted()
       webComposerOpenListeners.forEach((listener) => listener({ draftId, fresh, scheduledAt }))
     },
     async focusComposer() {
