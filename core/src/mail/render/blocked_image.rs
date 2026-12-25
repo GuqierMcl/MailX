@@ -42,16 +42,18 @@ const SAFE_LAYOUT_PROPS: &[&str] = &[
     "flex-basis",
 ];
 
+/// The fields are open to `oversized_image`, which keeps the footprint computed
+/// here but words its own notice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Placeholder {
-    classes: String,
+    pub(super) classes: String,
     style: Option<String>,
-    role: Option<&'static str>,
-    aria_hidden: bool,
-    aria_label: Option<String>,
-    title: Option<String>,
-    has_icon: bool,
-    caption: Option<String>,
+    pub(super) role: Option<&'static str>,
+    pub(super) aria_hidden: bool,
+    pub(super) aria_label: Option<String>,
+    pub(super) title: Option<String>,
+    pub(super) has_icon: bool,
+    pub(super) caption: Option<String>,
 }
 
 struct StyleDecls {
@@ -368,10 +370,20 @@ impl Placeholder {
     }
 
     pub(super) fn apply(self, tree: &mut Tree<Node>, id: NodeId, remote_index: usize) {
+        let mut marks = Vec::new();
+        if self.classes.starts_with("mailx-blocked-image") {
+            marks.push(("data-blocked-remote", remote_index.to_string()));
+        }
+        self.replace(tree, id, &marks);
+    }
+
+    /// Writes the placeholder over an image node. `marks` are host-only
+    /// attributes that say which image it stands for.
+    pub(super) fn replace(self, tree: &mut Tree<Node>, id: NodeId, marks: &[(&str, String)]) {
         let mut outer = Element::new(html_qual("span"), Vec::new());
         push_attr(&mut outer, "class", &self.classes);
-        if self.classes.starts_with("mailx-blocked-image") {
-            push_attr(&mut outer, "data-blocked-remote", &remote_index.to_string());
+        for (name, value) in marks {
+            push_attr(&mut outer, name, value);
         }
         if let Some(role) = self.role {
             push_attr(&mut outer, "role", role);
@@ -477,7 +489,7 @@ fn is_safe_css_text(value: &str) -> bool {
             .any(|c| matches!(c, ';' | '{' | '}' | '<' | '>' | '\r' | '\n'))
 }
 
-fn html_qual(name: &str) -> QualName {
+pub(super) fn html_qual(name: &str) -> QualName {
     QualName::new(
         None,
         "http://www.w3.org/1999/xhtml".into(),
@@ -485,7 +497,7 @@ fn html_qual(name: &str) -> QualName {
     )
 }
 
-fn push_attr(element: &mut Element, name: &str, value: &str) {
+pub(super) fn push_attr(element: &mut Element, name: &str, value: &str) {
     element
         .attrs
         .push((QualName::new(None, "".into(), name.into()), value.into()));

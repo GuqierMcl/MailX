@@ -1106,6 +1106,12 @@ fn mail_body_css_uses_defaults_user_fonts_and_font_size() {
     assert!(default.contains(".mailx-blocked-image{"));
     assert!(default.contains(".mailx-blocked-image>.mailx-blocked-image__icon{"));
     assert!(default.contains(".mailx-blocked-image>.mailx-blocked-image__alt{"));
+    // The notice of an oversized image shares the look; its rules come later so
+    // that its longer text may wrap.
+    let shared = default.find(".mailx-blocked-image--tall>.mailx-blocked-image__alt");
+    let notice = default.find(".mailx-oversized-image>.mailx-blocked-image__alt{");
+    assert!(shared.is_some() && shared < notice, "{default}");
+    assert!(default.contains(".mailx-oversized-image[role=button]:focus-visible{outline:"));
 
     let custom = mail_body_css(&AppearanceSettings {
         mail_font: "LXGW WenKai, Georgia".into(),

@@ -352,6 +352,25 @@ impl MailxCore {
         .map_err(|_| internal())?
     }
 
+    /// The raw message behind a prepared document. Blocking file I/O that never
+    /// holds the service mutex; a body replaced meanwhile is refused.
+    pub(crate) fn body_raw_bound(&self, binding: &BodyBinding) -> Result<Vec<u8>, AppError> {
+        let (blobs, raw) = {
+            let service = self.read_accounts()?;
+            (service.body_blobs(), check_stamp(&service, binding)?)
+        };
+        let raw = blobs.read(&raw)?;
+        check(&*self.read_accounts()?, binding)?;
+        Ok(raw)
+    }
+
+    /// Records why an add-on of the reader gave up; the message still shows.
+    pub(crate) fn emit_diagnostic(&self, event: crate::diagnostics::DiagnosticEvent) {
+        if let Some(sink) = self.events.diagnostics() {
+            sink(event);
+        }
+    }
+
     pub async fn body_part(
         &self,
         binding: BodyBinding,

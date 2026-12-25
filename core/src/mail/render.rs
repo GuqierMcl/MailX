@@ -13,6 +13,7 @@ mod css;
 mod html;
 mod image_layout;
 mod images;
+mod oversized_image;
 mod plain;
 mod quotes;
 
@@ -39,12 +40,16 @@ pub fn csp_sha256_hash(script: &str) -> String {
 pub use image_layout::RemoteImageRole;
 pub(crate) use image_layout::{RemoteImageSlot, remote_image_slots};
 pub use images::{
-    DecodedRgbaImage, InlineImage, MAX_REMOTE_IMAGE_OUTPUT_BYTES, decode_remote_raster,
-    decode_rgba, validate as validate_image, validate_upload,
+    DecodedRgbaImage, InlineImage, MAX_REMOTE_IMAGE_OUTPUT_BYTES, OversizedReason,
+    decode_remote_raster, decode_rgba, validate as validate_image, validate_upload,
 };
 pub(crate) use images::{
     RemoteDecodeError, decode_remote_image, sniff_attachment_image_mime, sniff_upload_image_mime,
     validate_cached_image,
+};
+pub use oversized_image::{EmbeddedImage, OriginalImage};
+pub(crate) use oversized_image::{
+    explain_oversized_images, has_embedded_images, oversized_original,
 };
 
 pub const SANITIZER_VERSION: u32 = 10;
@@ -618,8 +623,7 @@ pub fn inline_image(
     let entity = entities
         .into_iter()
         .find(|entity| {
-            !entity.is_body
-                && !matches!(entity.part.body, PartType::Multipart(_))
+            is_referable(entity)
                 && entity
                     .part
                     .content_id()
@@ -639,7 +643,7 @@ pub(crate) fn inline_image_at(raw: &[u8], part_index: usize) -> Result<InlineIma
     let entities = entities(&message)?;
     let entity = entities
         .into_iter()
-        .filter(|entity| !entity.is_body && !matches!(entity.part.body, PartType::Multipart(_)))
+        .filter(is_referable)
         .find(|entity| entity.index == part_index)
         .ok_or(RenderError::InvalidImage)?;
     images::validate(part_bytes(entity.part), &mime_type(entity.part))
@@ -693,6 +697,11 @@ pub fn inline_contents(raw: &[u8]) -> Result<Vec<DecodedInline>, RenderError> {
             })
         })
         .collect())
+}
+
+/// The parts a body can point at, whatever the sender labelled them.
+fn is_referable(entity: &Entity<'_>) -> bool {
+    !entity.is_body && !matches!(entity.part.body, PartType::Multipart(_))
 }
 
 /// The parts `render` lists as attachments: not a body, inline resource or container.

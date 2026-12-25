@@ -431,6 +431,56 @@ describe('BodyContextMenu and PlainBodySurface', () => {
     expect(await screen.findByRole('textbox')).toHaveValue('')
   })
 
+  it('saves the original of an oversized embedded image from its notice or the context menu, one dialog at a time', async () => {
+    const client = testClient()
+    client.prepareBody.mockResolvedValue({ documentToken: 'token-1' })
+    let answer: (outcome: { status: 'cancelled' }) => void = () => undefined
+    const saveBodyImage = vi.fn(() => new Promise<{ status: 'cancelled' }>((resolve) => { answer = resolve }))
+    client.saveBodyImage = saveBodyImage
+    client.copyBodyImage = vi.fn()
+    render(<BodyDocument client={client} emailId="one" />)
+    const iframe = await screen.findByTitle('邮件 HTML 正文') as HTMLIFrameElement
+    const post = (data: Record<string, unknown>) => {
+      act(() => {
+        window.dispatchEvent(new MessageEvent('message', { origin: 'null', source: iframe.contentWindow, data }))
+      })
+    }
+    const source = { kind: 'part', cid: 'photo@example.invalid' }
+
+    // Only embedded images qualify, whatever the frame claims.
+    for (const invalid of [null, { kind: 'remote', index: 0 }, { kind: 'data', index: 0 }, { kind: 'part', cid: '' }, { kind: 'partIndex', index: -1 }]) {
+      post({ type: 'mailx:body-image-save', source: invalid })
+    }
+    expect(saveBodyImage).not.toHaveBeenCalled()
+
+    // A double click asks for one dialog; the next request waits for its answer.
+    post({ type: 'mailx:body-image-save', source })
+    post({ type: 'mailx:body-image-save', source })
+    expect(saveBodyImage).toHaveBeenCalledOnce()
+    expect(saveBodyImage).toHaveBeenCalledWith({ emailId: 'one', documentToken: 'token-1', source })
+    await act(async () => { answer({ status: 'cancelled' }) })
+    post({ type: 'mailx:body-image-save', source: { kind: 'partIndex', index: 4 } })
+    expect(saveBodyImage).toHaveBeenCalledTimes(2)
+    await act(async () => { answer({ status: 'cancelled' }) })
+
+    // The menu offers saving only: there is nothing to view or copy.
+    post({
+      type: 'mailx:body-context-menu',
+      x: 24,
+      y: 24,
+      selection: '',
+      link: null,
+      image: { ...source, alt: '', loaded: false, oversized: true },
+      blockedRemoteIndex: null,
+    })
+    const save = await screen.findByRole('menuitem', { name: '图片另存为…' })
+    expect(screen.queryByRole('menuitem', { name: '查看图片' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: '复制图片' })).toBeNull()
+    fireEvent.click(save)
+    await waitFor(() => expect(saveBodyImage).toHaveBeenCalledTimes(3))
+    expect(saveBodyImage).toHaveBeenLastCalledWith({ emailId: 'one', documentToken: 'token-1', source })
+  })
+
   it('falls back to blank-body utilities and full mail actions when right-clicking an unloaded inline image, and reports image copy/save error & cancel paths', async () => {
     const client = testClient()
     client.prepareBody.mockResolvedValue({ documentToken: 'token-1' })

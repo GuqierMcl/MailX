@@ -139,6 +139,8 @@ export type BodyContextMenuImage = {
   source: BodyImageSource
   alt: string
   loaded: boolean
+  /** Too large to show: only its original file can be saved. */
+  oversized?: boolean
   gallery?: BodyImageGalleryItem[]
   activeIndex?: number
 }
@@ -174,6 +176,8 @@ export type BodyInputHandler = {
 
 export type HydratableBodyImageSource = Exclude<BodyImageSource, { kind: 'data' }>
 
+export type EmbeddedBodyImageSource = Extract<BodyImageSource, { kind: 'part' | 'partIndex' }>
+
 export type BodyHydrateSlot = {
   slotId: number
   source: HydratableBodyImageSource
@@ -186,6 +190,8 @@ export type BodyFrameHandlers = {
   onContextMenu?: (payload: BodyContextMenuPayload) => void
   onDismissMenu?: () => void
   onImageOpen?: (payload: BodyImageOpenPayload) => void
+  /** Asked for the original of an embedded image that is too large to show. */
+  onImageSave?: (source: EmbeddedBodyImageSource) => void
   onHydrateSlots?: (slots: BodyHydrateSlot[]) => void
   onSubresourceError?: (slot: BodyHydrateSlot) => void
 }
@@ -392,6 +398,7 @@ function parseContextMenuImage(raw: unknown): BodyContextMenuImage | null {
     source: base.source,
     alt: base.alt,
     loaded,
+    ...(!loaded && record.oversized === true ? { oversized: true } : {}),
     ...(gallery.length > 0 ? { gallery, activeIndex: Math.min(Math.max(rawIndex, 0), gallery.length - 1) } : {}),
   }
 }
@@ -472,6 +479,11 @@ function onWindowMessage(event: MessageEvent) {
     const rawIndex = typeof data.activeIndex === 'number' && Number.isSafeInteger(data.activeIndex) ? data.activeIndex : 0
     const activeIndex = Math.min(Math.max(rawIndex, 0), items.length - 1)
     entry.onImageOpen?.({ activeIndex, items })
+    return
+  }
+  if (data.type === 'mailx:body-image-save') {
+    const source = parseHydratableSource(data.source)
+    if (source && source.kind !== 'remote') entry.onImageSave?.(source)
     return
   }
   if (data.type === 'mailx:body-hydrate-slots') {
