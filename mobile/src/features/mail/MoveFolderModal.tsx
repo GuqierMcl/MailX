@@ -2,6 +2,7 @@ import React from "react";
 import {
   ActivityIndicator,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -10,6 +11,7 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useQuery } from "@tanstack/react-query";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 
 import type { Folder } from "@mailx/generated/accounts";
@@ -33,6 +35,7 @@ export function MoveFolderModal({
 }) {
   const { t } = useTranslation();
   const { palette } = useMailxTheme();
+  const insets = useSafeAreaInsets();
 
   const foldersQuery = useQuery({
     queryKey: ["folders", accountId],
@@ -51,16 +54,25 @@ export function MoveFolderModal({
       presentationStyle="pageSheet"
       onRequestClose={onClose}
     >
-      <View style={[styles.container, { backgroundColor: palette.canvas }]}>
+      <View
+        style={[
+          styles.container,
+          {
+            backgroundColor: palette.canvas,
+            paddingTop: Platform.OS === "android" ? insets.top + 12 : 18,
+          },
+        ]}
+      >
         <View style={styles.header}>
           <Text style={[styles.title, { color: palette.text }]}>
             {t("mail:actions.moveToFolder", { defaultValue: "Move to folder" })}
           </Text>
           <GlassButton
             compact
+            variant="nav"
             onPress={onClose}
             accessibilityLabel={t("common:cancel", { defaultValue: "Cancel" })}
-            icon={<Ionicons name="close" size={18} color={palette.text} />}
+            icon={<Ionicons name="close" size={19} color={palette.text} />}
           />
         </View>
 
@@ -77,7 +89,12 @@ export function MoveFolderModal({
             </Text>
           </View>
         ) : (
-          <ScrollView contentContainerStyle={styles.list}>
+          <ScrollView
+            contentContainerStyle={[
+              styles.list,
+              { paddingBottom: Math.max(insets.bottom, 16) + 24 },
+            ]}
+          >
             {destinations.map((folder) => (
               <Pressable
                 key={folder.id}

@@ -12,6 +12,7 @@ interface ComposeEditorBoundaryProps {
   textColor: string;
   placeholderColor: string;
   onFallbackChange: (html: string) => void;
+  forceFallback?: boolean;
   children: React.ReactNode;
 }
 
@@ -32,13 +33,28 @@ export class ComposeEditorBoundary extends React.Component<
   constructor(props: ComposeEditorBoundaryProps) {
     super(props);
     this.state = {
-      hasError: false,
-      plainText: "",
+      hasError: Boolean(props.forceFallback),
+      plainText: props.forceFallback
+        ? htmlToEditablePlainText(props.getFallbackHtml())
+        : "",
     };
   }
 
   static getDerivedStateFromError(): Partial<ComposeEditorBoundaryState> {
     return { hasError: true };
+  }
+
+  componentDidUpdate(prevProps: ComposeEditorBoundaryProps): void {
+    if (
+      !prevProps.forceFallback &&
+      this.props.forceFallback &&
+      !this.state.hasError
+    ) {
+      this.setState({
+        hasError: true,
+        plainText: htmlToEditablePlainText(this.props.getFallbackHtml()),
+      });
+    }
   }
 
   componentDidCatch(error: Error): void {

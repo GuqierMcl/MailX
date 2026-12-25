@@ -14,6 +14,10 @@ import type {
 } from "@mailx/generated/accounts";
 
 import {
+  getAvatarInitial,
+  getTintedAvatarColors,
+} from "@/lib/avatar";
+import {
   formatEmailListTime,
   type DateGroupKey,
 } from "@/lib/date-groups";
@@ -45,12 +49,14 @@ interface MailRowProps {
   showAccountIndicator: boolean;
   showDivider: boolean;
   showOfflineMarker: boolean;
+  isSentFolder?: boolean;
   selectionMode: boolean;
   selected: boolean;
   swipeLeftAction: SupportedMobileSwipeAction | null;
   swipeRightAction: SupportedMobileSwipeAction | null;
   onPress: (email: EmailSummary) => void;
   onLongPress: (email: EmailSummary) => void;
+  onToggleSelect?: (email: EmailSummary) => void;
   onSwipeAction: (
     email: EmailSummary,
     action: SupportedMobileSwipeAction,
@@ -61,30 +67,6 @@ function senderLabel(email: EmailSummary): string {
   return email.from?.name?.trim() || email.from?.address || "(Unknown)";
 }
 
-function avatarInitial(name: string): string {
-  const trimmed = name.trim();
-  if (!trimmed) return "?";
-  return Array.from(trimmed)[0]?.toUpperCase() ?? "?";
-}
-
-function avatarColor(seed: string): string {
-  const colors = [
-    "#2563EB",
-    "#0D9488",
-    "#7C3AED",
-    "#DB2777",
-    "#EA580C",
-    "#0284C7",
-    "#4F46E5",
-    "#16A34A",
-  ];
-  let hash = 0;
-  for (let i = 0; i < seed.length; i += 1) {
-    hash = (hash * 31 + seed.charCodeAt(i)) | 0;
-  }
-  return colors[Math.abs(hash) % colors.length];
-}
-
 export function MailRow({
   email,
   group,
@@ -92,21 +74,43 @@ export function MailRow({
   showAccountIndicator,
   showDivider,
   showOfflineMarker,
+  isSentFolder = false,
   selectionMode,
   selected,
   swipeLeftAction,
   swipeRightAction,
   onPress,
   onLongPress,
+  onToggleSelect,
   onSwipeAction,
 }: MailRowProps) {
   const { t, i18n } = useTranslation();
   const { palette } = useMailxTheme();
   const swipeRef = useRef<SwipeableMethods | null>(null);
 
-  const sender = senderLabel(email);
+  const sentPrimary =
+    isSentFolder && email.to.addresses.length > 0
+      ? email.to.addresses[0]
+      : null;
+  const primaryName = sentPrimary
+    ? sentPrimary.name?.trim() || sentPrimary.address || "(Unknown)"
+    : senderLabel(email);
+  const sender =
+    sentPrimary && email.to.total > 1
+      ? `${primaryName} · ${t("mail:recipientPlusMore", {
+          count: email.to.total - 1,
+          defaultValue: `+${email.to.total - 1}`,
+        })}`
+      : primaryName;
+  const avatarSeed = sentPrimary
+    ? sentPrimary.address || primaryName
+    : email.from?.address || primaryName;
+  const avatarColors = getTintedAvatarColors(avatarSeed, palette.isDark);
   const timeText = formatEmailListTime(email.receivedAt, group, i18n.language);
-  const bgAvatar = account?.color || avatarColor(email.from?.address || sender);
+  const isUnread = !email.isRead;
+  const showReplied = !email.localOnly && Boolean(email.isReplied);
+  const showForwardedOnly =
+    !email.localOnly && !email.isReplied && Boolean(email.isForwarded);
 
   const renderActionPane = (
     action: SupportedMobileSwipeAction,
@@ -211,48 +215,105 @@ export function MailRow({
         />
       ) : null}
 
-      {/* Fixed 12px unread blue dot column (ui-design.md) */}
+      {/* Fixed two-slot leading status column: unread dot + replied/forwarded micro-arrow */}
       <View style={styles.unreadColumn}>
-        {!email.isRead ? (
-          <View
-            style={[styles.unreadDot, { backgroundColor: palette.unreadDot }]}
-          />
-        ) : null}
+        <View style={styles.statusSlotTop}>
+          {isUnread ? (
+            <View
+              style={[styles.unreadDot, { backgroundColor: palette.unreadDot }]}
+            />
+          ) : null}
+        </View>
+        <View style={styles.statusSlotBottom}>
+          {showReplied ? (
+            <Ionicons
+              name="return-up-back"
+              size={11}
+              color={
+                palette.isDark
+                  ? "rgba(167, 139, 250, 0.88)"
+                  : "rgba(124, 58, 237, 0.82)"
+              }
+            />
+          ) : showForwardedOnly ? (
+            <Ionicons
+              name="return-up-forward"
+              size={11}
+              color={
+                palette.isDark
+                  ? "rgba(251, 146, 60, 0.88)"
+                  : "rgba(234, 88, 12, 0.82)"
+              }
+            />
+          ) : null}
+        </View>
       </View>
 
-      {/* Sender avatar or multi-select check */}
-      <View
-        style={[
+      {/* Tappable soft-tinted avatar (direct entry/toggle for multi-select) */}
+      <Pressable
+        onPress={(ev) => {
+          ev.stopPropagation?.();
+          if (Platform.OS === "ios") {
+            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          }
+          (onToggleSelect ?? onLongPress)(email);
+        }}
+        hitSlop={6}
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked: selected }}
+        accessibilityLabel={sender}
+        style={({ pressed }) => [
           styles.avatar,
           {
-            backgroundColor: selected ? palette.primary : bgAvatar,
+            backgroundColor: selected ? palette.primary : avatarColors.bg,
           },
+          pressed ? styles.avatarPressed : undefined,
         ]}
       >
         {selected ? (
           <Ionicons name="checkmark" size={18} color="#FFFFFF" />
         ) : (
-          <Text style={styles.avatarText}>{avatarInitial(sender)}</Text>
+          <Text style={[styles.avatarText, { color: avatarColors.fg }]}>
+            {getAvatarInitial(primaryName)}
+          </Text>
         )}
-      </View>
+      </Pressable>
 
       {/* Main text content */}
       <View style={styles.content}>
         <View style={styles.topLine}>
           <Text
-            style={[styles.sender, { color: palette.text }]}
+            style={[
+              styles.sender,
+              isUnread ? styles.senderUnread : styles.senderRead,
+              { color: palette.text },
+            ]}
             numberOfLines={1}
           >
             {sender}
           </Text>
-          <Text style={[styles.time, { color: palette.textSubtle }]}>
+          <Text
+            style={[
+              styles.time,
+              isUnread ? styles.timeUnread : styles.timeRead,
+              {
+                color: isUnread
+                  ? palette.controlActiveText
+                  : palette.textSubtle,
+              },
+            ]}
+          >
             {timeText}
           </Text>
         </View>
 
         <View style={styles.subjectLine}>
           <Text
-            style={[styles.subject, { color: palette.text }]}
+            style={[
+              styles.subject,
+              isUnread ? styles.subjectUnread : styles.subjectRead,
+              { color: isUnread ? palette.text : palette.textMuted },
+            ]}
             numberOfLines={1}
           >
             {email.subject?.trim() ||
@@ -280,7 +341,10 @@ export function MailRow({
         </View>
 
         <Text
-          style={[styles.preview, { color: palette.textMuted }]}
+          style={[
+            styles.preview,
+            { color: isUnread ? palette.textMuted : palette.textSubtle },
+          ]}
           numberOfLines={2}
         >
           {email.preview?.trim() ||
@@ -367,6 +431,17 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     marginRight: 4,
   },
+  statusSlotTop: {
+    height: 10,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  statusSlotBottom: {
+    height: 12,
+    marginTop: 4,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   unreadDot: {
     width: 8,
     height: 8,
@@ -380,8 +455,11 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     marginRight: 12,
   },
+  avatarPressed: {
+    opacity: 0.78,
+    transform: [{ scale: 0.94 }],
+  },
   avatarText: {
-    color: "#FFFFFF",
     fontSize: 15,
     fontWeight: "600",
   },
@@ -399,11 +477,22 @@ const styles = StyleSheet.create({
   sender: {
     flex: 1,
     fontSize: 15,
-    fontWeight: "600",
+  },
+  senderUnread: {
+    fontWeight: "700",
+  },
+  senderRead: {
+    fontWeight: "500",
   },
   time: {
     fontSize: 12,
     flexShrink: 0,
+  },
+  timeUnread: {
+    fontWeight: "600",
+  },
+  timeRead: {
+    fontWeight: "400",
   },
   subjectLine: {
     flexDirection: "row",
@@ -413,7 +502,12 @@ const styles = StyleSheet.create({
   subject: {
     flex: 1,
     fontSize: 14,
-    fontWeight: "500",
+  },
+  subjectUnread: {
+    fontWeight: "600",
+  },
+  subjectRead: {
+    fontWeight: "400",
   },
   badges: {
     flexDirection: "row",

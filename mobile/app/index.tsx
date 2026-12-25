@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ActivityIndicator,
   Alert,
+  BackHandler,
   Platform,
   Pressable,
   RefreshControl,
@@ -15,11 +16,14 @@ import { Ionicons } from "@expo/vector-icons";
 import { FlashList } from "@shopify/flash-list";
 import {
   useInfiniteQuery,
+  useQueries,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import * as Haptics from "expo-haptics";
 import { useRouter } from "expo-router";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
+import { runOnJS } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 
@@ -34,10 +38,13 @@ import type {
 
 import {
   GlassButton,
+  GlassDockAction,
+  GlassDockCapsule,
   GlassPillGroup,
   GlassSurface,
 } from "@/components/glass/GlassPrimitives";
 import { FolderDrawer } from "@/features/mail/FolderDrawer";
+import { MailListSkeleton } from "@/features/mail/MailListSkeleton";
 import {
   MailRow,
   normalizeMobileSwipeAction,
@@ -51,6 +58,7 @@ import {
   type DateGroupKey,
   type MailListRowItem,
 } from "@/lib/date-groups";
+import { countsUnread } from "@/lib/folder-tree";
 import { formatMobileError } from "@/lib/errors";
 import {
   generateUuidV4,
@@ -88,7 +96,7 @@ export default function InboxScreen() {
   const queryClient = useQueryClient();
   const {
     ready,
-    initializing,
+    bootstrapped,
     initError,
     retryInit,
     accounts,
@@ -127,12 +135,53 @@ export default function InboxScreen() {
     setSelectedIds(new Set());
   }, [scope, debouncedSearch, unreadOnly]);
 
+  const handleCloseSearch = useCallback(() => {
+    setSearchText("");
+    setDebouncedSearch("");
+    setSearchOpen(false);
+  }, []);
+
+  // Reset in-place search & unread toggle when switching mailbox scope
+  useEffect(() => {
+    setSearchText("");
+    setDebouncedSearch("");
+    setSearchOpen(false);
+    setUnreadOnly(false);
+  }, [scope]);
+
+  // Android hardware / gesture back closes selection or in-place search cleanly
+  useEffect(() => {
+    if (Platform.OS !== "android") return;
+    if (!selectionMode && !searchOpen) return;
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (selectionMode) {
+        setSelectedIds(new Set());
+        return true;
+      }
+      if (searchOpen) {
+        handleCloseSearch();
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, [selectionMode, searchOpen, handleCloseSearch]);
+
   const accountsById = useMemo(() => {
     const map = new Map(accounts.map((acc) => [acc.id, acc]));
     return map;
   }, [accounts]);
 
+  const folderQueries = useQueries({
+    queries: accounts.map((account) => ({
+      queryKey: ["folders", account.id],
+      queryFn: () => mobileClient.foldersList(account.id),
+      enabled: ready,
+    })),
+  });
+
   const baseQuery = useMemo<Omit<EmailListQuery, "cursor">>(() => {
+    const hasSearch = Boolean(debouncedSearch);
     const q: Omit<EmailListQuery, "cursor"> = {
       accountIds: null,
       folderId: null,
@@ -153,15 +202,48 @@ export default function InboxScreen() {
 
     if (scope.kind === "unifiedInbox") {
       q.folderRole = "inbox";
+      if (hasSearch) {
+        q.archive = "include";
+        q.snooze = "include";
+      }
+    } else if (scope.kind === "unified") {
+      q.folderRole = scope.role;
+      if (hasSearch) {
+        q.archive = "include";
+        q.snooze = "include";
+      }
+    } else if (scope.kind === "unread") {
+      q.accountIds = scope.accountId ? [scope.accountId] : null;
+      q.unread = true;
+      q.excludeFolderRoles = ["junk", "trash", "drafts", "sent"];
+      q.archive = "exclude";
+      q.snooze = "exclude";
+      q.blocked = "exclude";
     } else if (scope.kind === "starred") {
+      q.accountIds = scope.accountId ? [scope.accountId] : null;
       q.starred = true;
       q.excludeFolderRoles = ["trash", "junk"];
+      q.archive = "include";
+      q.snooze = "include";
+    } else if (scope.kind === "snoozed") {
+      q.folderRole = "inbox";
+      q.accountIds = scope.accountId ? [scope.accountId] : null;
+      q.snooze = "only";
+      q.archive = null;
     } else if (scope.kind === "archived") {
       q.archive = "only";
-      if (scope.accountId) q.accountIds = [scope.accountId];
+      q.accountIds = scope.accountId ? [scope.accountId] : null;
+    } else if (scope.kind === "tag") {
+      q.tagId = scope.tagId;
+      q.archive = "include";
+      q.snooze = "include";
+      q.excludeFolderRoles = ["trash", "junk"];
     } else if (scope.kind === "folder") {
       q.accountIds = [scope.accountId];
       q.folderId = scope.folderId;
+      if (hasSearch) {
+        q.archive = "include";
+      }
     }
 
     return q;
@@ -207,6 +289,12 @@ export default function InboxScreen() {
     () => activeOutboxQuery.data ?? [],
     [activeOutboxQuery.data],
   );
+  const visibleOutboxItems = useMemo(() => {
+    if (scope.kind === "outbox" && scope.accountId) {
+      return activeOutboxItems.filter((item) => item.accountId === scope.accountId);
+    }
+    return activeOutboxItems;
+  }, [activeOutboxItems, scope]);
   const attentionOutboxItems = useMemo(
     () =>
       activeOutboxItems.filter(
@@ -269,22 +357,59 @@ export default function InboxScreen() {
 
   const headerTitle = useMemo(() => {
     if (scope.kind === "unifiedInbox") {
-      return t("mail:unifiedInbox", { defaultValue: "All Inboxes" });
+      return t("mail:nav.inbox", { defaultValue: "Inbox" });
+    }
+    if (scope.kind === "unified") {
+      if (scope.role === "inbox") {
+        return t("mail:nav.inbox", { defaultValue: "Inbox" });
+      }
+      if (scope.role === "sent") {
+        return t("mail:nav.sent", { defaultValue: "Sent" });
+      }
+      if (scope.role === "junk") {
+        return t("mail:nav.junk", { defaultValue: "Junk" });
+      }
+      return t("mail:nav.trash", { defaultValue: "Trash" });
+    }
+    if (scope.kind === "unread") {
+      return t("mail:nav.unread", { defaultValue: "Unread" });
     }
     if (scope.kind === "starred") {
-      return t("mail:starred", { defaultValue: "Starred" });
+      return t("mail:nav.starred", { defaultValue: "Starred" });
+    }
+    if (scope.kind === "snoozed") {
+      return t("mail:nav.snoozed", { defaultValue: "Snoozed" });
     }
     if (scope.kind === "archived") {
-      return t("mail:archived", { defaultValue: "Archived" });
+      return t("mail:nav.archived", { defaultValue: "Archive" });
     }
     if (scope.kind === "drafts") {
-      return t("mail:localDrafts", { defaultValue: "Drafts" });
+      return t("mail:nav.drafts", { defaultValue: "Drafts" });
     }
     if (scope.kind === "outbox") {
       return t("mail:outbox", { defaultValue: "Outbox" });
     }
+    if (scope.kind === "tag") {
+      return scope.tagName;
+    }
     return scope.folderName;
   }, [scope, t]);
+
+  const scopeAccountId = useMemo(() => {
+    switch (scope.kind) {
+      case "folder":
+        return scope.accountId;
+      case "unread":
+      case "starred":
+      case "snoozed":
+      case "archived":
+      case "drafts":
+      case "outbox":
+        return scope.accountId ?? null;
+      default:
+        return null;
+    }
+  }, [scope]);
 
   const refreshAll = useCallback(async () => {
     setRefreshing(true);
@@ -297,24 +422,25 @@ export default function InboxScreen() {
         await queryClient.invalidateQueries({ queryKey: ["outbox"] });
         return;
       }
-      const targetIds =
-        scope.kind === "folder"
-          ? [scope.accountId]
-          : accounts.map((a) => a.id);
+      const targetIds = scopeAccountId
+        ? [scopeAccountId]
+        : accounts.map((a) => a.id);
       await Promise.allSettled(
         targetIds.map((id) => mobileClient.accountsRefreshSync(id)),
       );
       await queryClient.invalidateQueries({ queryKey: ["emails"] });
       await queryClient.invalidateQueries({ queryKey: ["folders"] });
+      await queryClient.invalidateQueries({ queryKey: ["tags"] });
       await queryClient.invalidateQueries({ queryKey: ["outbox"] });
     } finally {
       setRefreshing(false);
     }
-  }, [accounts, scope, queryClient]);
+  }, [accounts, queryClient, scope.kind, scopeAccountId]);
 
   const invalidateMail = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ["emails"] });
     void queryClient.invalidateQueries({ queryKey: ["folders"] });
+    void queryClient.invalidateQueries({ queryKey: ["tags"] });
     void queryClient.invalidateQueries({ queryKey: ["drafts"] });
     void queryClient.invalidateQueries({ queryKey: ["outbox"] });
   }, [queryClient]);
@@ -323,14 +449,8 @@ export default function InboxScreen() {
     if (Platform.OS === "ios") {
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     }
-    const rawPreferredId =
-      scope.kind === "folder"
-        ? scope.accountId
-        : scope.kind === "drafts"
-          ? scope.accountId
-          : undefined;
-    const preferredAccount = rawPreferredId
-      ? accountsById.get(rawPreferredId)
+    const preferredAccount = scopeAccountId
+      ? accountsById.get(scopeAccountId)
       : undefined;
     const preferredAccountId =
       preferredAccount && canAccountSend(preferredAccount)
@@ -341,7 +461,7 @@ export default function InboxScreen() {
         ? { pathname: "/compose", params: { accountId: preferredAccountId } }
         : "/compose",
     );
-  }, [accountsById, router, scope]);
+  }, [accountsById, router, scopeAccountId]);
 
   const handleDeleteDraft = useCallback(
     (draft: DraftSummary) => {
@@ -767,30 +887,58 @@ export default function InboxScreen() {
   };
 
   const handleMarkScopeRead = async () => {
-    let markScope: MarkReadScope | null = null;
-    if (scope.kind === "unifiedInbox") {
-      markScope = { kind: "unifiedRole", role: "inbox" } as unknown as MarkReadScope;
-    } else if (scope.kind === "folder") {
-      markScope = { kind: "folder", folderId: scope.folderId } as unknown as MarkReadScope;
-    } else if (scope.kind === "archived") {
-      markScope = {
-        kind: "archived",
-        accountId: scope.accountId ?? null,
-      } as unknown as MarkReadScope;
-    }
-    if (!markScope) return;
-
     try {
-      const outcome = await mobileClient.mailMarkScopeRead(markScope);
+      let changedCount = 0;
+      if (scope.kind === "unread") {
+        const targetIds = scope.accountId
+          ? [scope.accountId]
+          : accounts.map((a) => a.id);
+        const results = await Promise.all(
+          targetIds.map((accountId) =>
+            mobileClient.mailMarkScopeRead({
+              kind: "account",
+              accountId,
+            }),
+          ),
+        );
+        changedCount = results.reduce((sum, res) => sum + res.changedCount, 0);
+      } else {
+        let markScope: MarkReadScope | null = null;
+        if (scope.kind === "unifiedInbox") {
+          markScope = { kind: "unifiedRole", role: "inbox" };
+        } else if (
+          scope.kind === "unified" &&
+          scope.role !== "sent"
+        ) {
+          markScope = { kind: "unifiedRole", role: scope.role };
+        } else if (
+          scope.kind === "folder" &&
+          scope.folderRole !== "sent" &&
+          scope.folderRole !== "drafts"
+        ) {
+          markScope = { kind: "folder", folderId: scope.folderId };
+        } else if (scope.kind === "archived") {
+          markScope = {
+            kind: "archived",
+            accountId: scope.accountId ?? null,
+          };
+        } else if (scope.kind === "tag") {
+          markScope = { kind: "tag", tagId: scope.tagId };
+        }
+        if (!markScope) return;
+        const outcome = await mobileClient.mailMarkScopeRead(markScope);
+        changedCount = outcome.changedCount;
+      }
+
       if (Platform.OS === "ios") {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       }
       invalidateMail();
-      if (outcome.changedCount > 0) {
+      if (changedCount > 0) {
         showToast(
           t("mail:markedAllRead", {
-            count: outcome.changedCount,
-            defaultValue: `Marked ${outcome.changedCount} read`,
+            count: changedCount,
+            defaultValue: `Marked ${changedCount} read`,
           }),
         );
       }
@@ -819,11 +967,114 @@ export default function InboxScreen() {
     },
   ).current;
 
-  if (initializing) {
+  const scopeAccount = useMemo(
+    () => (scopeAccountId ? accountsById.get(scopeAccountId) ?? null : null),
+    [accountsById, scopeAccountId],
+  );
+
+  const { pillUnreadCount, actionableUnreadCount } = useMemo(() => {
+    const allFolders = folderQueries.flatMap((q) => q.data ?? []);
+    if (
+      scope.kind === "unifiedInbox" ||
+      (scope.kind === "unified" && scope.role === "inbox")
+    ) {
+      let sum = 0;
+      let known = false;
+      for (const f of allFolders) {
+        if (countsUnread(f) && !f.hidden && f.countsKnown && f.role === "inbox") {
+          known = true;
+          sum += f.unreadCount;
+        }
+      }
+      return {
+        pillUnreadCount: known ? sum : null,
+        actionableUnreadCount: known ? sum : null,
+      };
+    }
+    if (
+      scope.kind === "unified" &&
+      (scope.role === "junk" || scope.role === "trash")
+    ) {
+      let sum = 0;
+      let known = false;
+      for (const f of allFolders) {
+        if (f.selectable && !f.hidden && f.countsKnown && f.role === scope.role) {
+          known = true;
+          sum += f.unreadCount;
+        }
+      }
+      return {
+        pillUnreadCount: null,
+        actionableUnreadCount: known ? sum : null,
+      };
+    }
+    if (scope.kind === "unread") {
+      let sum = 0;
+      let known = false;
+      for (const f of allFolders) {
+        if (scope.accountId && f.accountId !== scope.accountId) continue;
+        if (countsUnread(f) && !f.hidden && f.countsKnown) {
+          known = true;
+          sum += f.unreadCount;
+        }
+      }
+      return {
+        pillUnreadCount: null,
+        actionableUnreadCount: known ? sum : null,
+      };
+    }
+    if (scope.kind === "archived") {
+      let sum = 0;
+      let hasAny = false;
+      for (const f of allFolders) {
+        if (scope.accountId && f.accountId !== scope.accountId) continue;
+        hasAny = true;
+        sum += f.archivedUnreadCount;
+      }
+      return {
+        pillUnreadCount: hasAny ? sum : null,
+        actionableUnreadCount: hasAny ? sum : null,
+      };
+    }
+    if (scope.kind === "folder") {
+      const folder = allFolders.find((f) => f.id === scope.folderId);
+      if (!folder || !folder.countsKnown) {
+        return { pillUnreadCount: null, actionableUnreadCount: null };
+      }
+      return {
+        pillUnreadCount: countsUnread(folder) ? folder.unreadCount : null,
+        actionableUnreadCount:
+          folder.role === "sent" || folder.role === "drafts"
+            ? 0
+            : folder.unreadCount,
+      };
+    }
+    return { pillUnreadCount: null, actionableUnreadCount: null };
+  }, [folderQueries, scope]);
+
+  const openDrawerFromEdge = useCallback(() => {
+    if (Platform.OS === "ios") {
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    }
+    setDrawerOpen(true);
+  }, []);
+
+  const leftEdgeSwipeGesture = useMemo(
+    () =>
+      Gesture.Pan()
+        .activeOffsetX([14, 999])
+        .failOffsetY([-20, 20])
+        .onEnd((event) => {
+          if (event.translationX > 36 || event.velocityX > 350) {
+            runOnJS(openDrawerFromEdge)();
+          }
+        }),
+    [openDrawerFromEdge],
+  );
+
+  if (!bootstrapped && !initError) {
     return (
-      <View style={[styles.centered, { backgroundColor: palette.surface }]}>
-        <ActivityIndicator size="large" color={palette.primary} />
-      </View>
+      <View style={[styles.container, { backgroundColor: palette.surface }]} />
     );
   }
 
@@ -848,18 +1099,33 @@ export default function InboxScreen() {
           {initError}
         </Text>
         <GlassButton
-          active
+          variant="primary"
           onPress={retryInit}
           label={t("common:retry", { defaultValue: "Retry" })}
           accessibilityLabel={t("common:retry", { defaultValue: "Retry" })}
-          icon={<Ionicons name="refresh" size={16} color={palette.primary} />}
         />
       </View>
     );
   }
 
+  const isSentFolder =
+    (scope.kind === "folder" && scope.folderRole === "sent") ||
+    (scope.kind === "unified" && scope.role === "sent");
+
+  const supportsMarkAllRead =
+    scope.kind !== "starred" &&
+    scope.kind !== "snoozed" &&
+    !isSentFolder &&
+    !(scope.kind === "folder" && scope.folderRole === "drafts");
+
+  const showMarkAllRead =
+    supportsMarkAllRead &&
+    (actionableUnreadCount !== null
+      ? actionableUnreadCount > 0
+      : emails.some((e) => !e.isRead));
+
   const showAccountIndicator =
-    accounts.length > 1 && scope.kind !== "folder";
+    accounts.length > 1 && !scopeAccount;
 
   return (
     <View style={[styles.container, { backgroundColor: palette.surface }]}>
@@ -875,147 +1141,210 @@ export default function InboxScreen() {
       >
         {selectionMode ? (
           <View style={styles.headerRow}>
-            <GlassButton
-              compact
-              onPress={() => setSelectedIds(new Set())}
-              label={t("common:done", { defaultValue: "Done" })}
-              accessibilityLabel={t("common:done", { defaultValue: "Done" })}
-            />
-            <Text style={[styles.headerTitle, { color: palette.text }]}>
+            <View style={styles.headerSideLeft}>
+              <GlassButton
+                compact
+                variant="nav"
+                onPress={() => setSelectedIds(new Set())}
+                accessibilityLabel={t("common:done", { defaultValue: "Done" })}
+                icon={<Ionicons name="close" size={20} color={palette.text} />}
+              />
+            </View>
+            <Text
+              style={[styles.headerTitle, { color: palette.text }]}
+              numberOfLines={1}
+            >
               {t("mail:selectedCount", {
                 count: selectedIds.size,
                 defaultValue: `${selectedIds.size} selected`,
               })}
             </Text>
+            <View style={styles.headerSideRight}>
+              <GlassButton
+                compact
+                onPress={() =>
+                  setSelectedIds(new Set(emails.slice(0, 500).map((e) => e.id)))
+                }
+                label={t("mail:selectAll", { defaultValue: "All" })}
+                accessibilityLabel={t("mail:selectAll", { defaultValue: "All" })}
+              />
+            </View>
+          </View>
+        ) : searchOpen && !isOutboxScope ? (
+          <View style={styles.searchHeaderRow}>
+            <GlassSurface
+              floating={false}
+              borderRadius={14}
+              style={styles.inPlaceSearchBar}
+            >
+              <Ionicons name="search" size={16} color={palette.textSubtle} />
+              <TextInput
+                value={searchText}
+                onChangeText={setSearchText}
+                placeholder={t("mail:searchPlaceholder", {
+                  defaultValue: "Search local mail…",
+                })}
+                placeholderTextColor={palette.textSubtle}
+                style={[styles.searchInput, { color: palette.text }]}
+                autoFocus
+                returnKeyType="search"
+              />
+              {searchText.length > 0 ? (
+                <Pressable
+                  onPress={() => {
+                    setSearchText("");
+                    setDebouncedSearch("");
+                  }}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel={t("common:clear", {
+                    defaultValue: "Clear",
+                  })}
+                >
+                  <Ionicons
+                    name="close-circle"
+                    size={17}
+                    color={palette.textSubtle}
+                  />
+                </Pressable>
+              ) : null}
+            </GlassSurface>
             <GlassButton
               compact
-              onPress={() =>
-                setSelectedIds(new Set(emails.slice(0, 500).map((e) => e.id)))
-              }
-              label={t("mail:selectAll", { defaultValue: "All" })}
-              accessibilityLabel={t("mail:selectAll", { defaultValue: "All" })}
+              variant="ghost"
+              onPress={handleCloseSearch}
+              label={t("common:cancel", { defaultValue: "Cancel" })}
+              accessibilityLabel={t("common:cancel", {
+                defaultValue: "Cancel",
+              })}
             />
           </View>
         ) : (
           <View style={styles.headerRow}>
-            <GlassButton
-              compact
-              onPress={() => setDrawerOpen(true)}
-              accessibilityLabel={t("mail:openFolders", {
-                defaultValue: "Open folders",
-              })}
-              icon={<Ionicons name="menu" size={20} color={palette.text} />}
-            />
+            <View style={styles.headerSideLeft}>
+              <GlassButton
+                compact
+                variant="nav"
+                onPress={() => setDrawerOpen(true)}
+                accessibilityLabel={t("mail:openFolders", {
+                  defaultValue: "Open folders",
+                })}
+                icon={<Ionicons name="menu" size={20} color={palette.text} />}
+              />
+            </View>
 
-            <View style={styles.titleCenter}>
-              <Text
-                style={[styles.headerTitle, { color: palette.text }]}
-                numberOfLines={1}
-              >
-                {headerTitle}
-              </Text>
-              {isAnySyncing ? (
-                <ActivityIndicator size="small" color={palette.primary} />
+            <View style={styles.titleBlock}>
+              <View style={styles.titleCenter}>
+                <View style={styles.syncIndicatorSlot} />
+                <Text
+                  style={[styles.headerTitle, { color: palette.text }]}
+                  numberOfLines={1}
+                >
+                  {headerTitle}
+                </Text>
+                <View style={styles.syncIndicatorSlot}>
+                  {isAnySyncing ? (
+                    <ActivityIndicator
+                      size="small"
+                      color={palette.primary}
+                      style={styles.syncSpinnerScale}
+                    />
+                  ) : null}
+                </View>
+              </View>
+              {scopeAccount ? (
+                <View style={styles.accountSubtitleRow}>
+                  {scopeAccount.color ? (
+                    <View
+                      style={[
+                        styles.accountSubtitleBar,
+                        { backgroundColor: scopeAccount.color },
+                      ]}
+                    />
+                  ) : null}
+                  <Text
+                    style={[
+                      styles.accountSubtitleText,
+                      { color: palette.textSubtle },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {scopeAccount.emailAddress}
+                  </Text>
+                </View>
               ) : null}
             </View>
 
-            <GlassPillGroup spacing={6}>
+            <View style={styles.headerSideRight}>
               {!isOutboxScope ? (
                 <GlassButton
                   compact
-                  active={searchOpen || Boolean(debouncedSearch)}
-                  onPress={() => {
-                    if (searchOpen) {
-                      setSearchText("");
-                      setDebouncedSearch("");
-                      setSearchOpen(false);
-                    } else {
-                      setSearchOpen(true);
-                    }
-                  }}
+                  variant="nav"
+                  active={Boolean(debouncedSearch)}
+                  onPress={() => setSearchOpen(true)}
                   accessibilityLabel={t("common:search", {
                     defaultValue: "Search",
                   })}
                   icon={
                     <Ionicons
-                      name={searchOpen ? "close" : "search"}
-                      size={18}
+                      name="search"
+                      size={19}
                       color={
-                        searchOpen || debouncedSearch
-                          ? palette.primary
+                        debouncedSearch
+                          ? palette.controlActiveText
                           : palette.text
                       }
                     />
                   }
                 />
               ) : null}
-              <GlassButton
-                compact
-                onPress={() => router.push("/settings")}
-                accessibilityLabel={t("settings:title", {
-                  defaultValue: "Settings",
-                })}
-                icon={
-                  <Ionicons
-                    name="settings-outline"
-                    size={18}
-                    color={palette.text}
-                  />
-                }
-              />
-            </GlassPillGroup>
+            </View>
           </View>
         )}
-
-        {/* Search input bar */}
-        {searchOpen && !selectionMode && !isOutboxScope ? (
-          <GlassSurface borderRadius={16} style={styles.searchBar}>
-            <Ionicons name="search" size={16} color={palette.textSubtle} />
-            <TextInput
-              value={searchText}
-              onChangeText={setSearchText}
-              placeholder={t("mail:searchPlaceholder", {
-                defaultValue: "Search local mail…",
-              })}
-              placeholderTextColor={palette.textSubtle}
-              style={[styles.searchInput, { color: palette.text }]}
-              autoFocus
-              returnKeyType="search"
-              clearButtonMode="while-editing"
-            />
-          </GlassSurface>
-        ) : null}
 
         {/* Filter pills */}
         {accounts.length > 0 &&
         !selectionMode &&
         !isDraftsScope &&
-        !isOutboxScope ? (
+        !isOutboxScope &&
+        (scope.kind !== "unread" || showMarkAllRead) ? (
           <View style={styles.filterRow}>
-            <GlassPillGroup spacing={8}>
-              <GlassButton
-                compact
-                active={!unreadOnly}
-                onPress={() => setUnreadOnly(false)}
-                label={t("mail:filters.all", { defaultValue: "All" })}
-                accessibilityLabel={t("mail:filters.all", {
-                  defaultValue: "All",
-                })}
-              />
-              <GlassButton
-                compact
-                active={unreadOnly}
-                onPress={() => setUnreadOnly(true)}
-                label={t("mail:filters.unread", { defaultValue: "Unread" })}
-                accessibilityLabel={t("mail:filters.unread", {
-                  defaultValue: "Unread",
-                })}
-              />
-            </GlassPillGroup>
+            {scope.kind !== "unread" ? (
+              <GlassPillGroup spacing={8}>
+                <GlassButton
+                  compact
+                  active={!unreadOnly}
+                  onPress={() => setUnreadOnly(false)}
+                  label={t("mail:filters.all", { defaultValue: "All" })}
+                  accessibilityLabel={t("mail:filters.all", {
+                    defaultValue: "All",
+                  })}
+                />
+                <GlassButton
+                  compact
+                  active={unreadOnly}
+                  onPress={() => setUnreadOnly(true)}
+                  label={
+                    pillUnreadCount !== null && pillUnreadCount > 0
+                      ? t("mail:filters.unreadWithCount", {
+                          count: pillUnreadCount,
+                          defaultValue: `Unread · ${pillUnreadCount}`,
+                        })
+                      : t("mail:filters.unread", { defaultValue: "Unread" })
+                  }
+                  accessibilityLabel={t("mail:filters.unread", {
+                    defaultValue: "Unread",
+                  })}
+                />
+              </GlassPillGroup>
+            ) : (
+              <View />
+            )}
 
-            {scope.kind !== "starred" ? (
+            {showMarkAllRead ? (
               <GlassButton
                 compact
+                variant="nav"
                 onPress={() => void handleMarkScopeRead()}
                 accessibilityLabel={t("mail:actions.markAllRead", {
                   defaultValue: "Mark all read",
@@ -1023,7 +1352,7 @@ export default function InboxScreen() {
                 icon={
                   <Ionicons
                     name="checkmark-done-outline"
-                    size={17}
+                    size={18}
                     color={palette.textMuted}
                   />
                 }
@@ -1060,43 +1389,32 @@ export default function InboxScreen() {
               defaultValue: `${attentionOutboxItems.length} message(s) need attention`,
             })}
           </Text>
-          <View style={styles.outboxAlertActions}>
+          <GlassPillGroup spacing={6}>
             {attentionOutboxItems.some(
               (item) =>
                 (item.state === "failed" && item.draftId) ||
                 (item.state === "accepted" && item.copyStatus === "failed"),
             ) ? (
-              <Pressable
+              <GlassButton
+                compact
+                destructive
                 disabled={busyActionId !== null}
                 onPress={() => void handleRetryAllFailedOutbox()}
-                style={[
-                  styles.bannerActionBtn,
-                  { backgroundColor: palette.surface },
-                  busyActionId !== null ? { opacity: 0.5 } : undefined,
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.bannerActionText,
-                    { color: palette.destructive },
-                  ]}
-                >
-                  {t("common:retry", { defaultValue: "Retry" })}
-                </Text>
-              </Pressable>
+                label={t("common:retry", { defaultValue: "Retry" })}
+                accessibilityLabel={t("common:retry", { defaultValue: "Retry" })}
+              />
             ) : null}
-            <Pressable
+            <GlassButton
+              compact
+              variant="primary"
+              destructive
               onPress={() => setScope({ kind: "outbox" })}
-              style={[
-                styles.bannerActionBtn,
-                { backgroundColor: palette.destructive },
-              ]}
-            >
-              <Text style={[styles.bannerActionText, { color: "#ffffff" }]}>
-                {t("mail:outboxView.view", { defaultValue: "View" })}
-              </Text>
-            </Pressable>
-          </View>
+              label={t("mail:outboxView.view", { defaultValue: "View" })}
+              accessibilityLabel={t("mail:outboxView.view", {
+                defaultValue: "View",
+              })}
+            />
+          </GlassPillGroup>
         </View>
       ) : null}
 
@@ -1127,7 +1445,9 @@ export default function InboxScreen() {
               defaultValue: `${draftsQuery.data!.length} unsent local draft(s)`,
             })}
           </Text>
-          <Pressable
+          <GlassButton
+            compact
+            active
             onPress={() =>
               setScope({
                 kind: "drafts",
@@ -1135,19 +1455,13 @@ export default function InboxScreen() {
                   scope.kind === "folder" ? scope.accountId : undefined,
               })
             }
-            style={[
-              styles.bannerActionBtn,
-              { backgroundColor: palette.selectionBg },
-            ]}
-          >
-            <Text
-              style={[styles.bannerActionText, { color: palette.primary }]}
-            >
-              {t("mail:draftsView.openLocalDrafts", {
-                defaultValue: "View Drafts",
-              })}
-            </Text>
-          </Pressable>
+            label={t("mail:draftsView.openLocalDrafts", {
+              defaultValue: "View Drafts",
+            })}
+            accessibilityLabel={t("mail:draftsView.openLocalDrafts", {
+              defaultValue: "View Drafts",
+            })}
+          />
         </View>
       ) : null}
 
@@ -1169,20 +1483,17 @@ export default function InboxScreen() {
             })}
           </Text>
           <GlassButton
-            active
+            variant="primary"
             onPress={() => router.push("/accounts/add")}
             label={t("accounts:addAccount", { defaultValue: "Add account" })}
             accessibilityLabel={t("accounts:addAccount", {
               defaultValue: "Add account",
             })}
-            icon={<Ionicons name="add" size={18} color={palette.primary} />}
           />
         </View>
       ) : isDraftsScope ? (
         draftsQuery.isLoading ? (
-          <View style={styles.centered}>
-            <ActivityIndicator color={palette.primary} />
-          </View>
+          <MailListSkeleton />
         ) : filteredDrafts.length === 0 ? (
           <View style={[styles.centered, styles.errorPad]}>
             <Ionicons
@@ -1232,9 +1543,9 @@ export default function InboxScreen() {
                     styles.cardRow,
                     {
                       backgroundColor: pressed
-                        ? palette.surfaceMuted
-                        : palette.canvas,
-                      borderColor: palette.listDivider,
+                        ? palette.controlBg
+                        : palette.surfaceMuted,
+                      borderColor: palette.controlBorder,
                     },
                   ]}
                 >
@@ -1243,13 +1554,13 @@ export default function InboxScreen() {
                       <View
                         style={[
                           styles.draftBadge,
-                          { backgroundColor: palette.selectionBg },
+                          { backgroundColor: palette.controlActiveBg },
                         ]}
                       >
                         <Text
                           style={[
                             styles.draftBadgeText,
-                            { color: palette.primary },
+                            { color: palette.controlActiveText },
                           ]}
                         >
                           {t("mail:draftsView.badge", {
@@ -1264,20 +1575,22 @@ export default function InboxScreen() {
                         {recipientsLabel}
                       </Text>
                     </View>
-                    <Pressable
+                    <GlassButton
+                      compact
+                      variant="nav"
                       disabled={busyActionId !== null}
                       onPress={() => handleDeleteDraft(draft)}
-                      hitSlop={8}
                       accessibilityLabel={t("mail:actions.delete", {
                         defaultValue: "Delete",
                       })}
-                    >
-                      <Ionicons
-                        name="trash-outline"
-                        size={17}
-                        color={palette.textSubtle}
-                      />
-                    </Pressable>
+                      icon={
+                        <Ionicons
+                          name="trash-outline"
+                          size={17}
+                          color={palette.textSubtle}
+                        />
+                      }
+                    />
                   </View>
                   <Text
                     style={[styles.cardSubject, { color: palette.text }]}
@@ -1318,7 +1631,7 @@ export default function InboxScreen() {
           <View style={styles.centered}>
             <ActivityIndicator color={palette.primary} />
           </View>
-        ) : activeOutboxItems.length === 0 ? (
+        ) : visibleOutboxItems.length === 0 ? (
           <View style={[styles.centered, styles.errorPad]}>
             <Ionicons
               name="paper-plane-outline"
@@ -1346,7 +1659,7 @@ export default function InboxScreen() {
               />
             }
           >
-            {activeOutboxItems.map((item) => {
+            {visibleOutboxItems.map((item) => {
               const isCopyFailed =
                 item.state === "accepted" && item.copyStatus === "failed";
               const isCopyPending =
@@ -1392,10 +1705,10 @@ export default function InboxScreen() {
                   style={[
                     styles.cardRow,
                     {
-                      backgroundColor: palette.canvas,
+                      backgroundColor: palette.surfaceMuted,
                       borderColor: isAttention
                         ? palette.destructive
-                        : palette.listDivider,
+                        : palette.controlBorder,
                     },
                   ]}
                 >
@@ -1405,8 +1718,8 @@ export default function InboxScreen() {
                         styles.draftBadge,
                         {
                           backgroundColor: isAttention
-                            ? palette.destructiveBg
-                            : palette.selectionBg,
+                            ? palette.controlDestructiveBg
+                            : palette.controlActiveBg,
                         },
                       ]}
                     >
@@ -1416,7 +1729,7 @@ export default function InboxScreen() {
                           {
                             color: isAttention
                               ? palette.destructive
-                              : palette.primary,
+                              : palette.controlActiveText,
                           },
                         ]}
                       >
@@ -1474,98 +1787,70 @@ export default function InboxScreen() {
                     </Text>
                   ) : null}
 
-                  <View style={styles.outboxCardActions}>
+                  <GlassPillGroup spacing={8} style={styles.outboxCardActions}>
                     {item.state === "queued" ? (
                       <>
-                        <Pressable
+                        <GlassButton
+                          compact
+                          active
                           disabled={busyActionId !== null}
                           onPress={() => void handleRetryFailedOutboxItem(item)}
-                          style={[
-                            styles.outboxBtn,
-                            { backgroundColor: palette.selectionBg },
-                            busyActionId !== null ? { opacity: 0.5 } : undefined,
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.outboxBtnText,
-                              { color: palette.primary },
-                            ]}
-                          >
-                            {t("mail:outboxView.sendNow", {
-                              defaultValue: "Send now",
-                            })}
-                          </Text>
-                        </Pressable>
-                        <Pressable
+                          label={t("mail:outboxView.sendNow", {
+                            defaultValue: "Send now",
+                          })}
+                          accessibilityLabel={t("mail:outboxView.sendNow", {
+                            defaultValue: "Send now",
+                          })}
+                        />
+                        <GlassButton
+                          compact
                           disabled={busyActionId !== null}
                           onPress={() => void handleCancelAndEditOutbox(item)}
-                          style={[
-                            styles.outboxBtn,
-                            { backgroundColor: palette.surfaceMuted },
-                            busyActionId !== null ? { opacity: 0.5 } : undefined,
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.outboxBtnText,
-                              { color: palette.text },
-                            ]}
-                          >
-                            {t("mail:outboxView.cancelAndEdit", {
-                              defaultValue: "Cancel & Edit",
-                            })}
-                          </Text>
-                        </Pressable>
-                        <Pressable
+                          label={t("mail:outboxView.cancelAndEdit", {
+                            defaultValue: "Cancel & Edit",
+                          })}
+                          accessibilityLabel={t("mail:outboxView.cancelAndEdit", {
+                            defaultValue: "Cancel & Edit",
+                          })}
+                        />
+                        <GlassButton
+                          compact
+                          destructive
                           disabled={busyActionId !== null}
                           onPress={() => handleDeleteOutboxItem(item)}
-                          style={[
-                            styles.outboxBtn,
-                            { backgroundColor: palette.destructiveBg },
-                            busyActionId !== null ? { opacity: 0.5 } : undefined,
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.outboxBtnText,
-                              { color: palette.destructive },
-                            ]}
-                          >
-                            {t("mail:actions.delete", {
-                              defaultValue: "Delete",
-                            })}
-                          </Text>
-                        </Pressable>
+                          accessibilityLabel={t("mail:actions.delete", {
+                            defaultValue: "Delete",
+                          })}
+                          icon={
+                            <Ionicons
+                              name="trash-outline"
+                              size={16}
+                              color={palette.destructive}
+                            />
+                          }
+                        />
                       </>
                     ) : null}
 
                     {item.state === "failed" ? (
                       <>
                         {item.draftId ? (
-                          <Pressable
+                          <GlassButton
+                            compact
+                            active
                             disabled={busyActionId !== null}
                             onPress={() =>
                               void handleRetryFailedOutboxItem(item)
                             }
-                            style={[
-                              styles.outboxBtn,
-                              { backgroundColor: palette.selectionBg },
-                              busyActionId !== null ? { opacity: 0.5 } : undefined,
-                            ]}
-                          >
-                            <Text
-                              style={[
-                                styles.outboxBtnText,
-                                { color: palette.primary },
-                              ]}
-                            >
-                              {t("common:retry", { defaultValue: "Retry" })}
-                            </Text>
-                          </Pressable>
+                            label={t("common:retry", { defaultValue: "Retry" })}
+                            accessibilityLabel={t("common:retry", {
+                              defaultValue: "Retry",
+                            })}
+                          />
                         ) : null}
                         {item.draftId ? (
-                          <Pressable
+                          <GlassButton
+                            compact
                             disabled={busyActionId !== null}
                             onPress={() =>
                               router.push({
@@ -1573,128 +1858,87 @@ export default function InboxScreen() {
                                 params: { draftId: item.draftId! },
                               })
                             }
-                            style={[
-                              styles.outboxBtn,
-                              { backgroundColor: palette.surfaceMuted },
-                              busyActionId !== null ? { opacity: 0.5 } : undefined,
-                            ]}
-                          >
-                            <Text
-                              style={[
-                                styles.outboxBtnText,
-                                { color: palette.text },
-                              ]}
-                            >
-                              {t("mail:outboxView.editDraft", {
-                                defaultValue: "Edit draft",
-                              })}
-                            </Text>
-                          </Pressable>
+                            label={t("mail:outboxView.editDraft", {
+                              defaultValue: "Edit draft",
+                            })}
+                            accessibilityLabel={t("mail:outboxView.editDraft", {
+                              defaultValue: "Edit draft",
+                            })}
+                          />
                         ) : null}
-                        <Pressable
+                        <GlassButton
+                          compact
+                          destructive
                           disabled={busyActionId !== null}
                           onPress={() => handleDeleteOutboxItem(item)}
-                          style={[
-                            styles.outboxBtn,
-                            { backgroundColor: palette.destructiveBg },
-                            busyActionId !== null ? { opacity: 0.5 } : undefined,
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.outboxBtnText,
-                              { color: palette.destructive },
-                            ]}
-                          >
-                            {t("mail:actions.delete", {
-                              defaultValue: "Delete",
-                            })}
-                          </Text>
-                        </Pressable>
+                          accessibilityLabel={t("mail:actions.delete", {
+                            defaultValue: "Delete",
+                          })}
+                          icon={
+                            <Ionicons
+                              name="trash-outline"
+                              size={16}
+                              color={palette.destructive}
+                            />
+                          }
+                        />
                       </>
                     ) : null}
 
                     {isCopyFailed ? (
-                      <Pressable
+                      <GlassButton
+                        compact
+                        active
                         disabled={busyActionId !== null}
                         onPress={() => void handleRetryFailedOutboxItem(item)}
-                        style={[
-                          styles.outboxBtn,
-                          { backgroundColor: palette.selectionBg },
-                          busyActionId !== null ? { opacity: 0.5 } : undefined,
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.outboxBtnText,
-                            { color: palette.primary },
-                          ]}
-                        >
-                          {t("mail:outboxView.retryCopy", {
-                            defaultValue: "Retry Sent copy",
-                          })}
-                        </Text>
-                      </Pressable>
+                        label={t("mail:outboxView.retryCopy", {
+                          defaultValue: "Retry Sent copy",
+                        })}
+                        accessibilityLabel={t("mail:outboxView.retryCopy", {
+                          defaultValue: "Retry Sent copy",
+                        })}
+                      />
                     ) : null}
 
                     {item.state === "unknown" ? (
                       <>
-                        <Pressable
+                        <GlassButton
+                          compact
                           disabled={busyActionId !== null}
                           onPress={() =>
                             void handleResolveUnknownOutbox(item, "markSent")
                           }
-                          style={[
-                            styles.outboxBtn,
-                            { backgroundColor: palette.surfaceMuted },
-                            busyActionId !== null ? { opacity: 0.5 } : undefined,
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.outboxBtnText,
-                              { color: palette.text },
-                            ]}
-                          >
-                            {t("mail:outboxView.markSent", {
-                              defaultValue: "Mark Sent",
-                            })}
-                          </Text>
-                        </Pressable>
-                        <Pressable
+                          label={t("mail:outboxView.markSent", {
+                            defaultValue: "Mark Sent",
+                          })}
+                          accessibilityLabel={t("mail:outboxView.markSent", {
+                            defaultValue: "Mark Sent",
+                          })}
+                        />
+                        <GlassButton
+                          compact
+                          active
                           disabled={busyActionId !== null}
                           onPress={() =>
                             void handleResolveUnknownOutbox(item, "resend")
                           }
-                          style={[
-                            styles.outboxBtn,
-                            { backgroundColor: palette.selectionBg },
-                            busyActionId !== null ? { opacity: 0.5 } : undefined,
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.outboxBtnText,
-                              { color: palette.primary },
-                            ]}
-                          >
-                            {t("mail:outboxView.resend", {
-                              defaultValue: "Resend",
-                            })}
-                          </Text>
-                        </Pressable>
+                          label={t("mail:outboxView.resend", {
+                            defaultValue: "Resend",
+                          })}
+                          accessibilityLabel={t("mail:outboxView.resend", {
+                            defaultValue: "Resend",
+                          })}
+                        />
                       </>
                     ) : null}
-                  </View>
+                  </GlassPillGroup>
                 </View>
               );
             })}
           </ScrollView>
         )
       ) : emailsQuery.isLoading ? (
-        <View style={styles.centered}>
-          <ActivityIndicator color={palette.primary} />
-        </View>
+        <MailListSkeleton />
       ) : rows.length === 0 ? (
         <View style={[styles.centered, styles.errorPad]}>
           <Ionicons
@@ -1714,7 +1958,6 @@ export default function InboxScreen() {
             accessibilityLabel={t("common:refresh", {
               defaultValue: "Refresh",
             })}
-            icon={<Ionicons name="refresh" size={15} color={palette.text} />}
           />
         </View>
       ) : (
@@ -1763,12 +2006,14 @@ export default function InboxScreen() {
                 showAccountIndicator={showAccountIndicator}
                 showDivider={showDividers}
                 showOfflineMarker={showOfflineMarker}
+                isSentFolder={isSentFolder}
                 selectionMode={selectionMode}
                 selected={selectedIds.has(item.email.id)}
                 swipeLeftAction={swipeLeftAction}
                 swipeRightAction={swipeRightAction}
                 onPress={handleRowPress}
                 onLongPress={handleToggleSelection}
+                onToggleSelect={handleToggleSelection}
                 onSwipeAction={(email, action) =>
                   void handleSwipeAction(email, action)
                 }
@@ -1785,7 +2030,7 @@ export default function InboxScreen() {
         />
       )}
 
-      {/* Floating Liquid Glass multi-select action dock */}
+      {/* Unified floating capsule multi-select action dock */}
       {selectionMode ? (
         <View
           pointerEvents="box-none"
@@ -1794,8 +2039,8 @@ export default function InboxScreen() {
             { bottom: Math.max(insets.bottom, 12) + 8 },
           ]}
         >
-          <GlassPillGroup spacing={10}>
-            <GlassButton
+          <GlassDockCapsule>
+            <GlassDockAction
               onPress={() => void handleBatchFlag("read")}
               accessibilityLabel={t("mail:actions.markRead", {
                 defaultValue: "Toggle read",
@@ -1808,7 +2053,7 @@ export default function InboxScreen() {
                 />
               }
             />
-            <GlassButton
+            <GlassDockAction
               onPress={() => void handleBatchFlag("starred")}
               accessibilityLabel={t("mail:actions.star", {
                 defaultValue: "Toggle star",
@@ -1821,7 +2066,7 @@ export default function InboxScreen() {
                 />
               }
             />
-            <GlassButton
+            <GlassDockAction
               onPress={() => void handleBatchArchive()}
               accessibilityLabel={t("mail:actions.archive", {
                 defaultValue: "Archive",
@@ -1835,7 +2080,7 @@ export default function InboxScreen() {
               }
             />
             {selectedAccountId ? (
-              <GlassButton
+              <GlassDockAction
                 onPress={() => setMoveModalVisible(true)}
                 accessibilityLabel={t("mail:actions.moveToFolder", {
                   defaultValue: "Move",
@@ -1849,7 +2094,7 @@ export default function InboxScreen() {
                 }
               />
             ) : null}
-            <GlassButton
+            <GlassDockAction
               destructive
               onPress={() =>
                 void executeDelete(Array.from(selectedIds), false)
@@ -1865,7 +2110,7 @@ export default function InboxScreen() {
                 />
               }
             />
-          </GlassPillGroup>
+          </GlassDockCapsule>
         </View>
       ) : null}
 
@@ -1881,28 +2126,33 @@ export default function InboxScreen() {
             },
           ]}
         >
-          <Pressable
+          <GlassButton
+            floating
+            borderRadius={28}
             onPress={handleOpenCompose}
-            accessibilityRole="button"
             accessibilityLabel={t("mail:compose", { defaultValue: "Compose" })}
-            style={({ pressed }) => [
-              styles.composeFabPressable,
-              pressed ? styles.composeFabPressed : undefined,
-            ]}
-          >
-            <GlassSurface
-              borderRadius={28}
-              isInteractive
-              style={styles.composeFabSurface}
-            >
+            contentStyle={styles.composeFabSurface}
+            icon={
               <Ionicons
-                name="create-outline"
-                size={24}
+                name="pencil-outline"
+                size={22}
                 color={palette.primary}
               />
-            </GlassSurface>
-          </Pressable>
+            }
+          />
         </View>
+      ) : null}
+
+      {/* Left-edge swipe-right strip to open FolderDrawer with one thumb */}
+      {!drawerOpen && !selectionMode ? (
+        <GestureDetector gesture={leftEdgeSwipeGesture}>
+          <View
+            style={[
+              styles.leftEdgeSwipeZone,
+              { top: insets.top + 48 },
+            ]}
+          />
+        </GestureDetector>
       ) : null}
 
       <UndoToast bottomOffset={selectionMode ? 72 : 12} />
@@ -1929,6 +2179,13 @@ export default function InboxScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
+  },
+  leftEdgeSwipeZone: {
+    position: "absolute",
+    left: 0,
+    bottom: 0,
+    width: 18,
+    zIndex: 25,
   },
   centered: {
     flex: 1,
@@ -1959,25 +2216,79 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: 10,
+    minHeight: 40,
+    gap: 8,
   },
-  titleCenter: {
-    flex: 1,
+  searchHeaderRow: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
+    minHeight: 40,
     gap: 6,
   },
-  headerTitle: {
-    fontSize: 17,
-    fontWeight: "700",
-  },
-  searchBar: {
+  inPlaceSearchBar: {
+    flex: 1,
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
     paddingHorizontal: 12,
-    height: 40,
+    height: 38,
+  },
+  headerSideLeft: {
+    minWidth: 44,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-start",
+  },
+  headerSideRight: {
+    minWidth: 44,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-end",
+  },
+  titleBlock: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    minWidth: 0,
+  },
+  titleCenter: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 4,
+    maxWidth: "100%",
+  },
+  accountSubtitleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 5,
+    marginTop: 1,
+    maxWidth: "92%",
+  },
+  accountSubtitleBar: {
+    width: 3,
+    height: 10,
+    borderRadius: 1.5,
+  },
+  accountSubtitleText: {
+    fontSize: 11,
+    fontWeight: "500",
+    flexShrink: 1,
+  },
+  syncIndicatorSlot: {
+    width: 18,
+    height: 18,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  syncSpinnerScale: {
+    transform: [{ scale: 0.78 }],
+  },
+  headerTitle: {
+    flexShrink: 1,
+    fontSize: 17,
+    fontWeight: "700",
   },
   searchInput: {
     flex: 1,
@@ -2029,11 +2340,6 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "600",
   },
-  outboxAlertActions: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
   localDraftsBanner: {
     flexDirection: "row",
     alignItems: "center",
@@ -2049,15 +2355,6 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 13,
     fontWeight: "500",
-  },
-  bannerActionBtn: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 10,
-  },
-  bannerActionText: {
-    fontSize: 12,
-    fontWeight: "700",
   },
   cardRow: {
     borderRadius: 14,
@@ -2115,29 +2412,10 @@ const styles = StyleSheet.create({
     gap: 8,
     marginTop: 6,
   },
-  outboxBtn: {
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    borderRadius: 10,
-  },
-  outboxBtnText: {
-    fontSize: 12,
-    fontWeight: "600",
-  },
   composeFabWrap: {
     position: "absolute",
     right: 20,
     zIndex: 35,
-  },
-  composeFabPressable: {
-    shadowColor: "#000000",
-    shadowOpacity: 0.16,
-    shadowRadius: 10,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 6,
-  },
-  composeFabPressed: {
-    transform: [{ scale: 0.94 }],
   },
   composeFabSurface: {
     width: 56,
