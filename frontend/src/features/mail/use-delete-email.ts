@@ -73,7 +73,7 @@ export function useDeleteEmail(client: MailxClient, folders: Folder[], onHidden:
     }
   }, [client, refresh])
 
-  const run = useCallback(async (email: EmailSummary, confirmed: boolean) => {
+  const run = useCallback(async (email: EmailSummary, confirmed: boolean, settle?: BatchSettle) => {
     try {
       const deletion = await client.deleteEmails([email.id], confirmed)
       latest.current.onHidden(email)
@@ -82,19 +82,21 @@ export function useDeleteEmail(client: MailxClient, folders: Folder[], onHidden:
         timeout: undoTimeout(deletion.undoUntil),
         action: { label: t('mail:undo'), onClick: () => void undo(deletion.batchId) },
       })
+      settle?.({ done: [email.id], failed: [] })
     } catch (error) {
       // The folder list was out of date; ask now rather than fail.
       if (error instanceof MailxClientError && error.failure.code === 'confirmationRequired' && !confirmed) {
-        setConfirming({ kind: 'one', email })
+        setConfirming({ kind: 'one', email, settle })
         return
       }
       toast.error(t('mail:deleteFailed'), { description: errorText(error) })
+      settle?.({ done: [], failed: [email.id] })
     }
   }, [client, refresh, undo])
 
-  const request = useCallback((email: EmailSummary) => {
-    if (deletesForGood(email, latest.current.folders)) setConfirming({ kind: 'one', email })
-    else void run(email, false)
+  const request = useCallback((email: EmailSummary, settle?: BatchSettle) => {
+    if (deletesForGood(email, latest.current.folders)) setConfirming({ kind: 'one', email, settle })
+    else void run(email, false, settle)
   }, [run])
 
   // Several messages at once. Server messages go through `deleteEmails` (with
@@ -195,12 +197,13 @@ export function useDeleteEmail(client: MailxClient, folders: Folder[], onHidden:
     permanentCount: confirming?.kind === 'batch' ? confirming.permanent : 1,
     onCancel: () => {
       if (confirming?.kind === 'batch') confirming.settle({ done: [], failed: confirming.items.map((item) => item.id) })
+      else if (confirming?.kind === 'one') confirming.settle?.({ done: [], failed: [confirming.email.id] })
       setConfirming(null)
     },
     onConfirm: () => {
       const pending = confirming
       setConfirming(null)
-      if (pending?.kind === 'one') void run(pending.email, true)
+      if (pending?.kind === 'one') void run(pending.email, true, pending.settle)
       else if (pending) void runBatch(pending.items, true, pending.settle)
     },
   }
@@ -212,5 +215,5 @@ export type BatchResult = { done: string[]; failed: string[] }
 export type BatchSettle = (result: BatchResult) => void
 
 type Confirming =
-  | { kind: 'one'; email: EmailSummary }
+  | { kind: 'one'; email: EmailSummary; settle?: BatchSettle }
   | { kind: 'batch'; items: SelectedEmail[]; permanent: number; settle: BatchSettle }

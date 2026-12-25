@@ -68,20 +68,21 @@ export function useArchiveEmail(client: MailxClient, onHidden: (email: EmailSumm
     latest.current = onHidden
   })
 
-  return useCallback(async (email: EmailSummary, archive: boolean) => {
+  return useCallback(async (email: EmailSummary, archive: boolean): Promise<boolean> => {
     let receipt
     try {
       receipt = await change([email.id], archive)
     } catch (error) {
       toast.error(t(archive ? 'mail:archiveFailed' : 'mail:unarchiveFailed'), { description: errorText(error) })
-      return
+      return false
     }
     latest.current(email)
-    if (receipt.changedCount === 0) return
+    if (receipt.changedCount === 0) return true
     const undoToken = receipt.undoToken
     toast.info(t(archive ? 'mail:archived' : 'mail:movedBackToInbox'), {
       action: undoToken ? { label: t('mail:undo'), onClick: () => undo(undoToken, [email.id]) } : undefined,
     })
+    return true
   }, [change, undo])
 }
 

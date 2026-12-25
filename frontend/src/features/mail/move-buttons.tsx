@@ -11,10 +11,21 @@ import type { MoveMenu } from './email-menu-actions'
  * to inbox" in Trash/Junk and "move to…" wherever the message can move.
  * Lower-frequency local backup/export actions live in the toolbar's `···` menu.
  */
-export function MoveButtons({ summary, moving }: { summary: EmailSummary | null; moving?: MoveMenu }) {
+export function MoveButtons({
+  summary,
+  moving,
+  isConversation = false,
+  allowLocalSummary,
+}: {
+  summary: EmailSummary | null
+  moving?: MoveMenu
+  isConversation?: boolean
+  allowLocalSummary?: boolean
+}) {
   useTranslation()
-  const toInbox = Boolean(summary && !summary.localOnly && moving?.onMoveToInbox && moving.canMoveToInbox?.(summary))
-  const canMove = Boolean(moving?.onMove && summary && !summary.localOnly)
+  const allow = Boolean(summary && (allowLocalSummary ?? !summary.localOnly))
+  const toInbox = Boolean(allow && summary && moving?.onMoveToInbox && moving.canMoveToInbox?.(summary))
+  const canMove = Boolean(allow && summary && moving?.onMove)
   if (!canMove && !toInbox) return null
   return (
     <>
@@ -25,7 +36,7 @@ export function MoveButtons({ summary, moving }: { summary: EmailSummary | null;
       )}
       {canMove && (
         <IconButton
-          label={t('mail:moveTo')}
+          label={t(isConversation ? 'mail:moveConversationTo' : 'mail:moveTo')}
           disabled={!summary || !moving?.canMove?.(summary)}
           onClick={() => summary && moving?.onMove?.(summary)}
         >
