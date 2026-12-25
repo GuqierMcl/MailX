@@ -1,5 +1,6 @@
 import type { DraftKind } from '@/generated/accounts'
 import { foldsReplyQuote, forwardHeaderIndex, replyQuoteSpan } from './reply-quote'
+import { isTemplateVariable } from './template-variables'
 
 /** A local hint while typing; the core derives the authoritative plain text on save. */
 export function draftHtmlIsEmpty(html: string): boolean {
@@ -54,30 +55,97 @@ export function mergeDraftSignature(html: string, savedHtml: string, kind: Draft
 
 /** Whitespace by JavaScript and by Unicode, plus zero-width characters editors leave behind. */
 const FINGERPRINT_IGNORED = /[\s\u0085\u200b\ufeff]/gu
+const FINGERPRINT_IGNORED_CHAR = /^[\s\u0085\u200b\ufeff]$/u
+
+const FINGERPRINT_FORMAT_ATTRS = [
+  'data-align',
+  'data-indent',
+  'data-first-indent',
+  'data-color',
+  'data-highlight',
+  'data-font',
+  'data-size',
+  'data-bg',
+  'data-rule-color',
+  'data-rule-width',
+  'data-rule-height',
+] as const
+
+type FingerprintState = {
+  textPart: string
+  textChars: number
+  images: number
+  tableCells: number
+  formatParts: string[]
+}
+
+function isAppVariableElement(el: Element): boolean {
+  if (el.tagName !== 'SPAN') return false
+  if (!isTemplateVariable(el.getAttribute('data-mailx-var'))) return false
+  const recorded = el.getAttribute('data-mailx-value')
+  return recorded === null || (el.textContent ?? '') === recorded
+}
+
+function walkFingerprintNode(node: Node, state: FingerprintState) {
+  if (node.nodeType === Node.TEXT_NODE) {
+    for (const ch of node.nodeValue ?? '') {
+      if (!FINGERPRINT_IGNORED_CHAR.test(ch)) {
+        state.textPart += ch
+        state.textChars += 1
+      }
+    }
+    return
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return
+  const el = node as Element
+  const tag = el.tagName.toLowerCase()
+  if (tag === 'div' && el.hasAttribute('data-mailx-signature')) return
+  if (tag === 'img' && (el.getAttribute('src') ?? '').startsWith('cid:')) {
+    state.images += 1
+  }
+  if (tag === 'td' || tag === 'th') {
+    state.tableCells += 1
+  }
+  const startOffset = state.textChars
+  // A variable chip's label follows the UI language, and a filled value is the app's while its text is unchanged;
+  // only their presence is content. An edited value counts as text (the core demotes it on the next save).
+  if (!isAppVariableElement(el)) {
+    for (const child of Array.from(el.childNodes)) {
+      walkFingerprintNode(child, state)
+    }
+  }
+  const spanLen = state.textChars - startOffset
+  if (tag === 'u' || tag === 's' || tag === 'strike' || tag === 'del') {
+    const canon = tag === 'u' ? 'u' : 's'
+    state.formatParts.push(`${canon}@${startOffset}:${spanLen}`)
+  }
+  for (const attr of FINGERPRINT_FORMAT_ATTRS) {
+    const val = el.getAttribute(attr)
+    if (val) {
+      state.formatParts.push(`${attr}=${val}@${startOffset}:${spanLen}`)
+    }
+  }
+}
 
 /**
  * Mirror of the core's `untouched_fingerprint` (core/src/drafts/body.rs): the subject, the body text outside
- * signature blocks, the number of `cid:` images outside them, the regular files a template brought in, and the
- * template-added recipients still present, whitespace ignored, hashed with 64-bit FNV-1a.
+ * signature blocks, the number of `cid:` images outside them, the regular files a template brought in, the
+ * template-added recipients still present, table cell count, and controlled rich-text formatting outside
+ * signature blocks, whitespace ignored, hashed with 64-bit FNV-1a.
  * When it matches `Draft.untouchedFingerprint`, the draft still holds only what the app put there.
  */
 export function untouchedFingerprint(subject: string, html: string, templateFiles = 0, templateRecipients = 0): string {
   const template = document.createElement('template')
   template.innerHTML = html
-  template.content.querySelectorAll('div[data-mailx-signature]').forEach((node) => node.remove())
-  // A variable chip's label follows the UI language, and a filled value is the app's while its text is unchanged;
-  // only their presence is content. An edited value counts as text (the core demotes it on the next save).
-  template.content.querySelectorAll('span[data-mailx-var]').forEach((node) => {
-    const value = node.getAttribute('data-mailx-value')
-    if (value === null || node.textContent === value) node.textContent = ''
-  })
-  const text = template.content.textContent ?? ''
-  const images = template.content.querySelectorAll('img[src^="cid:"]').length
-  const tableCells = template.content.querySelectorAll('td, th').length
+  const state: FingerprintState = { textPart: '', textChars: 0, images: 0, tableCells: 0, formatParts: [] }
+  for (const child of Array.from(template.content.childNodes)) {
+    walkFingerprintNode(child, state)
+  }
   const filesPart = templateFiles > 0 ? `\u001f${templateFiles}` : ''
   const recipientsPart = templateRecipients > 0 ? `\u001fr${templateRecipients}` : ''
-  const tablePart = tableCells > 0 ? `\u001ft${tableCells}` : ''
-  const canonical = `${subject.replace(FINGERPRINT_IGNORED, '')}\u001f${text.replace(FINGERPRINT_IGNORED, '')}\u001f${images}${filesPart}${recipientsPart}${tablePart}`
+  const tablePart = state.tableCells > 0 ? `\u001ft${state.tableCells}` : ''
+  const formatPart = state.formatParts.length > 0 ? `\u001ff${state.formatParts.join(',')}` : ''
+  const canonical = `${subject.replace(FINGERPRINT_IGNORED, '')}\u001f${state.textPart}\u001f${state.images}${filesPart}${recipientsPart}${tablePart}${formatPart}`
   let hash = 0xcbf29ce484222325n
   for (const byte of new TextEncoder().encode(canonical)) {
     hash ^= BigInt(byte)

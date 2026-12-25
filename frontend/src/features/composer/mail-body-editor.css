@@ -127,6 +127,15 @@
   font-size: inherit;
 }
 .mail-body-content a { color: var(--primary); text-decoration: underline; cursor: pointer; }
+.mail-body-content [data-color] a { color: inherit; }
+.mail-body-content a:has(> [data-color="gray"]:only-child) { color: var(--mail-gray); }
+.mail-body-content a:has(> [data-color="red"]:only-child) { color: var(--mail-red); }
+.mail-body-content a:has(> [data-color="orange"]:only-child) { color: var(--mail-orange); }
+.mail-body-content a:has(> [data-color="yellow"]:only-child) { color: var(--mail-yellow); }
+.mail-body-content a:has(> [data-color="green"]:only-child) { color: var(--mail-green); }
+.mail-body-content a:has(> [data-color="blue"]:only-child) { color: var(--mail-blue); }
+.mail-body-content a:has(> [data-color="purple"]:only-child) { color: var(--mail-purple); }
+.mail-body-content a:has(> [data-color="pink"]:only-child) { color: var(--mail-pink); }
 .mail-body-content strong { font-weight: bold; }
 .mail-body-content em {
   font-style: italic;

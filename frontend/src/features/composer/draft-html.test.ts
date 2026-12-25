@@ -9,6 +9,10 @@ describe('untouchedFingerprint', () => {
     expect(untouchedFingerprint('周报', '<p>Hi</p>', 2)).toBe('1e2ab31f944a99bc')
     expect(untouchedFingerprint('周报', '<p>Hi</p>', 0, 2)).toBe('8c4e6ca8fa0a220a')
     expect(untouchedFingerprint('周报', '<p>Hi</p>', 1, 2)).toBe('59df8a0a87d2d162')
+    expect(untouchedFingerprint(
+      '周报',
+      '<p><span data-color="red"><mark data-highlight="yellow">重要😀</mark></span> <u>提示</u></p><div data-mailx-signature=""><p><span data-color="blue">Sig</span></p></div>',
+    )).toBe('0aa4564f1af558d2')
   })
 
   it('ignores whitespace and the signature but not text or images', () => {
@@ -42,5 +46,23 @@ describe('untouchedFingerprint', () => {
     expect(untouchedFingerprint('', emptyTable)).not.toBe(untouchedFingerprint('', '<p></p>'))
     const twoRows = '<table><tbody><tr><td><p></p></td><td><p></p></td></tr><tr><td><p></p></td><td><p></p></td></tr></tbody></table>'
     expect(untouchedFingerprint('', emptyTable)).not.toBe(untouchedFingerprint('', twoRows))
+  })
+
+  it('tracks controlled rich-text formatting outside signatures and stays stable across variable refills', () => {
+    const plain = untouchedFingerprint('', '<p>重要提示</p>')
+    const red = untouchedFingerprint('', '<p><span data-color="red">重要提示</span></p>')
+    const blue = untouchedFingerprint('', '<p><span data-color="blue">重要提示</span></p>')
+    const partialRed = untouchedFingerprint('', '<p><span data-color="red">重要</span>提示</p>')
+    const underlined = untouchedFingerprint('', '<p><u>重要提示</u></p>')
+    expect(red).not.toBe(plain)
+    expect(blue).not.toBe(red)
+    expect(partialRed).not.toBe(red)
+    expect(underlined).not.toBe(plain)
+    // Formatting inside a signature block does not count as user edits.
+    expect(untouchedFingerprint('', '<p>重要提示</p><div data-mailx-signature="s"><p><span data-color="red">签名</span></p></div>')).toBe(plain)
+    // App-owned variable refill inside a colored span keeps the same fingerprint.
+    const coloredPending = untouchedFingerprint('', '<p><span data-color="red"><span data-mailx-var="recipientName">收件人姓名</span>，您好</span></p>')
+    const coloredFilled = untouchedFingerprint('', '<p><span data-color="red"><span data-mailx-var="recipientName" data-mailx-value="张三">张三</span>，您好</span></p>')
+    expect(coloredFilled).toBe(coloredPending)
   })
 })

@@ -1311,7 +1311,7 @@ async fn saved_rich_content_is_sanitized_and_generates_the_mime_alternatives() {
     ));
     assert!(html.contains("<p style=\"margin:0;text-align:right\">"));
     assert!(html.contains(
-        "<span style=\"color:#dc2626\"><mark style=\"background-color:#fef08a;color:inherit\">"
+        "<span style=\"color:#dc2626\"><mark style=\"background-color:#fef08a;color:#dc2626\">"
     ));
     assert!(!html.contains("data-"));
     assert!(html.contains("margin:0"));
