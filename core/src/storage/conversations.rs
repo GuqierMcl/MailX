@@ -256,22 +256,43 @@ fn by_references(
         return Ok(None);
     }
     // Rows are related when they are one of the referenced messages or when
-    // they reference one of them too (siblings of an uncached root).
+    // they reference one of them too (siblings of an uncached root). Split
+    // into a UNION so `message_id_header IN (...)` can hit
+    // `messages_by_message_id` and `references_header` skips NULL/empty rows
+    // with a cheap substring pre-check before concatenating spaces.
     let marks = vec!["?"; wanted.len()].join(",");
     let tokens = vec![
-        "instr(' ' || COALESCE(references_header, '') || ' ', ' ' || ? || ' ') > 0";
+        "(instr(references_header, ?) > 0 AND instr(' ' || references_header || ' ', ' ' || ? || ' ') > 0)";
         wanted.len()
     ]
     .join(" OR ");
     let sql = format!(
-        "SELECT id, conversation_id, threading_version, subject FROM messages
-         WHERE account_id = ? AND id <> ?
-           AND (message_id_header IN ({marks}) OR in_reply_to IN ({marks}) OR {tokens})
+        "SELECT id, conversation_id, threading_version, subject FROM (
+             SELECT id, conversation_id, threading_version, subject, received_at FROM messages
+              WHERE account_id = ? AND id <> ? AND message_id_header IN ({marks})
+             UNION
+             SELECT id, conversation_id, threading_version, subject, received_at FROM messages
+              WHERE account_id = ? AND id <> ? AND in_reply_to IN ({marks})
+             UNION
+             SELECT id, conversation_id, threading_version, subject, received_at FROM messages
+              WHERE account_id = ? AND id <> ?
+                AND references_header IS NOT NULL AND references_header <> ''
+                AND ({tokens})
+         )
          ORDER BY received_at ASC, id ASC"
     );
-    let mut values: Vec<Value> = vec![message.account_id.clone().into(), message.id.clone().into()];
-    for _ in 0..3 {
-        values.extend(wanted.iter().cloned().map(Value::from));
+    let mut values: Vec<Value> = Vec::with_capacity(6 + wanted.len() * 4);
+    values.push(message.account_id.clone().into());
+    values.push(message.id.clone().into());
+    values.extend(wanted.iter().cloned().map(Value::from));
+    values.push(message.account_id.clone().into());
+    values.push(message.id.clone().into());
+    values.extend(wanted.iter().cloned().map(Value::from));
+    values.push(message.account_id.clone().into());
+    values.push(message.id.clone().into());
+    for id in &wanted {
+        values.push(Value::from(id.clone()));
+        values.push(Value::from(id.clone()));
     }
     let raw_matched: Vec<(String, Option<String>, i64, String)> = tx
         .prepare(&sql)?
@@ -356,7 +377,10 @@ fn by_children(
         .prepare(
             "SELECT id, conversation_id, threading_version, subject FROM messages
              WHERE account_id = ?1 AND id <> ?2
-               AND (in_reply_to = ?3 OR instr(' ' || COALESCE(references_header, '') || ' ', ' ' || ?3 || ' ') > 0)
+               AND (in_reply_to = ?3
+                    OR (references_header IS NOT NULL AND references_header <> ''
+                        AND instr(references_header, ?3) > 0
+                        AND instr(' ' || references_header || ' ', ' ' || ?3 || ' ') > 0))
              ORDER BY received_at ASC, id ASC",
         )?
         .query_map(params![message.account_id, message.id, message_id], |row| {
@@ -378,7 +402,10 @@ fn by_children(
                AND state = 'accepted' AND server_copy_message_id IS NULL
                AND deleted_locally_at IS NULL AND snapshot_released_at IS NULL
                AND snapshot_hash IS NOT NULL
-               AND (in_reply_to = ?2 OR instr(' ' || COALESCE(references_header, '') || ' ', ' ' || ?2 || ' ') > 0)
+               AND (in_reply_to = ?2
+                    OR (references_header IS NOT NULL AND references_header <> ''
+                        AND instr(references_header, ?2) > 0
+                        AND instr(' ' || references_header || ' ', ' ' || ?2 || ' ') > 0))
              ORDER BY accepted_at ASC, id ASC",
         )?
         .query_map(params![message.account_id, message_id], |row| {
@@ -945,7 +972,10 @@ fn assign_conversations_in_tx(
                 .prepare(
                     "SELECT id, conversation_id, threading_version, subject FROM messages
                      WHERE account_id = ?1 AND id <> ?2
-                       AND (in_reply_to = ?3 OR instr(' ' || COALESCE(references_header, '') || ' ', ' ' || ?3 || ' ') > 0)
+                       AND (in_reply_to = ?3
+                            OR (references_header IS NOT NULL AND references_header <> ''
+                                AND instr(references_header, ?3) > 0
+                                AND instr(' ' || references_header || ' ', ' ' || ?3 || ' ') > 0))
                      ORDER BY received_at ASC, id ASC",
                 )?
                 .query_map(params![message.account_id, message.id, message_id], |row| {
@@ -987,7 +1017,10 @@ fn assign_conversations_in_tx(
                        AND state = 'accepted' AND server_copy_message_id IS NULL
                        AND deleted_locally_at IS NULL AND snapshot_released_at IS NULL
                        AND snapshot_hash IS NOT NULL
-                       AND (in_reply_to = ?2 OR instr(' ' || COALESCE(references_header, '') || ' ', ' ' || ?2 || ' ') > 0)
+                       AND (in_reply_to = ?2
+                            OR (references_header IS NOT NULL AND references_header <> ''
+                                AND instr(references_header, ?2) > 0
+                                AND instr(' ' || references_header || ' ', ' ' || ?2 || ' ') > 0))
                      ORDER BY accepted_at ASC, id ASC",
                 )?
                 .query_map(params![message.account_id, message_id], |row| {
@@ -1090,10 +1123,24 @@ impl Storage {
 
     /// Threads up to `limit` pending or stale-generation messages, oldest first,
     /// returning detailed progress for the background worker.
+    #[cfg(test)]
     pub(crate) fn rethread_step_detailed(
         &mut self,
         limit: usize,
     ) -> Result<RethreadStepOutcome, AppError> {
+        self.rethread_step_with_budget(limit, None)
+    }
+
+    /// Like [`Self::rethread_step_detailed`], optionally stopping early once
+    /// `budget` has elapsed after completing at least one small sub-batch so
+    /// foreground writes never wait seconds on the primary writer mutex.
+    pub(crate) fn rethread_step_with_budget(
+        &mut self,
+        limit: usize,
+        budget: Option<std::time::Duration>,
+    ) -> Result<RethreadStepOutcome, AppError> {
+        const RETHREAD_SUB_BATCH: usize = 8;
+        let started = std::time::Instant::now();
         let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
         let state = read_threading_state(&self.db)?;
 
@@ -1109,12 +1156,31 @@ impl Storage {
             .collect::<Result<_, _>>()?;
         if !pending_ids.is_empty() {
             let tx = self.db.transaction()?;
-            assign_conversations_in_tx(&tx, &pending_ids, state.policy, state.generation, false)?;
+            let mut processed = 0usize;
+            if let Some(max_elapsed) = budget {
+                for chunk in pending_ids.chunks(RETHREAD_SUB_BATCH) {
+                    assign_conversations_in_tx(&tx, chunk, state.policy, state.generation, false)?;
+                    processed += chunk.len();
+                    if processed < pending_ids.len() && started.elapsed() >= max_elapsed {
+                        break;
+                    }
+                }
+            } else {
+                assign_conversations_in_tx(
+                    &tx,
+                    &pending_ids,
+                    state.policy,
+                    state.generation,
+                    false,
+                )?;
+                processed = pending_ids.len();
+            }
             tx.commit()?;
-            let processed = pending_ids.len();
             return Ok(RethreadStepOutcome {
                 processed,
-                has_more: processed >= limit || !state.rebuild_done,
+                has_more: processed < pending_ids.len()
+                    || pending_ids.len() >= limit
+                    || !state.rebuild_done,
                 rebuild_finished: false,
             });
         }
@@ -1164,13 +1230,58 @@ impl Storage {
                 .collect::<Result<_, _>>()?
             };
 
-            let to_rebuild: Vec<String> = batch
-                .iter()
-                .filter(|(_, _, ver)| *ver < state.generation)
-                .map(|(id, _, _)| id.clone())
-                .collect();
-            if !to_rebuild.is_empty() {
-                assign_conversations_in_tx(&tx, &to_rebuild, state.policy, state.generation, true)?;
+            let mut processed = 0usize;
+            if let Some(max_elapsed) = budget {
+                let mut consumed = 0usize;
+                for chunk in batch.chunks(RETHREAD_SUB_BATCH) {
+                    let to_rebuild: Vec<String> = chunk
+                        .iter()
+                        .filter(|(_, _, ver)| *ver < state.generation)
+                        .map(|(id, _, _)| id.clone())
+                        .collect();
+                    if !to_rebuild.is_empty() {
+                        assign_conversations_in_tx(
+                            &tx,
+                            &to_rebuild,
+                            state.policy,
+                            state.generation,
+                            true,
+                        )?;
+                        processed += to_rebuild.len();
+                    }
+                    consumed += chunk.len();
+                    if consumed < batch.len() && started.elapsed() >= max_elapsed {
+                        let (last_id, last_at, _) = &batch[consumed - 1];
+                        tx.execute(
+                            "UPDATE threading_state
+                             SET cursor_account_id = ?1, cursor_received_at = ?2, cursor_id = ?3
+                             WHERE id = 1",
+                            params![account_id, last_at, last_id],
+                        )?;
+                        tx.commit()?;
+                        return Ok(RethreadStepOutcome {
+                            processed,
+                            has_more: true,
+                            rebuild_finished: false,
+                        });
+                    }
+                }
+            } else {
+                let to_rebuild: Vec<String> = batch
+                    .iter()
+                    .filter(|(_, _, ver)| *ver < state.generation)
+                    .map(|(id, _, _)| id.clone())
+                    .collect();
+                if !to_rebuild.is_empty() {
+                    assign_conversations_in_tx(
+                        &tx,
+                        &to_rebuild,
+                        state.policy,
+                        state.generation,
+                        true,
+                    )?;
+                    processed = to_rebuild.len();
+                }
             }
 
             if batch.len() >= limit
@@ -1184,7 +1295,7 @@ impl Storage {
                 )?;
                 tx.commit()?;
                 return Ok(RethreadStepOutcome {
-                    processed: to_rebuild.len(),
+                    processed,
                     has_more: true,
                     rebuild_finished: false,
                 });
@@ -1209,7 +1320,7 @@ impl Storage {
                 if !batch.is_empty() {
                     tx.commit()?;
                     return Ok(RethreadStepOutcome {
-                        processed: to_rebuild.len(),
+                        processed,
                         has_more: true,
                         rebuild_finished: false,
                     });
@@ -1227,7 +1338,7 @@ impl Storage {
             )?;
             tx.commit()?;
             return Ok(RethreadStepOutcome {
-                processed: to_rebuild.len(),
+                processed,
                 has_more: false,
                 rebuild_finished: true,
             });

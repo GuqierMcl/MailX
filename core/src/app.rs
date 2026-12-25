@@ -332,7 +332,9 @@ impl MailxCore {
             crate::accounts::messages::spawn_category_backfill(&service, &runtime, &events);
         let retired_blob_pruner = crate::accounts::spawn_retired_blob_pruner(&service, &runtime);
         let bodies = Arc::new(
-            BodyManager::new(&service, runtime.clone(), diagnostics).with_events(events.clone()),
+            BodyManager::new(&service, runtime.clone(), diagnostics)
+                .with_readers(&readers)
+                .with_events(events.clone()),
         );
         let previews = Arc::new(PreviewManager::new(
             &service,
@@ -931,7 +933,7 @@ impl MailxCore {
     }
 
     pub fn accounts_list(&self) -> Result<Vec<Account>, AppError> {
-        self.accounts()?.list()
+        self.read_accounts()?.list()
     }
 
     pub(crate) fn account_identities(
@@ -1200,23 +1202,23 @@ impl MailxCore {
     }
 
     pub fn get_account(&self, id: &str) -> Result<Account, AppError> {
-        self.accounts()?.get(id)
+        self.read_accounts()?.get(id)
     }
 
     /// Accounts the user has sent from (not undone), the most recent first.
     pub(crate) fn recent_sender_accounts(&self) -> Result<Vec<String>, AppError> {
-        self.accounts()?.recent_sender_accounts()
+        self.read_accounts()?.recent_sender_accounts()
     }
 
     /// Checks durable account metadata without consulting the host's credentials.
     pub(crate) fn require_account_exists(&self, id: &str) -> Result<(), AppError> {
-        self.accounts()?.check_account(id)
+        self.read_accounts()?.check_account(id)
     }
 
     /// Whether the account's stored connection is a POP3 one, read through the
     /// same single resolution every other backend decision uses.
     fn is_pop3(&self, account_id: &str) -> bool {
-        self.accounts()
+        self.read_accounts()
             .ok()
             .and_then(|service| service.account_backend(account_id).ok())
             .is_some_and(|backend| backend == crate::accounts::backend::MailBackend::Pop3)

@@ -635,6 +635,7 @@
     "empty": "暂无联系人",
     "emptySearch": "没有匹配的联系人",
     "emptyGroups": "暂无联系人分组",
+    "loading": "正在加载联系人",
     "loadFailed": "无法加载联系人",
     "badgeTo": "收件",
     "badgeCc": "抄送",

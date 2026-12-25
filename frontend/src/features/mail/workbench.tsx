@@ -3119,6 +3119,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     onOpenSettings: () => setSettings({ section: 'general' }),
     onOpenWebAccount: () => setSettings({ section: 'webAccount' }),
     onCompose: (intent?: OpenIntent) => void compose.compose(intent),
+    composing: compose.busy,
     draftCount,
     draftCountsByAccount,
     outboxCount,

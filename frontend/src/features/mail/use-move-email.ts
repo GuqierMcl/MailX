@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQueryClient, type InfiniteData, type QueryClient, type QueryKey } from '@tanstack/react-query'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
-import type { Account, Folder } from '@/generated/accounts'
+import type { Account, EmailListQuery, EmailPage, EmailSummary, Folder } from '@/generated/accounts'
 import { toast } from '@/components/ui/toast'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
@@ -123,6 +123,75 @@ export function canRestoreToInbox(items: MoveItem[], folders: Folder[], abilityO
   return items.some((item) => canItemRestoreToInbox(item, folders, abilityOf))
 }
 
+function queryLeavesMovedItems(listQuery: EmailListQuery | undefined, target: Folder): boolean {
+  if (!listQuery) return false
+  if (listQuery.folderId) return listQuery.folderId !== target.id
+  if (listQuery.folderRole) return listQuery.folderRole !== target.role
+  if (listQuery.excludeFolderRoles && listQuery.excludeFolderRoles.length > 0) {
+    return listQuery.excludeFolderRoles.includes(target.role)
+  }
+  return target.role === 'trash' || target.role === 'junk'
+}
+
+function pruneMovedItem(item: EmailSummary, idSet: ReadonlySet<string>): EmailSummary | null {
+  if (item.senderGroup || item.categoryGroup) return item
+  if (item.threadGroup && item.threadGroup.members.length > 0) {
+    const remaining = item.threadGroup.members.filter((member) => !idSet.has(member.id))
+    if (remaining.length === item.threadGroup.members.length) return item
+    if (remaining.length === 0) return null
+    const removedCount = item.threadGroup.members.length - remaining.length
+    // `ThreadGroup.members` is ordered newest-first; promote the newest survivor.
+    const replacement = idSet.has(item.id) ? remaining[0] : null
+    return {
+      ...item,
+      ...(replacement ? {
+        id: replacement.id,
+        folderId: replacement.folderId,
+        isRead: replacement.isRead,
+        isStarred: replacement.isStarred,
+      } : {}),
+      threadGroup: {
+        ...item.threadGroup,
+        members: remaining,
+        total: Math.max(remaining.length, item.threadGroup.total - removedCount),
+        unread: remaining.filter((member) => !member.isRead).length,
+      },
+    }
+  }
+  return idSet.has(item.id) ? null : item
+}
+
+function optimisticallyRemoveMovedFromLists(
+  queryClient: QueryClient,
+  idSet: ReadonlySet<string>,
+  target: Folder,
+): Array<[QueryKey, InfiniteData<EmailPage> | undefined]> {
+  const snapshots: Array<[QueryKey, InfiniteData<EmailPage> | undefined]> = []
+  for (const [queryKey, data] of queryClient.getQueriesData<InfiniteData<EmailPage>>({ queryKey: mailKeys.emailLists() })) {
+    if (!data) continue
+    const listQuery = queryKey[3] as EmailListQuery | undefined
+    if (!queryLeavesMovedItems(listQuery, target)) continue
+    let changed = false
+    const pages = data.pages.map((page) => {
+      let pageChanged = false
+      const nextItems: EmailSummary[] = []
+      for (const item of page.items) {
+        const next = pruneMovedItem(item, idSet)
+        if (next !== item) pageChanged = true
+        if (next) nextItems.push(next)
+      }
+      if (!pageChanged) return page
+      changed = true
+      return { ...page, items: nextItems }
+    })
+    if (changed) {
+      snapshots.push([queryKey, data])
+      queryClient.setQueryData<InfiniteData<EmailPage>>(queryKey, { ...data, pages })
+    }
+  }
+  return snapshots
+}
+
 /**
  * Moves messages to another folder of their account. A server folder waits out
  * a few seconds and can be taken back; a local folder is done at once. The
@@ -168,6 +237,8 @@ export function useMoveEmail(client: MailxClient, folders: Folder[], onLeft: (em
       settle?.({ done: [], failed: items.map((item) => item.id) })
       return
     }
+    await queryClient.cancelQueries({ queryKey: mailKeys.emailLists() }, { silent: true })
+    const snapshots = optimisticallyRemoveMovedFromLists(queryClient, idSet, target)
     try {
       const moved = await client.moveEmails(ids, target.id, items.length > 1)
       const skipped = new Set(moved.skippedIds)
@@ -201,10 +272,14 @@ export function useMoveEmail(client: MailxClient, folders: Folder[], onLeft: (em
         : { description, timeout: undoTimeout(moved.undoUntil) })
       settle?.({ done, failed })
     } catch (error) {
+      for (const [key, previous] of snapshots) {
+        queryClient.setQueryData(key, previous)
+      }
+      void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
       toast.error(t('mail:moveFailed'), { description: errorText(error) })
       settle?.({ done: [], failed: items.map((item) => item.id) })
     }
-  }, [client, refresh, undo])
+  }, [client, queryClient, refresh, undo])
 
   /** Restores Trash / Junk messages back to each message's own account inbox (supports cross-account batches). */
   const restoreToInbox = useCallback(async (

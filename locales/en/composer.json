@@ -664,6 +664,7 @@
     "empty": "No contacts yet",
     "emptySearch": "No matching contacts",
     "emptyGroups": "No contact groups",
+    "loading": "Loading contacts",
     "loadFailed": "Unable to load contacts",
     "badgeTo": "To",
     "badgeCc": "Cc",
