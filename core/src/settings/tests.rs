@@ -848,7 +848,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "weekStartsOn": "monday",
                     "sidebarMotion": "full"
                 },
-                "security": { "remoteImages": "ask", "senderAvatars": false, "trustedImageSenders": [], "trustedImageDomains": [] },
+                "security": { "remoteImages": "ask", "senderAvatars": true, "trustedImageSenders": [], "trustedImageDomains": [] },
                 "layout": { "navWidth": 256, "navCollapsed": false, "listWidth": 420, "readerCollapsed": false, "readingMode": "split", "assistantWidth": 380, "contactsListWidth": 320, "contextInspectorOpen": false, "accountOrder": [], "sidebar": { "header": [], "main": [], "more": [], "hidden": [] } },
                 "notifications": {
                     "enabled": true,
@@ -929,11 +929,12 @@ fn older_settings_default_to_ask_and_section_patches_preserve_other_settings() {
         store.get().unwrap().settings.security.remote_images,
         RemoteImagePolicy::Ask
     );
+    assert!(store.get().unwrap().settings.security.sender_avatars);
     store
         .patch(SettingsPatch {
             security: Some(SecuritySettings {
                 remote_images: RemoteImagePolicy::Automatic,
-                sender_avatars: true,
+                sender_avatars: false,
                 ..Default::default()
             }),
             ..Default::default()
@@ -957,6 +958,7 @@ fn older_settings_default_to_ask_and_section_patches_preserve_other_settings() {
         restored.settings.security.remote_images,
         RemoteImagePolicy::Automatic
     );
+    assert!(!restored.settings.security.sender_avatars);
     assert_eq!(restored.settings.appearance.interface_font_size, 18);
     assert_eq!(restored.settings.appearance.mail_font_size, 16);
 }
@@ -4675,7 +4677,7 @@ fn security_trusted_image_sources_normalize_sanitize_and_detect_restrictions() {
         "settings": {
             "security": {
                 "remoteImages": "ask",
-                "senderAvatars": true,
+                "senderAvatars": false,
                 "trustedImageSenders": ["Good@Example.com", "invalid"],
                 "trustedImageDomains": ["@Sub.Example.com", "127.0.0.1", "bad"]
             }
@@ -4691,7 +4693,7 @@ fn security_trusted_image_sources_normalize_sanitize_and_detect_restrictions() {
         .get()
         .unwrap();
     assert!(!loaded.recovered);
-    assert!(loaded.settings.security.sender_avatars);
+    assert!(!loaded.settings.security.sender_avatars);
     assert_eq!(
         loaded.settings.security.trusted_image_senders,
         vec!["good@example.com"]
@@ -4707,7 +4709,7 @@ fn security_trusted_image_sources_normalize_sanitize_and_detect_restrictions() {
         "settings": {
             "security": {
                 "remoteImages": "ask",
-                "senderAvatars": true,
+                "senderAvatars": "not-a-bool",
                 "trustedImageSenders": ["ok@example.com"],
                 "trustedImageDomains": "not-an-array"
             }
@@ -4729,6 +4731,27 @@ fn security_trusted_image_sources_normalize_sanitize_and_detect_restrictions() {
         vec!["ok@example.com"]
     );
     assert!(repaired.settings.security.trusted_image_domains.is_empty());
+
+    // Partial security section missing senderAvatars upgrades to default true.
+    let partial_security = serde_json::json!({
+        "version": 1,
+        "settings": {
+            "security": {
+                "remoteImages": "ask"
+            }
+        }
+    });
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        partial_security.to_string(),
+    )
+    .unwrap();
+    let partial_loaded = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!partial_loaded.recovered);
+    assert!(partial_loaded.settings.security.sender_avatars);
 }
 
 #[test]

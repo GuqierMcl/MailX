@@ -703,7 +703,7 @@ export interface MailxClient {
   notifyNetworkOnline(): Promise<void>
   /** Receives historical backfill progress snapshots. */
   onBackfill(listener: (tasks: AccountBackfillTask[]) => void): () => void
-  /** `null` unless the user enabled sender avatars and the sender has one. */
+  /** `null` unless sender avatars are enabled and the sender has one. */
   getAvatar(accountId: string, address: string): Promise<AvatarImage | null>
   /** Saves the selected attachments as a ZIP to the default folder or through the save dialog. */
   saveAttachmentArchive(emailId: string, attachmentIds: string[], options?: { prompt?: boolean }): Promise<AttachmentSaveOutcome>

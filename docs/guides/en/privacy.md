@@ -28,7 +28,7 @@ Verification codes are recognized locally. Automatically copying incoming codes 
 | The AI provider you add | After you agree to and use AI | See below |
 | models.dev | Opening AI settings | Downloads the public list of AI providers and models and their icons; no mail content or keys |
 | Pictures in mail | Asks first by default (can always allow specific senders, domains, or all) | A request to the website that hosts the picture |
-| Sender avatars | Off by default | A hash of the sender's address to Gravatar; the sender's domain to DuckDuckGo or Google |
+| Sender avatars | On by default (can be turned off under Settings → Privacy & Security) | A hash of the sender's address to Gravatar; the sender's domain to DuckDuckGo or Google |
 | End-to-end encrypted settings sync (optional) | Only after you configure it under Settings → Sync & Backup | Sends end-to-end encrypted configuration, signatures, templates, tags, and rules only to the storage you choose (WebDAV, S3, GitHub Gist, Gitee, Gitea, GitLab, or CNB); on desktop, GitHub Gist can optionally reuse your local GitHub CLI (`gh`) sign-in without saving a token. Mail content, drafts, and OAuth tokens are never uploaded; non-OAuth passwords and API keys stay off by default |
 | OpenPGP key lookup | Only when you search in Settings › Mail Encryption | The address you look up, to its own mail domain and to keys.openpgp.org |
 

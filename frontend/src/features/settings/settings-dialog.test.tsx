@@ -31,7 +31,7 @@ describe('settings dialog', () => {
     expect(await screen.findByRole('option', { name: '自动加载' })).toBeInTheDocument()
     await userEvent.click(await screen.findByRole('option', { name: '永不加载' }))
     await waitFor(() => expect(select).toHaveTextContent('永不加载'))
-    expect(client.updateSettings).toHaveBeenCalledWith({ security: { remoteImages: 'never', senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] } })
+    expect(client.updateSettings).toHaveBeenCalledWith({ security: { remoteImages: 'never', senderAvatars: true, trustedImageSenders: [], trustedImageDomains: [] } })
   })
 
   it('shows what the assistant may do and the custom instructions on the AI page', async () => {
@@ -42,12 +42,12 @@ describe('settings dialog', () => {
     expect(within(dialog).getByRole('textbox', { name: '自定义指令' })).toBeInTheDocument()
   })
 
-  it('keeps sender avatar lookups off until the avatar switch is turned on', async () => {
+  it('enables sender avatar lookups by default and lets the user turn them off', async () => {
     const { client } = renderDialog(testClient(), { section: 'security' })
     const toggle = await screen.findByRole('switch', { name: '显示发件人头像' })
-    expect(toggle).not.toBeChecked()
+    expect(toggle).toBeChecked()
     await userEvent.click(toggle)
-    expect(client.updateSettings).toHaveBeenLastCalledWith({ security: { remoteImages: 'ask', senderAvatars: true, trustedImageSenders: [], trustedImageDomains: [] } })
+    expect(client.updateSettings).toHaveBeenLastCalledWith({ security: { remoteImages: 'ask', senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] } })
   })
 
   it('adds, validates, and removes trusted remote-image senders and domains on the security page', async () => {
@@ -66,7 +66,7 @@ describe('settings dialog', () => {
     await userEvent.type(input, 'Alice@Example.com')
     await userEvent.click(addButton)
     await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
-      security: { remoteImages: 'ask', senderAvatars: false, trustedImageSenders: ['alice@example.com'], trustedImageDomains: [] },
+      security: { remoteImages: 'ask', senderAvatars: true, trustedImageSenders: ['alice@example.com'], trustedImageDomains: [] },
     }))
     expect(await within(dialog).findByText('alice@example.com')).toBeInTheDocument()
 
@@ -74,18 +74,18 @@ describe('settings dialog', () => {
     await userEvent.type(input, '@News.Example.org')
     await userEvent.click(addButton)
     await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
-      security: { remoteImages: 'ask', senderAvatars: false, trustedImageSenders: ['alice@example.com'], trustedImageDomains: ['news.example.org'] },
+      security: { remoteImages: 'ask', senderAvatars: true, trustedImageSenders: ['alice@example.com'], trustedImageDomains: ['news.example.org'] },
     }))
     expect(await within(dialog).findByText('@news.example.org')).toBeInTheDocument()
 
     // Removing entries updates settings cleanly.
     await userEvent.click(within(dialog).getByRole('button', { name: '移除 @news.example.org' }))
     await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
-      security: { remoteImages: 'ask', senderAvatars: false, trustedImageSenders: ['alice@example.com'], trustedImageDomains: [] },
+      security: { remoteImages: 'ask', senderAvatars: true, trustedImageSenders: ['alice@example.com'], trustedImageDomains: [] },
     }))
     await userEvent.click(within(dialog).getByRole('button', { name: '移除 alice@example.com' }))
     await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
-      security: { remoteImages: 'ask', senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] },
+      security: { remoteImages: 'ask', senderAvatars: true, trustedImageSenders: [], trustedImageDomains: [] },
     }))
   })
 

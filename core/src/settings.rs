@@ -434,12 +434,13 @@ pub const MAX_TRUSTED_IMAGE_SENDERS: usize = 500;
 pub const MAX_TRUSTED_IMAGE_DOMAINS: usize = 500;
 const MAX_DOMAIN_CHARS: usize = 253;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SecuritySettings {
     pub remote_images: RemoteImagePolicy,
-    /// Look sender avatars up on Gravatar, which learns a hash of each sender
-    /// address. Off by default.
+    /// Look sender avatars up on Gravatar (which learns a hash of each sender
+    /// address) and DuckDuckGo / Google (which learn non-personal sender domains).
+    /// On by default; can be turned off in Privacy & Security settings.
     pub sender_avatars: bool,
     /// Lowercased exact sender addresses whose remote images load without asking
     /// when `remote_images` is `Ask`.
@@ -451,6 +452,17 @@ pub struct SecuritySettings {
     #[serde(default)]
     #[ts(as = "Option<Vec<String>>", optional)]
     pub trusted_image_domains: Vec<String>,
+}
+
+impl Default for SecuritySettings {
+    fn default() -> Self {
+        Self {
+            remote_images: RemoteImagePolicy::default(),
+            sender_avatars: true,
+            trusted_image_senders: Vec::new(),
+            trusted_image_domains: Vec::new(),
+        }
+    }
 }
 
 fn canonical_domain(raw: &str) -> Option<String> {
