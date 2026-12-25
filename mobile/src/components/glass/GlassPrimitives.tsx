@@ -150,6 +150,77 @@ export function GlassSurface({
   );
 }
 
+export interface GlassInputCapsuleProps {
+  children: React.ReactNode;
+  focused?: boolean;
+  height?: number;
+  borderRadius?: number;
+  isInteractive?: boolean;
+  style?: StyleProp<ViewStyle>;
+}
+
+/**
+ * Adaptive full-capsule input surface for search:
+ * - iOS 26+: native `<GlassView>` Liquid Glass (`isInteractive={true}` by
+ *   default so UIKit draws its full specular rim and depth even on pure-white
+ *   light surfaces, with zero `overflow: "hidden"` so outer refraction is
+ *   never clipped).
+ * - Android & iOS < 26: crisp `elevation: 0` flat tactile capsule with clear
+ *   focus border contrast against `palette.surface`.
+ */
+export function GlassInputCapsule({
+  children,
+  focused = false,
+  height = 36,
+  borderRadius = 18,
+  isInteractive = true,
+  style,
+}: GlassInputCapsuleProps) {
+  const { palette, isDark } = useMailxTheme();
+
+  if (supportsNativeLiquidGlass()) {
+    return (
+      <GlassView
+        glassEffectStyle="regular"
+        isInteractive={isInteractive}
+        colorScheme={isDark ? "dark" : "light"}
+        style={[
+          {
+            height,
+            borderRadius,
+            flexDirection: "row",
+            alignItems: "center",
+          },
+          style,
+        ]}
+      >
+        {children}
+      </GlassView>
+    );
+  }
+
+  return (
+    <View
+      style={[
+        {
+          height,
+          borderRadius,
+          flexDirection: "row",
+          alignItems: "center",
+          backgroundColor: palette.controlBg,
+          borderWidth: focused ? 1 : StyleSheet.hairlineWidth,
+          borderColor: focused
+            ? palette.controlActiveBorder
+            : palette.controlBorder,
+        },
+        style,
+      ]}
+    >
+      {children}
+    </View>
+  );
+}
+
 /**
  * Groups adjacent buttons. On iOS 26+, wraps them in native `GlassContainer`
  * so their Liquid Glass shapes share specular context and merge smoothly.

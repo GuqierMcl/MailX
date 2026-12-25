@@ -9,7 +9,6 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
@@ -29,11 +28,13 @@ import { useTranslation } from "react-i18next";
 
 import type {
   DraftSummary,
-  EmailListQuery,
   EmailSummary,
   Folder,
+  ListDensity,
+  MailboxLabel,
   MarkReadScope,
   OutboxItem,
+  PreviewLines,
 } from "@mailx/generated/accounts";
 
 import {
@@ -41,7 +42,6 @@ import {
   GlassDockAction,
   GlassDockCapsule,
   GlassPillGroup,
-  GlassSurface,
 } from "@/components/glass/GlassPrimitives";
 import { FolderDrawer } from "@/features/mail/FolderDrawer";
 import { MailListSkeleton } from "@/features/mail/MailListSkeleton";
@@ -52,19 +52,32 @@ import {
 } from "@/features/mail/MailRow";
 import { MoveFolderModal } from "@/features/mail/MoveFolderModal";
 import { UndoToast } from "@/features/mail/UndoToast";
+import { useListVerificationCodes } from "@/features/mail/useListVerificationCodes";
+import { getAvatarInitial, getTintedAvatarColors } from "@/lib/avatar";
 import { canAccountSend } from "@/lib/compose-helpers";
 import {
   buildGroupedMailRows,
+  classifyDateGroup,
+  formatMobileMailTime,
   type DateGroupKey,
   type MailListRowItem,
 } from "@/lib/date-groups";
 import { countsUnread } from "@/lib/folder-tree";
 import { formatMobileError } from "@/lib/errors";
 import {
+  getAccountInlineColors,
+  getMailRowMetrics,
+  shouldShowRowDivider,
+} from "@/lib/mail-card-helpers";
+import {
   generateUuidV4,
   MailxApiError,
   mobileClient,
 } from "@/lib/mobile-client";
+import {
+  buildScopedEmailListQuery,
+  resolveScopeDisplayTitle,
+} from "@/lib/search-query";
 import { useMailxApp } from "@/state/app-context";
 import { useMailxTheme } from "@/theme/theme-context";
 
@@ -91,7 +104,7 @@ function dateGroupLabel(
 export default function InboxScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { palette } = useMailxTheme();
   const queryClient = useQueryClient();
   const {
@@ -109,9 +122,6 @@ export default function InboxScreen() {
   } = useMailxApp();
 
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [searchText, setSearchText] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -122,50 +132,35 @@ export default function InboxScreen() {
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
 
   const previewDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const otpDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setDebouncedSearch(searchText.trim());
-    }, 240);
-    return () => clearTimeout(timer);
-  }, [searchText]);
+  useEffect(
+    () => () => {
+      if (previewDebounceRef.current) clearTimeout(previewDebounceRef.current);
+      if (otpDebounceRef.current) clearTimeout(otpDebounceRef.current);
+    },
+    [],
+  );
 
-  // Clear selection when scope/search/filter changes
+  // Clear selection when scope/filter changes
   useEffect(() => {
     setSelectedIds(new Set());
-  }, [scope, debouncedSearch, unreadOnly]);
+  }, [scope, unreadOnly]);
 
-  const handleCloseSearch = useCallback(() => {
-    setSearchText("");
-    setDebouncedSearch("");
-    setSearchOpen(false);
-  }, []);
-
-  // Reset in-place search & unread toggle when switching mailbox scope
+  // Reset unread toggle when switching mailbox scope
   useEffect(() => {
-    setSearchText("");
-    setDebouncedSearch("");
-    setSearchOpen(false);
     setUnreadOnly(false);
   }, [scope]);
 
-  // Android hardware / gesture back closes selection or in-place search cleanly
+  // Android hardware / gesture back closes multi-select cleanly
   useEffect(() => {
-    if (Platform.OS !== "android") return;
-    if (!selectionMode && !searchOpen) return;
+    if (Platform.OS !== "android" || !selectionMode) return;
     const sub = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (selectionMode) {
-        setSelectedIds(new Set());
-        return true;
-      }
-      if (searchOpen) {
-        handleCloseSearch();
-        return true;
-      }
-      return false;
+      setSelectedIds(new Set());
+      return true;
     });
     return () => sub.remove();
-  }, [selectionMode, searchOpen, handleCloseSearch]);
+  }, [selectionMode]);
 
   const accountsById = useMemo(() => {
     const map = new Map(accounts.map((acc) => [acc.id, acc]));
@@ -180,74 +175,26 @@ export default function InboxScreen() {
     })),
   });
 
-  const baseQuery = useMemo<Omit<EmailListQuery, "cursor">>(() => {
-    const hasSearch = Boolean(debouncedSearch);
-    const q: Omit<EmailListQuery, "cursor"> = {
-      accountIds: null,
-      folderId: null,
-      folderRole: null,
-      excludeFolderRoles: [],
-      archive: null,
-      text: debouncedSearch || null,
-      unread: unreadOnly ? true : null,
-      keepIds: [],
-      starred: null,
-      hasAttachment: null,
-      fromAddress: null,
-      groupSenders: false,
-      receivedAfter: null,
-      receivedBefore: null,
-      limit: PAGE_SIZE,
-    };
+  const tagsQuery = useQuery({
+    queryKey: ["tags"],
+    queryFn: () => mobileClient.tagsList(),
+    enabled: ready && accounts.length > 0,
+  });
 
-    if (scope.kind === "unifiedInbox") {
-      q.folderRole = "inbox";
-      if (hasSearch) {
-        q.archive = "include";
-        q.snooze = "include";
-      }
-    } else if (scope.kind === "unified") {
-      q.folderRole = scope.role;
-      if (hasSearch) {
-        q.archive = "include";
-        q.snooze = "include";
-      }
-    } else if (scope.kind === "unread") {
-      q.accountIds = scope.accountId ? [scope.accountId] : null;
-      q.unread = true;
-      q.excludeFolderRoles = ["junk", "trash", "drafts", "sent"];
-      q.archive = "exclude";
-      q.snooze = "exclude";
-      q.blocked = "exclude";
-    } else if (scope.kind === "starred") {
-      q.accountIds = scope.accountId ? [scope.accountId] : null;
-      q.starred = true;
-      q.excludeFolderRoles = ["trash", "junk"];
-      q.archive = "include";
-      q.snooze = "include";
-    } else if (scope.kind === "snoozed") {
-      q.folderRole = "inbox";
-      q.accountIds = scope.accountId ? [scope.accountId] : null;
-      q.snooze = "only";
-      q.archive = null;
-    } else if (scope.kind === "archived") {
-      q.archive = "only";
-      q.accountIds = scope.accountId ? [scope.accountId] : null;
-    } else if (scope.kind === "tag") {
-      q.tagId = scope.tagId;
-      q.archive = "include";
-      q.snooze = "include";
-      q.excludeFolderRoles = ["trash", "junk"];
-    } else if (scope.kind === "folder") {
-      q.accountIds = [scope.accountId];
-      q.folderId = scope.folderId;
-      if (hasSearch) {
-        q.archive = "include";
-      }
-    }
+  const tagsById = useMemo(
+    () => new Map((tagsQuery.data ?? []).map((tag) => [tag.id, tag])),
+    [tagsQuery.data],
+  );
 
-    return q;
-  }, [scope, debouncedSearch, unreadOnly]);
+  const baseQuery = useMemo(
+    () =>
+      buildScopedEmailListQuery({
+        scope,
+        unreadOnly,
+        limit: PAGE_SIZE,
+      }),
+    [scope, unreadOnly],
+  );
 
   const isDraftsScope = scope.kind === "drafts";
   const isOutboxScope = scope.kind === "outbox";
@@ -309,21 +256,7 @@ export default function InboxScreen() {
     () => accounts.some(canAccountSend),
     [accounts],
   );
-  const filteredDrafts = useMemo(() => {
-    const list = draftsQuery.data ?? [];
-    if (!debouncedSearch) return list;
-    const needle = debouncedSearch.toLowerCase();
-    return list.filter(
-      (draft) =>
-        draft.subject.toLowerCase().includes(needle) ||
-        draft.preview.toLowerCase().includes(needle) ||
-        draft.to.some(
-          (addr) =>
-            addr.address.toLowerCase().includes(needle) ||
-            (addr.name ?? "").toLowerCase().includes(needle),
-        ),
-    );
-  }, [draftsQuery.data, debouncedSearch]);
+  const filteredDrafts = useMemo(() => draftsQuery.data ?? [], [draftsQuery.data]);
 
   const emails = useMemo(
     () => emailsQuery.data?.pages.flatMap((page) => page.items) ?? [],
@@ -335,6 +268,20 @@ export default function InboxScreen() {
   const showDividers = settings?.settings.appearance.listDividers ?? false;
   const showOfflineMarker =
     settings?.settings.appearance.showOfflineMarker ?? true;
+  const listDensity: ListDensity =
+    settings?.settings.appearance.listDensity ?? "default";
+  const previewLines: PreviewLines =
+    settings?.settings.appearance.previewLines ?? "two";
+  const mailboxLabel: MailboxLabel =
+    settings?.settings.appearance.mailboxLabel ?? "name";
+
+  const verificationCodes = useListVerificationCodes(
+    ready && accounts.length > 0 && !isDraftsScope && !isOutboxScope,
+  );
+  const previewLinesRef = useRef<PreviewLines>(previewLines);
+  previewLinesRef.current = previewLines;
+  const requestOtpVisibleRef = useRef(verificationCodes.requestVisible);
+  requestOtpVisibleRef.current = verificationCodes.requestVisible;
 
   const swipeLeftAction = normalizeMobileSwipeAction(
     settings?.settings.mail.swipeLeft,
@@ -355,45 +302,10 @@ export default function InboxScreen() {
     [syncStates],
   );
 
-  const headerTitle = useMemo(() => {
-    if (scope.kind === "unifiedInbox") {
-      return t("mail:nav.inbox", { defaultValue: "Inbox" });
-    }
-    if (scope.kind === "unified") {
-      if (scope.role === "inbox") {
-        return t("mail:nav.inbox", { defaultValue: "Inbox" });
-      }
-      if (scope.role === "sent") {
-        return t("mail:nav.sent", { defaultValue: "Sent" });
-      }
-      if (scope.role === "junk") {
-        return t("mail:nav.junk", { defaultValue: "Junk" });
-      }
-      return t("mail:nav.trash", { defaultValue: "Trash" });
-    }
-    if (scope.kind === "unread") {
-      return t("mail:nav.unread", { defaultValue: "Unread" });
-    }
-    if (scope.kind === "starred") {
-      return t("mail:nav.starred", { defaultValue: "Starred" });
-    }
-    if (scope.kind === "snoozed") {
-      return t("mail:nav.snoozed", { defaultValue: "Snoozed" });
-    }
-    if (scope.kind === "archived") {
-      return t("mail:nav.archived", { defaultValue: "Archive" });
-    }
-    if (scope.kind === "drafts") {
-      return t("mail:nav.drafts", { defaultValue: "Drafts" });
-    }
-    if (scope.kind === "outbox") {
-      return t("mail:outbox", { defaultValue: "Outbox" });
-    }
-    if (scope.kind === "tag") {
-      return scope.tagName;
-    }
-    return scope.folderName;
-  }, [scope, t]);
+  const headerTitle = useMemo(
+    () => resolveScopeDisplayTitle(scope, t),
+    [scope, t],
+  );
 
   const scopeAccountId = useMemo(() => {
     switch (scope.kind) {
@@ -949,20 +861,41 @@ export default function InboxScreen() {
 
   const handleViewableItemsChanged = useRef(
     ({ viewableItems }: { viewableItems: { item: MailListRowItem }[] }) => {
-      const missingIds = viewableItems
+      const visibleEmails = viewableItems
         .map((v) => v.item)
         .filter(
           (item): item is Extract<MailListRowItem, { kind: "email" }> =>
-            item.kind === "email" && item.email.previewState === "missing",
-        )
-        .map((item) => item.email.id);
+            item.kind === "email",
+        );
 
-      if (missingIds.length === 0) return;
-      if (previewDebounceRef.current) {
-        clearTimeout(previewDebounceRef.current);
+      if (previewLinesRef.current !== "none") {
+        const missingIds = visibleEmails
+          .filter((item) => item.email.previewState === "missing")
+          .map((item) => item.email.id);
+
+        if (missingIds.length > 0) {
+          if (previewDebounceRef.current) {
+            clearTimeout(previewDebounceRef.current);
+          }
+          previewDebounceRef.current = setTimeout(() => {
+            void mobileClient
+              .emailRequestPreviews(missingIds)
+              .catch(() => undefined);
+          }, 250);
+        }
       }
-      previewDebounceRef.current = setTimeout(() => {
-        void mobileClient.emailRequestPreviews(missingIds).catch(() => undefined);
+
+      const otpTargets = visibleEmails
+        .filter((item) => !item.email.localOnly)
+        .map((item) => ({
+          emailId: item.email.id,
+          bodyState: item.email.bodyState,
+        }));
+      if (otpDebounceRef.current) {
+        clearTimeout(otpDebounceRef.current);
+      }
+      otpDebounceRef.current = setTimeout(() => {
+        requestOtpVisibleRef.current(otpTargets);
       }, 250);
     },
   ).current;
@@ -1072,6 +1005,38 @@ export default function InboxScreen() {
     [openDrawerFromEdge],
   );
 
+  const activeTagId = scope.kind === "tag" ? scope.tagId : null;
+  const isSnoozedView = scope.kind === "snoozed";
+  const isArchivedView = scope.kind === "archived";
+  const listExtraData = useMemo(
+    () => ({
+      selectedIds,
+      selectionMode,
+      mailboxLabel,
+      listDensity,
+      previewLines,
+      showDividers,
+      showOfflineMarker,
+      groupByDate,
+      tagsById,
+      activeTagId,
+      otpVersion: verificationCodes.versionKey,
+    }),
+    [
+      selectedIds,
+      selectionMode,
+      mailboxLabel,
+      listDensity,
+      previewLines,
+      showDividers,
+      showOfflineMarker,
+      groupByDate,
+      tagsById,
+      activeTagId,
+      verificationCodes.versionKey,
+    ],
+  );
+
   if (!bootstrapped && !initError) {
     return (
       <View style={[styles.container, { backgroundColor: palette.surface }]} />
@@ -1126,6 +1091,7 @@ export default function InboxScreen() {
 
   const showAccountIndicator =
     accounts.length > 1 && !scopeAccount;
+  const draftMetrics = getMailRowMetrics(listDensity, previewLines);
 
   return (
     <View style={[styles.container, { backgroundColor: palette.surface }]}>
@@ -1169,55 +1135,6 @@ export default function InboxScreen() {
                 accessibilityLabel={t("mail:selectAll", { defaultValue: "All" })}
               />
             </View>
-          </View>
-        ) : searchOpen && !isOutboxScope ? (
-          <View style={styles.searchHeaderRow}>
-            <GlassSurface
-              floating={false}
-              borderRadius={14}
-              style={styles.inPlaceSearchBar}
-            >
-              <Ionicons name="search" size={16} color={palette.textSubtle} />
-              <TextInput
-                value={searchText}
-                onChangeText={setSearchText}
-                placeholder={t("mail:searchPlaceholder", {
-                  defaultValue: "Search local mail…",
-                })}
-                placeholderTextColor={palette.textSubtle}
-                style={[styles.searchInput, { color: palette.text }]}
-                autoFocus
-                returnKeyType="search"
-              />
-              {searchText.length > 0 ? (
-                <Pressable
-                  onPress={() => {
-                    setSearchText("");
-                    setDebouncedSearch("");
-                  }}
-                  hitSlop={8}
-                  accessibilityRole="button"
-                  accessibilityLabel={t("common:clear", {
-                    defaultValue: "Clear",
-                  })}
-                >
-                  <Ionicons
-                    name="close-circle"
-                    size={17}
-                    color={palette.textSubtle}
-                  />
-                </Pressable>
-              ) : null}
-            </GlassSurface>
-            <GlassButton
-              compact
-              variant="ghost"
-              onPress={handleCloseSearch}
-              label={t("common:cancel", { defaultValue: "Cancel" })}
-              accessibilityLabel={t("common:cancel", {
-                defaultValue: "Cancel",
-              })}
-            />
           </View>
         ) : (
           <View style={styles.headerRow}>
@@ -1276,25 +1193,23 @@ export default function InboxScreen() {
             </View>
 
             <View style={styles.headerSideRight}>
-              {!isOutboxScope ? (
+              {accounts.length > 0 && !isOutboxScope ? (
                 <GlassButton
                   compact
                   variant="nav"
-                  active={Boolean(debouncedSearch)}
-                  onPress={() => setSearchOpen(true)}
+                  onPress={() => {
+                    if (Platform.OS === "ios") {
+                      void Haptics.impactAsync(
+                        Haptics.ImpactFeedbackStyle.Light,
+                      );
+                    }
+                    router.push("/search");
+                  }}
                   accessibilityLabel={t("common:search", {
                     defaultValue: "Search",
                   })}
                   icon={
-                    <Ionicons
-                      name="search"
-                      size={19}
-                      color={
-                        debouncedSearch
-                          ? palette.controlActiveText
-                          : palette.text
-                      }
-                    />
+                    <Ionicons name="search" size={19} color={palette.text} />
                   }
                 />
               ) : null}
@@ -1509,10 +1424,8 @@ export default function InboxScreen() {
           <ScrollView
             style={styles.flexOne}
             contentContainerStyle={{
-              paddingHorizontal: 14,
-              paddingTop: 6,
+              paddingTop: 4,
               paddingBottom: insets.bottom + 96,
-              gap: 10,
             }}
             refreshControl={
               <RefreshControl
@@ -1522,59 +1435,216 @@ export default function InboxScreen() {
               />
             }
           >
-            {filteredDrafts.map((draft) => {
+            {filteredDrafts.map((draft, idx) => {
               const acc = accountsById.get(draft.accountId);
+              const firstRecipient = draft.to[0];
               const recipientsLabel =
                 draft.to.length > 0
                   ? draft.to.map((r) => r.name || r.address).join(", ")
                   : t("mail:draftsView.noRecipients", {
                       defaultValue: "(No recipients)",
                     });
+              const avatarSeed =
+                firstRecipient?.address ||
+                firstRecipient?.name ||
+                acc?.emailAddress ||
+                draft.id;
+              const avatarLabel =
+                firstRecipient?.name || firstRecipient?.address || "D";
+              const avatarColors = getTintedAvatarColors(
+                avatarSeed,
+                palette.isDark,
+              );
+              const draftGroup = classifyDateGroup(
+                draft.updatedAt,
+                new Date(),
+                weekStartsOn,
+              );
+              const draftTime = formatMobileMailTime({
+                isoDate: draft.updatedAt,
+                group: draftGroup,
+                groupByDate: false,
+                locale: i18n.language,
+                labels: {
+                  justNow: t("mail:justNow", { defaultValue: "Just now" }),
+                  minutesAgo: (count) =>
+                    t("mail:minutesAgo", {
+                      count,
+                      defaultValue: `${count}m ago`,
+                    }),
+                  yesterday: t("mail:yesterday", { defaultValue: "Yesterday" }),
+                },
+              });
+              const accInline =
+                showAccountIndicator && acc
+                  ? getAccountInlineColors(
+                      acc.color,
+                      palette.isDark,
+                      palette.textSubtle,
+                    )
+                  : null;
+              const showDraftDivider = shouldShowRowDivider({
+                listDividers: showDividers,
+                currentSelected: false,
+                nextIsRow: idx < filteredDrafts.length - 1,
+                nextSelected: false,
+              });
+              const draftPressedBg = palette.isDark
+                ? "rgba(255, 255, 255, 0.05)"
+                : "rgba(17, 24, 39, 0.045)";
+
               return (
-                <Pressable
-                  key={draft.id}
-                  onPress={() =>
-                    router.push({
-                      pathname: "/compose",
-                      params: { draftId: draft.id },
-                    })
-                  }
-                  style={({ pressed }) => [
-                    styles.cardRow,
-                    {
-                      backgroundColor: pressed
-                        ? palette.controlBg
-                        : palette.surfaceMuted,
-                      borderColor: palette.controlBorder,
-                    },
-                  ]}
-                >
-                  <View style={styles.cardHeaderRow}>
-                    <View style={styles.cardTitleGroup}>
+                <View key={draft.id}>
+                  <Pressable
+                    onPress={() =>
+                      router.push({
+                        pathname: "/compose",
+                        params: { draftId: draft.id },
+                      })
+                    }
+                    style={({ pressed }) => [
+                      styles.draftListRow,
+                      {
+                        paddingVertical: draftMetrics.paddingVertical,
+                        backgroundColor: pressed
+                          ? draftPressedBg
+                          : "transparent",
+                      },
+                    ]}
+                  >
+                    {showAccountIndicator &&
+                    mailboxLabel === "bar" &&
+                    acc?.color ? (
                       <View
+                        pointerEvents="none"
                         style={[
-                          styles.draftBadge,
-                          { backgroundColor: palette.controlActiveBg },
+                          styles.draftAccountEdgeBar,
+                          { backgroundColor: acc.color },
                         ]}
-                      >
+                      />
+                    ) : null}
+
+                    <View
+                      style={[
+                        styles.draftAvatar,
+                        {
+                          width: draftMetrics.avatarSize,
+                          height: draftMetrics.avatarSize,
+                          borderRadius: draftMetrics.avatarSize / 2,
+                          backgroundColor: avatarColors.bg,
+                        },
+                      ]}
+                    >
+                      {firstRecipient ? (
                         <Text
                           style={[
-                            styles.draftBadgeText,
-                            { color: palette.controlActiveText },
+                            styles.draftAvatarText,
+                            { color: avatarColors.fg },
                           ]}
                         >
-                          {t("mail:draftsView.badge", {
-                            defaultValue: "Draft",
-                          })}
+                          {getAvatarInitial(avatarLabel)}
+                        </Text>
+                      ) : (
+                        <Ionicons
+                          name="document-text-outline"
+                          size={17}
+                          color={avatarColors.fg}
+                        />
+                      )}
+                    </View>
+
+                    <View
+                      style={[
+                        styles.draftContent,
+                        { gap: draftMetrics.contentGap },
+                      ]}
+                    >
+                      <View style={styles.draftTopLine}>
+                        <View style={styles.draftTitleStream}>
+                          <View
+                            style={[
+                              styles.draftBadge,
+                              { backgroundColor: palette.controlActiveBg },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.draftBadgeText,
+                                { color: palette.controlActiveText },
+                              ]}
+                            >
+                              {t("mail:draftsView.badge", {
+                                defaultValue: "Draft",
+                              })}
+                            </Text>
+                          </View>
+                          <Text
+                            style={[
+                              styles.draftPrimaryText,
+                              { color: palette.text },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {recipientsLabel}
+                          </Text>
+                          {showAccountIndicator &&
+                          mailboxLabel === "name" &&
+                          acc &&
+                          accInline ? (
+                            <View style={styles.draftAccountInline}>
+                              <View
+                                style={[
+                                  styles.draftAccountInlineBar,
+                                  { backgroundColor: accInline.bar },
+                                ]}
+                              />
+                              <Text
+                                style={[
+                                  styles.draftAccountInlineText,
+                                  { color: accInline.text },
+                                ]}
+                                numberOfLines={1}
+                              >
+                                {acc.displayName || acc.emailAddress}
+                              </Text>
+                            </View>
+                          ) : null}
+                        </View>
+                        <Text
+                          style={[
+                            styles.draftTimeText,
+                            { color: palette.textSubtle },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {draftTime}
                         </Text>
                       </View>
+
                       <Text
-                        style={[styles.cardPrimaryText, { color: palette.text }]}
+                        style={[
+                          styles.draftSubjectText,
+                          { color: palette.textMuted },
+                        ]}
                         numberOfLines={1}
                       >
-                        {recipientsLabel}
+                        {draft.subject.trim() ||
+                          t("mail:noSubject", { defaultValue: "(No subject)" })}
                       </Text>
+
+                      {previewLines !== "none" && draft.preview.trim() ? (
+                        <Text
+                          style={[
+                            styles.draftPreviewText,
+                            { color: palette.textSubtle },
+                          ]}
+                          numberOfLines={draftMetrics.previewLinesCount}
+                        >
+                          {draft.preview.trim()}
+                        </Text>
+                      ) : null}
                     </View>
+
                     <GlassButton
                       compact
                       variant="nav"
@@ -1591,37 +1661,19 @@ export default function InboxScreen() {
                         />
                       }
                     />
-                  </View>
-                  <Text
-                    style={[styles.cardSubject, { color: palette.text }]}
-                    numberOfLines={1}
-                  >
-                    {draft.subject.trim() ||
-                      t("mail:noSubject", { defaultValue: "(No subject)" })}
-                  </Text>
-                  {draft.preview.trim() ? (
-                    <Text
+                  </Pressable>
+                  {showDraftDivider ? (
+                    <View
                       style={[
-                        styles.cardPreview,
-                        { color: palette.textMuted },
+                        styles.draftRowDivider,
+                        {
+                          marginLeft: 20 + draftMetrics.avatarSize + 11,
+                          backgroundColor: palette.listDivider,
+                        },
                       ]}
-                      numberOfLines={1}
-                    >
-                      {draft.preview.trim()}
-                    </Text>
+                    />
                   ) : null}
-                  {accounts.length > 1 && acc ? (
-                    <Text
-                      style={[
-                        styles.cardAccountText,
-                        { color: palette.textSubtle },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {acc.emailAddress}
-                    </Text>
-                  ) : null}
-                </Pressable>
+                </View>
               );
             })}
           </ScrollView>
@@ -1947,9 +1999,7 @@ export default function InboxScreen() {
             color={palette.textSubtle}
           />
           <Text style={[styles.emptyTitle, { color: palette.text }]}>
-            {debouncedSearch
-              ? t("mail:noSearchResults", { defaultValue: "No matching mail" })
-              : t("mail:emptyFolder", { defaultValue: "No messages here" })}
+            {t("mail:emptyFolder", { defaultValue: "No messages here" })}
           </Text>
           <GlassButton
             compact
@@ -1963,6 +2013,7 @@ export default function InboxScreen() {
       ) : (
         <FlashList
           data={rows}
+          extraData={listExtraData}
           keyExtractor={(item) => item.id}
           getItemType={(item) => item.kind}
           onViewableItemsChanged={handleViewableItemsChanged}
@@ -1983,7 +2034,7 @@ export default function InboxScreen() {
               tintColor={palette.primary}
             />
           }
-          renderItem={({ item }) => {
+          renderItem={({ item, index }) => {
             if (item.kind === "header") {
               return (
                 <View style={styles.groupHeader}>
@@ -1998,17 +2049,37 @@ export default function InboxScreen() {
                 </View>
               );
             }
+            const nextRow = rows[index + 1];
+            const isSelected = selectedIds.has(item.email.id);
+            const showDividerAfter = shouldShowRowDivider({
+              listDividers: showDividers,
+              currentSelected: isSelected,
+              nextIsRow: nextRow?.kind === "email",
+              nextSelected:
+                nextRow?.kind === "email"
+                  ? selectedIds.has(nextRow.email.id)
+                  : false,
+            });
             return (
               <MailRow
                 email={item.email}
                 group={item.group}
+                groupByDate={groupByDate}
                 account={accountsById.get(item.email.accountId)}
                 showAccountIndicator={showAccountIndicator}
-                showDivider={showDividers}
+                mailboxLabel={mailboxLabel}
+                listDensity={listDensity}
+                previewLines={previewLines}
+                showDividerAfter={showDividerAfter}
                 showOfflineMarker={showOfflineMarker}
                 isSentFolder={isSentFolder}
+                isSnoozedView={isSnoozedView}
+                isArchivedView={isArchivedView}
+                tagsById={tagsById}
+                activeTagId={activeTagId}
+                verificationCodes={verificationCodes}
                 selectionMode={selectionMode}
-                selected={selectedIds.has(item.email.id)}
+                selected={isSelected}
                 swipeLeftAction={swipeLeftAction}
                 swipeRightAction={swipeRightAction}
                 onPress={handleRowPress}
@@ -2219,20 +2290,6 @@ const styles = StyleSheet.create({
     minHeight: 40,
     gap: 8,
   },
-  searchHeaderRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    minHeight: 40,
-    gap: 6,
-  },
-  inPlaceSearchBar: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingHorizontal: 12,
-    height: 38,
-  },
   headerSideLeft: {
     minWidth: 44,
     flexDirection: "row",
@@ -2289,11 +2346,6 @@ const styles = StyleSheet.create({
     flexShrink: 1,
     fontSize: 17,
     fontWeight: "700",
-  },
-  searchInput: {
-    flex: 1,
-    fontSize: 15,
-    paddingVertical: 6,
   },
   filterRow: {
     flexDirection: "row",
@@ -2356,6 +2408,91 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "500",
   },
+  draftListRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginHorizontal: 8,
+    paddingLeft: 12,
+    paddingRight: 8,
+    borderRadius: 12,
+    gap: 11,
+  },
+  draftAccountEdgeBar: {
+    position: "absolute",
+    left: 2,
+    top: "22%",
+    bottom: "22%",
+    width: 3,
+    borderRadius: 2,
+  },
+  draftAvatar: {
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+  },
+  draftAvatarText: {
+    fontSize: 15,
+    fontWeight: "600",
+  },
+  draftContent: {
+    flex: 1,
+    minWidth: 0,
+  },
+  draftTopLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  draftTitleStream: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  draftPrimaryText: {
+    flexShrink: 1,
+    fontSize: 15,
+    fontWeight: "500",
+  },
+  draftAccountInline: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    flexShrink: 2,
+    maxWidth: "38%",
+  },
+  draftAccountInlineBar: {
+    width: 2,
+    height: 11,
+    borderRadius: 1,
+    flexShrink: 0,
+  },
+  draftAccountInlineText: {
+    fontSize: 12,
+    fontWeight: "400",
+    flexShrink: 1,
+  },
+  draftTimeText: {
+    fontSize: 12,
+    fontWeight: "400",
+    fontVariant: ["tabular-nums"],
+    flexShrink: 0,
+  },
+  draftSubjectText: {
+    fontSize: 13.5,
+    fontWeight: "400",
+  },
+  draftPreviewText: {
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  draftRowDivider: {
+    height: StyleSheet.hairlineWidth,
+    marginRight: 18,
+    borderRadius: 1,
+  },
   cardRow: {
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
@@ -2369,20 +2506,15 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 8,
   },
-  cardTitleGroup: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
   draftBadge: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 5,
+    flexShrink: 0,
   },
   draftBadgeText: {
     fontSize: 11,
-    fontWeight: "700",
+    fontWeight: "600",
   },
   cardPrimaryText: {
     flex: 1,
@@ -2392,13 +2524,6 @@ const styles = StyleSheet.create({
   cardSubject: {
     fontSize: 15,
     fontWeight: "600",
-  },
-  cardPreview: {
-    fontSize: 13,
-  },
-  cardAccountText: {
-    fontSize: 11,
-    marginTop: 2,
   },
   outboxErrorDetail: {
     fontSize: 12,

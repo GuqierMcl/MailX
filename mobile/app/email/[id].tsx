@@ -11,20 +11,17 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import * as Haptics from "expo-haptics";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 
 import type {
-  AttachmentSummary,
+  EmailSummary,
   Folder,
-  MailAddress,
+  ThreadOrder,
 } from "@mailx/generated/accounts";
 
-import {
-  AnimatedChevron,
-  AnimatedCollapsible,
-} from "@/components/AnimatedCollapsible";
 import { BottomSheetModal } from "@/components/BottomSheetModal";
 import { FailureBoundary } from "@/components/FailureBoundary";
 import {
@@ -33,206 +30,325 @@ import {
   GlassDockCapsule,
 } from "@/components/glass/GlassPrimitives";
 import { MoveFolderModal } from "@/features/mail/MoveFolderModal";
-import { OtpBanner } from "@/features/mail/OtpBanner";
+import {
+  CollapsedMessageCard,
+  ExpandedMessageCard,
+  ReaderTagChips,
+} from "@/features/mail/ReaderMessageCard";
 import { UndoToast } from "@/features/mail/UndoToast";
 import {
-  classifyAttachmentKind,
-  formatMiddleEllipsisFilename,
-  getAttachmentVisuals,
-  getAvatarInitial,
-  getTintedAvatarColors,
-} from "@/lib/avatar";
-import { formatBytes } from "@/lib/date-groups";
+  buildMobileThreadStream,
+  ensureMobileCardExpanded,
+  getDistinctCardSubject,
+  initialMobileExpandedOrder,
+  neighborMessageAfterRemoval,
+  orderThreadMessages,
+  resolveInitialActiveMessageId,
+  toggleMobileExpandedCard,
+  type ReaderViewMode,
+} from "@/lib/conversation-state";
 import { formatMobileError } from "@/lib/errors";
-import {
-  bodyOriginPrefixForPlatform,
-  MailxApiError,
-  mobileClient,
-  type PreparedMobileBody,
-} from "@/lib/mobile-client";
+import { accountFolderLabel } from "@/lib/folder-tree";
+import { MailxApiError, mobileClient } from "@/lib/mobile-client";
 import { useMailxApp } from "@/state/app-context";
 import { useMailxTheme } from "@/theme/theme-context";
-import { MailxBodyView } from "../../modules/mailx-core-bridge";
-
-function formatAddress(addr: MailAddress): string {
-  return addr.name?.trim() ? `${addr.name.trim()} <${addr.address}>` : addr.address;
-}
 
 export default function EmailReaderScreen() {
   const { id: rawId } = useLocalSearchParams<{ id: string }>();
   const initialId = rawId ? decodeURIComponent(rawId) : "";
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { t, i18n } = useTranslation();
-  const { palette, mailBodyDark } = useMailxTheme();
+  const { t } = useTranslation();
+  const { palette } = useMailxTheme();
   const { accounts, settings, showToast } = useMailxApp();
   const queryClient = useQueryClient();
 
   const [activeEmailId, setActiveEmailId] = useState(initialId);
-  const [headerExpanded, setHeaderExpanded] = useState(false);
-  const [loadRemoteImages, setLoadRemoteImages] = useState(false);
-  const [prepared, setPrepared] = useState<PreparedMobileBody | null>(null);
-  const [bodyBusy, setBodyBusy] = useState(false);
-  const [bodyError, setBodyError] = useState<string | null>(null);
-  const [bodyRetryNonce, setBodyRetryNonce] = useState(0);
-  const [attachmentBusyId, setAttachmentBusyId] = useState<string | null>(null);
+  const [conversationSeedId, setConversationSeedId] = useState(initialId);
+  const [viewModeOverride, setViewModeOverride] =
+    useState<ReaderViewMode | null>(null);
+  const [threadOrderOverride, setThreadOrderOverride] =
+    useState<ThreadOrder | null>(null);
+  const [expandedOrder, setExpandedOrder] = useState<string[]>(() =>
+    initialId ? [initialId] : [],
+  );
+  const [showAllMiddle, setShowAllMiddle] = useState(false);
   const [moreModalVisible, setMoreModalVisible] = useState(false);
   const [moveModalVisible, setMoveModalVisible] = useState(false);
 
-  const activeTokenRef = useRef<string | null>(null);
-  const autoMarkedIdRef = useRef<string | null>(null);
+  const initializedThreadForRef = useRef<string | null>(null);
+  const autoMarkedIdsRef = useRef<Set<string>>(new Set());
+  const requestedPreviewsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     setActiveEmailId(initialId);
+    setConversationSeedId(initialId);
+    setViewModeOverride(null);
+    setThreadOrderOverride(null);
+    setExpandedOrder(initialId ? [initialId] : []);
+    setShowAllMiddle(false);
+    initializedThreadForRef.current = null;
   }, [initialId]);
 
-  useEffect(() => {
-    setHeaderExpanded(false);
-  }, [activeEmailId]);
+  const entryDetailQuery = useQuery({
+    queryKey: ["emailDetail", initialId],
+    queryFn: () => mobileClient.emailGet(initialId),
+    enabled: Boolean(initialId),
+  });
 
-  const detailQuery = useQuery({
+  const activeDetailQuery = useQuery({
     queryKey: ["emailDetail", activeEmailId],
     queryFn: () => mobileClient.emailGet(activeEmailId),
-    enabled: Boolean(activeEmailId),
+    enabled: Boolean(activeEmailId) && activeEmailId !== initialId,
   });
 
   const conversationQuery = useQuery({
-    queryKey: ["conversation", activeEmailId],
-    queryFn: () => mobileClient.mailConversation(activeEmailId),
-    enabled: Boolean(activeEmailId),
+    queryKey: ["conversation", conversationSeedId],
+    queryFn: () => mobileClient.mailConversation(conversationSeedId),
+    enabled: Boolean(conversationSeedId),
   });
 
-  const detail = detailQuery.data ?? null;
-  const summary = detail?.summary ?? null;
+  const tagsQuery = useQuery({
+    queryKey: ["tags"],
+    queryFn: () => mobileClient.tagsList(),
+    enabled: accounts.length > 0,
+  });
 
-  // Auto-mark read once per opened message so manual "Mark unread" sticks
+  const threadMessages = useMemo(
+    () => conversationQuery.data?.messages ?? [],
+    [conversationQuery.data?.messages],
+  );
+  const isMultiMessage = threadMessages.length > 1;
+
+  const preferredConversationMode =
+    settings?.settings.appearance.conversationMode ?? "reader";
+  const defaultViewMode: ReaderViewMode =
+    isMultiMessage && preferredConversationMode !== "off" ? "thread" : "single";
+  const effectiveMode: ReaderViewMode = isMultiMessage
+    ? (viewModeOverride ?? defaultViewMode)
+    : "single";
+
+  const threadOrder: ThreadOrder =
+    threadOrderOverride ??
+    settings?.settings.appearance.threadOrder ??
+    "oldestFirst";
+  const collapseLongThreads =
+    settings?.settings.appearance.collapseLongThreads ?? true;
+
+  // Initialize smart expanded card list once the thread page loads
+  useEffect(() => {
+    if (!initialId || threadMessages.length === 0) return;
+    if (initializedThreadForRef.current === initialId) return;
+    initializedThreadForRef.current = initialId;
+    const initialExpanded = initialMobileExpandedOrder(
+      threadMessages,
+      initialId,
+      true,
+    );
+    setExpandedOrder(initialExpanded);
+    const expandedSet = new Set(initialExpanded);
+    setActiveEmailId(
+      resolveInitialActiveMessageId(threadMessages, expandedSet, initialId),
+    );
+  }, [initialId, threadMessages]);
+
+  // Request previews for collapsed thread cards that still lack a preview
+  useEffect(() => {
+    if (effectiveMode !== "thread" || threadMessages.length <= 1) return;
+    const expandedSet = new Set(expandedOrder);
+    const missingIds = threadMessages
+      .filter(
+        (msg) =>
+          !expandedSet.has(msg.id) &&
+          msg.previewState === "missing" &&
+          !requestedPreviewsRef.current.has(msg.id),
+      )
+      .map((msg) => msg.id);
+    if (missingIds.length === 0) return;
+    missingIds.forEach((id) => requestedPreviewsRef.current.add(id));
+    void mobileClient.emailRequestPreviews(missingIds).catch(() => undefined);
+  }, [effectiveMode, expandedOrder, threadMessages]);
+
+  const activeDetail =
+    activeEmailId === initialId
+      ? (entryDetailQuery.data ?? null)
+      : (activeDetailQuery.data ?? entryDetailQuery.data ?? null);
+
+  const activeSummary = useMemo<EmailSummary | null>(() => {
+    if (activeDetail && activeDetail.summary.id === activeEmailId) {
+      return activeDetail.summary;
+    }
+    const fromThread = threadMessages.find((msg) => msg.id === activeEmailId);
+    if (fromThread) return fromThread;
+    return entryDetailQuery.data?.summary ?? threadMessages[0] ?? null;
+  }, [activeDetail, activeEmailId, entryDetailQuery.data, threadMessages]);
+
+  const activeAccountId = activeSummary?.accountId ?? null;
+  const foldersQuery = useQuery({
+    queryKey: ["folders", activeAccountId],
+    queryFn: () => mobileClient.foldersList(activeAccountId!),
+    enabled: Boolean(activeAccountId),
+  });
+
+  const accountsById = useMemo(
+    () => new Map(accounts.map((acc) => [acc.id, acc])),
+    [accounts],
+  );
+  const foldersById = useMemo(
+    () => new Map((foldersQuery.data ?? []).map((f) => [f.id, f])),
+    [foldersQuery.data],
+  );
+  const tagsById = useMemo(
+    () => new Map((tagsQuery.data ?? []).map((tag) => [tag.id, tag])),
+    [tagsQuery.data],
+  );
+
+  const ownAddresses = useMemo(
+    () =>
+      new Set(
+        accounts.map((acc) => acc.emailAddress.trim().toLowerCase()),
+      ),
+    [accounts],
+  );
+
+  const isOwnMessageSender = useCallback(
+    (msg: EmailSummary) =>
+      ownAddresses.has(msg.from.address.trim().toLowerCase()),
+    [ownAddresses],
+  );
+
+  const resolveFolderLabel = useCallback(
+    (msg: EmailSummary): string | null => {
+      if (msg.archived) {
+        return t("mail:nav.archived", { defaultValue: "Archive" });
+      }
+      if (msg.snoozedUntil) {
+        return t("mail:nav.snoozed", { defaultValue: "Snoozed" });
+      }
+      const folder = foldersById.get(msg.folderId);
+      return folder ? accountFolderLabel(folder, t) : null;
+    },
+    [foldersById, t],
+  );
+
   const autoMarkAsRead = settings?.settings.mail.autoMarkAsRead ?? true;
-  useEffect(() => {
-    if (!summary) return;
-    if (autoMarkedIdRef.current === summary.id) return;
-    autoMarkedIdRef.current = summary.id;
-    if (!autoMarkAsRead || summary.isRead || summary.localOnly) return;
-    void mobileClient
-      .emailSetFlag(summary.id, "read", true)
-      .then(() => {
-        void queryClient.invalidateQueries({ queryKey: ["emails"] });
-        void queryClient.invalidateQueries({ queryKey: ["folders"] });
+  const handleAutoMarkRead = useCallback(
+    (summary: EmailSummary) => {
+      if (autoMarkedIdsRef.current.has(summary.id)) return;
+      autoMarkedIdsRef.current.add(summary.id);
+      if (!autoMarkAsRead || summary.isRead || summary.localOnly) return;
+      void mobileClient
+        .emailSetFlag(summary.id, "read", true)
+        .then(() => {
+          void queryClient.invalidateQueries({ queryKey: ["emails"] });
+          void queryClient.invalidateQueries({ queryKey: ["folders"] });
+          void queryClient.invalidateQueries({
+            queryKey: ["emailDetail", summary.id],
+          });
+          void queryClient.invalidateQueries({
+            queryKey: ["conversation", conversationSeedId],
+          });
+        })
+        .catch(() => undefined);
+    },
+    [autoMarkAsRead, conversationSeedId, queryClient],
+  );
+
+  const invalidateAll = useCallback(
+    (emailId?: string) => {
+      void queryClient.invalidateQueries({ queryKey: ["emails"] });
+      void queryClient.invalidateQueries({ queryKey: ["folders"] });
+      void queryClient.invalidateQueries({ queryKey: ["tags"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["conversation", conversationSeedId],
+      });
+      if (emailId) {
         void queryClient.invalidateQueries({
-          queryKey: ["emailDetail", summary.id],
+          queryKey: ["emailDetail", emailId],
         });
-      })
-      .catch(() => undefined);
-  }, [autoMarkAsRead, summary, queryClient]);
-
-  // Fetch body if needed and prepare isolated mailx-body:// document token
-  useEffect(() => {
-    if (!activeEmailId) return;
-    let cancelled = false;
-
-    const releasePrevious = () => {
-      if (activeTokenRef.current) {
-        const old = activeTokenRef.current;
-        activeTokenRef.current = null;
-        void mobileClient.emailReleaseBody(old).catch(() => undefined);
       }
-    };
-
-    const run = async () => {
-      setBodyBusy(true);
-      setBodyError(null);
-      releasePrevious();
-
-      try {
-        let current = await mobileClient.emailGet(activeEmailId);
-        if (current.summary.bodyState !== "ready") {
-          current = await mobileClient.emailFetchBody(activeEmailId);
-          queryClient.setQueryData(["emailDetail", activeEmailId], current);
-        }
-        if (cancelled) return;
-
-        const prep = await mobileClient.emailPrepareBody({
-          emailId: activeEmailId,
-          loadRemoteImages,
-          originPrefix: bodyOriginPrefixForPlatform(Platform.OS),
-          darkMode: mailBodyDark,
-        });
-        if (cancelled) {
-          void mobileClient.emailReleaseBody(prep.token).catch(() => undefined);
-          return;
-        }
-        activeTokenRef.current = prep.token;
-        setPrepared(prep);
-      } catch (error: unknown) {
-        if (!cancelled) {
-          setBodyError(formatMobileError(error, t));
-        }
-      } finally {
-        if (!cancelled) {
-          setBodyBusy(false);
-        }
-      }
-    };
-
-    void run();
-
-    return () => {
-      cancelled = true;
-      releasePrevious();
-    };
-  }, [activeEmailId, bodyRetryNonce, loadRemoteImages, mailBodyDark, queryClient, t]);
-
-  const invalidateAll = useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: ["emails"] });
-    void queryClient.invalidateQueries({ queryKey: ["folders"] });
-    void queryClient.invalidateQueries({
-      queryKey: ["emailDetail", activeEmailId],
-    });
-  }, [queryClient, activeEmailId]);
+    },
+    [conversationSeedId, queryClient],
+  );
 
   const handleToggleFlag = async (flag: "read" | "starred") => {
-    if (!summary) return;
+    if (!activeSummary) return;
     try {
-      const nextValue = flag === "read" ? !summary.isRead : !summary.isStarred;
-      await mobileClient.emailSetFlag(summary.id, flag, nextValue);
-      invalidateAll();
+      const nextValue =
+        flag === "read" ? !activeSummary.isRead : !activeSummary.isStarred;
+      await mobileClient.emailSetFlag(activeSummary.id, flag, nextValue);
+      invalidateAll(activeSummary.id);
     } catch (error: unknown) {
       showToast(formatMobileError(error, t));
     }
   };
 
+  const advanceOrBackAfterRemoval = useCallback(
+    (removedId: string) => {
+      if (effectiveMode === "thread" && threadMessages.length > 1) {
+        const nextMsg = neighborMessageAfterRemoval(
+          threadMessages,
+          removedId,
+          threadOrder,
+        );
+        if (nextMsg) {
+          if (removedId === conversationSeedId) {
+            setConversationSeedId(nextMsg.id);
+          }
+          setActiveEmailId(nextMsg.id);
+          setExpandedOrder((prev) =>
+            ensureMobileCardExpanded(
+              prev.filter((id) => id !== removedId),
+              nextMsg.id,
+            ),
+          );
+          return;
+        }
+      }
+      if (router.canGoBack()) {
+        router.back();
+      } else {
+        router.replace("/");
+      }
+    },
+    [conversationSeedId, effectiveMode, router, threadMessages, threadOrder],
+  );
+
   const handleArchive = async () => {
-    if (!summary) return;
+    if (!activeSummary) return;
+    const targetId = activeSummary.id;
     try {
-      const outcome = summary.archived
-        ? await mobileClient.emailUnarchive([summary.id])
-        : await mobileClient.emailArchive([summary.id]);
-      invalidateAll();
+      const outcome = activeSummary.archived
+        ? await mobileClient.emailUnarchive([targetId])
+        : await mobileClient.emailArchive([targetId]);
+      invalidateAll(targetId);
       showToast(
-        summary.archived
+        activeSummary.archived
           ? t("mail:movedToInbox", { defaultValue: "Moved to Inbox" })
           : t("mail:archivedSuccess", { defaultValue: "Archived" }),
         outcome.undoToken
           ? {
               onUndo: async () => {
                 await mobileClient.emailUndoArchive(outcome.undoToken!);
-                invalidateAll();
+                invalidateAll(targetId);
               },
             }
           : undefined,
       );
-      router.back();
+      advanceOrBackAfterRemoval(targetId);
     } catch (error: unknown) {
       showToast(formatMobileError(error, t));
     }
   };
 
   const handleDelete = async (confirmedPermanent = false) => {
-    if (!summary) return;
+    if (!activeSummary) return;
+    const targetId = activeSummary.id;
     try {
-      const res = await mobileClient.emailDelete([summary.id], {
+      const res = await mobileClient.emailDelete([targetId], {
         confirmedPermanent,
       });
-      invalidateAll();
+      invalidateAll(targetId);
       showToast(
         res.permanent
           ? t("mail:deletedPermanently", { defaultValue: "Deleted permanently" })
@@ -242,11 +358,11 @@ export default function EmailReaderScreen() {
           : {
               onUndo: async () => {
                 await mobileClient.emailUndoDelete(res.batchId);
-                invalidateAll();
+                invalidateAll(targetId);
               },
             },
       );
-      router.back();
+      advanceOrBackAfterRemoval(targetId);
     } catch (error: unknown) {
       if (
         error instanceof MailxApiError &&
@@ -257,7 +373,8 @@ export default function EmailReaderScreen() {
             defaultValue: "Delete permanently?",
           }),
           t("mail:permanentDeleteMessage", {
-            defaultValue: "This message cannot be recovered after permanent deletion.",
+            defaultValue:
+              "This message cannot be recovered after permanent deletion.",
           }),
           [
             {
@@ -279,10 +396,11 @@ export default function EmailReaderScreen() {
 
   const handleMove = async (target: Folder) => {
     setMoveModalVisible(false);
-    if (!summary) return;
+    if (!activeSummary) return;
+    const targetId = activeSummary.id;
     try {
-      const moved = await mobileClient.emailMove([summary.id], target.id);
-      invalidateAll();
+      const moved = await mobileClient.emailMove([targetId], target.id);
+      invalidateAll(targetId);
       showToast(
         t("mail:movedToFolder", {
           folder: target.name,
@@ -292,206 +410,131 @@ export default function EmailReaderScreen() {
           ? {
               onUndo: async () => {
                 await mobileClient.emailUndoMove(moved.batchId);
-                invalidateAll();
+                invalidateAll(targetId);
               },
             }
           : undefined,
       );
-      router.back();
+      advanceOrBackAfterRemoval(targetId);
     } catch (error: unknown) {
       showToast(formatMobileError(error, t));
     }
   };
 
-  const handleLinkPress = async (emailId: string, token: string, index: number) => {
-    try {
-      const { url } = await mobileClient.emailResolveLink(emailId, token, index);
-      Alert.alert(
-        t("mail:openExternalLinkTitle", { defaultValue: "Open link?" }),
-        url,
-        [
-          {
-            text: t("common:cancel", { defaultValue: "Cancel" }),
-            style: "cancel",
-          },
-          {
-            text: t("common:copy", { defaultValue: "Copy" }),
-            onPress: () => {
-              mobileClient.copyToClipboard(url);
-              showToast(t("common:copied", { defaultValue: "Copied" }));
-            },
-          },
-          {
-            text: t("common:open", { defaultValue: "Open" }),
-            onPress: () => void mobileClient.openExternalUrl(url),
-          },
-        ],
-      );
-    } catch (error: unknown) {
-      showToast(formatMobileError(error, t));
-    }
-  };
-
-  const handleAttachment = async (
-    att: AttachmentSummary,
-    mode: "preview" | "share",
-  ) => {
-    if (!summary || attachmentBusyId) return;
-    setAttachmentBusyId(att.id);
-    try {
-      const exported = await mobileClient.attachmentExportToCache(
-        summary.id,
-        att.id,
-      );
-      const ok =
-        mode === "preview"
-          ? await mobileClient.previewFile(exported.path)
-          : await mobileClient.shareFile(exported.path);
-      if (!ok) {
-        showToast(
-          t("mail:attachmentOpenFailed", {
-            defaultValue: "Unable to open attachment",
-          }),
-        );
-      }
-    } catch (error: unknown) {
-      showToast(formatMobileError(error, t));
-    } finally {
-      setAttachmentBusyId(null);
-    }
-  };
-
-  const visibleAttachments = (detail?.attachments ?? []).filter(
-    (att) => !att.isInline,
+  const handleRespond = useCallback(
+    (emailId: string, mode: "reply" | "replyAll" | "forward") => {
+      router.push({
+        pathname: "/compose",
+        params: { mode, emailId },
+      });
+    },
+    [router],
   );
-  const remotePolicy = settings?.settings.security.remoteImages ?? "ask";
-  const showRemoteBanner =
-    remotePolicy === "ask" &&
-    !loadRemoteImages &&
-    (detail?.body?.remoteImagesBlocked ?? 0) > 0;
 
-  const threadMessages = conversationQuery.data?.messages ?? [];
+  const orderedMessages = useMemo(
+    () => orderThreadMessages(threadMessages, threadOrder),
+    [threadMessages, threadOrder],
+  );
 
-  const localeTag = i18n.language.startsWith("zh") ? "zh-CN" : "en-US";
+  const expandedSet = useMemo(() => new Set(expandedOrder), [expandedOrder]);
 
-  const messageAccount = useMemo(() => {
-    if (!summary) return null;
-    return accounts.find((acc) => acc.id === summary.accountId) ?? null;
-  }, [accounts, summary]);
-
-  const senderDisplay = summary
-    ? summary.from.name?.trim() || summary.from.address
-    : "";
-
-  const senderAvatarColors = useMemo(
+  const streamItems = useMemo(
     () =>
-      getTintedAvatarColors(
-        summary?.from.address || senderDisplay,
-        palette.isDark,
+      buildMobileThreadStream(
+        orderedMessages,
+        expandedSet,
+        showAllMiddle,
+        collapseLongThreads,
       ),
-    [summary?.from.address, senderDisplay, palette.isDark],
+    [orderedMessages, expandedSet, showAllMiddle, collapseLongThreads],
   );
 
-  const distinctReplyTo = useMemo(() => {
-    if (!summary || !detail?.replyTo?.length) return [];
-    const fromLower = summary.from.address.trim().toLowerCase();
-    return detail.replyTo.filter(
-      (addr) => addr.address.trim().toLowerCase() !== fromLower,
+  const headerSubject =
+    (effectiveMode === "thread"
+      ? threadMessages.find((m) => m.subject.trim())?.subject.trim() ||
+        activeSummary?.subject?.trim()
+      : activeSummary?.subject?.trim()) ||
+    t("mail:noSubject", { defaultValue: "(No subject)" });
+
+  const headerTagIds = useMemo(() => {
+    if (effectiveMode === "single") {
+      return activeSummary?.tagIds ?? [];
+    }
+    const seen = new Set<string>();
+    const combined: string[] = [];
+    for (const msg of threadMessages) {
+      for (const id of msg.tagIds ?? []) {
+        if (!seen.has(id)) {
+          seen.add(id);
+          combined.push(id);
+        }
+      }
+    }
+    return combined;
+  }, [activeSummary?.tagIds, effectiveMode, threadMessages]);
+
+  const toggleViewMode = () => {
+    if (!isMultiMessage) return;
+    if (Platform.OS === "ios") {
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    }
+    setViewModeOverride(effectiveMode === "thread" ? "single" : "thread");
+  };
+
+  const toggleThreadOrder = () => {
+    if (Platform.OS === "ios") {
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    }
+    setThreadOrderOverride(
+      threadOrder === "oldestFirst" ? "newestFirst" : "oldestFirst",
     );
-  }, [detail?.replyTo, summary]);
-
-  const recipientSummaryText = useMemo(() => {
-    if (!detail) return "";
-    const all = [...detail.to, ...detail.cc];
-    if (all.length === 0) return "";
-    const shown = all
-      .slice(0, 2)
-      .map((r) => r.name?.trim() || r.address)
-      .join(", ");
-    const overflow = all.length - 2;
-    const combined =
-      overflow > 0
-        ? `${shown} ${t("mail:header.plusMore", {
-            count: overflow,
-            defaultValue: `+${overflow} more`,
-          })}`
-        : shown;
-    return t("mail:header.toSummary", {
-      recipients: combined,
-      defaultValue: `To ${combined}`,
-    });
-  }, [detail, t]);
-
-  const shortDateText = useMemo(() => {
-    if (!summary) return "";
-    return new Date(summary.receivedAt).toLocaleString(localeTag, {
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    });
-  }, [localeTag, summary]);
-
-  const fullDateText = useMemo(() => {
-    if (!summary) return "";
-    return new Date(summary.receivedAt).toLocaleString(localeTag, {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-      weekday: "short",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    });
-  }, [localeTag, summary]);
-
-  const replyForwardNote = useMemo(() => {
-    if (!summary || summary.localOnly) return null;
-    if (summary.isReplied && summary.isForwarded) {
-      return {
-        icon: "return-up-back" as const,
-        text: t("mail:repliedAndForwardedNote", {
-          defaultValue: "You replied and forwarded this message",
-        }),
-      };
-    }
-    if (summary.isReplied) {
-      return {
-        icon: "return-up-back" as const,
-        text: t("mail:repliedNote", {
-          defaultValue: "You replied to this message",
-        }),
-      };
-    }
-    if (summary.isForwarded) {
-      return {
-        icon: "return-up-forward" as const,
-        text: t("mail:forwardedNote", {
-          defaultValue: "You forwarded this message",
-        }),
-      };
-    }
-    return null;
-  }, [summary, t]);
+  };
 
   return (
-    <View style={[styles.container, { backgroundColor: palette.surface }]}>
+    <View style={[styles.container, { backgroundColor: palette.canvas }]}>
       <Stack.Screen
         options={{
           title: "",
-          headerStyle: { backgroundColor: palette.surface },
+          headerStyle: { backgroundColor: palette.canvas },
           headerTintColor: palette.text,
           headerRight: () =>
-            summary ? (
+            activeSummary ? (
               <View style={styles.headerRightActions}>
+                {isMultiMessage ? (
+                  <GlassButton
+                    compact
+                    inNativeHeader
+                    active={effectiveMode === "thread"}
+                    onPress={toggleViewMode}
+                    label={
+                      effectiveMode === "thread"
+                        ? t("mail:reader.singleMode", {
+                            defaultValue: "Single",
+                          })
+                        : t("mail:reader.threadModeCount", {
+                            count: threadMessages.length,
+                            defaultValue: `Thread · ${threadMessages.length}`,
+                          })
+                    }
+                    accessibilityLabel={
+                      effectiveMode === "thread"
+                        ? t("mail:reader.singleMode", {
+                            defaultValue: "Single",
+                          })
+                        : t("mail:reader.threadModeCount", {
+                            count: threadMessages.length,
+                            defaultValue: `Thread · ${threadMessages.length}`,
+                          })
+                    }
+                  />
+                ) : null}
                 <GlassButton
                   compact
                   variant="nav"
                   inNativeHeader
                   onPress={() => void handleToggleFlag("read")}
                   accessibilityLabel={
-                    summary.isRead
+                    activeSummary.isRead
                       ? t("mail:actions.markUnread", {
                           defaultValue: "Mark unread",
                         })
@@ -502,13 +545,13 @@ export default function EmailReaderScreen() {
                   icon={
                     <Ionicons
                       name={
-                        summary.isRead
+                        activeSummary.isRead
                           ? "mail-unread-outline"
                           : "mail-open-outline"
                       }
                       size={20}
                       color={
-                        summary.isRead ? palette.text : palette.unreadDot
+                        activeSummary.isRead ? palette.text : palette.unreadDot
                       }
                     />
                   }
@@ -519,16 +562,18 @@ export default function EmailReaderScreen() {
                   inNativeHeader
                   onPress={() => void handleToggleFlag("starred")}
                   accessibilityLabel={
-                    summary.isStarred
+                    activeSummary.isStarred
                       ? t("mail:actions.unstar", { defaultValue: "Unstar" })
                       : t("mail:actions.star", { defaultValue: "Star" })
                   }
                   icon={
                     <Ionicons
-                      name={summary.isStarred ? "star" : "star-outline"}
+                      name={activeSummary.isStarred ? "star" : "star-outline"}
                       size={20}
                       color={
-                        summary.isStarred ? palette.starAmber : palette.text
+                        activeSummary.isStarred
+                          ? palette.starAmber
+                          : palette.text
                       }
                     />
                   }
@@ -538,438 +583,215 @@ export default function EmailReaderScreen() {
         }}
       />
 
-      {/* Expandable mobile email header */}
-      {summary ? (
-        <View style={styles.headerBlock}>
-          <Text selectable style={[styles.subject, { color: palette.text }]}>
-            {summary.subject?.trim() ||
-              t("mail:noSubject", { defaultValue: "(No subject)" })}
-          </Text>
-
-          {replyForwardNote ? (
-            <View style={styles.replyNoteRow}>
-              <Ionicons
-                name={replyForwardNote.icon}
-                size={13}
-                color={palette.textSubtle}
-              />
-              <Text
-                style={[styles.replyNoteText, { color: palette.textSubtle }]}
-              >
-                {replyForwardNote.text}
-              </Text>
-            </View>
-          ) : null}
-
-          <Pressable
-            onPress={() => setHeaderExpanded((prev) => !prev)}
-            accessibilityRole="button"
-            accessibilityState={{ expanded: headerExpanded }}
-            accessibilityLabel={
-              headerExpanded
-                ? t("mail:header.hideDetails", {
-                    defaultValue: "Hide message details",
-                  })
-                : t("mail:header.showDetails", {
-                    defaultValue: "Show message details",
-                  })
-            }
-            style={({ pressed }) => [
-              styles.senderRow,
-              pressed ? { opacity: 0.78 } : undefined,
-            ]}
-          >
-            <View
-              style={[
-                styles.senderAvatar,
-                { backgroundColor: senderAvatarColors.bg },
-              ]}
-            >
-              <Text
-                style={[
-                  styles.senderAvatarText,
-                  { color: senderAvatarColors.fg },
-                ]}
-              >
-                {getAvatarInitial(senderDisplay)}
-              </Text>
-            </View>
-
-            <View style={styles.senderMetaCol}>
-              <View style={styles.metaRow}>
-                <Text
-                  style={[styles.sender, { color: palette.text }]}
-                  numberOfLines={1}
-                >
-                  {senderDisplay}
-                </Text>
-                <Text style={[styles.dateText, { color: palette.textSubtle }]}>
-                  {shortDateText}
-                </Text>
-              </View>
-
-              <View style={styles.recipientSummaryRow}>
-                <Text
-                  style={[styles.recipients, { color: palette.textMuted }]}
-                  numberOfLines={1}
-                >
-                  {recipientSummaryText || summary.from.address}
-                </Text>
-                <AnimatedChevron
-                  open={headerExpanded}
-                  size={14}
-                  color={palette.textSubtle}
-                  variant="down-up"
-                />
-              </View>
-            </View>
-          </Pressable>
-
-          <AnimatedCollapsible open={Boolean(headerExpanded && detail)}>
-            {detail ? (
-              <View
-                style={[
-                  styles.detailMetaCard,
-                  { backgroundColor: palette.surfaceMuted },
-                ]}
-              >
-                <View style={styles.detailMetaRow}>
-                  <Text
-                    style={[styles.detailMetaLabel, { color: palette.textSubtle }]}
-                  >
-                    {t("mail:header.from", { defaultValue: "From" })}
-                  </Text>
-                  <Text
-                    selectable
-                    style={[styles.detailMetaValue, { color: palette.text }]}
-                  >
-                    {formatAddress(summary.from)}
-                  </Text>
-                </View>
-
-                {distinctReplyTo.length > 0 ? (
-                  <View style={styles.detailMetaRow}>
-                    <Text
-                      style={[
-                        styles.detailMetaLabel,
-                        { color: palette.textSubtle },
-                      ]}
-                    >
-                      {t("mail:header.replyTo", { defaultValue: "Reply-To" })}
-                    </Text>
-                    <Text
-                      selectable
-                      style={[styles.detailMetaValue, { color: palette.text }]}
-                    >
-                      {distinctReplyTo.map(formatAddress).join(", ")}
-                    </Text>
-                  </View>
-                ) : null}
-
-                {detail.to.length > 0 ? (
-                  <View style={styles.detailMetaRow}>
-                    <Text
-                      style={[
-                        styles.detailMetaLabel,
-                        { color: palette.textSubtle },
-                      ]}
-                    >
-                      {t("mail:header.to", { defaultValue: "To" })}
-                    </Text>
-                    <Text
-                      selectable
-                      style={[styles.detailMetaValue, { color: palette.text }]}
-                    >
-                      {detail.to.map(formatAddress).join(", ")}
-                    </Text>
-                  </View>
-                ) : null}
-
-                {detail.cc.length > 0 ? (
-                  <View style={styles.detailMetaRow}>
-                    <Text
-                      style={[
-                        styles.detailMetaLabel,
-                        { color: palette.textSubtle },
-                      ]}
-                    >
-                      {t("mail:header.cc", { defaultValue: "Cc" })}
-                    </Text>
-                    <Text
-                      selectable
-                      style={[styles.detailMetaValue, { color: palette.text }]}
-                    >
-                      {detail.cc.map(formatAddress).join(", ")}
-                    </Text>
-                  </View>
-                ) : null}
-
-                <View style={styles.detailMetaRow}>
-                  <Text
-                    style={[styles.detailMetaLabel, { color: palette.textSubtle }]}
-                  >
-                    {t("mail:header.date", { defaultValue: "Date" })}
-                  </Text>
-                  <Text
-                    selectable
-                    style={[styles.detailMetaValue, { color: palette.textMuted }]}
-                  >
-                    {fullDateText}
-                  </Text>
-                </View>
-
-                {messageAccount ? (
-                  <View style={styles.detailMetaRow}>
-                    <Text
-                      style={[
-                        styles.detailMetaLabel,
-                        { color: palette.textSubtle },
-                      ]}
-                    >
-                      {t("mail:header.account", { defaultValue: "Account" })}
-                    </Text>
-                    <View style={styles.detailAccountWrap}>
-                      {messageAccount.color ? (
-                        <View
-                          style={[
-                            styles.detailAccountBar,
-                            { backgroundColor: messageAccount.color },
-                          ]}
-                        />
-                      ) : null}
-                      <Text
-                        selectable
-                        style={[
-                          styles.detailMetaValue,
-                          { color: palette.textMuted },
-                        ]}
-                      >
-                        {messageAccount.emailAddress}
-                      </Text>
-                    </View>
-                  </View>
-                ) : null}
-              </View>
-            ) : null}
-          </AnimatedCollapsible>
-        </View>
-      ) : null}
-
-      {/* Conversation thread switcher (reading-first isolated) */}
-      <FailureBoundary area="threadSwitcher">
-        {threadMessages.length > 1 ? (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.threadStrip}
-            style={styles.threadStripWrap}
-          >
-            {threadMessages.map((msg, idx) => {
-              const active = msg.id === activeEmailId;
-              return (
-                <Pressable
-                  key={msg.id}
-                  onPress={() => {
-                    setLoadRemoteImages(false);
-                    setActiveEmailId(msg.id);
-                  }}
-                  style={[
-                    styles.threadChip,
-                    {
-                      backgroundColor: active
-                        ? palette.selectionBg
-                        : palette.surfaceMuted,
-                      borderColor: active
-                        ? palette.selectionBorder
-                        : palette.border,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.threadChipText,
-                      { color: active ? palette.primary : palette.textMuted },
-                    ]}
-                    numberOfLines={1}
-                  >
-                    #{idx + 1} {msg.from.name || msg.from.address}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
-        ) : null}
-      </FailureBoundary>
-
-      {/* Verification code banner (reading-first isolated) */}
-      {summary ? (
-        <FailureBoundary area="otpBanner">
-          <OtpBanner
-            emailId={summary.id}
-            onEmailTrashed={() => router.back()}
-          />
-        </FailureBoundary>
-      ) : null}
-
-      {/* Remote images gated prompt (borderless calm strip) */}
-      {showRemoteBanner ? (
-        <View
-          style={[
-            styles.infoBanner,
-            { backgroundColor: palette.surfaceMuted },
-          ]}
-        >
-          <Ionicons
-            name="shield-checkmark-outline"
-            size={16}
-            color={palette.textMuted}
-          />
-          <Text style={[styles.infoText, { color: palette.textMuted }]}>
-            {t("mail:remoteImagesBlocked", {
-              defaultValue: "Remote images are blocked to protect your privacy.",
-            })}
-          </Text>
-          <GlassButton
-            compact
-            active
-            onPress={() => setLoadRemoteImages(true)}
-            label={t("mail:loadRemoteImages", { defaultValue: "Load" })}
-            accessibilityLabel={t("mail:loadRemoteImages", {
-              defaultValue: "Load remote images",
-            })}
-          />
-        </View>
-      ) : null}
-
-      {/* Borderless semantic attachment cards */}
-      {visibleAttachments.length > 0 ? (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.attachmentsStrip}
-          style={styles.attachmentsWrap}
-        >
-          {visibleAttachments.map((att) => {
-            const busy = attachmentBusyId === att.id;
-            const kind = classifyAttachmentKind(att.filename, att.mimeType);
-            const visuals = getAttachmentVisuals(kind, palette.isDark);
-            const displayFilename = formatMiddleEllipsisFilename(
-              att.filename,
-              24,
-            );
-            return (
-              <View
-                key={att.id}
-                style={[
-                  styles.attachmentCard,
-                  { backgroundColor: palette.surfaceMuted },
-                ]}
-              >
-                <Pressable
-                  onPress={() => void handleAttachment(att, "preview")}
-                  style={({ pressed }) => [
-                    styles.attachmentMain,
-                    pressed ? { opacity: 0.76 } : undefined,
-                  ]}
-                >
-                  <View
-                    style={[
-                      styles.attachmentIconBadge,
-                      { backgroundColor: visuals.bg },
-                    ]}
-                  >
-                    {busy ? (
-                      <ActivityIndicator size="small" color={visuals.fg} />
-                    ) : (
-                      <Ionicons
-                        name={visuals.iconName}
-                        size={18}
-                        color={visuals.fg}
-                      />
-                    )}
-                  </View>
-                  <View style={styles.attachmentTextWrap}>
-                    <Text
-                      style={[styles.attachmentName, { color: palette.text }]}
-                      numberOfLines={1}
-                    >
-                      {displayFilename}
-                    </Text>
-                    <Text
-                      style={[
-                        styles.attachmentSize,
-                        { color: palette.textSubtle },
-                      ]}
-                    >
-                      {formatBytes(att.size)}
-                    </Text>
-                  </View>
-                </Pressable>
-                <Pressable
-                  onPress={() => void handleAttachment(att, "share")}
-                  hitSlop={6}
-                  accessibilityRole="button"
-                  accessibilityLabel={t("common:share", {
-                    defaultValue: "Share",
-                  })}
-                  style={({ pressed }) => [
-                    styles.attachmentShareBtn,
-                    pressed ? { backgroundColor: palette.controlBg } : undefined,
-                  ]}
-                >
-                  <Ionicons
-                    name="share-outline"
-                    size={16}
-                    color={palette.textMuted}
-                  />
-                </Pressable>
-              </View>
-            );
-          })}
-        </ScrollView>
-      ) : null}
-
-      {/* Isolated WKWebView body */}
-      <View style={styles.bodyContainer}>
-        {bodyBusy && !prepared ? (
+      {!activeSummary ? (
+        entryDetailQuery.isLoading ? (
           <View style={styles.centered}>
             <ActivityIndicator color={palette.primary} />
           </View>
-        ) : bodyError ? (
+        ) : (
           <View style={[styles.centered, { paddingHorizontal: 28 }]}>
             <Text style={[styles.errorText, { color: palette.textMuted }]}>
-              {bodyError}
+              {entryDetailQuery.error
+                ? formatMobileError(entryDetailQuery.error, t)
+                : t("mail:emptyFolder", { defaultValue: "Message unavailable" })}
             </Text>
             <GlassButton
               compact
               active
-              onPress={() => {
-                setBodyError(null);
-                setBodyRetryNonce((n) => n + 1);
-              }}
+              onPress={() => void entryDetailQuery.refetch()}
               label={t("common:retry", { defaultValue: "Retry" })}
               accessibilityLabel={t("common:retry", { defaultValue: "Retry" })}
             />
           </View>
-        ) : (
-          <MailxBodyView
-            style={styles.webView}
-            bodyUrl={prepared?.bodyUrl ?? null}
-            darkMode={mailBodyDark}
-            bottomInset={insets.bottom + 88}
-            onLinkPress={(ev) => {
-              const { emailId, token, index } = ev.nativeEvent;
-              void handleLinkPress(emailId, token, index);
-            }}
-            onBodyError={(ev) => {
-              setBodyError(ev.nativeEvent.message);
-            }}
-          />
-        )}
-      </View>
+        )
+      ) : (
+        <ScrollView
+          style={styles.flexOne}
+          contentContainerStyle={[
+            styles.scrollContent,
+            { paddingBottom: Math.max(insets.bottom, 12) + 92 },
+          ]}
+          keyboardShouldPersistTaps="handled"
+        >
+          {/* Unified top subject + tag chips + subtle thread meta strip */}
+          <View style={styles.subjectBlock}>
+            <Text selectable style={[styles.subject, { color: palette.text }]}>
+              {headerSubject}
+            </Text>
 
-      {/* Unified floating capsule bottom action dock */}
-      {summary ? (
+            {headerTagIds.length > 0 ? (
+              <FailureBoundary key={activeSummary.id} area="readerTags">
+                <ReaderTagChips tagIds={headerTagIds} tagsById={tagsById} />
+              </FailureBoundary>
+            ) : null}
+
+            {effectiveMode === "thread" && isMultiMessage ? (
+              <View style={styles.threadMetaRow}>
+                <Text
+                  style={[styles.threadMetaText, { color: palette.textSubtle }]}
+                >
+                  {t("mail:reader.threadMessageCount", {
+                    count: threadMessages.length,
+                    defaultValue: `${threadMessages.length} messages`,
+                  })}
+                </Text>
+                <GlassButton
+                  compact
+                  variant="ghost"
+                  onPress={toggleThreadOrder}
+                  accessibilityLabel={t("mail:reader.toggleThreadOrder", {
+                    defaultValue: "Toggle conversation order",
+                  })}
+                  icon={
+                    <Ionicons
+                      name="swap-vertical-outline"
+                      size={16}
+                      color={palette.textMuted}
+                    />
+                  }
+                />
+              </View>
+            ) : null}
+          </View>
+
+          {/* Unified Card Stream (1 card in Single mode; collapsed + expanded cards in Thread mode) */}
+          {effectiveMode === "single" ? (
+            <ExpandedMessageCard
+              key={activeSummary.id}
+              summary={activeSummary}
+              initialDetail={activeDetail}
+              isThreadMode={false}
+              isActive
+              showActiveHighlight={false}
+              canCollapse={false}
+              isOwnSender={isOwnMessageSender(activeSummary)}
+              account={accountsById.get(activeSummary.accountId) ?? null}
+              folderName={resolveFolderLabel(activeSummary)}
+              tagsById={tagsById}
+              showCardTags={false}
+              onActivate={() => setActiveEmailId(activeSummary.id)}
+              onSwitchToThread={
+                isMultiMessage ? () => setViewModeOverride("thread") : undefined
+              }
+              onAutoMarkRead={handleAutoMarkRead}
+              onRespond={handleRespond}
+              onEmailTrashed={advanceOrBackAfterRemoval}
+            />
+          ) : (
+            <FailureBoundary
+              key={activeSummary.id}
+              area="conversationStream"
+              fallback={
+                <ExpandedMessageCard
+                  key={`fallback:${activeSummary.id}`}
+                  summary={activeSummary}
+                  initialDetail={activeDetail}
+                  isThreadMode={false}
+                  isActive
+                  showActiveHighlight={false}
+                  canCollapse={false}
+                  isOwnSender={isOwnMessageSender(activeSummary)}
+                  account={accountsById.get(activeSummary.accountId) ?? null}
+                  folderName={resolveFolderLabel(activeSummary)}
+                  tagsById={tagsById}
+                  showCardTags={false}
+                  onActivate={() => setActiveEmailId(activeSummary.id)}
+                  onAutoMarkRead={handleAutoMarkRead}
+                  onRespond={handleRespond}
+                  onEmailTrashed={advanceOrBackAfterRemoval}
+                />
+              }
+            >
+              <View style={styles.cardStack}>
+                {streamItems.map((item) => {
+                  if (item.kind === "hidden") {
+                    return (
+                      <View
+                        key={`hidden:${item.startIndex}`}
+                        style={styles.hiddenMiddleWrap}
+                      >
+                        <GlassButton
+                          compact
+                          onPress={() => setShowAllMiddle(true)}
+                          label={t("mail:reader.showHiddenMessages", {
+                            count: item.messages.length,
+                            defaultValue: `Show ${item.messages.length} middle messages`,
+                          })}
+                          accessibilityLabel={t(
+                            "mail:reader.showHiddenMessages",
+                            {
+                              count: item.messages.length,
+                              defaultValue: `Show ${item.messages.length} middle messages`,
+                            },
+                          )}
+                        />
+                      </View>
+                    );
+                  }
+
+                  const msg = item.message;
+                  const expanded = expandedSet.has(msg.id);
+                  const distinctSubj = getDistinctCardSubject(
+                    msg.subject,
+                    headerSubject,
+                  );
+
+                  if (!expanded) {
+                    return (
+                      <CollapsedMessageCard
+                        key={msg.id}
+                        message={msg}
+                        isOwnSender={isOwnMessageSender(msg)}
+                        distinctSubject={distinctSubj}
+                        onExpand={(target) => {
+                          setActiveEmailId(target.id);
+                          setExpandedOrder((prev) =>
+                            ensureMobileCardExpanded(prev, target.id),
+                          );
+                        }}
+                      />
+                    );
+                  }
+
+                  return (
+                    <ExpandedMessageCard
+                      key={msg.id}
+                      summary={msg}
+                      initialDetail={
+                        entryDetailQuery.data?.summary.id === msg.id
+                          ? entryDetailQuery.data
+                          : null
+                      }
+                      isThreadMode
+                      isActive={msg.id === activeSummary.id}
+                      showActiveHighlight={expandedOrder.length > 1}
+                      canCollapse={threadMessages.length > 1}
+                      isOwnSender={isOwnMessageSender(msg)}
+                      distinctSubject={distinctSubj}
+                      account={accountsById.get(msg.accountId) ?? null}
+                      folderName={resolveFolderLabel(msg)}
+                      tagsById={tagsById}
+                      showCardTags
+                      onActivate={() => setActiveEmailId(msg.id)}
+                      onCollapse={() => {
+                        setExpandedOrder((prev) =>
+                          toggleMobileExpandedCard(prev, msg.id),
+                        );
+                      }}
+                      onAutoMarkRead={handleAutoMarkRead}
+                      onRespond={handleRespond}
+                      onEmailTrashed={advanceOrBackAfterRemoval}
+                    />
+                  );
+                })}
+              </View>
+            </FailureBoundary>
+          )}
+        </ScrollView>
+      )}
+
+      {/* Unified floating capsule bottom action dock targeting activeSummary */}
+      {activeSummary ? (
         <View
           pointerEvents="box-none"
           style={[
@@ -979,13 +801,7 @@ export default function EmailReaderScreen() {
         >
           <GlassDockCapsule>
             <GlassDockAction
-              disabled={bodyBusy}
-              onPress={() =>
-                router.push({
-                  pathname: "/compose",
-                  params: { mode: "reply", emailId: summary.id },
-                })
-              }
+              onPress={() => handleRespond(activeSummary.id, "reply")}
               accessibilityLabel={t("mail:actions.reply", {
                 defaultValue: "Reply",
               })}
@@ -998,13 +814,7 @@ export default function EmailReaderScreen() {
               }
             />
             <GlassDockAction
-              disabled={bodyBusy}
-              onPress={() =>
-                router.push({
-                  pathname: "/compose",
-                  params: { mode: "forward", emailId: summary.id },
-                })
-              }
+              onPress={() => handleRespond(activeSummary.id, "forward")}
               accessibilityLabel={t("mail:actions.forward", {
                 defaultValue: "Forward",
               })}
@@ -1019,7 +829,7 @@ export default function EmailReaderScreen() {
             <GlassDockAction
               onPress={() => void handleArchive()}
               accessibilityLabel={
-                summary.archived
+                activeSummary.archived
                   ? t("mail:actions.unarchive", { defaultValue: "Unarchive" })
                   : t("mail:actions.archive", { defaultValue: "Archive" })
               }
@@ -1064,7 +874,7 @@ export default function EmailReaderScreen() {
 
       <UndoToast bottomOffset={76} />
 
-      {/* Secondary More Actions Sheet (Reply All, Move, Star, Unread) */}
+      {/* Secondary More Actions Sheet */}
       <BottomSheetModal
         visible={moreModalVisible}
         onClose={() => setMoreModalVisible(false)}
@@ -1072,24 +882,17 @@ export default function EmailReaderScreen() {
         cardStyle={styles.moreSheetCard}
       >
         {({ closeThen }) =>
-          summary ? (
+          activeSummary ? (
             <View style={styles.moreSheetList}>
               <Pressable
-                disabled={bodyBusy}
                 onPress={() =>
-                  closeThen(() =>
-                    router.push({
-                      pathname: "/compose",
-                      params: { mode: "replyAll", emailId: summary.id },
-                    }),
-                  )
+                  closeThen(() => handleRespond(activeSummary.id, "replyAll"))
                 }
                 style={({ pressed }) => [
                   styles.moreRow,
-                  pressed && !bodyBusy
+                  pressed
                     ? { backgroundColor: palette.surfaceMuted }
                     : undefined,
-                  bodyBusy ? { opacity: 0.45 } : undefined,
                 ]}
               >
                 <Ionicons
@@ -1124,7 +927,9 @@ export default function EmailReaderScreen() {
               </Pressable>
 
               <Pressable
-                onPress={() => closeThen(() => void handleToggleFlag("starred"))}
+                onPress={() =>
+                  closeThen(() => void handleToggleFlag("starred"))
+                }
                 style={({ pressed }) => [
                   styles.moreRow,
                   pressed
@@ -1133,14 +938,16 @@ export default function EmailReaderScreen() {
                 ]}
               >
                 <Ionicons
-                  name={summary.isStarred ? "star" : "star-outline"}
+                  name={activeSummary.isStarred ? "star" : "star-outline"}
                   size={20}
                   color={
-                    summary.isStarred ? palette.starAmber : palette.textMuted
+                    activeSummary.isStarred
+                      ? palette.starAmber
+                      : palette.textMuted
                   }
                 />
                 <Text style={[styles.moreLabel, { color: palette.text }]}>
-                  {summary.isStarred
+                  {activeSummary.isStarred
                     ? t("mail:actions.unstar", { defaultValue: "Unstar" })
                     : t("mail:actions.star", { defaultValue: "Star" })}
                 </Text>
@@ -1157,7 +964,7 @@ export default function EmailReaderScreen() {
               >
                 <Ionicons
                   name={
-                    summary.isRead
+                    activeSummary.isRead
                       ? "mail-unread-outline"
                       : "mail-open-outline"
                   }
@@ -1165,15 +972,40 @@ export default function EmailReaderScreen() {
                   color={palette.textMuted}
                 />
                 <Text style={[styles.moreLabel, { color: palette.text }]}>
-                  {summary.isRead
+                  {activeSummary.isRead
                     ? t("mail:actions.markUnread", {
                         defaultValue: "Mark unread",
                       })
-                    : t("mail:actions.markRead", {
-                        defaultValue: "Mark read",
-                      })}
+                    : t("mail:actions.markRead", { defaultValue: "Mark read" })}
                 </Text>
               </Pressable>
+
+              {isMultiMessage && effectiveMode === "thread" ? (
+                <Pressable
+                  onPress={() => closeThen(toggleThreadOrder)}
+                  style={({ pressed }) => [
+                    styles.moreRow,
+                    pressed
+                      ? { backgroundColor: palette.surfaceMuted }
+                      : undefined,
+                  ]}
+                >
+                  <Ionicons
+                    name="swap-vertical-outline"
+                    size={20}
+                    color={palette.textMuted}
+                  />
+                  <Text style={[styles.moreLabel, { color: palette.text }]}>
+                    {threadOrder === "oldestFirst"
+                      ? t("mail:reader.orderNewestFirst", {
+                          defaultValue: "Newest first (newest at top)",
+                        })
+                      : t("mail:reader.orderOldestFirst", {
+                          defaultValue: "Oldest first (newest at bottom)",
+                        })}
+                  </Text>
+                </Pressable>
+              ) : null}
             </View>
           ) : null
         }
@@ -1181,8 +1013,8 @@ export default function EmailReaderScreen() {
 
       <MoveFolderModal
         visible={moveModalVisible}
-        accountId={summary?.accountId ?? null}
-        excludeFolderId={summary?.folderId ?? null}
+        accountId={activeSummary?.accountId ?? null}
+        excludeFolderId={activeSummary?.folderId ?? null}
         onSelectFolder={(folder) => void handleMove(folder)}
         onClose={() => setMoveModalVisible(false)}
       />
@@ -1194,21 +1026,32 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
   },
+  flexOne: {
+    flex: 1,
+  },
   centered: {
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
     gap: 12,
   },
+  errorText: {
+    fontSize: 14,
+    textAlign: "center",
+  },
   headerRightActions: {
     flexDirection: "row",
     alignItems: "center",
     gap: 2,
   },
-  headerBlock: {
-    paddingHorizontal: 16,
+  scrollContent: {
+    paddingHorizontal: 12,
     paddingTop: 4,
-    paddingBottom: 10,
+    gap: 10,
+  },
+  subjectBlock: {
+    paddingHorizontal: 4,
+    paddingBottom: 2,
     gap: 8,
   },
   subject: {
@@ -1216,187 +1059,22 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     lineHeight: 27,
   },
-  replyNoteRow: {
+  threadMetaRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 5,
+    justifyContent: "space-between",
     marginTop: -2,
   },
-  replyNoteText: {
-    fontSize: 12,
+  threadMetaText: {
+    fontSize: 12.5,
     fontWeight: "500",
   },
-  senderRow: {
-    flexDirection: "row",
+  cardStack: {
+    gap: 10,
+  },
+  hiddenMiddleWrap: {
     alignItems: "center",
-    gap: 11,
     paddingVertical: 2,
-  },
-  senderAvatar: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  senderAvatarText: {
-    fontSize: 15,
-    fontWeight: "600",
-  },
-  senderMetaCol: {
-    flex: 1,
-    minWidth: 0,
-    gap: 2,
-  },
-  metaRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 8,
-  },
-  sender: {
-    flex: 1,
-    fontSize: 15,
-    fontWeight: "600",
-  },
-  dateText: {
-    fontSize: 12,
-    flexShrink: 0,
-  },
-  recipientSummaryRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-  },
-  recipients: {
-    flexShrink: 1,
-    fontSize: 13,
-  },
-  detailMetaCard: {
-    borderRadius: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    gap: 7,
-  },
-  detailMetaRow: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    gap: 10,
-  },
-  detailMetaLabel: {
-    width: 60,
-    fontSize: 12,
-    fontWeight: "600",
-    lineHeight: 18,
-  },
-  detailMetaValue: {
-    flex: 1,
-    fontSize: 12,
-    lineHeight: 18,
-  },
-  detailAccountWrap: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
-  detailAccountBar: {
-    width: 3,
-    height: 11,
-    borderRadius: 1.5,
-  },
-  threadStripWrap: {
-    flexGrow: 0,
-    marginBottom: 8,
-  },
-  threadStrip: {
-    paddingHorizontal: 16,
-    gap: 8,
-  },
-  threadChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 12,
-    borderWidth: StyleSheet.hairlineWidth,
-    maxWidth: 180,
-  },
-  threadChipText: {
-    fontSize: 12,
-    fontWeight: "600",
-  },
-  infoBanner: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 10,
-    marginHorizontal: 14,
-    marginBottom: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    borderRadius: 14,
-  },
-  infoText: {
-    flex: 1,
-    fontSize: 12,
-    lineHeight: 17,
-  },
-  attachmentsWrap: {
-    flexGrow: 0,
-    marginBottom: 8,
-  },
-  attachmentsStrip: {
-    paddingHorizontal: 14,
-    gap: 8,
-  },
-  attachmentCard: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    borderRadius: 14,
-    maxWidth: 260,
-  },
-  attachmentMain: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    flexShrink: 1,
-  },
-  attachmentIconBadge: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  attachmentTextWrap: {
-    flexShrink: 1,
-    gap: 1,
-  },
-  attachmentName: {
-    fontSize: 13,
-    fontWeight: "600",
-  },
-  attachmentSize: {
-    fontSize: 11,
-  },
-  attachmentShareBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  bodyContainer: {
-    flex: 1,
-  },
-  webView: {
-    flex: 1,
-  },
-  errorText: {
-    fontSize: 14,
-    textAlign: "center",
   },
   floatingDock: {
     position: "absolute",

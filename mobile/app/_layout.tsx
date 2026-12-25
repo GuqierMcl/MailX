@@ -15,6 +15,10 @@ import { ComposeWebViewWarmup } from "@/features/compose/ComposeWebViewWarmup";
 import { MailxAppProvider, useMailxApp } from "@/state/app-context";
 import { useMailxTheme } from "@/theme/theme-context";
 
+export const unstable_settings = {
+  initialRouteName: "index",
+};
+
 void SplashScreen.preventAutoHideAsync().catch(() => undefined);
 if (Platform.OS === "ios") {
   try {
@@ -46,6 +50,18 @@ function RootStack() {
         }}
       >
         <Stack.Screen name="index" options={{ headerShown: false }} />
+        <Stack.Screen
+          name="search"
+          options={{
+            headerShown: false,
+            animation: "slide_from_bottom",
+            gestureEnabled: true,
+            gestureDirection: "vertical",
+            fullScreenGestureEnabled: true,
+            animationMatchesGesture: true,
+            keyboardHandlingEnabled: true,
+          }}
+        />
         <Stack.Screen
           name="email/[id]"
           options={{

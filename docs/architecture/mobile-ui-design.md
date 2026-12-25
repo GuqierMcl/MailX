@@ -4,11 +4,12 @@
 
 ## 1. 双端材质规范：一套语义原语，两端原生质感
 
-移动端界面统一通过 `mobile/src/components/glass/GlassPrimitives.tsx` 提供的语义原语构建交互控件（`GlassButton`、`GlassPillGroup`、`GlassDockCapsule`、`GlassDockAction`、`GlassSurface`），业务页面**禁止手写裸 `<Pressable>` 拼装按钮外观**。双端视觉差异集中在原语层自动适配，保持业务代码纯净：
+移动端界面统一通过 `mobile/src/components/glass/GlassPrimitives.tsx` 提供的语义原语构建交互控件（`GlassButton`、`GlassInputCapsule`、`GlassPillGroup`、`GlassDockCapsule`、`GlassDockAction`、`GlassSurface`），业务页面**禁止手写裸 `<Pressable>` 拼装按钮外观**。双端视觉差异集中在原语层自动适配，保持业务代码纯净：
 
 | 控件层级 | iOS 26+（`supportsNativeLiquidGlass()`） | iOS < 26 回退 | Android |
 | --- | --- | --- | --- |
 | **导航与工具栏按钮**（`variant="nav"`） | 原生 `<GlassView isInteractive>` 液态玻璃圆钮，相邻控件包在 `<GlassContainer>` 中共享折光高光 | 轻量毛玻璃/按压底色 | 无边框幽灵圆形图标按钮，按压时呈现柔和实色底（`controlBg`） |
+| **搜索输入胶囊**（`GlassInputCapsule`） | 独立自下而上搜索页（`/search`）内静态全宽原生 `<GlassView isInteractive>` 全胶囊液态玻璃输入框（高 `38pt`、圆角 `19pt`，不做宽度/透明度变形动画以杜绝 `UIGlassEffect` 丢材质），与右侧独立圆形 `✕` 按钮平级排布以避免 `TextInput` 获焦时命中测试冲突，且无裁剪遮罩 | 扁平胶囊输入框 | `elevation: 0` 扁平全胶囊（`controlBg` + 聚焦态 `controlActiveBorder`）配无边框圆形 `✕` 按钮 |
 | **系统原生导航栏按钮**（`inNativeHeader`） | 退掉内层自绘边框与底色，直接复用 UIKit `UINavigationBar` 自带的一层 `UIBarButtonItem` 液态玻璃胶囊，**严禁双层套娃边框** | 轻量原生导航项 | 图标按钮渲染为干净的无边框工具栏按钮 |
 | **页内普通按钮 / 筛选胶囊**（`variant="default"`） | 原生 `<GlassView isInteractive>` 液态玻璃胶囊；激活态采用淡染色玻璃（`iosGlassActiveTint`）配高对比主题文字 | 扁平胶囊 | `elevation: 0` 扁平胶囊（`controlBg` + `hairline` / `1px` `controlBorder`） |
 | **浮空操作层**（`floating={true}`：FAB、`GlassDockCapsule`、`UndoToast`） | 原生 `<GlassView isInteractive>` 单一连续液态玻璃体 | 原生 `BlurView` 磨砂玻璃 + 柔和外阴影 | **100% 不透明** `floatingBg` + `hairline` `floatingBorder` + 适度 `elevation: 4..5` |
@@ -35,15 +36,19 @@
 ## 3. 延续桌面端的 MailX 家族基因
 
 - **无贯穿分割线**：延续桌面端[不用分割线](ui-design.md#不用分割线)原则——顶栏、筛选栏、阅读区信头、状态提示条（验证码、远程图片）、附件卡片与抽屉分组之间靠留白与柔和表面色阶（`canvas` / `surface` / `surfaceMuted`）区分，不画贯穿式 `1px` 分隔线。邮件列表行间细线仅在用户开启 `appearance.listDividers` 时按设置显示；表单输入控件与写信收件人字段行允许保留轻量边框或底线。
-- **统一语义色与固定状态槽位**（令牌定义在 `mobile/src/theme/tokens.ts`）：
-  - 邮件行最左侧为固定窄槽位：未读使用固定蓝色圆点（`unreadDot`），已回复（`↩`，低饱和紫罗兰 `repliedViolet`）与已转发（`↪`，低饱和暖橙 `forwardedOrange`）锚定在未读点正下方固定位置，状态切换不引起布局抖动；
-  - 星标使用琥珀黄（`starAmber`）、归档使用青绿（`archiveTeal`）、离线完整使用翠绿圆勾（`offlineGreen`）；
-  - 发件人头像使用 8 组确定性柔和粉彩色板（`mobile/src/lib/avatar.ts`），多账号视图通过账号竖向标识色条区分来源邮箱。
-- **阅读优先与错误提示**：阅读页所有附加功能（会话切换条、验证码横幅及后续翻译、AI 摘要等）必须各自包裹在 `FailureBoundary` 中，失败时仅隐藏自身并记录诊断日志，绝不影响信头、正文与附件基础阅读（见[阅读优先](reading-first.md)）。整区无法加载时居中展示原因与纯文本重试按钮；局部操作失败通过 `UndoToast` 或就近行内提示反馈。UI 骨架文本不可选中，邮件主题、信头地址、验证码与隔离 WebView 正文支持自由选中复制。
+- **统一语义色、邮件卡片层级与固定状态槽位**（令牌定义在 `mobile/src/theme/tokens.ts`，对齐桌面端 `EmailCard` 家族设计语言并兼顾手机小屏扫读习惯）：
+  - **无卡片边框与零抖动选中态**：普通邮件行与草稿行平时零边框，按压与多选选中采用左右内缩圆角底色（多选为 `1.5pt` 选中蓝描边 + 淡蓝底 + 头像翻转实心对勾），开启 `appearance.listDividers` 时在日期标题前后、列表末尾及选中行相邻处自动隐藏分割线；
+  - **纯蓝点左列与克制字重层级**：最左侧 `12pt` 固定窄列仅放垂直居中的 `8pt` 未读蓝点（`unreadDot`，与头像圆心对齐）；右上角时间恒定使用安静的次级灰等宽数字（`tabular-nums`），不因未读变蓝或加粗；照顾手机户外快速扫读，仅未读发件人保留轻量半粗体（`600` vs 已读 `400`），主题统一保持常规字重；
+  - **第 2 行主题行统一语序**：从左到右依次为 `[↩/↪ 已回复紫罗兰 / 已转发暖橙微箭头]` → `[⚡ 优先]` → `[★ 琥珀星标]` → `[● 最多 1 个本地标签淡色微胶囊 + +N]` → `单行主题` → `[📎 附件]` →（`previewLines === "none"` 时降级至此的验证码胶囊）→ 右边缘对齐时间的 `[✓ 翠绿离线完整圆勾]`；
+  - **多账号标识与列表偏好联动**：联动共享 `appearance.mailboxLabel`（`name` 行内 `▎邮箱名` 默认、`bar` 左缘色条、`icon` 头像右下角带行底色细环的账号徽标，多选选中时自动隐去）、`appearance.listDensity` 与 `appearance.previewLines`，搜索时优先展示 `matchSnippet` 并高亮命中词；
+  - **列表验证码一键复制胶囊**：唯一验证码已识别的非本机单封邮件在预览行首（`none` 时降级到主题行尾）以同级 `<Pressable>` 渲染 `[⧉ 482913]` 等宽微胶囊（包裹在按邮件 ID 隔离的 `FailureBoundary` 内，异步到达前 `200ms` 防误触），未读淡蓝、已读中性灰，点击直接复制并原地 `2s` 切换绿勾。
+- **统一阅读区卡片流（单封与对话共构）**：阅读页采用 `palette.canvas` 画布上的单一纵向 `ScrollView`，主题区、本地标签芯片与圆角 `palette.surface` 消息卡片随内容一体滚动，滚动正文时完整释放全屏阅读视野。每张展开卡片由紧凑两行信头（点击收件人摘要展开 `From / Reply-To / To / Cc / Date / 账号·文件夹` 详情而不误收起对话卡）、合一柔和状态带（验证码一键复制与远程图片拦截提示合并收纳、无内容零占位）、与桌面端同源的 CSP `script-src 'sha256-...'` 哈希锁死测高与等比缩放隔离正文（`MailxBodyView autoHeight`：严禁执行任何不可信邮件脚本，仅放行静态宿主测高脚本并通过零权限原生桥回传高度；自动剥离 `100vh` 反馈循环、对常见固定宽度邮件按卡宽等比无裁切缩放、超宽表格降级为内层横向滚动，并在未触顶截断时禁用 `WKWebView` 根纵向滚动以消除与外层 `ScrollView` 的手势抢占，配合 `createMobileHeightGuard` 防震荡与按邮件/主题缓存高度）及卡片内语义化附件列表构成。多封会话默认仅展开未读与当前/最新邮件并将并发活跃 WebView 上限控制在 4 张，长会话中间连续已读自动折叠为「展开中间 N 封邮件」胶囊；单封模式复归底部液态玻璃悬浮操作舱不重复堆叠回复按钮，多封对话展开卡在右下角提供紧凑纯图标就近回应入口。
+- **阅读优先与错误提示**：阅读页所有附加功能（会话流、标签芯片、验证码横幅及后续翻译、AI 摘要等）必须各自包裹在 `FailureBoundary` 中，失败时仅隐藏自身并记录诊断日志，绝不影响信头、正文与附件基础阅读（见[阅读优先](reading-first.md)）。整区无法加载时居中展示原因与纯文本重试按钮；局部操作失败通过 `UndoToast` 或就近行内提示反馈。UI 骨架文本不可选中，邮件主题、信头地址、验证码与隔离 WebView 正文支持自由选中复制。
 
 ## 4. 单手触控布局与轻量动效基线
 
 - **拇指热区与浮空操作舱**：高频阅读与批量整理动作下沉至屏幕底部单一连续悬浮胶囊（`GlassDockCapsule`，最多容纳 5 个纯图标按钮，其余低频动作收进最右侧 `···`）；收件箱左边缘（18dp）向右轻滑即可单手拉出 `FolderDrawer`；列表行支持左右滑动快捷操作并联动底部 5 秒 `UndoToast` 撤销条。
+- **独立底部滑出搜索页（`/search`）**：点击主界面右上角 `🔍` 后以 `slide_from_bottom` 推入独立搜索页（顶部提供轻量把手支持下拉关闭，右侧圆形 `✕` 按钮一键退回），释放键盘上方全部阅读视野；下方一行纯短文本筛选胶囊（`全部邮件` / 当前视图、`未读`、`星标`、`有附件`），空状态展示本机最近搜索词并支持单条移除与一键清空，命中结果复用高亮 `MailRow` 与验证码一键复制；点进结果推入 `/email/[id]` 后，原生右滑返回完整保留搜索现场与滚动位置。
 - **底部弹窗规范**：所有底部操作面板与选择器必须复用 `mobile/src/components/BottomSheetModal.tsx`（全屏暗色遮罩独立淡入 `fade` 与底部卡片上滑 `slide` 解耦，附顶部把手支持下拉关闭，并通过 `closeThen` 规避 iOS UIKit 双模态冲突），禁止直接使用原生 `<Modal transparent animationType="slide">` 导致暗色遮罩上边缘硬切入。
 - **折叠与展开动效**：抽屉分组、多账号子项与阅读页信头详情统一使用 `mobile/src/components/AnimatedCollapsible.tsx` 与 `AnimatedChevron`（UI 线程 180ms 展开 / 155ms 收起，展开完成后释放为 `height: auto`，并尊重系统“减少动态效果”偏好）。
 

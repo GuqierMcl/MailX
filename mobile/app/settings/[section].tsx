@@ -20,9 +20,12 @@ import { useTranslation } from "react-i18next";
 import type {
   DefaultNetworkRoute,
   LanguagePreference,
+  ListDensity,
+  MailboxLabel,
   MailTheme,
   NetworkRouteTestResult,
   OfflineWindow,
+  PreviewLines,
   ProxyKind,
   RemoteImagePolicy,
   SwipeAction,
@@ -945,6 +948,150 @@ export default function SettingsSectionScreen() {
                   defaultValue: "Mail list",
                 })}
               </Text>
+
+              <Text style={[styles.subLabel, { color: palette.textMuted }]}>
+                {t("settings:mobile.listDensityLabel", {
+                  defaultValue: "List density",
+                })}
+              </Text>
+              <GlassPillGroup spacing={8}>
+                {(
+                  [
+                    {
+                      value: "compact",
+                      label: t("settings:mobile.densityCompact", {
+                        defaultValue: "Compact",
+                      }),
+                    },
+                    {
+                      value: "default",
+                      label: t("settings:mobile.densityDefault", {
+                        defaultValue: "Default",
+                      }),
+                    },
+                    {
+                      value: "comfortable",
+                      label: t("settings:mobile.densityComfortable", {
+                        defaultValue: "Comfortable",
+                      }),
+                    },
+                  ] as { value: ListDensity; label: string }[]
+                ).map((opt) => (
+                  <GlassButton
+                    key={opt.value}
+                    compact
+                    active={current.appearance.listDensity === opt.value}
+                    onPress={() =>
+                      void update({
+                        appearance: {
+                          ...current.appearance,
+                          listDensity: opt.value,
+                        },
+                      })
+                    }
+                    label={opt.label}
+                    accessibilityLabel={opt.label}
+                  />
+                ))}
+              </GlassPillGroup>
+
+              <Text style={[styles.subLabel, { color: palette.textMuted }]}>
+                {t("settings:mobile.previewLinesLabel", {
+                  defaultValue: "Preview lines",
+                })}
+              </Text>
+              <GlassPillGroup spacing={8}>
+                {(
+                  [
+                    {
+                      value: "none",
+                      label: t("settings:mobile.previewNone", {
+                        defaultValue: "None",
+                      }),
+                    },
+                    {
+                      value: "one",
+                      label: t("settings:mobile.previewOne", {
+                        defaultValue: "1 line",
+                      }),
+                    },
+                    {
+                      value: "two",
+                      label: t("settings:mobile.previewTwo", {
+                        defaultValue: "2 lines",
+                      }),
+                    },
+                    {
+                      value: "three",
+                      label: t("settings:mobile.previewThree", {
+                        defaultValue: "3 lines",
+                      }),
+                    },
+                  ] as { value: PreviewLines; label: string }[]
+                ).map((opt) => (
+                  <GlassButton
+                    key={opt.value}
+                    compact
+                    active={current.appearance.previewLines === opt.value}
+                    onPress={() =>
+                      void update({
+                        appearance: {
+                          ...current.appearance,
+                          previewLines: opt.value,
+                        },
+                      })
+                    }
+                    label={opt.label}
+                    accessibilityLabel={opt.label}
+                  />
+                ))}
+              </GlassPillGroup>
+
+              <Text style={[styles.subLabel, { color: palette.textMuted }]}>
+                {t("settings:mobile.mailboxLabelTitle", {
+                  defaultValue: "Mailbox indicator",
+                })}
+              </Text>
+              <GlassPillGroup spacing={8}>
+                {(
+                  [
+                    {
+                      value: "name",
+                      label: t("settings:mobile.mailboxLabelName", {
+                        defaultValue: "Name",
+                      }),
+                    },
+                    {
+                      value: "bar",
+                      label: t("settings:mobile.mailboxLabelBar", {
+                        defaultValue: "Color bar",
+                      }),
+                    },
+                    {
+                      value: "icon",
+                      label: t("settings:mobile.mailboxLabelIcon", {
+                        defaultValue: "Icon",
+                      }),
+                    },
+                  ] as { value: MailboxLabel; label: string }[]
+                ).map((opt) => (
+                  <GlassButton
+                    key={opt.value}
+                    compact
+                    active={current.appearance.mailboxLabel === opt.value}
+                    onPress={() =>
+                      void update({
+                        appearance: {
+                          ...current.appearance,
+                          mailboxLabel: opt.value,
+                        },
+                      })
+                    }
+                    label={opt.label}
+                    accessibilityLabel={opt.label}
+                  />
+                ))}
+              </GlassPillGroup>
 
               <View style={styles.switchRow}>
                 <Text style={[styles.switchLabel, { color: palette.text }]}>
