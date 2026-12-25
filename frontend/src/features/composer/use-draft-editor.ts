@@ -297,6 +297,7 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
   const runSave = useCallback((): Promise<void> => {
     if (detached.current || !alive.current) return Promise.resolve()
     if (saving.current) return saving.current
+    let running = true
     const round = (async () => {
       try {
         if (mutating.current) await mutating.current.catch(() => undefined)
@@ -376,10 +377,13 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
           }
         }
       } finally {
+        running = false
         saving.current = null
       }
     })()
-    saving.current = round
+    // With nothing to write the round is over before it gets here; keeping it would block every later save
+    // and leave `flush` awaiting a settled promise forever, which freezes the window.
+    if (running) saving.current = round
     return round
   }, [applyStamp, client, draftId, reload, setLocked])
 
@@ -431,8 +435,9 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
     const timeout = new Promise<void>((resolve) => { limit = setTimeout(resolve, maxMs) })
     try {
       await Promise.race([(async () => {
-        // A save already running may finish before the newest edits go out.
-        while (!detached.current && alive.current && (saving.current || dirty.current)) {
+        // A save already running may finish before the newest edits go out. Once the queue holds the draft
+        // nothing more can be written, so what is left stays unsaved instead of being retried forever.
+        while (!detached.current && alive.current && (saving.current || (dirty.current && !lockedRef.current))) {
           if (saving.current) await saving.current
           else {
             await runSave()
