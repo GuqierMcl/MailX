@@ -87,7 +87,22 @@ export function presetAccountIconById(id: string): IconSvgElement | undefined {
 }
 
 export const QUICK_EMOJI_ICONS: readonly string[] = [
-  '💼', '🏢', '🏠', '🎓', '📚', '💻', '💳', '🛒',
-  '📦', '🌍', '☁️', '🛡️', '⭐', '❤️', '🔖', '🔔',
-  '🚀', '✈️', '🎵', '🎮', '📷', '🎨', '☕', '✨',
+  // Work & office
+  '💼', '🏢', '📊', '📈', '📁', '📌', '🗓️', '🧾',
+  // Study & tech
+  '🎓', '📚', '📝', '💻', '🖥️', '⚙️', '🧪', '🤖',
+  // Finance & shopping
+  '💳', '💰', '🏦', '🛒', '🛍️', '📦', '🏷️', '🎁',
+  // Home & daily life
+  '🏠', '🏡', '👨‍👩‍👧', '🔑', '✉️', '📮', '📞', '🩺',
+  // Travel & world
+  '🌍', '✈️', '🚆', '🚗', '🏖️', '⛰️', '🧭', '🗺️',
+  // Food & drink
+  '☕', '🍵', '🍜', '🍕', '🍰', '🍺', '🍎', '🌿',
+  // Hobbies & creative
+  '🎵', '🎧', '🎮', '📷', '🎨', '🎬', '⚽', '🏃',
+  // Nature & animals
+  '🐱', '🐶', '🦊', '🐼', '🦋', '🌸', '🌈', '🌙',
+  // Symbols & highlights
+  '⭐', '✨', '🔥', '⚡', '❤️', '🛡️', '🚀', '🔔',
 ] as const

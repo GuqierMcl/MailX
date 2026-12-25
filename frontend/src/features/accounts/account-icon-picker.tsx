@@ -152,7 +152,7 @@ export function AccountIconPicker({
 
         {tab === 'emoji' && (
           <div className="flex flex-col gap-2.5">
-            <div className="grid grid-cols-8 gap-1">
+            <div className="grid max-h-40 grid-cols-8 gap-1 overflow-y-auto pr-0.5">
               {QUICK_EMOJI_ICONS.map((emoji) => {
                 const selected = icon?.kind === 'emoji' && icon.value === emoji
                 return (
