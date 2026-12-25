@@ -124,6 +124,12 @@ export type ReaderToolbarProps = {
   onViewHeaders?: () => void
   /** Pinned right-hand slot rendered immediately before the Close button (e.g., Single / Thread Tabs). */
   pinnedRight?: ReactNode
+  /** Conversation-level triage overrides for Zone 2 (Archive / Move / Delete). */
+  conversationTriage?: {
+    active: boolean
+    archived?: boolean
+    allLocalOnly?: boolean
+  }
   /** Optional toggle for the reader's Context Inspector side panel (#379). */
   contextInspector?: {
     open: boolean
@@ -245,6 +251,7 @@ export function ReaderToolbar({
   refetchingBody = false,
   onViewHeaders,
   pinnedRight,
+  conversationTriage,
   contextInspector,
   report,
 }: ReaderToolbarProps) {
@@ -258,9 +265,20 @@ export function ReaderToolbar({
   const [menuOpenedAt, setMenuOpenedAt] = useState(() => new Date())
 
   const localOnly = summary?.localOnly === true
-  const canMoveToInbox = Boolean(summary && !localOnly && moving?.onMoveToInbox && moving.canMoveToInbox?.(summary))
-  const canMove = Boolean(summary && !localOnly && moving?.onMove)
-  const canSave = Boolean(summary && !localOnly && moving?.onSaveToLocal && (moving.canSaveToLocal?.(summary) ?? true))
+  const triageConversation = Boolean(conversationTriage?.active)
+  const triageLocalOnly = conversationTriage ? Boolean(conversationTriage.allLocalOnly) : localOnly
+  const triageArchived = conversationTriage ? Boolean(conversationTriage.archived) : Boolean(summary?.archived)
+  const archiveLabel = t(
+    triageConversation
+      ? (triageArchived ? 'mail:unarchiveConversation' : 'mail:archiveConversation')
+      : (triageArchived ? 'mail:unarchive' : 'mail:archive'),
+  )
+  const deleteLabel = t(triageConversation ? 'mail:deleteConversation' : 'mail:delete')
+  const moveToLabel = t(triageConversation ? 'mail:moveConversationTo' : 'mail:moveTo')
+  const allowMoveSlot = Boolean(summary && !triageLocalOnly)
+  const canMoveToInbox = Boolean(allowMoveSlot && summary && moving?.onMoveToInbox && moving.canMoveToInbox?.(summary))
+  const canMove = Boolean(allowMoveSlot && summary && moving?.onMove)
+  const canSave = Boolean(allowMoveSlot && summary && moving?.onSaveToLocal && (moving.canSaveToLocal?.(summary) ?? true))
   const canExport = Boolean(summary && !localOnly && moving?.onExportLocal && moving.canExportLocal?.(summary))
   const hasTagging = Boolean(tags && onToggleTag && onCreateAndApplyTag)
   const hasAiSummary = Boolean(aiSummary?.available && summary)
@@ -302,7 +320,7 @@ export function ReaderToolbar({
       const respondLabels = mode === 'respond'
       // Tier 4 (highest priority — last to collapse): Reply + Archive/Delete (or Reply + RemoveLocal)
       const t4 = slot(text.reply, respondLabels)
-        + (localOnly
+        + (triageLocalOnly
           ? (onRemoveLocal ? GROUP_GAP_PX + ICON_SLOT_PX : 0)
           : GROUP_GAP_PX + ICON_SLOT_PX + ICON_SLOT_PX)
       // Tier 3: ReplyAll + Forward (+ Edit as New for sent mail) + Move / MoveToInbox
@@ -327,7 +345,7 @@ export function ReaderToolbar({
       return { 1: t1, 2: t2, 3: t3, 4: t4 }
     }
     return { none: build('none'), respond: build('respond') }
-  }, [i18n, language, localOnly, onRemoveLocal, canMoveToInbox, canMove, hasTagging, showFollowUpSlot, hasAiSummary, hasTranslation, hasLightPreview, hasExpandAll, hasThreadOrder, editAsNewProminent])
+  }, [i18n, language, localOnly, triageLocalOnly, onRemoveLocal, canMoveToInbox, canMove, hasTagging, showFollowUpSlot, hasAiSummary, hasTranslation, hasLightPreview, hasExpandAll, hasThreadOrder, editAsNewProminent])
 
   const hasLocalFileActions = Boolean(summary && (canSave || canExport))
   const hasRefetchBody = Boolean(onRefetchBody && summary && !localOnly)
@@ -355,7 +373,7 @@ export function ReaderToolbar({
   const hasMoreMenu = hasOverflow || hasLocalFileActions || hasRefetchBody || hasViewHeaders || hasEditAsNewInMenu || hasCreateRule
 
   const showZone1 = showT4
-  const showZone2 = showT4 && (!localOnly || Boolean(onRemoveLocal))
+  const showZone2 = showT4 && (!triageLocalOnly || Boolean(onRemoveLocal))
   const showZone3 = showT2 && hasTier2
   const showZone4 = showT1 && hasTier1
 
@@ -419,7 +437,7 @@ export function ReaderToolbar({
         {/* Zone 2 · Immediate Triage group */}
         {showZone2 && (
           <div data-slot="toolbar-zone" className="flex shrink-0 items-center gap-1 empty:hidden">
-            {localOnly ? (
+            {triageLocalOnly ? (
               onRemoveLocal && (
                 <IconButton label={t('mail:removeLocalCopy')} onClick={onRemoveLocal}>
                   <HugeiconsIcon icon={Delete02Icon} />
@@ -428,16 +446,16 @@ export function ReaderToolbar({
             ) : (
               <>
                 <IconButton
-                  label={summary?.archived ? t('mail:unarchive') : t('mail:archive')}
+                  label={archiveLabel}
                   tip={summary && !onArchive ? t('mail:archiveInboxOnly') : undefined}
                   disabled={!summary || !onArchive}
-                  onClick={() => summary && onArchive?.(summary, !summary.archived)}
+                  onClick={() => summary && onArchive?.(summary, !triageArchived)}
                 >
-                  <HugeiconsIcon icon={summary?.archived ? Unarchive03Icon : Archive03Icon} />
+                  <HugeiconsIcon icon={triageArchived ? Unarchive03Icon : Archive03Icon} />
                 </IconButton>
-                {showT3 && <MoveButtons summary={summary} moving={moving} />}
+                {showT3 && <MoveButtons summary={summary} moving={moving} isConversation={triageConversation} allowLocalSummary={!triageLocalOnly} />}
                 <IconButton
-                  label={t('mail:delete')}
+                  label={deleteLabel}
                   disabled={!summary || !onDelete}
                   onClick={() => summary && onDelete?.(summary)}
                 >
@@ -594,7 +612,7 @@ export function ReaderToolbar({
                       <HugeiconsIcon icon={ReplyIcon} />
                       <span>{t('mail:reply')}</span>
                     </DropdownMenuItem>
-                    {localOnly ? (
+                    {triageLocalOnly ? (
                       onRemoveLocal && (
                         <DropdownMenuItem variant="destructive" onClick={onRemoveLocal}>
                           <HugeiconsIcon icon={Delete02Icon} />
@@ -605,10 +623,10 @@ export function ReaderToolbar({
                       <>
                         <DropdownMenuItem
                           disabled={!summary || !onArchive}
-                          onClick={() => summary && onArchive?.(summary, !summary.archived)}
+                          onClick={() => summary && onArchive?.(summary, !triageArchived)}
                         >
-                          <HugeiconsIcon icon={summary?.archived ? Unarchive03Icon : Archive03Icon} />
-                          <span>{summary?.archived ? t('mail:unarchive') : t('mail:archive')}</span>
+                          <HugeiconsIcon icon={triageArchived ? Unarchive03Icon : Archive03Icon} />
+                          <span>{archiveLabel}</span>
                         </DropdownMenuItem>
                         <DropdownMenuItem
                           variant="destructive"
@@ -616,7 +634,7 @@ export function ReaderToolbar({
                           onClick={() => summary && onDelete?.(summary)}
                         >
                           <HugeiconsIcon icon={Delete02Icon} />
-                          <span>{t('mail:delete')}</span>
+                          <span>{deleteLabel}</span>
                         </DropdownMenuItem>
                       </>
                     )}
@@ -648,7 +666,7 @@ export function ReaderToolbar({
                         onClick={() => moving?.onMove?.(summary)}
                       >
                         <HugeiconsIcon icon={FolderExportIcon} />
-                        <span>{t('mail:moveTo')}</span>
+                        <span>{moveToLabel}</span>
                       </DropdownMenuItem>
                     )}
                   </DropdownMenuGroup>

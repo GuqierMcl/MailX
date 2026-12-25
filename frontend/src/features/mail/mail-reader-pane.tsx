@@ -90,6 +90,16 @@ export type MailReaderPaneProps = {
   onUnwatchReply?: (email: EmailSummary) => void
   weekStartsOn?: WeekStartsOn
   moving?: MoveMenu
+  /** Conversation-level top-toolbar triage actions when viewing a multi-message thread. */
+  toolbarConversation?: {
+    labelAsConversation: boolean
+    archived?: boolean
+    allLocalOnly?: boolean
+    onDelete?: () => void
+    onRemoveLocal?: () => void
+    onArchive?: () => void
+    moving?: MoveMenu
+  }
   onRequestPreviews: (ids: string[]) => void
   translation?: EmailTranslation
   aiSummary?: EmailSummaryState
@@ -168,6 +178,7 @@ export function MailReaderPane({
   onUnwatchReply,
   weekStartsOn,
   moving,
+  toolbarConversation,
   onRequestPreviews,
   translation,
   aiSummary,
@@ -320,15 +331,26 @@ export function MailReaderPane({
                 if (targetId) onRespond(targetId, kind, intent)
               }}
               editAsNewProminent={activeSummary ? isSentLikeEmail(activeSummary, folders, isOwnSender) : false}
-              onDelete={onDelete}
-              onRemoveLocal={activeSummary ? () => setConfirmRemoveLocal(activeSummary) : undefined}
-              onArchive={activeArchivable ? onArchive : undefined}
+              onDelete={isThreadView && toolbarConversation ? (toolbarConversation.onDelete ? () => toolbarConversation.onDelete?.() : undefined) : onDelete}
+              onRemoveLocal={isThreadView && toolbarConversation?.onRemoveLocal
+                ? () => toolbarConversation.onRemoveLocal?.()
+                : (activeSummary ? () => setConfirmRemoveLocal(activeSummary) : undefined)}
+              onArchive={isThreadView && toolbarConversation
+                ? (toolbarConversation.onArchive ? () => toolbarConversation.onArchive?.() : undefined)
+                : (activeArchivable ? onArchive : undefined)}
               onSnooze={activeSnoozable ? onSnooze : undefined}
               onUnsnooze={activeSummary?.snoozedUntil ? onUnsnooze : undefined}
               onWatchReply={activeWatchable ? onWatchReply : undefined}
               onUnwatchReply={activeSummary?.watchReplyUntil || activeSummary?.watchReplyPending ? onUnwatchReply : undefined}
               weekStartsOn={weekStartsOn}
-              moving={moving}
+              moving={isThreadView && toolbarConversation?.moving ? toolbarConversation.moving : moving}
+              conversationTriage={isThreadView && toolbarConversation
+                ? {
+                    active: toolbarConversation.labelAsConversation,
+                    archived: toolbarConversation.archived,
+                    allLocalOnly: toolbarConversation.allLocalOnly,
+                  }
+                : undefined}
               tags={tags}
               tagBusy={tagBusy}
               onToggleTag={onToggleTag}

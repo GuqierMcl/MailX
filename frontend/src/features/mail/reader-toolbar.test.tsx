@@ -616,6 +616,66 @@ describe('ReaderToolbar responsive overflow', () => {
     expect(screen.getAllByRole('menuitem', { name: '保存为 .eml…' })).toHaveLength(1)
     expect(screen.getAllByRole('menuitem', { name: '延后' })).toHaveLength(1)
   })
+
+  it('uses conversation triage labels in narrow overflow menus and handles localOnly / allLocalOnly states cleanly', async () => {
+    const user = userEvent.setup()
+    const onDelete = vi.fn()
+    const onArchive = vi.fn()
+    const onMove = vi.fn()
+    const onRemoveLocal = vi.fn()
+    const { rerender } = render(
+      <TooltipProvider>
+        <ReaderToolbar
+          summary={sampleSummary({ localOnly: true })}
+          onClose={vi.fn()}
+          onFlag={vi.fn()}
+          onRespond={vi.fn()}
+          onDelete={onDelete}
+          onArchive={onArchive}
+          onRemoveLocal={onRemoveLocal}
+          moving={{ onMove, canMove: () => true }}
+          conversationTriage={{ active: true, archived: false, allLocalOnly: false }}
+          report={vi.fn()}
+        />
+      </TooltipProvider>,
+    )
+
+    // Wide: even when the active card is localOnly, a non-allLocalOnly conversation exposes conversation Archive/Move/Delete.
+    fireToolbarWidth(1200)
+    expect(screen.getByRole('button', { name: '归档对话' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '移动对话到…' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '删除对话' })).toBeEnabled()
+
+    // Very narrow (Tiers 1-4 folded): overflow menu shows conversation labels.
+    fireToolbarWidth(80)
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    expect(await screen.findByRole('menuitem', { name: '归档对话' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: '移动对话到…' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: '删除对话' })).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+
+    // When allLocalOnly is true, Move is omitted from both inline and overflow menus, and Remove local copy is shown.
+    rerender(
+      <TooltipProvider>
+        <ReaderToolbar
+          summary={sampleSummary({ localOnly: true })}
+          onClose={vi.fn()}
+          onFlag={vi.fn()}
+          onRespond={vi.fn()}
+          onDelete={onDelete}
+          onArchive={onArchive}
+          onRemoveLocal={onRemoveLocal}
+          moving={{ onMove, canMove: () => false }}
+          conversationTriage={{ active: true, archived: false, allLocalOnly: true }}
+          report={vi.fn()}
+        />
+      </TooltipProvider>,
+    )
+    fireToolbarWidth(80)
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    expect(await screen.findByRole('menuitem', { name: '从本机移除' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: '移动对话到…' })).not.toBeInTheDocument()
+  })
 })
 
 describe('ReaderToolbar label metrics', () => {
