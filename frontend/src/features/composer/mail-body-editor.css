@@ -367,7 +367,7 @@
 .mail-body-content [data-size="24"] { font-size: 24px; }
 .mail-body-content [data-size="28"] { font-size: 28px; }
 
-.mail-body-editor .mail-inline-image {
+.mail-body-content .mail-inline-image {
   position: relative;
   display: inline-block;
   max-width: 100%;
@@ -376,28 +376,28 @@
   user-select: none;
 }
 
-.mail-body-editor .mail-inline-image > [hidden] { display: none; }
+.mail-body-content .mail-inline-image > [hidden] { display: none; }
 
-.mail-body-editor .mail-inline-image img {
+.mail-body-content .mail-inline-image img {
   display: block;
   max-width: 100%;
   height: auto;
   vertical-align: bottom;
 }
 
-.mail-body-editor .mail-inline-image-selected .mail-inline-image-preview {
+.mail-body-content .mail-inline-image-selected .mail-inline-image-preview {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
   border-radius: 2px;
 }
 
-.mail-body-editor .mail-inline-image-missing {
+.mail-body-content .mail-inline-image-missing {
   color: var(--muted-foreground);
   font-size: 0.875em;
   line-height: 1.5;
 }
 
-.mail-body-editor .mail-inline-image-resize {
+.mail-body-content .mail-inline-image-resize {
   position: absolute;
   right: 3px;
   bottom: 3px;
@@ -420,7 +420,7 @@
   transition: opacity 120ms ease;
 }
 
-.mail-body-editor .mail-inline-image-resize::before {
+.mail-body-content .mail-inline-image-resize::before {
   content: '';
   width: 7px;
   height: 7px;
@@ -430,32 +430,32 @@
   transform: translate(-1px, -1px);
 }
 
-.mail-body-editor .mail-inline-image:hover .mail-inline-image-resize,
-.mail-body-editor .mail-inline-image-selected .mail-inline-image-resize,
-.mail-body-editor .mail-inline-image-resize:focus-visible {
+.mail-body-content .mail-inline-image:hover .mail-inline-image-resize,
+.mail-body-content .mail-inline-image-selected .mail-inline-image-resize,
+.mail-body-content .mail-inline-image-resize:focus-visible {
   opacity: 1;
   pointer-events: auto;
 }
 
-.mail-body-editor .mail-inline-image-resize:focus-visible {
+.mail-body-content .mail-inline-image-resize:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
 
-.mail-body-editor .mail-inline-image-resizing,
-.mail-body-editor .mail-inline-image-resizing .mail-inline-image-resize { cursor: nwse-resize; }
-.mail-body-editor .mail-inline-image-resizing { user-select: none; }
+.mail-body-content .mail-inline-image-resizing,
+.mail-body-content .mail-inline-image-resizing .mail-inline-image-resize { cursor: nwse-resize; }
+.mail-body-content .mail-inline-image-resizing { user-select: none; }
 body.mail-inline-image-resizing { cursor: nwse-resize; user-select: none; }
 
 .mail-body-content[aria-readonly="true"] .mail-inline-image-resize { display: none; }
 
-.mail-body-editor .mail-inline-image .ProseMirror-selectednode,
-.mail-body-editor .mail-inline-image:has(+ .ProseMirror-separator) {
+.mail-body-content .mail-inline-image .ProseMirror-selectednode,
+.mail-body-content .mail-inline-image:has(+ .ProseMirror-separator) {
   outline: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .mail-body-editor .mail-inline-image-resize { transition: none; }
+  .mail-body-content .mail-inline-image-resize { transition: none; }
 }
 
 /* Reply quote folding (sending.md section 17.5): display only, the saved HTML keeps every node. */
