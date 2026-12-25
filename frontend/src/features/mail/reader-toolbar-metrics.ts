@@ -1,11 +1,14 @@
 /**
- * Pure width arithmetic for the responsive reader toolbar: icons shrink into
- * the `···` menu by tier, and once every action fits as an icon the reply
- * group may show its name beside the icon.
+ * Pure width arithmetic for the responsive reader toolbar: icons fold into
+ * the `···` menu by tier from right to left, and once every inline action fits
+ * as an icon the leftmost reply group may show its name beside the icon.
+ * Low-frequency actions ("Save to local folder…", "Save as .eml…") live
+ * permanently inside `···`.
  */
 
 export const ICON_SLOT_PX = 36
-export const GROUP_GAP_PX = 12
+/** Horizontal budget for a short vertical divider (`mx-1 w-px`) and its flanking gaps. */
+export const GROUP_GAP_PX = 16
 export const TRANSLATION_SLOT_PX = 56
 export const OVERFLOW_BUTTON_PX = 40
 /** Gap between an icon and its name in a labelled button. */
