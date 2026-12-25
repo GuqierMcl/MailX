@@ -539,6 +539,9 @@ export type HeightGuardResult =
   | { accept: false }
   | { accept: true; height: number; locked: boolean }
 
+/** Maximum container width delta (px) attributable to a vertical scrollbar gutter toggle. */
+const MAX_SCROLLBAR_SWING_PX = 32
+
 /**
  * Guards an auto-sized iframe against layout feedback loops:
  * 1. Ignores <=1px sub-pixel jitter.
@@ -547,23 +550,55 @@ export type HeightGuardResult =
  * 3. Detects rapid constant-step monotonic runaway drift (8 consecutive samples
  *    within `DRIFT_WINDOW_MS`) and locks without false-triggering on slow
  *    multi-image loads.
- * 4. Unlocks on container width change (`noteWidthChange`) so window/pane
- *    resizing cleanly re-measures.
+ * 4. Unlocks on genuine container width change (`noteWidthChange`) so
+ *    window/pane resizing cleanly re-measures, while preserving history and any
+ *    active lock across narrow A <-> B scrollbar-gutter width bounces.
  */
 export function createHeightGuard(now: () => number = () => Date.now()) {
   let history: { height: number; at: number }[] = []
+  let widths: { width: number; at: number }[] = []
   let current: number | null = null
   let locked = false
 
   return {
     reset() {
       history = []
+      widths = []
       current = null
       locked = false
     },
-    noteWidthChange() {
+    noteWidthChange(nextWidth?: number, prevWidth?: number) {
+      const ts = now()
+      if (
+        typeof nextWidth === 'number'
+        && Number.isFinite(nextWidth)
+        && typeof prevWidth === 'number'
+        && Number.isFinite(prevWidth)
+      ) {
+        widths = widths.filter((item) => ts - item.at <= DRIFT_WINDOW_MS)
+        if (widths.length === 0) {
+          widths.push({ width: prevWidth, at: ts })
+        }
+        const delta = Math.abs(nextWidth - prevWidth)
+        const revisited = widths
+          .slice(0, -1)
+          .some((item) => Math.abs(item.width - nextWidth) <= 1.5)
+        widths.push({ width: nextWidth, at: ts })
+        if (widths.length > 8) widths.shift()
+        const minW = Math.min(...widths.map((item) => item.width))
+        const maxW = Math.max(...widths.map((item) => item.width))
+        const spanW = maxW - minW
+        if (delta <= MAX_SCROLLBAR_SWING_PX && spanW <= MAX_SCROLLBAR_SWING_PX && revisited) {
+          return
+        }
+        if (delta > MAX_SCROLLBAR_SWING_PX || spanW > MAX_SCROLLBAR_SWING_PX) {
+          widths = [{ width: nextWidth, at: ts }]
+        }
+      } else {
+        widths = []
+      }
       locked = false
-      history = current !== null ? [{ height: current, at: now() }] : []
+      history = current !== null ? [{ height: current, at: ts }] : []
     },
     isLocked() {
       return locked
@@ -576,12 +611,18 @@ export function createHeightGuard(now: () => number = () => Date.now()) {
       history.push({ height: next, at: ts })
       if (history.length > 12) history.shift()
 
-      // Check A -> B -> A -> B -> A -> B oscillation (3 full cycles).
+      // Check A -> B -> A -> B -> A -> B oscillation (3 full cycles, <=1px rounding tolerance).
       if (history.length >= 6) {
         const tail = history.slice(-6).map((item) => item.height)
         const [a, b, c, d, e, f] = tail
-        if (a === c && c === e && b === d && d === f && a !== b) {
-          const settled = Math.max(a, b)
+        if (
+          Math.abs(a - c) <= 1
+          && Math.abs(c - e) <= 1
+          && Math.abs(b - d) <= 1
+          && Math.abs(d - f) <= 1
+          && Math.abs(a - b) > 1
+        ) {
+          const settled = Math.max(a, b, c, d, e, f)
           current = settled
           locked = true
           return { accept: true, height: settled, locked: true }

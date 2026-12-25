@@ -1103,6 +1103,8 @@ fn mail_body_css_uses_defaults_user_fonts_and_font_size() {
     assert!(default.contains("-webkit-font-smoothing:antialiased"));
     assert!(default.contains("-moz-osx-font-smoothing:grayscale"));
     assert!(default.contains("overflow-wrap:break-word"));
+    assert!(default.contains(".mailx-page{display:flow-root;"));
+    assert!(default.contains(".mailx-body{display:flow-root;"));
     assert!(!default.contains("anywhere"));
     assert!(default.contains(".mailx-blocked-pixel{display:none!important}"));
     assert!(default.contains(".mailx-blocked-spacer{"));
