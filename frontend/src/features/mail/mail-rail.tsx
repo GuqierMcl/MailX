@@ -45,7 +45,7 @@ import { cn } from '@/lib/utils'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AccountBar } from '@/features/accounts/account-mark'
 import { visibleSyncFailure } from '@/features/accounts/sync-quiet'
-import { buildFolderTree, countedUnread, type FolderNode } from './folder-tree'
+import { buildFolderTree, countedUnread, folderPathLabel, type FolderNode } from './folder-tree'
 import { folderLabel, mailboxAccountId, type Mailbox } from './mailbox'
 import { openIntent } from '@/features/outbox/use-compose'
 import { AccountContextMenu } from './account-context-menu'
@@ -633,6 +633,7 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
         {accounts.filter((account) => account.authentication.kind !== 'local').map((account) => {
           const own = folders.filter((folder) => folder.accountId === account.id)
           const tree = buildFolderTree(own)
+          const foldersById = new Map(own.map((folder) => [folder.id, folder]))
           const unread = tree.reduce((total, node) => total + node.unreadWithChildren, 0)
           const countsKnown = tree.every((node) => node.countsKnown)
           const accountArchivedUnread = own
@@ -693,6 +694,7 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
                             key={folder.id}
                             icon={ROLE_ICONS[folder.role]}
                             label={folderLabel(folder)}
+                            title={folderPathLabel(folder, foldersById)}
                             depth={depth}
                             disabled={!folder.selectable}
                             count={countedUnread(folder)}
@@ -772,9 +774,10 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
 }
 
 /** A row in the 更多 or account menu: icon, name, and the same number or dot as the full sidebar. */
-function MenuRow({ icon, label, count = 0, dot = false, depth = 0, active, disabled = false, onClick }: {
+function MenuRow({ icon, label, title, count = 0, dot = false, depth = 0, active, disabled = false, onClick }: {
   icon: IconSvgElement
   label: string
+  title?: string
   count?: number
   dot?: boolean
   depth?: number
@@ -782,9 +785,10 @@ function MenuRow({ icon, label, count = 0, dot = false, depth = 0, active, disab
   disabled?: boolean
   onClick: () => void
 }) {
-  return (
+  const row = (
     <DropdownMenuItem
       disabled={disabled}
+      title={title}
       onClick={onClick}
       aria-current={active ? 'page' : undefined}
       style={depth > 0 ? { paddingLeft: `calc(0.5rem + ${depth}rem)` } : undefined}
@@ -796,4 +800,6 @@ function MenuRow({ icon, label, count = 0, dot = false, depth = 0, active, disab
       {dot && <span aria-label={t('mail:hasUnread')} className="size-1.5 rounded-full bg-current" />}
     </DropdownMenuItem>
   )
+  // A disabled item ignores the pointer, so its own title never shows on hover; the wrapper's does.
+  return disabled && title ? <div role="presentation" title={title}>{row}</div> : row
 }

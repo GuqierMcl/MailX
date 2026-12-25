@@ -29,7 +29,7 @@ import {
 import { t } from '@/i18n'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import type { SidebarMotion, SidebarSettings } from '@/generated/accounts'
+import type { SidebarFolderStyle, SidebarMotion, SidebarSettings } from '@/generated/accounts'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import { cn } from '@/lib/utils'
 import {
@@ -126,15 +126,19 @@ function resolveTargetZone(layout: ResolvedSidebarLayout, targetId: string): Sid
 export function SidebarCustomization({
   sidebar,
   sidebarMotion,
+  folderStyle,
   onChange,
   onMotionChange,
+  onFolderStyleChange,
   saveError,
   sectionRef,
 }: {
   sidebar: SidebarSettings
   sidebarMotion: SidebarMotion
+  folderStyle: SidebarFolderStyle
   onChange: (sidebar: SidebarSettings) => void
   onMotionChange: (motion: SidebarMotion) => void
+  onFolderStyleChange: (style: SidebarFolderStyle) => void
   saveError?: ReactNode
   sectionRef?: Ref<HTMLDivElement>
 }) {
@@ -193,6 +197,10 @@ export function SidebarCustomization({
     { value: 'selection', label: t('settings:sidebarMotionSelection') },
     { value: 'off', label: t('settings:sidebarMotionOff') },
   ]
+  const folderStyleOptions: { value: SidebarFolderStyle; label: string }[] = [
+    { value: 'standard', label: t('settings:sidebarFolderStyleStandard') },
+    { value: 'compact', label: t('settings:sidebarFolderStyleCompact') },
+  ]
 
   return (
     <div ref={sectionRef} data-slot="sidebar-customization">
@@ -209,6 +217,17 @@ export function SidebarCustomization({
             value={sidebarMotion}
             options={motionOptions}
             onChange={onMotionChange}
+          />
+        </SettingsRow>
+        <SettingsRow
+          label={t('settings:sidebarFolderStyleLabel')}
+          description={t('settings:sidebarFolderStyleHint')}
+        >
+          <SettingsSegmentedControl
+            ariaLabel={t('settings:sidebarFolderStyleLabel')}
+            value={folderStyle}
+            options={folderStyleOptions}
+            onChange={onFolderStyleChange}
           />
         </SettingsRow>
         <SettingsRow

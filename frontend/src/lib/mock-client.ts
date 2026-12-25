@@ -328,6 +328,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
             sidebarMotion: value.settings.appearance.sidebarMotion === 'selection' || value.settings.appearance.sidebarMotion === 'off'
               ? value.settings.appearance.sidebarMotion
               : 'full',
+            sidebarFolderStyle: value.settings.appearance.sidebarFolderStyle === 'compact' ? 'compact' : 'standard',
             interfaceFontSize: clampInterfaceFontSize(value.settings.appearance.interfaceFontSize),
             mailFontSize: clampMailFontSize(value.settings.appearance.mailFontSize),
           },
@@ -5811,6 +5812,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       }
       if (appearance.sidebarMotion !== 'full' && appearance.sidebarMotion !== 'selection' && appearance.sidebarMotion !== 'off') {
         throw new MailxClientError({ code: 'validation', field: 'appearance.sidebarMotion', message: '配置参数无效。' })
+      }
+      if (appearance.sidebarFolderStyle !== 'standard' && appearance.sidebarFolderStyle !== 'compact') {
+        throw new MailxClientError({ code: 'validation', field: 'appearance.sidebarFolderStyle', message: '配置参数无效。' })
       }
       if (next.mail && next.mail.subjectChangeThreading !== undefined && next.mail.subjectChangeThreading !== 'keep' && next.mail.subjectChangeThreading !== 'split') {
         throw new MailxClientError({ code: 'validation', field: 'mail.subjectChangeThreading', message: '配置参数无效。' })

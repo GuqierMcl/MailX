@@ -846,7 +846,8 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "collapseLongThreads": true,
                     "groupByDate": true,
                     "weekStartsOn": "monday",
-                    "sidebarMotion": "full"
+                    "sidebarMotion": "full",
+                    "sidebarFolderStyle": "standard"
                 },
                 "security": { "remoteImages": "ask", "senderAvatars": true, "trustedImageSenders": [], "trustedImageDomains": [] },
                 "layout": { "navWidth": 256, "navCollapsed": false, "listWidth": 420, "readerCollapsed": false, "readingMode": "split", "assistantWidth": 380, "contactsListWidth": 320, "contextInspectorOpen": false, "accountOrder": [], "sidebar": { "header": [], "main": [], "more": [], "hidden": [] } },
@@ -5055,6 +5056,78 @@ fn sidebar_motion_defaults_persists_validates_and_sanitizes() {
     assert_eq!(
         sanitized.settings.appearance.sidebar_motion,
         SidebarMotion::Full
+    );
+}
+
+#[test]
+fn sidebar_folder_style_defaults_persists_validates_and_sanitizes() {
+    let directory = TempDir::new().unwrap();
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark"}}}"#,
+    )
+    .unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let legacy = store.get().unwrap();
+    assert!(!legacy.recovered);
+    assert_eq!(
+        legacy.settings.appearance.sidebar_folder_style,
+        SidebarFolderStyle::Standard
+    );
+
+    for (style, wire) in [
+        (
+            SidebarFolderStyle::Compact,
+            "\"sidebarFolderStyle\": \"compact\"",
+        ),
+        (
+            SidebarFolderStyle::Standard,
+            "\"sidebarFolderStyle\": \"standard\"",
+        ),
+    ] {
+        let updated = store
+            .patch(SettingsPatch {
+                appearance: Some(AppearanceSettings {
+                    sidebar_folder_style: style,
+                    ..AppearanceSettings::default()
+                }),
+                ..SettingsPatch::default()
+            })
+            .unwrap();
+        assert_eq!(updated.settings.appearance.sidebar_folder_style, style);
+        assert!(file_text(&directory, SETTINGS_FILE_NAME).contains(wire));
+        assert_eq!(
+            SettingsStore::open(directory.path())
+                .unwrap()
+                .get()
+                .unwrap()
+                .settings
+                .appearance
+                .sidebar_folder_style,
+            style
+        );
+    }
+
+    let invalid_patch: SettingsPatch =
+        serde_json::from_str(r#"{"appearance":{"sidebarFolderStyle":"tree"}}"#).unwrap();
+    let err = store.patch(invalid_patch).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Validation);
+    assert_eq!(err.field.as_deref(), Some("appearance.sidebarFolderStyle"));
+
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark","sidebarFolderStyle":"tree"}}}"#,
+    )
+    .unwrap();
+    let sanitized = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!sanitized.recovered);
+    assert_eq!(sanitized.settings.appearance.theme, ThemeMode::Dark);
+    assert_eq!(
+        sanitized.settings.appearance.sidebar_folder_style,
+        SidebarFolderStyle::Standard
     );
 }
 
