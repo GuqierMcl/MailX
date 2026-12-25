@@ -245,7 +245,7 @@ pub struct RecentAttachment {
     pub attachments: Vec<AttachmentSummary>,
 }
 
-/// Awakened snoozed messages and today's upcoming snooze counts.
+/// Awakened snoozed messages, overdue watched sent messages, and upcoming reminder counts.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct OverviewSnoozes {
@@ -253,6 +253,15 @@ pub struct OverviewSnoozes {
     pub due_today_count: u32,
     pub active_count: u32,
     pub next_due_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<EmailSummary>>", optional)]
+    pub overdue_watches: Vec<EmailSummary>,
+    #[serde(default)]
+    #[ts(as = "Option<u32>", optional)]
+    pub active_watch_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub next_watch_due_at: Option<String>,
 }
 
 /// One pending calendar event or extracted task linked to its source inbox message.
@@ -432,7 +441,11 @@ pub(crate) fn overview_at(
     let workflow_since = timestamp(now - Duration::days(OVERVIEW_WORKFLOW_DAYS));
 
     let snooze_rows = service.overview_snoozes(scope, &today_end, OVERVIEW_AWAKENED_SNOOZES)?;
-    let snoozes = if snooze_rows.awakened.is_empty() && snooze_rows.active_count == 0 {
+    let snoozes = if snooze_rows.awakened.is_empty()
+        && snooze_rows.active_count == 0
+        && snooze_rows.overdue_watches.is_empty()
+        && snooze_rows.active_watch_count == 0
+    {
         None
     } else {
         Some(OverviewSnoozes {
@@ -440,6 +453,9 @@ pub(crate) fn overview_at(
             due_today_count: snooze_rows.due_today_count,
             active_count: snooze_rows.active_count,
             next_due_at: snooze_rows.next_due_at,
+            overdue_watches: snooze_rows.overdue_watches,
+            active_watch_count: snooze_rows.active_watch_count,
+            next_watch_due_at: snooze_rows.next_watch_due_at,
         })
     };
     let action_items = service

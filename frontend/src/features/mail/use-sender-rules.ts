@@ -48,6 +48,7 @@ export function useSenderRules(client: MailxClient) {
     void queryClient.invalidateQueries({ queryKey: mailKeys.emailDetails() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.reminders() })
     void queryClient.invalidateQueries({ queryKey: verificationCodeKeys.all })
   }, [queryClient])
 

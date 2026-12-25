@@ -458,6 +458,22 @@
     "cancel": "取消定时",
     "sendNow": "立即发送"
   },
+  "watchReply": {
+    "button": "关注回复",
+    "tooltip": "发信后若对方未在设定时间内回复，到期提醒跟进",
+    "current": "关注回复：{{date}}",
+    "title": "关注回复",
+    "description": "若在截止时间前未收到对方回复，MailX 将提醒你跟进。",
+    "in1Day": "1 天后",
+    "in2Days": "2 天后",
+    "in3Days": "3 天后",
+    "in1Week": "1 周后",
+    "custom": "自定义日期与时间…",
+    "apply": "确定",
+    "clear": "取消关注回复",
+    "pastError": "请选择发信时间之后的日期和时间。",
+    "tooFarError": "关注回复时间最多支持一年内。"
+  },
   "template": {
     "button": "模板",
     "choose": "选择模板",

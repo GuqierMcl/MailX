@@ -3,7 +3,6 @@ import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
-  Clock01Icon,
   MailOpen01Icon,
 } from '@hugeicons/core-free-icons'
 import type { Account, EmailDetail, EmailSummary, Folder, MailTag, WeekStartsOn } from '@/generated/accounts'
@@ -21,7 +20,6 @@ import {
 import { ErrorNotice } from '@/components/error-notice'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { reportFailureTo } from '@/lib/report-failure'
-import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useDelayedFlag } from '@/hooks/use-delayed-flag'
@@ -34,12 +32,12 @@ import { BodyDocument, BodySkeleton } from './body-document'
 import { DecryptedBody, OpenPgpNotice } from './openpgp/openpgp-panel'
 import { looksOpenPgp, toOpenPgpAttachmentSummaries, useOpenPgpMessage } from './openpgp/use-openpgp-message'
 import { ImageDetailsSlot } from './image-status'
-import { formatScheduledTime } from './format'
 import type { AddressActions } from './address-popover'
 import { BlockedBannerSlot } from './blocked-sender-banner'
 import { isSenderBlockedSafe } from './use-sender-rules'
 import { ReaderToolbar } from './reader-toolbar'
-import { SnoozePickerDialog, SnoozePopover } from './snooze-picker'
+import { SnoozePickerDialog } from './snooze-picker'
+import { ReaderReminderBanner } from '@/features/reminders/reader-reminder-banner'
 import { ReaderTagChips } from './tag-badge'
 import { TagPickerDialog } from './tag-picker'
 import type { MoveMenu, RespondKind } from './email-menu-actions'
@@ -134,6 +132,12 @@ export type EmailViewProps = {
   onSnooze?: (email: EmailSummary, until: Date) => void
   /** Cancels an active snooze and returns the email to the inbox. */
   onUnsnooze?: (email: EmailSummary) => void
+  /** Explicitly acknowledges an awakened snooze reminder from the reader banner. */
+  onAcknowledgeSnooze?: (email: EmailSummary) => void
+  /** Sets or updates Watch-for-Reply on a sent / own-sent message. */
+  onWatchReply?: (email: EmailSummary, until: Date) => void
+  /** Cancels or ends Watch-for-Reply on a sent / own-sent message. */
+  onUnwatchReply?: (email: EmailSummary) => void
   weekStartsOn?: WeekStartsOn
   /** Moves the email to another folder; see `useMoveEmail`. */
   moving?: MoveMenu
@@ -202,6 +206,9 @@ export function EmailView({
   onArchive,
   onSnooze,
   onUnsnooze,
+  onAcknowledgeSnooze,
+  onWatchReply,
+  onUnwatchReply,
   weekStartsOn,
   moving,
   hidden = false,
@@ -360,6 +367,9 @@ export function EmailView({
             isOwnSender={isOwnSender}
             onSnooze={onSnooze}
             onUnsnooze={onUnsnooze}
+            onAcknowledgeSnooze={onAcknowledgeSnooze}
+            onWatchReply={onWatchReply}
+            onUnwatchReply={onUnwatchReply}
             weekStartsOn={weekStartsOn}
             addressActions={addressActions}
             onMailto={onMailto}
@@ -423,6 +433,8 @@ export function EmailView({
             onArchive={onArchive}
             onSnooze={onSnooze}
             onUnsnooze={onUnsnooze}
+            onWatchReply={onWatchReply}
+            onUnwatchReply={onUnwatchReply}
             weekStartsOn={weekStartsOn}
             moving={moving}
             tags={tags}
@@ -535,6 +547,9 @@ type CardContentProps = Pick<
   | 'isOwnSender'
   | 'onSnooze'
   | 'onUnsnooze'
+  | 'onAcknowledgeSnooze'
+  | 'onWatchReply'
+  | 'onUnwatchReply'
   | 'weekStartsOn'
   | 'addressActions'
   | 'onMailto'
@@ -569,6 +584,9 @@ function EmailCardContent({
   isOwnSender,
   onSnooze,
   onUnsnooze,
+  onAcknowledgeSnooze,
+  onWatchReply,
+  onUnwatchReply,
   weekStartsOn,
   ...props
 }: CardContentProps) {
@@ -600,34 +618,18 @@ function EmailCardContent({
       <div className="flex w-full flex-col gap-3">
         <BlockedBannerSlot summary={summary} actions={props.addressActions} report={report} className="mx-0" />
         {error && <ErrorNotice message={error} />}
-        {summary.snoozedUntil && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
-            <span className="flex items-center gap-1.5 text-foreground">
-              <HugeiconsIcon icon={Clock01Icon} className="size-3.5 text-primary" aria-hidden="true" />
-              <span>{t('mail:snoozedBanner', { time: formatScheduledTime(new Date(summary.snoozedUntil)) })}</span>
-            </span>
-            <div className="flex items-center gap-1">
-              {onSnooze && (
-                <SnoozePopover
-                  currentUntil={summary.snoozedUntil}
-                  weekStartsOn={weekStartsOn}
-                  onPick={(date) => onSnooze(summary, date)}
-                  onUnsnooze={onUnsnooze ? () => onUnsnooze(summary) : undefined}
-                  trigger={(
-                    <Button type="button" variant="ghost" size="xs">
-                      {t('mail:snoozeChange')}
-                    </Button>
-                  )}
-                />
-              )}
-              {onUnsnooze && (
-                <Button type="button" variant="ghost" size="xs" onClick={() => onUnsnooze(summary)}>
-                  {t('mail:unsnooze')}
-                </Button>
-              )}
-            </div>
-          </div>
-        )}
+        <FailureBoundary area="readingPane" onFailure={report} resetKey={summary.id}>
+          <ReaderReminderBanner
+            summary={summary}
+            weekStartsOn={weekStartsOn}
+            onSnooze={onSnooze}
+            onUnsnooze={onUnsnooze}
+            onAcknowledgeSnooze={onAcknowledgeSnooze}
+            onWatchReply={onWatchReply}
+            onUnwatchReply={onUnwatchReply}
+            onFollowUp={() => onRespond('reply')}
+          />
+        </FailureBoundary>
 
         {/* Unified top subject & tag chips — wraps naturally without clipping. */}
         <div className="flex flex-col gap-2 px-1">

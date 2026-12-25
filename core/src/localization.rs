@@ -222,6 +222,43 @@ impl SupportedLocale {
         )
     }
 
+    pub fn reminders_due_title(self) -> String {
+        self.text(false, "remindersDueTitle", &[])
+    }
+
+    pub fn reminders_due_count(self, count: u32) -> String {
+        let key = if self == Self::En && count == 1 {
+            "remindersDueCount_one"
+        } else {
+            "remindersDueCount_other"
+        };
+        self.text(false, key, &[("count", &count.to_string())])
+    }
+
+    pub fn watch_reply_due_title(self) -> String {
+        self.text(false, "watchReplyDueTitle", &[])
+    }
+
+    pub fn watch_reply_due_single(self, recipient: &str, subject: &str) -> String {
+        self.text(
+            false,
+            "watchReplyDueSingle",
+            &[("recipient", recipient), ("subject", subject)],
+        )
+    }
+
+    pub fn action_snooze_1h(self) -> String {
+        self.text(false, "actionSnooze1h", &[])
+    }
+
+    pub fn action_dismiss_reminder(self) -> String {
+        self.text(false, "actionDismissReminder", &[])
+    }
+
+    pub fn action_end_watch(self) -> String {
+        self.text(false, "actionEndWatch", &[])
+    }
+
     pub(crate) fn reply_intro(self, date: &str, sender: &str) -> String {
         self.text(true, "replyIntro", &[("date", date), ("sender", sender)])
     }

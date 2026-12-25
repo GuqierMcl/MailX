@@ -99,6 +99,8 @@ import type {
   MailCategory,
   SnoozeOutcome,
   SnoozeDue,
+  RemindersDue,
+  RemindersSnapshot,
   CreateAccountRequest,
   CreateDraftFromRequest,
   CreateDraftRequest,
@@ -651,9 +653,23 @@ export interface MailxClient {
   undoSnooze(undoToken: string): Promise<void>
   /** Dismisses the pending-reminder badge on awakened inbox emails without moving them. */
   acknowledgeSnooze(emailIds: string[]): Promise<void>
+  /** Enables or updates Watch-for-Reply tracking on sent/own-sent messages. */
+  watchReplyEmails(emailIds: string[], dueAt: string, partial?: boolean): Promise<SnoozeOutcome>
+  /** Cancels or ends Watch-for-Reply tracking on sent/own-sent messages. */
+  unwatchReplyEmails(emailIds: string[], partial?: boolean): Promise<SnoozeOutcome>
+  /** Restores only a Watch-for-Reply operation's changes. */
+  undoWatchReply(undoToken: string): Promise<void>
+  /** Lists currently due reminders and upcoming counts across the given accounts (or all). */
+  listReminders(accountIds?: string[] | null): Promise<RemindersSnapshot>
+  /** Dismisses due snooze reminders and/or ends watched reply reminders. */
+  dismissReminders(request: { reminderIds?: string[]; emailIds?: string[] }): Promise<void>
+  /** Reschedules any due or upcoming reminder by reminder id. */
+  snoozeReminder(reminderId: string, dueAt: string): Promise<void>
   setReplyDismissed(emailIds: string[], dismissed: boolean): Promise<void>
   /** Fires when one or more snoozed emails reach their reminder time. */
   onSnoozeDue(listener: (due: SnoozeDue) => void): () => void
+  /** Fires when one or more unified reminders (snooze, watch-for-reply, etc.) become due. */
+  onRemindersDue(listener: (due: RemindersDue) => void): () => void
   /** Committed local flag/archive changes, including those made by agents. */
   onMailStateChanged(listener: (change: MailStateChanged) => void): () => void
   /** Hears when deletions reached the server or came back (`givenBack`). */

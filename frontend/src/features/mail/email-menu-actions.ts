@@ -34,6 +34,10 @@ export type EmailMenuCallbacks = {
   onUnsnooze?: (email: EmailSummary) => void
   onOpenCustomSnooze?: (email: EmailSummary, mode?: 'presets' | 'custom') => void
   canSnooze?: (email: EmailSummary) => boolean
+  onWatchReply?: (email: EmailSummary, until: Date) => void
+  onUnwatchReply?: (email: EmailSummary) => void
+  onOpenCustomWatchReply?: (email: EmailSummary, mode?: 'presets' | 'custom') => void
+  canWatchReply?: (email: EmailSummary) => boolean
   onDelete?: (email: EmailSummary) => void
   /** Opens the folder picker for the message. */
   onMove?: (email: EmailSummary) => void

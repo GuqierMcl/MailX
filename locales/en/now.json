@@ -238,6 +238,8 @@
   "scheduleSnoozedToday_other": "{{count}} snoozed messages due today ({{total}} total)",
   "scheduleSnoozedCount_one": "{{count}} snoozed message",
   "scheduleSnoozedCount_other": "{{count}} snoozed messages",
+  "scheduleWatchingCount_one": "{{count}} sent message awaiting reply",
+  "scheduleWatchingCount_other": "{{count}} sent messages awaiting reply",
   "scheduleOutboxCount_one": "{{count}} scheduled message to send",
   "scheduleOutboxCount_other": "{{count}} scheduled messages to send",
   "scheduleNextAt": "Next {{time}}",

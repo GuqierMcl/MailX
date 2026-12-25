@@ -1,5 +1,5 @@
 //! Local-only snooze application service, undo receipts, and background wakeup worker.
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -11,10 +11,11 @@ use tokio::sync::Notify;
 use super::MailxCore;
 use crate::accounts::AccountService;
 use crate::events::{
-    CoreEvent, Events, MailChangeSource, MailStateChangeKind, MailStateChanged, SnoozeDue,
-    SnoozeDueItem,
+    CoreEvent, Events, MailChangeSource, MailStateChangeKind, MailStateChanged, RemindersDue,
 };
+use crate::mail::{ReminderItem, RemindersSnapshot};
 use crate::storage::archives::ArchiveKey;
+use crate::storage::reply_watches::ReplyWatchEntry;
 use crate::storage::snoozes::SnoozeEntry;
 use crate::{AppError, ErrorCode};
 
@@ -45,6 +46,44 @@ struct SnoozeUndoReceipt {
 #[derive(Default)]
 pub(super) struct SnoozeUndoRegistry {
     receipts: VecDeque<SnoozeUndoReceipt>,
+}
+
+struct WatchReplyUndoReceipt {
+    token: String,
+    expires_at: Instant,
+    keys: BTreeSet<ArchiveKey>,
+    entries: Vec<ReplyWatchEntry>,
+}
+
+#[derive(Default)]
+pub(super) struct WatchReplyUndoRegistry {
+    receipts: VecDeque<WatchReplyUndoReceipt>,
+}
+
+impl WatchReplyUndoRegistry {
+    fn prune(&mut self) {
+        let now = Instant::now();
+        self.receipts.retain(|r| r.expires_at > now);
+    }
+
+    pub(super) fn invalidate(&mut self, keys: &BTreeSet<ArchiveKey>) {
+        self.prune();
+        self.receipts.retain(|r| r.keys.is_disjoint(keys));
+    }
+
+    fn add(&mut self, entries: Vec<ReplyWatchEntry>) -> String {
+        while self.receipts.len() >= MAX_UNDO_RECEIPTS {
+            self.receipts.pop_front();
+        }
+        let token = uuid::Uuid::new_v4().to_string();
+        self.receipts.push_back(WatchReplyUndoReceipt {
+            token: token.clone(),
+            expires_at: Instant::now() + UNDO_LIFETIME,
+            keys: entries.iter().map(|entry| entry.key.clone()).collect(),
+            entries,
+        });
+        token
+    }
 }
 
 impl SnoozeUndoRegistry {
@@ -142,108 +181,41 @@ fn next_wait(next_due: Option<&str>) -> Duration {
     }
 }
 
-type SnoozeWakeResult = (Vec<(SnoozeDueItem, bool)>, Option<String>);
+type ReminderWakeResult = (Vec<ReminderItem>, Vec<String>, Vec<String>, Option<String>);
 
 async fn wake_and_next_due(service: Arc<Mutex<AccountService>>, events: Events) -> Option<String> {
-    let step = tokio::task::spawn_blocking(move || -> Result<SnoozeWakeResult, AppError> {
+    let step = tokio::task::spawn_blocking(move || -> Result<ReminderWakeResult, AppError> {
         let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         let mut guard = crate::accounts::lock_service(&service);
-        let awakened = guard.wake_due_snoozes(&now)?;
-        let items = if awakened.is_empty() {
-            Vec::new()
-        } else {
-            let names: HashMap<String, String> = guard
-                .identities()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|id| {
-                    let label = if id.display_name.trim().is_empty() {
-                        id.email_address
-                    } else {
-                        id.display_name
-                    };
-                    (id.id, label)
-                })
-                .collect();
-            let addresses: Vec<String> = awakened
-                .iter()
-                .map(|item| item.from.address.clone())
-                .collect();
-            let rules = guard
-                .sender_rules_for_addresses(&addresses)
-                .unwrap_or_default();
-            awakened
-                .into_iter()
-                .map(|item| {
-                    let account_name = names.get(&item.account_id).cloned().unwrap_or_default();
-                    let rule = rules
-                        .get(&item.from.address.trim().to_ascii_lowercase())
-                        .copied()
-                        .unwrap_or_default();
-                    (
-                        SnoozeDueItem {
-                            email_id: item.email_id,
-                            account_id: item.account_id,
-                            account_name,
-                            from: item.from,
-                            subject: item.subject,
-                            is_priority: rule.is_priority,
-                        },
-                        rule.is_blocked,
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
-        let next_due = guard.next_snooze_due()?;
-        Ok((items, next_due))
+        let (due_items, account_ids, email_ids) = guard.wake_and_collect_due_reminders(&now)?;
+        let next_due = guard.next_reminder_due(&now)?;
+        Ok((due_items, account_ids, email_ids, next_due))
     })
     .await;
 
-    let Ok(Ok((awakened_items, next_due))) = step else {
+    let Ok(Ok((mut due_items, mut account_ids, email_ids, next_due))) = step else {
         return None;
     };
 
-    if !awakened_items.is_empty() {
-        let mut account_ids: Vec<String> = awakened_items
-            .iter()
-            .filter(|(_, blocked)| !*blocked)
-            .map(|(item, _)| item.account_id.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        if account_ids.is_empty() {
-            // Even when every awakened message came from a blocked sender, still
-            // emit MailStateChanged without SnoozeDue so internal views refresh.
-            account_ids = awakened_items
-                .iter()
-                .map(|(item, _)| item.account_id.clone())
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect();
-        }
+    if !account_ids.is_empty() || !due_items.is_empty() {
         account_ids.sort();
-        let email_ids: Vec<String> = awakened_items
-            .iter()
-            .take(500)
-            .map(|(item, _)| item.email_id.clone())
-            .collect();
-        let state_count = u32::try_from(awakened_items.len()).unwrap_or(u32::MAX);
+        account_ids.dedup();
+        let state_count = u32::try_from(due_items.len().max(email_ids.len())).unwrap_or(u32::MAX);
         events.emit(&CoreEvent::MailStateChanged(MailStateChanged {
             account_ids,
             email_ids,
             source: MailChangeSource::User,
-            kind: MailStateChangeKind::SnoozeAwakened,
+            kind: MailStateChangeKind::ReminderDue,
             changed_count: state_count,
             undo_token: None,
         }));
-        let mut items: Vec<SnoozeDueItem> = awakened_items
-            .into_iter()
-            .filter_map(|(item, blocked)| (!blocked).then_some(item))
-            .collect();
-        if !items.is_empty() {
-            let count = u32::try_from(items.len()).unwrap_or(u32::MAX);
-            items.truncate(500);
-            events.emit(&CoreEvent::SnoozeDue(SnoozeDue { count, items }));
+        if !due_items.is_empty() {
+            let count = u32::try_from(due_items.len()).unwrap_or(u32::MAX);
+            due_items.truncate(500);
+            events.emit(&CoreEvent::RemindersDue(RemindersDue {
+                count,
+                items: due_items,
+            }));
         }
     }
 
@@ -392,6 +364,135 @@ impl MailxCore {
             affected,
             MailChangeSource::User,
             MailStateChangeKind::Flags,
+            None,
+        );
+        Ok(())
+    }
+
+    /// Enables (`due_at = Some(...)`) or clears (`None`) Watch-for-Reply tracking
+    /// on sent/own-sent messages (`messages.id` or `local-sent:<outbox_id>`).
+    pub fn change_email_watch_reply_partial(
+        &self,
+        email_ids: &[String],
+        due_at: Option<&str>,
+        partial: bool,
+        source: MailChangeSource,
+    ) -> Result<SnoozeOutcome, AppError> {
+        let mut service = self.accounts()?;
+        let mut watch_registry = self
+            .watch_reply_undo
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let changed = service.change_reply_watch(email_ids, due_at, partial)?;
+        watch_registry.invalidate(&changed.touched_keys);
+        let undo_token = if !changed.entries.is_empty() {
+            Some(watch_registry.add(changed.entries))
+        } else {
+            None
+        };
+        let outcome = SnoozeOutcome {
+            processed_count: changed.processed_count,
+            changed_count: changed.effects.changed_count,
+            undo_token: undo_token.clone(),
+            skipped_ids: changed.skipped_ids,
+        };
+        drop(watch_registry);
+        drop(service);
+        self.snooze.wake();
+        self.emit_mail_state(
+            changed.effects,
+            source,
+            if due_at.is_some() {
+                MailStateChangeKind::WatchReply
+            } else {
+                MailStateChangeKind::UnwatchReply
+            },
+            undo_token,
+        );
+        Ok(outcome)
+    }
+
+    /// Restores the Watch-for-Reply state changed by a prior receipt.
+    pub fn undo_email_watch_reply(&self, token: &str) -> Result<(), AppError> {
+        if uuid::Uuid::parse_str(token).is_err() {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+        let mut service = self.accounts()?;
+        let mut watch_registry = self
+            .watch_reply_undo
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        watch_registry.prune();
+        let receipt = watch_registry
+            .receipts
+            .iter()
+            .find(|r| r.token == token)
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+        let affected = service.restore_reply_watch(&receipt.entries)?;
+        let keys = receipt.keys.clone();
+        watch_registry.invalidate(&keys);
+        drop(watch_registry);
+        drop(service);
+        self.snooze.wake();
+        self.emit_mail_state(
+            affected,
+            MailChangeSource::User,
+            MailStateChangeKind::UndoWatchReply,
+            None,
+        );
+        Ok(())
+    }
+
+    /// Returns currently due reminders and upcoming reminder counts across the
+    /// requested accounts (or all accounts when `account_ids` is `None`).
+    pub fn list_reminders(
+        &self,
+        account_ids: Option<&[String]>,
+    ) -> Result<RemindersSnapshot, AppError> {
+        if let Some(ids) = account_ids {
+            for id in ids {
+                if uuid::Uuid::parse_str(id).is_err() {
+                    return Err(AppError::validation("accountIds"));
+                }
+            }
+        }
+        self.read_accounts()?.reminders_snapshot(account_ids)
+    }
+
+    /// Unified reminder dismissal ("已知悉 / 结束关注") for snooze and watch-reply items.
+    pub fn dismiss_reminders(
+        &self,
+        reminder_ids: &[String],
+        email_ids: &[String],
+    ) -> Result<(), AppError> {
+        if (reminder_ids.is_empty() && email_ids.is_empty())
+            || reminder_ids.len() + email_ids.len() > crate::mail::MAX_SELECTION as usize
+        {
+            return Err(AppError::new(ErrorCode::Validation));
+        }
+        let mut service = self.accounts()?;
+        let affected = service.dismiss_reminders(reminder_ids, email_ids)?;
+        drop(service);
+        self.snooze.wake();
+        self.emit_mail_state(
+            affected,
+            MailChangeSource::User,
+            MailStateChangeKind::ReminderDismissed,
+            None,
+        );
+        Ok(())
+    }
+
+    /// Reschedules any due or upcoming reminder (`snooze:...` or `watchReply:...`).
+    pub fn snooze_reminder(&self, reminder_id: &str, due_at: &str) -> Result<(), AppError> {
+        let mut service = self.accounts()?;
+        let affected = service.snooze_reminder_by_id(reminder_id, due_at)?;
+        drop(service);
+        self.snooze.wake();
+        self.emit_mail_state(
+            affected,
+            MailChangeSource::User,
+            MailStateChangeKind::Snooze,
             None,
         );
         Ok(())

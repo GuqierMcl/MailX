@@ -139,6 +139,7 @@ export function useMoveEmail(client: MailxClient, folders: Folder[], onLeft: (em
     void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
     void queryClient.invalidateQueries({ queryKey: [...mailKeys.all, 'email'] })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.reminders() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
   }, [queryClient])
 

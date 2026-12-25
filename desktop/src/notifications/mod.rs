@@ -51,6 +51,10 @@ enum CodeAction {
         token: String,
         action: mailx_core::NotificationAction,
     },
+    #[cfg(windows)]
+    ReminderSnooze(String),
+    #[cfg(windows)]
+    ReminderDismiss(String),
 }
 
 #[cfg(any(target_os = "macos", windows))]
@@ -61,7 +65,7 @@ use std::sync::{Arc, Mutex};
 
 use mailx_core::{
     NewMail, NotificationAction, NotificationSettings, NotificationSound, OutboxChanged,
-    OutboxState, SnoozeDue, SupportedLocale,
+    OutboxState, ReminderKind, RemindersDue, SnoozeDue, SupportedLocale,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Manager, Runtime};
@@ -278,6 +282,130 @@ pub(crate) fn plan_snooze_due_localized(
     })
 }
 
+/// Planned OS notification for one or more due user reminders.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ShownReminder {
+    pub title: String,
+    pub body: String,
+    pub system_sound: Option<&'static str>,
+    pub own_sound: Option<NotificationSound>,
+    pub account_id: String,
+    pub email_id: Option<String>,
+    /// Present for single-item notifications with preview enabled, enabling native quick actions.
+    pub reminder_id: Option<String>,
+    pub reminder_kind: Option<ReminderKind>,
+    pub locale: SupportedLocale,
+}
+
+/// Whether and how to announce due user reminders (snoozes, watch-for-reply, etc.).
+///
+/// Unlike passive `NewMail`, reminders bypass foreground suppression, `priorityOnly`,
+/// and muted-sender rules; they are controlled by `settings.reminders_enabled` and
+/// honor `settings.show_preview` for privacy.
+pub(crate) fn plan_reminders_due_localized(
+    due: &RemindersDue,
+    settings: &NotificationSettings,
+    locale: SupportedLocale,
+) -> Option<ShownReminder> {
+    let delivered = due.for_delivery(settings)?;
+    let (title, body) = delivered.summary_localized(settings.show_preview, locale);
+    let (system_sound, own_sound) = sounds_for(settings.sound);
+    let (account_id, email_id, reminder_id, reminder_kind) = match delivered.items.as_slice() {
+        [item] if delivered.count == 1 && settings.show_preview && !item.email_id.is_empty() => (
+            item.account_id.clone(),
+            Some(item.email_id.clone()),
+            Some(item.id.clone()),
+            Some(item.kind),
+        ),
+        [first, ..] => (first.account_id.clone(), None, None, None),
+        [] => return None,
+    };
+    Some(ShownReminder {
+        title,
+        body,
+        system_sound,
+        own_sound,
+        account_id,
+        email_id,
+        reminder_id,
+        reminder_kind,
+        locale,
+    })
+}
+
+pub(crate) fn reminders_due(
+    app: &AppHandle,
+    due: RemindersDue,
+    accounts: Arc<AccountNotifications>,
+) {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(state) = app.try_state::<crate::state::DesktopState>() else {
+            return;
+        };
+        let Some((settings, locale)) = state.notification_settings() else {
+            return;
+        };
+        let Some(shown) = plan_reminders_due_localized(&due, &settings, locale) else {
+            return;
+        };
+        let account_id = shown.account_id.clone();
+        accounts.deliver(
+            &account_id,
+            || Some(shown),
+            |shown| show_reminder(&app, shown),
+        );
+    });
+}
+
+fn show_reminder(app: &AppHandle, shown: ShownReminder) {
+    let target = OpenRequest {
+        account_id: shown.account_id,
+        email_id: shown.email_id,
+        outbox_id: None,
+    };
+    #[cfg(windows)]
+    if let (Some(reminder_id), Some(kind)) = (shown.reminder_id.as_deref(), shown.reminder_kind) {
+        let token = open_reminder_token(app, Some(target.clone()), reminder_id);
+        let dismiss_label = match kind {
+            ReminderKind::Snooze => shown.locale.action_dismiss_reminder(),
+            ReminderKind::WatchReply => shown.locale.action_end_watch(),
+        };
+        let buttons = [
+            ("reminder_snooze", shown.locale.action_snooze_1h()),
+            ("reminder_dismiss", dismiss_label),
+        ];
+        if windows::show_reminder(
+            app,
+            &shown.title,
+            &shown.body,
+            shown.system_sound.is_some(),
+            &token,
+            &buttons,
+        )
+        .is_ok()
+        {
+            if let Some(sound) = shown.own_sound {
+                sounds::play(sound);
+            }
+            return;
+        }
+    }
+    if present_with_actions(
+        app,
+        shown.title,
+        shown.body,
+        shown.system_sound,
+        Some(target),
+        &[],
+        shown.locale,
+        false,
+    ) && let Some(sound) = shown.own_sound
+    {
+        sounds::play(sound);
+    }
+}
+
 pub(crate) fn snooze_due(app: &AppHandle, due: SnoozeDue, accounts: Arc<AccountNotifications>) {
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -421,6 +549,7 @@ fn present_with_actions(
 struct OpenTargetEntry {
     token: String,
     target: Option<OpenRequest>,
+    reminder_id: Option<String>,
     is_test: bool,
 }
 
@@ -434,7 +563,14 @@ const MAX_OPEN_TARGETS: usize = 256;
 #[cfg(windows)]
 fn insert_open_target(app: &AppHandle, target: Option<OpenRequest>, is_test: bool) -> String {
     let token = uuid::Uuid::new_v4().to_string();
-    insert_open_target_with_token(app, &token, target, is_test);
+    insert_open_target_with_token(app, &token, target, None, is_test);
+    token
+}
+
+#[cfg(windows)]
+fn open_reminder_token(app: &AppHandle, target: Option<OpenRequest>, reminder_id: &str) -> String {
+    let token = uuid::Uuid::new_v4().to_string();
+    insert_open_target_with_token(app, &token, target, Some(reminder_id.to_owned()), false);
     token
 }
 
@@ -443,6 +579,7 @@ fn insert_open_target_with_token(
     app: &AppHandle,
     token: &str,
     target: Option<OpenRequest>,
+    reminder_id: Option<String>,
     is_test: bool,
 ) {
     if let Some(targets) = app.try_state::<OpenTargets>() {
@@ -454,6 +591,7 @@ fn insert_open_target_with_token(
         targets.push_back(OpenTargetEntry {
             token: token.to_owned(),
             target,
+            reminder_id,
             is_test,
         });
     }
@@ -877,6 +1015,58 @@ mod tests {
         assert_eq!(hidden.email_id, None);
         assert!(!hidden.body.contains("Lin"));
         assert!(!hidden.body.contains("机密合同"));
+    }
+
+    #[test]
+    fn reminders_due_bypasses_foreground_and_respects_reminders_enabled_and_preview() {
+        let due = mailx_core::events::RemindersDue {
+            count: 1,
+            items: vec![mailx_core::ReminderItem {
+                id: "watchReply:a1:m:secret".into(),
+                kind: ReminderKind::WatchReply,
+                account_id: "a1".into(),
+                account_name: "工作邮箱".into(),
+                email_id: "e-watch".into(),
+                counterpart: mailx_core::MailAddress {
+                    name: Some("Bob".into()),
+                    address: "bob@example.com".into(),
+                },
+                conversation_id: None,
+                additional_recipients: 0,
+                subject: "报价确认".into(),
+                message_at: "2026-10-21T09:00:00.000Z".into(),
+                due_at: "2026-10-24T09:00:00.000Z".into(),
+                is_due: true,
+                is_read: true,
+            }],
+        };
+        let shown = plan_reminders_due_localized(
+            &due,
+            &NotificationSettings::default(),
+            SupportedLocale::ZhCn,
+        )
+        .unwrap();
+        assert_eq!(shown.email_id.as_deref(), Some("e-watch"));
+        assert_eq!(shown.reminder_id.as_deref(), Some("watchReply:a1:m:secret"));
+        assert_eq!(shown.reminder_kind, Some(ReminderKind::WatchReply));
+        assert!(shown.body.contains("Bob"));
+        assert!(shown.body.contains("报价确认"));
+
+        let private = NotificationSettings {
+            show_preview: false,
+            ..NotificationSettings::default()
+        };
+        let hidden = plan_reminders_due_localized(&due, &private, SupportedLocale::ZhCn).unwrap();
+        assert_eq!(hidden.email_id, None);
+        assert_eq!(hidden.reminder_id, None);
+        assert!(!hidden.body.contains("Bob"));
+        assert!(!hidden.body.contains("报价确认"));
+
+        let disabled = NotificationSettings {
+            reminders_enabled: false,
+            ..NotificationSettings::default()
+        };
+        assert!(plan_reminders_due_localized(&due, &disabled, SupportedLocale::ZhCn).is_none());
     }
 
     fn change(state: OutboxState) -> OutboxChanged {

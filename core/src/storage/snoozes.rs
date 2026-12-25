@@ -20,6 +20,7 @@ pub(crate) struct StoredSnooze {
     pub(crate) snoozed_at: String,
     pub(crate) snoozed_until: Option<String>,
     pub(crate) awakened_at: Option<String>,
+    pub(crate) notified_at: Option<String>,
     pub(crate) reminder_dismissed: bool,
 }
 
@@ -84,7 +85,7 @@ pub(super) fn stored(
     key: &ArchiveKey,
 ) -> Result<Option<StoredSnooze>, AppError> {
     let mut stmt = tx.prepare_cached(
-        "SELECT snoozed_at, snoozed_until, awakened_at, reminder_dismissed
+        "SELECT snoozed_at, snoozed_until, awakened_at, notified_at, reminder_dismissed
          FROM message_snoozes
          WHERE account_id = ?1 AND mailbox_source_id = ?2 AND archive_key = ?3",
     )?;
@@ -94,7 +95,8 @@ pub(super) fn stored(
                 snoozed_at: r.get(0)?,
                 snoozed_until: r.get(1)?,
                 awakened_at: r.get(2)?,
-                reminder_dismissed: r.get::<_, i64>(3)? != 0,
+                notified_at: r.get(3)?,
+                reminder_dismissed: r.get::<_, i64>(4)? != 0,
             })
         })
         .optional()?)
@@ -120,12 +122,13 @@ pub(super) fn write_snooze(
     if let Some(value) = value {
         tx.prepare_cached(
             "INSERT INTO message_snoozes
-                (account_id, mailbox_source_id, archive_key, snoozed_at, snoozed_until, awakened_at, reminder_dismissed)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                (account_id, mailbox_source_id, archive_key, snoozed_at, snoozed_until, awakened_at, notified_at, reminder_dismissed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(account_id, mailbox_source_id, archive_key) DO UPDATE SET
                 snoozed_at = excluded.snoozed_at,
                 snoozed_until = excluded.snoozed_until,
                 awakened_at = excluded.awakened_at,
+                notified_at = excluded.notified_at,
                 reminder_dismissed = excluded.reminder_dismissed",
         )?
         .execute(params![
@@ -135,6 +138,7 @@ pub(super) fn write_snooze(
             value.snoozed_at,
             value.snoozed_until,
             value.awakened_at,
+            value.notified_at,
             i64::from(value.reminder_dismissed),
         ])?;
     } else {
@@ -384,6 +388,7 @@ impl Storage {
                 snoozed_at: now.to_owned(),
                 snoozed_until: Some(until.to_owned()),
                 awakened_at: None,
+                notified_at: None,
                 reminder_dismissed: false,
             });
             let removed_archive_at = if snoozed_until.is_some() {
@@ -577,7 +582,7 @@ impl Storage {
         for (account_id, source_id, key) in &due_keys {
             tx.prepare_cached(
                 "UPDATE message_snoozes
-                 SET snoozed_until = NULL, awakened_at = ?4, reminder_dismissed = 0
+                 SET snoozed_until = NULL, awakened_at = ?4, notified_at = NULL, reminder_dismissed = 0
                  WHERE account_id = ?1 AND mailbox_source_id = ?2 AND archive_key = ?3
                    AND snoozed_until IS NOT NULL AND snoozed_until <= ?4",
             )?

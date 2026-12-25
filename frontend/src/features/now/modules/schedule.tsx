@@ -13,15 +13,22 @@ export const scheduleModule: NowModule = {
   hideable: true,
   fromOverview: true,
   title: () => t('now:scheduleTitle'),
-  score: ({ data }) => ((data.snoozes?.awakened.length ?? 0) > 0 ? 310 : 250),
+  score: ({ data }) => (
+    ((data.snoozes?.awakened.length ?? 0) > 0 || (data.snoozes?.overdueWatches?.length ?? 0) > 0)
+      ? 310
+      : 250
+  ),
   signature: ({ snoozes, scheduledOutbox }) => {
     const awakened = (snoozes?.awakened ?? []).map((email) => email.id).join(',')
+    const overdueWatches = (snoozes?.overdueWatches ?? []).map((email) => email.id).join(',')
     const scheduled = (scheduledOutbox ?? []).map((item) => `${item.id}:${item.notBefore}`).join(',')
-    return `${awakened}|${snoozes?.dueTodayCount ?? 0}|${snoozes?.activeCount ?? 0}|${snoozes?.nextDueAt ?? ''}|${scheduled}`
+    return `${awakened}|${overdueWatches}|${snoozes?.dueTodayCount ?? 0}|${snoozes?.activeCount ?? 0}|${snoozes?.activeWatchCount ?? 0}|${snoozes?.nextDueAt ?? ''}|${snoozes?.nextWatchDueAt ?? ''}|${scheduled}`
   },
   hasContent: ({ snoozes, scheduledOutbox }) =>
     (snoozes?.awakened.length ?? 0) > 0
+    || (snoozes?.overdueWatches?.length ?? 0) > 0
     || (snoozes?.activeCount ?? 0) > 0
+    || (snoozes?.activeWatchCount ?? 0) > 0
     || (scheduledOutbox?.length ?? 0) > 0,
   render: (env) => <ScheduleView env={env} />,
 }

@@ -94,6 +94,9 @@ import type {
   SenderRulesSnapshot,
   SnoozeDue,
   SnoozeOutcome,
+  RemindersDue,
+  ReminderItem,
+  RemindersSnapshot,
   OverviewActivity,
   OverviewSender,
   RouteConfig,
@@ -297,7 +300,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           ['appearance', 'security', 'layout', 'notifications', 'compose'].every((key) =>
             typeof value.settings[key as keyof typeof value.settings] === 'object')) {
         // Like the core, fields a stored copy lacks (saved by an older preview) take their defaults.
-        settings = { ...value, settings: { ...value.settings, network: value.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(value.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(value.settings.mail?.offlineWindow as never) ? value.settings.mail!.offlineWindow : ((value.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, markVerificationMailReadAfterCopy: value.settings.mail?.markVerificationMailReadAfterCopy === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', syncInterval: (['seconds30', 'minute1', 'minutes3', 'minutes5', 'minutes15', 'manual'] as const).includes(value.settings.mail?.syncInterval as never) ? value.settings.mail!.syncInterval : 'minute1', detectActionItems: value.settings.mail?.detectActionItems !== false, quickReplyBar: value.settings.mail?.quickReplyBar !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: value.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: value.settings.mail?.inboxView === 'simple' || value.settings.mail?.inboxView === 'focused' ? value.settings.mail.inboxView : ((value.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: value.settings.mail?.unreadCountsMainListOnly === true, subjectChangeThreading: value.settings.mail?.subjectChangeThreading === 'split' ? 'split' : 'keep' }, notifications: { ...DEFAULT_NOTIFICATIONS, ...value.settings.notifications, scope: value.settings.notifications?.scope ?? (value.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, translation: value.settings.translation ?? settings.settings.translation,
+        settings = { ...value, settings: { ...value.settings, network: value.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(value.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(value.settings.mail?.offlineWindow as never) ? value.settings.mail!.offlineWindow : ((value.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, markVerificationMailReadAfterCopy: value.settings.mail?.markVerificationMailReadAfterCopy === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', syncInterval: (['seconds30', 'minute1', 'minutes3', 'minutes5', 'minutes15', 'manual'] as const).includes(value.settings.mail?.syncInterval as never) ? value.settings.mail!.syncInterval : 'minute1', detectActionItems: value.settings.mail?.detectActionItems !== false, quickReplyBar: value.settings.mail?.quickReplyBar !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: value.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: value.settings.mail?.inboxView === 'simple' || value.settings.mail?.inboxView === 'focused' ? value.settings.mail.inboxView : ((value.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: value.settings.mail?.unreadCountsMainListOnly === true, subjectChangeThreading: value.settings.mail?.subjectChangeThreading === 'split' ? 'split' : 'keep', resurfaceOverdueWatchInInbox: value.settings.mail?.resurfaceOverdueWatchInInbox !== false }, notifications: { ...DEFAULT_NOTIFICATIONS, ...value.settings.notifications, scope: value.settings.notifications?.scope ?? (value.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, badge: { ...DEFAULT_BADGE, ...value.settings.badge }, translation: value.settings.translation ?? settings.settings.translation,
           assistant: { ...settings.settings.assistant, ...value.settings.assistant },
           appearance: {
             ...DEFAULT_APPEARANCE,
@@ -1032,6 +1035,144 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   }
   const snoozeReceipts = new Map<string, { entries: SnoozeSnapshot[]; expires: number }>()
   const snoozeDueListeners = new Set<(due: SnoozeDue) => void>()
+  type WatchReplySnapshot = {
+    emailId: string
+    watchReplyUntil?: string
+    watchReplyOverdueAt?: string
+    watchReplyPending?: boolean
+  }
+  const watchReplyReceipts = new Map<string, { entries: WatchReplySnapshot[]; expires: number }>()
+  const remindersDueListeners = new Set<(due: RemindersDue) => void>()
+
+  function buildRemindersSnapshot(accountIds?: string[] | null): RemindersSnapshot {
+    const scopeSet = accountIds ? new Set(accountIds) : null
+    const due: ReminderItem[] = []
+    const perAccount = new Map<string, { dueCount: number; upcomingCount: number }>()
+    const bump = (accountId: string, field: 'dueCount' | 'upcomingCount') => {
+      const cur = perAccount.get(accountId) ?? { dueCount: 0, upcomingCount: 0 }
+      cur[field] += 1
+      perAccount.set(accountId, cur)
+    }
+    const accountLabel = (accountId: string) => {
+      const acc = accounts.find((a) => a.id === accountId)
+      return acc?.displayName.trim() || acc?.emailAddress || ''
+    }
+    for (const row of emails) {
+      const s = row.summary
+      if (scopeSet && !scopeSet.has(s.accountId)) continue
+      if (s.snoozedUntil) {
+        bump(s.accountId, 'upcomingCount')
+      } else if (s.snoozePending && s.snoozeAwakenedAt) {
+        bump(s.accountId, 'dueCount')
+        due.push({
+          id: `snooze:${s.accountId}:i:${s.id}`,
+          kind: 'snooze',
+          accountId: s.accountId,
+          accountName: accountLabel(s.accountId),
+          emailId: s.id,
+          counterpart: s.from,
+          additionalRecipients: 0,
+          subject: s.subject,
+          messageAt: s.receivedAt,
+          dueAt: s.snoozeAwakenedAt,
+          isDue: true,
+          isRead: s.isRead,
+        })
+      }
+      if (s.watchReplyUntil) {
+        bump(s.accountId, 'upcomingCount')
+      } else if (s.watchReplyPending && s.watchReplyOverdueAt) {
+        bump(s.accountId, 'dueCount')
+        const firstRecipient = s.to.addresses[0] ?? row.to[0] ?? { name: null, address: '' }
+        due.push({
+          id: `watchReply:${s.accountId}:i:${s.id}`,
+          kind: 'watchReply',
+          accountId: s.accountId,
+          accountName: accountLabel(s.accountId),
+          emailId: s.id,
+          counterpart: firstRecipient,
+          additionalRecipients: Math.max(0, (s.to.total || row.to.length) - 1),
+          subject: s.subject,
+          messageAt: s.receivedAt,
+          dueAt: s.watchReplyOverdueAt,
+          isDue: true,
+          isRead: true,
+        })
+      }
+    }
+    due.sort((a, b) => b.dueAt.localeCompare(a.dueAt) || a.id.localeCompare(b.id))
+    let upcomingCount = 0
+    const accountCounts = [...perAccount.entries()].map(([accountId, counts]) => {
+      upcomingCount += counts.upcomingCount
+      return { accountId, dueCount: counts.dueCount, upcomingCount: counts.upcomingCount }
+    })
+    return { due, upcomingCount, accounts: accountCounts }
+  }
+
+  function changeWatchReply(emailIds: string[], dueAt: string | null, partial = false): SnoozeOutcome {
+    const requested = [...new Set(emailIds)]
+    if (requested.length === 0 || requested.length > 500) {
+      throw new MailxClientError({ code: 'validation', message: 'Invalid watch reply batch', field: 'emailIds' })
+    }
+    if (dueAt !== null) {
+      const parsed = Date.parse(dueAt)
+      if (Number.isNaN(parsed) || parsed <= Date.now()) {
+        throw new MailxClientError({ code: 'validation', message: 'Invalid watch deadline', field: 'dueAt' })
+      }
+    }
+    const skippedIds: string[] = []
+    const targets: EmailDetail[] = []
+    for (const id of requested) {
+      const email = emails.find((row) => row.summary.id === id)
+      const folder = email ? folders.find((f) => f.id === email.summary.folderId) : null
+      const eligible = Boolean(
+        email
+        && folder
+        && folder.role !== 'drafts'
+        && folder.role !== 'trash'
+        && folder.role !== 'junk'
+        && (email.summary.localOnly || folder.role === 'sent' || ownAddresses().has(email.summary.from.address.toLowerCase())),
+      )
+      if (!eligible) {
+        if (partial) { skippedIds.push(id); continue }
+        throw notFound()
+      }
+      targets.push(email!)
+    }
+    if (targets.length === 0) throw notFound()
+    const entries: WatchReplySnapshot[] = []
+    const changed: EmailDetail[] = []
+    for (const email of targets) {
+      const s = email.summary
+      if (dueAt === null && !s.watchReplyUntil && !s.watchReplyPending) continue
+      if (dueAt !== null && s.watchReplyUntil === dueAt && !s.watchReplyOverdueAt) continue
+      entries.push({
+        emailId: s.id,
+        watchReplyUntil: s.watchReplyUntil,
+        watchReplyOverdueAt: s.watchReplyOverdueAt,
+        watchReplyPending: s.watchReplyPending,
+      })
+      s.watchReplyUntil = dueAt ?? undefined
+      s.watchReplyOverdueAt = undefined
+      s.watchReplyPending = undefined
+      changed.push(email)
+    }
+    let undoToken: string | null = null
+    if (entries.length > 0) {
+      undoToken = randomUuid()
+      watchReplyReceipts.set(undoToken, { entries, expires: Date.now() + 10 * 60 * 1000 })
+      const event: MailStateChanged = {
+        accountIds: [...new Set(changed.map((email) => email.summary.accountId))],
+        emailIds: changed.map((email) => email.summary.id),
+        source: 'user',
+        kind: dueAt ? 'watchReply' : 'unwatchReply',
+        changedCount: changed.length,
+        undoToken,
+      }
+      for (const listener of mailStateListeners) listener(event)
+    }
+    return { processedCount: targets.length, changedCount: changed.length, undoToken, skippedIds }
+  }
 
   function recomputeInboxSnoozeCounts(folderId: string) {
     const folder = folders.find((row) => row.id === folderId)
@@ -1428,44 +1569,93 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     const scopedJunkOrTrash = query.folderRole === 'junk' || query.folderRole === 'trash'
       || Boolean(query.folderId && folders.some((folder) => folder.id === query.folderId && (folder.role === 'junk' || folder.role === 'trash')))
     const blockedScope = query.blocked ?? (scopedJunkOrTrash ? 'include' : 'exclude')
-    const inScope = emails.filter((email) =>
-      (after === null || Date.parse(email.summary.receivedAt) >= after) &&
-      (before === null || Date.parse(email.summary.receivedAt) < before) &&
-      (!query.accountIds || query.accountIds.includes(email.summary.accountId)) &&
-      (!query.folderId || email.summary.folderId === query.folderId) &&
-      (!query.folderRole || folders.some((folder) => folder.id === email.summary.folderId && folder.role === query.folderRole)) &&
-      !(query.excludeFolderRoles ?? []).some((role) => folders.some((folder) => folder.id === email.summary.folderId && folder.role === role)) &&
-      // Like the core: archived mail only shows in the archived views and in searches.
-      (archiveScope === 'include' || (archiveScope === 'only') === email.summary.archived) &&
-      // Like the core: snoozed mail only shows in the snoozed view and in searches.
-      (snoozeScope === 'include' || (snoozeScope === 'only') === Boolean(email.summary.snoozedUntil)) &&
-      (query.unread == null || email.summary.isRead === !query.unread || (query.keepIds ?? []).includes(email.summary.id)) &&
-      (query.starred == null || email.summary.isStarred === query.starred) &&
-      (query.priority == null || isPrioritySummary(email.summary) === query.priority) &&
-      (query.category == null || effectiveCategoryOf(email.summary) === query.category) &&
-      (query.tagId == null || Boolean(emailTagSets.get(email.summary.id)?.has(query.tagId))) &&
-      (blockedScope === 'include' || (blockedScope === 'only' ? isBlockedSummary(email.summary) : !isBlockedSummary(email.summary))) &&
-      (query.hasAttachment == null || email.summary.hasAttachment === query.hasAttachment) &&
-      // A local Sent copy's sender is the account's own address.
-      (fromAddress == null || (email.summary.localOnly
-        ? accounts.find((account) => account.id === email.summary.accountId)?.emailAddress.toLowerCase() === fromAddress
-        : email.summary.from.address.toLowerCase() === fromAddress)) &&
-      (fromSenderName == null || (normalizeSenderNameKey(email.summary.from.name)?.key ?? '') === fromSenderName) &&
-      (exactSubject == null || trimSubject(email.summary.subject) === exactSubject) &&
-      (!correspondentSet || (() => {
-        if (!email.summary.localOnly && correspondentSet.has(email.summary.from.address.toLowerCase())) return true
-        const isSent = email.summary.localOnly
-          || folders.some((folder) => folder.id === email.summary.folderId && folder.role === 'sent')
-          || ownAddresses().has(email.summary.from.address.toLowerCase())
-        if (!isSent) return false
-        return email.to.some((r) => correspondentSet.has(r.address.toLowerCase()))
-          || email.cc.some((r) => correspondentSet.has(r.address.toLowerCase()))
-          || email.summary.to.addresses.some((r) => correspondentSet.has(r.address.toLowerCase()))
-      })()),
-    )
-    const effectiveSortAt = (email: EmailSummary) =>
-      email.snoozeAwakenedAt && email.snoozeAwakenedAt > email.receivedAt ? email.snoozeAwakenedAt : email.receivedAt
+    const inScope = query.reminderFilter
+      ? emails.filter((email) => {
+          const s = email.summary
+          if (query.accountIds && !query.accountIds.includes(s.accountId)) return false
+          if (query.unread != null && s.isRead === query.unread) return false
+          if (query.starred != null && s.isStarred !== query.starred) return false
+          if (query.priority != null && isPrioritySummary(s) !== query.priority) return false
+          if (query.tagId != null && !emailTagSets.get(s.id)?.has(query.tagId)) return false
+          const isDueSnooze = Boolean(s.snoozePending)
+          const isUpcomingSnooze = Boolean(s.snoozedUntil)
+          const isDueWatch = Boolean(s.watchReplyPending)
+          const isUpcomingWatch = Boolean(s.watchReplyUntil)
+          switch (query.reminderFilter) {
+            case 'due': return isDueSnooze || isDueWatch
+            case 'snoozed': return isUpcomingSnooze
+            case 'watching': return isUpcomingWatch
+            case 'all': return isDueSnooze || isUpcomingSnooze || isDueWatch || isUpcomingWatch
+            default: return false
+          }
+        })
+      : emails.filter((email) => {
+          const overdueResurface = Boolean(
+            query.includeOverdueWatches
+            && query.folderRole === 'inbox'
+            && email.summary.watchReplyPending
+            && (!query.accountIds || query.accountIds.includes(email.summary.accountId))
+            && query.unread !== true
+            && query.starred !== true
+            && query.priority !== true
+            && terms.length === 0
+            && fromAddress == null
+            && !correspondentSet,
+          )
+          if (overdueResurface) return true
+          return (
+            (after === null || Date.parse(email.summary.receivedAt) >= after) &&
+            (before === null || Date.parse(email.summary.receivedAt) < before) &&
+            (!query.accountIds || query.accountIds.includes(email.summary.accountId)) &&
+            (!query.folderId || email.summary.folderId === query.folderId) &&
+            (!query.folderRole || folders.some((folder) => folder.id === email.summary.folderId && folder.role === query.folderRole)) &&
+            !(query.excludeFolderRoles ?? []).some((role) => folders.some((folder) => folder.id === email.summary.folderId && folder.role === role)) &&
+            // Like the core: archived mail only shows in the archived views and in searches.
+            (archiveScope === 'include' || (archiveScope === 'only') === email.summary.archived) &&
+            // Like the core: snoozed mail only shows in the snoozed view and in searches.
+            (snoozeScope === 'include' || (snoozeScope === 'only') === Boolean(email.summary.snoozedUntil)) &&
+            (query.unread == null || email.summary.isRead === !query.unread || (query.keepIds ?? []).includes(email.summary.id)) &&
+            (query.starred == null || email.summary.isStarred === query.starred) &&
+            (query.priority == null || isPrioritySummary(email.summary) === query.priority) &&
+            (query.category == null || effectiveCategoryOf(email.summary) === query.category) &&
+            (query.tagId == null || Boolean(emailTagSets.get(email.summary.id)?.has(query.tagId))) &&
+            (blockedScope === 'include' || (blockedScope === 'only' ? isBlockedSummary(email.summary) : !isBlockedSummary(email.summary))) &&
+            (query.hasAttachment == null || email.summary.hasAttachment === query.hasAttachment) &&
+            // A local Sent copy's sender is the account's own address.
+            (fromAddress == null || (email.summary.localOnly
+              ? accounts.find((account) => account.id === email.summary.accountId)?.emailAddress.toLowerCase() === fromAddress
+              : email.summary.from.address.toLowerCase() === fromAddress)) &&
+            (fromSenderName == null || (normalizeSenderNameKey(email.summary.from.name)?.key ?? '') === fromSenderName) &&
+            (exactSubject == null || trimSubject(email.summary.subject) === exactSubject) &&
+            (!correspondentSet || (() => {
+              if (!email.summary.localOnly && correspondentSet.has(email.summary.from.address.toLowerCase())) return true
+              const isSent = email.summary.localOnly
+                || folders.some((folder) => folder.id === email.summary.folderId && folder.role === 'sent')
+                || ownAddresses().has(email.summary.from.address.toLowerCase())
+              if (!isSent) return false
+              return email.to.some((r) => correspondentSet.has(r.address.toLowerCase()))
+                || email.cc.some((r) => correspondentSet.has(r.address.toLowerCase()))
+                || email.summary.to.addresses.some((r) => correspondentSet.has(r.address.toLowerCase()))
+            })())
+          )
+        })
+    const effectiveSortAt = (email: EmailSummary) => {
+      let best = email.receivedAt
+      if (email.snoozeAwakenedAt && email.snoozeAwakenedAt > best) best = email.snoozeAwakenedAt
+      if (email.watchReplyOverdueAt && email.watchReplyOverdueAt > best) best = email.watchReplyOverdueAt
+      return best
+    }
     const sortRows = (a: EmailSummary, b: EmailSummary) => {
+      if (query.reminderFilter) {
+        const aDue = Boolean(a.snoozePending || a.watchReplyPending)
+        const bDue = Boolean(b.snoozePending || b.watchReplyPending)
+        if (aDue !== bDue) return aDue ? -1 : 1
+        const aTs = aDue ? (a.snoozeAwakenedAt ?? a.watchReplyOverdueAt ?? a.receivedAt) : (a.snoozedUntil ?? a.watchReplyUntil ?? a.receivedAt)
+        const bTs = bDue ? (b.snoozeAwakenedAt ?? b.watchReplyOverdueAt ?? b.receivedAt) : (b.snoozedUntil ?? b.watchReplyUntil ?? b.receivedAt)
+        return aDue
+          ? (bTs.localeCompare(aTs) || b.id.localeCompare(a.id))
+          : (aTs.localeCompare(bTs) || a.id.localeCompare(b.id))
+      }
       if (snoozeScope === 'only') {
         return (a.snoozedUntil ?? '').localeCompare(b.snoozedUntil ?? '') || a.id.localeCompare(b.id)
       }
@@ -3879,6 +4069,85 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         for (const listener of mailStateListeners) listener(event)
       }
     },
+    async watchReplyEmails(emailIds, dueAt, partial = false) {
+      return changeWatchReply(emailIds, dueAt, partial)
+    },
+    async unwatchReplyEmails(emailIds, partial = false) {
+      return changeWatchReply(emailIds, null, partial)
+    },
+    async undoWatchReply(undoToken) {
+      const receipt = watchReplyReceipts.get(undoToken)
+      if (!receipt || receipt.expires <= Date.now()) throw notFound()
+      watchReplyReceipts.delete(undoToken)
+      const changed: EmailDetail[] = []
+      for (const entry of receipt.entries) {
+        const email = emails.find((row) => row.summary.id === entry.emailId)
+        if (!email) continue
+        email.summary.watchReplyUntil = entry.watchReplyUntil
+        email.summary.watchReplyOverdueAt = entry.watchReplyOverdueAt
+        email.summary.watchReplyPending = entry.watchReplyPending
+        changed.push(email)
+      }
+      if (changed.length > 0) {
+        const event: MailStateChanged = {
+          accountIds: [...new Set(changed.map((email) => email.summary.accountId))],
+          emailIds: changed.map((email) => email.summary.id),
+          source: 'user',
+          kind: 'undoWatchReply',
+          changedCount: changed.length,
+          undoToken: null,
+        }
+        for (const listener of mailStateListeners) listener(event)
+      }
+    },
+    async listReminders(accountIds) {
+      return buildRemindersSnapshot(accountIds)
+    },
+    async dismissReminders({ reminderIds = [], emailIds = [] }) {
+      const changed: EmailDetail[] = []
+      const targetEmailIds = new Set(emailIds)
+      for (const reminderId of reminderIds) {
+        const idx = reminderId.lastIndexOf(':i:')
+        if (idx >= 0) targetEmailIds.add(reminderId.slice(idx + 3))
+      }
+      for (const id of targetEmailIds) {
+        const email = emails.find((row) => row.summary.id === id)
+        if (!email) continue
+        let touched = false
+        if (email.summary.snoozePending) {
+          email.summary.snoozePending = undefined
+          touched = true
+        }
+        if (email.summary.watchReplyPending || email.summary.watchReplyUntil) {
+          email.summary.watchReplyPending = undefined
+          email.summary.watchReplyOverdueAt = undefined
+          email.summary.watchReplyUntil = undefined
+          touched = true
+        }
+        if (touched) changed.push(email)
+      }
+      if (changed.length > 0) {
+        const event: MailStateChanged = {
+          accountIds: [...new Set(changed.map((email) => email.summary.accountId))],
+          emailIds: changed.map((email) => email.summary.id),
+          source: 'user',
+          kind: 'reminderDismissed',
+          changedCount: changed.length,
+          undoToken: null,
+        }
+        for (const listener of mailStateListeners) listener(event)
+      }
+    },
+    async snoozeReminder(reminderId, dueAt) {
+      const idx = reminderId.lastIndexOf(':i:')
+      if (idx < 0) throw notFound()
+      const emailId = reminderId.slice(idx + 3)
+      if (reminderId.startsWith('watchReply:')) {
+        changeWatchReply([emailId], dueAt, false)
+      } else {
+        changeSnooze([emailId], dueAt, false)
+      }
+    },
     async setReplyDismissed(emailIds) {
       const event: MailStateChanged = {
         accountIds: accounts.map((a) => a.id),
@@ -3893,6 +4162,10 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     onSnoozeDue(listener) {
       snoozeDueListeners.add(listener)
       return () => { snoozeDueListeners.delete(listener) }
+    },
+    onRemindersDue(listener) {
+      remindersDueListeners.add(listener)
+      return () => { remindersDueListeners.delete(listener) }
     },
     onMailStateChanged(listener) {
       mailStateListeners.add(listener)
@@ -5232,7 +5505,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           const next = JSON.parse(event.newValue) as typeof settings
           if (typeof next.revision === 'number' && next.revision > settings.revision &&
               (next.effectiveLocale === 'en' || next.effectiveLocale === 'zh-CN') && next.settings?.general) {
-            settings = { ...next, settings: { ...next.settings, network: next.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(next.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(next.settings.mail?.offlineWindow as never) ? next.settings.mail!.offlineWindow : ((next.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, markVerificationMailReadAfterCopy: next.settings.mail?.markVerificationMailReadAfterCopy === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', syncInterval: (['seconds30', 'minute1', 'minutes3', 'minutes5', 'minutes15', 'manual'] as const).includes(next.settings.mail?.syncInterval as never) ? next.settings.mail!.syncInterval : 'minute1', detectActionItems: next.settings.mail?.detectActionItems !== false, quickReplyBar: next.settings.mail?.quickReplyBar !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: next.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: next.settings.mail?.inboxView === 'simple' || next.settings.mail?.inboxView === 'focused' ? next.settings.mail.inboxView : ((next.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: next.settings.mail?.unreadCountsMainListOnly === true, subjectChangeThreading: next.settings.mail?.subjectChangeThreading === 'split' ? 'split' : 'keep' }, notifications: { ...DEFAULT_NOTIFICATIONS, ...next.settings.notifications, scope: next.settings.notifications?.scope ?? (next.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, now: { ...DEFAULT_NOW, ...next.settings.now }, layout: { ...DEFAULT_LAYOUT, ...next.settings.layout, sidebar: normalizeSidebarSettings(next.settings.layout?.sidebar) } } }
+            settings = { ...next, settings: { ...next.settings, network: next.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(next.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(next.settings.mail?.offlineWindow as never) ? next.settings.mail!.offlineWindow : ((next.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, markVerificationMailReadAfterCopy: next.settings.mail?.markVerificationMailReadAfterCopy === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', syncInterval: (['seconds30', 'minute1', 'minutes3', 'minutes5', 'minutes15', 'manual'] as const).includes(next.settings.mail?.syncInterval as never) ? next.settings.mail!.syncInterval : 'minute1', detectActionItems: next.settings.mail?.detectActionItems !== false, quickReplyBar: next.settings.mail?.quickReplyBar !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: next.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: next.settings.mail?.inboxView === 'simple' || next.settings.mail?.inboxView === 'focused' ? next.settings.mail.inboxView : ((next.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: next.settings.mail?.unreadCountsMainListOnly === true, subjectChangeThreading: next.settings.mail?.subjectChangeThreading === 'split' ? 'split' : 'keep', resurfaceOverdueWatchInInbox: next.settings.mail?.resurfaceOverdueWatchInInbox !== false }, notifications: { ...DEFAULT_NOTIFICATIONS, ...next.settings.notifications, scope: next.settings.notifications?.scope ?? (next.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, badge: { ...DEFAULT_BADGE, ...next.settings.badge }, now: { ...DEFAULT_NOW, ...next.settings.now }, layout: { ...DEFAULT_LAYOUT, ...next.settings.layout, sidebar: normalizeSidebarSettings(next.settings.layout?.sidebar) } } }
             listener({ revision: settings.revision })
           }
         } catch { /* Ignore an invalid preview cache. */ }

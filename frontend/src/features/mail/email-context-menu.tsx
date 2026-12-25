@@ -8,6 +8,7 @@ import {
   Clock01Icon,
   Folder01Icon,
   MailOpen01Icon,
+  MailReply01Icon,
   News01Icon,
   Notification03Icon,
   RefreshIcon,
@@ -29,7 +30,15 @@ import { t } from '@/i18n'
 import { formatScheduledTime } from './format'
 import { emailMenuActions, type EmailMenuCallbacks } from './email-menu-actions'
 import { buildSnoozePresets, snoozePresetLabelKey } from './snooze-presets'
+import { buildWatchReplyPresets, type WatchReplyPresetId } from '@/features/composer/watch-reply-presets'
 import { TagDot } from './tag-badge'
+
+const WATCH_PRESET_LABEL_KEY = {
+  in1Day: 'composer:watchReply.in1Day',
+  in2Days: 'composer:watchReply.in2Days',
+  in3Days: 'composer:watchReply.in3Days',
+  in1Week: 'composer:watchReply.in1Week',
+} as const satisfies Record<WatchReplyPresetId, string>
 
 type EmailContextMenuContentProps = EmailMenuCallbacks & {
   email: EmailSummary
@@ -54,8 +63,15 @@ export function EmailContextMenuContent({ email, openedAt, finalFocus, ...callba
     && callbacks.onSnooze
     && (callbacks.canSnooze?.(email) ?? callbacks.canArchive?.(email)),
   )
+  const canWatchReply = Boolean(
+    !categoryGroup
+    && !email.senderGroup
+    && callbacks.onWatchReply
+    && callbacks.canWatchReply?.(email),
+  )
   const baseNow = useMemo(() => openedAt ?? new Date(), [openedAt])
   const presets = useMemo(() => (canSnooze ? buildSnoozePresets(baseNow) : []), [canSnooze, baseNow])
+  const watchPresets = useMemo(() => (canWatchReply ? buildWatchReplyPresets(baseNow) : []), [canWatchReply, baseNow])
 
   if (categoryGroup && (categoryGroup.category === 'notifications' || categoryGroup.category === 'newsletters')) {
     const category = categoryGroup.category
@@ -192,6 +208,44 @@ export function EmailContextMenuContent({ email, openedAt, finalFocus, ...callba
     </ContextMenuSub>
   )
 
+  const watchReplySubmenu = canWatchReply && (
+    <ContextMenuSub>
+      <ContextMenuSubTrigger>
+        <HugeiconsIcon icon={MailReply01Icon} />
+        {email.watchReplyUntil || email.watchReplyPending ? t('mail:watchReplyChange') : t('mail:watchReplyAction')}
+      </ContextMenuSubTrigger>
+      <ContextMenuSubContent data-email-context-menu="" className="w-56">
+        {watchPresets.map((preset) => (
+          <ContextMenuItem
+            key={preset.id}
+            onClick={() => callbacks.onWatchReply?.(email, preset.date)}
+            className="justify-between"
+          >
+            <span>{t(WATCH_PRESET_LABEL_KEY[preset.id])}</span>
+            <span className="text-xs text-muted-foreground tabular-nums">
+              {formatScheduledTime(preset.date, baseNow)}
+            </span>
+          </ContextMenuItem>
+        ))}
+        {callbacks.onOpenCustomWatchReply && (
+          <ContextMenuItem onClick={() => callbacks.onOpenCustomWatchReply?.(email, 'custom')}>
+            <HugeiconsIcon icon={Calendar03Icon} />
+            {t('composer:watchReply.custom')}
+          </ContextMenuItem>
+        )}
+        {(email.watchReplyUntil || email.watchReplyPending) && callbacks.onUnwatchReply && (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem variant="destructive" onClick={() => callbacks.onUnwatchReply?.(email)}>
+              <HugeiconsIcon icon={Cancel01Icon} />
+              {t('mail:watchReplyClear')}
+            </ContextMenuItem>
+          </>
+        )}
+      </ContextMenuSubContent>
+    </ContextMenuSub>
+  )
+
   const canTag = Boolean(!categoryGroup && !email.senderGroup && (callbacks.onToggleTag || callbacks.onOpenTagPicker))
   const tagList = callbacks.tags ?? []
   const tagsSubmenu = canTag && (
@@ -252,6 +306,7 @@ export function EmailContextMenuContent({ email, openedAt, finalFocus, ...callba
           ))}
           {index === contactGroupIndex && categorySubmenu}
           {index === snoozeGroupIndex && !group.some((action) => action.kind === 'archive' || action.kind === 'unarchive') && snoozeSubmenu}
+          {index === snoozeGroupIndex && watchReplySubmenu}
           {index === snoozeGroupIndex && tagsSubmenu}
         </Fragment>
       ))}
@@ -261,10 +316,11 @@ export function EmailContextMenuContent({ email, openedAt, finalFocus, ...callba
           {categorySubmenu}
         </>
       )}
-      {snoozeGroupIndex < 0 && (snoozeSubmenu || tagsSubmenu) && (
+      {snoozeGroupIndex < 0 && (snoozeSubmenu || watchReplySubmenu || tagsSubmenu) && (
         <>
           {groups.length > 0 && <ContextMenuSeparator />}
           {snoozeSubmenu}
+          {watchReplySubmenu}
           {tagsSubmenu}
         </>
       )}

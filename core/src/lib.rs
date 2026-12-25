@@ -138,7 +138,7 @@ pub use e2ee_sync::model::{
 pub use error::{ApiFailure, ApiResult, ApiSuccess, AppError, ErrorCode};
 pub use events::{
     BodyDownloadProgress, CoreEvent, EmailPreviewItem, EmailPreviews, EventSink, Events,
-    MailChangeSource, MailStateChangeKind, MailStateChanged, NewMail, NewMailMessage,
+    MailChangeSource, MailStateChangeKind, MailStateChanged, NewMail, NewMailMessage, RemindersDue,
     SentCopiesChanged, SnoozeDue, SnoozeDueItem,
 };
 pub use fonts::SystemFont;

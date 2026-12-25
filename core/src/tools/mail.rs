@@ -659,6 +659,8 @@ fn mail_search(
         tag_id: resolved_tag_id,
         archive: archive_scope,
         snooze: snooze_scope,
+        include_overdue_watches: None,
+        reminder_filter: None,
         has_attachment: input.has_attachment,
         received_after: input.received_after,
         received_before: input.received_before,

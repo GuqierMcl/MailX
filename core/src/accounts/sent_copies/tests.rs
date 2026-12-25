@@ -55,6 +55,7 @@ fn accepted(
                 expected_revision: draft.revision,
                 client_mutation_id: uuid(),
                 scheduled_at: None,
+                watch_reply_until: None,
                 openpgp: None,
             },
             0,

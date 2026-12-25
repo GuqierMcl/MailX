@@ -40,6 +40,10 @@ export const mailKeys = {
   /** The Now page's summary; refetched with the folder tree after a sync round or a state change. */
   overviews: () => [...mailKeys.all, 'overview'] as const,
   overview: (since: string | null, dayStarts: string[] = []) => [...mailKeys.overviews(), since, dayStarts] as const,
+  /** Unified reminders snapshot (due + upcoming counts across snooze and watch-for-reply). */
+  reminders: () => [...mailKeys.all, 'reminders'] as const,
+  remindersScoped: (accountIds: readonly string[] | null | undefined) =>
+    [...mailKeys.reminders(), accountIds ? [...accountIds].sort().join(',') : 'all'] as const,
 }
 
 /** The assistant's saved conversations (the history panel); the core's `assistant-conversations` event refetches them. */

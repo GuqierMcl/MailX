@@ -149,6 +149,8 @@ import type {
   SignaturesState,
   SnoozeDue,
   SnoozeOutcome,
+  RemindersDue,
+  RemindersSnapshot,
   StartRun,
   TemplatesState,
   TranslationCacheStats,
@@ -245,6 +247,7 @@ export const HOST_EVENTS = {
   verificationCodeCopied: 'mailx://verification-code-copied',
   verificationCodeChanged: 'mailx://verification-code-changed',
   snoozeDue: 'mailx://snooze-due',
+  remindersDue: 'mailx://reminders-due',
   mailStateChanged: 'mailx://mail-state-changed',
   deletions: 'mailx://deletions',
   moves: 'mailx://moves',
@@ -461,6 +464,22 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport, createVe
       call<SnoozeOutcome>('emails_unsnooze', { emailIds, partial }),
     undoSnooze: (undoToken: string) => call<void>('emails_undo_snooze', { undoToken }),
     acknowledgeSnooze: (emailIds: string[]) => call<void>('emails_acknowledge_snooze', { emailIds }),
+    watchReplyEmails: (emailIds: string[], dueAt: string, partial = false) =>
+      call<SnoozeOutcome>('emails_watch_reply', { emailIds, dueAt, partial }),
+    unwatchReplyEmails: (emailIds: string[], partial = false) =>
+      call<SnoozeOutcome>('emails_unwatch_reply', { emailIds, partial }),
+    undoWatchReply: (undoToken: string) => call<void>('emails_undo_watch_reply', { undoToken }),
+    listReminders: (accountIds?: string[] | null) =>
+      accountIds == null
+        ? call<RemindersSnapshot>('reminders_list', {})
+        : call<RemindersSnapshot>('reminders_list', { accountIds }),
+    dismissReminders: (request: { reminderIds?: string[]; emailIds?: string[] }) =>
+      call<void>('reminders_dismiss', {
+        reminderIds: request.reminderIds ?? [],
+        emailIds: request.emailIds ?? [],
+      }),
+    snoozeReminder: (reminderId: string, dueAt: string) =>
+      call<void>('reminders_snooze', { reminderId, dueAt }),
     setReplyDismissed: (emailIds: string[], dismissed: boolean) => call<void>('emails_set_reply_dismissed', { emailIds, dismissed }),
     setFlags: (emailIds: string[], flag: 'read' | 'starred', wanted: boolean) =>
       call<FlagBatchOutcome>('emails_set_flags', { emailIds, flag, wanted }),
@@ -484,6 +503,8 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport, createVe
     clearImageCache: () => call<void>('image_cache_clear'),
     onSnoozeDue: (listener: (due: SnoozeDue) => void) =>
       subscribe<SnoozeDue>(HOST_EVENTS.snoozeDue, listener),
+    onRemindersDue: (listener: (due: RemindersDue) => void) =>
+      subscribe<RemindersDue>(HOST_EVENTS.remindersDue, listener),
     onMailStateChanged: (listener: (change: MailStateChanged) => void) =>
       subscribe<MailStateChanged>(HOST_EVENTS.mailStateChanged, listener),
     onBodyDownloadProgress: (listener: (progress: BodyDownloadProgress) => void) =>

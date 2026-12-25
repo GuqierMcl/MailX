@@ -96,6 +96,7 @@ fn fixture_with(account_config: serde_json::Value, role: FolderRole) -> Fixture 
             | CoreEvent::AccountRemoved(_)
             | CoreEvent::MailStateChanged(_)
             | CoreEvent::SnoozeDue(_)
+            | CoreEvent::RemindersDue(_)
             | CoreEvent::Backfill(_)
             | CoreEvent::E2eeSync(_)
             | CoreEvent::OfflineDownload(_)

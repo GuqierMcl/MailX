@@ -409,6 +409,7 @@ fn deliver(
                     email_id: Some(email_id.clone()),
                     outbox_id: None,
                 }),
+                None,
                 false,
             );
             if native::show(app, notice).is_ok() {
@@ -623,6 +624,16 @@ fn handle_action(app: &AppHandle, accounts: &AccountNotifications, action: super
             handle_mail_action(app, accounts, &token, action);
             return;
         }
+        #[cfg(windows)]
+        super::CodeAction::ReminderSnooze(token) => {
+            handle_reminder_action(app, accounts, &token, true);
+            return;
+        }
+        #[cfg(windows)]
+        super::CodeAction::ReminderDismiss(token) => {
+            handle_reminder_action(app, accounts, &token, false);
+            return;
+        }
     };
     let Some(state) = app.try_state::<CodeState>() else {
         return;
@@ -713,6 +724,54 @@ fn handle_action(app: &AppHandle, accounts: &AccountNotifications, action: super
                     {
                         copy_unavailable(app, snapshot.effective_locale, Some(&entry));
                     }
+                }
+            }
+        },
+    );
+}
+
+#[cfg(windows)]
+fn handle_reminder_action(
+    app: &AppHandle,
+    accounts: &AccountNotifications,
+    token: &str,
+    snooze_one_hour: bool,
+) {
+    let Some(desktop) = app.try_state::<DesktopState>() else {
+        return;
+    };
+    let Some(entry) = super::lookup_open_target(app, token) else {
+        return;
+    };
+    let Some(reminder_id) = entry.reminder_id else {
+        return;
+    };
+    let Some(account_id) = entry.target.map(|t| t.account_id) else {
+        return;
+    };
+    accounts.deliver(
+        &account_id,
+        || Some(reminder_id.clone()),
+        |reminder_id| {
+            let result = desktop.core().and_then(|core| {
+                if snooze_one_hour {
+                    let next = (chrono::Utc::now() + chrono::Duration::hours(1))
+                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                    core.snooze_reminder(&reminder_id, &next)
+                } else {
+                    core.dismiss_reminders(std::slice::from_ref(&reminder_id), &[])
+                }
+            });
+            if result.is_ok() {
+                super::remove_open_target(app, token);
+                crate::badge::refresh(app);
+                let still_due = desktop
+                    .core()
+                    .and_then(|core| core.list_reminders(None))
+                    .map(|snap| !snap.due.is_empty())
+                    .unwrap_or(false);
+                if !still_due {
+                    crate::tray::stop_flashing(app);
                 }
             }
         },

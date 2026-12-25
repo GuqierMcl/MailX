@@ -520,7 +520,19 @@ snoozeAwakenedAt?: string,
 /**
  * True while a woken snoozed message still awaits the user's attention (local-only).
  */
-snoozePending?: boolean, isPriority?: boolean, isBlocked?: boolean, category?: MailCategory, categoryGroup?: CategoryGroup,
+snoozePending?: boolean,
+/**
+ * When actively watching a sent message for a reply (not yet overdue), the RFC 3339 deadline.
+ */
+watchReplyUntil?: string,
+/**
+ * When a watched sent message passed its deadline without a reply, the RFC 3339 overdue timestamp.
+ */
+watchReplyOverdueAt?: string,
+/**
+ * True while an overdue watched sent message awaits user follow-up or dismissal.
+ */
+watchReplyPending?: boolean, isPriority?: boolean, isBlocked?: boolean, category?: MailCategory, categoryGroup?: CategoryGroup,
 /**
  * Local user tags attached to this message, ordered by tag `sort_order`.
  */
@@ -875,7 +887,15 @@ archive: ArchiveScope | null,
 /**
  * `None` hides actively snoozed messages, except in a text search, which finds them.
  */
-snooze?: SnoozeScope, text: string | null, unread: boolean | null,
+snooze?: SnoozeScope,
+/**
+ * When true on an Inbox query, also resurface overdue watched Sent messages at top of Inbox.
+ */
+includeOverdueWatches?: boolean,
+/**
+ * Unified "Reminders & Follow-ups" list filter (`all`, `due`, `snoozed`, `watching`).
+ */
+reminderFilter?: ReminderViewFilter, text: string | null, unread: boolean | null,
 /**
  * Messages that pass the `unread` filter whatever their read state, so
  * mail opened from an Unread view stays listed after it is read. Every
@@ -1007,7 +1027,7 @@ fileNames: Array<string>,
  */
 attachments?: Array<AttachmentSummary>, };
 
-export type OverviewSnoozes = { awakened: Array<EmailSummary>, dueTodayCount: number, activeCount: number, nextDueAt: string | null, };
+export type OverviewSnoozes = { awakened: Array<EmailSummary>, dueTodayCount: number, activeCount: number, nextDueAt: string | null, overdueWatches?: Array<EmailSummary>, activeWatchCount?: number, nextWatchDueAt?: string, };
 
 export type OverviewActionItem = { email: EmailSummary, item: DetectedActionItem, };
 
@@ -1175,7 +1195,7 @@ export type ConversationPage = { messages: Array<EmailSummary>,
  */
 possiblyIncomplete: boolean, };
 
-export type SelectedEmail = { id: string, accountId: string, folderId: string, isRead: boolean, isStarred: boolean, archived: boolean, localOnly: boolean, snoozed?: boolean, tagIds?: Array<string>, senderAddress?: string, };
+export type SelectedEmail = { id: string, accountId: string, folderId: string, isRead: boolean, isStarred: boolean, archived: boolean, localOnly: boolean, snoozed?: boolean, watchingReply?: boolean, tagIds?: Array<string>, senderAddress?: string, };
 
 export type EmailSelection = { items: Array<SelectedEmail>, truncated: boolean, };
 
@@ -1523,13 +1543,32 @@ scope?: NotificationScope,
  * Quick-action buttons shown on single-message Windows notifications
  * (and previewed on test notifications). Defaults to star, read, archive.
  */
-actions?: Array<NotificationAction>, };
+actions?: Array<NotificationAction>,
+/**
+ * System/browser notifications when user-scheduled reminders (snooze,
+ * watch-for-reply, etc.) become due. Independent of passive new-mail mutes
+ * and foreground suppression.
+ */
+remindersEnabled?: boolean,
+/**
+ * Persistent top-center in-app reminder banner when reminders become due.
+ */
+remindersInAppBanner?: boolean,
+/**
+ * Flash the Windows tray icon when reminders become due while MailX is not focused.
+ */
+remindersTrayFlash?: boolean, };
 
 export type BadgeSettings = { enabled: boolean,
 /**
  * Accounts whose unread mail is left out of the number.
  */
-excludedAccounts: Array<string>, };
+excludedAccounts: Array<string>,
+/**
+ * Include unacknowledged due reminders (awakened read snoozes and overdue
+ * watch-for-reply messages) in the app badge count.
+ */
+includeReminders?: boolean, };
 
 export type NowArrangement = "auto" | "fixed";
 
@@ -1756,7 +1795,11 @@ subjectChangeThreading?: SubjectChangeThreading,
 /**
  * Exclude folded non-main-list categories from Inbox folder unread counts and badge.
  */
-unreadCountsMainListOnly?: boolean, };
+unreadCountsMainListOnly?: boolean,
+/**
+ * Resurface overdue Watch-for-Reply sent messages at the top of Inbox.
+ */
+resurfaceOverdueWatchInInbox?: boolean, };
 
 export type MailProfile = { id: string, name: string, color: string, accountIds: string[], defaultSenderAccountId: string | null, };
 
@@ -1811,7 +1854,7 @@ localOnlyStars: number, };
 
 export type MailChangeSource = "user" | "mcp" | "ai";
 
-export type MailStateChangeKind = "flags" | "archive" | "unarchive" | "undoArchive" | "snooze" | "unsnooze" | "undoSnooze" | "snoozeAwakened" | "senderRule" | "tags";
+export type MailStateChangeKind = "flags" | "archive" | "unarchive" | "undoArchive" | "snooze" | "unsnooze" | "undoSnooze" | "snoozeAwakened" | "watchReply" | "unwatchReply" | "undoWatchReply" | "reminderDue" | "reminderDismissed" | "senderRule" | "tags";
 
 export type MailStateChanged = { accountIds: Array<string>, emailIds: Array<string>, source: MailChangeSource, kind: MailStateChangeKind, changedCount: number,
 /**
@@ -2009,6 +2052,47 @@ skippedIds: Array<string>, };
 export type SnoozeDueItem = { emailId: string, accountId: string, accountName: string, from: MailAddress, subject: string, isPriority?: boolean, };
 
 export type SnoozeDue = { count: number, items: Array<SnoozeDueItem>, };
+
+export type ReminderKind = "snooze" | "watchReply";
+
+export type ReminderViewFilter = "all" | "due" | "snoozed" | "watching";
+
+export type ReminderItem = {
+/**
+ * Stable reminder identifier (`snooze:<account_id>:<archive_key>` or `watchReply:<account_id>:<archive_key>`).
+ */
+id: string, kind: ReminderKind, accountId: string, accountName: string,
+/**
+ * Current message id to open (`messages.id` or `local-sent:<outbox_id>`).
+ */
+emailId: string, conversationId?: string,
+/**
+ * Counterpart to display: sender for Snooze; primary recipient for WatchReply.
+ */
+counterpart: MailAddress, additionalRecipients?: number, subject: string,
+/**
+ * Original message timestamp (`received_at` or `sent_at` / `accepted_at`).
+ */
+messageAt: string,
+/**
+ * Scheduled deadline while upcoming, or wake/overdue timestamp once due.
+ */
+dueAt: string,
+/**
+ * True when due/overdue and awaiting user attention; false when upcoming.
+ */
+isDue: boolean,
+/**
+ * Whether the underlying message is already read (always true for sent watches;
+ * used by Web badge calculation to avoid double-counting unread awakened snoozes).
+ */
+isRead?: boolean, };
+
+export type AccountReminderCounts = { accountId: string, dueCount: number, upcomingCount: number, };
+
+export type RemindersSnapshot = { due: Array<ReminderItem>, upcomingCount: number, accounts: Array<AccountReminderCounts>, };
+
+export type RemindersDue = { count: number, items: Array<ReminderItem>, };
 
 export type FlagBatchItemOutcome = "unchanged" | "queued" | "localOnly" | "failed";
 
@@ -2774,6 +2858,10 @@ export type QueueSendRequest = { draftId: string, expectedRevision: number, clie
  * Optional RFC 3339 future timestamp for scheduled sending.
  */
 scheduledAt?: string,
+/**
+ * Optional RFC 3339 future deadline to remind the user if no reply arrives.
+ */
+watchReplyUntil?: string,
 /**
  * Sign and/or encrypt with OpenPGP (docs/architecture/openpgp.md).
  * Absent sends the message as composed.

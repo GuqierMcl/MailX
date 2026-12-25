@@ -1021,14 +1021,24 @@ fn assign_conversations_in_tx(
                 }
             }
         }
-        // A newer reply arriving in the inbox automatically wakes active snoozes on this thread.
-        super::snoozes::clear_active_for_conversation(
-            tx,
-            &message.account_id,
-            &cid,
-            &message.id,
-            &message.received_at,
-        )?;
+        if !reset_existing {
+            // A newer reply arriving in the inbox automatically wakes active snoozes on this thread.
+            super::snoozes::clear_active_for_conversation(
+                tx,
+                &message.account_id,
+                &cid,
+                &message.id,
+                &message.received_at,
+            )?;
+            // A newer non-self reply automatically resolves active or overdue Watch-for-Reply tracking.
+            super::reply_watches::resolve_on_incoming_reply(
+                tx,
+                &message.account_id,
+                &cid,
+                &message.id,
+                &message.received_at,
+            )?;
+        }
     }
     Ok(())
 }
@@ -1234,7 +1244,10 @@ impl Storage {
         Ok(RethreadStepOutcome {
             processed: 0,
             has_more: false,
-            rebuild_finished: true,
+            // Only announce completion if an earlier step actually scanned an account;
+            // a brand-new 0-account database should finish quietly without emitting a
+            // synthetic MailStateChanged event on startup.
+            rebuild_finished: !state.cursor_account_id.is_empty(),
         })
     }
 

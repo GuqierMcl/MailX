@@ -834,6 +834,7 @@ impl Storage {
                 }
             }
             super::snoozes::clear_orphaned_for_message(&tx, id)?;
+            super::reply_watches::clear_orphaned_for_message(&tx, id)?;
         }
         tx.commit()?;
         Ok(())
