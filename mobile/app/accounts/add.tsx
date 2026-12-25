@@ -16,6 +16,7 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { useQueryClient } from "@tanstack/react-query";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 
 import type {
@@ -55,6 +56,7 @@ const ACCOUNT_COLORS = [
 export default function AddEditAccountScreen() {
   const { editId } = useLocalSearchParams<{ editId?: string }>();
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { t, i18n } = useTranslation();
   const { palette } = useMailxTheme();
   const { showToast } = useMailxApp();
@@ -417,12 +419,14 @@ export default function AddEditAccountScreen() {
             selectedProvider && !existing ? (
               <GlassButton
                 compact
+                variant="nav"
+                inNativeHeader
                 onPress={() => setSelectedProvider(null)}
                 accessibilityLabel={t("common:back", { defaultValue: "Back" })}
                 icon={
                   <Ionicons
                     name="chevron-back"
-                    size={18}
+                    size={22}
                     color={palette.text}
                   />
                 }
@@ -432,7 +436,12 @@ export default function AddEditAccountScreen() {
       />
 
       {!selectedProvider ? (
-        <ScrollView contentContainerStyle={styles.pickerContent}>
+        <ScrollView
+          contentContainerStyle={[
+            styles.pickerContent,
+            { paddingBottom: Math.max(insets.bottom, 16) + 28 },
+          ]}
+        >
           <Text style={[styles.sectionHint, { color: palette.textMuted }]}>
             {t("accounts:chooseProvider", {
               defaultValue: "Choose your mail provider",
@@ -466,7 +475,7 @@ export default function AddEditAccountScreen() {
                 <View
                   style={[
                     styles.genericIcon,
-                    { backgroundColor: palette.selectionBg },
+                    { backgroundColor: palette.controlActiveBg },
                   ]}
                 >
                   <Ionicons
@@ -496,7 +505,10 @@ export default function AddEditAccountScreen() {
         </ScrollView>
       ) : (
         <ScrollView
-          contentContainerStyle={styles.formContent}
+          contentContainerStyle={[
+            styles.formContent,
+            { paddingBottom: Math.max(insets.bottom, 16) + 28 },
+          ]}
           keyboardShouldPersistTaps="handled"
         >
           <View
@@ -1043,18 +1055,11 @@ export default function AddEditAccountScreen() {
                     defaultValue: "Test connection",
                   })}
                   accessibilityLabel="Test connection"
-                  icon={
-                    <Ionicons
-                      name="shield-checkmark-outline"
-                      size={16}
-                      color={palette.text}
-                    />
-                  }
                 />
               )}
 
               <GlassButton
-                active
+                variant="primary"
                 disabled={saving || verifying}
                 onPress={() => void handleSave()}
                 label={
@@ -1065,14 +1070,11 @@ export default function AddEditAccountScreen() {
                 accessibilityLabel="Save account"
                 icon={
                   saving ? (
-                    <ActivityIndicator size="small" color={palette.primary} />
-                  ) : (
-                    <Ionicons
-                      name="checkmark"
-                      size={18}
-                      color={palette.primary}
+                    <ActivityIndicator
+                      size="small"
+                      color={palette.primaryText}
                     />
-                  )
+                  ) : undefined
                 }
               />
             </GlassPillGroup>

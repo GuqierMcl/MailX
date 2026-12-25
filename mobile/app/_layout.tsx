@@ -1,21 +1,39 @@
 import "@/i18n";
 
-import React, { useMemo } from "react";
-import { StyleSheet } from "react-native";
+import React, { useEffect, useMemo } from "react";
+import { Platform, StyleSheet, View } from "react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Stack } from "expo-router";
+import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
+import * as SystemUI from "expo-system-ui";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
-import { MailxAppProvider } from "@/state/app-context";
+import { AnimatedSplashOverlay } from "@/components/AnimatedSplashOverlay";
+import { ComposeWebViewWarmup } from "@/features/compose/ComposeWebViewWarmup";
+import { MailxAppProvider, useMailxApp } from "@/state/app-context";
 import { useMailxTheme } from "@/theme/theme-context";
+
+void SplashScreen.preventAutoHideAsync().catch(() => undefined);
+if (Platform.OS === "ios") {
+  try {
+    SplashScreen.setOptions({ duration: 180, fade: true });
+  } catch {
+    // Ignore on runtimes where setOptions is unavailable.
+  }
+}
 
 function RootStack() {
   const { palette, isDark } = useMailxTheme();
+  const { bootstrapped } = useMailxApp();
+
+  useEffect(() => {
+    void SystemUI.setBackgroundColorAsync(palette.surface).catch(() => undefined);
+  }, [palette.surface]);
 
   return (
-    <>
+    <View style={[styles.root, { backgroundColor: palette.surface }]}>
       <StatusBar style={isDark ? "light" : "dark"} />
       <Stack
         screenOptions={{
@@ -52,6 +70,16 @@ function RootStack() {
           name="settings/index"
           options={{
             headerBackButtonDisplayMode: "minimal",
+            headerStyle: { backgroundColor: palette.canvas },
+            contentStyle: { backgroundColor: palette.canvas },
+          }}
+        />
+        <Stack.Screen
+          name="settings/[section]"
+          options={{
+            headerBackButtonDisplayMode: "minimal",
+            headerStyle: { backgroundColor: palette.canvas },
+            contentStyle: { backgroundColor: palette.canvas },
           }}
         />
         <Stack.Screen
@@ -63,7 +91,9 @@ function RootStack() {
           }}
         />
       </Stack>
-    </>
+      <ComposeWebViewWarmup />
+      <AnimatedSplashOverlay ready={bootstrapped} />
+    </View>
   );
 }
 

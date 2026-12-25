@@ -29,12 +29,18 @@ import {
 } from "@/lib/mobile-client";
 import { MailxThemeProvider } from "@/theme/theme-context";
 
+export type UnifiedMailboxRole = "inbox" | "sent" | "junk" | "trash";
+
 export type MailboxScope =
   | { kind: "unifiedInbox" }
-  | { kind: "starred" }
+  | { kind: "unified"; role: UnifiedMailboxRole }
+  | { kind: "unread"; accountId?: string }
+  | { kind: "starred"; accountId?: string }
+  | { kind: "snoozed"; accountId?: string }
   | { kind: "archived"; accountId?: string }
+  | { kind: "tag"; tagId: string; tagName: string; tagColor?: string }
   | { kind: "drafts"; accountId?: string }
-  | { kind: "outbox" }
+  | { kind: "outbox"; accountId?: string }
   | {
       kind: "folder";
       accountId: string;
@@ -58,6 +64,7 @@ export interface ShowToastOptions {
 
 interface MailxAppContextValue {
   ready: boolean;
+  bootstrapped: boolean;
   initializing: boolean;
   initError: string | null;
   retryInit: () => void;
@@ -83,7 +90,10 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
   const [initError, setInitError] = useState<string | null>(null);
   const [hostStatus, setHostStatus] = useState<MobileHostStatus | null>(null);
   const [initAttempt, setInitAttempt] = useState(0);
-  const [scope, setScope] = useState<MailboxScope>({ kind: "unifiedInbox" });
+  const [scope, setScope] = useState<MailboxScope>({
+    kind: "unified",
+    role: "inbox",
+  });
   const [syncStateMap, setSyncStateMap] = useState<
     Record<string, AccountSyncState>
   >({});
@@ -133,19 +143,33 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
 
     mobileClient
       .init()
-      .then(async (status) => {
+      .then((status) => {
         if (cancelled) return;
+        // Prefetch local accounts & settings in the same microtask before React re-renders
+        void queryClient.prefetchQuery({
+          queryKey: ["accounts"],
+          queryFn: () => mobileClient.accountsList(),
+        });
+        void queryClient.prefetchQuery({
+          queryKey: ["settings"],
+          queryFn: () => mobileClient.settingsGet(),
+        });
         setHostStatus(status);
-        await mobileClient.setActivity("foreground").catch(() => undefined);
-        const states = await mobileClient.syncStates().catch(() => []);
-        if (!cancelled) {
-          const map: Record<string, AccountSyncState> = {};
-          for (const state of states) {
-            map[state.accountId] = state;
-          }
-          setSyncStateMap(map);
-          setInitializing(false);
-        }
+        setInitializing(false);
+
+        // Start foreground sync and hydrate sync indicators asynchronously without blocking first paint
+        void mobileClient.setActivity("foreground").catch(() => undefined);
+        void mobileClient
+          .syncStates()
+          .then((states) => {
+            if (cancelled) return;
+            const map: Record<string, AccountSyncState> = {};
+            for (const state of states) {
+              map[state.accountId] = state;
+            }
+            setSyncStateMap(map);
+          })
+          .catch(() => undefined);
       })
       .catch((error: unknown) => {
         if (cancelled) return;
@@ -171,6 +195,10 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
     queryFn: () => mobileClient.settingsGet(),
     enabled: ready,
   });
+
+  const bootstrapped =
+    !initializing &&
+    (Boolean(initError) || (accountsQuery.isFetched && settingsQuery.isFetched));
 
   // Sync i18next with stored settings preference
   useEffect(() => {
@@ -258,6 +286,7 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
         case "sentCopies": {
           void queryClient.invalidateQueries({ queryKey: ["emails"] });
           void queryClient.invalidateQueries({ queryKey: ["folders"] });
+          void queryClient.invalidateQueries({ queryKey: ["tags"] });
           break;
         }
         case "draftChanged": {
@@ -274,10 +303,11 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
         case "accountRemoved": {
           void queryClient.invalidateQueries({ queryKey: ["accounts"] });
           void queryClient.invalidateQueries({ queryKey: ["folders"] });
+          void queryClient.invalidateQueries({ queryKey: ["tags"] });
           void queryClient.invalidateQueries({ queryKey: ["emails"] });
           void queryClient.invalidateQueries({ queryKey: ["drafts"] });
           void queryClient.invalidateQueries({ queryKey: ["outbox"] });
-          setScope({ kind: "unifiedInbox" });
+          setScope({ kind: "unified", role: "inbox" });
           break;
         }
         default:
@@ -303,6 +333,7 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo<MailxAppContextValue>(
     () => ({
       ready,
+      bootstrapped,
       initializing,
       initError,
       retryInit,
@@ -319,6 +350,7 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
     }),
     [
       ready,
+      bootstrapped,
       initializing,
       initError,
       retryInit,

@@ -130,8 +130,15 @@ class MailxCoreBridgeModule : Module() {
 
     OnCreate {
       ModuleEventBridge.attach(this@MailxCoreBridgeModule)
-      runCatching {
-        ensurePlatformConfigured(requireAppContext())
+      val appCtx = runCatching { requireAppContext() }.getOrNull()
+      if (appCtx != null) {
+        runCatching {
+          ioExecutor.execute {
+            runCatching {
+              ensurePlatformConfigured(appCtx)
+            }
+          }
+        }
       }
     }
 

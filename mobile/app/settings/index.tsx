@@ -3,365 +3,314 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   View,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { Stack, useRouter } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 
 import type {
-  MailTheme,
+  DefaultNetworkRoute,
+  LanguagePreference,
   RemoteImagePolicy,
   SwipeAction,
+  SyncWindow,
   ThemeMode,
 } from "@mailx/generated/accounts";
 
-import {
-  GlassButton,
-  GlassPillGroup,
-} from "@/components/glass/GlassPrimitives";
-import { formatMobileError } from "@/lib/errors";
+import type { MobileSettingsSection } from "@/features/settings/settings-helpers";
 import { useMailxApp } from "@/state/app-context";
 import { useMailxTheme } from "@/theme/theme-context";
 
-const SWIPE_OPTIONS: SwipeAction[] = ["archive", "read", "star", "delete", "none"];
+type IoniconName = keyof typeof Ionicons.glyphMap;
 
-export default function SettingsScreen() {
+interface MenuItemConfig {
+  section: MobileSettingsSection;
+  icon: IoniconName;
+  iconColor?: string;
+  label: string;
+  value?: string;
+}
+
+const APP_VERSION = "0.1.0";
+
+export default function SettingsMenuScreen() {
   const router = useRouter();
-  const { t, i18n } = useTranslation();
+  const insets = useSafeAreaInsets();
+  const { t } = useTranslation();
   const { palette } = useMailxTheme();
-  const { settings, patchSettings, hostStatus, accounts, showToast } =
-    useMailxApp();
-  const isZh = i18n.language.startsWith("zh");
+  const { settings, accounts } = useMailxApp();
 
   const current = settings?.settings;
 
-  const update = async (patch: Parameters<typeof patchSettings>[0]) => {
-    try {
-      await patchSettings(patch);
-    } catch (error: unknown) {
-      showToast(formatMobileError(error, t));
+  const languageSummary = (pref: LanguagePreference | undefined): string => {
+    switch (pref) {
+      case "zh-CN":
+        return "简体中文";
+      case "en":
+        return "English";
+      default:
+        return t("settings:mobile.languageSystem", { defaultValue: "System" });
     }
   };
 
-  const swipeLabel = (action: SwipeAction): string => {
+  const networkSummary = (route: DefaultNetworkRoute | undefined): string => {
+    if (!route || route.kind === "system") {
+      return t("settings:mobile.routeSystem", { defaultValue: "System" });
+    }
+    if (route.kind === "direct") {
+      return t("settings:mobile.routeDirect", { defaultValue: "Direct" });
+    }
+    return t("settings:mobile.routeCustom", { defaultValue: "Custom proxy" });
+  };
+
+  const themeSummary = (mode: ThemeMode | undefined): string => {
+    switch (mode) {
+      case "light":
+        return t("settings:mobile.themeLight", { defaultValue: "Light" });
+      case "dark":
+        return t("settings:mobile.themeDark", { defaultValue: "Dark" });
+      default:
+        return t("settings:mobile.themeSystem", { defaultValue: "System" });
+    }
+  };
+
+  const syncWindowSummary = (win: SyncWindow | undefined): string => {
+    switch (win) {
+      case "days90":
+        return t("settings:mobile.windowDays90", { defaultValue: "90 days" });
+      case "year1":
+        return t("settings:mobile.windowYear1", { defaultValue: "1 year" });
+      case "all":
+        return t("settings:mobile.windowAll", { defaultValue: "All" });
+      default:
+        return t("settings:mobile.windowDays30", { defaultValue: "30 days" });
+    }
+  };
+
+  const undoSendSummary = (seconds: number | undefined): string => {
+    if (!seconds || seconds <= 0) {
+      return t("settings:mobile.undoOff", { defaultValue: "Off" });
+    }
+    return t("settings:mobile.undoSeconds", {
+      seconds,
+      defaultValue: `${seconds}s`,
+    });
+  };
+
+  const swipeShortLabel = (action: SwipeAction | undefined): string => {
     switch (action) {
       case "archive":
-        return isZh ? "归档" : "Archive";
+        return t("settings:mobile.swipeArchive", { defaultValue: "Archive" });
       case "read":
-        return isZh ? "已读" : "Read";
+        return t("settings:mobile.swipeRead", { defaultValue: "Read" });
       case "star":
-        return isZh ? "星标" : "Star";
+        return t("settings:mobile.swipeStar", { defaultValue: "Star" });
       case "delete":
-        return isZh ? "删除" : "Delete";
+        return t("settings:mobile.swipeDelete", { defaultValue: "Delete" });
       default:
-        return isZh ? "关闭" : "Off";
+        return t("settings:mobile.swipeNone", { defaultValue: "Off" });
     }
   };
 
-  if (!current) {
-    return (
-      <View style={[styles.container, { backgroundColor: palette.canvas }]} />
-    );
-  }
+  const remoteImageSummary = (policy: RemoteImagePolicy | undefined): string => {
+    switch (policy) {
+      case "automatic":
+        return t("settings:mobile.remoteImagesAuto", { defaultValue: "Always" });
+      case "never":
+        return t("settings:mobile.remoteImagesNever", { defaultValue: "Never" });
+      default:
+        return t("settings:mobile.remoteImagesAsk", { defaultValue: "Ask" });
+    }
+  };
+
+  const appItems: MenuItemConfig[] = [
+    {
+      section: "general",
+      icon: "options-outline",
+      label: t("settings:mobile.sections.general", { defaultValue: "General" }),
+      value: languageSummary(current?.general.language),
+    },
+    {
+      section: "network",
+      icon: "globe-outline",
+      label: t("settings:mobile.sections.network", { defaultValue: "Network" }),
+      value: networkSummary(current?.network.route),
+    },
+    {
+      section: "appearance",
+      icon: "color-palette-outline",
+      label: t("settings:mobile.sections.appearance", {
+        defaultValue: "Appearance",
+      }),
+      value: themeSummary(current?.appearance.theme),
+    },
+  ];
+
+  const mailItems: MenuItemConfig[] = [
+    {
+      section: "receiving",
+      icon: "file-tray-full-outline",
+      label: t("settings:mobile.sections.receiving", {
+        defaultValue: "Receiving",
+      }),
+      value: syncWindowSummary(current?.mail.syncWindow),
+    },
+    {
+      section: "compose",
+      icon: "paper-plane-outline",
+      label: t("settings:mobile.sections.compose", { defaultValue: "Compose" }),
+      value: undoSendSummary(current?.compose.undoSendSeconds),
+    },
+    {
+      section: "enhancements",
+      icon: "sparkles-outline",
+      label: t("settings:mobile.sections.enhancements", {
+        defaultValue: "Enhancements",
+      }),
+      value: `${swipeShortLabel(current?.mail.swipeLeft)} · ${swipeShortLabel(current?.mail.swipeRight)}`,
+    },
+    {
+      section: "security",
+      icon: "shield-checkmark-outline",
+      label: t("settings:mobile.sections.security", {
+        defaultValue: "Privacy & Security",
+      }),
+      value: remoteImageSummary(current?.security.remoteImages),
+    },
+  ];
+
+  const renderMenuRow = ({
+    icon,
+    iconColor,
+    label,
+    value,
+    onPress,
+  }: {
+    icon: IoniconName;
+    iconColor?: string;
+    label: string;
+    value?: string;
+    onPress: () => void;
+  }) => (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={value ? `${label}, ${value}` : label}
+      style={({ pressed }) => [
+        styles.menuRow,
+        pressed ? { backgroundColor: palette.surfaceMuted } : undefined,
+      ]}
+    >
+      <View style={styles.rowLeft}>
+        <Ionicons
+          name={icon}
+          size={20}
+          color={iconColor ?? palette.textMuted}
+        />
+        <Text
+          style={[styles.rowTitle, { color: palette.text }]}
+          numberOfLines={1}
+        >
+          {label}
+        </Text>
+      </View>
+      <View style={styles.rowRight}>
+        {value ? (
+          <Text
+            style={[styles.rowValue, { color: palette.textSubtle }]}
+            numberOfLines={1}
+          >
+            {value}
+          </Text>
+        ) : null}
+        <Ionicons
+          name="chevron-forward"
+          size={17}
+          color={palette.textSubtle}
+        />
+      </View>
+    </Pressable>
+  );
 
   return (
     <View style={[styles.container, { backgroundColor: palette.canvas }]}>
       <Stack.Screen
         options={{
           title: t("settings:title", { defaultValue: "Settings" }),
+          headerStyle: { backgroundColor: palette.canvas },
         }}
       />
 
-      <ScrollView contentContainerStyle={styles.content}>
-        {/* Accounts section */}
-        <Pressable
-          onPress={() => router.push("/accounts")}
-          style={[styles.cardRow, { backgroundColor: palette.surface }]}
-        >
-          <View style={styles.rowLeft}>
-            <Ionicons name="mail-outline" size={20} color={palette.primary} />
-            <Text style={[styles.rowTitle, { color: palette.text }]}>
-              {t("accounts:manageAccounts", { defaultValue: "Accounts" })}
-            </Text>
-          </View>
-          <View style={styles.rowRight}>
-            <Text style={{ color: palette.textSubtle }}>{accounts.length}</Text>
-            <Ionicons
-              name="chevron-forward"
-              size={18}
-              color={palette.textSubtle}
-            />
-          </View>
-        </Pressable>
-
-        {/* General: Language */}
-        <View style={[styles.card, { backgroundColor: palette.surface }]}>
-          <Text style={[styles.sectionTitle, { color: palette.text }]}>
-            {isZh ? "语言" : "Language"}
-          </Text>
-          <GlassPillGroup spacing={8}>
-            {(
-              [
-                { value: "system", label: isZh ? "跟随系统" : "System" },
-                { value: "zh-CN", label: "简体中文" },
-                { value: "en", label: "English" },
-              ] as const
-            ).map((opt) => (
-              <GlassButton
-                key={opt.value}
-                compact
-                active={current.general.language === opt.value}
-                onPress={() =>
-                  void update({
-                    general: { ...current.general, language: opt.value },
-                  })
-                }
-                label={opt.label}
-                accessibilityLabel={opt.label}
-              />
-            ))}
-          </GlassPillGroup>
+      <ScrollView
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: Math.max(insets.bottom, 16) + 28 },
+        ]}
+      >
+        {/* Top standalone Accounts entry */}
+        <View style={[styles.groupCard, { backgroundColor: palette.surface }]}>
+          {renderMenuRow({
+            icon: "mail-outline",
+            iconColor: palette.primary,
+            label: t("accounts:manageAccounts", { defaultValue: "Accounts" }),
+            value: String(accounts.length),
+            onPress: () => router.push("/accounts"),
+          })}
         </View>
 
-        {/* Appearance */}
-        <View style={[styles.card, { backgroundColor: palette.surface }]}>
-          <Text style={[styles.sectionTitle, { color: palette.text }]}>
-            {isZh ? "外观" : "Appearance"}
+        {/* Application group */}
+        <View style={styles.groupBlock}>
+          <Text style={[styles.groupHeading, { color: palette.textSubtle }]}>
+            {t("settings:mobile.groupApp", { defaultValue: "Application" })}
           </Text>
-
-          <Text style={[styles.subLabel, { color: palette.textMuted }]}>
-            {isZh ? "主题" : "Theme"}
-          </Text>
-          <GlassPillGroup spacing={8}>
-            {(
-              [
-                { value: "system", label: isZh ? "跟随系统" : "System" },
-                { value: "light", label: isZh ? "浅色" : "Light" },
-                { value: "dark", label: isZh ? "深色" : "Dark" },
-              ] as { value: ThemeMode; label: string }[]
-            ).map((opt) => (
-              <GlassButton
-                key={opt.value}
-                compact
-                active={current.appearance.theme === opt.value}
-                onPress={() =>
-                  void update({
-                    appearance: { ...current.appearance, theme: opt.value },
-                  })
-                }
-                label={opt.label}
-                accessibilityLabel={opt.label}
-              />
+          <View style={[styles.groupCard, { backgroundColor: palette.surface }]}>
+            {appItems.map((item) => (
+              <React.Fragment key={item.section}>
+                {renderMenuRow({
+                  icon: item.icon,
+                  iconColor: item.iconColor,
+                  label: item.label,
+                  value: item.value,
+                  onPress: () => router.push(`/settings/${item.section}`),
+                })}
+              </React.Fragment>
             ))}
-          </GlassPillGroup>
-
-          <Text style={[styles.subLabel, { color: palette.textMuted }]}>
-            {isZh ? "邮件正文外观" : "Mail body theme"}
-          </Text>
-          <GlassPillGroup spacing={8}>
-            {(
-              [
-                { value: "follow", label: isZh ? "跟随应用" : "Follow app" },
-                { value: "light", label: isZh ? "始终浅色" : "Always light" },
-              ] as { value: MailTheme; label: string }[]
-            ).map((opt) => (
-              <GlassButton
-                key={opt.value}
-                compact
-                active={current.appearance.mailTheme === opt.value}
-                onPress={() =>
-                  void update({
-                    appearance: { ...current.appearance, mailTheme: opt.value },
-                  })
-                }
-                label={opt.label}
-                accessibilityLabel={opt.label}
-              />
-            ))}
-          </GlassPillGroup>
-
-          <View style={styles.switchRow}>
-            <Text style={[styles.switchLabel, { color: palette.text }]}>
-              {isZh ? "按日期分组" : "Group by date"}
-            </Text>
-            <Switch
-              value={current.appearance.groupByDate}
-              onValueChange={(groupByDate) =>
-                void update({
-                  appearance: { ...current.appearance, groupByDate },
-                })
-              }
-            />
-          </View>
-
-          <View style={styles.switchRow}>
-            <Text style={[styles.switchLabel, { color: palette.text }]}>
-              {isZh ? "显示列表分割线" : "Show list dividers"}
-            </Text>
-            <Switch
-              value={current.appearance.listDividers}
-              onValueChange={(listDividers) =>
-                void update({
-                  appearance: { ...current.appearance, listDividers },
-                })
-              }
-            />
-          </View>
-
-          <View style={styles.switchRow}>
-            <Text style={[styles.switchLabel, { color: palette.text }]}>
-              {isZh ? "显示离线完整标记" : "Show offline ready badge"}
-            </Text>
-            <Switch
-              value={current.appearance.showOfflineMarker}
-              onValueChange={(showOfflineMarker) =>
-                void update({
-                  appearance: { ...current.appearance, showOfflineMarker },
-                })
-              }
-            />
           </View>
         </View>
 
-        {/* Security & Privacy */}
-        <View style={[styles.card, { backgroundColor: palette.surface }]}>
-          <Text style={[styles.sectionTitle, { color: palette.text }]}>
-            {isZh ? "隐私与安全" : "Privacy & Security"}
+        {/* Mail group */}
+        <View style={styles.groupBlock}>
+          <Text style={[styles.groupHeading, { color: palette.textSubtle }]}>
+            {t("settings:mobile.groupMail", { defaultValue: "Mail" })}
           </Text>
-          <Text style={[styles.subLabel, { color: palette.textMuted }]}>
-            {isZh ? "远程图片" : "Remote images"}
-          </Text>
-          <GlassPillGroup spacing={8}>
-            {(
-              [
-                { value: "ask", label: isZh ? "询问" : "Ask" },
-                { value: "automatic", label: isZh ? "自动加载" : "Always" },
-                { value: "never", label: isZh ? "永不加载" : "Never" },
-              ] as { value: RemoteImagePolicy; label: string }[]
-            ).map((opt) => (
-              <GlassButton
-                key={opt.value}
-                compact
-                active={current.security.remoteImages === opt.value}
-                onPress={() =>
-                  void update({
-                    security: { ...current.security, remoteImages: opt.value },
-                  })
-                }
-                label={opt.label}
-                accessibilityLabel={opt.label}
-              />
+          <View style={[styles.groupCard, { backgroundColor: palette.surface }]}>
+            {mailItems.map((item) => (
+              <React.Fragment key={item.section}>
+                {renderMenuRow({
+                  icon: item.icon,
+                  iconColor: item.iconColor,
+                  label: item.label,
+                  value: item.value,
+                  onPress: () => router.push(`/settings/${item.section}`),
+                })}
+              </React.Fragment>
             ))}
-          </GlassPillGroup>
-        </View>
-
-        {/* Mail Interactions */}
-        <View style={[styles.card, { backgroundColor: palette.surface }]}>
-          <Text style={[styles.sectionTitle, { color: palette.text }]}>
-            {isZh ? "邮件手势与增强" : "Mail gestures & enhancements"}
-          </Text>
-
-          <Text style={[styles.subLabel, { color: palette.textMuted }]}>
-            {isZh ? "左滑动作" : "Swipe left"}
-          </Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-            <GlassPillGroup spacing={6}>
-              {SWIPE_OPTIONS.map((action) => (
-                <GlassButton
-                  key={`left-${action}`}
-                  compact
-                  active={current.mail.swipeLeft === action}
-                  onPress={() =>
-                    void update({
-                      mail: { ...current.mail, swipeLeft: action },
-                    })
-                  }
-                  label={swipeLabel(action)}
-                  accessibilityLabel={`Swipe left ${action}`}
-                />
-              ))}
-            </GlassPillGroup>
-          </ScrollView>
-
-          <Text style={[styles.subLabel, { color: palette.textMuted }]}>
-            {isZh ? "右滑动作" : "Swipe right"}
-          </Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-            <GlassPillGroup spacing={6}>
-              {SWIPE_OPTIONS.map((action) => (
-                <GlassButton
-                  key={`right-${action}`}
-                  compact
-                  active={current.mail.swipeRight === action}
-                  onPress={() =>
-                    void update({
-                      mail: { ...current.mail, swipeRight: action },
-                    })
-                  }
-                  label={swipeLabel(action)}
-                  accessibilityLabel={`Swipe right ${action}`}
-                />
-              ))}
-            </GlassPillGroup>
-          </ScrollView>
-
-          <View style={styles.switchRow}>
-            <Text style={[styles.switchLabel, { color: palette.text }]}>
-              {isZh
-                ? "复制验证码后标为已读"
-                : "Mark verification mail as read after copy"}
-            </Text>
-            <Switch
-              value={current.mail.markVerificationMailReadAfterCopy}
-              onValueChange={(markVerificationMailReadAfterCopy) =>
-                void update({
-                  mail: { ...current.mail, markVerificationMailReadAfterCopy },
-                })
-              }
-            />
-          </View>
-
-          <View style={styles.switchRow}>
-            <Text style={[styles.switchLabel, { color: palette.text }]}>
-              {isZh
-                ? "复制验证码后移到已删除"
-                : "Move verification mail to Trash after copy"}
-            </Text>
-            <Switch
-              value={current.mail.trashVerificationMailAfterCopy}
-              onValueChange={(trashVerificationMailAfterCopy) =>
-                void update({
-                  mail: { ...current.mail, trashVerificationMailAfterCopy },
-                })
-              }
-            />
-          </View>
-
-          <View style={styles.switchRow}>
-            <Text style={[styles.switchLabel, { color: palette.text }]}>
-              {isZh
-                ? "归档或删除时自动标为已读"
-                : "Mark read on archive or delete"}
-            </Text>
-            <Switch
-              value={current.mail.markReadOnArchiveOrDelete}
-              onValueChange={(markReadOnArchiveOrDelete) =>
-                void update({
-                  mail: { ...current.mail, markReadOnArchiveOrDelete },
-                })
-              }
-            />
           </View>
         </View>
 
-        {/* Version footer */}
-        <View style={styles.footer}>
-          <Text style={[styles.footerText, { color: palette.textSubtle }]}>
-            MailX Mobile 0.1.0 · Core {hostStatus?.coreVersion ?? "—"}
-          </Text>
+        {/* Bottom About entry (aligned with Desktop settings footer) */}
+        <View style={[styles.groupCard, { backgroundColor: palette.surface }]}>
+          {renderMenuRow({
+            icon: "information-circle-outline",
+            label: t("settings:mobile.sections.about", {
+              defaultValue: "About",
+            }),
+            value: `v${APP_VERSION}`,
+            onPress: () => router.push("/settings/about"),
+          })}
         </View>
       </ScrollView>
     </View>
@@ -373,60 +322,53 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   content: {
-    padding: 16,
-    gap: 14,
-    paddingBottom: 48,
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    gap: 18,
   },
-  cardRow: {
+  groupBlock: {
+    gap: 8,
+  },
+  groupHeading: {
+    fontSize: 12,
+    fontWeight: "600",
+    paddingHorizontal: 8,
+    letterSpacing: 0.3,
+  },
+  groupCard: {
+    borderRadius: 18,
+    padding: 6,
+    gap: 2,
+  },
+  menuRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    padding: 16,
-    borderRadius: 18,
+    minHeight: 48,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+    gap: 12,
   },
   rowLeft: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 10,
+    gap: 12,
+    flexShrink: 1,
   },
   rowTitle: {
     fontSize: 16,
-    fontWeight: "600",
+    fontWeight: "500",
   },
   rowRight: {
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
+    flexShrink: 1,
+    maxWidth: "48%",
   },
-  card: {
-    padding: 16,
-    borderRadius: 18,
-    gap: 12,
-  },
-  sectionTitle: {
-    fontSize: 15,
-    fontWeight: "700",
-  },
-  subLabel: {
-    fontSize: 12,
-    fontWeight: "600",
-  },
-  switchRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 12,
-    paddingTop: 2,
-  },
-  switchLabel: {
-    flex: 1,
+  rowValue: {
     fontSize: 14,
-  },
-  footer: {
-    alignItems: "center",
-    paddingTop: 8,
-  },
-  footerText: {
-    fontSize: 12,
+    flexShrink: 1,
   },
 });
