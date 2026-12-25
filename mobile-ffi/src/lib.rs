@@ -1126,9 +1126,8 @@ mod tests {
         };
         unsafe { mailx_body_response_free(response) };
 
-        let expected_hash = mailx_core::mail::render::csp_sha256_hash(
-            crate::body_protocol::MOBILE_AUTOSIZE_SCRIPT,
-        );
+        let expected_hash =
+            mailx_core::mail::render::csp_sha256_hash(crate::body_protocol::MOBILE_AUTOSIZE_SCRIPT);
         assert!(
             csp.contains(&format!("script-src {expected_hash}")),
             "CSP must lock script-src to exact sha256 hash: {csp}"
