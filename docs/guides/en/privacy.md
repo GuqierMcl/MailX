@@ -50,6 +50,10 @@ MailX can let other AI tools on this computer read and handle your mail. This is
 
 ## When you self-host MailX Server
 
-The instance stores each user's mail, drafts, attachments and settings on its own disk. It encrypts mailbox credentials in the user's vault. The administrator controls the host, backups and master key. Browser sign-in can use a local password and TOTP or an identity provider configured by the administrator. Mailbox device authorization connects to the mailbox provider.
+The instance stores each user's mail, drafts, attachments and settings on its own disk. It encrypts mailbox credentials in the user's vault. The administrator controls the host, backups and master key. Mailbox device authorization connects to the mailbox provider.
+
+You can sign in with your local account's email address and password or an identity provider configured by the administrator. If you enable two-factor authentication (TOTP), your browser generates the QR code locally. The server encrypts the authenticator key and stores only hashes of the local account password and recovery codes.
+
+Your browser uses a cookie to keep you signed in. Sessions last 12 hours after setup or sign-in through an identity provider. Local sign-in defaults to 12 hours, with an optional 30-day session. Activity never extends the expiry time. The 30-day option also works over HTTP, where passwords, verification codes, and cookies can be intercepted. **Settings → Account & Security** shows when your session expires. Local accounts can also sign out of other browsers there.
 
 The server makes mailbox, image, translation and AI connections for the browser workspace. It also checks MailX release addresses (GitHub first, falling back to CNB) to announce new versions; it only reads the release manifest, never uses mailbox credentials or account proxies, and the administrator can turn it off with `MAILX_UPDATE_CHECK=off`. Optional remote MCP clients can access the user's mail capabilities after the administrator and user enable access. The instance's private-network exceptions and proxy settings govern outgoing connections. See [Self-hosting](/en/docs/self-hosting/) for setup and backup details.
