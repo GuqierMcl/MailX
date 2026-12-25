@@ -1675,6 +1675,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
                                         data-nav-target=""
                                         isActive={mailbox.kind === 'setAside' && mailbox.accountId === account.id}
                                         onClick={() => onSelect({ kind: 'setAside', accountId: account.id })}
+                                        style={{ ...compactRowStyle(sidebarFolderStyle, 0), paddingRight: rowEndPadding(acctSetAside > 0 ? acctSetAside : null) }}
                                       >
                                         <SidebarIcon icon={Bookmark02Icon} />
                                         <span>{t('mail:setAsideView')}</span>

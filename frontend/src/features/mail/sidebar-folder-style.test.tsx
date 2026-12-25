@@ -191,7 +191,7 @@ describe('room at the end of a folder row', () => {
 
   it.each(STYLES.flatMap((style) => [999, 1000, 10000, 100000].map((count) => [style, count] as const)))('widens a %s row for %i unread', async (style, count) => {
     sidebar([
-      folder('INBOX', null, { role: 'inbox', archivedUnreadCount: count, snoozedCount: count }),
+      folder('INBOX', null, { role: 'inbox', archivedUnreadCount: count, snoozedCount: count, setAsideCount: count }),
       folder('Leaf', null, { unreadCount: count }),
       folder('Open', null, { unreadCount: count }), folder('Below', 'Open'),
       folder('Group', null, { selectable: false }), folder('A', 'Group', { unreadCount: count - 1 }), folder('B', 'Group', { unreadCount: 1 }),
@@ -209,6 +209,9 @@ describe('room at the end of a folder row', () => {
     const tree = within(list('Leaf'))
     expect(tree.getByRole('button', { name: '已归档' }).style.paddingRight).toBe(badgeOnly)
     expect(tree.getByRole('button', { name: '提醒与跟进' }).style.paddingRight).toBe(badgeOnly)
+    const setAside = tree.getByRole('button', { name: '暂放' })
+    expect(setAside.style.paddingRight).toBe(badgeOnly)
+    expect(setAside.style.paddingLeft).toBe(style === 'compact' ? '1.875rem' : '')
   })
 
   it('no longer pads a row for an action elsewhere in its item', async () => {
