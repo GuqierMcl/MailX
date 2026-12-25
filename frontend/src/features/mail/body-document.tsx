@@ -851,10 +851,11 @@ export function BodySession({ client, emailId, generation = '', allowImages = fa
       observer = new ResizeObserver((entries) => {
         const nextWidth = entries[0]?.contentRect.width ?? container.getBoundingClientRect().width
         if (Math.abs(nextWidth - lastWidth) > 1) {
+          const prevWidth = lastWidth
           lastWidth = nextWidth
           const wasLocked = guardRef.current.isLocked()
-          guardRef.current.noteWidthChange()
-          if (wasLocked) postBodyHeightProbe(iframeRef.current?.contentWindow)
+          guardRef.current.noteWidthChange(nextWidth, prevWidth)
+          if (wasLocked && !guardRef.current.isLocked()) postBodyHeightProbe(iframeRef.current?.contentWindow)
         }
       })
       observer.observe(container)

@@ -724,6 +724,74 @@ describe('auto-height body document and feedback guard', () => {
     for (const h of [120, 310, 415, 890, 950, 1420, 1510, 2100, 2240]) {
       expect(images.accept(h)).toEqual({ accept: true, height: h, locked: false })
     }
+
+    // Scrollbar-gutter W_a <-> W_b width bounces interleaved with height flips must
+    // not reset the guard; it locks at the taller height and still unlocks on a real resize.
+    let sbClock = 0
+    const sb = createHeightGuard(() => sbClock)
+    expect(sb.accept(760)).toEqual({ accept: true, height: 760, locked: false })
+    sbClock += 16
+    sb.noteWidthChange(590, 605)
+    expect(sb.accept(740)).toEqual({ accept: true, height: 740, locked: false })
+    sbClock += 16
+    sb.noteWidthChange(605, 590)
+    expect(sb.accept(760)).toEqual({ accept: true, height: 760, locked: false })
+    sbClock += 16
+    sb.noteWidthChange(590, 605)
+    expect(sb.accept(740)).toEqual({ accept: true, height: 740, locked: false })
+    sbClock += 16
+    sb.noteWidthChange(605, 590)
+    expect(sb.accept(760)).toEqual({ accept: true, height: 760, locked: false })
+    sbClock += 16
+    sb.noteWidthChange(590, 605)
+    expect(sb.accept(740)).toEqual({ accept: true, height: 760, locked: true })
+    // A trailing bounce back to the paired scrollbar width stays locked.
+    sbClock += 16
+    sb.noteWidthChange(605, 590)
+    expect(sb.isLocked()).toBe(true)
+    expect(sb.accept(740)).toEqual({ accept: false })
+    // A genuine user pane resize unlocks cleanly.
+    sbClock += 16
+    sb.noteWidthChange(720, 605)
+    expect(sb.isLocked()).toBe(false)
+    expect(sb.accept(680)).toEqual({ accept: true, height: 680, locked: false })
+
+    // Sub-pixel rounding drift (<= 1px) across A <-> B cycles still locks at the maximum.
+    let roundClock = 0
+    const rounded = createHeightGuard(() => roundClock)
+    expect(rounded.accept(760)).toEqual({ accept: true, height: 760, locked: false })
+    roundClock += 16
+    expect(rounded.accept(740)).toEqual({ accept: true, height: 740, locked: false })
+    roundClock += 16
+    expect(rounded.accept(761)).toEqual({ accept: true, height: 761, locked: false })
+    roundClock += 16
+    expect(rounded.accept(740)).toEqual({ accept: true, height: 740, locked: false })
+    roundClock += 16
+    expect(rounded.accept(760)).toEqual({ accept: true, height: 760, locked: false })
+    roundClock += 16
+    expect(rounded.accept(739)).toEqual({ accept: true, height: 761, locked: true })
+
+    // Incremental drag to an unseen width unlocks even when delta <= 32px.
+    roundClock += 16
+    rounded.noteWidthChange(590, 605)
+    expect(rounded.isLocked()).toBe(false)
+    // Slow manual resize back to 605 after DRIFT_WINDOW_MS also unlocks cleanly.
+    for (const [h, nextW, prevW] of [
+      [760, 590, 605],
+      [740, 605, 590],
+      [760, 590, 605],
+      [740, 605, 590],
+      [760, 590, 605],
+      [740, 605, 590],
+    ] as const) {
+      roundClock += 16
+      rounded.noteWidthChange(nextW, prevW)
+      rounded.accept(h)
+    }
+    expect(rounded.isLocked()).toBe(true)
+    roundClock += 2500
+    rounded.noteWidthChange(590, 605)
+    expect(rounded.isLocked()).toBe(false)
   })
 
   it('enables allow-scripts + autosize=1, validates source/origin, clamps height, forwards focus, and ignores forged messages', async () => {
