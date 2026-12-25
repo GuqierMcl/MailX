@@ -28,7 +28,7 @@ macOS 使用屏幕顶部的菜单栏。Windows 点击标题栏最小化按钮左
 
 先为 Google 账号开启[两步验证](https://support.google.com/accounts/answer/185839)，再到 Google 账号的“应用专用密码”页面生成[应用专用密码](https://support.google.com/accounts/answer/185833)。Google 显示的是分组的 16 位密码，粘贴到 MailX 时去掉中间的空格。个人 Gmail 的 IMAP 始终开启；Google Workspace 企业 / 学校账号需管理员允许第三方客户端 IMAP 访问与应用专用密码。
 
-`@gmail.com`、`@googlemail.com` 以及由 Google Workspace 托管的企业 / 学校自定义域名地址都可选择 Gmail 入口。MailX 默认预填 `imap.gmail.com:993` 与 `smtp.gmail.com:465`，均为隐式 TLS，收发共享应用专用密码，用户名都是完整邮箱地址；如果当前网络无法连接 `smtp.gmail.com:465`（隐式 TLS），可在“高级设置”中将 SMTP 改为端口 `587` 与 `STARTTLS`。
+`@gmail.com`、`@googlemail.com` 以及由 Google Workspace 托管的企业 / 学校自定义域名地址都可选择 Gmail 入口。MailX 默认预填 `imap.gmail.com:993` 与 `smtp.gmail.com:465`，均为隐式 TLS，收发共享应用专用密码，用户名都是完整邮箱地址；如果当前网络无法连接 `smtp.gmail.com:465`（隐式 TLS），可在“高级设置”中将 SMTP 改为端口 `587` 与 `STARTTLS`。若浏览器能正常打开网页版 Gmail 但 MailX 无法连接或中途断连，常见原因是代理节点封禁了 `993` / `465` / `587` 邮件端口，或代理分流规则将其判为直连 / 拒绝（开启 TUN 模式时系统流量均由代理接管）；可先在代理软件中切换放行邮件端口的节点并核对连接日志，再用账号详情中的「验证连接」测试，详见[常见问题与排查](troubleshooting.md)。
 
 修改 Google 账号密码后，所有应用专用密码都会失效，需要重新生成并在 MailX 的账号连接设置中更新。如果两步验证只用了安全密钥、开启了高级保护，或组织策略未开放应用专用密码（含仅使用外部单点登录），桌面端可以在 Gmail 添加界面切换为“浏览器登录（自建 OAuth）”，导入或填写你自己在 Google Cloud Console 创建的桌面应用客户端凭据后在浏览器完成登录（个人 External 项目建议点击 Publish App 以避免 Testing 状态 7 天过期）。Gmail 用标签管理邮件，同一封邮件可能出现在多个文件夹中，它在 MailX 中的表现尚未用真实账号完整验证。
 
