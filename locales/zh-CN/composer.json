@@ -75,6 +75,12 @@
     "ccShortcut": "抄送（{{mod}}+Alt+C）",
     "bccShortcut": "密送（{{mod}}+Alt+B）"
   },
+  "thread": {
+    "keep": "保持原对话",
+    "detach": "作为新对话",
+    "keepHint": "主题已修改，但仍归入原对话。点击可改为作为新对话发送",
+    "detachHint": "将断开与原邮件的对话关联，作为新对话发送。点击可恢复关联"
+  },
   "header": {
     "expand": "展开发件人和收件人：{{summary}}",
     "separator": "、",

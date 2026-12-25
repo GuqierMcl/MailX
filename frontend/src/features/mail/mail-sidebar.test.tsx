@@ -5,7 +5,7 @@ import { createMockClient } from '@/lib/mock-client'
 import { exampleAccount, exampleSyncState, testClient } from '@/features/accounts/test-fixtures'
 import type { DraftSummary, Folder, OutboxItem } from '@/generated/accounts'
 import { Workbench } from './workbench'
-import { expandAccount } from '@/test/sidebar'
+import { expandAccount, withEnglishServerFolders } from '@/test/sidebar'
 import { withTitleBar } from '@/test/title-bar'
 
 async function renderSidebar(client = createMockClient()) {
@@ -31,10 +31,18 @@ describe('mail sidebar', () => {
     await expandAccount('工作邮箱')
     const work = accountRow(nav, '工作邮箱')
     for (const name of ['收件箱', '已归档', '已发送', '垃圾邮件', '已删除', 'MailX', '华东区']) expect(within(work).getByRole('button', { name })).toBeInTheDocument()
-    // The server's own archive and drafts folders keep their names: the top's 归档 and 草稿 are local.
+    // The server's own archive and drafts folders, apart from the local 已归档 here and 草稿 at the top.
     expect(within(work).getByRole('button', { name: '归档' })).toBeInTheDocument()
     expect(within(work).getByRole('button', { name: '草稿' })).toBeInTheDocument()
     expect(JSON.parse(localStorage.getItem('mailx.sidebar.expanded') ?? '[]')).toEqual([expect.stringMatching(/^account:/)])
+  })
+
+  it('names server drafts and archive folders in the interface language, beside the local archive', async () => {
+    const nav = await renderSidebar(withEnglishServerFolders(createMockClient()))
+    await expandAccount('工作邮箱')
+    const work = within(accountRow(nav, '工作邮箱'))
+    for (const name of ['草稿', '归档', '已归档']) expect(work.getByRole('button', { name })).toBeInTheDocument()
+    for (const name of ['Drafts', 'Archive']) expect(work.queryByRole('button', { name })).not.toBeInTheDocument()
   })
 
   it('opens the account of a folder chosen elsewhere, without remembering it', async () => {
@@ -352,6 +360,30 @@ describe('sidebar unread numbers follow read changes', () => {
     expect(within(containerMenu).queryByRole('menuitem', { name: '打开' })).not.toBeInTheDocument()
     await user.click(within(containerMenu).getByRole('menuitem', { name: '全部标为已读' }))
     await waitFor(() => expect(markScopeRead).toHaveBeenCalledWith({ kind: 'folder', folderId: clientsContainer.id }))
+  })
+
+  it('toggles per-account new-mail notification mute from the sidebar account context menu', async () => {
+    const user = userEvent.setup()
+    const client = createMockClient()
+    const [work] = await client.listAccounts()
+    const updateSettings = vi.spyOn(client, 'updateSettings')
+
+    const nav = await renderSidebar(client)
+    fireEvent.contextMenu(nav.getByRole('button', { name: '工作邮箱' }))
+    const menu = await screen.findByRole('menu', { name: '工作邮箱 的邮箱菜单' })
+    await user.click(within(menu).getByRole('menuitem', { name: '静音新邮件通知' }))
+
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+      notifications: expect.objectContaining({ mutedAccounts: [work.id] }),
+    })))
+
+    // Opening the menu again now offers Unmute.
+    fireEvent.contextMenu(nav.getByRole('button', { name: '工作邮箱' }))
+    const mutedMenu = await screen.findByRole('menu', { name: '工作邮箱 的邮箱菜单' })
+    await user.click(within(mutedMenu).getByRole('menuitem', { name: '开启新邮件通知' }))
+    await waitFor(() => expect(updateSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+      notifications: expect.objectContaining({ mutedAccounts: [] }),
+    })))
   })
 })
 

@@ -36,6 +36,7 @@ pub(crate) struct SyncIdentity {
     pub mailbox_source_id: String,
     pub revision: u32,
     pub backend: super::backend::MailBackend,
+    pub sync_interval: Option<crate::settings::SyncInterval>,
 }
 
 impl SyncIdentity {
@@ -116,6 +117,7 @@ impl AccountService {
             mailbox_source_id: account.mailbox_source_id,
             revision: account.revision,
             backend: account.connection.backend(),
+            sync_interval: account.sync_interval,
         })
     }
 
@@ -798,6 +800,13 @@ impl AccountService {
         Ok(folders)
     }
 
+    pub(crate) fn unread_inbox_email_ids(
+        &self,
+        email_ids: &[String],
+    ) -> Result<std::collections::HashSet<String>, AppError> {
+        self.storage.unread_inbox_email_ids(email_ids)
+    }
+
     #[cfg(test)]
     pub(crate) fn all_folders_with_options(
         &self,
@@ -896,6 +905,7 @@ pub(crate) mod tests {
                 unseen,
                 uid_next: Some(11),
                 uid_validity: Some(1),
+                highest_modseq: None,
             }),
         }
     }

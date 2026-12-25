@@ -103,10 +103,12 @@ impl HostRpcContext for DesktopRpcContext {
 
     fn on_badge_changed(&self) {
         crate::badge::refresh(&self.app);
+        crate::tray::reconcile_flashing(&self.app);
     }
 
     fn on_sender_blocked(&self, address: &str) {
         crate::notifications::revoke_sender_codes(&self.app, address);
+        crate::tray::revoke_sender(&self.app, address);
         self.protocol.revoke_remote_images();
     }
 

@@ -588,7 +588,11 @@ async fn copy_policy_is_sampled_after_waiting_for_service_admission() {
                 |code| {
                     assert_eq!(code, "482913");
                     writes.store(true, Ordering::SeqCst);
-                    Ok(policy.load(Ordering::SeqCst))
+                    let enabled = policy.load(Ordering::SeqCst);
+                    Ok(VerificationCodeCopyPolicy {
+                        mark_read_after_copy: enabled,
+                        trash_after_copy: enabled,
+                    })
                 },
             )
         });
@@ -598,6 +602,7 @@ async fn copy_policy_is_sampled_after_waiting_for_service_admission() {
         drop(held);
         let result = operation.join().unwrap().unwrap();
         assert!(copied.load(Ordering::SeqCst));
+        assert_eq!(result.marked_read, latest);
         assert_eq!(
             result.cleanup,
             if latest {
@@ -721,6 +726,257 @@ async fn scheduling_failure_is_reported_after_successful_copy_without_losing_mai
     assert_eq!(result.cleanup, VerificationCodeCleanup::Failed);
     assert!(result.deletion.is_none());
     assert!(f.core.get_email(&f.id).is_ok());
+}
+
+#[tokio::test]
+async fn mark_read_after_copy_marks_unread_queues_seen_emits_event_and_is_idempotent() {
+    let directory = TempDir::new().unwrap();
+    let events = Arc::new(std::sync::Mutex::new(Vec::<crate::MailStateChanged>::new()));
+    let sink = events.clone();
+    let core = MailxCore::open(
+        directory.path(),
+        Arc::new(MemorySecrets::default()),
+        tokio::runtime::Handle::current(),
+        Arc::new(move |event: &crate::CoreEvent| {
+            if let crate::CoreEvent::MailStateChanged(change) = event {
+                sink.lock().unwrap().push(change.clone());
+            }
+        }),
+    )
+    .unwrap();
+    let id = {
+        let mut service = core.accounts().unwrap();
+        let account = create_account(&mut service, "mark-read");
+        let (_, ids) = seed(&mut service, &account, &[Some(RAW.len() as u32)]);
+        ids[0].clone()
+    };
+    let db = Connection::open(directory.path().join("mailx.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE folders SET unread_count = 3, synced_at = '2026-01-01T00:00:00Z' WHERE role = 'inbox'",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE messages SET subject = 'Your verification code', received_at = ?1, is_read = 0",
+        [Utc::now().to_rfc3339()],
+    )
+    .unwrap();
+    {
+        let (identity, blobs) = {
+            let service = core.accounts().unwrap();
+            (service.body_identity(&id).unwrap(), service.body_blobs())
+        };
+        let blob = blobs.put(RAW).unwrap();
+        let rendered = render::render(RAW, &id).unwrap();
+        let mut service = core.accounts().unwrap();
+        assert!(service.body_begin(&identity).unwrap());
+        assert!(service.body_commit(&identity, &blob, &rendered).unwrap());
+    }
+    let status = core
+        .verification_code_status(id.clone(), false)
+        .await
+        .unwrap();
+    let recognition_id = status.recognition_id.as_deref().unwrap();
+    events.lock().unwrap().clear();
+
+    // Clipboard failure leaves the message unread and does not emit mail state events.
+    assert!(
+        core.copy_verification_code_with_options(
+            &id,
+            recognition_id,
+            VerificationCodeCopyPolicy {
+                mark_read_after_copy: true,
+                trash_after_copy: false,
+            },
+            |_| Err(AppError::new(ErrorCode::Internal)),
+        )
+        .is_err()
+    );
+    let is_read: bool = db
+        .query_row("SELECT is_read FROM messages WHERE id = ?1", [&id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(!is_read);
+    assert!(events.lock().unwrap().is_empty());
+
+    // First successful copy marks the unread email read, decrements unread_count once,
+    // queues \Seen writeback, and emits MailStateChanged(Flags).
+    let first = core
+        .copy_verification_code_with_options(
+            &id,
+            recognition_id,
+            VerificationCodeCopyPolicy {
+                mark_read_after_copy: true,
+                trash_after_copy: false,
+            },
+            |code| {
+                assert_eq!(code, "482913");
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert!(first.marked_read);
+    assert_eq!(first.cleanup, VerificationCodeCleanup::Disabled);
+    let is_read: bool = db
+        .query_row("SELECT is_read FROM messages WHERE id = ?1", [&id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(is_read);
+    let unread: i64 = db
+        .query_row(
+            "SELECT unread_count FROM folders WHERE role = 'inbox'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(unread, 2);
+    let seen_queued: u32 = db
+        .query_row(
+            "SELECT COUNT(*) FROM flag_changes WHERE message_id = ?1 AND flag = 'seen' AND wanted = 1",
+            [&id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(seen_queued, 1);
+    {
+        let recorded = events.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].kind, crate::events::MailStateChangeKind::Flags);
+        assert_eq!(recorded[0].email_ids, vec![id.clone()]);
+    }
+
+    // Second copy on the now-read email succeeds with marked_read == false and no extra decrement.
+    let second = core
+        .copy_verification_code_with_options(
+            &id,
+            recognition_id,
+            VerificationCodeCopyPolicy {
+                mark_read_after_copy: true,
+                trash_after_copy: false,
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+    assert!(!second.marked_read);
+    let unread: i64 = db
+        .query_row(
+            "SELECT unread_count FROM folders WHERE role = 'inbox'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(unread, 2);
+    assert_eq!(events.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn mark_read_and_trash_together_decrements_unread_once_and_keeps_read_on_undo_or_unavailable()
+{
+    // Case 1: Both mark_read and trash succeed, then undo keeps email read without inflating unread.
+    let f = fixture(true);
+    add_trash(&f);
+    f.db.execute(
+        "UPDATE folders SET unread_count = 3, synced_at = '2026-01-01T00:00:00Z' WHERE role = 'inbox'",
+        [],
+    )
+    .unwrap();
+    f.db.execute("UPDATE messages SET is_read = 0 WHERE id = ?1", [&f.id])
+        .unwrap();
+    let status = recognize(&f).await;
+    let result = f
+        .core
+        .copy_verification_code_with_options(
+            &f.id,
+            status.recognition_id.as_deref().unwrap(),
+            VerificationCodeCopyPolicy {
+                mark_read_after_copy: true,
+                trash_after_copy: true,
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+    assert!(result.marked_read);
+    assert_eq!(result.cleanup, VerificationCodeCleanup::Queued);
+    let deletion = result.deletion.unwrap();
+    let unread: i64 =
+        f.db.query_row(
+            "SELECT unread_count FROM folders WHERE role = 'inbox'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(unread, 2);
+    f.core.undo_delete(&deletion.batch_id).unwrap();
+    let unread_after_undo: i64 =
+        f.db.query_row(
+            "SELECT unread_count FROM folders WHERE role = 'inbox'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(unread_after_undo, 2);
+    let is_read: bool =
+        f.db.query_row("SELECT is_read FROM messages WHERE id = ?1", [&f.id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(is_read);
+
+    // Case 2: Trash is unavailable -> email stays in Inbox but is still marked read.
+    let f2 = fixture(true);
+    f2.db
+        .execute("UPDATE messages SET is_read = 0 WHERE id = ?1", [&f2.id])
+        .unwrap();
+    let status2 = recognize(&f2).await;
+    let result2 = f2
+        .core
+        .copy_verification_code_with_options(
+            &f2.id,
+            status2.recognition_id.as_deref().unwrap(),
+            VerificationCodeCopyPolicy {
+                mark_read_after_copy: true,
+                trash_after_copy: true,
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+    assert!(result2.marked_read);
+    assert_eq!(result2.cleanup, VerificationCodeCleanup::Unavailable);
+    let is_read2: bool = f2
+        .db
+        .query_row(
+            "SELECT is_read FROM messages WHERE id = ?1",
+            [&f2.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(is_read2);
+
+    // Case 3: Automatic new-mail copy never marks read.
+    let f3 = fixture(true);
+    f3.db
+        .execute("UPDATE messages SET is_read = 0 WHERE id = ?1", [&f3.id])
+        .unwrap();
+    let status3 = recognize(&f3).await;
+    let result3 = f3
+        .core
+        .copy_new_verification_code(&f3.id, status3.recognition_id.as_deref().unwrap(), |_| {
+            Ok(())
+        })
+        .unwrap();
+    assert!(!result3.marked_read);
+    assert_eq!(result3.cleanup, VerificationCodeCleanup::Disabled);
+    let is_read3: bool = f3
+        .db
+        .query_row(
+            "SELECT is_read FROM messages WHERE id = ?1",
+            [&f3.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!is_read3);
 }
 
 #[tokio::test]

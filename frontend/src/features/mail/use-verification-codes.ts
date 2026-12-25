@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQueries, useQueryClient } from '@tanstack/react-query'
-import type { EmailSummary, VerificationCodeCopyOutcome, VerificationCodeStatus } from '@/generated/accounts'
+import type { EmailSummary, UiArea, VerificationCodeCopyOutcome, VerificationCodeStatus } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys, verificationCodeKeys } from '@/lib/query-client'
+import { reportFailureTo } from '@/lib/report-failure'
 import { errorText } from '@/i18n/errors'
 import { t } from '@/i18n'
 import { toast } from '@/components/ui/toast'
@@ -23,6 +24,7 @@ export type VerificationCodes = {
   copy: (emailId: string, recognitionId: string) => Promise<void>
   busy: (emailId: string) => boolean
   copied: (emailId: string, recognitionId: string) => boolean
+  reportFailure?: (area: UiArea) => void
 }
 
 /** Queued requests whose rows disappeared are discarded before IPC starts. */
@@ -97,6 +99,7 @@ export function useVerificationCodes(client: MailxClient, reader: EmailSummary |
     void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.all, predicate: (query) => query.queryKey[1] === 'email' && (!relevant || relevant.includes(String(query.queryKey[2]))) })
     void queryClient.invalidateQueries({ queryKey: verificationCodeKeys.all, predicate: (query) => !relevant || relevant.includes(String(query.queryKey[1])) })
   }, [queryClient])
@@ -112,6 +115,12 @@ export function useVerificationCodes(client: MailxClient, reader: EmailSummary |
     if (outcome.cleanup === 'queued' && outcome.deletion) {
       onHidden({ id: outcome.emailId })
       refresh([outcome.emailId])
+    } else if (outcome.markedRead) {
+      void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
+      void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
+      void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
+      void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
+      void queryClient.invalidateQueries({ queryKey: mailKeys.all, predicate: (query) => query.queryKey[1] === 'email' && String(query.queryKey[2]) === outcome.emailId })
     }
     if (!announce) return
     if (outcome.cleanup === 'queued' && outcome.deletion) {
@@ -124,7 +133,7 @@ export function useVerificationCodes(client: MailxClient, reader: EmailSummary |
     } else if (outcome.cleanup === 'unavailable') toast.info(t('mail:verificationCopiedKept'))
     else if (outcome.cleanup === 'failed') toast.error(t('mail:verificationCleanupFailed'))
     else toast.info(t('mail:verificationCopied'))
-  }, [onHidden, refresh, undo])
+  }, [onHidden, queryClient, refresh, undo])
   useEffect(() => client.onVerificationCodeChanged(({ emailIds }) => refresh(emailIds)), [client, refresh])
   useEffect(() => client.onVerificationCodeCopied((outcome) => {
     finish(outcome, document.visibilityState === 'visible' && document.hasFocus())
@@ -153,6 +162,7 @@ export function useVerificationCodes(client: MailxClient, reader: EmailSummary |
       setBusyIds(new Set(busyRef.current))
     }
   }, [client, finish, queryClient])
+  const reportFailure = useMemo(() => reportFailureTo(client), [client])
   // A stable result: it is published to the list, the Now page and the reader only when it changed.
   return useMemo((): VerificationCodes => ({
     status: (emailId) => {
@@ -161,5 +171,6 @@ export function useVerificationCodes(client: MailxClient, reader: EmailSummary |
     }, requestVisible, copy,
     busy: (emailId) => busyIds.has(emailId),
     copied: (emailId, recognitionId) => copiedIds.has(`${emailId}:${recognitionId}`),
-  }), [statuses, requestVisible, copy, busyIds, copiedIds])
+    reportFailure,
+  }), [statuses, requestVisible, copy, busyIds, copiedIds, reportFailure])
 }

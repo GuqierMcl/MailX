@@ -90,7 +90,7 @@ describe('folder transfer dialog and sidebar menu', () => {
 
     await userEvent.click(screen.getByRole('button', { name: '工作邮箱' }))
 
-    const archiveButton = await screen.findByRole('button', { name: 'Archive' })
+    const archiveButton = await screen.findByRole('button', { name: '归档' })
     fireEvent.contextMenu(archiveButton)
     expect(await screen.findByRole('menuitem', { name: '导出为 mbox…' })).toBeInTheDocument()
     expect(screen.getByRole('menuitem', { name: '备份到本地文件夹…' })).toBeInTheDocument()
@@ -211,6 +211,27 @@ describe('folder transfer dialog and sidebar menu', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: '打开备份文件夹' }))
     expect(onClose).toHaveBeenCalled()
     expect(onOpenFolder).toHaveBeenCalledWith(backedUpFolder)
+  })
+
+  it('keeps the transfer dialog open when it cannot generate a job ID', async () => {
+    const client = testClient([imapAccount])
+    vi.stubGlobal('crypto', undefined)
+    try {
+      render(
+        <FolderTransferDialog
+          client={client}
+          request={{ kind: 'export', folder: remoteFolder }}
+          onClose={vi.fn()}
+        />,
+      )
+      expect(await screen.findByText('导出文件夹失败')).toBeInTheDocument()
+      expect(client.exportFolderMbox).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+
+    await userEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(client.exportFolderMbox).toHaveBeenCalledOnce()
   })
 
   it('shows ErrorNotice on failure and allows retry', async () => {

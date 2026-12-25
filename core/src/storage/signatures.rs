@@ -7,9 +7,11 @@ use super::{Storage, bodies::StoredBlob};
 use crate::{
     AppError, ErrorCode,
     drafts::signatures::{
-        AccountSignatureDefault, AccountSignatureMode, MAX_SIGNATURES, Signature,
+        AccountReplySignatureDefault, AccountReplySignatureMode, AccountSignatureDefault,
+        AccountSignatureMode, GlobalReplySignatureMode, MAX_SIGNATURES, Signature,
         SignatureEditorMode, SignatureImage, SignaturesState,
     },
+    drafts::types::DraftKind,
 };
 
 pub(crate) struct SignatureImageRow {
@@ -167,9 +169,53 @@ impl Storage {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))?;
 
+        let reply_default = match self
+            .db
+            .query_row(
+                "SELECT mode, signature_id FROM signature_reply_default WHERE id = 1",
+                [],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+            )
+            .optional()?
+        {
+            None => GlobalReplySignatureMode::FollowNew,
+            Some((mode, None)) if mode == "none" => GlobalReplySignatureMode::None,
+            Some((mode, Some(signature_id))) if mode == "specific" => {
+                GlobalReplySignatureMode::Specific { signature_id }
+            }
+            _ => return Err(AppError::new(ErrorCode::StorageIncompatible)),
+        };
+
+        let mut reply_defaults_stmt = self.db.prepare(
+            "SELECT account_id, mode, signature_id FROM account_reply_signatures ORDER BY account_id",
+        )?;
+        let account_reply_defaults = reply_defaults_stmt
+            .query_map([], |row| {
+                let account_id: String = row.get(0)?;
+                let mode: String = row.get(1)?;
+                let sig_id: Option<String> = row.get(2)?;
+                let selection = match (mode.as_str(), sig_id) {
+                    ("followGlobal", None) => AccountReplySignatureMode::FollowGlobal,
+                    ("sameAsNew", None) => AccountReplySignatureMode::SameAsNew,
+                    ("none", None) => AccountReplySignatureMode::None,
+                    ("specific", Some(signature_id)) => {
+                        AccountReplySignatureMode::Specific { signature_id }
+                    }
+                    _ => return Err(rusqlite::Error::InvalidQuery),
+                };
+                Ok(AccountReplySignatureDefault {
+                    account_id,
+                    selection,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))?;
+
         Ok(SignaturesState {
             signatures,
             account_defaults,
+            reply_default,
+            account_reply_defaults,
         })
     }
 
@@ -204,7 +250,36 @@ impl Storage {
         Ok((sig, rows))
     }
 
-    /// Resolves the effective default signature id for `account_id`:
+    /// Resolves the effective global new-mail default signature id.
+    fn global_new_default_signature_id(&self) -> Result<Option<String>, AppError> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT id FROM signatures WHERE is_default = 1 LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Resolves the effective global reply/forward default signature id.
+    fn global_reply_default_signature_id(&self) -> Result<Option<String>, AppError> {
+        let entry: Option<(String, Option<String>)> = self
+            .db
+            .query_row(
+                "SELECT mode, signature_id FROM signature_reply_default WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        match entry {
+            Some((mode, _)) if mode == "none" => Ok(None),
+            Some((mode, Some(sig_id))) if mode == "specific" => Ok(Some(sig_id)),
+            _ => self.global_new_default_signature_id(),
+        }
+    }
+
+    /// Resolves the effective default signature id for `account_id` on new mail:
     /// - `none` override -> `None`
     /// - `specific` override -> `Some(signature_id)`
     /// - no override (follow default) -> the signature marked `is_default = 1`, if any.
@@ -223,14 +298,47 @@ impl Storage {
         match entry {
             Some((mode, _)) if mode == "none" => Ok(None),
             Some((mode, Some(sig_id))) if mode == "specific" => Ok(Some(sig_id)),
-            _ => Ok(self
-                .db
-                .query_row(
-                    "SELECT id FROM signatures WHERE is_default = 1 LIMIT 1",
-                    [],
+            _ => self.global_new_default_signature_id(),
+        }
+    }
+
+    /// Resolves the effective default signature id for `account_id` and `kind`:
+    /// `DraftKind::New` uses the new-mail slot; replies/forwards use the
+    /// reply/forward slot (with `auto` following the account's own new-mail
+    /// override when set, otherwise following the global reply/forward default).
+    pub(crate) fn account_default_signature_id_for_kind(
+        &self,
+        account_id: &str,
+        kind: DraftKind,
+    ) -> Result<Option<String>, AppError> {
+        if kind == DraftKind::New {
+            return self.account_default_signature_id(account_id);
+        }
+        let reply_entry: Option<(String, Option<String>)> = self
+            .db
+            .query_row(
+                "SELECT mode, signature_id FROM account_reply_signatures WHERE account_id = ?1",
+                [account_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        match reply_entry {
+            Some((mode, _)) if mode == "none" => Ok(None),
+            Some((mode, Some(sig_id))) if mode == "specific" => Ok(Some(sig_id)),
+            Some((mode, _)) if mode == "followGlobal" => self.global_reply_default_signature_id(),
+            Some((mode, _)) if mode == "sameAsNew" => self.account_default_signature_id(account_id),
+            _ => {
+                let has_account_new_override: bool = self.db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM account_signatures WHERE account_id = ?1)",
+                    [account_id],
                     |row| row.get(0),
-                )
-                .optional()?),
+                )?;
+                if has_account_new_override {
+                    self.account_default_signature_id(account_id)
+                } else {
+                    self.global_reply_default_signature_id()
+                }
+            }
         }
     }
 
@@ -372,30 +480,24 @@ impl Storage {
         Ok(())
     }
 
-    pub(crate) fn set_account_default_signature(
+    pub(crate) fn set_global_reply_default_signature(
         &mut self,
-        account_id: &str,
-        selection: &AccountSignatureMode,
+        selection: &GlobalReplySignatureMode,
     ) -> Result<(), AppError> {
-        if !self.account_exists(account_id)? {
-            return Err(AppError::new(ErrorCode::NotFound));
-        }
         match selection {
-            AccountSignatureMode::FollowDefault => {
+            GlobalReplySignatureMode::FollowNew => {
+                self.db
+                    .execute("DELETE FROM signature_reply_default WHERE id = 1", [])?;
+            }
+            GlobalReplySignatureMode::None => {
                 self.db.execute(
-                    "DELETE FROM account_signatures WHERE account_id = ?1",
-                    [account_id],
+                    "INSERT INTO signature_reply_default (id, mode, signature_id)
+                     VALUES (1, 'none', NULL)
+                     ON CONFLICT(id) DO UPDATE SET mode = 'none', signature_id = NULL",
+                    [],
                 )?;
             }
-            AccountSignatureMode::None => {
-                self.db.execute(
-                    "INSERT INTO account_signatures (account_id, mode, signature_id)
-                     VALUES (?1, 'none', NULL)
-                     ON CONFLICT(account_id) DO UPDATE SET mode = 'none', signature_id = NULL",
-                    [account_id],
-                )?;
-            }
-            AccountSignatureMode::Specific { signature_id } => {
+            GlobalReplySignatureMode::Specific { signature_id } => {
                 let exists: bool = self.db.query_row(
                     "SELECT EXISTS(SELECT 1 FROM signatures WHERE id = ?1)",
                     [signature_id],
@@ -405,13 +507,111 @@ impl Storage {
                     return Err(AppError::new(ErrorCode::NotFound));
                 }
                 self.db.execute(
-                    "INSERT INTO account_signatures (account_id, mode, signature_id)
-                     VALUES (?1, 'specific', ?2)
-                     ON CONFLICT(account_id) DO UPDATE SET mode = 'specific', signature_id = excluded.signature_id",
-                    params![account_id, signature_id],
+                    "INSERT INTO signature_reply_default (id, mode, signature_id)
+                     VALUES (1, 'specific', ?1)
+                     ON CONFLICT(id) DO UPDATE SET mode = 'specific', signature_id = excluded.signature_id",
+                    [signature_id],
                 )?;
             }
         }
+        Ok(())
+    }
+
+    pub(crate) fn set_account_signature_defaults(
+        &mut self,
+        account_id: &str,
+        selection: Option<&AccountSignatureMode>,
+        reply_selection: Option<&AccountReplySignatureMode>,
+    ) -> Result<(), AppError> {
+        if !self.account_exists(account_id)? {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+        let tx = self.db.transaction()?;
+        if let Some(selection) = selection {
+            match selection {
+                AccountSignatureMode::FollowDefault => {
+                    tx.execute(
+                        "DELETE FROM account_signatures WHERE account_id = ?1",
+                        [account_id],
+                    )?;
+                }
+                AccountSignatureMode::None => {
+                    tx.execute(
+                        "INSERT INTO account_signatures (account_id, mode, signature_id)
+                         VALUES (?1, 'none', NULL)
+                         ON CONFLICT(account_id) DO UPDATE SET mode = 'none', signature_id = NULL",
+                        [account_id],
+                    )?;
+                }
+                AccountSignatureMode::Specific { signature_id } => {
+                    let exists: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM signatures WHERE id = ?1)",
+                        [signature_id],
+                        |r| r.get(0),
+                    )?;
+                    if !exists {
+                        return Err(AppError::new(ErrorCode::NotFound));
+                    }
+                    tx.execute(
+                        "INSERT INTO account_signatures (account_id, mode, signature_id)
+                         VALUES (?1, 'specific', ?2)
+                         ON CONFLICT(account_id) DO UPDATE SET mode = 'specific', signature_id = excluded.signature_id",
+                        params![account_id, signature_id],
+                    )?;
+                }
+            }
+        }
+        if let Some(reply_selection) = reply_selection {
+            match reply_selection {
+                AccountReplySignatureMode::Auto => {
+                    tx.execute(
+                        "DELETE FROM account_reply_signatures WHERE account_id = ?1",
+                        [account_id],
+                    )?;
+                }
+                AccountReplySignatureMode::FollowGlobal => {
+                    tx.execute(
+                        "INSERT INTO account_reply_signatures (account_id, mode, signature_id)
+                         VALUES (?1, 'followGlobal', NULL)
+                         ON CONFLICT(account_id) DO UPDATE SET mode = 'followGlobal', signature_id = NULL",
+                        [account_id],
+                    )?;
+                }
+                AccountReplySignatureMode::SameAsNew => {
+                    tx.execute(
+                        "INSERT INTO account_reply_signatures (account_id, mode, signature_id)
+                         VALUES (?1, 'sameAsNew', NULL)
+                         ON CONFLICT(account_id) DO UPDATE SET mode = 'sameAsNew', signature_id = NULL",
+                        [account_id],
+                    )?;
+                }
+                AccountReplySignatureMode::None => {
+                    tx.execute(
+                        "INSERT INTO account_reply_signatures (account_id, mode, signature_id)
+                         VALUES (?1, 'none', NULL)
+                         ON CONFLICT(account_id) DO UPDATE SET mode = 'none', signature_id = NULL",
+                        [account_id],
+                    )?;
+                }
+                AccountReplySignatureMode::Specific { signature_id } => {
+                    let exists: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM signatures WHERE id = ?1)",
+                        [signature_id],
+                        |r| r.get(0),
+                    )?;
+                    if !exists {
+                        return Err(AppError::new(ErrorCode::NotFound));
+                    }
+                    tx.execute(
+                        "INSERT INTO account_reply_signatures (account_id, mode, signature_id)
+                         VALUES (?1, 'specific', ?2)
+                         ON CONFLICT(account_id) DO UPDATE SET mode = 'specific', signature_id = excluded.signature_id",
+                        params![account_id, signature_id],
+                    )?;
+                }
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 }

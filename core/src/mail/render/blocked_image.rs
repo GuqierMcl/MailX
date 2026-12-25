@@ -187,11 +187,17 @@ impl Placeholder {
             };
 
         let has_non_zero_width = effective_width_px.is_some_and(|w| w > 2.0)
-            || style_width_raw.is_some_and(is_positive_non_px_len)
-            || (style_width_raw.is_none() && attr_width_raw.is_some_and(is_positive_percent));
+            || if style_width_raw.is_some_and(|v| !v.eq_ignore_ascii_case("auto")) {
+                style_width_raw.is_some_and(is_positive_non_px_len)
+            } else {
+                attr_width_raw.is_some_and(is_positive_percent)
+            };
         let has_non_zero_height = effective_height_px.is_some_and(|h| h > 2.0)
-            || style_height_raw.is_some_and(is_positive_non_px_len)
-            || (style_height_raw.is_none() && attr_height_raw.is_some_and(is_positive_percent));
+            || if style_height_raw.is_some_and(|v| !v.eq_ignore_ascii_case("auto")) {
+                style_height_raw.is_some_and(is_positive_non_px_len)
+            } else {
+                attr_height_raw.is_some_and(is_positive_percent)
+            };
 
         let is_pixel = hidden
             || effective_width_px == Some(0.0)
@@ -509,9 +515,12 @@ pub(super) fn is_positive_non_px_len(value: &str) -> bool {
     let trimmed = value.trim();
     if trimmed.is_empty()
         || trimmed.eq_ignore_ascii_case("auto")
+        || trimmed.eq_ignore_ascii_case("none")
         || trimmed.eq_ignore_ascii_case("initial")
         || trimmed.eq_ignore_ascii_case("inherit")
         || trimmed.eq_ignore_ascii_case("unset")
+        || trimmed.eq_ignore_ascii_case("revert")
+        || trimmed.eq_ignore_ascii_case("revert-layer")
         || parse_px(trimmed).is_some()
     {
         return false;
@@ -721,6 +730,62 @@ mod tests {
         );
         assert_eq!(
             placeholder_html(r#"<img height="2">"#),
+            r#"<span class="mailx-blocked-pixel" aria-hidden="true"></span>"#
+        );
+    }
+
+    #[test]
+    fn responsive_hidden_ancestor_keeps_image_placeholder_and_self_hidden_beacon_collapses() {
+        let responsive = placeholder_html(
+            r#"<style>.modern-only{display:block!important}</style><div class="modern-only" style="display:none"><img width="600" height="240" alt="Hero"></div>"#,
+        );
+        assert!(responsive.contains("mailx-blocked-image"), "{responsive}");
+        assert!(!responsive.contains("mailx-blocked-pixel"), "{responsive}");
+
+        let responsive_fluid = placeholder_html(
+            r#"<style>.mobile-only{display:block!important}</style><div class="mobile-only" style="display:none;max-width:100%"><img style="max-width:100%;height:auto" alt="Hero"></div>"#,
+        );
+        assert!(
+            responsive_fluid.contains("mailx-blocked-image"),
+            "{responsive_fluid}"
+        );
+        assert!(
+            !responsive_fluid.contains("mailx-blocked-pixel"),
+            "{responsive_fluid}"
+        );
+
+        assert_eq!(
+            placeholder_html(r#"<img style="display:none" src="https://example.com/beacon">"#),
+            r#"<span class="mailx-blocked-pixel" aria-hidden="true"></span>"#
+        );
+
+        // `style="width:auto"` falls back to the HTML width attribute for the
+        // relative-length check as well as for pixels.
+        let auto = placeholder_html(
+            r#"<img width="100%" height="2" style="width:auto" src="https://example.com/auto.png">"#,
+        );
+        assert!(auto.contains("mailx-blocked-spacer"), "{auto}");
+    }
+
+    #[test]
+    fn css_reset_keywords_are_not_positive_relative_lengths() {
+        for keyword in [
+            "none",
+            "NONE",
+            "revert",
+            "revert-layer",
+            "auto",
+            "initial",
+            "inherit",
+            "unset",
+        ] {
+            assert!(!is_positive_non_px_len(keyword), "{keyword}");
+        }
+        for len in ["100%", "20rem", "calc(100% - 16px)"] {
+            assert!(is_positive_non_px_len(len), "{len}");
+        }
+        assert_eq!(
+            placeholder_html(r#"<img width="1" style="height:none">"#),
             r#"<span class="mailx-blocked-pixel" aria-hidden="true"></span>"#
         );
     }

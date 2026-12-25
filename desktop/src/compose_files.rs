@@ -1,9 +1,10 @@
 //! Attaching local files to a draft.
 //!
-//! The page never names a path: a picker the host opens, or an OS drop the
-//! host receives, supplies the files, and the request only says which draft
-//! and revision they belong to. The host reads the bytes and the core stores
-//! them, so the composer window needs no file-system permission.
+//! The page never names a path: a picker the host opens, an OS drop the host
+//! receives, or an OS clipboard file list the host reads supplies the files,
+//! and the request only says which draft and revision they belong to. The host
+//! reads the bytes and the core stores them, so the composer window needs no
+//! file-system permission.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -350,6 +351,125 @@ pub(crate) async fn attachments_add_dropped(
     }
     .await;
     Ok(respond(result))
+}
+
+/// The draft after OS clipboard files were attached (if any regular files
+/// were present), and how many folders or non-regular entries were skipped.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ClipboardFilesAdded {
+    draft: Option<Draft>,
+    folders: u32,
+}
+
+fn add_clipboard_paths(
+    core: &MailxCore,
+    request: AddFilesRequest,
+    paths: &[PathBuf],
+) -> Result<Option<ClipboardFilesAdded>, AppError> {
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    let mut files = Vec::new();
+    let mut folders = 0u32;
+    for path in paths.iter().take(MAX_PATHS) {
+        if std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+            files.push(path.clone());
+        } else {
+            folders += 1;
+        }
+    }
+    if files.is_empty() {
+        return Ok(Some(ClipboardFilesAdded {
+            draft: None,
+            folders,
+        }));
+    }
+    let added = add_dropped(core, request, Placement::Attachment, &files)?;
+    Ok(Some(ClipboardFilesAdded {
+        draft: Some(added.draft),
+        folders,
+    }))
+}
+
+/// Reads copied local file paths directly from the OS clipboard and attaches
+/// all regular files (including image files) as regular attachments. `None`
+/// means the OS clipboard holds no file list.
+#[tauri::command]
+pub(crate) async fn attachments_add_clipboard(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<Option<ClipboardFilesAdded>>, ()> {
+    let args = authorize(&window, "attachments_add_clipboard").and_then(|kind| {
+        let args = parse::<RequestArgs<AddFilesRequest>>(request.body())?;
+        crate::window_access::check_draft(
+            kind,
+            "attachments_add_clipboard",
+            &args.request.draft_id,
+        )?;
+        Ok(args)
+    });
+    let result = async {
+        let args = args?.request;
+        let core = state.core()?;
+        tauri::async_runtime::spawn_blocking(move || {
+            let Ok(mut clipboard) = arboard::Clipboard::new() else {
+                return Ok(None);
+            };
+            let Ok(paths) = clipboard.get().file_list() else {
+                return Ok(None);
+            };
+            if paths.is_empty() {
+                return Ok(None);
+            }
+            add_clipboard_paths(&core, args, &paths)
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?
+    }
+    .await;
+    Ok(respond(result))
+}
+
+/// Stores one attachment whose bytes the page holds (paste of a virtual file).
+/// The request body is the raw file bytes; see the header constants.
+#[tauri::command]
+pub(crate) async fn attachments_add_bytes(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<Draft>, ()> {
+    let args = authorize(&window, "attachments_add_bytes").and_then(|kind| {
+        let (args, file_name) = raw_request(request.headers())?;
+        crate::window_access::check_draft(kind, "attachments_add_bytes", &args.draft_id)?;
+        let InvokeBody::Raw(bytes) = request.body() else {
+            return Err(AppError::validation("request"));
+        };
+        Ok((args, file_name, bytes.clone()))
+    });
+    Ok(respond(match args {
+        Ok((args, file_name, bytes)) => {
+            state
+                .run(move |core| {
+                    let draft = core.get_draft(&args.draft_id)?;
+                    let limit = core.attachment_policy(&draft.account_id)?.max_total_bytes;
+                    if bytes.len() as u64 > limit {
+                        return Err(AppError::new(ErrorCode::AttachmentTooLarge));
+                    }
+                    core.add_attachment(
+                        AddAttachmentRequest {
+                            draft_id: args.draft_id,
+                            expected_revision: args.expected_revision,
+                            file_name,
+                        },
+                        &bytes,
+                    )
+                })
+                .await
+        }
+        Err(error) => Err(error),
+    }))
 }
 
 desktop_rpc_commands!(attachments_remove, attachments_policy);
@@ -925,6 +1045,97 @@ mod tests {
             (FILE_NAME_HEADER, ""),
         ]);
         assert!(raw_request(&empty_name).is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn clipboard_paths_attach_all_regular_files_including_images_and_skip_folders() {
+        use base64::Engine as _;
+        let directory = tempfile::TempDir::new().unwrap();
+        let (core, _) = MailxCore::body_test_fixture(
+            directory.path(),
+            tokio::runtime::Handle::current(),
+            &[b"Subject: hi\r\n\r\nhi\r\n"],
+        )
+        .unwrap();
+        let account: String = rusqlite::Connection::open(directory.path().join("mailx.sqlite3"))
+            .unwrap()
+            .query_row("SELECT id FROM accounts", [], |row| row.get(0))
+            .unwrap();
+        let draft = core
+            .draft_create(
+                serde_json::from_value(serde_json::json!({
+                    "accountId": account, "to": [], "cc": [], "bcc": [], "subject": "",
+                    "bodyHtml": "", "clientMutationId": uuid::Uuid::new_v4().to_string(),
+                }))
+                .unwrap(),
+                &account,
+            )
+            .unwrap();
+        let request = |revision| AddFilesRequest {
+            draft_id: draft.id.clone(),
+            expected_revision: revision,
+        };
+
+        // Empty list returns None.
+        assert!(
+            add_clipboard_paths(&core, request(draft.revision), &[])
+                .unwrap()
+                .is_none()
+        );
+
+        let files = tempfile::TempDir::new().unwrap();
+        let folder = files.path().join("subdir");
+        std::fs::create_dir_all(&folder).unwrap();
+        let missing = files.path().join("missing.txt");
+
+        // Only folders / non-regular entries returns draft: None with count.
+        let folders_only =
+            add_clipboard_paths(&core, request(draft.revision), &[folder.clone(), missing])
+                .unwrap()
+                .unwrap();
+        assert!(folders_only.draft.is_none());
+        assert_eq!(folders_only.folders, 2);
+        let unchanged = core.get_draft(&draft.id).unwrap();
+        assert_eq!(unchanged.revision, draft.revision);
+        assert!(unchanged.attachments.is_empty());
+
+        // Regular files + valid PNG image file + folder -> all regular files (including .png)
+        // are attached as non-inline attachments and folders are skipped & counted.
+        let pdf = files.path().join("report.pdf");
+        std::fs::write(&pdf, b"%PDF-1.4\nhello").unwrap();
+        let png = files.path().join("dot.png");
+        std::fs::write(
+            &png,
+            base64::engine::general_purpose::STANDARD
+                .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC")
+                .unwrap(),
+        )
+        .unwrap();
+
+        let added = add_clipboard_paths(&core, request(draft.revision), &[pdf, png, folder])
+            .unwrap()
+            .unwrap();
+        assert_eq!(added.folders, 1);
+        let updated = added.draft.unwrap();
+        let mut names: Vec<_> = updated
+            .attachments
+            .iter()
+            .map(|att| (att.file_name.as_str(), att.inline, att.content_id.is_none()))
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [("dot.png", false, true), ("report.pdf", false, true)]
+        );
+
+        // Oversized file is rejected with AttachmentTooLarge.
+        let limit = core.attachment_policy(&account).unwrap().max_total_bytes;
+        let huge = files.path().join("huge.bin");
+        let huge_file = std::fs::File::create(&huge).unwrap();
+        huge_file.set_len(limit + 1).unwrap();
+        drop(huge_file);
+        let err = add_clipboard_paths(&core, request(updated.revision), &[huge]).unwrap_err();
+        assert_eq!(err.code, ErrorCode::AttachmentTooLarge);
     }
 
     #[test]

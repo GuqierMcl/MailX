@@ -3,12 +3,10 @@ import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
   ArrowDown01Icon,
-  Forward01Icon,
-  MailReply01Icon,
-  MailReplyAll01Icon,
   PencilEdit02Icon,
   StarIcon,
 } from '@hugeicons/core-free-icons'
+import { MailForwardIcon, ReplyAllIcon, ReplyIcon } from './mail-action-icons'
 import type { Account, AttachmentSummary, EmailDetail, EmailSummary, Folder, MailAddress, MailTag } from '@/generated/accounts'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { IconButton } from '@/components/icon-button'
@@ -22,6 +20,7 @@ import { PriorityMarkerSlot } from './blocked-sender-banner'
 import type { RespondKind } from './email-menu-actions'
 import { distinctReplyTo, formatFullTime, formatListTime } from './format'
 import { LocalOnlyMarker } from './local-only-marker'
+import { folderLabel } from './mailbox'
 import { ReceivedAs } from './received-as'
 import { ResponseMarker } from './response-marker'
 import { SenderAvatar } from './sender-avatar'
@@ -54,21 +53,13 @@ function compactRecipientSummary(addresses: MailAddress[], total = addresses.len
 type EmailLocationInfo = {
   accountName: string | null
   accountColor: string | null
-  folderLabel: string | null
+  folderName: string | null
 }
 
 function localizedFolderName(folder: Folder | undefined, summary: EmailSummary): string | null {
   if (summary.archived) return t('mail:archived')
   if (summary.snoozedUntil) return t('mail:snoozedView')
-  if (!folder) return null
-  switch (folder.role) {
-    case 'inbox': return t('mail:inbox')
-    case 'sent': return t('mail:sent')
-    case 'junk': return t('mail:junk')
-    case 'trash': return t('mail:trash')
-    case 'drafts': return t('mail:drafts')
-    default: return folder.name || null
-  }
+  return folder ? folderLabel(folder) || null : null
 }
 
 function resolveEmailLocation(
@@ -79,12 +70,12 @@ function resolveEmailLocation(
   const account = accounts?.find((item) => item.id === summary.accountId)
   const folder = folders?.find((item) => item.id === summary.folderId)
   const accountName = account?.displayName?.trim() || account?.emailAddress?.trim() || null
-  const folderLabel = localizedFolderName(folder, summary)
-  if (!accountName && !folderLabel) return null
+  const folderName = localizedFolderName(folder, summary)
+  if (!accountName && !folderName) return null
   return {
     accountName,
     accountColor: account?.color ?? null,
-    folderLabel,
+    folderName,
   }
 }
 
@@ -292,7 +283,6 @@ export function MessageCardHeader({
             <ResponseMarker
               isReplied={summary.isReplied}
               isForwarded={summary.isForwarded}
-              size="reader"
               className="mr-0.5"
             />
           )}
@@ -328,7 +318,7 @@ export function MessageCardHeader({
           className="flex flex-wrap items-center gap-1.5 px-4 pb-1.5 pl-[58px] text-xs text-muted-foreground"
         >
           <HugeiconsIcon
-            icon={summary.isReplied ? MailReply01Icon : Forward01Icon}
+            icon={summary.isReplied ? ReplyIcon : MailForwardIcon}
             aria-hidden="true"
             className={cn(
               'size-3.5 shrink-0',
@@ -439,7 +429,7 @@ export function MessageCardHeader({
                       />
                     )}
                     <span className="min-w-0 break-words text-foreground/80 select-text">
-                      {[location.accountName, location.folderLabel].filter(Boolean).join(' · ')}
+                      {[location.accountName, location.folderName].filter(Boolean).join(' · ')}
                     </span>
                   </dd>
                 </>
@@ -585,13 +575,13 @@ export function CardQuickReplyBar({
     return (
       <div className="flex items-center justify-end gap-0.5 px-3 pt-0.5 pb-2.5 text-muted-foreground">
         <IconButton label={t('mail:quickReply')} onClick={(event) => onRespond('reply', openIntent(event))}>
-          <HugeiconsIcon icon={MailReply01Icon} />
+          <HugeiconsIcon icon={ReplyIcon} />
         </IconButton>
         <IconButton label={t('mail:quickReplyAll')} onClick={(event) => onRespond('replyAll', openIntent(event))}>
-          <HugeiconsIcon icon={MailReplyAll01Icon} />
+          <HugeiconsIcon icon={ReplyAllIcon} />
         </IconButton>
         <IconButton label={t('mail:quickForward')} onClick={(event) => onRespond('forward', openIntent(event))}>
-          <HugeiconsIcon icon={Forward01Icon} />
+          <HugeiconsIcon icon={MailForwardIcon} />
         </IconButton>
         {editAsNew && (
           <IconButton label={t('mail:editAsNew')} onClick={(event) => onRespond('editAsNew', openIntent(event))}>
@@ -612,7 +602,7 @@ export function CardQuickReplyBar({
         onClick={(event) => onRespond('reply', openIntent(event))}
         className={pillClass}
       >
-        <HugeiconsIcon icon={MailReply01Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
+        <HugeiconsIcon icon={ReplyIcon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
         <span>{t('mail:reply')}</span>
       </button>
       {showReplyAll && (
@@ -622,7 +612,7 @@ export function CardQuickReplyBar({
           onClick={(event) => onRespond('replyAll', openIntent(event))}
           className={pillClass}
         >
-          <HugeiconsIcon icon={MailReplyAll01Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
+          <HugeiconsIcon icon={ReplyAllIcon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
           <span>{t('mail:replyAll')}</span>
         </button>
       )}
@@ -632,7 +622,7 @@ export function CardQuickReplyBar({
         onClick={(event) => onRespond('forward', openIntent(event))}
         className={pillClass}
       >
-        <HugeiconsIcon icon={Forward01Icon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
+        <HugeiconsIcon icon={MailForwardIcon} className="size-3.5 text-muted-foreground" aria-hidden="true" />
         <span>{t('mail:forward')}</span>
       </button>
       {editAsNew && (

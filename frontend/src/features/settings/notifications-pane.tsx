@@ -15,7 +15,12 @@ import { sortAccountsForDisplay } from '@/features/accounts/account-order'
 import type { Account, NotificationAction, NotificationScope, NotificationSound } from '@/generated/accounts'
 import { useLifecycle } from '@/features/lifecycle/lifecycle-context'
 import { ALL_NOTIFICATION_ACTIONS, effectiveNotificationActions, effectiveNotificationScope } from '@/features/notifications/defaults'
-import { browserNotificationPermission, type BrowserNotificationPermission } from '@/features/notifications/web-notification-model'
+import {
+  browserNotificationHint,
+  browserNotificationPermission,
+  requestBrowserNotificationPermission,
+  type BrowserNotificationPermission,
+} from '@/features/notifications/web-notification-model'
 import { supports } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
@@ -59,11 +64,10 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
     return () => window.removeEventListener('focus', syncPermission)
   }, [systemNotification])
   const requestBrowserPermission = async () => {
-    if (typeof window === 'undefined' || !('Notification' in window) || requestingPermission) return
+    if (requestingPermission) return
     setRequestingPermission(true)
     try {
-      const next = await window.Notification.requestPermission()
-      setBrowserPermission(next)
+      setBrowserPermission(await requestBrowserNotificationPermission())
     } finally {
       setRequestingPermission(false)
     }
@@ -115,15 +119,7 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
       {!systemNotification && (
         <SettingsRow
           label={t('settings:webNotificationPermission')}
-          description={
-            browserPermission === 'granted'
-              ? t('settings:webNotificationGrantedHint')
-              : browserPermission === 'denied'
-                ? t('settings:webNotificationDeniedHint')
-                : browserPermission === 'unsupported'
-                  ? t('settings:webNotificationUnsupportedHint')
-                  : t('settings:webNotificationDefaultHint')
-          }
+          description={browserNotificationHint(browserPermission)}
         >
           {browserPermission === 'default' ? (
             <Button
@@ -234,7 +230,7 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
           </Select>
         </SettingsRow>
       )}
-      {(systemNotification || browserPermission !== 'unsupported') && (
+      {(systemNotification || (browserPermission !== 'unsupported' && browserPermission !== 'insecure')) && (
         <SettingsRow
           label={t('settings:testNotification')}
           description={systemNotification ? t('settings:testNotificationHint') : t('settings:webTestNotificationHint')}
@@ -260,7 +256,7 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
       <SettingsSaveError update={update} fields={['enabled', 'showPreview', 'whenFocused', 'scope', 'priorityOnly', 'trayFlash', 'actions', 'sound']} />
     </SettingsGroup>
     {orderedAccounts.length > 0 && (
-      <SettingsGroup title={t('settings:byAccount')}>
+      <SettingsGroup title={t('settings:byAccount')} description={t('settings:byAccountDescription')}>
         {orderedAccounts.map((account) => (
           <SettingsRow key={account.id} htmlFor={`notifications.account.${account.id}`}
             label={<AccountLabel account={account} />}
@@ -315,7 +311,7 @@ function BadgeSettingsGroups({ client, accounts, windows, webTabBadge = false }:
       <SettingsSaveError update={update} fields={['enabled']} />
     </SettingsGroup>
     {accounts.length > 0 && (
-      <SettingsGroup title={t('settings:appBadgeAccounts')}>
+      <SettingsGroup title={t('settings:appBadgeAccounts')} description={t('settings:appBadgeAccountsDescription')}>
         {accounts.map((account) => (
           <SettingsRow key={account.id} htmlFor={`badge.account.${account.id}`} label={<AccountLabel account={account} />} description={<span className="select-text">{account.emailAddress}</span>}>
             <Switch id={`badge.account.${account.id}`} checked={!excluded.has(account.id)} disabled={!badge.enabled}

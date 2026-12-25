@@ -409,16 +409,19 @@ pub(super) fn record_accepted_draft_response(
     draft_id: &str,
     timestamp: &str,
 ) -> Result<(Vec<String>, bool), AppError> {
-    let draft: Option<(String, Option<String>, Option<String>)> = tx
+    let draft: Option<(String, Option<String>, Option<String>, bool)> = tx
         .query_row(
-            "SELECT kind, source_email_id, in_reply_to FROM drafts WHERE id = ?1 AND account_id = ?2",
+            "SELECT kind, source_email_id, in_reply_to, thread_detached FROM drafts WHERE id = ?1 AND account_id = ?2",
             params![draft_id, account_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()?;
-    let Some((kind, source_email_id, in_reply_to)) = draft else {
+    let Some((kind, source_email_id, in_reply_to, thread_detached)) = draft else {
         return Ok((Vec::new(), false));
     };
+    if thread_detached && matches!(kind.as_str(), "reply" | "replyAll") {
+        return Ok((Vec::new(), false));
+    }
     let flag = match kind.as_str() {
         "reply" | "replyAll" => Flag::Answered,
         "forward" => Flag::Forwarded,

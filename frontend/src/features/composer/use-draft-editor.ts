@@ -3,11 +3,37 @@ import type { Draft, DraftAttachmentSummary, DraftKind, DraftOrigin, DraftTempla
 import { clientFailure, clientFailureCode, type MailxClient, type ClientFailure } from '@/lib/mailx-client'
 import { recipientsFromAddresses, toMailAddresses, type Recipient } from './address-parse'
 import { draftHtmlIsEmpty, draftIsUntouched, mergeDraftSignature } from './draft-html'
+import { normalizeThreadSubject } from '@/features/mail/format'
 
 /** Typing pauses this long before the draft is written. */
 export const AUTOSAVE_DELAY_MS = 1000
 /** How long closing waits for the last write. */
 export const FLUSH_LIMIT_MS = 2000
+
+const COMPOUND_ARCHIVE_SUFFIX = /^(.+)\.(tar\.(?:gz|bz2|xz|zst))$/i
+const DOT_ONLY_COMPOUND_ARCHIVE = /^\.+tar\.(?:gz|bz2|xz|zst)$/i
+
+/**
+ * Derives a default subject from a regular attachment file name by taking its
+ * basename and stripping either a compound archive extension (`.tar.gz`,
+ * `.tar.bz2`, `.tar.xz`, `.tar.zst`) or the final single extension. Leading-dot
+ * filenames like `.env` and dot-only stems like `.tar.gz` or `..pdf` are kept intact.
+ */
+export function subjectFromAttachmentName(fileName: string): string {
+  const base = fileName.trim().split(/[/\\]/).pop()?.trim() ?? ''
+  if (!base || DOT_ONLY_COMPOUND_ARCHIVE.test(base)) return base
+  const compound = COMPOUND_ARCHIVE_SUFFIX.exec(base)
+  if (compound) {
+    const stem = compound[1].trim()
+    if (stem && !/^\.+$/.test(stem)) return stem
+  }
+  const dot = base.lastIndexOf('.')
+  if (dot > 0) {
+    const stem = base.slice(0, dot).trim()
+    if (stem && !/^\.+$/.test(stem)) return stem
+  }
+  return base
+}
 
 export type EditorFields = {
   accountId: string
@@ -110,6 +136,11 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
   const [kind, setKind] = useState<DraftKind>('new')
   const [origin, setOrigin] = useState<DraftOrigin>('user')
   const [sourceEmailId, setSourceEmailId] = useState<string | null>(null)
+  const [sourceSubject, setSourceSubject] = useState<string | null>(null)
+  const [threadDetached, setThreadDetached] = useState(false)
+  const sourceSubjectRef = useRef<string | null>(null)
+  const threadDetachedRef = useRef(false)
+  const pendingDetachThread = useRef<boolean | null>(null)
   const [problem, setProblem] = useState<EditorProblem | null>(null)
   const [status, setStatus] = useState<SaveStatus>('idle')
   const [readOnly, setReadOnly] = useState(false)
@@ -140,6 +171,7 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
   const latest = useRef<EditorFields | null>(null)
   // The content as it was when the window opened; "不保存" on an existing draft restores it.
   const baseline = useRef<EditorFields | null>(null)
+  const baselineThreadDetached = useRef<boolean | null>(null)
   const removed = useRef(false)
   // Account removal is final, including while a load/save is still in flight.
   const detached = useRef(false)
@@ -150,8 +182,10 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
   const alive = useRef(true)
   const failed = useRef(false)
   const lockedRef = useRef(false)
+  const attachmentsListRef = useRef<DraftAttachmentSummary[]>([])
   // An attachment command in flight; saves wait for it so two writers never name the same revision.
   const applyAttachments = useCallback((list: DraftAttachmentSummary[]) => {
+    attachmentsListRef.current = list
     attachmentCount.current = list.filter((item) => !item.inline && !item.fromTemplate).length
     templateFileCount.current = list.filter((item) => !item.inline && item.fromTemplate).length
     setAttachments(list)
@@ -186,6 +220,13 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
     setKind(draft.kind)
     setOrigin(draft.origin)
     setSourceEmailId(draft.sourceEmailId)
+    const nextSourceSubject = draft.sourceSubject ?? null
+    const nextThreadDetached = Boolean(draft.threadDetached)
+    sourceSubjectRef.current = nextSourceSubject
+    threadDetachedRef.current = nextThreadDetached
+    pendingDetachThread.current = null
+    setSourceSubject(nextSourceSubject)
+    setThreadDetached(nextThreadDetached)
     setStatus('idle')
   }, [applyAttachments, applyStamp])
 
@@ -216,6 +257,7 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
       (draft) => {
         if (!alive.current || detached.current) return
         baseline.current ??= fieldsOf(draft)
+        baselineThreadDetached.current ??= Boolean(draft.threadDetached)
         apply(draft)
         setProblem(null)
       },
@@ -261,6 +303,8 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
         while (dirty.current && alive.current && !detached.current && !lockedRef.current) {
           const snapshot = latest.current
           if (!snapshot) return
+          const detachThread = pendingDetachThread.current
+          pendingDetachThread.current = null
           dirty.current = false
           // Local saves are usually instant: only a slow one earns a "saving" label.
           const slow = setTimeout(() => { if (alive.current && !detached.current) setStatus('saving') }, SAVING_INDICATOR_DELAY_MS)
@@ -275,11 +319,22 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
               bcc: toMailAddresses(snapshot.bcc),
               subject: snapshot.subject,
               bodyHtml: snapshot.bodyHtml,
+              ...(detachThread !== null ? { detachThread } : {}),
             })
             clearTimeout(slow)
             if (!alive.current || detached.current) return
             revision.current = saved.revision
             failed.current = false
+            const savedDetached = Boolean(saved.threadDetached)
+            if (pendingDetachThread.current === null) {
+              threadDetachedRef.current = savedDetached
+              setThreadDetached(savedDetached)
+            }
+            if (saved.sourceSubject !== undefined) {
+              const nextSourceSubject = saved.sourceSubject ?? null
+              sourceSubjectRef.current = nextSourceSubject
+              setSourceSubject(nextSourceSubject)
+            }
             // The core may have filled variables and moved the "nothing written yet" mark along.
             applyStamp(saved)
             if (alive.current && !dirty.current) {
@@ -311,6 +366,9 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
               return
             }
             if (code === 'notFound') setGone(true)
+            if (detachThread !== null && pendingDetachThread.current === null) {
+              pendingDetachThread.current = detachThread
+            }
             dirty.current = true
             failed.current = true
             if (alive.current) setStatus('failed')
@@ -329,6 +387,17 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
     if (detached.current || !alive.current || lockedRef.current || !latest.current) return
     const next = { ...latest.current, ...patch }
     latest.current = next
+    if (
+      patch.subject !== undefined
+      && threadDetachedRef.current
+      && sourceSubjectRef.current !== null
+      && normalizeThreadSubject(next.subject) === normalizeThreadSubject(sourceSubjectRef.current)
+    ) {
+      // Editing the subject back to match the original topic automatically re-attaches the reply.
+      threadDetachedRef.current = false
+      pendingDetachThread.current = false
+      setThreadDetached(false)
+    }
     dirty.current = true
     failed.current = false
     setFields(next)
@@ -337,6 +406,20 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
     if (fieldsAreBlank(next, stamp.current, kindRef.current, templateFileCount.current)) setStatus('idle')
     clearTimeout(timer.current)
     timer.current = setTimeout(() => { void runSave() }, AUTOSAVE_DELAY_MS)
+  }, [runSave])
+
+  const setReplyThreadDetached = useCallback((nextDetached: boolean) => {
+    if (detached.current || !alive.current || lockedRef.current || !latest.current) return
+    if (kindRef.current !== 'reply' && kindRef.current !== 'replyAll') return
+    if (threadDetachedRef.current === nextDetached) return
+    threadDetachedRef.current = nextDetached
+    pendingDetachThread.current = nextDetached
+    setThreadDetached(nextDetached)
+    dirty.current = true
+    failed.current = false
+    setChangeToken((value) => value + 1)
+    clearTimeout(timer.current)
+    void runSave()
   }, [runSave])
 
   /** Writes what is pending. `ok` means nothing unsaved remains. */
@@ -375,12 +458,20 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
     const run = (async (): Promise<InlineImage[]> => {
       const { ok } = await flush()
       if (!ok) throw new DraftUnsavedError()
+      const previousIds = new Set(attachmentsListRef.current.map((item) => item.id))
       try {
         const result = await command(revision.current)
         if (!result || !alive.current || detached.current) return []
         const draft = 'draft' in result ? result.draft : result
         revision.current = draft.revision
         applyAttachments(draft.attachments)
+        if (kindRef.current === 'new' && !lockedRef.current && latest.current !== null && latest.current.subject.trim() === '') {
+          const addedRegular = draft.attachments.find(
+            (item) => !previousIds.has(item.id) && !item.inline && !item.fromTemplate,
+          )
+          const suggested = addedRegular ? subjectFromAttachmentName(addedRegular.fileName) : ''
+          if (suggested) update({ subject: suggested })
+        }
         return 'draft' in result ? result.inserted : []
       } catch (cause) {
         if (!alive.current || detached.current) throw cause
@@ -406,7 +497,7 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
       mutating.current = null
       if (alive.current) setAttaching(false)
     }
-  }, [applyAttachments, client, draftId, flush, reload, setLocked])
+  }, [applyAttachments, client, draftId, flush, reload, setLocked, update])
 
   /** Opens the host's file picker and attaches the choice. */
   const addAttachments = useCallback(
@@ -426,6 +517,28 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
     })
     return { inserted, attachedInstead }
   }, [client, draftId, mutateAttachments])
+  /** Reads copied local files from the OS clipboard through the desktop host and attaches them. */
+  const addClipboardAttachments = useCallback(async (): Promise<{ matched: boolean; folders: number }> => {
+    let matched = false
+    let folders = 0
+    await mutateAttachments(async (expectedRevision) => {
+      const result = await client.addClipboardAttachments(draftId, expectedRevision)
+      matched = result !== null
+      folders = result?.folders ?? 0
+      return result?.draft ?? null
+    })
+    return { matched, folders }
+  }, [client, draftId, mutateAttachments])
+  /** Attaches one pasted file from its bytes. */
+  const addAttachmentFile = useCallback(
+    (file: File) =>
+      file.arrayBuffer().then((bytes) =>
+        mutateAttachments((expectedRevision) =>
+          client.addAttachmentBytes(draftId, expectedRevision, file.name || 'attachment', new Uint8Array(bytes)),
+        ),
+      ),
+    [client, draftId, mutateAttachments],
+  )
   /** Opens the host's image picker; resolves with the images added (empty when cancelled). */
   const addInlineImages = useCallback(
     () => mutateAttachments((expectedRevision) => client.addInlineImages(draftId, expectedRevision)),
@@ -552,18 +665,22 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
   const changed = useCallback(() => {
     const now = latest.current
     const before = baseline.current
-    return !!now && !!before && contentKey(now) !== contentKey(before)
+    if (!now || !before) return false
+    return contentKey(now) !== contentKey(before)
+      || (baselineThreadDetached.current !== null && threadDetachedRef.current !== baselineThreadDetached.current)
   }, [])
 
   /** Writes the opening content back (after any save in flight), at the latest revision. */
   const restoreBaseline = useCallback(async () => {
     if (detached.current || !alive.current) return
     clearTimeout(timer.current)
+    pendingDetachThread.current = null
     dirty.current = false
     if (saving.current) await saving.current
     if (detached.current || !alive.current) return
     const before = baseline.current
     if (!before || lockedRef.current || !changed()) return
+    const isReplyDraft = kindRef.current === 'reply' || kindRef.current === 'replyAll'
     const saved = await client.updateDraft({
       id: draftId,
       expectedRevision: revision.current,
@@ -574,6 +691,7 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
       bcc: toMailAddresses(before.bcc),
       subject: before.subject,
       bodyHtml: before.bodyHtml,
+      ...(isReplyDraft && baselineThreadDetached.current !== null ? { detachThread: baselineThreadDetached.current } : {}),
     })
     if (detached.current || !alive.current) return
     revision.current = saved.revision
@@ -584,6 +702,9 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
     kind,
     origin,
     sourceEmailId,
+    sourceSubject,
+    threadDetached,
+    setReplyThreadDetached,
     problem,
     status,
     readOnly,
@@ -592,6 +713,8 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
     attaching,
     addAttachments,
     addDroppedAttachments,
+    addClipboardAttachments,
+    addAttachmentFile,
     addInlineImages,
     addInlineImageBytes,
     removeAttachment,

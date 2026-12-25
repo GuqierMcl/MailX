@@ -5,6 +5,7 @@ import type { Account, EmailSummary, PreviewLines } from '@/generated/accounts'
 import { SHIFT_ACTION_ARM_MS } from './email-card'
 import { EmailList } from './email-list'
 import { formatListTime } from './format'
+import { MailForwardIcon, ReplyIcon } from './mail-action-icons'
 
 const work = exampleAccount({ id: 'work', displayName: '工作邮箱', emailAddress: 'lin.wei@example.com' })
 const home = exampleAccount({ id: 'home', displayName: '个人邮箱', emailAddress: 'linwei.home@example.org' })
@@ -529,38 +530,78 @@ describe('which mailbox a message belongs to', () => {
     expect(rows[1].querySelector('[data-slot="email-state"]')).toHaveClass('w-3')
   })
 
-  it('shows replied and forwarded markers at a fixed slot beneath the unread dot regardless of read state', () => {
+  it('shows replied and forwarded markers at the start of the subject row while keeping the left unread gutter pure', () => {
     const rows = renderList([
-      email('replied-read', { isRead: true, isReplied: true }),
+      email('replied-read', { isRead: true, isReplied: true, isStarred: true }),
       email('replied-unread', { isRead: false, isReplied: true }),
       email('forwarded', { isRead: true, isForwarded: true }),
       email('both', { isRead: true, isReplied: true, isForwarded: true }),
       email('local-sent', { isRead: true, isReplied: true, localOnly: true }),
+      email('grouped', { isRead: true, isReplied: true, senderGroup: { address: 'notifications@github.com', total: 2, unread: 0 } }),
     ], null)
 
     const readStrip = rows[0].querySelector('[data-slot="email-state"]') as HTMLElement
     expect(readStrip).toHaveClass('w-3')
-    const readMarker = within(readStrip).getByRole('img', { name: '已回复' })
+    expect(readStrip.querySelector('[data-response-state]')).toBeNull()
+    const readSubjectRow = rows[0].querySelector('[data-slot="email-subject-row"]') as HTMLElement
+    const readMarker = within(readSubjectRow).getByRole('img', { name: '已回复' })
     expect(readMarker).toHaveAttribute('data-response-state', 'replied')
-    expect(readMarker).toHaveClass('text-violet-600/75', 'top-[calc(100%+4px)]')
+    expect(readMarker).toHaveClass('text-violet-600/75')
+    expect(readSubjectRow.firstElementChild).toBe(readMarker)
 
     const unreadStrip = rows[1].querySelector('[data-slot="email-state"]') as HTMLElement
     expect(unreadStrip).toHaveClass('w-3')
     expect(within(unreadStrip).getByLabelText('未读')).toBeInTheDocument()
-    const unreadMarker = within(unreadStrip).getByRole('img', { name: '已回复' })
-    expect(unreadMarker).toHaveClass('text-violet-600/75', 'top-[calc(100%+4px)]')
+    expect(unreadStrip.querySelector('[data-response-state]')).toBeNull()
+    const unreadSubjectRow = rows[1].querySelector('[data-slot="email-subject-row"]') as HTMLElement
+    const unreadMarker = within(unreadSubjectRow).getByRole('img', { name: '已回复' })
+    expect(unreadMarker).toHaveClass('text-violet-600/75')
+    expect(unreadSubjectRow.firstElementChild).toBe(unreadMarker)
 
-    const forwardedMarker = within(rows[2].querySelector('[data-slot="email-state"]') as HTMLElement)
-      .getByRole('img', { name: '已转发' })
+    const forwardedRow = rows[2].querySelector('[data-slot="email-subject-row"]') as HTMLElement
+    const forwardedMarker = within(forwardedRow).getByRole('img', { name: '已转发' })
     expect(forwardedMarker).toHaveAttribute('data-response-state', 'forwarded')
-    expect(forwardedMarker).toHaveClass('text-orange-600/75', 'top-[calc(100%+4px)]')
+    expect(forwardedMarker).toHaveClass('text-orange-600/75')
 
-    const bothMarker = within(rows[3].querySelector('[data-slot="email-state"]') as HTMLElement)
-      .getByRole('img', { name: '已回复并转发' })
+    const bothRow = rows[3].querySelector('[data-slot="email-subject-row"]') as HTMLElement
+    const bothMarker = within(bothRow).getByRole('img', { name: '已回复并转发' })
     expect(bothMarker).toHaveAttribute('data-response-state', 'replied-forwarded')
     expect(bothMarker).toHaveClass('text-violet-600/75')
 
     expect(rows[4].querySelector('[data-response-state]')).toBeNull()
+    expect(rows[5].querySelector('[data-response-state]')).toBeNull()
+  })
+
+  it('mirrors ReplyIcon horizontally across the 24px viewBox for MailForwardIcon', () => {
+    const mirrorPath = (d: string) => {
+      const tokens = d.match(/[A-Za-z]|-?\d+(?:\.\d+)?/g) ?? []
+      let command = ''
+      let argIndex = 0
+      return tokens.map((token) => {
+        if (/^[A-Za-z]$/.test(token)) {
+          command = token
+          argIndex = 0
+          return token
+        }
+        const value = Number(token)
+        const isX = command === 'H' || (command !== 'V' && argIndex % 2 === 0)
+        argIndex += 1
+        return Number((isX ? 24 - value : value).toFixed(5))
+      })
+    }
+    expect(MailForwardIcon).toHaveLength(ReplyIcon.length)
+    ReplyIcon.forEach(([replyTag, replyAttrs], index) => {
+      const [forwardTag, forwardAttrs] = MailForwardIcon[index]
+      expect(forwardTag).toBe(replyTag)
+      const { d: replyD, ...replyRest } = replyAttrs
+      const { d: forwardD, ...forwardRest } = forwardAttrs
+      expect(forwardRest).toEqual(replyRest)
+      const expected = mirrorPath(String(replyD))
+      const actual = (String(forwardD).match(/[A-Za-z]|-?\d+(?:\.\d+)?/g) ?? []).map((token) =>
+        /^[A-Za-z]$/.test(token) ? token : Number(Number(token).toFixed(5)),
+      )
+      expect(actual).toEqual(expected)
+    })
   })
 
   it('is not shown in a single-account view', () => {
@@ -1129,8 +1170,8 @@ describe('focused inbox category rows, mode switcher, and category sub-view', ()
     expect(row).toHaveAttribute('data-category-group', 'notifications')
     expect(row.querySelector('[data-slot="category-group-icon"]')).toBeInTheDocument()
     expect(within(row).getByText('通知')).toBeInTheDocument()
-    expect(within(row).getByText('4 封')).toBeInTheDocument()
-    expect(within(row).getByText('2 封未读')).toBeInTheDocument()
+    expect(row.querySelector('[data-slot="bundle-count-pill"]')).toHaveTextContent('2 未读 / 4')
+    expect(row.querySelector('[data-slot="bundle-chevron"]')).toBeInTheDocument()
     expect(within(row).getByText('GitHub、Linear、Stripe')).toBeInTheDocument()
     expect(within(row).getByLabelText('未读')).toBeInTheDocument()
 
@@ -1396,5 +1437,86 @@ describe('focused inbox category rows, mode switcher, and category sub-view', ()
     } finally {
       globalThis.ResizeObserver = originalRO
     }
+  })
+
+  it('shows replied marker on conversation rows outside sentView and suppresses redundant replied marker in sentView while keeping forwarded', () => {
+    const threadEmail = email('thread-replied', {
+      subject: '报价确认',
+      isReplied: true,
+      isForwarded: false,
+      threadGroup: {
+        conversationId: 'conv-turn',
+        total: 2,
+        unread: 0,
+        participants: [
+          { name: '王芳', address: 'wang@example.com', isSelf: false, hasUnread: false },
+          { name: '我自己', address: 'me@example.com', isSelf: true, hasUnread: false },
+        ],
+        participantCount: 2,
+        counterpart: { name: '王芳', address: 'wang@example.com' },
+        members: [{
+          id: 'thread-replied', accountId: 'acc-1', folderId: 'inbox',
+          isRead: true, isStarred: false, archived: false, localOnly: false,
+        }],
+      },
+    })
+    const forwardedSentThread = email('thread-sent-fwd', {
+      ...threadEmail,
+      id: 'thread-sent-fwd',
+      isReplied: true,
+      isForwarded: true,
+    })
+
+    const { rerender } = render(
+      <EmailList
+        title="收件箱"
+        emails={[threadEmail]}
+        accounts={null}
+        loading={false}
+        syncStatus={{ phase: 'idle', failure: null, windowCapped: false }}
+        hasMore={false}
+        loadingMore={false}
+        refreshing={false}
+        stale={false}
+        loadMoreError={null}
+        error={null}
+        filter="all"
+        search=""
+        selectedId={null}
+        previewLines="one"
+        onFilterChange={vi.fn()}
+        onSelect={vi.fn()}
+        onLoadMore={vi.fn()}
+      />,
+    )
+    const inboxRow = screen.getByRole('listitem')
+    expect(within(inboxRow).getByRole('img', { name: '已回复' })).toBeInTheDocument()
+
+    rerender(
+      <EmailList
+        title="已发送"
+        sentView
+        emails={[threadEmail, forwardedSentThread]}
+        accounts={null}
+        loading={false}
+        syncStatus={{ phase: 'idle', failure: null, windowCapped: false }}
+        hasMore={false}
+        loadingMore={false}
+        refreshing={false}
+        stale={false}
+        loadMoreError={null}
+        error={null}
+        filter="all"
+        search=""
+        selectedId={null}
+        previewLines="one"
+        onFilterChange={vi.fn()}
+        onSelect={vi.fn()}
+        onLoadMore={vi.fn()}
+      />,
+    )
+    const [sentRepliedRow, sentForwardedRow] = screen.getAllByRole('listitem')
+    expect(within(sentRepliedRow).queryByRole('img', { name: '已回复' })).not.toBeInTheDocument()
+    expect(within(sentForwardedRow).getByRole('img', { name: '已转发' })).toBeInTheDocument()
   })
 })

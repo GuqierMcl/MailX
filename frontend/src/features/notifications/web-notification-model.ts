@@ -11,11 +11,34 @@ import { effectiveNotificationScope } from './defaults'
 
 const NEW_MAIL_DETAILS = 3
 
-export type BrowserNotificationPermission = NotificationPermission | 'unsupported'
+export type BrowserNotificationPermission = NotificationPermission | 'unsupported' | 'insecure'
 
 export function browserNotificationPermission(): BrowserNotificationPermission {
-  if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported'
+  if (typeof window === 'undefined') return 'unsupported'
+  // Chromium may report denied even before the user has had a chance to choose.
+  if (window.isSecureContext === false) return 'insecure'
+  if (typeof window.Notification?.requestPermission !== 'function') return 'unsupported'
   return window.Notification.permission
+}
+
+export async function requestBrowserNotificationPermission(): Promise<BrowserNotificationPermission> {
+  const permission = browserNotificationPermission()
+  if (permission !== 'default') return permission
+  try {
+    return await window.Notification.requestPermission()
+  } catch {
+    return 'unsupported'
+  }
+}
+
+export function browserNotificationHint(permission: BrowserNotificationPermission): string {
+  switch (permission) {
+    case 'insecure': return t('settings:webNotificationInsecureHint')
+    case 'unsupported': return t('settings:webNotificationUnsupportedHint')
+    case 'denied': return t('settings:webNotificationDeniedHint')
+    case 'granted': return t('settings:webNotificationGrantedHint')
+    case 'default': return t('settings:webNotificationDefaultHint')
+  }
 }
 
 function isSenderMuted(settings: NotificationSettings, address: string): boolean {
@@ -109,9 +132,15 @@ export function formatWebNewMailNotification(
 
   if (single) {
     const from = single.from.name?.trim() || single.from.address.trim()
+    const account = mail.accountName.trim()
+    const title = !from
+      ? account || 'MailX'
+      : !account || from.toLowerCase() === account.toLowerCase()
+        ? from
+        : `${from} · ${account}`
     const subject = single.subject.trim()
     return {
-      title: from || mail.accountName || 'MailX',
+      title,
       body: subject || t('notifications:noSubject'),
       tag,
       open,

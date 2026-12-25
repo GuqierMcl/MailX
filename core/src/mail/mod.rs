@@ -916,6 +916,45 @@ pub struct EmailSummary {
     /// the list (see [`EmailListQuery::group_senders`]); the row itself is
     /// that sender's newest message in scope.
     pub sender_group: Option<SenderGroup>,
+    /// Set when this row stands for a collapsed conversation in the list
+    /// (see [`EmailListQuery::group_conversations`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread_group: Option<ThreadGroup>,
+}
+
+/// One participant in a collapsed conversation list row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadParticipant {
+    pub name: Option<String>,
+    pub address: String,
+    pub is_self: bool,
+    pub has_unread: bool,
+}
+
+/// Metadata for a conversation collapsed into one list row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadGroup {
+    pub conversation_id: String,
+    /// Total deduplicated messages in the conversation (matching `mail_conversation`).
+    #[ts(type = "number")]
+    pub total: u32,
+    /// Unread messages of this conversation within the current list scope.
+    #[ts(type = "number")]
+    pub unread: u32,
+    /// Ordered distinct participants (up to 4) for rendering the participant chain.
+    pub participants: Vec<ThreadParticipant>,
+    /// Total distinct participants in the conversation.
+    #[ts(type = "number")]
+    pub participant_count: u32,
+    /// Newest external (non-own) participant, used for the row avatar in non-Sent views.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub counterpart: Option<MailAddress>,
+    /// Visible messages of this conversation within the current list query's scope (newest first).
+    pub members: Vec<SelectedEmail>,
 }
 
 /// A sender whose messages are collapsed into one list row. Counts cover the
@@ -1235,6 +1274,11 @@ pub struct EmailListQuery {
     /// Collapse messages of aggregated senders into one row each. Ignored in
     /// a text search and together with `from_address`.
     pub group_senders: bool,
+    /// Collapse messages sharing a conversation into one row each. Ignored in
+    /// search, single-contact, snoozed, blocked, junk, and trash views.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub group_conversations: bool,
     pub received_after: Option<String>,
     pub received_before: Option<String>,
     #[ts(type = "number | null")]

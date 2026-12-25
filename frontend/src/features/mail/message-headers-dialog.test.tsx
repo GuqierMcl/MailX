@@ -174,6 +174,10 @@ describe('Email header insights and MessageHeadersDialog', () => {
 
       await user.click(within(dialog).getByRole('button', { name: '复制全部邮件头' }))
       await waitFor(() => expect(writeText).toHaveBeenCalledWith(GMAIL_INSIGHTS.rawHeaders))
+      writeText.mockRejectedValueOnce(new Error('unavailable'))
+      await user.click(within(dialog).getByRole('button', { name: '复制 Message-ID' }))
+      expect(await screen.findByText('无法复制到剪贴板', { selector: 'h2' })).toBeVisible()
+      expect(screen.queryByText('已复制 Message-ID')).not.toBeInTheDocument()
     } finally {
       if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard)
     }

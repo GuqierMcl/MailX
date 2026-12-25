@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import type { AiConsent, EmailDetail, TranslationComparisonLayout, TranslationComparisonStyle, TranslationSettings, TranslationStatus } from '@/generated/accounts'
 import { translationTarget, useAiState } from '@/features/settings/ai-queries'
 import { useSettings, useUpdateTranslation } from '@/features/settings/settings-queries'
-import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
+import { clientFailureCode, MailxClientError, type MailxClient } from '@/lib/mailx-client'
 import { translationKeys } from '@/lib/query-client'
 import { AI_PROVIDER, needsKey, TRANSLATION_PROVIDER_NAMES } from './languages'
 
@@ -135,7 +135,7 @@ export function useEmailTranslation(client: MailxClient, email: EmailDetail | nu
     if (!forId) return
     const { settings: current, configured: ready, aiBinding: binding } = latest.current
     if (!current?.provider || !ready) {
-      patch(forId, { error: { failure: { code: 'translationNotConfigured' } } })
+      patch(forId, { error: { failure: new MailxClientError({ code: 'translationNotConfigured', message: '', field: null }) } })
     } else if (!hasConsent(current, binding)) patch(forId, { consent: { target } })
     else begin(forId, target)
   }, [begin, patch])

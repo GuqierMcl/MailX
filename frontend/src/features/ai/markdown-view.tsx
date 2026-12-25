@@ -4,7 +4,9 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { CheckmarkSquare02Icon, Copy01Icon, SquareIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
 import { Button } from '@/components/ui/button'
+import { toast } from '@/components/ui/toast'
 import { cn } from '@/lib/utils'
+import { writeClipboardText } from '@/lib/clipboard'
 import { AiMark } from './ai-mark'
 import { RefView } from './ref-cards'
 import { useDocumentVisible } from './use-document-visible'
@@ -60,7 +62,11 @@ function CodeBlock({ lang, text, className }: { lang: string | null; text: strin
     const timer = setTimeout(() => setCopied(false), COPIED_MS)
     return () => clearTimeout(timer)
   }, [copied])
-  const copy = () => { void navigator.clipboard.writeText(text).then(() => setCopied(true), () => undefined) }
+  const copy = async () => {
+    const ok = await writeClipboardText(text)
+    setCopied(ok)
+    if (!ok) toast.error(t('common:copyFailed'))
+  }
   const icon = 'absolute inset-0 size-3.5 transition-opacity duration-150 ease-out motion-reduce:transition-none'
   return (
     <div data-slot="markdown-code" className={cn('group/code relative rounded-lg bg-muted/60', className)}>

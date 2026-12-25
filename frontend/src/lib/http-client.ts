@@ -30,12 +30,14 @@ import type {
   McpStatus,
 } from '@/features/mcp/types'
 import { IDLE_UPDATE, type UpdateSnapshot } from '@/features/updater/types'
+import { browserNotificationHint, requestBrowserNotificationPermission } from '@/features/notifications/web-notification-model'
 import {
   getActiveCsrfToken,
   notifyWebSessionExpired,
 } from '@/features/web-auth/auth-api'
 import { t } from '@/i18n'
 import { createCoreRpcMethods } from './core-rpc-client'
+import { writeClipboardText } from './clipboard'
 import {
   HOST_EVENTS,
   MailxClientError,
@@ -48,6 +50,7 @@ import {
   type BodyLinkRequest,
   type BodyLinks,
   type ClientFailure,
+  type ClipboardFilesAdded,
   type DocumentActions,
   type DroppedFilesAdded,
   type LocalSaveOutcome,
@@ -59,6 +62,7 @@ import {
   type OAuthSessionStart,
 } from './mailx-client'
 import { RECOVERY_KEY_FILE_NAME } from './recovery-key'
+import { randomUuid } from './uuid'
 
 export type WebComposerOpenRequest = {
   draftId: string
@@ -70,18 +74,6 @@ const webComposerOpenListeners = new Set<(request: WebComposerOpenRequest) => vo
 const webNotificationOpenListeners = new Set<(request: NotificationOpen) => void>()
 const httpClientSseHubs = new WeakMap<MailxClient, SseHub>()
 const MAX_WEB_BACKUP_BYTES = 64 * 1024 * 1024
-
-function generateBackupToken(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID()
-  }
-  const bytes = new Uint8Array(16)
-  crypto.getRandomValues(bytes)
-  bytes[6] = (bytes[6]! & 0x0f) | 0x40
-  bytes[8] = (bytes[8]! & 0x3f) | 0x80
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
-}
 
 export function dispatchWebNotificationOpen(request: NotificationOpen): void {
   webNotificationOpenListeners.forEach((listener) => listener(request))
@@ -105,6 +97,12 @@ export function subscribeWebComposerOpen(listener: (request: WebComposerOpenRequ
 
 function transportError(message = '与服务器的网络连接中断，请稍后重试。'): ClientFailure {
   return { code: 'transport', message, field: null }
+}
+
+async function copyTextOrThrow(text: string): Promise<void> {
+  if (!(await writeClipboardText(text))) {
+    throw new MailxClientError({ code: 'internal', message: t('common:copyFailed'), field: 'clipboard.write' })
+  }
 }
 
 function unsupportedInWeb<T>(): Promise<T> {
@@ -641,9 +639,10 @@ export function createHttpClient(): MailxClient {
     return sse.subscribe<T>(event, listener)
   }
 
+  const core = createCoreRpcMethods({ call: rpc, subscribe })
   const client: MailxClient = {
     available: true,
-    ...createCoreRpcMethods({ call: rpc, subscribe }),
+    ...core,
 
     // --- Startup & GET Read Endpoints ---
     getStartupStatus: () => requestJson<StartupStatus>('/api/v1/startup'),
@@ -771,9 +770,10 @@ export function createHttpClient(): MailxClient {
         emailId,
         allowFetch: false,
       })
-      if (status.code) {
-        await navigator.clipboard.writeText(status.code)
+      if (status.state !== 'ready' || !status.code || status.emailId !== emailId || status.recognitionId !== recognitionId) {
+        throw new MailxClientError({ code: 'notFound', message: t('errors:notFound'), field: null })
       }
+      await copyTextOrThrow(status.code)
       return rpc<VerificationCodeCopyOutcome>('emails_copy_verification_code', { emailId, recognitionId })
     },
     undoVerificationCodeDelete: (batchId) => rpc<void>('emails_undo_verification_code_delete', { batchId }),
@@ -854,9 +854,11 @@ export function createHttpClient(): MailxClient {
       triggerBrowserDownload(blob, filename.endsWith('.ics') ? filename : 'event.ics')
       return 'saved'
     },
-    async copyActionItemText(input: ActionItemExportInput): Promise<void> {
-      const res = await rpc<{ text: string }>('mail_copy_action_item_text', { input })
-      await navigator.clipboard.writeText(res.text)
+    async copyActionItemText(input: ActionItemExportInput): Promise<'added'> {
+      const text = await core.formatActionItemText(input)
+      await copyTextOrThrow(text)
+      await core.setActionItemStatus(input.emailId, input.itemId, 'added')
+      return 'added'
     },
     getActionItemCapabilities: async (): Promise<NativeCalendarCapabilities> => ({
       calendarWrite: false,
@@ -876,21 +878,11 @@ export function createHttpClient(): MailxClient {
     setDefaultMailClient: async (): Promise<DefaultMailClientSnapshot> => ({ isDefault: false, available: false, opensSystemSettings: false }),
     onSettingsChanged: async (listener) => sse.subscribe<{ revision: number }>(HOST_EVENTS.settingsChanged, listener),
     async testNotification(): Promise<void> {
-      if (typeof window === 'undefined' || !('Notification' in window)) {
-        throw new MailxClientError({
-          code: 'unsupported',
-          message: t('settings:webNotificationUnsupportedHint'),
-          field: null,
-        })
-      }
-      let permission = window.Notification.permission
-      if (permission === 'default') {
-        permission = await window.Notification.requestPermission()
-      }
+      const permission = await requestBrowserNotificationPermission()
       if (permission !== 'granted') {
         throw new MailxClientError({
-          code: 'forbidden',
-          message: t('settings:webNotificationDeniedHint'),
+          code: permission === 'insecure' || permission === 'unsupported' ? 'unsupported' : 'forbidden',
+          message: browserNotificationHint(permission),
           field: null,
         })
       }
@@ -932,6 +924,16 @@ export function createHttpClient(): MailxClient {
       )
     },
     addDroppedAttachments: async (): Promise<DroppedFilesAdded | null> => null,
+    addClipboardAttachments: () => unsupportedInWeb<ClipboardFilesAdded | null>(),
+    async addAttachmentBytes(draftId, expectedRevision, fileName, bytes): Promise<Draft> {
+      const form = new FormData()
+      const file = new File([Uint8Array.from(bytes)], fileName || 'attachment')
+      form.append('files', file, file.name)
+      return requestJson<Draft>(
+        `/api/v1/drafts/${encodeURIComponent(draftId)}/attachments?expectedRevision=${expectedRevision}`,
+        { method: 'POST', body: form },
+      )
+    },
     async addInlineImages(draftId, expectedRevision): Promise<{ draft: Draft; inserted: InlineImage[] } | null> {
       const files = await pickBrowserFiles({ accept: 'image/png,image/jpeg,image/gif,image/webp,image/avif,image/bmp,image/x-icon,image/vnd.microsoft.icon', multiple: true })
       if (!files) return null
@@ -1138,7 +1140,7 @@ export function createHttpClient(): MailxClient {
         throw new MailxClientError({ code: 'validation', message: '', field: 'backup' })
       }
       stagedBackups.clear()
-      const backupToken = generateBackupToken()
+      const backupToken = randomUuid()
       stagedBackups.set(backupToken, file)
       return {
         backupToken,

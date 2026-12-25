@@ -6,6 +6,7 @@ import { ErrorNotice } from '@/components/error-notice'
 import { i18n } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import type { DiagnosticsOverview, MailxClient } from '@/lib/mailx-client'
+import { writeClipboardText } from '@/lib/clipboard'
 import { SettingsDisclosure, SettingsGroup, SettingsPage, SettingsRow } from './settings-layout'
 
 /** Diagnostic events that the settings page lists as errors, mapped to their message key. */
@@ -106,8 +107,8 @@ export function DiagnosticsPane({ client }: { client: MailxClient }) {
     setExported(false)
     setExportError(null)
     try {
-      await navigator.clipboard.writeText(formatErrorSummary(data))
-      setCopyState('copied')
+      if (await writeClipboardText(formatErrorSummary(data))) setCopyState('copied')
+      else setCopyState('failed')
     } catch {
       setCopyState('failed')
     }

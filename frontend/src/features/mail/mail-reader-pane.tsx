@@ -64,6 +64,7 @@ export type MailReaderPaneProps = {
   threadMode: ThreadMode
   threadOrder: ThreadOrder
   threadExpand?: ThreadExpand
+  collapseLongThreads?: boolean
   onThreadModeChange: (mode: ThreadMode) => void
   onThreadOrderChange: (order: ThreadOrder) => void
   savedThreadState?: SavedThreadUiState
@@ -139,6 +140,7 @@ export function MailReaderPane({
   threadMode,
   threadOrder,
   threadExpand = 'all',
+  collapseLongThreads = true,
   onThreadModeChange,
   onThreadOrderChange,
   savedThreadState,
@@ -371,6 +373,7 @@ export function MailReaderPane({
                 downloadQueue={downloadQueue}
                 threadOrder={threadOrder}
                 threadExpand={threadExpand}
+                collapseLongThreads={collapseLongThreads}
                 onThreadOrderChange={onThreadOrderChange}
                 hidden={hidden}
                 backButton={backButton}
@@ -521,7 +524,7 @@ export function MailReaderPane({
               emailSummary={activeEmail.summary}
               item={actionItems.editingItem}
               onClose={actionItems.closeDialog}
-              onAdded={(itemId) => { void actionItems.markStatus(itemId, 'added') }}
+              onAdded={(itemId, saved) => { void actionItems.markStatus(itemId, 'added', saved) }}
             />
           </FailureBoundary>
         )}</AddonValue>

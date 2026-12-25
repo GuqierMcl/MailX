@@ -5,6 +5,7 @@ import type {
   AccountFolderRoles,
   AccountRemoval,
   AccountSyncState,
+  ActionItemExportInput,
   ActionItemStatus,
   AiCatalog,
   AiConsent,
@@ -186,6 +187,7 @@ import type {
   SetOpenPgpSenderDefaultsRequest,
   SetOpenPgpSenderKeyRequest,
 } from '../generated/accounts'
+import { RandomSourceUnavailable, randomUuid } from './uuid'
 
 export type ClientFailure = AppError | {
   code: 'hostUnavailable' | 'transport'
@@ -205,6 +207,7 @@ export class MailxClientError extends Error {
 
 export function clientFailure(error: unknown): ClientFailure {
   if (error instanceof MailxClientError) return error.failure
+  if (error instanceof RandomSourceUnavailable) return error
   // Never display raw IPC exceptions: they may contain host paths or input values.
   return { code: 'transport', message: '与桌面应用的通信中断，请重新加载配置后重试。', field: null }
 }
@@ -267,17 +270,6 @@ function abortError(): Error {
   return error
 }
 
-function randomUuid(): string {
-  if (typeof globalThis.crypto?.randomUUID === 'function') {
-    return globalThis.crypto.randomUUID()
-  }
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (ch) => {
-    const rand = Math.floor(Math.random() * 16)
-    const value = ch === 'x' ? rand : (rand & 0x3) | 0x8
-    return value.toString(16)
-  })
-}
-
 /**
  * Creates all host-agnostic domain RPC methods and core event subscriptions
  * backed by `mailx-host-rpc` (`SHARED_RPC_COMMANDS`).
@@ -285,14 +277,14 @@ function randomUuid(): string {
  * Kept strictly free of DOM, browser, and Tauri imports so it can be shared
  * across Desktop, Web, and React Native hosts.
  */
-export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
+export function createCoreRpcMethods({ call, subscribe }: RpcTransport, createVerificationId = randomUuid) {
   async function withSavedVerificationCancel<T>(
     accountId: string,
     signal: AbortSignal | undefined,
     run: (verificationId: string, activeSignal?: AbortSignal) => Promise<T>,
   ): Promise<T> {
     if (signal?.aborted) throw abortError()
-    const verificationId = randomUuid()
+    const verificationId = createVerificationId()
     const abort = () => {
       void call<void>('accounts_cancel_verification', {
         request: { accountId, verificationId },
@@ -324,7 +316,7 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
       ),
     async verifyDraftConnection(connection: ConnectionInput, signal?: AbortSignal): Promise<DraftConnectionVerification> {
       if (signal?.aborted) throw abortError()
-      const verificationId = randomUuid()
+      const verificationId = createVerificationId()
       const abort = () => {
         void call<void>('accounts_cancel_draft_verification', {
           request: { verificationId },
@@ -415,6 +407,9 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     loadOlderFolder: (folderId: string) => call<AccountBackfillTask[]>('sync_load_older_folder', { folderId }),
     controlBackfill: (accountId: string, action: BackfillControlAction) =>
       call<AccountBackfillTask[]>('sync_control_backfill', { accountId, action }),
+    focusSyncFolder: (folderId: string | null) =>
+      call<boolean>('sync_focus_folder', { folderId }),
+    notifyNetworkOnline: () => call<void>('sync_network_online'),
     onBackfill: (listener: (tasks: AccountBackfillTask[]) => void) =>
       subscribe<AccountBackfillTask[]>(HOST_EVENTS.backfill, listener),
     onSyncState: (listener: (state: AccountSyncState) => void) =>
@@ -671,6 +666,7 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
 
     // --- Action Items ---
     getCalendarItems: (emailId: string) => call<DetectedActionItem[]>('mail_get_calendar_items', { emailId }),
+    formatActionItemText: (request: ActionItemExportInput) => call<string>('mail_format_action_item_text', { request }),
     setActionItemStatus: (emailId: string, itemId: string, status: ActionItemStatus) =>
       call<void>('mail_set_action_item_status', { emailId, itemId, status }),
 

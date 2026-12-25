@@ -1,4 +1,5 @@
 import type { ReactElement } from 'react'
+import { writeClipboardText } from '@/lib/clipboard'
 import { ContextMenu as ContextMenuPrimitive } from '@base-ui/react/context-menu'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
@@ -6,6 +7,8 @@ import {
   Cancel01Icon,
   Copy01Icon,
   MailOpen01Icon,
+  Notification03Icon,
+  NotificationOff03Icon,
   PaintBoardIcon,
   PencilEdit02Icon,
   RefreshIcon,
@@ -41,6 +44,9 @@ type AccountContextMenuProps = {
   onCompose: (intent?: OpenIntent) => void
   onOpenAccounts: (accountId?: string) => void
   onChangeAccountColor?: (account: Account, color: string | null) => Promise<void>
+  notificationsEnabled?: boolean
+  mutedAccountIds?: readonly string[]
+  onToggleAccountMute?: (account: Account, muted: boolean) => void
   onCreateFolder?: (account: Account) => void
   hiddenFolderCount?: number
   showingHiddenFolders?: boolean
@@ -59,6 +65,9 @@ export function AccountContextMenu({
   onCompose,
   onOpenAccounts,
   onChangeAccountColor,
+  notificationsEnabled = true,
+  mutedAccountIds,
+  onToggleAccountMute,
   onCreateFolder,
   hiddenFolderCount = 0,
   showingHiddenFolders = false,
@@ -70,17 +79,12 @@ export function AccountContextMenu({
 }: AccountContextMenuProps) {
   useTranslation()
   const syncing = sync?.phase === 'syncing'
+  const isLocalAccount = account.authentication.kind === 'local'
+  const isMuted = Boolean(mutedAccountIds?.includes(account.id))
 
-  const copyAddress = () => {
-    const clipboard = globalThis.navigator?.clipboard
-    if (!clipboard?.writeText) {
-      toast.error(t('mail:accountMenu.copyFailed'))
-      return
-    }
-    void clipboard.writeText(account.emailAddress).then(
-      () => { toast.success(t('mail:accountMenu.addressCopied')) },
-      () => { toast.error(t('mail:accountMenu.copyFailed')) },
-    )
+  const copyAddress = async () => {
+    if (await writeClipboardText(account.emailAddress)) toast.success(t('mail:accountMenu.addressCopied'))
+    else toast.error(t('mail:accountMenu.copyFailed'))
   }
 
   return (
@@ -157,6 +161,17 @@ export function AccountContextMenu({
               </ContextMenuRadioGroup>
             </ContextMenuSubContent>
           </ContextMenuSub>
+        )}
+        {onToggleAccountMute && !isLocalAccount && (
+          <ContextMenuItem
+            disabled={!notificationsEnabled}
+            onClick={() => onToggleAccountMute(account, !isMuted)}
+          >
+            <HugeiconsIcon icon={isMuted ? Notification03Icon : NotificationOff03Icon} />
+            {isMuted
+              ? t('mail:accountMenu.unmuteNotifications')
+              : t('mail:accountMenu.muteNotifications')}
+          </ContextMenuItem>
         )}
         <ContextMenuSeparator />
         <ContextMenuItem onClick={() => onOpenAccounts(account.id)}>

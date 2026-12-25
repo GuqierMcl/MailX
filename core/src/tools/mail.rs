@@ -670,6 +670,7 @@ fn mail_search(
         select_unread_only: None,
         correspondent_addresses: Vec::new(),
         group_senders: false,
+        group_conversations: false,
     })?;
     let catalog = if page.items.iter().any(|item| !item.tag_ids.is_empty()) {
         tag_catalog(call.core)?

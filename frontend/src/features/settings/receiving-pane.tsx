@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
-import type { AttachmentDisplay, AttachmentPosition, InboxView, OfflineWindow, SyncWindow, ThreadExpand, ThreadOrder } from '@/generated/accounts'
+import type { AttachmentDisplay, AttachmentPosition, ConversationMode, InboxView, OfflineWindow, SubjectChangeThreading, SyncInterval, SyncWindow, ThreadExpand, ThreadOrder } from '@/generated/accounts'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Image01Icon, Pdf01Icon } from '@hugeicons/core-free-icons'
 import { ErrorNotice } from '@/components/error-notice'
@@ -28,6 +28,7 @@ import {
   useUpdateMailSettings,
 } from './settings-queries'
 
+const SYNC_INTERVALS: SyncInterval[] = ['seconds30', 'minute1', 'minutes3', 'minutes5', 'minutes15', 'manual']
 const SYNC_WINDOWS: SyncWindow[] = ['days30', 'days90', 'year1', 'all']
 const OFFLINE_WINDOWS: OfflineWindow[] = ['off', 'days7', 'days30', 'days90', 'year1', 'all']
 
@@ -106,6 +107,10 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
     )
   }
 
+  const syncInterval: SyncInterval = settings.data.settings.mail.syncInterval ?? 'minute1'
+  const syncIntervalItems: Record<SyncInterval, string> = Object.fromEntries(
+    SYNC_INTERVALS.map((option) => [option, t(`settings:syncIntervalOption.${option}`)]),
+  ) as Record<SyncInterval, string>
   const syncWindow = settings.data.settings.mail.syncWindow ?? 'days30'
   const syncWindowItems: Record<SyncWindow, string> = Object.fromEntries(
     SYNC_WINDOWS.map((option) => [option, t(`settings:syncWindowOption.${option}`)]),
@@ -114,6 +119,15 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
   const offlineWindowItems: Record<OfflineWindow, string> = Object.fromEntries(
     OFFLINE_WINDOWS.map((option) => [option, t(`settings:offlineWindowOption.${option}`)]),
   ) as Record<OfflineWindow, string>
+  const conversationModeOptions: { value: ConversationMode; label: string }[] = [
+    { value: 'listAndReader', label: t('settings:conversationModeListAndReader') },
+    { value: 'readerOnly', label: t('settings:conversationModeReaderOnly') },
+    { value: 'off', label: t('settings:conversationModeOff') },
+  ]
+  const subjectChangeOptions: { value: SubjectChangeThreading; label: string }[] = [
+    { value: 'keep', label: t('settings:subjectChangeThreadingKeep') },
+    { value: 'split', label: t('settings:subjectChangeThreadingSplit') },
+  ]
   const threadOrderOptions: { value: ThreadOrder; label: string }[] = [
     { value: 'oldestFirst', label: t('settings:threadOrderOldestFirst') },
     { value: 'newestFirst', label: t('settings:threadOrderNewestFirst') },
@@ -127,8 +141,12 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
     { value: 'top', label: t('settings:attachmentPositionTop') },
   ]
   const showOfflineMarker = settings.data?.settings.appearance.showOfflineMarker ?? true
+  const conversationMode = settings.data?.settings.appearance.conversationMode ?? 'readerOnly'
+  const conversationOff = conversationMode === 'off'
+  const subjectChangeThreading = settings.data?.settings.mail.subjectChangeThreading ?? 'keep'
   const threadOrder = settings.data?.settings.appearance.threadOrder ?? 'oldestFirst'
   const threadExpand = settings.data?.settings.appearance.threadExpand ?? 'all'
+  const collapseLongThreads = settings.data?.settings.appearance.collapseLongThreads ?? true
   const attachmentDisplay = settings.data?.settings.appearance.attachmentDisplay ?? 'full'
   const attachmentPosition = settings.data?.settings.appearance.attachmentPosition ?? 'bottom'
   const downloadDirectory = settings.data?.settings.general.downloadDirectory ?? null
@@ -170,6 +188,23 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
       </SettingsGroup>
 
       <SettingsGroup title={t('settings:syncAndOfflineGroup')}>
+        <SettingsRow label={t('settings:syncInterval')} description={t('settings:syncIntervalDescription')} htmlFor="mail.syncInterval">
+          <Select
+            value={syncInterval}
+            items={syncIntervalItems}
+            disabled={!settings.data}
+            onValueChange={(value) => { if (value) updateMail.mutate({ syncInterval: value as SyncInterval }) }}
+          >
+            <SelectTrigger id="mail.syncInterval" aria-label={t('settings:syncInterval')} className="w-40">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {SYNC_INTERVALS.map((option) => (
+                <SelectItem key={option} value={option}>{syncIntervalItems[option]}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </SettingsRow>
         <SettingsRow label={t('settings:syncWindow')} description={t('settings:syncWindowDescription')} htmlFor="mail.syncWindow">
           <Select
             value={syncWindow}
@@ -232,7 +267,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             onCheckedChange={(next) => updateAppearance.mutate({ showOfflineMarker: next })}
           />
         </SettingsRow>
-        <SettingsSaveError update={updateMail} fields={['syncWindow', 'offlineWindow']} />
+        <SettingsSaveError update={updateMail} fields={['syncInterval', 'syncWindow', 'offlineWindow']} />
         <SettingsSaveError update={updateAppearance} fields={['showOfflineMarker']} />
       </SettingsGroup>
 
@@ -253,12 +288,39 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             onCheckedChange={(markReadOnArchiveOrDelete) => updateMail.mutate({ markReadOnArchiveOrDelete })}
           />
         </SettingsRow>
+        <SettingsRow label={t('settings:conversationMode')} description={t('settings:conversationModeHint')}>
+          <SettingsSegmentedControl
+            ariaLabel={t('settings:conversationMode')}
+            value={conversationMode}
+            options={conversationModeOptions}
+            disabled={!settings.data}
+            onChange={(next) => updateAppearance.mutate({ conversationMode: next }, {
+              onSuccess: () => {
+                void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
+              },
+            })}
+          />
+        </SettingsRow>
+        <SettingsRow label={t('settings:subjectChangeThreading')} description={t('settings:subjectChangeThreadingHint')}>
+          <SettingsSegmentedControl
+            ariaLabel={t('settings:subjectChangeThreading')}
+            value={subjectChangeThreading}
+            options={subjectChangeOptions}
+            disabled={!settings.data || conversationOff}
+            onChange={(next) => updateMail.mutate({ subjectChangeThreading: next }, {
+              onSuccess: () => {
+                void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
+                void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
+              },
+            })}
+          />
+        </SettingsRow>
         <SettingsRow label={t('settings:threadOrder')}>
           <SettingsSegmentedControl
             ariaLabel={t('settings:threadOrder')}
             value={threadOrder}
             options={threadOrderOptions}
-            disabled={!settings.data}
+            disabled={!settings.data || conversationOff}
             onChange={(next) => updateAppearance.mutate({ threadOrder: next })}
           />
         </SettingsRow>
@@ -267,12 +329,20 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             ariaLabel={t('settings:threadExpand')}
             value={threadExpand}
             options={threadExpandOptions}
-            disabled={!settings.data}
+            disabled={!settings.data || conversationOff}
             onChange={(next) => updateAppearance.mutate({ threadExpand: next })}
           />
         </SettingsRow>
-        <SettingsSaveError update={updateMail} fields={['autoMarkAsRead', 'markReadOnArchiveOrDelete']} />
-        <SettingsSaveError update={updateAppearance} fields={['threadOrder', 'threadExpand']} />
+        <SettingsRow label={t('settings:collapseLongThreads')} description={t('settings:collapseLongThreadsHint')} htmlFor="appearance.collapseLongThreads">
+          <Switch
+            id="appearance.collapseLongThreads"
+            checked={collapseLongThreads}
+            disabled={!settings.data || conversationOff}
+            onCheckedChange={(next) => updateAppearance.mutate({ collapseLongThreads: next })}
+          />
+        </SettingsRow>
+        <SettingsSaveError update={updateMail} fields={['autoMarkAsRead', 'markReadOnArchiveOrDelete', 'subjectChangeThreading']} />
+        <SettingsSaveError update={updateAppearance} fields={['conversationMode', 'threadOrder', 'threadExpand', 'collapseLongThreads']} />
       </SettingsGroup>
 
       <SettingsGroup title={t('settings:attachmentsGroup')}>

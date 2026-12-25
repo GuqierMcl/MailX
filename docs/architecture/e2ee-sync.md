@@ -47,7 +47,7 @@
    - `settings.mcp`（MCP 总开关、`allowTrash` 与发现路径——遵循本机显式授权边界）；
    - 云同步后端自身配置、云端 Token/密码、同步口令/DEK、同步专用网络路由；
    - 本机文件路径（导出目录、附件保存目录等）。
-4. **邮件账号的危险连接生效态**：按[网络与安全](network-security.md#用户自定义服务器的危险选项)，IMAP / SMTP / POP3 / 自建 Exchange 的 `none`（不加密）与 `trustedCertificate`（信任单张证书）**不能通过同步或导入静默生效**。详见第 2.3 节。
+4. **邮件账号的明文连接生效态**：按[网络与安全](network-security.md#用户自定义服务器的危险选项)，IMAP / SMTP / POP3 / 自建 Exchange 的 `none` / `http://`（不加密明文传输）**不能通过同步或导入静默生效**；用户在任一设备亲手确认的加密连接单张证书指纹（`trustedCertificate`）则在端到端加密认证信封内按精确端点同步。详见第 2.3 节。
 
 ### 2.2 可同步范围（5 组显式分类开关）
 
@@ -57,7 +57,7 @@ Layer 1 所有核心表均已使用稳定 `TEXT` UUID 或自然键（`address`�
 | --- | --- | --- | --- |
 | **账号配置**（`accounts`） | 开启 | `account`（`accounts` + `mail_connections` / `ews_connections` / `pop3_connections` + `auth_profiles` 元数据 + `network_routes`）、`sender_identity`（`sender_identities` + `identity_smtp` 元数据）、`identity_suggestion_dismissal` | 仅含脱敏元数据与端点配置，不含任何密码或 Token；OAuth 账号同步到新设备后标为“需重新登录” |
 | **凭据与 API 密钥**（`secrets`） | **关闭**（需用户显式开启） | `secret_account`（密码/授权码、账号自定义代理密码）、`secret_identity_smtp`（别名独立 SMTP 密码）、`secret_ai`（AI 服务商 API Key）、`secret_translation`（翻译服务 API Key 与翻译代理密码） | **独立于业务记录存储**；不含 OAuth `refresh_token`；关闭该开关的设备既不读取也不写入/删除远端 `secret_*` 记录 |
-| **签名与模板**（`composeAssets`） | 开启 | `signature`（`signatures` + `signature_images` 元数据）、`signature_binding`（`account_signatures`、`identity_signatures`）、`template`（`templates` + `template_files` 元数据）、`template_binding`（`template_defaults`、`account_templates`、`identity_templates`） | 内嵌图片与模板附件按内容哈希引用（WebDAV/S3 走独立加密 Blob；Gist/Gitee 受体积上限约束） |
+| **签名与模板**（`composeAssets`） | 开启 | `signature`（`signatures` + `signature_images` 元数据）、`signature_binding`（`account_signatures`、`identity_signatures`）、`signature_reply_binding`（`signature_reply_default`、`account_reply_signatures`、`identity_reply_signatures`）、`template`（`templates` + `template_files` 元数据）、`template_binding`（`template_defaults`、`account_templates`、`identity_templates`） | 内嵌图片与模板附件按内容哈希引用（WebDAV/S3 走独立加密 Blob；Gist/Gitee 受体积上限约束） |
 | **标签与发件人规则**（`organize`） | 开启 | `mail_tag`（`mail_tags` 定义）、`sender_rule`（`sender_rules` 优先/屏蔽规则） | 仅同步标签定义与发件人规则，本期不同步 `message_tags` 绑定 |
 | **应用偏好**（`preferences`） | 开启 | 拆分为独立偏好组记录：`pref_general`、`pref_appearance`、`pref_mail`、`pref_security`、`pref_compose`、`pref_profiles`、`pref_translation`、`pref_assistant`、`pref_now`、`pref_ai` | 仅同步跨设备有意义的字段，剔除本机布局、MCP、自启、代理本机特化与“首次发送数据同意”以外的机器绑定项 |
 
@@ -70,9 +70,9 @@ Layer 1 所有核心表均已使用稳定 `TEXT` UUID 或自然键（`address`�
 当一台新设备从远端同步或从 `.mailxbak` 导入账号时：
 
 1. **OAuth 账号**：同步载荷中 `auth_profiles.kind = oauth` 永不携带 `refresh_token` / `access_token`。导入到新设备后，该账号进入 `needs_reauth` 状态（后台同步任务暂停，账号列表与「设置 → 同步与备份」展示“需在本机重新登录”提示），待用户走完本机 OAuth 授权后恢复正常。
-2. **自定义服务器的危险选项**：
-   - 若远端账号配置声明了 `connectionSecurity = none` 或存在 `trustedCertificate` 指纹，**远端只记录 `requiresLocalSecurityConfirmation` 意图，不直接将 `trustedCertificate` 写入本机生效态，也不自动启动明文连接**。
-   - 导入后该账号进入 `needs_security_confirmation` 状态并暂停收发连接；用户在当前设备的账号设置中显式走完 MailX 原有的危险选项确认弹窗后，才在当前设备生效并启动同步。
+2. **自定义服务器的明文连接与证书指纹**：
+   - **不加密明文传输（`connectionSecurity = none` / `http://`）**：**不会在同步或导入的新设备上静默启动明文连接**；落地后该端点进入 `needs_security_confirmation`（`CredentialTrust::NeedsConfirmation`）状态并暂停连接，需用户在当前设备的账号设置中显式确认后才生效。
+   - **已确认的单张证书指纹（`trustedCertificate`）**：用户在任一设备通过证书确认弹窗亲手固定下来的 64 位小写十六进制 SHA-256 指纹，随端到端加密且受 AEAD / HMAC 认证的同步载荷（`certificatePinsSynced = true`）与 `.mailxbak` 同步到同一同步库的其他设备；落地时严格校验 64 位小写十六进制格式并拒绝 OAuth 与明文端点携带指纹，既避免多设备重复确认或配置变更后的同步死循环，也保持跨设备精确指纹固定（证书续期/替换或端点变更时仍会拦截并询问）。收到旧版客户端剥离了指纹的记录（`certificatePinsSynced = false`）时，按单端点 `(host, port, tls)`（EWS 为 `https://` URL，忽略用户名与 POP3 运行态探测字段）保留本机已有指纹。
 3. **本机环回代理提示**：若同步过来的账号 `network_routes` 指向 `127.0.0.1` / `localhost` / `::1`，允许同步结构保留，但若连接失败时在诊断文案中明确提示代理来自跨设备配置，遵循“代理失败绝不回退直连”。
 
 ---
@@ -215,7 +215,7 @@ RPC 层面新增 `e2ee_sync_recovery_key`（查看）与 `e2ee_sync_reset_passph
 单轮同步执行严格的 **Pull → Merge → Apply → Push** 流程：
 
 1. **拓扑顺序应用**：解密并合并后，所有数据库变更在**同一个 SQLite 短事务**内按依赖顺序写入，避免外键违约：
-   `accounts / connections / auth_profiles / routes` → `sender_identities / identity_smtp` → `signatures` / `templates` → `account_signatures` / `identity_signatures` / `template_defaults` / `account_templates` / `identity_templates` → `mail_tags` → `sender_rules` → `settings.json` 偏好组。
+   `accounts / connections / auth_profiles / routes` → `sender_identities / identity_smtp` → `signatures` / `templates` → `account_signatures` / `identity_signatures` / `signature_reply_default` / `account_reply_signatures` / `identity_reply_signatures` / `template_defaults` / `account_templates` / `identity_templates` → `mail_tags` → `sender_rules` → `settings.json` 偏好组。
    若因分类开关差异（例如关闭了“账号配置”但开启了“签名与模板”）导致某条绑定记录引用的父实体在本机不存在，该绑定记录保留在 `sync_pending_records` 中且不影响其他记录应用。
 2. **首次接入双已有设备去重**：
    - 当远端已有 Vault 且本机也已有本地数据时，首次连接前先下载并解密远端元数据做**预检（Dry-Run Preview）**，向用户展示摘要（远端账号数/签名数/规则数）并检测潜在重复账号（按规范化 `email_address + protocol + host` 匹配但 `account.id` 不同）。

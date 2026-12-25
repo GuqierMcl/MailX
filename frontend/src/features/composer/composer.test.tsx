@@ -6,6 +6,7 @@ import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import type { Account, AppSettings, Draft, SenderIdentity, Signature } from '@/generated/accounts'
 import { MailxClientError, type FileDragEvent } from '@/lib/mailx-client'
 import { MOD_KEY } from '@/features/mail/shortcuts'
+import { mockMissingRandomUUID, uuidV4Pattern } from '@/test/crypto'
 import { Composer } from './composer'
 import { invokeAppMenuCommand } from '@/features/app-menu/commands'
 import { AUTOSAVE_DELAY_MS, SAVING_INDICATOR_DELAY_MS } from './use-draft-editor'
@@ -19,10 +20,24 @@ const bodyHandle = vi.hoisted(() => ({
 }))
 vi.mock('./mail-body-editor', async () => {
   const { useImperativeHandle } = await import('react')
+  const { clipboardMayContainFiles } = await import('./mail-body-editor-schema')
   return {
-    default: function MockBodyEditor({ value, onChange, readOnly, editorRef }: { value: string; onChange: (html: string) => void; readOnly?: boolean; editorRef?: React.Ref<unknown> }) {
+    default: function MockBodyEditor({ value, onChange, readOnly, editorRef, onPasteClipboard }: { value: string; onChange: (html: string) => void; readOnly?: boolean; editorRef?: React.Ref<unknown>; onPasteClipboard?: (files: File[]) => void }) {
       useImperativeHandle(editorRef, () => ({ focus: () => undefined, getSelection: () => null, setSelection: () => undefined, ...bodyHandle }), [])
-      return <textarea aria-label="正文" value={value} disabled={readOnly} onChange={(event) => onChange(event.target.value)} />
+      return (
+        <textarea
+          aria-label="正文"
+          value={value}
+          disabled={readOnly}
+          onChange={(event) => onChange(event.target.value)}
+          onPaste={(event) => {
+            if (readOnly || !onPasteClipboard) return
+            if (!clipboardMayContainFiles(event.clipboardData, true)) return
+            event.preventDefault()
+            onPasteClipboard(Array.from(event.clipboardData?.files ?? []))
+          }}
+        />
+      )
     },
   }
 })
@@ -41,7 +56,7 @@ function setup(initial: Draft = draft(), accounts: Account[] = [account], { iden
   const client = testClient(accounts)
   if (identities) client.listIdentities.mockResolvedValue(identities)
   if (compose) void client.updateSettings({ compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window', ...compose } })
-  if (signatures) client.listSignatures.mockResolvedValue({ signatures, accountDefaults: [] })
+  if (signatures) client.listSignatures.mockResolvedValue({ signatures, accountDefaults: [], replyDefault: { mode: 'followNew' }, accountReplyDefaults: [] })
   let current = initial
   client.getDraft.mockImplementation(async () => structuredClone(current))
   client.updateDraft.mockImplementation(async (request) => {
@@ -232,6 +247,7 @@ describe('sending', () => {
   })
 
   it('saves first, then queues the saved revision with a fresh mutation id and closes', async () => {
+    mockMissingRandomUUID()
     const { client, onSent } = setup()
     client.queueSend.mockResolvedValue({} as never)
     await fillAndPrepare(client)
@@ -239,10 +255,11 @@ describe('sending', () => {
     await new Promise((resolve) => setTimeout(resolve, 450))
     await userEvent.click(screen.getByRole('button', { name: '确认发送' }))
     await waitFor(() => expect(onSent).toHaveBeenCalled())
-    expect(client.queueSend).toHaveBeenCalledWith({ draftId: DRAFT_ID, expectedRevision: saved, clientMutationId: expect.stringMatching(/^[0-9a-f-]{36}$/) })
+    expect(client.queueSend).toHaveBeenCalledWith({ draftId: DRAFT_ID, expectedRevision: saved, clientMutationId: expect.stringMatching(uuidV4Pattern) })
   })
 
   it('reloads and reverts on a revision conflict instead of sending', async () => {
+    mockMissingRandomUUID()
     const { client, onSent } = setup()
     client.queueSend.mockRejectedValue(new MailxClientError({ code: 'conflict', message: 'x', field: null }))
     await fillAndPrepare(client)
@@ -515,6 +532,111 @@ describe('attachments', () => {
     })
   })
 
+  describe('pasting files from the OS clipboard', () => {
+    const pngFile = { id: 'a2', fileName: 'photo.png', mediaType: 'image/png', size: 2048, origin: 'user' as const, inline: false, contentId: null, fromTemplate: false }
+    const dispatchPaste = (target: Element, { files = [] as File[], types = [] as string[], html = '', text = '' } = {}) => {
+      const event = createEvent.paste(target)
+      Object.defineProperty(event, 'clipboardData', {
+        value: {
+          files,
+          types,
+          getData: (mime: string) => (mime === 'text/html' ? html : mime === 'text/plain' ? text : ''),
+        },
+      })
+      fireEvent(target, event)
+      return event
+    }
+
+    afterEach(() => { bodyHandle.insertInlineImages.mockClear() })
+
+    it('attaches copied OS files (including .png images) as regular attachments, shows foldersSkipped toast, and skips inline image insertion', async () => {
+      const { client } = setup()
+      const text = await body()
+      client.addClipboardAttachments.mockResolvedValue({
+        draft: draft({ revision: 2, attachments: [file, pngFile] }),
+        folders: 1,
+      })
+      const png = new File([new Uint8Array([1, 2, 3])], 'photo.png', { type: 'image/png' })
+      const event = dispatchPaste(text, { files: [png], types: ['Files'] })
+      expect(event.defaultPrevented).toBe(true)
+      await waitFor(() => expect(client.addClipboardAttachments).toHaveBeenCalledWith(DRAFT_ID, 1))
+      expect(await screen.findByText('报表.pdf')).toBeInTheDocument()
+      expect(screen.getByText('photo.png')).toBeInTheDocument()
+      expect(await screen.findByText('文件夹不能作为附件，已跳过 1 个')).toBeInTheDocument()
+      expect(client.addInlineImageBytes).not.toHaveBeenCalled()
+      expect(client.addAttachmentBytes).not.toHaveBeenCalled()
+      expect(bodyHandle.insertInlineImages).not.toHaveBeenCalled()
+    })
+
+    it('shows foldersSkipped toast without falling back when OS clipboard holds only folders', async () => {
+      const { client } = setup()
+      const text = await body()
+      client.addClipboardAttachments.mockResolvedValue({ draft: null, folders: 2 })
+      dispatchPaste(text, { types: ['Files'] })
+      await waitFor(() => expect(client.addClipboardAttachments).toHaveBeenCalledWith(DRAFT_ID, 1))
+      expect(await screen.findByText('文件夹不能作为附件，已跳过 2 个')).toBeInTheDocument()
+      expect(client.addAttachmentBytes).not.toHaveBeenCalled()
+      expect(client.addInlineImageBytes).not.toHaveBeenCalled()
+    })
+
+    it('falls back to inline image insertion for in-memory screenshot bitmaps when OS file clipboard is empty', async () => {
+      const { client } = setup()
+      const text = await body()
+      client.addClipboardAttachments.mockResolvedValue(null)
+      const inserted = [{ attachmentId: 'i1', contentId: 'shot@example.com', fileName: 'shot.png' }]
+      client.addInlineImageBytes.mockResolvedValue({ draft: draft({ revision: 2 }), inserted })
+      const shot = new File([new Uint8Array([1, 2, 3])], 'shot.png', { type: 'image/png' })
+      dispatchPaste(text, { files: [shot], types: ['Files'] })
+      await waitFor(() => expect(client.addClipboardAttachments).toHaveBeenCalledWith(DRAFT_ID, 1))
+      await waitFor(() => expect(client.addInlineImageBytes).toHaveBeenCalledWith(DRAFT_ID, 1, 'shot.png', expect.any(Uint8Array)))
+      expect(bodyHandle.insertInlineImages).toHaveBeenCalledWith(inserted)
+      expect(client.addAttachmentBytes).not.toHaveBeenCalled()
+    })
+
+    it('falls back to addAttachmentBytes for non-image virtual files and adds them before inline images', async () => {
+      const { client } = setup()
+      const text = await body()
+      client.addClipboardAttachments.mockResolvedValue(null)
+      const order: string[] = []
+      client.addAttachmentBytes.mockImplementation(async (_id, expectedRevision, fileName) => {
+        order.push(`attach:${fileName}:${expectedRevision}`)
+        return draft({ revision: expectedRevision + 1, attachments: [file] })
+      })
+      const inserted = [{ attachmentId: 'i1', contentId: 'shot@example.com', fileName: 'shot.png' }]
+      client.addInlineImageBytes.mockImplementation(async (_id, expectedRevision, fileName) => {
+        order.push(`inline:${fileName}:${expectedRevision}`)
+        return { draft: draft({ revision: expectedRevision + 1, attachments: [file] }), inserted }
+      })
+      const pdf = new File([new Uint8Array([37, 80, 68, 70])], 'report.pdf', { type: 'application/pdf' })
+      const shot = new File([new Uint8Array([1, 2, 3])], 'shot.png', { type: 'image/png' })
+      dispatchPaste(text, { files: [shot, pdf], types: ['Files'] })
+      await waitFor(() => expect(client.addInlineImageBytes).toHaveBeenCalled())
+      expect(order).toEqual(['attach:report.pdf:1', 'inline:shot.png:2'])
+      expect(await screen.findByText('报表.pdf')).toBeInTheDocument()
+      expect(bodyHandle.insertInlineImages).toHaveBeenCalledWith(inserted)
+    })
+
+    it('attaches clipboard files pasted on the composer shell outside inputs, while leaving subject input paste alone', async () => {
+      const { client } = setup()
+      await body()
+      client.addClipboardAttachments.mockResolvedValue({
+        draft: draft({ revision: 2, attachments: [file] }),
+        folders: 0,
+      })
+
+      const subject = screen.getByRole('textbox', { name: '主题' })
+      const inputEvent = dispatchPaste(subject, { types: ['Files'], text: '报表.pdf' })
+      expect(inputEvent.defaultPrevented).toBe(false)
+      expect(client.addClipboardAttachments).not.toHaveBeenCalled()
+
+      const region = document.querySelector('[data-slot="composer"]') as HTMLElement
+      const shellEvent = dispatchPaste(region, { types: ['Files'] })
+      expect(shellEvent.defaultPrevented).toBe(true)
+      await waitFor(() => expect(client.addClipboardAttachments).toHaveBeenCalledWith(DRAFT_ID, 1))
+      expect(await screen.findByText('报表.pdf')).toBeInTheDocument()
+    })
+  })
+
   it('shows a typed core error and resyncs the list after a failed add', async () => {
     const { client } = setup()
     await body()
@@ -607,7 +729,7 @@ describe('sender picker', () => {
 
   const alias = (address: string, extra: Partial<SenderIdentity> = {}): SenderIdentity => ({
     id: `id-${address}`, accountId: account.id, address, senderName: null, replyTo: null,
-    signature: { mode: 'followAccount' }, smtp: null, sentFolder: null, template: [], bcc: [], isWildcard: false, hidden: false, isPrimary: false, isDefault: false, ...extra,
+    signature: { mode: 'followAccount' }, replySignature: { mode: 'auto' }, smtp: null, sentFolder: null, template: [], bcc: [], isWildcard: false, hidden: false, isPrimary: false, isDefault: false, ...extra,
   })
   const primary: SenderIdentity = { ...alias(account.emailAddress), id: null, isPrimary: true, isDefault: true }
 
@@ -816,6 +938,39 @@ describe('sender picker', () => {
     await userEvent.click(await screen.findByRole('combobox', { name: '发件人' }))
     await userEvent.click(await screen.findByRole('option', { name: /help@team.test/ }))
     await waitFor(() => expect(client.applyDraftSignature).toHaveBeenCalledWith({ draftId: DRAFT_ID, expectedRevision: 2, signatureId: 'team-signature' }))
+  })
+
+  it('uses the sender reply signature when switching sender on a reply draft', async () => {
+    const { client } = setup(draft({
+      kind: 'reply',
+      to: [li],
+      subject: 'Re: Inquiry',
+      bodyHtml: '<p></p><div data-mailx-signature="full-sig"><p>Full</p></div><blockquote>Hi</blockquote>',
+    }), [account], {
+      identities: [
+        primary,
+        alias('help@team.test', {
+          signature: { mode: 'specific', signatureId: 'full-sig' },
+          replySignature: { mode: 'specific', signatureId: 'short-sig' },
+        }),
+      ],
+      signatures: [
+        { id: 'full-sig', name: 'Full', bodyHtml: '<p>Full</p>', bodyText: 'Full', editorMode: 'visual', images: [], isDefault: true, createdAt: '', updatedAt: '' },
+        { id: 'short-sig', name: 'Short', bodyHtml: '<p>Short</p>', bodyText: 'Short', editorMode: 'visual', images: [], isDefault: false, createdAt: '', updatedAt: '' },
+      ],
+    })
+    client.applyDraftSignature.mockResolvedValue(draft({
+      kind: 'reply',
+      to: [li],
+      subject: 'Re: Inquiry',
+      senderAddress: 'help@team.test',
+      bodyHtml: '<p></p><div data-mailx-signature="short-sig"><p>Short</p></div><blockquote>Hi</blockquote>',
+      revision: 3,
+    }))
+    await body()
+    await userEvent.click(await screen.findByRole('combobox', { name: '发件人' }))
+    await userEvent.click(await screen.findByRole('option', { name: /help@team.test/ }))
+    await waitFor(() => expect(client.applyDraftSignature).toHaveBeenCalledWith({ draftId: DRAFT_ID, expectedRevision: 2, signatureId: 'short-sig' }))
   })
 
   it('shows the primary auto-Bcc count and full tooltip only in the expanded header', async () => {
@@ -1154,5 +1309,54 @@ describe('recipient suggestions in the composer', () => {
     expect(within(to).getByRole('button', { name: 'Lily' })).toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: '收件人' })).toHaveFocus()
     expect(rowsCollapsed()).toBe(false)
+  })
+})
+
+describe('reply subject change detach pill', () => {
+  it('shows the keep/detach pill when editing a reply subject, toggles detachThread, and auto-reattaches on revert', async () => {
+    const { client } = setup(draft({
+      kind: 'reply',
+      sourceEmailId: 'orig-1',
+      sourceSubject: '测试222',
+      threadDetached: false,
+      to: [zhang],
+      subject: 'Re: 测试222',
+    }))
+    await body()
+    const subjectInput = screen.getByRole('textbox', { name: '主题' })
+    expect(screen.queryByRole('button', { name: '保持原对话' })).not.toBeInTheDocument()
+
+    // Editing the base subject reveals the inline pill.
+    await userEvent.clear(subjectInput)
+    await userEvent.type(subjectInput, 'Re: 测试222的方法')
+    const pill = await screen.findByRole('button', { name: '保持原对话' })
+    expect(pill).toHaveAttribute('aria-pressed', 'false')
+
+    // Toggling switches to "作为新对话" and sends `detachThread: true`.
+    client.updateDraft.mockImplementation(async (req) => draft({
+      kind: 'reply',
+      sourceEmailId: 'orig-1',
+      sourceSubject: '测试222',
+      threadDetached: req.detachThread ?? false,
+      to: req.to,
+      subject: req.subject,
+      bodyHtml: req.bodyHtml,
+      revision: req.expectedRevision + 1,
+    }))
+    await userEvent.click(pill)
+    await waitFor(() => expect(screen.getByRole('button', { name: '作为新对话' })).toHaveAttribute('aria-pressed', 'true'))
+    await waitFor(() => expect(client.updateDraft).toHaveBeenLastCalledWith(expect.objectContaining({
+      subject: 'Re: 测试222的方法',
+      detachThread: true,
+    })))
+
+    // Reverting the subject back to match sourceSubject hides the pill and auto-reattaches.
+    await userEvent.clear(subjectInput)
+    await userEvent.type(subjectInput, 'Re: 测试222')
+    expect(screen.queryByRole('button', { name: '作为新对话' })).not.toBeInTheDocument()
+    await waitFor(() => expect(client.updateDraft).toHaveBeenLastCalledWith(expect.objectContaining({
+      subject: 'Re: 测试222',
+      detachThread: false,
+    })), { timeout: 3000 })
   })
 })

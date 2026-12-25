@@ -80,12 +80,16 @@ pub(crate) struct RemoteFolder {
     pub status: Option<FolderStatus>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct FolderStatus {
     pub messages: u32,
     pub unseen: u32,
     pub uid_next: Option<u32>,
     pub uid_validity: Option<u32>,
+    /// RFC 7162 `HIGHESTMODSEQ` when the server supports `CONDSTORE`.
+    /// Any remote flag change (`\Seen`, `\Flagged`, etc.) advances this value
+    /// even when `MESSAGES` and `UNSEEN` stay unchanged.
+    pub highest_modseq: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -239,6 +243,9 @@ pub(crate) struct Session {
     /// been observed to silently ignore comma-separated UID sets / emit invalid
     /// negative EXPUNGE sequence numbers.
     compound_uid_sets_broken: bool,
+    /// True if a server that advertised `CONDSTORE` rejected `HIGHESTMODSEQ`
+    /// in `STATUS`, so subsequent calls on this connection skip requesting it.
+    condstore_status_unsupported: bool,
     /// Mailbox and `UIDVALIDITY` currently opened via `SELECT` in read-write
     /// mode, so recovery after an invalid `* -<n> EXPUNGE` can refresh server
     /// sequence state without crossing a mailbox generation boundary.
@@ -329,6 +336,8 @@ pub(crate) struct MailboxInfo {
     pub uid_next: Option<u32>,
     /// Missing EXISTS must not be mistaken for an empty mailbox.
     pub exists: Option<u32>,
+    /// RFC 7162 `HIGHESTMODSEQ` reported on `EXAMINE`, if present.
+    pub highest_modseq: Option<u64>,
 }
 
 /// Selection and `UID SEARCH UNSEEN` results already read when `STATUS` fell
@@ -821,6 +830,7 @@ async fn authenticate(
         capabilities: Vec::new(),
         compatibility,
         compound_uid_sets_broken: !compatibility.supports_compound_uid_sets(),
+        condstore_status_unsupported: false,
         selected_mailbox: None,
         diagnostics: None,
         last_rejected_command: None,
@@ -1372,6 +1382,7 @@ impl Session {
             uid_validity: mailbox.uid_validity,
             uid_next: None,
             exists: mailbox.exists,
+            highest_modseq: None,
         };
         self.search(
             "UID SEARCH ALL",
@@ -1384,10 +1395,35 @@ impl Session {
 
     /// Call before EXAMINE: STATUS is not intended for the selected mailbox.
     pub(crate) async fn status(&mut self, name: &str) -> Result<FolderStatus, ImapError> {
-        let command = format!(
-            "STATUS {} (MESSAGES UNSEEN UIDNEXT UIDVALIDITY)",
-            quoted_mailbox(name)?
-        );
+        let ask_modseq = self.supports("CONDSTORE") && !self.condstore_status_unsupported;
+        if ask_modseq {
+            match self.status_with_modseq(name, true).await {
+                Ok(status) => return Ok(status),
+                // Some servers advertise CONDSTORE in CAPABILITY yet reject
+                // HIGHESTMODSEQ inside STATUS; fall back cleanly on the same
+                // healthy connection and remember not to ask again. Missing
+                // STATUS data (`Mailbox`) or transport errors must not poison
+                // CONDSTORE for other folders in the session.
+                Err(ImapError::Rejected) => {
+                    self.condstore_status_unsupported = true;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        self.status_with_modseq(name, false).await
+    }
+
+    async fn status_with_modseq(
+        &mut self,
+        name: &str,
+        include_modseq: bool,
+    ) -> Result<FolderStatus, ImapError> {
+        let attrs = if include_modseq {
+            "MESSAGES UNSEEN UIDNEXT UIDVALIDITY HIGHESTMODSEQ"
+        } else {
+            "MESSAGES UNSEEN UIDNEXT UIDVALIDITY"
+        };
+        let command = format!("STATUS {} ({attrs})", quoted_mailbox(name)?);
         let statuses = self
             .checked_command(&command, |response, raw| {
                 let Response::MailboxData(MailboxDatum::Status { mailbox, status }) = response
@@ -1401,12 +1437,7 @@ impl Session {
                 {
                     return Ok(None);
                 }
-                let mut result = FolderStatus {
-                    messages: 0,
-                    unseen: 0,
-                    uid_next: None,
-                    uid_validity: None,
-                };
+                let mut result = FolderStatus::default();
                 let mut has_messages = false;
                 let mut has_unseen = false;
                 for attribute in status {
@@ -1421,6 +1452,9 @@ impl Session {
                         }
                         StatusAttribute::UidNext(value) => result.uid_next = Some(*value),
                         StatusAttribute::UidValidity(value) => result.uid_validity = Some(*value),
+                        StatusAttribute::HighestModSeq(value) => {
+                            result.highest_modseq = Some(*value);
+                        }
                         _ => {}
                     }
                 }
@@ -1496,6 +1530,7 @@ impl Session {
                 unseen,
                 uid_next: mailbox.uid_next,
                 uid_validity: Some(mailbox.uid_validity),
+                highest_modseq: mailbox.highest_modseq,
             },
             ExaminedMailbox {
                 mailbox,
@@ -1515,6 +1550,7 @@ impl Session {
             uid_validity: 0,
             uid_next: None,
             exists: None,
+            highest_modseq: None,
         };
         self.checked_command::<()>(&command, |response, _| {
             match response {
@@ -1525,6 +1561,7 @@ impl Session {
                 } => match outcome.code {
                     Some(ResponseCode::UidValidity(value)) => result.uid_validity = value,
                     Some(ResponseCode::UidNext(value)) => result.uid_next = Some(value),
+                    Some(ResponseCode::HighestModSeq(value)) => result.highest_modseq = Some(value),
                     _ => {}
                 },
                 _ => {}
@@ -1803,6 +1840,7 @@ impl Session {
                     uid_validity,
                     uid_next: None,
                     exists: None,
+                    highest_modseq: None,
                 };
                 found.extend(
                     self.search(&query, Some(&mut mailbox), Some(run), ImapSearchKind::Uids)
@@ -1818,6 +1856,7 @@ impl Session {
             uid_validity,
             uid_next: None,
             exists: None,
+            highest_modseq: None,
         };
         self.search(
             &query,
@@ -2584,6 +2623,7 @@ mod tests {
         uid_validity: 9,
         uid_next: None,
         exists: None,
+        highest_modseq: None,
     };
 
     #[test]
@@ -3262,7 +3302,8 @@ mod tests {
             MailboxInfo {
                 uid_validity: 9,
                 uid_next: Some(43),
-                exists: Some(3)
+                exists: Some(3),
+                highest_modseq: None,
             }
         );
         assert_eq!(
@@ -3712,6 +3753,7 @@ mod tests {
                 unseen: 2,
                 uid_next: Some(43),
                 uid_validity: Some(9),
+                highest_modseq: None,
             }
         );
         let examined = examined.unwrap();
@@ -3725,6 +3767,7 @@ mod tests {
                 unseen: 0,
                 uid_next: None,
                 uid_validity: Some(10),
+                highest_modseq: None,
             }
         );
         let examined = examined.unwrap();
@@ -5312,6 +5355,102 @@ mod tests {
         let err = session.uid_expunge(&[10, 12]).await.unwrap_err();
         assert!(!err.session_usable(), "{err:?}");
         drop(session);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn status_requests_highestmodseq_when_condstore_is_advertised_and_falls_back_on_no() {
+        // 1. Server advertises CONDSTORE and returns HIGHESTMODSEQ in STATUS.
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let script = vec![
+            ("LOGIN".into(), "{tag} OK\r\n".into()),
+            (
+                "CAPABILITY".into(),
+                "* CAPABILITY IMAP4rev1 CONDSTORE UIDPLUS\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "STATUS \"INBOX\" (MESSAGES UNSEEN UIDNEXT UIDVALIDITY HIGHESTMODSEQ)".into(),
+                "* STATUS \"INBOX\" (MESSAGES 10 UNSEEN 2 UIDNEXT 55 UIDVALIDITY 9 HIGHESTMODSEQ 4201)\r\n{tag} OK\r\n".into(),
+            ),
+            ("LOGOUT".into(), "{tag} OK\r\n".into()),
+        ];
+        let server = tokio::spawn(serve_writable(server, script));
+        let mut session = test_session(Box::new(client), &login()).await.unwrap();
+        let status = session.status("INBOX").await.unwrap();
+        assert_eq!(
+            status,
+            FolderStatus {
+                messages: 10,
+                unseen: 2,
+                uid_next: Some(55),
+                uid_validity: Some(9),
+                highest_modseq: Some(4201),
+            }
+        );
+        session.logout().await.unwrap();
+        server.await.unwrap();
+
+        // 2. Server advertises CONDSTORE but rejects HIGHESTMODSEQ in STATUS with NO:
+        // session falls back to 4-attribute STATUS and remembers not to ask again in this session.
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let script = vec![
+            ("LOGIN".into(), "{tag} OK\r\n".into()),
+            (
+                "CAPABILITY".into(),
+                "* CAPABILITY IMAP4rev1 CONDSTORE\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "STATUS \"INBOX\" (MESSAGES UNSEEN UIDNEXT UIDVALIDITY HIGHESTMODSEQ)".into(),
+                "{tag} NO STATUS HIGHESTMODSEQ not supported\r\n".into(),
+            ),
+            (
+                "STATUS \"INBOX\" (MESSAGES UNSEEN UIDNEXT UIDVALIDITY)".into(),
+                "* STATUS \"INBOX\" (MESSAGES 10 UNSEEN 2 UIDNEXT 55 UIDVALIDITY 9)\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "STATUS \"Archive\" (MESSAGES UNSEEN UIDNEXT UIDVALIDITY)".into(),
+                "* STATUS \"Archive\" (MESSAGES 1 UNSEEN 0 UIDNEXT 2 UIDVALIDITY 10)\r\n{tag} OK\r\n".into(),
+            ),
+            ("LOGOUT".into(), "{tag} OK\r\n".into()),
+        ];
+        let server = tokio::spawn(serve_writable(server, script));
+        let mut session = test_session(Box::new(client), &login()).await.unwrap();
+        let inbox = session.status("INBOX").await.unwrap();
+        assert_eq!(inbox.highest_modseq, None);
+        assert_eq!(inbox.messages, 10);
+        let archive = session.status("Archive").await.unwrap();
+        assert_eq!(archive.messages, 1);
+        session.logout().await.unwrap();
+        server.await.unwrap();
+
+        // 3. A tagged OK without matching STATUS data (`ImapError::Mailbox`) must
+        // NOT disable CONDSTORE for subsequent folders in the same session.
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let script = vec![
+            ("LOGIN".into(), "{tag} OK\r\n".into()),
+            (
+                "CAPABILITY".into(),
+                "* CAPABILITY IMAP4rev1 CONDSTORE\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "STATUS \"Lossy\" (MESSAGES UNSEEN UIDNEXT UIDVALIDITY HIGHESTMODSEQ)".into(),
+                "{tag} OK STATUS completed\r\n".into(),
+            ),
+            (
+                "STATUS \"INBOX\" (MESSAGES UNSEEN UIDNEXT UIDVALIDITY HIGHESTMODSEQ)".into(),
+                "* STATUS \"INBOX\" (MESSAGES 4 UNSEEN 1 UIDNEXT 10 UIDVALIDITY 9 HIGHESTMODSEQ 77)\r\n{tag} OK\r\n".into(),
+            ),
+            ("LOGOUT".into(), "{tag} OK\r\n".into()),
+        ];
+        let server = tokio::spawn(serve_writable(server, script));
+        let mut session = test_session(Box::new(client), &login()).await.unwrap();
+        assert!(matches!(
+            session.status("Lossy").await,
+            Err(ImapError::Mailbox(_))
+        ));
+        let inbox = session.status("INBOX").await.unwrap();
+        assert_eq!(inbox.highest_modseq, Some(77));
+        session.logout().await.unwrap();
         server.await.unwrap();
     }
 }

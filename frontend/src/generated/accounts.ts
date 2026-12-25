@@ -172,7 +172,11 @@ useProviderIcon: boolean,
 /**
  * Optional per-account override of the global history sync window.
  */
-syncWindow: SyncWindow | null, };
+syncWindow: SyncWindow | null,
+/**
+ * Optional per-account override of the global mail sync interval.
+ */
+syncInterval: SyncInterval | null, };
 
 export type ConnectionInput = { emailAddress: string, providerId: string | null, authentication: AuthenticationInput, route: RouteInput, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: GraphBackend, } | { backend: LocalBackend, } | { backend: Pop3Backend, pop3: Pop3Connection,
 /**
@@ -197,7 +201,11 @@ useProviderIcon: boolean,
 /**
  * Optional per-account override of the global history sync window.
  */
-syncWindow: SyncWindow | null, emailAddress: string, providerId: string | null, authentication: AuthenticationInput, route: RouteInput, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: GraphBackend, } | { backend: LocalBackend, } | { backend: Pop3Backend, pop3: Pop3Connection,
+syncWindow: SyncWindow | null,
+/**
+ * Optional per-account override of the global mail sync interval.
+ */
+syncInterval: SyncInterval | null, emailAddress: string, providerId: string | null, authentication: AuthenticationInput, route: RouteInput, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: GraphBackend, } | { backend: LocalBackend, } | { backend: Pop3Backend, pop3: Pop3Connection,
 /**
  * POP3 accounts may send through an optional SMTP server. Without one
  * the account is receive-only and the outbox never starts.
@@ -275,7 +283,11 @@ useProviderIcon: boolean,
 /**
  * Optional per-account override of the global history sync window.
  */
-syncWindow: SyncWindow | null, emailAddress: string, providerId: string | null, mailboxSourceId: string, authentication: AccountAuthenticationSummary, route: RouteConfig, routeRevision: number,
+syncWindow: SyncWindow | null,
+/**
+ * Optional per-account override of the global mail sync interval.
+ */
+syncInterval: SyncInterval | null, emailAddress: string, providerId: string | null, mailboxSourceId: string, authentication: AccountAuthenticationSummary, route: RouteConfig, routeRevision: number,
 /**
  * The initial application default is direct at revision 1.
  */
@@ -504,7 +516,12 @@ matchSnippet: Array<SnippetSegment> | null,
  * the list (see [`EmailListQuery::group_senders`]); the row itself is
  * that sender's newest message in scope.
  */
-senderGroup: SenderGroup | null, };
+senderGroup: SenderGroup | null,
+/**
+ * Set when this row stands for a collapsed conversation in the list
+ * (see [`EmailListQuery::group_conversations`]).
+ */
+threadGroup?: ThreadGroup, };
 
 export type SenderGroup = {
 /**
@@ -529,6 +546,34 @@ displayName?: string,
  * User-defined custom display name for this group, if set.
  */
 customName?: string, total: number, unread: number, };
+
+export type ThreadParticipant = { name: string | null, address: string, isSelf: boolean, hasUnread: boolean, };
+
+export type ThreadGroup = { conversationId: string,
+/**
+ * Total deduplicated messages in the conversation (matching `mail_conversation`).
+ */
+total: number,
+/**
+ * Unread messages of this conversation within the current list scope.
+ */
+unread: number,
+/**
+ * Ordered distinct participants (up to 4) for rendering the participant chain.
+ */
+participants: Array<ThreadParticipant>,
+/**
+ * Total distinct participants in the conversation.
+ */
+participantCount: number,
+/**
+ * Newest external (non-own) participant, used for the row avatar in non-Sent views.
+ */
+counterpart?: MailAddress,
+/**
+ * Visible messages of this conversation within the current list query's scope (newest first).
+ */
+members: Array<SelectedEmail>, };
 
 export type ContactAggregation = {
 /**
@@ -849,7 +894,12 @@ correspondentAddresses?: Array<string>,
  * Collapse messages of aggregated senders into one row each. Ignored in
  * a text search and together with `from_address`.
  */
-groupSenders: boolean, receivedAfter: string | null, receivedBefore: string | null, limit: number | null, cursor: string | null, };
+groupSenders: boolean,
+/**
+ * Collapse messages sharing a conversation into one row each. Ignored in
+ * search, single-contact, snoozed, blocked, junk, and trash views.
+ */
+groupConversations?: boolean, receivedAfter: string | null, receivedBefore: string | null, limit: number | null, cursor: string | null, };
 
 export type Coverage = { headersComplete: boolean,
 /**
@@ -1175,7 +1225,7 @@ export type VerificationCodeStatus = { emailId: string, state: VerificationCodeS
 
 export type VerificationCodeCleanup = "disabled" | "queued" | "unavailable" | "failed";
 
-export type VerificationCodeCopyOutcome = { emailId: string, accountId: string, cleanup: VerificationCodeCleanup, deletion: EmailDeletion | null, };
+export type VerificationCodeCopyOutcome = { emailId: string, accountId: string, markedRead: boolean, cleanup: VerificationCodeCleanup, deletion: EmailDeletion | null, };
 
 export type SyncPhase = "syncing" | "idle" | "failed";
 
@@ -1240,6 +1290,8 @@ export type MailTheme = "follow" | "light";
 
 export type WeekStartsOn = "sunday" | "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday";
 
+export type ConversationMode = "readerOnly" | "listAndReader" | "off";
+
 export type ThreadOrder = "oldestFirst" | "newestFirst";
 
 export type ThreadExpand = "all" | "unreadAndLatest";
@@ -1280,13 +1332,21 @@ listDividers: boolean,
  */
 showOfflineMarker: boolean, previewLines: PreviewLines, mailboxLabel: MailboxLabel,
 /**
+ * Where conversation grouping applies across the list and reading pane.
+ */
+conversationMode?: ConversationMode,
+/**
  * Which end of a conversation shows the newest message.
  */
 threadOrder: ThreadOrder,
 /**
  * Which messages open expanded by default when entering a conversation.
  */
-threadExpand: ThreadExpand, groupByDate: boolean, weekStartsOn: WeekStartsOn,
+threadExpand: ThreadExpand,
+/**
+ * Collapse long runs of middle collapsed messages in long conversations.
+ */
+collapseLongThreads: boolean, groupByDate: boolean, weekStartsOn: WeekStartsOn,
 /**
  * Interactive motion level for the sidebar and folded icon rail.
  */
@@ -1606,7 +1666,11 @@ export type NetworkRouteTestResult = { ok: boolean, targetHost: string, targetPo
 
 export type InboxView = "focused" | "simple";
 
+export type SubjectChangeThreading = "keep" | "split";
+
 export type OfflineWindow = "off" | "days7" | "days30" | "days90" | "year1" | "all";
+
+export type SyncInterval = "seconds30" | "minute1" | "minutes3" | "minutes5" | "minutes15" | "manual";
 
 export type SwipeAction = "none" | "read" | "archive" | "snooze" | "delete" | "star" | "summary" | "aiTranslate";
 
@@ -1621,6 +1685,10 @@ offlineWindow?: OfflineWindow,
  */
 autoCopyVerificationCodes: boolean,
 /**
+ * After a dedicated verification-code copy succeeds, mark that email as read.
+ */
+markVerificationMailReadAfterCopy: boolean,
+/**
  * After a dedicated verification-code copy succeeds, move that email to
  * the account's Trash. Never authorizes a permanent deletion.
  */
@@ -1629,6 +1697,10 @@ trashVerificationMailAfterCopy: boolean,
  * Global default synchronization history depth; individual accounts may override.
  */
 syncWindow: SyncWindow,
+/**
+ * Global default mail check frequency; individual accounts may override.
+ */
+syncInterval?: SyncInterval,
 /**
  * Highlight detected dates and high-signal action phrases in the reader body.
  */
@@ -1657,6 +1729,10 @@ markReadOnArchiveOrDelete: boolean,
  * Inbox list presentation mode (`focused`, `simple`).
  */
 inboxView?: InboxView,
+/**
+ * How conversation threading handles replies whose normalized base subject changed.
+ */
+subjectChangeThreading?: SubjectChangeThreading,
 /**
  * Exclude folded non-main-list categories from Inbox folder unread counts and badge.
  */
@@ -1991,7 +2067,15 @@ references: string | null, createdAt: string, updatedAt: string,
 /**
  * Advances on every saved change; updates must present the one they saw.
  */
-revision: number, attachments: Array<DraftAttachmentSummary>, origin: DraftOrigin,
+revision: number,
+/**
+ * Original subject of the message being replied to (for subject-change detection in composer).
+ */
+sourceSubject?: string,
+/**
+ * True when the user explicitly detached a reply draft from its original conversation.
+ */
+threadDetached?: boolean, attachments: Array<DraftAttachmentSummary>, origin: DraftOrigin,
 /**
  * The template last applied to this draft, if it still exists.
  */
@@ -2077,7 +2161,11 @@ accountId: string | null,
  * address. Omitted keeps the current one, or uses the new account's
  * default address when `accountId` changes the account.
  */
-senderAddress?: string | null, to: Array<MailAddress>, cc: Array<MailAddress>, bcc: Array<MailAddress>, subject: string, bodyHtml: string, };
+senderAddress?: string | null, to: Array<MailAddress>, cc: Array<MailAddress>, bcc: Array<MailAddress>, subject: string, bodyHtml: string,
+/**
+ * Explicitly detach (`Some(true)`) or re-attach (`Some(false)`) a reply draft's threading headers.
+ */
+detachThread?: boolean, };
 
 export type AddAttachmentRequest = { draftId: string, expectedRevision: number,
 /**
@@ -2129,11 +2217,25 @@ isDefault: boolean, createdAt: string, updatedAt: string, };
 
 export type SignatureEditorMode = "visual" | "source";
 
+export type GlobalReplySignatureMode = { "mode": "followNew" } | { "mode": "none" } | { "mode": "specific", signatureId: string, };
+
 export type AccountSignatureMode = { "mode": "followDefault" } | { "mode": "none" } | { "mode": "specific", signatureId: string, };
+
+export type AccountReplySignatureMode = { "mode": "auto" } | { "mode": "followGlobal" } | { "mode": "sameAsNew" } | { "mode": "none" } | { "mode": "specific", signatureId: string, };
 
 export type AccountSignatureDefault = { accountId: string, selection: AccountSignatureMode, };
 
-export type SignaturesState = { signatures: Array<Signature>, accountDefaults: Array<AccountSignatureDefault>, };
+export type AccountReplySignatureDefault = { accountId: string, selection: AccountReplySignatureMode, };
+
+export type SignaturesState = { signatures: Array<Signature>, accountDefaults: Array<AccountSignatureDefault>,
+/**
+ * Global reply/forward default signature (`followNew` when omitted).
+ */
+replyDefault: GlobalReplySignatureMode,
+/**
+ * Per-account reply/forward signature overrides (omitted accounts use `auto`).
+ */
+accountReplyDefaults: Array<AccountReplySignatureDefault>, };
 
 export type SaveSignatureRequest = { id: string | null, name: string, bodyHtml: string,
 /**
@@ -2142,9 +2244,9 @@ export type SaveSignatureRequest = { id: string | null, name: string, bodyHtml: 
  */
 editorMode?: SignatureEditorMode, stagedImages: Array<StagedSignatureImage>, };
 
-export type SetDefaultSignatureRequest = { signatureId: string | null, };
+export type SetDefaultSignatureRequest = { signatureId: string | null, replySelection?: GlobalReplySignatureMode, };
 
-export type SetAccountSignatureRequest = { accountId: string, selection: AccountSignatureMode, };
+export type SetAccountSignatureRequest = { accountId: string, selection?: AccountSignatureMode, replySelection?: AccountReplySignatureMode, };
 
 export type ApplyDraftSignatureRequest = { draftId: string, expectedRevision: number,
 /**
@@ -2155,6 +2257,8 @@ signatureId: string | null, };
 export type DraftSignatureSelection = { "mode": "default" } | { "mode": "none" } | { "mode": "specific", signatureId: string, };
 
 export type IdentitySignature = { "mode": "followAccount" } | { "mode": "none" } | { "mode": "specific", signatureId: string, };
+
+export type IdentityReplySignature = { "mode": "auto" } | { "mode": "followAccount" } | { "mode": "sameAsNew" } | { "mode": "none" } | { "mode": "specific", signatureId: string, };
 
 export type IdentityTemplateDefault = { kind: DraftKind, selection: AccountTemplateMode, };
 
@@ -2176,6 +2280,10 @@ replyTo: string | null, bcc: Array<string>, isWildcard: boolean,
  * Always `followAccount` on the primary address.
  */
 signature: IdentitySignature,
+/**
+ * Reply/forward signature override; always `auto` on the primary address.
+ */
+replySignature: IdentityReplySignature,
 /**
  * Per-kind template overrides; empty on the primary address, which
  * follows the account.
@@ -2213,6 +2321,10 @@ export type IdentitySmtpTarget = { accountId: string, identityId: string, };
 export type IdentitySuggestion = { accountId: string, address: string, count: number, lastSentAt: string, };
 
 export type SaveIdentityRequest = { accountId: string, sentFolder?: string | null, id?: string, address: string, senderName?: string, replyTo?: string, bcc?: Array<string>, signature?: IdentitySignature,
+/**
+ * Omit to keep the stored reply/forward signature override.
+ */
+replySignature?: IdentityReplySignature,
 /**
  * Omit to keep the overrides, or use an empty list to follow the account.
  */

@@ -135,7 +135,7 @@ The same menu can show all mail from the message's sender: choose Show mail from
 
 The open message, draft or outbox item keeps a blue selection background after the pointer leaves, with separate tones for light and dark themes. Custom accent colors also tint the selection background; nearly gray, very light or very dark colors use the default blue highlight instead so it stays distinct, while your main accent color stays as set. Hovering another row keeps the open item highlighted.
 
-Read and starred states write back to the server. Archive only removes the message from the inbox on this computer; find it under More → Archive or under Archived in the account, and it is unchanged for other clients. A server folder that is itself called Archive stays under its account with the server's name. Delete first offers a short undo window, then moves the message to the server's Trash; in Trash, or when the account has no such folder, a confirmation permanently deletes it. Move to… moves messages to any server folder of the same account, again with a short undo window, and mail in Trash can be moved back to the inbox. Moving between accounts, and moving in Exchange accounts, are not supported yet.
+Read and starred states write back to the server. Archive only removes the message from the inbox on this computer; find it under More → Archive or under Archived in the account, and it is unchanged for other clients. The server's own archive folder is listed under its account as Archive, separate from the local Archived. Delete first offers a short undo window, then moves the message to the server's Trash; in Trash, or when the account has no such folder, a confirmation permanently deletes it. Move to… moves messages to any server folder of the same account, again with a short undo window, and mail in Trash can be moved back to the inbox. Moving between accounts, and moving in Exchange accounts, are not supported yet.
 
 To act on several messages at once, click a sender's avatar, click Select above the message list, or Cmd/Ctrl-click or Shift-click a message. Selected messages get a blue outline and a check mark on the avatar. Click to add or remove a message, Shift-click to select a run of messages, or use Select all to pick every message in the current list, up to 500 at a time. The buttons at the top then mark the selection read or unread, star it, archive it or delete it. Deleting and archiving can be undone; messages that could not be handled stay selected so you can see which ones. Click Done or press Esc to finish.
 
@@ -296,7 +296,7 @@ A client may send the mail it reads to the AI service it uses, so choose clients
 
 ### Copy in MailX
 
-When MailX recognizes one verification code in a message, its list-row quick actions show **Copy code** in place of star, read and archive, with Delete still available. Right-click actions, keyboard shortcuts and the star marker remain available. Copying from the row does not open the message or mark it read. Sender groups and multi-select rows do not offer a single-message copy action.
+When MailX recognizes one verification code in a message, a compact quick-copy code badge appears directly at the start of the message preview line in the list (or at the end of the subject line when previews are hidden)—highlighted softly on unread mail and muted on read mail—so you can read or copy it with one click while keeping all standard hover quick actions (star, read, archive, and delete). Copying from the badge does not open the message or (by default) mark it read. Sender groups, category groups, local sent copies, and multi-select rows do not offer a single-message copy badge.
 
 The reading pane shows a compact verification-code bar above the message, with the code and a **Copy code** button. A successful copy briefly shows **Copied**. This also works for recognized codes in older, read or archived mail, even when system notifications are off. MailX cannot tell whether the sender still accepts an old code. Unsupported formats or several possible codes do not offer a quick-copy answer.
 
@@ -308,9 +308,9 @@ MailX must remain running, including in the background. A notification's copy sh
 
 **Settings → Notifications → Show notification contents** controls senders, subjects and codes in system notifications. Turning it off also disables their code buttons; account muting and the foreground notification setting apply. It does not disable copying inside MailX. Recognition happens locally and may briefly read a candidate message from your mail provider without marking it read. A copied code uses the system clipboard and may be retained by clipboard history or system sync.
 
-### Move mail to Trash after copying
+### Mark as read or move mail to Trash after copying
 
-Under **Settings → Mail → Enhancements**, **Move email to Trash after copying a code** is off by default. Turn it on to apply the same cleanup to the list, reading pane and system notification copy buttons. Ordinary text selection and copying do not trigger this setting.
+Under **Settings → Mail → Enhancements**, **Mark email as read after copying a code** and **Move email to Trash after copying a code** are both off by default. Turn either on to apply the behavior to the list, Now page, reading pane, and system notification copy buttons. Ordinary text selection and copying (as well as automatic arrival copying) do not trigger these settings.
 
 The email moves to the account's Trash only after copying succeeds, with a short **Undo** action. In MailX this appears in the copy result notice; a background notification copy provides a system Undo notification. The undo window is five seconds and does not restart when a notice is shown. If copying fails, the email stays. If copying succeeds but cleanup fails, MailX reports the two results separately.
 

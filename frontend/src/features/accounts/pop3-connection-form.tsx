@@ -200,6 +200,8 @@ export function Pop3ConnectionForm({ client, account, provider, initialDraft: re
     }
   }
 
+  const proxySecretSupplied = draft.routeKind !== 'custom' || !draft.proxyAuth || draft.proxyPassword.replace
+  const canTestLogin = !account || (draft.pop3Password.replace && (!hasSmtp || draft.smtpPassword.replace) && proxySecretSupplied)
   const failureNotice = error && (
     <ErrorNotice message={errorText(error)} detail={t('accounts:passwordsCleared')}
       actionLabel={error.code === 'conflict' && onReload ? t('accounts:reloadSettings') : undefined}
@@ -208,7 +210,7 @@ export function Pop3ConnectionForm({ client, account, provider, initialDraft: re
 
   return (
     <SettingsPage footerNotice={failureNotice} footer={<>
-      {!account ? (
+      {canTestLogin ? (
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" disabled={saving || testing || !client.available} onClick={() => void testLogin()}>
             {t(testing ? 'accounts:testingLogin' : 'accounts:testLogin')}
@@ -278,7 +280,7 @@ export function Pop3ConnectionForm({ client, account, provider, initialDraft: re
         </>}
         <RouteFields draft={draft} change={change} error={error} oldProxyAuth={oldProxyAuth} />
       </FieldSet>
-      {!account && report && (
+      {canTestLogin && report && (
         <div role="status" aria-live="polite" className={cn(SETTINGS_CARD_CLASS, 'p-4 text-sm')}>
           <div className="flex flex-col gap-2">
             <ReportRow label={t('accounts:verificationIncoming')} result={report.imap} host={draft.pop3.host.trim()}

@@ -20,6 +20,7 @@ pub(crate) mod archives;
 pub(crate) mod assistant_chats;
 pub(crate) mod attachments;
 pub(crate) mod bodies;
+pub(crate) mod category_backfill;
 pub(crate) mod contacts;
 pub(crate) mod contacts_book;
 pub(crate) mod contacts_context;
@@ -214,6 +215,7 @@ impl Storage {
         storage.backfill_outbox_list_fields()?;
         storage.recover_bodies()?;
         storage.ensure_search_index_version()?;
+        storage.ensure_category_backfill_version()?;
         storage.reconcile_cached_sent_copies()?;
         Ok(storage)
     }
@@ -348,6 +350,7 @@ impl Storage {
         sender_name: Option<&str>,
         use_provider_icon: bool,
         sync_window: Option<&str>,
+        sync_interval: Option<&str>,
         email_address: &str,
         provider_id: Option<&str>,
         mailbox_source_id: &str,
@@ -365,9 +368,10 @@ impl Storage {
             tx.execute(
                 "UPDATE accounts
                  SET revision = ?2, display_name = ?3, color = ?4, sender_name = ?5,
-                     use_provider_icon = ?6, sync_window = ?7, email_address = ?8,
-                     provider_id = ?9, mailbox_source_id = ?10, reply_to = ?11, bcc = ?12,
-                     updated_at = ?13, mail_backend = ?14, protocol_kind = ?15
+                     use_provider_icon = ?6, sync_window = ?7, sync_interval = ?8,
+                     email_address = ?9, provider_id = ?10, mailbox_source_id = ?11,
+                     reply_to = ?12, bcc = ?13, updated_at = ?14, mail_backend = ?15,
+                     protocol_kind = ?16
                  WHERE id = ?1",
                 params![
                     id,
@@ -377,6 +381,7 @@ impl Storage {
                     sender_name,
                     use_provider_icon,
                     sync_window,
+                    sync_interval,
                     email_address,
                     provider_id,
                     mailbox_source_id,
@@ -391,9 +396,9 @@ impl Storage {
             tx.execute(
                 "INSERT INTO accounts(
                      id, revision, display_name, color, sender_name, use_provider_icon,
-                     sync_window, email_address, provider_id, mailbox_source_id,
+                     sync_window, sync_interval, email_address, provider_id, mailbox_source_id,
                      created_at, updated_at, reply_to, bcc, mail_backend, protocol_kind
-                 ) VALUES (?1, 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, ?13, ?14)",
+                 ) VALUES (?1, 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, ?14, ?15)",
                 params![
                     id,
                     display_name,
@@ -401,6 +406,7 @@ impl Storage {
                     sender_name,
                     use_provider_icon,
                     sync_window,
+                    sync_interval,
                     email_address,
                     provider_id,
                     mailbox_source_id,
@@ -525,14 +531,22 @@ impl Storage {
 
     pub fn load(&self, id: &str) -> Result<Snapshot, AppError> {
         let backend = self.account_backend(id)?.backend;
-        let basic = self.db.query_row("SELECT revision,display_name,email_address,provider_id,mailbox_source_id,created_at,updated_at,color,sender_name,use_provider_icon,sync_window FROM accounts WHERE id=?1", [id], |r| {
-            Ok((r.get::<_, u32>(0)?,r.get::<_, String>(1)?,r.get::<_, String>(2)?,r.get::<_, Option<String>>(3)?,r.get::<_, String>(4)?,r.get::<_, String>(5)?,r.get::<_, String>(6)?,r.get::<_, Option<String>>(7)?,r.get::<_, Option<String>>(8)?,r.get::<_, bool>(9)?,r.get::<_, Option<String>>(10)?))
+        let basic = self.db.query_row("SELECT revision,display_name,email_address,provider_id,mailbox_source_id,created_at,updated_at,color,sender_name,use_provider_icon,sync_window,sync_interval FROM accounts WHERE id=?1", [id], |r| {
+            Ok((r.get::<_, u32>(0)?,r.get::<_, String>(1)?,r.get::<_, String>(2)?,r.get::<_, Option<String>>(3)?,r.get::<_, String>(4)?,r.get::<_, String>(5)?,r.get::<_, String>(6)?,r.get::<_, Option<String>>(7)?,r.get::<_, Option<String>>(8)?,r.get::<_, bool>(9)?,r.get::<_, Option<String>>(10)?,r.get::<_, Option<String>>(11)?))
         }).optional()?.ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
         let sync_window = basic
             .10
             .as_deref()
             .map(|value| {
                 crate::settings::SyncWindow::from_db_str(value)
+                    .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))
+            })
+            .transpose()?;
+        let sync_interval = basic
+            .11
+            .as_deref()
+            .map(|value| {
+                crate::settings::SyncInterval::from_db_str(value)
                     .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))
             })
             .transpose()?;
@@ -747,6 +761,7 @@ impl Storage {
                 sender_name: basic.8,
                 use_provider_icon: basic.9,
                 sync_window,
+                sync_interval,
                 email_address: basic.2,
                 provider_id: basic.3,
                 mailbox_source_id: basic.4,
@@ -879,8 +894,11 @@ impl Storage {
         let sync_window = profile
             .sync_window
             .map(crate::settings::SyncWindow::as_db_str);
+        let sync_interval = profile
+            .sync_interval
+            .map(crate::settings::SyncInterval::as_db_str);
         let changed = self.db.execute(
-            "UPDATE accounts SET display_name=?2,color=?3,sender_name=?5,use_provider_icon=?6,sync_window=?7,updated_at=?4 WHERE id=?1",
+            "UPDATE accounts SET display_name=?2,color=?3,sender_name=?5,use_provider_icon=?6,sync_window=?7,sync_interval=?8,updated_at=?4 WHERE id=?1",
             params![
                 id,
                 profile.display_name,
@@ -888,7 +906,8 @@ impl Storage {
                 updated_at,
                 profile.sender_name,
                 profile.use_provider_icon,
-                sync_window
+                sync_window,
+                sync_interval
             ],
         )?;
         if changed == 0 {
@@ -987,8 +1006,11 @@ impl Storage {
                 let sync_window = account
                     .sync_window
                     .map(crate::settings::SyncWindow::as_db_str);
+                let sync_interval = account
+                    .sync_interval
+                    .map(crate::settings::SyncInterval::as_db_str);
                 let backend = account.connection.backend();
-                tx.execute("INSERT INTO accounts(id,revision,display_name,color,sender_name,use_provider_icon,sync_window,email_address,provider_id,mailbox_source_id,created_at,updated_at,mail_backend,protocol_kind) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",params![account.id,account.revision,account.display_name,account.color,account.sender_name,account.use_provider_icon,sync_window,account.email_address,account.provider_id,account.mailbox_source_id,account.created_at,account.updated_at,backend.legacy_db_str(),backend.as_db_str()])?;
+                tx.execute("INSERT INTO accounts(id,revision,display_name,color,sender_name,use_provider_icon,sync_window,sync_interval,email_address,provider_id,mailbox_source_id,created_at,updated_at,mail_backend,protocol_kind) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",params![account.id,account.revision,account.display_name,account.color,account.sender_name,account.use_provider_icon,sync_window,sync_interval,account.email_address,account.provider_id,account.mailbox_source_id,account.created_at,account.updated_at,backend.legacy_db_str(),backend.as_db_str()])?;
             } else {
                 let previous_source = &existing.as_ref().unwrap().1;
                 if source_changed {

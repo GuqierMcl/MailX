@@ -189,7 +189,10 @@ pub(crate) fn finish_copy(
         if background {
             changed(app, vec![outcome.email_id.clone()]);
         }
+    } else if outcome.marked_read {
+        crate::badge::refresh(app);
     }
+    crate::tray::acknowledge_mail(app, &outcome.email_id);
     if background {
         let _ = app.emit_to(
             EventTarget::webview_window(MAIN_WINDOW),

@@ -370,6 +370,60 @@ describe('no translation service', () => {
     expect(openSettings).toHaveBeenCalledOnce()
     await waitFor(() => expect(screen.queryByText('还没有设置翻译服务')).not.toBeInTheDocument())
   })
+
+  it('points to the settings instead of retrying when a keyed service has no saved key', async () => {
+    const client = await setup({ provider: 'deepl', keyed: false })
+    const { openSettings } = await mount(client)
+    await userEvent.click(within(await bar()).getByRole('button', { name: '翻译成简体中文' }))
+    const notice = await screen.findByRole('status', { name: '邮件翻译' })
+    await waitFor(() => expect(notice).toHaveTextContent('翻译已关闭，或所选服务还没有保存密钥，请到翻译设置里检查。'))
+    expect(notice).not.toHaveTextContent('与桌面应用的通信中断')
+    expect(client.translateEmail).not.toHaveBeenCalled()
+    expect(within(notice).queryByRole('button', { name: '重试' })).not.toBeInTheDocument()
+    await userEvent.click(within(notice).getByRole('button', { name: '去设置' }))
+    expect(openSettings).toHaveBeenCalledOnce()
+  })
+
+  it('points to the settings instead of retrying when retranslating after translation is turned off', async () => {
+    const client = await setup({ provider: null, status: { translation: translatedInfo() } })
+    const { openSettings } = await mount(client)
+    await screen.findByRole('button', { name: '显示译文' })
+    await userEvent.click(screen.getByRole('button', { name: '翻译选项' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '重新翻译' }))
+    await waitFor(() => expect(screen.getByRole('status', { name: '邮件翻译' })).toHaveTextContent('翻译已关闭，或所选服务还没有保存密钥，请到翻译设置里检查。'))
+    const notice = screen.getByRole('status', { name: '邮件翻译' })
+    expect(client.clearTranslation).toHaveBeenCalledWith('mail-1')
+    expect(client.translateEmail).not.toHaveBeenCalled()
+    expect(notice).not.toHaveTextContent('与桌面应用的通信中断')
+    expect(within(notice).queryByRole('button', { name: '重试' })).not.toBeInTheDocument()
+    await userEvent.click(within(notice).getByRole('button', { name: '去设置' }))
+    expect(openSettings).toHaveBeenCalledOnce()
+  })
+
+  it('points to the settings instead of retrying when retrying after translation settings are cleared', async () => {
+    let notifySettingsChanged: ((change: { revision: number }) => void) | undefined
+    const client = await setup({ provider: 'deepl', keyed: true })
+    client.onSettingsChanged.mockImplementation(async (listener) => {
+      notifySettingsChanged = listener
+      return () => { notifySettingsChanged = undefined }
+    })
+    client.translateEmail.mockRejectedValueOnce(failure('translationNetwork'))
+    const { openSettings } = await mount(client)
+    await userEvent.click(within(await bar()).getByRole('button', { name: '翻译成简体中文' }))
+    await screen.findByText(/无法连接翻译服务/)
+    expect(client.translateEmail).toHaveBeenCalledTimes(1)
+    const updated = await client.updateSettings({ translation: { ...DEFAULT_TRANSLATION, provider: null, consentedProvider: null } })
+    act(() => { notifySettingsChanged?.({ revision: updated.revision }) })
+    await waitFor(() => expect(client.translationStatus).toHaveBeenCalledTimes(2))
+    await userEvent.click(within(screen.getByRole('status', { name: '邮件翻译' })).getByRole('button', { name: '重试' }))
+    await waitFor(() => expect(screen.getByRole('status', { name: '邮件翻译' })).toHaveTextContent('翻译已关闭，或所选服务还没有保存密钥，请到翻译设置里检查。'))
+    const notice = screen.getByRole('status', { name: '邮件翻译' })
+    expect(client.translateEmail).toHaveBeenCalledTimes(1)
+    expect(notice).not.toHaveTextContent('与桌面应用的通信中断')
+    expect(within(notice).queryByRole('button', { name: '重试' })).not.toBeInTheDocument()
+    await userEvent.click(within(notice).getByRole('button', { name: '去设置' }))
+    expect(openSettings).toHaveBeenCalledOnce()
+  })
 })
 
 async function setupAi(options: { consentedAi?: AiConsent | null; baseUrl?: string } = {}) {

@@ -296,8 +296,20 @@ impl OutboundPolicy {
 
     async fn connect_tcp(&self, host: &str, port: u16) -> std::io::Result<TcpStream> {
         let addresses = self.resolve(host, port).await?;
-        TcpStream::connect(addresses.as_slice()).await
+        let stream = TcpStream::connect(addresses.as_slice()).await?;
+        configure_keepalive(&stream);
+        Ok(stream)
     }
+}
+
+/// Enables OS-level TCP keepalive probes (best-effort) so long-lived IMAP IDLE
+/// and EWS streaming connections refresh NAT/proxy state and detect silent
+/// disconnects quickly rather than hanging until application deadlines expire.
+pub(super) fn configure_keepalive(stream: &TcpStream) {
+    let keepalive = socket2::TcpKeepalive::new()
+        .with_time(Duration::from_secs(60))
+        .with_interval(Duration::from_secs(15));
+    let _ = socket2::SockRef::from(stream).set_tcp_keepalive(&keepalive);
 }
 
 /// Connect to a checked address snapshot while the caller retains the original

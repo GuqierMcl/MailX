@@ -122,18 +122,21 @@ describe('ReaderToolbar responsive overflow', () => {
     expect(await screen.findByRole('menuitem', { name: '再次编辑' })).toBeInTheDocument()
     await user.keyboard('{Escape}')
 
-    // Shrink available action width to 210px: Tier 4 (归档, 延后, 删除, 回复) stays inline,
-    // lower tiers fold into `···`, while Close and Single/Thread tabs stay pinned.
+    // Shrink available action width to 210px: Tier 4 (回复 | 归档, 删除) stays inline,
+    // lower tiers (including 延后, 星标, 全部展开) fold into `···`, while Close and Single/Thread tabs stay pinned.
     fireToolbarWidth(210)
     expect(screen.getByRole('button', { name: '关闭邮件' })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: '会话' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '回复' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '归档' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '延后' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '删除' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '延后' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '加星标' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '全部展开' })).not.toBeInTheDocument()
 
     const more = screen.getByRole('button', { name: '更多操作' })
     await user.click(more)
+    expect(await screen.findByRole('menuitem', { name: '延后' })).toBeInTheDocument()
     const starItem = await screen.findByRole('menuitem', { name: '加星标' })
     await user.click(starItem)
     expect(onFlag).toHaveBeenCalledWith(expect.objectContaining({ id: 'msg-1' }), 'starred', true)
@@ -347,9 +350,9 @@ describe('ReaderToolbar responsive overflow', () => {
     expect(text('回复')).toBe('')
     expect(text('归档')).toBe('')
 
-    // 456px of icons + reply labels plus the 40px `···` trigger: reply / reply all /
-    // forward carry names, everything else stays icon-only.
-    fireToolbarWidth(496)
+    // 480px of icons + reply labels + dividers plus the 40px `···` trigger: reply /
+    // reply all / forward carry names, everything else stays icon-only.
+    fireToolbarWidth(520)
     expect(text('回复')).toBe('回复')
     expect(text('全部回复')).toBe('全部回复')
     expect(text('转发')).toBe('转发')
@@ -366,7 +369,7 @@ describe('ReaderToolbar responsive overflow', () => {
     expect(text('加星标')).toBe('')
 
     // Back to a narrow row: labels go away before any tier folds.
-    fireToolbarWidth(400)
+    fireToolbarWidth(420)
     expect(text('回复')).toBe('')
     expect(text('归档')).toBe('')
   })
@@ -388,10 +391,10 @@ describe('ReaderToolbar responsive overflow', () => {
       </TooltipProvider>,
     )
 
-    fireToolbarWidth(496)
+    fireToolbarWidth(520)
     expect(screen.getByRole('button', { name: '回复' }).textContent).toBe('回复')
 
-    // English names are longer (494px of content against a 456px budget), so
+    // English names are longer (518px of content against a 480px budget), so
     // the already-mounted toolbar has to fold the names back to icons.
     await act(async () => {
       await i18n.changeLanguage('en')
@@ -399,7 +402,7 @@ describe('ReaderToolbar responsive overflow', () => {
     expect(screen.getByRole('button', { name: 'Reply' }).textContent).toBe('')
     expect(screen.getByRole('button', { name: 'Forward' }).textContent).toBe('')
 
-    fireToolbarWidth(534)
+    fireToolbarWidth(558)
     expect(screen.getByRole('button', { name: 'Reply' }).textContent).toBe('Reply')
     expect(screen.getByRole('button', { name: 'Reply all' }).textContent).toBe('Reply all')
 
@@ -425,17 +428,193 @@ describe('ReaderToolbar responsive overflow', () => {
         />
       </TooltipProvider>,
     )
-    // Total inline tiers = t4 (156) + t3 (72) + t2 (84) + t1 (36) = 348px.
+    // Total inline tiers = t4 (124) + t3 (72) + t2 (124) + t1 (52) = 372px.
     // Because received mail always renders the 40px `···` trigger for "Edit as New",
-    // width 360px has budget 320px < 348px and must fold Tier 1 instead of clipping.
-    fireToolbarWidth(360)
+    // width 384px has budget 344px < 372px and must fold Tier 1 instead of clipping.
+    fireToolbarWidth(384)
     expect(screen.queryByRole('button', { name: '全部展开' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '更多操作' })).toBeInTheDocument()
 
-    // Once width reaches 388px (budget 348px >= 348px), Tier 1 fits inline alongside `···`.
-    fireToolbarWidth(388)
+    // Once width reaches 412px (budget 372px >= 372px), Tier 1 fits inline alongside `···`.
+    fireToolbarWidth(412)
     expect(screen.getByRole('button', { name: '全部展开' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '更多操作' })).toBeInTheDocument()
+  })
+
+  it('orders the four action zones from left to right and renders short dividers strictly between visible zones', () => {
+    const aiSummary = {
+      available: true,
+      phase: 'idle',
+      preferredStyle: 'brief',
+      preferredLanguage: { mode: 'interface' },
+      shown: false,
+      generate: vi.fn(),
+      toggleCollapsed: vi.fn(),
+    } as unknown as EmailSummaryState
+    const translation = {
+      available: true,
+      configured: true,
+      phase: 'idle',
+      translationVisible: false,
+      status: null,
+      target: 'zh-CN',
+      detectedLanguage: null,
+      alwaysTranslating: false,
+      neverSuggesting: false,
+      comparisonLayout: 'inline',
+      comparisonStyle: 'quote',
+      toggle: vi.fn(),
+      translate: vi.fn(),
+      retranslate: vi.fn(),
+      openSettings: vi.fn(),
+      toggleLanguageList: vi.fn(),
+      setComparisonLayout: vi.fn(),
+      setComparisonStyle: vi.fn(),
+    } as unknown as EmailTranslation
+
+    const { rerender } = render(
+      <TooltipProvider>
+        <ReaderToolbar
+          summary={sampleSummary()}
+          onClose={vi.fn()}
+          onFlag={vi.fn()}
+          onRespond={vi.fn()}
+          onArchive={vi.fn()}
+          onSnooze={vi.fn()}
+          onDelete={vi.fn()}
+          moving={{
+            onMove: vi.fn(),
+            canMove: () => true,
+            onSaveToLocal: vi.fn(),
+            canSaveToLocal: () => true,
+            onExportLocal: vi.fn(),
+            canExportLocal: () => true,
+          }}
+          tags={[]}
+          onToggleTag={vi.fn()}
+          onCreateAndApplyTag={vi.fn()}
+          aiSummary={aiSummary}
+          translation={translation}
+          lightPreview={{ active: false, onToggle: vi.fn() }}
+          threadControls={{
+            canExpandAll: true,
+            allExpanded: false,
+            onToggleExpandAll: vi.fn(),
+            threadOrder: 'newestFirst',
+            onThreadOrderChange: vi.fn(),
+          }}
+          report={vi.fn()}
+        />
+      </TooltipProvider>,
+    )
+
+    const toolbar = screen.getByRole('toolbar', { name: '邮件操作' })
+    const dividers = () => toolbar.querySelectorAll('[data-slot="toolbar-divider"]')
+    const inlineActionLabels = () => Array.from(toolbar.querySelectorAll('button'))
+      .map((button) => button.getAttribute('aria-label'))
+      .filter((label): label is string => Boolean(label) && label !== '关闭邮件')
+
+    expect(inlineActionLabels()).toEqual([
+      '回复',
+      '全部回复',
+      '转发',
+      '归档',
+      '移动到…',
+      '删除',
+      '标为已读',
+      '加星标',
+      '标签',
+      '延后',
+      'AI 摘要',
+      '翻译',
+      '翻译选项',
+      '以浅色查看此邮件',
+      '全部展开',
+      expect.stringMatching(/^排序：/),
+      '更多操作',
+    ])
+    expect(dividers()).toHaveLength(3)
+
+    // Fold Zone 4 (Tier 1) -> 3 zones visible, 2 dividers.
+    fireToolbarWidth(500)
+    expect(dividers()).toHaveLength(2)
+
+    // Fold Zone 3 (Tier 2) -> 2 zones visible, 1 divider.
+    fireToolbarWidth(320)
+    expect(dividers()).toHaveLength(1)
+
+    // Fold Tier 3 -> still 2 zones visible (Reply | Archive, Delete), 1 divider.
+    fireToolbarWidth(200)
+    expect(dividers()).toHaveLength(1)
+
+    // Fold everything (Tier 5) -> 0 dividers.
+    fireToolbarWidth(100)
+    expect(dividers()).toHaveLength(0)
+
+    // Single-zone toolbar (local-only copy without RemoveLocal and without tags) -> 0 dividers.
+    rerender(
+      <TooltipProvider>
+        <ReaderToolbar
+          summary={sampleSummary({ localOnly: true })}
+          onClose={vi.fn()}
+          onFlag={vi.fn()}
+          onRespond={vi.fn()}
+          report={vi.fn()}
+        />
+      </TooltipProvider>,
+    )
+    fireToolbarWidth(800)
+    expect(dividers()).toHaveLength(0)
+  })
+
+  it('keeps Save to local folder and Save as .eml permanently in the more menu without duplicating when narrow', async () => {
+    const user = userEvent.setup()
+    const onSaveToLocal = vi.fn()
+    const onExportLocal = vi.fn()
+
+    render(
+      <TooltipProvider>
+        <ReaderToolbar
+          summary={sampleSummary()}
+          onClose={vi.fn()}
+          onFlag={vi.fn()}
+          onRespond={vi.fn()}
+          editAsNewProminent
+          onArchive={vi.fn()}
+          onSnooze={vi.fn()}
+          onDelete={vi.fn()}
+          moving={{
+            onMove: vi.fn(),
+            canMove: () => true,
+            onSaveToLocal,
+            canSaveToLocal: () => true,
+            onExportLocal,
+            canExportLocal: () => true,
+          }}
+          report={vi.fn()}
+        />
+      </TooltipProvider>,
+    )
+
+    // Wide width: never rendered inline, yet `···` remains visible even on editAsNewProminent mail without refetchBody.
+    fireToolbarWidth(1200)
+    expect(screen.queryByRole('button', { name: '保存到本地文件夹…' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '保存为 .eml…' })).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    await user.click(await screen.findByRole('menuitem', { name: '保存到本地文件夹…' }))
+    expect(onSaveToLocal).toHaveBeenCalledWith(expect.objectContaining({ id: 'msg-1' }))
+
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    await user.click(await screen.findByRole('menuitem', { name: '保存为 .eml…' }))
+    expect(onExportLocal).toHaveBeenCalledWith(expect.objectContaining({ id: 'msg-1' }))
+
+    // Narrow width (Tiers 1-3 folded): local file actions and Snooze each appear once without duplication.
+    fireToolbarWidth(210)
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    expect(await screen.findAllByRole('menuitem', { name: '保存到本地文件夹…' })).toHaveLength(1)
+    expect(screen.getAllByRole('menuitem', { name: '保存为 .eml…' })).toHaveLength(1)
+    expect(screen.getAllByRole('menuitem', { name: '延后' })).toHaveLength(1)
   })
 })
 

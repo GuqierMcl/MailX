@@ -603,7 +603,7 @@ IMAP 写入有单独的持久化状态。暂时失败会退避重试，每次重
 
 ### 16.3 附件进入草稿
 
-- 桌面来源是宿主文件选择对话框与写信窗口拖放，宿主读取字节交给核心，本机路径不进桌面 DTO。MCP 附件工具另接受本机绝对路径并有界读取普通文件，路径不进入结果或错误；规则见[发送与附件工具](mail-send-tools.md)。内嵌图片另有粘贴这一来源，见 16.11.4。
+- 桌面来源是宿主文件选择对话框、写信窗口拖放与剪贴板粘贴文件（见 16.9），宿主读取字节交给核心，本机路径不进桌面 DTO。MCP 附件工具另接受本机绝对路径并有界读取普通文件，路径不进入结果或错误；规则见[发送与附件工具](mail-send-tools.md)。内嵌图片另有剪贴板位图粘贴这一来源，见 16.11.4。
 - 核心收到字节后立即写入现有的内容寻址 blob（SHA-256、临时文件、同步、原子重命名），再写 `draft_attachments` 行；同一内容重复添加只多一行引用，不重复写文件。
 - `draft_attachments`：草稿 ID、附件 ID、展示文件名、媒体类型、原始字节数、blob 哈希、是否内嵌（第一批恒为否）、内嵌时的 Content-ID（第二批，见 16.11.2）、来源（`user` / `forwarded` / `mcp` / `ai`）、创建时间。草稿删除时级联删除。
 - 文件名保留原名用于展示和 MIME，只去掉控制字符和路径分隔符；不信任客户端提供的媒体类型，按内容嗅探并参考扩展名，识别不了用 `application/octet-stream`。不按类型拦截，服务器拒绝时按第 16.4 节反馈。
@@ -698,10 +698,11 @@ IMAP 写入有单独的持久化状态。暂时失败会退避重试，每次重
 
 ### 16.9 宿主与权限
 
-- 写信窗口的 capability 增加 `attachments_add`、`attachments_add_dropped`、`attachments_remove`、`attachments_policy` 四条命令（已实现）；前三条只作用于本窗口的草稿，`attachments_policy` 只读返回账号的 `AttachmentPolicy`。主窗口为内嵌写信也获得这四条命令，可指定任意草稿（`window_access` 的 `BOTH`，另有测试）。不单设“列出附件”命令：附件列表随 `Draft.attachments` 返回。
+- 写信窗口的 capability 包含 `attachments_add`、`attachments_add_dropped`、`attachments_add_clipboard`、`attachments_add_bytes`、`attachments_remove`、`attachments_policy` 六条命令（已实现）；前五条只作用于本窗口的草稿，`attachments_policy` 只读返回账号的 `AttachmentPolicy`。主窗口为内嵌写信也获得这六条命令，可指定任意草稿（`window_access` 的 `BOTH`，另有测试）。不单设“列出附件”命令：附件列表随 `Draft.attachments` 返回。
 - 拖放保持 Tauri 默认的拖放处理开启（它只截获操作系统层面的文件拖入，不影响编辑器内的文本拖动；代价是网页自己的 HTML5 放置目标收不到文件，所以高亮由宿主转发的事件驱动）。宿主在 `watch_close` 里匹配 main 与写信窗口的 `WindowEvent::DragDrop`：进入时按窗口记下路径并生成 `dropId`，略过文件夹等非普通文件，按扩展名判断是否全是图片；进入、移动、松手、离开都以 `composer://files-dropped` 通知页面（坐标换算成 CSS 像素，不含路径）。松手时以松手事件给出的路径为准，标记为可认领；新的拖动替换未认领的上一次，窗口销毁时清除。
 - 页面只认写信区域内的拖放：main 里按内嵌写信的区域判断，写信窗口整个窗口都算；不能添加时（草稿只读、正在添加、只有文件夹）不高亮。拖动中区域整体显示“松开以添加附件”；全是图片且落在正文上时改为在落点画插入光标并提示“松开以插入到正文”。松手后用 `attachments_add_dropped { draftId, expectedRevision, dropId, placement }` 认领：宿主先读完全部文件（合计超过上限直接拒绝）。`placement = inline` 时用 `MailxCore::inline_image_supported` 挑出正文能显示的图片，其余文件（含正文拒收的图片）先逐个作为附件加入，图片最后一次批量存为内嵌图片并插在落点（保存期间文档变短时位置截到文档末尾）。图片必须最后加：每次添加都会清掉已保存正文没有引用的内嵌图片，先加的图片还没写进正文。添加中途失败时停在第一个，已加入的保留。失败显示在写信底栏；“已跳过 N 个文件夹”“N 张图片已作为附件添加”这类不影响结果的说明用 Toast。查找落点出错时按附件处理。
 - 文件选择对话框由宿主打开，`attachments_add { draftId, expectedRevision }` 不带路径；宿主在阻塞线程读取所选文件（读之前先按总上限拒绝过大的文件），对每个文件各调用一次 `add_attachment`，`expectedRevision` 依次取上一次返回的 revision，返回最后一个 `Draft`，取消对话框返回 `null`；中途失败时已加入的文件保留，页面重新取草稿。前端只拿到 `DraftAttachmentSummary`（附件 ID、文件名、媒体类型、字节数、来源）。
+- 剪贴板粘贴本机文件：在文件管理器（Windows 资源管理器、macOS Finder、Linux 文件管理器）复制任意本机文件后，在写信正文区或写信区域空白处（非 `<input>` / `<textarea>` / 其他可编辑区域）按 `Ctrl+V` / `Cmd+V`，桌面端优先调用 `attachments_add_clipboard { draftId, expectedRevision }`，由宿主在阻塞线程经 `arboard` 直接读取系统剪贴板文件列表（路径不跨 IPC）：跳过文件夹等非普通文件并计数，其余所有普通文件——包括作为系统文件复制的 `.png`/`.jpg` 图片文件——一律作为普通附件（`Placement::Attachment`）添加并返回 `{ draft, folders }`；剪贴板中没有系统文件列表时返回 `null`。回退分支仅在系统剪贴板无文件列表时运行（如截图位图、浏览器“复制图片”、虚拟文件字节或自托管 Web 端）：非图片文件走 `attachments_add_bytes`（Web 端复用 `POST /api/v1/drafts/:id/attachments` multipart）添加为普通附件，位图图片走 `inline_images_add_bytes` 插入正文，且先添加普通附件再插内嵌图片以免未引用清理误删刚插入的图片。富文本 HTML、电子表格表格与纯文本粘贴不受拦截。
 - 应用 API 的 `Draft` 增加附件列表、`FailureReason` 的 `messageTooLarge` 补充服务器上限，实现时同步[应用 API](../contracts/app-api.md)。
 
 ### 16.10 网盘链接（仅规划）
@@ -742,7 +743,7 @@ IMAP 写入有单独的持久化状态。暂时失败会退避重试，每次重
 #### 16.11.4 插入
 
 - **工具栏**：编辑器工具栏加一个图片 `IconButton`（带 Tooltip）。宿主打开只列图片类型的原生选择框，读字节交给核心，路径不出宿主；成功后返回新插入图片的附件 ID、Content-ID 和文件名，前端把图片节点插在光标处。
-- **粘贴**：剪贴板里的图片文件（截图、从网页复制的图片）走 `inline_images_add_bytes`，请求体是原始字节，草稿 ID、修订号和文件名放在请求头里。一次粘贴多张时逐张调用。粘贴的 HTML 里的 `<img>`（远程地址或 `data:`）照旧去掉。
+- **粘贴**：在文件管理器中复制的本机文件（含 `.png`/`.jpg` 图片文件）在桌面端由 `attachments_add_clipboard` 一律作为普通附件添加（见 16.9）；不含系统文件路径的内存位图图片（如截图、浏览器“复制图片”）走 `inline_images_add_bytes`，请求体是原始字节，草稿 ID、修订号和文件名放在请求头里。一次粘贴多张时逐张调用。粘贴的 HTML 里的 `<img>`（远程地址或 `data:`）照旧去掉。
 - **格式**：先按文件头嗅探，接受 PNG（含 APNG）、JPEG、GIF、WebP、AVIF、BMP、ICO，`Content-Type` 以嗅探结果为准，不看扩展名；再用 `mail::render::images::validate_upload` 校验容器结构与尺寸边界（单边不超过 32,768 像素、总像素不超过 3,600 万，并自动裁剪 JPEG/PNG/GIF/WebP 尾部多余字节）。声明类型必须与字节一致。被拒的图片（如 SVG、TIFF、损坏文件或超尺寸）报 `unsupportedImage`，界面提示改用普通附件添加。SVG 可以带脚本，不作为外发内嵌图片放行。
 - 插入走 `begin_change` 的修订号 CAS 与 `DraftLocked` 规则，与普通附件相同；前端沿用 `mutateAttachments` 的串行与修订号推进方式。
 - 内嵌图片计入 16.4 的合计字节数与数量上限（只算会发出去的，见 16.11.8）。
@@ -893,8 +894,8 @@ IMAP 写入有单独的持久化状态。暂时失败会退避重试，每次重
 
 - 新命令 `contacts_suggest { query: string, limit?: number }`，返回 `ContactSuggestion[]`：`{ name: string | null, nameMatch?: [number, number], address: string, ... }`，按相关度排序。`limit` 默认 8、上限 20；`query` 去掉首尾空白后为空时返回空列表，超过 320 字符为 `validation`。参数拒绝未知字段。主窗口与写信窗口可用；不进入 MCP 工具。
 - 候选来源全部是本机已有数据：本人发出的邮件的收件人（含抄送 / 密送；服务器已发送文件夹与本机已发送副本）以及收到邮件的发件人（排除垃圾邮件和已删除）。排除本人所有账号的地址，排除常见无需回复地址（本地部分含 `noreply`、`no-reply`、`donotreply`、`do-not-reply`、`mailer-daemon`、`postmaster`，不区分大小写）。
-- 匹配：不区分大小写；地址开头、地址 `@` 之后的域名开头，或名称中任一词的开头（以空白、`.`、`-`、`_` 分词）；名称含中日韩文字时支持子串匹配，以及离线汉字拼音首字母与全拼 / 前缀拼音匹配（含常见多音字与 `ü` 的 `v`/`u` 输入变体，如 `lvbu` / `lubu`）。名称命中时 `nameMatch` 返回对应 UTF-16 `[start, end)` 高亮区间。
-- 排序：给本人写过信的地址在前；同组内按次数（发出算 3、收到算 1）降序，再按最近往来时间降序，最后按地址。名称取最近一次出现的非空显示名。
+- 匹配：不区分大小写；邮箱地址任意子串，或名称中任一词的开头（以空白、`.`、`-`、`_` 分词）；名称含中日韩文字时支持子串匹配，以及离线汉字拼音首字母与全拼 / 前缀拼音匹配（含常见多音字与 `ü` 的 `v`/`u` 输入变体，如 `lvbu` / `lubu`）。名称命中时 `nameMatch` 返回对应 UTF-16 `[start, end)` 高亮区间。
+- 排序：先按匹配位置分档（第 0 档：名称或已保存联系人的公司命中、整串地址前缀、`@` 后的域名前缀、`@domain` 前缀，或本地部分按 `.` / `-` / `_` / `+` 切分的片段前缀；第 1 档：本地部分内部子串；第 2 档：域名内部或跨 `@` 子串）；已保存联系人在同档内按星标、主邮箱、写过信、次数分数、显示名与地址排序；历史往来地址在同档内给本人写过信的在前，再按次数（发出算 3、收到算 1）降序、最近往来时间降序、地址升序。名称取最近一次出现的非空显示名。
 - 性能：在 10 万封邮件的本地库里单次查询应在 50ms 内（以自动测试或基准记录为准，不预设实测结论）；必要时为发件地址和已发收件人加索引，不新建需要同步维护的联系人表。
 
 **界面**
@@ -905,7 +906,7 @@ IMAP 写入有单独的持久化状态。暂时失败会退避重试，每次重
 - 读屏：输入框为 `combobox`，列表为 `listbox`，用 `aria-activedescendant` 指向高亮项。
 - 实现细则：
   - 只显示最近一次请求的结果，较早发出、较晚返回的结果直接丢弃；向核心多要被排除的地址个数，过滤后再取前 8 项。排除比较不区分大小写，由写信区把三行的全部地址传给每一行。
-  - 列表挂到页面顶层（不被岛的溢出裁掉），固定在当前行文字区下方、与标签左对齐，不遮挡输入框；外观与发件账号下拉一致（同样的浮层底色、圆角、阴影）。有名称时两行（名称 / 淡色地址），否则一行地址；匹配部分加粗（名称词首、地址开头或 `@` 后的域名开头，中日韩文字为子串）。
+  - 列表挂到页面顶层（不被岛的溢出裁掉），固定在当前行文字区下方、与标签左对齐，不遮挡输入框；外观与发件账号下拉一致（同样的浮层底色、圆角、阴影）。有名称时两行（名称 / 淡色地址），否则一行地址；匹配部分加粗（名称词首或中日韩子串 / 拼音命中区间；地址优先高亮开头、`@` 或分隔符后的边界匹配，无边界匹配时回退首个子串）。
   - 按下候选项时阻止默认行为，焦点留在输入框，点击才选中；输入框失去焦点时关闭列表。焦点始终在信头行内，不触发 17.2 的信头收起或展开。
   - 输入法组合期间（`isComposing` 或 `keyCode` 229）不查询，也不处理 `Enter` / `Tab` / 方向键；组合结束后按当前文字查询。
   - `Esc` 只在列表打开时被列表消费（阻止继续传播，不会让发送按钮退回“发送”）；列表未打开时照常传递。`Cmd/Ctrl+Enter` 不选候选，按原行为把已输入文字转成标签并交给发送快捷键。
@@ -962,7 +963,7 @@ IMAP 写入有单独的持久化状态。暂时失败会退避重试，每次重
 
 **P1**
 
-- 签名：**已实现**。采用全局签名库（`signatures` / `signature_images`，本地 `cid:` 内嵌图片）+ 按账号单默认签名绑定（`account_signatures`，新建与回复 / 转发统一应用，不自动插入 `-- ` 分隔行）。签名有两种编辑方式：可视化（用写信区的白名单）与 HTML 源码（用单独的签名 profile：表格、`font` / `center`、受控内联样式、`cid:` 内嵌图片）；存储的 `editor_mode` 决定保存时用哪套 profile；设置弹窗「邮件 → 发信」页下方统一管理签名与各账号默认绑定（列表 + 专注弹窗 + 编辑器模式切换与确认）。草稿内以受控签名块 `<div data-mailx-signature="UUID" data-mailx-signature-mode="source|visual">` 承载（回复 / 转发固定位于引用之前；可视化签名可编辑，平时零边框，悬停或聚焦时左侧淡竖线轻提示；源码签名只读 atom 节点，整块可删除或替换，不能拆开编辑；发出时剥离全部 `data-mailx-*` 并给源码块包装 `white-space:normal`；空白草稿判断与忘带附件提醒排除签名块）。写信区底栏提供「附件」与「签名」图标加文字按钮，支持临时切换、移除或跳转管理，切换发件账号时在未手动改动签名的前提下自动联动新账号默认签名；MCP 与内置 AI 工具提供只读 `signatures_list` 及创建草稿时的 `includeSignature` / `signatureId` 覆盖。
+- 签名：**已实现**。采用全局签名库（`signatures` / `signature_images`，本地 `cid:` 内嵌图片）+ 新邮件与回复 / 转发独立默认签名绑定（全局 `signatures.is_default` / `signature_reply_default`、账号 `account_signatures` / `account_reply_signatures`、别名 `identity_signatures` / `identity_reply_signatures`，不自动插入 `-- ` 分隔行）。签名有两种编辑方式：可视化（用写信区的白名单）与 HTML 源码（用单独的签名 profile：表格、`font` / `center`、受控内联样式、`cid:` 内嵌图片）；存储的 `editor_mode` 决定保存时用哪套 profile；设置弹窗「邮件 → 发信」页下方统一管理签名、全局默认及各账号新邮件 / 回复转发默认绑定（列表 + 专注弹窗 + 编辑器模式切换与确认）。草稿内以受控签名块 `<div data-mailx-signature="UUID" data-mailx-signature-mode="source|visual">` 承载（回复 / 转发固定位于引用之前；可视化签名可编辑，平时零边框，悬停或聚焦时左侧淡竖线轻提示；源码签名只读 atom 节点，整块可删除或替换，不能拆开编辑；发出时剥离全部 `data-mailx-*` 并给源码块包装 `white-space:normal`；空白草稿判断与忘带附件提醒排除签名块）。写信区底栏提供「附件」与「签名」图标加文字按钮，支持临时切换、移除或跳转管理，切换发件账号或别名时在未手动改动签名的前提下按当前草稿类型自动联动对应默认签名；MCP 与内置 AI 工具提供只读 `signatures_list` 及创建草稿时的 `includeSignature` / `signatureId` 覆盖。
   - **源码模式清洗规则**：标签额外放行 `table thead tbody tfoot tr td th caption colgroup col hr small font center big sub sup pre`；`table` / `td` / `th` 额外放行 `border cellpadding cellspacing width height align valign bgcolor colspan rowspan nowrap`，`font` 放行 `color size face`，`img` 只认 `cid:`；`div p h1 h2 h3 span table td th tr` 可用 `style` 属性；属性用 cssparser 单独清洗，只保留被动样式（颜色、字体、间距、边框、表格布局、文字对齐与换行），禁止 `position top right bottom left z-index float visibility opacity content cursor filter transform url() image-set() expression behavior -moz-binding display:none var()`；数值上限防止巨型尺寸，并拒绝布局属性上的负值（`margin` / `padding` / `vertical-align` 等不能取负数，只有字距 / 词距可为负）。禁止所有 `class`、`id`、`name`、`on*` 和 `data-mailx-*`（签名块内不提供变量）。
   - **草稿保存**：解析后按顶层节点分区：源码签名块（判定：块的 `data-mailx-signature-mode="source"` 或该 UUID 在存储的源码签名 id 集合中）只对其 inner HTML 应用源码 profile、重建包装 div 并保留 mode 标记；其他顶层节点走现有严格 profile；最后拼接。嵌套签名块失去标记与 profile，视为普通内容。签名块删除后 UUID 不在库里时，属性兜底使旧草稿仍保留表格。引用路径继续用严格 profile，不因源码块放宽。
   - **发信序列化**：源码签名块保留白名单标签、属性和 `style`，剥离全部 `data-mailx-*`，包一层 `<div style="white-space:normal">` 恢复正常空白折叠（邮件外层 `white-space:pre-wrap` 会破坏表格缩进）；`img` 只保留能被已知 `cid:` 解析的，悬空则删除；不注入应用默认样式（`margin:0`、标题字号、空段落 `<br>`、图片 `max-width`）。纯文本：`td` / `th` 之间空格，`tr` 之间换行。

@@ -337,23 +337,162 @@ pub(crate) fn new_mail(app: &AppHandle, mail: &mailx_core::NewMail) {
         let app = app.clone();
         let mail = mail.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            let Some((settings, _)) = app
+            let Some(snapshot) = app
                 .try_state::<DesktopState>()
-                .and_then(|state| state.notification_settings())
+                .and_then(|state| state.notification_snapshot())
             else {
                 return;
             };
-            if settings.tray_flash
-                && mail.for_delivery(&settings).is_some()
+            let settings = snapshot.settings.notifications;
+            let revision = snapshot.revision;
+            if flash_tracker::would_flash(&mail, &settings)
                 && !crate::notifications::window_in_front(&app)
             {
                 let handle = app.clone();
-                let _ = app.run_on_main_thread(move || windows_icon::start(&handle));
+                let _ = app.run_on_main_thread(move || {
+                    if crate::notifications::window_in_front(&handle) {
+                        return;
+                    }
+                    let Some(state) = handle.try_state::<TrayState>() else {
+                        return;
+                    };
+                    let should_flash = state
+                        .windows
+                        .tracker
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .record_arrival_at(&mail, &settings, revision);
+                    if should_flash {
+                        windows_icon::start(&handle);
+                    }
+                });
             }
         });
     }
     #[cfg(not(target_os = "windows"))]
     let _ = (app, mail);
+}
+
+/// Marks a newly arrived message as handled from a notification quick action
+/// (read, archive, delete, star, or copy verification code). Stops tray
+/// flashing immediately once no unseen arrivals remain.
+pub(crate) fn acknowledge_mail(app: &AppHandle, email_id: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        let handle = app.clone();
+        let email_id = email_id.to_owned();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(state) = handle.try_state::<TrayState>() {
+                let empty = state
+                    .windows
+                    .tracker
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .acknowledge_email(&email_id);
+                if empty {
+                    windows_icon::stop(&handle, &state.windows);
+                }
+            }
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (app, email_id);
+}
+
+/// Reconciles tracked unseen arrivals against local mailbox state (e.g. after
+/// multi-device sync, local flag changes, moves, or deletions) and stops tray
+/// flashing once none of the tracked arrivals remain unread in Inbox.
+pub(crate) fn reconcile_flashing(app: &AppHandle) {
+    #[cfg(target_os = "windows")]
+    {
+        let Some(state) = app.try_state::<TrayState>() else {
+            return;
+        };
+        let ids = state
+            .windows
+            .tracker
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .tracked_email_ids();
+        if ids.is_empty() {
+            return;
+        }
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let Ok(core) = app.state::<DesktopState>().core() else {
+                return;
+            };
+            let Ok(still_unread) = core.unread_inbox_email_ids(&ids) else {
+                return;
+            };
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(state) = handle.try_state::<TrayState>() {
+                    let empty = state
+                        .windows
+                        .tracker
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .reconcile_queried(&ids, &still_unread);
+                    if empty {
+                        windows_icon::stop(&handle, &state.windows);
+                    }
+                }
+            });
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = app;
+}
+
+/// Drops tracked unseen arrivals belonging to a removed account and stops tray
+/// flashing if none remain.
+pub(crate) fn retire_account(app: &AppHandle, account_id: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        let handle = app.clone();
+        let account_id = account_id.to_owned();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(state) = handle.try_state::<TrayState>() {
+                let empty = state
+                    .windows
+                    .tracker
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .retire_account(&account_id);
+                if empty {
+                    windows_icon::stop(&handle, &state.windows);
+                }
+            }
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (app, account_id);
+}
+
+/// Drops tracked unseen arrivals from a newly blocked sender and stops tray
+/// flashing if none remain.
+pub(crate) fn revoke_sender(app: &AppHandle, address: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        let handle = app.clone();
+        let address = address.to_owned();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(state) = handle.try_state::<TrayState>() {
+                let empty = state
+                    .windows
+                    .tracker
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .revoke_sender(&address);
+                if empty {
+                    windows_icon::stop(&handle, &state.windows);
+                }
+            }
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (app, address);
 }
 
 /// The main window came to the front: whatever the flash announced is in view.
@@ -371,11 +510,237 @@ pub(crate) fn stop_flashing(app: &AppHandle) {
     let _ = app;
 }
 
-/// Turning the flash (or notifications) off also stops a flash in progress.
+/// Turning the flash (or notifications) off, muting an account or sender, or
+/// tightening notification scope stops a flash whose arrivals no longer qualify.
 pub(crate) fn settings_changed(app: &AppHandle, snapshot: &mailx_core::SettingsSnapshot) {
-    let notifications = &snapshot.settings.notifications;
-    if !notifications.enabled || !notifications.tray_flash {
-        stop_flashing(app);
+    #[cfg(target_os = "windows")]
+    {
+        let notifications = snapshot.settings.notifications.clone();
+        let revision = snapshot.revision;
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(state) = handle.try_state::<TrayState>() {
+                let should_stop = state
+                    .windows
+                    .tracker
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .apply_settings_at(&notifications, revision);
+                if should_stop {
+                    windows_icon::stop(&handle, &state.windows);
+                }
+            }
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let notifications = &snapshot.settings.notifications;
+        if !notifications.enabled || !notifications.tray_flash {
+            stop_flashing(app);
+        }
+    }
+}
+
+/// Tracks newly arrived messages that triggered Windows tray flashing so the
+/// flash can stop as soon as all of them are acknowledged, read/moved/deleted
+/// elsewhere, or suppressed by updated notification preferences — even while
+/// older unread messages remain.
+#[cfg(any(target_os = "windows", test))]
+mod flash_tracker {
+    use std::collections::{HashMap, HashSet};
+
+    use mailx_core::{NewMail, NotificationScope, NotificationSettings};
+
+    const MAX_TRACKED_EMAILS: usize = 512;
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct UnseenMail {
+        account_id: String,
+        sender_address: String,
+        is_priority: bool,
+        in_main_list: bool,
+    }
+
+    #[derive(Default, Debug)]
+    pub(super) struct FlashTracker {
+        entries: HashMap<String, UnseenMail>,
+        untracked_accounts: HashSet<String>,
+        retired_accounts: HashSet<String>,
+        settings_revision: u64,
+    }
+
+    fn message_allowed(
+        message: &mailx_core::NewMailMessage,
+        settings: &NotificationSettings,
+    ) -> bool {
+        let scope_ok = match settings.effective_scope() {
+            NotificationScope::All => true,
+            NotificationScope::MainList => message.in_main_list,
+            NotificationScope::PriorityOnly => message.is_priority,
+        };
+        !settings.is_sender_muted(&message.from.address) && scope_ok
+    }
+
+    /// Checks whether `mail` contains at least one deliverable arrival under
+    /// `settings`, without discarding message details when `show_preview` is off.
+    pub(super) fn would_flash(mail: &NewMail, settings: &NotificationSettings) -> bool {
+        if !settings.enabled
+            || !settings.tray_flash
+            || mail.count == 0
+            || settings.muted_accounts.contains(&mail.account_id)
+        {
+            return false;
+        }
+        if mail.messages.is_empty() {
+            return settings.effective_scope() == NotificationScope::All;
+        }
+        mail.messages
+            .iter()
+            .any(|message| message_allowed(message, settings))
+    }
+
+    impl FlashTracker {
+        pub(super) fn is_empty(&self) -> bool {
+            self.entries.is_empty() && self.untracked_accounts.is_empty()
+        }
+
+        pub(super) fn clear(&mut self) {
+            self.entries.clear();
+            self.untracked_accounts.clear();
+        }
+
+        pub(super) fn record_arrival_at(
+            &mut self,
+            mail: &NewMail,
+            settings: &NotificationSettings,
+            revision: u64,
+        ) -> bool {
+            if revision < self.settings_revision
+                || self.retired_accounts.contains(&mail.account_id)
+                || !would_flash(mail, settings)
+            {
+                return false;
+            }
+            self.settings_revision = revision;
+            if mail.messages.is_empty() {
+                self.untracked_accounts.insert(mail.account_id.clone());
+                return true;
+            }
+            let mut added = false;
+            for message in &mail.messages {
+                if !message_allowed(message, settings) {
+                    continue;
+                }
+                added = true;
+                if self.entries.len() >= MAX_TRACKED_EMAILS
+                    && !self.entries.contains_key(&message.email_id)
+                {
+                    continue;
+                }
+                self.entries.insert(
+                    message.email_id.clone(),
+                    UnseenMail {
+                        account_id: mail.account_id.clone(),
+                        sender_address: message.from.address.trim().to_ascii_lowercase(),
+                        is_priority: message.is_priority,
+                        in_main_list: message.in_main_list,
+                    },
+                );
+            }
+            added
+        }
+
+        #[cfg(test)]
+        pub(super) fn record_arrival(
+            &mut self,
+            mail: &NewMail,
+            settings: &NotificationSettings,
+        ) -> bool {
+            self.record_arrival_at(mail, settings, self.settings_revision)
+        }
+
+        pub(super) fn acknowledge_email(&mut self, email_id: &str) -> bool {
+            let was_active = !self.is_empty();
+            self.entries.remove(email_id);
+            was_active && self.is_empty()
+        }
+
+        pub(super) fn tracked_email_ids(&self) -> Vec<String> {
+            self.entries.keys().cloned().collect()
+        }
+
+        /// Removes only those `queried_ids` that are no longer unread in Inbox,
+        /// leaving any newer arrivals added concurrently untouched.
+        pub(super) fn reconcile_queried(
+            &mut self,
+            queried_ids: &[String],
+            still_unread_inbox: &HashSet<String>,
+        ) -> bool {
+            let was_active = !self.is_empty();
+            for id in queried_ids {
+                if !still_unread_inbox.contains(id) {
+                    self.entries.remove(id);
+                }
+            }
+            was_active && self.is_empty()
+        }
+
+        pub(super) fn apply_settings_at(
+            &mut self,
+            settings: &NotificationSettings,
+            revision: u64,
+        ) -> bool {
+            if revision < self.settings_revision {
+                return false;
+            }
+            self.settings_revision = revision;
+            if !settings.enabled || !settings.tray_flash {
+                self.clear();
+                return true;
+            }
+            let was_active = !self.is_empty();
+            let scope = settings.effective_scope();
+            if scope != NotificationScope::All {
+                self.untracked_accounts.clear();
+            } else {
+                self.untracked_accounts
+                    .retain(|account_id| !settings.muted_accounts.contains(account_id));
+            }
+            self.entries.retain(|_, entry| {
+                let scope_ok = match scope {
+                    NotificationScope::All => true,
+                    NotificationScope::MainList => entry.in_main_list,
+                    NotificationScope::PriorityOnly => entry.is_priority,
+                };
+                !settings.muted_accounts.contains(&entry.account_id)
+                    && !settings.is_sender_muted(&entry.sender_address)
+                    && scope_ok
+            });
+            was_active && self.is_empty()
+        }
+
+        #[cfg(test)]
+        pub(super) fn apply_settings(&mut self, settings: &NotificationSettings) -> bool {
+            let next = self.settings_revision;
+            self.apply_settings_at(settings, next)
+        }
+
+        pub(super) fn retire_account(&mut self, account_id: &str) -> bool {
+            let was_active = !self.is_empty();
+            self.retired_accounts.insert(account_id.to_owned());
+            self.untracked_accounts.remove(account_id);
+            self.entries
+                .retain(|_, entry| entry.account_id != account_id);
+            was_active && self.is_empty()
+        }
+
+        pub(super) fn revoke_sender(&mut self, address: &str) -> bool {
+            let was_active = !self.is_empty();
+            let normalized = address.trim().to_ascii_lowercase();
+            self.entries
+                .retain(|_, entry| entry.sender_address != normalized);
+            was_active && self.is_empty()
+        }
     }
 }
 
@@ -428,6 +793,7 @@ mod windows_icon {
         /// The running flash, by generation; `None` while steady.
         flash: Mutex<Option<u64>>,
         generations: AtomicU64,
+        pub(super) tracker: Mutex<super::flash_tracker::FlashTracker>,
     }
 
     struct Frames {
@@ -622,6 +988,11 @@ mod windows_icon {
 
     /// Main thread only: ends a flash and puts the steady picture back.
     pub(super) fn stop(app: &AppHandle, state: &IconState) {
+        state
+            .tracker
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
         let was = state
             .flash
             .lock()
@@ -641,7 +1012,45 @@ mod windows_icon {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
+    use mailx_core::{
+        MailAddress, NewMail, NewMailMessage, NotificationScope, NotificationSettings,
+    };
+
+    use super::flash_tracker::FlashTracker;
     use super::*;
+
+    fn flash_settings() -> NotificationSettings {
+        NotificationSettings {
+            enabled: true,
+            tray_flash: true,
+            ..NotificationSettings::default()
+        }
+    }
+
+    fn arrival(account_id: &str, messages: &[(&str, &str, bool, bool)]) -> NewMail {
+        NewMail {
+            account_id: account_id.to_owned(),
+            account_name: account_id.to_owned(),
+            count: messages.len() as u32,
+            messages: messages
+                .iter()
+                .map(|(id, sender, is_priority, in_main_list)| NewMailMessage {
+                    email_id: (*id).to_owned(),
+                    from: MailAddress {
+                        name: None,
+                        address: (*sender).to_owned(),
+                    },
+                    subject: "Hello".to_owned(),
+                    received_at: "2026-01-01T00:00:00Z".to_owned(),
+                    is_priority: *is_priority,
+                    in_main_list: *in_main_list,
+                })
+                .collect(),
+        }
+    }
+
     #[test]
     fn both_native_menus_have_all_recovery_and_quit_actions() {
         for locale in [SupportedLocale::ZhCn, SupportedLocale::En] {
@@ -656,5 +1065,127 @@ mod tests {
                 assert!(!text.trim().is_empty());
             }
         }
+    }
+
+    #[test]
+    fn flash_tracker_stops_when_last_unseen_arrival_is_acknowledged() {
+        let mut tracker = FlashTracker::default();
+        let settings = flash_settings();
+        let mail = arrival(
+            "acc-1",
+            &[
+                ("m-1", "alice@example.com", false, true),
+                ("m-2", "bob@example.com", false, true),
+            ],
+        );
+        assert!(tracker.record_arrival(&mail, &settings));
+        // Acknowledging the first of two keeps flashing.
+        assert!(!tracker.acknowledge_email("m-1"));
+        assert!(!tracker.is_empty());
+        // Acknowledging the last one stops flashing immediately.
+        assert!(tracker.acknowledge_email("m-2"));
+        assert!(tracker.is_empty());
+        // Duplicate acknowledgement after empty does not re-trigger stop.
+        assert!(!tracker.acknowledge_email("m-2"));
+    }
+
+    #[test]
+    fn flash_tracker_keeps_tracking_when_show_preview_is_off() {
+        let mut tracker = FlashTracker::default();
+        let settings = NotificationSettings {
+            show_preview: false,
+            ..flash_settings()
+        };
+        let mail = arrival("acc-1", &[("m-priv", "alice@example.com", false, true)]);
+        assert!(tracker.record_arrival(&mail, &settings));
+        assert_eq!(tracker.tracked_email_ids(), vec!["m-priv".to_owned()]);
+        // Remote sync marks m-priv read -> reconcile stops flashing.
+        let queried = tracker.tracked_email_ids();
+        assert!(tracker.reconcile_queried(&queried, &HashSet::new()));
+        assert!(tracker.is_empty());
+    }
+
+    #[test]
+    fn flash_tracker_reconcile_preserves_concurrent_new_arrivals() {
+        let mut tracker = FlashTracker::default();
+        let settings = flash_settings();
+        assert!(tracker.record_arrival(
+            &arrival("acc-1", &[("m-old", "a@example.com", false, true)]),
+            &settings,
+        ));
+        let queried = tracker.tracked_email_ids();
+
+        // While SQL query is running, a brand-new mail arrives.
+        assert!(tracker.record_arrival(
+            &arrival("acc-1", &[("m-new", "b@example.com", false, true)]),
+            &settings,
+        ));
+
+        // Reconciliation reports m-old is no longer unread; m-new must stay!
+        assert!(!tracker.reconcile_queried(&queried, &HashSet::new()));
+        assert_eq!(tracker.tracked_email_ids(), vec!["m-new".to_owned()]);
+    }
+
+    #[test]
+    fn flash_tracker_filters_by_settings_account_removal_and_blocked_sender() {
+        let mut tracker = FlashTracker::default();
+        let mut settings = flash_settings();
+        assert!(tracker.record_arrival(
+            &arrival(
+                "acc-1",
+                &[
+                    ("m-main", "alice@example.com", false, true),
+                    ("m-folded", "news@example.com", false, false),
+                    ("m-vip", "boss@example.com", true, true),
+                ],
+            ),
+            &settings,
+        ));
+        assert!(tracker.record_arrival(
+            &arrival("acc-2", &[("m-acc2", "carol@example.com", false, true)]),
+            &settings,
+        ));
+
+        // Tightening scope to MainList drops m-folded only.
+        settings.scope = NotificationScope::MainList;
+        assert!(!tracker.apply_settings(&settings));
+        let ids: HashSet<String> = tracker.tracked_email_ids().into_iter().collect();
+        assert!(!ids.contains("m-folded"));
+        assert!(ids.contains("m-main"));
+        assert!(ids.contains("m-vip"));
+        assert!(ids.contains("m-acc2"));
+
+        // Muting acc-2 removes m-acc2.
+        settings.muted_accounts.push("acc-2".to_owned());
+        assert!(!tracker.apply_settings(&settings));
+        assert!(!tracker.tracked_email_ids().contains(&"m-acc2".to_owned()));
+
+        // Blocking boss@example.com removes m-vip.
+        assert!(!tracker.revoke_sender("BOSS@example.com"));
+        assert_eq!(tracker.tracked_email_ids(), vec!["m-main".to_owned()]);
+
+        // Retiring acc-1 removes the last remaining tracked mail and stops flash,
+        // and late arrivals for the retired account cannot restart flashing.
+        assert!(tracker.retire_account("acc-1"));
+        assert!(tracker.is_empty());
+        assert!(!tracker.record_arrival(
+            &arrival("acc-1", &[("m-late", "a@example.com", true, true)]),
+            &flash_settings(),
+        ));
+
+        // Stale settings snapshots cannot restart flashing after a newer revision disabled it.
+        assert!(tracker.record_arrival_at(
+            &arrival("acc-3", &[("m-x", "a@example.com", true, true)]),
+            &flash_settings(),
+            2,
+        ));
+        settings.tray_flash = false;
+        assert!(tracker.apply_settings_at(&settings, 3));
+        assert!(tracker.is_empty());
+        assert!(!tracker.record_arrival_at(
+            &arrival("acc-3", &[("m-stale", "a@example.com", true, true)]),
+            &flash_settings(),
+            2,
+        ));
     }
 }

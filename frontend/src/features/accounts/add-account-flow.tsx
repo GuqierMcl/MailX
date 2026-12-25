@@ -12,6 +12,7 @@ import { SETTINGS_CARD_CLASS, SettingsPage } from '@/features/settings/settings-
 import { supports } from '@/lib/host/capabilities'
 import { clientFailure, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
+import { randomUuid } from '@/lib/uuid'
 import { clearSecrets, type AccountDraft } from './account-draft'
 import { nextAccountColor } from './account-color'
 import { ConnectionForm } from './connection-form'
@@ -116,7 +117,7 @@ export function AddAccountFlow({
   // The signed-in host session waiting for its account to be named and created.
   const signedInSession = useRef<string | null>(null)
   // One request id per opening, so retrying a create that may have landed is safe.
-  const [requestId, setRequestId] = useState(() => (active ? crypto.randomUUID() : ''))
+  const [pendingRequestId, setPendingRequestId] = useState<string | null>(null)
 
   // Every fresh activation or resetKey bump starts over.
   const sessionToken = active ? `${resetKey}` : null
@@ -137,7 +138,7 @@ export function AddAccountFlow({
       setSenderNameError(null)
       setSaveError(null)
       guard.setDirty(false)
-      setRequestId(crypto.randomUUID())
+      setPendingRequestId(null)
     }
   }
 
@@ -295,7 +296,9 @@ export function AddAccountFlow({
     guard.setBusy(true)
     setSaveError(null)
     try {
-      const profile = { displayName: name, color, senderName: senderName.trim() || null, useProviderIcon, syncWindow: null }
+      const requestId = pendingRequestId ?? randomUuid()
+      if (!pendingRequestId) setPendingRequestId(requestId)
+      const profile = { displayName: name, color, senderName: senderName.trim() || null, useProviderIcon, syncWindow: null, syncInterval: null }
       let saved: Account
       if (step.signedIn) {
         // The address, servers and route come from the host's session, not from this page.

@@ -165,6 +165,7 @@ fn main() {
                     mailx_core::CoreEvent::Sync(sync_state) => {
                         if badge_sync.needs_refresh(sync_state) {
                             badge::refresh(&handle);
+                            tray::reconcile_flashing(&handle);
                         }
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
@@ -182,6 +183,7 @@ fn main() {
                     }
                     mailx_core::CoreEvent::MailStateChanged(change) => {
                         badge::refresh(&handle);
+                        tray::reconcile_flashing(&handle);
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
                             event.wire_name(),
@@ -190,6 +192,7 @@ fn main() {
                     }
                     mailx_core::CoreEvent::Deletions(deleted) => {
                         badge::refresh(&handle);
+                        tray::reconcile_flashing(&handle);
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
                             event.wire_name(),
@@ -198,6 +201,7 @@ fn main() {
                     }
                     mailx_core::CoreEvent::Moves(moved) => {
                         badge::refresh(&handle);
+                        tray::reconcile_flashing(&handle);
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
                             event.wire_name(),
@@ -250,6 +254,7 @@ fn main() {
                     mailx_core::CoreEvent::AccountRemoved(removed) => {
                         badge::refresh(&handle);
                         badge_sync.retire(&removed.account_id);
+                        tray::retire_account(&handle, &removed.account_id);
                         notification_accounts.retire(&removed.account_id);
                         notifications::retire_codes(&handle, &removed.account_id);
                         notifications::retire_open_targets(&handle, &removed.account_id);
@@ -502,6 +507,8 @@ fn main() {
             commands::sync_backfill_tasks,
             commands::sync_load_older_folder,
             commands::sync_control_backfill,
+            commands::sync_focus_folder,
+            commands::sync_network_online,
             commands::emails_set_flag,
             commands::emails_delete,
             commands::emails_undo_delete,
@@ -614,6 +621,7 @@ fn main() {
             assistant::assistant_clear_email_summaries,
             action_items::assistant_email_action_items,
             action_items::mail_get_calendar_items,
+            action_items::mail_format_action_item_text,
             action_items::mail_list_document_actions,
             action_items::mail_set_action_item_status,
             diagnostics::diagnostics_report_ui_failure,
@@ -656,6 +664,8 @@ fn main() {
             compose::drafts_update,
             compose_files::attachments_add,
             compose_files::attachments_add_dropped,
+            compose_files::attachments_add_clipboard,
+            compose_files::attachments_add_bytes,
             compose_files::attachments_remove,
             compose_files::attachments_policy,
             compose_files::inline_images_add,

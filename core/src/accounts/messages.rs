@@ -48,29 +48,167 @@ pub(crate) fn spawn_search_backfill(
     task.abort_handle()
 }
 
-/// Re-threads messages stored under older threading rules, in short batches
-/// with the service lock released in between. Errors are non-fatal: the rows
-/// stay on the old version and are retried at the next start.
+/// Re-threads messages stored under older threading rules or after a
+/// subject-change policy switch, in short batches with the service lock
+/// released in between. Parks on `notify` once caught up and wakes whenever
+/// settings or cloud sync change the threading policy.
 pub(crate) fn spawn_rethread_backfill(
     service: &std::sync::Arc<std::sync::Mutex<AccountService>>,
+    events: crate::events::Events,
+    notify: std::sync::Arc<tokio::sync::Notify>,
     runtime: &tokio::runtime::Handle,
 ) -> tokio::task::AbortHandle {
     const PAUSE: std::time::Duration = std::time::Duration::from_millis(20);
+    const MAX_CONSECUTIVE_RETRIES: u32 = 3;
     let weak = std::sync::Arc::downgrade(service);
     let task = runtime.spawn(async move {
+        let mut consecutive_failures = 0u32;
+        loop {
+            let mut rebuild_finished = false;
+            loop {
+                let Some(service) = weak.upgrade() else {
+                    return;
+                };
+                let step = tokio::task::spawn_blocking(move || {
+                    let mut service = super::lock_service(&service);
+                    service.rethread_step_detailed(RETHREAD_BATCH)
+                })
+                .await;
+                match step {
+                    Ok(Ok(outcome)) => {
+                        consecutive_failures = 0;
+                        rebuild_finished |= outcome.rebuild_finished;
+                        if outcome.has_more {
+                            tokio::time::sleep(PAUSE).await;
+                        } else {
+                            break;
+                        }
+                    }
+                    // Transient errors are non-fatal: stop this sweep and retry
+                    // with bounded backoff (or wake immediately on notify).
+                    _ => {
+                        consecutive_failures = consecutive_failures.saturating_add(1);
+                        break;
+                    }
+                }
+            }
+            if rebuild_finished {
+                events.emit(&crate::events::CoreEvent::MailStateChanged(
+                    crate::events::MailStateChanged {
+                        kind: crate::events::MailStateChangeKind::Flags,
+                        source: crate::events::MailChangeSource::User,
+                        account_ids: Vec::new(),
+                        changed_count: 1,
+                        email_ids: Vec::new(),
+                        undo_token: None,
+                    },
+                ));
+            }
+            if weak.upgrade().is_none() {
+                return;
+            }
+            if consecutive_failures > 0 && consecutive_failures <= MAX_CONSECUTIVE_RETRIES {
+                let backoff = std::time::Duration::from_secs(1u64 << (consecutive_failures - 1));
+                tokio::select! {
+                    _ = notify.notified() => {
+                        consecutive_failures = 0;
+                    }
+                    _ = tokio::time::sleep(backoff) => {}
+                }
+            } else {
+                notify.notified().await;
+                consecutive_failures = 0;
+            }
+        }
+    });
+    task.abort_handle()
+}
+
+/// Re-derives stored inbox categories with the current sender rules, in short
+/// batches with the service lock released in between. Errors are non-fatal:
+/// the pass resumes from its stored cursor at the next start. Rows that were
+/// actually rewritten are announced with a throttled `MailStateChanged` so
+/// open lists, the summary rows and badge counts catch up.
+pub(crate) fn spawn_category_backfill(
+    service: &std::sync::Arc<std::sync::Mutex<AccountService>>,
+    runtime: &tokio::runtime::Handle,
+    events: &crate::events::Events,
+) -> tokio::task::AbortHandle {
+    spawn_category_backfill_with(
+        service,
+        runtime,
+        events,
+        std::time::Duration::from_millis(20),
+        std::time::Duration::from_millis(500),
+    )
+}
+
+pub(crate) fn spawn_category_backfill_with(
+    service: &std::sync::Arc<std::sync::Mutex<AccountService>>,
+    runtime: &tokio::runtime::Handle,
+    events: &crate::events::Events,
+    pause: std::time::Duration,
+    announce_every: std::time::Duration,
+) -> tokio::task::AbortHandle {
+    use crate::events::{CoreEvent, MailChangeSource, MailStateChangeKind, MailStateChanged};
+
+    let weak = std::sync::Arc::downgrade(service);
+    let events = std::sync::Arc::clone(events);
+    let task = runtime.spawn(async move {
+        let mut updated = 0usize;
+        let mut account_ids: Vec<String> = Vec::new();
+        let mut announced = std::time::Instant::now();
+        let flush = |updated: &mut usize,
+                     account_ids: &mut Vec<String>,
+                     announced: &mut std::time::Instant| {
+            if *updated == 0 {
+                return;
+            }
+            events.emit(&CoreEvent::MailStateChanged(MailStateChanged {
+                account_ids: std::mem::take(account_ids),
+                email_ids: Vec::new(),
+                source: MailChangeSource::User,
+                kind: MailStateChangeKind::SenderRule,
+                changed_count: u32::try_from(*updated).unwrap_or(u32::MAX),
+                undo_token: None,
+            }));
+            *updated = 0;
+            *announced = std::time::Instant::now();
+        };
         loop {
             let Some(service) = weak.upgrade() else {
                 return;
             };
             let step = tokio::task::spawn_blocking(move || {
                 let mut service = super::lock_service(&service);
-                service.rethread_step(RETHREAD_BATCH)
+                service.category_backfill_step()
             })
             .await;
-            match step {
-                Ok(Ok(processed)) if processed > 0 => tokio::time::sleep(PAUSE).await,
-                _ => return,
+            let Ok(Ok(step)) = step else {
+                // Failed or panicked: announce rows already committed by
+                // earlier batches; the pass resumes from its stored cursor at
+                // the next start.
+                flush(&mut updated, &mut account_ids, &mut announced);
+                return;
+            };
+            let crate::storage::category_backfill::CategoryBackfillStep {
+                finished,
+                updated: step_updated,
+                account_ids: step_accounts,
+            } = step;
+            updated += step_updated;
+            for account_id in step_accounts {
+                if !account_ids.contains(&account_id) {
+                    account_ids.push(account_id);
+                }
             }
+            if finished || announced.elapsed() >= announce_every {
+                flush(&mut updated, &mut account_ids, &mut announced);
+            }
+            if finished {
+                return;
+            }
+            tokio::time::sleep(pause).await;
         }
     });
     task.abort_handle()
@@ -79,8 +217,30 @@ pub(crate) fn spawn_rethread_backfill(
 const RETHREAD_BATCH: usize = 200;
 
 impl AccountService {
+    #[cfg(test)]
     pub(crate) fn rethread_step(&mut self, limit: usize) -> Result<usize, AppError> {
         self.storage.rethread_step(limit)
+    }
+
+    pub(crate) fn rethread_step_detailed(
+        &mut self,
+        limit: usize,
+    ) -> Result<crate::storage::conversations::RethreadStepOutcome, AppError> {
+        self.storage.rethread_step_detailed(limit)
+    }
+
+    pub(crate) fn set_subject_change_threading(
+        &mut self,
+        policy: crate::settings::SubjectChangeThreading,
+    ) -> Result<bool, AppError> {
+        self.storage.set_subject_change_threading(policy)
+    }
+
+    pub(crate) fn category_backfill_step(
+        &mut self,
+    ) -> Result<crate::storage::category_backfill::CategoryBackfillStep, AppError> {
+        self.storage
+            .category_backfill_step(crate::storage::category_backfill::BATCH)
     }
 
     pub(crate) fn search_index_backfill_step(&mut self) -> Result<bool, AppError> {
@@ -367,6 +527,21 @@ impl AccountService {
     ) -> Result<Vec<(String, String)>, AppError> {
         self.storage
             .sync_folders_with_requested(account_id, source, requested_ids)
+    }
+
+    pub(crate) fn selectable_remote_folder_account(
+        &self,
+        folder_id: &str,
+    ) -> Result<Option<String>, AppError> {
+        self.storage.selectable_remote_folder_account(folder_id)
+    }
+
+    pub(crate) fn inbox_folder_ids(
+        &self,
+        account_id: &str,
+        source: &str,
+    ) -> Result<std::collections::HashSet<String>, AppError> {
+        self.storage.inbox_folder_ids(account_id, source)
     }
 
     pub(crate) fn on_demand_mirror_folder_account(

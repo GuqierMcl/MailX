@@ -9,6 +9,7 @@ import type {
   StartRun,
 } from '@/generated/accounts'
 import { MailxClientError } from '@/lib/mailx-client'
+import { randomUuid } from './uuid'
 
 /** The consent the browser preview records; the real one names the connection the user agreed to. */
 export const MOCK_CONSENT: AiConsent = { connectionId: '00000000-0000-4000-8000-0000000000a1', baseUrl: 'https://api.mock.example/v1' }
@@ -126,7 +127,7 @@ export function createMockAssistant(deps: MockAssistantDeps) {
   async function ask(run: Run, callId: string, request: Extract<AssistantEventKind, { type: 'confirm' }>['request']) {
     const answer = new Promise<boolean>((resolve) => { run.waiting = resolve })
     emit(run, { type: 'state', state: 'awaitingConfirmation' })
-    emit(run, { type: 'confirm', requestId: crypto.randomUUID(), callId, request })
+    emit(run, { type: 'confirm', requestId: randomUuid(), callId, request })
     return answer
   }
 
@@ -271,7 +272,7 @@ export function createMockAssistant(deps: MockAssistantDeps) {
   function create(kind: RunSnapshot['kind'], state: RunSnapshot['state'], conversationId: string | null): Run {
     const run: Run = {
       waiting: null,
-      snap: { runId: crypto.randomUUID(), kind, state: 'running', text: '', tools: [], reasoning: [], toolsAvailable: kind === 'chat', compacted: false, error: null, finishedReason: null, completedAt: null, seq: 0, conversationId, pending: null },
+      snap: { runId: randomUuid(), kind, state: 'running', text: '', tools: [], reasoning: [], toolsAvailable: kind === 'chat', compacted: false, error: null, finishedReason: null, completedAt: null, seq: 0, conversationId, pending: null },
     }
     runs.set(run.snap.runId, run)
     emit(run, { type: 'state', state })
@@ -295,7 +296,7 @@ export function createMockAssistant(deps: MockAssistantDeps) {
       if (kind.type === 'chat' && (!kind.message.trim() || kind.message.length > 20_000)) throw failure('validation', 'message')
       if (kind.type === 'emailSummary' && (!kind.emailId || !deps.email?.(kind.emailId))) throw failure(kind.emailId ? 'notFound' : 'validation', kind.emailId ? null : 'emailId')
       const tag = kind.type
-      const conversationId = kind.type === 'chat' ? kind.conversationId ?? crypto.randomUUID() : null
+      const conversationId = kind.type === 'chat' ? kind.conversationId ?? randomUuid() : null
       // Like the core: the consent must name the connection in use now; switching connections asks again.
       const binding = deps.binding?.() ?? MOCK_CONSENT
       if (!consent || consent.connectionId !== binding.connectionId || consent.baseUrl !== binding.baseUrl) return structuredClone(create(tag, 'awaitingConsent', conversationId).snap)

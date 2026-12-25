@@ -1036,6 +1036,92 @@ fn thin_and_responsive_images_are_never_treated_as_tracking_pixels() {
 }
 
 #[test]
+fn hidden_images_without_any_declared_size_are_tracking_pixels() {
+    for markup in [
+        r#"<img src="https://example.com/beacon" style="display:none">"#,
+        r#"<img src="https://example.com/beacon" style="opacity:0">"#,
+        r#"<img src="https://example.com/beacon" style="visibility:hidden">"#,
+        r#"<div style="display:none"><img src="https://example.com/beacon"></div>"#,
+        r#"<img src="https://example.com/beacon" style="display:none;width:auto">"#,
+        // A side at or below 2px still makes it a tracking pixel, hidden or not.
+        r#"<img src="https://example.com/beacon" style="display:none" width="300" height="1">"#,
+        r#"<div style="display:none"><img src="https://example.com/beacon" width="1" height="240"></div>"#,
+        // Zero, non-positive or empty declarations leave no visible size behind.
+        r#"<img src="https://example.com/beacon" style="display:none;width:0%">"#,
+        r#"<img src="https://example.com/beacon" style="display:none;width:">"#,
+        r#"<img src="https://example.com/beacon" style="display:none;max-width:2px">"#,
+        r#"<img src="https://example.com/beacon" style="display:none;max-width:none">"#,
+        r#"<img src="https://example.com/beacon" style="display:none;max-height:none">"#,
+        r#"<img src="https://example.com/beacon" style="display:none;max-width:revert">"#,
+        r#"<img src="https://example.com/beacon" style="display:none;min-height:revert-layer">"#,
+        // A middle `visibility:visible` clears an outer `visibility:hidden` hook.
+        r#"<style>.outer{visibility:visible}</style><div class="outer" style="visibility:hidden"><div style="visibility:visible"><img src="https://example.com/beacon" style="display:none"></div></div>"#,
+        r#"<img src="https://example.com/beacon" style="OPACITY: 0%">"#,
+        // A class/id hook alone does nothing without a stylesheet that could re-show it.
+        r#"<img src="https://example.com/beacon" class="logo" style="display:none">"#,
+    ] {
+        let slots = remote_image_slots(&html::sanitize(markup).html);
+        assert_eq!(slots.len(), 1, "{markup}");
+        assert!(slots[0].hidden_tracking, "{markup}");
+    }
+    for raw_markup in [
+        r#"<img data-mailx-remote="https://example.com/beacon" style="DISPLAY:none">"#,
+        r#"<img data-mailx-remote="https://example.com/beacon" style="OPACITY: 0 %">"#,
+    ] {
+        let slots = remote_image_slots(raw_markup);
+        assert_eq!(slots.len(), 1, "{raw_markup}");
+        assert!(slots[0].hidden_tracking, "{raw_markup}");
+    }
+}
+
+#[test]
+fn hidden_responsive_images_are_never_treated_as_tracking_pixels() {
+    for markup in [
+        // A declared size or numeric bound on either axis keeps the normal path.
+        r#"<img src="https://example.com/hidden" width="300" height="200" style="display:none">"#,
+        r#"<img src="https://example.com/hidden" style="display:none;width:100%">"#,
+        r#"<img src="https://example.com/hidden" width="24" height="24" style="display:none">"#,
+        r#"<div style="display:none"><img src="https://example.com/hidden" width="610" height="348"></div>"#,
+        r#"<img src="https://example.com/hidden" style="display:none;width:auto" width="100%">"#,
+        r#"<img src="https://example.com/hidden" style="display:none;max-width:100%;height:auto" alt="Mobile Hero">"#,
+        r#"<img src="https://example.com/hidden" class="mobile-logo" style="display:none;max-width:160px;height:auto">"#,
+        r#"<img src="https://example.com/hidden" style="display:none;min-width:120px">"#,
+        r#"<img src="https://example.com/hidden" style="display:none;max-height:80px">"#,
+        // Alt text describes a real picture.
+        r#"<img src="https://example.com/hidden" style="display:none" alt="Logo">"#,
+        // A class/id hook with a kept stylesheet that can change display, visibility
+        // or opacity: a responsive template rather than a beacon.
+        r#"<style>.modern-only{display:block!important}</style><div class="modern-only" style="display:none"><img src="https://example.com/hidden"></div>"#,
+        r#"<style>.mobile-logo{display:block!important}</style><img class="mobile-logo" style="display:none" src="https://example.com/hidden">"#,
+        r#"<style>@media (max-width:600px){.mobile-only{display:block!important}}</style><div class="mobile-only" style="display:none"><img src="https://example.com/hidden"></div>"#,
+        r#"<style>#hero{visibility:visible}</style><div id="wrap" style="visibility:hidden"><img id="hero" src="https://example.com/hidden"></div>"#,
+        r#"<style>.outer{display:block!important}</style><div class="outer" style="display:none"><div style="visibility:visible"><img src="https://example.com/hidden"></div></div>"#,
+    ] {
+        let slots = remote_image_slots(&html::sanitize(markup).html);
+        assert_eq!(slots.len(), 1, "{markup}");
+        assert!(!slots[0].hidden_tracking, "{markup}");
+    }
+}
+
+#[test]
+fn blocked_placeholders_in_responsive_hidden_containers_preserve_image_slot() {
+    for markup in [
+        r#"<style>.modern-only{display:block!important}</style><div class="modern-only" style="display:none"><img src="https://cdn.example/hero.png" width="600" height="240" alt="Hero"></div>"#,
+        r#"<style>.mobile-only{display:block!important}</style><div class="mobile-only" style="display:none;max-width:100%"><img src="https://cdn.example/mobile.png" style="max-width:100%;height:auto" alt="Hero"></div>"#,
+    ] {
+        let blocked = bind_resources(&html::sanitize(markup).html, |_| None);
+        assert!(blocked.contains("mailx-blocked-image"), "{blocked}");
+        assert!(!blocked.contains("mailx-blocked-pixel"), "{blocked}");
+    }
+    let beacon = bind_resources(
+        &html::sanitize(r#"<img src="https://cdn.example/beacon.gif" style="display:none">"#).html,
+        |_| None,
+    );
+    assert!(beacon.contains("mailx-blocked-pixel"), "{beacon}");
+    assert!(!beacon.contains("mailx-blocked-image"), "{beacon}");
+}
+
+#[test]
 fn legacy_background_slots_are_limited_to_table_elements() {
     let rendered = rendered_html(concat!(
         r#"<span background="https://cdn.example/inline.png">span</span>"#,
@@ -1168,15 +1254,22 @@ fn remote_background_slots_stop_at_the_remote_image_limit() {
 
 #[test]
 fn hidden_legacy_backgrounds_are_decorative_but_still_bind() {
-    let html = html::sanitize(
+    for markup in [
         r#"<p>Promotional message with readable text.</p><table style="display:none" background="https://cdn.example/hidden.png"><tr><td>x</td></tr></table>"#,
-    )
-    .html;
-    let slots = remote_image_slots(&html);
-    assert_eq!(slots.len(), 1);
-    assert_eq!(slots[0].role, RemoteImageRole::Decorative);
-    assert!(!slots[0].hidden_tracking);
-    assert_eq!(remote_images(&html), ["https://cdn.example/hidden.png"]);
+        r#"<p>Promotional message with readable text.</p><div style="display:none"><table background="https://cdn.example/hidden.png"><tr><td>x</td></tr></table></div>"#,
+        r#"<p>Promotional message with readable text.</p><div style="visibility:hidden"><table background="https://cdn.example/hidden.png"><tr><td>x</td></tr></table></div>"#,
+    ] {
+        let html = html::sanitize(markup).html;
+        let slots = remote_image_slots(&html);
+        assert_eq!(slots.len(), 1, "{markup}");
+        assert_eq!(slots[0].role, RemoteImageRole::Decorative, "{markup}");
+        assert!(!slots[0].hidden_tracking, "{markup}");
+        assert_eq!(
+            remote_images(&html),
+            ["https://cdn.example/hidden.png"],
+            "{markup}"
+        );
+    }
 }
 
 #[test]

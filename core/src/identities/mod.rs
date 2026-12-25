@@ -44,6 +44,29 @@ pub enum IdentitySignature {
     },
 }
 
+/// How an alias selects its signature for replies and forwards.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+pub enum IdentityReplySignature {
+    /// Automatic default (no stored override): when the alias overrides its
+    /// new-mail signature, replies follow that override; otherwise replies
+    /// follow the account's reply/forward signature.
+    #[default]
+    Auto,
+    /// Explicitly follow the account's reply/forward signature even when the
+    /// alias overrides its new-mail signature.
+    FollowAccount,
+    /// Explicitly match this alias's effective new-mail signature.
+    SameAsNew,
+    /// No signature on replies and forwards.
+    None,
+    /// This saved signature on replies and forwards.
+    Specific {
+        #[serde(rename = "signatureId")]
+        signature_id: String,
+    },
+}
+
 /// A template an alias uses for one kind of draft (sending.md section
 /// 17.10). Kinds it does not set follow the account's setting; reply-all
 /// follows the alias's reply when it has one.
@@ -71,6 +94,9 @@ pub struct SenderIdentity {
     pub is_wildcard: bool,
     /// Always `followAccount` on the primary address.
     pub signature: IdentitySignature,
+    /// Reply/forward signature override; always `auto` on the primary address.
+    #[serde(default)]
+    pub reply_signature: IdentityReplySignature,
     /// Per-kind template overrides; empty on the primary address, which
     /// follows the account.
     pub template: Vec<IdentityTemplateDefault>,
@@ -144,6 +170,10 @@ pub struct SaveIdentityRequest {
     #[serde(default)]
     #[ts(optional)]
     pub signature: Option<IdentitySignature>,
+    /// Omit to keep the stored reply/forward signature override.
+    #[serde(default)]
+    #[ts(optional)]
+    pub reply_signature: Option<IdentityReplySignature>,
     /// Omit to keep the overrides, or use an empty list to follow the account.
     #[serde(default)]
     #[ts(optional)]

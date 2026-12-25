@@ -176,10 +176,12 @@ pub struct CloudSyncManager {
     runtime_status: Arc<Mutex<RuntimeStatus>>,
     scheduler: Mutex<Option<CloudSyncScheduler>>,
     on_accounts_reconcile: AccountsReconcileFn,
+    rethread_notify: Arc<tokio::sync::Notify>,
     gh_cli_resolver: RwLock<Option<GithubCliTokenResolver>>,
 }
 
 impl CloudSyncManager {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         data_dir: &Path,
         service: &Arc<Mutex<AccountService>>,
@@ -187,6 +189,7 @@ impl CloudSyncManager {
         secrets: Arc<dyn SecretStore>,
         events: Events,
         runtime: Handle,
+        rethread_notify: Arc<tokio::sync::Notify>,
         on_accounts_reconcile: AccountsReconcileFn,
     ) -> Arc<Self> {
         let manager = Arc::new(Self {
@@ -200,6 +203,7 @@ impl CloudSyncManager {
             runtime_status: Arc::new(Mutex::new(RuntimeStatus::default())),
             scheduler: Mutex::new(None),
             on_accounts_reconcile,
+            rethread_notify,
             gh_cli_resolver: RwLock::new(None),
         });
 
@@ -276,7 +280,7 @@ impl CloudSyncManager {
             };
             let effective_id: String = match kind {
                 record_kinds::ACCOUNT | record_kinds::SECRET_ACCOUNT => alias(record_id),
-                record_kinds::SIGNATURE_BINDING => {
+                record_kinds::SIGNATURE_BINDING | record_kinds::SIGNATURE_REPLY_BINDING => {
                     if let Some(acct) = record_id.strip_prefix("account:") {
                         format!("account:{}", alias(acct))
                     } else {
@@ -2330,6 +2334,26 @@ impl CloudSyncManager {
                         svc.storage().delete_e2ee_sync_record(&key)?;
                     }
                 }
+                for binding in svc.storage().export_synced_reply_signature_bindings()? {
+                    let target_for_key = if binding.scope == "account" {
+                        map_acct(&binding.target_id)
+                    } else {
+                        binding.target_id.clone()
+                    };
+                    let key = format!(
+                        "{}:{}:{}",
+                        record_kinds::SIGNATURE_REPLY_BINDING,
+                        binding.scope,
+                        target_for_key
+                    );
+                    if !is_live_in_remote(&key) {
+                        svc.storage().delete_synced_reply_signature_binding(
+                            &binding.scope,
+                            &binding.target_id,
+                        )?;
+                        svc.storage().delete_e2ee_sync_record(&key)?;
+                    }
+                }
                 for tmpl in svc.storage().export_synced_templates()? {
                     let key = format!("{}:{}", record_kinds::TEMPLATE, tmpl.id);
                     if !is_live_in_remote(&key) {
@@ -2468,6 +2492,9 @@ impl CloudSyncManager {
 
         if !affected_accounts.is_empty() {
             (self.on_accounts_reconcile)(&affected_accounts);
+        }
+        if settings_revision.is_some() {
+            self.rethread_notify.notify_one();
         }
 
         if let Ok(st) = self.status() {
@@ -2758,6 +2785,9 @@ impl CloudSyncManager {
         };
 
         drop(syncing_guard);
+        if settings_revision.is_some() {
+            self.rethread_notify.notify_one();
+        }
         let config_changed = self.config_epoch.load(Ordering::SeqCst) != epoch_start;
         if !config_changed {
             if let Ok(mut rt) = self.runtime_status.lock() {
@@ -3524,6 +3554,9 @@ impl CloudSyncManager {
         if !affected.is_empty() {
             (self.on_accounts_reconcile)(&affected);
         }
+        if settings_rev.is_some() {
+            self.rethread_notify.notify_one();
+        }
         if let Ok(st) = self.status() {
             self.emit_status(st, outcome.applied_records, settings_rev);
         }
@@ -3548,6 +3581,7 @@ mod integration_tests {
                 sender_name: Some("Alice".into()),
                 use_provider_icon: true,
                 sync_window: None,
+                sync_interval: None,
                 email_address: email.into(),
                 provider_id: None,
                 connection: MailConnection::ImapSmtp {
@@ -4657,6 +4691,7 @@ mod integration_tests {
                 sender_name: None,
                 use_provider_icon: true,
                 sync_window: None,
+                sync_interval: None,
             },
         })
         .unwrap();
@@ -5406,6 +5441,7 @@ mod integration_tests {
                             trusted_certificate: None,
                         }),
                         has_dangerous_connection: false,
+                        certificate_pins_synced: true,
                     },
                     "2026-12-10T03:03:00.000Z",
                 )
@@ -5430,6 +5466,7 @@ mod integration_tests {
                             trusted_certificate: None,
                         }),
                         has_dangerous_connection: false,
+                        certificate_pins_synced: true,
                     },
                     "2026-12-10T03:03:05.000Z",
                 )
@@ -6517,5 +6554,756 @@ mod integration_tests {
         assert_eq!(list_b[0].notes, "Local note on B");
 
         server_task.abort();
+    }
+
+    #[test]
+    fn trusted_certificate_pins_sync_across_devices_untrust_cleanly_and_keep_plaintext_guarded() {
+        use crate::accounts::types::{
+            AccountProfileInput, EwsBackend, EwsConnectionConfig, LeaveOnServerPolicy, Pop3Backend,
+            Pop3Connection, UpdateConnectionRequest,
+        };
+
+        let pin_imap = "11".repeat(32);
+        let pin_smtp = "22".repeat(32);
+        let pin_pop3 = "33".repeat(32);
+        let pin_pop3_smtp = "44".repeat(32);
+        let pin_ews = "55".repeat(32);
+        let pin_alias = "66".repeat(32);
+
+        let src_dir = TempDir::new().unwrap();
+        let dst_dir = TempDir::new().unwrap();
+        let src_secrets = Arc::new(MemorySecrets::default());
+        let dst_secrets = Arc::new(MemorySecrets::default());
+        let mut src_svc = AccountService::open(src_dir.path(), src_secrets.clone()).unwrap();
+        let src_settings = SettingsStore::open(src_dir.path()).unwrap();
+        let mut dst_svc = AccountService::open(dst_dir.path(), dst_secrets.clone()).unwrap();
+        let dst_settings = SettingsStore::open(dst_dir.path()).unwrap();
+
+        // 1. Create IMAP/SMTP, POP3+SMTP, EWS, and alias SMTP with trusted certificates on Device A.
+        let mut imap_req = make_imap_account_request("corp-imap@example.test", TlsMode::Implicit);
+        if let MailConnection::ImapSmtp { imap, smtp } = &mut imap_req.config.connection {
+            imap.trusted_certificate = Some(pin_imap.clone());
+            smtp.trusted_certificate = Some(pin_smtp.clone());
+        }
+        let imap_acct = src_svc.create(imap_req).unwrap();
+
+        let alias_id = Uuid::new_v4().to_string();
+        src_svc
+            .storage_mut()
+            .apply_synced_identity(
+                &crate::storage::e2ee_sync::SyncedIdentityPayload {
+                    id: alias_id.clone(),
+                    account_id: imap_acct.id.clone(),
+                    address: "sales@example.test".into(),
+                    sender_name: Some("Sales".into()),
+                    reply_to: None,
+                    bcc: vec![],
+                    is_wildcard: false,
+                    hidden: false,
+                    is_default: false,
+                    smtp: Some(ConnectionConfig {
+                        host: "smtp-alias.example.test".into(),
+                        port: 465,
+                        tls: TlsMode::Implicit,
+                        username: "sales@example.test".into(),
+                        trusted_certificate: Some(pin_alias.clone()),
+                    }),
+                    has_dangerous_connection: false,
+                    certificate_pins_synced: true,
+                },
+                "2026-12-24T00:00:00.000Z",
+            )
+            .unwrap();
+
+        let pop3_acct = src_svc
+            .create(CreateAccountRequest {
+                request_id: Uuid::new_v4().to_string(),
+                config: AccountConfigInput {
+                    display_name: "Corp POP3".into(),
+                    color: None,
+                    sender_name: None,
+                    use_provider_icon: true,
+                    sync_window: None,
+                    sync_interval: None,
+                    email_address: "corp-pop3@example.test".into(),
+                    provider_id: None,
+                    connection: MailConnection::Pop3 {
+                        backend: Pop3Backend::Pop3,
+                        pop3: Pop3Connection {
+                            host: "pop.corp.example.test".into(),
+                            port: 995,
+                            tls: TlsMode::Implicit,
+                            username: "corp-pop3@example.test".into(),
+                            trusted_certificate: Some(pin_pop3.clone()),
+                            leave_on_server: LeaveOnServerPolicy::KeepForever,
+                            leave_on_server_days: None,
+                            delete_on_server_when_deleted_locally: false,
+                            mark_history_read_on_first_sync: false,
+                            initial_sync_completed_at: None,
+                            supports_uidl: None,
+                            supports_top: None,
+                        },
+                        smtp: Some(ConnectionConfig {
+                            host: "smtp.corp.example.test".into(),
+                            port: 465,
+                            tls: TlsMode::Implicit,
+                            username: "corp-pop3@example.test".into(),
+                            trusted_certificate: Some(pin_pop3_smtp.clone()),
+                        }),
+                    },
+                    authentication: AuthenticationInput::Password {
+                        credentials: PasswordAuthenticationInput::Pop3 {
+                            password: SecretUpdate::Replace {
+                                value: SecretValue::new("pop3-pass".into()),
+                            },
+                            smtp_password: Some(SecretUpdate::Replace {
+                                value: SecretValue::new("pop3-smtp-pass".into()),
+                            }),
+                        },
+                    },
+                    route: RouteInput::Inherit,
+                },
+            })
+            .unwrap();
+
+        let ews_acct = src_svc
+            .create(CreateAccountRequest {
+                request_id: Uuid::new_v4().to_string(),
+                config: AccountConfigInput {
+                    display_name: "Corp EWS".into(),
+                    color: None,
+                    sender_name: None,
+                    use_provider_icon: true,
+                    sync_window: None,
+                    sync_interval: None,
+                    email_address: "corp-ews@example.test".into(),
+                    provider_id: None,
+                    connection: MailConnection::Ews {
+                        backend: EwsBackend::Ews,
+                        ews: EwsConnectionConfig {
+                            url: "https://ews.corp.example.test/EWS/Exchange.asmx".into(),
+                            username: "corp-ews@example.test".into(),
+                            trusted_certificate: Some(pin_ews.clone()),
+                        },
+                    },
+                    authentication: AuthenticationInput::Password {
+                        credentials: PasswordAuthenticationInput::Shared {
+                            password: SecretUpdate::Replace {
+                                value: SecretValue::new("ews-pass".into()),
+                            },
+                        },
+                    },
+                    route: RouteInput::Direct,
+                },
+            })
+            .unwrap();
+
+        // Sync/backup from Device A -> Device B (with secrets enabled).
+        let bak = export_backup_bytes(
+            &src_svc,
+            &src_settings,
+            &*src_secrets,
+            "cert-sync-pass",
+            true,
+            E2eeDocumentSource::ManualBackup,
+            Some(KdfParams::generate_fast_for_test().unwrap()),
+        )
+        .unwrap();
+        let (outcome, _, _) = import_backup_bytes(
+            &mut dst_svc,
+            &dst_settings,
+            &*dst_secrets,
+            dst_dir.path(),
+            &bak,
+            VaultUnlock::Passphrase("cert-sync-pass"),
+            "cert-sync-pass",
+            E2eeMergeStrategy::Merge,
+        )
+        .unwrap();
+        assert!(
+            outcome.accounts_needing_security_confirmation.is_empty(),
+            "encrypted pinned TLS accounts must not require re-confirmation: {:?}",
+            outcome.accounts_needing_security_confirmation
+        );
+
+        let dst_imap = dst_svc.get(&imap_acct.id).unwrap();
+        match &dst_imap.connection {
+            MailConnection::ImapSmtp { imap, smtp } => {
+                assert_eq!(imap.trusted_certificate.as_deref(), Some(pin_imap.as_str()));
+                assert_eq!(smtp.trusted_certificate.as_deref(), Some(pin_smtp.as_str()));
+            }
+            other => panic!("unexpected IMAP connection: {other:?}"),
+        }
+        match &dst_imap.authentication {
+            AccountAuthenticationSummary::Password(p) => {
+                assert_eq!(p.imap.trust, CredentialTrust::Trusted);
+                assert_eq!(p.smtp.trust, CredentialTrust::Trusted);
+            }
+            other => panic!("unexpected IMAP auth: {other:?}"),
+        }
+
+        let dst_pop3 = dst_svc.get(&pop3_acct.id).unwrap();
+        match &dst_pop3.connection {
+            MailConnection::Pop3 { pop3, smtp, .. } => {
+                assert_eq!(pop3.trusted_certificate.as_deref(), Some(pin_pop3.as_str()));
+                assert_eq!(
+                    smtp.as_ref().and_then(|s| s.trusted_certificate.as_deref()),
+                    Some(pin_pop3_smtp.as_str())
+                );
+            }
+            other => panic!("unexpected POP3 connection: {other:?}"),
+        }
+        match &dst_pop3.authentication {
+            AccountAuthenticationSummary::Pop3(p) => {
+                assert_eq!(p.pop3.trust, CredentialTrust::Trusted);
+                assert_eq!(p.smtp.as_ref().unwrap().trust, CredentialTrust::Trusted);
+            }
+            other => panic!("unexpected POP3 auth: {other:?}"),
+        }
+
+        let dst_ews = dst_svc.get(&ews_acct.id).unwrap();
+        match &dst_ews.connection {
+            MailConnection::Ews { ews, .. } => {
+                assert_eq!(ews.trusted_certificate.as_deref(), Some(pin_ews.as_str()));
+            }
+            other => panic!("unexpected EWS connection: {other:?}"),
+        }
+        match &dst_ews.authentication {
+            AccountAuthenticationSummary::EwsNtlm(e) => {
+                assert_eq!(e.credential.trust, CredentialTrust::Trusted);
+            }
+            other => panic!("unexpected EWS auth: {other:?}"),
+        }
+
+        let (dst_alias_smtp, dst_alias_profile) =
+            dst_svc.storage().alias_smtp(&alias_id).unwrap().unwrap();
+        assert_eq!(
+            dst_alias_smtp.trusted_certificate.as_deref(),
+            Some(pin_alias.as_str())
+        );
+        assert_eq!(
+            dst_alias_profile.trust(&crate::accounts::model::TrustEndpoint::mail(
+                "smtp",
+                &dst_alias_smtp
+            )),
+            CredentialTrust::Trusted
+        );
+
+        // 2. Device A modifies password & username and syncs to B, then B edits profile and syncs back to A.
+        let updated_src_imap = src_svc
+            .update_connection(UpdateConnectionRequest {
+                account_id: imap_acct.id.clone(),
+                expected_revision: imap_acct.revision,
+                connection: ConnectionInput {
+                    email_address: "corp-imap@example.test".into(),
+                    provider_id: None,
+                    connection: MailConnection::ImapSmtp {
+                        imap: ConnectionConfig {
+                            host: "imap.example.test".into(),
+                            port: 993,
+                            tls: TlsMode::Implicit,
+                            username: "corp-login-renamed".into(),
+                            trusted_certificate: Some(pin_imap.clone()),
+                        },
+                        smtp: ConnectionConfig {
+                            host: "smtp.example.test".into(),
+                            port: 465,
+                            tls: TlsMode::Implicit,
+                            username: "corp-login-renamed".into(),
+                            trusted_certificate: Some(pin_smtp.clone()),
+                        },
+                    },
+                    authentication: AuthenticationInput::Password {
+                        credentials: PasswordAuthenticationInput::Shared {
+                            password: SecretUpdate::Replace {
+                                value: SecretValue::new("rotated-password".into()),
+                            },
+                        },
+                    },
+                    route: RouteInput::Direct,
+                },
+                confirm_authoritative_destroy: false,
+                local_folder_source_policy: Default::default(),
+            })
+            .unwrap();
+        let exported_after_edit = src_svc
+            .storage()
+            .export_synced_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|(p, _)| p.id == updated_src_imap.id)
+            .map(|(p, _)| p)
+            .unwrap();
+        assert!(exported_after_edit.certificate_pins_synced);
+        assert!(!exported_after_edit.has_dangerous_connection);
+        dst_svc
+            .storage_mut()
+            .apply_synced_account(&exported_after_edit, "2026-12-24T00:05:00.000Z")
+            .unwrap();
+        let dst_after_edit = dst_svc.get(&imap_acct.id).unwrap();
+        match &dst_after_edit.connection {
+            MailConnection::ImapSmtp { imap, smtp } => {
+                assert_eq!(imap.username, "corp-login-renamed");
+                assert_eq!(imap.trusted_certificate.as_deref(), Some(pin_imap.as_str()));
+                assert_eq!(smtp.trusted_certificate.as_deref(), Some(pin_smtp.as_str()));
+            }
+            other => panic!("unexpected connection: {other:?}"),
+        }
+        match &dst_after_edit.authentication {
+            AccountAuthenticationSummary::Password(p) => {
+                assert_eq!(p.imap.trust, CredentialTrust::Trusted);
+                assert_eq!(p.smtp.trust, CredentialTrust::Trusted);
+            }
+            other => panic!("unexpected auth: {other:?}"),
+        }
+
+        // Sync back from Device B -> Device A after B edits display name: pins stay intact on A.
+        dst_svc
+            .update_profile(crate::accounts::types::UpdateProfileRequest {
+                account_id: imap_acct.id.clone(),
+                profile: AccountProfileInput {
+                    display_name: "Renamed on B".into(),
+                    color: None,
+                    sender_name: None,
+                    use_provider_icon: true,
+                    sync_window: None,
+                    sync_interval: None,
+                },
+            })
+            .unwrap();
+        let exported_from_b = dst_svc
+            .storage()
+            .export_synced_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|(p, _)| p.id == imap_acct.id)
+            .map(|(p, _)| p)
+            .unwrap();
+        src_svc
+            .storage_mut()
+            .apply_synced_account(&exported_from_b, "2026-12-24T00:06:00.000Z")
+            .unwrap();
+        let src_roundtripped = src_svc.get(&imap_acct.id).unwrap();
+        assert_eq!(src_roundtripped.display_name, "Renamed on B");
+        match &src_roundtripped.connection {
+            MailConnection::ImapSmtp { imap, smtp } => {
+                assert_eq!(imap.trusted_certificate.as_deref(), Some(pin_imap.as_str()));
+                assert_eq!(smtp.trusted_certificate.as_deref(), Some(pin_smtp.as_str()));
+            }
+            other => panic!("unexpected connection: {other:?}"),
+        }
+
+        // 3. Explicit untrust on Device A (`certificate_pins_synced = true`) clears only that pin on B.
+        let mut untrusted_payload = exported_after_edit.clone();
+        if let MailConnection::ImapSmtp { imap, .. } = &mut untrusted_payload.connection {
+            imap.trusted_certificate = None;
+        }
+        dst_svc
+            .storage_mut()
+            .apply_synced_account(&untrusted_payload, "2026-12-24T00:07:00.000Z")
+            .unwrap();
+        let dst_after_untrust = dst_svc.get(&imap_acct.id).unwrap();
+        match &dst_after_untrust.connection {
+            MailConnection::ImapSmtp { imap, smtp } => {
+                assert_eq!(imap.trusted_certificate, None);
+                assert_eq!(smtp.trusted_certificate.as_deref(), Some(pin_smtp.as_str()));
+            }
+            other => panic!("unexpected connection: {other:?}"),
+        }
+
+        // 4. Legacy payload (`certificate_pins_synced = false`, stripped pins, `has_dangerous_connection = true`):
+        //    preserves local pins per (host, port, tls) across username edits, single-protocol port changes,
+        //    and POP3 runtime probe/timestamp differences.
+        // Restore IMAP pin on B first, then apply a legacy payload changing username + SMTP port.
+        dst_svc
+            .storage_mut()
+            .apply_synced_account(&exported_after_edit, "2026-12-24T00:08:00.000Z")
+            .unwrap();
+        let mut legacy_imap = exported_after_edit.clone();
+        legacy_imap.certificate_pins_synced = false;
+        legacy_imap.has_dangerous_connection = true;
+        if let MailConnection::ImapSmtp { imap, smtp } = &mut legacy_imap.connection {
+            imap.username = "legacy-user".into();
+            imap.trusted_certificate = None;
+            smtp.port = 587;
+            smtp.tls = TlsMode::StartTls;
+            smtp.trusted_certificate = None;
+        }
+        dst_svc
+            .storage_mut()
+            .apply_synced_account(&legacy_imap, "2026-12-24T00:09:00.000Z")
+            .unwrap();
+        let dst_legacy_imap = dst_svc.get(&imap_acct.id).unwrap();
+        match &dst_legacy_imap.connection {
+            MailConnection::ImapSmtp { imap, smtp } => {
+                assert_eq!(
+                    imap.trusted_certificate.as_deref(),
+                    Some(pin_imap.as_str()),
+                    "unchanged IMAP (host, port, tls) must keep local pin across legacy username/SMTP edit"
+                );
+                assert_eq!(
+                    smtp.trusted_certificate, None,
+                    "changed SMTP port/tls must drop its old pin"
+                );
+            }
+            other => panic!("unexpected connection: {other:?}"),
+        }
+        match &dst_legacy_imap.authentication {
+            AccountAuthenticationSummary::Password(p) => {
+                assert_eq!(p.imap.trust, CredentialTrust::Trusted);
+                assert_eq!(p.smtp.trust, CredentialTrust::Trusted);
+            }
+            other => panic!("unexpected auth: {other:?}"),
+        }
+
+        // POP3 payload_hash convergence: even when Device A and Device B have different
+        // local `initial_sync_completed_at` / `supports_uidl` / `supports_top` values,
+        // both devices export byte-identical `SyncedAccountPayload` records (preventing loops).
+        src_svc
+            .storage()
+            .db
+            .execute(
+                "UPDATE pop3_connections SET initial_sync_completed_at = '2026-12-23T08:00:00Z', supports_uidl = 0, supports_top = 1 WHERE account_id = ?1",
+                [&pop3_acct.id],
+            )
+            .unwrap();
+        dst_svc
+            .storage()
+            .db
+            .execute(
+                "UPDATE pop3_connections SET initial_sync_completed_at = '2026-12-23T11:00:00Z', supports_uidl = 1, supports_top = 0 WHERE account_id = ?1",
+                [&pop3_acct.id],
+            )
+            .unwrap();
+        let src_pop3_exported = src_svc
+            .storage()
+            .export_synced_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|(p, _)| p.id == pop3_acct.id)
+            .map(|(p, _)| p)
+            .unwrap();
+        let dst_pop3_exported = dst_svc
+            .storage()
+            .export_synced_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|(p, _)| p.id == pop3_acct.id)
+            .map(|(p, _)| p)
+            .unwrap();
+        assert_eq!(
+            serde_json::to_vec(&src_pop3_exported).unwrap(),
+            serde_json::to_vec(&dst_pop3_exported).unwrap(),
+            "POP3 runtime probe/timestamp fields must not cause cross-device payload_hash drift"
+        );
+
+        // POP3 legacy payload with different `initial_sync_completed_at` / `supports_uidl` keeps both pins.
+        let mut legacy_pop3 = src_pop3_exported;
+        legacy_pop3.certificate_pins_synced = false;
+        legacy_pop3.has_dangerous_connection = true;
+        if let MailConnection::Pop3 { pop3, smtp, .. } = &mut legacy_pop3.connection {
+            pop3.initial_sync_completed_at = Some("2026-12-24T09:00:00Z".into());
+            pop3.supports_uidl = Some(false);
+            pop3.username = "renamed-pop3".into();
+            pop3.trusted_certificate = None;
+            if let Some(s) = smtp.as_mut() {
+                s.trusted_certificate = None;
+            }
+        }
+        dst_svc
+            .storage_mut()
+            .apply_synced_account(&legacy_pop3, "2026-12-24T00:10:00.000Z")
+            .unwrap();
+        let dst_legacy_pop3 = dst_svc.get(&pop3_acct.id).unwrap();
+        match &dst_legacy_pop3.connection {
+            MailConnection::Pop3 { pop3, smtp, .. } => {
+                assert_eq!(pop3.trusted_certificate.as_deref(), Some(pin_pop3.as_str()));
+                assert_eq!(
+                    smtp.as_ref().and_then(|s| s.trusted_certificate.as_deref()),
+                    Some(pin_pop3_smtp.as_str())
+                );
+            }
+            other => panic!("unexpected POP3 connection: {other:?}"),
+        }
+
+        // Legacy alias SMTP payload changing username keeps its pin.
+        dst_svc
+            .storage_mut()
+            .apply_synced_identity(
+                &crate::storage::e2ee_sync::SyncedIdentityPayload {
+                    id: alias_id.clone(),
+                    account_id: imap_acct.id.clone(),
+                    address: "sales@example.test".into(),
+                    sender_name: Some("Sales Updated".into()),
+                    reply_to: None,
+                    bcc: vec![],
+                    is_wildcard: false,
+                    hidden: false,
+                    is_default: false,
+                    smtp: Some(ConnectionConfig {
+                        host: "SMTP-ALIAS.EXAMPLE.TEST".into(),
+                        port: 465,
+                        tls: TlsMode::Implicit,
+                        username: "renamed-sales".into(),
+                        trusted_certificate: None,
+                    }),
+                    has_dangerous_connection: true,
+                    certificate_pins_synced: false,
+                },
+                "2026-12-24T00:11:00.000Z",
+            )
+            .unwrap();
+        let (dst_alias_after_legacy, _) = dst_svc.storage().alias_smtp(&alias_id).unwrap().unwrap();
+        assert_eq!(
+            dst_alias_after_legacy.trusted_certificate.as_deref(),
+            Some(pin_alias.as_str())
+        );
+
+        // 5. Security sanitization: invalid hex, plaintext, http:// EWS, and OAuth pins are stripped;
+        //    plaintext endpoints still require local confirmation.
+        let mut bad_pins = exported_after_edit.clone();
+        if let MailConnection::ImapSmtp { imap, smtp } = &mut bad_pins.connection {
+            imap.trusted_certificate = Some("NOT-A-VALID-HEX-PIN".into());
+            smtp.tls = TlsMode::Plaintext;
+            smtp.trusted_certificate = Some(pin_smtp.clone());
+        }
+        dst_svc
+            .storage_mut()
+            .apply_synced_account(&bad_pins, "2026-12-24T00:12:00.000Z")
+            .unwrap();
+        let dst_bad = dst_svc.get(&imap_acct.id).unwrap();
+        match &dst_bad.connection {
+            MailConnection::ImapSmtp { imap, smtp } => {
+                assert_eq!(imap.trusted_certificate, None);
+                assert_eq!(smtp.trusted_certificate, None);
+            }
+            other => panic!("unexpected connection: {other:?}"),
+        }
+        match &dst_bad.authentication {
+            AccountAuthenticationSummary::Password(p) => {
+                assert_eq!(p.imap.trust, CredentialTrust::Trusted);
+                assert_eq!(p.smtp.trust, CredentialTrust::NeedsConfirmation);
+            }
+            other => panic!("unexpected auth: {other:?}"),
+        }
+        let (_, needing_security) = dst_svc
+            .storage()
+            .account_attention_lists(&*dst_secrets)
+            .unwrap();
+        assert!(
+            needing_security
+                .iter()
+                .any(|n| n == "Acct corp-imap@example.test"),
+            "plaintext SMTP endpoint must stay in accounts_needing_security_confirmation: {needing_security:?}"
+        );
+
+        // Plaintext `http://` EWS and unnormalized leading-whitespace `" https://..."` EWS
+        // must strip any pin (never tripping SQLite CHECK) and `http://` must require confirmation.
+        let mut ews_exported = src_svc
+            .storage()
+            .export_synced_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|(p, _)| p.id == ews_acct.id)
+            .map(|(p, _)| p)
+            .unwrap();
+        if let MailConnection::Ews { ews, .. } = &mut ews_exported.connection {
+            ews.url = " https://ews.corp.example.test/EWS/Exchange.asmx".into();
+            ews.trusted_certificate = Some(pin_ews.clone());
+        }
+        dst_svc
+            .storage_mut()
+            .apply_synced_account(&ews_exported, "2026-12-24T00:12:30.000Z")
+            .expect("leading-whitespace EWS URL must strip pin instead of tripping SQLite CHECK");
+        match &dst_svc.get(&ews_acct.id).unwrap().connection {
+            MailConnection::Ews { ews, .. } => assert_eq!(ews.trusted_certificate, None),
+            other => panic!("unexpected EWS connection: {other:?}"),
+        }
+        if let MailConnection::Ews { ews, .. } = &mut ews_exported.connection {
+            ews.url = "http://ews.corp.example.test/EWS/Exchange.asmx".into();
+            ews.trusted_certificate = Some(pin_ews.clone());
+        }
+        dst_svc
+            .storage_mut()
+            .apply_synced_account(&ews_exported, "2026-12-24T00:12:45.000Z")
+            .unwrap();
+        let dst_http_ews = dst_svc.get(&ews_acct.id).unwrap();
+        match &dst_http_ews.connection {
+            MailConnection::Ews { ews, .. } => assert_eq!(ews.trusted_certificate, None),
+            other => panic!("unexpected EWS connection: {other:?}"),
+        }
+        match &dst_http_ews.authentication {
+            AccountAuthenticationSummary::EwsNtlm(e) => {
+                assert_eq!(e.credential.trust, CredentialTrust::NeedsConfirmation);
+            }
+            other => panic!("unexpected EWS auth: {other:?}"),
+        }
+
+        // OAuth account payload attempting to inject a pin must have it stripped.
+        let mut oauth_with_pin = exported_after_edit.clone();
+        oauth_with_pin.id = Uuid::new_v4().to_string();
+        oauth_with_pin.email_address = "oauth-pin@example.test".into();
+        oauth_with_pin.oauth_binding = Some(crate::auth::GrantBinding {
+            provider_id: "gmail".into(),
+            issuer: "https://accounts.google.com".into(),
+            client_registration_id: "gmail-byo".into(),
+            client_id: "123456.apps.googleusercontent.com".into(),
+            subject: "sub-123".into(),
+            mailbox: "oauth-pin@example.test".into(),
+            grant_id: Uuid::new_v4().to_string(),
+            generation: 1,
+            resource: None,
+            scopes: vec!["https://mail.google.com/".into()],
+        });
+        dst_svc
+            .storage_mut()
+            .apply_synced_account(&oauth_with_pin, "2026-12-24T00:13:00.000Z")
+            .unwrap();
+        let dst_oauth = dst_svc.get(&oauth_with_pin.id).unwrap();
+        match &dst_oauth.connection {
+            MailConnection::ImapSmtp { imap, smtp } => {
+                assert_eq!(imap.trusted_certificate, None);
+                assert_eq!(smtp.trusted_certificate, None);
+            }
+            other => panic!("unexpected OAuth connection: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn signature_reply_binding_sync_round_trip_covers_global_account_and_identity() {
+        let src_dir = TempDir::new().unwrap();
+        let dst_dir = TempDir::new().unwrap();
+        let mut src_svc =
+            AccountService::open(src_dir.path(), Arc::new(MemorySecrets::default())).unwrap();
+        let mut dst_svc =
+            AccountService::open(dst_dir.path(), Arc::new(MemorySecrets::default())).unwrap();
+
+        let acct = src_svc
+            .create(make_imap_account_request(
+                "sync-sig@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        let sig_state = src_svc
+            .save_signature(crate::SaveSignatureRequest {
+                id: None,
+                name: "Brief".into(),
+                body_html: "<p>Brief</p>".into(),
+                editor_mode: None,
+                staged_images: vec![],
+            })
+            .unwrap();
+        let sig_id = sig_state.signatures[0].id.clone();
+
+        src_svc
+            .set_default_signature(crate::SetDefaultSignatureRequest {
+                reply_selection: Some(crate::GlobalReplySignatureMode::Specific {
+                    signature_id: sig_id.clone(),
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        src_svc
+            .set_account_default_signature(crate::SetAccountSignatureRequest {
+                account_id: acct.id.clone(),
+                selection: None,
+                reply_selection: Some(crate::AccountReplySignatureMode::None),
+            })
+            .unwrap();
+        let src_idents = src_svc
+            .identity_save(
+                serde_json::from_value(serde_json::json!({
+                    "accountId": acct.id,
+                    "address": "alias@example.test",
+                    "replySignature": { "mode": "specific", "signatureId": sig_id },
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let alias_id = src_idents
+            .iter()
+            .find(|i| !i.is_primary)
+            .unwrap()
+            .id
+            .clone()
+            .unwrap();
+
+        // Replicate account, identity, signature, then reply bindings into dst_svc.
+        let now = "2026-12-24T12:00:00.000Z";
+        for (a, _) in src_svc.storage().export_synced_accounts().unwrap() {
+            dst_svc.storage_mut().apply_synced_account(&a, now).unwrap();
+        }
+        for (i, _) in src_svc.storage().export_synced_identities().unwrap() {
+            dst_svc
+                .storage_mut()
+                .apply_synced_identity(&i, now)
+                .unwrap();
+        }
+        for s in src_svc.storage().export_synced_signatures().unwrap() {
+            dst_svc
+                .storage_mut()
+                .apply_synced_signature(&s, now)
+                .unwrap();
+        }
+        let bindings = src_svc
+            .storage()
+            .export_synced_reply_signature_bindings()
+            .unwrap();
+        assert_eq!(bindings.len(), 3);
+        for b in &bindings {
+            dst_svc
+                .storage()
+                .apply_synced_reply_signature_binding(b)
+                .unwrap();
+        }
+
+        let dst_sigs = dst_svc.signatures_state().unwrap();
+        assert_eq!(
+            dst_sigs.reply_default,
+            crate::GlobalReplySignatureMode::Specific {
+                signature_id: sig_id.clone(),
+            }
+        );
+        assert_eq!(dst_sigs.account_reply_defaults.len(), 1);
+        assert_eq!(
+            dst_sigs.account_reply_defaults[0].selection,
+            crate::AccountReplySignatureMode::None
+        );
+        let dst_alias = dst_svc
+            .identities_list()
+            .unwrap()
+            .into_iter()
+            .find(|i| i.id.as_deref() == Some(alias_id.as_str()))
+            .unwrap();
+        assert_eq!(
+            dst_alias.reply_signature,
+            crate::IdentityReplySignature::Specific {
+                signature_id: sig_id,
+            }
+        );
+
+        // Delete all 3 scopes and confirm fallback to defaults.
+        for b in &bindings {
+            dst_svc
+                .storage()
+                .delete_synced_reply_signature_binding(&b.scope, &b.target_id)
+                .unwrap();
+        }
+        let after_del = dst_svc.signatures_state().unwrap();
+        assert_eq!(
+            after_del.reply_default,
+            crate::GlobalReplySignatureMode::FollowNew
+        );
+        assert!(after_del.account_reply_defaults.is_empty());
+        let dst_alias_after = dst_svc
+            .identities_list()
+            .unwrap()
+            .into_iter()
+            .find(|i| i.id.as_deref() == Some(alias_id.as_str()))
+            .unwrap();
+        assert_eq!(
+            dst_alias_after.reply_signature,
+            crate::IdentityReplySignature::Auto
+        );
     }
 }

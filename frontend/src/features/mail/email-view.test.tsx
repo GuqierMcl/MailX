@@ -56,6 +56,33 @@ describe('reader toolbar tooltips', () => {
   })
 })
 
+describe('message location', () => {
+  it.each([
+    ['drafts', 'Drafts', '草稿'],
+    ['archive', 'Archive', '归档'],
+    ['other', 'Archive', 'Archive'],
+  ] as const)('names a %s folder called %s like the sidebar does', async (role, name, label) => {
+    const account = exampleAccount({ displayName: '工作邮箱' })
+    const folder: Folder = {
+      id: 'folder', accountId: account.id, parentId: null, name, role, selectable: true, countsKnown: true,
+      unreadCount: 0, totalCount: 0, archivedCount: 0, origin: 'remote', archivedUnreadCount: 0,
+    }
+    const email: EmailDetail = {
+      summary: {
+        senderGroup: null,
+        id: 'located-mail', accountId: account.id, folderId: folder.id, subject: 'Located',
+        from: { name: null, address: 'synthetic@example.com' }, receivedAt: '2026-10-28T00:00:00Z',
+        isRead: true, isStarred: false, pendingChanges: false, matchSnippet: null, to: { addresses: [], total: 0 }, localOnly: false, archived: false, hasAttachment: false, bodyState: 'failed', previewState: 'failed', offlineState: 'headersOnly', preview: '',
+      },
+      to: [{ name: '收件人', address: 'reader@example.com' }], cc: [], replyTo: [], attachments: [], receivedAs: null, body: null, bodyFailure: 'corrupt',
+    }
+    render(<TooltipProvider><EmailView client={testClient([account])} email={email} accounts={[account]} folders={[folder]} loading={false} error={null} downloading={false}
+      onDownload={vi.fn()} onFlag={vi.fn()} onClose={vi.fn()} onRespond={vi.fn()} /></TooltipProvider>)
+    await userEvent.click(screen.getByTitle('收件人'))
+    expect(await screen.findByText(`工作邮箱 · ${label}`)).toBeInTheDocument()
+  })
+})
+
 describe('body failure guidance', () => {
   it.each([
     ['providerPolicy', 'netease163', /阻止了正文下载/],

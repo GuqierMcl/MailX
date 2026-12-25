@@ -191,6 +191,7 @@ async fn origin_survives_updates_and_reply_drafts_are_the_users() {
             bcc: vec![],
             subject: "Edited".into(),
             body_html: "<p>text</p>".into(),
+            detach_thread: None,
         })
         .unwrap();
     assert_eq!(updated.origin, DraftOrigin::Mcp);
@@ -263,6 +264,7 @@ async fn create_is_idempotent_for_the_same_content_and_conflicts_otherwise() {
             bcc: vec![],
             subject: "Edited".into(),
             body_html: "text".into(),
+            detach_thread: None,
         })
         .unwrap();
     let again = f.core.draft_create(request.clone(), NONE).unwrap();
@@ -392,6 +394,7 @@ async fn update_checks_the_revision_and_may_move_the_draft_to_another_account() 
         bcc: vec![],
         subject: "S".into(),
         body_html: body.into(),
+        detach_thread: None,
     };
     let saved = f.core.draft_update(update(1, None, "one")).unwrap();
     assert_eq!(saved.revision, 2);
@@ -562,6 +565,7 @@ async fn content_limits_and_header_injection_are_rejected() {
         bcc: vec![],
         subject: String::new(),
         body_html: String::new(),
+        detach_thread: None,
     };
     assert_eq!(
         code(f.core.draft_update(update)),
@@ -1106,6 +1110,7 @@ async fn legacy_plain_text_drafts_upgrade_on_read_and_persist_on_save() {
             bcc: legacy.bcc,
             subject: legacy.subject,
             body_html: legacy.body_html,
+            detach_thread: None,
         })
         .unwrap();
     assert_eq!(saved.body_text, text);
@@ -1185,6 +1190,7 @@ async fn oversized_legacy_html_keeps_all_text_when_only_headers_change_or_it_is_
         bcc: vec![],
         subject: "header edit".into(),
         body_html: html,
+        detach_thread: None,
     };
     let saved = f
         .core
@@ -1736,6 +1742,7 @@ fn set_body(f: &Fixture, draft: &Draft, body_html: String) -> Draft {
             bcc: vec![],
             subject: draft.subject.clone(),
             body_html,
+            detach_thread: None,
         })
         .unwrap()
 }
@@ -2504,6 +2511,7 @@ async fn signatures_crud_defaults_blank_detection_and_switching() {
         .core
         .set_default_signature(crate::SetDefaultSignatureRequest {
             signature_id: Some(sig_work.clone()),
+            ..Default::default()
         })
         .unwrap();
     assert!(
@@ -2535,7 +2543,8 @@ async fn signatures_crud_defaults_blank_detection_and_switching() {
         .core
         .set_account_default_signature(crate::SetAccountSignatureRequest {
             account_id: acc1.clone(),
-            selection: crate::AccountSignatureMode::None,
+            selection: Some(crate::AccountSignatureMode::None),
+            ..Default::default()
         })
         .unwrap();
     assert_eq!(state.account_defaults.len(), 1);
@@ -2547,9 +2556,10 @@ async fn signatures_crud_defaults_blank_detection_and_switching() {
         .core
         .set_account_default_signature(crate::SetAccountSignatureRequest {
             account_id: acc1.clone(),
-            selection: crate::AccountSignatureMode::Specific {
+            selection: Some(crate::AccountSignatureMode::Specific {
                 signature_id: sig_work.clone(),
-            },
+            }),
+            ..Default::default()
         })
         .unwrap();
     assert_eq!(state.account_defaults.len(), 1);
@@ -2728,6 +2738,7 @@ async fn a_source_signature_keeps_its_table_through_draft_round_trips() {
     f.core
         .set_default_signature(crate::SetDefaultSignatureRequest {
             signature_id: Some(signature_id.clone()),
+            ..Default::default()
         })
         .unwrap();
 
@@ -2754,6 +2765,7 @@ async fn a_source_signature_keeps_its_table_through_draft_round_trips() {
             bcc: vec![],
             subject: String::new(),
             body_html: format!("<p>Hello</p>{}", draft.body_html),
+            detach_thread: None,
         })
         .unwrap();
     assert!(
@@ -2775,6 +2787,7 @@ async fn a_source_signature_keeps_its_table_through_draft_round_trips() {
             bcc: vec![],
             subject: String::new(),
             body_html: updated.body_html.clone(),
+            detach_thread: None,
         })
         .unwrap();
     assert_eq!(resaved.body_html, updated.body_html);
@@ -2796,6 +2809,7 @@ async fn a_source_signature_keeps_its_table_through_draft_round_trips() {
             bcc: vec![],
             subject: String::new(),
             body_html: without_mode,
+            detach_thread: None,
         })
         .unwrap();
     assert!(
@@ -3115,6 +3129,7 @@ async fn wildcard_senders_use_concrete_addresses_and_prefer_exact_owners() {
         sender_address: Some(Some("Other@example.invalid".into())),
         subject: String::new(),
         body_html: String::new(),
+        detach_thread: None,
     };
     assert_eq!(
         f.core
@@ -3439,6 +3454,7 @@ async fn updates_change_or_reset_the_address() {
         bcc: vec![],
         subject: "s".into(),
         body_html: String::new(),
+        detach_thread: None,
     };
     let draft = f
         .core
@@ -3651,6 +3667,7 @@ async fn an_alias_can_start_with_its_own_signature() {
     f.core
         .set_default_signature(crate::SetDefaultSignatureRequest {
             signature_id: Some(work.clone()),
+            ..Default::default()
         })
         .unwrap();
     save_alias(
@@ -3738,6 +3755,7 @@ async fn a_draft_keeps_saving_after_its_alias_is_removed_but_cannot_be_sent() {
             bcc: vec![],
             subject: "kept".into(),
             body_html: "<p>still here</p>".into(),
+            detach_thread: None,
         })
         .unwrap();
     assert_eq!(saved.subject, "kept");
@@ -4095,6 +4113,7 @@ async fn edit_as_new_skips_default_template_and_signature_but_honours_explicit_o
     f.core
         .set_default_signature(crate::SetDefaultSignatureRequest {
             signature_id: Some(signature_id.clone()),
+            ..Default::default()
         })
         .unwrap();
 
@@ -4371,6 +4390,322 @@ async fn edit_as_new_restores_explicit_bcc_from_local_sent_envelope_only() {
         .map(|a| a.address.as_str())
         .collect();
     assert_eq!(legacy_bcc, ["legacy-bcc@example.com"]);
+}
+
+#[tokio::test]
+async fn reply_draft_detach_thread_toggles_and_restores_headers() {
+    let f = fixture(&[plain("hello")]);
+    f.set_headers(
+        0,
+        "Original Topic",
+        ("Ann", "ann@example.com"),
+        ("[]", "[]", "[]"),
+        Some("orig-1@example.test"),
+    );
+    let reply = f.derive(0, DraftKind::Reply).unwrap();
+    assert_eq!(reply.source_subject.as_deref(), Some("Original Topic"));
+    assert!(!reply.thread_detached);
+    assert_eq!(reply.in_reply_to.as_deref(), Some("<orig-1@example.test>"));
+    let original_refs = reply.references.clone();
+
+    // Detach the reply into a new conversation.
+    let detached = f
+        .core
+        .draft_update(UpdateDraftRequest {
+            sender_address: None,
+            id: reply.id.clone(),
+            expected_revision: reply.revision,
+            account_id: None,
+            to: reply.to.clone(),
+            cc: reply.cc.clone(),
+            bcc: reply.bcc.clone(),
+            subject: "Brand New Topic".into(),
+            body_html: reply.body_html.clone(),
+            detach_thread: Some(true),
+        })
+        .unwrap();
+    assert!(detached.thread_detached);
+    assert!(detached.in_reply_to.is_none());
+    assert!(detached.references.is_none());
+
+    // Re-attach the reply: original reply headers are restored losslessly.
+    let reattached = f
+        .core
+        .draft_update(UpdateDraftRequest {
+            sender_address: None,
+            id: detached.id.clone(),
+            expected_revision: detached.revision,
+            account_id: None,
+            to: detached.to.clone(),
+            cc: detached.cc.clone(),
+            bcc: detached.bcc.clone(),
+            subject: "Re: Original Topic".into(),
+            body_html: detached.body_html.clone(),
+            detach_thread: Some(false),
+        })
+        .unwrap();
+    assert!(!reattached.thread_detached);
+    assert_eq!(
+        reattached.in_reply_to.as_deref(),
+        Some("<orig-1@example.test>")
+    );
+    assert_eq!(reattached.references, original_refs);
+}
+
+#[tokio::test]
+async fn reply_and_forward_default_signatures_resolve_across_global_account_and_alias() {
+    let f = fixture(&[plain("hello")]);
+    let save_sig = |name: &str, body: &str| -> String {
+        let state = f
+            .core
+            .save_signature(crate::SaveSignatureRequest {
+                id: None,
+                name: name.into(),
+                body_html: body.into(),
+                editor_mode: None,
+                staged_images: vec![],
+            })
+            .unwrap();
+        state
+            .signatures
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap()
+            .id
+            .clone()
+    };
+
+    let sig_new = save_sig("Full", "<p>Full Signature</p>");
+    let sig_reply = save_sig("Short", "<p>Short Reply</p>");
+    let sig_work = save_sig("Work", "<p>Work Signature</p>");
+    let sig_acct_reply = save_sig("AcctReply", "<p>Account Reply</p>");
+
+    // 1. Global new = sig_new, global reply = sig_reply.
+    f.core
+        .set_default_signature(crate::SetDefaultSignatureRequest {
+            signature_id: Some(sig_new.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    let state = f
+        .core
+        .set_default_signature(crate::SetDefaultSignatureRequest {
+            reply_selection: Some(crate::GlobalReplySignatureMode::Specific {
+                signature_id: sig_reply.clone(),
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        state.reply_default,
+        crate::GlobalReplySignatureMode::Specific {
+            signature_id: sig_reply.clone(),
+        }
+    );
+
+    let new_draft = f.core.draft_create(f.blank(Some(&f.account)), "").unwrap();
+    assert!(
+        new_draft
+            .body_html
+            .contains(&format!("data-mailx-signature=\"{sig_new}\""))
+    );
+    for kind in [DraftKind::Reply, DraftKind::ReplyAll, DraftKind::Forward] {
+        let derived = f.derive(0, kind).unwrap();
+        assert!(
+            derived
+                .body_html
+                .contains(&format!("data-mailx-signature=\"{sig_reply}\"")),
+            "expected global reply signature for {kind:?}"
+        );
+    }
+
+    // 2. Global reply = None suppresses reply/forward signatures while keeping new mail default.
+    f.core
+        .set_default_signature(crate::SetDefaultSignatureRequest {
+            reply_selection: Some(crate::GlobalReplySignatureMode::None),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        f.core
+            .draft_create(f.blank(Some(&f.account)), "")
+            .unwrap()
+            .body_html
+            .contains(&format!("data-mailx-signature=\"{sig_new}\""))
+    );
+    assert!(
+        !f.derive(0, DraftKind::Reply)
+            .unwrap()
+            .body_html
+            .contains("data-mailx-signature")
+    );
+
+    // Restore global reply = sig_reply.
+    f.core
+        .set_default_signature(crate::SetDefaultSignatureRequest {
+            reply_selection: Some(crate::GlobalReplySignatureMode::Specific {
+                signature_id: sig_reply.clone(),
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+
+    // 3. Account sets new = sig_work, reply = Auto -> reply follows account's new (sig_work), NOT global reply.
+    f.core
+        .set_account_default_signature(crate::SetAccountSignatureRequest {
+            account_id: f.account.clone(),
+            selection: Some(crate::AccountSignatureMode::Specific {
+                signature_id: sig_work.clone(),
+            }),
+            reply_selection: None,
+        })
+        .unwrap();
+    assert!(
+        f.derive(0, DraftKind::Reply)
+            .unwrap()
+            .body_html
+            .contains(&format!("data-mailx-signature=\"{sig_work}\""))
+    );
+
+    // Account reply = FollowGlobal -> reply uses global reply (sig_reply).
+    f.core
+        .set_account_default_signature(crate::SetAccountSignatureRequest {
+            account_id: f.account.clone(),
+            selection: None,
+            reply_selection: Some(crate::AccountReplySignatureMode::FollowGlobal),
+        })
+        .unwrap();
+    assert!(
+        f.derive(0, DraftKind::Reply)
+            .unwrap()
+            .body_html
+            .contains(&format!("data-mailx-signature=\"{sig_reply}\""))
+    );
+
+    // Account reply = None -> no signature on reply, sig_work still on new mail.
+    f.core
+        .set_account_default_signature(crate::SetAccountSignatureRequest {
+            account_id: f.account.clone(),
+            selection: None,
+            reply_selection: Some(crate::AccountReplySignatureMode::None),
+        })
+        .unwrap();
+    assert!(
+        !f.derive(0, DraftKind::Reply)
+            .unwrap()
+            .body_html
+            .contains("data-mailx-signature")
+    );
+    assert!(
+        f.core
+            .draft_create(f.blank(Some(&f.account)), "")
+            .unwrap()
+            .body_html
+            .contains(&format!("data-mailx-signature=\"{sig_work}\""))
+    );
+
+    // Account reply = Specific(sig_acct_reply).
+    f.core
+        .set_account_default_signature(crate::SetAccountSignatureRequest {
+            account_id: f.account.clone(),
+            selection: None,
+            reply_selection: Some(crate::AccountReplySignatureMode::Specific {
+                signature_id: sig_acct_reply.clone(),
+            }),
+        })
+        .unwrap();
+    assert!(
+        f.derive(0, DraftKind::Forward)
+            .unwrap()
+            .body_html
+            .contains(&format!("data-mailx-signature=\"{sig_acct_reply}\""))
+    );
+
+    // 4. Alias overrides: alias with new = sig_work and reply = Auto uses sig_work for replies;
+    // explicit replySignature overrides independently.
+    let save_alias = |address: &str, extra: serde_json::Value| {
+        let mut req = serde_json::json!({
+            "accountId": f.account,
+            "address": address,
+        });
+        req.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        f.core
+            .identity_save(serde_json::from_value(req).unwrap())
+            .unwrap()
+    };
+    save_alias(
+        "auto-alias@example.invalid",
+        serde_json::json!({
+            "signature": { "mode": "specific", "signatureId": sig_work },
+        }),
+    );
+    save_alias(
+        "split-alias@example.invalid",
+        serde_json::json!({
+            "signature": { "mode": "specific", "signatureId": sig_work },
+            "replySignature": { "mode": "specific", "signatureId": sig_reply },
+        }),
+    );
+    save_alias(
+        "quiet-reply@example.invalid",
+        serde_json::json!({
+            "signature": { "mode": "specific", "signatureId": sig_work },
+            "replySignature": { "mode": "none" },
+        }),
+    );
+    let derive_as = |sender: &str, kind: DraftKind| {
+        f.core
+            .create_draft_from(CreateDraftFromRequest {
+                sender_address: Some(sender.into()),
+                email_id: f.emails[0].clone(),
+                kind,
+                signature: None,
+                template: None,
+                client_mutation_id: id(),
+                quoted_text: None,
+            })
+            .unwrap()
+    };
+    assert!(
+        derive_as("auto-alias@example.invalid", DraftKind::Reply)
+            .body_html
+            .contains(&format!("data-mailx-signature=\"{sig_work}\""))
+    );
+    assert!(
+        derive_as("split-alias@example.invalid", DraftKind::Reply)
+            .body_html
+            .contains(&format!("data-mailx-signature=\"{sig_reply}\""))
+    );
+    assert!(
+        !derive_as("quiet-reply@example.invalid", DraftKind::Reply)
+            .body_html
+            .contains("data-mailx-signature")
+    );
+
+    // 5. Deleting sig_reply cascades ONLY reply defaults and preserves new-mail overrides.
+    let after_delete = f.core.delete_signature(&sig_reply).unwrap();
+    assert_eq!(
+        after_delete.reply_default,
+        crate::GlobalReplySignatureMode::FollowNew
+    );
+    assert_eq!(after_delete.account_defaults.len(), 1);
+    let identities = f.core.identities_list().unwrap();
+    let split = identities
+        .iter()
+        .find(|i| i.address == "split-alias@example.invalid")
+        .unwrap();
+    assert_eq!(
+        split.signature,
+        crate::identities::IdentitySignature::Specific {
+            signature_id: sig_work.clone()
+        }
+    );
+    assert_eq!(
+        split.reply_signature,
+        crate::identities::IdentityReplySignature::Auto
+    );
 }
 
 #[path = "variable_tests.rs"]

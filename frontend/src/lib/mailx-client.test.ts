@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { createDesktopClient, MailxClientError } from './mailx-client'
 import { createHttpClient } from './http-client'
+import * as clipboard from './clipboard'
 import { setActiveCsrfToken } from '@/features/web-auth/auth-api'
 import { emailQuery } from '@/features/mail/format'
 import type { ConnectionInput } from '@/generated/accounts'
@@ -304,6 +305,34 @@ describe('drafts and sending commands', () => {
     expect(client.onAppClosing(() => undefined)).toBeTypeOf('function')
     await expect(client.openComposer('d')).rejects.toMatchObject({ failure: { code: 'hostUnavailable' } })
   })
+
+  it('forwards clipboard file attachment and raw-byte attachment commands without file paths', async () => {
+    const added = { draft: { id: 'd', revision: 3 }, folders: 1 }
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(ok(added))
+      .mockResolvedValueOnce(ok(null))
+      .mockResolvedValueOnce(ok({ id: 'd', revision: 4 }))
+    const client = createDesktopClient()
+    await expect(client.addClipboardAttachments('d', 2)).resolves.toEqual(added)
+    await expect(client.addClipboardAttachments('d', 3)).resolves.toBeNull()
+    const bytes = new Uint8Array([1, 2, 3, 4])
+    await expect(client.addAttachmentBytes('d', 3, '报表 a.pdf', bytes)).resolves.toEqual({ id: 'd', revision: 4 })
+    expect(vi.mocked(invoke).mock.calls).toEqual([
+      ['attachments_add_clipboard', { request: { draftId: 'd', expectedRevision: 2 } }],
+      ['attachments_add_clipboard', { request: { draftId: 'd', expectedRevision: 3 } }],
+      [
+        'attachments_add_bytes',
+        bytes,
+        {
+          headers: {
+            'x-mailx-draft-id': 'd',
+            'x-mailx-expected-revision': '3',
+            'x-mailx-file-name': encodeURIComponent('报表 a.pdf'),
+          },
+        },
+      ],
+    ])
+  })
 })
 
 describe('saved connection verification', () => {
@@ -458,6 +487,75 @@ describe('desktop assistant commands', () => {
   })
 })
 
+describe('http client clipboard confirmations', () => {
+  const status = { emailId: 'email', recognitionId: 'current', state: 'ready', code: '123456' }
+  const task = {
+    emailId: 'email', itemId: 'item', kind: 'task' as const, title: 'Review',
+    startAt: null, endAt: null, allDay: false, rrule: null, location: null, url: null, notes: null,
+  }
+  const request = vi.fn<typeof fetch>()
+  function respond(data: unknown) {
+    request.mockResolvedValueOnce(Response.json({ ok: true, data, requestId: 'test' }))
+  }
+
+  beforeEach(() => {
+    setActiveCsrfToken('csrf-copy-test')
+    vi.stubGlobal('fetch', request)
+    vi.spyOn(clipboard, 'writeClipboardText').mockResolvedValue(true)
+  })
+
+  afterEach(() => {
+    request.mockReset()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    setActiveCsrfToken(null)
+  })
+
+  it.each([{ code: null }, { state: 'unavailable' }, { recognitionId: 'new' }, { emailId: 'other' }])(
+    'skips copying and confirmation for an unavailable or stale code (%o)', async (patch) => {
+      respond({ ...status, ...patch })
+      await expect(createHttpClient().copyVerificationCode('email', 'current')).rejects.toMatchObject({
+        failure: { code: 'notFound' },
+      })
+      expect(clipboard.writeClipboardText).not.toHaveBeenCalled()
+      expect(request).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it('skips both confirmations if the browser cannot copy', async () => {
+    vi.mocked(clipboard.writeClipboardText).mockResolvedValue(false)
+    const client = createHttpClient()
+    respond(status)
+    respond('- [ ] Review')
+    const failure = { failure: { field: 'clipboard.write' } }
+    await expect(client.copyVerificationCode('email', 'current')).rejects.toMatchObject(failure)
+    await expect(client.copyActionItemText(task)).rejects.toMatchObject(failure)
+    expect(request.mock.calls.map(([url]) => url)).toEqual([
+      '/api/v1/rpc/emails_verification_code_status', '/api/v1/rpc/mail_format_action_item_text',
+    ])
+  })
+
+  it('copies the current code and formatted task before confirming each operation', async () => {
+    const client = createHttpClient()
+    respond(status)
+    respond({ emailId: 'email' })
+    respond('- [ ] Review')
+    respond(null)
+    await client.copyVerificationCode('email', 'current')
+    await expect(client.copyActionItemText(task)).resolves.toBe('added')
+    const write = vi.mocked(clipboard.writeClipboardText)
+    expect(write.mock.calls).toEqual([['123456'], ['- [ ] Review']])
+    expect(request.mock.calls.map(([url, init]) => [url, JSON.parse(String(init?.body))])).toEqual([
+      ['/api/v1/rpc/emails_verification_code_status', { emailId: 'email', allowFetch: false }],
+      ['/api/v1/rpc/emails_copy_verification_code', { emailId: 'email', recognitionId: 'current' }],
+      ['/api/v1/rpc/mail_format_action_item_text', { request: task }],
+      ['/api/v1/rpc/mail_set_action_item_status', { emailId: 'email', itemId: 'item', status: 'added' }],
+    ])
+    expect(write.mock.invocationCallOrder[0]).toBeLessThan(request.mock.invocationCallOrder[1]!)
+    expect(write.mock.invocationCallOrder[1]).toBeLessThan(request.mock.invocationCallOrder[3]!)
+  })
+})
+
 describe('http client link handling', () => {
   it('returns mailto outcomes without opening an external tab while still opening http/https links', async () => {
     setActiveCsrfToken('csrf-link-test')
@@ -524,6 +622,36 @@ describe('http client attachment downloads', () => {
       createObjectURL.mockRestore()
       revokeObjectURL.mockRestore()
       vi.unstubAllGlobals()
+    }
+  })
+
+  it('rejects OS clipboard file attachment in web mode and uploads pasted bytes as multipart', async () => {
+    setActiveCsrfToken('csrf-attach-bytes')
+    const draft = { id: 'd1', revision: 2 }
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(JSON.stringify({ ok: true, data: draft, requestId: 'r1' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const client = createHttpClient()
+      await expect(client.addClipboardAttachments('d1', 1)).rejects.toMatchObject({
+        failure: { code: 'unsupported' },
+      })
+      await expect(client.addAttachmentBytes('d1', 1, 'report.pdf', new Uint8Array([37, 80, 68, 70]))).resolves.toEqual(draft)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      const [url, init] = fetchMock.mock.calls[0]!
+      expect(url).toBe('/api/v1/drafts/d1/attachments?expectedRevision=1')
+      expect(init?.method).toBe('POST')
+      expect(init?.body).toBeInstanceOf(FormData)
+      const uploaded = (init?.body as FormData).get('files')
+      expect(uploaded).toBeInstanceOf(File)
+      expect((uploaded as File).name).toBe('report.pdf')
+    } finally {
+      vi.unstubAllGlobals()
+      setActiveCsrfToken(null)
     }
   })
 })

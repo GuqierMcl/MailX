@@ -22,6 +22,7 @@ import type {
   UpsertMailRuleRequest,
 } from '@/generated/accounts'
 import { Badge } from '@/components/ui/badge'
+import { randomUuid } from '@/lib/uuid'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -91,9 +92,7 @@ function mergeKeywords(existing: string[], additions: string[]): string[] {
 }
 
 function makeUid(): string {
-  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-    ? crypto.randomUUID()
-    : `cond-${Math.random().toString(36).slice(2, 10)}`
+  return randomUuid()
 }
 
 function conditionToDraft(condition: MailRuleCondition): ConditionDraft {
@@ -304,7 +303,7 @@ export function MailRulePreviewDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="flex flex-col gap-3">
+        <div className="flex min-w-0 flex-col gap-3">
           <label className="flex cursor-pointer items-center gap-2 text-sm">
             <Checkbox
               checked={includeArchived}
@@ -326,7 +325,7 @@ export function MailRulePreviewDialog({
               onAction={() => void preview.refetch()}
             />
           ) : preview.data ? (
-            <div className="flex flex-col gap-2.5">
+            <div className="flex min-w-0 flex-col gap-2.5">
               <div className="rounded-lg bg-muted/40 px-3 py-2.5 text-sm">
                 {preview.data.totalMatched === 0 ? (
                   <p className="text-muted-foreground">{t('settings:mailRulesPreviewNoMatches')}</p>
@@ -348,22 +347,22 @@ export function MailRulePreviewDialog({
               </div>
 
               {preview.data.samples.length > 0 && (
-                <div className="flex flex-col gap-1.5">
+                <div className="flex min-w-0 flex-col gap-1.5">
                   <p className="text-xs font-medium text-muted-foreground">
                     {t('settings:mailRulesPreviewSamplesTitle', { count: preview.data.samples.length })}
                   </p>
-                  <ul className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/60">
+                  <ul className="flex min-w-0 flex-col divide-y divide-border/50 overflow-hidden rounded-lg border border-border/60">
                     {preview.data.samples.map((sample) => (
-                      <li key={sample.id} className="flex flex-col gap-0.5 px-3 py-2 text-xs">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate font-medium text-foreground">
+                      <li key={sample.id} className="flex min-w-0 flex-col gap-0.5 px-3 py-2 text-xs">
+                        <div className="flex min-w-0 items-center justify-between gap-2">
+                          <span className="min-w-0 truncate font-medium text-foreground">
                             {sample.from.name?.trim() || sample.from.address}
                           </span>
                           <span className="shrink-0 text-muted-foreground tabular-nums">
                             {formatListTime(sample.receivedAt)}
                           </span>
                         </div>
-                        <span className="truncate text-muted-foreground">
+                        <span className="block truncate text-muted-foreground">
                           {sample.subject || t('mail:noSubject')}
                         </span>
                       </li>

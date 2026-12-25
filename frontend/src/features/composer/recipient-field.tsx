@@ -7,8 +7,10 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { ArrowRight02Icon, Cancel01Icon, Copy01Icon } from '@hugeicons/core-free-icons'
 import { ContextMenuContent, ContextMenuItem, ContextMenuSeparator } from '@/components/ui/context-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { toast } from '@/components/ui/toast'
 import { anchorContextMenuAt } from '@/lib/context-menu-anchor'
 import { cn } from '@/lib/utils'
+import { writeClipboardText } from '@/lib/clipboard'
 import { formatRecipient, isValidAddress, mergeRecipients, parseRecipients, splitRecipients, parseRecipient, type Recipient } from './address-parse'
 import { SuggestionList } from './recipient-suggestions'
 import { useContactSuggestions, type SuggestContacts } from './use-contact-suggestions'
@@ -338,7 +340,9 @@ function RecipientChip({ item, index, row, disabled, onEdit, onRemove, onMove }:
           </ContextMenuItem>
         ))}
         {targets.length > 0 && <ContextMenuSeparator />}
-        <ContextMenuItem onClick={() => void navigator.clipboard?.writeText(item.address).catch(() => undefined)}>
+        <ContextMenuItem onClick={async () => {
+          if (!(await writeClipboardText(item.address))) toast.error(t('mail:copyEmailAddressFailed'))
+        }}>
           <HugeiconsIcon icon={Copy01Icon} />
           {t('composer:recipient.copy')}
         </ContextMenuItem>

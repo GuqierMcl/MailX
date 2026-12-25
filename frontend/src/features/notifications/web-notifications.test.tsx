@@ -5,6 +5,8 @@ import type { Folder, NewMail, SnoozeDue } from '@/generated/accounts'
 import { DEFAULT_BADGE, DEFAULT_NOTIFICATIONS } from './defaults'
 import { WebNotificationsSync } from './web-notifications'
 import {
+  browserNotificationPermission,
+  requestBrowserNotificationPermission,
   computeWebBadgeCount,
   formatWebNewMailNotification,
   formatWebSnoozeNotification,
@@ -48,6 +50,27 @@ describe('computeWebBadgeCount', () => {
   })
 })
 
+describe('browser notification permissions', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it.each(['granted', 'denied', 'default'] as const)('reads %s on a secure context', async (permission) => {
+    vi.stubGlobal('isSecureContext', true)
+    const requestPermission = vi.fn().mockResolvedValue('granted')
+    vi.stubGlobal('Notification', { permission, requestPermission })
+    expect(browserNotificationPermission()).toBe(permission)
+    expect(await requestBrowserNotificationPermission()).toBe(permission === 'default' ? 'granted' : permission)
+    expect(requestPermission).toHaveBeenCalledTimes(permission === 'default' ? 1 : 0)
+  })
+
+  it('distinguishes missing APIs from an insecure context', () => {
+    vi.stubGlobal('Notification', undefined)
+    vi.stubGlobal('isSecureContext', true)
+    expect(browserNotificationPermission()).toBe('unsupported')
+    vi.stubGlobal('isSecureContext', false)
+    expect(browserNotificationPermission()).toBe('insecure')
+  })
+})
+
 describe('formatWebNewMailNotification', () => {
   const sampleMail: NewMail = {
     accountId: 'acc-1',
@@ -85,7 +108,7 @@ describe('formatWebNewMailNotification', () => {
 
     const detailed = formatWebNewMailNotification(sampleMail, DEFAULT_NOTIFICATIONS)
     expect(detailed).toEqual({
-      title: 'Bob',
+      title: 'Bob · Work',
       body: 'Quarterly review',
       tag: 'mailx-mail-email-1',
       open: { accountId: 'acc-1', emailId: 'email-1' },

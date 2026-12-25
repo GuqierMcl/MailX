@@ -74,7 +74,7 @@ export type EmailActionItemsState = {
   enableAutoFromBanner: () => void
   dismissPromptForever: () => void
   closePromptForSession: () => void
-  markStatus: (itemId: string, status: ActionItemStatus) => Promise<void>
+  markStatus: (itemId: string, status: ActionItemStatus, statusSaved?: boolean) => Promise<void>
 }
 
 export function useEmailActionItems(
@@ -223,7 +223,7 @@ export function useEmailActionItems(
     setEditingItem(item)
   }, [aiItems])
 
-  const markStatus = useCallback(async (itemId: string, status: ActionItemStatus) => {
+  const markStatus = useCallback(async (itemId: string, status: ActionItemStatus, statusSaved = false) => {
     if (!emailId) return
     const prevIcs = icsItems
     const prevAi = aiItems
@@ -233,6 +233,7 @@ export function useEmailActionItems(
     setIcsItems(apply)
     setAiItems(apply)
     setL1ItemsState(apply)
+    if (statusSaved) return
     try {
       await client.setActionItemStatus(emailId, itemId, status)
     } catch {

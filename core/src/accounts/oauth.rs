@@ -87,13 +87,21 @@ fn registration_matches_policy(
     registration: &ProviderRegistration,
     policy: &ProviderRegistration,
 ) -> bool {
+    // Persisted rows created before `device_authorization_endpoint` was added
+    // to `ProviderRegistration` deserialize it as `None` via `#[serde(default)]`.
+    // Accept `None` when the reviewed policy defines a device endpoint, while
+    // still rejecting any non-`None` URL mismatch or tampering.
+    let device_endpoint_ok = registration.device_authorization_endpoint
+        == policy.device_authorization_endpoint
+        || (registration.device_authorization_endpoint.is_none()
+            && policy.device_authorization_endpoint.is_some());
     registration.id == policy.id
         && registration.client_id == policy.client_id
         && registration.registration_id == policy.registration_id
         && registration.mail_policy == policy.mail_policy
         && registration.authorization_endpoint == policy.authorization_endpoint
         && registration.token_endpoint == policy.token_endpoint
-        && registration.device_authorization_endpoint == policy.device_authorization_endpoint
+        && device_endpoint_ok
         && registration
             .scopes
             .iter()
@@ -339,25 +347,33 @@ impl AccountService {
             registration
         } else {
             let registration = self.load_oauth_registration(binding)?;
-            let trusted = crate::providers::oauth::reconstruct_trusted_registration(
+            let matched_policy = crate::providers::oauth::reconstruct_trusted_registration(
                 &binding.provider_id,
                 &binding.client_registration_id,
                 &binding.client_id,
             )
             .ok()
-            .is_some_and(|policy| registration_matches_policy(&registration, &policy));
-            #[cfg(test)]
-            let trusted = trusted
-                || self
+            .filter(|policy| registration_matches_policy(&registration, policy));
+            if let Some(policy) = matched_policy {
+                if registration.id != binding.provider_id {
+                    return Err(sync_plan::PlanError::CredentialUntrusted);
+                }
+                policy
+            } else {
+                #[cfg(test)]
+                let trusted = self
                     .trusted_oauth_test_providers
                     .read()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .get(&registration.id)
                     .is_some_and(|policy| policy.matches(&registration));
-            if !trusted || registration.id != binding.provider_id {
-                return Err(sync_plan::PlanError::CredentialUntrusted);
+                #[cfg(not(test))]
+                let trusted = false;
+                if !trusted || registration.id != binding.provider_id {
+                    return Err(sync_plan::PlanError::CredentialUntrusted);
+                }
+                registration
             }
-            registration
         };
         if !binding_matches_registration(binding, &registration) {
             return Err(sync_plan::PlanError::CredentialUntrusted);
@@ -489,6 +505,7 @@ impl AccountService {
                     sender_name: account.sender_name,
                     use_provider_icon: account.use_provider_icon,
                     sync_window: account.sync_window,
+                    sync_interval: account.sync_interval,
                     email_address: account.email_address,
                     provider_id: account.provider_id,
                     connection: account.connection,
@@ -724,6 +741,7 @@ impl AccountService {
             sender_name: profile.sender_name,
             use_provider_icon: profile.use_provider_icon,
             sync_window: profile.sync_window,
+            sync_interval: profile.sync_interval,
             email_address: connection.email_address,
             provider_id: connection.provider_id,
             mailbox_source_id: new_id(),
@@ -765,7 +783,6 @@ impl AccountService {
             create_request: Some((request.request_id, format!("oauth:{}", binding.grant_id))),
             applied: false,
         };
-        self.storage.db.execute("INSERT INTO oauth_client_registrations(id,provider_id,configuration_json) VALUES (?1,?2,?3) ON CONFLICT(id) DO UPDATE SET configuration_json=excluded.configuration_json WHERE provider_id=excluded.provider_id", rusqlite::params![registration.registration_id, registration.id, crate::storage::encode(&registration)?])?;
         self.storage.db.execute(
             "INSERT INTO oauth_client_registrations(id,provider_id,configuration_json)
              VALUES (?1,?2,?3)
@@ -815,6 +832,7 @@ pub(crate) fn create_request(
             sender_name: profile.sender_name,
             use_provider_icon: profile.use_provider_icon,
             sync_window: profile.sync_window,
+            sync_interval: profile.sync_interval,
             email_address: mailbox.trim().to_owned(),
             provider_id: Some(registration.id.clone()),
             connection,
@@ -1337,11 +1355,14 @@ pub(crate) mod tests {
         for field in [
             "token_endpoint",
             "authorization_endpoint",
+            "device_authorization_endpoint",
             "client_id",
             "scopes",
             "resource",
             "allowed_targets",
             "redirect_path",
+            "requires_client_secret",
+            "omit_refresh_scope",
         ] {
             let (dir, service, account, secrets) = fixture();
             let mut value = serde_json::to_value(registration()).unwrap();
@@ -1350,6 +1371,7 @@ pub(crate) mod tests {
                 "allowed_targets" => {
                     json!([{ "resource": "https://attacker.invalid", "scopes": ["other"] }])
                 }
+                "requires_client_secret" | "omit_refresh_scope" => json!(true),
                 _ => json!("https://attacker.invalid/token"),
             };
             service
@@ -1364,10 +1386,162 @@ pub(crate) mod tests {
             let mut reopened = AccountService::open(dir.path(), secrets).unwrap();
             reopened.trust_test_oauth_policy(&registration());
             assert!(
-                reopened.sync_plan(&account.id).is_err(),
+                matches!(
+                    reopened.sync_plan(&account.id),
+                    Err(super::super::sync_plan::PlanError::CredentialUntrusted)
+                ),
                 "{field} must fail closed"
             );
         }
+    }
+
+    #[test]
+    fn legacy_persisted_microsoft_registration_without_device_endpoint_is_accepted_and_tampering_is_rejected()
+     {
+        for (provider_id, registration_id, issuer) in [
+            (
+                "microsoft-personal",
+                "microsoft-personal-v1",
+                "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0",
+            ),
+            (
+                "microsoft-work",
+                "microsoft-work-v1",
+                "https://login.microsoftonline.com/11111111-1111-1111-1111-111111111111/v2.0",
+            ),
+        ] {
+            let registration =
+                crate::providers::oauth::lookup_registration(provider_id, registration_id)
+                    .unwrap()
+                    .registration()
+                    .clone();
+            assert!(registration.device_authorization_endpoint.is_some());
+
+            let dir = TempDir::new().unwrap();
+            let secrets = Arc::new(MemorySecrets::default());
+            let mut service = AccountService::open(dir.path(), secrets.clone()).unwrap();
+            let mailbox = "lin@outlook.com";
+            let authorization = VerifiedAuthorization {
+                binding: GrantBinding {
+                    provider_id: registration.id.clone(),
+                    issuer: issuer.into(),
+                    client_registration_id: registration.registration_id.clone(),
+                    client_id: registration.client_id.clone(),
+                    subject: "tenant/object".into(),
+                    mailbox: mailbox.into(),
+                    grant_id: new_id(),
+                    generation: 1,
+                    resource: registration.resource.clone(),
+                    scopes: registration.scopes.clone(),
+                },
+                tokens: TokenSet {
+                    access_token: SecretValue::new("opaque-access".into()),
+                    refresh_token: Some(SecretValue::new("opaque-refresh".into())),
+                    expires_at: u64::MAX,
+                    target: None,
+                    scopes: registration.scopes.clone(),
+                    client_secret: None,
+                },
+            };
+            let request = create_request(
+                &registration,
+                mailbox,
+                route_input(json!({"kind":"direct"})),
+                new_id(),
+                profile(),
+            );
+            let account = service
+                .create_oauth(request, authorization, registration.clone())
+                .unwrap();
+
+            // Simulate a pre-#327 persisted row that lacks fields added later.
+            let stored_json: String = service
+                .storage
+                .db
+                .query_row(
+                    "SELECT configuration_json FROM oauth_client_registrations WHERE id=?1",
+                    [&registration.registration_id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let mut legacy_value: serde_json::Value = serde_json::from_str(&stored_json).unwrap();
+            let obj = legacy_value.as_object_mut().unwrap();
+            obj.remove("device_authorization_endpoint");
+            obj.remove("requires_client_secret");
+            obj.remove("omit_refresh_scope");
+            service
+                .storage
+                .db
+                .execute(
+                    "UPDATE oauth_client_registrations SET configuration_json=?1 WHERE id=?2",
+                    rusqlite::params![legacy_value.to_string(), registration.registration_id],
+                )
+                .unwrap();
+            drop(service);
+
+            let reopened = AccountService::open(dir.path(), secrets.clone()).unwrap();
+            assert!(
+                reopened.sync_plan(&account.id).is_ok(),
+                "{registration_id} pre-#327 persisted row should remain trusted for IMAP sync"
+            );
+            assert!(
+                reopened.smtp_plan(&account.id).is_ok(),
+                "{registration_id} pre-#327 persisted row should remain trusted for SMTP submit"
+            );
+            let read_only = AccountService::open_read_only_sibling(dir.path(), &reopened).unwrap();
+            assert!(
+                read_only.sync_plan(&account.id).is_ok(),
+                "{registration_id} pre-#327 persisted row should remain trusted on read-only WAL sibling"
+            );
+            assert!(
+                read_only.smtp_plan(&account.id).is_ok(),
+                "{registration_id} pre-#327 persisted row should remain trusted for SMTP on read-only WAL sibling"
+            );
+            drop(read_only);
+
+            // Tampering `device_authorization_endpoint` to a different URL must still fail closed.
+            let mut tampered_value = legacy_value;
+            tampered_value["device_authorization_endpoint"] =
+                json!("https://attacker.invalid/devicecode");
+            reopened
+                .storage
+                .db
+                .execute(
+                    "UPDATE oauth_client_registrations SET configuration_json=?1 WHERE id=?2",
+                    rusqlite::params![tampered_value.to_string(), registration.registration_id],
+                )
+                .unwrap();
+            drop(reopened);
+
+            let reopened_tampered = AccountService::open(dir.path(), secrets).unwrap();
+            assert!(
+                matches!(
+                    reopened_tampered.sync_plan(&account.id),
+                    Err(super::super::sync_plan::PlanError::CredentialUntrusted)
+                ),
+                "{registration_id} tampered device_authorization_endpoint must fail closed"
+            );
+            assert!(
+                matches!(
+                    reopened_tampered.smtp_plan(&account.id),
+                    Err(super::super::sync_plan::PlanError::CredentialUntrusted)
+                ),
+                "{registration_id} tampered device_authorization_endpoint must fail closed for SMTP"
+            );
+        }
+
+        // Injecting a `device_authorization_endpoint` into a policy whose device endpoint is `None`
+        // (e.g. Gmail BYO OAuth) must always fail closed.
+        let gmail_policy = crate::providers::gmail::custom_registration(
+            "1234567890-abcdef.apps.googleusercontent.com",
+        )
+        .unwrap();
+        assert!(gmail_policy.device_authorization_endpoint.is_none());
+        assert!(registration_matches_policy(&gmail_policy, &gmail_policy));
+        let mut tampered_gmail = gmail_policy.clone();
+        tampered_gmail.device_authorization_endpoint =
+            Some("https://attacker.invalid/devicecode".parse().unwrap());
+        assert!(!registration_matches_policy(&tampered_gmail, &gmail_policy));
     }
     fn queued(
         service: &mut AccountService,

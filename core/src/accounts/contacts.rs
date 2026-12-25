@@ -494,25 +494,25 @@ impl AccountService {
 
         // 2. Saved contacts matching display_name, company, or any bound email address.
         if results.len() < limit_usize && !saved_contacts.is_empty() {
-            let mut matched_saved: Vec<(&Contact, &ContactEmail, Option<[u32; 2]>)> = Vec::new();
+            let mut matched_saved: Vec<(&Contact, &ContactEmail, Option<[u32; 2]>, u8)> =
+                Vec::new();
             for contact in &saved_contacts {
                 let display_match = pinyin_match::match_name_span(&wanted, &contact.display_name);
                 let company_hit = display_match.is_none()
                     && !contact.company.is_empty()
                     && pinyin_match::matches_name(&wanted, &contact.company);
+                let name_matched = display_match.is_some() || company_hit;
                 for email in &contact.emails {
-                    if display_match.is_some()
-                        || company_hit
-                        || matches(&wanted, &email.address, None)
-                    {
-                        matched_saved.push((contact, email, display_match));
+                    if name_matched || matches(&wanted, &email.address, None) {
+                        let tier = match_tier(&wanted, &email.address, name_matched);
+                        matched_saved.push((contact, email, display_match, tier));
                     }
                 }
             }
             if !matched_saved.is_empty() {
                 let matched_addrs: Vec<String> = matched_saved
                     .iter()
-                    .map(|(_, e, _)| e.address.clone())
+                    .map(|(_, e, _, _)| e.address.clone())
                     .collect();
                 let mut stats_by_addr: HashMap<String, Person> = HashMap::new();
                 for (addr, st) in self.storage.contact_sent(&matched_addrs, account_ids)? {
@@ -525,9 +525,10 @@ impl AccountService {
                 for (addr, st) in self.storage.contact_received(&matched_addrs, account_ids)? {
                     stats_by_addr.entry(addr).or_default().add(st, 1);
                 }
-                matched_saved.sort_by_cached_key(|(contact, email, _)| {
+                matched_saved.sort_by_cached_key(|(contact, email, _, tier)| {
                     let st = stats_by_addr.get(&email.address);
                     (
+                        *tier,
                         !contact.is_starred,
                         !email.is_primary,
                         !st.is_some_and(|p| p.sent_to),
@@ -536,7 +537,7 @@ impl AccountService {
                         email.address.clone(),
                     )
                 });
-                for (contact, email, display_match) in matched_saved {
+                for (contact, email, display_match, _) in matched_saved {
                     if results.len() >= limit_usize {
                         break;
                     }
@@ -608,7 +609,17 @@ impl AccountService {
             })
         };
         let mut ranked: Vec<(String, Person)> = matching(written).collect();
-        if ranked.len() < remaining {
+        let tier0_count = ranked
+            .iter()
+            .filter(|(address, person)| {
+                let name_hit = person
+                    .name
+                    .as_ref()
+                    .is_some_and(|(_, n)| pinyin_match::matches_name(&wanted, n));
+                match_tier(&wanted, address, name_hit) == 0
+            })
+            .count();
+        if tier0_count < remaining {
             let mut received: HashMap<String, Person> = HashMap::new();
             for (address, stats) in self.storage.contact_received(&others, account_ids)? {
                 received.entry(address).or_default().add(stats, 1);
@@ -616,7 +627,13 @@ impl AccountService {
             ranked.extend(matching(received));
         }
         ranked.sort_by_cached_key(|(address, person)| {
+            let name_hit = person
+                .name
+                .as_ref()
+                .is_some_and(|(_, n)| pinyin_match::matches_name(&wanted, n));
+            let tier = match_tier(&wanted, address, name_hit);
             (
+                tier,
                 !person.sent_to,
                 Reverse(person.score),
                 Reverse(person.last.clone()),
@@ -1249,20 +1266,42 @@ fn no_reply(address: &str) -> bool {
     NO_REPLY.iter().any(|pattern| local.contains(pattern))
 }
 
-/// `wanted` is the lowercased query. Matches the start of the address, the
-/// start of its domain, or the start of any word of the name (words split at
-/// whitespace, `.`, `-` and `_`); names with CJK text also match substrings
-/// and Han Pinyin initials / full or prefix Pinyin.
+/// `wanted` is the lowercased query. Matches any substring of the email
+/// address, or the start of any word of the name (words split at whitespace,
+/// `.`, `-` and `_`); names with CJK text also match substrings and Han Pinyin
+/// initials / full or prefix Pinyin.
 pub(crate) fn matches(wanted: &str, address: &str, name: Option<&str>) -> bool {
-    let address = address.to_lowercase();
-    if address.starts_with(wanted)
-        || address
-            .rsplit_once('@')
-            .is_some_and(|(_, domain)| domain.starts_with(wanted))
-    {
+    if address.to_lowercase().contains(wanted) {
         return true;
     }
     name.is_some_and(|value| pinyin_match::matches_name(wanted, value))
+}
+
+/// Ranks how strongly a lowercased `wanted` query matched `address` / name:
+/// - `0`: display/company name match, full-address prefix, domain prefix,
+///   `@domain` prefix, or local-part segment prefix (split on `.`, `-`, `_`, `+`).
+/// - `1`: local-part interior substring (e.g. `"efg"` in `"abcdefg@qq.com"`).
+/// - `2`: domain interior or cross-`@` substring (e.g. `"orp"` or `"stone@"`).
+pub(crate) fn match_tier(wanted: &str, address: &str, name_matched: bool) -> u8 {
+    if name_matched {
+        return 0;
+    }
+    let addr = address.to_lowercase();
+    let (local, domain) = addr.rsplit_once('@').unwrap_or((&addr, ""));
+    if addr.starts_with(wanted)
+        || domain.starts_with(wanted)
+        || (wanted.starts_with('@') && addr[local.len()..].starts_with(wanted))
+        || (!wanted.contains('@')
+            && local
+                .split(['.', '-', '_', '+'])
+                .any(|seg| !seg.is_empty() && seg.starts_with(wanted)))
+    {
+        0
+    } else if local.contains(wanted) {
+        1
+    } else {
+        2
+    }
 }
 
 #[cfg(test)]
@@ -1272,12 +1311,15 @@ mod tests {
     #[test]
     fn matching_covers_address_domain_name_words_and_cjk() {
         let m = |q: &str, address: &str, name: Option<&str>| matches(q, address, name);
-        // Address and domain prefixes.
+        // Address prefixes, domain prefixes, and address interior substrings.
         assert!(m("ali", "alice@example.test", None));
         assert!(m("alice@ex", "alice@example.test", None));
         assert!(m("exa", "alice@example.test", None));
-        assert!(!m("lice", "alice@example.test", None));
-        assert!(!m("ample", "alice@example.test", None));
+        assert!(m("lice", "alice@example.test", None));
+        assert!(m("ample", "alice@example.test", None));
+        assert!(m("abc", "ABCDEFG@qq.com", None));
+        assert!(m("efg", "ABCDEFG@qq.com", None));
+        assert!(m("5678", "13812345678@163.com", None));
         // Word starts of the name, split at whitespace, `.`, `-`, `_`.
         for name in [
             "Alice Liu",
@@ -1300,6 +1342,31 @@ mod tests {
         assert!(m("민", "a@x.test", Some("김민수")));
         assert!(!m("李", "a@x.test", Some("张三")));
         assert!(!m("x", "a@y.test", None));
+    }
+
+    #[test]
+    fn match_tier_distinguishes_prefix_local_interior_and_domain_interior() {
+        // Tier 0: name match, full-address prefix, domain prefix, @domain prefix,
+        // and local-part segment prefix (split on '.', '-', '_', '+').
+        assert_eq!(match_tier("orp", "bob.stone@corp.test", true), 0);
+        assert_eq!(match_tier("abc", "ABCDEFG@qq.com", false), 0);
+        assert_eq!(match_tier("qq", "ABCDEFG@qq.com", false), 0);
+        assert_eq!(match_tier("@qq", "ABCDEFG@qq.com", false), 0);
+        assert_eq!(match_tier("stone", "bob.stone@corp.test", false), 0);
+        assert_eq!(match_tier("tag", "user+tag@corp.test", false), 0);
+        assert_eq!(match_tier("ops", "dev-ops_team@corp.test", false), 0);
+        assert_eq!(match_tier("team", "dev-ops_team@corp.test", false), 0);
+        assert_eq!(match_tier("1381", "13812345678@163.com", false), 0);
+
+        // Tier 1: local-part interior substring.
+        assert_eq!(match_tier("efg", "ABCDEFG@qq.com", false), 1);
+        assert_eq!(match_tier("5678", "13812345678@163.com", false), 1);
+        assert_eq!(match_tier("lice", "alice@example.test", false), 1);
+
+        // Tier 2: domain interior or cross-'@' substring.
+        assert_eq!(match_tier("orp", "bob.stone@corp.test", false), 2);
+        assert_eq!(match_tier("stone@", "bob.stone@corp.test", false), 2);
+        assert_eq!(match_tier("com", "user@qq.com", false), 2);
     }
 
     #[test]

@@ -662,6 +662,10 @@ export interface MailxClient {
   loadOlderFolder(folderId: string): Promise<AccountBackfillTask[]>
   /** Pauses, resumes, or cancels one account's historical backfill. */
   controlBackfill(accountId: string, action: BackfillControlAction): Promise<AccountBackfillTask[]>
+  /** Records the active selectable remote folder for fast rounds and triggers a throttled check. */
+  focusSyncFolder(folderId: string | null): Promise<boolean>
+  /** Signals that network connectivity returned, breaking transient backoff and nudging IDLE. */
+  notifyNetworkOnline(): Promise<void>
   /** Receives historical backfill progress snapshots. */
   onBackfill(listener: (tasks: AccountBackfillTask[]) => void): () => void
   /** `null` unless the user enabled sender avatars and the sender has one. */
@@ -803,8 +807,8 @@ export interface MailxClient {
   openActionItemCalendar(input: ActionItemExportInput): Promise<'saved' | 'cancelled'>
   /** Generates a safe `.ics` file and saves it through the system save dialog. */
   saveActionItemIcs(input: ActionItemExportInput): Promise<'saved' | 'cancelled'>
-  /** Formats a task as plain text and copies it to the system clipboard. */
-  copyActionItemText(input: ActionItemExportInput): Promise<void>
+  /** Returns 'added' only if the host confirmed that it saved the status after copying. */
+  copyActionItemText(input: ActionItemExportInput): Promise<'added' | void>
   /** Reports whether this platform supports native direct write to Calendar / Reminders (macOS EventKit). */
   getActionItemCapabilities(): Promise<NativeCalendarCapabilities>
   /** Writes a confirmed event or task directly via native EventKit on macOS. */
@@ -867,6 +871,14 @@ export interface MailxClient {
    * `null` when that drop is gone (claimed, or replaced by a newer drag).
    */
   addDroppedAttachments(request: AddDroppedRequest): Promise<DroppedFilesAdded | null>
+  /**
+   * Composer window (own draft) or the main window's inline composer. Reads file paths directly from the OS
+   * clipboard in the desktop host (no path crosses IPC) and attaches regular files; `null` when the OS clipboard
+   * holds no file list.
+   */
+  addClipboardAttachments(draftId: string, expectedRevision: number): Promise<ClipboardFilesAdded | null>
+  /** Composer window (own draft) or the main window's inline composer. Attaches one pasted file from its raw bytes. */
+  addAttachmentBytes(draftId: string, expectedRevision: number, fileName: string, bytes: Uint8Array): Promise<Draft>
   /**
    * Composer window, own draft only. Opens the host's image picker and adds the chosen images as inline images
    * (each gets a Content-ID the body references as `cid:`). `null` when the picker was cancelled.
@@ -1155,6 +1167,7 @@ export type FileDragEvent = {
 }
 export type AddDroppedRequest = { draftId: string; expectedRevision: number; dropId: string; placement: 'attachment' | 'inline' }
 export type DroppedFilesAdded = { draft: Draft; inserted: InlineImage[]; attachedInstead: number }
+export type ClipboardFilesAdded = { draft: Draft | null; folders: number }
 
 export type NotificationOpen = { accountId: string; emailId: string | null; outboxId?: string | null }
 
@@ -1329,6 +1342,27 @@ export function createDesktopClient(): MailxClient {
     prepareDraftBody: (draftId, expectedRevision) => call('drafts_prepare_body', { draftId, expectedRevision }),
     addAttachments: (draftId, expectedRevision) => call<Draft | null>('attachments_add', { request: { draftId, expectedRevision } }),
     addDroppedAttachments: (request) => call<DroppedFilesAdded | null>('attachments_add_dropped', { request }),
+    addClipboardAttachments: (draftId, expectedRevision) =>
+      call<ClipboardFilesAdded | null>('attachments_add_clipboard', { request: { draftId, expectedRevision } }),
+    async addAttachmentBytes(draftId, expectedRevision, fileName, bytes) {
+      if (!available) throw new MailxClientError({ code: 'hostUnavailable', message: '请在 MailX 桌面应用中管理账号。', field: null })
+      const headers = {
+        'x-mailx-draft-id': draftId,
+        'x-mailx-expected-revision': String(expectedRevision),
+        'x-mailx-file-name': encodeURIComponent(fileName),
+      }
+      let result: unknown
+      try {
+        result = await invoke<unknown>('attachments_add_bytes', bytes, { headers })
+      } catch (cause) {
+        throw new MailxClientError(rawFailure(cause))
+      }
+      if (isApiResult(result)) {
+        if (result.ok === false) throw new MailxClientError(result.error)
+        return result.data as Draft
+      }
+      return result as Draft
+    },
     addInlineImages: (draftId, expectedRevision) =>
       call<{ draft: Draft; inserted: InlineImage[] } | null>('inline_images_add', { request: { draftId, expectedRevision } }),
     async addInlineImageBytes(draftId, expectedRevision, fileName, bytes) {

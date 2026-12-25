@@ -65,11 +65,11 @@ pub(crate) enum CandidateFilter {
     /// matching.
     Contains { text: String, pinyin: bool },
     /// The whole query, already lowercased, where SQLite's ASCII-only
-    /// `lower()` folds it exactly as Rust does: the address or its domain
-    /// starts with it, or the name has it at the start of a word. Names with
-    /// other whitespace than a plain space, or with CJK text, fall back to
-    /// containing it; when `pinyin` is true, names containing Han ideographs
-    /// are also passed through for Rust Pinyin matching.
+    /// `lower()` folds it exactly as Rust does: the address contains it, or
+    /// the name has it at the start of a word. Names with other whitespace
+    /// than a plain space, or with CJK text, fall back to containing it; when
+    /// `pinyin` is true, names containing Han ideographs are also passed
+    /// through for Rust Pinyin matching.
     Prefix { text: String, pinyin: bool },
 }
 
@@ -106,9 +106,7 @@ impl CandidateFilter {
                 sql
             }
             Self::Prefix { pinyin, .. } => {
-                let mut sql = format!(
-                    "{address} LIKE ?2 || '%' ESCAPE '\\' OR {address} LIKE '%@' || ?2 || '%' ESCAPE '\\'"
-                );
+                let mut sql = format!("instr({address}, ?1) > 0");
                 if let Some(name) = name {
                     if *pinyin {
                         sql.push_str(&format!(

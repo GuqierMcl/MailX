@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toast'
+import { writeClipboardText } from '@/lib/clipboard'
 import { mcpClientGroups, mcpStatusText } from '@/features/mcp/mcp-status-text'
 import { useMcpStatus } from '@/features/mcp/use-mcp-status'
 import { WebInstanceSecuritySummary, WebRemoteMcpOAuthClients, WebRemoteMcpTokens } from '@/features/web-auth/web-account-security'
@@ -76,19 +77,15 @@ export function McpPane({ client }: { client: MailxClient }) {
   const copy = async () => {
     try {
       const snippet = mcpClientSnippet(config.data ?? await client.getMcpClientConfig())
-      await navigator.clipboard.writeText(snippet)
-      toast.success(t('mcpCopied'))
+      if (await writeClipboardText(snippet)) toast.success(t('mcpCopied'))
+      else toast.error(t('mcpCopyFailed'))
     } catch (cause) {
       toast.error(t('mcpCopyFailed'), { description: errorText(cause) })
     }
   }
   const copyPath = async (label: string, path: string) => {
-    try {
-      await navigator.clipboard.writeText(path)
-      toast.success(t('mcpPathCopied', { label }))
-    } catch (cause) {
-      toast.error(t('mcpCopyFailed'), { description: errorText(cause) })
-    }
+    if (await writeClipboardText(path)) toast.success(t('mcpPathCopied', { label }))
+    else toast.error(t('mcpCopyFailed'))
   }
   const clients = status?.state === 'running' ? mcpClientGroups(status.clients) : []
 

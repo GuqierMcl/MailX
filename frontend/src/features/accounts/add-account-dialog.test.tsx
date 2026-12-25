@@ -5,6 +5,7 @@ import { toast } from '@/components/ui/toast'
 import * as capabilitiesModule from '@/lib/host/capabilities'
 import { MailxClientError } from '@/lib/mailx-client'
 import { i18n } from '@/i18n'
+import { mockMissingRandomUUID, uuidV4Pattern } from '@/test/crypto'
 import { exampleAccount, testClient } from './test-fixtures'
 import { AddAccountDialog } from './add-account-dialog'
 import { GMAIL_PROVIDER, ICLOUD_PROVIDER, MAIL_139_PROVIDER, MAIL_189_PROVIDER, MICROSOFT_PERSONAL_PROVIDER, MICROSOFT_WORK_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, type MailProvider } from './providers'
@@ -109,7 +110,26 @@ describe('add account wizard', () => {
     expect(within(dialog).getByText('第 2 步，共 3 步')).toBeInTheDocument()
   })
 
+  it('keeps the wizard open and lets the user retry when secure randomness is unavailable', async () => {
+    const client = testClient()
+    vi.stubGlobal('crypto', undefined)
+    try {
+      const { dialog } = renderDialog(client)
+      await toProfile(dialog)
+      await userEvent.click(within(dialog).getByRole('button', { name: '完成' }))
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent('当前环境无法生成安全随机数')
+      expect(client.createAccount).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+
+    await userEvent.click(screen.getByRole('button', { name: '完成' }))
+    expect(client.createAccount).toHaveBeenCalledOnce()
+    expect(client.createAccount.mock.calls[0][0].requestId).toMatch(uuidV4Pattern)
+  })
+
   it('connects, then names the account with the address and a color no other account uses', async () => {
+    mockMissingRandomUUID()
     const { client, dialog, onCreated } = renderDialog()
     await toProfile(dialog)
     expect(client.createAccount).not.toHaveBeenCalled()
@@ -123,7 +143,7 @@ describe('add account wizard', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: '完成' }))
     await waitFor(() => expect(onCreated).toHaveBeenCalledOnce())
     const request = client.createAccount.mock.calls[0][0]
-    expect(request.requestId).toMatch(/^[0-9a-f-]{36}$/)
+    expect(request.requestId).toMatch(uuidV4Pattern)
     expect(request.config).toMatchObject({
       displayName: '新邮箱', color: '#7c3aed', emailAddress: 'new@example.com', providerId: null,
       authentication: { kind: 'password', mode: 'shared', password: { action: 'replace', value: 'synthetic-secret' } },
@@ -791,7 +811,7 @@ describe('add account wizard', () => {
       expect(request.sessionId).toBe(SESSION)
       expect(request.requestId).toMatch(/^[0-9a-f-]{36}$/)
       // Only the profile comes from the page; the host takes the rest from the session.
-      expect(request).toEqual({ sessionId: SESSION, requestId: request.requestId, profile: { displayName: '我的邮箱', color: null, senderName: null, useProviderIcon: true, syncWindow: null } })
+      expect(request).toEqual({ sessionId: SESSION, requestId: request.requestId, profile: { displayName: '我的邮箱', color: null, senderName: null, useProviderIcon: true, syncWindow: null, syncInterval: null } })
     })
 
     it('allows overriding the sign-in route to direct under Advanced settings', async () => {
@@ -963,6 +983,7 @@ describe('add account wizard', () => {
     })
 
     it('stays on the naming step with the profile error and keeps the session for a retry', async () => {
+      mockMissingRandomUUID()
       const client = testClient()
       client.createOAuthAccount.mockRejectedValueOnce(new MailxClientError({ code: 'validation', message: '', field: 'displayName' }))
       const { dialog, onCreated } = renderDialog(client)
@@ -975,6 +996,7 @@ describe('add account wizard', () => {
       await waitFor(() => expect(onCreated).toHaveBeenCalledOnce())
       // The same request id and session are used for the retry.
       const [first, second] = client.createOAuthAccount.mock.calls.map(([request]) => request)
+      expect(first.requestId).toMatch(uuidV4Pattern)
       expect(second).toEqual(first)
     })
 
@@ -1079,6 +1101,31 @@ describe('add account wizard', () => {
       })
       await userEvent.click(within(dialog).getByRole('button', { name: '完成' }))
       await waitFor(() => expect(onCreated).toHaveBeenCalledOnce())
+    })
+
+    it('shows field validation errors instead of transport error when custom Gmail OAuth credentials are missing or invalid', async () => {
+      const client = testClient()
+      const { dialog } = renderDialog(client)
+
+      await userEvent.click(within(dialog).getByRole('radio', { name: new RegExp(GMAIL_PROVIDER.name) }))
+      await userEvent.click(within(dialog).getByRole('button', { name: '下一步' }))
+      await userEvent.click(within(dialog).getByRole('radio', { name: /浏览器登录（自建 OAuth）/ }))
+
+      // Empty Client ID shows the field error instead of falling back to transport error.
+      await userEvent.click(within(dialog).getByRole('button', { name: '在浏览器中登录' }))
+      expect(await within(dialog).findByText(/请填写有效的 Google OAuth 客户端 ID/)).toBeInTheDocument()
+      expect(within(dialog).queryByText(/与桌面应用的通信中断/)).not.toBeInTheDocument()
+      expect(client.beginOAuthAccount).not.toHaveBeenCalled()
+
+      // Valid Client ID with empty Client Secret shows the secret field error.
+      await userEvent.type(
+        within(dialog).getByLabelText('客户端 ID（Client ID）'),
+        'fixture-desktop.apps.googleusercontent.com',
+      )
+      await userEvent.click(within(dialog).getByRole('button', { name: '在浏览器中登录' }))
+      expect(await within(dialog).findByText(/请填写 Google OAuth 客户端密钥/)).toBeInTheDocument()
+      expect(within(dialog).queryByText(/与桌面应用的通信中断/)).not.toBeInTheDocument()
+      expect(client.beginOAuthAccount).not.toHaveBeenCalled()
     })
 
     it('hides Gmail custom OAuth mode when customOAuthClient capability is unavailable (web host)', async () => {

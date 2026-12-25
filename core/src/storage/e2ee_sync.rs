@@ -59,6 +59,8 @@ pub(crate) struct SyncedAccountPayload {
     pub sender_name: Option<String>,
     pub use_provider_icon: bool,
     pub sync_window: Option<SyncWindow>,
+    #[serde(default)]
+    pub sync_interval: Option<crate::settings::SyncInterval>,
     pub email_address: String,
     pub provider_id: Option<String>,
     pub reply_to: Option<String>,
@@ -69,8 +71,12 @@ pub(crate) struct SyncedAccountPayload {
     /// Present only for OAuth accounts (metadata only; tokens are NEVER synced).
     pub oauth_binding: Option<GrantBinding>,
     pub route: RouteConfig,
-    /// True if the source device had plaintext (`none` / `http://`) or a pinned certificate.
+    /// True if the source device had plaintext (`none` / `http://`) transport.
     pub has_dangerous_connection: bool,
+    /// True when `connection` carries authoritative `trusted_certificate` pins
+    /// (so absent pins mean untrusted rather than legacy export stripping).
+    #[serde(default)]
+    pub certificate_pins_synced: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +94,8 @@ pub(crate) struct SyncedIdentityPayload {
     pub smtp: Option<ConnectionConfig>,
     #[serde(default)]
     pub has_dangerous_connection: bool,
+    #[serde(default)]
+    pub certificate_pins_synced: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -287,35 +295,52 @@ fn proxy_kind_to_db(kind: ProxyKind) -> &'static str {
 fn connection_is_dangerous(conn: &MailConnection) -> bool {
     match conn {
         MailConnection::ImapSmtp { imap, smtp } => {
-            imap.tls == TlsMode::Plaintext
-                || smtp.tls == TlsMode::Plaintext
-                || imap.trusted_certificate.is_some()
-                || smtp.trusted_certificate.is_some()
+            imap.tls == TlsMode::Plaintext || smtp.tls == TlsMode::Plaintext
         }
         MailConnection::Ews { ews, .. } => {
-            ews.url.trim().to_ascii_lowercase().starts_with("http://")
-                || ews.trusted_certificate.is_some()
+            !ews.url.trim().to_ascii_lowercase().starts_with("https://")
         }
         MailConnection::Pop3 { pop3, smtp, .. } => {
             pop3.tls == TlsMode::Plaintext
-                || pop3.trusted_certificate.is_some()
-                || smtp
-                    .as_ref()
-                    .is_some_and(|s| s.tls == TlsMode::Plaintext || s.trusted_certificate.is_some())
+                || smtp.as_ref().is_some_and(|s| s.tls == TlsMode::Plaintext)
         }
         MailConnection::Graph { .. } | MailConnection::Local { .. } => false,
     }
 }
 
-fn strip_connection_pins(conn: &MailConnection) -> MailConnection {
+fn sanitize_mail_pin(pin: Option<&str>, tls: TlsMode, is_oauth: bool) -> Option<String> {
+    if is_oauth || tls == TlsMode::Plaintext {
+        return None;
+    }
+    pin.filter(|s| crate::net::CertificatePin::parse(s).is_some())
+        .map(str::to_owned)
+}
+
+fn sanitize_ews_pin(pin: Option<&str>, url: &str) -> Option<String> {
+    // Match SQLite's `url LIKE 'https://%'` constraint strictly (no leading
+    // whitespace and canonical lowercase `https://` scheme).
+    if !url.starts_with("https://") {
+        return None;
+    }
+    pin.filter(|s| crate::net::CertificatePin::parse(s).is_some())
+        .map(str::to_owned)
+}
+
+fn sanitize_connection_pins(conn: &MailConnection, is_oauth: bool) -> MailConnection {
     match conn.clone() {
         MailConnection::ImapSmtp { mut imap, mut smtp } => {
-            imap.trusted_certificate = None;
-            smtp.trusted_certificate = None;
+            imap.trusted_certificate =
+                sanitize_mail_pin(imap.trusted_certificate.as_deref(), imap.tls, is_oauth);
+            smtp.trusted_certificate =
+                sanitize_mail_pin(smtp.trusted_certificate.as_deref(), smtp.tls, is_oauth);
             MailConnection::ImapSmtp { imap, smtp }
         }
         MailConnection::Ews { backend, mut ews } => {
-            ews.trusted_certificate = None;
+            ews.trusted_certificate = if is_oauth {
+                None
+            } else {
+                sanitize_ews_pin(ews.trusted_certificate.as_deref(), &ews.url)
+            };
             MailConnection::Ews { backend, ews }
         }
         MailConnection::Pop3 {
@@ -323,9 +348,16 @@ fn strip_connection_pins(conn: &MailConnection) -> MailConnection {
             mut pop3,
             mut smtp,
         } => {
-            pop3.trusted_certificate = None;
+            pop3.trusted_certificate =
+                sanitize_mail_pin(pop3.trusted_certificate.as_deref(), pop3.tls, is_oauth);
+            // Strip per-device POP3 runtime probe/sync stamps so two devices
+            // converge to the exact same payload hash without ping-ponging.
+            pop3.initial_sync_completed_at = None;
+            pop3.supports_uidl = None;
+            pop3.supports_top = None;
             if let Some(s) = smtp.as_mut() {
-                s.trusted_certificate = None;
+                s.trusted_certificate =
+                    sanitize_mail_pin(s.trusted_certificate.as_deref(), s.tls, is_oauth);
             }
             MailConnection::Pop3 {
                 backend,
@@ -334,6 +366,119 @@ fn strip_connection_pins(conn: &MailConnection) -> MailConnection {
             }
         }
         other => other,
+    }
+}
+
+fn same_tls_endpoint(
+    a_host: &str,
+    a_port: u16,
+    a_tls: TlsMode,
+    b_host: &str,
+    b_port: u16,
+    b_tls: TlsMode,
+) -> bool {
+    a_tls != TlsMode::Plaintext
+        && a_tls == b_tls
+        && a_port == b_port
+        && a_host.trim().eq_ignore_ascii_case(b_host.trim())
+}
+
+/// Preserves locally confirmed certificate pins per individual TLS endpoint
+/// when applying a legacy sync/backup record (`certificate_pins_synced == false`)
+/// whose exporter stripped pins. Ignores `username` and POP3 runtime/policy fields.
+fn merge_legacy_local_pins(
+    incoming: MailConnection,
+    existing: Option<&MailConnection>,
+    is_oauth: bool,
+) -> MailConnection {
+    if is_oauth {
+        return incoming;
+    }
+    let Some(existing) = existing else {
+        return incoming;
+    };
+    match (incoming, existing) {
+        (
+            MailConnection::ImapSmtp { mut imap, mut smtp },
+            MailConnection::ImapSmtp {
+                imap: ex_imap,
+                smtp: ex_smtp,
+            },
+        ) => {
+            if imap.trusted_certificate.is_none()
+                && same_tls_endpoint(
+                    &imap.host,
+                    imap.port,
+                    imap.tls,
+                    &ex_imap.host,
+                    ex_imap.port,
+                    ex_imap.tls,
+                )
+            {
+                imap.trusted_certificate =
+                    sanitize_mail_pin(ex_imap.trusted_certificate.as_deref(), imap.tls, false);
+            }
+            if smtp.trusted_certificate.is_none()
+                && same_tls_endpoint(
+                    &smtp.host,
+                    smtp.port,
+                    smtp.tls,
+                    &ex_smtp.host,
+                    ex_smtp.port,
+                    ex_smtp.tls,
+                )
+            {
+                smtp.trusted_certificate =
+                    sanitize_mail_pin(ex_smtp.trusted_certificate.as_deref(), smtp.tls, false);
+            }
+            MailConnection::ImapSmtp { imap, smtp }
+        }
+        (MailConnection::Ews { backend, mut ews }, MailConnection::Ews { ews: ex_ews, .. }) => {
+            if ews.trusted_certificate.is_none() && ews.url.trim() == ex_ews.url.trim() {
+                ews.trusted_certificate =
+                    sanitize_ews_pin(ex_ews.trusted_certificate.as_deref(), &ews.url);
+            }
+            MailConnection::Ews { backend, ews }
+        }
+        (
+            MailConnection::Pop3 {
+                backend,
+                mut pop3,
+                mut smtp,
+            },
+            MailConnection::Pop3 {
+                pop3: ex_pop3,
+                smtp: ex_smtp,
+                ..
+            },
+        ) => {
+            if pop3.trusted_certificate.is_none()
+                && same_tls_endpoint(
+                    &pop3.host,
+                    pop3.port,
+                    pop3.tls,
+                    &ex_pop3.host,
+                    ex_pop3.port,
+                    ex_pop3.tls,
+                )
+            {
+                pop3.trusted_certificate =
+                    sanitize_mail_pin(ex_pop3.trusted_certificate.as_deref(), pop3.tls, false);
+            }
+            if let (Some(s), Some(ex_s)) = (smtp.as_mut(), ex_smtp.as_ref())
+                && s.trusted_certificate.is_none()
+                && same_tls_endpoint(&s.host, s.port, s.tls, &ex_s.host, ex_s.port, ex_s.tls)
+            {
+                s.trusted_certificate =
+                    sanitize_mail_pin(ex_s.trusted_certificate.as_deref(), s.tls, false);
+            }
+            MailConnection::Pop3 {
+                backend,
+                pop3,
+                smtp,
+            }
+        }
+        (incoming, _) => incoming,
     }
 }
 
@@ -389,15 +534,14 @@ fn connection_primary_host(conn: &MailConnection) -> String {
 
 fn resolve_profile_trust(
     endpoints: Vec<(TrustEndpoint, bool)>,
-    payload_dangerous: bool,
     old_trust: &[TrustEndpoint],
 ) -> Vec<TrustEndpoint> {
     let mut out = Vec::with_capacity(endpoints.len());
-    for (ep, ep_dangerous) in endpoints {
-        if payload_dangerous || ep_dangerous {
-            // Dangerous endpoints (plaintext or custom/pinned cert) stay
+    for (ep, ep_plaintext) in endpoints {
+        if ep_plaintext {
+            // Plaintext endpoints (`none` / `http://`) stay
             // `NeedsConfirmation` across repeated syncs until explicitly
-            // trusted on THIS device (`old_trust.contains(&ep)`).
+            // confirmed on THIS device (`old_trust.contains(&ep)`).
             if old_trust.contains(&ep) {
                 out.push(ep);
             }
@@ -764,6 +908,7 @@ impl Storage {
                 }
                 _ => false,
             };
+            let is_oauth = oauth_binding.is_some();
             let has_dangerous_connection = connection_is_dangerous(&snap.account.connection);
             let payload = SyncedAccountPayload {
                 id: snap.account.id.clone(),
@@ -772,15 +917,17 @@ impl Storage {
                 sender_name: snap.account.sender_name.clone(),
                 use_provider_icon: snap.account.use_provider_icon,
                 sync_window: snap.account.sync_window,
+                sync_interval: snap.account.sync_interval,
                 email_address: snap.account.email_address.clone(),
                 provider_id: snap.account.provider_id.clone(),
                 reply_to,
                 bcc,
-                connection: strip_connection_pins(&snap.account.connection),
+                connection: sanitize_connection_pins(&snap.account.connection, is_oauth),
                 shared_password,
                 oauth_binding,
                 route: snap.account.route.clone(),
                 has_dangerous_connection,
+                certificate_pins_synced: true,
             };
             let secret_refs = account_secret_refs_from_snapshot(&snap);
             out.push((payload, secret_refs));
@@ -838,14 +985,18 @@ impl Storage {
                         let tls = serde_json::from_str(&format!("\"{tls_str}\""))
                             .unwrap_or(TlsMode::Implicit);
                         let trusted_cert: Option<String> = r.get(5)?;
-                        let dangerous = tls == TlsMode::Plaintext || trusted_cert.is_some();
+                        let dangerous = tls == TlsMode::Plaintext;
                         Ok((
                             ConnectionConfig {
                                 host: r.get(0)?,
                                 port: r.get(1)?,
                                 tls,
                                 username: r.get(3)?,
-                                trusted_certificate: None,
+                                trusted_certificate: sanitize_mail_pin(
+                                    trusted_cert.as_deref(),
+                                    tls,
+                                    false,
+                                ),
                             },
                             r.get::<_, String>(4)?,
                             dangerous,
@@ -870,6 +1021,7 @@ impl Storage {
                     is_default,
                     smtp,
                     has_dangerous_connection,
+                    certificate_pins_synced: true,
                 },
                 secret_ref,
             ));
@@ -965,6 +1117,55 @@ impl Storage {
         let mut id_stmt = self
             .db
             .prepare("SELECT identity_id, mode, signature_id FROM identity_signatures")?;
+        for row in id_stmt.query_map([], |r| {
+            Ok(SyncedSignatureBindingPayload {
+                scope: "identity".to_owned(),
+                target_id: r.get(0)?,
+                mode: r.get(1)?,
+                signature_id: r.get(2)?,
+            })
+        })? {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn export_synced_reply_signature_bindings(
+        &self,
+    ) -> Result<Vec<SyncedSignatureBindingPayload>, AppError> {
+        let mut out = Vec::new();
+        if let Some((mode, sig_id)) = self
+            .db
+            .query_row(
+                "SELECT mode, signature_id FROM signature_reply_default WHERE id = 1",
+                [],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+            )
+            .optional()?
+        {
+            out.push(SyncedSignatureBindingPayload {
+                scope: "global".to_owned(),
+                target_id: "default".to_owned(),
+                mode,
+                signature_id: sig_id,
+            });
+        }
+        let mut acct_stmt = self
+            .db
+            .prepare("SELECT account_id, mode, signature_id FROM account_reply_signatures")?;
+        for row in acct_stmt.query_map([], |r| {
+            Ok(SyncedSignatureBindingPayload {
+                scope: "account".to_owned(),
+                target_id: r.get(0)?,
+                mode: r.get(1)?,
+                signature_id: r.get(2)?,
+            })
+        })? {
+            out.push(row?);
+        }
+        let mut id_stmt = self
+            .db
+            .prepare("SELECT identity_id, mode, signature_id FROM identity_reply_signatures")?;
         for row in id_stmt.query_map([], |r| {
             Ok(SyncedSignatureBindingPayload {
                 scope: "identity".to_owned(),
@@ -1129,12 +1330,15 @@ impl Storage {
     ///
     /// Security invariants enforced here:
     /// - Never imports `MailBackend::Local`.
-    /// - Strips any incoming `trusted_certificate` pin unless this local device already
-    ///   has that exact account + endpoint trusted locally.
-    /// - For dangerous connections (`TlsMode::Plaintext`, `http://` EWS, or remote pin),
-    ///   leaves `trusted_endpoints_json = '[]'` when newly synced/changed so MailX
-    ///   reports `CredentialTrust::NeedsConfirmation` and pauses connections until the
-    ///   user confirms on this device.
+    /// - Preserves valid 64-hex SHA-256 `trusted_certificate` pins on encrypted
+    ///   non-OAuth endpoints from authenticated E2EE sync/backup payloads
+    ///   (`certificate_pins_synced == true`), and preserves existing local pins
+    ///   per `(host, port, tls)` / `https://` URL endpoint when reading legacy
+    ///   (`certificate_pins_synced == false`) records.
+    /// - Strips invalid pins and any pin on OAuth or plaintext endpoints.
+    /// - For plaintext connections (`TlsMode::Plaintext`, `http://` EWS), leaves
+    ///   `trusted_endpoints_json` without that endpoint until confirmed on THIS
+    ///   device (`CredentialTrust::NeedsConfirmation`).
     /// - Returns `(receive_secret_ref, submit_secret_ref, proxy_secret_ref)` so the
     ///   caller can write synced non-OAuth passwords into `SecretStore` if enabled.
     pub(crate) fn apply_synced_account(
@@ -1171,18 +1375,23 @@ impl Storage {
             .map(|s| s.account.mailbox_source_id.clone())
             .unwrap_or_else(|| Uuid::new_v4().to_string());
 
-        // Preserve locally confirmed certificate pins ONLY when the stripped
-        // connection matches the existing local account verbatim.
-        let mut effective_conn = strip_connection_pins(&payload.connection);
-        let same_stripped_connection = existing
-            .as_ref()
-            .is_some_and(|ex| strip_connection_pins(&ex.account.connection) == effective_conn);
-        if same_stripped_connection && let Some(ex) = existing.as_ref() {
-            effective_conn = ex.account.connection.clone();
-        }
+        let is_oauth = payload.oauth_binding.is_some();
+        let sanitized = sanitize_connection_pins(&payload.connection, is_oauth);
+        let effective_conn = if payload.certificate_pins_synced {
+            sanitized
+        } else {
+            merge_legacy_local_pins(
+                sanitized,
+                existing.as_ref().map(|ex| &ex.account.connection),
+                is_oauth,
+            )
+        };
 
         let bcc_json = encode(&payload.bcc)?;
         let sync_window = payload.sync_window.map(SyncWindow::as_db_str);
+        let sync_interval = payload
+            .sync_interval
+            .map(crate::settings::SyncInterval::as_db_str);
 
         super::migrations::with_durable_synchronous_mut(&mut self.db, |db| {
             let tx = db.transaction()?;
@@ -1204,6 +1413,7 @@ impl Storage {
                 payload.sender_name.as_deref(),
                 payload.use_provider_icon,
                 sync_window,
+                sync_interval,
                 &payload.email_address,
                 payload.provider_id.as_deref(),
                 &existing_source_id,
@@ -1298,16 +1508,13 @@ impl Storage {
                         });
                     let imap_ep = TrustEndpoint::mail("imap", imap);
                     let smtp_ep = TrustEndpoint::mail("smtp", smtp);
-                    let imap_dangerous =
-                        imap.tls == TlsMode::Plaintext || imap.trusted_certificate.is_some();
-                    let smtp_dangerous =
-                        smtp.tls == TlsMode::Plaintext || smtp.trusted_certificate.is_some();
+                    let imap_dangerous = imap.tls == TlsMode::Plaintext;
+                    let smtp_dangerous = smtp.tls == TlsMode::Plaintext;
 
                     if let Some(oauth) = &payload.oauth_binding {
                         let oauth_json = encode(oauth)?;
                         let trust = resolve_profile_trust(
                             vec![(imap_ep, imap_dangerous), (smtp_ep, smtp_dangerous)],
-                            payload.has_dangerous_connection,
                             &imap_old_trust,
                         );
                         tx.execute(
@@ -1359,7 +1566,6 @@ impl Storage {
                     } else if payload.shared_password {
                         let trust = resolve_profile_trust(
                             vec![(imap_ep, imap_dangerous), (smtp_ep, smtp_dangerous)],
-                            payload.has_dangerous_connection,
                             &imap_old_trust,
                         );
                         tx.execute(
@@ -1395,16 +1601,10 @@ impl Storage {
                                     Vec::new(),
                                 )
                             });
-                        let imap_trust = resolve_profile_trust(
-                            vec![(imap_ep, imap_dangerous)],
-                            payload.has_dangerous_connection,
-                            &imap_old_trust,
-                        );
-                        let smtp_trust = resolve_profile_trust(
-                            vec![(smtp_ep, smtp_dangerous)],
-                            payload.has_dangerous_connection,
-                            &smtp_old_trust,
-                        );
+                        let imap_trust =
+                            resolve_profile_trust(vec![(imap_ep, imap_dangerous)], &imap_old_trust);
+                        let smtp_trust =
+                            resolve_profile_trust(vec![(smtp_ep, smtp_dangerous)], &smtp_old_trust);
                         tx.execute(
                         "INSERT INTO auth_profiles(id,account_id,kind,config_version,generation,secret_ref,trusted_endpoints_json,oauth_binding_json)
                          VALUES (?1,?2,'password',1,1,?3,?4,NULL)",
@@ -1454,13 +1654,9 @@ impl Storage {
                             Vec::new(),
                         )
                     });
-                    let ews_dangerous = ews.url.trim().to_ascii_lowercase().starts_with("http://")
-                        || ews.trusted_certificate.is_some();
-                    let trust = resolve_profile_trust(
-                        vec![(TrustEndpoint::ews(ews)?, ews_dangerous)],
-                        payload.has_dangerous_connection,
-                        &old_trust,
-                    );
+                    let ews_ep = TrustEndpoint::ews(ews)?;
+                    let ews_dangerous = ews_ep.tls == Some(TlsMode::Plaintext);
+                    let trust = resolve_profile_trust(vec![(ews_ep, ews_dangerous)], &old_trust);
                     tx.execute(
                     "INSERT INTO auth_profiles(id,account_id,kind,config_version,generation,secret_ref,trusted_endpoints_json,oauth_binding_json)
                      VALUES (?1,?2,'password',1,1,?3,?4,NULL)",
@@ -1483,11 +1679,9 @@ impl Storage {
                                 Vec::new(),
                             )
                         });
-                    let pop3_dangerous =
-                        pop3.tls == TlsMode::Plaintext || pop3.trusted_certificate.is_some();
+                    let pop3_dangerous = pop3.tls == TlsMode::Plaintext;
                     let pop3_trust = resolve_profile_trust(
                         vec![(TrustEndpoint::pop3(pop3), pop3_dangerous)],
-                        payload.has_dangerous_connection,
                         &pop3_old_trust,
                     );
                     tx.execute(
@@ -1506,11 +1700,9 @@ impl Storage {
                                     Vec::new(),
                                 )
                             });
-                        let smtp_dangerous = smtp_cfg.tls == TlsMode::Plaintext
-                            || smtp_cfg.trusted_certificate.is_some();
+                        let smtp_dangerous = smtp_cfg.tls == TlsMode::Plaintext;
                         let trust = resolve_profile_trust(
                             vec![(TrustEndpoint::mail("smtp", smtp_cfg), smtp_dangerous)],
-                            payload.has_dangerous_connection,
                             &old_trust,
                         );
                         tx.execute(
@@ -1722,6 +1914,7 @@ impl Storage {
             // devices independently created the same alias with different UUIDs.
             let mut carried_sent_folder: Option<String> = None;
             let mut carried_sig: Option<(String, Option<String>)> = None;
+            let mut carried_reply_sig: Option<(String, Option<String>)> = None;
             let mut carried_tmpls: Vec<(String, String, Option<String>)> = Vec::new();
             let dup_row: Option<(String, Option<String>)> = tx
                 .query_row(
@@ -1736,6 +1929,13 @@ impl Storage {
                 carried_sig = tx
                     .query_row(
                         "SELECT mode, signature_id FROM identity_signatures WHERE identity_id = ?1",
+                        [&dup_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                carried_reply_sig = tx
+                    .query_row(
+                        "SELECT mode, signature_id FROM identity_reply_signatures WHERE identity_id = ?1",
                         [&dup_id],
                         |r| Ok((r.get(0)?, r.get(1)?)),
                     )
@@ -1799,6 +1999,13 @@ impl Storage {
                     params![payload.id, mode, sig_id],
                 )?;
             }
+            if let Some((mode, sig_id)) = carried_reply_sig {
+                tx.execute(
+                    "INSERT OR IGNORE INTO identity_reply_signatures(identity_id, mode, signature_id)
+                 VALUES (?1, ?2, ?3)",
+                    params![payload.id, mode, sig_id],
+                )?;
+            }
             for (kind, mode, tmpl_id) in carried_tmpls {
                 tx.execute(
                     "INSERT OR IGNORE INTO identity_templates(identity_id, kind, mode, template_id)
@@ -1813,19 +2020,18 @@ impl Storage {
                 host: String,
                 port: u16,
                 tls: String,
-                username: String,
                 trusted_certificate: Option<String>,
                 trust: Vec<TrustEndpoint>,
             }
             let existing_smtp: Option<ExistingIdentitySmtp> = tx
                 .query_row(
-                    "SELECT s.auth_profile_id, p.secret_ref, s.host, s.port, s.tls, s.username,
+                    "SELECT s.auth_profile_id, p.secret_ref, s.host, s.port, s.tls,
                         s.trusted_certificate, p.trusted_endpoints_json
                  FROM identity_smtp s JOIN auth_profiles p ON p.id = s.auth_profile_id
                  WHERE s.identity_id = ?1",
                     [&payload.id],
                     |r| {
-                        let trust_json: String = r.get(7)?;
+                        let trust_json: String = r.get(6)?;
                         let trust: Vec<TrustEndpoint> =
                             serde_json::from_str(&trust_json).unwrap_or_default();
                         Ok(ExistingIdentitySmtp {
@@ -1834,8 +2040,7 @@ impl Storage {
                             host: r.get(2)?,
                             port: r.get(3)?,
                             tls: r.get(4)?,
-                            username: r.get(5)?,
-                            trusted_certificate: r.get(6)?,
+                            trusted_certificate: r.get(5)?,
                             trust,
                         })
                     },
@@ -1844,14 +2049,28 @@ impl Storage {
 
             let smtp_secret_ref = if let Some(smtp) = &payload.smtp {
                 let mut effective_smtp = smtp.clone();
-                effective_smtp.trusted_certificate = None;
+                effective_smtp.trusted_certificate = sanitize_mail_pin(
+                    effective_smtp.trusted_certificate.as_deref(),
+                    effective_smtp.tls,
+                    false,
+                );
                 let (pid, sref, old_trust) = if let Some(prev) = existing_smtp {
-                    let same_endpoint = prev.host == effective_smtp.host
-                        && prev.port == effective_smtp.port
-                        && prev.tls == tls_to_db(effective_smtp.tls)
-                        && prev.username == effective_smtp.username;
-                    if same_endpoint {
-                        effective_smtp.trusted_certificate = prev.trusted_certificate;
+                    if !payload.certificate_pins_synced
+                        && effective_smtp.trusted_certificate.is_none()
+                    {
+                        let same_endpoint = prev
+                            .host
+                            .trim()
+                            .eq_ignore_ascii_case(effective_smtp.host.trim())
+                            && prev.port == effective_smtp.port
+                            && prev.tls == tls_to_db(effective_smtp.tls);
+                        if same_endpoint {
+                            effective_smtp.trusted_certificate = sanitize_mail_pin(
+                                prev.trusted_certificate.as_deref(),
+                                effective_smtp.tls,
+                                false,
+                            );
+                        }
                     }
                     (prev.auth_profile_id, prev.secret_ref, prev.trust)
                 } else {
@@ -1862,13 +2081,8 @@ impl Storage {
                     )
                 };
                 let ep = TrustEndpoint::mail("smtp", &effective_smtp);
-                let ep_dangerous = effective_smtp.tls == TlsMode::Plaintext
-                    || effective_smtp.trusted_certificate.is_some();
-                let trust = resolve_profile_trust(
-                    vec![(ep, ep_dangerous)],
-                    payload.has_dangerous_connection,
-                    &old_trust,
-                );
+                let ep_dangerous = effective_smtp.tls == TlsMode::Plaintext;
+                let trust = resolve_profile_trust(vec![(ep, ep_dangerous)], &old_trust);
                 tx.execute(
                 "INSERT INTO auth_profiles(id,account_id,kind,config_version,generation,secret_ref,trusted_endpoints_json,oauth_binding_json)
                  VALUES (?1,?2,'password',1,1,?3,?4,NULL)
@@ -1947,6 +2161,33 @@ impl Storage {
             "identity" => {
                 self.db.execute(
                     "DELETE FROM identity_signatures WHERE identity_id = ?1",
+                    [target_id],
+                )?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(crate) fn delete_synced_reply_signature_binding(
+        &self,
+        scope: &str,
+        target_id: &str,
+    ) -> Result<(), AppError> {
+        match scope {
+            "global" => {
+                self.db
+                    .execute("DELETE FROM signature_reply_default WHERE id = 1", [])?;
+            }
+            "account" => {
+                self.db.execute(
+                    "DELETE FROM account_reply_signatures WHERE account_id = ?1",
+                    [target_id],
+                )?;
+            }
+            "identity" => {
+                self.db.execute(
+                    "DELETE FROM identity_reply_signatures WHERE identity_id = ?1",
                     [target_id],
                 )?;
             }
@@ -2110,6 +2351,85 @@ impl Storage {
                 }
                 self.db.execute(
                     "INSERT INTO identity_signatures(identity_id, mode, signature_id)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(identity_id) DO UPDATE SET
+                         mode = excluded.mode, signature_id = excluded.signature_id",
+                    params![payload.target_id, payload.mode, payload.signature_id],
+                )?;
+            }
+            _ => return Err(AppError::validation("scope")),
+        }
+        Ok(())
+    }
+
+    pub(crate) fn apply_synced_reply_signature_binding(
+        &self,
+        payload: &SyncedSignatureBindingPayload,
+    ) -> Result<(), AppError> {
+        if let Some(sig_id) = &payload.signature_id {
+            let exists: bool = self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM signatures WHERE id = ?1)",
+                [sig_id],
+                |r| r.get(0),
+            )?;
+            if !exists {
+                return Err(AppError::new(ErrorCode::NotFound));
+            }
+        }
+        match payload.scope.as_str() {
+            "global" => {
+                let valid = matches!(
+                    (payload.mode.as_str(), payload.signature_id.is_some()),
+                    ("none", false) | ("specific", true)
+                );
+                if !valid {
+                    return Err(AppError::validation("mode"));
+                }
+                self.db.execute(
+                    "INSERT INTO signature_reply_default(id, mode, signature_id)
+                     VALUES (1, ?1, ?2)
+                     ON CONFLICT(id) DO UPDATE SET
+                         mode = excluded.mode, signature_id = excluded.signature_id",
+                    params![payload.mode, payload.signature_id],
+                )?;
+            }
+            "account" => {
+                if !self.account_exists(&payload.target_id)? {
+                    return Err(AppError::new(ErrorCode::NotFound));
+                }
+                let valid = matches!(
+                    (payload.mode.as_str(), payload.signature_id.is_some()),
+                    ("followGlobal" | "sameAsNew" | "none", false) | ("specific", true)
+                );
+                if !valid {
+                    return Err(AppError::validation("mode"));
+                }
+                self.db.execute(
+                    "INSERT INTO account_reply_signatures(account_id, mode, signature_id)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(account_id) DO UPDATE SET
+                         mode = excluded.mode, signature_id = excluded.signature_id",
+                    params![payload.target_id, payload.mode, payload.signature_id],
+                )?;
+            }
+            "identity" => {
+                let exists: bool = self.db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sender_identities WHERE id = ?1)",
+                    [&payload.target_id],
+                    |r| r.get(0),
+                )?;
+                if !exists {
+                    return Err(AppError::new(ErrorCode::NotFound));
+                }
+                let valid = matches!(
+                    (payload.mode.as_str(), payload.signature_id.is_some()),
+                    ("followAccount" | "sameAsNew" | "none", false) | ("specific", true)
+                );
+                if !valid {
+                    return Err(AppError::validation("mode"));
+                }
+                self.db.execute(
+                    "INSERT INTO identity_reply_signatures(identity_id, mode, signature_id)
                      VALUES (?1, ?2, ?3)
                      ON CONFLICT(identity_id) DO UPDATE SET
                          mode = excluded.mode, signature_id = excluded.signature_id",

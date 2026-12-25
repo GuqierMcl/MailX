@@ -21,6 +21,7 @@ import {
   Download01Icon,
   File01Icon,
   Folder01Icon,
+  FolderDownloadIcon,
   FolderExportIcon,
   InboxIcon,
   Mail01Icon,
@@ -339,7 +340,7 @@ export function MailSidebar(props: MailSidebarProps) {
   )
 }
 
-function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncStates, defaultNetworkRoute, mailbox, onSelect, onOpenAccounts, onOpenSettings, onOpenWebAccount, onCompose, draftCount, draftCountsByAccount, outboxCount, outboxCountsByAccount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag, offlineStatuses: externalOfflineStatuses, globalOfflineActive = false, sidebar, onUpdateSidebar, onCustomizeSidebar, sidebarMotion = 'full' }: MailSidebarProps) {
+function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncStates, defaultNetworkRoute, mailbox, onSelect, onOpenAccounts, onOpenSettings, onOpenWebAccount, onCompose, draftCount, draftCountsByAccount, outboxCount, outboxCountsByAccount, showBlocked = false, onRefresh, onChangeAccountColor, notificationsEnabled, mutedAccountIds, onToggleAccountMute, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag, offlineStatuses: externalOfflineStatuses, globalOfflineActive = false, sidebar, onUpdateSidebar, onCustomizeSidebar, sidebarMotion = 'full' }: MailSidebarProps) {
   useTranslation()
   const reducedMotion = usePrefersReducedMotion()
   const { activeMailDrag } = useMailDnd()
@@ -1443,6 +1444,9 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
                           onCompose={onCompose}
                           onOpenAccounts={onOpenAccounts}
                           onChangeAccountColor={onChangeAccountColor}
+                          notificationsEnabled={notificationsEnabled}
+                          mutedAccountIds={mutedAccountIds}
+                          onToggleAccountMute={onToggleAccountMute}
                           onCreateFolder={client && canManageRemoteFolders(account) ? (acc) => setCreatingRemoteFolder({ account: acc, parent: null }) : undefined}
                           markAllRead={accountMarkAllRead}
                         >
@@ -1491,6 +1495,9 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
                         onCompose={onCompose}
                         onOpenAccounts={onOpenAccounts}
                         onChangeAccountColor={onChangeAccountColor}
+                        notificationsEnabled={notificationsEnabled}
+                        mutedAccountIds={mutedAccountIds}
+                        onToggleAccountMute={onToggleAccountMute}
                         onCreateFolder={client && canManageRemoteFolders(account) ? (acc) => setCreatingRemoteFolder({ account: acc, parent: null }) : undefined}
                         hiddenFolderCount={partitioned.hiddenCount}
                         showingHiddenFolders={showingHidden}
@@ -3053,7 +3060,7 @@ function FolderItem({
               {t('mail:exportFolder')}
             </ContextMenuItem>
             <ContextMenuItem onClick={() => onFolderAction(folder, 'backupToLocal')}>
-              <HugeiconsIcon icon={Folder01Icon} />
+              <HugeiconsIcon icon={FolderDownloadIcon} />
               {t('mail:folderMenuBackupToLocal')}
             </ContextMenuItem>
           </>

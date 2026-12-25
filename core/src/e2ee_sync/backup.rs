@@ -387,6 +387,12 @@ pub fn import_backup_bytes(
                 .into_iter()
                 .map(|b| format!("{}:{}", b.scope, b.target_id))
                 .collect();
+            let local_reply_sig_bindings: std::collections::HashSet<String> = service
+                .storage()
+                .export_synced_reply_signature_bindings()?
+                .into_iter()
+                .map(|b| format!("{}:{}", b.scope, b.target_id))
+                .collect();
             let local_tmpl_bindings: std::collections::HashSet<String> = service
                 .storage()
                 .export_synced_template_bindings()?
@@ -531,6 +537,9 @@ pub fn import_backup_bytes(
                     }
                     super::model::record_kinds::SIGNATURE_BINDING => {
                         local_sig_bindings.contains(&env.id)
+                    }
+                    super::model::record_kinds::SIGNATURE_REPLY_BINDING => {
+                        local_reply_sig_bindings.contains(&env.id)
                     }
                     super::model::record_kinds::TEMPLATE_BINDING => {
                         local_tmpl_bindings.contains(&env.id)

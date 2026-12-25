@@ -106,8 +106,8 @@ pub use verification::{
     VerifyDraftConnection, VerifyIdentitySmtp,
 };
 pub use verification_codes::{
-    VerificationCodeCleanup, VerificationCodeCopyOutcome, VerificationCodeState,
-    VerificationCodeStatus,
+    VerificationCodeCleanup, VerificationCodeCopyOutcome, VerificationCodeCopyPolicy,
+    VerificationCodeState, VerificationCodeStatus,
 };
 
 /// Whether a password is stored for the global custom proxy.
@@ -158,6 +158,7 @@ pub struct MailxCore {
     folder_transfers: Arc<folder_transfer::FolderTransferRegistry>,
     mark_read_on_archive_or_delete: Arc<std::sync::atomic::AtomicBool>,
     unread_counts_main_list_only: Arc<std::sync::atomic::AtomicBool>,
+    rethread_notify: Arc<tokio::sync::Notify>,
 }
 
 /// Shared by every clone of a `MailxCore`. When the last clone goes, it stops
@@ -171,6 +172,7 @@ struct Closing {
     service: std::sync::Weak<Mutex<AccountService>>,
     search_backfill: tokio::task::AbortHandle,
     rethread_backfill: tokio::task::AbortHandle,
+    category_backfill: tokio::task::AbortHandle,
     retired_blob_pruner: tokio::task::AbortHandle,
     sync: Arc<SyncManager>,
     pop3: Arc<crate::sync::pop3::Pop3Manager>,
@@ -202,10 +204,12 @@ impl Drop for Closing {
         let mut stopped = vec![
             self.search_backfill.clone(),
             self.rethread_backfill.clone(),
+            self.category_backfill.clone(),
             self.retired_blob_pruner.clone(),
         ];
         self.search_backfill.abort();
         self.rethread_backfill.abort();
+        self.category_backfill.abort();
         self.retired_blob_pruner.abort();
         stopped.extend(self.sync.shutdown());
         stopped.extend(self.pop3.shutdown());
@@ -305,6 +309,8 @@ impl MailxCore {
             .map(|snap| snap.settings)
             .unwrap_or_default();
         service.set_default_route(initial_settings.network.route.clone());
+        let _ =
+            service.set_subject_change_threading(initial_settings.mail.subject_change_threading);
         let readers = Arc::new(crate::accounts::ReadServicePool::open(
             path,
             &service,
@@ -313,9 +319,16 @@ impl MailxCore {
         let images = Arc::new(crate::storage::image_cache::ImageCache::open(path)?);
         let accounts = service.list()?;
         let service = Arc::new(Mutex::new(service));
+        let rethread_notify = Arc::new(tokio::sync::Notify::new());
         let search_backfill = crate::accounts::messages::spawn_search_backfill(&service, &runtime);
-        let rethread_backfill =
-            crate::accounts::messages::spawn_rethread_backfill(&service, &runtime);
+        let rethread_backfill = crate::accounts::messages::spawn_rethread_backfill(
+            &service,
+            events.clone(),
+            rethread_notify.clone(),
+            &runtime,
+        );
+        let category_backfill =
+            crate::accounts::messages::spawn_category_backfill(&service, &runtime, &events);
         let retired_blob_pruner = crate::accounts::spawn_retired_blob_pruner(&service, &runtime);
         let bodies = Arc::new(
             BodyManager::new(&service, runtime.clone(), diagnostics).with_events(events.clone()),
@@ -350,6 +363,8 @@ impl MailxCore {
         ));
         let initial_mail = initial_settings.mail;
         sync.set_global_sync_window(initial_mail.sync_window);
+        sync.set_global_sync_interval(initial_mail.sync_interval);
+        pop3.set_global_sync_interval(initial_mail.sync_interval);
         let mark_read_on_archive_or_delete = Arc::new(std::sync::atomic::AtomicBool::new(
             initial_mail.mark_read_on_archive_or_delete,
         ));
@@ -405,6 +420,7 @@ impl MailxCore {
             secrets,
             events.clone(),
             runtime.clone(),
+            rethread_notify.clone(),
             Arc::new(move |affected_ids| {
                 let (
                     Some(reconcile_service),
@@ -496,6 +512,7 @@ impl MailxCore {
                 readers: Arc::downgrade(&readers),
                 search_backfill,
                 rethread_backfill,
+                category_backfill,
                 retired_blob_pruner,
                 sync: sync.clone(),
                 pop3: pop3.clone(),
@@ -530,18 +547,25 @@ impl MailxCore {
             folder_transfers: Arc::default(),
             mark_read_on_archive_or_delete,
             unread_counts_main_list_only,
+            rethread_notify,
         })
     }
 
     /// Binds the host's canonical `SettingsStore` so E2EE sync shares its
     /// in-memory snapshot and monotonic revision counter.
     pub fn attach_settings_store(&self, store: Arc<SettingsStore>) {
-        let initial_network = store.get().ok().map(|snap| snap.settings.network);
+        let initial = store.get().ok().map(|snap| {
+            (
+                snap.settings.network,
+                snap.settings.mail.subject_change_threading,
+            )
+        });
         if let Ok(mut guard) = self.settings.write() {
             *guard = store;
         }
-        if let Some(network) = initial_network {
+        if let Some((network, threading_policy)) = initial {
             let _ = self.apply_network_settings(network);
+            let _ = self.set_subject_change_threading(threading_policy);
         }
     }
 
@@ -979,6 +1003,11 @@ impl MailxCore {
             request.signature,
             Some(crate::identities::IdentitySignature::FollowAccount)
         );
+        let reply_sig_touched = request.reply_signature.is_some();
+        let reply_sig_is_auto = matches!(
+            request.reply_signature,
+            Some(crate::identities::IdentityReplySignature::Auto)
+        );
         let tmpl_touched = request.template.is_some();
         let identities = self.accounts()?.identity_save(request)?;
         self.outbox.wake(&account_id);
@@ -1004,6 +1033,13 @@ impl MailxCore {
                     crate::e2ee_sync::model::record_kinds::SIGNATURE_BINDING,
                     &format!("identity:{real_id}"),
                     sig_is_follow,
+                );
+            }
+            if reply_sig_touched {
+                self.notify_e2ee_dirty(
+                    crate::e2ee_sync::model::record_kinds::SIGNATURE_REPLY_BINDING,
+                    &format!("identity:{real_id}"),
+                    reply_sig_is_auto,
                 );
             }
             if tmpl_touched {
@@ -1358,8 +1394,12 @@ impl MailxCore {
         &self,
         request: UpdateProfileRequest,
     ) -> Result<Account, AppError> {
-        let (account, queued) = {
+        let (account, queued, interval_changed) = {
             let mut service = self.accounts()?;
+            let previous_interval = service
+                .get(&request.account_id)
+                .ok()
+                .and_then(|existing| existing.sync_interval);
             let account = service.update_profile(request)?;
             let effective = account
                 .sync_window
@@ -1369,12 +1409,20 @@ impl MailxCore {
                 effective,
                 chrono::Utc::now().date_naive(),
             )?;
-            (account, queued)
+            let interval_changed = account.sync_interval != previous_interval;
+            (account, queued, interval_changed)
         };
         if queued {
             self.sync.wake_backfill(&account.id);
         }
         self.sync.emit_backfill_tasks();
+        if interval_changed {
+            if account.connection.backend() == crate::accounts::backend::MailBackend::Pop3 {
+                self.pop3.on_account_sync_interval_changed();
+            } else {
+                self.sync.on_account_sync_interval_changed(&account.id);
+            }
+        }
         if account.connection.backend() != crate::accounts::backend::MailBackend::Local {
             self.notify_e2ee_dirty(
                 crate::e2ee_sync::model::record_kinds::ACCOUNT,
@@ -2392,6 +2440,7 @@ impl MailxCore {
         &self,
         request: crate::SetDefaultSignatureRequest,
     ) -> Result<crate::SignaturesState, AppError> {
+        let reply_selection = request.reply_selection.clone();
         let (before_defaults, state) = {
             let mut accounts = self.accounts()?;
             let before: std::collections::HashSet<String> = accounts
@@ -2404,13 +2453,24 @@ impl MailxCore {
             let state = accounts.set_default_signature(request)?;
             (before, state)
         };
-        for sig in &state.signatures {
-            if sig.is_default != before_defaults.contains(&sig.id) {
-                self.notify_e2ee_dirty(
-                    crate::e2ee_sync::model::record_kinds::SIGNATURE,
-                    &sig.id,
-                    false,
-                );
+        if let Some(reply) = reply_selection {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::SIGNATURE_REPLY_BINDING,
+                "global:default",
+                matches!(
+                    reply,
+                    crate::drafts::signatures::GlobalReplySignatureMode::FollowNew
+                ),
+            );
+        } else {
+            for sig in &state.signatures {
+                if sig.is_default != before_defaults.contains(&sig.id) {
+                    self.notify_e2ee_dirty(
+                        crate::e2ee_sync::model::record_kinds::SIGNATURE,
+                        &sig.id,
+                        false,
+                    );
+                }
             }
         }
         Ok(state)
@@ -2421,16 +2481,29 @@ impl MailxCore {
         request: crate::SetAccountSignatureRequest,
     ) -> Result<crate::SignaturesState, AppError> {
         let acct = request.account_id.clone();
-        let deleted = matches!(
-            request.selection,
-            crate::drafts::signatures::AccountSignatureMode::FollowDefault
-        );
+        let selection = request.selection.clone();
+        let reply_selection = request.reply_selection.clone();
         let state = self.accounts()?.set_account_default_signature(request)?;
-        self.notify_e2ee_dirty(
-            crate::e2ee_sync::model::record_kinds::SIGNATURE_BINDING,
-            &format!("account:{acct}"),
-            deleted,
-        );
+        if let Some(sel) = selection {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::SIGNATURE_BINDING,
+                &format!("account:{acct}"),
+                matches!(
+                    sel,
+                    crate::drafts::signatures::AccountSignatureMode::FollowDefault
+                ),
+            );
+        }
+        if let Some(reply_sel) = reply_selection {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::SIGNATURE_REPLY_BINDING,
+                &format!("account:{acct}"),
+                matches!(
+                    reply_sel,
+                    crate::drafts::signatures::AccountReplySignatureMode::Auto
+                ),
+            );
+        }
         Ok(state)
     }
 
@@ -2969,7 +3042,7 @@ impl MailxCore {
     pub fn accounts_refresh_sync(&self, account_id: &str) -> Result<(), AppError> {
         let account = self.accounts()?.get(account_id)?;
         if account.connection.backend() == crate::accounts::backend::MailBackend::Pop3 {
-            self.pop3.start(account_id);
+            self.pop3.refresh(account_id);
         } else {
             self.sync.refresh(account_id);
         }
@@ -2981,7 +3054,7 @@ impl MailxCore {
     pub fn refresh_sync_for_agent(&self, account_id: &str) -> Result<bool, AppError> {
         let account = self.accounts()?.get(account_id)?;
         if account.connection.backend() == crate::accounts::backend::MailBackend::Pop3 {
-            self.pop3.start(account_id);
+            self.pop3.refresh(account_id);
             return Ok(true);
         }
         Ok(self.sync.refresh_for_agent(account_id))
@@ -2990,6 +3063,36 @@ impl MailxCore {
     /// Current sync state of every account that has a worker.
     pub fn sync_states(&self) -> Vec<AccountSyncState> {
         self.sync.states()
+    }
+
+    /// Updates the global default mail check interval used by accounts without
+    /// a per-account override, toggling push watchers and waking workers.
+    pub fn set_sync_interval(&self, interval: crate::settings::SyncInterval) {
+        self.sync.set_global_sync_interval(interval);
+        self.pop3.set_global_sync_interval(interval);
+    }
+
+    /// Records the selectable remote folder currently open in the UI so fast
+    /// rounds include it alongside `INBOX`, and triggers a throttled fast check
+    /// for that folder. Passing `None` (or a local/unknown folder) clears focus.
+    pub fn focus_sync_folder(&self, folder_id: Option<&str>) -> Result<bool, AppError> {
+        let target = match folder_id {
+            Some(id) if !id.trim().is_empty() => {
+                let service = self.read_accounts()?;
+                service
+                    .selectable_remote_folder_account(id)?
+                    .map(|account_id| (account_id, id.to_owned()))
+            }
+            _ => None,
+        };
+        Ok(self.sync.set_focused_folder(target))
+    }
+
+    /// Signals that network connectivity has returned, waking non-stopped
+    /// workers out of transient backoff and reconnecting reconnecting watchers.
+    pub fn notify_network_online(&self) {
+        self.sync.notify_network_online();
+        self.pop3.notify_network_online();
     }
 
     /// Updates the global default sync window used by accounts without a
@@ -3083,6 +3186,22 @@ impl MailxCore {
     pub(crate) fn unread_counts_main_list_only(&self) -> bool {
         self.unread_counts_main_list_only
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Reconciles the conversation subject-change threading policy and wakes
+    /// the background re-threading worker when a rebuild is needed.
+    pub fn set_subject_change_threading(
+        &self,
+        policy: crate::settings::SubjectChangeThreading,
+    ) -> Result<(), AppError> {
+        let needs_rethread = {
+            let mut service = crate::accounts::lock_service(&self.service);
+            service.set_subject_change_threading(policy)?
+        };
+        if needs_rethread {
+            self.rethread_notify.notify_one();
+        }
+        Ok(())
     }
 }
 

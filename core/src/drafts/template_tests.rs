@@ -303,6 +303,7 @@ async fn switching_templates_replaces_only_what_the_user_writes() {
     f.core
         .set_default_signature(crate::SetDefaultSignatureRequest {
             signature_id: Some(signature),
+            ..Default::default()
         })
         .unwrap();
     let (first, _) = save(&f, "First", "First subject", "<p>First template</p>");
@@ -473,6 +474,7 @@ async fn a_draft_can_be_saved_as_a_template() {
             bcc: vec![],
             subject: "Status".into(),
             body_html: draft.body_html.clone(),
+            detach_thread: None,
         })
         .unwrap();
     let state = f
@@ -871,6 +873,7 @@ async fn template_preset_recipients_validate_merge_switch_and_preserve_blank_det
             bcc: draft.bcc.clone(),
             subject: draft.subject.clone(),
             body_html: draft.body_html.clone(),
+            detach_thread: None,
         })
         .unwrap();
     assert!(with_user.is_untouched());
@@ -916,6 +919,7 @@ async fn template_preset_recipients_validate_merge_switch_and_preserve_blank_det
             bcc: fresh.bcc.clone(),
             subject: fresh.subject.clone(),
             body_html: fresh.body_html.clone(),
+            detach_thread: None,
         })
         .unwrap();
     assert!(!removed_cc.is_untouched());
@@ -1027,6 +1031,7 @@ async fn saving_draft_as_template_includes_recipients_only_when_opted_in() {
             bcc: vec![],
             subject: "合作方案".into(),
             body_html: "<p>请查阅</p>".into(),
+            detach_thread: None,
         })
         .unwrap();
 

@@ -14,7 +14,7 @@ import { hashKey, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/r
 import type { Account, AccountSyncState, EmailListQuery, EmailSummary, Folder, FolderRole, MailAddress, MailCategory, MailProfile, OutboxItem, SidebarSettings } from '@/generated/accounts'
 import { cn } from '@/lib/utils'
 import { toast } from '@/components/ui/toast'
-import { usePanelRef } from 'react-resizable-panels'
+import { usePanelRef, type PanelImperativeHandle } from 'react-resizable-panels'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { cachedAppearance } from '@/lib/appearance'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
@@ -46,7 +46,7 @@ import { MailProfileDialog } from '@/features/accounts/mail-profile-dialog'
 import { AddAccountDialog } from '@/features/accounts/add-account-dialog'
 import { sortAccountsForDisplay } from '@/features/accounts/account-order'
 import { canSend } from '@/features/accounts/account-status'
-import { useDebouncedLayoutSave, useSettings, useUpdateAppearance, useUpdateLayout, useUpdateMailSettings, useUpdateProfiles } from '@/features/settings/settings-queries'
+import { useDebouncedLayoutSave, useSettings, useUpdateAppearance, useUpdateLayout, useUpdateMailSettings, useUpdateNotifications, useUpdateProfiles } from '@/features/settings/settings-queries'
 import { AvatarSourceProvider } from './sender-avatar'
 import { ContactDirectoryProvider } from '@/features/contacts/contact-directory'
 import { isMac, onDesktopShell, supports } from '@/lib/host'
@@ -160,6 +160,30 @@ import { ASSISTANT_DEFAULT, CONTACTS_LIST_DEFAULT, clampAssistantWidth, clampCon
 
 const EMPTY_SEARCH: MailSearchQuery = { text: '', date: null }
 const TREE_RELOAD_DELAY_MS = 250
+/** Same beat as `.nav-rail`'s fold (260ms, cubic-bezier(0.23, 1, 0.32, 1)), which the reader matches. */
+const READER_FOLD_MS = 260
+
+type ReaderFold = {
+  direction: 'collapse' | 'expand'
+  /** Open reader width (px) the content holds during the fold; 0 falls back to reflowing. */
+  contentWidth: number
+  /** Expanding from the settled fold fades the content in; reversing a collapse does not. */
+  enter: boolean
+}
+
+/**
+ * The width the reader's content holds while its panel glides: the share it opens back
+ * to, bounded by what the split can actually give it after a window resize.
+ * When the split is narrower than both panels' minimums combined (`min > max`),
+ * return 0 so the reader falls back to reflowing instead of holding a distorted width.
+ */
+function readerFoldWidth(share: number, groupWidth: number) {
+  if (!Number.isFinite(share) || !Number.isFinite(groupWidth) || share <= 0 || groupWidth <= 0) return 0
+  const min = READER_MIN
+  const max = groupWidth - LIST_MIN
+  if (min > max) return 0
+  return Math.round(Math.min(Math.max(share / 100 * groupWidth, min), max))
+}
 const PAGE_SIZE = 100
 /** The core's limit on kept ids (`MAX_KEEP_IDS`); the oldest drop out first. */
 const MAX_KEPT = 500
@@ -245,6 +269,23 @@ export function Workbench({ client }: { client: MailxClient }) {
   const [settings, setSettings] = useState<SettingsTarget | null>(null)
   const listPanel = usePanelRef()
   const readerPanel = usePanelRef()
+  // Folding the reader glides like the sidebar rail: the transition lives on
+  // the panels only while a programmatic fold or unfold is under way, so a
+  // drag of the handle still tracks the pointer. Across that fold the reader's
+  // content keeps its open width, so the moving boundary wipes it away instead
+  // of reflowing it every frame.
+  const [readerFold, setReaderFold] = useState<ReaderFold | null>(null)
+  const readerFoldTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const syncedReaderPanel = useRef<PanelImperativeHandle | null>(null)
+  const readerGroup = useRef<HTMLDivElement>(null)
+  const readerOpenShare = useRef(0)
+  const clearReaderFold = useCallback(() => {
+    if (readerFoldTimer.current !== null) {
+      clearTimeout(readerFoldTimer.current)
+      readerFoldTimer.current = null
+    }
+    setReaderFold(null)
+  }, [])
   const listElement = useRef<HTMLDivElement>(null)
   const backButton = useRef<HTMLButtonElement>(null)
   const lastSingleMessage = useRef<string | null>(null)
@@ -319,7 +360,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const threadSessionSeq = useRef(0)
   const [threadSession, setThreadSession] = useState<{ sessionId: number; anchorId: string; entryId: string; preferEntry?: boolean } | null>(null)
   const anchorId = threadSession?.anchorId ?? null
-  const [threadMode, setThreadMode] = useState<ThreadMode>('thread')
+  const [threadModeOverride, setThreadModeOverride] = useState<{ sessionId: number; mode: ThreadMode } | null>(null)
   const savedThreadStates = useRef(new Map<number, SavedThreadUiState>())
   // Tracks message IDs already confirmed missing in this session so background
   // deletion of multiple messages in a thread can never bounce focus A <-> B.
@@ -372,6 +413,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   }, [saveProfiles])
   const updateAppearance = useUpdateAppearance(client)
   const updateLayout = useUpdateLayout(client)
+  const updateNotifications = useUpdateNotifications(client)
   const updateMailSettings = useUpdateMailSettings(client)
   const resolvedSidebar = useMemo(
     () => resolveSidebarLayout(settingsQuery.data?.settings.layout.sidebar),
@@ -397,10 +439,20 @@ export function Workbench({ client }: { client: MailxClient }) {
   const showOfflineMarker = settingsQuery.data?.settings.appearance.showOfflineMarker ?? true
   const previewLines = settingsQuery.data?.settings.appearance.previewLines ?? 'one'
   const mailboxLabel = settingsQuery.data?.settings.appearance.mailboxLabel ?? 'name'
+  const conversationMode = settingsQuery.data?.settings.appearance.conversationMode ?? 'readerOnly'
+  const defaultThreadMode: ThreadMode = conversationMode === 'off' ? 'single' : 'thread'
+  const threadMode: ThreadMode = threadModeOverride && threadSession && threadModeOverride.sessionId === threadSession.sessionId
+    ? threadModeOverride.mode
+    : defaultThreadMode
+  const setThreadMode = useCallback((mode: ThreadMode) => {
+    if (threadSession) setThreadModeOverride({ sessionId: threadSession.sessionId, mode })
+  }, [threadSession])
   const [cachedThreadExpand] = useState(() => cachedAppearance().threadExpand)
+  const [cachedCollapseLongThreads] = useState(() => cachedAppearance().collapseLongThreads)
   const [cachedSidebarMotion] = useState(() => cachedAppearance().sidebarMotion)
   const threadOrder = settingsQuery.data?.settings.appearance.threadOrder ?? 'oldestFirst'
   const threadExpand = settingsQuery.data?.settings.appearance.threadExpand ?? cachedThreadExpand
+  const collapseLongThreads = settingsQuery.data?.settings.appearance.collapseLongThreads ?? cachedCollapseLongThreads
   const sidebarMotion = settingsQuery.data?.settings.appearance.sidebarMotion ?? cachedSidebarMotion
   const groupByDate = settingsQuery.data?.settings.appearance.groupByDate ?? true
   const weekStartsOn = settingsQuery.data?.settings.appearance.weekStartsOn ?? 'monday'
@@ -440,12 +492,81 @@ export function Workbench({ client }: { client: MailxClient }) {
   const setReaderCollapsed = setReaderChoice // stable, so effects may use it
   // The Now page replaces the panels; coming back mounts them anew, and they follow the state again.
   const nowPage = mailbox.kind === 'now'
+  const contactsPage = mailbox.kind === 'contacts'
+  // A fold belongs to the split view alone: stepping away from it (Now, contacts, single
+  // pane), or turning reduced motion on mid-fold, drops it before the next paint so the
+  // panels cannot come back carrying its held width and transition classes.
+  if (readerFold !== null && (!layoutReady || nowPage || singlePane || contactsPage || reducedMotion)) {
+    setReaderFold(null)
+  }
   useLayoutEffect(() => {
     const reader = readerPanel.current
-    if (!layoutReady || !reader || nowPage || singlePane) return
-    if (readerCollapsed && !reader.isCollapsed()) reader.collapse()
-    else if (!readerCollapsed && reader.isCollapsed()) reader.expand()
-  }, [layoutReady, readerCollapsed, readerPanel, nowPage, singlePane])
+    if (!layoutReady || !reader || nowPage || singlePane || contactsPage) return
+    const collapse = readerCollapsed && !reader.isCollapsed()
+    const expand = !readerCollapsed && reader.isCollapsed()
+    // A panel that is already on screen glides to its new width; one that just
+    // mounted (first paint, back from the Now page) takes the layout at once.
+    const glide = syncedReaderPanel.current === reader && !reducedMotion
+    syncedReaderPanel.current = reader
+    if (!collapse && !expand) return
+    // The share the reader opens back to; a window resize while it is folded
+    // only changes the pixels that share works out to, never the share itself.
+    if (collapse) readerOpenShare.current = reader.getSize().asPercentage
+    if (glide) {
+      const contentWidth = readerFoldWidth(readerOpenShare.current, readerGroup.current?.clientWidth ?? 0)
+      setReaderFold((active) => ({
+        direction: collapse ? 'collapse' : 'expand',
+        contentWidth,
+        // Expanding while the collapse is still on screen reverses the glide of a
+        // still-visible reader; only opening from the settled fold fades it in.
+        enter: !collapse && active === null,
+      }))
+      if (readerFoldTimer.current !== null) clearTimeout(readerFoldTimer.current)
+      readerFoldTimer.current = setTimeout(() => {
+        readerFoldTimer.current = null
+        setReaderFold(null)
+      }, READER_FOLD_MS + 40)
+    }
+    if (collapse) reader.collapse()
+    else reader.expand()
+  }, [layoutReady, readerCollapsed, readerPanel, nowPage, singlePane, contactsPage, reducedMotion])
+  // A fold in flight yields to anything else that changes the width: dragging or nudging the
+  // handle, resizing the window, or the sidebar folding beside the group. Letting go of the
+  // held width at once keeps those interactions direct instead of trailing the glide.
+  const foldingReader = readerFold !== null
+  useEffect(() => {
+    if (!foldingReader) return
+    const abort = () => clearReaderFold()
+    window.addEventListener('resize', abort)
+    const group = readerGroup.current
+    let baselineWidth: number | null = null
+    const observer = group && typeof ResizeObserver === 'function'
+      ? new ResizeObserver((entries) => {
+          const width = entries.at(-1)?.contentRect.width
+          if (width === undefined) return
+          if (baselineWidth === null) {
+            baselineWidth = width
+            return
+          }
+          if (Math.abs(width - baselineWidth) > 1) abort()
+        })
+      : null
+    if (group) observer?.observe(group)
+    return () => {
+      window.removeEventListener('resize', abort)
+      observer?.disconnect()
+    }
+  }, [foldingReader, clearReaderFold])
+  // A fold dropped while rendering (changing views, reduced motion) leaves its timer behind;
+  // clear it once the state is gone so it cannot fire against a later fold.
+  useEffect(() => {
+    if (readerFold !== null || readerFoldTimer.current === null) return
+    clearTimeout(readerFoldTimer.current)
+    readerFoldTimer.current = null
+  }, [readerFold])
+  useEffect(() => () => {
+    if (readerFoldTimer.current !== null) clearTimeout(readerFoldTimer.current)
+  }, [])
   // Each change is handed over as it happens; the debounce keeps only the last. Comparing
   // with the saved value here would let an earlier queued value win after a quick toggle back.
   useEffect(() => {
@@ -598,6 +719,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const refetchSentLists = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.emailDetails() })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
     void queryClient.invalidateQueries({ queryKey: tagKeys.all })
   }, [queryClient])
   useComposeEvents(client, selectOutboxItem, {
@@ -757,6 +879,32 @@ export function Workbench({ client }: { client: MailxClient }) {
   }
   const folderRole = activeMailbox.kind === 'unified' ? activeMailbox.role : serverArchive ? 'archive' : (archivedView || snoozedView) ? 'inbox' : null
   const explicitLocalFolder = activeMailbox.kind === 'folder' && activeMailbox.folder.origin === 'local'
+  const focusedRemoteFolderId = activeMailbox.kind === 'folder'
+    && activeMailbox.folder.origin === 'remote'
+    && activeMailbox.folder.selectable
+    ? activeMailbox.folder.id
+    : null
+  const lastFocusedRemoteFolderRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (focusedRemoteFolderId === lastFocusedRemoteFolderRef.current) return
+    lastFocusedRemoteFolderRef.current = focusedRemoteFolderId
+    void client.focusSyncFolder(focusedRemoteFolderId).catch(() => {})
+  }, [client, focusedRemoteFolderId])
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const handleOnline = () => {
+      if (timer !== null) clearTimeout(timer)
+      timer = setTimeout(() => {
+        timer = null
+        void client.notifyNetworkOnline().catch(() => {})
+      }, 1500)
+    }
+    window.addEventListener('online', handleOnline)
+    return () => {
+      window.removeEventListener('online', handleOnline)
+      if (timer !== null) clearTimeout(timer)
+    }
+  }, [client])
   const workspaceAccountIds = explicitLocalFolder ? null : profileAccountIds
   const openMode = settingsQuery.data?.settings.compose.openMode ?? 'window'
   const inlineSurface = inline.current?.surface === 'inline'
@@ -860,6 +1008,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     const unique = [...new Set(addresses.map((item) => item.trim().toLowerCase()).filter(Boolean))]
     return unique.slice(0, 32)
   }, [contactView, contactsQuery.data])
+  const groupConversations = conversationMode === 'listAndReader'
   const underlyingListQuery = useMemo(() => contactView && !contactView.subject && !contactView.folderGroup ? (
     contactView.senderName
       ? emailQuery({
@@ -914,6 +1063,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     receivedAfter,
     receivedBefore,
     groupSenders: false,
+    groupConversations,
     limit: PAGE_SIZE,
   }) : emailQuery({
     folderId,
@@ -936,13 +1086,14 @@ export function Workbench({ client }: { client: MailxClient }) {
     category: showingCategoryList,
     focusedInbox: focusedInboxActive,
     groupSenders,
+    groupConversations,
     ...(contactView?.subject || contactView?.folderGroup ? {
       fromAddress: contactView.address,
       fromSenderName: contactView.senderName,
       exactSubject: contactView.subject,
     } : {}),
     limit: PAGE_SIZE,
-  }), [contactView, contactViewAddresses, blockedView, tagView, activeTagId, folderId, folderRole, archivedView, serverArchive, serverAccountIds, snoozedView, unreadView, starredView, groupSenders, showingCategoryList, focusedInboxActive, selectedAccountId, effectiveFilter, underlyingPriorityFilter, queryText, hasActiveSearch, receivedAfter, receivedBefore, workspaceAccountIds])
+  }), [contactView, contactViewAddresses, blockedView, tagView, activeTagId, folderId, folderRole, archivedView, serverArchive, serverAccountIds, snoozedView, unreadView, starredView, groupSenders, showingCategoryList, focusedInboxActive, selectedAccountId, effectiveFilter, underlyingPriorityFilter, queryText, hasActiveSearch, receivedAfter, receivedBefore, workspaceAccountIds, groupConversations])
   const globalListQuery = useMemo(() => emailQuery({
     accountIds: profileAccountIds,
     archive: 'include',
@@ -1160,22 +1311,19 @@ export function Workbench({ client }: { client: MailxClient }) {
   // boundary; the palette, list, Now page and reader read them through `ReaderAddons`.
   const addons = useReaderAddonSlots()
   const openTranslationSettings = useCallback(() => setSettings({ section: 'translation' }), [])
-  // The list only highlights the opened message (or its thread anchor) when listed.
+  // The list highlights whichever row represents the opened message (directly or inside a collapsed thread).
   const highlighted = opened
-    ? emails.some((email) => email.id === opened.id)
-      ? opened.id
-      : anchorId && emails.some((email) => email.id === anchorId)
-        ? anchorId
-        : null
+    ? emails.find((email) => email.id === opened.id || email.threadGroup?.members.some((member) => member.id === opened.id))?.id
+      ?? (anchorId
+        ? emails.find((email) => email.id === anchorId || email.threadGroup?.members.some((member) => member.id === anchorId))?.id ?? null
+        : null)
     : null
   const threadPage = opened && rawThreadPage ? rawThreadPage : null
   const threadPosition = threadPage?.messages.find((message) => message.id === opened?.id)
-  // Check localOnly on the entry message (not the currently focused card) so
-  // activating a local sent copy inside a conversation never tears down the thread.
-  const entryMessage = threadPage?.messages.find((message) => message.id === threadSession?.entryId) ?? threadPosition
-  // One-message threads, local-only entry copies, and loading or failed lookups keep the single-message view.
-  const threaded = Boolean(threadPage && threadPage.messages.length >= 2 && threadPosition && !entryMessage?.localOnly)
-  const conversationPending = Boolean(anchorId && opened && !closedByAccount && conversation.isPending && !entryMessage?.localOnly)
+  // One-message threads and loading or failed lookups keep the single-message view;
+  // local Sent replies linked to a conversation participate directly in conversation view.
+  const threaded = Boolean(threadPage && threadPage.messages.length >= 2 && threadPosition)
+  const conversationPending = Boolean(anchorId && opened && !closedByAccount && conversation.isPending)
   const openedFallbackSummary = useMemo(() => {
     if (!opened) return null
     if (body.email?.summary.id === opened.id) return body.email.summary
@@ -1205,33 +1353,37 @@ export function Workbench({ client }: { client: MailxClient }) {
   // so the subscription does not restart on every tree change.
   const latestTree = useRef({ accounts, folders })
   useLayoutEffect(() => { latestTree.current = { accounts, folders } }, [accounts, folders])
-  const [removeError, setRemoveError] = useState<string | null>(null)
+  const [removeError, setRemoveError] = useState<{ emailId: string; message: string } | null>(null)
+  if (removeError && opened?.id !== removeError.emailId) setRemoveError(null)
+  const scopedRemoveError = opened && removeError?.emailId === opened.id ? removeError.message : null
   const readerActiveBody = useMemo(() => ({
     email: body.email,
     loading: body.detail.isPending,
-    error: body.detail.isError ? errorText(body.detail.error) : removeError,
+    error: body.detail.isError ? (activeNotFound ? null : errorText(body.detail.error)) : scopedRemoveError,
     downloading: body.pending,
     refetching: body.refetching,
     reloadVersion: body.reloadVersion,
     onDownload: body.download,
     onRefetch: body.refetch,
     onRetryDetail: () => { void body.detail.refetch() },
-  }), [body.detail, body.download, body.email, body.pending, body.refetch, body.refetching, body.reloadVersion, removeError])
+  }), [activeNotFound, body.detail, body.download, body.email, body.pending, body.refetch, body.refetching, body.reloadVersion, scopedRemoveError])
   // A message that left the view lets go of the reader. When a keyboard shortcut
   // archived or deleted the opened message, its neighbour in the list opens instead.
   const advanceAfter = useRef<{ id: string; next: EmailSummary | null } | null>(null)
   const openedRef = useRef(openedState)
   useLayoutEffect(() => { openedRef.current = openedState }, [openedState])
+  const readerHiddenRef = useRef(readerHidden)
+  useLayoutEffect(() => { readerHiddenRef.current = readerHidden }, [readerHidden])
   const openedSummaryRef = useRef<EmailSummary | null>(null)
   useLayoutEffect(() => {
     openedSummaryRef.current = openedState
       ? (body.email?.summary ?? emails.find((item) => item.id === openedState.id) ?? null)
       : null
   }, [body.email?.summary, emails, openedState])
-  const threadStateRef = useRef({ threadPage: rawThreadPage, threadSession, threaded, threadMode, threadOrder, entryLocalOnly: entryMessage?.localOnly === true, accounts })
+  const threadStateRef = useRef({ threadPage: rawThreadPage, threadSession, threaded, threadMode, threadOrder, accounts })
   useLayoutEffect(() => {
-    threadStateRef.current = { threadPage: rawThreadPage, threadSession, threaded, threadMode, threadOrder, entryLocalOnly: entryMessage?.localOnly === true, accounts }
-  }, [rawThreadPage, threadSession, threaded, threadMode, threadOrder, entryMessage, accounts])
+    threadStateRef.current = { threadPage: rawThreadPage, threadSession, threaded, threadMode, threadOrder, accounts }
+  }, [rawThreadPage, threadSession, threaded, threadMode, threadOrder, accounts])
   const openRef = useRef<(email: EmailSummary) => void>(() => undefined)
   const letGo = useCallback((email: { id: string }) => {
     navigationHistory.pruneEmail(email.id)
@@ -1241,7 +1393,6 @@ export function Workbench({ client }: { client: MailxClient }) {
       threaded: isThreaded,
       threadMode: currentMode,
       threadOrder: currentOrder,
-      entryLocalOnly,
       accounts: currentAccounts,
     } = threadStateRef.current
     const inThread = Boolean(currentPage?.messages.some((message) => message.id === email.id))
@@ -1251,7 +1402,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     // When a background sync deletes the active card, the conversation query may
     // refresh and drop that ID BEFORE the active card's detail reports `notFound`.
     // Still migrate focus to a surviving sibling instead of closing the thread.
-    const backgroundLossOfActive = lostInSession.current.has(email.id) && isOpened && !entryLocalOnly
+    const backgroundLossOfActive = lostInSession.current.has(email.id) && isOpened
     if (currentMode === 'thread' && currentPage && currentSession && ((isThreaded && inThread) || backgroundLossOfActive)) {
       const remaining = currentPage.messages.filter(
         (message) => message.id !== email.id && !lostInSession.current.has(message.id),
@@ -1311,13 +1462,13 @@ export function Workbench({ client }: { client: MailxClient }) {
       void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
     }).catch((error: unknown) => {
       const message = errorText(error)
-      const readerCanShowError = openedState?.id === email.id && !readerHidden
-      if (readerCanShowError) setRemoveError(message)
+      const readerCanShowError = openedRef.current?.id === email.id && !readerHiddenRef.current
+      if (readerCanShowError) setRemoveError({ emailId: email.id, message })
       else {
         toast.error(t('mail:removeLocalCopyFailed'), { description: message })
       }
     })
-  }, [client, letGo, openedState, queryClient, readerHidden])
+  }, [client, letGo, queryClient])
   const [removeLocalChoice, setRemoveLocalChoice] = useState<EmailSummary | null>(null)
   const [emptyingFolder, setEmptyingFolder] = useState<Folder | null>(null)
   const requestRemoveLocal = useCallback((email: EmailSummary) => setRemoveLocalChoice(email), [setRemoveLocalChoice])
@@ -1377,6 +1528,39 @@ export function Workbench({ client }: { client: MailxClient }) {
     canExportLocal: (email) => email.offlineState === 'offlineReady'
       || (email.bodyState === 'ready' && email.offlineState !== 'bodyUnavailable'),
   }), [canMoveItems, folders, moveAbilityOf, moveEmail, saveLocal, canSaveToLocal, exportLocal])
+  const listRowMoving: MoveMenu = useMemo(() => ({
+    onMove: (email) => {
+      const members = email.threadGroup && email.threadGroup.members.length > 0 ? email.threadGroup.members : [email]
+      const targets = members.filter((member) => !member.localOnly)
+      if (targets.length > 0) moveEmail.choose(targets)
+    },
+    canMove: (email) => {
+      const members = email.threadGroup && email.threadGroup.members.length > 0 ? email.threadGroup.members : [email]
+      const targets = members.filter((member) => !member.localOnly)
+      return targets.length > 0 && canMoveItems(targets)
+    },
+    onMoveToInbox: (email) => {
+      const members = email.threadGroup && email.threadGroup.members.length > 0 ? email.threadGroup.members : [email]
+      const eligible = members.filter((member) => !member.localOnly && canItemRestoreToInbox(member, folders, moveAbilityOf))
+      const inbox = inboxOf(folders, email.accountId)
+      if (inbox && eligible.length > 0) void moveEmail.moveTo(eligible, inbox)
+    },
+    canMoveToInbox: (email) => {
+      const members = email.threadGroup && email.threadGroup.members.length > 0 ? email.threadGroup.members : [email]
+      return members.some((member) => !member.localOnly && canItemRestoreToInbox(member, folders, moveAbilityOf))
+    },
+    onSaveToLocal: (email) => {
+      const ids = email.threadGroup && email.threadGroup.members.length > 0
+        ? email.threadGroup.members.filter((member) => canSaveToLocal(member)).map((member) => member.id)
+        : [email.id]
+      if (ids.length > 0) saveLocal.choose(ids)
+    },
+    canSaveToLocal: (email) => email.threadGroup && email.threadGroup.members.length > 0
+      ? email.threadGroup.members.some((member) => canSaveToLocal(member))
+      : canSaveToLocal(email),
+    onExportLocal: moving.onExportLocal,
+    canExportLocal: moving.canExportLocal,
+  }), [canMoveItems, canSaveToLocal, folders, moveAbilityOf, moveEmail, moving.canExportLocal, moving.onExportLocal, saveLocal])
   const changeArchive = useArchiveEmail(client, letGo)
   // A server archive thread can also contain Inbox messages. Keep local archive
   // actions out of the entire reader, including shortcuts for the active card.
@@ -2885,6 +3069,7 @@ export function Workbench({ client }: { client: MailxClient }) {
           senderName: account.senderName,
           useProviderIcon: account.useProviderIcon,
           syncWindow: account.syncWindow,
+          syncInterval: account.syncInterval ?? null,
         },
       })
       refreshAccounts()
@@ -2913,6 +3098,32 @@ export function Workbench({ client }: { client: MailxClient }) {
     showBlocked: senderRules.blockedCount > 0 || blockedView,
     onRefresh: (accountId: string) => client.refreshSync(accountId),
     onChangeAccountColor: changeAccountColor,
+    notificationsEnabled: settingsQuery.data?.settings.notifications.enabled ?? false,
+    mutedAccountIds: settingsQuery.data?.settings.notifications.mutedAccounts,
+    onToggleAccountMute: settingsQuery.data
+      ? (account: Account, muted: boolean) => {
+          const current = settingsQuery.data?.settings.notifications.mutedAccounts
+          if (!current) return
+          const next = new Set(current)
+          if (muted) next.add(account.id)
+          else next.delete(account.id)
+          updateNotifications.mutate(
+            { mutedAccounts: [...next].sort() },
+            {
+              onSuccess: () => {
+                toast.success(
+                  muted
+                    ? t('mail:accountMenu.notificationsMuted', { name: account.displayName })
+                    : t('mail:accountMenu.notificationsUnmuted', { name: account.displayName }),
+                )
+              },
+              onError: (cause) => {
+                toast.error(t('mail:accountMenu.notificationsUpdateFailed'), { description: errorText(cause) })
+              },
+            },
+          )
+        }
+      : undefined,
     client,
     onFoldersChanged: refreshAccounts,
     onMarkScopeRead: requestScopedMarkRead,
@@ -3285,8 +3496,12 @@ export function Workbench({ client }: { client: MailxClient }) {
         <ResizablePanelGroup
           orientation="horizontal"
           disabled={singlePane}
+          elementRef={readerGroup}
           className={cn(
             'min-h-0',
+            // The panels share one flex row, so easing their grow ratio folds the
+            // reader away on the sidebar rail's own 260ms curve.
+            readerFold && '[&>[data-panel]]:transition-[flex-grow] [&>[data-panel]]:duration-[260ms] [&>[data-panel]]:ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:[&>[data-panel]]:transition-none',
             // Both panels keep their layout and scroll containers in single-pane mode.
             singlePane && 'grid! grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] [&>[data-panel]]:col-start-1 [&>[data-panel]]:row-start-1 [&>[aria-hidden=true]]:invisible',
           )}
@@ -3414,6 +3629,19 @@ export function Workbench({ client }: { client: MailxClient }) {
                     },
                   })
                 },
+                groupConversations: {
+                  checked: conversationMode === 'listAndReader',
+                  onChange: (checked) => {
+                    updateAppearance.mutate({ conversationMode: checked ? 'listAndReader' : 'readerOnly' }, {
+                      onSuccess: () => {
+                        void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
+                      },
+                      onError: (error) => {
+                        toast.error(t('settings:saveFailed'), { description: errorText(error) })
+                      },
+                    })
+                  },
+                },
                 onOpenSettings: () => setSettings({ section: 'receiving' }),
               } : undefined}
               initialScrollTop={contactView && !subjectView ? undefined : restoreScroll}
@@ -3487,8 +3715,18 @@ export function Workbench({ client }: { client: MailxClient }) {
               activeTag={!globalSearchActive && activeTagId ? (mailTags.tagsById.get(activeTagId) ?? null) : null}
               tags={mailTags.tags}
               tagsById={mailTags.tagsById}
-              onToggleTag={(email, tagId, attach) => { void toggleTagForIds([email.id], tagId, attach) }}
-              onOpenTagPicker={(email) => setTagPickerIds([email.id])}
+              onToggleTag={(email, tagId, attach) => {
+                const ids = email.threadGroup && email.threadGroup.members.length > 0
+                  ? email.threadGroup.members.map((member) => member.id)
+                  : [email.id]
+                void toggleTagForIds(ids, tagId, attach, ids.length > 1)
+              }}
+              onOpenTagPicker={(email) => {
+                const ids = email.threadGroup && email.threadGroup.members.length > 0
+                  ? email.threadGroup.members.map((member) => member.id)
+                  : [email.id]
+                setTagPickerIds(ids)
+              }}
               emails={emails}
               accounts={showAccountBadges ? accounts : null}
               loading={treeLoading || (!listLoadError && list.isPending)}
@@ -3543,21 +3781,87 @@ export function Workbench({ client }: { client: MailxClient }) {
                   } else openEmail(email, action)
                 },
               } : undefined}
-              onFlag={(email, flag, wanted) => void setFlag(email, flag, wanted)}
-              onArchive={archiveEmail}
-              onSnooze={handleSnoozeOne}
-              onUnsnooze={handleUnsnoozeOne}
-              onOpenCustomSnooze={(email, mode) => setSnoozeDialog({
-                emailIds: [email.id],
-                currentUntil: email.snoozedUntil ?? null,
-                initialMode: mode ?? 'presets',
-                onDone: () => { if (!snoozedView) letGo(email) },
-              })}
-              canSnooze={(email) => canSnoozeEmail(email, folders)}
-              onDelete={deleteEmail.request}
-              onRemoveLocal={requestRemoveLocal}
-              canArchive={(email) => Boolean(archiveEmail && canArchive(email, folders))}
-              moving={moving}
+              onFlag={(email, flag, wanted) => {
+                const serverMembers = email.threadGroup?.members.filter((member) => !member.localOnly)
+                if (serverMembers && serverMembers.length > 0) {
+                  if (serverMembers.length === 1 && serverMembers[0]!.id === email.id) {
+                    void setFlag(email, flag, wanted)
+                  } else {
+                    void setFlags(serverMembers, flag, wanted, () => undefined)
+                  }
+                } else if (!email.localOnly) {
+                  void setFlag(email, flag, wanted)
+                }
+              }}
+              onArchive={archiveEmail ? (email, archive) => {
+                const serverMembers = email.threadGroup?.members.filter((member) => !member.localOnly)
+                if (serverMembers && serverMembers.length > 0) {
+                  if (serverMembers.length === 1 && serverMembers[0]!.id === email.id) {
+                    void archiveEmail(email, archive)
+                  } else {
+                    void archiveEmails(serverMembers, archive, (item) => canArchive(item, folders), () => undefined)
+                  }
+                } else if (!email.localOnly) {
+                  void archiveEmail(email, archive)
+                }
+              } : undefined}
+              onSnooze={(email, until) => {
+                const serverMembers = email.threadGroup?.members.filter((member) => !member.localOnly)
+                if (serverMembers && serverMembers.length > 0) {
+                  if (serverMembers.length === 1 && serverMembers[0]!.id === email.id) {
+                    handleSnoozeOne(email, until)
+                  } else {
+                    void snoozeMany(serverMembers, until, (item) => canSnoozeEmail(item, folders), () => undefined)
+                  }
+                } else if (!email.localOnly) {
+                  handleSnoozeOne(email, until)
+                }
+              }}
+              onUnsnooze={(email) => {
+                const serverMembers = email.threadGroup?.members.filter((member) => !member.localOnly)
+                if (serverMembers && serverMembers.length > 0) {
+                  if (serverMembers.length === 1 && serverMembers[0]!.id === email.id) {
+                    handleUnsnoozeOne(email)
+                  } else {
+                    void unsnoozeMany(serverMembers, (item) => Boolean(item.snoozed), () => undefined)
+                  }
+                } else if (!email.localOnly) {
+                  handleUnsnoozeOne(email)
+                }
+              }}
+              onOpenCustomSnooze={(email, mode) => {
+                const targetIds = email.threadGroup && email.threadGroup.members.length > 0
+                  ? email.threadGroup.members.filter((member) => !member.localOnly && canSnoozeEmail(member, folders)).map((member) => member.id)
+                  : [email.id]
+                const ids = targetIds.length > 0 ? targetIds : [email.id]
+                setSnoozeDialog({
+                  emailIds: ids,
+                  currentUntil: email.snoozedUntil ?? null,
+                  initialMode: mode ?? 'presets',
+                  onDone: () => { if (!snoozedView) for (const id of ids) letGo({ id }) },
+                })
+              }}
+              canSnooze={(email) => email.threadGroup && email.threadGroup.members.length > 0
+                ? email.threadGroup.members.some((member) => !member.localOnly && canSnoozeEmail(member, folders))
+                : canSnoozeEmail(email, folders)}
+              onDelete={(email) => {
+                if (email.threadGroup && email.threadGroup.members.length > 1) {
+                  deleteEmail.requestBatch(email.threadGroup.members, () => undefined)
+                } else {
+                  deleteEmail.request(email)
+                }
+              }}
+              onRemoveLocal={(email) => {
+                if (email.threadGroup && email.threadGroup.members.length > 1) {
+                  deleteEmail.requestBatch(email.threadGroup.members, () => undefined)
+                } else {
+                  requestRemoveLocal(email)
+                }
+              }}
+              canArchive={(email) => Boolean(archiveEmail && (email.threadGroup && email.threadGroup.members.length > 0
+                ? email.threadGroup.members.some((member) => !member.localOnly && canArchive(member, folders))
+                : canArchive(email, folders)))}
+              moving={listRowMoving}
               onRespond={(email, kind, intent) => void compose.respond(email.id, kind, intent)}
               onLoadMore={loadMore}
               selection={selection}
@@ -3599,23 +3903,47 @@ export function Workbench({ client }: { client: MailxClient }) {
             </div>
             )}
           </ResizablePanel>
-          <ResizableHandle disabled={singlePane || readerCollapsed} className={cn(singlePane && 'hidden!', readerCollapsed && 'pointer-events-none opacity-0')} />
+          <ResizableHandle
+            disabled={singlePane || readerCollapsed}
+            onPointerDown={clearReaderFold}
+            onKeyDown={clearReaderFold}
+            className={cn(singlePane && 'hidden!', readerCollapsed && 'pointer-events-none opacity-0')}
+          />
           <ResizablePanel
             data-slot="workbench-reader"
             panelRef={readerPanel}
             minSize={READER_MIN}
             collapsible
             collapsedSize={0}
-            className="isolate bg-background [contain:layout_paint]"
-            onResize={() => {
+            className={cn(
+              'isolate bg-background [contain:layout_paint]',
+              // Only a held open width is anchored to the right; a fallback fold reflows instead.
+              readerFold && 'overflow-hidden!',
+              readerFold && readerFold.contentWidth > 0 && 'flex justify-end',
+            )}
+            onResize={(size) => {
               if (singlePane) return
               const collapsed = readerPanel.current?.isCollapsed() ?? false
               if (collapsed !== readerCollapsed) setReaderCollapsed(collapsed)
+              // Keep the share the reader opens back to current while it is open.
+              if (!collapsed && readerFold === null) readerOpenShare.current = size.asPercentage
             }}
             // Folded away, the reader is out of reach for Tab and screen readers too.
             inert={readerHidden}
             aria-hidden={(singlePane && readerHidden) || undefined}
           >
+            <div
+              // Held at its open width while folding, anchored to the window edge
+              // so the boundary wipes the reader in or out like the sidebar
+              // instead of reflowing it every frame.
+              className={cn(
+                'h-full',
+                readerFold && (readerFold.contentWidth > 0 ? 'shrink-0' : 'w-full min-w-0'),
+                readerFold?.direction === 'expand' && readerFold.enter && readerFold.contentWidth > 0 &&
+                  'animate-in fade-in-0 slide-in-from-right-1 duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:animate-none',
+              )}
+              style={readerFold && readerFold.contentWidth > 0 ? { width: readerFold.contentWidth } : undefined}
+            >
             {inlineShown ? (
               <InlineComposerPane client={client} accounts={displayAccounts} inline={inline} onAskAi={assistant.usable ? openAssistant : undefined} />
             ) : activeMailbox.kind === 'drafts' ? (
@@ -3678,6 +4006,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               threadMode={threadMode}
               threadOrder={threadOrder}
               threadExpand={threadExpand}
+              collapseLongThreads={collapseLongThreads}
               onThreadModeChange={setThreadMode}
               onThreadOrderChange={(nextOrder) => {
                 updateAppearance.mutate({ threadOrder: nextOrder }, {
@@ -3759,6 +4088,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             />
             )}</ReaderAddons>
             )}
+            </div>
           </ResizablePanel>
         </ResizablePanelGroup>
         )}

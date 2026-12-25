@@ -12,7 +12,7 @@ export const COMPOSE_SHORTCUT = isMac ? '⌘N' : 'Ctrl N'
 
 /**
  * Icons of the folders under an account. Server drafts and archive folders look
- * like any other folder there: the top's 草稿 and 归档 are MailX's local views.
+ * like any other folder there, which sets them apart from MailX's local 草稿 and 归档.
  */
 export const ROLE_ICONS: Record<FolderRole, IconSvgElement> = {
   inbox: InboxIcon,
@@ -55,6 +55,12 @@ export type MailSidebarProps = {
   onRefresh: (accountId: string) => Promise<void>
   /** Updates the account's identification color directly from the sidebar menu. */
   onChangeAccountColor?: (account: Account, color: string | null) => Promise<void>
+  /** Whether global new-mail notifications are enabled. */
+  notificationsEnabled?: boolean
+  /** Account IDs whose new-mail notifications are currently muted. */
+  mutedAccountIds?: readonly string[]
+  /** Toggles per-account new-mail notification mute from the sidebar menu. */
+  onToggleAccountMute?: (account: Account, muted: boolean) => void
   /** Local folder management; omitted leaves the group read-only. */
   client?: MailxClient
   /** Re-reads accounts and folders after a local folder changes. */

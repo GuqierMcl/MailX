@@ -232,10 +232,12 @@ export function EwsConnectionForm({ client, account, initialDraft: resume, initi
     finally { submission.current = false; if (alive.current) { setSaving(false); onBusyChange(false) } }
   }
 
+  const proxySecretSupplied = draft.routeKind !== 'custom' || !draft.proxyAuth || draft.proxyPassword.replace
+  const canTestLogin = manual && (!account || (draft.sharedPassword.replace && proxySecretSupplied))
   const notice = error && <ErrorNotice message={errorText(error)} actionLabel={t('accounts:reloadSettings')}
     onAction={error.code === 'conflict' ? onReload : undefined} />
   return <SettingsPage footerNotice={(problem?.operation === 'save' || problem?.operation === 'test') && notice} footer={<>
-    {manual && !account ? (
+    {canTestLogin ? (
       <div className="flex flex-wrap items-center gap-2">
         <Button variant="outline" disabled={testing || saving || !client.available} onClick={() => void testLogin()}>{t(testing ? 'accounts:testingLogin' : 'accounts:testLogin')}</Button>
         {testing && <Button variant="ghost" onClick={() => {
@@ -295,7 +297,7 @@ export function EwsConnectionForm({ client, account, initialDraft: resume, initi
       </>}
     </Alert>}
     {problem?.operation === 'discover' && lookup?.targetGrant && notice}
-    {manual && !account && report && (
+    {canTestLogin && report && (
       <div role="status" aria-live="polite" className={cn(SETTINGS_CARD_CLASS, 'p-4 text-sm')}>
         <ConnectionVerificationReport report={report} client={client} providerId="exchange-self-hosted"
           hosts={{ ews: (() => { try { return new URL(draft.ews?.url.trim() ?? '').hostname } catch { return '' } })() }}

@@ -69,8 +69,9 @@ pub use app::{
     SavedAiConnection, SnoozeOutcome, StageRequest, StagedCopy, TodayActivity,
     TranslationCacheStats, TranslationInfo, TranslationKeyState, TranslationProxyPasswordState,
     TranslationStatus, TranslationTest, VerificationCodeCleanup, VerificationCodeCopyOutcome,
-    VerificationCodeState, VerificationCodeStatus, VerifyAccountConnection, VerifyDraftConnection,
-    VerifyIdentitySmtp, attachment_part_index, unix_now,
+    VerificationCodeCopyPolicy, VerificationCodeState, VerificationCodeStatus,
+    VerifyAccountConnection, VerifyDraftConnection, VerifyIdentitySmtp, attachment_part_index,
+    unix_now,
 };
 pub use app::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
 pub use assistant::{
@@ -103,8 +104,9 @@ pub use drafts::attachments::{
 };
 pub use drafts::mailto::{MailtoPrefill, parse_mailto_url};
 pub use drafts::signatures::{
-    AccountSignatureDefault, AccountSignatureMode, ApplyDraftSignatureRequest,
-    DraftSignatureSelection, MAX_SIGNATURE_HTML_BYTES, MAX_SIGNATURE_IMAGE_BYTES,
+    AccountReplySignatureDefault, AccountReplySignatureMode, AccountSignatureDefault,
+    AccountSignatureMode, ApplyDraftSignatureRequest, DraftSignatureSelection,
+    GlobalReplySignatureMode, MAX_SIGNATURE_HTML_BYTES, MAX_SIGNATURE_IMAGE_BYTES,
     MAX_SIGNATURE_IMAGES, MAX_SIGNATURE_NAME_BYTES, MAX_SIGNATURES, SaveSignatureRequest,
     SetAccountSignatureRequest, SetDefaultSignatureRequest, Signature, SignatureEditorMode,
     SignatureImage, SignaturesState, StagedSignatureImage,
@@ -141,8 +143,8 @@ pub use events::{
 };
 pub use fonts::SystemFont;
 pub use identities::{
-    IdentitySignature, IdentitySmtpSummary, IdentitySmtpTarget, IdentitySuggestion,
-    IdentityTemplateDefault, MAX_IDENTITIES_PER_ACCOUNT, SaveIdentityRequest,
+    IdentityReplySignature, IdentitySignature, IdentitySmtpSummary, IdentitySmtpTarget,
+    IdentitySuggestion, IdentityTemplateDefault, MAX_IDENTITIES_PER_ACCOUNT, SaveIdentityRequest,
     SaveIdentitySmtpRequest, SavePrimaryIdentityRequest, SenderIdentity, SetDefaultIdentityRequest,
 };
 pub use localization::{LanguagePreference, SupportedLocale};
@@ -180,18 +182,18 @@ pub use send::types::*;
 pub use settings::{
     ActionItemSettings, AiConsent, AppIcon, AppSettings, AppearanceSettings, AssistantMode,
     AssistantSendMode, AssistantSettings, AttachmentDisplay, AttachmentPosition, BadgeSettings,
-    CloseBehavior, ComposeOpenMode, ComposeSettings, DefaultNetworkRoute, GeneralSettings,
-    INTERFACE_FONT_SIZE_DEFAULT, INTERFACE_FONT_SIZE_MAX, INTERFACE_FONT_SIZE_MIN, InboxView,
-    LayoutSettings, LayoutSettingsPatch, ListDensity, MAIL_FONT_SIZE_DEFAULT, MAIL_FONT_SIZE_MAX,
-    MAIL_FONT_SIZE_MIN, MAX_MUTED_SENDERS, MailProfile, MailSettings, MailTheme, MailboxLabel,
-    McpSettings, NETWORK_PROXY_PASSWORD_SECRET, NetworkSettings, NotificationAction,
-    NotificationScope, NotificationSettings, NotificationSound, NowArrangement, NowSettings,
-    OfflineWindow, PreviewLines, ProfilesSettings, ProfilesSettingsPatch, ReadingMode,
+    CloseBehavior, ComposeOpenMode, ComposeSettings, ConversationMode, DefaultNetworkRoute,
+    GeneralSettings, INTERFACE_FONT_SIZE_DEFAULT, INTERFACE_FONT_SIZE_MAX, INTERFACE_FONT_SIZE_MIN,
+    InboxView, LayoutSettings, LayoutSettingsPatch, ListDensity, MAIL_FONT_SIZE_DEFAULT,
+    MAIL_FONT_SIZE_MAX, MAIL_FONT_SIZE_MIN, MAX_MUTED_SENDERS, MailProfile, MailSettings,
+    MailTheme, MailboxLabel, McpSettings, NETWORK_PROXY_PASSWORD_SECRET, NetworkSettings,
+    NotificationAction, NotificationScope, NotificationSettings, NotificationSound, NowArrangement,
+    NowSettings, OfflineWindow, PreviewLines, ProfilesSettings, ProfilesSettingsPatch, ReadingMode,
     RemoteImagePolicy, SecuritySettings, ServiceRoute, SettingsChanged, SettingsPatch,
-    SettingsSnapshot, SettingsStore, SidebarMotion, SidebarSettings, StartupView, SwipeAction,
-    SyncWindow, ThemeMode, ThreadExpand, ThreadOrder, TranslationComparisonLayout,
-    TranslationComparisonStyle, TranslationProviderId, TranslationSettings, UpdateSource,
-    WeekStartsOn, mail_body_css,
+    SettingsSnapshot, SettingsStore, SidebarMotion, SidebarSettings, StartupView,
+    SubjectChangeThreading, SwipeAction, SyncInterval, SyncWindow, ThemeMode, ThreadExpand,
+    ThreadOrder, TranslationComparisonLayout, TranslationComparisonStyle, TranslationProviderId,
+    TranslationSettings, UpdateSource, WeekStartsOn, mail_body_css,
 };
 pub use startup::{StartupMigrationStatus, StartupStatus};
 pub use storage::MigrationProgress;

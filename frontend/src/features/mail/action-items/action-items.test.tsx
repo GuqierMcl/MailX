@@ -1,11 +1,13 @@
+import { QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, renderHook, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { testClient } from '@/features/accounts/test-fixtures'
+import { createQueryClient } from '@/lib/query-client'
 import type { DetectedActionItem, EmailSummary } from '@/generated/accounts'
 import { ActionItemDialog } from './action-item-dialog'
 import { ActionItemsBar, ActionItemsPromptBanner } from './action-items-bar'
-import type { EmailActionItemsState } from './use-email-action-items'
+import { useEmailActionItems, type EmailActionItemsState } from './use-email-action-items'
 
 afterEach(() => {
   cleanup()
@@ -84,6 +86,31 @@ function makeState(overrides: Partial<EmailActionItemsState> = {}): EmailActionI
 }
 
 describe('ActionItems UI', () => {
+  it('only skips a status write when the host confirmed persistence', async () => {
+    const client = testClient()
+    const cache = createQueryClient()
+    const email = {
+      summary: SAMPLE_SUMMARY, to: [], cc: [], replyTo: [], attachments: [],
+      receivedAs: null, bodyFailure: null, body: null,
+    }
+    const { result } = renderHook(() => useEmailActionItems(client, email), {
+      wrapper: ({ children }) => <QueryClientProvider client={cache}>{children}</QueryClientProvider>,
+    })
+    const item = makeItem({ source: 'rule', kind: 'task' })
+    act(() => result.current.setL1Items([item]))
+    await act(() => result.current.markStatus(item.id, 'added', true))
+    expect(result.current.l1Items[0]?.status).toBe('added')
+    expect(client.setActionItemStatus).not.toHaveBeenCalled()
+
+    await act(() => result.current.markStatus(item.id, 'dismissed'))
+    expect(client.setActionItemStatus).toHaveBeenCalledExactlyOnceWith(email.summary.id, item.id, 'dismissed')
+
+    client.setActionItemStatus.mockRejectedValueOnce(new Error('storage unavailable'))
+    await act(() => result.current.markStatus(item.id, 'added'))
+    expect(client.setActionItemStatus).toHaveBeenLastCalledWith(email.summary.id, item.id, 'added')
+    expect(result.current.l1Items[0]?.status).toBe('dismissed')
+  })
+
   it('shows the first-hit guidance banner and wires Enable / Never / Close actions', async () => {
     const state = makeState({ showPromptBanner: true, phase: 'idle' })
     render(<ActionItemsPromptBanner state={state} />)
@@ -117,6 +144,7 @@ describe('ActionItems UI', () => {
 
   it('allows switching between Event and Task in the confirmation dialog and calls client', async () => {
     const client = testClient()
+    client.copyActionItemText.mockResolvedValueOnce('added')
     const onAdded = vi.fn()
     const onClose = vi.fn()
     render(
@@ -133,7 +161,7 @@ describe('ActionItems UI', () => {
     await userEvent.click(screen.getByRole('tab', { name: '待办' }))
     await userEvent.click(screen.getByRole('button', { name: '复制待办文本' }))
     expect(client.copyActionItemText).toHaveBeenCalledOnce()
-    expect(onAdded).toHaveBeenCalledWith('ai:event:2026-12-03:abc')
+    expect(onAdded).toHaveBeenCalledWith('ai:event:2026-12-03:abc', true)
   })
 
   it('shows a gentle empty-result notice with re-extract and close actions', async () => {

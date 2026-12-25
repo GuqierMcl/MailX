@@ -226,6 +226,77 @@ pub enum WeekStartsOn {
     Saturday,
 }
 
+/// Where conversation grouping applies across the mail list and reading pane.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ConversationMode {
+    /// Mail list shows individual messages; reader opens conversations by default.
+    #[default]
+    ReaderOnly,
+    /// Both the mail list and the reading pane collapse messages into conversations.
+    ListAndReader,
+    /// Conversations disabled: mail list is flat and reader defaults to single-message view.
+    Off,
+    /// Retained until field validation or recovery runs.
+    #[doc(hidden)]
+    #[ts(skip)]
+    #[serde(skip_serializing)]
+    Invalid,
+}
+
+impl<'de> Deserialize<'de> for ConversationMode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(value) if value == "readerOnly" => Self::ReaderOnly,
+            serde_json::Value::String(value) if value == "listAndReader" => Self::ListAndReader,
+            serde_json::Value::String(value) if value == "off" => Self::Off,
+            _ => Self::Invalid,
+        })
+    }
+}
+
+/// How conversation threading treats a reply whose normalized base subject changed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SubjectChangeThreading {
+    /// Keep replies in the same conversation via References / In-Reply-To even when subject changes.
+    #[default]
+    Keep,
+    /// Split a reply into a new conversation when its normalized base subject differs.
+    Split,
+    /// Retained until field validation or recovery runs.
+    #[doc(hidden)]
+    #[ts(skip)]
+    #[serde(skip_serializing)]
+    Invalid,
+}
+
+impl SubjectChangeThreading {
+    pub(crate) fn as_db_str(self) -> &'static str {
+        match self {
+            Self::Split => "split",
+            Self::Keep | Self::Invalid => "keep",
+        }
+    }
+
+    pub(crate) fn from_db_str(value: &str) -> Self {
+        match value {
+            "split" => Self::Split,
+            _ => Self::Keep,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SubjectChangeThreading {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(value) if value == "keep" => Self::Keep,
+            serde_json::Value::String(value) if value == "split" => Self::Split,
+            _ => Self::Invalid,
+        })
+    }
+}
+
 /// Which end of a conversation the newest message sits at.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -305,10 +376,16 @@ pub struct AppearanceSettings {
     pub show_offline_marker: bool,
     pub preview_lines: PreviewLines,
     pub mailbox_label: MailboxLabel,
+    /// Where conversation grouping applies across the list and reading pane.
+    #[serde(default)]
+    #[ts(as = "Option<ConversationMode>", optional)]
+    pub conversation_mode: ConversationMode,
     /// Which end of a conversation shows the newest message.
     pub thread_order: ThreadOrder,
     /// Which messages open expanded by default when entering a conversation.
     pub thread_expand: ThreadExpand,
+    /// Collapse long runs of middle collapsed messages in long conversations.
+    pub collapse_long_threads: bool,
     pub group_by_date: bool,
     pub week_starts_on: WeekStartsOn,
     /// Interactive motion level for the sidebar and folded icon rail.
@@ -333,8 +410,10 @@ impl Default for AppearanceSettings {
             show_offline_marker: true,
             preview_lines: PreviewLines::default(),
             mailbox_label: MailboxLabel::default(),
+            conversation_mode: ConversationMode::default(),
             thread_order: ThreadOrder::default(),
             thread_expand: ThreadExpand::default(),
+            collapse_long_threads: true,
             group_by_date: true,
             week_starts_on: WeekStartsOn::default(),
             sidebar_motion: SidebarMotion::default(),
@@ -1708,6 +1787,79 @@ pub struct GeneralSettings {
     pub ask_download_location: bool,
 }
 
+/// How often MailX checks each account for new mail and flag updates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncInterval {
+    Seconds30,
+    #[default]
+    Minute1,
+    Minutes3,
+    Minutes5,
+    Minutes15,
+    Manual,
+    /// Retained until validation or sanitization runs.
+    #[doc(hidden)]
+    #[ts(skip)]
+    #[serde(skip_serializing)]
+    Invalid,
+}
+
+impl SyncInterval {
+    pub fn as_db_str(self) -> &'static str {
+        match self {
+            Self::Seconds30 => "seconds30",
+            Self::Minute1 | Self::Invalid => "minute1",
+            Self::Minutes3 => "minutes3",
+            Self::Minutes5 => "minutes5",
+            Self::Minutes15 => "minutes15",
+            Self::Manual => "manual",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "seconds30" => Some(Self::Seconds30),
+            "minute1" => Some(Self::Minute1),
+            "minutes3" => Some(Self::Minutes3),
+            "minutes5" => Some(Self::Minutes5),
+            "minutes15" => Some(Self::Minutes15),
+            "manual" => Some(Self::Manual),
+            _ => None,
+        }
+    }
+
+    pub fn is_manual(self) -> bool {
+        matches!(self, Self::Manual)
+    }
+
+    pub fn poll_duration(self) -> Option<std::time::Duration> {
+        use std::time::Duration;
+        match self {
+            Self::Seconds30 => Some(Duration::from_secs(30)),
+            Self::Minute1 | Self::Invalid => Some(Duration::from_secs(60)),
+            Self::Minutes3 => Some(Duration::from_secs(3 * 60)),
+            Self::Minutes5 => Some(Duration::from_secs(5 * 60)),
+            Self::Minutes15 => Some(Duration::from_secs(15 * 60)),
+            Self::Manual => None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SyncInterval {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(value) if value == "seconds30" => Self::Seconds30,
+            serde_json::Value::String(value) if value == "minute1" => Self::Minute1,
+            serde_json::Value::String(value) if value == "minutes3" => Self::Minutes3,
+            serde_json::Value::String(value) if value == "minutes5" => Self::Minutes5,
+            serde_json::Value::String(value) if value == "minutes15" => Self::Minutes15,
+            serde_json::Value::String(value) if value == "manual" => Self::Manual,
+            _ => Self::Invalid,
+        })
+    }
+}
+
 /// How far back in time each account's folders are synchronized.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -1871,11 +2023,17 @@ pub struct MailSettings {
     /// Copy newly arrived, unambiguous verification codes to the system clipboard.
     /// Independent of notification delivery; never cleans up the email.
     pub auto_copy_verification_codes: bool,
+    /// After a dedicated verification-code copy succeeds, mark that email as read.
+    pub mark_verification_mail_read_after_copy: bool,
     /// After a dedicated verification-code copy succeeds, move that email to
     /// the account's Trash. Never authorizes a permanent deletion.
     pub trash_verification_mail_after_copy: bool,
     /// Global default synchronization history depth; individual accounts may override.
     pub sync_window: SyncWindow,
+    /// Global default mail check frequency; individual accounts may override.
+    #[serde(default)]
+    #[ts(as = "Option<SyncInterval>", optional)]
+    pub sync_interval: SyncInterval,
     /// Highlight detected dates and high-signal action phrases in the reader body.
     pub detect_action_items: bool,
     /// Show the reply / reply all / forward strip at the bottom of a message card in the reader.
@@ -1892,6 +2050,10 @@ pub struct MailSettings {
     #[serde(default)]
     #[ts(as = "Option<InboxView>", optional)]
     pub inbox_view: InboxView,
+    /// How conversation threading handles replies whose normalized base subject changed.
+    #[serde(default)]
+    #[ts(as = "Option<SubjectChangeThreading>", optional)]
+    pub subject_change_threading: SubjectChangeThreading,
     /// Exclude folded non-main-list categories from Inbox folder unread counts and badge.
     #[ts(as = "Option<bool>", optional)]
     pub unread_counts_main_list_only: bool,
@@ -1902,8 +2064,10 @@ impl Default for MailSettings {
         Self {
             offline_window: OfflineWindow::default(),
             auto_copy_verification_codes: false,
+            mark_verification_mail_read_after_copy: false,
             trash_verification_mail_after_copy: false,
             sync_window: SyncWindow::default(),
+            sync_interval: SyncInterval::default(),
             detect_action_items: true,
             quick_reply_bar: true,
             swipe_left: SwipeAction::Archive,
@@ -1911,6 +2075,7 @@ impl Default for MailSettings {
             auto_mark_as_read: true,
             mark_read_on_archive_or_delete: false,
             inbox_view: InboxView::default(),
+            subject_change_threading: SubjectChangeThreading::default(),
             unread_counts_main_list_only: false,
         }
     }
@@ -2060,8 +2225,14 @@ impl AppSettings {
         if self.mail.sync_window == SyncWindow::Invalid {
             return Err(AppError::validation("mail.syncWindow"));
         }
+        if self.mail.sync_interval == SyncInterval::Invalid {
+            return Err(AppError::validation("mail.syncInterval"));
+        }
         if self.mail.offline_window == OfflineWindow::Invalid {
             return Err(AppError::validation("mail.offlineWindow"));
+        }
+        if self.mail.subject_change_threading == SubjectChangeThreading::Invalid {
+            return Err(AppError::validation("mail.subjectChangeThreading"));
         }
         let appearance = self.appearance;
         if !(INTERFACE_FONT_SIZE_MIN..=INTERFACE_FONT_SIZE_MAX)
@@ -2077,6 +2248,9 @@ impl AppSettings {
         }
         if appearance.app_icon == AppIcon::Invalid {
             return Err(AppError::validation("appearance.appIcon"));
+        }
+        if appearance.conversation_mode == ConversationMode::Invalid {
+            return Err(AppError::validation("appearance.conversationMode"));
         }
         if appearance.thread_order == ThreadOrder::Invalid {
             return Err(AppError::validation("appearance.threadOrder"));
@@ -2213,9 +2387,17 @@ impl AppSettings {
                     SyncWindow::Invalid => SyncWindow::Days30,
                     window => window,
                 },
+                sync_interval: match self.mail.sync_interval {
+                    SyncInterval::Invalid => SyncInterval::Minute1,
+                    interval => interval,
+                },
                 offline_window: match self.mail.offline_window {
                     OfflineWindow::Invalid => OfflineWindow::Off,
                     window => window,
+                },
+                subject_change_threading: match self.mail.subject_change_threading {
+                    SubjectChangeThreading::Invalid => SubjectChangeThreading::default(),
+                    policy => policy,
                 },
                 ..self.mail
             },
@@ -2286,6 +2468,10 @@ impl AppSettings {
                 app_icon: match appearance.app_icon {
                     AppIcon::Invalid => AppIcon::default(),
                     icon => icon,
+                },
+                conversation_mode: match appearance.conversation_mode {
+                    ConversationMode::Invalid => ConversationMode::default(),
+                    mode => mode,
                 },
                 thread_order: match appearance.thread_order {
                     ThreadOrder::Invalid => ThreadOrder::default(),
@@ -2983,6 +3169,12 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                 appearance.remove("listDividers");
             }
             if appearance
+                .get("collapseLongThreads")
+                .is_some_and(|value| !value.is_boolean())
+            {
+                appearance.remove("collapseLongThreads");
+            }
+            if appearance
                 .get("groupByDate")
                 .is_some_and(|value| !value.is_boolean())
             {
@@ -2994,11 +3186,20 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
             {
                 appearance.remove("weekStartsOn");
             }
+            if appearance.get("conversationMode").is_some_and(|value| {
+                matches!(
+                    serde_json::from_value::<ConversationMode>(value.clone()),
+                    Ok(ConversationMode::Invalid) | Err(_)
+                )
+            }) {
+                appearance.remove("conversationMode");
+            }
         }
         if let Some(mail) = settings.get_mut("mail") {
             if let Some(mail) = mail.as_object_mut() {
                 for key in [
                     "autoCopyVerificationCodes",
+                    "markVerificationMailReadAfterCopy",
                     "trashVerificationMailAfterCopy",
                     "autoMarkAsRead",
                     "markReadOnArchiveOrDelete",
@@ -3053,6 +3254,22 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                     )
                 }) {
                     mail.remove("syncWindow");
+                }
+                if mail.get("subjectChangeThreading").is_some_and(|value| {
+                    matches!(
+                        serde_json::from_value::<SubjectChangeThreading>(value.clone()),
+                        Ok(SubjectChangeThreading::Invalid) | Err(_)
+                    )
+                }) {
+                    mail.remove("subjectChangeThreading");
+                }
+                if mail.get("syncInterval").is_some_and(|value| {
+                    matches!(
+                        serde_json::from_value::<SyncInterval>(value.clone()),
+                        Ok(SyncInterval::Invalid) | Err(_)
+                    )
+                }) {
+                    mail.remove("syncInterval");
                 }
             } else {
                 settings.remove("mail");

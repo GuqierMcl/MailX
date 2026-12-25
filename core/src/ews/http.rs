@@ -20,6 +20,14 @@ use crate::secrets::SecretValue;
 use crate::smtp::DataStarted;
 
 pub(super) const MAX_RESPONSE: usize = 48 * 1024 * 1024;
+/// Maximum buffered bytes for a single SOAP envelope on a `GetStreamingEvents`
+/// HTTP/1.1 chunked stream before aborting with `EwsError::TooLarge`.
+const STREAM_MAX_ENVELOPE: usize = 1024 * 1024;
+/// Maximum silence allowed on an open `GetStreamingEvents` stream before
+/// treating the connection as dead (Exchange sends heartbeats every ~45 s).
+pub(crate) const STREAM_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(3 * 60);
+const MAX_AFFINITY_COOKIES: usize = 16;
+const MAX_AFFINITY_COOKIE_BYTES: usize = 4096;
 const REQUEST_BUDGET: Duration = Duration::from_secs(30);
 /// Delivery allows server processing time plus upload at a slow uplink.
 const DELIVERY_BASE: Duration = Duration::from_secs(120);
@@ -41,6 +49,7 @@ pub(super) struct Connection {
     authority: String,
     path: String,
     authorization_scheme: &'static str,
+    cookies: Vec<(String, String)>,
 }
 
 impl Drop for Connection {
@@ -104,6 +113,7 @@ impl Connection {
             authority: endpoint.url[url::Position::BeforeHost..url::Position::AfterPort].to_owned(),
             path: endpoint.url.path().to_owned(),
             authorization_scheme: "NTLM",
+            cookies: Vec::new(),
         })
     }
 
@@ -338,7 +348,7 @@ impl Connection {
         limit: usize,
     ) -> Result<Reply, EwsError> {
         let request = self.request(action, body, token)?;
-        tokio::time::timeout(REQUEST_BUDGET, async {
+        let reply = tokio::time::timeout(REQUEST_BUDGET, async {
             self.sender.ready().await.map_err(|_| EwsError::Protocol)?;
             let response = self
                 .sender
@@ -348,7 +358,91 @@ impl Connection {
             collect(response, limit).await
         })
         .await
-        .map_err(|_| EwsError::Timeout)?
+        .map_err(|_| EwsError::Timeout)??;
+        self.capture_cookies(&reply.headers);
+        Ok(reply)
+    }
+
+    /// Sends a long-lived `GetStreamingEvents` POST and returns a bounded
+    /// chunked-SOAP envelope reader. Preserves the authenticated connection
+    /// and CAS affinity cookies (`Set-Cookie` -> `Cookie`).
+    pub(super) async fn open_stream(
+        &mut self,
+        action: &str,
+        body: String,
+    ) -> Result<EwsEventStream, EwsError> {
+        let request = self.request(action, body, None)?;
+        let response = tokio::time::timeout(REQUEST_BUDGET, async {
+            self.sender.ready().await.map_err(|_| EwsError::Protocol)?;
+            self.sender
+                .send_request(request)
+                .await
+                .map_err(|_| EwsError::Protocol)
+        })
+        .await
+        .map_err(|_| EwsError::Timeout)??;
+        let code = response.status().as_u16();
+        self.capture_cookies(response.headers());
+        status(code)?;
+        Ok(EwsEventStream {
+            body: response.into_body(),
+            buffer: Vec::new(),
+            pending: Bytes::new(),
+            scanner: EnvelopeScanner::default(),
+            eof: false,
+            max_envelope: STREAM_MAX_ENVELOPE,
+        })
+    }
+
+    fn capture_cookies(&mut self, headers: &HeaderMap) {
+        for raw in headers.get_all(header::SET_COOKIE) {
+            let Ok(text) = raw.to_str() else {
+                continue;
+            };
+            let pair = text.split(';').next().unwrap_or("").trim();
+            let Some((name, value)) = pair.split_once('=') else {
+                continue;
+            };
+            let name = name.trim();
+            let value = value.trim();
+            if name.is_empty()
+                || name.len() > 256
+                || value.len() > 2048
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                || value
+                    .bytes()
+                    .any(|b| b < 0x20 || b == 0x7f || matches!(b, b';' | b',' | b'\r' | b'\n'))
+            {
+                continue;
+            }
+            if let Some(existing) = self
+                .cookies
+                .iter_mut()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            {
+                if value.is_empty() {
+                    existing.1.clear();
+                } else {
+                    existing.1 = value.to_owned();
+                }
+            } else if !value.is_empty() && self.cookies.len() < MAX_AFFINITY_COOKIES {
+                self.cookies.push((name.to_owned(), value.to_owned()));
+            }
+            self.cookies.retain(|(_, v)| !v.is_empty());
+            // Keep total Cookie header strictly bounded.
+            while self.cookie_header_len() > MAX_AFFINITY_COOKIE_BYTES && !self.cookies.is_empty() {
+                self.cookies.pop();
+            }
+        }
+    }
+
+    fn cookie_header_len(&self) -> usize {
+        self.cookies
+            .iter()
+            .map(|(k, v)| k.len() + 1 + v.len() + 2)
+            .sum()
     }
 
     fn request(
@@ -365,6 +459,18 @@ impl Connection {
         if action != "Autodiscover" {
             request = request.header("SOAPAction", format!("\"{}/{action}\"", soap::MESSAGES));
         }
+        if !self.cookies.is_empty() {
+            let joined = self
+                .cookies
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            if let Ok(mut value) = hyper::header::HeaderValue::from_str(&joined) {
+                value.set_sensitive(true);
+                request = request.header(header::COOKIE, value);
+            }
+        }
         if let Some(token) = token {
             let mut authorization = hyper::header::HeaderValue::from_str(&format!(
                 "{} {}",
@@ -378,6 +484,271 @@ impl Connection {
         request
             .body(Full::new(Bytes::from(body)))
             .map_err(|_| EwsError::Protocol)
+    }
+}
+
+/// Bounded streaming SOAP envelope reader for EWS `GetStreamingEvents`.
+pub(crate) struct EwsEventStream {
+    body: hyper::body::Incoming,
+    buffer: Vec<u8>,
+    pending: Bytes,
+    scanner: EnvelopeScanner,
+    eof: bool,
+    max_envelope: usize,
+}
+
+impl EwsEventStream {
+    /// Reads and parses the next SOAP envelope from the chunked HTTP/1.1 body.
+    /// Returns `Ok(None)` when the server cleanly ends the HTTP body with no
+    /// trailing partial envelope, `Err(EwsError::Timeout)` when no complete
+    /// envelope arrives within `heartbeat_timeout`, and `Err(EwsError::TooLarge)`
+    /// if a single envelope exceeds 1 MiB.
+    pub(crate) async fn next_envelope(
+        &mut self,
+        heartbeat_timeout: Duration,
+    ) -> Result<Option<soap::StreamingEnvelope>, EwsError> {
+        let deadline = tokio::time::Instant::now() + heartbeat_timeout;
+        loop {
+            if let Some(end) = self.scanner.scan(&self.buffer) {
+                let raw: Vec<u8> = self.buffer.drain(..end).collect();
+                self.scanner.reset();
+                return soap::parse_streaming_envelope(&raw).map(Some);
+            }
+            if !self.pending.is_empty() {
+                let room = self.max_envelope.saturating_sub(self.buffer.len());
+                if room == 0 {
+                    return Err(EwsError::TooLarge);
+                }
+                let take = room.min(self.pending.len());
+                let slice = self.pending.split_to(take);
+                self.buffer.extend_from_slice(&slice);
+                continue;
+            }
+            if self.eof {
+                let leftover = self
+                    .buffer
+                    .iter()
+                    .copied()
+                    .filter(|b| !b.is_ascii_whitespace())
+                    .count();
+                return if leftover == 0 {
+                    Ok(None)
+                } else {
+                    Err(EwsError::Protocol)
+                };
+            }
+            let frame = tokio::time::timeout_at(deadline, self.body.frame())
+                .await
+                .map_err(|_| EwsError::Timeout)?;
+            match frame {
+                None => self.eof = true,
+                Some(Err(_)) => return Err(EwsError::Protocol),
+                Some(Ok(frame)) => {
+                    if let Ok(data) = frame.into_data()
+                        && !data.is_empty()
+                    {
+                        self.pending = data;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Drains the trailing zero-length HTTP/1.1 chunk after a `Closed` envelope
+    /// so the underlying authenticated connection can immediately issue the
+    /// next `GetStreamingEvents` request without re-authenticating.
+    pub(crate) async fn finish_eof(mut self) -> bool {
+        if self.buffer.iter().any(|b| !b.is_ascii_whitespace())
+            || self.pending.iter().any(|b| !b.is_ascii_whitespace())
+        {
+            return false;
+        }
+        if self.eof {
+            return true;
+        }
+        let Ok(result) = tokio::time::timeout(Duration::from_secs(1), async {
+            while let Some(frame) = self.body.frame().await {
+                let Ok(frame) = frame else {
+                    return false;
+                };
+                if let Ok(data) = frame.into_data()
+                    && data.iter().any(|b| !b.is_ascii_whitespace())
+                {
+                    return false;
+                }
+            }
+            true
+        })
+        .await
+        else {
+            return false;
+        };
+        result
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+enum XmlScanState {
+    #[default]
+    Text,
+    AfterLt,
+    AfterBang {
+        matched: usize,
+        comment: bool,
+    },
+    Comment {
+        dashes: u8,
+    },
+    Cdata {
+        brackets: u8,
+    },
+    Pi {
+        prev_q: bool,
+    },
+    Tag {
+        quote: Option<u8>,
+    },
+    ClosingTag {
+        name_start: usize,
+    },
+}
+
+/// Single-pass incremental scanner that locates the closing `</Envelope>` or
+/// `</prefix:Envelope>` tag while ignoring XML comments (`<!-- ... -->`),
+/// CDATA sections (`<![CDATA[ ... ]]>`), processing instructions (`<? ... ?>`),
+/// and quoted tag attributes.
+#[derive(Clone, Debug, Default)]
+struct EnvelopeScanner {
+    pos: usize,
+    state: XmlScanState,
+}
+
+impl EnvelopeScanner {
+    fn reset(&mut self) {
+        self.pos = 0;
+        self.state = XmlScanState::Text;
+    }
+
+    fn scan(&mut self, buf: &[u8]) -> Option<usize> {
+        const CDATA_PREFIX: &[u8; 7] = b"[CDATA[";
+        while self.pos < buf.len() {
+            let i = self.pos;
+            let b = buf[i];
+            self.pos += 1;
+            match self.state {
+                XmlScanState::Text => {
+                    if b == b'<' {
+                        self.state = XmlScanState::AfterLt;
+                    }
+                }
+                XmlScanState::AfterLt => {
+                    self.state = match b {
+                        b'/' => XmlScanState::ClosingTag { name_start: i + 1 },
+                        b'!' => XmlScanState::AfterBang {
+                            matched: 0,
+                            comment: false,
+                        },
+                        b'?' => XmlScanState::Pi { prev_q: false },
+                        b'>' => XmlScanState::Text,
+                        b'"' | b'\'' => XmlScanState::Tag { quote: Some(b) },
+                        _ => XmlScanState::Tag { quote: None },
+                    };
+                }
+                XmlScanState::AfterBang { matched, comment } => {
+                    if matched == 0 && b == b'-' {
+                        self.state = XmlScanState::AfterBang {
+                            matched: 1,
+                            comment: true,
+                        };
+                    } else if comment {
+                        self.state = if b == b'-' {
+                            XmlScanState::Comment { dashes: 0 }
+                        } else if b == b'>' {
+                            XmlScanState::Text
+                        } else {
+                            XmlScanState::Tag { quote: None }
+                        };
+                    } else if matched < CDATA_PREFIX.len() && b == CDATA_PREFIX[matched] {
+                        let next = matched + 1;
+                        self.state = if next == CDATA_PREFIX.len() {
+                            XmlScanState::Cdata { brackets: 0 }
+                        } else {
+                            XmlScanState::AfterBang {
+                                matched: next,
+                                comment: false,
+                            }
+                        };
+                    } else {
+                        self.state = match b {
+                            b'>' => XmlScanState::Text,
+                            b'"' | b'\'' => XmlScanState::Tag { quote: Some(b) },
+                            _ => XmlScanState::Tag { quote: None },
+                        };
+                    }
+                }
+                XmlScanState::Comment { dashes } => {
+                    self.state = if b == b'-' {
+                        XmlScanState::Comment {
+                            dashes: (dashes + 1).min(2),
+                        }
+                    } else if b == b'>' && dashes >= 2 {
+                        XmlScanState::Text
+                    } else {
+                        XmlScanState::Comment { dashes: 0 }
+                    };
+                }
+                XmlScanState::Cdata { brackets } => {
+                    self.state = if b == b']' {
+                        XmlScanState::Cdata {
+                            brackets: (brackets + 1).min(2),
+                        }
+                    } else if b == b'>' && brackets >= 2 {
+                        XmlScanState::Text
+                    } else {
+                        XmlScanState::Cdata { brackets: 0 }
+                    };
+                }
+                XmlScanState::Pi { prev_q } => {
+                    self.state = if b == b'>' && prev_q {
+                        XmlScanState::Text
+                    } else {
+                        XmlScanState::Pi { prev_q: b == b'?' }
+                    };
+                }
+                XmlScanState::Tag { quote } => {
+                    self.state = match (quote, b) {
+                        (None, b'>') => XmlScanState::Text,
+                        (None, b'"' | b'\'') => XmlScanState::Tag { quote: Some(b) },
+                        (Some(q), b) if b == q => XmlScanState::Tag { quote: None },
+                        (q, _) => XmlScanState::Tag { quote: q },
+                    };
+                }
+                XmlScanState::ClosingTag { name_start } => {
+                    if b == b'>' {
+                        let raw = &buf[name_start..i];
+                        let trimmed_end = raw
+                            .iter()
+                            .rposition(|byte| !byte.is_ascii_whitespace())
+                            .map_or(0, |idx| idx + 1);
+                        let name = &raw[..trimmed_end];
+                        let valid = !name.is_empty()
+                            && name.iter().all(|byte| {
+                                byte.is_ascii_alphanumeric()
+                                    || matches!(byte, b'_' | b'-' | b'.' | b':')
+                            });
+                        let local = match name.iter().rposition(|&byte| byte == b':') {
+                            Some(colon) => &name[colon + 1..],
+                            None => name,
+                        };
+                        self.state = XmlScanState::Text;
+                        if valid && local.eq_ignore_ascii_case(b"envelope") {
+                            return Some(i + 1);
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 }
 
@@ -604,6 +975,8 @@ pub(super) fn channel_binding(der: &[u8]) -> Result<Vec<u8>, EwsError> {
 #[cfg(test)]
 mod budget_tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
     #[test]
     fn delivery_budget_grows_with_the_upload_size() {
         assert_eq!(delivery_budget(0), DELIVERY_BASE);
@@ -611,5 +984,147 @@ mod budget_tests {
         let large = delivery_budget(43 * 1024 * 1024);
         assert!(large >= DELIVERY_BASE + Duration::from_secs(1300));
         assert!(large > REQUEST_BUDGET * 10);
+    }
+
+    #[test]
+    fn envelope_scanner_ignores_comments_cdata_and_quoted_attributes() {
+        let mut scanner = EnvelopeScanner::default();
+        let doc = concat!(
+            "<s:Envelope attr=\"</s:Envelope>\">",
+            "<!-- </s:Envelope> -->",
+            "<![CDATA[</s:Envelope>]]>",
+            "<?pi </s:Envelope> ?>",
+            "<s:Body/></s:Envelope>",
+            "<s:Envelope><s:Body/></s:Envelope>"
+        )
+        .as_bytes();
+        let end = scanner.scan(doc).unwrap();
+        assert_eq!(
+            &doc[..end],
+            concat!(
+                "<s:Envelope attr=\"</s:Envelope>\">",
+                "<!-- </s:Envelope> -->",
+                "<![CDATA[</s:Envelope>]]>",
+                "<?pi </s:Envelope> ?>",
+                "<s:Body/></s:Envelope>"
+            )
+            .as_bytes()
+        );
+    }
+
+    #[tokio::test]
+    async fn cookie_jar_sanitizes_bounds_and_marks_header_sensitive() {
+        let (client_io, _server_io) = tokio::io::duplex(4096);
+        let endpoint = Endpoint::parse("https://controlled.example/EWS/Exchange.asmx").unwrap();
+        let mut conn = Connection::with_stream(Box::new(client_io), &endpoint)
+            .await
+            .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.append(
+            header::SET_COOKIE,
+            "X-BackEndCookie=node1; Path=/ews; HttpOnly"
+                .parse()
+                .unwrap(),
+        );
+        headers.append(
+            header::SET_COOKIE,
+            "x-backendcookie=node2; Path=/ews".parse().unwrap(),
+        );
+        headers.append(header::SET_COOKIE, "bad;name=val".parse().unwrap());
+        headers.append(header::SET_COOKIE, "badval=a,b".parse().unwrap());
+        for i in 0..25 {
+            headers.append(header::SET_COOKIE, format!("c{i}=v{i}").parse().unwrap());
+        }
+        conn.capture_cookies(&headers);
+        assert_eq!(conn.cookies.len(), MAX_AFFINITY_COOKIES);
+        assert_eq!(conn.cookies[0], ("X-BackEndCookie".into(), "node2".into()));
+        assert!(conn.cookie_header_len() <= MAX_AFFINITY_COOKIE_BYTES);
+        let req = conn.request("GetFolder", "<b/>".into(), None).unwrap();
+        let cookie_header = req.headers().get(header::COOKIE).unwrap();
+        assert!(cookie_header.is_sensitive());
+        assert!(
+            cookie_header
+                .to_str()
+                .unwrap()
+                .starts_with("X-BackEndCookie=node2")
+        );
+    }
+
+    #[tokio::test]
+    async fn event_stream_handles_split_chunks_bom_and_large_concatenated_envelopes() {
+        let env = |pad_len: usize| {
+            let pad = "x".repeat(pad_len);
+            format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
+                <s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" \
+                xmlns:m=\"{}\" xmlns:t=\"{}\">\
+                <!-- {pad} </s:Envelope> -->\
+                <s:Body><m:GetStreamingEventsResponse><m:ResponseMessages>\
+                <m:GetStreamingEventsResponseMessage ResponseClass=\"Success\">\
+                <m:ResponseCode>NoError</m:ResponseCode>\
+                <m:ConnectionStatus>OK</m:ConnectionStatus>\
+                </m:GetStreamingEventsResponseMessage>\
+                </m:ResponseMessages></m:GetStreamingEventsResponse></s:Body></s:Envelope>",
+                soap::MESSAGES,
+                soap::TYPES
+            )
+        };
+        let env1 = env(600 * 1024);
+        let env2 = format!("\u{FEFF}{}", env(600 * 1024));
+        let combined = format!("{env1}{env2}");
+        assert!(combined.len() > STREAM_MAX_ENVELOPE);
+
+        let (client_io, mut server_io) = tokio::io::duplex(256 * 1024);
+        let endpoint = Endpoint::parse("https://controlled.example/EWS/Exchange.asmx").unwrap();
+        let mut conn = Connection::with_stream(Box::new(client_io), &endpoint)
+            .await
+            .unwrap();
+        let server = tokio::spawn(async move {
+            let mut req = vec![0u8; 4096];
+            let _ = server_io.read(&mut req).await.unwrap();
+            server_io
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nTransfer-Encoding: chunked\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            // Send both 600 KiB envelopes in a single HTTP chunk, followed by a
+            // third small envelope whose closing tag is split 1 byte at a time.
+            let chunk_head = format!("{:x}\r\n", combined.len());
+            server_io.write_all(chunk_head.as_bytes()).await.unwrap();
+            server_io.write_all(combined.as_bytes()).await.unwrap();
+            server_io.write_all(b"\r\n").await.unwrap();
+
+            let env3 = env(0);
+            for byte in env3.as_bytes() {
+                server_io.write_all(b"1\r\n").await.unwrap();
+                server_io.write_all(&[*byte]).await.unwrap();
+                server_io.write_all(b"\r\n").await.unwrap();
+            }
+            server_io.write_all(b"0\r\n\r\n").await.unwrap();
+        });
+
+        let mut stream = conn
+            .open_stream("GetStreamingEvents", "<b/>".into())
+            .await
+            .unwrap();
+        assert_eq!(
+            stream.next_envelope(Duration::from_secs(5)).await.unwrap(),
+            Some(soap::StreamingEnvelope::Heartbeat)
+        );
+        assert_eq!(
+            stream.next_envelope(Duration::from_secs(5)).await.unwrap(),
+            Some(soap::StreamingEnvelope::Heartbeat)
+        );
+        assert_eq!(
+            stream.next_envelope(Duration::from_secs(5)).await.unwrap(),
+            Some(soap::StreamingEnvelope::Heartbeat)
+        );
+        assert_eq!(
+            stream.next_envelope(Duration::from_secs(5)).await.unwrap(),
+            None
+        );
+        assert!(stream.finish_eof().await);
+        server.await.unwrap();
     }
 }

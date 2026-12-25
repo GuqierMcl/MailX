@@ -16,6 +16,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { MOD_KEY } from '@/features/mail/shortcuts'
+import { normalizeThreadSubject } from '@/features/mail/format'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -36,9 +37,11 @@ import { canSend } from '@/features/accounts/account-status'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import { Spinner } from '@/components/ui/spinner'
 import { toast } from '@/components/ui/toast'
+import { supports } from '@/lib/host'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
 import { reportFailureTo } from '@/lib/report-failure'
 import { cn } from '@/lib/utils'
+import { randomUuid } from '@/lib/uuid'
 import { mergeRecipients, type Recipient } from './address-parse'
 import {
   ComposerContactsSidebar,
@@ -53,12 +56,14 @@ import { useAppMenuCommands } from '@/features/app-menu/commands'
 import { currentMenuWindow, forwardMenuCommand } from '@/features/app-menu/desktop'
 import { requestSettings } from '@/features/settings/settings-requests'
 import { useSignatures } from '@/features/settings/signature-queries'
+import { resolveEffectiveSignatureId } from '@/features/settings/signature-defaults'
 import { useSettings, useUpdateContactAutoSave } from '@/features/settings/settings-queries'
 import { useContactDirectory } from '@/features/contacts/contact-directory'
 import { draftHtmlIsEmpty, extractSignatureBlock } from './draft-html'
 import { draftMentionsAttachment, foldsReplyQuote } from './reply-quote'
 import { AttachmentBar } from './attachment-bar'
 import type { MailBodyEditorHandle } from './mail-body-editor'
+import { clipboardMayContainFiles } from './mail-body-editor-schema'
 import { DraftUnsavedError, fieldsAreBlank, useDraftEditor, type SaveStatus } from './use-draft-editor'
 import { ScheduleSendMenu } from './schedule-send-menu'
 import { TemplateMenu } from './template-menu'
@@ -349,7 +354,16 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   }, [client, accountId])
 
   // Every attachment command reports its failure in the bottom bar, like sending does.
-  const { addAttachments, addDroppedAttachments, addInlineImages, addInlineImageBytes, removeAttachment, applySignature } = editor
+  const {
+    addAttachments,
+    addClipboardAttachments,
+    addAttachmentFile,
+    addDroppedAttachments,
+    addInlineImages,
+    addInlineImageBytes,
+    removeAttachment,
+    applySignature,
+  } = editor
   const signaturesQuery = useSignatures(client)
   const signaturesState = signaturesQuery.data
   const manualSignatureRef = useRef(false)
@@ -415,20 +429,9 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       && currentBlock === null
       && hasExistingContent
     ) return
-    // An alias's own signature setting comes first, then the account's (identities.md section 5).
+    // An alias's own signature setting comes first, then the account's, matching draft kind.
     const alias = resolveSenderIdentity(identities ?? [], nextAccountId, senderAddress)
-    const override = signaturesState.accountDefaults.find((item) => item.accountId === nextAccountId)?.selection
-    const globalDefaultId = signaturesState.signatures.find((item) => item.isDefault)?.id ?? null
-    const accountDefaultId = !override || override.mode === 'followDefault'
-      ? globalDefaultId
-      : override.mode === 'none'
-        ? null
-        : override.signatureId
-    const nextDefaultId = !alias || alias.signature.mode === 'followAccount'
-      ? accountDefaultId
-      : alias.signature.mode === 'none'
-        ? null
-        : alias.signature.signatureId
+    const nextDefaultId = resolveEffectiveSignatureId(signaturesState, nextAccountId, editor.kind, alias)
     const currentSigId = currentBlock?.signatureId || null
     if (nextDefaultId === currentSigId) return
     void runAttachment(async () => {
@@ -465,13 +468,6 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     () => void runAttachment(async () => { bodyRef.current?.insertInlineImages(await addInlineImages()) }),
     [addInlineImages, runAttachment],
   )
-  // One image at a time: every add flushes the body first, so the previous node is saved (and referenced) by then.
-  const pasteImages = useCallback(
-    (files: File[]) => void runAttachment(async () => {
-      for (const file of files) bodyRef.current?.insertInlineImages(await addInlineImageBytes(file))
-    }),
-    [addInlineImageBytes, runAttachment],
-  )
   const loadPreview = useCallback((attachmentId: string) => client.inlineImagePreview(draftId, attachmentId), [client, draftId])
 
   const regularAttachments = editor.attachments.filter((item) => !item.inline).length
@@ -489,6 +485,23 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   }, [])
 
   const canAttach = Boolean(fields) && !editor.gone && !editor.problem && !editor.readOnly && !busy && !editor.attaching && !confirmDiscard
+  const pasteClipboard = useCallback((files: File[]) => {
+    if (!canAttach) return
+    void runAttachment(async () => {
+      if (supports('osClipboardFiles')) {
+        const clip = await addClipboardAttachments()
+        if (clip.matched) {
+          if (clip.folders > 0) toast.info(t('composer:notice.foldersSkipped', { count: clip.folders }))
+          return
+        }
+      }
+      const regularFiles = files.filter((file) => !file.type.startsWith('image/'))
+      const images = files.filter((file) => file.type.startsWith('image/'))
+      // Regular attachments run before inline images so inline cleanup never drops a newly inserted image.
+      for (const file of regularFiles) await addAttachmentFile(file)
+      for (const file of images) bodyRef.current?.insertInlineImages(await addInlineImageBytes(file))
+    })
+  }, [addAttachmentFile, addClipboardAttachments, addInlineImageBytes, canAttach, runAttachment])
   const attach = () => runAttachment(addAttachments)
   useAppMenuCommands({ attach: { run: attach, enabled: canAttach } })
 
@@ -692,8 +705,8 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       const protection = protectionRef.current ? { openpgp: protectionRef.current } : {}
       await client.queueSend(
         scheduledAt
-          ? { draftId, expectedRevision, clientMutationId: crypto.randomUUID(), scheduledAt: scheduledAt.toISOString(), ...protection }
-          : { draftId, expectedRevision, clientMutationId: crypto.randomUUID(), ...protection },
+          ? { draftId, expectedRevision, clientMutationId: randomUuid(), scheduledAt: scheduledAt.toISOString(), ...protection }
+          : { draftId, expectedRevision, clientMutationId: randomUuid(), ...protection },
       )
       if (!editor.isAvailable()) return
       onSent()
@@ -790,7 +803,19 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   )
   return (
     <section ref={regionRef} aria-label={t('composer:field.compose')} data-slot="composer" className="relative flex min-h-0 flex-1 flex-row overflow-hidden"
-      onPointerDownCapture={acted} onKeyDownCapture={(event) => { acted(); onShortcut(event) }}>
+      onPointerDownCapture={acted} onKeyDownCapture={(event) => { acted(); onShortcut(event) }}
+      onPaste={(event) => {
+        if (event.defaultPrevented || !canAttach) return
+        const target = event.target instanceof Element
+          ? event.target
+          : event.target instanceof Node
+            ? event.target.parentElement
+            : null
+        if (target?.closest('input, textarea, [contenteditable="true"], [contenteditable=""]')) return
+        if (!clipboardMayContainFiles(event.clipboardData, supports('osClipboardFiles'))) return
+        event.preventDefault()
+        pasteClipboard(Array.from(event.clipboardData?.files ?? []))
+      }}>
       <DragDropProvider
         sensors={[PointerSensor.configure({ activationConstraints: dragActivation })]}
         plugins={(defaults) => defaults.filter((plugin) => plugin !== Accessibility).map((plugin) => plugin === Feedback ? Feedback.configure({ dropAnimation: null }) : plugin)}
@@ -906,6 +931,30 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
             onChange={(event) => editor.update({ subject: event.target.value })}
             className="h-6 min-w-0 flex-1 bg-transparent text-[0.9375rem] font-medium outline-none disabled:cursor-not-allowed"
           />
+          {(editor.kind === 'reply' || editor.kind === 'replyAll')
+            && editor.sourceSubject !== null
+            && normalizeThreadSubject(fields.subject) !== normalizeThreadSubject(editor.sourceSubject) && (
+            <Tooltip>
+              <TooltipTrigger
+                type="button"
+                data-slot="composer-thread-pill"
+                aria-pressed={editor.threadDetached}
+                disabled={readOnly}
+                onClick={() => editor.setReplyThreadDetached(!editor.threadDetached)}
+                className={cn(
+                  'inline-flex shrink-0 cursor-pointer items-center rounded-full px-2 py-0.5 text-[11px] leading-4 font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50',
+                  editor.threadDetached
+                    ? 'bg-blue-500/12 text-blue-600 hover:bg-blue-500/20 dark:bg-blue-400/15 dark:text-blue-400 dark:hover:bg-blue-400/25'
+                    : 'bg-foreground/[0.06] text-muted-foreground hover:bg-foreground/[0.1] hover:text-foreground dark:bg-white/[0.08] dark:hover:bg-white/[0.14]',
+                )}
+              >
+                {editor.threadDetached ? t('composer:thread.detach') : t('composer:thread.keep')}
+              </TooltipTrigger>
+              <TooltipContent>
+                {editor.threadDetached ? t('composer:thread.detachHint') : t('composer:thread.keepHint')}
+              </TooltipContent>
+            </Tooltip>
+          )}
         </div>
       </div>
       {showAutoSaveHint && (
@@ -949,7 +998,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
           editorRef={bodyRef}
           inlineImages={{ attachments: editor.attachments, loadPreview }}
           onInsertImage={insertPicked}
-          onPasteImages={pasteImages}
+          onPasteClipboard={pasteClipboard}
           foldReplyQuote={foldsReplyQuote(editor.kind)}
           ai={{ client, draftId, kind: editor.kind, onAskAi, onOpenSettings: openAiSettings }}
         />

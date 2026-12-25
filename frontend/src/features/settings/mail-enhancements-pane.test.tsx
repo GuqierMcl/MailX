@@ -51,6 +51,36 @@ describe('mail enhancement settings', () => {
     expect((await client.getSettings()).settings.mail.autoCopyVerificationCodes).toBe(false)
   })
 
+  it('defaults marking verification mail read off and saves it independently of notifications and cleanup', async () => {
+    const client = testClient()
+    const initial = await client.getSettings()
+    await client.updateSettings({ notifications: { ...initial.settings.notifications, enabled: false } })
+    client.updateSettings.mockClear()
+    render(<MailEnhancementsPane client={client} />)
+    const toggle = await screen.findByRole('switch', { name: '复制验证码后标为已读' })
+    await waitFor(() => expect(toggle).not.toBeDisabled())
+    expect(toggle).not.toBeChecked()
+    await userEvent.click(toggle)
+    await waitFor(() => expect(toggle).toBeChecked())
+    expect(client.updateSettings).toHaveBeenLastCalledWith({ mail: { ...DEFAULT_MAIL_SETTINGS, markVerificationMailReadAfterCopy: true } })
+    const saved = (await client.getSettings()).settings
+    expect(saved.mail.markVerificationMailReadAfterCopy).toBe(true)
+    expect(saved.mail.trashVerificationMailAfterCopy).toBe(false)
+    expect(saved.notifications.enabled).toBe(false)
+  })
+
+  it('keeps marking verification mail read off when saving fails', async () => {
+    const client = testClient()
+    client.updateSettings.mockRejectedValueOnce(new Error('save failed'))
+    render(<MailEnhancementsPane client={client} />)
+    const toggle = await screen.findByRole('switch', { name: '复制验证码后标为已读' })
+    await waitFor(() => expect(toggle).not.toBeDisabled())
+    await userEvent.click(toggle)
+    expect(await screen.findByText('设置保存失败')).toBeInTheDocument()
+    expect(toggle).not.toBeChecked()
+    expect((await client.getSettings()).settings.mail.markVerificationMailReadAfterCopy).toBe(false)
+  })
+
   it('defaults verification cleanup off and saves it independently of notifications', async () => {
     const client = testClient()
     const initial = await client.getSettings()

@@ -94,6 +94,53 @@ pub enum AccountSignatureMode {
     },
 }
 
+/// Global default signature override for replies and forwards (including reply-all).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+pub enum GlobalReplySignatureMode {
+    /// Use whichever signature is currently marked as the global new-mail default.
+    #[default]
+    FollowNew,
+    /// Explicitly insert no signature on replies and forwards.
+    None,
+    /// Always use this specific signature on replies and forwards.
+    Specific {
+        #[serde(rename = "signatureId")]
+        signature_id: String,
+    },
+}
+
+/// How an account selects its signature for replies and forwards.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+pub enum AccountReplySignatureMode {
+    /// Automatic default (no stored override): when the account overrides its
+    /// new-mail signature, replies follow that override; otherwise replies
+    /// follow the global reply/forward default.
+    #[default]
+    Auto,
+    /// Explicitly follow the global reply/forward default even when the account
+    /// overrides its new-mail signature.
+    FollowGlobal,
+    /// Explicitly match this account's effective new-mail signature.
+    SameAsNew,
+    /// Explicitly use no signature for replies and forwards on this account.
+    None,
+    /// Always use this specific signature for replies and forwards on this account.
+    Specific {
+        #[serde(rename = "signatureId")]
+        signature_id: String,
+    },
+}
+
+/// Per-account reply/forward signature preference (only non-auto overrides are stored).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountReplySignatureDefault {
+    pub account_id: String,
+    pub selection: AccountReplySignatureMode,
+}
+
 /// Per-account signature preference (only non-default overrides are stored;
 /// omitted accounts implicitly follow the global default signature).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -109,6 +156,12 @@ pub struct AccountSignatureDefault {
 pub struct SignaturesState {
     pub signatures: Vec<Signature>,
     pub account_defaults: Vec<AccountSignatureDefault>,
+    /// Global reply/forward default signature (`followNew` when omitted).
+    #[serde(default)]
+    pub reply_default: GlobalReplySignatureMode,
+    /// Per-account reply/forward signature overrides (omitted accounts use `auto`).
+    #[serde(default)]
+    pub account_reply_defaults: Vec<AccountReplySignatureDefault>,
 }
 
 /// Creates a new signature (when `id` is `None`) or updates an existing one.
@@ -127,19 +180,29 @@ pub struct SaveSignatureRequest {
     pub staged_images: Vec<StagedSignatureImage>,
 }
 
-/// Sets an account's signature preference (`followDefault`, `none`, or `specific`).
-#[derive(Clone, Debug, Deserialize, TS)]
+/// Sets an account's new-mail and/or reply/forward signature preference.
+#[derive(Clone, Debug, Default, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SetAccountSignatureRequest {
     pub account_id: String,
-    pub selection: AccountSignatureMode,
+    #[serde(default)]
+    #[ts(optional)]
+    pub selection: Option<AccountSignatureMode>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub reply_selection: Option<AccountReplySignatureMode>,
 }
 
-/// Sets or clears the global default signature (`null` clears the default).
-#[derive(Clone, Debug, Deserialize, TS)]
+/// Sets or clears the global new-mail default signature (`signature_id`), or
+/// updates the global reply/forward default (`reply_selection`) when supplied.
+#[derive(Clone, Debug, Default, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SetDefaultSignatureRequest {
+    #[serde(default)]
     pub signature_id: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub reply_selection: Option<GlobalReplySignatureMode>,
 }
 
 /// Applies or removes a signature on an existing draft.

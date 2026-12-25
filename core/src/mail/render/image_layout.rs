@@ -21,24 +21,24 @@ pub enum RemoteImageRole {
 pub(crate) struct RemoteImageSlot {
     pub(crate) url: String,
     pub(crate) role: RemoteImageRole,
-    /// A tiny declared image (≤2px on a side, such as a 0×0 or 1×1 tracking
-    /// pixel, hidden by CSS or not). It is still indexed so the bound document
-    /// stays aligned, but it is not fetched or reported. Larger hidden images
-    /// can be revealed by responsive stylesheets and keep the normal fetch path.
+    /// A tracking pixel: a side at or below 2px (such as a 0×0 or 1×1 pixel,
+    /// hidden by CSS or not), or an `<img>` that is explicitly hidden and
+    /// declares no visible size (an open-tracking beacon). It is still indexed
+    /// so the bound document stays aligned, but it is not fetched or reported.
+    /// Hidden images with a declared size, alt text, or a hook a kept
+    /// stylesheet could use to show them again keep the normal fetch path.
     pub(crate) hidden_tracking: bool,
 }
 
 /// Retain the cascade among the few useful inline declarations. The CSS parser
 /// skips separators in quoted strings and functions. Relative lengths remain unknown.
-fn inline_hints(style: &str) -> HashMap<&str, (&str, bool)> {
+fn inline_hints(style: &str) -> HashMap<String, (&str, bool)> {
     let mut hints = HashMap::new();
     let mut input = ParserInput::new(style);
     let mut parser = Parser::new(&mut input);
     while !parser.is_exhausted() {
         let _ = parser.parse_until_after(Delimiter::Semicolon, |decl| {
-            let start = decl.position();
-            decl.expect_ident()?;
-            let name = decl.slice_from(start).trim();
+            let name = decl.expect_ident()?.to_ascii_lowercase();
             decl.expect_colon()?;
             let value = decl.parse_until_before(Delimiter::Bang, |value| {
                 let start = value.position();
@@ -48,9 +48,17 @@ fn inline_hints(style: &str) -> HashMap<&str, (&str, bool)> {
             let important = decl.try_parse(parse_important).is_ok();
             decl.expect_exhausted()?;
             if matches!(
-                name,
-                "width" | "height" | "display" | "visibility" | "opacity"
-            ) && (important || !matches!(hints.get(name), Some((_, true))))
+                name.as_str(),
+                "width"
+                    | "height"
+                    | "min-width"
+                    | "max-width"
+                    | "min-height"
+                    | "max-height"
+                    | "display"
+                    | "visibility"
+                    | "opacity"
+            ) && (important || !matches!(hints.get(name.as_str()), Some((_, true))))
             {
                 hints.insert(name, (value, important));
             }
@@ -64,12 +72,41 @@ fn inline_hints(style: &str) -> HashMap<&str, (&str, bool)> {
 struct Visibility {
     suppressed: bool,
     invisible: bool,
+    /// A hidden element on the path carries `class` / `id`, so a stylesheet
+    /// rule could target it and reveal an image it hides.
+    styled: bool,
 }
 
 impl Visibility {
     fn hidden(self) -> bool {
         self.suppressed || self.invisible
     }
+}
+
+fn has_selector_hook(element: &Element) -> bool {
+    ["class", "id"].iter().any(|name| {
+        element
+            .attr(name)
+            .is_some_and(|value| !value.trim().is_empty())
+    })
+}
+
+/// A kept `<style>` with `display`, `visibility` or `opacity` declarations can
+/// reveal an element hidden inline, so a hidden image with a selector hook is
+/// left to the normal fetch path. Erring toward loading is deliberate.
+fn document_has_restyling_sheet(document: &Html) -> bool {
+    document.tree.root().descendants().any(|node| {
+        matches!(node.value(), Node::Element(element) if element.name() == "style")
+            && node
+                .children()
+                .filter_map(|child| child.value().as_text())
+                .any(|text| {
+                    let css = text.text.to_ascii_lowercase();
+                    ["display:", "visibility:", "opacity:"]
+                        .iter()
+                        .any(|property| css.contains(property))
+                })
+    })
 }
 
 /// One declared side of an image. Inline `style` wins over the HTML attribute,
@@ -103,9 +140,18 @@ impl Dimension {
 struct ImageHints {
     width: Dimension,
     height: Dimension,
+    min_width: Dimension,
+    max_width: Dimension,
+    min_height: Dimension,
+    max_height: Dimension,
     has_alt: bool,
     qr_label: bool,
     hidden: bool,
+    /// Hidden, with a `class`/`id` hook and a kept stylesheet that can show it
+    /// again: a responsive template rather than an open-tracking beacon.
+    revealable: bool,
+    /// Legacy `<table background>` slot: a layout background, not an `<img>`.
+    background: bool,
 }
 
 impl ImageHints {
@@ -117,10 +163,29 @@ impl ImageHints {
     }
 
     fn hidden_tracking(&self) -> bool {
-        // Same rules as the blocked placeholder so a slot never changes
-        // meaning between the blocked and the allowed document.
+        // Decide whether an allowed remote slot should skip fetching and failure
+        // reporting. Unlike `blocked_image.rs` (which only inspects the `<img>`
+        // itself so ancestor visibility stays under CSS control), this considers
+        // inherited hiding along with size bounds, `alt`, and restyling hooks so
+        // hidden open-tracking beacons stay silent while responsive images still load.
         if self.hidden {
-            return self.width.tiny() || self.height.tiny();
+            // A pixel side is a tracking pixel even when hidden.
+            if self.width.tiny() || self.height.tiny() {
+                return true;
+            }
+            // Hidden without any visible size is the open-tracking beacon
+            // shape (`<img style="display:none">`). A hidden image that
+            // declares a size or a bound, describes itself with `alt`, or
+            // carries a hook a stylesheet could use to show it again is a real
+            // image that a responsive template hides and keeps the normal
+            // fetch path.
+            let declared = self.width.large()
+                || self.height.large()
+                || self.min_width.large()
+                || self.max_width.large()
+                || self.min_height.large()
+                || self.max_height.large();
+            return !self.background && !declared && !self.has_alt && !self.revealable;
         }
         self.width.zero()
             || self.height.zero()
@@ -165,6 +230,7 @@ fn qr_label(alt: &str) -> bool {
 pub(crate) fn remote_image_slots(html: &str) -> Vec<RemoteImageSlot> {
     const TEXT_THRESHOLD: usize = 40;
     let document = Html::parse_fragment(html);
+    let restyling_sheet = document_has_restyling_sheet(&document);
     let mut visibility = vec![Visibility::default()];
     let mut candidates = Vec::new();
     let mut text_length = 0;
@@ -186,22 +252,31 @@ pub(crate) fn remote_image_slots(html: &str) -> Vec<RemoteImageSlot> {
                     let style = inline_hints(element.attr("style").unwrap_or(""));
                     let property = |name: &str| style.get(name).map(|&(value, _)| value);
                     let mut visible = *visibility.last().unwrap();
-                    visible.suppressed |=
+                    let suppressed_here =
                         matches!(element.name(), "head" | "style" | "script" | "template")
                             || element.attr("hidden").is_some()
                             || property("display").is_some_and(|v| v.eq_ignore_ascii_case("none"))
-                            || property("opacity")
-                                .is_some_and(|v| v.trim_end_matches('%').parse::<f32>() == Ok(0.0));
-                    match property("visibility") {
-                        Some(v) if v.eq_ignore_ascii_case("visible") => visible.invisible = false,
-                        Some(v)
-                            if v.eq_ignore_ascii_case("hidden")
-                                || v.eq_ignore_ascii_case("collapse") =>
-                        {
-                            visible.invisible = true
-                        }
-                        _ => {}
+                            || property("opacity").is_some_and(|v| {
+                                v.trim_end_matches('%').trim().parse::<f32>() == Ok(0.0)
+                            });
+                    let visibility_restored =
+                        property("visibility").is_some_and(|v| v.eq_ignore_ascii_case("visible"));
+                    let invisible_here = if visibility_restored {
+                        false
+                    } else if property("visibility").is_some_and(|v| {
+                        v.eq_ignore_ascii_case("hidden") || v.eq_ignore_ascii_case("collapse")
+                    }) {
+                        true
+                    } else {
+                        visible.invisible
+                    };
+                    if visibility_restored && !visible.suppressed {
+                        visible.styled = false;
                     }
+                    visible.suppressed |= suppressed_here;
+                    visible.invisible = invisible_here;
+                    visible.styled |=
+                        (suppressed_here || invisible_here) && has_selector_hook(element);
                     visibility.push(visible);
                     if element.name() == "img" {
                         let dimension = |name: &str| {
@@ -218,19 +293,41 @@ pub(crate) fn remote_image_slots(html: &str) -> Vec<RemoteImageSlot> {
                             } else {
                                 attr.and_then(parse_px)
                             };
-                            let relative = match style {
-                                Some(value) => is_positive_non_px_len(value),
-                                None => attr.is_some_and(is_positive_percent),
+                            let relative = if declared {
+                                style.is_some_and(is_positive_non_px_len)
+                            } else {
+                                attr.is_some_and(is_positive_percent)
                             };
                             Dimension { px, relative }
+                        };
+                        let bound = |name: &str| match property(name) {
+                            Some(value)
+                                if !value.eq_ignore_ascii_case("auto")
+                                    && !value.eq_ignore_ascii_case("none")
+                                    && !value.eq_ignore_ascii_case("revert")
+                                    && !value.eq_ignore_ascii_case("revert-layer") =>
+                            {
+                                Dimension {
+                                    px: parse_px(value),
+                                    relative: is_positive_non_px_len(value),
+                                }
+                            }
+                            _ => Dimension::default(),
                         };
                         let alt = element.attr("alt").unwrap_or("").trim();
                         let hints = ImageHints {
                             width: dimension("width"),
                             height: dimension("height"),
+                            min_width: bound("min-width"),
+                            max_width: bound("max-width"),
+                            min_height: bound("min-height"),
+                            max_height: bound("max-height"),
                             has_alt: !alt.is_empty(),
                             qr_label: qr_label(alt),
                             hidden: visible.hidden(),
+                            revealable: restyling_sheet
+                                && (has_selector_hook(element) || visible.styled),
+                            background: false,
                         };
                         if candidates.len() < MAX_REMOTE_IMAGES
                             && let Some(url) = remote_slot_url(element)
@@ -250,9 +347,15 @@ pub(crate) fn remote_image_slots(html: &str) -> Vec<RemoteImageSlot> {
                             ImageHints {
                                 width: Dimension::default(),
                                 height: Dimension::default(),
+                                min_width: Dimension::default(),
+                                max_width: Dimension::default(),
+                                min_height: Dimension::default(),
+                                max_height: Dimension::default(),
                                 has_alt: false,
                                 qr_label: false,
                                 hidden: visible.hidden(),
+                                revealable: false,
+                                background: true,
                             },
                         ));
                     }

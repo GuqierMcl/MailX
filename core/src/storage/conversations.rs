@@ -1,16 +1,17 @@
-//! Conversation threading over cached headers.
+//! Conversation threading over cached headers and unreconciled local Sent copies.
 //!
 //! A conversation is an account-scoped set of messages linked by References /
-//! In-Reply-To, with a conservative subject fallback for messages that carry no
-//! threading headers. Messages that cannot be linked simply stay without a
-//! `conversation_id` and display alone.
+//! In-Reply-To (optionally requiring normalized base-subject agreement under
+//! [`SubjectChangeThreading::Split`]), with a conservative subject fallback for
+//! messages that carry no threading headers. Messages that cannot be linked
+//! stay without a `conversation_id` and display alone.
 use std::collections::HashSet;
 
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value};
 use uuid::Uuid;
 
 use super::Storage;
-use crate::AppError;
+use crate::{AppError, settings::SubjectChangeThreading};
 
 /// Subject fallback only joins messages this close in time.
 const SUBJECT_WINDOW_DAYS: f64 = 30.0;
@@ -19,9 +20,30 @@ const SUBJECT_GROUP_LIMIT: usize = 20;
 /// At most this many referenced IDs (the most recent ones) are looked up.
 const REFERENCE_LIMIT: usize = 20;
 /// Bumped whenever the threading rules change in a way that needs a rebuild:
-/// `conversation_id` is derived data, and rows below this version are
-/// re-threaded in the background (see [`Storage::rethread_step`]).
-pub(crate) const THREADING_VERSION: i64 = 1;
+/// `conversation_id` is derived data, and rows below the active generation in
+/// `threading_state` are re-threaded in the background (see [`Storage::rethread_step_detailed`]).
+/// - v2: multi-mode conversation threading, subject-change policy, outbox linkage.
+/// - v3: backfill `in_reply_to` / `references_header` / `conversation_id` for
+///   pre-v2 unreconciled `outbox` local-sent snapshots.
+pub(crate) const THREADING_VERSION: i64 = 3;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ThreadingState {
+    pub generation: i64,
+    pub rule_version: i64,
+    pub policy: SubjectChangeThreading,
+    pub rebuild_done: bool,
+    pub cursor_account_id: String,
+    pub cursor_received_at: String,
+    pub cursor_id: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RethreadStepOutcome {
+    pub processed: usize,
+    pub has_more: bool,
+    pub rebuild_finished: bool,
+}
 
 struct Row {
     id: String,
@@ -32,13 +54,47 @@ struct Row {
     in_reply_to: Option<String>,
     references: Option<String>,
     conversation_id: Option<String>,
+    threading_version: i64,
+}
+
+pub(crate) fn read_threading_state(db: &Connection) -> Result<ThreadingState, AppError> {
+    let row = db
+        .query_row(
+            "SELECT generation, rule_version, policy, rebuild_done,
+                    cursor_account_id, cursor_received_at, cursor_id
+             FROM threading_state WHERE id = 1",
+            [],
+            |row| {
+                let policy_raw: String = row.get(2)?;
+                Ok(ThreadingState {
+                    generation: row.get(0)?,
+                    rule_version: row.get(1)?,
+                    policy: SubjectChangeThreading::from_db_str(&policy_raw),
+                    rebuild_done: row.get(3)?,
+                    cursor_account_id: row.get(4)?,
+                    cursor_received_at: row.get(5)?,
+                    cursor_id: row.get(6)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(row.unwrap_or(ThreadingState {
+        generation: THREADING_VERSION,
+        rule_version: THREADING_VERSION,
+        policy: SubjectChangeThreading::Keep,
+        rebuild_done: true,
+        cursor_account_id: String::new(),
+        cursor_received_at: String::new(),
+        cursor_id: String::new(),
+    }))
 }
 
 fn load(db: &Connection, id: &str) -> Result<Option<Row>, AppError> {
     Ok(db
         .query_row(
             "SELECT id, account_id, message_id_header, subject, received_at, in_reply_to,
-                    references_header, conversation_id FROM messages WHERE id = ?1",
+                    references_header, conversation_id, threading_version
+             FROM messages WHERE id = ?1",
             [id],
             |row| {
                 Ok(Row {
@@ -50,6 +106,7 @@ fn load(db: &Connection, id: &str) -> Result<Option<Row>, AppError> {
                     in_reply_to: row.get(5)?,
                     references: row.get(6)?,
                     conversation_id: row.get(7)?,
+                    threading_version: row.get(8)?,
                 })
             },
         )
@@ -81,48 +138,122 @@ fn strip_prefixes(subject: &str) -> &str {
     }
 }
 
-/// Matched rows (oldest first) as `(id, conversation_id)`.
-type Matched = Vec<(String, Option<String>)>;
+pub(crate) fn subjects_compatible(policy: SubjectChangeThreading, left: &str, right: &str) -> bool {
+    match policy {
+        SubjectChangeThreading::Keep | SubjectChangeThreading::Invalid => true,
+        SubjectChangeThreading::Split => normalize_subject(left) == normalize_subject(right),
+    }
+}
 
-/// The conversation to use for a set of related rows, plus `extra` rows that
-/// join it: the earliest existing id, or a new one.
-fn adopt(tx: &Connection, matched: &Matched, member_ids: &[&str]) -> Result<String, AppError> {
-    let cid = matched
-        .iter()
-        .find_map(|(_, cid)| cid.clone())
+/// Matched rows (oldest first) as `(id, conversation_id, threading_version)`.
+type Matched = Vec<(String, Option<String>, i64)>;
+
+/// Picks the canonical conversation id for a set of related rows, merges any
+/// distinct active-generation conversation components together, and assigns
+/// `member_ids` plus unlinked matched rows to that conversation id.
+fn adopt(
+    tx: &Connection,
+    account_id: &str,
+    matched: &Matched,
+    extra_active_cids: &[String],
+    member_ids: &[&str],
+    generation: i64,
+) -> Result<String, AppError> {
+    let mut active_cids: Vec<String> = Vec::new();
+    let mut seen_cids: HashSet<String> = HashSet::new();
+    for (_, cid, ver) in matched {
+        if *ver >= generation
+            && let Some(cid) = cid.as_ref()
+            && seen_cids.insert(cid.clone())
+        {
+            active_cids.push(cid.clone());
+        }
+    }
+    for cid in extra_active_cids {
+        if seen_cids.insert(cid.clone()) {
+            active_cids.push(cid.clone());
+        }
+    }
+    let cid = active_cids
+        .first()
+        .cloned()
         .unwrap_or_else(|| Uuid::new_v4().to_string());
-    for id in member_ids
-        .iter()
-        .copied()
-        .chain(matched.iter().map(|(id, _)| id.as_str()))
-    {
+
+    // Union-merge any distinct active-generation sub-threads in this account.
+    for stale_cid in active_cids.iter().skip(1) {
         tx.execute(
-            "UPDATE messages SET conversation_id = ?1 WHERE id = ?2 AND conversation_id IS NULL",
-            params![cid, id],
+            "UPDATE messages SET conversation_id = ?1
+             WHERE account_id = ?2 AND conversation_id = ?3",
+            params![cid, account_id, stale_cid],
         )?;
+        tx.execute(
+            "UPDATE outbox SET conversation_id = ?1
+             WHERE account_id = ?2 AND conversation_id = ?3",
+            params![cid, account_id, stale_cid],
+        )?;
+    }
+
+    for id in member_ids {
+        tx.execute(
+            "UPDATE messages SET conversation_id = ?1, threading_version = MAX(threading_version, ?3)
+             WHERE id = ?2 AND (conversation_id IS NULL OR threading_version < ?3)",
+            params![cid, id, generation],
+        )?;
+    }
+    for (id, existing_cid, ver) in matched {
+        if existing_cid.is_none() {
+            // Pull an unlinked relative (e.g. a solo parent) into the new conversation.
+            // If it was still on an older generation, stamp `generation` so an in-progress
+            // rebuild will not later reset it back to NULL and split the newly linked pair.
+            tx.execute(
+                "UPDATE messages SET conversation_id = ?1, threading_version = MAX(threading_version, ?3)
+                 WHERE id = ?2 AND conversation_id IS NULL",
+                params![cid, id, generation],
+            )?;
+        } else if *ver < generation {
+            // Leave stale-generation rows that still carry an old cid untouched here;
+            // the generation sweep will reset and re-link them cleanly in chronological order.
+        }
     }
     Ok(cid)
 }
 
-fn by_references(tx: &Connection, message: &Row) -> Result<Option<String>, AppError> {
-    let mut wanted: Vec<&str> = Vec::new();
+fn collect_reference_ids(
+    message_id: Option<&str>,
+    in_reply_to: Option<&str>,
+    references: Option<&str>,
+) -> Vec<String> {
+    let mut wanted: Vec<String> = Vec::new();
     let mut seen = HashSet::new();
-    for id in message
-        .references
+    for id in references
         .iter()
         .flat_map(|list| list.split_whitespace())
-        .chain(message.in_reply_to.as_deref())
+        .chain(in_reply_to)
     {
         let id = id.trim_matches(['<', '>']);
-        if !id.is_empty() && message.message_id.as_deref() != Some(id) && seen.insert(id) {
-            wanted.push(id);
+        if !id.is_empty() && message_id != Some(id) && seen.insert(id.to_owned()) {
+            wanted.push(id.to_owned());
         }
-    }
-    if wanted.is_empty() {
-        return Ok(None);
     }
     if wanted.len() > REFERENCE_LIMIT {
         wanted.drain(..wanted.len() - REFERENCE_LIMIT);
+    }
+    wanted
+}
+
+fn by_references(
+    tx: &Connection,
+    message: &Row,
+    policy: SubjectChangeThreading,
+    generation: i64,
+) -> Result<Option<String>, AppError> {
+    let wanted = collect_reference_ids(
+        message.message_id.as_deref(),
+        message.in_reply_to.as_deref(),
+        message.references.as_deref(),
+    );
+    if wanted.is_empty() {
+        return Ok(None);
     }
     // Rows are related when they are one of the referenced messages or when
     // they reference one of them too (siblings of an uncached root).
@@ -133,55 +264,175 @@ fn by_references(tx: &Connection, message: &Row) -> Result<Option<String>, AppEr
     ]
     .join(" OR ");
     let sql = format!(
-        "SELECT id, conversation_id FROM messages
+        "SELECT id, conversation_id, threading_version, subject FROM messages
          WHERE account_id = ? AND id <> ?
            AND (message_id_header IN ({marks}) OR in_reply_to IN ({marks}) OR {tokens})
          ORDER BY received_at ASC, id ASC"
     );
     let mut values: Vec<Value> = vec![message.account_id.clone().into(), message.id.clone().into()];
     for _ in 0..3 {
-        values.extend(wanted.iter().map(|id| Value::from((*id).to_owned())));
+        values.extend(wanted.iter().cloned().map(Value::from));
     }
-    let matched: Matched = tx
+    let raw_matched: Vec<(String, Option<String>, i64, String)> = tx
         .prepare(&sql)?
         .query_map(params_from_iter(values), |row| {
-            Ok((row.get(0)?, row.get(1)?))
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })?
         .collect::<Result<_, _>>()?;
+    let matched: Matched = raw_matched
+        .into_iter()
+        .filter(|(_, _, _, other_subject)| {
+            subjects_compatible(policy, &message.subject, other_subject)
+        })
+        .map(|(id, cid, ver, _)| (id, cid, ver))
+        .collect();
+
+    // Also link against any unreconciled accepted local Sent copies referenced by this reply.
+    let outbox_sql = format!(
+        "SELECT id, conversation_id, subject FROM outbox
+         WHERE account_id = ?
+           AND state = 'accepted' AND server_copy_message_id IS NULL
+           AND deleted_locally_at IS NULL AND snapshot_released_at IS NULL
+           AND snapshot_hash IS NOT NULL
+           AND trim(COALESCE(message_id, ''), '<>') IN ({marks})
+         ORDER BY accepted_at ASC, id ASC"
+    );
+    let mut outbox_values: Vec<Value> = vec![message.account_id.clone().into()];
+    outbox_values.extend(wanted.iter().cloned().map(Value::from));
+    let matched_outbox: Vec<(String, Option<String>)> = tx
+        .prepare(&outbox_sql)?
+        .query_map(params_from_iter(outbox_values), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(|(_, _, other_subject)| {
+            subjects_compatible(policy, &message.subject, other_subject)
+        })
+        .map(|(id, cid, _)| (id, cid))
+        .collect();
+    let extra_cids: Vec<String> = matched_outbox
+        .iter()
+        .filter_map(|(_, cid)| cid.clone())
+        .collect();
+
     // Even with no cached relative, the message opens a conversation that
     // later arrivals can join.
-    Ok(Some(adopt(tx, &matched, &[&message.id])?))
+    let cid = adopt(
+        tx,
+        &message.account_id,
+        &matched,
+        &extra_cids,
+        &[&message.id],
+        generation,
+    )?;
+    for (outbox_id, existing) in matched_outbox {
+        if existing.is_none() {
+            tx.execute(
+                "UPDATE outbox SET conversation_id = ?1 WHERE id = ?2 AND conversation_id IS NULL",
+                params![cid, outbox_id],
+            )?;
+        }
+    }
+    Ok(Some(cid))
 }
 
-/// A message that arrived after its replies: they already name it.
-fn by_children(tx: &Connection, message: &Row) -> Result<Option<String>, AppError> {
+/// A message that arrived after its replies (including unreconciled local Sent
+/// copies): they already name it.
+fn by_children(
+    tx: &Connection,
+    message: &Row,
+    policy: SubjectChangeThreading,
+    generation: i64,
+) -> Result<Option<String>, AppError> {
     let Some(message_id) = message.message_id.as_deref() else {
         return Ok(None);
     };
-    let matched: Matched = tx
+    let raw_matched: Vec<(String, Option<String>, i64, String)> = tx
         .prepare(
-            "SELECT id, conversation_id FROM messages
+            "SELECT id, conversation_id, threading_version, subject FROM messages
              WHERE account_id = ?1 AND id <> ?2
                AND (in_reply_to = ?3 OR instr(' ' || COALESCE(references_header, '') || ' ', ' ' || ?3 || ' ') > 0)
              ORDER BY received_at ASC, id ASC",
         )?
         .query_map(params![message.account_id, message.id, message_id], |row| {
-            Ok((row.get(0)?, row.get(1)?))
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })?
         .collect::<Result<_, _>>()?;
-    if matched.is_empty() {
+    let matched: Matched = raw_matched
+        .into_iter()
+        .filter(|(_, _, _, other_subject)| {
+            subjects_compatible(policy, &message.subject, other_subject)
+        })
+        .map(|(id, cid, ver, _)| (id, cid, ver))
+        .collect();
+
+    let outbox_children: Vec<(String, Option<String>)> = tx
+        .prepare(
+            "SELECT id, conversation_id, subject FROM outbox
+             WHERE account_id = ?1
+               AND state = 'accepted' AND server_copy_message_id IS NULL
+               AND deleted_locally_at IS NULL AND snapshot_released_at IS NULL
+               AND snapshot_hash IS NOT NULL
+               AND (in_reply_to = ?2 OR instr(' ' || COALESCE(references_header, '') || ' ', ' ' || ?2 || ' ') > 0)
+             ORDER BY accepted_at ASC, id ASC",
+        )?
+        .query_map(params![message.account_id, message_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(|(_, _, other_subject)| {
+            subjects_compatible(policy, &message.subject, other_subject)
+        })
+        .map(|(id, cid, _)| (id, cid))
+        .collect();
+
+    if matched.is_empty() && outbox_children.is_empty() {
         return Ok(None);
     }
-    Ok(Some(adopt(tx, &matched, &[&message.id])?))
+    let extra_cids: Vec<String> = outbox_children
+        .iter()
+        .filter_map(|(_, cid)| cid.clone())
+        .collect();
+    let cid = adopt(
+        tx,
+        &message.account_id,
+        &matched,
+        &extra_cids,
+        &[&message.id],
+        generation,
+    )?;
+    for (outbox_id, existing) in outbox_children {
+        if existing.as_deref() != Some(cid.as_str()) {
+            tx.execute(
+                "UPDATE outbox SET conversation_id = ?1 WHERE id = ?2",
+                params![cid, outbox_id],
+            )?;
+        }
+    }
+    Ok(Some(cid))
 }
 
 /// Subject matching is only for messages without threading headers, so it
 /// never merges into a header-built thread.
-fn by_subject_fallback(tx: &Connection, message: &Row) -> Result<Option<String>, AppError> {
+fn by_subject_fallback(
+    tx: &Connection,
+    message: &Row,
+    generation: i64,
+) -> Result<Option<String>, AppError> {
     if message.in_reply_to.is_some() || message.references.is_some() {
         return Ok(None);
     }
-    by_subject(tx, message)
+    by_subject(tx, message, generation)
 }
 
 /// Lower-cased addresses of a JSON `[{name, address}]` column.
@@ -209,7 +460,7 @@ fn counterpart(me: &str, from: &str, to: &str, cc: &str) -> (bool, HashSet<Strin
 
 /// Subject fallback joins only a real two-way exchange with one counterpart:
 /// one-way notifications sharing a subject are not a conversation.
-fn by_subject(tx: &Connection, message: &Row) -> Result<Option<String>, AppError> {
+fn by_subject(tx: &Connection, message: &Row, generation: i64) -> Result<Option<String>, AppError> {
     let subject = normalize_subject(&message.subject);
     if subject.is_empty() {
         return Ok(None);
@@ -235,7 +486,7 @@ fn by_subject(tx: &Connection, message: &Row) -> Result<Option<String>, AppError
     // subject with the same folding; the exact comparison happens below.
     let prefilter = strip_prefixes(&message.subject).to_ascii_lowercase();
     let mut statement = tx.prepare(
-        "SELECT id, conversation_id, subject, from_address, to_addresses, cc_addresses FROM messages
+        "SELECT id, conversation_id, threading_version, subject, from_address, to_addresses, cc_addresses FROM messages
          WHERE account_id = ?1 AND id <> ?2 AND in_reply_to IS NULL AND references_header IS NULL
            AND abs(julianday(received_at) - julianday(?3)) <= ?4
            AND instr(lower(subject), ?5) > 0
@@ -253,16 +504,17 @@ fn by_subject(tx: &Connection, message: &Row) -> Result<Option<String>, AppError
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, Option<String>>(1)?,
-                row.get::<_, String>(2)?,
+                row.get::<_, i64>(2)?,
                 row.get::<_, String>(3)?,
                 row.get::<_, String>(4)?,
                 row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
             ))
         },
     )?;
     let (mut matched, mut any_sent, mut any_received) = (Matched::new(), own_sent, !own_sent);
     for candidate in candidates {
-        let (id, cid, other, from, to, cc) = candidate?;
+        let (id, cid, ver, other, from, to, cc) = candidate?;
         if normalize_subject(&other) != subject {
             continue;
         }
@@ -272,13 +524,513 @@ fn by_subject(tx: &Connection, message: &Row) -> Result<Option<String>, AppError
         }
         any_sent |= sent;
         any_received |= !sent;
-        matched.push((id, cid));
+        matched.push((id, cid, ver));
     }
     if matched.is_empty() || matched.len() + 1 > SUBJECT_GROUP_LIMIT || !(any_sent && any_received)
     {
         return Ok(None);
     }
-    Ok(Some(adopt(tx, &matched, &[&message.id])?))
+    Ok(Some(adopt(
+        tx,
+        &message.account_id,
+        &matched,
+        &[],
+        &[&message.id],
+        generation,
+    )?))
+}
+
+/// Best-effort extraction of `In-Reply-To` and `References` from an unreconciled
+/// outbox row's frozen MIME snapshot on disk (used to backfill historical rows
+/// created before `outbox.in_reply_to` / `references_header` existed).
+fn extract_outbox_thread_headers(
+    blobs: &super::bodies::BlobStore,
+    sha256: &str,
+    size: u64,
+) -> (Option<String>, Option<String>) {
+    const HEADER_PREFIX_LIMIT: usize = 65_536;
+    let Some(prefix) = blobs.read_header_prefix(
+        &super::bodies::StoredBlob {
+            sha256: sha256.to_owned(),
+            size,
+        },
+        HEADER_PREFIX_LIMIT,
+    ) else {
+        return (None, None);
+    };
+    let header_slice = prefix
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|p| &prefix[..p + 4])
+        .or_else(|| {
+            prefix
+                .windows(2)
+                .position(|w| w == b"\n\n")
+                .map(|p| &prefix[..p + 2])
+        })
+        .unwrap_or(&prefix);
+    let Some(parsed) = mail_parser::MessageParser::default().parse_headers(header_slice) else {
+        return (None, None);
+    };
+    let in_reply_to = crate::sync::headers::thread_ids(parsed.in_reply_to())
+        .into_iter()
+        .next();
+    let references = {
+        let joined = crate::sync::headers::thread_ids(parsed.references()).join(" ");
+        (!joined.is_empty()).then_some(joined)
+    };
+    (in_reply_to, references)
+}
+
+/// Re-links live/accepted outbox rows of `account_id` against the rebuilt
+/// `messages` rows (and earlier outbox rows) under `(policy, generation)`.
+fn rethread_outbox_for_account(
+    tx: &Connection,
+    blobs: &super::bodies::BlobStore,
+    account_id: &str,
+    policy: SubjectChangeThreading,
+    generation: i64,
+) -> Result<(), AppError> {
+    struct OutboxRethreadRow {
+        id: String,
+        message_id: Option<String>,
+        subject: String,
+        conversation_id: Option<String>,
+        in_reply_to: Option<String>,
+        references_header: Option<String>,
+        snapshot_hash: Option<String>,
+        snapshot_size: Option<i64>,
+        snapshot_released_at: Option<String>,
+    }
+    let rows: Vec<OutboxRethreadRow> = tx
+        .prepare(
+            "SELECT id, message_id, subject, conversation_id, in_reply_to, references_header,
+                    snapshot_hash, snapshot_size, snapshot_released_at
+             FROM outbox
+             WHERE account_id = ?1
+               AND state IN ('queued', 'sending', 'accepted', 'unknown')
+               AND server_copy_message_id IS NULL
+               AND deleted_locally_at IS NULL
+             ORDER BY COALESCE(accepted_at, created_at) ASC, id ASC",
+        )?
+        .query_map([account_id], |row| {
+            Ok(OutboxRethreadRow {
+                id: row.get(0)?,
+                message_id: row.get(1)?,
+                subject: row.get(2)?,
+                conversation_id: row.get(3)?,
+                in_reply_to: row.get(4)?,
+                references_header: row.get(5)?,
+                snapshot_hash: row.get(6)?,
+                snapshot_size: row.get(7)?,
+                snapshot_released_at: row.get(8)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    for mut row in rows {
+        if row.in_reply_to.is_none()
+            && row.references_header.is_none()
+            && row.snapshot_released_at.is_none()
+            && let (Some(sha256), Some(size)) = (
+                row.snapshot_hash.as_deref(),
+                row.snapshot_size.and_then(|s| u64::try_from(s).ok()),
+            )
+        {
+            let (parsed_reply, parsed_refs) = extract_outbox_thread_headers(blobs, sha256, size);
+            if parsed_reply.is_some() || parsed_refs.is_some() {
+                tx.execute(
+                    "UPDATE outbox
+                     SET in_reply_to = ?1, references_header = ?2
+                     WHERE id = ?3 AND in_reply_to IS NULL AND references_header IS NULL",
+                    params![parsed_reply, parsed_refs, row.id],
+                )?;
+                row.in_reply_to = parsed_reply;
+                row.references_header = parsed_refs;
+            }
+        }
+        let mut new_cid = resolve_outbox_conversation_id(
+            tx,
+            account_id,
+            None,
+            &row.subject,
+            row.in_reply_to.as_deref(),
+            row.references_header.as_deref(),
+            Some(&row.id),
+            policy,
+            generation,
+        )?;
+        // When an outbox row cannot link upward (e.g. a new message, detached reply,
+        // or subject-split reply under `Split`), preserve or establish its link to
+        // compatible active-generation child replies that already arrived in `messages`.
+        if new_cid.is_none()
+            && let Some(mid) = row
+                .message_id
+                .as_deref()
+                .map(|value| value.trim().trim_matches(['<', '>']).trim())
+                .filter(|value| !value.is_empty())
+        {
+            let child_rows: Vec<(String, String, Option<String>)> = tx
+                .prepare(
+                    "SELECT id, subject, conversation_id FROM messages
+                     WHERE account_id = ?1 AND remote_state = 'present' AND threading_version >= ?2
+                       AND (in_reply_to = ?3 OR instr(' ' || COALESCE(references_header, '') || ' ', ' ' || ?3 || ' ') > 0)
+                     ORDER BY received_at ASC, id ASC",
+                )?
+                .query_map(params![account_id, generation, mid], |child| {
+                    Ok((child.get(0)?, child.get(1)?, child.get(2)?))
+                })?
+                .collect::<Result<_, _>>()?;
+            let compatible_children: Vec<_> = child_rows
+                .into_iter()
+                .filter(|(_, child_subject, _)| {
+                    subjects_compatible(policy, &row.subject, child_subject)
+                })
+                .collect();
+            if !compatible_children.is_empty() {
+                let cid = compatible_children
+                    .iter()
+                    .find_map(|(_, _, existing)| existing.clone())
+                    .unwrap_or_else(|| Uuid::new_v4().to_string());
+                for (child_id, _, existing) in &compatible_children {
+                    if existing.is_none() {
+                        tx.execute(
+                            "UPDATE messages SET conversation_id = ?1 WHERE id = ?2 AND conversation_id IS NULL",
+                            params![cid, child_id],
+                        )?;
+                    }
+                }
+                new_cid = Some(cid);
+            }
+        }
+        if new_cid != row.conversation_id {
+            tx.execute(
+                "UPDATE outbox SET conversation_id = ?1 WHERE id = ?2",
+                params![new_cid, row.id],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Resolves (or creates on a solo parent) the `conversation_id` for a linked
+/// outbox reply under the active `(policy, generation)`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_outbox_conversation_id(
+    tx: &Connection,
+    account_id: &str,
+    source_email_id: Option<&str>,
+    subject: &str,
+    in_reply_to: Option<&str>,
+    references_header: Option<&str>,
+    exclude_outbox_id: Option<&str>,
+    policy: SubjectChangeThreading,
+    generation: i64,
+) -> Result<Option<String>, AppError> {
+    let wanted = collect_reference_ids(None, in_reply_to, references_header);
+    if source_email_id.is_none() && wanted.is_empty() {
+        return Ok(None);
+    }
+
+    // 1. Direct lookup by `source_email_id` in `messages`.
+    if let Some(source_id) = source_email_id.filter(|id| !id.is_empty())
+        && let Some((id, mid, parent_subject, cid)) = tx
+            .query_row(
+                "SELECT id, message_id_header, subject, conversation_id
+                 FROM messages WHERE id = ?1 AND account_id = ?2 AND remote_state = 'present'",
+                params![source_id, account_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                },
+            )
+            .optional()?
+        && subjects_compatible(policy, subject, &parent_subject)
+    {
+        let cid = match cid {
+            // Reuse any existing conversation_id (active or stale-generation) without
+            // bumping `threading_version`, so an in-progress rebuild still visits stale rows
+            // and re-links this outbox entry afterwards via `rethread_outbox_for_account`.
+            Some(existing) => existing,
+            None => {
+                let fresh = Uuid::new_v4().to_string();
+                tx.execute(
+                    "UPDATE messages SET conversation_id = ?1, threading_version = MAX(threading_version, ?3)
+                     WHERE id = ?2 AND conversation_id IS NULL",
+                    params![fresh, id, generation],
+                )?;
+                if let Some(mid) = mid.as_deref().filter(|value| !value.is_empty()) {
+                    tx.execute(
+                        "UPDATE messages SET conversation_id = ?1, threading_version = MAX(threading_version, ?4)
+                         WHERE account_id = ?2 AND message_id_header = ?3 AND conversation_id IS NULL",
+                        params![fresh, account_id, mid, generation],
+                    )?;
+                }
+                fresh
+            }
+        };
+        return Ok(Some(cid));
+    }
+
+    if wanted.is_empty() {
+        return Ok(None);
+    }
+
+    // 2. Lookup by `References` / `In-Reply-To` in `messages`.
+    struct ParentCandidate {
+        id: String,
+        subject: String,
+        cid: Option<String>,
+        ver: i64,
+    }
+    let marks = vec!["?"; wanted.len()].join(",");
+    let sql = format!(
+        "SELECT id, subject, conversation_id, threading_version FROM messages
+         WHERE account_id = ? AND remote_state = 'present' AND message_id_header IN ({marks})
+         ORDER BY received_at ASC, id ASC"
+    );
+    let mut values: Vec<Value> = vec![account_id.to_owned().into()];
+    values.extend(wanted.iter().cloned().map(Value::from));
+    let candidates: Vec<ParentCandidate> = tx
+        .prepare(&sql)?
+        .query_map(params_from_iter(values), |row| {
+            Ok(ParentCandidate {
+                id: row.get(0)?,
+                subject: row.get(1)?,
+                cid: row.get(2)?,
+                ver: row.get(3)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    let compatible: Vec<_> = candidates
+        .into_iter()
+        .filter(|candidate| subjects_compatible(policy, subject, &candidate.subject))
+        .collect();
+    if !compatible.is_empty() {
+        let cid = compatible
+            .iter()
+            .find_map(|c| (c.ver >= generation).then(|| c.cid.clone()).flatten())
+            .or_else(|| compatible.iter().find_map(|c| c.cid.clone()))
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        for candidate in &compatible {
+            if candidate.cid.is_none() {
+                tx.execute(
+                    "UPDATE messages SET conversation_id = ?1, threading_version = MAX(threading_version, ?3)
+                     WHERE id = ?2 AND conversation_id IS NULL",
+                    params![cid, candidate.id, generation],
+                )?;
+            }
+        }
+        return Ok(Some(cid));
+    }
+
+    // 3. Fallback: parent is itself an unreconciled local Sent copy in `outbox`.
+    let outbox_sql = format!(
+        "SELECT id, subject, conversation_id FROM outbox
+         WHERE account_id = ? AND (? IS NULL OR id <> ?)
+           AND state IN ('queued', 'sending', 'accepted', 'unknown')
+           AND server_copy_message_id IS NULL AND deleted_locally_at IS NULL
+           AND trim(COALESCE(message_id, ''), '<>') IN ({marks})
+         ORDER BY COALESCE(accepted_at, created_at) ASC, id ASC"
+    );
+    let mut outbox_values: Vec<Value> = vec![
+        account_id.to_owned().into(),
+        exclude_outbox_id.map_or(Value::Null, |id| Value::from(id.to_owned())),
+        exclude_outbox_id.map_or(Value::Null, |id| Value::from(id.to_owned())),
+    ];
+    outbox_values.extend(wanted.iter().cloned().map(Value::from));
+    let outbox_parents: Vec<(String, String, Option<String>)> = tx
+        .prepare(&outbox_sql)?
+        .query_map(params_from_iter(outbox_values), |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    let compatible_outbox: Vec<_> = outbox_parents
+        .into_iter()
+        .filter(|(_, parent_subject, _)| subjects_compatible(policy, subject, parent_subject))
+        .collect();
+    if let Some((parent_outbox_id, _, existing_cid)) = compatible_outbox.first() {
+        let cid = existing_cid
+            .clone()
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        if existing_cid.is_none() {
+            tx.execute(
+                "UPDATE outbox SET conversation_id = ?1 WHERE id = ?2 AND conversation_id IS NULL",
+                params![cid, parent_outbox_id],
+            )?;
+        }
+        return Ok(Some(cid));
+    }
+
+    Ok(None)
+}
+
+/// Assigns `conversation_id` to the given messages inside one transaction.
+/// When `reset_existing` is true (a policy/generation rebuild), existing
+/// `conversation_id` values on the target rows are cleared before re-deriving.
+fn assign_conversations_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    message_ids: &[String],
+    policy: SubjectChangeThreading,
+    generation: i64,
+    reset_existing: bool,
+) -> Result<(), AppError> {
+    if message_ids.is_empty() {
+        return Ok(());
+    }
+    if reset_existing {
+        for id in message_ids {
+            tx.execute(
+                "UPDATE messages SET conversation_id = NULL WHERE id = ?1 AND threading_version < ?2",
+                params![id, generation],
+            )?;
+        }
+    }
+    let mut messages = Vec::new();
+    for id in message_ids {
+        if let Some(row) = load(tx, id)? {
+            if reset_existing && row.threading_version >= generation {
+                continue;
+            }
+            messages.push(row);
+        }
+    }
+    // Oldest first, so a reply in the same batch finds its parent already linked.
+    messages.sort_by(|a, b| a.received_at.cmp(&b.received_at).then(a.id.cmp(&b.id)));
+    let mut assigned: Vec<(Row, String)> = Vec::new();
+    for message in messages {
+        // Already linked at the active generation (stored earlier, or pulled in
+        // by an earlier message of this batch): nothing to derive.
+        let fresh = load(tx, &message.id)?;
+        let current = fresh.and_then(|row| {
+            (row.threading_version >= generation || !reset_existing)
+                .then_some(row.conversation_id)
+                .flatten()
+        });
+        let cid = match current {
+            Some(cid) => Some(cid),
+            None => match by_references(tx, &message, policy, generation)? {
+                Some(cid) => Some(cid),
+                None => match by_children(tx, &message, policy, generation)? {
+                    Some(cid) => Some(cid),
+                    None => by_subject_fallback(tx, &message, generation)?,
+                },
+            },
+        };
+        if let Some(cid) = cid {
+            assigned.push((message, cid));
+        }
+    }
+    // Every processed row records the generation it was threaded with, linked or not.
+    for id in message_ids {
+        tx.execute(
+            "UPDATE messages SET threading_version = MAX(threading_version, ?1) WHERE id = ?2",
+            params![generation, id],
+        )?;
+    }
+    // Older cached messages (and unreconciled outbox replies) that arrived before
+    // their parent, including out-of-order middle replies that bridge two active-gen threads.
+    for (message, initial_cid) in &assigned {
+        let cid = load(tx, &message.id)?
+            .and_then(|row| row.conversation_id)
+            .unwrap_or_else(|| initial_cid.clone());
+        if let Some(message_id) = message.message_id.as_deref() {
+            let child_candidates: Vec<(String, Option<String>, i64, String)> = tx
+                .prepare(
+                    "SELECT id, conversation_id, threading_version, subject FROM messages
+                     WHERE account_id = ?1 AND id <> ?2
+                       AND (in_reply_to = ?3 OR instr(' ' || COALESCE(references_header, '') || ' ', ' ' || ?3 || ' ') > 0)
+                     ORDER BY received_at ASC, id ASC",
+                )?
+                .query_map(params![message.account_id, message.id, message_id], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })?
+                .collect::<Result<_, _>>()?;
+            for (child_id, child_cid, child_ver, child_subject) in child_candidates {
+                if !subjects_compatible(policy, &message.subject, &child_subject) {
+                    continue;
+                }
+                match child_cid {
+                    None => {
+                        tx.execute(
+                            "UPDATE messages SET conversation_id = ?1, threading_version = MAX(threading_version, ?3)
+                             WHERE id = ?2 AND conversation_id IS NULL",
+                            params![cid, child_id, generation],
+                        )?;
+                    }
+                    Some(stale_cid) if child_ver >= generation && stale_cid != cid => {
+                        tx.execute(
+                            "UPDATE messages SET conversation_id = ?1
+                             WHERE account_id = ?2 AND conversation_id = ?3",
+                            params![cid, message.account_id, stale_cid],
+                        )?;
+                        tx.execute(
+                            "UPDATE outbox SET conversation_id = ?1
+                             WHERE account_id = ?2 AND conversation_id = ?3",
+                            params![cid, message.account_id, stale_cid],
+                        )?;
+                    }
+                    Some(_) => {}
+                }
+            }
+
+            let outbox_children: Vec<(String, Option<String>, String)> = tx
+                .prepare(
+                    "SELECT id, conversation_id, subject FROM outbox
+                     WHERE account_id = ?1
+                       AND state = 'accepted' AND server_copy_message_id IS NULL
+                       AND deleted_locally_at IS NULL AND snapshot_released_at IS NULL
+                       AND snapshot_hash IS NOT NULL
+                       AND (in_reply_to = ?2 OR instr(' ' || COALESCE(references_header, '') || ' ', ' ' || ?2 || ' ') > 0)
+                     ORDER BY accepted_at ASC, id ASC",
+                )?
+                .query_map(params![message.account_id, message_id], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?
+                .collect::<Result<_, _>>()?;
+            for (outbox_id, outbox_cid, outbox_subject) in outbox_children {
+                if !subjects_compatible(policy, &message.subject, &outbox_subject) {
+                    continue;
+                }
+                match outbox_cid {
+                    None => {
+                        tx.execute(
+                            "UPDATE outbox SET conversation_id = ?1 WHERE id = ?2 AND conversation_id IS NULL",
+                            params![cid, outbox_id],
+                        )?;
+                    }
+                    Some(stale_cid) if stale_cid != cid => {
+                        tx.execute(
+                            "UPDATE messages SET conversation_id = ?1
+                             WHERE account_id = ?2 AND conversation_id = ?3 AND threading_version >= ?4",
+                            params![cid, message.account_id, stale_cid, generation],
+                        )?;
+                        tx.execute(
+                            "UPDATE outbox SET conversation_id = ?1
+                             WHERE account_id = ?2 AND conversation_id = ?3",
+                            params![cid, message.account_id, stale_cid],
+                        )?;
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        // A newer reply arriving in the inbox automatically wakes active snoozes on this thread.
+        super::snoozes::clear_active_for_conversation(
+            tx,
+            &message.account_id,
+            &cid,
+            &message.id,
+            &message.received_at,
+        )?;
+    }
+    Ok(())
 }
 
 /// Assigns `conversation_id` to the given just-stored messages. Never fails
@@ -290,79 +1042,207 @@ pub(crate) fn assign_conversations(
     if new_message_ids.is_empty() {
         return Ok(());
     }
+    let state = read_threading_state(&storage.db)?;
     let tx = storage.db.transaction()?;
-    let mut messages = Vec::new();
-    for id in new_message_ids {
-        if let Some(row) = load(&tx, id)? {
-            messages.push(row);
-        }
-    }
-    // Oldest first, so a reply in the same batch finds its parent already linked.
-    messages.sort_by(|a, b| a.received_at.cmp(&b.received_at).then(a.id.cmp(&b.id)));
-    let mut assigned: Vec<(Row, String)> = Vec::new();
-    for message in messages {
-        // Already linked (stored earlier, or pulled in by an earlier message
-        // of this batch): nothing to derive, only the version to record.
-        let current = load(&tx, &message.id)?.and_then(|row| row.conversation_id);
-        let cid = match current {
-            Some(cid) => Some(cid),
-            None => match by_references(&tx, &message)? {
-                Some(cid) => Some(cid),
-                None => match by_children(&tx, &message)? {
-                    Some(cid) => Some(cid),
-                    None => by_subject_fallback(&tx, &message)?,
-                },
-            },
-        };
-        if let Some(cid) = cid {
-            assigned.push((message, cid));
-        }
-    }
-    // Every processed row records the rules it was threaded with, linked or not.
-    for id in new_message_ids {
-        tx.execute(
-            "UPDATE messages SET threading_version = ?1 WHERE id = ?2 AND threading_version < ?1",
-            params![THREADING_VERSION, id],
-        )?;
-    }
-    // Older cached messages that arrived before their parent.
-    for (message, cid) in &assigned {
-        if let Some(message_id) = message.message_id.as_deref() {
-            tx.execute(
-                "UPDATE messages SET conversation_id = ?1
-                 WHERE account_id = ?2 AND conversation_id IS NULL AND id <> ?3
-                   AND (in_reply_to = ?4 OR instr(' ' || COALESCE(references_header, '') || ' ', ' ' || ?4 || ' ') > 0)",
-                params![cid, message.account_id, message.id, message_id],
-            )?;
-        }
-        // A newer reply arriving in the inbox automatically wakes active snoozes on this thread.
-        super::snoozes::clear_active_for_conversation(
-            &tx,
-            &message.account_id,
-            cid,
-            &message.id,
-            &message.received_at,
-        )?;
-    }
+    assign_conversations_in_tx(&tx, new_message_ids, state.policy, state.generation, false)?;
     tx.commit()?;
     Ok(())
 }
 
 impl Storage {
+    /// Reconciles the database threading policy with settings. Returns `true`
+    /// when background re-threading work is pending (either newly scheduled or
+    /// still unfinished).
+    pub(crate) fn set_subject_change_threading(
+        &mut self,
+        policy: SubjectChangeThreading,
+    ) -> Result<bool, AppError> {
+        let policy = match policy {
+            SubjectChangeThreading::Split => SubjectChangeThreading::Split,
+            SubjectChangeThreading::Keep | SubjectChangeThreading::Invalid => {
+                SubjectChangeThreading::Keep
+            }
+        };
+        let state = read_threading_state(&self.db)?;
+        if state.policy != policy || state.rule_version != THREADING_VERSION {
+            let next_generation = (state.generation + 1).max(THREADING_VERSION);
+            self.db.execute(
+                "UPDATE threading_state
+                 SET generation = ?1, rule_version = ?2, policy = ?3,
+                     rebuild_done = 0, cursor_account_id = '', cursor_received_at = '', cursor_id = ''
+                 WHERE id = 1",
+                params![next_generation, THREADING_VERSION, policy.as_db_str()],
+            )?;
+            return Ok(true);
+        }
+        Ok(!state.rebuild_done)
+    }
+
+    /// Threads up to `limit` pending or stale-generation messages, oldest first,
+    /// returning detailed progress for the background worker.
+    pub(crate) fn rethread_step_detailed(
+        &mut self,
+        limit: usize,
+    ) -> Result<RethreadStepOutcome, AppError> {
+        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+        let state = read_threading_state(&self.db)?;
+
+        // 1. Fast path: drain newly inserted or revived rows with `threading_version < 1`,
+        //    which directly uses the partial `messages_pending_rethread` index.
+        let pending_ids: Vec<String> = self
+            .db
+            .prepare(
+                "SELECT id FROM messages WHERE threading_version < 1
+                 AND remote_state = 'present' ORDER BY received_at ASC, id ASC LIMIT ?1",
+            )?
+            .query_map([limit_i64], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        if !pending_ids.is_empty() {
+            let tx = self.db.transaction()?;
+            assign_conversations_in_tx(&tx, &pending_ids, state.policy, state.generation, false)?;
+            tx.commit()?;
+            let processed = pending_ids.len();
+            return Ok(RethreadStepOutcome {
+                processed,
+                has_more: processed >= limit || !state.rebuild_done,
+                rebuild_finished: false,
+            });
+        }
+
+        // 2. Resumable per-account generation rebuild over `messages_by_account`.
+        if state.rebuild_done {
+            return Ok(RethreadStepOutcome {
+                processed: 0,
+                has_more: false,
+                rebuild_finished: false,
+            });
+        }
+
+        let accounts: Vec<String> = self
+            .db
+            .prepare("SELECT id FROM accounts WHERE id >= ?1 ORDER BY id ASC")?
+            .query_map([&state.cursor_account_id], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+
+        let tx = self.db.transaction()?;
+        for (idx, account_id) in accounts.iter().enumerate() {
+            let (after_at, after_id) = if *account_id == state.cursor_account_id {
+                (state.cursor_received_at.as_str(), state.cursor_id.as_str())
+            } else {
+                ("", "")
+            };
+            let batch: Vec<(String, String, i64)> = if after_at.is_empty() {
+                tx.prepare(
+                    "SELECT id, received_at, threading_version FROM messages
+                     WHERE account_id = ?1 AND remote_state = 'present'
+                     ORDER BY received_at ASC, id ASC LIMIT ?2",
+                )?
+                .query_map(params![account_id, limit_i64], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?
+                .collect::<Result<_, _>>()?
+            } else {
+                tx.prepare(
+                    "SELECT id, received_at, threading_version FROM messages
+                     WHERE account_id = ?1 AND remote_state = 'present'
+                       AND (received_at, id) > (?2, ?3)
+                     ORDER BY received_at ASC, id ASC LIMIT ?4",
+                )?
+                .query_map(params![account_id, after_at, after_id, limit_i64], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?
+                .collect::<Result<_, _>>()?
+            };
+
+            let to_rebuild: Vec<String> = batch
+                .iter()
+                .filter(|(_, _, ver)| *ver < state.generation)
+                .map(|(id, _, _)| id.clone())
+                .collect();
+            if !to_rebuild.is_empty() {
+                assign_conversations_in_tx(&tx, &to_rebuild, state.policy, state.generation, true)?;
+            }
+
+            if batch.len() >= limit
+                && let Some((last_id, last_at, _)) = batch.last()
+            {
+                tx.execute(
+                    "UPDATE threading_state
+                     SET cursor_account_id = ?1, cursor_received_at = ?2, cursor_id = ?3
+                     WHERE id = 1",
+                    params![account_id, last_at, last_id],
+                )?;
+                tx.commit()?;
+                return Ok(RethreadStepOutcome {
+                    processed: to_rebuild.len(),
+                    has_more: true,
+                    rebuild_finished: false,
+                });
+            }
+
+            // Finished this account: reconcile any active outbox rows for it.
+            rethread_outbox_for_account(
+                &tx,
+                &self.blobs,
+                account_id,
+                state.policy,
+                state.generation,
+            )?;
+
+            if let Some(next_account) = accounts.get(idx + 1) {
+                tx.execute(
+                    "UPDATE threading_state
+                     SET cursor_account_id = ?1, cursor_received_at = '', cursor_id = ''
+                     WHERE id = 1",
+                    [next_account],
+                )?;
+                if !batch.is_empty() {
+                    tx.commit()?;
+                    return Ok(RethreadStepOutcome {
+                        processed: to_rebuild.len(),
+                        has_more: true,
+                        rebuild_finished: false,
+                    });
+                }
+                // Empty account: keep advancing in the same transaction.
+                continue;
+            }
+
+            // Reached the end of the final account.
+            tx.execute(
+                "UPDATE threading_state
+                 SET rebuild_done = 1, cursor_account_id = '', cursor_received_at = '', cursor_id = ''
+                 WHERE id = 1",
+                [],
+            )?;
+            tx.commit()?;
+            return Ok(RethreadStepOutcome {
+                processed: to_rebuild.len(),
+                has_more: false,
+                rebuild_finished: true,
+            });
+        }
+
+        // No accounts matched `>= cursor_account_id`: rebuild is complete.
+        tx.execute(
+            "UPDATE threading_state
+             SET rebuild_done = 1, cursor_account_id = '', cursor_received_at = '', cursor_id = ''
+             WHERE id = 1",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(RethreadStepOutcome {
+            processed: 0,
+            has_more: false,
+            rebuild_finished: true,
+        })
+    }
+
     /// Threads up to `limit` present messages still on older rules, oldest
     /// first so parents precede replies, and returns how many it processed.
+    #[cfg(test)]
     pub(crate) fn rethread_step(&mut self, limit: usize) -> Result<usize, AppError> {
-        // The literal lets SQLite use the partial `messages_pending_rethread` index.
-        let ids: Vec<String> = self
-            .db
-            .prepare(&format!(
-                "SELECT id FROM messages WHERE threading_version < {THREADING_VERSION}
-                 AND remote_state = 'present' ORDER BY received_at ASC, id ASC LIMIT ?1"
-            ))?
-            .query_map([i64::try_from(limit).unwrap_or(i64::MAX)], |row| row.get(0))?
-            .collect::<Result<_, _>>()?;
-        assign_conversations(self, &ids)?;
-        Ok(ids.len())
+        Ok(self.rethread_step_detailed(limit)?.processed)
     }
 
     /// Best-effort threading of just-stored rows. Threading is derived data:

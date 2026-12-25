@@ -4080,7 +4080,7 @@ dependencies = [
 
 [[package]]
 name = "mailx-core"
-version = "0.9.10"
+version = "0.9.11"
 dependencies = [
  "ammonia",
  "argon2",
@@ -4127,6 +4127,7 @@ dependencies = [
  "serde_json",
  "sha1 0.10.7",
  "sha2 0.10.9",
+ "socket2",
  "sspi",
  "subtle",
  "tempfile",
@@ -4147,7 +4148,7 @@ dependencies = [
 
 [[package]]
 name = "mailx-desktop"
-version = "0.9.10"
+version = "0.9.11"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -4201,7 +4202,7 @@ dependencies = [
 
 [[package]]
 name = "mailx-host-rpc"
-version = "0.9.10"
+version = "0.9.11"
 dependencies = [
  "mailx-core",
  "serde",
@@ -4212,7 +4213,7 @@ dependencies = [
 
 [[package]]
 name = "mailx-mcp-bridge"
-version = "0.9.10"
+version = "0.9.11"
 dependencies = [
  "mailx-core",
  "mailx-mcp-server",
@@ -4224,7 +4225,7 @@ dependencies = [
 
 [[package]]
 name = "mailx-mcp-server"
-version = "0.9.10"
+version = "0.9.11"
 dependencies = [
  "getrandom 0.3.4",
  "mailx-core",
@@ -4240,7 +4241,7 @@ dependencies = [
 
 [[package]]
 name = "mailx-mobile-ffi"
-version = "0.9.10"
+version = "0.9.11"
 dependencies = [
  "jni 0.22.4",
  "mailx-core",
@@ -4258,7 +4259,7 @@ dependencies = [
 
 [[package]]
 name = "mailx-server"
-version = "0.9.10"
+version = "0.9.11"
 dependencies = [
  "argon2",
  "axum",

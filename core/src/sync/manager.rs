@@ -16,7 +16,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use ts_rs::TS;
 
-use super::cadence::{Activity, Cadence, FRONT_WAKE_MIN_GAP};
+use super::cadence::{Activity, Cadence, FRONT_WAKE_MIN_GAP, FULL_SWEEP_MIN_INTERVAL};
 use super::diagnostics::RoundDiagnostics;
 use super::idle::{self, IdleControl, IdleHealth};
 use super::{
@@ -29,12 +29,14 @@ use crate::error::{AppError, ErrorCode};
 use crate::events::{CoreEvent, Events, NewMailMessage};
 use crate::imap::{self, ImapError, Session};
 use crate::net::NetError;
-use crate::settings::SyncWindow;
+use crate::settings::{SyncInterval, SyncWindow};
 
 const FOLDER_REFRESH_INTERVAL: Duration = Duration::from_secs(10 * 60);
-/// Per-folder cooldown for on-demand virtual mirror folder sync requests so
-/// UI refetches after a completed sync do not loop immediately.
+/// Per-folder cooldown for on-demand and focus folder sync requests so UI
+/// refetches after a completed sync do not loop immediately.
 const ON_DEMAND_FOLDER_COOLDOWN: Duration = Duration::from_secs(15);
+/// Minimum interval between network-online recovery bursts across accounts.
+const ONLINE_RECOVERY_COOLDOWN: Duration = Duration::from_secs(3);
 /// Bounded retry attempts when IMAP refuses an OAuth login while the grant
 /// itself is still valid (enough rounds to span multiple refresh cooldowns).
 pub(super) const MAX_OAUTH_REJECTION_RETRIES: u32 = 8;
@@ -210,6 +212,10 @@ pub(super) struct Shared {
     service: Weak<Mutex<AccountService>>,
     states: Mutex<HashMap<String, AccountSyncState>>,
     global_sync_window: Mutex<SyncWindow>,
+    global_sync_interval: Mutex<SyncInterval>,
+    /// Currently open selectable remote folder per account (at most one active
+    /// folder overall from the UI workbench), included in fast rounds.
+    focused_folders: Mutex<HashMap<String, String>>,
     pub(super) events: Events,
     /// Notified after a sync round or backfill turn stored headers, so folders
     /// kept offline can queue newly arrived mail.
@@ -280,6 +286,38 @@ impl Shared {
         if let Ok(mut guard) = self.global_sync_window.lock() {
             *guard = window;
         }
+    }
+
+    pub(super) fn global_sync_interval(&self) -> SyncInterval {
+        self.global_sync_interval
+            .lock()
+            .map_or(SyncInterval::Minute1, |guard| *guard)
+    }
+
+    pub(super) fn set_global_sync_interval(&self, interval: SyncInterval) {
+        if let Ok(mut guard) = self.global_sync_interval.lock() {
+            *guard = interval;
+        }
+    }
+
+    pub(super) fn effective_sync_interval(&self, account_id: &str) -> SyncInterval {
+        let global = self.global_sync_interval();
+        let Some(service) = self.service.upgrade() else {
+            return global;
+        };
+        let service = crate::accounts::lock_service(&service);
+        service
+            .sync_identity(account_id)
+            .ok()
+            .and_then(|identity| identity.sync_interval)
+            .unwrap_or(global)
+    }
+
+    pub(super) fn focused_folder(&self, account_id: &str) -> Option<String> {
+        self.focused_folders
+            .lock()
+            .ok()
+            .and_then(|map| map.get(account_id).cloned())
     }
 
     pub(super) fn bump_folder_revision(&self, token: &WorkerToken, folder_id: &str) {
@@ -423,16 +461,18 @@ impl Shared {
         self.events.emit(&CoreEvent::NewMail(mail));
     }
 
-    fn begin_round(&self, token: &WorkerToken) {
+    fn begin_round_for(&self, token: &WorkerToken, only_folders: Option<&HashSet<String>>) {
         self.update(token, |state| {
             state.phase = SyncPhase::Syncing;
             state.failure = None;
             for folder in &mut state.folders {
-                // Idle describes a successful attempt in this round. Retain
-                // last success and cache revisions, but let an early account
-                // failure apply to every folder still waiting for its attempt.
-                folder.phase = FolderSyncPhase::Waiting;
-                folder.failure = None;
+                // On fast rounds only participating folders reset to Waiting;
+                // skipped folders preserve their last phase, timestamps, and
+                // isolated failure state without flickering.
+                if only_folders.is_none_or(|ids| ids.contains(&folder.folder_id)) {
+                    folder.phase = FolderSyncPhase::Waiting;
+                    folder.failure = None;
+                }
             }
         });
     }
@@ -509,6 +549,7 @@ pub(super) struct SyncWake {
     notify: tokio::sync::Notify,
     reconcile_all: AtomicBool,
     reconcile_inbox: AtomicBool,
+    reset_backoff: AtomicBool,
     pending_hot_wake: AtomicBool,
     requested_folders: Mutex<HashSet<String>>,
     last_requested_at: Mutex<HashMap<String, Instant>>,
@@ -533,6 +574,17 @@ impl SyncWake {
         self.reconcile_inbox.store(true, Ordering::Release);
         self.pending_hot_wake.store(true, Ordering::Release);
         self.notify.notify_one();
+    }
+
+    pub(super) fn notify_network_online(&self) {
+        self.reset_backoff.store(true, Ordering::Release);
+        self.reconcile_inbox.store(true, Ordering::Release);
+        self.pending_hot_wake.store(true, Ordering::Release);
+        self.notify.notify_one();
+    }
+
+    pub(super) fn take_reset_backoff(&self) -> bool {
+        self.reset_backoff.swap(false, Ordering::AcqRel)
     }
 
     pub(super) fn request_folder(&self, folder_id: &str) -> bool {
@@ -616,10 +668,21 @@ pub(crate) struct SyncManager {
     write_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// IDLE watchers, shared with the sleep ticker.
     watchers: Arc<Mutex<HashMap<String, Watcher>>>,
+    /// Per-account current worker tokens & push health senders so sync interval
+    /// changes can start/stop watchers without rebuilding the whole worker.
+    worker_tokens: Mutex<HashMap<String, WorkerToken>>,
+    watcher_healths: Mutex<HashMap<String, Arc<tokio::sync::watch::Sender<IdleHealth>>>>,
+    /// Last applied effective sync interval per account so transitions out of
+    /// `Manual` wake the worker immediately instead of waiting on an old timer.
+    effective_intervals: Mutex<HashMap<String, SyncInterval>>,
     sleep_watch: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// How the app is being used, as the host last said. Every worker watches
-    /// it: coming to the front starts a round at once.
+    /// it: coming to the front starts a fast round right away (unless Manual).
     activity: tokio::sync::watch::Sender<Activity>,
+    /// Monotonic counter bumped whenever sync interval settings change so
+    /// sleeping workers recalculate their wait immediately.
+    config_rev: tokio::sync::watch::Sender<u64>,
+    last_online_wake: Mutex<Option<Instant>>,
 }
 
 /// An account's write-back task and the signal that wakes it.
@@ -632,8 +695,10 @@ type Watcher = (JoinHandle<()>, Arc<IdleControl>);
 const WATCHER_GRACE: Duration = Duration::from_secs(5);
 
 /// The machine slept: every connection is probably dead and the polls it
-/// interrupted are overdue. Reconnect IDLE at once and run a sync round.
+/// interrupted are overdue. Reconnect IDLE at once and run a sync round for
+/// accounts that are not configured for Manual sync.
 fn wake_after_sleep(
+    shared: &Shared,
     watchers: &Mutex<HashMap<String, Watcher>>,
     wakers: &Mutex<HashMap<String, Arc<SyncWake>>>,
 ) {
@@ -642,8 +707,17 @@ fn wake_after_sleep(
             control.reconnect.notify_one();
         }
     }
-    if let Ok(wakers) = wakers.lock() {
-        for wake in wakers.values() {
+    let candidates: Vec<(String, Arc<SyncWake>)> = wakers
+        .lock()
+        .map(|wakers| {
+            wakers
+                .iter()
+                .map(|(id, wake)| (id.clone(), wake.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    for (account_id, wake) in candidates {
+        if !shared.effective_sync_interval(&account_id).is_manual() {
             wake.notify_reconcile_all();
         }
     }
@@ -660,6 +734,8 @@ impl SyncManager {
                 service: Arc::downgrade(&service),
                 states: Mutex::new(HashMap::new()),
                 global_sync_window: Mutex::new(SyncWindow::Days30),
+                global_sync_interval: Mutex::new(SyncInterval::Minute1),
+                focused_folders: Mutex::new(HashMap::new()),
                 events,
                 offline_notifier: Mutex::new(None),
                 writer_wakers: Mutex::new(HashMap::new()),
@@ -671,20 +747,26 @@ impl SyncManager {
             writers: Mutex::new(HashMap::new()),
             write_locks: Mutex::new(HashMap::new()),
             watchers: Arc::new(Mutex::new(HashMap::new())),
+            worker_tokens: Mutex::new(HashMap::new()),
+            watcher_healths: Mutex::new(HashMap::new()),
+            effective_intervals: Mutex::new(HashMap::new()),
             sleep_watch: Mutex::new(None),
             activity: tokio::sync::watch::channel(Activity::default()).0,
+            config_rev: tokio::sync::watch::channel(0u64).0,
+            last_online_wake: Mutex::new(None),
         }
     }
 
     /// Starts the one ticker that notices the machine sleeping. Separate from
     /// `new` so the clocks stay injectable and tests do not run a ticker.
     pub(crate) fn watch_for_sleep(&self) {
+        let shared = self.shared.clone();
         let watchers = self.watchers.clone();
         let wakers = self.wakers.clone();
         let ticker = self.runtime.spawn(idle::sleep_ticker(
             SystemTime::now,
             Instant::now,
-            move || wake_after_sleep(&watchers, &wakers),
+            move || wake_after_sleep(&shared, &watchers, &wakers),
         ));
         if let Ok(mut slot) = self.sleep_watch.lock()
             && let Some(old) = slot.replace(ticker)
@@ -1038,6 +1120,190 @@ impl SyncManager {
         self.shared.set_global_sync_window(window);
     }
 
+    pub(crate) fn set_global_sync_interval(&self, interval: SyncInterval) {
+        self.shared.set_global_sync_interval(interval);
+        self.reconcile_watchers_for_interval(None);
+        self.config_rev
+            .send_modify(|rev| *rev = rev.saturating_add(1));
+    }
+
+    pub(crate) fn on_account_sync_interval_changed(&self, account_id: &str) {
+        self.reconcile_watchers_for_interval(Some(account_id));
+        self.config_rev
+            .send_modify(|rev| *rev = rev.saturating_add(1));
+    }
+
+    fn reconcile_watchers_for_interval(&self, only_account: Option<&str>) {
+        let targets: Vec<(String, WorkerToken)> = self
+            .worker_tokens
+            .lock()
+            .map(|tokens| {
+                tokens
+                    .iter()
+                    .filter(|(id, _)| only_account.is_none_or(|wanted| wanted == id.as_str()))
+                    .map(|(id, token)| (id.clone(), token.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let running_ids: HashSet<String> = self
+            .workers
+            .lock()
+            .map(|workers| {
+                workers
+                    .iter()
+                    .filter(|(_, handle)| !handle.is_finished())
+                    .map(|(id, _)| id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (account_id, token) in targets {
+            let effective = self.shared.effective_sync_interval(&account_id);
+            let was_manual = self
+                .effective_intervals
+                .lock()
+                .ok()
+                .and_then(|mut map| map.insert(account_id.clone(), effective))
+                .is_some_and(SyncInterval::is_manual);
+            let hard_blocked = self.shared.states.lock().is_ok_and(|states| {
+                states.get(&account_id).is_some_and(|state| {
+                    state
+                        .failure
+                        .as_ref()
+                        .is_some_and(|failure| !failure.will_retry)
+                })
+            });
+            let worker_alive = running_ids.contains(&account_id) && !hard_blocked;
+            if worker_alive
+                && was_manual
+                && !effective.is_manual()
+                && let Some(wake) = self
+                    .wakers
+                    .lock()
+                    .ok()
+                    .and_then(|map| map.get(&account_id).cloned())
+            {
+                wake.notify();
+            }
+            let is_push_capable = !token.is_graph();
+            if !is_push_capable {
+                continue;
+            }
+            let health = self
+                .watcher_healths
+                .lock()
+                .ok()
+                .and_then(|map| map.get(&account_id).cloned());
+            let Some(health) = health else {
+                continue;
+            };
+            if effective.is_manual() {
+                let existing = self
+                    .watchers
+                    .lock()
+                    .ok()
+                    .and_then(|mut map| map.remove(&account_id));
+                if let Some(watcher) = existing {
+                    self.stop_watcher(watcher);
+                }
+                let _ = health.send(IdleHealth::Disabled);
+            } else if worker_alive {
+                let has_watcher = self
+                    .watchers
+                    .lock()
+                    .is_ok_and(|map| map.contains_key(&account_id));
+                if !has_watcher
+                    && let Some(wake) = self
+                        .wakers
+                        .lock()
+                        .ok()
+                        .and_then(|map| map.get(&account_id).cloned())
+                {
+                    let _ = health.send(IdleHealth::Starting);
+                    self.start_watcher(&account_id, token, wake, health);
+                }
+            }
+        }
+    }
+
+    /// Updates which selectable remote folder the user is actively viewing.
+    /// Fast rounds include this folder alongside `INBOX`, and focusing a
+    /// folder triggers an immediate throttled fast check for it.
+    pub(crate) fn set_focused_folder(&self, target: Option<(String, String)>) -> bool {
+        if let Ok(mut focused) = self.shared.focused_folders.lock() {
+            focused.clear();
+            if let Some((account_id, folder_id)) = &target {
+                focused.insert(account_id.clone(), folder_id.clone());
+            }
+        }
+        match target {
+            Some((account_id, folder_id)) => self.request_folder(&account_id, &folder_id),
+            None => false,
+        }
+    }
+
+    /// Nudges non-stopped accounts when the host reports network connectivity
+    /// has returned: cuts transient retry backoff, reconnects reconnecting
+    /// IDLE watchers, and runs an inbox fast check (throttled to 3 s).
+    pub(crate) fn notify_network_online(&self) {
+        let now = Instant::now();
+        {
+            let Ok(mut last) = self.last_online_wake.lock() else {
+                return;
+            };
+            if last
+                .is_some_and(|prev| now.saturating_duration_since(prev) < ONLINE_RECOVERY_COOLDOWN)
+            {
+                return;
+            }
+            *last = Some(now);
+        }
+        let reconnecting_ids: HashSet<String> = self
+            .watcher_healths
+            .lock()
+            .map(|healths| {
+                healths
+                    .iter()
+                    .filter(|(_, tx)| *tx.borrow() == IdleHealth::Reconnecting)
+                    .map(|(id, _)| id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Ok(watchers) = self.watchers.lock() {
+            for (account_id, (_, control)) in watchers.iter() {
+                if reconnecting_ids.contains(account_id) {
+                    control.reconnect.notify_one();
+                }
+            }
+        }
+        let running_ids: HashSet<String> = self
+            .workers
+            .lock()
+            .map(|workers| {
+                workers
+                    .iter()
+                    .filter(|(_, handle)| !handle.is_finished())
+                    .map(|(id, _)| id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let wake_candidates: Vec<(String, Arc<SyncWake>)> = self
+            .wakers
+            .lock()
+            .map(|wakers| {
+                wakers
+                    .iter()
+                    .filter(|(account_id, _)| running_ids.contains(account_id.as_str()))
+                    .map(|(account_id, wake)| (account_id.clone(), wake.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (account_id, wake) in wake_candidates {
+            if !self.shared.effective_sync_interval(&account_id).is_manual() {
+                wake.notify_network_online();
+            }
+        }
+    }
+
     pub(crate) fn set_offline_notifier(&self, notifier: OfflineNotifier) {
         if let Ok(mut slot) = self.shared.offline_notifier.lock() {
             *slot = Some(notifier);
@@ -1098,6 +1364,9 @@ impl SyncManager {
             return;
         }
         let syncs_with_server = capabilities.supports_sync;
+        let effective_interval = account
+            .sync_interval
+            .unwrap_or_else(|| self.shared.global_sync_interval());
         let token = {
             let Ok(mut states) = self.shared.states.lock() else {
                 return;
@@ -1114,7 +1383,7 @@ impl SyncManager {
                     sequence: 0,
                     folder_revision: 0,
                     folders: Vec::new(),
-                    phase: if syncs_with_server {
+                    phase: if syncs_with_server && !effective_interval.is_manual() {
                         SyncPhase::Syncing
                     } else {
                         SyncPhase::Idle
@@ -1143,12 +1412,28 @@ impl SyncManager {
         if let Ok(mut wakers) = self.wakers.lock() {
             wakers.insert(account_id.to_owned(), wake.clone());
         }
-        let is_imap_idle_capable = !token.is_ews() && !token.is_graph();
+        let is_push_capable = !token.is_graph();
+        let start_idle = is_push_capable && !effective_interval.is_manual();
         let writer_token = token.clone();
         let watcher_token = token.clone();
+        let stored_token = token.clone();
         let watcher_wake = wake.clone();
-        let (health, health_receiver) = tokio::sync::watch::channel(IdleHealth::Starting);
+        let initial_health = if start_idle {
+            IdleHealth::Starting
+        } else {
+            IdleHealth::Disabled
+        };
+        let (health, health_receiver) = tokio::sync::watch::channel(initial_health);
         let health = Arc::new(health);
+        if let Ok(mut tokens) = self.worker_tokens.lock() {
+            tokens.insert(account_id.to_owned(), stored_token);
+        }
+        if let Ok(mut healths) = self.watcher_healths.lock() {
+            healths.insert(account_id.to_owned(), health.clone());
+        }
+        if let Ok(mut intervals) = self.effective_intervals.lock() {
+            intervals.insert(account_id.to_owned(), effective_interval);
+        }
         workers.insert(
             account_id.to_owned(),
             self.runtime.spawn(run(
@@ -1157,12 +1442,17 @@ impl SyncManager {
                 wake,
                 self.activity.subscribe(),
                 health_receiver,
+                self.config_rev.subscribe(),
             )),
         );
         drop(workers);
         self.start_writer(account_id, writer_token);
-        if is_imap_idle_capable {
+        if start_idle {
             self.start_watcher(account_id, watcher_token, watcher_wake, health);
+        } else if let Ok(mut watchers) = self.watchers.lock()
+            && let Some(old) = watchers.remove(account_id)
+        {
+            self.stop_watcher(old);
         }
     }
 
@@ -1189,7 +1479,12 @@ impl SyncManager {
             timing: idle::Timing::default(),
         };
         let shared = self.shared.clone();
-        let task = self.runtime.spawn(idle::run(shared, token, context));
+        let task = if token.is_ews() {
+            self.runtime
+                .spawn(super::ews_push::run(shared, token, context))
+        } else {
+            self.runtime.spawn(idle::run(shared, token, context))
+        };
         watchers.insert(account_id.to_owned(), (task, control));
     }
 
@@ -1252,6 +1547,21 @@ impl SyncManager {
             .remove(account_id);
         if let Some(watcher) = watcher {
             self.stop_watcher(watcher);
+        }
+        self.worker_tokens
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(account_id);
+        self.watcher_healths
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(account_id);
+        self.effective_intervals
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(account_id);
+        if let Ok(mut focused) = self.shared.focused_folders.lock() {
+            focused.remove(account_id);
         }
         self.wakers
             .lock()
@@ -1412,17 +1722,50 @@ async fn run(
     wake: Arc<SyncWake>,
     mut activity: tokio::sync::watch::Receiver<Activity>,
     mut idle_health: tokio::sync::watch::Receiver<IdleHealth>,
+    mut config_rev: tokio::sync::watch::Receiver<u64>,
 ) {
     let mut failures = 0u32;
     let mut oauth_rejections = 0u32;
     let mut last_folder_refresh = None;
+    let mut last_full_sweep: Option<Instant> = None;
     let mut memory = messages::FolderMemory::new();
-    let mut cadence = Cadence::default();
+    let mut cadence = Cadence;
     let sink = shared.events.diagnostics();
     let mut failed_at: Option<Instant> = None;
     loop {
         if shared.policy_blocked(&token) {
             return;
+        }
+        // Accounts configured for Manual sync stay idle on startup (and never
+        // contact the server on their own) until an explicit wake (manual
+        // refresh, folder selection, post-send) or an interval change arrives.
+        if last_full_sweep.is_none()
+            && shared
+                .effective_sync_interval(&token.account_id)
+                .is_manual()
+            && !wake.has_pending_hot_wake()
+        {
+            shared.update(&token, |state| {
+                state.phase = SyncPhase::Idle;
+            });
+            if !wait_for_next_round(
+                &Pause::Cadence,
+                &mut cadence,
+                &shared,
+                &token.account_id,
+                &wake,
+                &mut activity,
+                &mut idle_health,
+                &mut config_rev,
+            )
+            .await
+            {
+                return;
+            }
+            continue;
+        }
+        if wake.take_reset_backoff() {
+            failures = 0;
         }
         let reconcile = wake.take_reconcile();
         let requested_folders = wake.take_requested_folders();
@@ -1432,7 +1775,66 @@ async fn run(
         for folder_id in &requested_folders {
             memory.remove(folder_id);
         }
-        shared.begin_round(&token);
+        // Keep a focused on-demand / paused folder included in target resolution
+        // across subsequent fast rounds without invalidating its STATUS cache.
+        let mut active_requested_folders = requested_folders;
+        if let Some(focused) = shared.focused_folder(&token.account_id) {
+            active_requested_folders.insert(focused);
+        }
+        let mut is_full_sweep = last_full_sweep.is_none()
+            || reconcile.all
+            || folders_due(last_folder_refresh)
+            || last_full_sweep.is_some_and(|last| last.elapsed() >= FULL_SWEEP_MIN_INTERVAL);
+        let fast_folder_ids = if is_full_sweep {
+            None
+        } else {
+            let id = token.account_id.clone();
+            let source = token.source.clone();
+            let mut ids = match with_store(&shared, &token, move |service| {
+                service.inbox_folder_ids(&id, &source)
+            })
+            .await
+            {
+                Ok(ids) => ids,
+                Err(SyncError::Stale | SyncError::Closed) => {
+                    if let Ok(mut states) = shared.states.lock()
+                        && states
+                            .get(&token.account_id)
+                            .is_some_and(|state| Shared::active(state, &token))
+                    {
+                        states.remove(&token.account_id);
+                    }
+                    return;
+                }
+                Err(_) => HashSet::new(),
+            };
+            ids.extend(active_requested_folders.iter().cloned());
+            if ids.is_empty() {
+                is_full_sweep = true;
+                None
+            } else {
+                Some(ids)
+            }
+        };
+        // If a fast round skips a non-target folder that already held a
+        // non-isolated account-level Partial failure, snapshot it before
+        // `begin_round_for` clears `state.failure` so a successful inbox check
+        // does not falsely hide the unresolved failure before the next Full Sweep.
+        let prior_partial_failure: Option<(SyncFailure, Option<String>)> =
+            fast_folder_ids.as_ref().and_then(|fast_ids| {
+                shared.states.lock().ok().and_then(|states| {
+                    let state = states
+                        .get(&token.account_id)
+                        .filter(|state| Shared::active(state, &token))?;
+                    let existing_failure = state.failure.clone()?;
+                    let skipped_folder_failed = state.folders.iter().any(|folder| {
+                        !fast_ids.contains(&folder.folder_id)
+                            && folder.phase == FolderSyncPhase::Failed
+                    });
+                    skipped_folder_failed.then(|| (existing_failure, state.failure_since.clone()))
+                })
+            });
+        shared.begin_round_for(&token, fast_folder_ids.as_ref());
         let before = revision_total(&shared, &token);
         let diagnostics = sink
             .as_ref()
@@ -1447,7 +1849,8 @@ async fn run(
                 &mut last_folder_refresh,
                 &mut memory,
                 reconcile,
-                &requested_folders,
+                fast_folder_ids.as_ref(),
+                &active_requested_folders,
                 diagnostics.as_ref(),
             )
             .await,
@@ -1474,12 +1877,27 @@ async fn run(
             Outcome::Synced => {
                 failures = 0;
                 oauth_rejections = 0;
+                if is_full_sweep {
+                    last_full_sweep = Some(Instant::now());
+                }
                 let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
                 shared.update(&token, |state| {
-                    state.phase = SyncPhase::Idle;
-                    state.last_synced_at = Some(now);
-                    state.failure = None;
-                    state.failure_since = None;
+                    if let Some((prior_failure, prior_since)) = prior_partial_failure.clone()
+                        && let Some(fast_ids) = fast_folder_ids.as_ref()
+                        && state.folders.iter().any(|folder| {
+                            !fast_ids.contains(&folder.folder_id)
+                                && folder.phase == FolderSyncPhase::Failed
+                        })
+                    {
+                        state.phase = SyncPhase::Failed;
+                        state.failure = Some(prior_failure);
+                        state.failure_since = prior_since;
+                    } else {
+                        state.phase = SyncPhase::Idle;
+                        state.last_synced_at = Some(now);
+                        state.failure = None;
+                        state.failure_since = None;
+                    }
                 });
                 record_round(&mut cadence, &shared, &token, before);
                 Pause::Cadence
@@ -1487,6 +1905,9 @@ async fn run(
             Outcome::Partial(failure) => {
                 failures = 0;
                 oauth_rejections = 0;
+                if is_full_sweep {
+                    last_full_sweep = Some(Instant::now());
+                }
                 shared.update(&token, |state| {
                     state.phase = SyncPhase::Failed;
                     state.failure = Some(failure);
@@ -1553,7 +1974,17 @@ async fn run(
                 }
             }
         }
-        if !wait_for_next_round(&pause, &mut cadence, &wake, &mut activity, &mut idle_health).await
+        if !wait_for_next_round(
+            &pause,
+            &mut cadence,
+            &shared,
+            &token.account_id,
+            &wake,
+            &mut activity,
+            &mut idle_health,
+            &mut config_rev,
+        )
+        .await
         {
             return;
         }
@@ -1561,29 +1992,44 @@ async fn run(
 }
 
 /// Sleeps until the next round is due. The deadline is measured from when the
-/// round ended and re-derived whenever the app's activity changes, so going to
-/// the background lengthens the wait that is already running. Ends early for a manual refresh, and for the app coming to the
-/// front (which also wipes the background's quiet streak). Returns false when
-/// the manager is gone and the worker should stop.
+/// round ended and re-derived whenever activity, push health, or the sync
+/// interval changes. Coming to the front triggers an immediate fast round
+/// (subject to `FRONT_WAKE_MIN_GAP`) unless the account is configured for
+/// `SyncInterval::Manual`. Returns false when the manager is gone.
+#[allow(clippy::too_many_arguments)]
 async fn wait_for_next_round(
     pause: &Pause,
     cadence: &mut Cadence,
+    shared: &Shared,
+    account_id: &str,
     wake: &SyncWake,
     activity: &mut tokio::sync::watch::Receiver<Activity>,
     idle_health: &mut tokio::sync::watch::Receiver<IdleHealth>,
+    config_rev: &mut tokio::sync::watch::Receiver<u64>,
 ) -> bool {
     let ended = Instant::now();
     let mut health_open = true;
+    let mut config_open = true;
     loop {
         let current = *activity.borrow_and_update();
         let idle_live = *idle_health.borrow_and_update() == IdleHealth::Live;
-        // A failed round retries on its own backoff whatever the app is doing.
+        let _ = *config_rev.borrow_and_update();
+        let interval = shared.effective_sync_interval(account_id);
+        // A failed round retries on its own backoff whatever the app is doing
+        // (unless the user explicitly chose Manual mode, in which case only an
+        // explicit refresh or manual action retries).
         let wait = match pause {
-            Pause::Backoff(wait) => *wait,
-            Pause::Cadence => cadence.wait_with(current, idle_live),
+            Pause::Backoff(_) if interval.is_manual() => None,
+            Pause::Backoff(wait) => Some(*wait),
+            Pause::Cadence => cadence.wait_for(current, interval, idle_live),
         };
         tokio::select! {
-            () = tokio::time::sleep_until(ended + wait) => return true,
+            () = async {
+                match wait {
+                    Some(duration) => tokio::time::sleep_until(ended + duration).await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => return true,
             () = wake.notified() => {
                 cadence.reset();
                 return true;
@@ -1593,11 +2039,19 @@ async fn wait_for_next_round(
             changed = idle_health.changed(), if health_open => {
                 health_open = changed.is_ok();
             }
+            // Global or per-account sync interval changed: recompute the wait
+            // immediately from `ended` so shortening the interval takes effect right away.
+            changed = config_rev.changed(), if config_open => {
+                config_open = changed.is_ok();
+            }
             changed = activity.changed() => {
                 if changed.is_err() {
                     return false;
                 }
-                if current != Activity::Active && *activity.borrow() == Activity::Active {
+                if current != Activity::Active
+                    && *activity.borrow() == Activity::Active
+                    && !shared.effective_sync_interval(account_id).is_manual()
+                {
                     cadence.reset();
                     // Right away, but not within seconds of the last round; a manual
                     // refresh during that short hold still goes through at once.
@@ -1672,24 +2126,40 @@ pub(super) async fn with_store<T: Send + 'static>(
     .map_err(|_| AppError::new(ErrorCode::Internal))?
 }
 
-fn folders_due(last_refresh: Option<Instant>) -> bool {
+pub(super) fn folders_due(last_refresh: Option<Instant>) -> bool {
     last_refresh.is_none_or(|last| last.elapsed() >= FOLDER_REFRESH_INTERVAL)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn sync_once(
     shared: &Arc<Shared>,
     token: &WorkerToken,
     last_folder_refresh: &mut Option<Instant>,
     memory: &mut messages::FolderMemory,
     reconcile: Reconcile,
+    fast_folder_ids: Option<&HashSet<String>>,
     requested_folders: &HashSet<String>,
     diagnostics: Option<&RoundDiagnostics>,
 ) -> Outcome {
     if token.is_ews() {
-        return super::ews::sync_once(shared, token, requested_folders).await;
+        return super::ews::sync_once(
+            shared,
+            token,
+            last_folder_refresh,
+            fast_folder_ids,
+            requested_folders,
+        )
+        .await;
     }
     if token.is_graph() {
-        return super::graph::sync_once(shared, token, requested_folders).await;
+        return super::graph::sync_once(
+            shared,
+            token,
+            last_folder_refresh,
+            fast_folder_ids,
+            requested_folders,
+        )
+        .await;
     }
     let id = token.account_id.clone();
     let plan = match with_store(shared, token, move |service| Ok(service.sync_plan(&id))).await {
@@ -1732,7 +2202,7 @@ async fn sync_once(
         Ok(session) => session,
         Err(error) => return classify(error),
     };
-    let listed = folders_due(*last_folder_refresh);
+    let listed = fast_folder_ids.is_none() && folders_due(*last_folder_refresh);
     if listed {
         let result = async {
             let remote = session.mail_folders().await?;
@@ -1758,7 +2228,7 @@ async fn sync_once(
     let id = token.account_id.clone();
     let source = token.source.clone();
     let requested = requested_folders.clone();
-    let (targets, preserved) = match with_store(shared, token, move |service| {
+    let (all_targets, preserved) = match with_store(shared, token, move |service| {
         Ok((
             service.sync_folders_with_requested(&id, &source, &requested)?,
             service.on_demand_mirror_folder_ids(&id, &source)?,
@@ -1769,8 +2239,15 @@ async fn sync_once(
         Ok(pair) => pair,
         Err(error) => return from_sync_error(error),
     };
-    memory.retain_targets(&targets);
-    shared.reconcile_targets_with_preserved(token, &targets, &preserved, listed);
+    memory.retain_targets(&all_targets);
+    shared.reconcile_targets_with_preserved(token, &all_targets, &preserved, listed);
+    let targets: Vec<_> = match fast_folder_ids {
+        Some(fast_ids) => all_targets
+            .into_iter()
+            .filter(|(folder_id, _)| fast_ids.contains(folder_id))
+            .collect(),
+        None => all_targets,
+    };
     sync_targets(shared, token, targets, session, memory, diagnostics, || {
         imap::open_session(&plan.route, &plan.login)
     })
@@ -2268,12 +2745,14 @@ mod tests {
         assert!(!failed.failure.unwrap().will_retry);
         manager.workers.lock().unwrap()[&account.id].abort();
         let wake = Arc::new(SyncWake::default());
+        let (_config_rev_tx, config_rev) = tokio::sync::watch::channel(0u64);
         super::run(
             manager.shared.clone(),
             old.clone(),
             wake,
             manager.activity.subscribe(),
             IdleHealth::watch_closed(),
+            config_rev,
         )
         .await;
         assert!(manager.shared.policy_blocked(&old));
@@ -2399,38 +2878,71 @@ mod tests {
     }
 
     /// Runs `wait_for_next_round` on a paused clock. `Instant` jumps forward as the
-    /// runtime idles, so a ten-minute wait costs no real time.
+    /// runtime idles, so a multi-minute wait costs no real time.
     struct Waiting {
         done: tokio::task::JoinHandle<bool>,
         started: Instant,
         activity: tokio::sync::watch::Sender<Activity>,
         wake: Arc<SyncWake>,
         health: tokio::sync::watch::Sender<IdleHealth>,
+        shared: Arc<Shared>,
+        config_rev: tokio::sync::watch::Sender<u64>,
     }
 
     impl Waiting {
         fn start(pause: Pause, cadence: Cadence, activity: Activity) -> Self {
-            Self::start_with_idle(pause, cadence, activity, IdleHealth::Starting)
+            Self::start_with(
+                pause,
+                cadence,
+                activity,
+                IdleHealth::Starting,
+                SyncInterval::Minute1,
+            )
         }
 
         fn start_with_idle(
             pause: Pause,
-            mut cadence: Cadence,
+            cadence: Cadence,
             activity: Activity,
             idle: IdleHealth,
         ) -> Self {
+            Self::start_with(pause, cadence, activity, idle, SyncInterval::Minute1)
+        }
+
+        fn start_with(
+            pause: Pause,
+            mut cadence: Cadence,
+            activity: Activity,
+            idle: IdleHealth,
+            interval: SyncInterval,
+        ) -> Self {
             let (sender, mut receiver) = tokio::sync::watch::channel(activity);
             let (health, mut health_receiver) = tokio::sync::watch::channel(idle);
+            let (config_rev, mut config_receiver) = tokio::sync::watch::channel(0u64);
+            let shared = Arc::new(Shared {
+                service: Weak::new(),
+                states: Mutex::new(HashMap::new()),
+                global_sync_window: Mutex::new(SyncWindow::Days30),
+                global_sync_interval: Mutex::new(interval),
+                focused_folders: Mutex::new(HashMap::new()),
+                offline_notifier: Mutex::new(None),
+                writer_wakers: Mutex::new(HashMap::new()),
+                events: Arc::new(|_: &CoreEvent| {}),
+            });
             let wake = Arc::new(SyncWake::default());
             let task_wake = wake.clone();
+            let task_shared = shared.clone();
             let started = Instant::now();
             let done = tokio::spawn(async move {
                 wait_for_next_round(
                     &pause,
                     &mut cadence,
+                    &task_shared,
+                    "acc-wait-test",
                     &task_wake,
                     &mut receiver,
                     &mut health_receiver,
+                    &mut config_receiver,
                 )
                 .await
             });
@@ -2440,6 +2952,8 @@ mod tests {
                 activity: sender,
                 wake,
                 health,
+                shared,
+                config_rev,
             }
         }
 
@@ -2456,7 +2970,7 @@ mod tests {
     }
 
     fn quiet_cadence(rounds: u32) -> Cadence {
-        let mut cadence = Cadence::default();
+        let mut cadence = Cadence;
         for _ in 0..rounds {
             cadence.record(false);
         }
@@ -2465,34 +2979,26 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn in_front_the_next_round_comes_after_twenty_seconds() {
-        let mut waiting = Waiting::start(Pause::Cadence, Cadence::default(), Activity::Active);
+        let mut waiting = Waiting::start(Pause::Cadence, Cadence, Activity::Active);
         let waited = waiting.finished_within(Duration::from_secs(60)).await;
         assert_eq!(waited, Some(Duration::from_secs(20)));
     }
 
     #[tokio::test(start_paused = true)]
-    async fn with_live_idle_the_front_polls_every_three_minutes() {
-        let mut waiting = Waiting::start_with_idle(
-            Pause::Cadence,
-            Cadence::default(),
-            Activity::Active,
-            IdleHealth::Live,
-        );
-        let waited = waiting.finished_within(Duration::from_secs(600)).await;
-        assert_eq!(waited, Some(Duration::from_secs(180)));
+    async fn with_live_idle_the_front_polls_every_sixty_seconds() {
+        let mut waiting =
+            Waiting::start_with_idle(Pause::Cadence, Cadence, Activity::Active, IdleHealth::Live);
+        let waited = waiting.finished_within(Duration::from_secs(120)).await;
+        assert_eq!(waited, Some(Duration::from_secs(60)));
     }
 
     #[tokio::test(start_paused = true)]
     async fn losing_idle_shortens_the_wait_that_is_already_running() {
-        let mut waiting = Waiting::start_with_idle(
-            Pause::Cadence,
-            Cadence::default(),
-            Activity::Active,
-            IdleHealth::Live,
-        );
+        let mut waiting =
+            Waiting::start_with_idle(Pause::Cadence, Cadence, Activity::Active, IdleHealth::Live);
         tokio::time::sleep(Duration::from_secs(10)).await;
         waiting.health.send(IdleHealth::Reconnecting).unwrap();
-        // The deadline counts from the end of the round: 20 s in all, not 3 minutes.
+        // The deadline counts from the end of the round: 20 s in all, not 60 s.
         let waited = waiting.finished_within(Duration::from_secs(60)).await;
         assert_eq!(waited, Some(Duration::from_secs(20)));
     }
@@ -2505,12 +3011,8 @@ mod tests {
             IdleHealth::Unsupported,
             IdleHealth::Disabled,
         ] {
-            let mut waiting = Waiting::start_with_idle(
-                Pause::Cadence,
-                Cadence::default(),
-                Activity::Active,
-                health,
-            );
+            let mut waiting =
+                Waiting::start_with_idle(Pause::Cadence, Cadence, Activity::Active, health);
             let waited = waiting.finished_within(Duration::from_secs(60)).await;
             assert_eq!(waited, Some(Duration::from_secs(20)), "{health:?}");
         }
@@ -2520,7 +3022,7 @@ mod tests {
     async fn a_watcher_that_ended_does_not_stop_the_wait_from_finishing() {
         let mut waiting = Waiting::start_with_idle(
             Pause::Cadence,
-            Cadence::default(),
+            Cadence,
             Activity::Active,
             IdleHealth::Disabled,
         );
@@ -2532,52 +3034,56 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn going_to_the_background_lengthens_the_wait_that_is_already_running() {
-        let mut waiting = Waiting::start(Pause::Cadence, Cadence::default(), Activity::Active);
+    async fn going_to_the_background_uses_the_configured_interval() {
+        let mut waiting = Waiting::start(Pause::Cadence, Cadence, Activity::Active);
         tokio::time::sleep(Duration::from_secs(10)).await;
         waiting.activity.send(Activity::Background).unwrap();
-        // The deadline counts from the end of the round: 3 minutes, not 10 s + 3 min and not 20 s.
+        // The deadline counts from the end of the round: 60 s (Minute1), not 10 s + 60 s and not 20 s.
         assert!(
             waiting
-                .finished_within(Duration::from_secs(150))
+                .finished_within(Duration::from_secs(45))
                 .await
                 .is_none()
         );
-        let waited = waiting.finished_within(Duration::from_secs(60)).await;
-        assert_eq!(waited, Some(Duration::from_secs(180)));
+        let waited = waiting.finished_within(Duration::from_secs(30)).await;
+        assert_eq!(waited, Some(Duration::from_secs(60)));
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_quiet_background_waits_longer_each_time_up_to_ten_minutes() {
-        for (quiet_rounds, expected) in [(0, 180), (3, 360), (4, 600), (30, 600)] {
-            let mut waiting = Waiting::start(
+    async fn quiet_background_keeps_steady_configured_interval() {
+        for (interval, expected) in [
+            (SyncInterval::Seconds30, 30),
+            (SyncInterval::Minute1, 60),
+            (SyncInterval::Minutes3, 180),
+            (SyncInterval::Minutes5, 300),
+            (SyncInterval::Minutes15, 900),
+        ] {
+            let mut waiting = Waiting::start_with(
                 Pause::Cadence,
-                quiet_cadence(quiet_rounds),
+                quiet_cadence(30),
                 Activity::Background,
+                IdleHealth::Starting,
+                interval,
             );
-            let waited = waiting.finished_within(Duration::from_secs(900)).await;
-            assert_eq!(
-                waited,
-                Some(Duration::from_secs(expected)),
-                "{quiet_rounds} quiet rounds"
-            );
+            let waited = waiting.finished_within(Duration::from_secs(1000)).await;
+            assert_eq!(waited, Some(Duration::from_secs(expected)), "{interval:?}");
         }
     }
 
     #[tokio::test(start_paused = true)]
     async fn out_of_sight_it_keeps_checking_so_mail_behind_a_locked_screen_is_found() {
-        // A locked screen is background, not a pause: the round still comes, on the
-        // slow rhythm, which is what lets a new-mail notification reach the user.
-        let mut waiting = Waiting::start(Pause::Cadence, Cadence::default(), Activity::Active);
+        // A locked screen is background, not a pause: the round still comes on the
+        // configured interval, letting a new-mail notification reach the user promptly.
+        let mut waiting = Waiting::start(Pause::Cadence, Cadence, Activity::Active);
         tokio::time::sleep(Duration::from_secs(5)).await;
         waiting.activity.send(Activity::Background).unwrap();
-        let waited = waiting.finished_within(Duration::from_secs(600)).await;
-        assert_eq!(waited, Some(Duration::from_secs(180)));
+        let waited = waiting.finished_within(Duration::from_secs(120)).await;
+        assert_eq!(waited, Some(Duration::from_secs(60)));
     }
 
     #[tokio::test(start_paused = true)]
     async fn coming_to_the_front_starts_a_round_at_once_instead_of_waiting_out_the_background() {
-        // Back after 12 seconds of a ten-minute background wait: no further delay.
+        // Back after 12 seconds of a background wait: no further delay.
         let mut waiting = Waiting::start(Pause::Cadence, quiet_cadence(30), Activity::Background);
         tokio::time::sleep(Duration::from_secs(12)).await;
         waiting.activity.send(Activity::Active).unwrap();
@@ -2588,61 +3094,52 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn flicking_back_to_the_front_right_after_a_round_waits_for_the_minimum_gap() {
         let mut waiting = Waiting::start(Pause::Cadence, quiet_cadence(30), Activity::Background);
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
         waiting.activity.send(Activity::Active).unwrap();
         assert!(
             waiting
-                .finished_within(Duration::from_secs(5))
+                .finished_within(Duration::from_secs(1))
                 .await
                 .is_none()
         );
-        let waited = waiting.finished_within(Duration::from_secs(10)).await;
+        let waited = waiting.finished_within(Duration::from_secs(5)).await;
         assert_eq!(waited, Some(FRONT_WAKE_MIN_GAP));
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_manual_refresh_during_that_short_hold_is_not_delayed() {
         let mut waiting = Waiting::start(Pause::Cadence, quiet_cadence(30), Activity::Background);
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        waiting.activity.send(Activity::Active).unwrap();
         tokio::time::sleep(Duration::from_secs(1)).await;
+        waiting.activity.send(Activity::Active).unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
         waiting.wake.notify_reconcile_all();
-        let waited = waiting.finished_within(Duration::from_secs(1)).await;
-        assert_eq!(waited, Some(Duration::from_secs(4)));
+        let waited = waiting.finished_within(Duration::from_millis(200)).await;
+        assert_eq!(waited, Some(Duration::from_millis(1500)));
     }
 
     #[tokio::test(start_paused = true)]
-    async fn coming_to_the_front_clears_the_quiet_streak_for_the_next_time_in_the_background() {
-        let mut cadence = quiet_cadence(30);
-        assert_eq!(
-            cadence.wait(Activity::Background),
-            super::super::cadence::BACKGROUND_CAP
+    async fn manual_mode_does_not_fire_on_timer_or_foreground_return_until_explicit_wake_or_interval_change()
+     {
+        let mut waiting = Waiting::start_with(
+            Pause::Cadence,
+            Cadence,
+            Activity::Background,
+            IdleHealth::Starting,
+            SyncInterval::Manual,
         );
-        let (sender, mut receiver) = tokio::sync::watch::channel(Activity::Background);
-        let wake = SyncWake::default();
-        let (_health, mut health_receiver) = tokio::sync::watch::channel(IdleHealth::Starting);
-        // The pinned future borrows the cadence; the block ends that borrow before it is read again.
-        {
-            let round = wait_for_next_round(
-                &Pause::Cadence,
-                &mut cadence,
-                &wake,
-                &mut receiver,
-                &mut health_receiver,
-            );
-            tokio::pin!(round);
-            tokio::select! {
-                _ = &mut round => panic!("the background wait is minutes long"),
-                () = tokio::time::sleep(Duration::from_secs(5)) => {}
-            }
-            sender.send(Activity::Active).unwrap();
-            assert!(round.await);
-        }
-        // Going back out of sight starts from the short background wait again.
-        assert_eq!(
-            cadence.wait(Activity::Background),
-            super::super::cadence::BACKGROUND_BASE
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        waiting.activity.send(Activity::Active).unwrap();
+        assert!(
+            waiting
+                .finished_within(Duration::from_secs(600))
+                .await
+                .is_none()
         );
+        // Switching out of Manual wakes the wait immediately (past the new deadline).
+        *waiting.shared.global_sync_interval.lock().unwrap() = SyncInterval::Minute1;
+        let _ = waiting.config_rev.send(1);
+        let waited = waiting.finished_within(Duration::from_secs(1)).await;
+        assert!(waited.is_some());
     }
 
     #[tokio::test(start_paused = true)]
@@ -2717,7 +3214,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_worker_stops_when_the_manager_is_gone() {
-        let waiting = Waiting::start(Pause::Cadence, Cadence::default(), Activity::Background);
+        let waiting = Waiting::start(Pause::Cadence, Cadence, Activity::Background);
         let Waiting { done, activity, .. } = {
             tokio::time::sleep(Duration::from_secs(1)).await;
             waiting.activity.send(Activity::Background).ok();
@@ -2812,6 +3309,7 @@ mod tests {
                 sender_name: None,
                 use_provider_icon: true,
                 sync_window: None,
+                sync_interval: None,
                 email_address: "lin@outlook.com".into(),
                 provider_id: Some(registration.id.clone()),
                 connection,
@@ -3057,6 +3555,8 @@ mod tests {
             service: Weak::new(),
             states: Mutex::new(HashMap::new()),
             global_sync_window: Mutex::new(SyncWindow::Days30),
+            global_sync_interval: Mutex::new(SyncInterval::Minute1),
+            focused_folders: Mutex::new(HashMap::new()),
             offline_notifier: Mutex::new(None),
             writer_wakers: Mutex::new(HashMap::new()),
             events: Arc::new(|_: &CoreEvent| {}),
@@ -3132,5 +3632,397 @@ mod tests {
                 .iter()
                 .any(|f| f.folder_id == "mirror-starred")
         );
+    }
+
+    #[test]
+    fn fast_round_begin_round_for_preserves_non_target_folder_phases_and_failures() {
+        let shared = Shared {
+            service: Weak::new(),
+            states: Mutex::new(HashMap::new()),
+            global_sync_window: Mutex::new(SyncWindow::Days30),
+            global_sync_interval: Mutex::new(SyncInterval::Minute1),
+            focused_folders: Mutex::new(HashMap::new()),
+            offline_notifier: Mutex::new(None),
+            writer_wakers: Mutex::new(HashMap::new()),
+            events: Arc::new(|_: &CoreEvent| {}),
+        };
+        let token = WorkerToken {
+            account_id: "acc-1".into(),
+            source: "src-1".into(),
+            backend: crate::accounts::backend::MailBackend::ImapSmtp,
+            revision: 1,
+            generation: 1,
+        };
+        shared.states.lock().unwrap().insert(
+            "acc-1".into(),
+            AccountSyncState {
+                account_id: "acc-1".into(),
+                mailbox_source_id: Some("src-1".into()),
+                generation: 1,
+                sequence: 0,
+                folder_revision: 1,
+                folders: vec![
+                    FolderSyncState {
+                        folder_id: "inbox".into(),
+                        phase: FolderSyncPhase::Idle,
+                        last_synced_at: Some("2026-10-19T00:00:00Z".into()),
+                        failure: None,
+                        failure_since: None,
+                        data_revision: 3,
+                    },
+                    FolderSyncState {
+                        folder_id: "archive".into(),
+                        phase: FolderSyncPhase::Idle,
+                        last_synced_at: Some("2026-10-19T00:00:00Z".into()),
+                        failure: None,
+                        failure_since: None,
+                        data_revision: 2,
+                    },
+                    FolderSyncState {
+                        folder_id: "broken".into(),
+                        phase: FolderSyncPhase::Failed,
+                        last_synced_at: None,
+                        failure: Some(failure(SyncFailureCode::Protocol, Some("err".into()), true)),
+                        failure_since: Some("2026-10-19T00:00:00Z".into()),
+                        data_revision: 0,
+                    },
+                ],
+                phase: SyncPhase::Failed,
+                last_synced_at: None,
+                failure: Some(failure(SyncFailureCode::Protocol, Some("err".into()), true)),
+                failure_since: Some("2026-10-19T00:00:00Z".into()),
+            },
+        );
+
+        let subset = HashSet::from(["inbox".to_owned()]);
+        shared.begin_round_for(&token, Some(&subset));
+
+        let states = shared.states.lock().unwrap();
+        let state = &states["acc-1"];
+        assert_eq!(state.phase, SyncPhase::Syncing);
+        let phase_of = |id: &str| {
+            state
+                .folders
+                .iter()
+                .find(|f| f.folder_id == id)
+                .unwrap()
+                .phase
+        };
+        assert_eq!(phase_of("inbox"), FolderSyncPhase::Waiting);
+        assert_eq!(phase_of("archive"), FolderSyncPhase::Idle);
+        assert_eq!(phase_of("broken"), FolderSyncPhase::Failed);
+    }
+
+    #[tokio::test]
+    async fn manual_interval_suppresses_idle_watcher_and_toggles_cleanly() {
+        let directory = TempDir::new().unwrap();
+        let mut service =
+            AccountService::open(directory.path(), Arc::new(MemorySecrets::default())).unwrap();
+        let account = service
+            .create(
+                serde_json::from_value(json!({
+                    "requestId": uuid::Uuid::new_v4().to_string(),
+                    "config": config(json!({"kind": "direct"}))
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let service = Arc::new(Mutex::new(service));
+        let manager = SyncManager::new(
+            service.clone(),
+            Handle::current(),
+            Arc::new(|_: &CoreEvent| {}),
+        );
+
+        // Configure global Manual BEFORE starting the account worker: no IDLE watcher spawned.
+        manager.set_global_sync_interval(SyncInterval::Manual);
+        manager.restart(&account.id);
+        assert!(manager.workers.lock().unwrap().contains_key(&account.id));
+        assert!(!manager.watchers.lock().unwrap().contains_key(&account.id));
+
+        // Switching to Minute1 starts the IDLE watcher immediately.
+        manager.set_global_sync_interval(SyncInterval::Minute1);
+        assert!(manager.watchers.lock().unwrap().contains_key(&account.id));
+
+        // Switching back to Manual stops the IDLE watcher.
+        manager.set_global_sync_interval(SyncInterval::Manual);
+        assert!(!manager.watchers.lock().unwrap().contains_key(&account.id));
+
+        manager.shutdown();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn focus_folder_and_network_online_wake_with_throttle() {
+        use crate::mail::FolderRole;
+        use crate::sync::folders::FolderRecord;
+
+        let directory = TempDir::new().unwrap();
+        let mut service =
+            AccountService::open(directory.path(), Arc::new(MemorySecrets::default())).unwrap();
+        let account = service
+            .create(
+                serde_json::from_value(json!({
+                    "requestId": uuid::Uuid::new_v4().to_string(),
+                    "config": config(json!({"kind": "direct"}))
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        service
+            .store_folders(
+                &account.id,
+                &account.mailbox_source_id,
+                &[
+                    FolderRecord {
+                        remote_name: "INBOX".into(),
+                        parent_remote_name: None,
+                        name: "INBOX".into(),
+                        delimiter: Some("/".into()),
+                        role: FolderRole::Inbox,
+                        selectable: true,
+                        attributes: vec![],
+                        status: None,
+                    },
+                    FolderRecord {
+                        remote_name: "Archive".into(),
+                        parent_remote_name: None,
+                        name: "Archive".into(),
+                        delimiter: Some("/".into()),
+                        role: FolderRole::Archive,
+                        selectable: true,
+                        attributes: vec![],
+                        status: None,
+                    },
+                ],
+            )
+            .unwrap();
+        let archive_id = service
+            .sync_folders(&account.id, &account.mailbox_source_id)
+            .unwrap()
+            .into_iter()
+            .find(|(_, name)| name == "Archive")
+            .unwrap()
+            .0;
+
+        let service = Arc::new(Mutex::new(service));
+        let manager = SyncManager::new(
+            service.clone(),
+            Handle::current(),
+            Arc::new(|_: &CoreEvent| {}),
+        );
+        manager.restart(&account.id);
+        let worker = manager.workers.lock().unwrap().remove(&account.id).unwrap();
+        worker.abort();
+        let _ = worker.await;
+        // Keep a placeholder running worker handle so `request_folder` and
+        // `notify_network_online` observe a live account without opening sockets.
+        manager
+            .workers
+            .lock()
+            .unwrap()
+            .insert(account.id.clone(), tokio::spawn(std::future::pending()));
+
+        let wake = manager.wakers.lock().unwrap()[&account.id].clone();
+        let _ = wake.notified().now_or_never();
+        let _ = wake.take_requested_folders();
+
+        // Focusing a selectable remote folder records it and requests a folder wake.
+        manager.set_focused_folder(Some((account.id.clone(), archive_id.clone())));
+        assert_eq!(
+            manager.shared.focused_folder(&account.id).as_deref(),
+            Some(archive_id.as_str())
+        );
+        assert!(wake.take_requested_folders().contains(&archive_id));
+        let _ = wake.notified().now_or_never();
+
+        // Clearing focus removes the focused folder entry.
+        manager.set_focused_folder(None);
+        assert_eq!(manager.shared.focused_folder(&account.id), None);
+
+        // Network online wakes the worker, then throttles duplicates within 3s.
+        manager.notify_network_online();
+        assert!(wake.notified().now_or_never().is_some());
+        manager.notify_network_online();
+        assert!(wake.notified().now_or_never().is_none());
+        tokio::time::advance(Duration::from_secs(4)).await;
+        manager.notify_network_online();
+        assert!(wake.notified().now_or_never().is_some());
+
+        manager.shutdown();
+    }
+
+    #[tokio::test]
+    async fn wake_after_sleep_skips_manual_accounts_and_reconcile_guards_hard_failed_workers() {
+        let directory = TempDir::new().unwrap();
+        let mut service =
+            AccountService::open(directory.path(), Arc::new(MemorySecrets::default())).unwrap();
+        let manual_account = service
+            .create(
+                serde_json::from_value(json!({
+                    "requestId": uuid::Uuid::new_v4().to_string(),
+                    "config": config(json!({"kind": "direct"}))
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let mut timed_cfg = config(json!({"kind": "direct"}));
+        timed_cfg["emailAddress"] = json!("timed@example.test");
+        timed_cfg["imap"]["username"] = json!("timed@example.test");
+        timed_cfg["smtp"]["username"] = json!("timed@example.test");
+        let timed_account = service
+            .create(
+                serde_json::from_value(json!({
+                    "requestId": uuid::Uuid::new_v4().to_string(),
+                    "config": timed_cfg
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let mut manual_profile = service.get(&manual_account.id).unwrap();
+        service
+            .update_profile(crate::accounts::types::UpdateProfileRequest {
+                account_id: manual_account.id.clone(),
+                profile: crate::accounts::types::AccountProfileInput {
+                    display_name: manual_profile.display_name.clone(),
+                    color: manual_profile.color.take(),
+                    sender_name: manual_profile.sender_name.take(),
+                    use_provider_icon: manual_profile.use_provider_icon,
+                    sync_window: manual_profile.sync_window,
+                    sync_interval: Some(SyncInterval::Manual),
+                },
+            })
+            .unwrap();
+
+        let service = Arc::new(Mutex::new(service));
+        let manager = SyncManager::new(
+            service.clone(),
+            Handle::current(),
+            Arc::new(|_: &CoreEvent| {}),
+        );
+        manager.restart(&manual_account.id);
+        manager.restart(&timed_account.id);
+        for id in [&manual_account.id, &timed_account.id] {
+            let w = manager.workers.lock().unwrap().remove(id).unwrap();
+            w.abort();
+            let _ = w.await;
+            manager
+                .workers
+                .lock()
+                .unwrap()
+                .insert(id.clone(), tokio::spawn(std::future::pending()));
+        }
+        let manual_wake = manager.wakers.lock().unwrap()[&manual_account.id].clone();
+        let timed_wake = manager.wakers.lock().unwrap()[&timed_account.id].clone();
+        let _ = manual_wake.notified().now_or_never();
+        let _ = timed_wake.notified().now_or_never();
+
+        // 1. Sleep wake notifies timed accounts, never Manual accounts.
+        wake_after_sleep(&manager.shared, &manager.watchers, &manager.wakers);
+        assert!(manual_wake.notified().now_or_never().is_none());
+        assert!(timed_wake.notified().now_or_never().is_some());
+
+        // 2. A Manual account that failed with `will_retry == false` must NOT
+        // get a new IDLE watcher or wake when switched to a timed interval.
+        {
+            let mut states = manager.shared.states.lock().unwrap();
+            let state = states.get_mut(&manual_account.id).unwrap();
+            state.phase = SyncPhase::Failed;
+            state.failure = Some(failure(SyncFailureCode::Authentication, None, false));
+        }
+        service
+            .lock()
+            .unwrap()
+            .update_profile(crate::accounts::types::UpdateProfileRequest {
+                account_id: manual_account.id.clone(),
+                profile: crate::accounts::types::AccountProfileInput {
+                    display_name: "Work".into(),
+                    color: None,
+                    sender_name: None,
+                    use_provider_icon: true,
+                    sync_window: None,
+                    sync_interval: Some(SyncInterval::Minute1),
+                },
+            })
+            .unwrap();
+        manager.on_account_sync_interval_changed(&manual_account.id);
+        assert!(
+            !manager
+                .watchers
+                .lock()
+                .unwrap()
+                .contains_key(&manual_account.id)
+        );
+        assert!(manual_wake.notified().now_or_never().is_none());
+
+        manager.shutdown();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ews_account_toggles_push_watcher_with_manual_interval() {
+        let directory = TempDir::new().unwrap();
+        let mut service =
+            AccountService::open(directory.path(), Arc::new(MemorySecrets::default())).unwrap();
+        let ews_account = service
+            .create(
+                serde_json::from_value(json!({
+                    "requestId": uuid::Uuid::new_v4().to_string(),
+                    "config": {
+                        "displayName": "Exchange",
+                        "color": null,
+                        "emailAddress": "alice@corp.example",
+                        "providerId": "exchange",
+                        "backend": "ews",
+                        "ews": {
+                            "url": "https://127.0.0.1:1/EWS/Exchange.asmx",
+                            "username": "alice@corp.example"
+                        },
+                        "authentication": {
+                            "kind": "password",
+                            "mode": "shared",
+                            "password": { "action": "replace", "value": "secret" }
+                        },
+                        "route": { "kind": "direct" }
+                    }
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+
+        let service = Arc::new(Mutex::new(service));
+        let manager = SyncManager::new(
+            service.clone(),
+            Handle::current(),
+            Arc::new(|_: &CoreEvent| {}),
+        );
+
+        manager.set_global_sync_interval(SyncInterval::Manual);
+        manager.restart(&ews_account.id);
+        assert!(
+            !manager
+                .watchers
+                .lock()
+                .unwrap()
+                .contains_key(&ews_account.id)
+        );
+
+        manager.set_global_sync_interval(SyncInterval::Minute1);
+        assert!(
+            manager
+                .watchers
+                .lock()
+                .unwrap()
+                .contains_key(&ews_account.id)
+        );
+
+        manager.set_global_sync_interval(SyncInterval::Manual);
+        assert!(
+            !manager
+                .watchers
+                .lock()
+                .unwrap()
+                .contains_key(&ews_account.id)
+        );
+
+        manager.shutdown();
     }
 }

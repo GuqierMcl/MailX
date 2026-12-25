@@ -13,7 +13,7 @@ const MIRROR = '在本机删除时也删除服务器副本'
 function pop3Account(pop3: Partial<Pop3Connection> = {}): Extract<Account, { backend: 'pop3' }> {
   return {
     id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 4,
-    displayName: '旧邮箱', color: null, senderName: null, useProviderIcon: false, syncWindow: null,
+    displayName: '旧邮箱', color: null, senderName: null, useProviderIcon: false, syncWindow: null, syncInterval: null,
     emailAddress: 'me@pop3.example.com', providerId: null, mailboxSourceId: 'source-p',
     backend: 'pop3',
     pop3: {

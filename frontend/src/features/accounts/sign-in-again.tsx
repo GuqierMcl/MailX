@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Field, FieldError, FieldLabel, FieldSet } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { toast } from '@/components/ui/toast'
+import { writeClipboardText } from '@/lib/clipboard'
 import { supports } from '@/lib/host/capabilities'
 import { clientFailure, type ClientFailure, type MailxClient, type OAuthDeviceCodePrompt } from '@/lib/mailx-client'
 import { isValidGoogleClientId, isValidGoogleClientSecret, MAX_GOOGLE_CLIENT_JSON_BYTES, parseGoogleOAuthClientJson } from './google-oauth-client-json'
@@ -203,17 +204,16 @@ export function SignInAgain({ client, account, disabled = false, required = fals
   }
 
   async function copyCode(code: string) {
-    try {
-      await navigator.clipboard.writeText(code)
-      if (alive.current) {
-        setCopiedCode(true)
-        window.setTimeout(() => {
-          if (alive.current) setCopiedCode(false)
-        }, 2000)
-      }
-    } catch {
-      // Clipboard may be unavailable cleanly.
+    const copied = await writeClipboardText(code)
+    if (!alive.current) return
+    setCopiedCode(copied)
+    if (!copied) {
+      toast.error(t('common:copyFailed'))
+      return
     }
+    window.setTimeout(() => {
+      if (alive.current) setCopiedCode(false)
+    }, 2000)
   }
 
   if (waiting && deviceCode) {

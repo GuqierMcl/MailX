@@ -763,6 +763,26 @@ async fn hidden_remote_images_do_not_fetch_or_report_failures() {
 }
 
 #[tokio::test]
+async fn hidden_remote_images_without_declared_size_do_not_fetch_or_report_failures() {
+    // Open-tracking beacons: hidden, no width/height anywhere, or only CSS reset bounds.
+    let raw = br#"Content-Type: text/html
+
+<img style="display:none" src="https://127.0.0.1/open-beacon">
+<img style="display:none;max-width:none" src="https://127.0.0.1/open-beacon-max-width-none">
+<img style="display:none;max-height:none" src="https://127.0.0.1/open-beacon-max-height-none">"#;
+    let (_directory, core, ids, _db) = fixture(&[raw]);
+    let binding = core.body_document(ids[0].clone()).await.unwrap().binding;
+    for index in 0..3 {
+        let image = core
+            .body_remote_image_detailed(binding.clone(), index)
+            .await
+            .unwrap();
+        assert_eq!(image.bytes, HIDDEN_REMOTE_PIXEL_PNG, "slot {index}");
+    }
+    assert!(core.body_image_status(binding).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn tiny_declared_remote_images_do_not_fetch_or_report_failures() {
     let raw = br#"Content-Type: text/html
 
@@ -777,8 +797,9 @@ async fn tiny_declared_remote_images_do_not_fetch_or_report_failures() {
     assert!(core.body_image_status(binding).await.unwrap().is_empty());
 }
 
-#[tokio::test]
-async fn a_visible_image_after_a_same_url_tracking_pixel_still_reports_failure() {
+async fn visible_image_after_skipped_first_slot_reports_failure(
+    first: impl FnOnce(&str) -> String,
+) {
     use crate::diagnostics::{DiagnosticEvent, DiagnosticSink};
     use crate::events::EventSink;
 
@@ -797,9 +818,9 @@ async fn a_visible_image_after_a_same_url_tracking_pixel_still_reports_failure()
     let recorded = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let url = "https://images.example.invalid/shared";
     let raw = format!(
-        "Content-Type: text/html\r\n\r\n\
-         <img width=\"1\" height=\"1\" src=\"{url}\">\
-         <img width=\"610\" height=\"348\" src=\"{url}\">"
+        "Content-Type: text/html\r\n\r\n{}\
+         <img width=\"610\" height=\"348\" src=\"{url}\">",
+        first(url)
     );
     let (core, ids) = MailxCore::body_test_fixture_with_events(
         directory.path(),
@@ -816,7 +837,7 @@ async fn a_visible_image_after_a_same_url_tracking_pixel_still_reports_failure()
             content_type: None,
         },
     );
-    // The tracking pixel keeps its slot but is never requested and never
+    // The skipped slot keeps its place but is never requested and never
     // recorded, so the visible copy owns its own group.
     let pixel = core
         .body_remote_image_detailed(binding.clone(), 0)
@@ -844,6 +865,22 @@ async fn a_visible_image_after_a_same_url_tracking_pixel_still_reports_failure()
             ..
         }
     ));
+}
+
+#[tokio::test]
+async fn a_visible_image_after_a_same_url_tracking_pixel_still_reports_failure() {
+    visible_image_after_skipped_first_slot_reports_failure(|url| {
+        format!("<img width=\"1\" height=\"1\" src=\"{url}\">")
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_visible_image_after_a_same_url_hidden_beacon_still_reports_failure() {
+    visible_image_after_skipped_first_slot_reports_failure(|url| {
+        format!("<img style=\"display:none\" src=\"{url}\">")
+    })
+    .await;
 }
 
 #[tokio::test]

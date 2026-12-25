@@ -10,10 +10,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mailx_core::{
-    ActionItemExportInput, ActionItemStatus, AiService, AppError, Assistant, BeginOAuthAccount,
-    BeginOAuthReauthorization, ConfirmOAuthMailbox, CreateOAuthAccount, ErrorCode, MailxCore,
-    OAuthSessionRequest, RemoteImagePolicy, SenderIdentity, SettingsChanged, SettingsSnapshot,
-    SettingsStore, SignaturesState, StartupStatus, TemplatesState,
+    AiService, AppError, Assistant, BeginOAuthAccount, BeginOAuthReauthorization,
+    ConfirmOAuthMailbox, CreateOAuthAccount, ErrorCode, MailxCore, OAuthSessionRequest,
+    RemoteImagePolicy, SenderIdentity, SettingsChanged, SettingsSnapshot, SettingsStore,
+    SignaturesState, StartupStatus, TemplatesState,
 };
 use mailx_host_rpc::{
     BatchIdArgs, EmptyArgs, HostRpcContext, RpcScope, WriteArgs, parse_args, to_json,
@@ -155,12 +155,6 @@ struct CopyVerificationArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ProviderIdArgs {
     provider_id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ActionExportArgs {
-    input: ActionItemExportInput,
 }
 
 #[derive(Deserialize)]
@@ -450,16 +444,20 @@ pub async fn dispatch(
         // --- Web Verification Code Copy & Undo ---
         "emails_copy_verification_code" => {
             let args: CopyVerificationArgs = parse_args(payload)?;
-            let trash_after = runtime
+            let policy = runtime
                 .run_settings(|s| s.get())
                 .await
-                .is_ok_and(|snap| snap.settings.mail.trash_verification_mail_after_copy);
+                .map(|snap| mailx_core::VerificationCodeCopyPolicy {
+                    mark_read_after_copy: snap.settings.mail.mark_verification_mail_read_after_copy,
+                    trash_after_copy: snap.settings.mail.trash_verification_mail_after_copy,
+                })
+                .unwrap_or_default();
             let outcome = runtime
                 .run_blocking(move |c| {
-                    c.copy_verification_code(
+                    c.copy_verification_code_with_options(
                         &args.email_id,
                         &args.recognition_id,
-                        trash_after,
+                        policy,
                         |_code| Ok(()),
                     )
                 })
@@ -490,19 +488,6 @@ pub async fn dispatch(
                 }
             }
             to_json(listed)
-        }
-        "mail_copy_action_item_text" => {
-            let args: ActionExportArgs = parse_args(payload)?;
-            let text = MailxCore::format_action_item_task_text(&args.input)?;
-            let _ = runtime
-                .core
-                .set_action_item_status(
-                    args.input.email_id,
-                    args.input.item_id,
-                    ActionItemStatus::Added,
-                )
-                .await;
-            to_json(json!({ "text": text }))
         }
 
         // --- Inline Composer State ---

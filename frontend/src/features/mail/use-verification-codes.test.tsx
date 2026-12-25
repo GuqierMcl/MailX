@@ -1,9 +1,11 @@
 import { useEffect } from 'react'
+import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor } from '@/test/render'
 import { describe, expect, it, vi } from 'vitest'
 import { testClient } from '@/features/accounts/test-fixtures'
 import { Toaster } from '@/components/ui/toast'
 import { t } from '@/i18n'
+import { mailKeys } from '@/lib/query-client'
 import type { EmailSummary, VerificationCodeCopyOutcome } from '@/generated/accounts'
 import { codeRequestLimiter, useVerificationCodes, type VerificationCodes, type VerificationTarget } from './use-verification-codes'
 
@@ -15,15 +17,17 @@ function deferred<T>() {
 
 const target: VerificationTarget = { emailId: 'otp', bodyState: 'missing' }
 const targets = [target]
-const result: VerificationCodeCopyOutcome = { emailId: 'otp', accountId: 'a', cleanup: 'disabled', deletion: null }
-function Harness({ client, onHidden, visible = targets, reader = null, capture }: {
+const result: VerificationCodeCopyOutcome = { emailId: 'otp', accountId: 'a', markedRead: false, cleanup: 'disabled', deletion: null }
+function Harness({ client, onHidden, visible = targets, reader = null, capture, onQueryClient }: {
   client: ReturnType<typeof testClient>; onHidden: (email: { id: string }) => void; visible?: VerificationTarget[]
-  reader?: EmailSummary | null; capture?: (controller: VerificationCodes) => void
+  reader?: EmailSummary | null; capture?: (controller: VerificationCodes) => void; onQueryClient?: (qc: QueryClient) => void
 }) {
+  const queryClient = useQueryClient()
   const codes = useVerificationCodes(client, reader, 'source', onHidden)
   const request = codes.requestVisible
   useEffect(() => { request(visible) }, [request, visible])
   useEffect(() => { capture?.(codes) }, [capture, codes])
+  useEffect(() => { onQueryClient?.(queryClient) }, [onQueryClient, queryClient])
   return <>
     <span data-testid="code-state">{codes.status('otp')?.state ?? 'pending'}</span>
     <button disabled={codes.busy('otp')} onClick={() => void codes.copy('otp', 'recognition')}>copy</button>
@@ -123,5 +127,41 @@ describe('shared copy outcomes', () => {
     expect((await screen.findAllByText(t('mail:verificationCopyFailed')))[0]).toBeInTheDocument()
     expect(onHidden).not.toHaveBeenCalled()
     expect(client.deleteEmails).not.toHaveBeenCalled()
+  })
+
+  it('refreshes mail queries without hiding the email when copy marks it read', async () => {
+    const client = testClient(), onHidden = vi.fn()
+    client.copyVerificationCode.mockResolvedValue({ ...result, markedRead: true })
+    let qc: QueryClient | undefined
+    render(<Harness client={client} onHidden={onHidden} onQueryClient={(next) => { qc = next }} />)
+    await waitFor(() => expect(qc).toBeDefined())
+    const invalidate = vi.spyOn(qc!, 'invalidateQueries')
+    fireEvent.click(screen.getByRole('button', { name: 'copy' }))
+    expect((await screen.findAllByText(t('mail:verificationCopied')))[0]).toBeInTheDocument()
+    expect(onHidden).not.toHaveBeenCalled()
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: mailKeys.emailLists() })
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: mailKeys.tree() })
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: mailKeys.conversations() })
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: mailKeys.overviews() })
+    expect(invalidate).toHaveBeenCalledWith(expect.objectContaining({ queryKey: mailKeys.all }))
+  })
+
+  it('refreshes mail queries silently on unfocused background copy that marks mail read', async () => {
+    const client = testClient(), onHidden = vi.fn()
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    let copied: (outcome: VerificationCodeCopyOutcome) => void = () => undefined
+    client.onVerificationCodeCopied.mockImplementation((listener) => { copied = listener; return () => undefined })
+    let qc: QueryClient | undefined
+    render(<Harness client={client} onHidden={onHidden} onQueryClient={(next) => { qc = next }} />)
+    await waitFor(() => expect(qc).toBeDefined())
+    await waitFor(() => expect(client.onVerificationCodeCopied).toHaveBeenCalled())
+    const invalidate = vi.spyOn(qc!, 'invalidateQueries')
+    act(() => copied({ ...result, markedRead: true }))
+    expect(onHidden).not.toHaveBeenCalled()
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: mailKeys.emailLists() })
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: mailKeys.tree() })
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: mailKeys.overviews() })
+    expect(screen.queryByText(t('mail:verificationCopied'))).not.toBeInTheDocument()
+    focus.mockRestore()
   })
 })

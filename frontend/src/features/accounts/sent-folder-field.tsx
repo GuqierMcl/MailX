@@ -12,8 +12,8 @@ import { mailKeys } from '@/lib/query-client'
 const DEFAULT = '__default__'
 
 function optionLabel(folder: Folder) {
-  const role = folder.role === 'archive' ? t('mail:archive') : folder.role === 'drafts' ? t('mail:drafts') : folderLabel(folder)
-  return role === folder.name ? role : `${role} · ${folder.name}`
+  const label = folderLabel(folder)
+  return label === folder.name ? label : `${label} · ${folder.name}`
 }
 
 export function SentFolderField({ client, account, value, onChange, error }: {

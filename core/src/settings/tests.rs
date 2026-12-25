@@ -823,7 +823,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "inherit" } },
                 "general": { "language": "system", "autoUpdate": true, "updateSource": "github", "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "showMenuBarUnreadCount": false, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
                 "network": { "route": { "kind": "system" } },
-                "mail": { "offlineWindow": "off", "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "quickReplyBar": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false },
+                "mail": { "offlineWindow": "off", "autoCopyVerificationCodes": false, "markVerificationMailReadAfterCopy": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "syncInterval": "minute1", "detectActionItems": true, "quickReplyBar": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false, "subjectChangeThreading": "keep" },
                 "appearance": {
                     "theme": "system",
                     "appIcon": "dark",
@@ -840,8 +840,10 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "showOfflineMarker": true,
                     "previewLines": "one",
                     "mailboxLabel": "name",
+                    "conversationMode": "readerOnly",
                     "threadOrder": "oldestFirst",
                     "threadExpand": "all",
+                    "collapseLongThreads": true,
                     "groupByDate": true,
                     "weekStartsOn": "monday",
                     "sidebarMotion": "full"
@@ -3214,6 +3216,94 @@ fn notification_actions_default_canonicalize_allow_empty_and_repair_invalid_valu
 }
 
 #[test]
+fn verification_mail_mark_read_defaults_off_repairs_invalid_values_and_persists() {
+    assert!(!MailSettings::default().mark_verification_mail_read_after_copy);
+    for value in [
+        None,
+        Some(serde_json::json!({})),
+        Some(serde_json::json!({"markVerificationMailReadAfterCopy": "yes"})),
+        Some(serde_json::json!({"markVerificationMailReadAfterCopy": 1})),
+        Some(serde_json::json!({"markVerificationMailReadAfterCopy": null})),
+        Some(serde_json::Value::Null),
+    ] {
+        let directory = TempDir::new().unwrap();
+        let mut settings =
+            serde_json::json!({"general":{"language":"en"},"appearance":{"theme":"dark"}});
+        if let Some(value) = value {
+            settings["mail"] = value;
+        }
+        fs::write(
+            directory.path().join(SETTINGS_FILE_NAME),
+            serde_json::json!({"version":1,"settings":settings}).to_string(),
+        )
+        .unwrap();
+        let store = SettingsStore::open(directory.path()).unwrap();
+        let snapshot = store.get().unwrap();
+        assert!(
+            !snapshot
+                .settings
+                .mail
+                .mark_verification_mail_read_after_copy
+        );
+        assert!(!snapshot.recovered);
+        let mut mail = snapshot.settings.mail;
+        mail.mark_verification_mail_read_after_copy = true;
+        store
+            .patch(SettingsPatch {
+                mail: Some(mail),
+                ..Default::default()
+            })
+            .unwrap();
+        let reopened = SettingsStore::open(directory.path()).unwrap();
+        let restored = reopened.get().unwrap();
+        assert!(
+            restored
+                .settings
+                .mail
+                .mark_verification_mail_read_after_copy
+        );
+        assert!(!restored.settings.mail.trash_verification_mail_after_copy);
+        assert_eq!(restored.settings.general.language, "en");
+        assert_eq!(restored.settings.appearance.theme, ThemeMode::Dark);
+        let mut mail = restored.settings.mail;
+        mail.mark_verification_mail_read_after_copy = false;
+        reopened
+            .patch(SettingsPatch {
+                mail: Some(mail),
+                ..Default::default()
+            })
+            .unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&file_text(&directory, SETTINGS_FILE_NAME)).unwrap();
+        assert_eq!(
+            saved["settings"]["mail"]["markVerificationMailReadAfterCopy"],
+            false
+        );
+        assert!(
+            saved["settings"]["general"]
+                .get("markVerificationMailReadAfterCopy")
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn malformed_verification_mark_read_ipc_is_rejected() {
+    for value in [
+        serde_json::json!("yes"),
+        serde_json::json!(1),
+        serde_json::Value::Null,
+    ] {
+        assert!(
+            serde_json::from_value::<SettingsPatch>(serde_json::json!({
+                "mail": {"markVerificationMailReadAfterCopy": value}
+            }))
+            .is_err()
+        );
+    }
+}
+
+#[test]
 fn verification_mail_cleanup_defaults_off_repairs_invalid_values_and_persists() {
     assert!(!MailSettings::default().trash_verification_mail_after_copy);
     for value in [
@@ -4907,4 +4997,120 @@ fn sidebar_motion_defaults_persists_validates_and_sanitizes() {
         sanitized.settings.appearance.sidebar_motion,
         SidebarMotion::Full
     );
+}
+
+#[test]
+fn mail_sync_interval_defaults_persists_validates_and_repairs() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    assert_eq!(
+        store.get().unwrap().settings.mail.sync_interval,
+        SyncInterval::Minute1
+    );
+
+    // Persisting Seconds30 round-trips cleanly.
+    let updated = store
+        .patch(SettingsPatch {
+            mail: Some(MailSettings {
+                sync_interval: SyncInterval::Seconds30,
+                ..MailSettings::default()
+            }),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    assert_eq!(updated.settings.mail.sync_interval, SyncInterval::Seconds30);
+    assert!(file_text(&directory, SETTINGS_FILE_NAME).contains("\"syncInterval\": \"seconds30\""));
+    assert_eq!(
+        SettingsStore::open(directory.path())
+            .unwrap()
+            .get()
+            .unwrap()
+            .settings
+            .mail
+            .sync_interval,
+        SyncInterval::Seconds30
+    );
+
+    // Manual round-trips cleanly.
+    let manual = store
+        .patch(SettingsPatch {
+            mail: Some(MailSettings {
+                sync_interval: SyncInterval::Manual,
+                ..MailSettings::default()
+            }),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    assert_eq!(manual.settings.mail.sync_interval, SyncInterval::Manual);
+
+    // Invalid value via API update is rejected with mail.syncInterval validation error.
+    let invalid_patch: SettingsPatch =
+        serde_json::from_str(r#"{"mail":{"syncInterval":"hourly"}}"#).unwrap();
+    let err = store.patch(invalid_patch).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Validation);
+    assert_eq!(err.field.as_deref(), Some("mail.syncInterval"));
+
+    // Hand-edited invalid syncInterval falls back to Minute1 while preserving sibling fields.
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"mail":{"syncWindow":"days90","syncInterval":"hourly"}}}"#,
+    )
+    .unwrap();
+    let sanitized = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!sanitized.recovered);
+    assert_eq!(sanitized.settings.mail.sync_window, SyncWindow::Days90);
+    assert_eq!(sanitized.settings.mail.sync_interval, SyncInterval::Minute1);
+}
+
+#[test]
+fn appearance_collapse_long_threads_persists_and_repairs_invalid_types() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    assert!(
+        store
+            .get()
+            .unwrap()
+            .settings
+            .appearance
+            .collapse_long_threads
+    );
+
+    let updated = store
+        .patch(SettingsPatch {
+            appearance: Some(AppearanceSettings {
+                collapse_long_threads: false,
+                ..AppearanceSettings::default()
+            }),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    assert!(!updated.settings.appearance.collapse_long_threads);
+    assert!(
+        !SettingsStore::open(directory.path())
+            .unwrap()
+            .get()
+            .unwrap()
+            .settings
+            .appearance
+            .collapse_long_threads
+    );
+
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"threadExpand":"unreadAndLatest","collapseLongThreads":"no"}}}"#,
+    )
+    .unwrap();
+    let sanitized = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!sanitized.recovered);
+    assert_eq!(
+        sanitized.settings.appearance.thread_expand,
+        ThreadExpand::UnreadAndLatest
+    );
+    assert!(sanitized.settings.appearance.collapse_long_threads);
 }

@@ -11,6 +11,7 @@ import { Popover, PopoverContent } from '@/components/ui/popover'
 import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import { toast } from '@/components/ui/toast'
+import { writeClipboardText } from '@/lib/clipboard'
 import { AiConsentDialog } from '@/features/ai/ai-consent-dialog'
 import { cardErrorNeedsSettings } from '@/features/ai/ai-error-action'
 import { AiGeneratedMark, AiMark } from '@/features/ai/ai-mark'
@@ -97,7 +98,7 @@ export function SummaryToolbarButton({
     else actionItems.extract(actionItems.aiItems.length > 0)
   }
   return (
-    <div ref={anchor} className="flex items-center not-first:ml-3">
+    <div ref={anchor} className="flex items-center">
       <IconButton
         label={showTabs ? t('mail:aiToolbarButton') : t('mail:summaryButton')}
         aria-expanded={open}
@@ -219,11 +220,9 @@ export function SummaryCard({ summary, client, onAsk, onOpenSettings }: {
   const { phase, collapsed } = summary
   const working = phase === 'working'
   const styleName = STYLES.find((item) => item.id === summary.style)?.label()
-  const copy = () => {
-    void navigator.clipboard.writeText(summary.text).then(
-      () => toast.success(t('mail:summaryCopied')),
-      () => undefined,
-    )
+  const copy = async () => {
+    if (await writeClipboardText(summary.text)) toast.success(t('mail:summaryCopied'))
+    else toast.error(t('common:copyFailed'))
   }
   const openLink = (url: string) => { void client.openExternalLink(url).catch(() => undefined) }
   const action = 'size-6 text-muted-foreground'

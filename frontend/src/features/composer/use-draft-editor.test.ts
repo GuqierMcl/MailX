@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import type { Draft } from '@/generated/accounts'
 import { MailxClientError, type MailxClient } from '@/lib/mailx-client'
-import { AUTOSAVE_DELAY_MS, useDraftEditor } from './use-draft-editor'
+import { AUTOSAVE_DELAY_MS, subjectFromAttachmentName, useDraftEditor } from './use-draft-editor'
 
 const account = exampleAccount()
 const draft: Draft = {
@@ -115,5 +115,130 @@ describe('draft editor account removal', () => {
     await act(async () => { expect(await result.current.flush()).toEqual({ ok: true }) })
     expect(client.updateDraft).toHaveBeenCalledTimes(1)
     expect(result.current.isAvailable()).toBe(true)
+  })
+
+  it('tracks reply threadDetached in changed() and restores it on restoreBaseline()', async () => {
+    const replyDraft: Draft = {
+      ...draft,
+      kind: 'reply',
+      sourceEmailId: 'orig-1',
+      sourceSubject: 'Original',
+      subject: 'Re: Changed topic',
+      threadDetached: false,
+    }
+    const client = testClient([account])
+    client.getDraft.mockResolvedValue(replyDraft)
+    client.updateDraft.mockImplementation(async (request) => ({
+      ...replyDraft,
+      ...request,
+      accountId: request.accountId ?? replyDraft.accountId,
+      threadDetached: request.detachThread ?? replyDraft.threadDetached,
+      revision: request.expectedRevision + 1,
+    }))
+    const { result } = renderHook(() => useDraftEditor(client, replyDraft.id))
+    await waitFor(() => expect(result.current.fields).not.toBeNull())
+    expect(result.current.changed()).toBe(false)
+
+    act(() => result.current.setReplyThreadDetached(true))
+    await waitFor(() => expect(client.updateDraft).toHaveBeenCalledWith(expect.objectContaining({ detachThread: true })))
+    expect(result.current.changed()).toBe(true)
+
+    await act(async () => { await result.current.restoreBaseline() })
+    expect(client.updateDraft).toHaveBeenLastCalledWith(expect.objectContaining({
+      subject: 'Re: Changed topic',
+      detachThread: false,
+    }))
+  })
+})
+
+describe('auto-filling subject from attachment filename', () => {
+  it('strips single and compound archive extensions while keeping leading-dot filenames intact', () => {
+    expect(subjectFromAttachmentName('Q3 预算汇报.pdf')).toBe('Q3 预算汇报')
+    expect(subjectFromAttachmentName('logs-2026.tar.gz')).toBe('logs-2026')
+    expect(subjectFromAttachmentName('backup.TAR.ZST')).toBe('backup')
+    expect(subjectFromAttachmentName('archive.tar.bz2')).toBe('archive')
+    expect(subjectFromAttachmentName('release.tar.xz')).toBe('release')
+    expect(subjectFromAttachmentName('.env')).toBe('.env')
+    expect(subjectFromAttachmentName('.tar.gz')).toBe('.tar.gz')
+    expect(subjectFromAttachmentName('..pdf')).toBe('..pdf')
+    expect(subjectFromAttachmentName('C:\\Users\\Alice\\合同终稿.v2.docx')).toBe('合同终稿.v2')
+    expect(subjectFromAttachmentName('/tmp/README')).toBe('README')
+    expect(subjectFromAttachmentName('   ')).toBe('')
+  })
+
+  it('fills an empty subject on a new draft when adding or dropping regular attachments', async () => {
+    const blankNew: Draft = { ...draft, kind: 'new', subject: '', bodyHtml: '', bodyText: '' }
+    const client = testClient([account])
+    client.getDraft.mockResolvedValue(blankNew)
+    client.updateDraft.mockImplementation(async (request) => ({
+      ...blankNew,
+      ...request,
+      accountId: request.accountId ?? blankNew.accountId,
+      revision: request.expectedRevision + 1,
+    }))
+    client.addAttachments.mockResolvedValue({
+      ...blankNew,
+      revision: 2,
+      attachments: [
+        { id: 'att-1', fileName: '季度复盘.tar.gz', mediaType: 'application/gzip', size: 120, origin: 'user', inline: false, contentId: null, fromTemplate: false },
+        { id: 'att-2', fileName: '附表.xlsx', mediaType: 'application/vnd.ms-excel', size: 80, origin: 'user', inline: false, contentId: null, fromTemplate: false },
+      ],
+    })
+    const { result } = renderHook(() => useDraftEditor(client, blankNew.id))
+    await waitFor(() => expect(result.current.fields).not.toBeNull())
+
+    await act(async () => { await result.current.addAttachments() })
+    expect(result.current.fields?.subject).toBe('季度复盘')
+
+    // Subsequent attachment drops do not overwrite the already-filled subject.
+    client.addDroppedAttachments.mockResolvedValue({
+      draft: {
+        ...blankNew,
+        revision: 4,
+        attachments: [
+          { id: 'att-1', fileName: '季度复盘.tar.gz', mediaType: 'application/gzip', size: 120, origin: 'user', inline: false, contentId: null, fromTemplate: false },
+          { id: 'att-3', fileName: '另一份文件.pdf', mediaType: 'application/pdf', size: 90, origin: 'user', inline: false, contentId: null, fromTemplate: false },
+        ],
+      },
+      inserted: [],
+      attachedInstead: 0,
+    })
+    await act(async () => { await result.current.addDroppedAttachments('drop-1', 'attachment') })
+    expect(result.current.fields?.subject).toBe('季度复盘')
+  })
+
+  it('does not auto-fill subject for inline images or reply/forward drafts', async () => {
+    const blankNew: Draft = { ...draft, kind: 'new', subject: '', bodyHtml: '', bodyText: '' }
+    const client = testClient([account])
+    client.getDraft.mockResolvedValue(blankNew)
+    client.addInlineImages.mockResolvedValue({
+      draft: {
+        ...blankNew,
+        revision: 2,
+        attachments: [
+          { id: 'img-1', fileName: 'screenshot.png', mediaType: 'image/png', size: 40, origin: 'user', inline: true, contentId: 'cid-1', fromTemplate: false },
+        ],
+      },
+      inserted: [{ attachmentId: 'img-1', contentId: 'cid-1', fileName: 'screenshot.png' }],
+    })
+    const { result } = renderHook(() => useDraftEditor(client, blankNew.id))
+    await waitFor(() => expect(result.current.fields).not.toBeNull())
+    await act(async () => { await result.current.addInlineImages() })
+    expect(result.current.fields?.subject).toBe('')
+
+    const blankReply: Draft = { ...draft, id: 'draft-reply', kind: 'reply', subject: '', bodyHtml: '', bodyText: '' }
+    const replyClient = testClient([account])
+    replyClient.getDraft.mockResolvedValue(blankReply)
+    replyClient.addAttachments.mockResolvedValue({
+      ...blankReply,
+      revision: 2,
+      attachments: [
+        { id: 'att-r1', fileName: '合同.pdf', mediaType: 'application/pdf', size: 100, origin: 'user', inline: false, contentId: null, fromTemplate: false },
+      ],
+    })
+    const { result: replyResult } = renderHook(() => useDraftEditor(replyClient, blankReply.id))
+    await waitFor(() => expect(replyResult.current.fields).not.toBeNull())
+    await act(async () => { await replyResult.current.addAttachments() })
+    expect(replyResult.current.fields?.subject).toBe('')
   })
 })
