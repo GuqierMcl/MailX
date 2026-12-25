@@ -33,15 +33,14 @@ import { SettingsGroup, SettingsPage, SettingsRow } from '@/features/settings/se
 import type { SettingsSection } from '@/features/settings/settings-dialog'
 import { WebInstanceSecurityContext, WebUserSessionContext } from './web-instance-security-context'
 import { InsecureConnectionNotice } from './insecure-connection-notice'
+import { WebSessionDetails } from './local-account-security'
+import { authErrorKey } from './auth-errors'
 import {
   createMcpOAuthClient,
   createMcpToken,
-  fetchTotpStatus,
   listMcpOAuthClients,
   listMcpTokens,
   logoutWebSession,
-  notifyWebSessionExpired,
-  regenerateTotpRecoveryCodes,
   revokeMcpOAuthClient,
   revokeMcpToken,
   WebAuthApiError,
@@ -49,7 +48,6 @@ import {
   type CreatedMcpToken,
   type McpOAuthClientsListResponse,
   type McpTokensListResponse,
-  type TotpStatusResponse,
   type WebAuthUser,
   type WebInstanceSecurity,
 } from './auth-api'
@@ -81,10 +79,8 @@ export function WebRemoteMcpOAuthClients() {
     try {
       const res = await listMcpOAuthClients()
       setData(res)
-    } catch (err) {
-      if (err instanceof WebAuthApiError && err.code === 'unauthenticated') {
-        notifyWebSessionExpired()
-      }
+    } catch {
+      // Keep the last list if the refresh fails.
     } finally {
       setLoading(false)
     }
@@ -96,11 +92,8 @@ export function WebRemoteMcpOAuthClients() {
       .then((res) => {
         if (active) setData(res)
       })
-      .catch((err) => {
-        if (!active) return
-        if (err instanceof WebAuthApiError && err.code === 'unauthenticated') {
-          notifyWebSessionExpired()
-        }
+      .catch(() => {
+        if (active) setData(null)
       })
       .finally(() => {
         if (active) setLoading(false)
@@ -134,10 +127,7 @@ export function WebRemoteMcpOAuthClients() {
       toast.success(t('webMcpOAuthCreatedToast'))
       await reload()
     } catch (err) {
-      if (err instanceof WebAuthApiError && err.code === 'unauthenticated') {
-        notifyWebSessionExpired()
-        return
-      }
+      if (err instanceof WebAuthApiError && err.code === 'unauthenticated') return
       toast.error(err instanceof Error ? err.message : t('mcpActionFailed'))
     } finally {
       setCreating(false)
@@ -154,10 +144,7 @@ export function WebRemoteMcpOAuthClients() {
       toast.success(t('webMcpOAuthRevokedToast'))
       await reload()
     } catch (err) {
-      if (err instanceof WebAuthApiError && err.code === 'unauthenticated') {
-        notifyWebSessionExpired()
-        return
-      }
+      if (err instanceof WebAuthApiError && err.code === 'unauthenticated') return
       toast.error(err instanceof Error ? err.message : t('mcpActionFailed'))
     } finally {
       setRevokingId(null)
@@ -347,11 +334,8 @@ export function WebRemoteMcpTokens() {
     try {
       const res = await listMcpTokens()
       setData(res)
-    } catch (err) {
-      // An expired session must reach the login screen, not read as "no tokens".
-      if (err instanceof WebAuthApiError && err.code === 'unauthenticated') {
-        notifyWebSessionExpired()
-      }
+    } catch {
+      // Keep the last list if the refresh fails.
     } finally {
       setLoading(false)
     }
@@ -363,10 +347,8 @@ export function WebRemoteMcpTokens() {
       .then((res) => {
         if (active) setData(res)
       })
-      .catch((err: unknown) => {
-        if (err instanceof WebAuthApiError && err.code === 'unauthenticated') {
-          notifyWebSessionExpired()
-        }
+      .catch(() => {
+        if (active) setData(null)
       })
       .finally(() => {
         if (active) setLoading(false)
@@ -693,62 +675,44 @@ export function WebSidebarUserMenu({
   )
 }
 
-export function WebAccountPane({ onNavigate }: { onNavigate?: (section: SettingsSection) => void }) {
+export function WebSignOutButton() {
   const { t } = useTranslation('settings')
   const session = useContext(WebUserSessionContext)
-  const security = useContext(WebInstanceSecurityContext)
-  const [totpStatus, setTotpStatus] = useState<TotpStatusResponse | null>(null)
-  const [newCodes, setNewCodes] = useState<string[] | null>(null)
   const [busy, setBusy] = useState(false)
 
-  const totpEnabled = session?.user.totpEnabled ?? false
-  useEffect(() => {
-    if (!totpEnabled) return
-    let active = true
-    void fetchTotpStatus()
-      .then((res) => {
-        if (active) setTotpStatus(res)
-      })
-      .catch(() => undefined)
-    return () => {
-      active = false
-    }
-  }, [totpEnabled])
-
   if (!session) return null
-
-  const { user, oidcProviderName, onLoggedOut } = session
-  const displayName = user.displayName || user.email
-  const providerLabel = formatWebProviderLabel(user.provider, oidcProviderName)
-  const roleLabel = formatWebRoleLabel(user.role, t)
 
   const handleLogout = async () => {
     if (busy) return
     setBusy(true)
     try {
       await logoutWebSession()
-      onLoggedOut()
+      session.onLoggedOut()
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t('saveFailed'))
+      toast.error(t(authErrorKey(err, 'security')))
     } finally {
       setBusy(false)
     }
   }
 
-  const handleRegenerateCodes = async () => {
-    if (busy) return
-    setBusy(true)
-    try {
-      const codes = await regenerateTotpRecoveryCodes()
-      setNewCodes(codes)
-      setTotpStatus({ totpEnabled: true, remainingRecoveryCodes: codes.length })
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : t('saveFailed'))
-    } finally {
-      setBusy(false)
-    }
-  }
+  return (
+    <Button variant="outline" size="sm" disabled={busy} onClick={() => void handleLogout()}>
+      {t('webSignOut')}
+    </Button>
+  )
+}
 
+export function WebAccountPane({ onNavigate }: { onNavigate?: (section: SettingsSection) => void }) {
+  const { t } = useTranslation('settings')
+  const session = useContext(WebUserSessionContext)
+  const security = useContext(WebInstanceSecurityContext)
+
+  if (!session) return null
+
+  const { user, oidcProviderName } = session
+  const displayName = user.displayName || user.email
+  const providerLabel = formatWebProviderLabel(user.provider, oidcProviderName)
+  const roleLabel = formatWebRoleLabel(user.role, t)
   const stateLabel = (enabled: boolean) => t(enabled ? 'webCapabilityEnabled' : 'webCapabilityDisabled')
   const oauthModeLabel =
     security?.mcpOAuthMode === 'builtin'
@@ -773,42 +737,11 @@ export function WebAccountPane({ onNavigate }: { onNavigate?: (section: Settings
           }
           description={<span className="select-text">{user.email}</span>}
         >
-          <Button variant="outline" size="sm" disabled={busy} onClick={() => void handleLogout()}>
-            {t('webSignOut')}
-          </Button>
+          <WebSignOutButton />
         </SettingsRow>
       </SettingsGroup>
 
-      {user.totpEnabled && (
-        <SettingsGroup title={t('webTotpSectionTitle')}>
-          <SettingsRow
-            label={t('webTotpSectionTitle')}
-            description={
-              totpStatus
-                ? t('webTotpRemainingCodes', { count: totpStatus.remainingRecoveryCodes })
-                : undefined
-            }
-          >
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              onClick={() => void handleRegenerateCodes()}
-            >
-              {t('webTotpRegenerate')}
-            </Button>
-          </SettingsRow>
-          {newCodes && (
-            <div className="py-3">
-              <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-muted p-3 font-mono text-xs select-all">
-                {newCodes.map((code) => (
-                  <span key={code}>{code}</span>
-                ))}
-              </div>
-            </div>
-          )}
-        </SettingsGroup>
-      )}
+      <WebSessionDetails user={user} />
 
       {security && (
         <SettingsGroup title={t('webInstanceSecurityTitle')}>
@@ -866,19 +799,8 @@ export function WebAccountButton({
   const { t } = useTranslation('settings')
   const security = useContext(WebInstanceSecurityContext)
   const [open, setOpen] = useState(false)
-  const [totpStatus, setTotpStatus] = useState<TotpStatusResponse | null>(null)
-  const [newCodes, setNewCodes] = useState<string[] | null>(null)
   const [busy, setBusy] = useState(false)
-  const providerLabel = user.provider === 'oidc'
-    ? (oidcProviderName?.trim() || 'OIDC')
-    : user.provider.toUpperCase()
-
-  useEffect(() => {
-    if (!open || !user.totpEnabled) return
-    void fetchTotpStatus()
-      .then(setTotpStatus)
-      .catch(() => undefined)
-  }, [open, user.totpEnabled])
+  const providerLabel = formatWebProviderLabel(user.provider, oidcProviderName)
 
   const handleLogout = async () => {
     if (busy) return
@@ -887,20 +809,6 @@ export function WebAccountButton({
       await logoutWebSession()
       setOpen(false)
       onLoggedOut()
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : t('saveFailed'))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const handleRegenerateCodes = async () => {
-    if (busy) return
-    setBusy(true)
-    try {
-      const codes = await regenerateTotpRecoveryCodes()
-      setNewCodes(codes)
-      setTotpStatus({ totpEnabled: true, remainingRecoveryCodes: codes.length })
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('saveFailed'))
     } finally {
@@ -944,35 +852,7 @@ export function WebAccountButton({
               </Button>
             </div>
 
-            {user.totpEnabled && (
-              <div className="flex flex-col gap-2 rounded-lg border border-border/70 p-3 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex flex-col">
-                    <span className="font-medium">{t('webTotpSectionTitle')}</span>
-                    {totpStatus && (
-                      <span className="text-muted-foreground">
-                        {t('webTotpRemainingCodes', { count: totpStatus.remainingRecoveryCodes })}
-                      </span>
-                    )}
-                  </div>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={busy}
-                    onClick={() => void handleRegenerateCodes()}
-                  >
-                    {t('webTotpRegenerate')}
-                  </Button>
-                </div>
-                {newCodes && (
-                  <div className="mt-2 grid grid-cols-2 gap-1.5 rounded bg-muted p-2.5 font-mono text-xs select-all">
-                    {newCodes.map((code) => (
-                      <span key={code}>{code}</span>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
+            <WebSessionDetails user={user} />
 
             {security && <WebInstanceSecuritySummary security={security} />}
             {security?.remoteMcpEnabled && <WebRemoteMcpTokens />}

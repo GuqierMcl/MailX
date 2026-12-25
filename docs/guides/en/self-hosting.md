@@ -7,34 +7,51 @@ sidebar:
 
 MailX Server hosts the browser workspace for single or multiple users. Each user gets a separate mailbox store, including server-persisted local folders with `.eml`/`.mbox` browser import (up to 100 files and 64 MiB per upload; keep reverse-proxy body limits at least `64m`) and streaming `.eml`/`.mbox` downloads. Run one instance on a machine or NAS with persistent local storage.
 
-By default, MailX Server starts on a **single port (`8080`) with zero required environment variables**: on first boot it automatically generates and persists a 32-byte master key, prints a one-time setup token to container logs, and renders email bodies inside an opaque sandbox on the same port. You can also opt into dual-origin hardening at any time.
+MailX Server uses **one port (`8080`)** by default. On first startup it generates and saves a master key. Message bodies render in an isolated sandbox on the same port. You can also enable dual-origin isolation.
 
 ## Quick start (zero-config single port)
 
-No pre-generated master key, no manual host `chown`, and no environment variables are required to get started:
+**The first person to complete local registration becomes the administrator.** Web registration is available only when local sign-in is enabled and the instance has no users. Restrict access to the person deploying MailX until setup is complete. In mixed mode, the first OIDC sign-in also closes Web registration.
+
+Start MailX with Docker:
 
 ```sh
 docker build -t mailx-server:local .
 docker run -d --name mailx -p 8080:8080 -v mailx-data:/data mailx-server:local
-docker logs mailx
 ```
 
 Or use `compose.example.yaml` from the repository root:
 
 ```sh
 docker compose -f compose.example.yaml up -d --build
-docker compose -f compose.example.yaml logs mailx
 ```
 
-1. **Copy the one-time Setup Token**: On first startup, the container prints the setup token banner to stderr (and writes `/data/auth/local-setup.token`, deleted once setup completes). On NAS dashboards such as fnOS, Synology, or Unraid, open the container log viewer to copy it.
-2. **Complete unified onboarding**: Open `http://<your-host>:8080` in a browser, enter the Setup Token to create the administrator account, scan the offline QR code with an authenticator app and verify a live 6-digit TOTP code, then download or save the 8 single-use recovery codes.
-3. **Connect mailboxes or restore a desktop backup**: Onboarding continues straight into mailbox setup. If you already exported an encrypted `.mailxbak` backup from MailX Desktop or another instance, click **Restore from .mailxbak backup** below the mailbox form to migrate accounts, signatures, tags, and rules in one step.
+1. **Create the administrator account.** Open `http://<your-host>:8080` and enter your email address, an optional display name, and a password.
+2. **Set up two-factor authentication.** Two-factor authentication (TOTP) is selected by default. Scan the QR code with an authenticator app, enter the 6-digit code, and save the 8 single-use recovery codes. You can also clear the checkbox and enable it later in Account & Security.
+3. **Connect mailboxes or restore a backup.** MailX signs you in automatically after registration. Connect a mailbox or click **Restore from .mailxbak backup** below the mailbox form to import accounts, signatures, tags, and rules from MailX Desktop or another instance.
 
-> Local mode creates a single administrator account: once the token is consumed, no additional local accounts can be added; multi-user hosting requires OIDC. By default the server generates and persists a 32-byte master key at `/data/auth/master.key` (`0600`) — include it in your backup plan alongside `/data`.
+Local mode supports one administrator account. Use OIDC for multi-user hosting. By default the container stores a 32-byte master key at `/data/auth/master.key` (permissions `0600`). Back it up together with `/data`.
+
+### Sign-in and account security
+
+To sign in with a local account, enter your email address and password. If two-factor authentication is on, enter the current 6-digit code from your authenticator app or an unused recovery code.
+
+Local sign-in lasts 12 hours unless you select **Stay signed in on this browser for 30 days**. This box is unchecked by default. Select it only on a trusted device. Sessions created during setup or through an identity provider (OIDC) last 12 hours. Sessions survive server restarts and expire on schedule even if you keep using MailX.
+
+If the workspace fails to start after you sign in, you can retry or sign out from the error page.
+
+Open **Settings → Account & Security** to see when your session expires. When the server allows local sign-in, you can also manage two-factor authentication and other browser sessions for your local account here.
+
+- To **enable two-factor authentication**, enter your current password, scan the new QR code, enter the code from your app, and save the 8 recovery codes. Turning two-factor authentication on or off signs you out of all other browsers and keeps the original expiry time in this browser.
+- To **disable two-factor authentication, regenerate recovery codes, or sign out other sessions**, enter your current password. If two-factor authentication is on, also enter a fresh code from your app or an unused recovery code. Regenerating codes invalidates the entire previous set immediately.
+
+Existing OIDC users can continue to sign in after the upgrade. To add a local administrator, run `reset-local-admin`. For single sign-on only, set `MAILX_AUTH_MODE=oidc`.
+
+Upgrade the server and Web assets together. If you already had MailX open, reload the page before creating the administrator account or regenerating recovery codes. Existing administrators can sign in as usual.
 
 ### Access over a local network
 
-Open `http://<server IP>:8080` on a device on the same network to add accounts, send and receive mail, and copy text. Over HTTP, the setup, sign-in, and account security pages remind you that the connection is unencrypted. Make sure you trust the network.
+Open `http://<server IP>:8080` on a device on the same network to add accounts, send and receive mail, and copy text. The setup, sign-in, and account security pages warn you when the connection is unencrypted. The 30-day option also works over HTTP. Use it only on a trusted device and a trusted private network. Anyone who intercepts your session cookie could access your mailbox until the session expires. Use HTTPS to protect passwords, verification codes, and session cookies from interception.
 
 Some browsers restrict system notifications. You can still check the unread count in the browser tab, or connect over HTTPS and grant notification permission. You can use the local address and an HTTPS reverse proxy at the same time.
 
@@ -155,6 +172,12 @@ mail-body.example.net {
 ```
 
 ## Back up and restore
+
+Run `/app/mailx-server reset-local-admin --data-dir /data --email <admin-email>` inside the container with the original data directory and its matching master key. Use `--email` to specify the email address for future sign-ins. For an existing local administrator, the command preserves the account's mail and settings, revokes all its Web sessions and re-enables two-factor authentication. Set up your authenticator with the new key and securely store the temporary password and new recovery codes printed by the command.
+
+If the instance has no local administrator, the command creates a separate local account. If it finds several local administrators, it stops and asks you to check which account owns the data.
+
+Before rolling back to a version that requires two-factor authentication, enable it for the local administrator in the current version and save the recovery codes.
 
 Stop MailX before copying `/data` for a consistent snapshot of SQLite, attachments, credentials, and the auto-generated master key. Include `auth/mailx-auth.sqlite3`, `auth/master.key` (when not using an external key file), each `users/<UUID>/mailx.sqlite3`, its `vault.enc`, and all other files under `/data`. If you use an external `MAILX_MASTER_KEY_FILE`, back it up in a separate protected location. An online SQLite backup with `.backup` is consistent for one database, but it does not capture attachments or provide a whole-instance snapshot. Avoid copying an individual SQLite file while it is being written.
 

@@ -80,6 +80,7 @@ describe('startup gate', () => {
     client.retryStartup.mockRejectedValueOnce(new Error('transport lost'))
     render(<StartupGate client={client} />)
     await userEvent.click(await screen.findByRole('button', { name: '重试初始化' }))
+    expect(screen.queryByRole('button', { name: '退出登录' })).toBeNull()
     await waitFor(() => expect(client.getStartupStatus).toHaveBeenCalledTimes(2))
     expect(client.retryStartup).toHaveBeenCalledTimes(1)
     expect(screen.getByRole('button', { name: '重试初始化' })).toBeInTheDocument()

@@ -3,15 +3,16 @@
 //! identity bindings, browser session management, CSRF/Origin validation, and
 //! per-user Remote MCP token management.
 
+mod local;
+pub(crate) use local::LocalProof;
 pub mod mcp_oauth;
 pub mod oidc;
 pub mod totp;
 
 use std::collections::HashMap;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 use argon2::password_hash::SaltString;
@@ -31,11 +32,13 @@ use url::Url;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::config::{AuthMode, ServerConfig};
+use crate::config::ServerConfig;
 
 pub const SESSION_COOKIE_NAME: &str = "mailx_web_session";
 pub const OIDC_TX_COOKIE_NAME: &str = "mailx_oidc_tx";
+const LOCAL_PROVIDER: &str = "local";
 const SESSION_TTL_SECS: i64 = 12 * 3600;
+const REMEMBERED_SESSION_TTL_SECS: i64 = 30 * 86_400;
 const OIDC_TX_TTL_SECS: i64 = 300;
 const PENDING_SETUP_TTL_SECS: i64 = 15 * 60;
 const MAX_PENDING_SETUPS: usize = 16;
@@ -60,8 +63,16 @@ pub struct AuthUser {
     pub totp_enabled: bool,
 }
 
+impl AuthUser {
+    pub(crate) fn is_local(&self) -> bool {
+        self.provider == LOCAL_PROVIDER
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ValidatedSession {
+    pub(crate) session_hash: String,
+    pub expires_at: i64,
     pub csrf_token: String,
     pub user: AuthUser,
 }
@@ -73,6 +84,17 @@ pub struct CreatedSession {
     pub csrf_token: String,
     pub user: AuthUser,
     pub expires_at: i64,
+}
+
+impl CreatedSession {
+    pub(crate) fn validated(&self) -> ValidatedSession {
+        ValidatedSession {
+            session_hash: sha256_hex(&self.cookie_value),
+            expires_at: self.expires_at,
+            csrf_token: self.csrf_token.clone(),
+            user: self.user.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -89,14 +111,27 @@ pub struct PreparedLocalSetup {
 #[serde(rename_all = "camelCase")]
 pub struct LocalSetupResult {
     pub session: AuthSessionResponse,
-    pub totp_secret: String,
-    pub otpauth_uri: String,
+    pub totp_secret: Option<String>,
+    pub otpauth_uri: Option<String>,
+    pub recovery_codes_version: Option<String>,
     pub recovery_codes: Vec<String>,
+}
+
+/// A fingerprint of the whole batch, independent of which codes have been used.
+/// A replacement can occur within the same second as the original issuance.
+pub(crate) fn recovery_codes_version(codes: &[String]) -> Option<String> {
+    let mut hashes: Vec<_> = codes
+        .iter()
+        .map(|code| sha256_hex(&totp::normalize_recovery_code(code)))
+        .collect();
+    hashes.sort_unstable();
+    (!hashes.is_empty()).then(|| sha256_hex(&hashes.concat()))
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthSessionResponse {
+    pub expires_at: Option<i64>,
     pub authenticated: bool,
     pub auth_mode: String,
     pub oidc_enabled: bool,
@@ -149,7 +184,7 @@ pub struct OidcTxState {
 #[derive(Debug, PartialEq, Eq)]
 pub enum AuthError {
     SetupUnavailable,
-    InvalidSetupToken,
+    InvalidPrepareToken,
     InvalidCredentials,
     TotpRequired,
     InvalidTotp,
@@ -165,7 +200,7 @@ impl AuthError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::SetupUnavailable => "setup_unavailable",
-            Self::InvalidSetupToken => "invalid_setup_token",
+            Self::InvalidPrepareToken => "invalid_prepare_token",
             Self::InvalidCredentials => "invalid_credentials",
             Self::TotpRequired => "totp_required",
             Self::InvalidTotp => "invalid_totp",
@@ -180,15 +215,15 @@ impl AuthError {
 
     pub fn message(&self) -> String {
         match self {
-            Self::SetupUnavailable => {
-                "Local administrator setup has already been completed.".to_owned()
+            Self::SetupUnavailable => "Local administrator setup is unavailable.".to_owned(),
+            Self::InvalidPrepareToken => {
+                "Two-factor verification has expired or is invalid. Start again.".to_owned()
             }
-            Self::InvalidSetupToken => "Invalid one-time setup token.".to_owned(),
             Self::InvalidCredentials => "Invalid email or password.".to_owned(),
             Self::TotpRequired => "Two-factor verification code is required.".to_owned(),
             Self::InvalidTotp => "Invalid two-factor code or recovery code.".to_owned(),
             Self::RateLimited { retry_after_secs } => {
-                format!("Too many failed login attempts. Try again in {retry_after_secs}s.")
+                format!("Too many requests. Try again in {retry_after_secs}s.")
             }
             Self::AccountDisabled => "This account has been disabled.".to_owned(),
             Self::Unauthenticated => "Authentication required.".to_owned(),
@@ -210,29 +245,19 @@ struct PendingAdminSetup {
 }
 
 pub struct AuthStore {
-    auth_dir: PathBuf,
-    db_path: PathBuf,
     totp_master_key: Option<Zeroizing<[u8; 32]>>,
     conn: Mutex<Connection>,
+    session_changes: tokio::sync::watch::Sender<()>,
+    pending_enrollments: Mutex<HashMap<String, local::PendingEnrollment>>,
     pending_setups: Mutex<HashMap<String, PendingAdminSetup>>,
 }
 
 impl AuthStore {
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn open(
-        data_dir: &Path,
-        auth_mode: AuthMode,
-        oidc_configured: bool,
-    ) -> Result<Self, String> {
-        Self::open_with_key(data_dir, auth_mode, oidc_configured, None)
+    pub fn open(data_dir: &Path) -> Result<Self, String> {
+        Self::open_with_key(data_dir, None)
     }
 
-    pub fn open_with_key(
-        data_dir: &Path,
-        auth_mode: AuthMode,
-        oidc_configured: bool,
-        master_key: Option<&[u8; 32]>,
-    ) -> Result<Self, String> {
+    pub fn open_with_key(data_dir: &Path, master_key: Option<&[u8; 32]>) -> Result<Self, String> {
         let auth_dir = data_dir.join("auth");
         fs::create_dir_all(&auth_dir).map_err(|e| {
             format!(
@@ -259,15 +284,13 @@ impl AuthStore {
 
         init_schema(&conn)?;
 
-        let store = Self {
-            auth_dir,
-            db_path,
+        Ok(Self {
             totp_master_key: master_key.map(|k| Zeroizing::new(*k)),
             conn: Mutex::new(conn),
+            session_changes: tokio::sync::watch::Sender::new(()),
+            pending_enrollments: Mutex::new(HashMap::new()),
             pending_setups: Mutex::new(HashMap::new()),
-        };
-        store.reconcile_setup_token(auth_mode, oidc_configured)?;
-        Ok(store)
+        })
     }
 
     pub fn ready_check(&self) -> Result<(), String> {
@@ -285,10 +308,6 @@ impl AuthStore {
         }
     }
 
-    pub fn setup_token_path(&self) -> PathBuf {
-        self.auth_dir.join("local-setup.token")
-    }
-
     pub fn has_local_admin(&self) -> Result<bool, AuthError> {
         let conn = self.lock_conn()?;
         let count: i64 = conn
@@ -297,93 +316,69 @@ impl AuthStore {
         Ok(count > 0)
     }
 
-    fn reconcile_setup_token(
-        &self,
-        auth_mode: AuthMode,
-        _oidc_configured: bool,
-    ) -> Result<(), String> {
-        let token_path = self.setup_token_path();
-        if !auth_mode.allows_local() {
-            let _ = fs::remove_file(&token_path);
-            return Ok(());
+    // OIDC can provision the first user while a local setup is in progress.
+    fn users_empty(conn: &Connection) -> Result<bool, AuthError> {
+        conn.query_row("SELECT NOT EXISTS(SELECT 1 FROM users)", [], |r| r.get(0))
+            .map_err(|e| AuthError::Internal(e.to_string()))
+    }
+
+    pub(crate) fn setup_available(&self) -> Result<bool, AuthError> {
+        let conn = self.lock_conn()?;
+        Self::users_empty(&conn)
+    }
+
+    fn require_setup_available(&self) -> Result<(), AuthError> {
+        if !self.setup_available()? {
+            return Err(AuthError::SetupUnavailable);
         }
-        let has_admin = self
-            .has_local_admin()
-            .map_err(|e| format!("check local admin: {}", e.message()))?;
-        if has_admin {
-            let _ = fs::remove_file(&token_path);
-            return Ok(());
-        }
-        if token_path.is_file()
-            && let Ok(existing) = fs::read_to_string(&token_path)
-            && existing.trim().len() >= 32
-        {
-            print_setup_token_banner(existing.trim(), &token_path);
-            return Ok(());
-        }
-        let token = random_url_token(32)?;
-        write_private_file_atomic(&token_path, format!("{token}\n").as_bytes())?;
-        print_setup_token_banner(&token, &token_path);
         Ok(())
     }
 
-    /// Step 1 of anti-lockout local admin bootstrap: verifies the one-time setup token
-    /// without consuming it yet, generates a TOTP secret & URI, and stages the pending
-    /// admin creation until the user proves they scanned the QR code with a live 6-digit code.
+    fn available_setup_slots(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, HashMap<String, PendingAdminSetup>>, AuthError> {
+        let mut pending = self
+            .pending_setups
+            .lock()
+            .map_err(|_| AuthError::Internal("pending setups mutex poisoned".to_owned()))?;
+        let now = Utc::now().timestamp();
+        pending.retain(|_, item| item.expires_at > now);
+        if pending.len() >= MAX_PENDING_SETUPS {
+            return Err(AuthError::RateLimited {
+                retry_after_secs: pending
+                    .values()
+                    .map(|item| item.expires_at - now)
+                    .min()
+                    .unwrap_or(PENDING_SETUP_TTL_SECS),
+            });
+        }
+        Ok(pending)
+    }
+
+    /// Stage the administrator until the user verifies the new TOTP secret.
     pub fn prepare_local_admin_setup(
         &self,
-        setup_token: &str,
         email: &str,
         display_name: &str,
         password: &str,
         issuer_label: &str,
     ) -> Result<PreparedLocalSetup, AuthError> {
+        self.require_setup_available()?;
         let normalized_email = normalize_email(email)?;
         validate_password(password)?;
         let clean_name = normalize_display_name(display_name, &normalized_email);
 
-        if self.has_local_admin()? {
-            let _ = fs::remove_file(self.setup_token_path());
-            return Err(AuthError::SetupUnavailable);
-        }
-
-        let token_path = self.setup_token_path();
-        let expected_raw =
-            fs::read_to_string(&token_path).map_err(|_| AuthError::SetupUnavailable)?;
-        let expected_trimmed = expected_raw.trim();
-        if expected_trimmed.is_empty() {
-            return Err(AuthError::SetupUnavailable);
-        }
-        if !bool::from(
-            sha256_hex(expected_trimmed)
-                .as_bytes()
-                .ct_eq(sha256_hex(setup_token.trim()).as_bytes()),
-        ) {
-            return Err(AuthError::InvalidSetupToken);
-        }
-
+        // Reject a full queue before hashing. Recheck under the insertion lock afterwards.
+        drop(self.available_setup_slots()?);
         let password_hash = hash_password_argon2id(password)?;
         let totp_secret = totp::generate_totp_secret_base32().map_err(AuthError::Internal)?;
         let otpauth_uri = totp::build_otpauth_uri(issuer_label, &normalized_email, &totp_secret);
         let prepare_token = random_url_token(32).map_err(AuthError::Internal)?;
         let now = Utc::now().timestamp();
 
-        let mut pending = self
-            .pending_setups
-            .lock()
-            .map_err(|_| AuthError::Internal("pending setups mutex poisoned".to_owned()))?;
-        pending.retain(|_, item| item.expires_at > now);
-        while pending.len() >= MAX_PENDING_SETUPS {
-            if let Some(oldest_key) = pending
-                .iter()
-                .min_by_key(|(_, item)| item.expires_at)
-                .map(|(k, _)| k.clone())
-            {
-                pending.remove(&oldest_key);
-            } else {
-                break;
-            }
-        }
+        let mut pending = self.available_setup_slots()?;
+        // Another request may have created the administrator during password hashing.
+        self.require_setup_available()?;
         pending.insert(
             prepare_token.clone(),
             PendingAdminSetup {
@@ -406,9 +401,7 @@ impl AuthStore {
         })
     }
 
-    /// Step 2 of anti-lockout local admin bootstrap: verifies a live 6-digit TOTP code
-    /// against the staged secret before atomically creating the admin account, consuming
-    /// `local-setup.token`, and issuing the first authenticated session.
+    /// Verify the staged secret and create the administrator and first session atomically.
     pub fn complete_local_admin_setup(
         &self,
         prepare_token: &str,
@@ -417,7 +410,7 @@ impl AuthStore {
         let trimmed_prepare = prepare_token.trim();
         let trimmed_code = totp_code.trim();
         if trimmed_prepare.is_empty() {
-            return Err(AuthError::InvalidSetupToken);
+            return Err(AuthError::InvalidPrepareToken);
         }
         if trimmed_code.is_empty() {
             return Err(AuthError::TotpRequired);
@@ -429,9 +422,10 @@ impl AuthStore {
                 .pending_setups
                 .lock()
                 .map_err(|_| AuthError::Internal("pending setups mutex poisoned".to_owned()))?;
+            self.require_setup_available()?;
             pending.retain(|_, item| item.expires_at > now);
             let Some(entry) = pending.get_mut(trimmed_prepare) else {
-                return Err(AuthError::InvalidSetupToken);
+                return Err(AuthError::InvalidPrepareToken);
             };
             let Some(step) =
                 totp::verify_totp_step(&entry.totp_secret, trimmed_code, now.max(0) as u64, None)
@@ -442,38 +436,57 @@ impl AuthStore {
                 }
                 return Err(AuthError::InvalidTotp);
             };
-            let removed = pending
-                .remove(trimmed_prepare)
-                .ok_or(AuthError::InvalidSetupToken)?;
+            // Keep this QR code usable if the transaction rolls back. A successful
+            // commit closes registration and clears all pending setups.
             (
-                removed.email,
-                removed.display_name,
-                removed.password_hash,
-                removed.totp_secret.to_string(),
-                removed.otpauth_uri,
+                entry.email.clone(),
+                entry.display_name.clone(),
+                entry.password_hash.clone(),
+                entry.totp_secret.to_string(),
+                entry.otpauth_uri.clone(),
                 step,
             )
         };
 
-        let token_path = self.setup_token_path();
-        if !token_path.is_file() {
-            return Err(AuthError::SetupUnavailable);
-        }
+        let (session, recovery_codes) = self.create_local_admin(
+            &email,
+            &display_name,
+            &password_hash,
+            Some(&totp_secret),
+            Some(matched_step),
+        )?;
+        Ok((session, totp_secret, otpauth_uri, recovery_codes))
+    }
 
-        let recovery_codes = totp::generate_recovery_codes().map_err(AuthError::Internal)?;
+    pub(crate) fn setup_password_only(
+        &self,
+        request: &LocalSetupRequest,
+    ) -> Result<CreatedSession, AuthError> {
+        self.require_setup_available()?;
+        let email = normalize_email(&request.email)?;
+        validate_password(&request.password)?;
+        let name = normalize_display_name(&request.display_name, &email);
+        let hash = hash_password_argon2id(&request.password)?;
+        let (created, _) = self.create_local_admin(&email, &name, &hash, None, None)?;
+        Ok(created)
+    }
+
+    fn create_local_admin(
+        &self,
+        email: &str,
+        display_name: &str,
+        password_hash: &str,
+        secret: Option<&str>,
+        matched_step: Option<i64>,
+    ) -> Result<(CreatedSession, Vec<String>), AuthError> {
         let user_id = Uuid::new_v4().hyphenated().to_string();
-
-        {
+        let now = Utc::now().timestamp();
+        let result = {
             let mut conn = self.lock_conn()?;
             let tx = conn
-                .transaction()
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                 .map_err(|e| AuthError::Internal(e.to_string()))?;
-
-            let existing_count: i64 = tx
-                .query_row("SELECT COUNT(1) FROM local_credentials", [], |r| r.get(0))
-                .map_err(|e| AuthError::Internal(e.to_string()))?;
-            if existing_count > 0 {
-                let _ = fs::remove_file(&token_path);
+            if !Self::users_empty(&tx)? {
                 return Err(AuthError::SetupUnavailable);
             }
 
@@ -491,242 +504,55 @@ impl AuthStore {
             )
             .map_err(|e| AuthError::Internal(e.to_string()))?;
 
-            let stored_totp_secret = self.encrypt_totp_secret(&user_id, &totp_secret)?;
+            let stored = secret
+                .map(|value| self.encrypt_totp_secret(&user_id, value))
+                .transpose()?;
             tx.execute(
                 "INSERT INTO local_credentials (user_id, email, password_hash, totp_secret, totp_enabled, last_totp_step, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?6)",
-                params![
-                    user_id,
-                    email,
-                    password_hash,
-                    stored_totp_secret,
-                    matched_step,
-                    now
-                ],
-            )
-            .map_err(|e| AuthError::Internal(e.to_string()))?;
-
-            for code in &recovery_codes {
-                let code_hash = sha256_hex(&totp::normalize_recovery_code(code));
-                tx.execute(
-                    "INSERT INTO totp_recovery_codes (user_id, code_hash, created_at)
-                     VALUES (?1, ?2, ?3)",
-                    params![user_id, code_hash, now],
-                )
-                .map_err(|e| AuthError::Internal(e.to_string()))?;
-            }
-
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                params![user_id, email, password_hash, stored, secret.is_some(), matched_step, now],
+            ).map_err(|e| AuthError::Internal(e.to_string()))?;
+            let codes = if secret.is_some() {
+                Self::replace_recovery_codes(&tx, &user_id, now)?
+            } else {
+                Vec::new()
+            };
             record_audit_tx(&tx, Some(&user_id), "local_admin_setup", "{}")?;
+            let session =
+                Self::issue_session_at(&tx, &user_id, LOCAL_PROVIDER, now, now + SESSION_TTL_SECS)?;
             tx.commit()
                 .map_err(|e| AuthError::Internal(e.to_string()))?;
-        }
-
+            (session, codes)
+        };
         if let Ok(mut pending) = self.pending_setups.lock() {
             pending.clear();
         }
-        let _ = fs::remove_file(&token_path);
-        if let Ok(mut pending) = self.pending_setups.lock() {
-            pending.clear();
-        }
-        let session = self.issue_session(&user_id, "local")?;
-        Ok((session, totp_secret, otpauth_uri, recovery_codes))
+        Ok(result)
     }
 
     pub fn setup_local_admin(
         &self,
-        setup_token: &str,
         email: &str,
         display_name: &str,
         password: &str,
         issuer_label: &str,
     ) -> Result<(CreatedSession, String, String, Vec<String>), AuthError> {
+        self.require_setup_available()?;
         let normalized_email = normalize_email(email)?;
         validate_password(password)?;
         let clean_name = normalize_display_name(display_name, &normalized_email);
 
-        let token_path = self.setup_token_path();
-        let expected_raw =
-            fs::read_to_string(&token_path).map_err(|_| AuthError::SetupUnavailable)?;
-        let expected_trimmed = expected_raw.trim();
-        if expected_trimmed.is_empty() {
-            return Err(AuthError::SetupUnavailable);
-        }
-        if !bool::from(
-            sha256_hex(expected_trimmed)
-                .as_bytes()
-                .ct_eq(sha256_hex(setup_token.trim()).as_bytes()),
-        ) {
-            return Err(AuthError::InvalidSetupToken);
-        }
-
         let password_hash = hash_password_argon2id(password)?;
         let totp_secret = totp::generate_totp_secret_base32().map_err(AuthError::Internal)?;
         let otpauth_uri = totp::build_otpauth_uri(issuer_label, &normalized_email, &totp_secret);
-        let recovery_codes = totp::generate_recovery_codes().map_err(AuthError::Internal)?;
-
-        let user_id = Uuid::new_v4().hyphenated().to_string();
-        let now = Utc::now().timestamp();
-
-        {
-            let mut conn = self.lock_conn()?;
-            let tx = conn
-                .transaction()
-                .map_err(|e| AuthError::Internal(e.to_string()))?;
-
-            let existing_count: i64 = tx
-                .query_row("SELECT COUNT(1) FROM local_credentials", [], |r| r.get(0))
-                .map_err(|e| AuthError::Internal(e.to_string()))?;
-            if existing_count > 0 {
-                let _ = fs::remove_file(&token_path);
-                return Err(AuthError::SetupUnavailable);
-            }
-
-            tx.execute(
-                "INSERT INTO users (id, email, display_name, role, status, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, 'admin', 'active', ?4, ?4)",
-                params![user_id, normalized_email, clean_name, now],
-            )
-            .map_err(|e| AuthError::Internal(e.to_string()))?;
-
-            tx.execute(
-                "INSERT INTO auth_identities (provider, subject, user_id, email, created_at, updated_at)
-                 VALUES ('local', ?1, ?2, ?1, ?3, ?3)",
-                params![normalized_email, user_id, now],
-            )
-            .map_err(|e| AuthError::Internal(e.to_string()))?;
-
-            let stored_totp_secret = self.encrypt_totp_secret(&user_id, &totp_secret)?;
-            tx.execute(
-                "INSERT INTO local_credentials (user_id, email, password_hash, totp_secret, totp_enabled, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, 1, ?5, ?5)",
-                params![user_id, normalized_email, password_hash, stored_totp_secret, now],
-            )
-            .map_err(|e| AuthError::Internal(e.to_string()))?;
-
-            for code in &recovery_codes {
-                let code_hash = sha256_hex(&totp::normalize_recovery_code(code));
-                tx.execute(
-                    "INSERT INTO totp_recovery_codes (user_id, code_hash, created_at)
-                     VALUES (?1, ?2, ?3)",
-                    params![user_id, code_hash, now],
-                )
-                .map_err(|e| AuthError::Internal(e.to_string()))?;
-            }
-
-            record_audit_tx(&tx, Some(&user_id), "local_admin_setup", "{}")?;
-            tx.commit()
-                .map_err(|e| AuthError::Internal(e.to_string()))?;
-        }
-
-        let _ = fs::remove_file(&token_path);
-        if let Ok(mut pending) = self.pending_setups.lock() {
-            pending.clear();
-        }
-        let session = self.issue_session(&user_id, "local")?;
+        let (session, recovery_codes) = self.create_local_admin(
+            &normalized_email,
+            &clean_name,
+            &password_hash,
+            Some(&totp_secret),
+            None,
+        )?;
         Ok((session, totp_secret, otpauth_uri, recovery_codes))
-    }
-
-    pub fn login_local(
-        &self,
-        email: &str,
-        password: &str,
-        totp_or_recovery: Option<&str>,
-        client_ip: &str,
-        previous_cookie: Option<&str>,
-    ) -> Result<CreatedSession, AuthError> {
-        let normalized_email = normalize_email(email)?;
-        let pair_key = format!("pair:{normalized_email}|{}", client_ip.trim());
-        let acct_key = format!("acct:{normalized_email}");
-        let now = Utc::now().timestamp();
-
-        self.check_rate_limit(&pair_key, now)?;
-        self.check_rate_limit(&acct_key, now)?;
-
-        struct LocalLoginRow {
-            user_id: String,
-            password_hash: String,
-            stored_totp_secret: Option<String>,
-            totp_enabled: i64,
-            last_totp_step: Option<i64>,
-            status: String,
-        }
-        let row: Option<LocalLoginRow> = {
-            let conn = self.lock_conn()?;
-            conn.query_row(
-                "SELECT lc.user_id, lc.password_hash, lc.totp_secret, lc.totp_enabled, lc.last_totp_step, u.status
-                 FROM local_credentials lc
-                 JOIN users u ON u.id = lc.user_id
-                 WHERE lc.email = ?1",
-                params![normalized_email],
-                |r| {
-                    Ok(LocalLoginRow {
-                        user_id: r.get(0)?,
-                        password_hash: r.get(1)?,
-                        stored_totp_secret: r.get(2)?,
-                        totp_enabled: r.get(3)?,
-                        last_totp_step: r.get(4)?,
-                        status: r.get(5)?,
-                    })
-                },
-            )
-            .optional()
-            .map_err(|e| AuthError::Internal(e.to_string()))?
-        };
-
-        let Some(LocalLoginRow {
-            user_id,
-            password_hash,
-            stored_totp_secret,
-            totp_enabled,
-            last_totp_step,
-            status,
-        }) = row
-        else {
-            self.record_login_failure(&pair_key, RATE_LIMIT_PAIR_THRESHOLD, now)?;
-            self.record_login_failure(&acct_key, RATE_LIMIT_ACCOUNT_THRESHOLD, now)?;
-            return Err(AuthError::InvalidCredentials);
-        };
-
-        if !verify_password_argon2id(password, &password_hash) {
-            self.record_login_failure(&pair_key, RATE_LIMIT_PAIR_THRESHOLD, now)?;
-            self.record_login_failure(&acct_key, RATE_LIMIT_ACCOUNT_THRESHOLD, now)?;
-            return Err(AuthError::InvalidCredentials);
-        }
-
-        if status != "active" {
-            return Err(AuthError::AccountDisabled);
-        }
-
-        if totp_enabled != 0 {
-            let code_raw = totp_or_recovery
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or(AuthError::TotpRequired)?;
-            let decrypted_secret = match stored_totp_secret.as_deref() {
-                Some(raw) => Some(self.decrypt_totp_secret(&user_id, raw)?),
-                None => None,
-            };
-            let matched_step = decrypted_secret.as_deref().and_then(|secret| {
-                totp::verify_totp_step(secret, code_raw, now.max(0) as u64, last_totp_step)
-            });
-            let valid_totp = if let Some(step_val) = matched_step {
-                self.claim_totp_step(&user_id, step_val, now)?
-            } else {
-                false
-            };
-            if !valid_totp && !self.consume_recovery_code(&user_id, code_raw, now)? {
-                self.record_login_failure(&pair_key, RATE_LIMIT_PAIR_THRESHOLD, now)?;
-                self.record_login_failure(&acct_key, RATE_LIMIT_ACCOUNT_THRESHOLD, now)?;
-                return Err(AuthError::InvalidTotp);
-            }
-        }
-
-        self.clear_rate_limit(&pair_key)?;
-        self.clear_rate_limit(&acct_key)?;
-        if let Some(prev) = previous_cookie {
-            let _ = self.revoke_session_cookie(prev);
-        }
-        self.issue_session(&user_id, "local")
     }
 
     pub fn login_or_provision_oidc(
@@ -741,7 +567,7 @@ impl AuthStore {
             self.resolve_or_provision_oidc_user(subject, email, display_name, role, true)?;
 
         if let Some(prev) = previous_cookie {
-            let _ = self.revoke_session_cookie(prev);
+            self.revoke_session_cookie(prev)?;
         }
         self.issue_session(&user_id, "oidc")
     }
@@ -890,18 +716,28 @@ impl AuthStore {
         user_id: &str,
         provider: &str,
     ) -> Result<CreatedSession, AuthError> {
+        let conn = self.lock_conn()?;
+        let now = Utc::now().timestamp();
+        Self::issue_session_at(&conn, user_id, provider, now, now + SESSION_TTL_SECS)
+    }
+
+    fn issue_session_at(
+        conn: &Connection,
+        user_id: &str,
+        provider: &str,
+        now: i64,
+        expires_at: i64,
+    ) -> Result<CreatedSession, AuthError> {
         let cookie_value = random_url_token(32).map_err(AuthError::Internal)?;
         let csrf_token = random_url_token(32).map_err(AuthError::Internal)?;
         let session_hash = sha256_hex(&cookie_value);
-        let now = Utc::now().timestamp();
-        let expires_at = now + SESSION_TTL_SECS;
-
-        let conn = self.lock_conn()?;
-        let _ = conn.execute(
+        conn.execute(
             "DELETE FROM sessions WHERE expires_at <= ?1",
             params![now - 3600],
-        );
-        let _ = conn.execute("DELETE FROM sessions WHERE revoked_at IS NOT NULL", []);
+        )
+        .map_err(|e| AuthError::Internal(e.to_string()))?;
+        conn.execute("DELETE FROM sessions WHERE revoked_at IS NOT NULL", [])
+            .map_err(|e| AuthError::Internal(e.to_string()))?;
         conn.execute(
             "INSERT INTO sessions (session_hash, user_id, provider, csrf_token, expires_at, created_at, last_seen_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
@@ -909,7 +745,7 @@ impl AuthStore {
         )
         .map_err(|e| AuthError::Internal(e.to_string()))?;
 
-        let user = load_user_by_id(&conn, user_id, provider)?;
+        let user = load_user_by_id(conn, user_id, provider)?;
         Ok(CreatedSession {
             cookie_value,
             csrf_token,
@@ -922,12 +758,19 @@ impl AuthStore {
         &self,
         raw_cookie: &str,
     ) -> Result<Option<ValidatedSession>, AuthError> {
+        self.validate_session_at(raw_cookie, Utc::now().timestamp())
+    }
+
+    fn validate_session_at(
+        &self,
+        raw_cookie: &str,
+        now: i64,
+    ) -> Result<Option<ValidatedSession>, AuthError> {
         let trimmed = raw_cookie.trim();
         if trimmed.is_empty() {
             return Ok(None);
         }
         let session_hash = sha256_hex(trimmed);
-        let now = Utc::now().timestamp();
         let conn = self.lock_conn()?;
 
         let row: Option<(String, String, String, i64, String, Option<i64>)> = conn
@@ -964,8 +807,41 @@ impl AuthStore {
             );
         }
         let user = load_user_by_id(&conn, &user_id, &provider)?;
-        let _ = expires_at;
-        Ok(Some(ValidatedSession { csrf_token, user }))
+        Ok(Some(ValidatedSession {
+            session_hash,
+            csrf_token,
+            user,
+            expires_at,
+        }))
+    }
+
+    pub(crate) fn subscribe_session_changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.session_changes.subscribe()
+    }
+
+    pub(crate) fn session_is_active(&self, hash: &str) -> Result<bool, AuthError> {
+        Ok(self.with_active_session(hash, |_| ())?.is_some())
+    }
+
+    /// Keep the auth lock until a short, synchronous grant has been registered.
+    /// A concurrent sign-out either observes the grant or prevents its creation.
+    pub(crate) fn with_active_session<T>(
+        &self,
+        hash: &str,
+        grant: impl FnOnce(i64) -> T,
+    ) -> Result<Option<T>, AuthError> {
+        let conn = self.lock_conn()?;
+        let expires_at = conn
+            .query_row(
+                "SELECT s.expires_at FROM sessions s JOIN users u ON s.user_id = u.id
+                 WHERE s.session_hash = ?1 AND s.revoked_at IS NULL
+                   AND s.expires_at > ?2 AND u.status = 'active'",
+                params![hash, Utc::now().timestamp()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| AuthError::Internal(e.to_string()))?;
+        Ok(expires_at.map(grant))
     }
 
     pub fn revoke_session_cookie(&self, raw_cookie: &str) -> Result<(), AuthError> {
@@ -981,6 +857,7 @@ impl AuthStore {
             params![now, session_hash],
         )
         .map_err(|e| AuthError::Internal(e.to_string()))?;
+        self.session_changes.send_replace(());
         Ok(())
     }
 
@@ -1077,13 +954,12 @@ impl AuthStore {
         }))
     }
 
-    pub fn regenerate_totp_recovery_codes(&self, user_id: &str) -> Result<Vec<String>, AuthError> {
+    fn replace_recovery_codes(
+        tx: &rusqlite::Transaction<'_>,
+        user_id: &str,
+        now: i64,
+    ) -> Result<Vec<String>, AuthError> {
         let codes = totp::generate_recovery_codes().map_err(AuthError::Internal)?;
-        let now = Utc::now().timestamp();
-        let mut conn = self.lock_conn()?;
-        let tx = conn
-            .transaction()
-            .map_err(|e| AuthError::Internal(e.to_string()))?;
         tx.execute(
             "DELETE FROM totp_recovery_codes WHERE user_id = ?1",
             params![user_id],
@@ -1098,21 +974,39 @@ impl AuthStore {
             )
             .map_err(|e| AuthError::Internal(e.to_string()))?;
         }
-        tx.commit()
-            .map_err(|e| AuthError::Internal(e.to_string()))?;
         Ok(codes)
     }
 
     pub fn remaining_recovery_code_count(&self, user_id: &str) -> Result<u32, AuthError> {
-        let conn = self.lock_conn()?;
-        let count: i64 = conn
+        self.lock_conn()?
             .query_row(
-                "SELECT COUNT(1) FROM totp_recovery_codes WHERE user_id = ?1 AND used_at IS NULL",
-                params![user_id],
-                |r| r.get(0),
+                "SELECT COUNT(*) FROM totp_recovery_codes WHERE user_id = ?1 AND used_at IS NULL",
+                [user_id],
+                |row| row.get(0),
             )
-            .map_err(|e| AuthError::Internal(e.to_string()))?;
-        Ok(u32::try_from(count.max(0)).unwrap_or(0))
+            .map_err(|err| AuthError::Internal(err.to_string()))
+    }
+
+    pub(crate) fn totp_status(
+        &self,
+        session: &ValidatedSession,
+    ) -> Result<(bool, u32, Option<String>), AuthError> {
+        // One snapshot for the session, factor and batch, including a batch
+        // whose last code has already been consumed.
+        let conn = self.lock_conn()?;
+        let (enabled, remaining, batch): (bool, u32, Option<String>) = conn.query_row(
+            "SELECT COALESCE(c.totp_enabled, 0), COUNT(r.code_hash) FILTER (WHERE r.used_at IS NULL),
+                    group_concat(r.code_hash, '' ORDER BY r.code_hash)
+             FROM sessions s JOIN users u ON u.id = s.user_id
+             LEFT JOIN local_credentials c ON c.user_id = s.user_id
+             LEFT JOIN totp_recovery_codes r ON r.user_id = s.user_id
+             WHERE s.session_hash = ?1 AND s.revoked_at IS NULL AND s.expires_at > ?2 AND u.status = 'active'
+             GROUP BY s.session_hash, c.totp_enabled",
+            params![session.session_hash, Utc::now().timestamp()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).optional().map_err(|e| AuthError::Internal(e.to_string()))?
+            .ok_or(AuthError::Unauthenticated)?;
+        Ok((enabled, remaining, batch.map(|hashes| sha256_hex(&hashes))))
     }
 
     pub fn create_mcp_token(
@@ -1242,8 +1136,7 @@ impl AuthStore {
     }
 
     /// CLI maintenance subcommand: `mailx-server reset-local-admin --data-dir /data --email ...`
-    /// Resets the local administrator password + TOTP + recovery codes, revokes all active sessions,
-    /// and prints the new temporary credentials to stdout.
+    /// Creates or resets the sole local administrator and revokes that user's Web sessions.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn reset_local_admin_cli(
         data_dir: &Path,
@@ -1259,47 +1152,55 @@ impl AuthStore {
         issuer_label: &str,
         master_key: Option<&[u8; 32]>,
     ) -> Result<(String, String, String, Vec<String>), String> {
-        let store = Self::open_with_key(data_dir, AuthMode::Local, false, master_key)?;
+        let store = Self::open_with_key(data_dir, master_key)?;
         let normalized_email = normalize_email(email).map_err(|e| e.message())?;
         let temp_password = random_url_token(18)?;
         let password_hash = hash_password_argon2id(&temp_password).map_err(|e| e.message())?;
         let totp_secret = totp::generate_totp_secret_base32()?;
         let otpauth_uri = totp::build_otpauth_uri(issuer_label, &normalized_email, &totp_secret);
-        let recovery_codes = totp::generate_recovery_codes()?;
         let now = Utc::now().timestamp();
 
         let mut conn = store.lock_conn().map_err(|e| e.message())?;
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
-
-        let existing_uid: Option<String> = tx
-            .query_row(
-                "SELECT user_id FROM local_credentials WHERE email = ?1",
-                params![normalized_email],
-                |r| r.get(0),
-            )
-            .optional()
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
 
-        let user_id = match existing_uid {
-            Some(uid) => {
+        // The supplied email is the new login. The original ID owns the mailbox data.
+        let local_ids = tx
+            .prepare("SELECT user_id FROM local_credentials LIMIT 2")
+            .map_err(|e| e.to_string())?
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| e.to_string())?;
+        let user_id = match local_ids.as_slice() {
+            [uid] => {
                 let stored_totp = store
-                    .encrypt_totp_secret(&uid, &totp_secret)
+                    .encrypt_totp_secret(uid, &totp_secret)
                     .map_err(|e| e.message())?;
                 tx.execute(
                     "UPDATE local_credentials
-                     SET password_hash = ?1, totp_secret = ?2, totp_enabled = 1, last_totp_step = NULL, updated_at = ?3
-                     WHERE user_id = ?4",
-                    params![password_hash, stored_totp, now, uid],
+                     SET email = ?1, password_hash = ?2, totp_secret = ?3, totp_enabled = 1,
+                         last_totp_step = NULL, updated_at = ?4 WHERE user_id = ?5",
+                    params![normalized_email, password_hash, stored_totp, now, uid],
                 )
                 .map_err(|e| e.to_string())?;
                 tx.execute(
-                    "UPDATE users SET status = 'active', updated_at = ?1 WHERE id = ?2",
-                    params![now, uid],
+                    "UPDATE users SET email = ?1, role = 'admin', status = 'active', updated_at = ?2 WHERE id = ?3",
+                    params![normalized_email, now, uid],
                 )
                 .map_err(|e| e.to_string())?;
-                uid
+                let updated = tx.execute(
+                    "UPDATE auth_identities SET subject = ?1, email = ?1, updated_at = ?2
+                     WHERE provider = 'local' AND user_id = ?3",
+                    params![normalized_email, now, uid],
+                ).map_err(|e| e.to_string())?;
+                if updated != 1 {
+                    return Err("Check the administrator's local identity before resetting it.".into());
+                }
+                uid.clone()
             }
-            None => {
+            [] => {
                 let uid = Uuid::new_v4().hyphenated().to_string();
                 let stored_totp = store
                     .encrypt_totp_secret(&uid, &totp_secret)
@@ -1325,22 +1226,11 @@ impl AuthStore {
                 .map_err(|e| e.to_string())?;
                 uid
             }
+            _ => return Err("Multiple local administrators found. Check account and data ownership before resetting credentials.".into()),
         };
 
-        tx.execute(
-            "DELETE FROM totp_recovery_codes WHERE user_id = ?1",
-            params![user_id],
-        )
-        .map_err(|e| e.to_string())?;
-        for code in &recovery_codes {
-            let code_hash = sha256_hex(&totp::normalize_recovery_code(code));
-            tx.execute(
-                "INSERT INTO totp_recovery_codes (user_id, code_hash, created_at)
-                 VALUES (?1, ?2, ?3)",
-                params![user_id, code_hash, now],
-            )
-            .map_err(|e| e.to_string())?;
-        }
+        let recovery_codes =
+            Self::replace_recovery_codes(&tx, &user_id, now).map_err(|e| e.message())?;
 
         // Immediately revoke all existing sessions for this user and clear rate limits.
         tx.execute(
@@ -1354,45 +1244,7 @@ impl AuthStore {
             .map_err(|e| e.message())?;
         tx.commit().map_err(|e| e.to_string())?;
 
-        let _ = fs::remove_file(store.setup_token_path());
-        let _ = &store.db_path;
         Ok((temp_password, totp_secret, otpauth_uri, recovery_codes))
-    }
-
-    fn consume_recovery_code(
-        &self,
-        user_id: &str,
-        candidate: &str,
-        now: i64,
-    ) -> Result<bool, AuthError> {
-        let normalized = totp::normalize_recovery_code(candidate);
-        if normalized.len() < 6 {
-            return Ok(false);
-        }
-        let code_hash = sha256_hex(&normalized);
-        let conn = self.lock_conn()?;
-        let changed = conn
-            .execute(
-                "UPDATE totp_recovery_codes
-                 SET used_at = ?1
-                 WHERE user_id = ?2 AND code_hash = ?3 AND used_at IS NULL",
-                params![now, user_id, code_hash],
-            )
-            .map_err(|e| AuthError::Internal(e.to_string()))?;
-        Ok(changed == 1)
-    }
-
-    fn claim_totp_step(&self, user_id: &str, step_val: i64, now: i64) -> Result<bool, AuthError> {
-        let conn = self.lock_conn()?;
-        let changed = conn
-            .execute(
-                "UPDATE local_credentials
-                 SET last_totp_step = ?1, updated_at = ?2
-                 WHERE user_id = ?3 AND (last_totp_step IS NULL OR last_totp_step < ?1)",
-                params![step_val, now, user_id],
-            )
-            .map_err(|e| AuthError::Internal(e.to_string()))?;
-        Ok(changed == 1)
     }
 
     fn derive_totp_cipher(&self, user_id: &str) -> Result<Option<XChaCha20Poly1305>, AuthError> {
@@ -1459,8 +1311,7 @@ impl AuthStore {
             .map_err(|_| AuthError::Internal("invalid UTF-8 in TOTP secret".to_owned()))
     }
 
-    fn check_rate_limit(&self, rate_key: &str, now: i64) -> Result<(), AuthError> {
-        let conn = self.lock_conn()?;
+    fn check_rate_limit(conn: &Connection, rate_key: &str, now: i64) -> Result<(), AuthError> {
         let blocked_until: Option<i64> = conn
             .query_row(
                 "SELECT blocked_until FROM login_rate_limits WHERE rate_key = ?1",
@@ -1480,16 +1331,16 @@ impl AuthStore {
     }
 
     fn record_login_failure(
-        &self,
+        conn: &Connection,
         rate_key: &str,
         threshold: i64,
         now: i64,
     ) -> Result<(), AuthError> {
-        let conn = self.lock_conn()?;
-        let _ = conn.execute(
+        conn.execute(
             "DELETE FROM login_rate_limits WHERE updated_at <= ?1 AND blocked_until <= ?2",
             params![now - 86_400, now],
-        );
+        )
+        .map_err(|e| AuthError::Internal(e.to_string()))?;
         let current: Option<i64> = conn
             .query_row(
                 "SELECT failures FROM login_rate_limits WHERE rate_key = ?1",
@@ -1515,16 +1366,6 @@ impl AuthStore {
                blocked_until = excluded.blocked_until,
                updated_at = excluded.updated_at",
             params![rate_key, next_failures, blocked_until, now],
-        )
-        .map_err(|e| AuthError::Internal(e.to_string()))?;
-        Ok(())
-    }
-
-    fn clear_rate_limit(&self, rate_key: &str) -> Result<(), AuthError> {
-        let conn = self.lock_conn()?;
-        conn.execute(
-            "DELETE FROM login_rate_limits WHERE rate_key = ?1",
-            params![rate_key],
         )
         .map_err(|e| AuthError::Internal(e.to_string()))?;
         Ok(())
@@ -1768,6 +1609,9 @@ pub(super) fn record_audit_tx(
         "DELETE FROM audit_log WHERE created_at < ?1",
         [now - AUDIT_LOG_RETENTION_SECS],
     ) {
+        if tx.is_autocommit() {
+            return Err(AuthError::Internal(error.to_string()));
+        }
         eprintln!("[mailx-server:auth] audit log retention cleanup failed: {error}");
     }
     Ok(())
@@ -1848,33 +1692,6 @@ fn verify_password_argon2id(password: &str, encoded_hash: &str) -> bool {
         .is_ok()
 }
 
-fn write_private_file_atomic(path: &Path, content: &[u8]) -> Result<(), String> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| "missing parent directory".to_owned())?;
-    let tmp = parent.join(format!(".tmp.{}", Uuid::new_v4()));
-    let res = (|| -> std::io::Result<()> {
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut f = opts.open(&tmp)?;
-        f.write_all(content)?;
-        f.sync_all()?;
-        drop(f);
-        fs::rename(&tmp, path)?;
-        Ok(())
-    })();
-    if let Err(err) = res {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("write '{}': {err}", path.display()));
-    }
-    Ok(())
-}
-
 pub fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     for val in headers.get_all(header::COOKIE) {
         let Ok(raw) = val.to_str() else {
@@ -1893,17 +1710,6 @@ pub fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
         }
     }
     None
-}
-
-fn print_setup_token_banner(token: &str, token_path: &Path) {
-    eprintln!("[mailx-server] ================================================================");
-    eprintln!("[mailx-server] First-time administrator setup required.");
-    eprintln!("[mailx-server] One-time setup token: {token}");
-    eprintln!(
-        "[mailx-server] (Also saved at {}; deleted automatically after setup.)",
-        token_path.display()
-    );
-    eprintln!("[mailx-server] ================================================================");
 }
 
 pub fn build_session_set_cookie(cookie_value: &str, secure: bool, max_age_secs: i64) -> String {
@@ -2164,11 +1970,16 @@ pub fn verify_csrf_and_origin(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LocalSetupRequest {
-    pub setup_token: String,
+    #[serde(default = "enable_totp_by_default")]
+    pub enable_totp: bool,
     pub email: String,
     #[serde(default)]
     pub display_name: String,
     pub password: String,
+}
+
+fn enable_totp_by_default() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -2181,6 +1992,8 @@ pub struct LocalSetupCompleteRequest {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LocalLoginRequest {
+    #[serde(default)]
+    pub remember_me: bool,
     pub email: String,
     pub password: String,
     #[serde(default)]
@@ -2202,7 +2015,7 @@ mod tests {
     #[test]
     fn session_and_mcp_token_activity_writes_are_throttled() {
         let dir = tempfile::tempdir().unwrap();
-        let store = AuthStore::open(dir.path(), AuthMode::Oidc, true).unwrap();
+        let store = AuthStore::open(dir.path()).unwrap();
         let user_id = store
             .resolve_or_provision_oidc_user("subject", "user@example.test", "User", "user", false)
             .unwrap();
@@ -2249,7 +2062,7 @@ mod tests {
     #[test]
     fn auth_store_adds_expiry_indexes_and_prunes_the_audit_log_on_write() {
         let dir = tempfile::tempdir().unwrap();
-        let store = AuthStore::open(dir.path(), AuthMode::Oidc, true).unwrap();
+        let store = AuthStore::open(dir.path()).unwrap();
         let mut conn = store.lock_conn().unwrap();
         assert_eq!(
             conn.pragma_query_value(None, "synchronous", |row| row.get::<_, i64>(0))
@@ -2309,7 +2122,7 @@ mod tests {
     #[test]
     fn oidc_resolution_updates_only_changed_fields_and_audits_provision() {
         let dir = tempfile::tempdir().unwrap();
-        let store = AuthStore::open(dir.path(), AuthMode::Oidc, true).unwrap();
+        let store = AuthStore::open(dir.path()).unwrap();
         let user_id = store
             .resolve_or_provision_oidc_user(
                 "subject-one",
@@ -2424,22 +2237,142 @@ mod tests {
     }
 
     #[test]
+    fn administrator_setup_can_retry_the_same_enrollment_after_a_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AuthStore::open(dir.path()).unwrap();
+        let prepared = store
+            .prepare_local_admin_setup("admin@example.test", "Admin", "example passphrase", "MailX")
+            .unwrap();
+        let complete = || {
+            let code = totp::compute_totp_at(&prepared.totp_secret, Utc::now().timestamp() as u64)
+                .unwrap();
+            store.complete_local_admin_setup(&prepared.prepare_token, &code)
+        };
+        store
+            .lock_conn()
+            .unwrap()
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_first_session BEFORE INSERT ON sessions
+             BEGIN SELECT RAISE(ABORT, 'session write failed'); END;",
+            )
+            .unwrap();
+        assert!(matches!(complete(), Err(AuthError::Internal(_))));
+        assert!(!store.has_local_admin().unwrap());
+        store
+            .lock_conn()
+            .unwrap()
+            .execute_batch("DROP TRIGGER fail_first_session")
+            .unwrap();
+        let (session, _, _, codes) = complete().unwrap();
+        assert_eq!(session.user.role, "admin");
+        assert_eq!(codes.len(), 8);
+        assert!(store.pending_setups.lock().unwrap().is_empty());
+        assert_eq!(complete().unwrap_err(), AuthError::SetupUnavailable);
+    }
+
+    #[test]
+    fn reset_renames_the_original_administrator_and_keeps_oidc_separate() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = [8; 32];
+        let store = AuthStore::open_with_key(dir.path(), Some(&key)).unwrap();
+        let email = "admin@example.test";
+        let next = "updated@example.test";
+        let oidc = store
+            .login_or_provision_oidc("subject", next, "Other", "user", None)
+            .unwrap();
+        let reset = |addr| {
+            AuthStore::reset_local_admin_cli_with_key(dir.path(), addr, "MailX", Some(&key))
+                .unwrap()
+        };
+        let (old_password, _, _, old_codes) = reset(email);
+        let old = store
+            .login_local_with_lifetime(
+                email,
+                &old_password,
+                Some(&old_codes[0]),
+                "test",
+                None,
+                true,
+            )
+            .unwrap();
+        let (new_password, _, _, codes) = reset(next);
+        assert!(store.validate_session(&old.cookie_value).unwrap().is_none());
+        assert!(
+            store
+                .validate_session(&oidc.cookie_value)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            store
+                .login_local(email, &old_password, Some(&old_codes[1]), "test", None)
+                .unwrap_err(),
+            AuthError::InvalidCredentials
+        );
+        assert_eq!(
+            store
+                .login_local(next, &new_password, Some(&old_codes[1]), "test", None)
+                .unwrap_err(),
+            AuthError::InvalidTotp
+        );
+        let current = store
+            .login_local(next, &new_password, Some(&codes[0]), "test", None)
+            .unwrap();
+        assert_eq!(current.user.id, old.user.id);
+        assert_eq!(current.user.email, next);
+        let conn = store.lock_conn().unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM local_credentials", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+        let identity: (String, String) = conn.query_row(
+            "SELECT subject, email FROM auth_identities WHERE provider = 'local' AND user_id = ?1",
+            [old.user.id], |r| Ok((r.get(0)?, r.get(1)?)),
+        ).unwrap();
+        assert_eq!(identity, (next.into(), next.into()));
+    }
+
+    #[test]
+    fn reset_rejects_ambiguous_legacy_administrators_before_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AuthStore::open(dir.path()).unwrap();
+        let email = "admin@example.test";
+        let (session, _, _, codes) = store
+            .setup_local_admin(email, "Admin", "example passphrase", "MailX")
+            .unwrap();
+        store.lock_conn().unwrap().execute_batch(
+            "INSERT INTO users VALUES ('legacy', 'legacy@example.test', 'Legacy', 'admin', 'active', 0, 0);
+             INSERT INTO local_credentials (user_id, email, password_hash, created_at, updated_at)
+             VALUES ('legacy', 'legacy@example.test', 'legacy', 0, 0);",
+        ).unwrap();
+        let error = AuthStore::reset_local_admin_cli(dir.path(), email, "MailX").unwrap_err();
+        assert!(error.contains("Multiple local administrators"));
+        assert!(
+            store
+                .validate_session(&session.cookie_value)
+                .unwrap()
+                .is_some()
+        );
+        store
+            .login_local(email, "example passphrase", Some(&codes[0]), "test", None)
+            .unwrap();
+    }
+
+    #[test]
     fn local_setup_login_totp_recovery_and_cli_reset_round_trip() {
         let dir = tempfile::tempdir().unwrap();
-        let store = AuthStore::open(dir.path(), AuthMode::Local, false).unwrap();
-        assert!(store.setup_token_path().is_file());
-        let setup_token = fs::read_to_string(store.setup_token_path()).unwrap();
+        let store = AuthStore::open(dir.path()).unwrap();
+        assert!(!store.has_local_admin().unwrap());
 
         let (created, secret, _uri, recovery) = store
             .setup_local_admin(
-                setup_token.trim(),
                 "admin@example.test",
                 "Admin",
                 "CorrectHorseBattery1!",
                 "MailX",
             )
             .unwrap();
-        assert!(!store.setup_token_path().exists());
+        assert!(store.has_local_admin().unwrap());
         assert_eq!(recovery.len(), 8);
 
         let validated = store
@@ -2452,7 +2385,6 @@ mod tests {
         assert_eq!(
             store
                 .setup_local_admin(
-                    setup_token.trim(),
                     "other@example.test",
                     "Other",
                     "CorrectHorseBattery1!",
@@ -2544,12 +2476,9 @@ mod tests {
     fn encrypted_totp_replay_guard_oidc_cookie_binding_and_strict_csrf() {
         let dir = tempfile::tempdir().unwrap();
         let master_key = [0x42_u8; 32];
-        let store = AuthStore::open_with_key(dir.path(), AuthMode::Local, false, Some(&master_key))
-            .unwrap();
-        let setup_token = fs::read_to_string(store.setup_token_path()).unwrap();
+        let store = AuthStore::open_with_key(dir.path(), Some(&master_key)).unwrap();
         let (_session, secret, _uri, _recovery) = store
             .setup_local_admin(
-                setup_token.trim(),
                 "sec@example.test",
                 "SecAdmin",
                 "CorrectHorseBattery1!",
@@ -2678,7 +2607,7 @@ mod tests {
     #[test]
     fn cleanup_queries_use_indexes_without_table_scans() {
         let dir = tempfile::tempdir().unwrap();
-        let store = AuthStore::open_with_key(dir.path(), AuthMode::Oidc, false, None).unwrap();
+        let store = AuthStore::open_with_key(dir.path(), None).unwrap();
         let uid = store
             .resolve_or_provision_oidc_user("sub-cleanup-idx", "c@example.test", "C", "user", false)
             .unwrap();
