@@ -616,7 +616,13 @@ export function ConversationView({
   const activeLocalOnly = activeSummary?.localOnly === true
   const activeArchivable = Boolean(activeSummary && !activeLocalOnly && onArchive && canArchive(activeSummary, folders))
   const activeSnoozable = Boolean(activeSummary && !activeLocalOnly && onSnooze && canArchive(activeSummary, folders))
-  const anchorMessage = messages.find((m) => m.id === entryId) ?? messages[messages.length - 1] ?? messages[0]
+  const latestSubjectMessage = [...messages].reverse().find((m) => threadSubject(m.subject) !== '')
+  const entryMessage = messages.find((m) => m.id === entryId)
+  const anchorMessage = (preferEntry ? entryMessage : latestSubjectMessage)
+    ?? latestSubjectMessage
+    ?? entryMessage
+    ?? messages[messages.length - 1]
+    ?? messages[0]
   const subjectText = threadSubject(anchorMessage?.subject ?? '') || t('mail:noSubject')
   const normalizedHeaderSubject = normalizeThreadSubject(anchorMessage?.subject ?? '')
   const lastExpandedMessageId = useMemo(() => {

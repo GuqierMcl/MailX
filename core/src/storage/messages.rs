@@ -2131,7 +2131,8 @@ impl Storage {
             "SELECT m.id, m.from_name, m.from_address, m.received_at, m.is_read, m.has_attachment,
                     m.is_replied, m.is_forwarded,
                     NULLIF(trim(COALESCE(m.message_id_header, ''), ' <>'), ''),
-                    CASE WHEN COALESCE(f.role, '') = 'sent' THEN 1 ELSE 0 END
+                    CASE WHEN COALESCE(f.role, '') = 'sent' THEN 1 ELSE 0 END,
+                    m.subject
              {VISIBLE_MESSAGES} AND m.account_id = ?1 AND m.conversation_id = ?2
                AND (COALESCE(f.role, '') NOT IN ('junk', 'trash') OR m.id = ?3)
                AND (NOT {} OR m.id = ?3 OR ?4 OR (?5 IS NOT NULL AND lower(m.from_address) = ?5))
@@ -2143,7 +2144,8 @@ impl Storage {
                     COALESCE(json_extract(o.envelope, '$.from'), ''),
                     o.accepted_at, 1, COALESCE(o.attachment_count, 0) > 0,
                     0, 0,
-                    NULLIF(trim(COALESCE(o.message_id, ''), ' <>'), ''), 2
+                    NULLIF(trim(COALESCE(o.message_id, ''), ' <>'), ''), 2,
+                    o.subject
              {LOCAL_COPIES} AND o.account_id = ?1 AND o.conversation_id = ?2
              ORDER BY o.accepted_at ASC, 'local-sent:' || o.id ASC"
         );
@@ -2188,6 +2190,7 @@ impl Storage {
             has_attachment: bool,
             is_replied: bool,
             is_forwarded: bool,
+            subject: String,
         }
 
         let mut thread_msg_stmt = self.db.prepare(&thread_msg_sql)?;
@@ -2244,6 +2247,7 @@ impl Storage {
                             has_attachment: row.get(5)?,
                             is_replied: row.get(6)?,
                             is_forwarded: row.get(7)?,
+                            subject: row.get(10)?,
                         },
                         row.get::<_, Option<String>>(8)?,
                         row.get::<_, u8>(9)?,
@@ -2265,6 +2269,7 @@ impl Storage {
                         has_attachment: row.get(5)?,
                         is_replied: row.get(6)?,
                         is_forwarded: row.get(7)?,
+                        subject: row.get(10)?,
                     },
                     row.get::<_, Option<String>>(8)?,
                     row.get::<_, u8>(9)?,
@@ -2280,6 +2285,19 @@ impl Storage {
             let collapsed = collapse_copy_items(raw_rows, &item.id, |row| row.id.as_str());
             if collapsed.len() <= 1 {
                 continue;
+            }
+            let item_base = super::conversations::normalize_subject(&item.subject);
+            if let Some((latest_subject, latest_base)) = collapsed
+                .iter()
+                .rev()
+                .map(|row| {
+                    let trimmed = row.subject.trim();
+                    (trimmed, super::conversations::normalize_subject(trimmed))
+                })
+                .find(|(_, base)| !base.is_empty())
+                && (item_base.is_empty() || latest_base != item_base)
+            {
+                item.subject = latest_subject.to_owned();
             }
             let total = u32::try_from(collapsed.len()).unwrap_or(u32::MAX);
 
