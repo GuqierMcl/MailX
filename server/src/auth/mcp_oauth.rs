@@ -1299,11 +1299,10 @@ fn issue_oauth_tokens_tx(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::AuthMode;
 
     fn test_store_with_user() -> (tempfile::TempDir, AuthStore, String) {
         let dir = tempfile::tempdir().unwrap();
-        let store = AuthStore::open(dir.path(), AuthMode::Local, false).unwrap();
+        let store = AuthStore::open(dir.path()).unwrap();
         let uid = store
             .resolve_or_provision_oidc_user("sub-1", "alice@example.test", "Alice", "user", false)
             .unwrap();
