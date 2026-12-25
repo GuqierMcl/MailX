@@ -1,6 +1,7 @@
 //! Synthetic, local-only profile for core and host tests.
 use std::{path::Path, sync::Arc};
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use tokio::runtime::Handle;
 
 use super::MailxCore;
@@ -81,6 +82,44 @@ impl MailxCore {
             Arc::new(|_: &crate::events::CoreEvent| {}),
             secrets,
         )
+    }
+
+    /// A PNG whose header claims `width` by `height` over a single byte of pixel
+    /// data: it passes every structure check and leaves nothing to decode.
+    pub fn body_test_png(width: u32, height: u32) -> Vec<u8> {
+        let mut header = width.to_be_bytes().to_vec();
+        header.extend(height.to_be_bytes());
+        header.extend([8, 2, 0, 0, 0]);
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        for (kind, data) in [
+            (b"IHDR", header.as_slice()),
+            (b"IDAT", b"x".as_slice()),
+            (b"IEND", b"".as_slice()),
+        ] {
+            png.extend((data.len() as u32).to_be_bytes());
+            png.extend(kind);
+            png.extend(data);
+            // Checksums are never read.
+            png.extend([0; 4]);
+        }
+        png
+    }
+
+    /// A message whose body shows `image` as `cid:picture@example.invalid`.
+    pub fn body_test_picture(image: &[u8]) -> Vec<u8> {
+        format!(
+            "Subject: Picture\r\nMIME-Version: 1.0\r\n\
+             Content-Type: multipart/related; boundary=rel\r\n\r\n\
+             --rel\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+             <p>Picture below</p>\
+             <img src=\"cid:picture@example.invalid\" width=\"600\" alt=\"\">\r\n\
+             --rel\r\nContent-Type: image/png\r\n\
+             Content-ID: <picture@example.invalid>\r\n\
+             Content-Disposition: inline; filename=\"photo.png\"\r\n\
+             Content-Transfer-Encoding: base64\r\n\r\n{}\r\n--rel--\r\n",
+            STANDARD.encode(image)
+        )
+        .into_bytes()
     }
 
     /// Caches a synthetic translation of a fixture message: every text piece

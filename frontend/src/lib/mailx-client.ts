@@ -710,7 +710,7 @@ export interface MailxClient {
   hydrateBodyImage?(request: { emailId: string; documentToken: string; source: Exclude<BodyImageSource, { kind: 'data' }> }): Promise<HydratedBodyImage>
   /** Main window. Copies a validated body image (decoded RGBA bitmap) to the OS clipboard. */
   copyBodyImage?(request: { emailId: string; documentToken: string; source: BodyImageSource }): Promise<void>
-  /** Main window. Always prompts with the native Save As dialog to save a validated body image. */
+  /** Main window. Always prompts with the native Save As dialog to save a validated body image, or the original of an embedded one too large to show. */
   saveBodyImage?(request: { emailId: string; documentToken: string; source: BodyImageSource }): Promise<AttachmentSaveOutcome>
   /** Main window. Copies the original http(s) URL of a remote image slot strictly from local cache. */
   copyBodyImageUrl?(request: { emailId: string; documentToken: string; index: number }): Promise<void>

@@ -206,6 +206,37 @@ pub fn validate(bytes: &[u8], _declared: &str) -> Result<InlineImage, RenderErro
     })
 }
 
+/// Why [`validate`] withholds an image that is not broken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OversizedReason {
+    /// More pixels, or a longer side, than the WebView may be asked to decode.
+    Resolution,
+    /// A file over [`MAX_INLINE_IMAGE_BYTES`].
+    FileSize,
+}
+
+/// Tells an image that is only too large to show from one that is broken or of
+/// an unsupported type, together with the MIME type its bytes really have. Reads
+/// headers and container structure but never pixels, so it is safe on exactly
+/// the images [`validate`] refuses. `None` also covers every image that can be
+/// shown, and SVG, whose limits are about expansion rather than resolution.
+pub(super) fn oversized(bytes: &[u8]) -> Option<(OversizedReason, &'static str)> {
+    let (mime, checked) = match sniff_upload_image_mime(bytes) {
+        Some(mime) => (mime, validate_native_slice(bytes, mime).map(|_| ())),
+        None => {
+            let format = fallback_raster_format(bytes)?;
+            // Farbfeld has no image type of its own to report.
+            let mime = Some(format.to_mime_type()).filter(|mime| mime.starts_with("image/"))?;
+            (mime, fallback_decoder(bytes, format).map(|_| ()))
+        }
+    };
+    match checked {
+        Err(RenderError::TooLarge) => Some((OversizedReason::Resolution, mime)),
+        Ok(()) if bytes.len() > MAX_INLINE_IMAGE_BYTES => Some((OversizedReason::FileSize, mime)),
+        _ => None,
+    }
+}
+
 /// Composition policy for outgoing inline images (drafts, signatures,
 /// templates). Accepts browser-native formats that email clients broadly render
 /// (`PNG`/APNG, `JPEG`, `GIF`, `WebP`, `AVIF`, `BMP`, `ICO`) whose declared
@@ -387,15 +418,12 @@ fn fallback_raster_format(bytes: &[u8]) -> Option<ImageFormat> {
     .then_some(format)
 }
 
-fn decode_fallback_raster(
+/// Opens a non-native raster under the fallback limits. Only its header has been
+/// read when this returns, no pixels.
+fn fallback_decoder(
     bytes: &[u8],
-    input_limit: usize,
-    output_limit: usize,
-) -> Result<InlineImage, RenderError> {
-    if bytes.len() > input_limit {
-        return Err(RenderError::TooLarge);
-    }
-    let format = fallback_raster_format(bytes).ok_or(RenderError::InvalidImage)?;
+    format: ImageFormat,
+) -> Result<impl ImageDecoder + '_, RenderError> {
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_IMAGE_DIMENSION);
     limits.max_image_height = Some(MAX_IMAGE_DIMENSION);
@@ -410,6 +438,19 @@ fn decode_fallback_raster(
     }
     limits.reserve(decoder.total_bytes()).map_err(image_error)?;
     decoder.set_limits(limits).map_err(image_error)?;
+    Ok(decoder)
+}
+
+fn decode_fallback_raster(
+    bytes: &[u8],
+    input_limit: usize,
+    output_limit: usize,
+) -> Result<InlineImage, RenderError> {
+    if bytes.len() > input_limit {
+        return Err(RenderError::TooLarge);
+    }
+    let format = fallback_raster_format(bytes).ok_or(RenderError::InvalidImage)?;
+    let decoder = fallback_decoder(bytes, format)?;
     let decoded = image::DynamicImage::from_decoder(decoder).map_err(image_error)?;
     let rgba = decoded.into_rgba8();
     let mut output = BoundedOutput::new(output_limit);
@@ -1899,6 +1940,104 @@ mod remote_tests {
         assert_eq!(
             decode_remote_image(&mp4).err(),
             Some(RemoteDecodeError::InvalidImage)
+        );
+    }
+
+    #[test]
+    fn only_images_withheld_for_their_size_count_as_oversized() {
+        use OversizedReason::{FileSize, Resolution};
+
+        let png = |width: u32, height: u32| {
+            let mut bytes = encoded(ImageFormat::Png, 1, 1);
+            bytes[16..20].copy_from_slice(&width.to_be_bytes());
+            bytes[20..24].copy_from_slice(&height.to_be_bytes());
+            bytes
+        };
+        let mut jpeg = encoded(ImageFormat::Jpeg, 8, 8);
+        let frame = jpeg
+            .windows(2)
+            .position(|marker| marker == [0xff, 0xc0])
+            .unwrap();
+        jpeg[frame + 5..frame + 9].copy_from_slice(&[0x20, 0x00, 0x20, 0x00]);
+        let mut gif = encoded(ImageFormat::Gif, 1, 1);
+        gif[6..10].copy_from_slice(&[0x00, 0x20, 0x00, 0x20]);
+        let mut bmp = encoded(ImageFormat::Bmp, 1, 1);
+        bmp[18..22].copy_from_slice(&8192i32.to_le_bytes());
+        bmp[22..26].copy_from_slice(&8192i32.to_le_bytes());
+        let mut webp = encoded(ImageFormat::WebP, 1, 1);
+        assert_eq!(&webp[12..16], b"VP8L");
+        webp[21..25].copy_from_slice(&(8191u32 | (8191 << 14)).to_le_bytes());
+        // The software decoders stop at fewer pixels: an A3 scan at 300 dpi is
+        // already too much for them. Its own type is reported, not PNG.
+        let tiff = |width: u32, height: u32| {
+            let mut bytes = b"II*\0\x08\0\0\0\x08\0".to_vec();
+            for (tag, value) in [
+                (256u16, width),
+                (257, height),
+                (258, 8),
+                (259, 1),
+                (262, 1),
+                (273, 8),
+                (278, height),
+                (279, width * height),
+            ] {
+                bytes.extend(tag.to_le_bytes());
+                bytes.extend(4u16.to_le_bytes());
+                bytes.extend(1u32.to_le_bytes());
+                bytes.extend(value.to_le_bytes());
+            }
+            bytes.extend([0; 4]);
+            bytes
+        };
+        for (bytes, mime) in [
+            (png(6000, 6001), "image/png"),
+            (png(MAX_IMAGE_DIMENSION + 1, 1), "image/png"),
+            (jpeg, "image/jpeg"),
+            (gif, "image/gif"),
+            (bmp, "image/bmp"),
+            (webp, "image/webp"),
+            (synthetic_isobmff(b"avif", 8192, 8192), "image/avif"),
+            (tiff(3508, 4961), "image/tiff"),
+            (b"P6\n5000 4000\n255\n".to_vec(), "image/x-portable-anymap"),
+        ] {
+            assert_eq!(oversized(&bytes), Some((Resolution, mime)), "{mime}");
+            assert_eq!(
+                validate(&bytes, mime).err(),
+                Some(RenderError::TooLarge),
+                "{mime}"
+            );
+        }
+
+        for (bytes, what) in [
+            (png(6000, 6000), "at the limit"),
+            (tiff(3000, 4000), "a scan the decoder accepts"),
+            (png(0, 9000), "no pixels"),
+            (png(9000, 9000)[..20].to_vec(), "a cut header"),
+            (
+                synthetic_isobmff(b"heic", 9000, 9000),
+                "an unsupported type",
+            ),
+            (
+                br#"<svg xmlns="http://www.w3.org/2000/svg" width="90000" height="90000"/>"#
+                    .to_vec(),
+                "a vector image",
+            ),
+            (b"BM is how this text starts".to_vec(), "no image"),
+            (Vec::new(), "nothing"),
+        ] {
+            assert_eq!(oversized(&bytes), None, "{what}");
+        }
+
+        // A file can also be too large whatever its resolution is.
+        let mut heavy = png(10, 10)[..33].to_vec();
+        heavy.extend((MAX_INLINE_IMAGE_BYTES as u32).to_be_bytes());
+        heavy.extend(b"IDAT");
+        heavy.resize(heavy.len() + MAX_INLINE_IMAGE_BYTES + 4, 0);
+        heavy.extend(png_chunk(b"IEND", b""));
+        assert_eq!(oversized(&heavy), Some((FileSize, "image/png")));
+        assert_eq!(
+            validate(&heavy, "image/png").err(),
+            Some(RenderError::TooLarge)
         );
     }
 

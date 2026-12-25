@@ -5,6 +5,8 @@ use serde_json::Value;
 use std::sync::OnceLock;
 use ts_rs::TS;
 
+use crate::mail::render::OversizedReason;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub enum SupportedLocale {
     #[serde(rename = "zh-CN")]
@@ -66,6 +68,24 @@ impl SupportedLocale {
         match self {
             Self::ZhCn => "显示引用内容",
             Self::En => "Show quoted text",
+        }
+    }
+
+    /// Notice in the reader in place of an embedded image it does not show.
+    pub fn oversized_image_label(self, reason: OversizedReason) -> &'static str {
+        match (self, reason) {
+            (Self::ZhCn, OversizedReason::Resolution) => "图片分辨率过高，无法直接预览",
+            (Self::ZhCn, OversizedReason::FileSize) => "图片文件过大，无法直接预览",
+            (Self::En, OversizedReason::Resolution) => "Image resolution is too high to preview",
+            (Self::En, OversizedReason::FileSize) => "Image file is too large to preview",
+        }
+    }
+
+    /// Action of that notice: saves the file the message carries, unchanged.
+    pub fn save_original_image_label(self) -> &'static str {
+        match self {
+            Self::ZhCn => "保存原图",
+            Self::En => "Save original",
         }
     }
 

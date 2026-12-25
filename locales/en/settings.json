@@ -134,6 +134,7 @@
       "remoteImageFailure": "Image failed to load",
       "inboxPrefetchFailure": "Inbox pre-download failed",
       "receivedAsFailure": "Delivered-to address detection failed",
+      "oversizedImageFailure": "Oversized embedded image detection failed",
       "autoSaveContactsFailure": "Auto-save contact failed",
       "mailRuleExecutionFailure": "Incoming mail rule execution failed",
       "localBodyUnavailable": "Local message body unavailable",

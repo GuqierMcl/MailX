@@ -54,6 +54,7 @@ import {
   type BodyHydrateSlot,
   type BodyImageGalleryItem,
   type BodyImageOpenPayload,
+  type EmbeddedBodyImageSource,
 } from './body-height'
 import { bodyTokenKey, claimBodyToken, dropBodyToken, parkBodyToken } from './body-document-tokens'
 
@@ -636,6 +637,16 @@ export function BodySession({ client, emailId, generation = '', allowImages = fa
     if (!token) return
     await saveBodyImageSource(item.raw.source, token)
   }, [saveBodyImageSource])
+  // The dialog opens only after the message was read, so a double click must
+  // not ask for a second one.
+  const savingOriginal = useRef(false)
+  const handleImageSave = useEffectEvent((source: EmbeddedBodyImageSource) => {
+    const token = currentToken.current
+    if (!active.current || !showing || document.visibilityState === 'hidden' || !token || savingOriginal.current) return
+    dismissContextMenu()
+    savingOriginal.current = true
+    void saveBodyImageSource(source, token).finally(() => { savingOriginal.current = false })
+  })
   const handleDismissMenu = useEffectEvent(() => {
     dismissContextMenu()
   })
@@ -828,6 +839,7 @@ export function BodySession({ client, emailId, generation = '', allowImages = fa
           onContextMenu: (payload) => { handleContextMenu(payload) },
           onDismissMenu: () => { handleDismissMenu() },
           onImageOpen: (payload) => { handleImageOpen(payload) },
+          onImageSave: (source) => { handleImageSave(source) },
           onHydrateSlots: (slots) => { handleHydrateSlots(slots) },
           onSubresourceError: (slot) => { handleSubresourceError(slot) },
         })

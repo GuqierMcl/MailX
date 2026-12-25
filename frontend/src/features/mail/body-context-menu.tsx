@@ -270,7 +270,7 @@ export function BodyContextMenu({
           </DropdownMenuItem>,
         )
       }
-      if (menu.image.loaded && onSaveImage) {
+      if ((menu.image.loaded || menu.image.oversized) && onSaveImage) {
         group.push(
           <DropdownMenuItem key="save-image" onClick={onSaveImage}>
             <HugeiconsIcon icon={Download04Icon} />

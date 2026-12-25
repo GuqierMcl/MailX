@@ -133,6 +133,7 @@
       "remoteImageFailure": "图片加载失败",
       "inboxPrefetchFailure": "收件箱预下载失败",
       "receivedAsFailure": "收件地址识别失败",
+      "oversizedImageFailure": "超大内嵌图片识别失败",
       "autoSaveContactsFailure": "联系人自动保存失败",
       "mailRuleExecutionFailure": "收信自动化规则执行失败",
       "localBodyUnavailable": "本机邮件正文不可用",

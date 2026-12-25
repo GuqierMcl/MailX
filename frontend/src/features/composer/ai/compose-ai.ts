@@ -1,5 +1,6 @@
-import { generateHTML, type Editor } from '@tiptap/core'
-import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
+import { generateHTML, type Editor, type JSONContent } from '@tiptap/core'
+import { DOMParser as ProseMirrorDOMParser, type Mark, type Node as ProseMirrorNode } from '@tiptap/pm/model'
+import type { Transaction } from '@tiptap/pm/state'
 import type { DraftKind } from '@/generated/accounts'
 import { filterClipboardHtml } from '../mail-body-editor-schema'
 import { findReplyQuote } from '../reply-quote-fold'
@@ -177,9 +178,69 @@ export function rangeMarkdown(editor: Editor, range: DocRange): string {
   return editor.markdown!.serialize({ type: 'doc', content: blocks }).trim()
 }
 
+const PRESERVED_RICH_MARK_NAMES = new Set([
+  'mailColor',
+  'mailHighlight',
+  'mailFont',
+  'mailSize',
+  'underline',
+])
+
+/**
+ * Rich marks not represented in Markdown that are uniform across all non-whitespace
+ * text outside code blocks within `range`. Preserved across rewrite previews and adoption.
+ */
+export function uniformRichMarks(doc: ProseMirrorNode, range: DocRange): readonly Mark[] {
+  let common: Mark[] | null = null
+  doc.nodesBetween(range.from, range.to, (node, pos) => {
+    if (node.type.name === 'codeBlock') return false
+    if (!node.isText || !node.text) return true
+    const sliceFrom = Math.max(0, range.from - pos)
+    const sliceTo = Math.min(node.text.length, range.to - pos)
+    if (sliceFrom >= sliceTo) return true
+    if (!node.text.slice(sliceFrom, sliceTo).trim()) return true
+    const rich = node.marks.filter((mark) => PRESERVED_RICH_MARK_NAMES.has(mark.type.name))
+    if (common === null) {
+      common = rich
+    } else {
+      common = common.filter((candidate) => rich.some((other) => other.eq(candidate)))
+    }
+    return true
+  })
+  return common ?? []
+}
+
+function serializePreservedMarks(marks: readonly Mark[]): Array<{ type: string; attrs?: Record<string, unknown> }> {
+  return marks.map((mark) => (
+    Object.keys(mark.attrs).length > 0
+      ? { type: mark.type.name, attrs: { ...mark.attrs } }
+      : { type: mark.type.name }
+  ))
+}
+
+function applyMarksToJson(
+  node: JSONContent,
+  extraMarks: ReadonlyArray<{ type: string; attrs?: Record<string, unknown> }>,
+): JSONContent {
+  if (node.type === 'codeBlock') return node
+  if (node.type === 'text') {
+    const existing = node.marks ?? []
+    if (existing.some((mark) => mark.type === 'code')) return node
+    const existingTypes = new Set(existing.map((mark) => mark.type))
+    const toAdd = extraMarks.filter((mark) => !existingTypes.has(mark.type))
+    if (toAdd.length === 0) return node
+    return { ...node, marks: [...existing, ...toAdd] }
+  }
+  if (!node.content) return node
+  return { ...node, content: node.content.map((child) => applyMarksToJson(child, extraMarks)) }
+}
+
 /** Model Markdown as the editor's HTML, through the same filter as a paste. */
-export function markdownHtml(editor: Editor, markdown: string): string {
-  const json = editor.markdown!.parse(markdown)
+export function markdownHtml(editor: Editor, markdown: string, preservedMarks: readonly Mark[] = []): string {
+  const parsed = editor.markdown!.parse(markdown)
+  const json = preservedMarks.length > 0
+    ? applyMarksToJson(parsed, serializePreservedMarks(preservedMarks))
+    : parsed
   return filterClipboardHtml(generateHTML(json, editor.extensionManager.baseExtensions))
 }
 
@@ -208,7 +269,7 @@ function joinListBlocks(blocks: string[]): string[] {
  * HTML. The preview shows this string and taking it inserts this same string, so what the card
  * shows is, by construction, what the draft gets.
  */
-export function answerHtml(editor: Editor, text: string): string {
+export function answerHtml(editor: Editor, text: string, preservedMarks: readonly Mark[] = []): string {
   // A blank line is the reader's space between paragraphs, so it becomes an empty paragraph of
   // its own, as it would when the user pressed Enter twice. Without one, blocks sit one under the
   // other, like lines the user typed back to back.
@@ -219,7 +280,7 @@ export function answerHtml(editor: Editor, text: string): string {
       .map((block) => normalizeParagraphs(block))
       .filter((block) => block !== ''),
   )
-    .map((block) => markdownHtml(editor, block))
+    .map((block) => markdownHtml(editor, block, preservedMarks))
     .join('<p></p>')
 }
 
@@ -271,9 +332,9 @@ export function emptyBlock(doc: ProseMirrorNode, position: number): DocRange | n
 
 export type DiffPart = { kind: 'same' | 'removed' | 'added'; text: string }
 
-/** Words, spaces and punctuation; CJK characters one by one. */
+/** Words, spaces, newlines and punctuation; CJK characters one by one. */
 function tokens(text: string): string[] {
-  return text.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]|[\p{L}\p{N}'’]+|\s+|./gu) ?? []
+  return text.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]|[\p{L}\p{N}'’]+|\n|[^\S\n]+|./gu) ?? []
 }
 
 /** Above this many token pairs the comparison is skipped and the whole new text shown. */
@@ -320,4 +381,177 @@ export function diff(before: string, after: string): DiffPart[] | null {
   }
   if (endA < a.length) push('same', a.slice(endA).join(''))
   return parts
+}
+
+type LeafBlock =
+  | { kind: 'textblock'; typeName: string; contentFrom: number; contentTo: number; text: string; isCodeBlock: boolean }
+  | { kind: 'hr'; typeName: 'horizontalRule' }
+
+function collectLeafBlocks(doc: ProseMirrorNode, range: DocRange): LeafBlock[] | null {
+  const blocks: LeafBlock[] = []
+  let invalid = false
+  doc.nodesBetween(range.from, range.to, (node, pos) => {
+    if (invalid) return false
+    if (node.type.name === 'horizontalRule') {
+      if (pos >= range.from && pos + node.nodeSize <= range.to) {
+        blocks.push({ kind: 'hr', typeName: 'horizontalRule' })
+      }
+      return false
+    }
+    if (!node.isTextblock) return true
+    const blockStart = pos + 1
+    const blockEndPos = pos + 1 + node.content.size
+    const fullBlock = pos >= range.from && pos + node.nodeSize <= range.to
+    const contentFrom = Math.max(range.from, blockStart)
+    const contentTo = Math.min(range.to, blockEndPos)
+    if (!fullBlock && contentFrom >= contentTo) return false
+    let text = ''
+    let childOffset = blockStart
+    for (let i = 0; i < node.childCount; i += 1) {
+      const child = node.child(i)
+      const childEnd = childOffset + child.nodeSize
+      if (childEnd > contentFrom && childOffset < contentTo) {
+        if (!child.isText || !child.text) {
+          invalid = true
+          return false
+        }
+        const sliceStart = Math.max(0, contentFrom - childOffset)
+        const sliceEnd = Math.min(child.text.length, contentTo - childOffset)
+        text += child.text.slice(sliceStart, sliceEnd)
+      }
+      childOffset = childEnd
+    }
+    blocks.push({
+      kind: 'textblock',
+      typeName: node.type.name,
+      contentFrom,
+      contentTo,
+      text,
+      isCodeBlock: node.type.name === 'codeBlock',
+    })
+    return false
+  })
+  return invalid ? null : blocks
+}
+
+function marksOfCharAt(doc: ProseMirrorNode, pos: number): readonly Mark[] {
+  let found: readonly Mark[] = []
+  doc.nodesBetween(pos, pos + 1, (node, nodePos) => {
+    if (node.isText && nodePos <= pos && pos < nodePos + node.nodeSize) {
+      found = node.marks
+      return false
+    }
+    return true
+  })
+  return found
+}
+
+function insertionMarks(doc: ProseMirrorNode, pos: number, blockFrom: number, blockTo: number): readonly Mark[] {
+  const before = pos > blockFrom ? marksOfCharAt(doc, pos - 1) : []
+  const after = pos < blockTo ? marksOfCharAt(doc, pos) : []
+  const source = before.length > 0 ? before : after
+  return source.filter((mark) => {
+    if (mark.type.spec.inclusive !== false) return true
+    return before.some((m) => m.eq(mark)) && after.some((m) => m.eq(mark))
+  })
+}
+
+function blocksCompatible(source: readonly LeafBlock[], target: readonly LeafBlock[]): boolean {
+  if (source.length !== target.length) return false
+  for (let i = 0; i < source.length; i += 1) {
+    if (source[i].kind !== target[i].kind || source[i].typeName !== target[i].typeName) return false
+  }
+  return true
+}
+
+/**
+ * Applies a proofread answer in place on `range` within a single undoable transaction,
+ * preserving inline marks (text color, highlight, font, size, underline, links) and block
+ * attributes on unchanged runs and replaced characters. Returns `false` if the block
+ * structure changed so the caller can fall back to standard replacement.
+ */
+export function applyProofread(
+  editor: Editor,
+  range: DocRange,
+  answer: string,
+  onTransaction?: (tr: Transaction) => void,
+): boolean {
+  const { state } = editor
+  const sourceAll = collectLeafBlocks(state.doc, range)
+  if (!sourceAll || sourceAll.length === 0) return false
+  const template = document.createElement('template')
+  template.innerHTML = answerHtml(editor, answer)
+  const parsedDoc = ProseMirrorDOMParser.fromSchema(state.schema).parse(template.content, { preserveWhitespace: 'full' })
+  const targetAll = collectLeafBlocks(parsedDoc, { from: 0, to: parsedDoc.content.size })
+  if (!targetAll || targetAll.length === 0) return false
+
+  let sourceBlocks = sourceAll
+  let targetBlocks = targetAll
+  if (!blocksCompatible(sourceBlocks, targetBlocks)) {
+    const isEmptyPara = (block: LeafBlock) => block.kind === 'textblock' && block.typeName === 'paragraph' && block.text === ''
+    const sourceNonEmpty = sourceAll.filter((block) => !isEmptyPara(block))
+    const targetNonEmpty = targetAll.filter((block) => !isEmptyPara(block))
+    if (sourceNonEmpty.length === 0 || !blocksCompatible(sourceNonEmpty, targetNonEmpty)) return false
+    sourceBlocks = sourceNonEmpty
+    targetBlocks = targetNonEmpty
+  }
+
+  type Patch = { from: number; to: number; insertText: string; marks: readonly Mark[] }
+  const patches: Patch[] = []
+  for (let i = 0; i < sourceBlocks.length; i += 1) {
+    const src = sourceBlocks[i]
+    const dst = targetBlocks[i]
+    if (src.kind !== 'textblock' || dst.kind !== 'textblock') continue
+    if (src.text === dst.text) continue
+    const parts = diff(src.text, dst.text)
+    if (!parts) return false
+    let offset = 0
+    let pendingFrom: number | null = null
+    let pendingTo = 0
+    let pendingInsert = ''
+    const flush = () => {
+      if (pendingFrom === null) return
+      const marks = src.isCodeBlock
+        ? []
+        : pendingFrom < pendingTo
+          ? marksOfCharAt(state.doc, pendingFrom)
+          : insertionMarks(state.doc, pendingFrom, src.contentFrom, src.contentTo)
+      patches.push({ from: pendingFrom, to: pendingTo, insertText: pendingInsert, marks })
+      pendingFrom = null
+      pendingInsert = ''
+    }
+    for (const part of parts) {
+      if (part.kind === 'same') {
+        flush()
+        offset += part.text.length
+      } else if (part.kind === 'removed') {
+        if (pendingFrom === null) {
+          pendingFrom = src.contentFrom + offset
+          pendingTo = pendingFrom
+        }
+        offset += part.text.length
+        pendingTo = src.contentFrom + offset
+      } else {
+        if (pendingFrom === null) {
+          pendingFrom = src.contentFrom + offset
+          pendingTo = pendingFrom
+        }
+        pendingInsert += part.text
+      }
+    }
+    flush()
+  }
+
+  const tr = state.tr
+  onTransaction?.(tr)
+  patches.sort((a, b) => b.from - a.from)
+  for (const patch of patches) {
+    if (patch.insertText) {
+      tr.replaceWith(patch.from, patch.to, state.schema.text(patch.insertText, patch.marks))
+    } else if (patch.from < patch.to) {
+      tr.delete(patch.from, patch.to)
+    }
+  }
+  editor.view.dispatch(tr)
+  return true
 }

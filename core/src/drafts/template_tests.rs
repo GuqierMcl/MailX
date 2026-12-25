@@ -635,6 +635,68 @@ fn user_region_and_fingerprint_rules() {
         untouched_fingerprint("周报", "<p>Hi</p>", 1, 2),
         "59df8a0a87d2d162"
     );
+    // Shared formatted vector (including non-BMP emoji for Unicode scalar offsets) with `draft-html.test.ts`.
+    assert_eq!(
+        untouched_fingerprint(
+            "周报",
+            r#"<p><span data-color="red"><mark data-highlight="yellow">重要😀</mark></span> <u>提示</u></p><div data-mailx-signature=""><p><span data-color="blue">Sig</span></p></div>"#,
+            0,
+            0
+        ),
+        "0aa4564f1af558d2"
+    );
+
+    // Rich formatting outside signatures changes the fingerprint, while variable auto-fill inside
+    // colored spans preserves it.
+    let plain = untouched_fingerprint("周报", "<p>甲乙丙丁</p>", 0, 0);
+    let red_first = untouched_fingerprint(
+        "周报",
+        r#"<p><span data-color="red">甲乙</span>丙丁</p>"#,
+        0,
+        0,
+    );
+    let red_second = untouched_fingerprint(
+        "周报",
+        r#"<p>甲乙<span data-color="red">丙丁</span></p>"#,
+        0,
+        0,
+    );
+    let blue_first = untouched_fingerprint(
+        "周报",
+        r#"<p><span data-color="blue">甲乙</span>丙丁</p>"#,
+        0,
+        0,
+    );
+    let underlined = untouched_fingerprint("周报", "<p><u>甲乙</u>丙丁</p>", 0, 0);
+    assert_ne!(plain, red_first);
+    assert_ne!(red_first, red_second);
+    assert_ne!(red_first, blue_first);
+    assert_ne!(plain, underlined);
+    // Formatting inside a signature block is still ignored.
+    assert_eq!(
+        plain,
+        untouched_fingerprint(
+            "周报",
+            r#"<p>甲乙丙丁</p><div data-mailx-signature="x"><p><span data-color="red">Sig</span></p></div>"#,
+            0,
+            0
+        )
+    );
+    // Auto-filling a variable inside a colored span keeps the fingerprint unchanged.
+    assert_eq!(
+        untouched_fingerprint(
+            "",
+            r#"<p><span data-color="red"><span data-mailx-var="recipientName">收件人姓名</span>，您好</span></p>"#,
+            0,
+            0
+        ),
+        untouched_fingerprint(
+            "",
+            r#"<p><span data-color="red"><span data-mailx-var="recipientName" data-mailx-value="张三">张三</span>，您好</span></p>"#,
+            0,
+            0
+        )
+    );
 }
 
 #[tokio::test]

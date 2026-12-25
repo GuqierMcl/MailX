@@ -187,6 +187,19 @@ describe('the template follows an untouched draft', () => {
     expect((await body()).value).toContain('我写的')
   })
 
+  it('treats coloring template text as a user edit so switching sender does not overwrite it', async () => {
+    const { client } = setup()
+    const editorBox = await body()
+    const colored = '<p><span data-color="red">本周完成：</span></p>'
+    await userEvent.clear(editorBox)
+    await userEvent.type(editorBox, colored)
+    await pickSender(/me@home\.example/)
+    await waitFor(() => expect(client.updateDraft).toHaveBeenCalledWith(expect.objectContaining({ accountId: home.id })), { timeout: 3000 })
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(client.applyDraftTemplate).not.toHaveBeenCalled()
+    expect((await body()).value).toBe(colored)
+  })
+
   it('fills recipient names again when To changes', async () => {
     const filled = '<p>张三，您好</p>'
     const { client } = setup(draft({ templateId: greeting.id, bodyHtml: filled, to: [{ name: '张三', address: 'z@x.cn' }] }))

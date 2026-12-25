@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { useQuery } from '@tanstack/react-query'
 import { useEditorState } from '@tiptap/react'
 import type { Editor } from '@tiptap/core'
+import type { Mark } from '@tiptap/pm/model'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { ArrowDown01Icon, ArrowLeft01Icon, ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
@@ -28,7 +29,7 @@ import type { ComposeTask, DraftKind, ErrorCode, RewriteStyle } from '@/generate
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import type { MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
-import { answerHtml, answerText, blockEnd, diff, emptyBlock, hasImage, hasVariable, ownEnd, ownRange, rangeMarkdown, type DocRange } from './compose-ai'
+import { answerHtml, answerText, applyProofread, blockEnd, diff, emptyBlock, hasImage, hasVariable, ownEnd, ownRange, rangeMarkdown, uniformRichMarks, type DocRange } from './compose-ai'
 import { composeAiKey, composeAiPlugin, type ComposeAiMarks, type ComposeAiMeta } from './compose-ai-plugin'
 
 type Style = Exclude<RewriteStyle['type'], 'translate' | 'custom'>
@@ -45,6 +46,8 @@ type Job = {
   anchor: number
   /** The Markdown being rewritten, for a proofread's comparison. */
   source: string
+  /** Uniform non-Markdown rich marks across the target range, re-applied on rewrite preview & adoption. */
+  preservedMarks: readonly Mark[]
   title: string
 }
 
@@ -216,16 +219,17 @@ export function ComposeAi({ editor, client, draftId, kind, readOnly, toolbarSlot
       return
     }
     const text = rangeMarkdown(editor, found.range)
+    const preservedMarks = uniformRichMarks(editor.state.doc, found.range)
     const anchor = blockEnd(editor.state.doc, found.range.to)
     if (!style && !proofread) {
-      show({ task: null, asking: 'custom', replace: found.range, anchor, source: text, title: t('composer:ai.title.custom') })
+      show({ task: null, asking: 'custom', replace: found.range, anchor, source: text, preservedMarks, title: t('composer:ai.title.custom') })
       return
     }
     const task: ComposeTask = proofread ? { type: 'proofread', text } : { type: 'rewrite', text, style: style! }
     const title = proofread ? t('composer:ai.title.proofread')
       : style!.type === 'translate' ? t('composer:ai.title.translate', { language: nativeLanguageName(style!.code) })
         : style!.type === 'custom' ? t('composer:ai.title.custom') : t('composer:ai.title.rewrite', { style: styleLabel(style!.type as Style) })
-    go({ task, asking: null, replace: found.range, anchor, source: text, title })
+    go({ task, asking: null, replace: found.range, anchor, source: text, preservedMarks, title })
   }
 
   const draft = () => {
@@ -242,7 +246,7 @@ export function ComposeAi({ editor, client, draftId, kind, readOnly, toolbarSlot
     const at = Math.min(selection.from, Math.max(0, end - 1))
     const empty = emptyBlock(doc, at)
     const anchor = blockEnd(doc, at)
-    show({ task: null, asking: 'draft', replace: empty, anchor, source: '', title: t('composer:ai.title.draft') })
+    show({ task: null, asking: 'draft', replace: empty, anchor, source: '', preservedMarks: [], title: t('composer:ai.title.draft') })
   }
 
   const close = (refocus = true) => {
@@ -257,17 +261,27 @@ export function ComposeAi({ editor, client, draftId, kind, readOnly, toolbarSlot
   const answer = versions[shown] ?? ''
   const take = (where: 'replace' | 'below') => {
     if (!editor || editor.isDestroyed || !job || !answer) return
-    // Exactly what the preview showed: one function produced both.
-    const html = answerHtml(editor, answer)
     const marks = composeAiKey.getState(editor.state)?.marks
     const anchor = marks?.anchor ?? job.anchor
     const source = marks?.source ?? job.replace
     const range = where === 'replace' && source ? source : { from: anchor, to: anchor }
-    // One transaction: one step for Undo, and the card leaves with it.
-    editor.chain().focus()
-      .command(({ tr }) => { tr.setMeta(composeAiKey, { marks: null } satisfies ComposeAiMeta); return true })
-      .insertContentAt(range, html)
-      .run()
+    // Proofread patches in place so mixed rich formatting (colors, highlights, fonts, sizes,
+    // underlines, indents) survives in one undoable step. If the block structure changed,
+    // fall through to standard replacement using the preview's exact HTML.
+    const appliedInPlace = where === 'replace' && source && job.task?.type === 'proofread'
+      ? (editor.commands.focus(), applyProofread(editor, source, answer, (tr) => {
+        tr.setMeta(composeAiKey, { marks: null } satisfies ComposeAiMeta)
+      }))
+      : false
+    if (!appliedInPlace) {
+      // Exactly what the preview showed: one function produced both.
+      const html = answerHtml(editor, answer, job.preservedMarks)
+      // One transaction: one step for Undo, and the card leaves with it.
+      editor.chain().focus()
+        .command(({ tr }) => { tr.setMeta(composeAiKey, { marks: null } satisfies ComposeAiMeta); return true })
+        .insertContentAt(range, html)
+        .run()
+    }
     run.cancel()
     setJob(null)
     setVersions([])
@@ -544,7 +558,7 @@ function ComposeAiCard({ cardRef, job, blocked, run, answer, versions, shown, ed
   else if (failed) body = <p role="alert" className="text-muted-foreground">{t('composer:ai.failed')} · {errorText({ code: failed })}</p>
   else if (stopped) body = <p className="text-muted-foreground">{t('composer:ai.stopped')}</p>
   else if (working && !run.text.trim()) body = <p className="text-muted-foreground">{t('composer:ai.working')}</p>
-  else if (working) body = <AnswerPreview editor={editor} text={run.text} onOpenLink={onOpenLink} />
+  else if (working) body = <AnswerPreview editor={editor} text={run.text} preservedMarks={job?.preservedMarks ?? []} onOpenLink={onOpenLink} />
   else if (done && parts) {
     body = changes === 0
       ? <p className="text-muted-foreground">{t('composer:ai.noChanges')}</p>
@@ -553,7 +567,7 @@ function ComposeAiCard({ cardRef, job, blocked, run, answer, versions, shown, ed
           : part.kind === 'removed' ? <del key={index} className="text-muted-foreground line-through decoration-destructive/70">{part.text}</del>
             : <ins key={index} className="rounded-sm bg-(--ai-2)/15 no-underline">{part.text}</ins>)}
       </p>
-  } else if (done) body = <AnswerPreview editor={editor} text={answer} onOpenLink={onOpenLink} />
+  } else if (done) body = <AnswerPreview editor={editor} text={answer} preservedMarks={job?.preservedMarks ?? []} onOpenLink={onOpenLink} />
 
   return (
     <div ref={cardRef} tabIndex={-1} role="region" aria-label={job?.title ?? t('composer:ai.button')} aria-busy={working || undefined} onKeyDown={onKeyDown}
@@ -598,8 +612,8 @@ function ComposeAiCard({ cardRef, job, blocked, run, answer, versions, shown, ed
 }
 
 /** Renders the answer as the draft would hold it: the same HTML the card takes, in the editor's styles. */
-function AnswerPreview({ editor, text, onOpenLink }: { editor: Editor | null; text: string; onOpenLink: (url: string) => void }) {
-  const html = useMemo(() => editor && !editor.isDestroyed ? answerHtml(editor, text) : '', [editor, text])
+function AnswerPreview({ editor, text, preservedMarks, onOpenLink }: { editor: Editor | null; text: string; preservedMarks: readonly Mark[]; onOpenLink: (url: string) => void }) {
+  const html = useMemo(() => editor && !editor.isDestroyed ? answerHtml(editor, text, preservedMarks) : '', [editor, text, preservedMarks])
   return <div
     className="mail-body-content mail-ai-preview"
     onClick={(event) => {

@@ -332,6 +332,7 @@ fn error_detail(event: &str, record: &LogLineView<'_>) -> Option<Option<String>>
         | "verification_code_copy_failure"
         | "inbox_prefetch_failure"
         | "received_as_failure"
+        | "oversized_image_failure"
         | "auto_save_contacts_failure"
         | "mail_rule_execution_failure"
         | "oauth_sign_in_failure" => owned(record.code),

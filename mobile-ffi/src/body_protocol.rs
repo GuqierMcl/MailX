@@ -577,6 +577,15 @@ impl MobileBodyProtocol {
                     return MailxBodyResponse::not_found();
                 };
                 let snapshot = settings.get().ok();
+                // Mobile documents run no script, so the notice has no action.
+                let locale = snapshot
+                    .as_ref()
+                    .map(|snap| snap.effective_locale)
+                    .unwrap_or_default();
+                let body_html = doc
+                    .binding
+                    .explain_oversized_images(core, body_html, locale, false)
+                    .await;
                 let policy = snapshot
                     .as_ref()
                     .map(|snap| snap.settings.security.remote_images)

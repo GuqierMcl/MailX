@@ -338,6 +338,81 @@ describe('body link menu resilience and host script behavior', () => {
     }
   })
 
+  it('asks for the original of an oversized embedded image by click, Enter, Space and context menu', () => {
+    const script = loadLinkMenuScript()
+    const posted: Record<string, unknown>[] = []
+    const iframe = document.createElement('iframe')
+    document.body.appendChild(iframe)
+    try {
+      const win = iframe.contentWindow as (Window & typeof globalThis) | null
+      const doc = iframe.contentDocument
+      if (!win || !doc) throw new Error('iframe window/document unavailable')
+      Object.defineProperty(win, 'parent', {
+        configurable: true,
+        value: { postMessage: (msg: Record<string, unknown>) => { posted.push(msg) } },
+      })
+      win.eval(script)
+      doc.body.innerHTML = `
+        <span id="by-cid" class="mailx-blocked-image mailx-oversized-image" data-oversized-cid="photo@example.invalid" role="button" tabindex="0"><span class="mailx-blocked-image__alt">Reason <span id="save" class="mailx-oversized-image__save">Save</span></span></span>
+        <span id="by-index" class="mailx-blocked-image mailx-oversized-image" data-oversized-part="4" role="button" tabindex="0">Reason</span>
+        <a id="link" href="mailx-body://localhost/link/mail/0?token=secret"><span id="linked" class="mailx-blocked-image mailx-oversized-image" data-oversized-cid="linked@example.invalid" role="img">Reason</span></a>
+        <span id="fake" class="mailx-blocked-image mailx-oversized-image" role="button">Forged by the sender</span>
+      `
+      const press = (id: string, key: string, init: KeyboardEventInit = {}) => {
+        const event = new win.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
+        doc.getElementById(id)!.dispatchEvent(event)
+        return event.defaultPrevented
+      }
+      const click = (id: string, init: MouseEventInit = {}) => {
+        const event = new win.MouseEvent('click', { bubbles: true, cancelable: true, ...init })
+        // The anchor's own navigation is not under test.
+        doc.getElementById(id)!.addEventListener('click', (ev) => { if (!ev.defaultPrevented) { posted.push({ untouched: id }); ev.preventDefault() } }, { once: true })
+        doc.getElementById(id)!.dispatchEvent(event)
+      }
+      const cid = { type: 'mailx:body-image-save', source: { kind: 'part', cid: 'photo@example.invalid' } }
+      const index = { type: 'mailx:body-image-save', source: { kind: 'partIndex', index: 4 } }
+
+      click('save')
+      expect(posted.splice(0)).toEqual([cid])
+      click('by-index')
+      expect(posted.splice(0)).toEqual([index])
+      expect(press('by-cid', 'Enter')).toBe(true)
+      expect(press('by-index', ' ')).toBe(true)
+      expect(posted.splice(0)).toEqual([cid, index])
+      // A held key neither repeats the request nor scrolls the page.
+      expect(press('by-cid', ' ', { repeat: true })).toBe(true)
+      expect(posted.splice(0)).toEqual([])
+
+      // Modified input, links and look-alikes keep their usual meaning.
+      expect(press('by-cid', 'Enter', { ctrlKey: true })).toBe(false)
+      expect(press('fake', 'Enter')).toBe(false)
+      click('by-cid', { ctrlKey: true })
+      click('linked')
+      click('fake')
+      expect(posted.splice(0)).toEqual([{ untouched: 'by-cid' }, { untouched: 'linked' }, { untouched: 'fake' }])
+
+      const menu = (id: string) => {
+        doc.getElementById(id)!.dispatchEvent(new win.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 9, clientY: 9 }))
+        return posted.splice(0)[0]
+      }
+      expect(menu('save')).toMatchObject({
+        type: 'mailx:body-context-menu',
+        link: null,
+        image: { kind: 'part', cid: 'photo@example.invalid', loaded: false, oversized: true },
+        blockedRemoteIndex: null,
+      })
+      expect(menu('by-index')).toMatchObject({ image: { kind: 'partIndex', index: 4, loaded: false, oversized: true } })
+      expect(menu('linked')).toMatchObject({
+        link: { kind: 'link', index: 0 },
+        image: { kind: 'part', cid: 'linked@example.invalid', oversized: true },
+      })
+      expect(menu('fake')).toMatchObject({ image: null })
+      expect(JSON.stringify(posted)).not.toContain('secret')
+    } finally {
+      iframe.remove()
+    }
+  })
+
   it('forwards mouse Back/Forward, navigation keys, and empty-selection single-key shortcuts without hijacking selection or scrolling', () => {
     const script = loadLinkMenuScript()
     const posted: { msg: Record<string, unknown>; target: string }[] = []
