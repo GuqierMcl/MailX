@@ -137,7 +137,7 @@ EWS 使用共用账号路由、SecretStore、消息缓存和发送队列。协�
 
 IMAP、SMTP 与 POP3 建连时按以下规则选择（`net::with_tls_fallback`）：
 
-1. 先用 rustls。仅当握手因协商失败而终止——服务器回 `handshake_failure`、`insufficient_security`、`protocol_version` 告警，或 rustls 判定对方不兼容（`PeerIncompatible`）——才从建立连接开始用系统 TLS 重试一次，STARTTLS 的明文阶段也重新进行。证书错误、超时、连接中断（握手完成前连接被关闭或重置，报告为连接失败）、代理失败和其他握手错误都不重试。
+1. 先用 rustls。仅当握手因协商或验签不兼容而终止——服务器回 `handshake_failure`、`insufficient_security`、`protocol_version` 告警，rustls 判定对方不兼容（`PeerIncompatible`），或证书信任已通过（系统信任或命中用户显式信任的指纹）但 rustls（`webpki` / `ring`）因证书格式或签名算法限制（如 X.509 v1、RSA-1024、ECDSA P-521、SHA-1 握手签名等）拒绝握手签名——才从建立连接开始用系统 TLS 重试一次，STARTTLS 的明文阶段也重新进行。证书本身被拒绝（`certificate`）、超时、连接中断（握手完成前连接被关闭或重置，报告为连接失败）、代理失败和其他握手错误都不重试。
 2. 结果按端点（小写主机名、端口）记在进程内存中，不持久化。重试成功的端点在本次运行内直接使用系统 TLS，正文连接、IDLE 和重连不再先失败一次；重试失败不记录，下次仍从 rustls 开始。
 3. 用 rustls 成功过的端点在本次运行内不再回退。
 
@@ -146,7 +146,7 @@ IMAP、SMTP 与 POP3 建连时按以下规则选择（`net::with_tls_fallback`�
 - 两次尝试都走同一账号路由，代理失败不回退直连。
 - 系统库按系统信任库验证证书，最低 TLS 1.2；非证书握手错误与 rustls 一样只返回脱敏的通用原因。未信任端点在系统 TLS 握手失败时，核心会沿同一路由执行一次仅提取对端证书的独立探测（读完立即断开、绝不返回流或发送凭证），解析可辨识的证书问题后返回 `certificate`；端点保存了用户信任的证书时，系统库跳过自身校验，握手后按 SHA-256 指纹比对，只接受那一张证书（见[网络与安全](network-security.md)）。
 - EWS 与 HTTPS（图片、翻译、AI、OAuth）只用 rustls，不经过回退。
-- 降级风险：主动攻击者可伪造告警，把本次运行内尚未用 rustls 成功连接过的端点推向系统 TLS，从而在服务器支持时协商没有前向保密的套件。证书仍由系统验证，攻击者无法冒充服务器。
+- 降级风险：主动攻击者可伪造告警或异常握手签名，把本次运行内尚未用 rustls 成功连接过的端点推向系统 TLS，从而在服务器支持时协商没有前向保密的套件。证书与握手签名仍由系统验证，攻击者无法冒充服务器。
 - Linux 安装包因此依赖系统 `libssl3`（DEB `libssl3t64 | libssl3`，RPM `libssl.so.3()(64bit)`）。
 
 Windows 上能否回退成功取决于系统启用的套件。Windows 11 默认启用静态 RSA（`TLS_RSA_*`），未启用 `TLS_DHE_RSA_*`，与上述服务器协商的是静态 RSA，没有前向保密。Windows Server 2022 起默认只启用 TLS 1.3 与 ECDHE 套件，这类服务器在其上无法连接；手动禁用静态 RSA 的客户端也是如此。若 Windows 11 日后默认禁用静态 RSA 而服务器仍未支持 ECDHE，需要改用其他 TLS 实现。真实端点的检查方式见[验证指引](../development/validation.md)。
