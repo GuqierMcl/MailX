@@ -76,7 +76,7 @@
 MailX 为以下邮箱服务提供独立添加入口，服务器配置会自动填好：
 
 - **浏览器登录（OAuth）：** Outlook、Microsoft 365
-- **密码 / 授权码 / 应用专用密码：** Gmail、iCloud 邮箱、Exchange（自建服务器）、QQ 邮箱、163 邮箱、126 邮箱、Yeah 邮箱、139 邮箱、189 邮箱、新浪免费邮箱、飞书邮箱、Lark 邮箱、阿里云邮箱、阿里企业邮箱、Yahoo 邮箱、Yandex 邮箱
+- **密码 / 授权码 / 应用专用密码：** Gmail、iCloud 邮箱、Exchange（自建服务器）、QQ 邮箱、163 邮箱、126 邮箱、Yeah 邮箱、LINUX DO 邮箱、139 邮箱、189 邮箱、新浪免费邮箱、飞书邮箱、Lark 邮箱、阿里云邮箱、阿里企业邮箱、Yahoo 邮箱、Yandex 邮箱
 
 <p align="center">
   <img src="frontend/src/assets/providers/gmail.svg" alt="Gmail" height="28">
@@ -88,6 +88,7 @@ MailX 为以下邮箱服务提供独立添加入口，服务器配置会自动�
   <img src="frontend/src/assets/providers/netease-163.png" alt="网易 163 邮箱" height="28">
   <img src="frontend/src/assets/providers/netease-126.png" alt="网易 126 邮箱" height="28">
   <img src="frontend/src/assets/providers/netease-yeah.png" alt="网易 Yeah 邮箱" height="28">
+  <img src="frontend/src/assets/providers/linuxdo.svg" alt="LINUX DO 邮箱" height="28">
   <img src="frontend/src/assets/providers/mail-139.png" alt="139 邮箱" height="28">
   <img src="frontend/src/assets/providers/mail-189.png" alt="189 邮箱" height="28">
   <img src="frontend/src/assets/providers/sina-mail.png" alt="新浪免费邮箱" height="28">
@@ -98,7 +99,7 @@ MailX 为以下邮箱服务提供独立添加入口，服务器配置会自动�
   <img src="frontend/src/assets/providers/yandex-mail.png" alt="Yandex 邮箱" height="28">
 </p>
 
-Gmail · iCloud 邮箱 · Outlook · Microsoft 365 · Exchange（自建服务器） · QQ 邮箱 · 163 邮箱 · 126 邮箱 · Yeah 邮箱 · 139 邮箱 · 189 邮箱 · 新浪免费邮箱 · 飞书邮箱 · Lark 邮箱 · 阿里云邮箱 · 阿里企业邮箱 · Yahoo 邮箱 · Yandex 邮箱
+Gmail · iCloud 邮箱 · Outlook · Microsoft 365 · Exchange（自建服务器） · QQ 邮箱 · 163 邮箱 · 126 邮箱 · Yeah 邮箱 · LINUX DO 邮箱 · 139 邮箱 · 189 邮箱 · 新浪免费邮箱 · 飞书邮箱 · Lark 邮箱 · 阿里云邮箱 · 阿里企业邮箱 · Yahoo 邮箱 · Yandex 邮箱
 
 不在此列、但支持 IMAP/SMTP 的邮箱，手动填写服务器同样可以添加；只提供 POP3 的旧邮箱也可以手动添加，可以只收信，也可以另填发信服务器。各服务的配置方式与前提见[添加账号指南](docs/guides/zh-CN/README.md)。
 

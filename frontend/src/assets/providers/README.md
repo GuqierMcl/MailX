@@ -52,6 +52,12 @@
 | `netease-126.png` | `.m-login-content .u-urs-login.mail-126 .selector-126` | 100 × 100，绿底白色 `126` |
 | `netease-yeah.png` | `.m-login-content .u-urs-login.mail-yeah .selector-yeah` | 100 × 100，红底白色 `yeah` |
 
+## LINUX DO 邮箱
+
+- 文件：`linuxdo.svg`，128 × 128 静态 SVG（`viewBox="0 0 120 120"`），542 字节。完整保留官方黑、灰白、黄三色圆标与透明四角，统一用于浅深主题，用于 `linuxdo`（`@linux.do` 邮箱）入口。
+- 来源链：[LINUX DO Connect 官网](https://connect.linux.do/)的 `<link rel="icon">` 与 `<img class="logo">` 直接内嵌该 Base64 SVG（`<title>LINUX DO Logo</title>`，`version="1.2" baseProfile="tiny-ps"`）。核验日期：2026-12-25。
+- 仅对官网内嵌的 Base64 做无损解码保存，只含 `<clipPath>`、`<circle>` 与 `<rect>`，无脚本、外部资源或运行时字体依赖，未修改路径、配色或尺寸。本地 SVG SHA-256：`7a4afc879633d66b8aa454afd4480cea968ff978cfcb4a36c2d07c8383b42401`。
+
 ## 中国移动 139 邮箱
 
 - 文件：`mail-139.png`，66 × 66 RGBA PNG，保留完整官方图标的蓝色圆底、白色信封和 `139` 标识，不含推广信息。
@@ -151,6 +157,7 @@ QQ 邮箱与网易邮箱的核验日期：2026-10-30；中国移动 139 邮箱�
 | `netease-163.png` | `3c47492e5f0c3ab280571be237468d245111cb24df5454b250138e5ae8134ada` |
 | `netease-126.png` | `7a938c619dbeca51d4ece451d4f8b02107435638be5ab6e98fa3ed8c3d694b2d` |
 | `netease-yeah.png` | `77f34d1b7c3ac5477cf9a1e79e8c601a990332e9186aeab428e0dd3a82d4fc86` |
+| `linuxdo.svg` | `7a4afc879633d66b8aa454afd4480cea968ff978cfcb4a36c2d07c8383b42401` |
 | `mail-139.png` | `837435be15ce7c6d53d6fb52f830bbbae9e3b42a9fe51e2a7cdd2a138cf3f2b1` |
 | `mail-189.png` | `035bae21488c681be4911a17ae0e20e2cbe71f737e01bfb752ed022d846ce4b0` |
 | `icloud-mail.png` | `eb04a20229ea2fe673b7b78bf84213176a8ae765bf5c5ec88ac5c2458585f869` |

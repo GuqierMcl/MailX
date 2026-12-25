@@ -147,6 +147,7 @@ const ALIYUN_HELP = 'https://help.aliyun.com/zh/document_detail/36576.html'
 const MAIL_189_HELP = 'https://help.189.cn/client/client.html'
 const PROVIDER_HELP_URLS = new Map<string, string>([
   ['qq', 'https://help.mail.qq.com/detail/0/1087'],
+  ['linuxdo', 'https://webmail.linux.do/'],
   ['139', 'https://help.mail.10086.cn/statichtml/22/Content/1234606.html'],
   ['189', MAIL_189_HELP],
   ['icloud', 'https://support.apple.com/en-us/102654'],
