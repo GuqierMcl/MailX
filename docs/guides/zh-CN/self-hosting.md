@@ -30,7 +30,7 @@ docker compose -f compose.example.yaml up -d --build
 2. **设置两步验证**。默认开启两步验证（TOTP）。请用验证器应用扫码，输入 6 位动态验证码并保存 8 个一次性恢复码。也可以取消勾选，稍后在「账户与安全」中开启。
 3. **连接邮箱或恢复备份**。注册成功后会自动登录。你可以直接连接邮箱，也可以点击页面下方的**从 `.mailxbak` 备份恢复**，导入桌面端或其他实例的邮箱账号、签名、标签和规则。
 
-MailX Server 面向个人单用户设计，使用本地管理员账号即可管理全部邮箱。当前版本仍保留测试阶段的 OIDC 与多用户配置，但**计划在后续版本移除**，新部署请直接使用本地账号。容器默认将 32 字节主密钥保存在 `/data/auth/master.key`（权限 `0600`），请与 `/data` 一同备份。
+MailX Server 面向个人单用户设计：你可以使用本地账号，也可以接入自己的统一登录服务（OIDC，如 Authentik 或 Authelia）供本人登录。当前测试版本中的多用户托管模式**计划在后续版本移除**，并将 OIDC 收敛为单用户身份绑定（所有登录方式最终访问同一份个人数据，升级迁移时会兼顾现有 OIDC 单用户实例），因此请勿将单个实例用于多用户托管。容器默认将 32 字节主密钥保存在 `/data/auth/master.key`（权限 `0600`），请与 `/data` 一同备份。
 
 ### 登录与账户安全
 
@@ -82,7 +82,7 @@ docker run -d --name mailx \
 | `MAILX_TRUSTED_PROXIES` | 允许提供 `X-Forwarded-For` / `X-Forwarded-Proto` 的对端 IP 或 CIDR，以逗号分隔，默认信任回环地址。采用最窄范围，并由公网代理覆盖传入的转发头。 |
 | `MAILX_DATA_DIR`、`MAILX_STATIC_DIR` | 持久数据和前端构建产物的路径。镜像分别使用 `/data` 和 `/app/static`。 |
 | `MAILX_MASTER_KEY_FILE` 或 `MAILX_MASTER_KEY` | 可选的 32 字节主密钥（十六进制、Base64 或 Base64url）。留空时自动生成并保存到 `/data/auth/master.key`；追求密钥与数据分离时，可通过只读 secret 挂载到 `/data` 之外。 |
-| `MAILX_AUTH_MODE` | `local`、`oidc` 或 `both`。默认 `local`，配置 OIDC 后默认 `both`。`local` 只创建一个管理员账号；多用户托管需要 OIDC。 |
+| `MAILX_AUTH_MODE` | `local`、`oidc` 或 `both`。默认 `local`，配置 OIDC 后默认 `both`。`local` 只创建一个本地管理员账号；当前 `oidc` / `both` 下的多用户自动建号属于过渡行为，计划收敛为单用户外部身份绑定。 |
 | `MAILX_OIDC_ISSUER`、`MAILX_OIDC_CLIENT_ID`、`MAILX_OIDC_CLIENT_SECRET_FILE` | HTTPS 签发者、客户端 ID 和可选的客户端密钥文件。也可用 `MAILX_OIDC_CLIENT_SECRET` 直接提供密钥。 |
 | `MAILX_OIDC_REDIRECT_URI`、`MAILX_OIDC_SCOPES` | 默认是主站源加 `/api/v1/auth/oidc/callback`，以及 `openid profile email`。 |
 | `MAILX_OIDC_PROVIDER_NAME`、`MAILX_OIDC_ROLE_CLAIM`、`MAILX_OIDC_ALLOWED_SUBS` | 界面显示名、可选角色声明及逗号分隔的 subject 允许名单。名单为空时准入该签发者的身份。 |

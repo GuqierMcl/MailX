@@ -153,7 +153,7 @@ See [docs/development/README.md](docs/development/README.md) for the full list o
 
 ## Self-host MailX Server
 
-Build the server from this repository to run your personal MailX workspace in a browser (currently in pre-release testing), with local account sign-in (optional 2FA and 30-day trusted sessions) and optional remote MCP. The [self-hosting guide](docs/guides/en/self-hosting.md) covers Compose, optional dual-origin HTTPS, backups and amd64 / arm64 builds.
+Build the server from this repository to run your personal MailX workspace in a browser (currently in pre-release testing), with local account sign-in (optional 2FA and 30-day trusted sessions), optional OIDC single sign-on, and optional remote MCP. The [self-hosting guide](docs/guides/en/self-hosting.md) covers Compose, optional dual-origin HTTPS, backups and amd64 / arm64 builds.
 
 ## Privacy & Data
 

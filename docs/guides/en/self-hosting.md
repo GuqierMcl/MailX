@@ -30,7 +30,7 @@ docker compose -f compose.example.yaml up -d --build
 2. **Set up two-factor authentication.** Two-factor authentication (TOTP) is selected by default. Scan the QR code with an authenticator app, enter the 6-digit code, and save the 8 single-use recovery codes. You can also clear the checkbox and enable it later in Account & Security.
 3. **Connect mailboxes or restore a backup.** MailX signs you in automatically after registration. Connect a mailbox or click **Restore from .mailxbak backup** below the mailbox form to import accounts, signatures, tags, and rules from MailX Desktop or another instance.
 
-MailX Server is designed for a single personal owner using the local administrator account. Pre-release OIDC and multi-user options remain in this version temporarily, but are **planned to be removed in a future update**—new deployments should use the local account directly. By default the container stores a 32-byte master key at `/data/auth/master.key` (permissions `0600`). Back it up together with `/data`.
+MailX Server is designed for a single personal owner: you can sign in with the local account or connect your own identity provider (OIDC, such as Authentik or Authelia) for personal single sign-on. Pre-release multi-user hosting options are **planned to be removed in a future update**, converging OIDC to a single-owner identity binding where every sign-in method accesses the same personal data (with a smooth migration path for existing single-user OIDC setups)—avoid deploying one instance for multiple users. By default the container stores a 32-byte master key at `/data/auth/master.key` (permissions `0600`). Back it up together with `/data`.
 
 ### Sign-in and account security
 
@@ -82,7 +82,7 @@ Defaults work out of the box for most deployments. All variables below are optio
 | `MAILX_TRUSTED_PROXIES` | Comma-separated peer IPs or CIDRs trusted for `X-Forwarded-For` / `X-Forwarded-Proto`. Defaults to loopback. Use the narrowest range and overwrite incoming forwarding headers at the public proxy. |
 | `MAILX_DATA_DIR`, `MAILX_STATIC_DIR` | Persistent data and built frontend. The image uses `/data` and `/app/static`. |
 | `MAILX_MASTER_KEY_FILE` or `MAILX_MASTER_KEY` | Optional 32-byte key in hex, Base64, or Base64url. When unset, a key is auto-generated and saved to `/data/auth/master.key`. Mount a read-only secret outside `/data` if you want the key stored separately from data. |
-| `MAILX_AUTH_MODE` | `local`, `oidc` or `both`. Defaults to `local`, or `both` when OIDC is configured. `local` creates one administrator account; multi-user hosting needs OIDC. |
+| `MAILX_AUTH_MODE` | `local`, `oidc` or `both`. Defaults to `local`, or `both` when OIDC is configured. `local` creates one local administrator account; multi-user provisioning under `oidc` / `both` is transitional and planned to converge to single-owner identity binding. |
 | `MAILX_OIDC_ISSUER`, `MAILX_OIDC_CLIENT_ID`, `MAILX_OIDC_CLIENT_SECRET_FILE` | HTTPS issuer, client ID and optional client secret file. `MAILX_OIDC_CLIENT_SECRET` also accepts the secret directly. |
 | `MAILX_OIDC_REDIRECT_URI`, `MAILX_OIDC_SCOPES` | Defaults to the main origin plus `/api/v1/auth/oidc/callback`, and `openid profile email`. |
 | `MAILX_OIDC_PROVIDER_NAME`, `MAILX_OIDC_ROLE_CLAIM`, `MAILX_OIDC_ALLOWED_SUBS` | Display name, optional role claim and comma-separated allowed subjects. An empty subject list admits identities from the configured issuer. |
