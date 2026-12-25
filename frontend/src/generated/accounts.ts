@@ -1434,8 +1434,9 @@ group: number, role: RemoteImageRole, loading: boolean, error: ImageFetchError |
 
 export type SecuritySettings = { remoteImages: RemoteImagePolicy,
 /**
- * Look sender avatars up on Gravatar, which learns a hash of each sender
- * address. Off by default.
+ * Look sender avatars up on Gravatar (which learns a hash of each sender
+ * address) and DuckDuckGo / Google (which learn non-personal sender domains).
+ * On by default; can be turned off in Privacy & Security settings.
  */
 senderAvatars: boolean,
 /**

@@ -60,7 +60,7 @@ function useSettingsSection<K extends keyof AppSettings>(client: MailxClient, se
 export const useUpdateAppearance = (client: MailxClient) => useSettingsSection(client, 'appearance', DEFAULT_APPEARANCE)
 export const DEFAULT_SECURITY: SecuritySettings = {
   remoteImages: 'ask',
-  senderAvatars: false,
+  senderAvatars: true,
   trustedImageSenders: [],
   trustedImageDomains: [],
 }

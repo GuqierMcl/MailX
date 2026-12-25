@@ -437,7 +437,9 @@ export function Workbench({ client }: { client: MailxClient }) {
       && !openedState
     ) setMailbox({ kind: 'now' })
   }
-  const senderAvatars = settingsQuery.data?.settings.security.senderAvatars ?? false
+  const senderAvatars = settingsQuery.data
+    ? (settingsQuery.data.settings.security.senderAvatars ?? true)
+    : false
   const navWidth = settingsQuery.data?.settings.layout.navWidth ?? NAV_DEFAULT
   const navCollapsed = settingsQuery.data?.settings.layout.navCollapsed ?? false
   const listDensity = settingsQuery.data?.settings.appearance.listDensity ?? 'default'

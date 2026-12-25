@@ -571,7 +571,7 @@ describe('isolated body, inline links and image policy', () => {
     expect(client.updateSettings).toHaveBeenLastCalledWith({
       security: {
         remoteImages: 'ask',
-        senderAvatars: false,
+        senderAvatars: true,
         trustedImageSenders: [],
         trustedImageDomains: ['news.example.com'],
       },
