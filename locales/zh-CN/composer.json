@@ -410,7 +410,9 @@
     "groupSuggestion_other": "分组 · {{count}} 人"
   },
   "inlineImage": {
-    "missing": "图片已丢失"
+    "missing": "图片已丢失",
+    "resize": "调整图片大小",
+    "resizeHint": "拖动或用方向键调整图片大小"
   },
   "attachment": {
     "button": "附件",

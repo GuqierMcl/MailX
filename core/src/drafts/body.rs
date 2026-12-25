@@ -4562,9 +4562,12 @@ mod tests {
 
     #[test]
     fn email_images_get_responsive_style_and_quoting_still_drops_them() {
-        let body = normalize(&format!("<p><img src=\"{CID}\"></p>")).unwrap();
+        let body = normalize(&format!(
+            "<p><img src=\"{CID}\" width=\"260\" height=\"130\"></p>"
+        ))
+        .unwrap();
         assert!(email_document(&body.html).contains(&format!(
-            "<img src=\"{CID}\" style=\"max-width: 100%; height: auto\">"
+            "<img src=\"{CID}\" width=\"260\" height=\"130\" style=\"max-width: 100%; height: auto\">"
         )));
         let quoted = quote_source(
             Some(&format!("<p>t</p><img src=\"{CID}\" alt=\"gone\">")),

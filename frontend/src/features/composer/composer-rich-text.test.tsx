@@ -128,20 +128,17 @@ describe('rich editor and composer integration', () => {
     expect(bodies[1]).toContain('cid:a@x.test')
   })
 
-  it('attaches copied OS files (including .png images) via addClipboardAttachments instead of inserting inline images', async () => {
-    const { client, saved, setSaved } = setup()
+  it('inserts copied OS image files inline instead of attaching them', async () => {
+    const { client, controller, saved, setSaved } = setup()
     client.addClipboardAttachments.mockImplementation(async () => {
+      const inserted = [{ attachmentId: 'i1', contentId: 'photo@x.test', fileName: 'photo.png' }]
       const next: Draft = {
         ...saved(),
         revision: saved().revision + 1,
-        attachments: [
-          ...saved().attachments,
-          attachment('f1', 'contract.pdf', null),
-          { id: 'f2', fileName: 'photo.png', mediaType: 'image/png', size: 16, origin: 'user', inline: false, contentId: null, fromTemplate: false },
-        ],
+        attachments: [...saved().attachments, attachment('i1', 'photo.png', 'photo@x.test')],
       }
       setSaved(next)
-      return { draft: structuredClone(next), folders: 0 }
+      return { draft: structuredClone(next), inserted, folders: 0 }
     })
     const body = await screen.findByRole('textbox', { name: '正文' }, { timeout: 5000 })
     const png = new File([new Uint8Array([1, 2, 3])], 'photo.png', { type: 'image/png' })
@@ -150,10 +147,11 @@ describe('rich editor and composer integration', () => {
     await act(async () => { body.dispatchEvent(event) })
     expect(event.defaultPrevented).toBe(true)
     await waitFor(() => expect(client.addClipboardAttachments).toHaveBeenCalledWith('rich-draft', 1))
-    expect(await screen.findByText('contract.pdf')).toBeInTheDocument()
-    expect(screen.getByText('photo.png')).toBeInTheDocument()
-    expect(body.querySelectorAll('.mail-inline-image')).toHaveLength(0)
+    await waitFor(() => expect(body.querySelectorAll('.mail-inline-image')).toHaveLength(1))
+    expect(screen.queryByText('photo.png')).not.toBeInTheDocument()
     expect(client.addInlineImageBytes).not.toHaveBeenCalled()
+    await act(async () => { await controller.current?.flush() })
+    expect(client.updateDraft.mock.lastCall?.[0].bodyHtml).toContain('cid:photo@x.test')
   })
 
   it('pastes rich HTML and plain text normally without checking OS clipboard files', async () => {

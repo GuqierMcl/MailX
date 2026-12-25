@@ -1,6 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
-import { render, screen, waitFor } from '@/test/render'
+import { fireEvent, render, screen, waitFor } from '@/test/render'
 import { testClient } from '@/features/accounts/test-fixtures'
 import type { Signature, StagedSignatureImage } from '@/generated/accounts'
 import editorCss from '@/features/composer/mail-body-editor.css?raw'
@@ -47,6 +47,45 @@ describe('signature dialog images', () => {
     expect(request.stagedImages).toEqual([staged])
     // A new signature starts in visual mode and says so on save.
     expect(request.editorMode).toBe('visual')
+  })
+
+  it('styles the inline image resize handle inside RichFragmentEditor and saves resized dimensions', async () => {
+    const client = testClient([])
+    client.signatureImagePreview.mockResolvedValue(new ArrayBuffer(4))
+    const editing: Signature = {
+      id: 'sig-img',
+      name: '带图签名',
+      bodyHtml: '<p><img src="cid:logo@mailx.test" alt="logo.png" width="120" height="60"></p>',
+      bodyText: '[logo.png]',
+      editorMode: 'visual',
+      images: [{
+        id: staged.id,
+        fileName: staged.fileName,
+        mediaType: staged.mediaType,
+        size: staged.size,
+        contentId: staged.contentId,
+      }],
+      isDefault: false,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    }
+    render(<SignatureDialog client={client} editing={editing} onClose={() => undefined} />)
+
+    await waitFor(() => expect(document.querySelector('.mail-inline-image img')).toHaveAttribute('src', 'blob:signature-preview'))
+    const wrapper = document.querySelector('.mail-inline-image')!
+    const handle = screen.getByRole('button', { name: '调整图片大小' })
+    expect(wrapper.closest('.mail-body-editor')).toBeNull()
+    expect(matchedDeclarations(wrapper).get('position')).toBe('relative')
+    const handleStyle = matchedDeclarations(handle)
+    expect(handleStyle.get('position')).toBe('absolute')
+    expect(handleStyle.get('opacity')).toBe('0')
+
+    fireEvent.keyDown(handle, { key: 'ArrowRight' })
+    await userEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(client.saveSignature).toHaveBeenCalled())
+    const request = client.saveSignature.mock.calls[0][0]
+    expect(request.bodyHtml).toContain('width="130"')
+    expect(request.bodyHtml).toContain('height="65"')
   })
 })
 
