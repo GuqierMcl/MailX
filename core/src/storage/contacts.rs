@@ -760,6 +760,64 @@ impl Storage {
             )?
             .collect::<Result<Vec<_>, _>>()?)
     }
+
+    /// Aggregates sent-mail stats across all visible Sent recipients (and
+    /// accepted local Sent copies) in a single pass without requiring a
+    /// pre-materialized candidate address list.
+    pub(crate) fn contact_all_sent(
+        &self,
+        account_ids: Option<&[String]>,
+    ) -> Result<Vec<(String, ContactStats)>, AppError> {
+        let sql = format!(
+            "WITH s AS (SELECT m.id, m.received_at, m.to_addresses, m.cc_addresses
+                        {VISIBLE_MESSAGES} AND {SENT}
+                          AND (?1 IS NULL OR m.account_id IN (SELECT value FROM json_each(?1)))),
+                  l AS (SELECT o.id, o.accepted_at, o.envelope {LOCAL_COPIES}
+                          AND (?1 IS NULL OR o.account_id IN (SELECT value FROM json_each(?1)))),
+                  r(message, address, name, at) AS (
+                    SELECT s.id, lower(json_extract(j.value, '$.address')),
+                           json_extract(j.value, '$.name'), s.received_at
+                      FROM s, json_each(s.to_addresses) j
+                    UNION ALL
+                    SELECT s.id, lower(json_extract(j.value, '$.address')),
+                           json_extract(j.value, '$.name'), s.received_at
+                      FROM s, json_each(s.cc_addresses) j
+                    UNION ALL
+                    SELECT 'local-sent:' || l.id, lower(j.value), NULL, l.accepted_at
+                      FROM l, json_each(l.envelope, '$.recipients') j WHERE {EXPLICIT_RECIPIENT})
+             SELECT r.address, COUNT(DISTINCT r.message), MAX(r.at), {}
+               FROM r
+              WHERE r.address IS NOT NULL AND r.address <> ''
+              GROUP BY r.address",
+            newest_name("r.at", "r.name"),
+        );
+        Ok(self
+            .db
+            .prepare(&sql)?
+            .query_map(params![account_ids.map(keys).transpose()?], stats)?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Aggregates received-mail stats across all visible non-junk, non-trash
+    /// senders directly via `messages_by_sender` without a `json_each` filter.
+    pub(crate) fn contact_all_received(
+        &self,
+        account_ids: Option<&[String]>,
+    ) -> Result<Vec<(String, ContactStats)>, AppError> {
+        let sql = format!(
+            "SELECT lower(m.from_address), COUNT(*), MAX(m.received_at), {}
+             {VISIBLE_MESSAGES} AND {OUTSIDE_JUNK}
+               AND m.from_address <> ''
+               AND (?1 IS NULL OR m.account_id IN (SELECT value FROM json_each(?1)))
+             GROUP BY lower(m.from_address)",
+            newest_name("m.received_at", "m.from_name"),
+        );
+        Ok(self
+            .db
+            .prepare(&sql)?
+            .query_map(params![account_ids.map(keys).transpose()?], stats)?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
 }
 
 fn keys(addresses: &[String]) -> Result<String, AppError> {

@@ -251,4 +251,26 @@ describe('moving mail into a local folder', () => {
     await waitFor(() => expect(reader().getByRole('button', { name: '移动到…' })).toBeDisabled())
     act(() => (document.activeElement as HTMLElement | null)?.blur())
   })
+
+  it('optimistically removes moved mail from the folder list before moveEmails resolves and rolls back on failure', async () => {
+    let rejectMove!: (error: Error) => void
+    const { client, user } = await setup([email('a'), email('b')])
+    client.moveEmails.mockImplementation(() => new Promise((_, reject) => { rejectMove = reject }))
+
+    await open(user, 0, '邮件 a')
+    await user.click(reader().getByRole('button', { name: '移动到…' }))
+    const picker = await screen.findByRole('dialog', { name: '移动 1 封邮件' })
+    await user.click(within(picker).getByRole('option', { name: '项目' }))
+
+    // Card vanishes from the inbox list immediately while the backend RPC is still in flight.
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    expect(rows()[0]).toHaveTextContent('邮件 b')
+    expect(client.moveEmails).toHaveBeenCalledWith(['a'], 'projects', false)
+
+    // If the move RPC fails, the optimistic removal rolls back cleanly.
+    act(() => rejectMove(new Error('storage busy')))
+    await waitFor(() => expect(rows()).toHaveLength(2))
+    expect(rows()[0]).toHaveTextContent('邮件 a')
+    expect((await screen.findAllByText('移动失败')).length).toBeGreaterThan(0)
+  })
 })

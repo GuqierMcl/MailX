@@ -1282,3 +1282,57 @@ fn rethread_backfills_legacy_outbox_headers_from_mime_snapshot() {
     let ids: Vec<&str> = conv.messages.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(ids, vec![local_id(&f, 1), reply_local_id]);
 }
+
+#[test]
+fn rethread_step_with_budget_resumes_mid_batch_via_cursor() {
+    let mut f = setup();
+    let mut records = Vec::new();
+    // Seed 12 messages across two chains (exceeding the 8-row sub-batch size).
+    for i in 1..=12u32 {
+        let day = format!("2026-10-{i:02}T00:00:00.000Z");
+        let subject = if i % 2 == 1 { "Chain A" } else { "Chain B" };
+        let mut msg = mail(i, subject, &day, "alice@example.test", &[ME]);
+        if i > 2 {
+            msg.in_reply_to = Some(mid(i - 2));
+            msg.references_header = Some(mid(i - 2));
+        }
+        records.push(msg);
+    }
+    put(&mut f, &records);
+
+    // Trigger a fresh generation rebuild.
+    assert!(
+        f.service
+            .set_subject_change_threading(crate::settings::SubjectChangeThreading::Split)
+            .unwrap()
+    );
+
+    // A zero budget processes exactly the first sub-batch (8 rows) and saves the cursor.
+    let first = f
+        .service
+        .rethread_step_with_budget(40, Some(std::time::Duration::ZERO))
+        .unwrap();
+    assert_eq!(first.processed, 8);
+    assert!(first.has_more);
+    assert!(!first.rebuild_finished);
+
+    // Subsequent step finishes the remaining 4 rows cleanly.
+    let second = f
+        .service
+        .rethread_step_with_budget(40, Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    assert_eq!(second.processed, 4);
+    assert!(!second.has_more);
+    assert!(second.rebuild_finished);
+
+    // Verify odd UIDs share one conversation and even UIDs share another.
+    let chain_a = cid(&f, 1).expect("chain A cid");
+    let chain_b = cid(&f, 2).expect("chain B cid");
+    assert_ne!(chain_a, chain_b);
+    for i in (1..=12u32).step_by(2) {
+        assert_eq!(cid(&f, i).as_deref(), Some(chain_a.as_str()));
+    }
+    for i in (2..=12u32).step_by(2) {
+        assert_eq!(cid(&f, i).as_deref(), Some(chain_b.as_str()));
+    }
+}

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQueryClient, type InfiniteData, type QueryClient, type QueryKey } from '@tanstack/react-query'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
-import type { Account, Folder } from '@/generated/accounts'
+import type { Account, EmailListQuery, EmailPage, EmailSummary, Folder } from '@/generated/accounts'
 import { toast } from '@/components/ui/toast'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
@@ -123,6 +123,88 @@ export function canRestoreToInbox(items: MoveItem[], folders: Folder[], abilityO
   return items.some((item) => canItemRestoreToInbox(item, folders, abilityOf))
 }
 
+function queryLeavesMovedItems(listQuery: EmailListQuery | undefined, target: Folder): boolean {
+  if (!listQuery) return false
+  if (listQuery.folderId) return listQuery.folderId !== target.id
+  if (listQuery.folderRole) return listQuery.folderRole !== target.role
+  if (listQuery.excludeFolderRoles && listQuery.excludeFolderRoles.length > 0) {
+    return listQuery.excludeFolderRoles.includes(target.role)
+  }
+  return target.role === 'trash' || target.role === 'junk'
+}
+
+type OptimisticListSnapshot = {
+  queryKey: QueryKey
+  previous: InfiniteData<EmailPage>
+  optimistic: InfiniteData<EmailPage>
+}
+
+function pruneMovedItem(item: EmailSummary, idSet: ReadonlySet<string>, target: Folder): EmailSummary | null {
+  if (item.senderGroup || item.categoryGroup) return item
+  if (item.threadGroup && item.threadGroup.members.length > 0) {
+    const remaining = item.threadGroup.members.filter((member) => !idSet.has(member.id))
+    if (remaining.length === item.threadGroup.members.length) return item
+    if (remaining.length === 0) return null
+    const removedCount = item.threadGroup.members.length - remaining.length
+    // `ThreadGroup.total` tracks the account-wide conversation count (excluding Trash/Junk),
+    // so only moving to Trash/Junk reduces `total`; keep outer summary fields intact until
+    // `refresh()` reconciles so we never mix two messages' metadata on one row.
+    const leavesConversation = target.role === 'trash' || target.role === 'junk'
+    const unread = remaining.filter((member) => !member.isRead).length
+    return {
+      ...item,
+      isRead: unread === 0,
+      threadGroup: {
+        ...item.threadGroup,
+        members: remaining,
+        total: leavesConversation ? Math.max(remaining.length, item.threadGroup.total - removedCount) : item.threadGroup.total,
+        unread,
+      },
+    }
+  }
+  return idSet.has(item.id) ? null : item
+}
+
+function optimisticallyRemoveMovedFromLists(
+  queryClient: QueryClient,
+  idSet: ReadonlySet<string>,
+  target: Folder,
+): OptimisticListSnapshot[] {
+  const snapshots: OptimisticListSnapshot[] = []
+  for (const [queryKey, data] of queryClient.getQueriesData<InfiniteData<EmailPage>>({ queryKey: mailKeys.emailLists() })) {
+    if (!data) continue
+    const listQuery = queryKey[3] as EmailListQuery | undefined
+    if (!queryLeavesMovedItems(listQuery, target)) continue
+    let changed = false
+    const pages = data.pages.map((page) => {
+      let pageChanged = false
+      const nextItems: EmailSummary[] = []
+      for (const item of page.items) {
+        const next = pruneMovedItem(item, idSet, target)
+        if (next !== item) pageChanged = true
+        if (next) nextItems.push(next)
+      }
+      if (!pageChanged) return page
+      changed = true
+      return { ...page, items: nextItems }
+    })
+    if (changed) {
+      const optimistic: InfiniteData<EmailPage> = { ...data, pages }
+      snapshots.push({ queryKey, previous: data, optimistic })
+      queryClient.setQueryData<InfiniteData<EmailPage>>(queryKey, optimistic)
+    }
+  }
+  return snapshots
+}
+
+function restoreSnapshotsIfCurrent(queryClient: QueryClient, snapshots: readonly OptimisticListSnapshot[]) {
+  for (const { queryKey, previous, optimistic } of snapshots) {
+    if (queryClient.getQueryData(queryKey) === optimistic) {
+      queryClient.setQueryData(queryKey, previous)
+    }
+  }
+}
+
 /**
  * Moves messages to another folder of their account. A server folder waits out
  * a few seconds and can be taken back; a local folder is done at once. The
@@ -168,11 +250,14 @@ export function useMoveEmail(client: MailxClient, folders: Folder[], onLeft: (em
       settle?.({ done: [], failed: items.map((item) => item.id) })
       return
     }
+    void queryClient.cancelQueries({ queryKey: mailKeys.emailLists() }, { silent: true })
+    const snapshots = optimisticallyRemoveMovedFromLists(queryClient, idSet, target)
     try {
       const moved = await client.moveEmails(ids, target.id, items.length > 1)
       const skipped = new Set(moved.skippedIds)
       const done = ids.filter((id) => !skipped.has(id))
       const failed = [...moved.skippedIds, ...local, ...left]
+      if (done.length === 0) restoreSnapshotsIfCurrent(queryClient, snapshots)
       rememberTarget(target.accountId, target.id)
       for (const id of done) latest.current.onLeft({ id })
       refresh()
@@ -201,10 +286,12 @@ export function useMoveEmail(client: MailxClient, folders: Folder[], onLeft: (em
         : { description, timeout: undoTimeout(moved.undoUntil) })
       settle?.({ done, failed })
     } catch (error) {
+      restoreSnapshotsIfCurrent(queryClient, snapshots)
+      void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
       toast.error(t('mail:moveFailed'), { description: errorText(error) })
       settle?.({ done: [], failed: items.map((item) => item.id) })
     }
-  }, [client, refresh, undo])
+  }, [client, queryClient, refresh, undo])
 
   /** Restores Trash / Junk messages back to each message's own account inbox (supports cross-account batches). */
   const restoreToInbox = useCallback(async (

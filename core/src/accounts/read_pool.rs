@@ -15,9 +15,10 @@ use super::AccountService;
 use crate::AppError;
 
 /// Default number of read-only WAL snapshot connections per [`crate::MailxCore`].
-/// Four slots cover concurrent list/search, folder/badge, detail, and overview
-/// queries without multiplying file-descriptor pressure.
-pub(crate) const DEFAULT_READ_POOL_SIZE: usize = 4;
+/// Six slots cover concurrent list/search, folder/badge, detail, and overview
+/// UI queries alongside background offline status/candidate reads without
+/// multiplying file-descriptor pressure.
+pub(crate) const DEFAULT_READ_POOL_SIZE: usize = 6;
 
 #[cfg(debug_assertions)]
 std::thread_local! {

@@ -220,7 +220,7 @@ impl BodyManager {
             self.start_offline_worker(account_id.to_owned());
             return;
         }
-        let Some(service) = self.shared.service.upgrade() else {
+        let Some(source) = self.upgrade_read_source() else {
             return;
         };
         let manager = self.clone();
@@ -228,13 +228,11 @@ impl BodyManager {
         self.runtime.spawn(async move {
             let check_account = account.clone();
             let has_keep = manager
-                .runtime
-                .spawn_blocking(move || {
-                    let service = crate::accounts::lock_service(&service);
-                    service
+                .spawn_read_with(source, move |service| {
+                    Ok(service
                         .offline_keep_folders(Some(&check_account))
                         .map(|folders| !folders.is_empty())
-                        .unwrap_or(false)
+                        .unwrap_or(false))
                 })
                 .await
                 .unwrap_or(false);
@@ -506,101 +504,92 @@ impl BodyManager {
             quarantined,
         } = self.offline_runtime_snapshot(account_filter);
         let cutoff = window.cutoff_rfc3339(chrono::Utc::now());
-        let service = self.shared.service.upgrade().ok_or_else(internal)?;
         let filter = account_filter.map(str::to_owned);
-        self.runtime
-            .spawn_blocking(move || {
-                let service = crate::accounts::lock_service(&service);
-                let mut folders = service.offline_visible_folders(filter.as_deref())?;
-                let mut seen: HashSet<String> =
-                    folders.iter().map(|f| f.folder_id.clone()).collect();
-                for (account, ids) in &one_shot {
-                    if filter.as_deref().is_some_and(|wanted| wanted != account) {
+        self.spawn_read(move |service| {
+            let mut folders = service.offline_visible_folders(filter.as_deref())?;
+            let mut seen: HashSet<String> = folders.iter().map(|f| f.folder_id.clone()).collect();
+            for (account, ids) in &one_shot {
+                if filter.as_deref().is_some_and(|wanted| wanted != account) {
+                    continue;
+                }
+                for id in ids {
+                    if seen.contains(id) {
                         continue;
                     }
-                    for id in ids {
-                        if seen.contains(id) {
-                            continue;
-                        }
-                        if let Some(spec) = service.offline_folder_spec(id)?
-                            && &spec.account_id == account
-                        {
-                            seen.insert(id.clone());
-                            folders.push(spec);
-                        }
+                    if let Some(spec) = service.offline_folder_spec(id)?
+                        && &spec.account_id == account
+                    {
+                        seen.insert(id.clone());
+                        folders.push(spec);
                     }
                 }
-                let fold_quarantined = |spec: &OfflineFolderSpec,
-                                        metrics: &mut OfflineFolderMetrics|
-                 -> Result<(), AppError> {
-                    let Some(entries) = quarantined.get(&spec.account_id) else {
-                        return Ok(());
-                    };
-                    let mut extra: HashMap<BodyFailureCode, u32> = HashMap::new();
-                    let mut extra_bytes = 0u64;
-                    for (message_id, (folder_id, code)) in entries {
-                        if folder_id != &spec.folder_id {
-                            continue;
-                        }
-                        if let Some(size) =
-                            service.offline_pending_message_size_in(spec, message_id)?
-                        {
-                            *extra.entry(*code).or_insert(0) += 1;
-                            extra_bytes = extra_bytes.saturating_add(size);
-                        }
-                    }
-                    if extra.is_empty() {
-                        return Ok(());
-                    }
-                    let mut extra_total = 0u32;
-                    for (code, count) in extra {
-                        extra_total = extra_total.saturating_add(count);
-                        if let Some(existing) =
-                            metrics.failure_reasons.iter_mut().find(|r| r.code == code)
-                        {
-                            existing.count = existing.count.saturating_add(count);
-                        } else {
-                            metrics
-                                .failure_reasons
-                                .push(crate::mail::OfflineFailureCount { code, count });
-                        }
-                    }
-                    metrics.failure_reasons.sort_by_key(|r| r.code.as_db_str());
-                    metrics.failed = metrics.failed.saturating_add(extra_total);
-                    metrics.estimated_bytes = metrics.estimated_bytes.saturating_sub(extra_bytes);
-                    Ok(())
+            }
+            let fold_quarantined = |spec: &OfflineFolderSpec,
+                                    metrics: &mut OfflineFolderMetrics|
+             -> Result<(), AppError> {
+                let Some(entries) = quarantined.get(&spec.account_id) else {
+                    return Ok(());
                 };
-                let mut statuses = Vec::with_capacity(folders.len());
-                for spec in folders {
-                    let mut metrics = service.offline_folder_metrics_scoped(&spec)?;
-                    fold_quarantined(&spec, &mut metrics)?;
-                    let one = one_shot
-                        .get(&spec.account_id)
-                        .is_some_and(|ids| ids.contains(&spec.folder_id));
-                    let pause = pauses.get(&spec.account_id).copied().flatten();
-                    statuses.push(build_folder_status(&spec, metrics, one, pause));
-                }
-                if let Some(cutoff_after) = cutoff {
-                    let active_window = service.offline_window_active_metrics(
-                        filter.as_deref(),
-                        cutoff_after.as_deref(),
-                    )?;
-                    for (spec, mut metrics) in active_window {
-                        if seen.contains(&spec.folder_id) {
-                            continue;
-                        }
-                        fold_quarantined(&spec, &mut metrics)?;
-                        let pause = pauses.get(&spec.account_id).copied().flatten();
-                        let status = build_folder_status(&spec, metrics, false, pause);
-                        if status.phase != FolderOfflinePhase::Idle {
-                            statuses.push(status);
-                        }
+                let mut extra: HashMap<BodyFailureCode, u32> = HashMap::new();
+                let mut extra_bytes = 0u64;
+                for (message_id, (folder_id, code)) in entries {
+                    if folder_id != &spec.folder_id {
+                        continue;
+                    }
+                    if let Some(size) = service.offline_pending_message_size_in(spec, message_id)? {
+                        *extra.entry(*code).or_insert(0) += 1;
+                        extra_bytes = extra_bytes.saturating_add(size);
                     }
                 }
-                Ok::<_, AppError>(statuses)
-            })
-            .await
-            .map_err(|_| internal())?
+                if extra.is_empty() {
+                    return Ok(());
+                }
+                let mut extra_total = 0u32;
+                for (code, count) in extra {
+                    extra_total = extra_total.saturating_add(count);
+                    if let Some(existing) =
+                        metrics.failure_reasons.iter_mut().find(|r| r.code == code)
+                    {
+                        existing.count = existing.count.saturating_add(count);
+                    } else {
+                        metrics
+                            .failure_reasons
+                            .push(crate::mail::OfflineFailureCount { code, count });
+                    }
+                }
+                metrics.failure_reasons.sort_by_key(|r| r.code.as_db_str());
+                metrics.failed = metrics.failed.saturating_add(extra_total);
+                metrics.estimated_bytes = metrics.estimated_bytes.saturating_sub(extra_bytes);
+                Ok(())
+            };
+            let mut statuses = Vec::with_capacity(folders.len());
+            for spec in folders {
+                let mut metrics = service.offline_folder_metrics_scoped(&spec)?;
+                fold_quarantined(&spec, &mut metrics)?;
+                let one = one_shot
+                    .get(&spec.account_id)
+                    .is_some_and(|ids| ids.contains(&spec.folder_id));
+                let pause = pauses.get(&spec.account_id).copied().flatten();
+                statuses.push(build_folder_status(&spec, metrics, one, pause));
+            }
+            if let Some(cutoff_after) = cutoff {
+                let active_window = service
+                    .offline_window_active_metrics(filter.as_deref(), cutoff_after.as_deref())?;
+                for (spec, mut metrics) in active_window {
+                    if seen.contains(&spec.folder_id) {
+                        continue;
+                    }
+                    fold_quarantined(&spec, &mut metrics)?;
+                    let pause = pauses.get(&spec.account_id).copied().flatten();
+                    let status = build_folder_status(&spec, metrics, false, pause);
+                    if status.phase != FolderOfflinePhase::Idle {
+                        statuses.push(status);
+                    }
+                }
+            }
+            Ok(statuses)
+        })
+        .await
     }
 
     pub(crate) async fn offline_statuses(&self) -> Result<Vec<FolderOfflineStatus>, AppError> {
@@ -661,13 +650,10 @@ impl BodyManager {
             })
             .unwrap_or_default();
         let cutoff = window.cutoff_rfc3339(chrono::Utc::now());
-        let service = self.shared.service.upgrade().ok_or_else(internal)?;
         let account = account_id.to_owned();
         let snapshot = one_shot.clone();
         let (mut folders, valid) = self
-            .runtime
-            .spawn_blocking(move || {
-                let service = crate::accounts::lock_service(&service);
+            .spawn_read(move |service| {
                 let mut folders = service.offline_keep_folders(Some(&account))?;
                 let mut seen: HashSet<String> =
                     folders.iter().map(|f| f.folder_id.clone()).collect();
@@ -694,10 +680,9 @@ impl BodyManager {
                         }
                     }
                 }
-                Ok::<_, AppError>((folders, valid))
+                Ok((folders, valid))
             })
-            .await
-            .map_err(|_| internal())??;
+            .await?;
         folders.sort_by_key(|spec| {
             (
                 spec.role != FolderRole::Inbox,
@@ -742,41 +727,31 @@ impl BodyManager {
                 )
             })
             .unwrap_or((false, false));
-        let service = self.shared.service.upgrade().ok_or_else(internal)?;
         let folder = spec.folder_id.clone();
         let account = account_id.to_owned();
         let pin = spec.pin();
-        self.runtime
-            .spawn_blocking(move || {
-                let service = crate::accounts::lock_service(&service);
-                let Some(db_spec) = service.offline_folder_spec(&folder)? else {
-                    return Ok(false);
-                };
-                Ok(db_spec.account_id == account
-                    && !db_spec.sync_paused
-                    && if pin {
-                        db_spec.keep_offline || one_shot
-                    } else {
-                        window_on && db_spec.eligible_for_window
-                    })
-            })
-            .await
-            .map_err(|_| internal())?
+        self.spawn_read(move |service| {
+            let Some(db_spec) = service.offline_folder_spec(&folder)? else {
+                return Ok(false);
+            };
+            Ok(db_spec.account_id == account
+                && !db_spec.sync_paused
+                && if pin {
+                    db_spec.keep_offline || one_shot
+                } else {
+                    window_on && db_spec.eligible_for_window
+                })
+        })
+        .await
     }
 
     async fn offline_folder_metrics(
         &self,
         spec: &OfflineFolderSpec,
     ) -> Result<OfflineFolderMetrics, AppError> {
-        let service = self.shared.service.upgrade().ok_or_else(internal)?;
         let spec = spec.clone();
-        self.runtime
-            .spawn_blocking(move || {
-                let service = crate::accounts::lock_service(&service);
-                service.offline_folder_metrics_scoped(&spec)
-            })
+        self.spawn_read(move |service| service.offline_folder_metrics_scoped(&spec))
             .await
-            .map_err(|_| internal())?
     }
 
     async fn offline_candidates(
@@ -784,29 +759,17 @@ impl BodyManager {
         spec: &OfflineFolderSpec,
         extra_limit: u32,
     ) -> Result<Vec<String>, AppError> {
-        let service = self.shared.service.upgrade().ok_or_else(internal)?;
         let spec = spec.clone();
         let limit =
             OFFLINE_CANDIDATE_BATCH.saturating_add(extra_limit.min(OFFLINE_QUARANTINE_CAP as u32));
-        self.runtime
-            .spawn_blocking(move || {
-                let service = crate::accounts::lock_service(&service);
-                service.offline_pending_candidates_scoped(&spec, limit)
-            })
+        self.spawn_read(move |service| service.offline_pending_candidates_scoped(&spec, limit))
             .await
-            .map_err(|_| internal())?
     }
 
     async fn offline_verify_window_complete(&self, message_id: &str) -> Result<bool, AppError> {
-        let service = self.shared.service.upgrade().ok_or_else(internal)?;
         let id = message_id.to_owned();
-        self.runtime
-            .spawn_blocking(move || {
-                let service = crate::accounts::lock_service(&service);
-                service.offline_verify_window_complete(&id)
-            })
+        self.spawn_read(move |service| service.offline_verify_window_complete(&id))
             .await
-            .map_err(|_| internal())?
     }
 
     async fn offline_pin_full(

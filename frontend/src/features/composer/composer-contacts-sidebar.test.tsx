@@ -6,7 +6,7 @@ import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import { ContactDirectoryProvider } from '@/features/contacts/contact-directory'
 import type { CollectedContact, Contact, ContactGroup, Draft } from '@/generated/accounts'
 import { Composer } from './composer'
-import { COMPOSER_CONTACTS_OPEN_KEY } from './composer-contacts-sidebar'
+import { COMPOSER_CONTACTS_OPEN_KEY, ComposerContactsSidebar } from './composer-contacts-sidebar'
 
 const dndCallbacks = vi.hoisted(() => ({
   onDragStart: null as ((event: { operation: { source?: { data?: unknown } } }) => void) | null,
@@ -236,7 +236,7 @@ describe('composer contacts sidebar', () => {
 
     expect(await within(sidebar).findByText('zhangsan@acme.com · 工作')).toBeInTheDocument()
     expect(within(sidebar).getByText('zs.home@example.org · 个人')).toBeInTheDocument()
-    expect(within(sidebar).getByText('赵六')).toBeInTheDocument()
+    expect(await within(sidebar).findByText('赵六')).toBeInTheDocument()
     // Duplicate saved email and own mailbox address must not appear in collected contacts.
     expect(within(sidebar).queryByText('张三旧名')).not.toBeInTheDocument()
     expect(within(sidebar).queryByText('work@example.com')).not.toBeInTheDocument()
@@ -508,5 +508,83 @@ describe('composer contacts sidebar', () => {
     } finally {
       consoleError.mockRestore()
     }
+  })
+
+  it('defers collected/group queries until draft loads and shows skeleton placeholders while loading', async () => {
+    localStorage.setItem(COMPOSER_CONTACTS_OPEN_KEY, '1')
+    let resolveDraft!: (draft: Draft) => void
+    let resolveCollected!: (items: CollectedContact[]) => void
+    const client = testClient([account])
+    client.getDraft.mockImplementation(() => new Promise((resolve) => { resolveDraft = resolve }))
+    client.listContacts.mockResolvedValue(savedContacts)
+    client.listContactGroups.mockResolvedValue(contactGroups)
+    client.listCollectedContacts.mockImplementation(() => new Promise((resolve) => { resolveCollected = resolve }))
+
+    render(
+      <ContactDirectoryProvider client={client}>
+        <Toaster />
+        <Composer
+          client={client}
+          draftId={DRAFT_ID}
+          accounts={[account]}
+          onSent={vi.fn()}
+          onDiscarded={vi.fn()}
+        />
+      </ContactDirectoryProvider>,
+    )
+
+    // While the draft is still loading, heavy sidebar queries must not fire yet.
+    expect(screen.getByLabelText('正在打开草稿')).toBeInTheDocument()
+    expect(client.listCollectedContacts).not.toHaveBeenCalled()
+    expect(client.listContactGroups).not.toHaveBeenCalled()
+
+    // Once the draft resolves, saved contacts render immediately while collected contacts show skeleton rows.
+    act(() => resolveDraft(makeDraft()))
+    const sidebar = await screen.findByRole('complementary', { name: '联系人' })
+    expect(await within(sidebar).findByText('zhangsan@acme.com · 工作')).toBeInTheDocument()
+    expect(within(sidebar).getByRole('status', { name: '正在加载联系人' })).toBeInTheDocument()
+    await waitFor(() => expect(client.listCollectedContacts).toHaveBeenCalledTimes(1))
+    expect(client.listContactGroups).toHaveBeenCalledTimes(1)
+    expect(within(sidebar).getByRole('status', { name: '正在加载联系人' })).toBeInTheDocument()
+
+    // Resolving collected contacts replaces the skeleton with real rows.
+    act(() => resolveCollected(collectedContacts))
+    expect(await within(sidebar).findByText('赵六')).toBeInTheDocument()
+    expect(within(sidebar).queryByRole('status', { name: '正在加载联系人' })).not.toBeInTheDocument()
+  })
+
+  it('defers collected and group queries by a macrotask after sidebar mount while showing skeletons', async () => {
+    const client = testClient([account])
+    client.listContacts.mockResolvedValue(savedContacts)
+    client.listContactGroups.mockResolvedValue(contactGroups)
+    client.listCollectedContacts.mockResolvedValue(collectedContacts)
+
+    render(
+      <ContactDirectoryProvider client={client}>
+        <ComposerContactsSidebar
+          client={client}
+          mode="docked"
+          targetRow="to"
+          onTargetRowChange={vi.fn()}
+          rowByAddress={new Map()}
+          ownAddresses={new Set(['work@example.com'])}
+          onToggleRecipient={vi.fn()}
+          onAddGroup={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </ContactDirectoryProvider>,
+    )
+
+    const sidebar = screen.getByRole('complementary', { name: '联系人' })
+    // Immediately after mount (before the macrotask timer fires), heavy queries have not started yet.
+    expect(client.listCollectedContacts).not.toHaveBeenCalled()
+    expect(client.listContactGroups).not.toHaveBeenCalled()
+    expect(within(sidebar).getByRole('status', { name: '正在加载联系人' })).toBeInTheDocument()
+
+    // Once the macrotask fires, both queries run and replace the skeleton with collected rows.
+    await waitFor(() => expect(client.listCollectedContacts).toHaveBeenCalledTimes(1))
+    expect(client.listContactGroups).toHaveBeenCalledTimes(1)
+    expect(await within(sidebar).findByText('赵六')).toBeInTheDocument()
+    expect(within(sidebar).queryByRole('status', { name: '正在加载联系人' })).not.toBeInTheDocument()
   })
 })

@@ -1839,3 +1839,204 @@ fn subject_window_seeks_the_sender_index_instead_of_scanning_it() {
         "{plan:?}"
     );
 }
+
+#[test]
+fn list_collected_contacts_unfiltered_fast_path_preserves_ranking_and_exclusions() {
+    use crate::SenderRuleState;
+    use crate::contacts::{ContactEmailInput, UpsertContactInput};
+
+    let mut f = setup();
+    let folders = f
+        .service
+        .sync_folders(&f.account.id, &f.account.mailbox_source_id)
+        .unwrap();
+    let sent_id = folders
+        .iter()
+        .find(|(_, name)| name == "Sent")
+        .unwrap()
+        .0
+        .clone();
+    let sent = SyncTarget {
+        account_id: f.account.id.clone(),
+        mailbox_source_id: f.account.mailbox_source_id.clone(),
+        folder_id: sent_id,
+        uid_validity: 10,
+    };
+    f.service
+        .ensure_generation(&sent, "2026-09-18")
+        .unwrap()
+        .unwrap();
+
+    let own_addr = f.account.email_address.clone();
+    let sent_to = |uid: u32, to: &str, name: Option<&str>, at: &str| {
+        let mut msg = from_named(uid, Some("Me"), &own_addr, at, true);
+        msg.to_addresses = vec![MailAddress {
+            name: name.map(str::to_owned),
+            address: to.to_owned(),
+        }];
+        msg.cc_addresses.clear();
+        msg
+    };
+
+    // Sent correspondents:
+    // - alice: 1 sent + 3 received => score = 2 + 3 = 5 (must beat bob even though bob has 2 sent)
+    // - bob: 2 sent + 0 received => score = 4
+    // - saved: excluded because saved in contacts
+    // - noreply: excluded
+    f.service
+        .store_message_batch(
+            &sent,
+            &[
+                sent_to(
+                    101,
+                    "alice@corp.test",
+                    Some("Alice"),
+                    "2026-10-18T08:00:00.000Z",
+                ),
+                sent_to(
+                    102,
+                    "bob@corp.test",
+                    Some("Bob"),
+                    "2026-10-18T09:00:00.000Z",
+                ),
+                sent_to(
+                    103,
+                    "bob@corp.test",
+                    Some("Bob"),
+                    "2026-10-18T10:00:00.000Z",
+                ),
+                sent_to(
+                    104,
+                    "saved@corp.test",
+                    Some("Saved"),
+                    "2026-10-18T11:00:00.000Z",
+                ),
+                sent_to(105, "noreply@corp.test", None, "2026-10-18T11:30:00.000Z"),
+            ],
+            105,
+        )
+        .unwrap()
+        .unwrap();
+
+    // Received messages: 3 from alice, 4 from carol (received-only), 1 from blocked/suppressed.
+    put(
+        &mut f,
+        &[
+            from_named(
+                1,
+                Some("Alice Latest"),
+                "alice@corp.test",
+                "2026-10-18T12:00:00.000Z",
+                true,
+            ),
+            from_named(
+                2,
+                Some("Alice"),
+                "alice@corp.test",
+                "2026-10-18T11:00:00.000Z",
+                true,
+            ),
+            from_named(
+                3,
+                Some("Alice"),
+                "alice@corp.test",
+                "2026-10-18T10:00:00.000Z",
+                true,
+            ),
+            from_named(
+                4,
+                Some("Carol"),
+                "carol@news.test",
+                "2026-10-18T12:30:00.000Z",
+                true,
+            ),
+            from_named(
+                5,
+                Some("Carol"),
+                "carol@news.test",
+                "2026-10-18T12:20:00.000Z",
+                true,
+            ),
+            from_named(
+                6,
+                Some("Carol"),
+                "carol@news.test",
+                "2026-10-18T12:10:00.000Z",
+                true,
+            ),
+            from_named(
+                7,
+                Some("Carol"),
+                "carol@news.test",
+                "2026-10-18T12:05:00.000Z",
+                true,
+            ),
+            from_named(
+                8,
+                Some("Suppressed"),
+                "muted@news.test",
+                "2026-10-18T13:00:00.000Z",
+                true,
+            ),
+            from_named(
+                9,
+                Some("Blocked"),
+                "spam@news.test",
+                "2026-10-18T13:05:00.000Z",
+                true,
+            ),
+        ],
+    );
+
+    f.service
+        .upsert_contact(UpsertContactInput {
+            id: None,
+            display_name: "Saved Person".into(),
+            emails: vec![ContactEmailInput {
+                address: "saved@corp.test".into(),
+                label: "work".into(),
+                is_primary: true,
+            }],
+            company: String::new(),
+            title: String::new(),
+            phone: String::new(),
+            notes: String::new(),
+            is_starred: false,
+            group_ids: vec![],
+        })
+        .unwrap();
+    f.service
+        .set_suggestion_suppression("muted@news.test", true)
+        .unwrap();
+    f.service
+        .set_sender_rule(
+            "spam@news.test",
+            SenderRuleState {
+                is_priority: false,
+                is_blocked: true,
+                category_override: None,
+                show_in_main_list: false,
+            },
+        )
+        .unwrap();
+
+    // Limit larger than sent correspondents (2): falls back to include received-only `carol` after sent rows.
+    let all = f.service.list_collected_contacts(None, Some(10)).unwrap();
+    let addrs: Vec<&str> = all.iter().map(|c| c.address.as_str()).collect();
+    assert_eq!(
+        addrs,
+        vec!["alice@corp.test", "bob@corp.test", "carol@news.test"]
+    );
+    assert_eq!(all[0].sent_count, 1);
+    assert_eq!(all[0].received_count, 3);
+    assert_eq!(all[0].name.as_deref(), Some("Alice Latest"));
+    assert_eq!(all[1].sent_count, 2);
+    assert_eq!(all[1].received_count, 0);
+    assert_eq!(all[2].sent_count, 0);
+    assert_eq!(all[2].received_count, 4);
+
+    // Limit <= sent correspondents (2): skips received-only scan and still ranks alice ahead of bob.
+    let top_two = f.service.list_collected_contacts(None, Some(2)).unwrap();
+    let top_addrs: Vec<&str> = top_two.iter().map(|c| c.address.as_str()).collect();
+    assert_eq!(top_addrs, vec!["alice@corp.test", "bob@corp.test"]);
+}

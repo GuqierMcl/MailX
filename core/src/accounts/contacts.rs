@@ -803,23 +803,14 @@ impl AccountService {
         let saved = self.storage.saved_contact_addresses()?;
         let blocked = self.storage.blocked_sender_addresses()?;
         let suppressed = self.storage.suppressed_suggestion_set()?;
-
-        let filter = trimmed_query.map(prefilter).unwrap_or(CandidateFilter::All);
-        let candidates: Vec<String> = self
-            .storage
-            .contact_candidates(&filter, None)?
-            .into_iter()
-            .filter(|address| {
-                !own.contains(address)
-                    && !no_reply(address)
-                    && !saved.contains(address)
-                    && !blocked.contains(address)
-                    && !suppressed.contains(address)
-            })
-            .collect();
-        if candidates.is_empty() {
-            return Ok(Vec::new());
-        }
+        let allowed = |address: &str| {
+            !address.is_empty()
+                && !own.contains(address)
+                && !no_reply(address)
+                && !saved.contains(address)
+                && !blocked.contains(address)
+                && !suppressed.contains(address)
+        };
 
         #[derive(Default)]
         struct Row {
@@ -828,8 +819,9 @@ impl AccountService {
             last: String,
             name: Option<(String, String)>,
         }
-        let mut by_addr: HashMap<String, Row> = HashMap::new();
-        for (address, st) in self.storage.contact_sent(&candidates, None)? {
+        let merge_sent = |by_addr: &mut HashMap<String, Row>,
+                          address: String,
+                          st: crate::storage::contacts::ContactStats| {
             let entry = by_addr.entry(address).or_default();
             entry.sent_count = entry.sent_count.saturating_add(st.count);
             if entry.last < st.last {
@@ -840,17 +832,66 @@ impl AccountService {
             {
                 entry.name = Some(named);
             }
-        }
-        for (address, st) in self.storage.contact_received(&candidates, None)? {
-            let entry = by_addr.entry(address).or_default();
-            entry.received_count = entry.received_count.saturating_add(st.count);
-            if entry.last < st.last {
-                entry.last = st.last;
+        };
+        let merge_received =
+            |by_addr: &mut HashMap<String, Row>,
+             address: String,
+             st: crate::storage::contacts::ContactStats| {
+                let entry = by_addr.entry(address).or_default();
+                entry.received_count = entry.received_count.saturating_add(st.count);
+                if entry.last < st.last {
+                    entry.last = st.last;
+                }
+                if let Some(named) = st.name
+                    && entry.name.as_ref().is_none_or(|cur| cur < &named)
+                {
+                    entry.name = Some(named);
+                }
+            };
+
+        let mut by_addr: HashMap<String, Row> = HashMap::new();
+        if let Some(q) = trimmed_query {
+            let filter = prefilter(q);
+            let candidates: Vec<String> = self
+                .storage
+                .contact_candidates(&filter, None)?
+                .into_iter()
+                .filter(|address| allowed(address))
+                .collect();
+            if candidates.is_empty() {
+                return Ok(Vec::new());
             }
-            if let Some(named) = st.name
-                && entry.name.as_ref().is_none_or(|cur| cur < &named)
-            {
-                entry.name = Some(named);
+            for (address, st) in self.storage.contact_sent(&candidates, None)? {
+                merge_sent(&mut by_addr, address, st);
+            }
+            for (address, st) in self.storage.contact_received(&candidates, None)? {
+                merge_received(&mut by_addr, address, st);
+            }
+        } else {
+            // Unfiltered fast path: aggregate Sent recipients directly without
+            // scanning every historical sender or passing a massive `json_each`
+            // candidate list. Sent correspondents strictly outrank received-only
+            // senders, so received-only senders are only queried when fewer than
+            // `limit` sent correspondents exist.
+            for (address, st) in self.storage.contact_all_sent(None)? {
+                if allowed(&address) {
+                    merge_sent(&mut by_addr, address, st);
+                }
+            }
+            if by_addr.len() < limit as usize {
+                // Fewer than `limit` sent correspondents exist: one pass over
+                // `contact_all_received` enriches sent correspondents AND fills
+                // the remaining slots with received-only senders.
+                for (address, st) in self.storage.contact_all_received(None)? {
+                    if allowed(&address) {
+                        merge_received(&mut by_addr, address, st);
+                    }
+                }
+            } else if !by_addr.is_empty() {
+                let sent_addrs: Vec<String> = by_addr.keys().cloned().collect();
+                for (address, st) in self.storage.contact_received(&sent_addrs, None)? {
+                    merge_received(&mut by_addr, address, st);
+                }
             }
         }
 

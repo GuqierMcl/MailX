@@ -25,7 +25,7 @@ pub(crate) fn spawn_search_backfill(
     service: &std::sync::Arc<std::sync::Mutex<AccountService>>,
     runtime: &tokio::runtime::Handle,
 ) -> tokio::task::AbortHandle {
-    const PAUSE: std::time::Duration = std::time::Duration::from_millis(20);
+    const PAUSE: std::time::Duration = std::time::Duration::from_millis(25);
     let weak = std::sync::Arc::downgrade(service);
     let task = runtime.spawn(async move {
         loop {
@@ -58,7 +58,8 @@ pub(crate) fn spawn_rethread_backfill(
     notify: std::sync::Arc<tokio::sync::Notify>,
     runtime: &tokio::runtime::Handle,
 ) -> tokio::task::AbortHandle {
-    const PAUSE: std::time::Duration = std::time::Duration::from_millis(20);
+    const PAUSE: std::time::Duration = std::time::Duration::from_millis(25);
+    const STEP_BUDGET: std::time::Duration = std::time::Duration::from_millis(25);
     const MAX_CONSECUTIVE_RETRIES: u32 = 3;
     let weak = std::sync::Arc::downgrade(service);
     let task = runtime.spawn(async move {
@@ -71,7 +72,7 @@ pub(crate) fn spawn_rethread_backfill(
                 };
                 let step = tokio::task::spawn_blocking(move || {
                     let mut service = super::lock_service(&service);
-                    service.rethread_step_detailed(RETHREAD_BATCH)
+                    service.rethread_step_with_budget(RETHREAD_BATCH, Some(STEP_BUDGET))
                 })
                 .await;
                 match step {
@@ -138,7 +139,7 @@ pub(crate) fn spawn_category_backfill(
         service,
         runtime,
         events,
-        std::time::Duration::from_millis(20),
+        std::time::Duration::from_millis(25),
         std::time::Duration::from_millis(500),
     )
 }
@@ -214,7 +215,7 @@ pub(crate) fn spawn_category_backfill_with(
     task.abort_handle()
 }
 
-const RETHREAD_BATCH: usize = 200;
+const RETHREAD_BATCH: usize = 64;
 
 impl AccountService {
     #[cfg(test)]
@@ -222,11 +223,20 @@ impl AccountService {
         self.storage.rethread_step(limit)
     }
 
+    #[cfg(test)]
     pub(crate) fn rethread_step_detailed(
         &mut self,
         limit: usize,
     ) -> Result<crate::storage::conversations::RethreadStepOutcome, AppError> {
         self.storage.rethread_step_detailed(limit)
+    }
+
+    pub(crate) fn rethread_step_with_budget(
+        &mut self,
+        limit: usize,
+        budget: Option<std::time::Duration>,
+    ) -> Result<crate::storage::conversations::RethreadStepOutcome, AppError> {
+        self.storage.rethread_step_with_budget(limit, budget)
     }
 
     pub(crate) fn set_subject_change_threading(

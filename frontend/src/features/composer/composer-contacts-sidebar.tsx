@@ -15,7 +15,7 @@ import {
 import type { CollectedContact, Contact, ContactGroup } from '@/generated/accounts'
 import { ErrorNotice } from '@/components/error-notice'
 import { IconButton } from '@/components/icon-button'
-import { Spinner } from '@/components/ui/spinner'
+import { Skeleton } from '@/components/ui/skeleton'
 import { ContactAvatar } from '@/features/contacts/contact-card-editor'
 import { useContactDirectory } from '@/features/contacts/contact-directory'
 import { compareContactNames, primaryAddressOf } from '@/features/contacts/contacts-grouping'
@@ -264,7 +264,9 @@ function matchesPerson(item: SidebarPersonItem, query: string): boolean {
  * In-island right-hand Contacts Sidebar for `Composer`. Supports searching saved
  * contacts, auto-collected correspondents, and contact groups (including Chinese
  * Pinyin initials), dragging individuals or whole groups into To / Cc / Bcc, and
- * rapid click-to-add into the active target recipient row.
+ * rapid click-to-add into the active target recipient row. Heavy background
+ * queries (`listCollectedContacts` and `listContactGroups`) are deferred by one
+ * macrotask on mount so initial editor paint and core draft IPCs dispatch first.
  */
 export function ComposerContactsSidebar({
   client,
@@ -283,8 +285,14 @@ export function ComposerContactsSidebar({
   const [tab, setTab] = useState<SidebarTab>('all')
   const [query, setQuery] = useState('')
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(() => new Set())
+  const [backgroundQueriesEnabled, setBackgroundQueriesEnabled] = useState(false)
   const asideRef = useRef<HTMLElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    const timer = globalThis.setTimeout(() => setBackgroundQueriesEnabled(true), 0)
+    return () => globalThis.clearTimeout(timer)
+  }, [])
 
   const directory = useContactDirectory()
   const contactsFallbackQuery = useQuery({
@@ -295,10 +303,12 @@ export function ComposerContactsSidebar({
   const groupsQuery = useQuery({
     queryKey: contactKeys.groups(),
     queryFn: () => client.listContactGroups(),
+    enabled: backgroundQueriesEnabled,
   })
   const collectedQuery = useQuery({
     queryKey: contactKeys.collected(null),
     queryFn: () => client.listCollectedContacts({ limit: 200 }),
+    enabled: backgroundQueriesEnabled,
   })
 
   useEffect(() => {
@@ -372,14 +382,19 @@ export function ComposerContactsSidebar({
 
   const savedLoading = !directory.ready && contactsFallbackQuery.isPending
   const savedError = !directory.ready && contactsFallbackQuery.isError
-  const isAllLoading = (savedLoading && collectedQuery.isPending) || (savedItems.length === 0 && collectedQuery.isPending)
+  const collectedPending = collectedQuery.isPending
+  const isAllLoading = (savedLoading && collectedPending) || (filteredSaved.length === 0 && collectedPending)
   const isGroupsLoading = groupsQuery.isPending || savedLoading
   const allFailed = (savedError && collectedQuery.isError) || (savedItems.length === 0 && collectedQuery.isError)
   const groupsFailed = groupsQuery.isError || savedError
   const retryAll = () => {
     if (!directory.ready) void contactsFallbackQuery.refetch()
-    void collectedQuery.refetch()
-    void groupsQuery.refetch()
+    if (backgroundQueriesEnabled) {
+      void collectedQuery.refetch()
+      void groupsQuery.refetch()
+    } else {
+      setBackgroundQueriesEnabled(true)
+    }
   }
 
   return (
@@ -527,7 +542,7 @@ export function ComposerContactsSidebar({
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
         {tab === 'all' ? (
           isAllLoading ? (
-            <div className="flex justify-center py-8"><Spinner className="size-4" /></div>
+            <PersonListSkeleton rows={5} />
           ) : allFailed ? (
             <div className="px-1 py-2">
               <ErrorNotice
@@ -545,7 +560,7 @@ export function ComposerContactsSidebar({
             <div className="flex flex-col gap-3">
               {filteredSaved.length > 0 && (
                 <section aria-label={t('composer:contacts.sectionSaved')} className="flex flex-col gap-0.5">
-                  {filteredCollected.length > 0 && (
+                  {(filteredCollected.length > 0 || collectedPending) && (
                     <h3 className="px-2 pb-0.5 text-[11px] font-medium text-muted-foreground">
                       {t('composer:contacts.sectionSaved')}
                     </h3>
@@ -563,7 +578,14 @@ export function ComposerContactsSidebar({
                   </ul>
                 </section>
               )}
-              {filteredCollected.length > 0 && (
+              {collectedPending ? (
+                <section aria-label={t('composer:contacts.sectionCollected')} className="flex flex-col gap-0.5">
+                  <h3 className="px-2 pb-0.5 text-[11px] font-medium text-muted-foreground">
+                    {t('composer:contacts.sectionCollected')}
+                  </h3>
+                  <PersonListSkeleton rows={3} />
+                </section>
+              ) : filteredCollected.length > 0 && (
                 <section aria-label={t('composer:contacts.sectionCollected')} className="flex flex-col gap-0.5">
                   <h3 className="px-2 pb-0.5 text-[11px] font-medium text-muted-foreground">
                     {t('composer:contacts.sectionCollected')}
@@ -584,7 +606,7 @@ export function ComposerContactsSidebar({
             </div>
           )
         ) : isGroupsLoading ? (
-          <div className="flex justify-center py-8"><Spinner className="size-4" /></div>
+          <GroupListSkeleton rows={4} />
         ) : groupsFailed ? (
           <div className="px-1 py-2">
             <ErrorNotice
@@ -798,6 +820,63 @@ function DraggableGroupRow({
         </ul>
       )}
     </li>
+  )
+}
+
+const PERSON_SKELETON_WIDTHS = [
+  ['w-20', 'w-32'],
+  ['w-24', 'w-28'],
+  ['w-16', 'w-36'],
+  ['w-22', 'w-30'],
+  ['w-18', 'w-34'],
+] as const
+
+function PersonListSkeleton({ rows }: { rows: number }) {
+  return (
+    <div
+      data-slot="sidebar-contacts-skeleton"
+      role="status"
+      aria-label={t('composer:contacts.loading')}
+      className="flex flex-col gap-1 py-0.5"
+    >
+      {Array.from({ length: rows }, (_, index) => {
+        const [nameWidth, addressWidth] = PERSON_SKELETON_WIDTHS[index % PERSON_SKELETON_WIDTHS.length]
+        return (
+          <div key={index} className="flex items-center gap-2 rounded-lg px-2 py-1.5">
+            <Skeleton className="size-6 shrink-0 rounded-full" />
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <Skeleton className={cn('h-2.5 rounded', nameWidth)} />
+              <Skeleton className={cn('h-2 rounded', addressWidth)} />
+            </div>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+function GroupListSkeleton({ rows }: { rows: number }) {
+  return (
+    <div
+      data-slot="sidebar-contacts-skeleton"
+      role="status"
+      aria-label={t('composer:contacts.loading')}
+      className="flex flex-col gap-1 py-0.5"
+    >
+      {Array.from({ length: rows }, (_, index) => {
+        const [nameWidth] = PERSON_SKELETON_WIDTHS[index % PERSON_SKELETON_WIDTHS.length]
+        return (
+          <div key={index} className="flex items-center gap-1.5 px-1 py-1.5">
+            <Skeleton className="size-4 shrink-0 rounded" />
+            <Skeleton className="size-6 shrink-0 rounded-full" />
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <Skeleton className={cn('h-2.5 rounded', nameWidth)} />
+              <Skeleton className="h-2 w-12 rounded" />
+            </div>
+          </div>
+        )
+      })}
+    </div>
   )
 }
 

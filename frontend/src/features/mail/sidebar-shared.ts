@@ -41,6 +41,8 @@ export type MailSidebarProps = {
   onOpenWebAccount?: () => void
   /** Shift-click passes `{ flip: true }`: this once, the other open mode. */
   onCompose: (intent?: OpenIntent) => void
+  /** True while creating a draft and opening the composer. */
+  composing?: boolean
   /** Unfinished drafts; the entry is always there. */
   draftCount: number
   /** Unfinished draft counts keyed by accountId, for per-account Drafts tooltips. */
