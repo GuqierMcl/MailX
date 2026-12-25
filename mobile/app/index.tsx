@@ -2134,8 +2134,8 @@ export default function InboxScreen() {
             contentStyle={styles.composeFabSurface}
             icon={
               <Ionicons
-                name="create-outline"
-                size={24}
+                name="pencil-outline"
+                size={22}
                 color={palette.primary}
               />
             }

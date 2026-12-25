@@ -243,8 +243,8 @@ export default function AccountsScreen() {
                       })}
                       icon={
                         <Ionicons
-                          name="create-outline"
-                          size={17}
+                          name="pencil-outline"
+                          size={16}
                           color={palette.text}
                         />
                       }
