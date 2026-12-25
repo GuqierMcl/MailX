@@ -25,7 +25,7 @@ pub(crate) fn spawn_search_backfill(
     service: &std::sync::Arc<std::sync::Mutex<AccountService>>,
     runtime: &tokio::runtime::Handle,
 ) -> tokio::task::AbortHandle {
-    const PAUSE: std::time::Duration = std::time::Duration::from_millis(40);
+    const PAUSE: std::time::Duration = std::time::Duration::from_millis(25);
     let weak = std::sync::Arc::downgrade(service);
     let task = runtime.spawn(async move {
         loop {
@@ -58,7 +58,7 @@ pub(crate) fn spawn_rethread_backfill(
     notify: std::sync::Arc<tokio::sync::Notify>,
     runtime: &tokio::runtime::Handle,
 ) -> tokio::task::AbortHandle {
-    const PAUSE: std::time::Duration = std::time::Duration::from_millis(40);
+    const PAUSE: std::time::Duration = std::time::Duration::from_millis(25);
     const STEP_BUDGET: std::time::Duration = std::time::Duration::from_millis(25);
     const MAX_CONSECUTIVE_RETRIES: u32 = 3;
     let weak = std::sync::Arc::downgrade(service);
@@ -139,7 +139,7 @@ pub(crate) fn spawn_category_backfill(
         service,
         runtime,
         events,
-        std::time::Duration::from_millis(40),
+        std::time::Duration::from_millis(25),
         std::time::Duration::from_millis(500),
     )
 }
@@ -215,7 +215,7 @@ pub(crate) fn spawn_category_backfill_with(
     task.abort_handle()
 }
 
-const RETHREAD_BATCH: usize = 40;
+const RETHREAD_BATCH: usize = 64;
 
 impl AccountService {
     #[cfg(test)]

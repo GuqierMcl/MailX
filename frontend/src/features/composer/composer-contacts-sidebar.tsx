@@ -125,8 +125,6 @@ const ROW_BADGE_KEY: Record<RecipientRow, 'composer:contacts.badgeTo' | 'compose
 export type ComposerContactsSidebarProps = {
   client: MailxClient
   mode: 'docked' | 'overlay'
-  /** Defers heavy sidebar queries until the composer's draft is ready. */
-  composerReady?: boolean
   hiddenWhileDragging?: boolean
   readOnly?: boolean
   targetRow: RecipientRow
@@ -266,12 +264,13 @@ function matchesPerson(item: SidebarPersonItem, query: string): boolean {
  * In-island right-hand Contacts Sidebar for `Composer`. Supports searching saved
  * contacts, auto-collected correspondents, and contact groups (including Chinese
  * Pinyin initials), dragging individuals or whole groups into To / Cc / Bcc, and
- * rapid click-to-add into the active target recipient row.
+ * rapid click-to-add into the active target recipient row. Heavy background
+ * queries (`listCollectedContacts` and `listContactGroups`) are deferred by one
+ * macrotask on mount so initial editor paint and core draft IPCs dispatch first.
  */
 export function ComposerContactsSidebar({
   client,
   mode,
-  composerReady = true,
   hiddenWhileDragging = false,
   readOnly = false,
   targetRow,
@@ -291,12 +290,9 @@ export function ComposerContactsSidebar({
   const searchRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
-    if (!composerReady) return
     const timer = globalThis.setTimeout(() => setBackgroundQueriesEnabled(true), 0)
     return () => globalThis.clearTimeout(timer)
-  }, [composerReady])
-
-  const queriesEnabled = composerReady && backgroundQueriesEnabled
+  }, [])
 
   const directory = useContactDirectory()
   const contactsFallbackQuery = useQuery({
@@ -307,12 +303,12 @@ export function ComposerContactsSidebar({
   const groupsQuery = useQuery({
     queryKey: contactKeys.groups(),
     queryFn: () => client.listContactGroups(),
-    enabled: queriesEnabled,
+    enabled: backgroundQueriesEnabled,
   })
   const collectedQuery = useQuery({
     queryKey: contactKeys.collected(null),
     queryFn: () => client.listCollectedContacts({ limit: 200 }),
-    enabled: queriesEnabled,
+    enabled: backgroundQueriesEnabled,
   })
 
   useEffect(() => {
@@ -393,10 +389,10 @@ export function ComposerContactsSidebar({
   const groupsFailed = groupsQuery.isError || savedError
   const retryAll = () => {
     if (!directory.ready) void contactsFallbackQuery.refetch()
-    if (queriesEnabled) {
+    if (backgroundQueriesEnabled) {
       void collectedQuery.refetch()
       void groupsQuery.refetch()
-    } else if (composerReady) {
+    } else {
       setBackgroundQueriesEnabled(true)
     }
   }

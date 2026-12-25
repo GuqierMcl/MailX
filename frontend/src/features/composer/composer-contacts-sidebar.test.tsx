@@ -6,7 +6,7 @@ import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import { ContactDirectoryProvider } from '@/features/contacts/contact-directory'
 import type { CollectedContact, Contact, ContactGroup, Draft } from '@/generated/accounts'
 import { Composer } from './composer'
-import { COMPOSER_CONTACTS_OPEN_KEY } from './composer-contacts-sidebar'
+import { COMPOSER_CONTACTS_OPEN_KEY, ComposerContactsSidebar } from './composer-contacts-sidebar'
 
 const dndCallbacks = vi.hoisted(() => ({
   onDragStart: null as ((event: { operation: { source?: { data?: unknown } } }) => void) | null,
@@ -549,6 +549,41 @@ describe('composer contacts sidebar', () => {
 
     // Resolving collected contacts replaces the skeleton with real rows.
     act(() => resolveCollected(collectedContacts))
+    expect(await within(sidebar).findByText('赵六')).toBeInTheDocument()
+    expect(within(sidebar).queryByRole('status', { name: '正在加载联系人' })).not.toBeInTheDocument()
+  })
+
+  it('defers collected and group queries by a macrotask after sidebar mount while showing skeletons', async () => {
+    const client = testClient([account])
+    client.listContacts.mockResolvedValue(savedContacts)
+    client.listContactGroups.mockResolvedValue(contactGroups)
+    client.listCollectedContacts.mockResolvedValue(collectedContacts)
+
+    render(
+      <ContactDirectoryProvider client={client}>
+        <ComposerContactsSidebar
+          client={client}
+          mode="docked"
+          targetRow="to"
+          onTargetRowChange={vi.fn()}
+          rowByAddress={new Map()}
+          ownAddresses={new Set(['work@example.com'])}
+          onToggleRecipient={vi.fn()}
+          onAddGroup={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </ContactDirectoryProvider>,
+    )
+
+    const sidebar = screen.getByRole('complementary', { name: '联系人' })
+    // Immediately after mount (before the macrotask timer fires), heavy queries have not started yet.
+    expect(client.listCollectedContacts).not.toHaveBeenCalled()
+    expect(client.listContactGroups).not.toHaveBeenCalled()
+    expect(within(sidebar).getByRole('status', { name: '正在加载联系人' })).toBeInTheDocument()
+
+    // Once the macrotask fires, both queries run and replace the skeleton with collected rows.
+    await waitFor(() => expect(client.listCollectedContacts).toHaveBeenCalledTimes(1))
+    expect(client.listContactGroups).toHaveBeenCalledTimes(1)
     expect(await within(sidebar).findByText('赵六')).toBeInTheDocument()
     expect(within(sidebar).queryByRole('status', { name: '正在加载联系人' })).not.toBeInTheDocument()
   })

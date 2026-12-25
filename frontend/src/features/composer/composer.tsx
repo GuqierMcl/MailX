@@ -1173,7 +1173,6 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
           <ComposerContactsSidebar
             client={client}
             mode={contactsMode}
-            composerReady={Boolean(fields)}
             hiddenWhileDragging={activeSidebarDrag !== null}
             readOnly={readOnly}
             targetRow={targetRow}

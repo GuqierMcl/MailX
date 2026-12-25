@@ -133,28 +133,32 @@ function queryLeavesMovedItems(listQuery: EmailListQuery | undefined, target: Fo
   return target.role === 'trash' || target.role === 'junk'
 }
 
-function pruneMovedItem(item: EmailSummary, idSet: ReadonlySet<string>): EmailSummary | null {
+type OptimisticListSnapshot = {
+  queryKey: QueryKey
+  previous: InfiniteData<EmailPage>
+  optimistic: InfiniteData<EmailPage>
+}
+
+function pruneMovedItem(item: EmailSummary, idSet: ReadonlySet<string>, target: Folder): EmailSummary | null {
   if (item.senderGroup || item.categoryGroup) return item
   if (item.threadGroup && item.threadGroup.members.length > 0) {
     const remaining = item.threadGroup.members.filter((member) => !idSet.has(member.id))
     if (remaining.length === item.threadGroup.members.length) return item
     if (remaining.length === 0) return null
     const removedCount = item.threadGroup.members.length - remaining.length
-    // `ThreadGroup.members` is ordered newest-first; promote the newest survivor.
-    const replacement = idSet.has(item.id) ? remaining[0] : null
+    // `ThreadGroup.total` tracks the account-wide conversation count (excluding Trash/Junk),
+    // so only moving to Trash/Junk reduces `total`; keep outer summary fields intact until
+    // `refresh()` reconciles so we never mix two messages' metadata on one row.
+    const leavesConversation = target.role === 'trash' || target.role === 'junk'
+    const unread = remaining.filter((member) => !member.isRead).length
     return {
       ...item,
-      ...(replacement ? {
-        id: replacement.id,
-        folderId: replacement.folderId,
-        isRead: replacement.isRead,
-        isStarred: replacement.isStarred,
-      } : {}),
+      isRead: unread === 0,
       threadGroup: {
         ...item.threadGroup,
         members: remaining,
-        total: Math.max(remaining.length, item.threadGroup.total - removedCount),
-        unread: remaining.filter((member) => !member.isRead).length,
+        total: leavesConversation ? Math.max(remaining.length, item.threadGroup.total - removedCount) : item.threadGroup.total,
+        unread,
       },
     }
   }
@@ -165,8 +169,8 @@ function optimisticallyRemoveMovedFromLists(
   queryClient: QueryClient,
   idSet: ReadonlySet<string>,
   target: Folder,
-): Array<[QueryKey, InfiniteData<EmailPage> | undefined]> {
-  const snapshots: Array<[QueryKey, InfiniteData<EmailPage> | undefined]> = []
+): OptimisticListSnapshot[] {
+  const snapshots: OptimisticListSnapshot[] = []
   for (const [queryKey, data] of queryClient.getQueriesData<InfiniteData<EmailPage>>({ queryKey: mailKeys.emailLists() })) {
     if (!data) continue
     const listQuery = queryKey[3] as EmailListQuery | undefined
@@ -176,7 +180,7 @@ function optimisticallyRemoveMovedFromLists(
       let pageChanged = false
       const nextItems: EmailSummary[] = []
       for (const item of page.items) {
-        const next = pruneMovedItem(item, idSet)
+        const next = pruneMovedItem(item, idSet, target)
         if (next !== item) pageChanged = true
         if (next) nextItems.push(next)
       }
@@ -185,11 +189,20 @@ function optimisticallyRemoveMovedFromLists(
       return { ...page, items: nextItems }
     })
     if (changed) {
-      snapshots.push([queryKey, data])
-      queryClient.setQueryData<InfiniteData<EmailPage>>(queryKey, { ...data, pages })
+      const optimistic: InfiniteData<EmailPage> = { ...data, pages }
+      snapshots.push({ queryKey, previous: data, optimistic })
+      queryClient.setQueryData<InfiniteData<EmailPage>>(queryKey, optimistic)
     }
   }
   return snapshots
+}
+
+function restoreSnapshotsIfCurrent(queryClient: QueryClient, snapshots: readonly OptimisticListSnapshot[]) {
+  for (const { queryKey, previous, optimistic } of snapshots) {
+    if (queryClient.getQueryData(queryKey) === optimistic) {
+      queryClient.setQueryData(queryKey, previous)
+    }
+  }
 }
 
 /**
@@ -237,13 +250,14 @@ export function useMoveEmail(client: MailxClient, folders: Folder[], onLeft: (em
       settle?.({ done: [], failed: items.map((item) => item.id) })
       return
     }
-    await queryClient.cancelQueries({ queryKey: mailKeys.emailLists() }, { silent: true })
+    void queryClient.cancelQueries({ queryKey: mailKeys.emailLists() }, { silent: true })
     const snapshots = optimisticallyRemoveMovedFromLists(queryClient, idSet, target)
     try {
       const moved = await client.moveEmails(ids, target.id, items.length > 1)
       const skipped = new Set(moved.skippedIds)
       const done = ids.filter((id) => !skipped.has(id))
       const failed = [...moved.skippedIds, ...local, ...left]
+      if (done.length === 0) restoreSnapshotsIfCurrent(queryClient, snapshots)
       rememberTarget(target.accountId, target.id)
       for (const id of done) latest.current.onLeft({ id })
       refresh()
@@ -272,9 +286,7 @@ export function useMoveEmail(client: MailxClient, folders: Folder[], onLeft: (em
         : { description, timeout: undoTimeout(moved.undoUntil) })
       settle?.({ done, failed })
     } catch (error) {
-      for (const [key, previous] of snapshots) {
-        queryClient.setQueryData(key, previous)
-      }
+      restoreSnapshotsIfCurrent(queryClient, snapshots)
       void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
       toast.error(t('mail:moveFailed'), { description: errorText(error) })
       settle?.({ done: [], failed: items.map((item) => item.id) })

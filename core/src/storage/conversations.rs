@@ -257,9 +257,10 @@ fn by_references(
     }
     // Rows are related when they are one of the referenced messages or when
     // they reference one of them too (siblings of an uncached root). Split
-    // into a UNION so `message_id_header IN (...)` can hit
-    // `messages_by_message_id` and `references_header` skips NULL/empty rows
-    // with a cheap substring pre-check before concatenating spaces.
+    // into a 2-arm UNION so arm 1 (`message_id_header IN (...)`) hits
+    // `messages_by_message_id` while arm 2 covers `in_reply_to` and
+    // `references_header` in a single account scan (skipping NULL/empty
+    // references with a cheap substring pre-check before concatenating spaces).
     let marks = vec!["?"; wanted.len()].join(",");
     let tokens = vec![
         "(instr(references_header, ?) > 0 AND instr(' ' || references_header || ' ', ' ' || ? || ' ') > 0)";
@@ -272,24 +273,19 @@ fn by_references(
               WHERE account_id = ? AND id <> ? AND message_id_header IN ({marks})
              UNION
              SELECT id, conversation_id, threading_version, subject, received_at FROM messages
-              WHERE account_id = ? AND id <> ? AND in_reply_to IN ({marks})
-             UNION
-             SELECT id, conversation_id, threading_version, subject, received_at FROM messages
               WHERE account_id = ? AND id <> ?
-                AND references_header IS NOT NULL AND references_header <> ''
-                AND ({tokens})
+                AND (in_reply_to IN ({marks})
+                     OR (references_header IS NOT NULL AND references_header <> '' AND ({tokens})))
          )
          ORDER BY received_at ASC, id ASC"
     );
-    let mut values: Vec<Value> = Vec::with_capacity(6 + wanted.len() * 4);
+    let mut values: Vec<Value> = Vec::with_capacity(4 + wanted.len() * 4);
     values.push(message.account_id.clone().into());
     values.push(message.id.clone().into());
     values.extend(wanted.iter().cloned().map(Value::from));
     values.push(message.account_id.clone().into());
     values.push(message.id.clone().into());
     values.extend(wanted.iter().cloned().map(Value::from));
-    values.push(message.account_id.clone().into());
-    values.push(message.id.clone().into());
     for id in &wanted {
         values.push(Value::from(id.clone()));
         values.push(Value::from(id.clone()));
