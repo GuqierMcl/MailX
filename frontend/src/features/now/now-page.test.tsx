@@ -769,10 +769,14 @@ describe('Now page', () => {
     }
 
     it('shows drafts as their own module right after the codes', async () => {
+      const now = new Date()
       setup(everything)
       await screen.findByRole('region', { name: '草稿' })
-      const expected = isWeeklyWindow(new Date())
-        ? ['验证码', '草稿', '收件箱', '近况', '本周回顾', '最近的附件']
+      const fridayEvening = now.getDay() === 5 && now.getHours() >= 17
+      const expected = isWeeklyWindow(now)
+        ? (fridayEvening
+          ? ['验证码', '草稿', '收件箱', '本周回顾', '近况', '最近的附件']
+          : ['验证码', '草稿', '收件箱', '近况', '本周回顾', '最近的附件'])
         : ['验证码', '草稿', '收件箱', '近况', '最近的附件']
       await waitFor(() => expect(regions()).toEqual(expected))
     })
