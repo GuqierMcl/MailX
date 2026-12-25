@@ -13,6 +13,34 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ## [Unreleased]
 
+## [0.9.12] - 2026-12-25
+
+### 🚀 Feature
+
+- Add "Watch for reply" follow-up tracking (available in the composer bottom bar, reading pane toolbar, context menu, and command palette) and a unified Reminders & Follow-ups notification flow that separates scheduled Snooze and Watch-for-Reply reminders from passive incoming-mail alerts, featuring a persistent top-center reminder banner, titlebar amber reminder popover, explicit reader reminder actions, a dynamic sidebar "Reminders & Follow-ups" view with filters, optional Inbox resurfacing, desktop notifications (with Snooze 1 hour and Dismiss quick actions on Windows), and dedicated settings under Settings → Notifications → Reminders & follow-ups. / 新增发件「关注回复」跟进追踪（支持写信底栏、阅读区工具栏、右键菜单与命令面板开启）与统一「提醒与跟进」通知机制，将主动预约的延后提醒与关注回复超时提醒与被动新邮件通知彻底分流；新增顶部常驻提醒横幅、标题栏琥珀色提醒胶囊与浮层、阅读区显式操作横幅、侧边栏动态「提醒与跟进」视图及筛选、可选超期回浮收件箱、桌面提醒通知（Windows 支持「再延后 1 小时」与「已知悉」快捷按钮）及「设置 → 通知 → 提醒与跟进」专属配置。 ([#814](https://github.com/GuqierMcl/MailX/pull/814))
+- Support custom Account icons (32 built-in vector icons, Emoji picker/input, or local PNG/JPG/WebP/SVG upload up to 2 MB) in Account settings to distinguish self-hosted or same-provider accounts across the sidebar and lists, with end-to-end encrypted sync and `.mailxbak` backup support. / 账号设置新增「账号图标」自定义（支持 32 个内置矢量图标、Emoji 选择/输入或上传 2 MB 内本地图片/SVG），便于在侧边栏和列表中区分自建域名或同服务商多账号，并支持端到端加密同步与 `.mailxbak` 备份。 ([#813](https://github.com/GuqierMcl/MailX/pull/813))
+- Add a LINUX DO Mail (`@linux.do`) provider preset with pre-filled IMAP/SMTP servers (`mail.linux.do`) and official logo. / 新增「LINUX DO 邮箱」（`@linux.do`）服务商预设，预填 IMAP/SMTP 服务器（`mail.linux.do`）并内置官方图标。 ([#829](https://github.com/GuqierMcl/MailX/pull/829))
+- Add an optional "Mark email as read after copying a code" toggle under Settings → Mail → Enhancements → Verification codes (working cleanly alongside "Move email to Trash after copying a code" and acknowledging Windows tray flashing). / 在「设置 → 邮件 → 增强 → 验证码」中新增可选的「复制验证码后标为已读」开关（可与「复制验证码后移入废纸篓」协同生效并同步确认停止 Windows 托盘闪烁）。 ([#808](https://github.com/GuqierMcl/MailX/pull/808))
+
+### ✨ Optimization
+
+- Improve UI responsiveness during new-account sync and offline message downloads (eliminating slow folder switching, drag-to-folder delays, and slow composer opening) by offloading read-only queries and time-budgeting background thread rebuilds, and load the composer Contacts sidebar asynchronously with skeleton placeholders. / 优化新账号同步与离线正文下载期间的界面响应速度（消除切换文件夹缓慢、拖拽移动延迟与打开写信卡顿），并将写信右侧联系人侧栏改为延迟异步加载与骨架屏占位。 ([#827](https://github.com/GuqierMcl/MailX/pull/827))
+- Reorganize the reading pane toolbar from left to right into four frequency-ordered groups (Reply/Forward, Organize, Status/Reminders, and Reading/View helpers) separated by subtle vertical dividers, move local save and export `.eml` actions into the `···` menu, and collapse cleanly from right to left on narrower windows. / 重排阅读区顶部工具栏为按使用频率递减的四组分区（核心回应、即时整理、状态与待办、阅读辅助）并添加悬浮短竖线分隔，将保存到本地与导出 `.eml` 收纳进 `···` 更多菜单，窄窗口下按从右向左顺序平滑折叠。 ([#816](https://github.com/GuqierMcl/MailX/pull/816))
+
+### 🩹 Fixed
+
+- Fix timestamps and hover quick-action buttons in the top-right corner of narrow message list rows being overlapped and blocked by sender or account text on Windows. / 修复 Windows 下邮件列表卡片较窄时，右上角收件时间与悬停快捷按钮被发件人或账号名覆盖且无法点击的问题。 ([#823](https://github.com/GuqierMcl/MailX/pull/823))
+- Fix composer text colors being lost when sending highlighted or linked text to external webmail clients, preserve rich-text formatting during AI proofread and rewrite, retain controlled text colors when pasting or filling template variables, and prevent automatic template switching from overwriting a template body whose formatting was customized. / 修复写信文字颜色在高亮或链接组合发信后丢失的问题，AI 校对与改写同步保留文字颜色等富文本格式，粘贴与模板变量填充保留受控文字颜色，且仅修改模板正文样式时不再被自动切换模板静默覆盖。 ([#825](https://github.com/GuqierMcl/MailX/pull/825))
+- Fix the macOS Dock icon appearing oversized after switching between Black and White app icons by aligning both icons to macOS HIG padding and restoring the native bundle icon when switching back to Black. / 修复 macOS 切换黑/白应用图标后程序坞图标比例偏大的问题，按 macOS 规范对齐黑白图标留白并在切回黑色时还原原生应用图标。 ([#824](https://github.com/GuqierMcl/MailX/pull/824))
+- Display an in-place explanation for inline images exceeding the 36-megapixel or 50 MiB preview limit instead of leaving a blank gap, and allow desktop users to save the original image directly. / 超出 3600 万像素或 50 MiB 预览上限的内嵌图片现改为在原位显示原因提示而非留白，桌面端支持直接保存原图。 ([#786](https://github.com/GuqierMcl/MailX/pull/786))
+- Fall back to the platform TLS stack when a trusted or manually pinned server certificate uses legacy handshake signatures rejected by `rustls`, preventing immediate TLS handshake failures right after trusting a certificate. / 修复用户信任或由系统受信的旧算法服务器证书在回退路径中仍被拒绝握手签名、导致信任证书后立即持续报「TLS 握手失败」的问题。 ([#828](https://github.com/GuqierMcl/MailX/pull/828))
+- Classify temporary IMAP login rejections and connection limits as retryable errors with bounded automatic cooldown retries for previously synced accounts instead of permanently stopping sync, and allow manual refresh to recover stopped accounts. / 修复部分 IMAP 服务商因瞬时登录拒绝或连接数限制导致账号永久停止同步的问题，已同步账号现按保守次数自动冷却重试，并支持通过手动刷新恢复。 ([#815](https://github.com/GuqierMcl/MailX/pull/815))
+- Backfill threading headers in the background for unreconciled local sent copies created before upgrading to v0.9.11 so historical replies without server Sent copies appear in Conversation view. / 后台自动回填升级前未对账本机已发送副本的对话线索头，使历史无服务器已发送副本的回复也能正确归入对话视图。 ([#812](https://github.com/GuqierMcl/MailX/pull/812))
+
+### 🔄 Changed
+
+- Change the default Conversation view mode under Settings → Mail → Receiving → Reading from "Reader only" to "List & reader" (existing saved preferences remain unchanged). / 将「设置 → 邮件 → 收信 → 阅读 → 对话视图」的默认值由「仅阅读区」调整为「列表和阅读区」（不影响已有用户的自定义设置）。 ([#830](https://github.com/GuqierMcl/MailX/pull/830))
+
 ## [0.9.11] - 2026-12-24
 
 ### 🚀 Feature
@@ -808,7 +836,8 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 - 0.1.0-alpha.1 and 0.1.0-alpha.2 have no in-app updater, so you need to download and install a build with the updater once; in-app updates work from 0.1.0-alpha.3 onwards. / 0.1.0-alpha.1、0.1.0-alpha.2 不含应用内更新，需要手动下载安装带更新器的版本一次；自 0.1.0-alpha.3 起支持应用内更新。
 - From 0.1.0-alpha.2 the app identifier is `com.mailxapp.desktop`, the user data directory is `MailX` (macOS: `~/Library/Application Support/MailX`, Windows: `%APPDATA%\MailX`, Linux: `~/.local/share/MailX`) and the system credential entry uses the service name `MailX`. Upgrading from alpha.1 does not move the old directory or credentials automatically; move the data and enter each account password or authorization code again. Anyone on alpha.2 or later does not need to migrate again. / 自 0.1.0-alpha.2 起，应用标识为 `com.mailxapp.desktop`，用户数据目录为 `MailX`（macOS：`~/Library/Application Support/MailX`，Windows：`%APPDATA%\MailX`，Linux：`~/.local/share/MailX`），系统凭据条目使用服务名 `MailX`。从 alpha.1 升级时，旧目录中的数据和旧凭据不会自动迁移，需要迁移数据并重新输入各账号的密码或授权码；已使用 alpha.2 或更新版本的用户无需重复迁移。
 
-[Unreleased]: https://github.com/GuqierMcl/MailX/compare/v0.9.11...HEAD
+[Unreleased]: https://github.com/GuqierMcl/MailX/compare/v0.9.12...HEAD
+[0.9.12]: https://github.com/GuqierMcl/MailX/compare/v0.9.11...v0.9.12
 [0.9.11]: https://github.com/GuqierMcl/MailX/compare/v0.9.10...v0.9.11
 [0.9.10]: https://github.com/GuqierMcl/MailX/compare/v0.9.9...v0.9.10
 [0.9.9]: https://github.com/GuqierMcl/MailX/compare/v0.9.8...v0.9.9
