@@ -517,17 +517,17 @@ export function useDraftEditor(client: MailxClient, draftId: string, onNotice?: 
     })
     return { inserted, attachedInstead }
   }, [client, draftId, mutateAttachments])
-  /** Reads copied local files from the OS clipboard through the desktop host and attaches them. */
-  const addClipboardAttachments = useCallback(async (): Promise<{ matched: boolean; folders: number }> => {
+  /** Reads copied local files from the OS clipboard; images come back for the body, other files are attached. */
+  const addClipboardAttachments = useCallback(async (): Promise<{ matched: boolean; inserted: InlineImage[]; folders: number }> => {
     let matched = false
     let folders = 0
-    await mutateAttachments(async (expectedRevision) => {
+    const inserted = await mutateAttachments(async (expectedRevision) => {
       const result = await client.addClipboardAttachments(draftId, expectedRevision)
       matched = result !== null
       folders = result?.folders ?? 0
-      return result?.draft ?? null
+      return result?.draft ? { draft: result.draft, inserted: result.inserted } : null
     })
-    return { matched, folders }
+    return { matched, inserted, folders }
   }, [client, draftId, mutateAttachments])
   /** Attaches one pasted file from its bytes. */
   const addAttachmentFile = useCallback(

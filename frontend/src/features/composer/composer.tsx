@@ -493,6 +493,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       if (supports('osClipboardFiles')) {
         const clip = await addClipboardAttachments()
         if (clip.matched) {
+          if (clip.inserted.length > 0) bodyRef.current?.insertInlineImages(clip.inserted)
           if (clip.folders > 0) toast.info(t('composer:notice.foldersSkipped', { count: clip.folders }))
           return
         }
@@ -501,7 +502,15 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       const images = files.filter((file) => file.type.startsWith('image/'))
       // Regular attachments run before inline images so inline cleanup never drops a newly inserted image.
       for (const file of regularFiles) await addAttachmentFile(file)
-      for (const file of images) bodyRef.current?.insertInlineImages(await addInlineImageBytes(file))
+      for (const file of images) {
+        try {
+          bodyRef.current?.insertInlineImages(await addInlineImageBytes(file))
+        } catch (cause) {
+          // The host path already attaches images the body refuses (for example SVG); match it when only bytes are available.
+          if (clientFailureCode(cause) !== 'unsupportedImage') throw cause
+          await addAttachmentFile(file)
+        }
+      }
     })
   }, [addAttachmentFile, addClipboardAttachments, addInlineImageBytes, canAttach, runAttachment])
   const attach = () => runAttachment(addAttachments)

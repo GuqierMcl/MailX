@@ -50,7 +50,7 @@ type MailBodyEditorProps = {
   inlineImages?: { attachments: readonly DraftAttachmentSummary[]; loadPreview: (attachmentId: string) => Promise<ArrayBuffer> }
   /** Shows the image button when set. */
   onInsertImage?: () => void
-  /** Files or OS clipboard paste handled by the composer (regular attachments first, else inline images). */
+  /** Files or OS clipboard paste handled by the composer (valid images inline, other files attached). */
   onPasteClipboard?: (files: File[]) => void
   /** Image files found on the clipboard; the host stores them and inserts the nodes. */
   onPasteImages?: (files: File[]) => void

@@ -901,8 +901,8 @@ export interface MailxClient {
   addDroppedAttachments(request: AddDroppedRequest): Promise<DroppedFilesAdded | null>
   /**
    * Composer window (own draft) or the main window's inline composer. Reads file paths directly from the OS
-   * clipboard in the desktop host (no path crosses IPC) and attaches regular files; `null` when the OS clipboard
-   * holds no file list.
+   * clipboard in the desktop host (no path crosses IPC), stores valid image files for insertion into the body,
+   * and attaches the rest; `null` when the OS clipboard holds no file list.
    */
   addClipboardAttachments(draftId: string, expectedRevision: number): Promise<ClipboardFilesAdded | null>
   /** Composer window (own draft) or the main window's inline composer. Attaches one pasted file from its raw bytes. */
@@ -1195,7 +1195,7 @@ export type FileDragEvent = {
 }
 export type AddDroppedRequest = { draftId: string; expectedRevision: number; dropId: string; placement: 'attachment' | 'inline' }
 export type DroppedFilesAdded = { draft: Draft; inserted: InlineImage[]; attachedInstead: number }
-export type ClipboardFilesAdded = { draft: Draft | null; folders: number }
+export type ClipboardFilesAdded = { draft: Draft | null; inserted: InlineImage[]; folders: number }
 
 export type NotificationOpen = { accountId: string; emailId: string | null; outboxId?: string | null }
 
