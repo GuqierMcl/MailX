@@ -277,6 +277,9 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "emails_archive_category",
     "emails_unarchive",
     "emails_undo_archive",
+    "emails_set_aside",
+    "emails_unset_aside",
+    "emails_undo_set_aside",
     "emails_snooze",
     "emails_unsnooze",
     "emails_undo_snooze",
@@ -565,6 +568,9 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "emails_archive_category"
         | "emails_unarchive"
         | "emails_undo_archive"
+        | "emails_set_aside"
+        | "emails_unset_aside"
+        | "emails_undo_set_aside"
         | "emails_snooze"
         | "emails_unsnooze"
         | "emails_undo_snooze"

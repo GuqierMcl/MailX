@@ -138,6 +138,7 @@ import type {
   SenderRulesSnapshot,
   SentCopiesChanged,
   ServiceRoute,
+  SetAsideOutcome,
   SetAccountSignatureRequest,
   SetAccountTemplateRequest,
   SetDefaultIdentityRequest,
@@ -459,6 +460,11 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport, createVe
     unarchiveEmails: (emailIds: string[], partial = false) =>
       call<ArchiveOutcome>('emails_unarchive', { emailIds, partial }),
     undoArchive: (undoToken: string) => call<void>('emails_undo_archive', { undoToken }),
+    setAsideEmails: (emailIds: string[], partial = false) =>
+      call<SetAsideOutcome>('emails_set_aside', { emailIds, partial }),
+    unsetAsideEmails: (emailIds: string[], partial = false) =>
+      call<SetAsideOutcome>('emails_unset_aside', { emailIds, partial }),
+    undoSetAside: (undoToken: string) => call<void>('emails_undo_set_aside', { undoToken }),
     snoozeEmails: (emailIds: string[], snoozedUntil: string, partial = false) =>
       call<SnoozeOutcome>('emails_snooze', { emailIds, snoozedUntil, partial }),
     unsnoozeEmails: (emailIds: string[], partial = false) =>

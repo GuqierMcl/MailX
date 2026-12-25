@@ -1815,6 +1815,7 @@ mod tests {
         api::rpc::dispatch(
             &state,
             &other,
+            "test-session",
             "mcp_set_allow_trash",
             json!({ "allowTrash": true }),
         )
@@ -1829,6 +1830,7 @@ mod tests {
         api::rpc::dispatch(
             &state,
             &runtime,
+            "test-session",
             "mcp_set_allow_trash",
             json!({ "allowTrash": true }),
         )
@@ -1853,6 +1855,7 @@ mod tests {
         api::rpc::dispatch(
             &state,
             &runtime,
+            "test-session",
             "mcp_set_enabled",
             json!({ "enabled": false }),
         )

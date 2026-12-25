@@ -66,7 +66,7 @@ pub use app::{
     OpenPgpBodyBinding, OpenedAttachmentStore, OverviewActionItem, OverviewActivity, OverviewCode,
     OverviewContact, OverviewSender, OverviewSnoozes, ProtocolVerification, REGULAR_RETENTION_DAYS,
     RecentAttachment, RemoteImageStatus, RemoveAiModel, SaveAiConnection, SaveAiModel,
-    SavedAiConnection, SnoozeOutcome, StageRequest, StagedCopy, TodayActivity,
+    SavedAiConnection, SetAsideOutcome, SnoozeOutcome, StageRequest, StagedCopy, TodayActivity,
     TranslationCacheStats, TranslationInfo, TranslationKeyState, TranslationProxyPasswordState,
     TranslationStatus, TranslationTest, VerificationCodeCleanup, VerificationCodeCopyOutcome,
     VerificationCodeCopyPolicy, VerificationCodeState, VerificationCodeStatus,

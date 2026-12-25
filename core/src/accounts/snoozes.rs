@@ -8,6 +8,7 @@ use crate::error::AppError;
 use crate::mail::RemindersSnapshot;
 use crate::storage::archives::ArchiveEffects;
 use crate::storage::reply_watches::{ReplyWatchChange, ReplyWatchEntry};
+use crate::storage::set_aside::{SetAsideChange, SetAsideEntry};
 use crate::storage::snoozes::{AwakenedSnooze, SnoozeChange, SnoozeEntry};
 
 const MAX_REMINDER_DAYS: i64 = 366;
@@ -47,6 +48,23 @@ impl AccountService {
         entries: &[SnoozeEntry],
     ) -> Result<ArchiveEffects, AppError> {
         self.storage.restore_snooze(entries)
+    }
+
+    pub(crate) fn change_set_aside(
+        &mut self,
+        ids: &[String],
+        set_aside: bool,
+        partial: bool,
+    ) -> Result<SetAsideChange, AppError> {
+        let now = now_utc();
+        self.storage.change_set_aside(ids, set_aside, partial, &now)
+    }
+
+    pub(crate) fn restore_set_aside(
+        &mut self,
+        entries: &[SetAsideEntry],
+    ) -> Result<ArchiveEffects, AppError> {
+        self.storage.restore_set_aside(entries)
     }
 
     pub(crate) fn acknowledge_snooze_by_ids(

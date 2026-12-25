@@ -23,6 +23,9 @@ pub struct TrustedOutput {
     /// One-use token of `undo_archive` for an archive or unarchive call that
     /// changed something.
     pub archive_undo_token: Option<String>,
+    /// One-use token of `undo_email_set_aside` for a `mail_set_aside` call that
+    /// changed something.
+    pub set_aside_undo_token: Option<String>,
     /// For `mail_flags`: the flags of each checked message before the
     /// call (messages that were not changed are included).
     pub previous_flags: Vec<PreviousFlags>,

@@ -6,6 +6,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import type { DraftAttachmentSummary } from '@/generated/accounts'
 import MailBodyEditor, { type MailBodyEditorHandle } from './mail-body-editor'
 import { mailEditorOptions } from './mail-body-editor-schema'
+import { InlineImageController } from './inline-image'
 
 const editors: Editor[] = []
 beforeAll(() => {
@@ -92,6 +93,87 @@ describe('inline image view', () => {
     loadPreview.mockResolvedValue(new ArrayBuffer(4))
     rerender({ value: '<p><img src="cid:a@x.test"></p>', inlineImages: { attachments: [inlineAttachment('att-2', 'a@x.test')], loadPreview } })
     await waitFor(() => expect(document.querySelector('.mail-inline-image img')).not.toBeNull())
+  })
+
+  it('resizes an image proportionally with the corner handle and commits one width/height update', async () => {
+    const loadPreview = vi.fn().mockResolvedValue(new ArrayBuffer(4))
+    const { onChange } = renderEditor({
+      value: '<p><img src="cid:a@x.test" alt="A" width="200" height="100"></p>',
+      inlineImages: { attachments: [inlineAttachment('att-1', 'a@x.test')], loadPreview },
+    })
+    await waitFor(() => expect(document.querySelector('.mail-inline-image img')).not.toBeNull())
+    const handle = screen.getByRole('button', { name: '调整图片大小' })
+    act(() => {
+      handle.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 100 }))
+      window.dispatchEvent(new MouseEvent('pointermove', { clientX: 160 }))
+    })
+    const preview = document.querySelector('.mail-inline-image img') as HTMLImageElement
+    expect(preview.getAttribute('width')).toBe('260')
+    expect(preview.getAttribute('height')).toBe('130')
+    expect(document.body).toHaveClass('mail-inline-image-resizing')
+    act(() => { window.dispatchEvent(new MouseEvent('pointerup', { clientX: 160 })) })
+    const html = String(onChange.mock.lastCall?.[0])
+    expect(html).toContain('width="260"')
+    expect(html).toContain('height="130"')
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(document.body).not.toHaveClass('mail-inline-image-resizing')
+  })
+
+  it('resizes with the keyboard, clamps to the text width, and does nothing when read-only', async () => {
+    const loadPreview = vi.fn().mockResolvedValue(new ArrayBuffer(4))
+    const { onChange, rerender } = renderEditor({
+      value: '<p><img src="cid:a@x.test" alt="A" width="200" height="100"></p>',
+      inlineImages: { attachments: [inlineAttachment('att-1', 'a@x.test')], loadPreview },
+    })
+    await waitFor(() => expect(document.querySelector('.mail-inline-image img')).not.toBeNull())
+    const paragraph = document.querySelector('.mail-body-content p') as HTMLElement
+    Object.defineProperty(paragraph, 'clientWidth', { value: 240, configurable: true })
+    const handle = screen.getByRole('button', { name: '调整图片大小' })
+    fireEvent.keyDown(handle, { key: 'ArrowRight', shiftKey: true })
+    expect(String(onChange.mock.lastCall?.[0])).toContain('width="240"')
+    expect(String(onChange.mock.lastCall?.[0])).toContain('height="120"')
+    fireEvent.keyDown(handle, { key: 'ArrowLeft' })
+    expect(String(onChange.mock.lastCall?.[0])).toContain('width="230"')
+    expect(String(onChange.mock.lastCall?.[0])).toContain('height="115"')
+
+    onChange.mockClear()
+    rerender({
+      readOnly: true,
+      value: '<p><img src="cid:a@x.test" alt="A" width="200" height="100"></p>',
+      inlineImages: { attachments: [inlineAttachment('att-1', 'a@x.test')], loadPreview },
+    })
+    expect(document.querySelector('.mail-body-content')).toHaveAttribute('aria-readonly', 'true')
+    const readOnlyHandle = screen.getByRole('button', { name: '调整图片大小' })
+    act(() => {
+      readOnlyHandle.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 100 }))
+      window.dispatchEvent(new MouseEvent('pointermove', { clientX: 160 }))
+      window.dispatchEvent(new MouseEvent('pointerup', { clientX: 160 }))
+    })
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('records the resized dimensions as one undoable editor change', async () => {
+    const controller = new InlineImageController()
+    controller.setLoader(vi.fn().mockResolvedValue(new ArrayBuffer(4)))
+    controller.update([inlineAttachment('att-1', 'a@x.test')])
+    const editor = new Editor({
+      ...mailEditorOptions(controller),
+      content: '<p><img src="cid:a@x.test" alt="A" width="200" height="100"></p>',
+    })
+    editors.push(editor)
+    await waitFor(() => expect(editor.view.dom.querySelector('.mail-inline-image img')).not.toBeNull())
+    const handle = editor.view.dom.querySelector('.mail-inline-image-resize') as HTMLButtonElement
+    act(() => {
+      handle.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX: 100 }))
+      window.dispatchEvent(new MouseEvent('pointermove', { clientX: 140 }))
+      window.dispatchEvent(new MouseEvent('pointerup', { clientX: 140 }))
+    })
+    expect(editor.getHTML()).toContain('width="240"')
+    expect(editor.getHTML()).toContain('height="120"')
+    act(() => { editor.commands.undo() })
+    expect(editor.getHTML()).toContain('width="200"')
+    expect(editor.getHTML()).toContain('height="100"')
+    controller.detach()
   })
 
   it('hands pasted image files to the host and lets other pastes through', () => {

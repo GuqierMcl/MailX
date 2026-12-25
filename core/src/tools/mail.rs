@@ -10,7 +10,7 @@ use super::spec::{Annotations, AudiencePolicy, ToolCall, ToolSpec, Tools};
 use crate::sync::bodies::BlockingFetchError;
 use crate::{
     ArchiveScope, BodyFailureCode, BodyState, Coverage, EmailListQuery, ErrorCode, FolderRole,
-    MailAddress,
+    MailAddress, SetAsideScope,
 };
 
 pub const MAX_QUERY_CHARS: usize = 256;
@@ -116,6 +116,25 @@ impl From<ArchiveFilter> for ArchiveScope {
     }
 }
 
+/// Local Set aside scope (timeless inbox reference parking).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum SetAsideFilter {
+    Exclude,
+    Only,
+    Include,
+}
+
+impl From<SetAsideFilter> for SetAsideScope {
+    fn from(value: SetAsideFilter) -> Self {
+        match value {
+            SetAsideFilter::Exclude => Self::Exclude,
+            SetAsideFilter::Only => Self::Only,
+            SetAsideFilter::Include => Self::Include,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SearchEmailsInput {
@@ -145,6 +164,9 @@ pub struct SearchEmailsInput {
     /// Local archive scope. Omit to exclude archived mail from ordinary
     /// lists and include it in text searches. This is not folderRole archive.
     pub archive: Option<ArchiveFilter>,
+    /// Local Set aside scope. Omit to exclude set-aside mail from ordinary
+    /// lists and include it in text searches. Pass `only` to list set-aside mail.
+    pub set_aside: Option<SetAsideFilter>,
     /// Filter to mail carrying this local tag (tag id or case-insensitive name).
     #[schemars(length(max = 64))]
     pub tag: Option<String>,
@@ -190,6 +212,8 @@ pub struct EmailHit {
     pub is_starred: bool,
     pub is_priority: bool,
     pub archived: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub set_aside: bool,
     /// A server read/star change or server folder move is still queued.
     pub pending_changes: bool,
     pub local_only: bool,
@@ -241,6 +265,7 @@ impl From<crate::mail::EmailSummary> for EmailHit {
             is_starred: e.is_starred,
             is_priority: e.is_priority,
             archived: e.archived,
+            set_aside: e.set_aside,
             pending_changes: e.pending_changes || e.pending_move,
             local_only: e.local_only,
             has_attachment: e.has_attachment,
@@ -404,6 +429,8 @@ pub struct ReadEmailOutput {
     pub is_starred: bool,
     pub is_priority: bool,
     pub archived: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub set_aside: bool,
     /// A server read/star change or server folder move is still queued.
     pub pending_changes: bool,
     pub local_only: bool,
@@ -636,6 +663,10 @@ fn mail_search(
     let snooze_scope = resolved_tag_id
         .is_some()
         .then_some(crate::mail::SnoozeScope::Include);
+    let set_aside_scope = input
+        .set_aside
+        .map(SetAsideScope::from)
+        .or_else(|| resolved_tag_id.is_some().then_some(SetAsideScope::Include));
 
     let page = call.core.list_emails(&EmailListQuery {
         account_ids,
@@ -659,6 +690,7 @@ fn mail_search(
         tag_id: resolved_tag_id,
         archive: archive_scope,
         snooze: snooze_scope,
+        set_aside: set_aside_scope,
         include_overdue_watches: None,
         reminder_filter: None,
         has_attachment: input.has_attachment,
@@ -747,6 +779,7 @@ fn mail_read(call: &ToolCall<'_>, input: ReadEmailInput) -> Result<ReadEmailOutp
         is_starred: summary.is_starred,
         is_priority: summary.is_priority,
         archived: summary.archived,
+        set_aside: summary.set_aside,
         pending_changes: summary.pending_changes || summary.pending_move,
         local_only: summary.local_only,
         tags,

@@ -294,7 +294,7 @@ jobs:
               ;;
           esac
           cid="$(docker run -d -p 127.0.0.1:18080:8080 mailx-server:verify)"
-          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          trap 'docker rm -fv "$cid" >/dev/null 2>&1 || true' EXIT
           ok=0
           for _ in $(seq 1 30); do
             if [ "$(docker inspect -f '{{.State.Running}}' "$cid" 2>/dev/null || echo false)" != "true" ]; then
@@ -319,24 +319,20 @@ jobs:
             echo "::error::Expected /data/auth/master.key to have '10001:10001 600', got '$key_stat'."
             exit 1
           fi
-          logs="$(docker logs "$cid" 2>&1)"
-          case "$logs" in
-            *"One-time setup token: "*) ;;
-            *)
-              printf '%s\n' "$logs" >&2
-              echo "::error::Expected zero-config startup logs to include the one-time setup token banner."
-              exit 1
-              ;;
-          esac
-          session_json="$(curl -fsS http://127.0.0.1:18080/api/v1/auth/session)"
-          case "$session_json" in
-            *'"setupRequired":true'*) ;;
-            *)
-              printf '%s\n' "$session_json" >&2
-              echo "::error::Expected /api/v1/auth/session to report setupRequired=true."
-              exit 1
-              ;;
-          esac
+          origin=http://127.0.0.1:18080
+          auth="$origin/api/v1/auth"
+          curl -fsS "$auth/session" | jq -e '.data.setupRequired == true' >/dev/null
+          # Manual rebuilds check out the requested release tag, including older registration APIs.
+          if grep -q 'pub setup_token:' server/src/auth/mod.rs; then
+            docker exec "$cid" test -s /data/auth/local-setup.token
+            docker logs "$cid" 2>&1 | grep -F 'One-time setup token: ' >/dev/null
+          else
+            openssl rand -hex 20 |
+              jq -R '{email: "admin@example.test", password: ., enableTotp: false}' |
+              curl -fsS -H "Origin: $origin" -H 'Content-Type: application/json' --data-binary @- "$auth/local/setup" |
+              jq -e '.data.session | .authenticated == true and .user.role == "admin"' >/dev/null
+            curl -fsS "$auth/session" | jq -e '.data.setupRequired == false' >/dev/null
+          fi
           index_html="$(curl -fsS http://127.0.0.1:18080/)"
           case "${index_html,,}" in
             *"<!doctype html"*) ;;

@@ -56,6 +56,7 @@ pub(crate) mod reply_watches;
 pub(crate) mod rules;
 pub(crate) mod search_index;
 pub(crate) mod sequenced;
+pub(crate) mod set_aside;
 pub(crate) mod signatures;
 pub(crate) mod snoozes;
 pub(crate) mod summaries;

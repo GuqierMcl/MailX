@@ -31,16 +31,16 @@ use tower_http::services::{ServeDir, ServeFile};
 use uuid::Uuid;
 
 use crate::auth::{
-    AuthError, AuthSessionResponse, CreateMcpTokenRequest, LocalLoginRequest,
-    LocalSetupCompleteRequest, LocalSetupRequest, LocalSetupResult, OIDC_TX_COOKIE_NAME,
-    SESSION_COOKIE_NAME, ValidatedSession, build_clear_legacy_root_session_cookie,
-    build_clear_oidc_tx_cookie, build_clear_session_cookie, build_oidc_tx_set_cookie,
-    build_session_set_cookie, effective_cookie_secure, extract_cookie, random_url_token,
-    verify_csrf_and_origin_for_config,
+    AuthError, AuthSessionResponse, CreateMcpTokenRequest, CreatedSession, LocalLoginRequest,
+    LocalProof, LocalSetupCompleteRequest, LocalSetupRequest, LocalSetupResult,
+    OIDC_TX_COOKIE_NAME, SESSION_COOKIE_NAME, ValidatedSession,
+    build_clear_legacy_root_session_cookie, build_clear_oidc_tx_cookie, build_clear_session_cookie,
+    build_oidc_tx_set_cookie, build_session_set_cookie, effective_cookie_secure, extract_cookie,
+    random_url_token, recovery_codes_version, verify_csrf_and_origin_for_config,
 };
 use crate::mcp_http;
 use crate::mcp_oauth_http;
-use crate::state::AppState;
+use crate::state::{AppState, RequestError};
 use crate::tenant_manager::{TenantError, UserRuntime};
 
 const MAX_UPLOAD_BODY_BYTES: usize = 64 * 1024 * 1024;
@@ -52,6 +52,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         // Auth & Session
         .route("/api/v1/auth/session", get(auth_session))
         .route("/api/v1/auth/logout", post(auth_logout))
+        .route(
+            "/api/v1/auth/sessions/revoke-others",
+            post(auth_revoke_others),
+        )
         .route("/api/v1/auth/oidc/login", get(auth_oidc_login))
         .route("/api/v1/auth/oidc/callback", get(auth_oidc_callback))
         .route(
@@ -65,6 +69,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/auth/local/setup", post(auth_local_setup))
         .route("/api/v1/auth/local/login", post(auth_local_login))
         .route("/api/v1/auth/totp/status", get(auth_totp_status))
+        .route("/api/v1/auth/totp/enable/prepare", post(auth_totp_prepare))
+        .route(
+            "/api/v1/auth/totp/enable/complete",
+            post(auth_totp_complete),
+        )
+        .route("/api/v1/auth/totp/disable", post(auth_totp_disable))
         .route(
             "/api/v1/auth/totp/recovery-codes/regenerate",
             post(auth_totp_regenerate),
@@ -250,8 +260,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .layer(DefaultBodyLimit::max(MAX_UPLOAD_BODY_BYTES))
         .with_state(Arc::clone(&state));
     if !state.config.separate_body_listener {
-        api_router = api_router
-            .merge(crate::body_server::body_routes().with_state(Arc::clone(&state.tenants)));
+        api_router =
+            api_router.merge(crate::body_server::body_routes().with_state(Arc::clone(&state)));
     }
     if state.config.web_branding.custom_static_dir.is_some() {
         let custom_router = Router::new()
@@ -419,13 +429,15 @@ pub(crate) fn api_ok<T: Serialize>(data: T) -> Response {
 /// every business failure in the envelope.
 async fn rpc_response(
     state: &Arc<AppState>,
+    session_hash: &str,
     runtime: &Arc<UserRuntime>,
     command: &str,
     payload: Value,
 ) -> Response {
-    match rpc::dispatch(state, runtime, command, payload).await {
+    match rpc::dispatch(state, runtime, session_hash, command, payload).await {
         Ok(data) => api_ok(data),
-        Err(err) => {
+        Err(RequestError::Auth(err)) => auth_err_response(err),
+        Err(RequestError::App(err)) => {
             let status = match err.code {
                 ErrorCode::NotFound => StatusCode::NOT_FOUND,
                 ErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
@@ -443,11 +455,11 @@ async fn authenticated_rpc(
     command: &str,
     payload: Value,
 ) -> Response {
-    let (_session, runtime) = match require_authenticated_runtime(state, method, headers).await {
+    let (session, runtime) = match require_authenticated_runtime(state, method, headers).await {
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
-    rpc_response(state, &runtime, command, payload).await
+    rpc_response(state, &session.session_hash, &runtime, command, payload).await
 }
 
 pub(crate) fn api_err(status: StatusCode, error: AppError) -> Response {
@@ -467,7 +479,7 @@ pub(crate) fn auth_err_response(err: AuthError) -> Response {
             StatusCode::UNAUTHORIZED
         }
         AuthError::TotpRequired => StatusCode::UNAUTHORIZED,
-        AuthError::CsrfInvalid | AuthError::AccountDisabled | AuthError::InvalidSetupToken => {
+        AuthError::CsrfInvalid | AuthError::AccountDisabled | AuthError::InvalidPrepareToken => {
             StatusCode::FORBIDDEN
         }
         AuthError::SetupUnavailable => StatusCode::CONFLICT,
@@ -565,9 +577,14 @@ async fn build_session_dto(
 ) -> Result<AuthSessionResponse, AuthError> {
     let local_enabled = state.config.auth_mode.allows_local();
     let oidc_enabled = state.oidc.is_some();
-    let setup_required = local_enabled && !state.run_auth(|auth| auth.has_local_admin()).await?;
+    // For a newly issued local session all authentication work has committed.
+    // Return its cookie and any recovery codes even if tenant startup must wait
+    // until the first workbench request.
+    let setup_required =
+        local_enabled && session.is_none() && state.run_auth(|auth| auth.setup_available()).await?;
     Ok(AuthSessionResponse {
         authenticated: session.is_some(),
+        expires_at: session.map(|s| s.expires_at),
         auth_mode: state.config.auth_mode.as_str().to_owned(),
         oidc_enabled,
         oidc_provider_name: state.config.oidc.as_ref().map(|c| c.provider_name.clone()),
@@ -657,14 +674,21 @@ async fn auth_logout(
         Ok(s) => s,
         Err(resp) => return *resp,
     };
-    if let Some(raw_cookie) = extract_cookie(&headers, SESSION_COOKIE_NAME) {
-        let _ = state
-            .run_auth(move |auth| auth.revoke_session_cookie(&raw_cookie))
-            .await;
-    }
-    // Revoke any prepared body tokens only if the tenant runtime is currently loaded in memory.
-    if let Some(rt) = state.tenants.get_if_open(&session.user.id) {
-        rt.body_store.revoke_all();
+    let tenants = Arc::clone(&state.tenants);
+    if let Some(raw_cookie) = extract_cookie(&headers, SESSION_COOKIE_NAME)
+        && let Err(err) = state
+            .run_auth(move |auth| {
+                auth.revoke_session_cookie(&raw_cookie)?;
+                if let Some(runtime) = tenants.get_if_open(&session.user.id) {
+                    runtime
+                        .body_store
+                        .revoke_sessions(|hash| hash == session.session_hash);
+                }
+                Ok(())
+            })
+            .await
+    {
+        return auth_err_response(err);
     }
     let secure = effective_cookie_secure(
         &headers,
@@ -829,13 +853,13 @@ async fn auth_oidc_callback(
     let return_to = verified.return_to;
     let prev_cookie = extract_cookie(&headers, SESSION_COOKIE_NAME);
     let created = match state
-        .run_auth(move |auth| {
+        .run_login(prev_cookie, move |auth, previous| {
             auth.login_or_provision_oidc(
                 &verified.subject,
                 &verified.email,
                 &verified.display_name,
                 &verified.role,
-                prev_cookie.as_deref(),
+                previous,
             )
         })
         .await
@@ -860,13 +884,19 @@ async fn auth_oidc_callback(
         return attach_clear_oidc_tx_cookie(redirect_found("/?auth_error=server_busy"), secure);
     }
 
-    let cookie_header = build_session_set_cookie(&created.cookie_value, secure, 12 * 3600);
-    let mut resp = attach_clear_oidc_tx_cookie(redirect_found(&return_to), secure);
-    if let Ok(hv) = header::HeaderValue::from_str(&cookie_header) {
-        resp.headers_mut().append(header::SET_COOKIE, hv);
-    }
-    if let Ok(hv) = header::HeaderValue::from_str(&build_clear_legacy_root_session_cookie(secure)) {
-        resp.headers_mut().append(header::SET_COOKIE, hv);
+    let resp = attach_clear_oidc_tx_cookie(redirect_found(&return_to), secure);
+    attach_session_cookie(resp, &created, secure)
+}
+
+fn attach_session_cookie(mut resp: Response, created: &CreatedSession, secure: bool) -> Response {
+    let remaining = created
+        .expires_at
+        .saturating_sub(chrono::Utc::now().timestamp());
+    let cookie = build_session_set_cookie(&created.cookie_value, secure, remaining);
+    for value in [cookie, build_clear_legacy_root_session_cookie(secure)] {
+        if let Ok(header) = header::HeaderValue::from_str(&value) {
+            resp.headers_mut().append(header::SET_COOKIE, header);
+        }
     }
     resp
 }
@@ -883,6 +913,11 @@ async fn auth_local_setup_prepare(
     {
         return auth_err_response(e);
     }
+    if !req.enable_totp {
+        return auth_err_response(AuthError::Validation(
+            "Use local setup for password-only accounts.".into(),
+        ));
+    }
     let issuer_label = state
         .branding
         .brand_name
@@ -891,7 +926,6 @@ async fn auth_local_setup_prepare(
     match state
         .run_auth(move |auth| {
             auth.prepare_local_admin_setup(
-                &req.setup_token,
                 &req.email,
                 &req.display_name,
                 &req.password,
@@ -926,23 +960,17 @@ async fn auth_local_setup_complete(
         Err(e) => return auth_err_response(e),
     };
 
-    if let Err(e) = state.tenants.get_or_open(&created.user.id).await {
-        return tenant_err_response(e);
-    }
-
-    let validated = ValidatedSession {
-        csrf_token: created.csrf_token.clone(),
-        user: created.user.clone(),
-    };
+    let validated = created.validated();
     let session_dto = match build_session_dto(&state, Some(&validated)).await {
         Ok(d) => d,
         Err(e) => return auth_err_response(e),
     };
 
-    let mut resp = api_ok(LocalSetupResult {
+    let resp = api_ok(LocalSetupResult {
         session: session_dto,
-        totp_secret,
-        otpauth_uri,
+        totp_secret: Some(totp_secret),
+        otpauth_uri: Some(otpauth_uri),
+        recovery_codes_version: recovery_codes_version(&recovery_codes),
         recovery_codes,
     });
     let secure = effective_cookie_secure(
@@ -950,14 +978,7 @@ async fn auth_local_setup_complete(
         peer.map(|axum::extract::Extension(ConnectInfo(addr))| addr),
         &state.config,
     );
-    let cookie_header = build_session_set_cookie(&created.cookie_value, secure, 12 * 3600);
-    if let Ok(hv) = header::HeaderValue::from_str(&cookie_header) {
-        resp.headers_mut().append(header::SET_COOKIE, hv);
-    }
-    if let Ok(hv) = header::HeaderValue::from_str(&build_clear_legacy_root_session_cookie(secure)) {
-        resp.headers_mut().append(header::SET_COOKIE, hv);
-    }
-    resp
+    attach_session_cookie(resp, &created, secure)
 }
 
 async fn auth_local_setup(
@@ -980,13 +1001,12 @@ async fn auth_local_setup(
         .unwrap_or_else(|| "MailX".to_owned());
     let (created, totp_secret, otpauth_uri, recovery_codes) = match state
         .run_auth(move |auth| {
-            auth.setup_local_admin(
-                &req.setup_token,
-                &req.email,
-                &req.display_name,
-                &req.password,
-                &issuer_label,
-            )
+            if !req.enable_totp {
+                let created = auth.setup_password_only(&req)?;
+                return Ok((created, None, None, Vec::new()));
+            }
+            auth.setup_local_admin(&req.email, &req.display_name, &req.password, &issuer_label)
+                .map(|(session, secret, uri, codes)| (session, Some(secret), Some(uri), codes))
         })
         .await
     {
@@ -994,23 +1014,17 @@ async fn auth_local_setup(
         Err(e) => return auth_err_response(e),
     };
 
-    if let Err(e) = state.tenants.get_or_open(&created.user.id).await {
-        return tenant_err_response(e);
-    }
-
-    let validated = ValidatedSession {
-        csrf_token: created.csrf_token.clone(),
-        user: created.user.clone(),
-    };
+    let validated = created.validated();
     let session_dto = match build_session_dto(&state, Some(&validated)).await {
         Ok(d) => d,
         Err(e) => return auth_err_response(e),
     };
 
-    let mut resp = api_ok(LocalSetupResult {
+    let resp = api_ok(LocalSetupResult {
         session: session_dto,
         totp_secret,
         otpauth_uri,
+        recovery_codes_version: recovery_codes_version(&recovery_codes),
         recovery_codes,
     });
     let secure = effective_cookie_secure(
@@ -1018,14 +1032,7 @@ async fn auth_local_setup(
         peer.map(|axum::extract::Extension(ConnectInfo(addr))| addr),
         &state.config,
     );
-    let cookie_header = build_session_set_cookie(&created.cookie_value, secure, 12 * 3600);
-    if let Ok(hv) = header::HeaderValue::from_str(&cookie_header) {
-        resp.headers_mut().append(header::SET_COOKIE, hv);
-    }
-    if let Ok(hv) = header::HeaderValue::from_str(&build_clear_legacy_root_session_cookie(secure)) {
-        resp.headers_mut().append(header::SET_COOKIE, hv);
-    }
-    resp
+    attach_session_cookie(resp, &created, secure)
 }
 
 pub(crate) fn extract_client_ip(
@@ -1076,13 +1083,14 @@ async fn auth_local_login(
     let prev_cookie = extract_cookie(&headers, SESSION_COOKIE_NAME);
 
     let created = match state
-        .run_auth(move |auth| {
-            auth.login_local(
+        .run_login(prev_cookie, move |auth, previous| {
+            auth.login_local_with_lifetime(
                 &req.email,
                 &req.password,
                 req.totp_code.as_deref(),
                 &client_ip,
-                prev_cookie.as_deref(),
+                previous,
+                req.remember_me,
             )
         })
         .await
@@ -1091,29 +1099,15 @@ async fn auth_local_login(
         Err(e) => return auth_err_response(e),
     };
 
-    if let Err(e) = state.tenants.get_or_open(&created.user.id).await {
-        return tenant_err_response(e);
-    }
-
-    let validated = ValidatedSession {
-        csrf_token: created.csrf_token.clone(),
-        user: created.user.clone(),
-    };
+    let validated = created.validated();
     let session_dto = match build_session_dto(&state, Some(&validated)).await {
         Ok(d) => d,
         Err(e) => return auth_err_response(e),
     };
 
-    let mut resp = api_ok(session_dto);
+    let resp = api_ok(session_dto);
     let secure = effective_cookie_secure(&headers, peer_addr, &state.config);
-    let cookie_header = build_session_set_cookie(&created.cookie_value, secure, 12 * 3600);
-    if let Ok(hv) = header::HeaderValue::from_str(&cookie_header) {
-        resp.headers_mut().append(header::SET_COOKIE, hv);
-    }
-    if let Ok(hv) = header::HeaderValue::from_str(&build_clear_legacy_root_session_cookie(secure)) {
-        resp.headers_mut().append(header::SET_COOKIE, hv);
-    }
-    resp
+    attach_session_cookie(resp, &created, secure)
 }
 
 async fn auth_totp_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
@@ -1121,37 +1115,172 @@ async fn auth_totp_status(State(state): State<Arc<AppState>>, headers: HeaderMap
         Ok(s) => s,
         Err(resp) => return *resp,
     };
-    let user_id = session.user.id;
-    match state
-        .run_auth(move |auth| auth.remaining_recovery_code_count(&user_id))
-        .await
-    {
-        Ok(remaining) => api_ok(json!({
-            "totpEnabled": session.user.totp_enabled,
+    match state.run_auth(move |auth| auth.totp_status(&session)).await {
+        Ok((enabled, remaining, version)) => api_ok(json!({
+            "recoveryCodesVersion": version,
+            "totpEnabled": enabled,
             "remainingRecoveryCodes": remaining,
         })),
         Err(e) => auth_err_response(e),
     }
 }
 
-async fn auth_totp_regenerate(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let session = match require_authenticated_session_only(&state, &Method::POST, &headers).await {
-        Ok(s) => s,
+async fn local_security_session(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<ValidatedSession, Box<Response>> {
+    let session = require_authenticated_session_only(state, &Method::POST, headers).await?;
+    if !state.config.auth_mode.allows_local() || !session.user.is_local() {
+        return Err(Box::new(api_err(
+            StatusCode::FORBIDDEN,
+            AppError::new(ErrorCode::Unsupported),
+        )));
+    }
+    Ok(session)
+}
+
+async fn auth_revoke_others(
+    State(state): State<Arc<AppState>>,
+    peer: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    Json(proof): Json<LocalProof>,
+) -> Response {
+    let session = match local_security_session(&state, &headers).await {
+        Ok(session) => session,
         Err(resp) => return *resp,
     };
-    if !session.user.totp_enabled {
-        return api_err(
-            StatusCode::BAD_REQUEST,
-            AppError::new(ErrorCode::Unsupported),
-        );
-    }
-    let user_id = session.user.id;
+    let tenants = Arc::clone(&state.tenants);
+    let client_ip = extract_client_ip(&headers, peer.map(|p| p.0.0), &state.config);
     match state
-        .run_auth(move |auth| auth.regenerate_totp_recovery_codes(&user_id))
+        .run_auth(move |auth| {
+            let revoked = auth.revoke_other_sessions(&session, &proof, &client_ip)?;
+            if !revoked.is_empty()
+                && let Some(runtime) = tenants.get_if_open(&session.user.id)
+            {
+                runtime
+                    .body_store
+                    .revoke_sessions(|hash| revoked.contains(hash));
+            }
+            Ok(revoked.len())
+        })
         .await
     {
-        Ok(codes) => api_ok(json!({ "recoveryCodes": codes })),
-        Err(e) => auth_err_response(e),
+        Ok(count) => api_ok(json!({"revokedCount": count})),
+        Err(err) => auth_err_response(err),
+    }
+}
+
+async fn auth_totp_prepare(
+    State(state): State<Arc<AppState>>,
+    peer: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    Json(proof): Json<LocalProof>,
+) -> Response {
+    let session = match local_security_session(&state, &headers).await {
+        Ok(session) => session,
+        Err(resp) => return *resp,
+    };
+    let client_ip = extract_client_ip(&headers, peer.map(|p| p.0.0), &state.config);
+    let issuer = state
+        .branding
+        .brand_name
+        .clone()
+        .unwrap_or_else(|| "MailX".to_owned());
+    match state
+        .run_auth(move |auth| {
+            auth.prepare_enrollment(&session, &proof.password, &client_ip, &issuer)
+        })
+        .await
+    {
+        Ok(prepared) => api_ok(prepared),
+        Err(err) => auth_err_response(err),
+    }
+}
+
+async fn auth_totp_complete(
+    State(state): State<Arc<AppState>>,
+    peer: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    Json(req): Json<LocalSetupCompleteRequest>,
+) -> Response {
+    let session = match local_security_session(&state, &headers).await {
+        Ok(session) => session,
+        Err(resp) => return *resp,
+    };
+    let secure = effective_cookie_secure(&headers, peer.map(|p| p.0.0), &state.config);
+    match state
+        .run_factor_change(session, move |auth, session| {
+            auth.complete_enrollment(session, &req.prepare_token, &req.totp_code)
+        })
+        .await
+    {
+        Ok((created, codes)) => factor_changed(&state, created, Some(codes), secure).await,
+        Err(err) => auth_err_response(err),
+    }
+}
+
+async fn auth_totp_disable(
+    State(state): State<Arc<AppState>>,
+    peer: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    Json(proof): Json<LocalProof>,
+) -> Response {
+    let session = match local_security_session(&state, &headers).await {
+        Ok(session) => session,
+        Err(resp) => return *resp,
+    };
+    let peer_addr = peer.map(|p| p.0.0);
+    let client_ip = extract_client_ip(&headers, peer_addr, &state.config);
+    let secure = effective_cookie_secure(&headers, peer_addr, &state.config);
+    match state
+        .run_factor_change(session, move |auth, session| {
+            auth.disable_totp(session, &proof, &client_ip)
+        })
+        .await
+    {
+        Ok(created) => factor_changed(&state, created, None, secure).await,
+        Err(err) => auth_err_response(err),
+    }
+}
+
+async fn factor_changed(
+    state: &Arc<AppState>,
+    created: CreatedSession,
+    codes: Option<Vec<String>>,
+    secure: bool,
+) -> Response {
+    let session = match build_session_dto(state, Some(&created.validated())).await {
+        Ok(session) => session,
+        Err(err) => return auth_err_response(err),
+    };
+    let mut data = json!({ "session": session });
+    if let Some(codes) = codes {
+        data["recoveryCodesVersion"] = json!(recovery_codes_version(&codes));
+        data["recoveryCodes"] = json!(codes);
+    }
+    attach_session_cookie(api_ok(data), &created, secure)
+}
+
+async fn auth_totp_regenerate(
+    State(state): State<Arc<AppState>>,
+    peer: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    Json(proof): Json<LocalProof>,
+) -> Response {
+    let session = match local_security_session(&state, &headers).await {
+        Ok(session) => session,
+        Err(resp) => return *resp,
+    };
+    let client_ip = extract_client_ip(&headers, peer.map(|p| p.0.0), &state.config);
+    match state
+        .run_auth(move |auth| auth.regenerate_totp_recovery_codes(&session, &proof, &client_ip))
+        .await
+    {
+        Ok(codes) => api_ok(json!({
+            "recoveryCodesVersion": recovery_codes_version(&codes),
+            "recoveryCodes": codes,
+        })),
+        Err(err) => auth_err_response(err),
     }
 }
 
@@ -1217,8 +1346,71 @@ async fn auth_revoke_mcp_token(
 // SSE Real-Time Event Stream (`/api/v1/events`)
 // ---------------------------------------------------------------------------
 
+struct SessionEvents {
+    state: Arc<AppState>,
+    session: ValidatedSession,
+    changes: tokio::sync::watch::Receiver<()>,
+    initial: Option<Event>,
+    events: BroadcastStream<crate::tenant_manager::SsePayload>,
+    _guard: crate::tenant_manager::OwnedSseGuard,
+    next_check: tokio::time::Instant,
+}
+
+impl SessionEvents {
+    async fn next(mut self) -> Option<(Result<Event, Infallible>, Self)> {
+        loop {
+            let remaining_ms = self
+                .session
+                .expires_at
+                .saturating_mul(1000)
+                .saturating_sub(chrono::Utc::now().timestamp_millis());
+            if remaining_ms <= 0 {
+                return None;
+            }
+            let deadline = tokio::time::Instant::now()
+                + Duration::from_millis(remaining_ms.min(30_000) as u64);
+            // Pause delivery while checking a revocation, even when a mail event
+            // is already queued. Periodic checks also catch out-of-process resets.
+            if self.next_check > tokio::time::Instant::now() {
+                tokio::select! {
+                    biased;
+                    changed = self.changes.changed() => changed.ok()?,
+                    _ = tokio::time::sleep_until(self.next_check.min(deadline)) => {},
+                    _ = std::future::ready(()), if self.initial.is_some() => {
+                        return Some((Ok(self.initial.take()?), self));
+                    }
+                    item = self.events.next() => {
+                        if chrono::Utc::now().timestamp() >= self.session.expires_at {
+                            return None;
+                        }
+                        let event = match item? {
+                            Ok(payload) => Event::default()
+                                .id(payload.id.to_string())
+                                .event("mailx-state")
+                                .data(json!({"event": payload.event, "payload": payload.data}).to_string()),
+                            Err(_) => Event::default().event("resync").data(r#"{"lagged":true}"#),
+                        };
+                        return Some((Ok(event), self));
+                    }
+                }
+            }
+            let hash = self.session.session_hash.clone();
+            if !self
+                .state
+                .run_auth(move |auth| auth.session_is_active(&hash))
+                .await
+                .ok()?
+            {
+                return None;
+            }
+            self.next_check = tokio::time::Instant::now() + Duration::from_secs(30);
+        }
+    }
+}
+
 async fn sse_events(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let (_session, runtime) =
+    let changes = state.subscribe_session_changes();
+    let (session, runtime) =
         match require_authenticated_runtime(&state, &Method::GET, &headers).await {
             Ok(pair) => pair,
             Err(resp) => return resp,
@@ -1231,36 +1423,22 @@ async fn sse_events(State(state): State<Arc<AppState>>, headers: HeaderMap) -> R
         "reconnected": reconnected,
         "userId": runtime.user_id,
     });
-    let initial_event = futures_util::stream::once(async move {
-        Ok::<Event, Infallible>(
+    let source = SessionEvents {
+        initial: Some(
             Event::default()
                 .event("ready")
                 .data(initial_data.to_string()),
-        )
-    });
-
-    let broadcast_events = BroadcastStream::new(rx).map(move |item| {
-        let _keep_alive = &sse_guard;
-        match item {
-            Ok(payload) => {
-                let envelope = json!({
-                    "event": payload.event,
-                    "payload": payload.data,
-                });
-                Ok::<Event, Infallible>(
-                    Event::default()
-                        .id(payload.id.to_string())
-                        .event("mailx-state")
-                        .data(envelope.to_string()),
-                )
-            }
-            Err(_) => {
-                Ok::<Event, Infallible>(Event::default().event("resync").data(r#"{"lagged":true}"#))
-            }
-        }
-    });
-
-    let mut resp = Sse::new(initial_event.chain(broadcast_events))
+        ),
+        state,
+        session,
+        changes,
+        events: BroadcastStream::new(rx),
+        _guard: sse_guard,
+        // Recheck after opening the tenant, before delivering the ready event.
+        next_check: tokio::time::Instant::now(),
+    };
+    let events = futures_util::stream::unfold(source, SessionEvents::next);
+    let mut resp = Sse::new(events)
         .keep_alive(
             KeepAlive::new()
                 .interval(Duration::from_secs(15))
@@ -1646,11 +1824,15 @@ async fn emails_prepare_body(
     AxumPath(email_id): AxumPath<String>,
     body_bytes: Bytes,
 ) -> Response {
-    let (_session, runtime) =
+    let (session, runtime) =
         match require_authenticated_runtime(&state, &Method::POST, &headers).await {
             Ok(p) => p,
             Err(r) => return r,
         };
+    let body_session = crate::body_server::BodySession {
+        state: &state,
+        hash: &session.session_hash,
+    };
     let args: PrepareBodyBody = if body_bytes.is_empty() {
         PrepareBodyBody::default()
     } else {
@@ -1663,11 +1845,12 @@ async fn emails_prepare_body(
     if let Some(rev) = args.expected_revision {
         return match runtime
             .body_store
-            .prepare_draft(&runtime.core, email_id, rev)
+            .prepare_draft(body_session, &runtime.core, email_id, rev)
             .await
         {
             Ok(prepared) => api_ok(prepared),
-            Err(err) => api_err(StatusCode::NOT_FOUND, err),
+            Err(RequestError::Auth(err)) => auth_err_response(err),
+            Err(RequestError::App(err)) => api_err(StatusCode::NOT_FOUND, err),
         };
     }
 
@@ -1689,6 +1872,7 @@ async fn emails_prepare_body(
     match runtime
         .body_store
         .prepare_email(
+            body_session,
             &runtime.core,
             email_id.clone(),
             allow,
@@ -1698,7 +1882,8 @@ async fn emails_prepare_body(
         .await
     {
         Ok(prepared) => api_ok(prepared),
-        Err(err) if err.code == ErrorCode::NotFound => {
+        Err(RequestError::Auth(err)) => auth_err_response(err),
+        Err(RequestError::App(err)) if err.code == ErrorCode::NotFound => {
             // Also allow preparing an owned draft by draft ID when no expectedRevision was passed.
             let draft_lookup = runtime
                 .run_blocking({
@@ -1706,17 +1891,20 @@ async fn emails_prepare_body(
                     move |core| core.get_draft(&id_clone)
                 })
                 .await;
-            if let Ok(draft) = draft_lookup
-                && let Ok(prepared) = runtime
-                    .body_store
-                    .prepare_draft(&runtime.core, email_id, draft.revision)
-                    .await
+            let Ok(draft) = draft_lookup else {
+                return api_err(StatusCode::NOT_FOUND, err);
+            };
+            match runtime
+                .body_store
+                .prepare_draft(body_session, &runtime.core, email_id, draft.revision)
+                .await
             {
-                return api_ok(prepared);
+                Ok(prepared) => api_ok(prepared),
+                Err(RequestError::Auth(err)) => auth_err_response(err),
+                Err(RequestError::App(_)) => api_err(StatusCode::NOT_FOUND, err),
             }
-            api_err(StatusCode::NOT_FOUND, err)
         }
-        Err(err) => api_err(StatusCode::BAD_REQUEST, err),
+        Err(RequestError::App(err)) => api_err(StatusCode::BAD_REQUEST, err),
     }
 }
 
@@ -2297,7 +2485,7 @@ async fn rpc_dispatch(
     AxumPath(command): AxumPath<String>,
     body_bytes: Bytes,
 ) -> Response {
-    let (_session, runtime) =
+    let (session, runtime) =
         match require_authenticated_runtime(&state, &Method::POST, &headers).await {
             Ok(p) => p,
             Err(r) => return r,
@@ -2310,9 +2498,10 @@ async fn rpc_dispatch(
             Err(_) => return api_err(StatusCode::BAD_REQUEST, AppError::validation("request")),
         }
     };
-    match rpc::dispatch(&state, &runtime, &command, payload).await {
+    match rpc::dispatch(&state, &runtime, &session.session_hash, &command, payload).await {
         Ok(data) => api_ok(data),
-        Err(err) => api_err(StatusCode::OK, err),
+        Err(RequestError::Auth(err)) => auth_err_response(err),
+        Err(RequestError::App(err)) => api_err(StatusCode::OK, err),
     }
 }
 

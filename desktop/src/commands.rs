@@ -108,6 +108,9 @@ desktop_rpc_commands!(
     emails_archive_category,
     emails_unarchive,
     emails_undo_archive,
+    emails_set_aside,
+    emails_unset_aside,
+    emails_undo_set_aside,
     emails_snooze,
     emails_unsnooze,
     emails_undo_snooze,
@@ -1564,8 +1567,8 @@ pub(crate) async fn attachments_save(
     request: tauri::ipc::Request<'_>,
 ) -> Result<ApiResult<crate::attachment_save::AttachmentSaveOutcome>, ()> {
     use crate::attachment_save::{
-        AttachmentSaveOutcome, usable_directory, write_atomically, write_atomically_private,
-        write_unique_in_dir,
+        AttachmentSaveOutcome, picked_destination, usable_directory, write_atomically,
+        write_atomically_private, write_unique_in_dir,
     };
     use tauri_plugin_dialog::DialogExt;
 
@@ -1767,9 +1770,13 @@ pub(crate) async fn attachments_save(
         let Some(picked) = picked else {
             return Ok(AttachmentSaveOutcome::Cancelled);
         };
-        let destination = picked
+        let picked = picked
             .into_path()
             .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+        let destination =
+            tauri::async_runtime::spawn_blocking(move || picked_destination(picked, &name))
+                .await
+                .map_err(|_| AppError::new(ErrorCode::Internal))?;
         let saved_path = destination.clone();
         match content {
             PendingSave::Bytes { bytes, private } => {

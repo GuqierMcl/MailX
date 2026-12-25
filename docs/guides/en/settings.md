@@ -135,6 +135,7 @@ When you are not typing in a text box in the main window, press `?` anytime to s
 | `⌘K` (Mac) · `Ctrl+K` (Windows and Linux) | Open the command palette to search mail or switch profiles |
 | `⌘1–6` (Mac) · `Ctrl+1–6` (Windows and Linux) | Switch to the profile assigned to that number in the desktop app |
 | `E` | Archive (or move back to inbox) |
+| `P` | Set aside (or return to inbox) |
 | `V` | Move to folder |
 | `L` | Tag message |
 | `S` | Add or remove star |

@@ -202,17 +202,24 @@ fn emit_mcp_settings_and_status(
     status
 }
 
-pub async fn dispatch(
+pub(crate) async fn dispatch(
     state: &Arc<AppState>,
     runtime: &Arc<UserRuntime>,
+    session_hash: &str,
     command: &str,
     payload: Value,
-) -> Result<Value, AppError> {
+) -> Result<Value, crate::state::RequestError> {
     if mailx_host_rpc::is_shared_command(command) {
         let ctx = ServerRpcContext { runtime };
-        return mailx_host_rpc::dispatch(&ctx, RpcScope::Main, command, payload).await;
+        return mailx_host_rpc::dispatch(&ctx, RpcScope::Main, command, payload)
+            .await
+            .map_err(Into::into);
     }
 
+    let body_session = crate::body_server::BodySession {
+        state,
+        hash: session_hash,
+    };
     match command {
         // --- Startup ---
         "app_get_startup_status" | "app_retry_startup" => {
@@ -326,6 +333,7 @@ pub async fn dispatch(
             let prepared = runtime
                 .body_store
                 .prepare_email(
+                    body_session,
                     &runtime.core,
                     args.email_id.clone(),
                     allow,
@@ -341,7 +349,12 @@ pub async fn dispatch(
             to_json(
                 runtime
                     .body_store
-                    .prepare_draft(&runtime.core, args.draft_id, args.expected_revision)
+                    .prepare_draft(
+                        body_session,
+                        &runtime.core,
+                        args.draft_id,
+                        args.expected_revision,
+                    )
                     .await?,
             )
         }
@@ -352,7 +365,11 @@ pub async fn dispatch(
             to_json(
                 runtime
                     .body_store
-                    .prepare_openpgp(&runtime.core, args.email_id)
+                    .prepare_openpgp(
+                        body_session,
+                        &runtime.core,
+                        args.email_id,
+                    )
                     .await?,
             )
         }
@@ -397,7 +414,7 @@ pub async fn dispatch(
             to_json(
                 runtime
                     .body_store
-                    .retry_images(&runtime.core, &args.email_id, &args.document_token, policy)
+                    .retry_images(body_session, &runtime.core, args.email_id, args.document_token, policy)
                     .await?,
             )
         }
@@ -553,5 +570,5 @@ pub async fn dispatch(
         }
 
         _ => Err(AppError::new(ErrorCode::Unsupported)),
-    }
+    }.map_err(Into::into)
 }

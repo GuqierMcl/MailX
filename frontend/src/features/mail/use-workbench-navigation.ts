@@ -50,6 +50,7 @@ export function sameMailbox(a: Mailbox, b: Mailbox): boolean {
     case 'unread':
     case 'starred':
     case 'snoozed':
+    case 'setAside':
     case 'blocked':
     case 'drafts':
     case 'outbox':

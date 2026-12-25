@@ -92,6 +92,7 @@ import type {
   SenderRule,
   SenderRuleState,
   SenderRulesSnapshot,
+  SetAsideOutcome,
   SnoozeDue,
   SnoozeOutcome,
   RemindersDue,
@@ -290,7 +291,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   let networkProxyPasswordValue: string | null = null
   let defaultRouteRevision = 1
   // A stored settings file that opens on the inbox (the app default is the Now page): the workbench tests start from the list.
-  let settings: import('@/generated/accounts').SettingsSnapshot = { effectiveLocale: cachedLanguage().effectiveLocale, revision: 1, settings: { profiles: mergeMockProfiles(undefined), general: { language: cachedLanguage().language, autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, showMenuBarUnreadCount: false, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: emptySeed ? 'now' : 'inbox', downloadDirectory: null, askDownloadLocation: true }, network: { route: { kind: 'system' } }, mail: DEFAULT_MAIL_SETTINGS, appearance: cachedAppearance(), security: { remoteImages: 'ask' as const, senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window', collapseHeader: true, signatureDivider: true }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'inherit' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, comparisonLayout: 'inline', comparisonStyle: 'quote', consentedProvider: null, consentedAi: null } }, stored: !emptySeed, recovered: false }
+  let settings: import('@/generated/accounts').SettingsSnapshot = { effectiveLocale: cachedLanguage().effectiveLocale, revision: 1, settings: { profiles: mergeMockProfiles(undefined), general: { language: cachedLanguage().language, autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, showMenuBarUnreadCount: false, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: emptySeed ? 'now' : 'inbox', downloadDirectory: null, askDownloadLocation: true }, network: { route: { kind: 'system' } }, mail: DEFAULT_MAIL_SETTINGS, appearance: cachedAppearance(), security: { remoteImages: 'ask' as const, senderAvatars: true, trustedImageSenders: [], trustedImageDomains: [] }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window', collapseHeader: true, signatureDivider: true }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'inherit' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, comparisonLayout: 'inline', comparisonStyle: 'quote', consentedProvider: null, consentedAi: null } }, stored: !emptySeed, recovered: false }
 
   function readStoredSettings() {
     try {
@@ -303,6 +304,20 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         // Like the core, fields a stored copy lacks (saved by an older preview) take their defaults.
         settings = { ...value, settings: { ...value.settings, network: value.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(value.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(value.settings.mail?.offlineWindow as never) ? value.settings.mail!.offlineWindow : ((value.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, markVerificationMailReadAfterCopy: value.settings.mail?.markVerificationMailReadAfterCopy === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', syncInterval: (['seconds30', 'minute1', 'minutes3', 'minutes5', 'minutes15', 'manual'] as const).includes(value.settings.mail?.syncInterval as never) ? value.settings.mail!.syncInterval : 'minute1', detectActionItems: value.settings.mail?.detectActionItems !== false, quickReplyBar: value.settings.mail?.quickReplyBar !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: value.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: value.settings.mail?.inboxView === 'simple' || value.settings.mail?.inboxView === 'focused' ? value.settings.mail.inboxView : ((value.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: value.settings.mail?.unreadCountsMainListOnly === true, subjectChangeThreading: value.settings.mail?.subjectChangeThreading === 'split' ? 'split' : 'keep', resurfaceOverdueWatchInInbox: value.settings.mail?.resurfaceOverdueWatchInInbox !== false }, notifications: { ...DEFAULT_NOTIFICATIONS, ...value.settings.notifications, scope: value.settings.notifications?.scope ?? (value.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, badge: { ...DEFAULT_BADGE, ...value.settings.badge }, translation: value.settings.translation ?? settings.settings.translation,
           assistant: { ...settings.settings.assistant, ...value.settings.assistant },
+          security: {
+            remoteImages: value.settings.security?.remoteImages === 'automatic' || value.settings.security?.remoteImages === 'never'
+              ? value.settings.security.remoteImages
+              : 'ask',
+            senderAvatars: typeof value.settings.security?.senderAvatars === 'boolean'
+              ? value.settings.security.senderAvatars
+              : true,
+            trustedImageSenders: Array.isArray(value.settings.security?.trustedImageSenders)
+              ? value.settings.security.trustedImageSenders
+              : [],
+            trustedImageDomains: Array.isArray(value.settings.security?.trustedImageDomains)
+              ? value.settings.security.trustedImageDomains
+              : [],
+          },
           appearance: {
             ...DEFAULT_APPEARANCE,
             ...value.settings.appearance,
@@ -863,7 +878,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   // with the folder they came from.
   const pendingMoves = new Map<string, string>()
   const moveBatches = new Map<string, { timer: ReturnType<typeof setTimeout>; moved: { email: (typeof emails)[number]; source: string }[] }>()
-  const archiveReceipts = new Map<string, { emailIds: string[]; before: boolean; expires: number }>()
+  const archiveReceipts = new Map<string, { emailIds: string[]; before: boolean; removedSetAsideIds?: string[]; expires: number }>()
   const mailStateListeners = new Set<(change: MailStateChanged) => void>()
 
   // AI providers: in memory only, like the real keys live only in the secret store and are never read back.
@@ -1100,8 +1115,18 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     snoozeAwakenedAt?: string
     snoozePending?: boolean
     archived: boolean
+    setAside?: boolean
   }
   const snoozeReceipts = new Map<string, { entries: SnoozeSnapshot[]; expires: number }>()
+  type SetAsideSnapshot = {
+    emailId: string
+    setAside: boolean
+    archived: boolean
+    snoozedUntil?: string
+    snoozeAwakenedAt?: string
+    snoozePending?: boolean
+  }
+  const setAsideReceipts = new Map<string, { entries: SetAsideSnapshot[]; expires: number }>()
   const snoozeDueListeners = new Set<(due: SnoozeDue) => void>()
   type WatchReplySnapshot = {
     emailId: string
@@ -1242,18 +1267,6 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     return { processedCount: targets.length, changedCount: changed.length, undoToken, skippedIds }
   }
 
-  function recomputeInboxSnoozeCounts(folderId: string) {
-    const folder = folders.find((row) => row.id === folderId)
-    if (!folder || folder.role !== 'inbox') return
-    const prevSnoozedUnread = folder.snoozedUnreadCount ?? 0
-    const inboxEmails = emails.filter((row) => row.summary.folderId === folderId && !row.summary.localOnly)
-    const snoozed = inboxEmails.filter((row) => Boolean(row.summary.snoozedUntil))
-    const snoozedUnread = snoozed.filter((row) => !row.summary.isRead).length
-    folder.snoozedCount = snoozed.length > 0 ? snoozed.length : undefined
-    folder.snoozedUnreadCount = snoozedUnread > 0 ? snoozedUnread : undefined
-    folder.unreadCount = Math.max(0, folder.unreadCount + prevSnoozedUnread - snoozedUnread)
-  }
-
   function changeSnooze(emailIds: string[], snoozedUntil: string | null, partial = false): SnoozeOutcome {
     const requested = [...new Set(emailIds)]
     if (requested.length === 0 || requested.length > 500) {
@@ -1278,31 +1291,30 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     for (const [token, receipt] of snoozeReceipts) {
       if (receipt.expires <= Date.now() || receipt.entries.some((e) => ids.includes(e.emailId))) snoozeReceipts.delete(token)
     }
+    for (const [token, receipt] of setAsideReceipts) {
+      if (receipt.expires <= Date.now() || receipt.entries.some((e) => ids.includes(e.emailId))) setAsideReceipts.delete(token)
+    }
     const snapshots: SnoozeSnapshot[] = []
     const changed: EmailDetail[] = []
     const touchedFolders = new Set<string>()
     for (const email of picked) {
       if (!email) continue
       const currentUntil = email.summary.snoozedUntil ?? null
-      if (currentUntil === snoozedUntil && !email.summary.snoozeAwakenedAt && !(snoozedUntil && email.summary.archived)) continue
+      if (currentUntil === snoozedUntil && !email.summary.snoozeAwakenedAt && !(snoozedUntil && (email.summary.archived || email.summary.setAside))) continue
       snapshots.push({
         emailId: email.summary.id,
         snoozedUntil: email.summary.snoozedUntil,
         snoozeAwakenedAt: email.summary.snoozeAwakenedAt,
         snoozePending: email.summary.snoozePending,
         archived: email.summary.archived,
+        setAside: email.summary.setAside,
       })
       if (snoozedUntil) {
         if (email.summary.archived) {
           email.summary.archived = false
-          const folder = folders.find((row) => row.id === email.summary.folderId)
-          if (folder) {
-            folder.archivedCount = Math.max(0, folder.archivedCount - 1)
-            if (!email.summary.isRead) {
-              folder.archivedUnreadCount = Math.max(0, folder.archivedUnreadCount - 1)
-              folder.unreadCount += 1
-            }
-          }
+        }
+        if (email.summary.setAside) {
+          email.summary.setAside = undefined
         }
         email.summary.snoozedUntil = snoozedUntil
         email.summary.snoozeAwakenedAt = undefined
@@ -1315,7 +1327,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       changed.push(email)
       touchedFolders.add(email.summary.folderId)
     }
-    for (const folderId of touchedFolders) recomputeInboxSnoozeCounts(folderId)
+    for (const folderId of touchedFolders) recomputeFolderUnreadCounts(folderId)
     const undoToken = changed.length > 0 ? randomUuid() : null
     if (undoToken) {
       if (snoozeReceipts.size >= 100) snoozeReceipts.delete(snoozeReceipts.keys().next().value!)
@@ -1335,7 +1347,13 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     return { processedCount: ids.length, changedCount: changed.length, undoToken, skippedIds }
   }
 
-  function changeArchive(emailIds: string[], archived: boolean, undo = false, partial = false) {
+  function changeArchive(
+    emailIds: string[],
+    archived: boolean,
+    undo = false,
+    partial = false,
+    restoreSetAsideIds?: ReadonlySet<string>,
+  ) {
     const requested = [...new Set(emailIds)]
     if (requested.length === 0 || requested.length > 500) throw new MailxClientError({ code: 'validation', message: '一次只能处理 1 到 500 封邮件。', field: null })
     const find = (id: string) => emails.find((row) => row.summary.id === id && !row.summary.localOnly && folders.find((folder) => folder.id === row.summary.folderId)?.role === 'inbox')
@@ -1347,39 +1365,121 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     for (const [token, receipt] of archiveReceipts) {
       if (receipt.expires <= Date.now() || receipt.emailIds.some((id) => ids.includes(id))) archiveReceipts.delete(token)
     }
+    for (const [token, receipt] of snoozeReceipts) {
+      if (receipt.expires <= Date.now() || receipt.entries.some((e) => ids.includes(e.emailId))) snoozeReceipts.delete(token)
+    }
+    for (const [token, receipt] of setAsideReceipts) {
+      if (receipt.expires <= Date.now() || receipt.entries.some((e) => ids.includes(e.emailId))) setAsideReceipts.delete(token)
+    }
     const changed: EmailDetail[] = []
+    const removedSetAsideIds: string[] = []
+    const touchedFolders = new Set<string>()
     for (const email of picked) {
       if (!email || email.summary.archived === archived) continue
       email.summary.archived = archived
-      if (archived && (email.summary.snoozedUntil || email.summary.snoozeAwakenedAt)) {
-        email.summary.snoozedUntil = undefined
-        email.summary.snoozeAwakenedAt = undefined
-        email.summary.snoozePending = undefined
-        recomputeInboxSnoozeCounts(email.summary.folderId)
+      if (archived) {
+        if (email.summary.snoozedUntil || email.summary.snoozeAwakenedAt) {
+          email.summary.snoozedUntil = undefined
+          email.summary.snoozeAwakenedAt = undefined
+          email.summary.snoozePending = undefined
+        }
+        if (email.summary.setAside) {
+          email.summary.setAside = undefined
+          removedSetAsideIds.push(email.summary.id)
+        }
+        if (!undo && settings.settings.mail.markReadOnArchiveOrDelete && !email.summary.isRead) {
+          email.summary.isRead = true
+        }
+      } else if (restoreSetAsideIds?.has(email.summary.id)) {
+        email.summary.setAside = true
       }
       changed.push(email)
-      const folder = folders.find((row) => row.id === email.summary.folderId)
-      if (!folder) continue
-      const sign = archived ? 1 : -1
-      folder.archivedCount += sign
-      if (archived && !undo && settings.settings.mail.markReadOnArchiveOrDelete && !email.summary.isRead) {
-        email.summary.isRead = true
-        if (folder.countsKnown) folder.unreadCount = Math.max(0, folder.unreadCount - 1)
-      } else if (!email.summary.isRead) {
-        folder.archivedUnreadCount += sign
-        folder.unreadCount = Math.max(0, folder.unreadCount - sign)
-      }
+      touchedFolders.add(email.summary.folderId)
     }
+    for (const folderId of touchedFolders) recomputeFolderUnreadCounts(folderId)
     const undoToken = changed.length > 0 && !undo ? randomUuid() : null
     if (undoToken) {
       if (archiveReceipts.size >= 100) archiveReceipts.delete(archiveReceipts.keys().next().value!)
-      archiveReceipts.set(undoToken, { emailIds: changed.map((email) => email.summary.id), before: !archived, expires: Date.now() + 10 * 60 * 1000 })
+      archiveReceipts.set(undoToken, {
+        emailIds: changed.map((email) => email.summary.id),
+        before: !archived,
+        removedSetAsideIds: removedSetAsideIds.length > 0 ? removedSetAsideIds : undefined,
+        expires: Date.now() + 10 * 60 * 1000,
+      })
     }
     if (changed.length > 0) {
       const event: MailStateChanged = {
         accountIds: [...new Set(changed.map((email) => email.summary.accountId))],
         emailIds: changed.map((email) => email.summary.id), source: 'user',
         kind: undo ? 'undoArchive' : archived ? 'archive' : 'unarchive', changedCount: changed.length, undoToken,
+      }
+      for (const listener of mailStateListeners) listener(event)
+    }
+    return { processedCount: ids.length, changedCount: changed.length, undoToken, skippedIds }
+  }
+
+  function changeSetAside(emailIds: string[], setAside: boolean, partial = false): SetAsideOutcome {
+    const requested = [...new Set(emailIds)]
+    if (requested.length === 0 || requested.length > 500) {
+      throw new MailxClientError({ code: 'validation', message: '一次只能处理 1 到 500 封邮件。', field: null })
+    }
+    const find = (id: string) =>
+      emails.find((row) => row.summary.id === id && !row.summary.localOnly && folders.find((folder) => folder.id === row.summary.folderId)?.role === 'inbox')
+    const skippedIds = partial ? requested.filter((id) => !find(id)) : []
+    const ids = requested.filter((id) => !skippedIds.includes(id))
+    if (ids.length === 0) throw notFound()
+    const picked = ids.map(find)
+    if (picked.some((email) => !email)) throw notFound()
+    for (const [token, receipt] of archiveReceipts) {
+      if (receipt.expires <= Date.now() || receipt.emailIds.some((id) => ids.includes(id))) archiveReceipts.delete(token)
+    }
+    for (const [token, receipt] of snoozeReceipts) {
+      if (receipt.expires <= Date.now() || receipt.entries.some((e) => ids.includes(e.emailId))) snoozeReceipts.delete(token)
+    }
+    for (const [token, receipt] of setAsideReceipts) {
+      if (receipt.expires <= Date.now() || receipt.entries.some((e) => ids.includes(e.emailId))) setAsideReceipts.delete(token)
+    }
+    const snapshots: SetAsideSnapshot[] = []
+    const changed: EmailDetail[] = []
+    const touchedFolders = new Set<string>()
+    for (const email of picked) {
+      if (!email) continue
+      const current = Boolean(email.summary.setAside)
+      if (current === setAside && !(setAside && (email.summary.archived || email.summary.snoozedUntil || email.summary.snoozeAwakenedAt))) continue
+      snapshots.push({
+        emailId: email.summary.id,
+        setAside: current,
+        archived: email.summary.archived,
+        snoozedUntil: email.summary.snoozedUntil,
+        snoozeAwakenedAt: email.summary.snoozeAwakenedAt,
+        snoozePending: email.summary.snoozePending,
+      })
+      if (setAside) {
+        email.summary.setAside = true
+        email.summary.archived = false
+        email.summary.snoozedUntil = undefined
+        email.summary.snoozeAwakenedAt = undefined
+        email.summary.snoozePending = undefined
+      } else {
+        email.summary.setAside = undefined
+      }
+      changed.push(email)
+      touchedFolders.add(email.summary.folderId)
+    }
+    for (const folderId of touchedFolders) recomputeFolderUnreadCounts(folderId)
+    const undoToken = changed.length > 0 ? randomUuid() : null
+    if (undoToken) {
+      if (setAsideReceipts.size >= 100) setAsideReceipts.delete(setAsideReceipts.keys().next().value!)
+      setAsideReceipts.set(undoToken, { entries: snapshots, expires: Date.now() + 10 * 60 * 1000 })
+    }
+    if (changed.length > 0) {
+      const event: MailStateChanged = {
+        accountIds: [...new Set(changed.map((email) => email.summary.accountId))],
+        emailIds: changed.map((email) => email.summary.id),
+        source: 'user',
+        kind: setAside ? 'setAside' : 'unsetAside',
+        changedCount: changed.length,
+        undoToken,
       }
       for (const listener of mailStateListeners) listener(event)
     }
@@ -1402,6 +1502,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         if (email.summary.archived && folder) {
           // Archived unread mail counts in the archived views, not in the inbox number.
           folder.archivedUnreadCount = Math.max(0, folder.archivedUnreadCount + (wanted ? -1 : 1))
+        } else if (email.summary.setAside && folder) {
+          const next = Math.max(0, (folder.setAsideUnreadCount ?? 0) + (wanted ? -1 : 1))
+          folder.setAsideUnreadCount = next > 0 ? next : undefined
         } else if (folder?.countsKnown && !email.summary.snoozedUntil) {
           folder.unreadCount = Math.max(0, folder.unreadCount + (wanted ? -1 : 1))
         }
@@ -1583,6 +1686,10 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const snoozedUnread = snoozed.filter((row) => !row.summary.isRead).length
       folder.snoozedCount = snoozed.length > 0 ? snoozed.length : undefined
       folder.snoozedUnreadCount = snoozedUnread > 0 ? snoozedUnread : undefined
+      const setAside = visible.filter((row) => !row.summary.localOnly && Boolean(row.summary.setAside))
+      const setAsideUnread = setAside.filter((row) => !row.summary.isRead).length
+      folder.setAsideCount = setAside.length > 0 ? setAside.length : undefined
+      folder.setAsideUnreadCount = setAsideUnread > 0 ? setAsideUnread : undefined
     }
     folder.archivedCount = visible.filter((row) => row.summary.archived).length
     folder.archivedUnreadCount = visible.filter((row) => row.summary.archived && !row.summary.isRead).length
@@ -1591,6 +1698,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       !row.summary.isRead
       && !row.summary.archived
       && !row.summary.snoozedUntil
+      && !row.summary.setAside
       && (!mainListOnly || isInMainListSummary(row.summary)),
     ).length
   }
@@ -1634,6 +1742,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     }
     const archiveScope = query.archive ?? (terms.length > 0 ? 'include' : 'exclude')
     const snoozeScope = query.snooze ?? (terms.length > 0 ? 'include' : 'exclude')
+    const setAsideScope = query.setAside ?? (terms.length > 0 ? 'include' : 'exclude')
     const scopedJunkOrTrash = query.folderRole === 'junk' || query.folderRole === 'trash'
       || Boolean(query.folderId && folders.some((folder) => folder.id === query.folderId && (folder.role === 'junk' || folder.role === 'trash')))
     const blockedScope = query.blocked ?? (scopedJunkOrTrash ? 'include' : 'exclude')
@@ -1682,6 +1791,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
             (archiveScope === 'include' || (archiveScope === 'only') === email.summary.archived) &&
             // Like the core: snoozed mail only shows in the snoozed view and in searches.
             (snoozeScope === 'include' || (snoozeScope === 'only') === Boolean(email.summary.snoozedUntil)) &&
+            // Like the core: set-aside mail only shows in the set-aside view and in searches.
+            (setAsideScope === 'include' || (setAsideScope === 'only') === Boolean(email.summary.setAside)) &&
             (query.unread == null || email.summary.isRead === !query.unread || (query.keepIds ?? []).includes(email.summary.id)) &&
             (query.starred == null || email.summary.isStarred === query.starred) &&
             (query.priority == null || isPrioritySummary(email.summary) === query.priority) &&
@@ -1748,12 +1859,13 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       && query.priority == null
       && archiveScope === 'exclude'
       && snoozeScope === 'exclude'
+      && setAsideScope === 'exclude'
       && blockedScope === 'exclude',
     )
     const mainRows = focused ? matched.filter((email) => isInMainListSummary(email, now)) : matched
     const foldedRows = focused ? matched.filter((email) => !isInMainListSummary(email, now)) : []
-    // Never in a text search, single-sender view, Snoozed due-order view, or Blocked view.
-    const grouping = query.groupSenders && terms.length === 0 && fromAddress == null && snoozeScope !== 'only' && blockedScope !== 'only'
+    // Never in a text search, single-sender view, Snoozed due-order view, Set aside view, or Blocked view.
+    const grouping = query.groupSenders && terms.length === 0 && fromAddress == null && snoozeScope !== 'only' && setAsideScope !== 'only' && blockedScope !== 'only'
     const groupFor = (email: EmailSummary) => {
       if (!grouping) return null
       const rule = matchingContactRule(email)
@@ -2678,7 +2790,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const { individual } = matchingEmails(query.selectUnreadOnly && query.unread === true ? { ...query, unread: null } : query)
       const items = query.selectUnreadOnly ? individual.filter((email) => !email.isRead) : individual
       return {
-        items: items.slice(0, 500).map(({ id, accountId, folderId, isRead, isStarred, archived, localOnly, snoozedUntil, tagIds, from }) => {
+        items: items.slice(0, 500).map(({ id, accountId, folderId, isRead, isStarred, archived, setAside, localOnly, snoozedUntil, tagIds, from }) => {
           const senderAddress = !localOnly ? from.address.trim() : ''
           return {
             id,
@@ -2689,6 +2801,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
             archived,
             localOnly,
             ...(snoozedUntil ? { snoozed: true } : {}),
+            ...(setAside ? { setAside: true } : {}),
             ...(tagIds?.length ? { tagIds } : {}),
             ...(senderAddress ? { senderAddress } : {}),
           }
@@ -3875,7 +3988,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
             .filter((folder) => subtree.has(folder.id) && folder.selectable)
             .map((folder) => folder.id),
         )
-        targets = emails.filter((row) => !row.summary.localOnly && !row.summary.isRead && eligible.has(row.summary.folderId) && !row.summary.archived && !isSnoozed(row) && (root.role === 'junk' || root.role === 'trash' || !isBlockedSummary(row.summary)))
+        targets = emails.filter((row) => !row.summary.localOnly && !row.summary.isRead && eligible.has(row.summary.folderId) && !row.summary.archived && !isSnoozed(row) && !row.summary.setAside && (root.role === 'junk' || root.role === 'trash' || !isBlockedSummary(row.summary)))
       } else if (scope.kind === 'account') {
         if (!accounts.some((account) => account.id === scope.accountId)) throw notFound()
         const eligible = new Set(
@@ -3883,7 +3996,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
             .filter((folder) => folder.accountId === scope.accountId && folder.selectable && !excludedRoles.has(folder.role))
             .map((folder) => folder.id),
         )
-        targets = emails.filter((row) => !row.summary.localOnly && !row.summary.isRead && row.summary.accountId === scope.accountId && eligible.has(row.summary.folderId) && !isSnoozed(row) && !isBlockedSummary(row.summary))
+        targets = emails.filter((row) => !row.summary.localOnly && !row.summary.isRead && row.summary.accountId === scope.accountId && eligible.has(row.summary.folderId) && !isSnoozed(row) && !row.summary.setAside && !isBlockedSummary(row.summary))
       } else if (scope.kind === 'archived') {
         if (scope.accountId && !accounts.some((account) => account.id === scope.accountId)) throw notFound()
         const inboxes = new Set(
@@ -3892,6 +4005,14 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
             .map((folder) => folder.id),
         )
         targets = emails.filter((row) => !row.summary.localOnly && !row.summary.isRead && row.summary.archived && inboxes.has(row.summary.folderId) && !isBlockedSummary(row.summary))
+      } else if (scope.kind === 'setAside') {
+        if (scope.accountId && !accounts.some((account) => account.id === scope.accountId)) throw notFound()
+        const inboxes = new Set(
+          folders
+            .filter((folder) => folder.role === 'inbox' && folder.selectable && folder.origin === 'remote' && (!scope.accountId || folder.accountId === scope.accountId))
+            .map((folder) => folder.id),
+        )
+        targets = emails.filter((row) => !row.summary.localOnly && !row.summary.isRead && Boolean(row.summary.setAside) && inboxes.has(row.summary.folderId) && !isBlockedSummary(row.summary))
       } else if (scope.kind === 'inboxCategory') {
         if (scope.accountId && !accounts.some((account) => account.id === scope.accountId)) throw notFound()
         const inboxes = new Set(
@@ -3904,6 +4025,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           && !row.summary.isRead
           && !row.summary.archived
           && !isSnoozed(row)
+          && !row.summary.setAside
           && !isBlockedSummary(row.summary)
           && inboxes.has(row.summary.folderId)
           && effectiveCategoryOf(row.summary) === scope.category
@@ -3926,7 +4048,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
             .filter((folder) => folder.role === scope.role && folder.selectable && folder.origin === 'remote')
             .map((folder) => folder.id),
         )
-        targets = emails.filter((row) => !row.summary.localOnly && !row.summary.isRead && matchingFolders.has(row.summary.folderId) && (scope.role !== 'inbox' || (!row.summary.archived && !isSnoozed(row))) && (scope.role === 'junk' || scope.role === 'trash' || !isBlockedSummary(row.summary)))
+        targets = emails.filter((row) => !row.summary.localOnly && !row.summary.isRead && matchingFolders.has(row.summary.folderId) && (scope.role !== 'inbox' || (!row.summary.archived && !isSnoozed(row) && !row.summary.setAside)) && (scope.role === 'junk' || scope.role === 'trash' || !isBlockedSummary(row.summary)))
       }
       const changed: EmailDetail[] = []
       for (const email of targets) {
@@ -4099,6 +4221,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         !row.summary.localOnly
         && !row.summary.archived
         && !row.summary.snoozedUntil
+        && !row.summary.setAside
         && !isBlockedSummary(row.summary)
         && inboxes.has(row.summary.folderId)
         && (request.accountIds == null || request.accountIds.includes(row.summary.accountId))
@@ -4116,7 +4239,45 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     async undoArchive(undoToken) {
       const receipt = archiveReceipts.get(undoToken)
       if (!receipt || receipt.expires <= Date.now()) throw notFound()
-      changeArchive(receipt.emailIds, receipt.before, true)
+      archiveReceipts.delete(undoToken)
+      const restoreSetAside = new Set(receipt.removedSetAsideIds ?? [])
+      changeArchive(receipt.emailIds, receipt.before, true, false, restoreSetAside)
+    },
+    async setAsideEmails(emailIds, partial = false) {
+      return changeSetAside(emailIds, true, partial)
+    },
+    async unsetAsideEmails(emailIds, partial = false) {
+      return changeSetAside(emailIds, false, partial)
+    },
+    async undoSetAside(undoToken) {
+      const receipt = setAsideReceipts.get(undoToken)
+      if (!receipt || receipt.expires <= Date.now()) throw notFound()
+      setAsideReceipts.delete(undoToken)
+      const changed: EmailDetail[] = []
+      const touchedFolders = new Set<string>()
+      for (const entry of receipt.entries) {
+        const email = emails.find((row) => row.summary.id === entry.emailId)
+        if (!email) continue
+        email.summary.setAside = entry.setAside ? true : undefined
+        email.summary.archived = entry.archived
+        email.summary.snoozedUntil = entry.snoozedUntil
+        email.summary.snoozeAwakenedAt = entry.snoozeAwakenedAt
+        email.summary.snoozePending = entry.snoozePending
+        changed.push(email)
+        touchedFolders.add(email.summary.folderId)
+      }
+      for (const folderId of touchedFolders) recomputeFolderUnreadCounts(folderId)
+      if (changed.length > 0) {
+        const event: MailStateChanged = {
+          accountIds: [...new Set(changed.map((email) => email.summary.accountId))],
+          emailIds: changed.map((email) => email.summary.id),
+          source: 'user',
+          kind: 'undoSetAside',
+          changedCount: changed.length,
+          undoToken: null,
+        }
+        for (const listener of mailStateListeners) listener(event)
+      }
     },
     async snoozeEmails(emailIds, snoozedUntil, partial = false) {
       return changeSnooze(emailIds, snoozedUntil, partial)
@@ -4136,22 +4297,12 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         email.summary.snoozedUntil = entry.snoozedUntil
         email.summary.snoozeAwakenedAt = entry.snoozeAwakenedAt
         email.summary.snoozePending = entry.snoozePending
-        if (email.summary.archived !== entry.archived) {
-          email.summary.archived = entry.archived
-          const folder = folders.find((row) => row.id === email.summary.folderId)
-          if (folder) {
-            const sign = entry.archived ? 1 : -1
-            folder.archivedCount = Math.max(0, folder.archivedCount + sign)
-            if (!email.summary.isRead) {
-              folder.archivedUnreadCount = Math.max(0, folder.archivedUnreadCount + sign)
-              folder.unreadCount = Math.max(0, folder.unreadCount - sign)
-            }
-          }
-        }
+        email.summary.archived = entry.archived
+        email.summary.setAside = entry.setAside
         changed.push(email)
         touchedFolders.add(email.summary.folderId)
       }
-      for (const folderId of touchedFolders) recomputeInboxSnoozeCounts(folderId)
+      for (const folderId of touchedFolders) recomputeFolderUnreadCounts(folderId)
       if (changed.length > 0) {
         const event: MailStateChanged = {
           accountIds: [...new Set(changed.map((email) => email.summary.accountId))],

@@ -178,6 +178,7 @@ async fn both_audiences_list_their_tools_with_schemas_and_limits() {
             "templates_list",
             "mail_flags",
             "mail_archive",
+            "mail_set_aside",
             "tags_list",
             "mail_tags",
             "accounts_refresh_sync",
@@ -188,9 +189,9 @@ async fn both_audiences_list_their_tools_with_schemas_and_limits() {
             "mail_read_attachment",
         ];
         if audience == Audience::Mcp {
-            expected.insert(14, "mail_move");
-            expected.insert(15, "mail_trash");
-            expected.insert(16, "mail_folder_create");
+            expected.insert(15, "mail_move");
+            expected.insert(16, "mail_trash");
+            expected.insert(17, "mail_folder_create");
             expected.push("show_in_app");
         }
         expected.extend(["mail_conversation", "mail_contacts", "contacts_search"]);

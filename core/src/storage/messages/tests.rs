@@ -2693,6 +2693,7 @@ fn assert_selection_matches_list(f: &Fixture, query: EmailListQuery) {
             is_starred: item.is_starred,
             archived: item.archived,
             local_only: item.local_only,
+            set_aside: item.set_aside,
             snoozed: item.snoozed_until.as_ref().map(|_| true),
             watching_reply: (item.watch_reply_until.is_some()
                 || item.watch_reply_pending == Some(true))

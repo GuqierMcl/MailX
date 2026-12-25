@@ -123,7 +123,7 @@ fn run_reset_local_admin(args: &[String]) -> ExitCode {
     match AuthStore::reset_local_admin_cli_with_key(&dir, &addr, &issuer, master_key.as_deref()) {
         Ok((temp_password, totp_secret, otpauth_uri, recovery_codes)) => {
             println!("Local administrator reset completed for {addr}.");
-            println!("All existing web sessions have been revoked.");
+            println!("All previous web sessions for this administrator have been revoked.");
             println!("Temporary Password: {temp_password}");
             println!("TOTP Secret (Base32): {totp_secret}");
             println!("TOTP URI: {otpauth_uri}");
@@ -242,7 +242,7 @@ fn run_server() -> ExitCode {
 
         let body_task = body_listener.map(|listener| {
             let mut body_rx = shutdown_rx.clone();
-            let body_app = mailx_server::body_server::router(Arc::clone(&state.tenants));
+            let body_app = mailx_server::body_server::router(Arc::clone(&state));
             tokio::spawn(async move {
                 axum::serve(listener, body_app)
                     .with_graceful_shutdown(async move {

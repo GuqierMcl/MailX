@@ -13,8 +13,8 @@ use crate::{
         CategoryGroup, ConversationPage, Coverage, EmailBody, EmailDetail, EmailListQuery,
         EmailPage, EmailRecipients, EmailSelection, EmailSummary, FolderOrigin, FolderRole,
         LOCAL_SENT_PREFIX, MailAddress, MailCategory, OfflineState, PreviewState,
-        ReminderViewFilter, SelectedEmail, SenderGroup, SnoozeScope, SyncLinkState, ThreadGroup,
-        ThreadParticipant,
+        ReminderViewFilter, SelectedEmail, SenderGroup, SetAsideScope, SnoozeScope, SyncLinkState,
+        ThreadGroup, ThreadParticipant,
     },
     sync::headers::MessageRecord,
 };
@@ -98,6 +98,32 @@ macro_rules! snoozed_sql {
     };
 }
 pub(super) use snoozed_sql;
+
+/// An inbox message is set aside locally when `message_set_aside` holds its
+/// Message-ID (or, without one, its local id) for the account's current source.
+macro_rules! set_aside_sql {
+    () => {
+        "(f.role = 'inbox' AND EXISTS (SELECT 1 FROM message_set_aside sa WHERE sa.account_id = m.account_id AND sa.mailbox_source_id = m.mailbox_source_id AND sa.archive_key = CASE WHEN COALESCE(m.message_id_header, '') <> '' THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END))"
+    };
+    ($m:literal, $f:literal) => {
+        concat!(
+            "(",
+            $f,
+            ".role = 'inbox' AND EXISTS (SELECT 1 FROM message_set_aside sa WHERE sa.account_id = ",
+            $m,
+            ".account_id AND sa.mailbox_source_id = ",
+            $m,
+            ".mailbox_source_id AND sa.archive_key = CASE WHEN COALESCE(",
+            $m,
+            ".message_id_header, '') <> '' THEN 'm:' || ",
+            $m,
+            ".message_id_header ELSE 'i:' || ",
+            $m,
+            ".id END))"
+        )
+    };
+}
+pub(super) use set_aside_sql;
 
 /// An inbox message that was snoozed and has since awakened (`snoozed_until IS NULL`
 /// and `awakened_at IS NOT NULL`).
@@ -1192,10 +1218,12 @@ impl Storage {
             String::new()
         };
         let has_awakened = !matches!(query.archive, Some(ArchiveScope::Only))
+            && !matches!(query.set_aside, Some(SetAsideScope::Only))
             && scoped_folders.iter().any(|folder| folder.role == "inbox")
             && self.has_awakened_snoozes()?;
         let has_overdue_watches = query.include_overdue_watches == Some(true)
             && !matches!(query.archive, Some(ArchiveScope::Only))
+            && !matches!(query.set_aside, Some(SetAsideScope::Only))
             && scoped_folders.iter().any(|folder| folder.role == "inbox")
             && query.unread != Some(true)
             && query.starred != Some(true)
@@ -1215,6 +1243,7 @@ impl Storage {
             && query.starred != Some(true)
             && query.category.is_none_or(|c| c == MailCategory::Personal)
             && !matches!(query.archive, Some(ArchiveScope::Only))
+            && !matches!(query.set_aside, Some(SetAsideScope::Only))
             && !matches!(blocked_scope, BlockedScope::Only);
         let has_conv_grouping =
             conversation_grouping(query, &scoped_folders, snooze_scope, blocked_scope);
@@ -1345,7 +1374,8 @@ impl Storage {
         }
 
         let per_folder = per_folder_ok(query, scoped_folders.len(), msg_extra_values.len());
-        let only_archived = matches!(query.archive, Some(ArchiveScope::Only));
+        let only_inbox_state = matches!(query.archive, Some(ArchiveScope::Only))
+            || matches!(query.set_aside, Some(SetAsideScope::Only));
         if per_folder {
             let extra_sql = if msg_extra_clauses.is_empty() {
                 String::new()
@@ -1353,7 +1383,7 @@ impl Storage {
                 format!(" AND {}", msg_extra_clauses.join(" AND "))
             };
             for folder in &scoped_folders {
-                if only_archived && folder.role != "inbox" {
+                if only_inbox_state && folder.role != "inbox" {
                     continue;
                 }
                 arms.push(format!(
@@ -1434,6 +1464,7 @@ impl Storage {
                           AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = im.id)
                           AND NOT EXISTS (SELECT 1 FROM message_archives ar WHERE ar.account_id = im.account_id AND ar.mailbox_source_id = im.mailbox_source_id AND ar.archive_key = CASE WHEN COALESCE(im.message_id_header, '') <> '' THEN 'm:' || im.message_id_header ELSE 'i:' || im.id END)
                           AND NOT EXISTS (SELECT 1 FROM message_snoozes sn WHERE sn.account_id = im.account_id AND sn.mailbox_source_id = im.mailbox_source_id AND sn.archive_key = CASE WHEN COALESCE(im.message_id_header, '') <> '' THEN 'm:' || im.message_id_header ELSE 'i:' || im.id END AND sn.snoozed_until IS NOT NULL)
+                          AND NOT EXISTS (SELECT 1 FROM message_set_aside sa WHERE sa.account_id = im.account_id AND sa.mailbox_source_id = im.mailbox_source_id AND sa.archive_key = CASE WHEN COALESCE(im.message_id_header, '') <> '' THEN 'm:' || im.message_id_header ELSE 'i:' || im.id END)
                     ))"
                     .into(),
                 );
@@ -1482,6 +1513,7 @@ impl Storage {
                           AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = im.id)
                           AND NOT EXISTS (SELECT 1 FROM message_archives ar WHERE ar.account_id = im.account_id AND ar.mailbox_source_id = im.mailbox_source_id AND ar.archive_key = CASE WHEN COALESCE(im.message_id_header, '') <> '' THEN 'm:' || im.message_id_header ELSE 'i:' || im.id END)
                           AND NOT EXISTS (SELECT 1 FROM message_snoozes sn WHERE sn.account_id = im.account_id AND sn.mailbox_source_id = im.mailbox_source_id AND sn.archive_key = CASE WHEN COALESCE(im.message_id_header, '') <> '' THEN 'm:' || im.message_id_header ELSE 'i:' || im.id END AND sn.snoozed_until IS NOT NULL)
+                          AND NOT EXISTS (SELECT 1 FROM message_set_aside sa WHERE sa.account_id = im.account_id AND sa.mailbox_source_id = im.mailbox_source_id AND sa.archive_key = CASE WHEN COALESCE(im.message_id_header, '') <> '' THEN 'm:' || im.message_id_header ELSE 'i:' || im.id END)
                     ))"
                     .into(),
                 );
@@ -1800,6 +1832,7 @@ impl Storage {
         if items.is_empty() {
             return Ok(());
         }
+        self.attach_set_aside(items)?;
         let ids: Vec<String> = items
             .iter()
             .filter(|item| !item.local_only)
@@ -2000,9 +2033,10 @@ impl Storage {
         };
 
         if include_due_snooze && self.has_awakened_snoozes()? {
+            let set_aside = set_aside_sql!();
             for source in [AWAKENED_MESSAGES_BY_HEADER, AWAKENED_MESSAGES_BY_ID] {
                 let sql = format!(
-                    "SELECT {SUMMARY_COLUMNS}, s.awakened_at {source}{not_moving} AND s.reminder_dismissed = 0 AND NOT {archived} AND NOT {blocked}{msg_acct}"
+                    "SELECT {SUMMARY_COLUMNS}, s.awakened_at {source}{not_moving} AND s.reminder_dismissed = 0 AND NOT {archived} AND NOT {set_aside} AND NOT {blocked}{msg_acct}"
                 );
                 push_query(&sql, true)?;
             }
@@ -2330,6 +2364,7 @@ impl Storage {
                     members.push(member);
                 }
             }
+            self.attach_selected_set_aside(&mut members)?;
             self.attach_selected_tags(&mut members)?;
 
             let mut unread_self = false;
@@ -2559,6 +2594,7 @@ impl Storage {
                     is_starred: item.is_starred,
                     archived: item.archived,
                     local_only: item.local_only,
+                    set_aside: item.set_aside,
                     snoozed: item.snoozed_until.is_some().then_some(true),
                     watching_reply: (item.watch_reply_until.is_some()
                         || item.watch_reply_pending == Some(true))
@@ -2618,6 +2654,7 @@ impl Storage {
                 .collect::<Result<Vec<_>, _>>()?;
             let truncated = items.len() > limit as usize;
             items.truncate(limit as usize);
+            self.attach_selected_set_aside(&mut items)?;
             self.attach_selected_tags(&mut items)?;
             return Ok(EmailSelection { items, truncated });
         }
@@ -2656,12 +2693,14 @@ impl Storage {
                 format!("({selectable} OR m.id IN (SELECT id FROM g WHERE grp_key IS NULL))");
         }
         let has_awakened = !matches!(query.archive, Some(ArchiveScope::Only))
+            && !matches!(query.set_aside, Some(SetAsideScope::Only))
             && scoped_folders.iter().any(|folder| folder.role == "inbox")
             && self.has_awakened_snoozes()?;
         let include_local = scoped_folders.iter().any(|folder| folder.role == "sent")
             && query.unread != Some(true)
             && query.starred != Some(true)
             && !matches!(query.archive, Some(ArchiveScope::Only))
+            && !matches!(query.set_aside, Some(SetAsideScope::Only))
             && !matches!(blocked_scope, BlockedScope::Only)
             && query.category.is_none_or(|c| c == MailCategory::Personal);
 
@@ -2676,7 +2715,8 @@ impl Storage {
 
         let mut arms: Vec<String> = Vec::new();
         let per_folder = per_folder_ok(query, scoped_folders.len(), msg_extra_values.len());
-        let only_archived = matches!(query.archive, Some(ArchiveScope::Only));
+        let only_inbox_state = matches!(query.archive, Some(ArchiveScope::Only))
+            || matches!(query.set_aside, Some(SetAsideScope::Only));
         if per_folder {
             let extra_sql = if msg_extra_clauses.is_empty() {
                 String::new()
@@ -2684,7 +2724,7 @@ impl Storage {
                 format!(" AND {}", msg_extra_clauses.join(" AND "))
             };
             for folder in &scoped_folders {
-                if only_archived && folder.role != "inbox" {
+                if only_inbox_state && folder.role != "inbox" {
                     continue;
                 }
                 arms.push(format!(
@@ -2777,6 +2817,7 @@ impl Storage {
             .collect::<Result<Vec<_>, _>>()?;
         let truncated = items.len() > limit as usize;
         items.truncate(limit as usize);
+        self.attach_selected_set_aside(&mut items)?;
         self.attach_selected_tags(&mut items)?;
         Ok(EmailSelection { items, truncated })
     }
@@ -3936,6 +3977,7 @@ fn summary_with_anomaly(row: &Row<'_>) -> rusqlite::Result<Result<(EmailSummary,
             offline_state,
             local_only: row.get(16)?,
             archived: row.get(17)?,
+            set_aside: false,
             pending_move: row.get(18)?,
             snoozed_until: None,
             snooze_awakened_at: None,
@@ -3966,6 +4008,7 @@ fn selected_row(row: &Row<'_>) -> rusqlite::Result<SelectedEmail> {
         is_starred: row.get(5)?,
         archived: row.get(6)?,
         local_only: row.get(7)?,
+        set_aside: false,
         snoozed: row.get::<_, bool>(8)?.then_some(true),
         watching_reply: None,
         tag_ids: Vec::new(),
@@ -4047,13 +4090,14 @@ fn recipients(row: &Row<'_>) -> rusqlite::Result<EmailRecipients> {
 }
 
 /// Whether the list collapses aggregated senders: never in a text search,
-/// single-sender view, or the Snoozed due-order view.
+/// single-sender view, Set aside view, or the Snoozed due-order view.
 fn grouping(query: &EmailListQuery) -> bool {
     query.group_senders
         && query.text.is_none()
         && query.from_address.is_none()
         && query.correspondent_addresses.is_empty()
         && !matches!(query.snooze, Some(SnoozeScope::Only))
+        && !matches!(query.set_aside, Some(SetAsideScope::Only))
         && !matches!(query.blocked, Some(BlockedScope::Only))
 }
 
@@ -4356,6 +4400,10 @@ fn content_filters_aliased(
         QueryAliases::Main => snoozed_sql!("m", "f"),
         QueryAliases::Sibling => snoozed_sql!("sm", "sf"),
     };
+    let set_aside = match aliases {
+        QueryAliases::Main => set_aside_sql!("m", "f"),
+        QueryAliases::Sibling => set_aside_sql!("sm", "sf"),
+    };
     let mut filter = ScopeFilter::empty();
     let mut local = ScopeFilter::empty();
     if let Some(unread) = query.unread {
@@ -4546,6 +4594,19 @@ fn content_filters_aliased(
             local.clauses.push("0 = 1".into());
         }
     }
+    // Local Sent copies are never set aside.
+    match query.set_aside.unwrap_or(if terms.is_some() {
+        SetAsideScope::Include
+    } else {
+        SetAsideScope::Exclude
+    }) {
+        SetAsideScope::Include => {}
+        SetAsideScope::Exclude => filter.clauses.push(format!("NOT {set_aside}")),
+        SetAsideScope::Only => {
+            filter.clauses.push(set_aside.into());
+            local.clauses.push("0 = 1".into());
+        }
+    }
     if let Some(terms) = &terms {
         let (subquery, values) = terms.email_ids_subquery();
         filter.clauses.push(format!("{m}.id IN ({subquery})"));
@@ -4669,6 +4730,7 @@ fn is_focused_main(
         && query.priority != Some(true)
         && query.starred != Some(true)
         && !matches!(query.archive, Some(ArchiveScope::Only))
+        && !matches!(query.set_aside, Some(SetAsideScope::Only))
         && snooze_scope != SnoozeScope::Only
         && blocked_scope != BlockedScope::Only
         && !scoped_folders.is_empty()

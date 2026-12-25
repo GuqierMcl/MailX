@@ -299,6 +299,8 @@ fn main() {
         EmailMove,
         ArchiveScope,
         ArchiveOutcome,
+        SetAsideScope,
+        SetAsideOutcome,
         SnoozeScope,
         SnoozeOutcome,
         SnoozeDueItem,

@@ -307,7 +307,7 @@ describe('drafts and sending commands', () => {
   })
 
   it('forwards clipboard file attachment and raw-byte attachment commands without file paths', async () => {
-    const added = { draft: { id: 'd', revision: 3 }, folders: 1 }
+    const added = { draft: { id: 'd', revision: 3 }, inserted: [], folders: 1 }
     vi.mocked(invoke)
       .mockResolvedValueOnce(ok(added))
       .mockResolvedValueOnce(ok(null))

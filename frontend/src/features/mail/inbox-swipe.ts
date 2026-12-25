@@ -1,6 +1,6 @@
 import { useEffectEvent, useLayoutEffect, type RefObject } from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
-import { AiMagicIcon, Clock01Icon, LanguagesIcon } from '@hugeicons/core-free-icons'
+import { AiMagicIcon, Bookmark02Icon, Clock01Icon, InboxIcon, LanguagesIcon } from '@hugeicons/core-free-icons'
 import type { EmailSummary, MailSettings, SwipeAction } from '@/generated/accounts'
 import { emailMenuActions, type EmailMenuAction, type EmailMenuCallbacks } from './email-menu-actions'
 
@@ -9,7 +9,7 @@ export type InboxSwipe = Pick<MailSettings, 'swipeLeft' | 'swipeRight'> & {
   onReaderAction: (email: EmailSummary, action: SwipeReaderAction) => void
 }
 
-type ActionLabel = EmailMenuAction['label'] | `settings:swipeOption.${SwipeReaderAction}` | 'mail:snooze' | 'mail:unsnooze'
+type ActionLabel = EmailMenuAction['label'] | `settings:swipeOption.${SwipeReaderAction}` | 'mail:snooze' | 'mail:unsnooze' | 'mail:setAside' | 'mail:unsetAside'
 type Action = { label: ActionLabel; icon: IconSvgElement; destructive?: boolean; run: () => void }
 type Side = 'left' | 'right'
 export type SwipeActions = Partial<Record<Side, Action>>
@@ -43,6 +43,28 @@ export function resolveSwipeAction(email: EmailSummary, choice: SwipeAction, cal
         label: 'mail:snooze',
         icon: Clock01Icon,
         run: () => callbacks.onSnooze?.(email),
+      }
+    }
+    return
+  }
+  if (choice === 'setAside') {
+    const canSetAside = callbacks.canSetAside?.(email) ?? callbacks.canSnooze?.(email) ?? callbacks.canArchive?.(email) ?? false
+    if (!canSetAside) return
+    const rowSetAside = email.threadGroup && email.threadGroup.members.length > 0
+      ? email.threadGroup.members.some((member) => Boolean(member.setAside))
+      : Boolean(email.setAside)
+    if (rowSetAside && callbacks.onUnsetAside) {
+      return {
+        label: 'mail:unsetAside',
+        icon: InboxIcon,
+        run: () => callbacks.onUnsetAside?.(email),
+      }
+    }
+    if (callbacks.onSetAside) {
+      return {
+        label: 'mail:setAside',
+        icon: Bookmark02Icon,
+        run: () => callbacks.onSetAside?.(email),
       }
     }
     return

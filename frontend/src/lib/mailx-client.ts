@@ -97,6 +97,7 @@ import type {
   ArchiveInboxCategoryRequest,
   ArchiveOutcome,
   MailCategory,
+  SetAsideOutcome,
   SnoozeOutcome,
   SnoozeDue,
   RemindersDue,
@@ -651,6 +652,12 @@ export interface MailxClient {
   suggestContacts(query: string, limit?: number, includeGroups?: boolean): Promise<ContactSuggestion[]>
   /** Restores only an archive operation's changes; newer changes are never overwritten. */
   undoArchive(undoToken: string): Promise<void>
+  /** Parks inbox emails locally outside the inbox without a reminder; the server is not touched. */
+  setAsideEmails(emailIds: string[], partial?: boolean): Promise<SetAsideOutcome>
+  /** Returns set-aside emails back to the inbox immediately. */
+  unsetAsideEmails(emailIds: string[], partial?: boolean): Promise<SetAsideOutcome>
+  /** Restores only a set-aside operation's changes; newer changes are never overwritten. */
+  undoSetAside(undoToken: string): Promise<void>
   /** Snoozes inbox emails locally until `snoozedUntil`; the server is not touched. */
   snoozeEmails(emailIds: string[], snoozedUntil: string, partial?: boolean): Promise<SnoozeOutcome>
   /** Cancels snooze and returns inbox emails immediately. */
@@ -696,7 +703,7 @@ export interface MailxClient {
   notifyNetworkOnline(): Promise<void>
   /** Receives historical backfill progress snapshots. */
   onBackfill(listener: (tasks: AccountBackfillTask[]) => void): () => void
-  /** `null` unless the user enabled sender avatars and the sender has one. */
+  /** `null` unless sender avatars are enabled and the sender has one. */
   getAvatar(accountId: string, address: string): Promise<AvatarImage | null>
   /** Saves the selected attachments as a ZIP to the default folder or through the save dialog. */
   saveAttachmentArchive(emailId: string, attachmentIds: string[], options?: { prompt?: boolean }): Promise<AttachmentSaveOutcome>
@@ -901,8 +908,8 @@ export interface MailxClient {
   addDroppedAttachments(request: AddDroppedRequest): Promise<DroppedFilesAdded | null>
   /**
    * Composer window (own draft) or the main window's inline composer. Reads file paths directly from the OS
-   * clipboard in the desktop host (no path crosses IPC) and attaches regular files; `null` when the OS clipboard
-   * holds no file list.
+   * clipboard in the desktop host (no path crosses IPC), stores valid image files for insertion into the body,
+   * and attaches the rest; `null` when the OS clipboard holds no file list.
    */
   addClipboardAttachments(draftId: string, expectedRevision: number): Promise<ClipboardFilesAdded | null>
   /** Composer window (own draft) or the main window's inline composer. Attaches one pasted file from its raw bytes. */
@@ -1195,7 +1202,7 @@ export type FileDragEvent = {
 }
 export type AddDroppedRequest = { draftId: string; expectedRevision: number; dropId: string; placement: 'attachment' | 'inline' }
 export type DroppedFilesAdded = { draft: Draft; inserted: InlineImage[]; attachedInstead: number }
-export type ClipboardFilesAdded = { draft: Draft | null; folders: number }
+export type ClipboardFilesAdded = { draft: Draft | null; inserted: InlineImage[]; folders: number }
 
 export type NotificationOpen = { accountId: string; emailId: string | null; outboxId?: string | null }
 

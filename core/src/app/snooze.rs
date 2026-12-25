@@ -16,6 +16,7 @@ use crate::events::{
 use crate::mail::{ReminderItem, RemindersSnapshot};
 use crate::storage::archives::ArchiveKey;
 use crate::storage::reply_watches::ReplyWatchEntry;
+use crate::storage::set_aside::SetAsideEntry;
 use crate::storage::snoozes::SnoozeEntry;
 use crate::{AppError, ErrorCode};
 
@@ -34,6 +35,55 @@ pub struct SnoozeOutcome {
     pub undo_token: Option<String>,
     /// Ids a `partial` request skipped, in input order; always empty otherwise.
     pub skipped_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SetAsideOutcome {
+    pub processed_count: u32,
+    pub changed_count: u32,
+    /// For the trusted host UI only. Tool results must not expose this token.
+    pub undo_token: Option<String>,
+    /// Ids a `partial` request skipped, in input order; always empty otherwise.
+    pub skipped_ids: Vec<String>,
+}
+
+struct SetAsideUndoReceipt {
+    token: String,
+    expires_at: Instant,
+    keys: BTreeSet<ArchiveKey>,
+    entries: Vec<SetAsideEntry>,
+}
+
+#[derive(Default)]
+pub(super) struct SetAsideUndoRegistry {
+    receipts: VecDeque<SetAsideUndoReceipt>,
+}
+
+impl SetAsideUndoRegistry {
+    fn prune(&mut self) {
+        let now = Instant::now();
+        self.receipts.retain(|r| r.expires_at > now);
+    }
+
+    pub(super) fn invalidate(&mut self, keys: &BTreeSet<ArchiveKey>) {
+        self.prune();
+        self.receipts.retain(|r| r.keys.is_disjoint(keys));
+    }
+
+    fn add(&mut self, entries: Vec<SetAsideEntry>) -> String {
+        while self.receipts.len() >= MAX_UNDO_RECEIPTS {
+            self.receipts.pop_front();
+        }
+        let token = uuid::Uuid::new_v4().to_string();
+        self.receipts.push_back(SetAsideUndoReceipt {
+            token: token.clone(),
+            expires_at: Instant::now() + UNDO_LIFETIME,
+            keys: entries.iter().map(|entry| entry.key.clone()).collect(),
+            entries,
+        });
+        token
+    }
 }
 
 struct SnoozeUndoReceipt {
@@ -233,7 +283,7 @@ impl MailxCore {
     }
 
     /// Snoozes (`snoozed_until = Some(...)`) or unsnoozes (`None`) visible inbox
-    /// messages atomically. Lock order is always `service` -> `archive_undo` -> `snooze_undo`.
+    /// messages atomically. Lock order is always `service` -> `archive_undo` -> `snooze_undo` -> `set_aside_undo`.
     pub fn change_email_snooze_partial(
         &self,
         email_ids: &[String],
@@ -250,9 +300,14 @@ impl MailxCore {
             .snooze_undo
             .lock()
             .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let mut set_aside_registry = self
+            .set_aside_undo
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
         let changed = service.change_snooze(email_ids, snoozed_until, partial)?;
         archive_registry.invalidate(&changed.touched_keys);
         snooze_registry.invalidate(&changed.touched_keys);
+        set_aside_registry.invalidate(&changed.touched_keys);
         let undo_token = if !changed.entries.is_empty() {
             Some(snooze_registry.add(changed.entries))
         } else {
@@ -264,6 +319,7 @@ impl MailxCore {
             undo_token: undo_token.clone(),
             skipped_ids: changed.skipped_ids,
         };
+        drop(set_aside_registry);
         drop(snooze_registry);
         drop(archive_registry);
         drop(service);
@@ -281,7 +337,7 @@ impl MailxCore {
         Ok(outcome)
     }
 
-    /// Restores the snooze (and any cleared archive) state changed by a prior snooze receipt.
+    /// Restores the snooze (and any cleared archive/set-aside) state changed by a prior snooze receipt.
     pub fn undo_email_snooze(&self, token: &str) -> Result<(), AppError> {
         if uuid::Uuid::parse_str(token).is_err() {
             return Err(AppError::new(ErrorCode::NotFound));
@@ -295,6 +351,10 @@ impl MailxCore {
             .snooze_undo
             .lock()
             .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let mut set_aside_registry = self
+            .set_aside_undo
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
         snooze_registry.prune();
         let receipt = snooze_registry
             .receipts
@@ -305,6 +365,8 @@ impl MailxCore {
         let keys = receipt.keys.clone();
         archive_registry.invalidate(&keys);
         snooze_registry.invalidate(&keys);
+        set_aside_registry.invalidate(&keys);
+        drop(set_aside_registry);
         drop(snooze_registry);
         drop(archive_registry);
         drop(service);
@@ -313,6 +375,113 @@ impl MailxCore {
             affected,
             MailChangeSource::User,
             MailStateChangeKind::UndoSnooze,
+            None,
+        );
+        Ok(())
+    }
+
+    pub fn change_email_set_aside(
+        &self,
+        email_ids: &[String],
+        set_aside: bool,
+        source: MailChangeSource,
+    ) -> Result<SetAsideOutcome, AppError> {
+        self.change_email_set_aside_partial(email_ids, set_aside, false, source)
+    }
+
+    /// Sets aside (`set_aside = true`) or returns to Inbox (`false`) visible inbox
+    /// messages atomically. Lock order is always `service` -> `archive_undo` -> `snooze_undo` -> `set_aside_undo`.
+    pub fn change_email_set_aside_partial(
+        &self,
+        email_ids: &[String],
+        set_aside: bool,
+        partial: bool,
+        source: MailChangeSource,
+    ) -> Result<SetAsideOutcome, AppError> {
+        let mut service = self.accounts()?;
+        let mut archive_registry = self
+            .archive_undo
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let mut snooze_registry = self
+            .snooze_undo
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let mut set_aside_registry = self
+            .set_aside_undo
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let changed = service.change_set_aside(email_ids, set_aside, partial)?;
+        archive_registry.invalidate(&changed.touched_keys);
+        snooze_registry.invalidate(&changed.touched_keys);
+        set_aside_registry.invalidate(&changed.touched_keys);
+        let undo_token = if !changed.entries.is_empty() {
+            Some(set_aside_registry.add(changed.entries))
+        } else {
+            None
+        };
+        let outcome = SetAsideOutcome {
+            processed_count: changed.processed_count,
+            changed_count: changed.effects.changed_count,
+            undo_token: undo_token.clone(),
+            skipped_ids: changed.skipped_ids,
+        };
+        drop(set_aside_registry);
+        drop(snooze_registry);
+        drop(archive_registry);
+        drop(service);
+        self.snooze.wake();
+        self.emit_mail_state(
+            changed.effects,
+            source,
+            if set_aside {
+                MailStateChangeKind::SetAside
+            } else {
+                MailStateChangeKind::UnsetAside
+            },
+            undo_token,
+        );
+        Ok(outcome)
+    }
+
+    /// Restores the set-aside (and any cleared archive/snooze) state changed by a prior receipt.
+    pub fn undo_email_set_aside(&self, token: &str) -> Result<(), AppError> {
+        if uuid::Uuid::parse_str(token).is_err() {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+        let mut service = self.accounts()?;
+        let mut archive_registry = self
+            .archive_undo
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let mut snooze_registry = self
+            .snooze_undo
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let mut set_aside_registry = self
+            .set_aside_undo
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        set_aside_registry.prune();
+        let receipt = set_aside_registry
+            .receipts
+            .iter()
+            .find(|r| r.token == token)
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+        let affected = service.restore_set_aside(&receipt.entries)?;
+        let keys = receipt.keys.clone();
+        archive_registry.invalidate(&keys);
+        snooze_registry.invalidate(&keys);
+        set_aside_registry.invalidate(&keys);
+        drop(set_aside_registry);
+        drop(snooze_registry);
+        drop(archive_registry);
+        drop(service);
+        self.snooze.wake();
+        self.emit_mail_state(
+            affected,
+            MailChangeSource::User,
+            MailStateChangeKind::UndoSetAside,
             None,
         );
         Ok(())

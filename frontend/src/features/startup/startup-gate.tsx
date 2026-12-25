@@ -13,6 +13,7 @@ import { clientFailure, type ClientFailure, type MailxClient } from '@/lib/mailx
 import { mailKeys } from '@/lib/query-client'
 import { loadMailTree } from '@/features/mail/mail-tree'
 import { Workbench } from '@/features/mail/workbench'
+import { WebSignOutButton } from '@/features/web-auth/web-account-security'
 
 const POLL_INTERVAL_MS = 500
 
@@ -124,7 +125,12 @@ export function StartupGate({ client, children }: { client: MailxClient; childre
 function StartupShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="h-full overflow-auto">
-      <Card className="flex min-h-full w-full max-w-none flex-col items-center justify-center rounded-none border-0 bg-transparent p-6 pb-16 shadow-none [&>*]:w-full [&>*]:max-w-md">{children}</Card>
+      <Card className="flex min-h-full w-full max-w-none flex-col items-center justify-center rounded-none border-0 bg-transparent p-6 pb-16 shadow-none [&>*]:w-full [&>*]:max-w-md">
+        {children}
+        <div className="flex justify-center empty:hidden">
+          <WebSignOutButton />
+        </div>
+      </Card>
     </div>
   )
 }

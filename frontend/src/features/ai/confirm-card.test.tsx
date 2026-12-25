@@ -41,6 +41,38 @@ describe('ConfirmCard', () => {
     expect(screen.getByRole('button', { name: '归档' })).toBeInTheDocument()
   })
 
+  it('names set-aside and unset-aside organize requests clearly', () => {
+    const { rerender } = render(
+      <ConfirmCard
+        request={{
+          action: 'organize',
+          tool: 'mail_set_aside',
+          details: { type: 'organize', change: { type: 'setAside' }, count: 2, subjects: ['航班确认单', '酒店订单'] },
+        }}
+        status="waiting"
+        onRespond={vi.fn()}
+      />,
+    )
+    const parkCard = screen.getByRole('group', { name: '暂放这些邮件？' })
+    expect(parkCard).toHaveTextContent('2 封邮件')
+    expect(parkCard).toHaveTextContent('航班确认单')
+    expect(screen.getByRole('button', { name: '暂放' })).toBeInTheDocument()
+
+    rerender(
+      <ConfirmCard
+        request={{
+          action: 'organize',
+          tool: 'mail_set_aside',
+          details: { type: 'organize', change: { type: 'unsetAside' }, count: 1, subjects: ['航班确认单'] },
+        }}
+        status="waiting"
+        onRespond={vi.fn()}
+      />,
+    )
+    expect(screen.getByRole('group', { name: '将这些暂放邮件移回收件箱？' })).toHaveTextContent('航班确认单')
+    expect(screen.getByRole('button', { name: '移回收件箱' })).toBeInTheDocument()
+  })
+
   it('describes a draft change from the host data', () => {
     render(<ConfirmCard request={{ action: 'userDraft', tool: 'draft_update', details: { type: 'draft', subject: '计划', origin: 'user', change: { type: 'update', fields: ['subject', 'bodyHtml'] } } }} status="waiting" onRespond={vi.fn()} />)
     expect(screen.getByRole('group', { name: '修改这份草稿？' })).toHaveTextContent('修改主题、正文')

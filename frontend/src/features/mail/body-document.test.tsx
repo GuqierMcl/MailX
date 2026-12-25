@@ -2,13 +2,14 @@ import { DEFAULT_MAIL_SETTINGS } from '@/features/mail/mail-defaults'
 import { toast } from '@/components/ui/toast'
 import { act, fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { testClient } from '@/features/accounts/test-fixtures'
 import type { BodyLinkRequest } from '@/lib/mailx-client'
 import { DEFAULT_APPEARANCE } from '@/lib/appearance'
 import { setActiveWebBodyOrigin } from '@/features/web-auth/auth-api'
+import { WebInstanceSecurityContext } from '@/features/web-auth/web-instance-security-context'
 import { isTauri } from '@tauri-apps/api/core'
-import { BodyDocument } from './body-document'
+import { BodyDocument, BodySession } from './body-document'
 import { AUTOSIZE_TIMEOUT_MS, FALLBACK_AUTO_HEIGHT, MAX_AUTO_HEIGHT, createHeightGuard, resetLegacyWebviewNoticeForTests } from './body-height'
 import { ImageDetailsSlot, summarizeImageFailures } from './image-status'
 import { EmailView } from './email-view'
@@ -72,6 +73,96 @@ describe('reader image failure severity', () => {
     expect(summarizeImageFailures(oneFailed, { sparseText: true })).toMatchObject({ failed: 1, severe: true })
     expect(summarizeImageFailures(twoFailed, { sparseText: true })).toMatchObject({ failed: 2, severe: true })
     expect(summarizeImageFailures(oneOfTwoFailed, { sparseText: true })).toMatchObject({ failed: 1, severe: false })
+  })
+})
+
+describe('Web session rotation', () => {
+  beforeEach(() => { vi.mocked(isTauri).mockReturnValue(false) })
+  afterEach(() => { vi.mocked(isTauri).mockReturnValue(true) })
+
+  function webSession(csrfToken: string, body: React.ReactNode) {
+    const session = {
+      csrfToken,
+      remoteMcpEnabled: false,
+      mcpOAuthMode: 'disabled' as const,
+      mcpOAuthDcrEnabled: false,
+      mcpOAuthDcrAllowedHosts: [],
+      allowPrivateOutbound: false,
+      allowedPrivateHosts: [],
+      allowCustomProxies: false,
+    }
+    return <WebInstanceSecurityContext.Provider value={session}>{body}</WebInstanceSecurityContext.Provider>
+  }
+
+  async function loadWebBody() {
+    const body = await screen.findByTitle('邮件 HTML 正文')
+    // Let the host confirm delivery before closing or rotating the document.
+    await act(async () => { fireEvent.load(body) })
+    return body
+  }
+
+  it('replaces the loaded document and accepts links only from the new grant when CSRF rotates', async () => {
+    const { client, emit } = setup()
+    const view = (csrf: string) => webSession(csrf, <BodyDocument client={client} emailId="one" />)
+    const { rerender } = render(view('first'))
+    const original = await loadWebBody()
+    rerender(view('first'))
+    expect(screen.getByTitle('邮件 HTML 正文')).toBe(original)
+    rerender(view('second'))
+    expect(original).not.toBeInTheDocument()
+    expect(await frame()).toHaveAttribute('src', `${window.location.origin}/body/one/token-2/document`)
+    expect(client.releaseBody).toHaveBeenCalledWith('one', 'token-1')
+    emit('token-1', 'old')
+    emit('token-2', 'current')
+    expect(client.openLink).toHaveBeenCalledExactlyOnceWith({ emailId: 'one', index: 0, documentToken: 'token-2', requestId: 'current' })
+    expect(client.prepareBody).toHaveBeenCalledTimes(2)
+  })
+
+  it('discards a late translation grant while refreshing both mounted variants', async () => {
+    const { client } = setup()
+    let finish!: (value: { documentToken: string }) => void
+    const pending = new Promise<{ documentToken: string }>((resolve) => { finish = resolve })
+    client.prepareBody.mockImplementation(async (_id, _images, language) => language ? pending : { documentToken: 'original' })
+    const reader = <BodyDocument client={client} emailId="one" translated={{ target: 'en', version: 1, showing: true, onFailed: vi.fn() }} />
+    const { rerender } = render(webSession('first', reader))
+    await loadWebBody()
+    expect(client.prepareBody).toHaveBeenCalledWith('one', false, 'en')
+
+    client.prepareBody.mockImplementation(async (_id, _images, language) => ({ documentToken: language ? 'new-translation' : 'new-original' }))
+    rerender(webSession('second', reader))
+    const translated = await screen.findByTitle('邮件 HTML 正文（译文）')
+    await act(async () => { finish({ documentToken: 'late-translation' }) })
+    expect(client.releaseBody).toHaveBeenCalledWith('one', 'late-translation')
+    expect(translated).toHaveAttribute('src', expect.stringContaining('/one/new-translation/'))
+    expect(screen.getByTitle('邮件 HTML 正文')).toHaveAttribute('src', expect.stringContaining('/one/new-original/'))
+  })
+
+  it('reuses a recently closed document only within the issuing Web session', async () => {
+    const { client } = setup()
+    const view = (csrf: string, emailId: string) => webSession(csrf, <BodyDocument client={client} emailId={emailId} />)
+    const { rerender } = render(view('first', 'one'))
+    await loadWebBody()
+    rerender(view('first', 'two'))
+    await loadWebBody()
+    rerender(view('first', 'one'))
+    expect(await frame()).toHaveAttribute('src', expect.stringContaining('/one/token-1/'))
+    rerender(view('second', 'two'))
+    expect(await frame()).toHaveAttribute('src', expect.stringContaining('/two/token-3/'))
+  })
+
+  it.each(['draft', 'OpenPGP'])('prepares a fresh %s preview on rotation', async (kind) => {
+    const { client } = setup()
+    const draft = kind === 'draft'
+    const prepare = draft ? client.prepareDraftBody : client.prepareOpenPgpBody
+    prepare.mockResolvedValueOnce({ documentToken: 'before' }).mockResolvedValueOnce({ documentToken: 'after' })
+    const preview = <BodySession client={client} emailId="one" dark={false} draftRevision={draft ? 7 : undefined} openpgp={!draft} onReload={vi.fn()} />
+    const { rerender } = render(webSession('first', preview))
+    await loadWebBody()
+    rerender(webSession('second', preview))
+    expect(await frame()).toHaveAttribute('src', expect.stringContaining('/one/after/'))
+    expect(client.releaseBody).toHaveBeenCalledWith('one', 'before')
+    expect(prepare).toHaveBeenCalledTimes(2)
+    if (draft) expect(client.prepareDraftBody).toHaveBeenLastCalledWith('one', 7)
   })
 })
 
@@ -480,7 +571,7 @@ describe('isolated body, inline links and image policy', () => {
     expect(client.updateSettings).toHaveBeenLastCalledWith({
       security: {
         remoteImages: 'ask',
-        senderAvatars: false,
+        senderAvatars: true,
         trustedImageSenders: [],
         trustedImageDomains: ['news.example.com'],
       },

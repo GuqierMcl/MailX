@@ -196,6 +196,7 @@ fn move_into_local_folder(
     }
     if target_role != "inbox" {
         super::snoozes::clear_orphaned_for_message(tx, message_id)?;
+        super::set_aside::clear_orphaned_for_message(tx, message_id)?;
     }
     if matches!(target_role, "trash" | "junk" | "drafts") {
         super::reply_watches::clear_orphaned_for_message(tx, message_id)?;
@@ -226,6 +227,7 @@ pub(super) fn clear_archive(tx: &Transaction<'_>, message_id: &str) -> Result<()
     )?
     .execute([message_id])?;
     super::snoozes::clear_for_message(tx, message_id)?;
+    super::set_aside::clear_for_message(tx, message_id)?;
     Ok(())
 }
 
@@ -776,6 +778,7 @@ impl Storage {
                 .execute([&landing.message_id])?;
             if role != "inbox" {
                 super::snoozes::clear_orphaned_for_message(&tx, &landing.message_id)?;
+                super::set_aside::clear_orphaned_for_message(&tx, &landing.message_id)?;
             }
             if matches!(role.as_str(), "trash" | "junk" | "drafts") {
                 super::reply_watches::clear_orphaned_for_message(&tx, &landing.message_id)?;
@@ -799,6 +802,7 @@ impl Storage {
             tx.prepare_cached("DELETE FROM flag_changes WHERE message_id = ?1")?
                 .execute([id])?;
             super::snoozes::clear_orphaned_for_message(&tx, id)?;
+            super::set_aside::clear_orphaned_for_message(&tx, id)?;
             super::reply_watches::clear_orphaned_for_message(&tx, id)?;
         }
         tx.commit()?;

@@ -151,6 +151,79 @@ describe('draft editor account removal', () => {
   })
 })
 
+describe('draft editor saving while the user keeps typing', () => {
+  const SAVE_MS = 200
+
+  /**
+   * Resolves with the answer of `flush`, or `stuck` when it is still going after far more microtasks than it needs.
+   * An endless microtask loop blocks every timer, so it would hang the test run rather than fail it; `stop` ends it.
+   */
+  async function settle(flush: Promise<{ ok: boolean }>, stop: () => void): Promise<{ ok: boolean } | 'stuck'> {
+    const answers: { ok: boolean }[] = []
+    void flush.then((answer) => { answers.push(answer) })
+    for (let turn = 0; turn < 1000 && answers.length === 0; turn += 1) await Promise.resolve()
+    if (answers.length > 0) return answers[0]
+    stop()
+    return 'stuck'
+  }
+
+  /** Types, then types again while that autosave is being written; both are saved before the second pause ends. */
+  async function typeDuringAutosave() {
+    const { client, remove } = setup()
+    client.updateDraft.mockImplementation((request) => new Promise((resolve) => {
+      setTimeout(() => resolve({ ...draft, ...request, accountId: request.accountId ?? draft.accountId, revision: request.expectedRevision + 1 }), SAVE_MS)
+    }))
+    const { result } = renderHook(() => useDraftEditor(client, draft.id))
+    await waitFor(() => expect(result.current.fields).not.toBeNull())
+    vi.useFakeTimers()
+    act(() => result.current.update({ bodyHtml: '<p>one</p>' }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(AUTOSAVE_DELAY_MS) })
+    expect(client.updateDraft).toHaveBeenCalledTimes(1)
+    act(() => result.current.update({ bodyHtml: '<p>two</p>' }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(SAVE_MS * 2) })
+    expect(client.updateDraft).toHaveBeenCalledTimes(2)
+    // The second pause ends with nothing left to write.
+    await act(async () => { await vi.advanceTimersByTimeAsync(AUTOSAVE_DELAY_MS) })
+    expect(client.updateDraft).toHaveBeenCalledTimes(2)
+    return { client, remove, result }
+  }
+
+  it('still answers flush after an autosave that had nothing to write', async () => {
+    const { remove, result } = await typeDuringAutosave()
+    await act(async () => { expect(await settle(result.current.flush(), remove)).toEqual({ ok: true }) })
+    expect(result.current.hasUnsavedChanges()).toBe(false)
+  })
+
+  it('keeps saving later edits after an autosave that had nothing to write', async () => {
+    const { client, result } = await typeDuringAutosave()
+    act(() => result.current.update({ bodyHtml: '<p>three</p>' }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(AUTOSAVE_DELAY_MS + SAVE_MS) })
+    expect(client.updateDraft).toHaveBeenCalledTimes(3)
+    expect(client.updateDraft).toHaveBeenLastCalledWith(expect.objectContaining({ bodyHtml: '<p>three</p>', expectedRevision: 3 }))
+    expect(result.current.status).toBe('saved')
+  })
+
+  it('ends flush when the queue locks the draft before the newest edit is written', async () => {
+    const { client, remove } = setup()
+    const save = deferred<Draft>()
+    client.updateDraft.mockReturnValue(save.promise)
+    const { result } = renderHook(() => useDraftEditor(client, draft.id))
+    await waitFor(() => expect(result.current.fields).not.toBeNull())
+    act(() => result.current.update({ subject: 'Being written' }))
+    let flushed!: ReturnType<typeof result.current.flush>
+    act(() => { flushed = result.current.flush() })
+    act(() => result.current.update({ subject: 'Typed too late' }))
+    act(() => client.onDrafts.mock.calls[0]?.[0]({ draftId: draft.id, accountId: account.id, change: 'locked' }))
+    await act(async () => {
+      save.resolve({ ...draft, subject: 'Being written', revision: 2 })
+      // The newest edit cannot be written any more, and the answer says so.
+      expect(await settle(flushed, remove)).toEqual({ ok: false })
+    })
+    expect(client.updateDraft).toHaveBeenCalledTimes(1)
+    expect(result.current.isLocked()).toBe(true)
+  })
+})
+
 describe('auto-filling subject from attachment filename', () => {
   it('strips single and compound archive extensions while keeping leading-dot filenames intact', () => {
     expect(subjectFromAttachmentName('Q3 预算汇报.pdf')).toBe('Q3 预算汇报')

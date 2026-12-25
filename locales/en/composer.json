@@ -432,7 +432,9 @@
     "groupSuggestion_other": "Group · {{count}} people"
   },
   "inlineImage": {
-    "missing": "Image missing"
+    "missing": "Image missing",
+    "resize": "Resize image",
+    "resizeHint": "Drag or use the arrow keys to resize the image"
   },
   "attachment": {
     "button": "Attach",

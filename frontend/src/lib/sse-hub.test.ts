@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { subscribeWebSessionExpired } from '@/features/web-auth/auth-api'
+import { setActiveCsrfToken, subscribeWebSessionExpired } from '@/features/web-auth/auth-api'
 import { HOST_EVENTS } from './mailx-client'
 import { SseHub } from './http-client'
 
@@ -51,6 +51,7 @@ describe('SseHub', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+    setActiveCsrfToken(null)
     globalThis.EventSource = originalEventSource
   })
 
@@ -113,6 +114,24 @@ describe('SseHub', () => {
     expect(FakeEventSource.instances).toHaveLength(1)
     expect(probe).toHaveBeenCalledTimes(1)
 
+    stop()
+    stopExpired()
+  })
+
+  it('reconnects when an expiry probe belongs to the session before a rotation', async () => {
+    setActiveCsrfToken('initial')
+    const expired = vi.fn()
+    const stopExpired = subscribeWebSessionExpired(expired)
+    const hub = new SseHub({ probeSession: async () => ({ authenticated: false }) })
+    const stop = hub.subscribe(HOST_EVENTS.resync, () => undefined)
+    const first = FakeEventSource.instances[0]
+    first.emit('open')
+    first.readyState = FakeEventSource.CLOSED
+    first.emit('error')
+    setActiveCsrfToken('rotated')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(expired).not.toHaveBeenCalled()
+    expect(FakeEventSource.instances).toHaveLength(2)
     stop()
     stopExpired()
   })

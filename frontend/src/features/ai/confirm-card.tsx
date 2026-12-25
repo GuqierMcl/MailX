@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils'
 import type { ConfirmStatus, SavedOutcome } from './chat-model'
 
 /** Which words the card uses: the action, narrowed by what exactly it changes. */
-type ConfirmKind = 'send' | 'retrySend' | 'cancelSend' | 'archive' | 'unarchive' | 'flags' | 'tags' | 'refresh' | 'draftCreate' | 'draftUpdate' | 'draftDelete'
+type ConfirmKind = 'send' | 'retrySend' | 'cancelSend' | 'archive' | 'unarchive' | 'setAside' | 'unsetAside' | 'flags' | 'tags' | 'refresh' | 'draftCreate' | 'draftUpdate' | 'draftDelete'
 
 function confirmKind({ details }: ConfirmationRequest): ConfirmKind {
   switch (details.type) {
