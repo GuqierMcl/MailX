@@ -3247,7 +3247,7 @@ function SyncFailureAction({ failure, account, defaultNetworkRoute }: {
         <p>{errorText(failure)}</p>
         {hint && <p className="mt-1 opacity-80">{syncFailureHintText(hint)}</p>}
         {failure.detail && <p className="mt-1 opacity-70">{failure.detail}</p>}
-        <p className="mt-1 opacity-70">{failure.willRetry ? t('mail:willRetryAutomatically') : failure.code === 'providerPolicy' ? t('mail:retryAfterProviderPolicy') : failure.code === 'signInRequired' ? t('mail:retryAfterSignIn') : t('mail:retryAfterAccountChange')}</p>
+        <p className="mt-1 opacity-70">{failure.willRetry ? t('mail:willRetryAutomatically') : failure.code === 'providerPolicy' ? t('mail:retryAfterProviderPolicy') : failure.code === 'signInRequired' ? t('mail:retryAfterSignIn') : failure.code === 'authentication' ? t('mail:retryAfterAuthOrRefresh') : t('mail:retryAfterAccountChange')}</p>
       </TooltipContent>
     </Tooltip>
   )

@@ -83,15 +83,28 @@ describe('manual account sync feedback', () => {
     expect(toast.error).toHaveBeenCalledTimes(1)
   })
 
-  it('follows the new worker generation deliberately started by a provider-policy retry', async () => {
-    const view = setup(state({
-      phase: 'failed',
-      failure: { code: 'providerPolicy', message: 'policy', detail: null, willRetry: false },
-    }))
+  it.each(['providerPolicy', 'authentication', 'signInRequired'] as const)(
+    'follows the new worker generation deliberately started by a stopped %s retry',
+    async (code) => {
+      const view = setup(state({
+        phase: 'failed',
+        failure: { code, message: 'stopped', detail: null, willRetry: false },
+      }))
+      await act(async () => view.result.current.refresh())
+      view.rerender({ sync: state({ generation: 2, phase: 'syncing' }) })
+      expect(view.result.current.refreshing).toBe(true)
+      view.rerender({ sync: state({ generation: 2, sequence: 2 }) })
+      expect(view.result.current.refreshing).toBe(false)
+    },
+  )
+
+  it('stops spinning when a manually restarted authentication retry fails again on the new generation', async () => {
+    const failedAuth = { code: 'authentication' as const, message: 'stopped', detail: null, willRetry: false }
+    const view = setup(state({ phase: 'failed', failure: failedAuth }))
     await act(async () => view.result.current.refresh())
-    view.rerender({ sync: state({ generation: 2, phase: 'syncing' }) })
+    view.rerender({ sync: state({ generation: 2, phase: 'syncing', failure: null }) })
     expect(view.result.current.refreshing).toBe(true)
-    view.rerender({ sync: state({ generation: 2, sequence: 2 }) })
+    view.rerender({ sync: state({ generation: 2, sequence: 1, phase: 'failed', failure: failedAuth }) })
     expect(view.result.current.refreshing).toBe(false)
   })
 

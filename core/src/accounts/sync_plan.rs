@@ -121,6 +121,17 @@ impl AccountService {
         })
     }
 
+    /// Whether the account has already synced remote folders on its current
+    /// `mailbox_source_id`. Called only when spawning a sync worker.
+    pub(crate) fn has_remote_folders(
+        &self,
+        account_id: &str,
+        mailbox_source_id: &str,
+    ) -> Result<bool, AppError> {
+        self.storage
+            .has_remote_folders(account_id, mailbox_source_id)
+    }
+
     /// The backend of a saved account, without resolving credentials.
     pub(crate) fn account_backend(
         &self,

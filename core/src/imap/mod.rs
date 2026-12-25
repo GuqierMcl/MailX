@@ -729,6 +729,65 @@ fn is_transient_auth_code(code: Option<&str>) -> bool {
     )
 }
 
+fn is_permanent_auth_code(code: Option<&str>) -> bool {
+    matches!(
+        code,
+        Some(
+            "AUTHENTICATIONFAILED"
+                | "AUTHORIZATIONFAILED"
+                | "EXPIRED"
+                | "PRIVACYREQUIRED"
+                | "NOPERM"
+        )
+    )
+}
+
+/// Detects well-known transient / rate-limit login refusals when the server
+/// omits an RFC 5530 response code (such as Yahoo `#MBR1212` or Dovecot /
+/// Courier temporary failures). Bounded scan; server text is never retained.
+fn is_transient_login_info(text: &str) -> bool {
+    const MAX_SCAN_BYTES: usize = 4096;
+    const DISQUALIFIERS: &[&[u8]] = &[
+        b"invalid",
+        b"incorrect",
+        b"wrong password",
+        b"failed login",
+        b"account locked",
+        b"locked out",
+        b"lockout",
+        b"suspended",
+        b"expired",
+    ];
+    const NEEDLES: &[&[u8]] = &[
+        b"temporary error",
+        b"temporary failure",
+        b"temporary authentication failure",
+        b"temporary system error",
+        b"temporary internal error",
+        b"temporarily unavailable",
+        b"too many simultaneous",
+        b"too many connections",
+        b"maximum number of connections",
+        b"connection limit",
+        b"rate limit",
+        b"server unavailable",
+        b"service unavailable",
+        b"server busy",
+        b"#mbr1212",
+    ];
+    let bytes = text.as_bytes();
+    let window = &bytes[..bytes.len().min(MAX_SCAN_BYTES)];
+    let contains = |needle: &[u8]| {
+        window
+            .windows(needle.len())
+            .any(|chunk| chunk.eq_ignore_ascii_case(needle))
+    };
+    if DISQUALIFIERS.iter().any(|needle| contains(needle)) {
+        return false;
+    }
+    NEEDLES.iter().any(|needle| contains(needle))
+}
+
 async fn authenticate(
     client: Client<BoxedStream>,
     login: &ImapLogin,
@@ -801,7 +860,10 @@ async fn authenticate(
                         == Some(crate::auth::RejectionKind::ProtocolDisabledByAdministrator)
                     {
                         ImapError::ProviderPolicy
-                    } else if is_transient_auth_code(code.as_deref()) {
+                    } else if is_transient_auth_code(code.as_deref())
+                        || (!is_permanent_auth_code(code.as_deref())
+                            && is_transient_login_info(text))
+                    {
                         ImapError::Protocol("OAuth authentication temporarily unavailable".into())
                     } else {
                         ImapError::OAuthRejected
@@ -812,8 +874,18 @@ async fn authenticate(
         }
         match error {
             error if policy::library_rejection(&error) => ImapError::ProviderPolicy,
-            ImapProtocolError::No(_) | ImapProtocolError::Bad(_) => {
-                ImapError::Authentication("credentials were rejected".into())
+            ImapProtocolError::No(ref text) => {
+                let code = response_code(text);
+                if is_transient_auth_code(code.as_deref())
+                    || (!is_permanent_auth_code(code.as_deref()) && is_transient_login_info(text))
+                {
+                    ImapError::Protocol("IMAP login temporarily unavailable".into())
+                } else {
+                    ImapError::Authentication("credentials were rejected".into())
+                }
+            }
+            ImapProtocolError::Bad(_) => {
+                ImapError::Protocol("IMAP server rejected LOGIN command".into())
             }
             other => ImapError::from(other),
         }
@@ -3122,15 +3194,43 @@ mod tests {
 
     #[tokio::test]
     async fn rejected_login_is_an_authentication_error() {
-        let error = run(vec![(
-            "LOGIN",
+        for reply in [
             "{tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n",
-        )])
-        .await
-        .unwrap_err();
-        assert!(
-            matches!(error, ImapError::Authentication(reason) if reason == "credentials were rejected")
-        );
+            "{tag} NO [AUTHENTICATIONFAILED] Temporary text with explicit permanent code\r\n",
+            "{tag} NO Login failed\r\n",
+            "{tag} NO Too many failed login attempts, account locked\r\n",
+            "{tag} NO Too many failed login attempts, please try again later\r\n",
+            "{tag} NO Authentication failed; temporary lockout\r\n",
+            "{tag} NO Temporary password expired\r\n",
+        ] {
+            let error = run(vec![("LOGIN", reply)]).await.unwrap_err();
+            assert!(
+                matches!(error, ImapError::Authentication(ref reason) if reason == "credentials were rejected"),
+                "expected Authentication for {reply:?}, got {error:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn transient_password_login_refusals_and_bad_stay_retryable_protocol_errors() {
+        for reply in [
+            "{tag} NO [UNAVAILABLE] LOGIN (#MBR1212) Temporary error secret-marker\r\n",
+            "{tag} NO [LIMIT] Maximum number of connections secret-marker\r\n",
+            "{tag} NO [INUSE] Mailbox locked secret-marker\r\n",
+            "{tag} NO [SERVERBUG] Internal error secret-marker\r\n",
+            "{tag} NO [OVERQUOTA] Over quota secret-marker\r\n",
+            "{tag} NO (#MBR1212) Please try again later secret-marker\r\n",
+            "{tag} NO Temporary authentication failure secret-marker\r\n",
+            "{tag} NO Too many simultaneous connections secret-marker\r\n",
+            "{tag} BAD Server error secret-marker\r\n",
+        ] {
+            let error = run(vec![("LOGIN", reply)]).await.unwrap_err();
+            assert!(
+                matches!(error, ImapError::Protocol(_)),
+                "expected retryable Protocol error for {reply:?}, got {error:?}"
+            );
+            assert!(!format!("{error:?} {error}").contains("secret-marker"));
+        }
     }
 
     #[tokio::test]
