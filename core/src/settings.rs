@@ -231,9 +231,9 @@ pub enum WeekStartsOn {
 #[serde(rename_all = "camelCase")]
 pub enum ConversationMode {
     /// Mail list shows individual messages; reader opens conversations by default.
-    #[default]
     ReaderOnly,
     /// Both the mail list and the reading pane collapse messages into conversations.
+    #[default]
     ListAndReader,
     /// Conversations disabled: mail list is flat and reader defaults to single-message view.
     Off,

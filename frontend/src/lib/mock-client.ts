@@ -303,9 +303,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
             ...DEFAULT_APPEARANCE,
             ...value.settings.appearance,
             appIcon: value.settings.appearance.appIcon === 'light' ? 'light' : 'dark',
-            conversationMode: value.settings.appearance.conversationMode === 'listAndReader' || value.settings.appearance.conversationMode === 'off'
+            conversationMode: value.settings.appearance.conversationMode === 'readerOnly' || value.settings.appearance.conversationMode === 'off'
               ? value.settings.appearance.conversationMode
-              : 'readerOnly',
+              : 'listAndReader',
             sidebarMotion: value.settings.appearance.sidebarMotion === 'selection' || value.settings.appearance.sidebarMotion === 'off'
               ? value.settings.appearance.sidebarMotion
               : 'full',

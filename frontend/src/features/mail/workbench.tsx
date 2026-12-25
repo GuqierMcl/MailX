@@ -439,7 +439,8 @@ export function Workbench({ client }: { client: MailxClient }) {
   const showOfflineMarker = settingsQuery.data?.settings.appearance.showOfflineMarker ?? true
   const previewLines = settingsQuery.data?.settings.appearance.previewLines ?? 'one'
   const mailboxLabel = settingsQuery.data?.settings.appearance.mailboxLabel ?? 'name'
-  const conversationMode = settingsQuery.data?.settings.appearance.conversationMode ?? 'readerOnly'
+  const [cachedConversationMode] = useState(() => cachedAppearance().conversationMode)
+  const conversationMode = settingsQuery.data?.settings.appearance.conversationMode ?? cachedConversationMode
   const defaultThreadMode: ThreadMode = conversationMode === 'off' ? 'single' : 'thread'
   const threadMode: ThreadMode = threadModeOverride && threadSession && threadModeOverride.sessionId === threadSession.sessionId
     ? threadModeOverride.mode

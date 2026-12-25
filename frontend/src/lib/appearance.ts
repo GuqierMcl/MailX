@@ -26,7 +26,7 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   showOfflineMarker: true,
   previewLines: 'one',
   mailboxLabel: 'name',
-  conversationMode: 'readerOnly',
+  conversationMode: 'listAndReader',
   threadOrder: 'oldestFirst',
   threadExpand: 'all',
   collapseLongThreads: true,
