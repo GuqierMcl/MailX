@@ -27,6 +27,7 @@ export type Capability =
   | 'githubCliAuth'
   | 'diagnosticLogs'
   | 'customOAuthClient'
+  | 'storageLocation'
 
 export type CapabilityState = 'full' | 'partial' | 'none'
 
@@ -57,6 +58,7 @@ const DESKTOP: Record<Capability, CapabilityState> = {
   githubCliAuth: 'full',
   diagnosticLogs: 'full',
   customOAuthClient: 'full',
+  storageLocation: 'full',
 }
 
 /** A browser has no shell to talk to; only what a page can do itself remains. */
@@ -83,6 +85,7 @@ const BROWSER: Record<Capability, CapabilityState> = {
   githubCliAuth: 'none',
   diagnosticLogs: 'none',
   customOAuthClient: 'none',
+  storageLocation: 'none',
 }
 
 /**

@@ -59,6 +59,11 @@ struct Native {
 /// Isolated development builds use their own identifier and cannot replace the
 /// installed application's handler. No elevation or external process is used.
 pub(super) fn setup(app: &AppHandle, handler: CodeActionHandler) -> Result<(), ()> {
+    if crate::storage_location::PORTABLE_BUILD {
+        // Portable builds must never write HKCU protocol or AUMID keys; return
+        // Err so `notifications` cleanly uses its in-process plugin fallback.
+        return Err(());
+    }
     let identifier = &app.config().identifier;
     let scheme = scheme(identifier).ok_or(())?;
     let executable = std::env::current_exe().map_err(|_| ())?;
@@ -354,6 +359,9 @@ fn write_aumid_icon(app: &AppHandle, identity: &RegKey, icon: mailx_core::AppIco
 /// Updates the per-user AppUserModelId notification icon file and registry URI
 /// when the user switches between the Dark and Light app icons.
 pub(crate) fn update_app_icon(app: &AppHandle, icon: mailx_core::AppIcon) {
+    if crate::storage_location::PORTABLE_BUILD {
+        return;
+    }
     let identifier = &app.config().identifier;
     let classes = RegKey::predef(HKEY_CURRENT_USER);
     if let Ok((identity, _)) =

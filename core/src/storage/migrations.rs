@@ -968,6 +968,29 @@ fn verify_history(
     Ok(())
 }
 
+/// Verifies that an already-opened read-only SQLite connection is a non-empty,
+/// schema-compatible MailX database (`1 <= user_version <= latest`) with valid
+/// migration history and required tables.
+pub(crate) fn verify_existing_schema(db: &Connection) -> Result<(), AppError> {
+    validate_manifest(MIGRATIONS)?;
+    let user_version: u32 = db
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))?;
+    let latest = MIGRATIONS
+        .last()
+        .map(|migration| migration.version)
+        .unwrap_or(0);
+    if user_version == 0 || user_version > latest {
+        return Err(AppError::new(ErrorCode::StorageIncompatible));
+    }
+    if !has_user_tables(db)? || !history_table_exists(db)? {
+        return Err(AppError::new(ErrorCode::StorageIncompatible));
+    }
+    verify_history(db, user_version, MIGRATIONS)?;
+    verify_required_tables(db, user_version, MIGRATIONS)?;
+    Ok(())
+}
+
 fn execute_migration(tx: &Transaction<'_>, migration: Migration) -> Result<(), AppError> {
     tx.execute_batch(migration.sql)
         .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;

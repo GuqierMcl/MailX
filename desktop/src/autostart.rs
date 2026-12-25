@@ -77,9 +77,12 @@ pub(crate) struct Snapshot {
 
 impl AutostartState {
     pub(crate) fn new(app: &AppHandle) -> Self {
-        // Development and isolated test profiles must never register a debug
-        // executable or touch the installed application's login entry.
-        let entry = if cfg!(debug_assertions) || std::env::var_os("MAILX_DATA_DIR").is_some() {
+        // Development, portable builds, and isolated test profiles must never
+        // register a login entry or touch the installed application's startup key.
+        let entry = if cfg!(debug_assertions)
+            || crate::storage_location::PORTABLE_BUILD
+            || std::env::var_os("MAILX_DATA_DIR").is_some()
+        {
             Ok(None)
         } else {
             match NativeEntry::current(app) {

@@ -50,12 +50,14 @@ mod webview_runtime;
 mod window_access;
 mod window_chrome;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tauri::{Emitter, EventTarget, Manager};
+
+pub(crate) type LateDiagnostics = Arc<Mutex<Option<mailx_core::diagnostics::DiagnosticSink>>>;
 
 struct DesktopEvents {
     ui: mailx_core::Events,
-    diagnostics: mailx_core::diagnostics::DiagnosticSink,
+    diagnostics: LateDiagnostics,
 }
 
 impl mailx_core::EventSink for DesktopEvents {
@@ -64,7 +66,7 @@ impl mailx_core::EventSink for DesktopEvents {
     }
 
     fn diagnostics(&self) -> Option<mailx_core::diagnostics::DiagnosticSink> {
-        Some(self.diagnostics.clone())
+        self.diagnostics.lock().ok().and_then(|slot| slot.clone())
     }
 }
 
@@ -113,7 +115,11 @@ fn main() {
                 .open_js_links_on_click(false)
                 .build(),
         );
-    let builder = builder.plugin(window_chrome::window_state_plugin());
+    let builder = if storage_location::PORTABLE_BUILD {
+        builder
+    } else {
+        builder.plugin(window_chrome::window_state_plugin())
+    };
     // Packaged builds only: development keeps the inspector and reload.
     #[cfg(windows)]
     let builder = if cfg!(debug_assertions) {
@@ -133,22 +139,25 @@ fn main() {
                 app.handle().exit(0);
                 return Ok(());
             }
-            action_items::cleanup_stale_ics_temp_files(app.handle());
-            let storage = app
+            let app_data_dir = app
                 .path()
                 .app_data_dir()
-                .map_err(|_| mailx_core::AppError::new(mailx_core::ErrorCode::StorageUnavailable))
-                .and_then(|dir| {
-                    storage_location::storage(
-                        &dir,
-                        std::env::var_os(storage_location::DATA_DIR_OVERRIDE).as_deref(),
-                    )
-                });
-            let secret_service = storage
-                .as_ref()
-                .map(|storage| storage.secret_service.clone())
-                .unwrap_or_else(|_| storage_location::SECRET_SERVICE.to_owned());
-            let data_dir = storage.map(|storage| storage.data_dir);
+                .map_err(|_| mailx_core::AppError::new(mailx_core::ErrorCode::StorageUnavailable));
+            let resolved_storage = storage_location::resolve_current(app_data_dir);
+            let storage_state = storage_location::StorageLocationState::new(&resolved_storage);
+            let has_pending_migration = storage_state.has_pending_migration();
+            app.manage(storage_state.clone());
+            let secret_service = resolved_storage.secret_service;
+            // While a one-time startup migration runs, keep DesktopState's
+            // data_dir gated behind CoreNotReady until migration finishes so
+            // settings/diagnostics/updater never touch source or target mid-copy.
+            let data_dir = if has_pending_migration {
+                Err(mailx_core::AppError::new(
+                    mailx_core::ErrorCode::CoreNotReady,
+                ))
+            } else {
+                resolved_storage.data_dir
+            };
             let secrets = secret_store::system_store(secret_service);
             // Sync and write-back events only hint the UI to refetch or
             // tell the user something; a lost one is harmless. The events
@@ -372,21 +381,25 @@ fn main() {
                         }
                     }
                 });
-            let events: mailx_core::Events = if let Ok(path) = &data_dir {
+            let late_diagnostics: LateDiagnostics = Arc::new(Mutex::new(None));
+            if let Ok(path) = &data_dir {
                 let diagnostics = diagnostics::Diagnostics::start(path);
                 let sink = diagnostics.sink();
                 sink(mailx_core::diagnostics::DiagnosticEvent::Startup);
                 diagnostics::record_panics(sink.clone());
+                if let Ok(mut slot) = late_diagnostics.lock() {
+                    *slot = Some(sink);
+                }
                 app.manage(diagnostics);
-                Arc::new(DesktopEvents {
-                    ui: events,
-                    diagnostics: sink,
-                })
-            } else {
-                events
-            };
+            }
+            let events: mailx_core::Events = Arc::new(DesktopEvents {
+                ui: events,
+                diagnostics: late_diagnostics.clone(),
+            });
             let state = state::DesktopState::new(data_dir, secrets, events);
+            state.attach_startup_context(app.handle().clone(), storage_state, late_diagnostics);
             app.manage(state.clone());
+            action_items::cleanup_stale_ics_temp_files(app.handle());
             app.manage(app_icon::AppIconState::default());
             app.manage(compose::Lifecycle::default());
             app.manage(compose_files::DroppedFiles::default());
@@ -398,7 +411,9 @@ fn main() {
             default_mail::repair_stale_registration_in_background();
             #[cfg(target_os = "linux")]
             default_mail::refresh_appimage_entry_in_background(app.handle());
-            updater::start_scheduler(app.handle());
+            if !has_pending_migration {
+                updater::start_scheduler(app.handle());
+            }
             // Prepare the data directory before exposing business commands;
             // the task itself runs on Tauri's blocking pool.
             // Registered before initialization so the ready hook fires; the
@@ -444,6 +459,13 @@ fn main() {
             autostart::autostart_set,
             default_mail::default_mail_get,
             default_mail::default_mail_set,
+            storage_location::storage_get_location,
+            storage_location::storage_pick_directory,
+            storage_location::storage_apply_location,
+            storage_location::storage_cancel_migration,
+            storage_location::storage_restore_default,
+            storage_location::storage_cleanup_previous,
+            storage_location::storage_reveal_directory,
             commands::accounts_list,
             commands::accounts_get,
             commands::accounts_create,
@@ -834,8 +856,18 @@ fn main() {
             // Close the local MCP endpoint and remove its discovery file
             // before an update installer or relaunch takes over.
             mcp::shutdown(_app);
+            window_chrome::save_main_window_state(_app);
+            // Explicitly tear down DesktopState (closing SQLite and releasing
+            // `mailx.lock`) before `tauri::process::restart` calls `exit(0)`,
+            // which bypasses Rust destructors on managed state.
+            if let Some(state) = _app.try_state::<state::DesktopState>() {
+                state.shutdown();
+            }
             if let Some(logs) = _app.try_state::<diagnostics::Diagnostics>() {
                 logs.shutdown();
+            }
+            if storage_location::commit_exit_transition_and_should_relaunch(_app) {
+                tauri::process::restart(&_app.env());
             }
             updater::on_exit(_app);
         }

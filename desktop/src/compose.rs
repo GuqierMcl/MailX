@@ -534,7 +534,7 @@ pub(crate) async fn composer_cancel_close(
 // ---------------------------------------------------------------- windows
 
 /// Labels of the composer windows that are currently open.
-fn composer_windows(app: &AppHandle) -> Vec<WebviewWindow> {
+pub(crate) fn composer_windows(app: &AppHandle) -> Vec<WebviewWindow> {
     app.webview_windows()
         .into_iter()
         .filter(|(label, _)| matches!(WindowKind::parse(label), Some(WindowKind::Composer(_))))
@@ -640,18 +640,21 @@ fn open_composer(
     let navigation_app = app.clone();
     let url = composer_url(draft_id, fresh, scheduled_at);
     let placed = placement(app, slot);
-    let builder = window_chrome::style_builder(
-        WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
-            .title(composer_title(app, subject))
-            .inner_size(placed.size.0, placed.size.1)
-            .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
-            .visible(false)
-            // Nothing may navigate a composer away from the app page; its
-            // links are plain text and never opened from here.
-            .on_navigation(move |url| {
-                window_access::url_allowed(url)
-                    && crate::body_protocol::navigation(&navigation_app, url)
-            }),
+    let builder = window_chrome::apply_portable_webview_data_dir(
+        app,
+        window_chrome::style_builder(
+            WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
+                .title(composer_title(app, subject))
+                .inner_size(placed.size.0, placed.size.1)
+                .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
+                .visible(false)
+                // Nothing may navigate a composer away from the app page; its
+                // links are plain text and never opened from here.
+                .on_navigation(move |url| {
+                    window_access::url_allowed(url)
+                        && crate::body_protocol::navigation(&navigation_app, url)
+                }),
+        ),
     );
     let builder = match placed.position {
         Some((x, y)) => builder.position(x, y),
@@ -855,6 +858,7 @@ pub(crate) fn cancel_quit_generation(app: &AppHandle, generation: u64) {
 fn close_cancelled(app: &AppHandle, cancelled: CloseRequest) {
     let _ = app.emit(CLOSE_CANCELLED_EVENT, cancelled);
     crate::updater::cancel_restart(app);
+    crate::storage_location::cancel_armed_transition(app);
     crate::lifecycle::publish(app);
 }
 
@@ -870,8 +874,14 @@ pub(crate) fn cancel_quit(app: &AppHandle) {
 /// No ordinary window close enters this path. A cancelled/expired generation
 /// cannot close a window or terminate a subsequent session.
 pub(crate) fn request_quit(app: &AppHandle) {
+    let _ = try_request_quit(app);
+}
+
+/// Same as [`request_quit`], returning `true` when a new quit sequence was
+/// started or `false` if a quit was already in progress / lifecycle unavailable.
+pub(crate) fn try_request_quit(app: &AppHandle) -> bool {
     let Some(lifecycle) = app.try_state::<Lifecycle>() else {
-        return;
+        return false;
     };
     let composers = composer_windows(app);
     let labels = composers
@@ -882,7 +892,7 @@ pub(crate) fn request_quit(app: &AppHandle) {
                 .then(|| MAIN_WINDOW.to_owned()),
         );
     let Some(generation) = lifecycle.begin_quit(labels) else {
-        return;
+        return false;
     };
     crate::lifecycle::publish(app);
     for window in &composers {
@@ -947,6 +957,7 @@ pub(crate) fn request_quit(app: &AppHandle) {
             std::thread::sleep(Duration::from_millis(50));
         }
     });
+    true
 }
 
 #[cfg(test)]

@@ -226,7 +226,7 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
               {section === 'contacts' && <ContactsPane client={client} initialTabRequest={contactsTabRequest} onViewContact={onViewContact} />}
               {section === 'mailEnhancements' && <MailEnhancementsPane client={client} />}
               {section === 'localFolders' && <LocalFoldersPane client={client} />}
-              {section === 'offlineStorage' && <OfflineStoragePane client={client} />}
+              {section === 'offlineStorage' && <OfflineStoragePane client={client} onNavigate={selectSection} />}
               {section === 'tags' && <TagsPane client={client} />}
               {section === 'security' && <SecurityPane client={client} />}
               {section === 'encryption' && <EncryptionPane client={client} />}

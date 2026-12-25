@@ -80,8 +80,10 @@ Under **Settings → Sync & Backup**, you can keep your MailX configuration in s
 
 ## Offline storage
 
-Under **Settings → Mail → Offline storage**, see how much space all cached remote message bodies on this computer take up (including content cached automatically via **Download messages for offline reading** and content saved with a folder's right-click **Offline → Keep this folder offline** or **Download offline bodies now**), including total usage, message count, and usage by folder.
+Under **Settings → Mail → Offline storage**, manage both where MailX keeps your local data and how much space cached message bodies use:
 
+- **Data storage location (desktop)**: see the active data folder and mode (Default / Custom / Portable) and open it in your file manager. Standard installs can click **Change folder…** to move your mail database, cached bodies and attachments, settings, and offline copies to another drive, or switch directly to an existing MailX data folder (helpful after reinstalling your OS). Migration runs automatically after a clean restart before the core opens, verifies integrity, and keeps the previous folder intact until you confirm whitelist cleanup. If a custom external drive is disconnected on startup, MailX never silently creates an empty database in the default folder—it offers Retry, Choose data folder, and Restore default location right on the startup screen. Portable builds always store data in the adjacent `data` folder.
+- **Offline cache usage**: see how much space all cached remote message bodies on this computer take up (including content cached automatically via **Download messages for offline reading** and content saved with a folder's right-click **Offline → Keep this folder offline** or **Download offline bodies now**), including total usage, message count, and usage by folder.
 - **Clear all offline cache**: deletes all cached remote message bodies, turns off keep-offline for every folder, and resets **Download messages for offline reading** to **On open only** to free local space; the mail itself stays in your mailbox and is not deleted.
 - The keep-offline switches and offline cache stay on this computer and are not synced to other devices.
 

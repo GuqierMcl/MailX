@@ -41,7 +41,9 @@ pub(super) fn failure() -> AppError {
 }
 
 fn disabled_profile() -> bool {
-    cfg!(debug_assertions) || std::env::var_os("MAILX_DATA_DIR").is_some()
+    cfg!(debug_assertions)
+        || crate::storage_location::PORTABLE_BUILD
+        || std::env::var_os("MAILX_DATA_DIR").is_some()
 }
 
 fn unavailable_snapshot() -> Snapshot {

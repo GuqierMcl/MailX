@@ -516,6 +516,19 @@ struct AgentArgs {
     id: McpAgentId,
 }
 
+/// Returns true when at least one already-configured external MCP client points
+/// to a different command or `--discovery` path than `data_dir` (for example
+/// after migrating MailX's data storage directory).
+pub(crate) fn any_agent_needs_refresh(data_dir: &std::path::Path) -> bool {
+    let Ok(config) = crate::mcp_sidecar::current_client_config(data_dir) else {
+        return false;
+    };
+    let locations = Locations::current();
+    AGENTS
+        .iter()
+        .any(|id| describe(*id, &config, locations.as_ref().ok()).configuration == "conflict")
+}
+
 #[tauri::command]
 pub(crate) async fn mcp_agents(
     window: WebviewWindow,

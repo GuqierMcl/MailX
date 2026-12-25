@@ -15,6 +15,12 @@ describe("renamed", () => {
     expect(renamed("MailX_0.1.0-alpha.4_x64-setup.exe", "0.1.0-alpha.4", "windows-x64")).toBe(
       "MailX_0.1.0-alpha.4_windows-x64-setup.exe",
     );
+    expect(renamed("MailX_0.1.0-alpha.4_windows-x64-portable.zip", "0.1.0-alpha.4", "windows-x64")).toBe(
+      "MailX_0.1.0-alpha.4_windows-x64-portable.zip",
+    );
+    expect(renamed("MailX_0.1.0-alpha.4_windows-arm64-portable.zip", "0.1.0-alpha.4", "windows-arm64")).toBe(
+      "MailX_0.1.0-alpha.4_windows-arm64-portable.zip",
+    );
     expect(renamed("MailX-0.1.0-alpha.4-1.x86_64.rpm", "0.1.0-alpha.4", "linux-x64")).toBe(
       "MailX_0.1.0-alpha.4_linux-x64.rpm",
     );

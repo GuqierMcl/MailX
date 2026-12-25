@@ -22,7 +22,7 @@ import { resolve } from "node:path";
 export const PLATFORMS = ["macos-arm64", "macos-x64", "windows-x64", "windows-arm64", "linux-x64", "linux-arm64"];
 
 /** Longest first: `.app.tar.gz` must win over any shorter suffix. */
-const EXTENSIONS = [".app.tar.gz", "-setup.exe", ".AppImage", ".dmg", ".deb", ".rpm"];
+const EXTENSIONS = [".app.tar.gz", "-portable.zip", "-setup.exe", ".AppImage", ".dmg", ".deb", ".rpm"];
 
 export class UnknownPlatform extends Error {
   constructor(platform) {

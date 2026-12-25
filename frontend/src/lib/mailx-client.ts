@@ -354,6 +354,51 @@ export type OAuthSessionStart = OAuthSessionHandle & {
   deviceCode?: OAuthDeviceCodePrompt
 }
 
+export type StorageLocationMode = 'default' | 'custom' | 'portable' | 'envOverride'
+export type StorageTargetAction = 'migrateToEmpty' | 'switchToExisting'
+export type RestoreDefaultMode = 'migrate' | 'switchOnly'
+export type RevealStorageTarget = 'current' | 'pendingCleanup'
+export type StorageMigrationPhase = 'idle' | 'copying' | 'verifying' | 'switching' | 'completed' | 'cancelled' | 'failed'
+
+export interface StorageMigrationProgress {
+  phase: StorageMigrationPhase
+  sourceDir: string
+  targetDir: string
+  copiedBytes: number
+  totalBytes: number
+  copiedFiles: number
+  totalFiles: number
+  error: ClientFailure | null
+}
+
+export interface PendingStorageCleanup {
+  path: string
+  bytes: number
+}
+
+export interface StorageTargetInspection {
+  pickToken: string
+  selectedDir: string
+  resolvedDir: string
+  action: StorageTargetAction
+  sourceBytes: number
+  availableBytes: number | null
+  existingDatabase: boolean
+}
+
+export interface StorageLocationSnapshot {
+  mode: StorageLocationMode
+  currentDir: string
+  defaultDir: string
+  defaultDirHasDatabase: boolean
+  canChange: boolean
+  canRestoreDefault: boolean
+  pendingCleanup: PendingStorageCleanup | null
+  migration: StorageMigrationProgress | null
+  lastMigrationError: ClientFailure | null
+  mcpAgentsNeedRefresh: boolean
+}
+
 export interface MailxClient {
   readonly available: boolean
   getStartupStatus(): Promise<StartupStatus>
@@ -872,6 +917,14 @@ export interface MailxClient {
   setAutostart(enabled: boolean): Promise<AutostartSnapshot>
   getDefaultMailClient(): Promise<DefaultMailClientSnapshot>
   setDefaultMailClient(): Promise<DefaultMailClientSnapshot>
+  getStorageLocation(): Promise<StorageLocationSnapshot>
+  pickStorageDirectory(): Promise<StorageTargetInspection | null>
+  applyStorageLocation(pickToken: string): Promise<void>
+  cancelStorageMigration(): Promise<void>
+  restoreDefaultStorageLocation(mode: RestoreDefaultMode): Promise<void>
+  cleanupPreviousStorageLocation(dismissOnly: boolean): Promise<StorageLocationSnapshot>
+  revealStorageDirectory(target: RevealStorageTarget): Promise<void>
+  onStorageMigration(listener: (progress: StorageMigrationProgress) => void): () => void
   /** Resolves once the host event listener is registered. */
   onSettingsChanged(listener: (change: { revision: number }) => void): Promise<() => void>
   /** Shows a sample notification with the saved notification settings. */
@@ -1358,6 +1411,14 @@ export function createDesktopClient(): MailxClient {
     setAutostart: (enabled) => call<AutostartSnapshot>('autostart_set', { enabled }),
     getDefaultMailClient: () => call<DefaultMailClientSnapshot>('default_mail_get'),
     setDefaultMailClient: () => call<DefaultMailClientSnapshot>('default_mail_set'),
+    getStorageLocation: () => call<StorageLocationSnapshot>('storage_get_location'),
+    pickStorageDirectory: () => call<StorageTargetInspection | null>('storage_pick_directory'),
+    applyStorageLocation: (pickToken) => call<void>('storage_apply_location', { pickToken }),
+    cancelStorageMigration: () => call<void>('storage_cancel_migration'),
+    restoreDefaultStorageLocation: (mode) => call<void>('storage_restore_default', { mode }),
+    cleanupPreviousStorageLocation: (dismissOnly) => call<StorageLocationSnapshot>('storage_cleanup_previous', { dismissOnly }),
+    revealStorageDirectory: (target) => call<void>('storage_reveal_directory', { target }),
+    onStorageMigration: (listener) => subscribe<StorageMigrationProgress>('mailx://storage-migration', listener),
     testNotification: () => call<void>('notifications_test'),
     previewSound: (sound) => call<void>('notifications_preview_sound', { sound }),
     onNotificationOpen(listener, onReady) {

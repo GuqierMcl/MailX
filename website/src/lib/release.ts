@@ -14,13 +14,22 @@ export function cnbDownloadUrl(tag: string, assetName: string): string {
 
 export type LinuxArchitecture = 'x64' | 'arm64'
 type LinuxFormat = 'appimage' | 'deb' | 'rpm'
-export type DownloadId = 'macos-arm64' | 'macos-x64' | 'windows-x64' | 'windows-arm64' | `linux-${LinuxArchitecture}-${LinuxFormat}`
+export type DownloadId =
+  | 'macos-arm64'
+  | 'macos-x64'
+  | 'windows-x64'
+  | 'windows-arm64'
+  | 'windows-x64-portable'
+  | 'windows-arm64-portable'
+  | `linux-${LinuxArchitecture}-${LinuxFormat}`
 
 const SUFFIXES: Record<DownloadId, string> = {
   'macos-arm64': '_macos-arm64.dmg',
   'macos-x64': '_macos-x64.dmg',
   'windows-x64': '_windows-x64-setup.exe',
   'windows-arm64': '_windows-arm64-setup.exe',
+  'windows-x64-portable': '_windows-x64-portable.zip',
+  'windows-arm64-portable': '_windows-arm64-portable.zip',
   'linux-x64-appimage': '_linux-x64.AppImage',
   'linux-x64-deb': '_linux-x64.deb',
   'linux-x64-rpm': '_linux-x64.rpm',

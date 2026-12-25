@@ -8,7 +8,6 @@ use mailx_core::{
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, EventTarget, Manager, State, WebviewWindow};
-use tauri_plugin_window_state::AppHandleExt;
 
 use crate::commands::{authorize, parse, respond};
 use crate::state::DesktopState;
@@ -293,7 +292,7 @@ fn destroy_main_for_background(app: &AppHandle) -> Result<(), AppError> {
     if !state.lock().background_available {
         return Err(AppError::validation("backgroundUnavailable"));
     }
-    let _ = app.save_window_state(window_chrome::WINDOW_STATE_FLAGS);
+    window_chrome::save_main_window_state(app);
     let window = app.get_webview_window(MAIN_WINDOW);
     let (prev_main_ready, prev_desktop_ready) = {
         let mut inner = state.lock();

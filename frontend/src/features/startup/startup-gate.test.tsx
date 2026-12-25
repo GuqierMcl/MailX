@@ -136,4 +136,92 @@ describe('startup gate', () => {
       vi.useRealTimers()
     }
   })
+
+  it('shows startup rescue actions when a custom storage directory is missing', async () => {
+    const client = testClient([], {
+      state: 'failed',
+      revision: 1,
+      canRetry: true,
+      error: { code: 'storageUnavailable', message: 'E:\\MailX', field: 'customStorageMissing' },
+    })
+    client.getStorageLocation.mockResolvedValue({
+      mode: 'custom',
+      currentDir: 'E:\\MailX',
+      defaultDir: 'C:\\Users\\Alice\\AppData\\Roaming\\MailX',
+      defaultDirHasDatabase: false,
+      canChange: true,
+      canRestoreDefault: true,
+      pendingCleanup: null,
+      migration: null,
+      lastMigrationError: null,
+      mcpAgentsNeedRefresh: false,
+    })
+
+    render(<StartupGate client={client} />)
+    expect(await screen.findByText(/找不到之前设置的自定义数据存储目录/)).toBeInTheDocument()
+    expect(screen.getByText('E:\\MailX')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: '恢复默认位置' }))
+    const dialog = await screen.findByRole('dialog', { name: '恢复为系统默认数据目录？' })
+    await userEvent.click(dialog.querySelector('button:last-child')!)
+    await waitFor(() => expect(client.restoreDefaultStorageLocation).toHaveBeenCalledWith('switchOnly'))
+  })
+
+  it('shows extraction guidance without retry button when portable build runs from temp', async () => {
+    const client = testClient([], {
+      state: 'failed',
+      revision: 1,
+      canRetry: true,
+      error: { code: 'storageUnavailable', message: 'C:\\Temp\\zip', field: 'portableTempDir' },
+    })
+    client.getStorageLocation.mockResolvedValue({
+      mode: 'portable',
+      currentDir: 'C:\\Temp\\zip\\data',
+      defaultDir: 'C:\\Temp\\zip\\data',
+      defaultDirHasDatabase: false,
+      canChange: false,
+      canRestoreDefault: false,
+      pendingCleanup: null,
+      migration: null,
+      lastMigrationError: null,
+      mcpAgentsNeedRefresh: false,
+    })
+
+    render(<StartupGate client={client} />)
+    expect(await screen.findByText(/请先将便携版压缩包完整解压/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '重试初始化' })).toBeNull()
+  })
+
+  it('offers storage rescue actions on non-retryable custom DB failures and displays modal errors', async () => {
+    const client = testClient([], {
+      state: 'failed',
+      revision: 1,
+      canRetry: false,
+      error: { code: 'storageIncompatible', message: '', field: null },
+    })
+    client.getStorageLocation.mockResolvedValue({
+      mode: 'custom',
+      currentDir: 'D:\\BrokenMailX',
+      defaultDir: 'C:\\Users\\Alice\\AppData\\Roaming\\MailX',
+      defaultDirHasDatabase: true,
+      canChange: true,
+      canRestoreDefault: true,
+      pendingCleanup: null,
+      migration: null,
+      lastMigrationError: null,
+      mcpAgentsNeedRefresh: false,
+    })
+    client.restoreDefaultStorageLocation.mockRejectedValueOnce({
+      code: 'validation',
+      field: 'storageInvalidDatabase',
+      message: '',
+    })
+
+    render(<StartupGate client={client} />)
+    expect(await screen.findByText('D:\\BrokenMailX')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '恢复默认位置' }))
+    const dialog = await screen.findByRole('dialog', { name: '恢复为系统默认数据目录？' })
+    await userEvent.click(dialog.querySelector('button:last-child')!)
+    expect(await screen.findByText(/不是有效的当前版本 MailX 数据库/)).toBeInTheDocument()
+  })
 })

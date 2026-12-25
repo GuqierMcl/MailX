@@ -1396,3 +1396,214 @@ fn enum_name(value: &impl serde::Serialize) -> Result<String, AppError> {
         .map(str::to_owned)
         .ok_or_else(|| AppError::new(ErrorCode::Internal))
 }
+
+/// Exclusive handle to a data directory's `mailx.lock` file.
+pub struct DataDirLock {
+    file: File,
+    path: std::path::PathBuf,
+}
+
+impl DataDirLock {
+    /// Drops the open OS file handle first (required on Windows before removal)
+    /// and removes the lock file best-effort.
+    pub fn unlock_and_remove(self) {
+        let path = self.path;
+        drop(self.file);
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Acquires an exclusive lock on `<directory>/mailx.lock`.
+/// Returns `ErrorCode::AlreadyOpen` when another process holds the lock.
+pub fn try_lock_data_dir(directory: &Path) -> Result<DataDirLock, AppError> {
+    let path = directory.join("mailx.lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+    FileExt::try_lock_exclusive(&file).map_err(|error| {
+        let contended = error.raw_os_error().is_some()
+            && error.raw_os_error() == fs2::lock_contended_error().raw_os_error();
+        AppError::new(if contended {
+            ErrorCode::AlreadyOpen
+        } else {
+            ErrorCode::StorageUnavailable
+        })
+    })?;
+    Ok(DataDirLock { file, path })
+}
+
+/// Returns available bytes on the filesystem containing `path` (walking up to
+/// the nearest existing ancestor when `path` does not exist yet).
+pub fn available_disk_space(path: &Path) -> Result<u64, AppError> {
+    for candidate in path.ancestors() {
+        if candidate.exists() {
+            return fs2::available_space(candidate)
+                .map_err(|_| AppError::new(ErrorCode::StorageUnavailable));
+        }
+    }
+    Err(AppError::new(ErrorCode::StorageUnavailable))
+}
+
+/// Exports a self-contained, WAL-folded SQLite snapshot from `<source_dir>/mailx.sqlite3`
+/// into `target_db_path` via `VACUUM INTO` and verifies it with `PRAGMA quick_check(1)`.
+pub fn export_database_snapshot(source_dir: &Path, target_db_path: &Path) -> Result<(), AppError> {
+    let source_db = source_dir.join("mailx.sqlite3");
+    if !source_db.is_file() {
+        return Err(AppError::new(ErrorCode::StorageUnavailable));
+    }
+    if target_db_path.exists() {
+        let _ = std::fs::remove_file(target_db_path);
+    }
+    let target_str = target_db_path
+        .to_str()
+        .ok_or_else(|| AppError::new(ErrorCode::StorageUnavailable))?;
+    let source = Connection::open(&source_db)?;
+    source.busy_timeout(Duration::from_secs(5))?;
+    source.execute("VACUUM INTO ?1", [target_str])?;
+    drop(source);
+    verify_database_integrity(target_db_path)
+}
+
+/// Opens `db_path` read-only and verifies `PRAGMA quick_check(1)` returns `"ok"`.
+pub fn verify_database_integrity(db_path: &Path) -> Result<(), AppError> {
+    use rusqlite::OpenFlags;
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let check = Connection::open_with_flags(db_path, flags)?;
+    let result: String = check.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+    if result.eq_ignore_ascii_case("ok") {
+        Ok(())
+    } else {
+        Err(AppError::new(ErrorCode::StorageUnavailable))
+    }
+}
+
+/// Validates that `db_path` is a non-empty, intact, schema-compatible MailX
+/// SQLite database without mutating user data. Opens read-write (without
+/// `CREATE`) with `PRAGMA query_only = ON` so uncheckpointed WAL databases can
+/// map `-shm`/`-wal`, falling back to read-only if the directory is read-only.
+pub fn validate_candidate_database(db_path: &Path) -> Result<(), AppError> {
+    use rusqlite::OpenFlags;
+    let meta =
+        std::fs::metadata(db_path).map_err(|_| AppError::new(ErrorCode::StorageIncompatible))?;
+    if !meta.is_file() || meta.len() == 0 {
+        return Err(AppError::new(ErrorCode::StorageIncompatible));
+    }
+    let rw_flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let ro_flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(db_path, rw_flags)
+        .or_else(|_| Connection::open_with_flags(db_path, ro_flags))
+        .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))?;
+    let _ = conn.busy_timeout(Duration::from_secs(2));
+    conn.pragma_update(None, "query_only", true)
+        .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))?;
+    let quick: String = conn
+        .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
+        .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))?;
+    if !quick.eq_ignore_ascii_case("ok") {
+        return Err(AppError::new(ErrorCode::StorageIncompatible));
+    }
+    migrations::verify_existing_schema(&conn)
+}
+
+#[cfg(test)]
+mod snapshot_helpers_tests {
+    use super::*;
+
+    #[test]
+    fn export_database_snapshot_folds_wal_and_passes_quick_check() {
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        {
+            let storage = Storage::open(src.path()).unwrap();
+            storage
+                .db
+                .execute(
+                    "CREATE TABLE IF NOT EXISTS _snapshot_probe (id INTEGER PRIMARY KEY, body TEXT)",
+                    [],
+                )
+                .unwrap();
+            storage
+                .db
+                .execute(
+                    "INSERT INTO _snapshot_probe(id, body) VALUES (1, 'hello')",
+                    [],
+                )
+                .unwrap();
+            // Candidate validation succeeds even with an active uncheckpointed WAL.
+            validate_candidate_database(&src.path().join("mailx.sqlite3")).unwrap();
+        }
+        let target_db = dst.path().join("mailx.sqlite3");
+        export_database_snapshot(src.path(), &target_db).unwrap();
+        assert!(target_db.is_file());
+        verify_database_integrity(&target_db).unwrap();
+        validate_candidate_database(&target_db).unwrap();
+        let opened = Connection::open(&target_db).unwrap();
+        let body: String = opened
+            .query_row("SELECT body FROM _snapshot_probe WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(body, "hello");
+    }
+
+    #[test]
+    fn validate_candidate_database_rejects_empty_corrupt_unversioned_and_future_dbs() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let empty = dir.path().join("empty.sqlite3");
+        std::fs::write(&empty, b"").unwrap();
+        assert_eq!(
+            validate_candidate_database(&empty).unwrap_err().code,
+            ErrorCode::StorageIncompatible
+        );
+
+        let garbage = dir.path().join("garbage.sqlite3");
+        std::fs::write(&garbage, b"sqlite").unwrap();
+        assert_eq!(
+            validate_candidate_database(&garbage).unwrap_err().code,
+            ErrorCode::StorageIncompatible
+        );
+
+        let foreign = dir.path().join("foreign.sqlite3");
+        {
+            let db = Connection::open(&foreign).unwrap();
+            db.execute("CREATE TABLE other (id INTEGER)", []).unwrap();
+        }
+        assert_eq!(
+            validate_candidate_database(&foreign).unwrap_err().code,
+            ErrorCode::StorageIncompatible
+        );
+
+        let future = dir.path().join("future.sqlite3");
+        {
+            let db = Connection::open(&future).unwrap();
+            db.execute(
+                "CREATE TABLE schema_migrations (version INTEGER, checksum TEXT)",
+                [],
+            )
+            .unwrap();
+            db.pragma_update(None, "user_version", 99_999u32).unwrap();
+        }
+        assert_eq!(
+            validate_candidate_database(&future).unwrap_err().code,
+            ErrorCode::StorageIncompatible
+        );
+    }
+
+    #[test]
+    fn data_dir_lock_and_available_disk_space_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = try_lock_data_dir(dir.path()).unwrap();
+        let contended = try_lock_data_dir(dir.path());
+        assert_eq!(contended.err().unwrap().code, ErrorCode::AlreadyOpen);
+        lock.unlock_and_remove();
+        assert!(!dir.path().join("mailx.lock").exists());
+
+        let nested = dir.path().join("does-not-exist").join("MailX");
+        assert!(available_disk_space(&nested).unwrap() > 0);
+    }
+}

@@ -266,6 +266,9 @@ impl UpdaterState {
 }
 
 fn can_install(app: &AppHandle) -> bool {
+    if crate::storage_location::PORTABLE_BUILD {
+        return false;
+    }
     #[cfg(target_os = "linux")]
     {
         app.env().appimage.is_some()
