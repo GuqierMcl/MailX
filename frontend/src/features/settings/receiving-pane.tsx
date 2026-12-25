@@ -141,7 +141,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
     { value: 'top', label: t('settings:attachmentPositionTop') },
   ]
   const showOfflineMarker = settings.data?.settings.appearance.showOfflineMarker ?? true
-  const conversationMode = settings.data?.settings.appearance.conversationMode ?? 'readerOnly'
+  const conversationMode = settings.data?.settings.appearance.conversationMode ?? 'listAndReader'
   const conversationOff = conversationMode === 'off'
   const subjectChangeThreading = settings.data?.settings.mail.subjectChangeThreading ?? 'keep'
   const threadOrder = settings.data?.settings.appearance.threadOrder ?? 'oldestFirst'

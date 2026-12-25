@@ -840,7 +840,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "showOfflineMarker": true,
                     "previewLines": "one",
                     "mailboxLabel": "name",
-                    "conversationMode": "readerOnly",
+                    "conversationMode": "listAndReader",
                     "threadOrder": "oldestFirst",
                     "threadExpand": "all",
                     "collapseLongThreads": true,
@@ -5123,4 +5123,47 @@ fn appearance_collapse_long_threads_persists_and_repairs_invalid_types() {
         ThreadExpand::UnreadAndLatest
     );
     assert!(sanitized.settings.appearance.collapse_long_threads);
+}
+
+#[test]
+fn appearance_conversation_mode_defaults_to_list_and_reader_and_recovers_invalid_values() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    assert_eq!(
+        store.get().unwrap().settings.appearance.conversation_mode,
+        ConversationMode::ListAndReader
+    );
+
+    // Omitting conversationMode in an existing settings.json falls back to ListAndReader.
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark"}}}"#,
+    )
+    .unwrap();
+    let omitted = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!omitted.recovered);
+    assert_eq!(
+        omitted.settings.appearance.conversation_mode,
+        ConversationMode::ListAndReader
+    );
+
+    // Hand-edited invalid conversationMode falls back to ListAndReader while preserving sibling fields.
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark","conversationMode":"invalidMode"}}}"#,
+    )
+    .unwrap();
+    let sanitized = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!sanitized.recovered);
+    assert_eq!(sanitized.settings.appearance.theme, ThemeMode::Dark);
+    assert_eq!(
+        sanitized.settings.appearance.conversation_mode,
+        ConversationMode::ListAndReader
+    );
 }
