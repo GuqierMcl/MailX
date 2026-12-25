@@ -2,8 +2,8 @@
 
 use mailx_core::{
     AppError, CancelConnectionVerification, CancelDraftVerification, CreateAccountRequest,
-    DiscoverEwsSettings, RemoveAccountRequest, UpdateAccountRouteRequest, UpdateConnectionRequest,
-    UpdateProfileRequest, VerifyAccountConnection, VerifyDraftConnection,
+    DiscoverEwsSettings, RemoveAccountRequest, SetAccountIconRequest, UpdateAccountRouteRequest,
+    UpdateConnectionRequest, UpdateProfileRequest, VerifyAccountConnection, VerifyDraftConnection,
 };
 use serde_json::Value;
 
@@ -81,6 +81,26 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
                 let args: WriteArgs<UpdateProfileRequest> = parse_args(payload)?;
                 to_json(
                     ctx.run_core(move |core| core.update_account_profile(args.request))
+                        .await?,
+                )
+            }
+            .await,
+        ),
+        "accounts_set_icon" => Some(
+            async {
+                let args: WriteArgs<SetAccountIconRequest> = parse_args(payload)?;
+                to_json(
+                    ctx.run_core(move |core| core.set_account_icon(args.request))
+                        .await?,
+                )
+            }
+            .await,
+        ),
+        "accounts_get_icon" => Some(
+            async {
+                let args: AccountIdArgs = parse_args(payload)?;
+                to_json(
+                    ctx.run_core(move |core| core.get_account_icon(&args.account_id))
                         .await?,
                 )
             }

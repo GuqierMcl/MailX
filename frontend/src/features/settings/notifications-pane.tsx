@@ -274,7 +274,7 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
 
 function AccountLabel({ account }: { account: Account }) {
   return <span className="flex min-w-0 items-center gap-2">
-    <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} className="size-[18px] text-[10px]" />
+    <AccountAvatar accountId={account.id} displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} icon={account.icon} className="size-[18px] text-[10px]" />
     <span className="truncate">{account.displayName}</span>
   </span>
 }

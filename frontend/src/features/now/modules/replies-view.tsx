@@ -65,10 +65,12 @@ function ReplyRow({ entry, env }: { entry: AwaitingReplyItem; env: NowRenderEnv 
               className="absolute -right-1 -bottom-1 inline-flex items-center justify-center rounded-full bg-background p-px"
             >
               <AccountAvatar
+                accountId={owner.id}
                 displayName={owner.displayName}
                 color={owner.color}
                 providerId={owner.providerId}
                 useProviderIcon={owner.useProviderIcon}
+                icon={owner.icon}
                 className="size-[16px] text-[8px]"
               />
             </span>

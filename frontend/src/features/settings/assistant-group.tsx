@@ -128,7 +128,7 @@ function AccountsRow({ client, assistant, off, update }: { client: MailxClient; 
         <label key={account.id} className="flex min-w-0 items-center gap-2 text-sm">
           <Checkbox checked={!excluded.has(account.id)} disabled={off} aria-label={account.displayName}
             onCheckedChange={(allowed) => toggle(account.id, allowed)} />
-          <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} className="size-[18px] text-[10px]" />
+          <AccountAvatar accountId={account.id} displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} icon={account.icon} className="size-[18px] text-[10px]" />
           <span className="truncate">{account.displayName}</span>
         </label>
       ))}

@@ -1425,7 +1425,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
                     {failure && <SyncFailureAction failure={failure} account={account} defaultNetworkRoute={defaultNetworkRoute} />}
                   </>
                 )
-                const avatar = <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} showColorRing={false} className="size-[18px] text-[10px]" />
+                const avatar = <AccountAvatar accountId={account.id} displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} icon={account.icon} showColorRing={false} className="size-[18px] text-[10px]" />
                 // Before its first folder listing an account has nothing to fold: say why it is empty.
                 if (own.length === 0) {
                   return (
@@ -2227,7 +2227,7 @@ function TopAccountChildItem({
       data-drop-invalid={dropOutcome === null ? 'true' : undefined}
       className={cn(child.badge != null && 'pr-8', sidebarDropClasses(dropOutcome))}
     >
-      <AccountAvatar displayName={child.account.displayName} color={child.account.color} providerId={child.account.providerId} useProviderIcon={child.account.useProviderIcon} showColorRing={false} className="size-4 text-[9px]" />
+      <AccountAvatar accountId={child.account.id} displayName={child.account.displayName} color={child.account.color} providerId={child.account.providerId} useProviderIcon={child.account.useProviderIcon} icon={child.account.icon} showColorRing={false} className="size-4 text-[9px]" />
       <span>{child.account.displayName}</span>
     </SidebarMenuButton>
   )

@@ -740,6 +740,7 @@ impl AccountService {
             color: profile.color,
             sender_name: profile.sender_name,
             use_provider_icon: profile.use_provider_icon,
+            icon: None,
             sync_window: profile.sync_window,
             sync_interval: profile.sync_interval,
             email_address: connection.email_address,

@@ -791,6 +791,50 @@ pub(crate) struct AccountIdentity {
     pub can_send: bool,
 }
 
+/// Optional per-account custom icon overriding the default provider logo / initial.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum AccountIcon {
+    /// A curated built-in semantic vector icon identifier (e.g. `"briefcase"`).
+    Preset { id: String },
+    /// A short user-chosen emoji grapheme (e.g. `"💼"`).
+    Emoji { value: String },
+    /// A user-uploaded normalized image stored in `BlobStore` (fetched via `accounts_get_icon`).
+    #[serde(rename_all = "camelCase")]
+    Custom { hash: String, mime_type: String },
+}
+
+/// Payload for setting or clearing an account's custom icon.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum AccountIconInput {
+    /// Use a curated built-in semantic icon identifier.
+    Preset { id: String },
+    /// Use a short emoji string.
+    Emoji { value: String },
+    /// Upload a new custom image (base64-encoded PNG/JPEG/WebP/GIF/BMP/ICO/SVG).
+    #[serde(rename_all = "camelCase")]
+    Upload { data_base64: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetAccountIconRequest {
+    pub account_id: String,
+    /// `null` clears the custom icon and restores the default provider logo / initial.
+    pub icon: Option<AccountIconInput>,
+}
+
+/// Normalized custom icon bytes returned by `accounts_get_icon`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountCustomIconData {
+    pub hash: String,
+    pub mime_type: String,
+    /// Base64-encoded image bytes (`image/png` or sanitized `image/svg+xml`).
+    pub data: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Account {
@@ -809,6 +853,10 @@ pub struct Account {
     /// Appearance only. Defaults to true for credential journals from older builds.
     #[serde(default = "default_use_provider_icon")]
     pub use_provider_icon: bool,
+    /// Optional custom icon overriding the default provider logo / initial.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub icon: Option<AccountIcon>,
     /// Optional per-account override of the global history sync window.
     #[serde(default)]
     pub sync_window: Option<SyncWindow>,

@@ -93,6 +93,16 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     reauthorizeOAuthAccount: vi.fn<MailxClient['reauthorizeOAuthAccount']>().mockResolvedValue({ sessionId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' }),
     updateConnection: vi.fn<MailxClient['updateConnection']>().mockImplementation(async ({ accountId, expectedRevision }) => ({ ...(rows.find((row) => row.id === accountId) ?? exampleAccount()), revision: expectedRevision + 1 })),
     updateProfile: vi.fn<MailxClient['updateProfile']>().mockImplementation(async ({ accountId, profile }) => ({ ...(rows.find((row) => row.id === accountId) ?? exampleAccount()), ...profile, useProviderIcon: profile.useProviderIcon ?? true, syncWindow: profile.syncWindow ?? null, syncInterval: profile.syncInterval ?? null })),
+    setAccountIcon: vi.fn<MailxClient['setAccountIcon']>().mockImplementation(async ({ accountId, icon }) => {
+      const base = rows.find((row) => row.id === accountId) ?? exampleAccount()
+      const next = { ...base }
+      if (!icon) delete next.icon
+      else if (icon.kind === 'preset') next.icon = { kind: 'preset', id: icon.id }
+      else if (icon.kind === 'emoji') next.icon = { kind: 'emoji', value: icon.value }
+      else next.icon = { kind: 'custom', hash: 'test-hash', mimeType: 'image/png' }
+      return next
+    }),
+    getAccountIcon: vi.fn<MailxClient['getAccountIcon']>().mockResolvedValue(null),
     updateAccountRoute: vi.fn<MailxClient['updateAccountRoute']>().mockImplementation(async ({ accountId, expectedRevision, route }) => {
       const base = rows.find((row) => row.id === accountId) ?? exampleAccount()
       const nextRoute: Account['route'] = route.kind === 'custom'
