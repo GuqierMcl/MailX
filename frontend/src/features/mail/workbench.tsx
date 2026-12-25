@@ -456,10 +456,12 @@ export function Workbench({ client }: { client: MailxClient }) {
   const [cachedThreadExpand] = useState(() => cachedAppearance().threadExpand)
   const [cachedCollapseLongThreads] = useState(() => cachedAppearance().collapseLongThreads)
   const [cachedSidebarMotion] = useState(() => cachedAppearance().sidebarMotion)
+  const [cachedSidebarFolderStyle] = useState(() => cachedAppearance().sidebarFolderStyle)
   const threadOrder = settingsQuery.data?.settings.appearance.threadOrder ?? 'oldestFirst'
   const threadExpand = settingsQuery.data?.settings.appearance.threadExpand ?? cachedThreadExpand
   const collapseLongThreads = settingsQuery.data?.settings.appearance.collapseLongThreads ?? cachedCollapseLongThreads
   const sidebarMotion = settingsQuery.data?.settings.appearance.sidebarMotion ?? cachedSidebarMotion
+  const sidebarFolderStyle = settingsQuery.data?.settings.appearance.sidebarFolderStyle ?? cachedSidebarFolderStyle
   const groupByDate = settingsQuery.data?.settings.appearance.groupByDate ?? true
   const weekStartsOn = settingsQuery.data?.settings.appearance.weekStartsOn ?? 'monday'
   const autoMarkAsRead: boolean | null = settingsQuery.isPending
@@ -3528,6 +3530,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     onUpdateSidebar: (sidebar: SidebarSettings) => updateLayout.mutate({ sidebar }),
     onCustomizeSidebar: () => setSettings({ section: 'appearance', appearanceSection: 'sidebar' }),
     sidebarMotion,
+    sidebarFolderStyle,
   }
 
   return (

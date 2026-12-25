@@ -135,11 +135,13 @@ export function AppearancePane({ client, focusRequest }: { client: MailxClient; 
         sectionRef={sidebarSectionRef}
         sidebar={layout.sidebar}
         sidebarMotion={appearance.sidebarMotion}
+        folderStyle={appearance.sidebarFolderStyle}
         onChange={(sidebar) => updateLayout.mutate({ sidebar })}
         onMotionChange={(sidebarMotion) => change({ sidebarMotion })}
+        onFolderStyleChange={(sidebarFolderStyle) => change({ sidebarFolderStyle })}
         saveError={(
           <>
-            <SettingsSaveError update={update} fields={['sidebarMotion']} message={t('settings:saveFailed')} />
+            <SettingsSaveError update={update} fields={['sidebarMotion', 'sidebarFolderStyle']} message={t('settings:saveFailed')} />
             <SettingsSaveError update={updateLayout} fields={['sidebar']} message={t('settings:saveFailed')} />
           </>
         )}

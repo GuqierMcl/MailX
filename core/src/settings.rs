@@ -133,6 +133,32 @@ impl<'de> Deserialize<'de> for SidebarMotion {
     }
 }
 
+/// How nested folders are drawn in the navigation sidebar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SidebarFolderStyle {
+    /// Vertical guide lines, with the disclosure arrow at the end of the row.
+    #[default]
+    Standard,
+    /// No guide lines, tighter indentation, and the arrow before the folder icon.
+    Compact,
+    /// Retained until field validation or recovery runs.
+    #[doc(hidden)]
+    #[ts(skip)]
+    #[serde(skip_serializing)]
+    Invalid,
+}
+
+impl<'de> Deserialize<'de> for SidebarFolderStyle {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(value) if value == "standard" => Self::Standard,
+            serde_json::Value::String(value) if value == "compact" => Self::Compact,
+            _ => Self::Invalid,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum AttachmentDisplay {
@@ -390,6 +416,8 @@ pub struct AppearanceSettings {
     pub week_starts_on: WeekStartsOn,
     /// Interactive motion level for the sidebar and folded icon rail.
     pub sidebar_motion: SidebarMotion,
+    /// How nested folders are drawn in the sidebar.
+    pub sidebar_folder_style: SidebarFolderStyle,
 }
 
 impl Default for AppearanceSettings {
@@ -417,6 +445,7 @@ impl Default for AppearanceSettings {
             group_by_date: true,
             week_starts_on: WeekStartsOn::default(),
             sidebar_motion: SidebarMotion::default(),
+            sidebar_folder_style: SidebarFolderStyle::default(),
         }
     }
 }
@@ -2305,6 +2334,9 @@ impl AppSettings {
         if appearance.sidebar_motion == SidebarMotion::Invalid {
             return Err(AppError::validation("appearance.sidebarMotion"));
         }
+        if appearance.sidebar_folder_style == SidebarFolderStyle::Invalid {
+            return Err(AppError::validation("appearance.sidebarFolderStyle"));
+        }
         if !(NAV_WIDTH_MIN..=NAV_WIDTH_MAX).contains(&self.layout.nav_width) {
             return Err(AppError::validation("layout.navWidth"));
         }
@@ -2529,6 +2561,10 @@ impl AppSettings {
                 sidebar_motion: match appearance.sidebar_motion {
                     SidebarMotion::Invalid => SidebarMotion::default(),
                     motion => motion,
+                },
+                sidebar_folder_style: match appearance.sidebar_folder_style {
+                    SidebarFolderStyle::Invalid => SidebarFolderStyle::default(),
+                    style => style,
                 },
                 ..appearance
             },

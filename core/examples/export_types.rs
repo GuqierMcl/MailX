@@ -205,6 +205,7 @@ fn main() {
         ThreadOrder,
         ThreadExpand,
         SidebarMotion,
+        SidebarFolderStyle,
         AppearanceSettings,
         SystemFont,
         RemoteImagePolicy,

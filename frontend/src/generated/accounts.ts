@@ -1348,6 +1348,8 @@ export type ThreadExpand = "all" | "unreadAndLatest";
 
 export type SidebarMotion = "full" | "selection" | "off";
 
+export type SidebarFolderStyle = "standard" | "compact";
+
 export type AppearanceSettings = { theme: ThemeMode, appIcon: AppIcon,
 /**
  * `""` or a lowercase `#rrggbb` color.
@@ -1400,7 +1402,11 @@ collapseLongThreads: boolean, groupByDate: boolean, weekStartsOn: WeekStartsOn,
 /**
  * Interactive motion level for the sidebar and folded icon rail.
  */
-sidebarMotion: SidebarMotion, };
+sidebarMotion: SidebarMotion,
+/**
+ * How nested folders are drawn in the sidebar.
+ */
+sidebarFolderStyle: SidebarFolderStyle, };
 
 export type SystemFont = { family: string, label: string, };
 
