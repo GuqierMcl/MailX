@@ -89,6 +89,7 @@ import type { EmailSummaryState } from './summary/use-email-summary'
 import { TranslationBar } from './translation/translation-bar'
 import type { EmailTranslation } from './translation/use-email-translation'
 import { canArchive } from './use-archive-email'
+import { canSetAsideEmail } from './use-set-aside-email'
 import { canSnoozeEmail } from './use-snooze-email'
 import { canWatchReplyEmail } from './use-watch-reply-email'
 import { useCloseOnEscape } from './use-close-on-escape'
@@ -166,6 +167,8 @@ export type ConversationViewProps = {
   onArchive?: (email: EmailSummary, archive: boolean) => void
   onSnooze?: (email: EmailSummary, until: Date) => void
   onUnsnooze?: (email: EmailSummary) => void
+  onSetAside?: (email: EmailSummary) => void
+  onUnsetAside?: (email: EmailSummary) => void
   onAcknowledgeSnooze?: (email: EmailSummary) => void
   onWatchReply?: (email: EmailSummary, until: Date) => void
   onUnwatchReply?: (email: EmailSummary) => void
@@ -233,6 +236,8 @@ export function ConversationView({
   onArchive,
   onSnooze,
   onUnsnooze,
+  onSetAside,
+  onUnsetAside,
   onAcknowledgeSnooze,
   onWatchReply,
   onUnwatchReply,
@@ -616,6 +621,7 @@ export function ConversationView({
   const activeLocalOnly = activeSummary?.localOnly === true
   const activeArchivable = Boolean(activeSummary && !activeLocalOnly && onArchive && canArchive(activeSummary, folders))
   const activeSnoozable = Boolean(activeSummary && !activeLocalOnly && onSnooze && canArchive(activeSummary, folders))
+  const activeSetAsideable = Boolean(activeSummary && !activeLocalOnly && onSetAside && canSetAsideEmail(activeSummary, folders))
   const latestSubjectMessage = [...messages].reverse().find((m) => threadSubject(m.subject) !== '')
   const entryMessage = messages.find((m) => m.id === entryId)
   const anchorMessage = (preferEntry ? entryMessage : latestSubjectMessage)
@@ -671,6 +677,8 @@ export function ConversationView({
           onArchive={activeArchivable ? onArchive : undefined}
           onSnooze={activeSnoozable ? onSnooze : undefined}
           onUnsnooze={activeSummary?.snoozedUntil ? onUnsnooze : undefined}
+          onSetAside={activeSetAsideable ? onSetAside : undefined}
+          onUnsetAside={activeSummary?.setAside ? onUnsetAside : undefined}
           onWatchReply={activeSummary && onWatchReply && canWatchReplyEmail(activeSummary, folders, isOwnSender) ? onWatchReply : undefined}
           onUnwatchReply={activeSummary?.watchReplyUntil || activeSummary?.watchReplyPending ? onUnwatchReply : undefined}
           weekStartsOn={weekStartsOn}
@@ -857,6 +865,8 @@ export function ConversationView({
                     onArchive={onArchive}
                     onSnooze={onSnooze}
                     onUnsnooze={onUnsnooze}
+                    onSetAside={onSetAside}
+                    onUnsetAside={onUnsetAside}
                     onOpenCustomSnooze={onSnooze ? () => setCustomSnoozeTarget(message) : undefined}
                     moving={moving}
                     onActionItemClick={(detected) => handleActionClickFromCard(message, detected)}
@@ -911,10 +921,13 @@ export function ConversationView({
           open
           initialMode="custom"
           currentUntil={customSnoozeTarget.snoozedUntil ?? null}
+          isSetAside={Boolean(customSnoozeTarget.setAside)}
           weekStartsOn={weekStartsOn}
           onOpenChange={(open) => { if (!open) setCustomSnoozeTarget(null) }}
           onPick={(date) => onSnooze(customSnoozeTarget, date)}
           onUnsnooze={customSnoozeTarget.snoozedUntil && onUnsnooze ? () => onUnsnooze(customSnoozeTarget) : undefined}
+          onSetAside={!customSnoozeTarget.setAside && onSetAside ? () => onSetAside(customSnoozeTarget) : undefined}
+          onUnsetAside={customSnoozeTarget.setAside && onUnsetAside ? () => onUnsetAside(customSnoozeTarget) : undefined}
         />
       )}
       {tagDialogTarget && tags && onToggleTag && onCreateAndApplyTag && (
@@ -1043,6 +1056,8 @@ function ExpandedCard({
   onArchive,
   onSnooze,
   onUnsnooze,
+  onSetAside,
+  onUnsetAside,
   onOpenCustomSnooze,
   moving,
   onActionItemClick,
@@ -1099,6 +1114,8 @@ function ExpandedCard({
   onArchive?: (email: EmailSummary, archive: boolean) => void
   onSnooze?: (email: EmailSummary, until: Date) => void
   onUnsnooze?: (email: EmailSummary) => void
+  onSetAside?: (email: EmailSummary) => void
+  onUnsetAside?: (email: EmailSummary) => void
   onOpenCustomSnooze?: () => void
   moving?: MoveMenu
   onActionItemClick: (item: DetectedActionItem) => void
@@ -1182,6 +1199,7 @@ function ExpandedCard({
   const senderBlocked = isSenderBlockedSafe(summary, addressActions)
   const archivable = !localOnly && Boolean(onArchive) && canArchive(summary, folders)
   const snoozable = !localOnly && Boolean(onSnooze) && canSnoozeEmail(summary, folders)
+  const setAsideable = !localOnly && Boolean(onSetAside) && canSetAsideEmail(summary, folders)
   const cardLightPreview = useMemo(() => (
     bodyDark && email?.body?.hasHtml
       ? { active: forceLight, onToggle: onToggleForceLight }
@@ -1197,6 +1215,9 @@ function ExpandedCard({
     onUnsnooze,
     onOpenCustomSnooze,
     canSnooze: snoozable,
+    onSetAside,
+    onUnsetAside,
+    canSetAside: setAsideable,
     moving,
     tags,
     onToggleTag: onToggleTag ? (target, tagId, attach) => { void onToggleTag(target, tagId, attach) } : undefined,
@@ -1221,6 +1242,9 @@ function ExpandedCard({
     onUnsnooze,
     onOpenCustomSnooze,
     snoozable,
+    onSetAside,
+    onUnsetAside,
+    setAsideable,
     moving,
     tags,
     onToggleTag,

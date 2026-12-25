@@ -20,6 +20,9 @@ export type BodyMenuActions = {
   onUnsnooze?: (email: EmailSummary) => void
   onOpenCustomSnooze?: () => void
   canSnooze?: boolean
+  onSetAside?: (email: EmailSummary) => void
+  onUnsetAside?: (email: EmailSummary) => void
+  canSetAside?: boolean
   moving?: MoveMenu
   tags?: MailTag[]
   onToggleTag?: (email: EmailSummary, tagId: string, attach: boolean) => void

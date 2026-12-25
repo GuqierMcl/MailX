@@ -9,8 +9,8 @@ use rusqlite::{OptionalExtension, Transaction, params, params_from_iter, types::
 use super::Storage;
 use super::archives::ArchiveEffects;
 use super::messages::{
-    archived_sql, blocked_sql, effective_category_sql, in_main_list_sql, snoozed_sql,
-    verification_code_cutoff,
+    archived_sql, blocked_sql, effective_category_sql, in_main_list_sql, set_aside_sql,
+    snoozed_sql, verification_code_cutoff,
 };
 use crate::mail::{FolderRole, MarkReadScope};
 use crate::{AppError, ErrorCode};
@@ -824,9 +824,11 @@ impl Storage {
                            AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                            AND NOT {}
                            AND NOT {}
+                           AND NOT {}
                            AND (f.role IN ('junk', 'trash') OR NOT {})",
                         archived_sql!(),
                         snoozed_sql!(),
+                        set_aside_sql!(),
                         blocked_sql!()
                     );
                     let mut stmt = tx.prepare(&sql)?;
@@ -858,8 +860,10 @@ impl Storage {
                        AND (?3 IS NULL OR m.account_id IN (SELECT value FROM json_each(?3)))
                        AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                        AND NOT {}
+                       AND NOT {}
                        AND NOT {}",
                     snoozed_sql!(),
+                    set_aside_sql!(),
                     blocked_sql!()
                 );
                 let mut stmt = tx.prepare(&sql)?;
@@ -898,6 +902,38 @@ impl Storage {
                 stmt.query_map(params_from_iter(values), |r| r.get(0))?
                     .collect::<Result<Vec<_>, _>>()?
             }
+            MarkReadScope::SetAside { account_id } => {
+                let mut sql = format!(
+                    "SELECT m.id
+                     FROM messages m
+                     JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+                     JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
+                          AND f.mailbox_source_id = m.mailbox_source_id
+                     WHERE m.remote_state = 'present' AND m.is_read = 0
+                       AND f.selectable = 1 AND f.role = 'inbox' AND f.origin = 'remote'
+                       AND (?1 IS NULL OR m.account_id IN (SELECT value FROM json_each(?1)))
+                       AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                       AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
+                       AND {}
+                       AND NOT {}",
+                    set_aside_sql!(),
+                    blocked_sql!()
+                );
+                let mut values: Vec<Value> = vec![account_ids.clone().into()];
+                if let Some(aid) = account_id {
+                    let exists: bool = tx
+                        .prepare_cached("SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?1)")?
+                        .query_row([aid], |r| r.get(0))?;
+                    if !exists {
+                        return Err(AppError::new(ErrorCode::NotFound));
+                    }
+                    sql.push_str(" AND m.account_id = ?2");
+                    values.push(aid.clone().into());
+                }
+                let mut stmt = tx.prepare(&sql)?;
+                stmt.query_map(params_from_iter(values), |r| r.get(0))?
+                    .collect::<Result<Vec<_>, _>>()?
+            }
             MarkReadScope::UnifiedRole { role } => {
                 if !matches!(
                     role,
@@ -907,9 +943,10 @@ impl Storage {
                 }
                 let role_guards = match role {
                     FolderRole::Inbox => format!(
-                        " AND NOT {} AND NOT {} AND NOT {}",
+                        " AND NOT {} AND NOT {} AND NOT {} AND NOT {}",
                         archived_sql!(),
                         snoozed_sql!(),
+                        set_aside_sql!(),
                         blocked_sql!()
                     ),
                     FolderRole::Archive => format!(" AND NOT {}", blocked_sql!()),
@@ -966,10 +1003,12 @@ impl Storage {
                        AND NOT {}
                        AND NOT {}
                        AND NOT {}
+                       AND NOT {}
                        AND {} = ?1
                        AND (?2 IS NULL OR m.account_id IN (SELECT value FROM json_each(?2))){extra}",
                     archived_sql!(),
                     snoozed_sql!(),
+                    set_aside_sql!(),
                     blocked_sql!(),
                     effective_category_sql!(),
                 );

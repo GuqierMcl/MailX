@@ -54,7 +54,8 @@ const NOTES: &[(&str, &str)] = &[
         "Searches locally synced headers and indexed bodies; nothing is downloaded and nothing is marked read. \
          Trash and junk are excluded unless folderRole or folderId names them. Results carry a cursor for the next \
          page and a coverage block: an empty page does not prove the server has no such mail. Use archive:only for \
-         locally archived mail and tag (id or case-insensitive name) for locally tagged mail. star/read filters are target states, not toggles.",
+         locally archived mail, setAside:only for locally set-aside mail, and tag (id or case-insensitive name) for \
+         locally tagged mail. star/read filters are target states, not toggles.",
     ),
     (
         "mail_read",
@@ -85,6 +86,11 @@ const NOTES: &[(&str, &str)] = &[
         "Local to this device: archive:true hides messages from the inbox, false brings them back. It is neither \
          a move nor a delete, and the server copy stays in INBOX for other devices. The batch is atomic: one bad \
          id changes nothing.",
+    ),
+    (
+        "mail_set_aside",
+        "Local to this device: setAside:true parks inbox messages outside the inbox in the timeless Set aside \
+         reference list (no reminder time), false returns them to the inbox. Never touches the server; atomic across the batch.",
     ),
     (
         "mail_flags",

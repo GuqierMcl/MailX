@@ -735,6 +735,13 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 - **列表与计数。** `EmailListQuery.snooze`：`exclude` 隐藏活跃延后邮件，`only` 仅列活跃延后邮件并按 `snoozedUntil` 升序排列，`include` 两者都列；缺省除全文搜索外为 `exclude`，搜索缺省为 `include`。`Folder.unreadCount` 扣除活跃延后的未读邮件（同步更新 OS 应用图标未读角标），`Folder.snoozedCount` / `snoozedUnreadCount` 仅在大于 0 时返回。
 - **到期唤醒与不跳位。** 后台 `SnoozeManager` 在启动时及每个到期点唤醒 `snoozed_until <= now` 的记录：清空 `snoozed_until`、记录 `awakened_at` 并保留 `reminder_dismissed = 0`，发送 `MailStateChanged(kind: "snoozeAwakened")` 与 `CoreEvent::SnoozeDue`（桌面端转发为 `mailx://snooze-due` 并按通知设置合并派发系统通知）。收件箱按 `MAX(received_at, awakened_at)` 排序，使到期邮件浮到“今天”顶部但保留原始 `receivedAt`；打开或标记邮件调用 `acknowledgeSnooze` 消除 `snoozePending` 提示而不清除 `awakened_at`，确保邮件不会跳回旧日期位置。
 
+### 暂放（仅本机）
+
+`setAsideEmails(emailIds, partial?)` 对应 `emails_set_aside`，`unsetAsideEmails(emailIds, partial?)` 对应 `emails_unset_aside`，`undoSetAside(undoToken)` 对应 `emails_undo_set_aside`（由 `host-rpc` 统一分发，主窗口、`server` 与 `mobile-ffi` 共用），返回 `SetAsideOutcome { processedCount, changedCount, undoToken, skippedIds }` 并广播 `MailStateChanged(kind: "setAside" | "unsetAside" | "undoSetAside")`。暂放**仅在本机生效，不改动服务器文件夹或 `\Seen` 已读状态，也不设提醒时间**。
+
+- **范围与互斥。** 仅收件箱角色（`inbox`）中的可见非本机副本邮件可暂放。暂放与本机归档（`message_archives`）和延后（`message_snoozes`）互斥：暂放已归档或已延后的邮件会清除原状态（撤销时一并恢复）；归档、延后、移动或删除会清除对应暂放记录（归档与延后的撤销同样对称恢复原暂放状态）。
+- **列表与计数。** `EmailListQuery.setAside`（`SetAsideScope`）：`exclude` 隐藏暂放邮件，`only` 仅列暂放邮件，`include` 两者都列；缺省除全文搜索外为 `exclude`，搜索缺省为 `include`。`Folder.unreadCount` 扣除暂放中的未读邮件（同步更新应用图标未读角标），`Folder.setAsideCount` / `setAsideUnreadCount` 仅在大于 0 时返回；`EmailSummary.setAside` 与 `SelectedEmail.setAside` 在邮件处于暂放状态时返回 `true`。`MarkReadScope` 支持 `{ kind: 'setAside', accountId: string | null }`，同时收件箱的 `folder` / `account` / `unifiedRole: inbox` / `inboxCategory` 全部标已读与分类批量归档均排除暂放邮件。`SwipeAction` 新增 `setAside`。
+
 ### 本地邮件标签（仅本机）
 
 `listMailTags()` 对应 `tags_list`，`createMailTag(request)` 对应 `tags_create`，`updateMailTag(request)` 对应 `tags_update`，`deleteMailTag(id)` 对应 `tags_delete`，`reorderMailTags(tagIds)` 对应 `tags_reorder`，`setEmailTags(request, partial?)` 对应 `emails_set_tags`（由 `host-rpc` 统一分发，主窗口、`server` 与 `mobile-ffi` 共用）。标签**仅保存在本机，不改动邮件服务器**。

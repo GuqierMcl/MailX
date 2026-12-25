@@ -375,6 +375,10 @@ frontend/src/features/startup/
 - 为 `message_snoozes` 新增可空列 `notified_at TEXT`，用于记录到期系统提醒已投递的时刻，避免离线/关机后重启漏提醒或重复弹窗；同时将升级前已到期唤醒的历史行一次性标为 `notified_at = awakened_at`，并建立部分索引 `message_snoozes_pending_reminder` 加速待处理提醒查询。
 - 新建 STRICT 表 `message_reply_watches(account_id, mailbox_source_id, archive_key, watched_at, due_at, overdue_at, notified_at, reminder_dismissed)` 及两个部分索引 `message_reply_watches_due`、`message_reply_watches_overdue`，按 `(account_id, mailbox_source_id, archive_key)` 跟踪发件的「关注回复」截止时间、超期状态、已通知时刻与确认状态；当收到对方回复、用户发送跟进回复、手动结束关注或归档/删除邮件时清理对应行。绑定键沿用 `message_archives` / `message_snoozes` 规则，`reconcile_sent_copies` 核对服务商重写 `Message-ID` 或将本机发件副本合并为服务器已发送副本时自动迁移关联键。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 邮件暂放（仅本机）
+
+`0089_message_set_aside.sql` 做纯 $O(1)$ DDL 结构变更（不扫描或改动 `messages` 等大表），新建 STRICT 表 `message_set_aside(account_id, mailbox_source_id, archive_key, set_aside_at)`（主键 `(account_id, mailbox_source_id, archive_key)`，外键 `account_id REFERENCES accounts(id) ON DELETE CASCADE`）与索引 `message_set_aside_ordered(account_id, mailbox_source_id, set_aside_at DESC)`。键与 `message_archives` / `message_snoozes` 对齐，跨 `UIDVALIDITY` 重置保留，与本机归档和活跃延后互斥（互相切换时自动清理旧状态并在撤销时对称恢复）；不修改服务器文件夹或 `\Seen` 状态。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

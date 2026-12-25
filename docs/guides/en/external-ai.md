@@ -9,7 +9,7 @@ This feature is **off by default**.
 
 :::caution[Read before turning this on]
 Once the master switch is on, connected local AI tools can:
-- read mail and conversations across all your accounts, mark read, star, archive locally, create folders in your mail accounts, or move messages between ordinary server folders;
+- read mail and conversations across all your accounts, mark read, star, archive or set aside locally, create folders in your mail accounts, or move messages between ordinary server folders;
 - create and edit drafts, attach local files and export received attachments to your computer;
 - **send mail directly, without asking you to confirm each message**.
 

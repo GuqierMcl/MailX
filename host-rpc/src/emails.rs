@@ -485,6 +485,52 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
             }
             .await,
         ),
+        "emails_set_aside" => Some(
+            async {
+                let args: ArchiveEmailsArgs = parse_args(payload)?;
+                let result = ctx
+                    .run_core(move |core| {
+                        core.change_email_set_aside_partial(
+                            &args.email_ids,
+                            true,
+                            args.partial,
+                            MailChangeSource::User,
+                        )
+                    })
+                    .await?;
+                ctx.on_badge_changed();
+                to_json(result)
+            }
+            .await,
+        ),
+        "emails_unset_aside" => Some(
+            async {
+                let args: ArchiveEmailsArgs = parse_args(payload)?;
+                let result = ctx
+                    .run_core(move |core| {
+                        core.change_email_set_aside_partial(
+                            &args.email_ids,
+                            false,
+                            args.partial,
+                            MailChangeSource::User,
+                        )
+                    })
+                    .await?;
+                ctx.on_badge_changed();
+                to_json(result)
+            }
+            .await,
+        ),
+        "emails_undo_set_aside" => Some(
+            async {
+                let args: UndoTokenArgs = parse_args(payload)?;
+                ctx.run_core(move |core| core.undo_email_set_aside(&args.undo_token))
+                    .await?;
+                ctx.on_badge_changed();
+                Ok(Value::Null)
+            }
+            .await,
+        ),
         "emails_snooze" => Some(
             async {
                 let args: SnoozeEmailsArgs = parse_args(payload)?;

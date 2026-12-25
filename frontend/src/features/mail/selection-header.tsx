@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
   Archive03Icon,
+  Bookmark02Icon,
   Calendar03Icon,
   Cancel01Icon,
   Clock01Icon,
@@ -59,6 +60,10 @@ export type SelectionActions = {
   canSnoozeItem?: (item: SelectedEmail) => boolean
   onSnooze?: (until: Date) => void
   onUnsnooze?: () => void
+  setAsideView?: boolean
+  canSetAsideItem?: (item: SelectedEmail) => boolean
+  onSetAside?: () => void
+  onUnsetAside?: () => void
   weekStartsOn?: WeekStartsOn
   onDelete: () => void
   /** Opens the folder picker for the picked messages; `undefined` where moving is not offered. */
@@ -132,6 +137,9 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
   const unsnoozing = actions.snoozeMode === 'unsnooze'
   const showArchive = !actions.blockedView
   const hasSnooze = !actions.blockedView && Boolean(unsnoozing ? actions.onUnsnooze : actions.onSnooze)
+  const canSetAsideCount = actions.canSetAsideItem ? selection.items.filter(actions.canSetAsideItem).length : 0
+  const setAsideBlocked = count > 0 && canSetAsideCount === 0
+  const showBatchUnsetAside = Boolean(actions.setAsideView && actions.onUnsetAside)
   const showRestore = Boolean(actions.onRestoreToInbox && (actions.showRestoreToInbox || actions.canRestorePicked))
   const showUnblock = Boolean(actions.blockedView && actions.onUnblockSenders)
   const showRemoveActiveTag = Boolean(actions.activeTag && actions.onRemoveActiveTag)
@@ -191,6 +199,15 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
             <HugeiconsIcon icon={archiving ? Archive03Icon : Unarchive03Icon} />
           </IconButton>
         )}
+        {showBatchUnsetAside && actions.onUnsetAside && !foldTight && (
+          <IconButton
+            label={t('mail:unsetAside')}
+            disabled={none || setAsideBlocked}
+            onClick={actions.onUnsetAside}
+          >
+            <HugeiconsIcon icon={InboxIcon} />
+          </IconButton>
+        )}
         {!foldSecondary && hasSnooze && (unsnoozing ? (
           <IconButton
             label={t('mail:unsnooze')}
@@ -203,8 +220,11 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
           <SnoozePopover
             disabled={none || snoozeBlocked}
             tip={snoozeBlocked ? t('mail:snoozeInboxOnly') : undefined}
+            isSetAside={actions.setAsideView}
             weekStartsOn={actions.weekStartsOn}
             onPick={(date) => actions.onSnooze?.(date)}
+            onSetAside={!actions.setAsideView && actions.onSetAside && !setAsideBlocked ? actions.onSetAside : undefined}
+            onUnsetAside={actions.setAsideView && actions.onUnsetAside && !setAsideBlocked ? actions.onUnsetAside : undefined}
           />
         ))}
         {showRestore && actions.onRestoreToInbox && (
@@ -317,6 +337,12 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
                       <span>{archiveLabel}</span>
                     </DropdownMenuItem>
                   )}
+                  {showBatchUnsetAside && foldTight && actions.onUnsetAside && (
+                    <DropdownMenuItem disabled={none || setAsideBlocked} onClick={actions.onUnsetAside}>
+                      <HugeiconsIcon icon={InboxIcon} />
+                      <span>{t('mail:unsetAside')}</span>
+                    </DropdownMenuItem>
+                  )}
                   {foldSecondary && showRemoveActiveTag && actions.activeTag && actions.onRemoveActiveTag && (
                     <DropdownMenuItem disabled={none || actions.tagBusy} onClick={actions.onRemoveActiveTag}>
                       <HugeiconsIcon icon={Tag02Icon} />
@@ -369,6 +395,18 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
                           <HugeiconsIcon icon={Calendar03Icon} />
                           <span>{t('mail:snoozeCustom')}</span>
                         </DropdownMenuItem>
+                        {!actions.setAsideView && actions.onSetAside && !setAsideBlocked && (
+                          <>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem onClick={actions.onSetAside} className="justify-between">
+                              <span className="flex items-center gap-2">
+                                <HugeiconsIcon icon={Bookmark02Icon} />
+                                <span>{t('mail:setAside')}</span>
+                              </span>
+                              <span className="text-xs text-muted-foreground">{t('mail:setAsideNoReminder')}</span>
+                            </DropdownMenuItem>
+                          </>
+                        )}
                       </DropdownMenuSubContent>
                     </DropdownMenuSub>
                   ))}

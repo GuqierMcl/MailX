@@ -43,6 +43,7 @@ import { TagPickerDialog } from './tag-picker'
 import type { MoveMenu, RespondKind } from './email-menu-actions'
 import { isSentLikeEmail } from './edit-as-new'
 import { canArchive } from './use-archive-email'
+import { canSetAsideEmail } from './use-set-aside-email'
 import { canSnoozeEmail } from './use-snooze-email'
 import { useCloseOnEscape } from './use-close-on-escape'
 import { bodyFailureMessage, canRefetchEmailBody } from './use-email-body'
@@ -132,6 +133,10 @@ export type EmailViewProps = {
   onSnooze?: (email: EmailSummary, until: Date) => void
   /** Cancels an active snooze and returns the email to the inbox. */
   onUnsnooze?: (email: EmailSummary) => void
+  /** Parks the email locally outside the inbox without a reminder. */
+  onSetAside?: (email: EmailSummary) => void
+  /** Returns a set-aside email back to the inbox. */
+  onUnsetAside?: (email: EmailSummary) => void
   /** Explicitly acknowledges an awakened snooze reminder from the reader banner. */
   onAcknowledgeSnooze?: (email: EmailSummary) => void
   /** Sets or updates Watch-for-Reply on a sent / own-sent message. */
@@ -206,6 +211,8 @@ export function EmailView({
   onArchive,
   onSnooze,
   onUnsnooze,
+  onSetAside,
+  onUnsetAside,
   onAcknowledgeSnooze,
   onWatchReply,
   onUnwatchReply,
@@ -286,6 +293,9 @@ export function EmailView({
       onUnsnooze,
       onOpenCustomSnooze: onSnooze ? () => setCustomSnoozeTarget(displaySummary) : undefined,
       canSnooze: Boolean(onSnooze && !localOnly && (!folders || canSnoozeEmail(displaySummary, folders))),
+      onSetAside,
+      onUnsetAside,
+      canSetAside: Boolean(onSetAside && !localOnly && (!folders || canSetAsideEmail(displaySummary, folders))),
       moving,
       tags,
       onToggleTag: onToggleTag ? (target, tagId, attach) => { void onToggleTag(target, tagId, attach) } : undefined,
@@ -312,6 +322,8 @@ export function EmailView({
     folders,
     onSnooze,
     onUnsnooze,
+    onSetAside,
+    onUnsetAside,
     moving,
     tags,
     onToggleTag,
@@ -433,6 +445,8 @@ export function EmailView({
             onArchive={onArchive}
             onSnooze={onSnooze}
             onUnsnooze={onUnsnooze}
+            onSetAside={onSetAside}
+            onUnsetAside={onUnsetAside}
             onWatchReply={onWatchReply}
             onUnwatchReply={onUnwatchReply}
             weekStartsOn={weekStartsOn}
@@ -473,6 +487,7 @@ export function EmailView({
           open
           initialMode="custom"
           currentUntil={customSnoozeTarget.snoozedUntil ?? null}
+          isSetAside={Boolean(customSnoozeTarget.setAside)}
           weekStartsOn={weekStartsOn}
           onOpenChange={(next) => { if (!next) setCustomSnoozeTarget(null) }}
           onPick={(date) => {
@@ -484,6 +499,16 @@ export function EmailView({
             const target = customSnoozeTarget
             setCustomSnoozeTarget(null)
             onUnsnooze(target)
+          } : undefined}
+          onSetAside={!customSnoozeTarget.setAside && onSetAside ? () => {
+            const target = customSnoozeTarget
+            setCustomSnoozeTarget(null)
+            onSetAside(target)
+          } : undefined}
+          onUnsetAside={customSnoozeTarget.setAside && onUnsetAside ? () => {
+            const target = customSnoozeTarget
+            setCustomSnoozeTarget(null)
+            onUnsetAside(target)
           } : undefined}
         />
       )}

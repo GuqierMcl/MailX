@@ -1161,6 +1161,7 @@
     "read": "Toggle read / unread",
     "archive": "Archive",
     "snooze": "Snooze",
+    "setAside": "Set aside",
     "delete": "Delete",
     "star": "Toggle star",
     "summary": "AI summary",

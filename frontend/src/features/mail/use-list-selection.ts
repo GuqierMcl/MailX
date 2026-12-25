@@ -6,7 +6,7 @@ export const SELECTION_LIMIT = 500
 
 /** The fields a batch action needs, from a listed row or from "select all". */
 export function toSelected(row: SelectedEmail | EmailSummary): SelectedEmail {
-  const { id, accountId, folderId, isRead, isStarred, archived, localOnly, tagIds } = row
+  const { id, accountId, folderId, isRead, isStarred, archived, setAside, localOnly, tagIds } = row
   const rawSender = 'from' in row ? (localOnly ? '' : row.from.address) : (row.senderAddress ?? '')
   const senderAddress = rawSender.trim()
   const snoozed = 'snoozedUntil' in row ? Boolean(row.snoozedUntil) : ('snoozed' in row && Boolean(row.snoozed))
@@ -19,6 +19,7 @@ export function toSelected(row: SelectedEmail | EmailSummary): SelectedEmail {
     archived,
     localOnly,
     ...(snoozed ? { snoozed: true } : {}),
+    ...(setAside ? { setAside: true } : {}),
     ...(tagIds ? { tagIds } : {}),
     ...(senderAddress ? { senderAddress } : {}),
   }

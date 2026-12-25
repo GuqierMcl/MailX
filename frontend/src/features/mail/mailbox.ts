@@ -16,6 +16,7 @@ export type Mailbox =
   | { kind: 'unread'; accountId?: string | null }
   | { kind: 'starred'; accountId?: string | null }
   | { kind: 'snoozed'; accountId: string | null }
+  | { kind: 'setAside'; accountId: string | null }
   | { kind: 'archived'; accountId: string | null; source?: 'server' }
   | { kind: 'blocked'; accountId?: string | null }
   | { kind: 'tag'; tagId: string }
@@ -30,6 +31,7 @@ export function mailboxAccountId(mailbox: Mailbox): string | null {
     case 'unread':
     case 'starred':
     case 'snoozed':
+    case 'setAside':
     case 'archived':
     case 'blocked':
     case 'drafts':
@@ -78,6 +80,7 @@ export function mailboxTitle(mailbox: Mailbox, tags?: readonly MailTag[]) {
     case 'unread': return t('mail:allUnread')
     case 'starred': return t('mail:starredView')
     case 'snoozed': return t('mail:snoozedFolder')
+    case 'setAside': return t('mail:setAsideFolder')
     case 'archived': return t('mail:archivedFolder')
     case 'blocked': return t('mail:blockedView')
     case 'tag': return tags?.find((tag) => tag.id === mailbox.tagId)?.name ?? t('mail:tagsGroup')
@@ -88,7 +91,7 @@ export function mailboxTitle(mailbox: Mailbox, tags?: readonly MailTag[]) {
 
 /** Whether the island shows mail (list and reader) rather than a local view or the Now page. */
 export const isMailView = (mailbox: Mailbox) =>
-  mailbox.kind === 'unified' || mailbox.kind === 'folder' || mailbox.kind === 'unread' || mailbox.kind === 'starred' || mailbox.kind === 'snoozed' || mailbox.kind === 'archived' || mailbox.kind === 'blocked' || mailbox.kind === 'tag'
+  mailbox.kind === 'unified' || mailbox.kind === 'folder' || mailbox.kind === 'unread' || mailbox.kind === 'starred' || mailbox.kind === 'snoozed' || mailbox.kind === 'setAside' || mailbox.kind === 'archived' || mailbox.kind === 'blocked' || mailbox.kind === 'tag'
 
 /** Total actively snoozed inbox messages across all selectable inboxes (or one account). */
 export function totalSnoozedCount(folders: Folder[], accountId: string | null = null): number {
@@ -96,6 +99,24 @@ export function totalSnoozedCount(folders: Folder[], accountId: string | null = 
     if (!folder.selectable || folder.role !== 'inbox') return total
     if (accountId && folder.accountId !== accountId) return total
     return total + (folder.snoozedCount ?? 0)
+  }, 0)
+}
+
+/** Total locally set-aside inbox messages across all selectable inboxes (or one account). */
+export function totalSetAsideCount(folders: Folder[], accountId: string | null = null): number {
+  return folders.reduce((total, folder) => {
+    if (!folder.selectable || folder.role !== 'inbox') return total
+    if (accountId && folder.accountId !== accountId) return total
+    return total + (folder.setAsideCount ?? 0)
+  }, 0)
+}
+
+/** Total unread locally set-aside inbox messages across all selectable inboxes (or one account). */
+export function totalSetAsideUnreadCount(folders: Folder[], accountId: string | null = null): number {
+  return folders.reduce((total, folder) => {
+    if (!folder.selectable || folder.role !== 'inbox') return total
+    if (accountId && folder.accountId !== accountId) return total
+    return total + (folder.setAsideUnreadCount ?? 0)
   }, 0)
 }
 

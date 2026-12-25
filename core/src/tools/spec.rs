@@ -335,6 +335,12 @@ impl ToolCall<'_> {
         self.trusted.borrow_mut().archive_undo_token = token;
     }
 
+    /// Keeps the set-aside undo token for the host UI. It never enters the
+    /// tool's output.
+    pub(super) fn keep_set_aside_undo(&self, token: Option<String>) {
+        self.trusted.borrow_mut().set_aside_undo_token = token;
+    }
+
     /// Keeps a message's flags from before the call, for the host UI's undo.
     pub(super) fn keep_previous_flags(&self, flags: PreviousFlags) {
         self.trusted.borrow_mut().previous_flags.push(flags);

@@ -63,7 +63,7 @@ import { E2eeSyncTitleIcon } from '@/features/settings/e2ee-sync-title-icon'
 import { useBackfillTasks } from './use-backfill-tasks'
 import { useOfflineDownload } from './use-offline-download'
 import { UNCOUNTED_ROLES } from './folder-tree'
-import { folderLabel, mailboxAccountId, mailboxTitle, STARRED_EXCLUDED_ROLES, totalSnoozedCount, type Mailbox } from './mailbox'
+import { folderLabel, mailboxAccountId, mailboxTitle, STARRED_EXCLUDED_ROLES, totalSetAsideCount, totalSnoozedCount, type Mailbox } from './mailbox'
 import { acceptsSyncState, folderSyncStatus } from './folder-sync-state'
 import { useEmailBody, usePrefetchEmail, type OpenedEmail } from './use-email-body'
 import { useMarkOpenedAsRead, useMessageFlags } from './use-message-flags'
@@ -73,6 +73,7 @@ import { useEmailPreviews } from './use-email-previews'
 import { loadMailTree } from './mail-tree'
 import { DeleteForGoodDialog } from './delete-for-good-dialog'
 import { canArchive, useArchiveEmail, useArchiveEmails, useArchiveInboxCategory } from './use-archive-email'
+import { canSetAsideEmail, useSetAsideEmail } from './use-set-aside-email'
 import { canSnoozeEmail, useSnoozeEmail } from './use-snooze-email'
 import { canWatchReplyEmail, useWatchReplyEmail } from './use-watch-reply-email'
 import { SnoozePickerDialog } from './snooze-picker'
@@ -852,14 +853,18 @@ export function Workbench({ client }: { client: MailxClient }) {
     (mailbox.accountId !== null && !accounts.some((account) => account.id === mailbox.accountId))
     || scopedReminderTotal(mailbox.accountId) === 0
   )
+  const setAsideGone = mailbox.kind === 'setAside' && !treeLoading && (
+    (mailbox.accountId !== null && !accounts.some((account) => account.id === mailbox.accountId))
+    || totalSetAsideCount(profileFolders, mailbox.accountId) === 0
+  )
   const blockedGone = mailbox.kind === 'blocked' && !senderRules.isLoading && !senderRules.isError && senderRules.blockedCount === 0
   const tagGone = mailbox.kind === 'tag' && !mailTags.isPending && !mailTags.isError && !mailTags.tagsById.has(mailbox.tagId)
   // Persist the fallback during render so React re-renders before painting and
-  // a vanished Folder/Snoozed/Outbox/Blocked/Tag view cannot stay latent in `mailbox` state.
-  if (excludedMailbox || accountMissing || folderGone || outboxGone || snoozedGone || blockedGone || tagGone) {
+  // a vanished Folder/Snoozed/SetAside/Outbox/Blocked/Tag view cannot stay latent in `mailbox` state.
+  if (excludedMailbox || accountMissing || folderGone || outboxGone || snoozedGone || setAsideGone || blockedGone || tagGone) {
     setMailbox({ kind: 'unified', role: 'inbox' })
   }
-  const activeMailbox: Mailbox = excludedMailbox || accountMissing || folderGone || outboxGone || snoozedGone || blockedGone || tagGone
+  const activeMailbox: Mailbox = excludedMailbox || accountMissing || folderGone || outboxGone || snoozedGone || setAsideGone || blockedGone || tagGone
     ? { kind: 'unified', role: 'inbox' }
     : mailbox.kind === 'folder' && !treeLoading && currentFolder
       ? { kind: 'folder', folder: currentFolder }
@@ -869,6 +874,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const folderId = activeMailbox.kind === 'folder' ? activeMailbox.folder.id : null
   const archivedView = activeMailbox.kind === 'archived'
   const snoozedView = activeMailbox.kind === 'snoozed'
+  const setAsideView = activeMailbox.kind === 'setAside'
   const unreadView = activeMailbox.kind === 'unread'
   const starredView = activeMailbox.kind === 'starred'
   const blockedView = activeMailbox.kind === 'blocked'
@@ -895,7 +901,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     setThreadSession(null)
     setRestoreScroll(0)
   }
-  const folderRole = activeMailbox.kind === 'unified' ? activeMailbox.role : serverArchive ? 'archive' : archivedView ? 'inbox' : null
+  const folderRole = activeMailbox.kind === 'unified' ? activeMailbox.role : serverArchive ? 'archive' : (archivedView || setAsideView) ? 'inbox' : null
   const explicitLocalFolder = activeMailbox.kind === 'folder' && activeMailbox.folder.origin === 'local'
   const focusedRemoteFolderId = activeMailbox.kind === 'folder'
     && activeMailbox.folder.origin === 'remote'
@@ -980,7 +986,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     || (activeMailbox.kind === 'folder' && (activeMailbox.folder.role === 'junk' || activeMailbox.folder.role === 'trash')),
   )
   const preferCurrentSearchScope = Boolean(contactView || isolatedMailbox)
-  const baseInboxView = mailView && !archivedView && !snoozedView && !starredView && !blockedView && !tagView
+  const baseInboxView = mailView && !archivedView && !snoozedView && !setAsideView && !starredView && !blockedView && !tagView
     && (activeMailbox.kind === 'unified' ? activeMailbox.role === 'inbox' : activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'inbox')
   const inboxView = baseInboxView && !contactView
   const subjectView = Boolean(contactView?.subject)
@@ -1002,7 +1008,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       : unreadView ? !UNCOUNTED_ROLES.has(folder.role) && (!selectedAccountId || folder.accountId === selectedAccountId)
         : (starredView || blockedView) ? !STARRED_EXCLUDED_ROLES.includes(folder.role) && (!selectedAccountId || folder.accountId === selectedAccountId)
           : tagView ? !STARRED_EXCLUDED_ROLES.includes(folder.role)
-            : folder.role === folderRole && (!(archivedView || snoozedView) || !selectedAccountId || folder.accountId === selectedAccountId))))
+            : folder.role === folderRole && (!(archivedView || snoozedView || setAsideView) || !selectedAccountId || folder.accountId === selectedAccountId))))
   const scopeRevision = JSON.stringify(scopedFolders.map((folder) => [
     folder.id,
     accounts.find((account) => account.id === folder.accountId)?.mailboxSourceId,
@@ -1037,6 +1043,7 @@ export function Workbench({ client }: { client: MailxClient }) {
           accountIds: narrowAccountIds(workspaceAccountIds, contactView.accountId),
           archive: 'include',
           snooze: 'include',
+          setAside: 'include',
           blocked: 'include',
           excludeFolderRoles: CONTACT_EXCLUDED_ROLES,
           unread: effectiveFilter === 'unread' ? true : null,
@@ -1051,6 +1058,7 @@ export function Workbench({ client }: { client: MailxClient }) {
           accountIds: narrowAccountIds(workspaceAccountIds, contactView.accountId),
           archive: 'include',
           snooze: 'include',
+          setAside: 'include',
           blocked: 'include',
           excludeFolderRoles: CONTACT_EXCLUDED_ROLES,
           unread: effectiveFilter === 'unread' ? true : null,
@@ -1064,6 +1072,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     accountIds: narrowAccountIds(workspaceAccountIds, selectedAccountId),
     archive: 'include',
     snooze: 'include',
+    setAside: 'include',
     blocked: 'only',
     excludeFolderRoles: STARRED_EXCLUDED_ROLES,
     unread: effectiveFilter === 'unread' ? true : null,
@@ -1077,6 +1086,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     tagId: activeTagId,
     archive: 'include',
     snooze: 'include',
+    setAside: 'include',
     excludeFolderRoles: STARRED_EXCLUDED_ROLES,
     unread: effectiveFilter === 'unread' ? true : null,
     text: queryText || null,
@@ -1091,10 +1101,11 @@ export function Workbench({ client }: { client: MailxClient }) {
     accountIds: serverArchive ? serverAccountIds : narrowAccountIds(workspaceAccountIds, folderId ? null : selectedAccountId),
     // All Unread keeps the same folder and visibility rules even during search.
     ...(unreadView ? {
-      excludeFolderRoles: [...UNCOUNTED_ROLES], archive: 'exclude', snooze: 'exclude', blocked: 'exclude',
+      excludeFolderRoles: [...UNCOUNTED_ROLES], archive: 'exclude', snooze: 'exclude', setAside: 'exclude', blocked: 'exclude',
     } : {
       archive: archivedView && !serverArchive ? 'only' : (starredView || hasActiveSearch) ? 'include' : null,
       ...(snoozedView ? { reminderFilter } : (starredView || hasActiveSearch) ? { snooze: 'include' as const } : {}),
+      ...(setAsideView ? { setAside: 'only' as const } : (starredView || hasActiveSearch) ? { setAside: 'include' as const } : {}),
       ...(inboxView && !showingCategoryList && !hasActiveSearch && effectiveFilter === 'all' && resurfaceOverdueWatchInInbox ? { includeOverdueWatches: true } : {}),
       excludeFolderRoles: starredView ? STARRED_EXCLUDED_ROLES : [],
     }),
@@ -1115,11 +1126,12 @@ export function Workbench({ client }: { client: MailxClient }) {
       exactSubject: contactView.subject,
     } : {}),
     limit: PAGE_SIZE,
-  }), [contactView, contactViewAddresses, blockedView, tagView, activeTagId, folderId, folderRole, archivedView, serverArchive, serverAccountIds, snoozedView, reminderFilter, unreadView, starredView, inboxView, showingCategoryList, focusedInboxActive, resurfaceOverdueWatchInInbox, selectedAccountId, effectiveFilter, underlyingPriorityFilter, queryText, hasActiveSearch, receivedAfter, receivedBefore, workspaceAccountIds, groupConversations])
+  }), [contactView, contactViewAddresses, blockedView, tagView, activeTagId, folderId, folderRole, archivedView, serverArchive, serverAccountIds, snoozedView, setAsideView, reminderFilter, unreadView, starredView, inboxView, showingCategoryList, focusedInboxActive, resurfaceOverdueWatchInInbox, selectedAccountId, effectiveFilter, underlyingPriorityFilter, queryText, hasActiveSearch, receivedAfter, receivedBefore, workspaceAccountIds, groupConversations])
   const globalListQuery = useMemo(() => emailQuery({
     accountIds: profileAccountIds,
     archive: 'include',
     snooze: 'include',
+    setAside: 'include',
     blocked: 'exclude',
     excludeFolderRoles: STARRED_EXCLUDED_ROLES,
     unread: effectiveFilter === 'unread' ? true : null,
@@ -1671,6 +1683,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   // actions out of the entire reader, including shortcuts for the active card.
   const archiveEmail = serverArchive && !contactView && !globalSearchActive ? undefined : changeArchive
   const archiveInboxCategory = useArchiveInboxCategory(client)
+  const setAsideAction = useSetAsideEmail(client)
   const snoozeAction = useSnoozeEmail(client)
   const watchReplyAction = useWatchReplyEmail(client)
   const markScopeRead = useMarkScopeRead(client)
@@ -1687,6 +1700,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const [snoozeDialog, setSnoozeDialog] = useState<{
     emailIds: string[]
     currentUntil: string | null
+    isSetAside?: boolean
     initialMode: 'presets' | 'custom'
     onDone?: () => void
   } | null>(null)
@@ -1710,6 +1724,20 @@ export function Workbench({ client }: { client: MailxClient }) {
       },
     })
   }, [globalSearchActive, letGo, snoozeAction, snoozedView])
+  const handleSetAsideOne = useCallback((email: EmailSummary) => {
+    void setAsideAction.setAside([email.id], {
+      onSuccess: () => {
+        if (!setAsideView && !globalSearchActive) letGo(email)
+      },
+    })
+  }, [globalSearchActive, letGo, setAsideAction, setAsideView])
+  const handleUnsetAsideOne = useCallback((email: EmailSummary) => {
+    void setAsideAction.unsetAside([email.id], {
+      onSuccess: () => {
+        if (setAsideView && !globalSearchActive) letGo(email)
+      },
+    })
+  }, [globalSearchActive, letGo, setAsideAction, setAsideView])
   const handleWatchReplyOne = useCallback((email: EmailSummary, until: Date) => {
     void watchReplyAction.watch([email.id], until)
   }, [watchReplyAction])
@@ -1917,6 +1945,44 @@ export function Workbench({ client }: { client: MailxClient }) {
     })
     settle(ok ? { done: ids, failed: [] } : { done: [], failed: ids })
   }, [globalSearchActive, hideOpened, snoozeAction, snoozedView])
+  const setAsideMany = useCallback(async (
+    items: import('@/generated/accounts').SelectedEmail[],
+    applicable: (item: import('@/generated/accounts').SelectedEmail) => boolean,
+    settle: import('./use-delete-email').BatchSettle,
+  ) => {
+    const eligible = items.filter(applicable)
+    if (eligible.length === 0) {
+      settle({ done: [], failed: [] })
+      return
+    }
+    const ids = eligible.map((item) => item.id)
+    const ok = await setAsideAction.setAside(ids, {
+      partial: true,
+      onSuccess: () => {
+        if (!setAsideView && !globalSearchActive) for (const item of eligible) hideOpened(item)
+      },
+    })
+    settle(ok ? { done: ids, failed: [] } : { done: [], failed: ids })
+  }, [globalSearchActive, hideOpened, setAsideAction, setAsideView])
+  const unsetAsideMany = useCallback(async (
+    items: import('@/generated/accounts').SelectedEmail[],
+    applicable: (item: import('@/generated/accounts').SelectedEmail) => boolean,
+    settle: import('./use-delete-email').BatchSettle,
+  ) => {
+    const eligible = items.filter(applicable)
+    if (eligible.length === 0) {
+      settle({ done: [], failed: [] })
+      return
+    }
+    const ids = eligible.map((item) => item.id)
+    const ok = await setAsideAction.unsetAside(ids, {
+      partial: true,
+      onSuccess: () => {
+        if (setAsideView && !globalSearchActive) for (const item of eligible) hideOpened(item)
+      },
+    })
+    settle(ok ? { done: ids, failed: [] } : { done: [], failed: ids })
+  }, [globalSearchActive, hideOpened, setAsideAction, setAsideView])
   const [tagPickerIds, setTagPickerIds] = useState<string[] | null>(null)
   const toggleTagForIds = useCallback(async (emailIds: string[], tagId: string, attach: boolean, partial = false) => {
     if (emailIds.length === 0) return
@@ -1989,6 +2055,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const selectionActions = useSelectionActions({
     client, selection, listQuery: selectQuery, folders, archivedView: archivedView && !serverArchive && !contactView && !globalSearchActive,
     snoozedView: snoozedView && !contactView && !globalSearchActive,
+    setAsideView: setAsideView && !contactView && !globalSearchActive,
     blockedView: pureBlockedView,
     showRestoreToInbox: inJunkOrTrash && !contactView && !globalSearchActive,
     activeTag: activeTagForSelection,
@@ -2009,6 +2076,8 @@ export function Workbench({ client }: { client: MailxClient }) {
     archiveMany: archiveEmails,
     snoozeMany,
     unsnoozeMany,
+    setAsideMany,
+    unsetAsideMany,
     weekStartsOn,
     flagMany: setFlags,
     tags: mailTags.tags,
@@ -2607,6 +2676,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             setSnoozeDialog({
               emailIds: eligible.map((item) => item.id),
               currentUntil: null,
+              isSetAside: eligible.every((item) => Boolean(item.setAside)),
               initialMode: 'presets',
               onDone: () => {
                 if (!snoozedView) {
@@ -2616,6 +2686,15 @@ export function Workbench({ client }: { client: MailxClient }) {
               },
             })
           }
+        }
+      }
+      else if (id === 'setAside') {
+        if (selectionActions.setAsideView && selectionActions.onUnsetAside) {
+          selectionActions.onUnsetAside()
+        } else if (selectionActions.onSetAside && selection.items.some((item) => selectionActions.canSetAsideItem?.(item) ?? false)) {
+          selectionActions.onSetAside()
+        } else {
+          return false
         }
       }
       else if (id === 'delete' && state.deletable > 0) selectionActions.onDelete()
@@ -2702,6 +2781,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         setSnoozeDialog({
           emailIds: [summary.id],
           currentUntil: summary.snoozedUntil ?? null,
+          isSetAside: Boolean(summary.setAside),
           initialMode: 'presets',
           onDone: () => {
             if (!snoozedView) {
@@ -2710,6 +2790,36 @@ export function Workbench({ client }: { client: MailxClient }) {
             }
           },
         })
+        return true
+      case 'setAside':
+        if (threadShortcutActive) {
+          const source = rowMembers ?? resolveConversationTargets(threadPage!.messages, threadSession?.entryId).targets
+          const serverMembers = source.filter((member) => !member.localOnly)
+          const setAsideMembers = serverMembers.filter((member) => Boolean(member.setAside))
+          if (setAsideView || (setAsideMembers.length > 0 && setAsideMembers.length === serverMembers.length)) {
+            if (setAsideMembers.length === 0) return false
+            const next = nextRowAfterTargets(at, new Set(setAsideMembers.map((item) => item.id)))
+            runConversationExitAction(setAsideMembers, next, (settle) => {
+              void unsetAsideMany(setAsideMembers, (item) => Boolean(item.setAside), settle)
+            })
+            return true
+          }
+          const eligible = serverMembers.filter((member) => !member.setAside && canSetAsideEmail(member, folders))
+          if (eligible.length === 0) return false
+          const next = nextRowAfterTargets(at, new Set(eligible.map((item) => item.id)))
+          runConversationExitAction(eligible, next, (settle) => {
+            void setAsideMany(eligible, (item) => !item.setAside && canSetAsideEmail(item, folders), settle)
+          })
+          return true
+        }
+        if (summary.setAside) {
+          advance()
+          handleUnsetAsideOne(summary)
+          return true
+        }
+        if (!canSetAsideEmail(summary, folders)) return false
+        advance()
+        handleSetAsideOne(summary)
         return true
       case 'delete':
         if (threadShortcutActive) {
@@ -3282,6 +3392,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         open={snoozeDialog !== null}
         initialMode={snoozeDialog?.initialMode ?? 'presets'}
         currentUntil={snoozeDialog?.currentUntil ?? null}
+        isSetAside={Boolean(snoozeDialog?.isSetAside)}
         weekStartsOn={weekStartsOn}
         count={snoozeDialog?.emailIds.length ?? 1}
         onOpenChange={(open) => { if (!open) setSnoozeDialog(null) }}
@@ -3293,6 +3404,40 @@ export function Workbench({ client }: { client: MailxClient }) {
             onSuccess: target.onDone,
           })
         }}
+        onSetAside={snoozeDialog && !snoozeDialog.isSetAside ? () => {
+          const target = snoozeDialog
+          if (!target) return
+          void setAsideAction.setAside(target.emailIds, {
+            partial: target.emailIds.length > 1,
+            onSuccess: () => {
+              if (!setAsideView && !globalSearchActive) {
+                if (target.emailIds.length === 1 && actionSummary?.id === target.emailIds[0]) {
+                  letGo(actionSummary)
+                } else {
+                  for (const id of target.emailIds) hideOpened({ id })
+                }
+              }
+              if (selecting) selection.drop(target.emailIds)
+            },
+          })
+        } : undefined}
+        onUnsetAside={snoozeDialog?.isSetAside ? () => {
+          const target = snoozeDialog
+          if (!target) return
+          void setAsideAction.unsetAside(target.emailIds, {
+            partial: target.emailIds.length > 1,
+            onSuccess: () => {
+              if (setAsideView && !globalSearchActive) {
+                if (target.emailIds.length === 1 && actionSummary?.id === target.emailIds[0]) {
+                  letGo(actionSummary)
+                } else {
+                  for (const id of target.emailIds) hideOpened({ id })
+                }
+              }
+              if (selecting) selection.drop(target.emailIds)
+            },
+          })
+        } : undefined}
         onUnsnooze={snoozeDialog?.currentUntil ? () => {
           const target = snoozeDialog
           if (!target) return
@@ -3572,6 +3717,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             isRead: item.isRead ?? false,
             isStarred: item.isStarred ?? false,
             archived: item.archived ?? false,
+            ...(item.setAside ? { setAside: true } : {}),
             localOnly: item.localOnly ?? false,
             ...(item.tagIds ? { tagIds: [...item.tagIds] } : {}),
           }))
@@ -3590,6 +3736,14 @@ export function Workbench({ client }: { client: MailxClient }) {
               tasks.push(
                 new Promise<BatchResult>((resolve) => {
                   void archiveEmails(unarchiveSelected, false, () => true, resolve)
+                }),
+              )
+            }
+            if (outcome.unsetAsideItems && outcome.unsetAsideItems.length > 0) {
+              const unsetAsideSelected = toSelectedItems(outcome.unsetAsideItems)
+              tasks.push(
+                new Promise<BatchResult>((resolve) => {
+                  void unsetAsideMany(unsetAsideSelected, () => true, resolve)
                 }),
               )
             }
@@ -3618,6 +3772,18 @@ export function Workbench({ client }: { client: MailxClient }) {
               return
             }
             void archiveEmails(toSelectedItems(outcome.items), archiving, () => true, settleSelection ?? (() => {}))
+            return
+          }
+          if (outcome.kind === 'setAside' || outcome.kind === 'unsetAside') {
+            const parking = outcome.kind === 'setAside'
+            if (!sourceData.fromSelection && outcome.items.length === 1 && outcome.items[0].id === sourceData.email.id) {
+              if (parking) handleSetAsideOne(sourceData.email)
+              else handleUnsetAsideOne(sourceData.email)
+              return
+            }
+            const selected = toSelectedItems(outcome.items)
+            if (parking) void setAsideMany(selected, () => true, settleSelection ?? (() => {}))
+            else void unsetAsideMany(selected, () => true, settleSelection ?? (() => {}))
             return
           }
           if (outcome.kind === 'star') {
@@ -3760,6 +3926,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             folderRole: underlyingListQuery.folderRole,
             archive: underlyingListQuery.archive,
             ...(underlyingListQuery.snooze ? { snooze: underlyingListQuery.snooze } : {}),
+            ...(underlyingListQuery.setAside ? { setAside: underlyingListQuery.setAside } : {}),
             ...(underlyingListQuery.reminderFilter ? { reminderFilter: underlyingListQuery.reminderFilter } : {}),
             ...(underlyingListQuery.blocked ? { blocked: underlyingListQuery.blocked } : {}),
             ...(underlyingListQuery.priority !== undefined ? { priority: underlyingListQuery.priority } : {}),
@@ -3774,6 +3941,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             accountIds: profileAccountIds,
             archive: 'include',
             snooze: 'include',
+            setAside: 'include',
             blocked: 'exclude',
             excludeFolderRoles: STARRED_EXCLUDED_ROLES,
             unread: filter === 'unread' ? true : null,
@@ -3834,10 +4002,13 @@ export function Workbench({ client }: { client: MailxClient }) {
           onSnoozeCurrent={actionSummary && canSnoozeEmail(actionSummary, folders) ? () => setSnoozeDialog({
             emailIds: [actionSummary.id],
             currentUntil: actionSummary.snoozedUntil ?? null,
+            isSetAside: Boolean(actionSummary.setAside),
             initialMode: 'presets',
             onDone: () => { if (!snoozedView) letGo(actionSummary) },
           }) : undefined}
           onUnsnoozeCurrent={actionSummary?.snoozedUntil ? () => handleUnsnoozeOne(actionSummary) : undefined}
+          onSetAsideCurrent={actionSummary && !actionSummary.setAside && canSetAsideEmail(actionSummary, folders) ? () => handleSetAsideOne(actionSummary) : undefined}
+          onUnsetAsideCurrent={actionSummary?.setAside ? () => handleUnsetAsideOne(actionSummary) : undefined}
           onWatchReplyCurrent={actionSummary && canWatchReplyEmail(actionSummary, folders, (item) => senderRules.isOwnAddress(item.from.address)) ? () => setWatchReplyDialog({
             emailIds: [actionSummary.id],
             currentUntil: actionSummary.watchReplyUntil ?? null,
@@ -4288,9 +4459,13 @@ export function Workbench({ client }: { client: MailxClient }) {
                   ? email.threadGroup.members.filter((member) => !member.localOnly && canSnoozeEmail(member, folders)).map((member) => member.id)
                   : [email.id]
                 const ids = targetIds.length > 0 ? targetIds : [email.id]
+                const rowSetAside = email.threadGroup && email.threadGroup.members.length > 0
+                  ? email.threadGroup.members.some((member) => Boolean(member.setAside))
+                  : Boolean(email.setAside)
                 setSnoozeDialog({
                   emailIds: ids,
                   currentUntil: email.snoozedUntil ?? null,
+                  isSetAside: rowSetAside,
                   initialMode: mode ?? 'presets',
                   onDone: () => { if (!snoozedView) for (const id of ids) letGo({ id }) },
                 })
@@ -4298,6 +4473,33 @@ export function Workbench({ client }: { client: MailxClient }) {
               canSnooze={(email) => email.threadGroup && email.threadGroup.members.length > 0
                 ? email.threadGroup.members.some((member) => !member.localOnly && canSnoozeEmail(member, folders))
                 : canSnoozeEmail(email, folders)}
+              onSetAside={(email) => {
+                const serverMembers = email.threadGroup?.members.filter((member) => !member.localOnly)
+                if (serverMembers && serverMembers.length > 0) {
+                  if (serverMembers.length === 1 && serverMembers[0]!.id === email.id) {
+                    handleSetAsideOne(email)
+                  } else {
+                    void setAsideMany(serverMembers, (item) => !item.setAside && canSetAsideEmail(item, folders), () => undefined)
+                  }
+                } else if (!email.localOnly) {
+                  handleSetAsideOne(email)
+                }
+              }}
+              onUnsetAside={(email) => {
+                const serverMembers = email.threadGroup?.members.filter((member) => !member.localOnly)
+                if (serverMembers && serverMembers.length > 0) {
+                  if (serverMembers.length === 1 && serverMembers[0]!.id === email.id) {
+                    handleUnsetAsideOne(email)
+                  } else {
+                    void unsetAsideMany(serverMembers, (item) => Boolean(item.setAside), () => undefined)
+                  }
+                } else if (!email.localOnly) {
+                  handleUnsetAsideOne(email)
+                }
+              }}
+              canSetAside={(email) => email.threadGroup && email.threadGroup.members.length > 0
+                ? email.threadGroup.members.some((member) => !member.localOnly && canSetAsideEmail(member, folders))
+                : canSetAsideEmail(email, folders)}
               onWatchReply={handleWatchReplyOne}
               onUnwatchReply={handleUnwatchReplyOne}
               onOpenCustomWatchReply={(email, mode) => {
@@ -4504,6 +4706,8 @@ export function Workbench({ client }: { client: MailxClient }) {
               onArchive={archiveEmail}
               onSnooze={handleSnoozeOne}
               onUnsnooze={handleUnsnoozeOne}
+              onSetAside={handleSetAsideOne}
+              onUnsetAside={handleUnsetAsideOne}
               onAcknowledgeSnooze={handleAcknowledgeReminder}
               onWatchReply={handleWatchReplyOne}
               onUnwatchReply={handleUnwatchReplyOne}

@@ -409,6 +409,14 @@ snoozedCount?: number,
  */
 snoozedUnreadCount?: number,
 /**
+ * Locally set-aside messages of this inbox (`None` when 0 or non-inbox).
+ */
+setAsideCount?: number,
+/**
+ * Locally set-aside unread messages of this inbox (`None` when 0 or non-inbox).
+ */
+setAsideUnreadCount?: number,
+/**
  * `true` when child folders cannot be created under this folder (such as
  * IMAP `\NoInferiors`, flat servers without a hierarchy delimiter, Trash,
  * or provider-managed root containers).
@@ -508,6 +516,10 @@ localOnly: boolean,
  * Archived on this device only (inbox messages; the server still has it in INBOX).
  */
 archived: boolean,
+/**
+ * Parked on this device only in Set Aside (inbox messages; timeless reference).
+ */
+setAside?: boolean,
 /**
  * When actively snoozed, the RFC 3339 timestamp when the reminder is due.
  */
@@ -899,6 +911,10 @@ archive: ArchiveScope | null,
  */
 snooze?: SnoozeScope,
 /**
+ * `None` hides set-aside messages, except in a text search, which finds them.
+ */
+setAside?: SetAsideScope,
+/**
  * When true on an Inbox query, also resurface overdue watched Sent messages at top of Inbox.
  */
 includeOverdueWatches?: boolean,
@@ -1205,7 +1221,7 @@ export type ConversationPage = { messages: Array<EmailSummary>,
  */
 possiblyIncomplete: boolean, };
 
-export type SelectedEmail = { id: string, accountId: string, folderId: string, isRead: boolean, isStarred: boolean, archived: boolean, localOnly: boolean, snoozed?: boolean, watchingReply?: boolean, tagIds?: Array<string>, senderAddress?: string, };
+export type SelectedEmail = { id: string, accountId: string, folderId: string, isRead: boolean, isStarred: boolean, archived: boolean, localOnly: boolean, setAside?: boolean, snoozed?: boolean, watchingReply?: boolean, tagIds?: Array<string>, senderAddress?: string, };
 
 export type EmailSelection = { items: Array<SelectedEmail>, truncated: boolean, };
 
@@ -1746,7 +1762,7 @@ export type OfflineWindow = "off" | "days7" | "days30" | "days90" | "year1" | "a
 
 export type SyncInterval = "seconds30" | "minute1" | "minutes3" | "minutes5" | "minutes15" | "manual";
 
-export type SwipeAction = "none" | "read" | "archive" | "snooze" | "delete" | "star" | "summary" | "aiTranslate";
+export type SwipeAction = "none" | "read" | "archive" | "snooze" | "setAside" | "delete" | "star" | "summary" | "aiTranslate";
 
 export type MailSettings = {
 /**
@@ -1869,7 +1885,7 @@ localOnlyStars: number, };
 
 export type MailChangeSource = "user" | "mcp" | "ai";
 
-export type MailStateChangeKind = "flags" | "archive" | "unarchive" | "undoArchive" | "snooze" | "unsnooze" | "undoSnooze" | "snoozeAwakened" | "watchReply" | "unwatchReply" | "undoWatchReply" | "reminderDue" | "reminderDismissed" | "senderRule" | "tags";
+export type MailStateChangeKind = "flags" | "archive" | "unarchive" | "undoArchive" | "setAside" | "unsetAside" | "undoSetAside" | "snooze" | "unsnooze" | "undoSnooze" | "snoozeAwakened" | "watchReply" | "unwatchReply" | "undoWatchReply" | "reminderDue" | "reminderDismissed" | "senderRule" | "tags";
 
 export type MailStateChanged = { accountIds: Array<string>, emailIds: Array<string>, source: MailChangeSource, kind: MailStateChangeKind, changedCount: number,
 /**
@@ -2052,6 +2068,18 @@ undoToken: string | null,
  */
 skippedIds: Array<string>, };
 
+export type SetAsideScope = "exclude" | "only" | "include";
+
+export type SetAsideOutcome = { processedCount: number, changedCount: number,
+/**
+ * For the trusted host UI only. Tool results must not expose this token.
+ */
+undoToken: string | null,
+/**
+ * Ids a `partial` request skipped, in input order; always empty otherwise.
+ */
+skippedIds: Array<string>, };
+
 export type SnoozeScope = "exclude" | "only" | "include";
 
 export type SnoozeOutcome = { processedCount: number, changedCount: number,
@@ -2119,7 +2147,7 @@ code: ErrorCode | null, };
 
 export type FlagBatchOutcome = { results: Array<FlagBatchItem>, };
 
-export type MarkReadScope = { "kind": "folder", folderId: string, } | { "kind": "account", accountId: string, } | { "kind": "archived", accountId: string | null, } | { "kind": "unifiedRole", role: FolderRole, } | { "kind": "inboxCategory", category: MailCategory, accountId: string | null, focusedOnly?: boolean, } | { "kind": "tag", tagId: string, };
+export type MarkReadScope = { "kind": "folder", folderId: string, } | { "kind": "account", accountId: string, } | { "kind": "archived", accountId: string | null, } | { "kind": "setAside", accountId: string | null, } | { "kind": "unifiedRole", role: FolderRole, } | { "kind": "inboxCategory", category: MailCategory, accountId: string | null, focusedOnly?: boolean, } | { "kind": "tag", tagId: string, };
 
 export type MarkScopeReadOutcome = { changedCount: number, };
 
@@ -3441,7 +3469,7 @@ export type FinishedReason = "stop" | "limit" | "length";
 
 export type ToolStatus = "running" | "done" | "failed" | "denied";
 
-export type ToolUndo = { "type": "archive", token: string, } | { "type": "flags", restore: Array<FlagRestore>, } | { "type": "tags", restore: Array<TagRestore>, };
+export type ToolUndo = { "type": "archive", token: string, } | { "type": "setAside", token: string, } | { "type": "flags", restore: Array<FlagRestore>, } | { "type": "tags", restore: Array<TagRestore>, };
 
 export type FlagRestore = { emailId: string, isRead: boolean | null, isStarred: boolean | null, };
 
@@ -3453,7 +3481,7 @@ export type ConfirmWarning = "newRecipient" | "notInConversation" | "hasAttachme
 
 export type ConfirmAttachment = { fileName: string, size: number, };
 
-export type OrganizeChange = { "type": "archive" } | { "type": "unarchive" } | { "type": "flags", isRead: boolean | null, isStarred: boolean | null, } | { "type": "tags", add: Array<string>, remove: Array<string>, } | { "type": "refresh" };
+export type OrganizeChange = { "type": "archive" } | { "type": "unarchive" } | { "type": "setAside" } | { "type": "unsetAside" } | { "type": "flags", isRead: boolean | null, isStarred: boolean | null, } | { "type": "tags", add: Array<string>, remove: Array<string>, } | { "type": "refresh" };
 
 export type ConfirmDraftChange = { "type": "create" } | { "type": "update", fields: Array<string>, } | { "type": "delete" } | { "type": "attachmentAdded", fileName: string, } | { "type": "attachmentRemoved", fileName: string, };
 
