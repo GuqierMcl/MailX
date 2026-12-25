@@ -139,6 +139,26 @@ const logoLight =
   `  ${scopeIds(lightArtworkBase, "light")}\n` +
   `</svg>\n`;
 
+// Apple macOS HIG app icon grid: 824x824 rounded square centered on a 1024x1024
+// canvas (100px transparent margin on all four sides) with a subtle Dock drop shadow.
+// Scaling the 894x894 master plate by 824/894 keeps both Dark (.icns) and Light
+// (runtime NSApplication icon) identical in size, corner radius, and alignment.
+const MACOS_PLATE_SCALE = (824 / 894).toFixed(6);
+const macosDockSvg = (body, prefix) => svg(
+  1024,
+  1024,
+  `<defs><filter id="${prefix}-dock-shadow" x="-15%" y="-10%" width="130%" height="135%">` +
+    `<feGaussianBlur in="SourceAlpha" stdDeviation="12"/>` +
+    `<feOffset dx="0" dy="10" result="offsetblur"/>` +
+    `<feComponentTransfer><feFuncA type="linear" slope="0.22"/></feComponentTransfer>` +
+    `<feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>` +
+    `</filter></defs>` +
+    `<g filter="url(#${prefix}-dock-shadow)" transform="translate(512 512) scale(${MACOS_PLATE_SCALE}) translate(-512 -512)">` +
+    `${scopeIds(body, prefix)}</g>`,
+);
+const macosDarkSvg = macosDockSvg(artwork, "mac-dark");
+const macosLightSvg = macosDockSvg(lightArtworkBase, "mac-light");
+
 const square = svg(1024, 1024, `${fullBleedDarkDefs("sq")}${glyph}`);
 const maskable = svg(1024, 1024, `${fullBleedDarkDefs("msk")}${scaledGlyph(0.92, "#F8FAFC", "#929BB0")}`);
 const favicon = svg(64, 64, scopeIds(artwork, "fav"), "64 64 896 896");
@@ -232,6 +252,7 @@ put("frontend/public/site.webmanifest", JSON.stringify({
 // Tray assets and runtime light-icon derivatives.
 put("desktop/icons/icon.svg", master);
 put("desktop/icons/icon-light.png", png(logoLight, 512));
+put("desktop/icons/icon-light-macos.png", png(macosLightSvg, 1024));
 put("desktop/icons/128x128@2x-light.png", png(logoLight, 256));
 put("desktop/icons/32x32-light.png", png(logoLight, 32));
 for (const name of ["black", "white"]) {
@@ -281,6 +302,7 @@ function tauriIcons(input, output) {
 }
 try {
   writeFileSync(join(temporary, "app.svg"), master);
+  writeFileSync(join(temporary, "macos-dark.svg"), macosDarkSvg);
   writeFileSync(join(temporary, "square.svg"), square);
   writeFileSync(join(temporary, "background.svg"), svg(1024, 1024, fullBleedDarkDefs("and")));
   writeFileSync(join(temporary, "foreground.svg"), svg(1024, 1024, scaledGlyph(0.84, "#fff", "#fff", 0.6)));
@@ -290,16 +312,18 @@ try {
     android_fg: "foreground.svg", android_fg_scale: 100, android_monochrome: "monochrome.svg",
   }));
   const desktopOutput = join(temporary, "desktop");
+  const macosOutput = join(temporary, "macos");
   const mobileOutput = join(temporary, "mobile");
   tauriIcons(join(temporary, "app.svg"), desktopOutput);
+  tauriIcons(join(temporary, "macos-dark.svg"), macosOutput);
   tauriIcons(join(temporary, "mobile.json"), mobileOutput);
   for (const file of files(desktopOutput)) {
     const path = relative(desktopOutput, file).split(sep).join("/");
-    if (!path.includes("/")) {
-      const data = readFileSync(file);
-      put(`desktop/icons/${path}`, path.endsWith(".icns") ? canonicalIcns(data) : data);
+    if (!path.includes("/") && !path.endsWith(".icns")) {
+      put(`desktop/icons/${path}`, readFileSync(file));
     }
   }
+  put("desktop/icons/icon.icns", canonicalIcns(readFileSync(join(macosOutput, "icon.icns"))));
   for (const file of files(mobileOutput)) {
     const path = relative(mobileOutput, file).split(sep).join("/");
     if (path.startsWith("ios/") || path.startsWith("android/")) {
