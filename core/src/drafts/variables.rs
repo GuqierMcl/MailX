@@ -353,6 +353,21 @@ fn write_element(
     out.push('>');
 }
 
+const VARIABLE_STYLE_ATTRS: &[&str] = &["data-color", "data-font", "data-size"];
+
+fn variable_style_attrs<'a>(element: ElementRef<'a>) -> Vec<(&'static str, &'a str)> {
+    VARIABLE_STYLE_ATTRS
+        .iter()
+        .filter_map(|&attr| {
+            element
+                .value()
+                .attr(attr)
+                .filter(|v| !v.is_empty())
+                .map(|val| (attr, val))
+        })
+        .collect()
+}
+
 fn write_variable(
     element: ElementRef<'_>,
     node: NodeRef<'_, Node>,
@@ -362,10 +377,11 @@ fn write_variable(
     out: &mut String,
 ) {
     let recorded = element.value().attr("data-mailx-value");
+    let style_attrs = variable_style_attrs(element);
     let Mode::Fill(values) = mode else {
         // A template asks for its values again when it is applied.
         match recorded {
-            Some(_) => emit_pending(variable, fallback.as_deref(), out),
+            Some(_) => emit_pending(variable, fallback.as_deref(), &style_attrs, out),
             None => write_element(element, node, mode, out),
         }
         return;
@@ -379,7 +395,7 @@ fn write_variable(
         Resolution::Pending => {
             if recorded.is_some() {
                 // The recipients are gone: the value waits again.
-                emit_pending(variable, fallback.as_deref(), out);
+                emit_pending(variable, fallback.as_deref(), &style_attrs, out);
             } else {
                 write_element(element, node, mode, out);
             }
@@ -389,29 +405,52 @@ fn write_variable(
             if recorded == Some(text.as_str()) {
                 write_element(element, node, mode, out);
             } else {
-                emit_filled(variable, fallback.as_deref(), &text, out);
+                emit_filled(variable, fallback.as_deref(), &style_attrs, &text, out);
             }
         }
     }
 }
 
-fn emit_filled(variable: TemplateVariable, fallback: Option<&str>, text: &str, out: &mut String) {
+fn emit_style_attrs(style_attrs: &[(&str, &str)], out: &mut String) {
+    for &(attr, val) in style_attrs {
+        out.push(' ');
+        out.push_str(attr);
+        out.push_str("=\"");
+        escape(val, out);
+        out.push('"');
+    }
+}
+
+fn emit_filled(
+    variable: TemplateVariable,
+    fallback: Option<&str>,
+    style_attrs: &[(&str, &str)],
+    text: &str,
+    out: &mut String,
+) {
     out.push_str("<span data-mailx-var=\"");
     out.push_str(variable.key());
     out.push_str("\" data-mailx-value=\"");
     escape(text, out);
     out.push('"');
     emit_fallback(fallback, out);
+    emit_style_attrs(style_attrs, out);
     out.push('>');
     escape(text, out);
     out.push_str("</span>");
 }
 
-fn emit_pending(variable: TemplateVariable, fallback: Option<&str>, out: &mut String) {
+fn emit_pending(
+    variable: TemplateVariable,
+    fallback: Option<&str>,
+    style_attrs: &[(&str, &str)],
+    out: &mut String,
+) {
     out.push_str("<span data-mailx-var=\"");
     out.push_str(variable.key());
     out.push('"');
     emit_fallback(fallback, out);
+    emit_style_attrs(style_attrs, out);
     out.push_str("></span>");
 }
 
@@ -592,5 +631,22 @@ mod tests {
             clean_fallback(&"x".repeat(300)).unwrap().chars().count(),
             MAX_FALLBACK_CHARS
         );
+    }
+
+    #[test]
+    fn variable_fill_and_reset_preserve_inline_style_attributes() {
+        let html = r#"<p><span data-mailx-var="recipientName" data-fallback="各位" data-color="red" data-font="serif" data-size="18">收件人姓名</span></p>"#;
+        let filled = fill(html, &values(vec![who(Some("张三"), "z@x.cn")]));
+        assert_eq!(
+            filled,
+            r#"<p><span data-mailx-var="recipientName" data-mailx-value="张三" data-fallback="各位" data-color="red" data-font="serif" data-size="18">张三</span></p>"#
+        );
+        let reset = fill(&filled, &values(vec![]));
+        assert_eq!(
+            reset,
+            r#"<p><span data-mailx-var="recipientName" data-fallback="各位" data-color="red" data-font="serif" data-size="18"></span></p>"#
+        );
+        let back_to_template = to_template(&filled);
+        assert_eq!(back_to_template, reset);
     }
 }

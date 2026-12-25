@@ -9,8 +9,9 @@ import StarterKit from '@tiptap/starter-kit'
 import { createCjkMarked } from '@/lib/cjk-markdown'
 import { InlineImageNode, type InlineImageController } from './inline-image'
 import {
-  formatMailColwidth, isMailCellBg, isMailFirstIndent, isMailTextAlign,
-  MAIL_CELL_BG_HEX, MAIL_FIRST_INDENT, MAIL_MAX_COLSPAN, MAIL_MAX_ROWSPAN,
+  formatMailColwidth, isMailCellBg, isMailColor, isMailFirstIndent, isMailFont, isMailFontSize,
+  isMailHighlight, isMailTextAlign, MAIL_CELL_BG_HEX, MAIL_FIRST_INDENT, MAIL_HIGHLIGHT_HEX,
+  MAIL_MAX_COLSPAN, MAIL_MAX_ROWSPAN, MAIL_TEXT_COLOR_HEX,
   normalizeMailRuleColor, normalizeMailRuleHeight, normalizeMailRuleWidth,
   parseMailColwidth, parseMailIndent, parseMailSpan,
 } from './mail-body-format'
@@ -443,6 +444,13 @@ function wrapChildrenWith(element: Element, tagName: string) {
   element.append(wrapper)
 }
 
+function wrapChildrenWithAttr(element: Element, tagName: string, attrName: string, attrValue: string) {
+  const wrapper = document.createElement(tagName)
+  wrapper.setAttribute(attrName, attrValue)
+  wrapper.append(...Array.from(element.childNodes))
+  element.append(wrapper)
+}
+
 function isClipboardLayoutTable(table: Element): boolean {
   const role = table.getAttribute('role')?.trim().toLowerCase()
   if (role === 'presentation' || role === 'none') return true
@@ -594,6 +602,26 @@ export function filterClipboardHtml(html: string): string {
       if (deco.includes('line-through') && tag !== 'S') wrapChildrenWith(element, 's')
     }
 
+    // Controlled MailX inline text color, highlight, font and size: keep valid
+    // palette attributes and exact MailX palette hex styles while dropping
+    // arbitrary external CSS (`style` never survives).
+    const rawColor = tag === 'SPAN' ? element.getAttribute('data-color') : null
+    const styleColorHex = (tag === 'SPAN' || tag === 'FONT' || tag === 'A' || tag === 'B' || tag === 'STRONG' || tag === 'I' || tag === 'EM' || tag === 'U' || tag === 'S' || tag === 'MARK')
+      ? normalizeHexColor(cssDeclaration(style, 'color')) ?? (tag === 'FONT' ? normalizeHexColor(element.getAttribute('color')) : null)
+      : null
+    const textColor = isMailColor(rawColor) ? rawColor : (styleColorHex ? MAIL_TEXT_COLOR_HEX[styleColorHex] ?? null : null)
+
+    const rawHighlight = tag === 'MARK' ? element.getAttribute('data-highlight') : null
+    const styleHighlightHex = (tag === 'MARK' || tag === 'SPAN' || tag === 'FONT')
+      ? normalizeHexColor(cssDeclaration(style, 'background-color'))
+      : null
+    const highlight = isMailHighlight(rawHighlight) ? rawHighlight : (styleHighlightHex ? MAIL_HIGHLIGHT_HEX[styleHighlightHex] ?? null : null)
+
+    const rawFont = tag === 'SPAN' ? element.getAttribute('data-font') : null
+    const mailFont = isMailFont(rawFont) ? rawFont : null
+    const rawSize = tag === 'SPAN' ? element.getAttribute('data-size') : null
+    const mailSize = isMailFontSize(rawSize) ? rawSize : null
+
     // A copied variable chip stays a chip (only the fixed keys); anything else in a span is just text. A filled
     // value stays tied to its variable only while the text is still the recorded one.
     const variable = tag === 'SPAN' ? element.getAttribute('data-mailx-var') : null
@@ -610,6 +638,18 @@ export function filterClipboardHtml(html: string): string {
     if (isMailTextAlign(alignment)) element.setAttribute('data-align', alignment)
     if (indent !== null) element.setAttribute('data-indent', String(indent))
     if (isMailFirstIndent(firstIndent)) element.setAttribute('data-first-indent', MAIL_FIRST_INDENT)
+    if (tag === 'SPAN') {
+      if (textColor) element.setAttribute('data-color', textColor)
+      if (mailFont) element.setAttribute('data-font', mailFont)
+      if (mailSize) element.setAttribute('data-size', mailSize)
+    } else if (textColor) {
+      wrapChildrenWithAttr(element, 'span', 'data-color', textColor)
+    }
+    if (tag === 'MARK') {
+      if (highlight) element.setAttribute('data-highlight', highlight)
+    } else if (highlight) {
+      wrapChildrenWithAttr(element, 'mark', 'data-highlight', highlight)
+    }
     if (rule) {
       if (rule.color) element.setAttribute('data-rule-color', rule.color)
       if (rule.width) element.setAttribute('data-rule-width', rule.width)

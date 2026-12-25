@@ -176,7 +176,7 @@ export const TemplateVariableNode = Node.create<{ host: VariableHost | null }>({
         if (!node) return false
         if (dispatch) {
           const text = value.trim()
-          if (text) tr.replaceWith(pos, pos + node.nodeSize, state.schema.text(text))
+          if (text) tr.replaceWith(pos, pos + node.nodeSize, state.schema.text(text, node.marks))
           else tr.delete(pos, pos + node.nodeSize)
           tr.setSelection(TextSelection.create(tr.doc, Math.min(pos + text.length, tr.doc.content.size)))
         }
