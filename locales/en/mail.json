@@ -275,6 +275,7 @@
   "syncFailure": "Sync failed: {{reason}}",
   "willRetryAutomatically": "Will retry automatically.",
   "retryAfterAccountChange": "Will retry after account settings are updated.",
+  "retryAfterAuthOrRefresh": "Will retry after you update account settings or sync manually.",
   "retryAfterProviderPolicy": "After following the provider's guidance, sync this account manually to try again.",
   "allDrafts": "Drafts",
   "allSent": "Sent",

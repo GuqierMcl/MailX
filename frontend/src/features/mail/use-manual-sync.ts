@@ -14,8 +14,13 @@ function finished(request: Request, sync: AccountSyncState | undefined) {
   if (!sync) return Boolean(baseline)
   if (baseline && (sync.accountId !== baseline.accountId || sync.mailboxSourceId !== baseline.mailboxSourceId)) return true
   if (baseline && sync.generation !== baseline.generation) {
-    // An explicit provider-policy retry intentionally starts a new worker.
-    return baseline.failure?.code !== 'providerPolicy' || sync.generation < baseline.generation || sync.phase !== 'syncing'
+    // An explicit retry of a stopped worker intentionally starts a new generation.
+    const restartsStopped = baseline.failure !== null && !baseline.failure.willRetry && (
+      baseline.failure.code === 'providerPolicy'
+      || baseline.failure.code === 'authentication'
+      || baseline.failure.code === 'signInRequired'
+    )
+    return !restartsStopped || sync.generation < baseline.generation || sync.phase !== 'syncing'
   }
   return sync.phase !== 'syncing' && (!baseline || sync.sequence > baseline.sequence)
 }

@@ -1334,6 +1334,8 @@
   "webRecoveryCodesLabel": "一次性恢复码（8 个）",
   "webEnterMailx": "我已妥善保存，进入 MailX",
   "webInstanceSecurityTitle": "实例安全设置",
+  "webInsecureHttpNotice": "当前连接使用 HTTP，传输内容未加密。请确认当前网络可信。",
+  "webNotificationInsecureHint": "当前连接下，浏览器限制了系统通知。通过 HTTPS 访问可使用此功能。",
   "webCapabilityEnabled": "已开启",
   "webCapabilityDisabled": "已关闭",
   "webRemoteMcpCapability": "远程 MCP",

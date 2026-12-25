@@ -1,6 +1,6 @@
 # mailx-server
 
-MailX 的自托管多用户宿主：同一进程为浏览器工作台提供 HTTP API 与 SSE，为远程 Agent 提供可选的 Streamable HTTP MCP，并用独立的 HTTP 源隔离邮件正文。账号、同步、检索、草稿、发送与工具逻辑全部来自 `core/`，宿主无关领域命令由 `host-rpc/`（`mailx-host-rpc`）统一分发，本包只负责认证、租户生命周期、传输与部署边界。
+MailX 的自托管多用户宿主：同一进程为浏览器工作台提供 HTTP API 与 SSE，为远程 Agent 提供可选的 Streamable HTTP MCP，并通过沙箱隔离邮件正文，可选用独立正文源。账号、同步、检索、草稿、发送与工具逻辑全部来自 `core/`，宿主无关领域命令由 `host-rpc/`（`mailx-host-rpc`）统一分发，本包只负责认证、租户生命周期、传输与部署边界。
 
 状态：**测试中 / 暂未正式发布（Tier 2，排在桌面端迭代之后）**，单实例部署可运行测试。部署与备份见[自托管指南](../docs/guides/zh-CN/self-hosting.md)，宿主设计见 [Web 服务器宿主](../docs/architecture/web-server.md)，验证方式见[验证指引](../docs/development/validation.md)；实际验证结果记录在当次 PR 与 CI。
 
@@ -42,7 +42,7 @@ MailX 的自托管多用户宿主：同一进程为浏览器工作台提供 HTTP
 
 ## 3. 运行时
 
-启动顺序：校验配置与主密钥 → 打开认证库 → 构造租户管理器 → 绑定主监听器与正文监听器 → 进入服务。任一环节失败即退出，不以降级配置继续运行。
+启动顺序：校验配置与主密钥 → 打开认证库 → 构造租户管理器 → 绑定主监听器及按需启用的正文监听器 → 进入服务。任一环节失败即退出，不以降级配置继续运行。
 
 请求路径：
 
@@ -75,7 +75,7 @@ MailX 的自托管多用户宿主：同一进程为浏览器工作台提供 HTTP
 
 配置只来自环境变量，未知或非法值导致启动失败。密钥类变量支持 `MAILX_*_FILE` 从只读文件读取首行。
 
-必需的变量：`MAILX_MASTER_KEY`（或 `MAILX_MASTER_KEY_FILE`，32 字节，十六进制或 Base64/Base64url）、`MAILX_PUBLIC_ORIGIN`、`MAILX_BODY_ORIGIN`。部署时通常还要设置 `MAILX_TRUSTED_PROXIES`、`MAILX_DATA_DIR` 与 `MAILX_STATIC_DIR`。
+默认以单端口运行，可通过 `http://<服务器 IP>:8080` 访问。首次启动时，服务端会在数据目录中生成并保存主密钥，也可通过 `MAILX_MASTER_KEY` 或 `MAILX_MASTER_KEY_FILE` 提供。访问源、可信代理与独立正文源的配置见[自托管指南](../docs/guides/zh-CN/self-hosting.md)。
 
 认证、MCP、内网出站与代理相关的变量较多，完整清单和默认值以[自托管指南](../docs/guides/zh-CN/self-hosting.md#环境变量)为准，不在本文件重复维护。默认关闭的开关（远程 MCP、DCR、全局内网出站、自定义代理）只能由实例管理员通过环境变量开启。
 
@@ -88,9 +88,8 @@ cargo check -p mailx-server --locked
 # 单元与 HTTP 边界集成测试
 cargo test -p mailx-server --locked
 
-# 启动：数据目录与主密钥必须显式给出
+# 启动并复用数据目录中的主密钥
 export MAILX_DATA_DIR="$PWD/.mailx-server-dev"
-export MAILX_MASTER_KEY="$(openssl rand -hex 32)"
 cargo run -p mailx-server --locked -- serve
 ```
 

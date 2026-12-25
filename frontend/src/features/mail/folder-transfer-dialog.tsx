@@ -10,6 +10,7 @@ import type {
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import type { MailxClient } from '@/lib/mailx-client'
+import { randomUuid } from '@/lib/uuid'
 import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -112,27 +113,27 @@ export function FolderTransferDialog({
     if (startedRef.current === attempt) return
     startedRef.current = attempt
 
-    const nextJobId = crypto.randomUUID()
-    jobIdRef.current = nextJobId
-
-    const run = request.kind === 'export'
-      ? client.exportFolderMbox(request.folder.id, nextJobId).then((outcome) => {
+    const run = async () => {
+      const nextJobId = randomUuid()
+      jobIdRef.current = nextJobId
+      if (request.kind === 'export') {
+        const outcome = await client.exportFolderMbox(request.folder.id, nextJobId)
         if (!mountedRef.current) return
         setExportOutcome(outcome)
-        setCancelling(false)
-      })
-      : client.backupFolderToLocal(request.folder.id, nextJobId).then((outcome) => {
+      } else {
+        const outcome = await client.backupFolderToLocal(request.folder.id, nextJobId)
         if (!mountedRef.current) return
         setBackupOutcome(outcome)
-        setCancelling(false)
         if (outcome.targetFolder) onFoldersChangedRef.current?.()
-      })
+      }
+      setCancelling(false)
+    }
 
-    void run.catch((cause) => {
+    void run().catch((cause) => {
       if (!mountedRef.current) return
       setError(cause)
       setCancelling(false)
-      if (request.kind === 'backup') onFoldersChangedRef.current?.()
+      if (request.kind === 'backup' && jobIdRef.current) onFoldersChangedRef.current?.()
     })
   }, [attempt, client, request.folder.id, request.kind])
 
@@ -147,6 +148,7 @@ export function FolderTransferDialog({
   }
 
   const retry = () => {
+    jobIdRef.current = ''
     setProgress(null)
     setExportOutcome(null)
     setBackupOutcome(null)

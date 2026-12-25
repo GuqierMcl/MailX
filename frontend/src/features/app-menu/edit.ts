@@ -36,8 +36,11 @@ export async function runEdit(command: EditCommand, element: Element | null) {
     return
   }
   if (document.execCommand?.(command)) return
-  if (command === 'paste' && navigator.clipboard) {
+  if (command === 'paste') {
+    if (typeof navigator.clipboard?.readText !== 'function') throw new Error('Clipboard read unavailable')
     const text = await navigator.clipboard.readText()
-    if (document.activeElement === context.target) document.execCommand?.('insertText', false, text)
+    if (document.activeElement === context.target && !document.execCommand?.('insertText', false, text)) {
+      throw new Error('Clipboard insertion failed')
+    }
   }
 }

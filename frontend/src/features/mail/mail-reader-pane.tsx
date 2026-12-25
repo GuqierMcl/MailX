@@ -540,7 +540,7 @@ export function MailReaderPane({
               emailSummary={activeEmail.summary}
               item={actionItems.editingItem}
               onClose={actionItems.closeDialog}
-              onAdded={(itemId) => { void actionItems.markStatus(itemId, 'added') }}
+              onAdded={(itemId, saved) => { void actionItems.markStatus(itemId, 'added', saved) }}
             />
           </FailureBoundary>
         )}</AddonValue>

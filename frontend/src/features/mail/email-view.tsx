@@ -518,7 +518,7 @@ export function EmailView({
               emailSummary={email.summary}
               item={actionItems.editingItem}
               onClose={actionItems.closeDialog}
-              onAdded={(itemId) => { void actionItems.markStatus(itemId, 'added') }}
+              onAdded={(itemId, saved) => { void actionItems.markStatus(itemId, 'added', saved) }}
             />
           </FailureBoundary>
         )}</AddonValue>

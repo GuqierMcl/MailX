@@ -10,10 +10,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mailx_core::{
-    ActionItemExportInput, ActionItemStatus, AiService, AppError, Assistant, BeginOAuthAccount,
-    BeginOAuthReauthorization, ConfirmOAuthMailbox, CreateOAuthAccount, ErrorCode, MailxCore,
-    OAuthSessionRequest, RemoteImagePolicy, SenderIdentity, SettingsChanged, SettingsSnapshot,
-    SettingsStore, SignaturesState, StartupStatus, TemplatesState,
+    AiService, AppError, Assistant, BeginOAuthAccount, BeginOAuthReauthorization,
+    ConfirmOAuthMailbox, CreateOAuthAccount, ErrorCode, MailxCore, OAuthSessionRequest,
+    RemoteImagePolicy, SenderIdentity, SettingsChanged, SettingsSnapshot, SettingsStore,
+    SignaturesState, StartupStatus, TemplatesState,
 };
 use mailx_host_rpc::{
     BatchIdArgs, EmptyArgs, HostRpcContext, RpcScope, WriteArgs, parse_args, to_json,
@@ -155,12 +155,6 @@ struct CopyVerificationArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ProviderIdArgs {
     provider_id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ActionExportArgs {
-    input: ActionItemExportInput,
 }
 
 #[derive(Deserialize)]
@@ -494,19 +488,6 @@ pub async fn dispatch(
                 }
             }
             to_json(listed)
-        }
-        "mail_copy_action_item_text" => {
-            let args: ActionExportArgs = parse_args(payload)?;
-            let text = MailxCore::format_action_item_task_text(&args.input)?;
-            let _ = runtime
-                .core
-                .set_action_item_status(
-                    args.input.email_id,
-                    args.input.item_id,
-                    ActionItemStatus::Added,
-                )
-                .await;
-            to_json(json!({ "text": text }))
         }
 
         // --- Inline Composer State ---

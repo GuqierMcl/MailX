@@ -1343,6 +1343,8 @@
   "webRecoveryCodesLabel": "Single-use recovery codes (8)",
   "webEnterMailx": "I have saved them — continue to MailX",
   "webInstanceSecurityTitle": "Instance security settings",
+  "webInsecureHttpNotice": "This connection uses HTTP. Data is transmitted without encryption. Make sure you trust the current network.",
+  "webNotificationInsecureHint": "Your browser restricts system notifications on this connection. Use HTTPS to enable them.",
   "webCapabilityEnabled": "Enabled",
   "webCapabilityDisabled": "Disabled",
   "webRemoteMcpCapability": "Remote MCP",

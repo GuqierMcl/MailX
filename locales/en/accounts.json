@@ -37,6 +37,7 @@
   "editConnection": "Edit connection",
   "syncStopped": "Sync stopped",
   "retryAfterConnectionChange": "Will retry after the connection is updated.",
+  "retryAfterAuthOrRefresh": "Will retry after you update the connection or refresh manually.",
   "connection": "Connection",
   "connectionCheck": "Connection check",
   "connectionDescription": "Servers, credentials, and network routing. MailX reconnects immediately after changes.",

@@ -11,6 +11,7 @@ import type { McpAgent, McpAgentId, McpDiagnostic, McpSetupResult } from '@/feat
 import { McpAgentIcon } from '@/features/mcp/mcp-agent-icon'
 import { errorText } from '@/i18n/errors'
 import type { MailxClient } from '@/lib/mailx-client'
+import { writeClipboardText } from '@/lib/clipboard'
 import { SettingsGroup, SettingsRow } from './settings-layout'
 import { McpFeedback } from './mcp-feedback'
 
@@ -57,12 +58,8 @@ export function McpAgentSetup({ client }: { client: MailxClient }) {
   }
 
   const copy = async (agent: McpAgent) => {
-    try {
-      await navigator.clipboard.writeText(agent.snippet)
-      toast.success(t('mcpAgentCopied', { name: agent.name }))
-    } catch (cause) {
-      toast.error(t('mcpCopyFailed'), { description: errorText(cause) })
-    }
+    if (await writeClipboardText(agent.snippet)) toast.success(t('mcpAgentCopied', { name: agent.name }))
+    else toast.error(t('mcpCopyFailed'))
   }
 
   const diagnose = async () => {

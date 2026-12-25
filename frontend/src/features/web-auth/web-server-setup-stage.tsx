@@ -11,6 +11,8 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { Button } from '@/components/ui/button'
+import { writeClipboardText } from '@/lib/clipboard'
+import { InsecureConnectionNotice } from './insecure-connection-notice'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { useAmbientContext } from '@/features/now/ambient/context'
@@ -80,7 +82,7 @@ export function WebServerSetupStage({
   onCompleted: (session: AuthSessionResponse) => void
 }) {
   const brandName = resolveWebBrandName(branding)
-  const { t } = useTranslation(['settings', 'onboarding', 'now'])
+  const { t } = useTranslation(['settings', 'onboarding', 'now', 'common'])
   const ambientContext = useAmbientContext()
   const { segment } = ambientContext
   const [ambientScene] = useNowAmbientScene()
@@ -99,6 +101,7 @@ export function WebServerSetupStage({
   const [savedConfirmed, setSavedConfirmed] = useState(false)
   const [copiedSecret, setCopiedSecret] = useState(false)
   const [copiedCodes, setCopiedCodes] = useState(false)
+  const [copyFailed, setCopyFailed] = useState<SetupPhase | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(initialError ?? null)
 
@@ -152,18 +155,16 @@ export function WebServerSetupStage({
   }
 
   const copyText = async (value: string, kind: 'secret' | 'codes') => {
-    try {
-      await navigator.clipboard.writeText(value)
-      if (kind === 'secret') {
-        setCopiedSecret(true)
-        setTimeout(() => setCopiedSecret(false), 1800)
-      } else {
-        setCopiedCodes(true)
-        setSavedConfirmed(true)
-        setTimeout(() => setCopiedCodes(false), 1800)
-      }
-    } catch {
-      // Clipboard may be unavailable over insecure origins; codes remain selectable.
+    const ok = await writeClipboardText(value)
+    setCopyFailed(ok ? null : phase)
+    if (!ok) return
+    if (kind === 'secret') {
+      setCopiedSecret(true)
+      setTimeout(() => setCopiedSecret(false), 1800)
+    } else {
+      setCopiedCodes(true)
+      setSavedConfirmed(true)
+      setTimeout(() => setCopiedCodes(false), 1800)
     }
   }
 
@@ -229,6 +230,7 @@ export function WebServerSetupStage({
         </header>
 
         <div className="relative z-10 flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-4 sm:px-8 sm:py-6">
+          <InsecureConnectionNotice className="mx-auto mb-4 w-full max-w-4xl" />
           <div className="mx-auto my-auto grid w-full max-w-4xl grid-cols-1 items-center gap-8 lg:grid-cols-[minmax(260px,0.9fr)_minmax(340px,1.1fr)]">
             <div className="flex flex-col items-start gap-4 text-left">
               <p className="inline-flex items-center gap-1.5 rounded-full bg-background/70 px-3 py-1 text-xs font-medium text-muted-foreground ring-1 ring-foreground/8">
@@ -264,6 +266,9 @@ export function WebServerSetupStage({
               data-slot="web-auth-card"
               className="flex w-full flex-col gap-4 rounded-2xl bg-card/95 p-6 shadow-sm ring-1 ring-foreground/10 backdrop-blur-xs sm:p-7"
             >
+              {copyFailed === phase && (
+                <p role="alert" className="text-xs text-destructive">{t('common:copyFailed')}</p>
+              )}
               {error && (
                 <div
                   role="alert"

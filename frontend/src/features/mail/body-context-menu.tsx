@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
+import { writeClipboardText } from '@/lib/clipboard'
 import {
   Add01Icon,
   Archive03Icon,
@@ -714,12 +715,9 @@ export function PlainBodySurface({
       })
       return
     }
-    const clipboard = globalThis.navigator?.clipboard
-    if (!clipboard?.writeText) {
-      toast.error(t('mail:copySelectedTextFailed'))
-      return
-    }
-    void clipboard.writeText(text).catch(() => {
+    void writeClipboardText(text).then((ok) => {
+      if (!ok) toast.error(t('mail:copySelectedTextFailed'))
+    }, () => {
       toast.error(t('mail:copySelectedTextFailed'))
     })
   }, [client, menu])

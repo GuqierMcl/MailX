@@ -1,10 +1,10 @@
-//! Shared calendar/task action-item reading and status persistence commands.
+//! Shared calendar/task action-item reading, formatting and status persistence commands.
 
-use mailx_core::{ActionItemStatus, AppError};
+use mailx_core::{ActionItemExportInput, ActionItemStatus, AppError, MailxCore};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::{EmailIdArgs, HostRpcContext, parse_args, to_json};
+use crate::{EmailIdArgs, HostRpcContext, WriteArgs, parse_args, to_json};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -35,6 +35,11 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
                 to_json(core.email_calendar_items(args.email_id).await?)
             }
             .await,
+        ),
+        "mail_format_action_item_text" => Some(
+            parse_args::<WriteArgs<ActionItemExportInput>>(payload)
+                .and_then(|args| MailxCore::format_action_item_task_text(&args.request))
+                .map(Value::String),
         ),
         "mail_set_action_item_status" => Some(
             async {

@@ -334,7 +334,7 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 | `local_import_undo`，`{ batchId }` | `number`：删除该批次导入的邮件，并把不再被引用的正文哈希写入 `blob_retirements`；重复撤销返回 `validation` |
 | `local_export_message`，`{ emailId }` | `"saved" \| "cancelled"`：把完整原文写入用户选择的 `.eml`；正文未完整缓存时返回 `bodyNotCached` |
 | `local_export_folder`，`{ folderId }` | `"saved" \| "cancelled"`：把本机文件夹中正文完整的邮件按 mboxrd 写入用户选择的文件，`From ` / `>From ` 行无损往返 |
-| `refreshSync(accountId)` | `sync_refresh`，`{ accountId }` | 无数据；让该账号的同步 worker 立即开始下一轮完整同步，跳过等待或退避。账号不存在返回 `notFound`；登录被拒、需改设置才会重试的账号不会被唤醒（避免锁号），也不报错。重复请求合并为一次 |
+| `refreshSync(accountId)` | `sync_refresh`，`{ accountId }` | 无数据；让该账号的同步 worker 立即开始下一轮完整同步，跳过等待或退避（含认证冷却期）。账号不存在返回 `notFound`；处于 `providerPolicy`、`authentication` 或 refresh token 仍可用的 `signInRequired` 停止态时，由人工点击显式重启新世代尝试恢复（`authentication` 仅单次尝试，不并发拉起推送监听）；凭证缺失 / 不受信任、证书被拒等需改设置的停止态不会被唤醒，也不报错。重复请求合并为一次 |
 | `focusSyncFolder(folderId)` | `sync_focus_folder`，`{ folderId: string \| null }` | `boolean`；向同步调度器报告主窗口当前选中的远端可选文件夹（切回全部收件箱 / 本地视图时传 `null`），供快速轮次附带检查并在切换文件夹时按需点检一次（触发点检返回 `true`，传 `null`、非可选远端目录或处于冷却节流窗口内时返回 `false`） |
 | `notifyNetworkOnline()` | `sync_network_online`，无参数 | 无数据；通知宿主网络已恢复（由核心做 3 秒节流），打破瞬时退避唤醒同步 worker 并促使处于 `reconnecting` 状态的推送监听立即重连；不解除硬失败阻塞，也不为 `manual` 账号自动拉取 |
 | `sync_states`，无参数 | `AccountSyncState[]`：每个账号的 `phase`（`syncing` / `idle` / `failed`）、`lastSyncedAt`、`failure`、来源 / 运行版本和每目录状态 |
@@ -349,7 +349,7 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 - IMAP 的 FLAGS 抓取成功却漏回部分邮件时，核心在同一目录重新核对漏回的 UID，确认已消失才将它从本地目录移除。这项定向核对要求显式的 SEARCH 结果。仍存在的 UID 在较小批次内有限重试。若仍有邮件缺少 FLAGS，保留这些邮件上次已知的状态并继续同步其他邮件；该目录照常视为同步完成，下一轮再核对，同时在 `failure` 中带可重试的 `failure.code = "flagsIncomplete"` 与“部分邮件状态暂未更新”，不因此整轮失败或重连（2925 对只含 UID 与 FLAGS 的 `UID FETCH` 可能整条不回）。
 - 账号 `lastSyncedAt` 在整轮同步成功时推进；当收件箱或其他目录成功完成、仅个别非 `INBOX` 目录被服务器以完整 `NO`/`BAD` 拒绝时，该目录在 `FolderSyncState` 中记为 `failed`（`failure.code = "folderUnavailable"`）并在当前目录刷新周期内冷却跳过（`EXAMINE` 被拒时，直到下次 `LIST` 刷新或手动刷新重探），账号整体仍保持 `idle` 并推进 `lastSyncedAt`；`INBOX` 失败、整轮无任何目录成功或其他传输 / 协议错误仍使账号保持 `failed`，不得宣称账号整轮成功。目录状态为运行态，重启后重建；窗口、邮件和最后已知计数仍持久化。
 
-`failure.willRetry=false`（登录被拒、凭证需重新确认或缺失、服务器不支持所需连接能力）停止账号自动重试，直到配置修改。新增 `providerPolicy` 同样停止自动同步与标记写回，但在用户处理服务商安全策略后，允许显式手动同步重启对应账号任务；修改连接也可恢复。缓存及待写标记保留，新标记和窗口前后台切换不自动解除停止状态。普通单目录的完整命令拒绝仍会在后续轮次重试，不使其他目录停摆。账号修改后启动新 generation，旧来源、旧配置 revision 或旧 generation 的排队写操作和状态通知会被拒绝。事件和查询继续遵循 main 窗口来源与启动 Ready 准入，没有新增写操作或读取凭证接口。
+`failure.willRetry=false`（登录被拒、凭证需重新确认或缺失、服务器不支持所需连接能力）停止账号自动重试，直到配置修改；其中曾成功同步过的账号遇到 `authentication` 时先执行最多 2 次保守间隔重试（30 秒、2 分钟）后才停为 `willRetry=false`，且停后允许用户显式手动同步以单次尝试重启恢复（前后台切换、网络恢复、新增标记与 MCP / AI `accounts_refresh_sync` 均不自动解除停止状态）。`providerPolicy` 同样停止自动同步与标记写回，但在用户处理服务商安全策略后，允许显式手动同步重启对应账号任务；修改连接也可恢复。缓存及待写标记保留，普通单目录的完整命令拒绝仍会在后续轮次重试，不使其他目录停摆。账号修改后启动新 generation，旧来源、旧配置 revision 或旧 generation 的排队写操作和状态通知会被拒绝。事件和查询继续遵循 main 窗口来源与启动 Ready 准入，没有新增写操作或读取凭证接口。
 
 ### 桌面登录启动
 
@@ -706,7 +706,7 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 - **复制而非移动。** 每封邮件在目标本地文件夹产生一条新行（新 `messages.id`，`local_only` + `authoritative`），复用源邮件的 `raw_sha256` 正文与附件，原邮件保持不动；`copiedIds` 按输入顺序。
 - **正文完整。** 源正文未缓存时先抓齐整封 RFC 5322 MIME 再复制；抓取失败整批返回错误且不落库。目标必须是可选的本机文件夹（不能是「已删除」），否则 `validation`；源已在同一本机容器时为 `unsupported`，应改用「移动到…」。
 - **可选删除原信。** `deleteOriginal: true` 时复制成功后按删除流程把原邮件移入各自账号的「已删除」，返回的 `deletion` 带 `batchId`、`undoUntil` 与 `permanent`，撤销窗口内可用 `emails_undo_delete`；原邮件已在「已删除」时整批返回 `confirmationRequired`（那是永久删除，需要单独确认），复制也不会发生。
-- **两个独立入口。** 右键菜单、阅读区工具栏与多选工具栏分别列出「移动到…」与「保存到本地文件夹…」，本机容器内的邮件只提供移动。
+- **两个独立入口。** 右键菜单、阅读区工具栏（位于 `···` 更多菜单内）与多选工具栏分别提供「移动到…」与「保存到本地文件夹…」，本机容器内的邮件只提供移动。
 - **Web 宿主 HTTP 端点。** `folders_create`、`folders_rename`、`folders_delete`、`folders_empty`、`folders_role_overrides_get`、`folders_role_overrides_set`、`folders_preferences_set`、`folders_offline_status`、`folders_offline_estimate`、`folders_offline_download`、`folders_offline_clear`、`folders_offline_clear_all`、`folders_offline_storage`、`folders_pinned_reorder`、`folders_reorder`、`folders_order_reset`、`folders_create_local`、`folders_rename_local`、`folders_delete_local`、`emails_save_to_local` 与 `local_import_undo` 经 `/api/v1/rpc/{command}` 走共享 `mailx-host-rpc`；文件导入导出由 `mailx-server` 的 3 个专用端点承担（需已登录会话，写接口校验 `Origin` 与 `X-CSRF-Token`，跨租户与不存在资源统一返回 HTTP 404）：
 
 | 端点 | 方法与输入 | 成功响应与边界 |
@@ -783,6 +783,10 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 - **范围与隔离。** 所有统计与 `emails_list` 走同一可见行条件：账号当前邮箱来源（`mailbox_source_id`）、文件夹当前 UIDVALIDITY generation、服务器上仍存在、未在本机删除、文件夹可选，且排除本地已屏蔽发件人（`sender_rules.is_blocked = 1`）的来信。“收件箱邮件”指收件箱角色文件夹中未在本机归档的邮件，垃圾邮件、已删除、已发送等其他角色不计入；本机已发送副本不参与。草稿、发件箱与同步问题已有各自接口，这里不提供。
 - **代价。** 只读本地数据库、不访问网络、不改变已读或星标；每项都有上限，可在每次同步事件后调用。星标未读计数使用部分索引 `messages_starred_unread`（迁移 0030），未读发件人汇总使用部分索引 `messages_unread_by_sender`（迁移 0036）。命令只开放给主窗口，与 `emails_list` 相同的来源与启动 Ready 准入。
 - **TypeScript。** 类型由 Rust 生成（`MailOverviewQuery`、`MailOverview`、`NewMailOverview`、`OverviewSender`、`AccountMailCount`、`OverviewCode`、`RecentAttachment`、`OverviewActivity`、`DayActivity`、`OverviewContact`、`TodayActivity`）；`mock-client` 按同样范围规则从模拟数据计算，验证码只认模拟数据自己的措辞。
+
+### Web 复制待办文本
+
+浏览器的 `copyActionItemText(input)` 先调用共享 RPC `mail_format_action_item_text`，参数为 `{ request: ActionItemExportInput }`。该命令仅返回核心层清洗和格式化后的纯文本。浏览器写入剪贴板成功后，通过 `mail_set_action_item_status` 提交 `{ emailId, itemId, status: "added" }`。服务端确认保存后，Web 客户端返回 `added`，阅读区据此更新本地显示。格式化或写入剪贴板失败时保留待办原状态。交互见[日程与待办](../architecture/action-items.md)。
 
 ### 联系人聚合（主窗口）
 
@@ -1247,6 +1251,8 @@ Linux 使用 Tauri / tao 的 Unity LauncherEntry 实现：需要系统能加载 
 三个命令均通过主窗口权限与来源检查，不向 composer、邮件正文 iframe 或 MCP 开放。`state` 为 `unchecked | ready | notFound | ambiguous | unavailable`；只有 `ready` 携带码值和识别凭据。凭据绑定当前邮件身份及原始正文版本，失效后需重读状态；前端不提交码值、清理开关或永久删除确认。
 
 复制服务在核心服务锁内验证身份、调用宿主剪贴板回调，再根据实际写入时的 `mail.markVerificationMailReadAfterCopy` 与 `mail.trashVerificationMailAfterCopy` 分别决定是否标为已读与安排清理。返回成功只表示剪贴板写入成功，`markedRead` 表示本次是否把原本未读的邮件标为已读，清理单独表达：`disabled` 为未开启，`queued` 携带 `EmailDeletion`，`unavailable` 为无 Trash 或已在 Trash，`failed` 为复制成功但清理未完成。复制失败不改已读状态也不进入删除队列；删除排队始终拒绝永久删除。应用内 Toast 与原生通知撤销共用后端 5 秒期限，后台提示和失效行为见[复制后清理](../architecture/verification-codes.md#8-复制后标为已读移到已删除与撤销)。
+
+Web 端先以 `allowFetch: false` 查询当前识别结果。仅当状态为 `ready`、码值非空且 `emailId` 和 `recognitionId` 均与点击时一致时，才尝试写入浏览器剪贴板。写入成功后再调用 `emails_copy_verification_code`，由服务端复核识别凭据并按设置处理邮件。
 
 ### 验证码通知（桌面）
 

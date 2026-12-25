@@ -70,7 +70,7 @@ export function TranslationToolbarGroup({ translation }: { translation: EmailTra
   }
 
   return (
-    <div ref={pair} className="flex items-center not-first:ml-3">
+    <div ref={pair} className="flex items-center">
       <IconButton
         label={t('mail:translateButton')}
         tip={tip}

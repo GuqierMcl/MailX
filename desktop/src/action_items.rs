@@ -111,6 +111,7 @@ fn write_temp_ics(app: &tauri::AppHandle, ics: &str) -> Result<PathBuf, AppError
 
 desktop_rpc_commands!(
     mail_get_calendar_items,
+    mail_format_action_item_text,
     mail_set_action_item_status,
     assistant_email_action_items,
 );

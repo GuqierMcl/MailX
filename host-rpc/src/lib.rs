@@ -384,9 +384,10 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "assistant_clear_conversations",
     "assistant_email_summary",
     "assistant_clear_email_summaries",
-    // action items (3)
+    // action items (4)
     "assistant_email_action_items",
     "mail_get_calendar_items",
+    "mail_format_action_item_text",
     "mail_set_action_item_status",
     // compose assist (5)
     "compose_assist_state",
@@ -666,6 +667,7 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
 
         "assistant_email_action_items"
         | "mail_get_calendar_items"
+        | "mail_format_action_item_text"
         | "mail_set_action_item_status" => Some(RpcDomain::ActionItems),
 
         "compose_assist_state"
@@ -844,6 +846,22 @@ mod tests {
             assert!(is_shared_command(cmd));
         }
         assert!(!is_shared_command("nonexistent_command"));
+    }
+
+    #[tokio::test]
+    async fn formatting_an_action_item_does_not_need_state_or_mark_it_added() {
+        let result = dispatch(
+            &NotReadyContext,
+            RpcScope::Main,
+            "mail_format_action_item_text",
+            json!({ "request": {
+                "emailId": "email", "itemId": "item", "kind": "task",
+                "title": "Review", "allDay": false, "url": "file:///private"
+            } }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, "- [ ] Review");
     }
 
     #[tokio::test]

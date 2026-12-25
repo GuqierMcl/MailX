@@ -240,6 +240,7 @@ fn main() {
             "assistant_clear_email_summaries",
             "assistant_email_action_items",
             "mail_get_calendar_items",
+            "mail_format_action_item_text",
             "mail_list_document_actions",
             "mail_set_action_item_status",
             "mail_open_action_item_calendar",

@@ -8,6 +8,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { ErrorNotice } from '@/components/error-notice'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { reportFailureTo } from '@/lib/report-failure'
+import { writeClipboardText } from '@/lib/clipboard'
 import { Delayed } from '@/components/ui/delayed'
 import {
   DropdownMenu,
@@ -1068,12 +1069,9 @@ export function BodySession({ client, emailId, generation = '', allowImages = fa
       })
       return
     }
-    const clipboard = globalThis.navigator?.clipboard
-    if (!clipboard?.writeText) {
-      toast.error(t('mail:copySelectedTextFailed'))
-      return
-    }
-    void clipboard.writeText(text).catch(() => {
+    void writeClipboardText(text).then((ok) => {
+      if (!ok) toast.error(t('mail:copySelectedTextFailed'))
+    }, () => {
       toast.error(t('mail:copySelectedTextFailed'))
     })
   }

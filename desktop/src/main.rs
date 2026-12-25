@@ -641,6 +641,7 @@ fn main() {
             assistant::assistant_clear_email_summaries,
             action_items::assistant_email_action_items,
             action_items::mail_get_calendar_items,
+            action_items::mail_format_action_item_text,
             action_items::mail_list_document_actions,
             action_items::mail_set_action_item_status,
             diagnostics::diagnostics_report_ui_failure,

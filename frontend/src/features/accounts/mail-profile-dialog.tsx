@@ -13,6 +13,7 @@ import { profileShortcutPrefix } from '@/features/mail/profile-shortcuts'
 import type { Account, MailProfile } from '@/generated/accounts'
 import { errorText } from '@/i18n/errors'
 import { cn } from '@/lib/utils'
+import { randomUuid } from '@/lib/uuid'
 import { AccountAvatar } from './account-avatar'
 import { ACCOUNT_COLORS, nextAccountColor } from './account-color'
 import { AccountBar } from './account-mark'
@@ -90,7 +91,7 @@ export function MailProfileDialog({ profile, accounts, profiles, shortcutSlots, 
     setPending(true)
     try {
       const fields: MailProfile = {
-        id: profile?.id ?? crypto.randomUUID(),
+        id: profile?.id ?? randomUuid(),
         name: trimmedName,
         color,
         accountIds: selected.map(({ id }) => id),

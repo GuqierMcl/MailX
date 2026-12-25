@@ -37,6 +37,7 @@
   "editConnection": "修改连接",
   "syncStopped": "同步已停止",
   "retryAfterConnectionChange": "修改连接后会重新尝试。",
+  "retryAfterAuthOrRefresh": "修改连接或手动刷新后会重新尝试。",
   "connection": "连接",
   "connectionCheck": "连接检查",
   "connectionDescription": "服务器、凭证与网络路由。修改后 MailX 会立即重新连接。",

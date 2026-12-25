@@ -22,6 +22,7 @@ import type {
   UpsertMailRuleRequest,
 } from '@/generated/accounts'
 import { Badge } from '@/components/ui/badge'
+import { randomUuid } from '@/lib/uuid'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -91,9 +92,7 @@ function mergeKeywords(existing: string[], additions: string[]): string[] {
 }
 
 function makeUid(): string {
-  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-    ? crypto.randomUUID()
-    : `cond-${Math.random().toString(36).slice(2, 10)}`
+  return randomUuid()
 }
 
 function conditionToDraft(condition: MailRuleCondition): ConditionDraft {

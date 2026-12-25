@@ -4,6 +4,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { ArrowRight01Icon, Copy01Icon, PencilEdit02Icon, RefreshIcon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
+import { writeClipboardText } from '@/lib/clipboard'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toast'
 import { AiGeneratedMark } from './ai-mark'
@@ -70,11 +71,9 @@ function MessageActions({ children, at, align }: { children: ReactNode; at: Date
   )
 }
 
-function copyText(text: string) {
-  void navigator.clipboard.writeText(text).then(
-    () => toast.success(t('ai:chat.copied')),
-    () => undefined,
-  )
+async function copyText(text: string) {
+  if (await writeClipboardText(text)) toast.success(t('ai:chat.copied'))
+  else toast.error(t('common:copyFailed'))
 }
 
 /** Enter that is really part of typing (IME composition) must not send. */

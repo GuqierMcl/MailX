@@ -41,6 +41,7 @@ import { supports } from '@/lib/host'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
 import { reportFailureTo } from '@/lib/report-failure'
 import { cn } from '@/lib/utils'
+import { randomUuid } from '@/lib/uuid'
 import { mergeRecipients, type Recipient } from './address-parse'
 import {
   ComposerContactsSidebar,
@@ -722,8 +723,8 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       const watchOption = watchReplyAt ? { watchReplyUntil: watchReplyAt.toISOString() } : {}
       await client.queueSend(
         scheduledAt
-          ? { draftId, expectedRevision, clientMutationId: crypto.randomUUID(), scheduledAt: scheduledAt.toISOString(), ...watchOption, ...protection }
-          : { draftId, expectedRevision, clientMutationId: crypto.randomUUID(), ...watchOption, ...protection },
+          ? { draftId, expectedRevision, clientMutationId: randomUuid(), scheduledAt: scheduledAt.toISOString(), ...watchOption, ...protection }
+          : { draftId, expectedRevision, clientMutationId: randomUuid(), ...watchOption, ...protection },
       )
       if (!editor.isAvailable()) return
       onSent()
