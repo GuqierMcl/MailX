@@ -60,6 +60,8 @@ If you use Advanced Protection, security-key-only 2-Step Verification, or a work
 
 Later, you can click **Sign in again** in account settings without re-entering your client credentials, or click **Change client** to switch to a different Google Cloud client while keeping your local mail, archives, and rules. Your client secret stays in this computer's password store and is never uploaded by settings sync.
 
+If Gmail opens in your browser but MailX cannot connect or suddenly stops syncing, your proxy node is likely blocking mail ports (`993` / `465` / `587`) or routing them directly—see [Troubleshooting & FAQ](/en/docs/troubleshooting/#gmail-opens-in-my-browser-so-why-cant-mailx-connect-or-why-did-syncing-suddenly-stop).
+
 </details>
 
 <details>
