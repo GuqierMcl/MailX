@@ -411,6 +411,8 @@ pub enum ToolUndo {
     /// core's receipt (ten minutes) and after any later change to the same
     /// mail.
     Archive { token: String },
+    /// The one-use token for `undo_email_set_aside`.
+    SetAside { token: String },
     /// Flags before the call, for the existing flag command. A field is
     /// `None` when the call did not change it.
     Flags { restore: Vec<FlagRestore> },
@@ -551,6 +553,8 @@ pub struct ConfirmAttachment {
 pub enum OrganizeChange {
     Archive,
     Unarchive,
+    SetAside,
+    UnsetAside,
     /// Only the flags the call sets are present.
     Flags {
         is_read: Option<bool>,

@@ -4,6 +4,7 @@ import { writeClipboardText } from '@/lib/clipboard'
 import {
   Add01Icon,
   Archive03Icon,
+  Bookmark02Icon,
   Calendar03Icon,
   Cancel01Icon,
   CheckListIcon,
@@ -467,6 +468,15 @@ export function BodyContextMenu({
             </DropdownMenuItem>,
           )
         }
+        if (!localOnly && summary.setAside && actions.onUnsetAside) {
+          const onUnsetAside = actions.onUnsetAside
+          organizeGroup.push(
+            <DropdownMenuItem key="unset-aside" onClick={() => runAndClose(() => onUnsetAside(summary))}>
+              <HugeiconsIcon icon={InboxIcon} />
+              {t('mail:unsetAside')}
+            </DropdownMenuItem>,
+          )
+        }
         if (canSnooze && actions.onSnooze) {
           const onSnooze = actions.onSnooze
           organizeGroup.push(
@@ -493,6 +503,30 @@ export function BodyContextMenu({
                     <HugeiconsIcon icon={Calendar03Icon} />
                     {t('mail:snoozeCustom')}
                   </DropdownMenuItem>
+                )}
+                {!summary.setAside && actions.onSetAside && (actions.canSetAside ?? canSnooze) && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      onClick={() => runAndClose(() => actions.onSetAside?.(summary))}
+                      className="justify-between"
+                    >
+                      <span className="flex items-center gap-2">
+                        <HugeiconsIcon icon={Bookmark02Icon} />
+                        <span>{t('mail:setAside')}</span>
+                      </span>
+                      <span className="text-xs text-muted-foreground">{t('mail:setAsideNoReminder')}</span>
+                    </DropdownMenuItem>
+                  </>
+                )}
+                {summary.setAside && actions.onUnsetAside && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem onClick={() => runAndClose(() => actions.onUnsetAside?.(summary))}>
+                      <HugeiconsIcon icon={InboxIcon} />
+                      {t('mail:unsetAside')}
+                    </DropdownMenuItem>
+                  </>
                 )}
                 {summary.snoozedUntil && actions.onUnsnooze && (
                   <>

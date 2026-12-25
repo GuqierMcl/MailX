@@ -30,6 +30,7 @@ pub(crate) struct SnoozeEntry {
     before_snooze: Option<StoredSnooze>,
     after_snooze: Option<StoredSnooze>,
     removed_archive_at: Option<String>,
+    removed_set_aside: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -396,11 +397,16 @@ impl Storage {
             } else {
                 None
             };
+            let removed_set_aside = if snoozed_until.is_some() {
+                super::set_aside::stored(&tx, key)?
+            } else {
+                None
+            };
             // Unsnoozing a message that isn't snoozed is a no-op.
             if before_snooze.is_none() && after_snooze.is_none() {
                 continue;
             }
-            // Re-snoozing to the exact same timestamp without archive removal is a no-op.
+            // Re-snoozing to the exact same timestamp without archive/set-aside removal is a no-op.
             if before_snooze
                 .as_ref()
                 .and_then(|s| s.snoozed_until.as_deref())
@@ -409,6 +415,7 @@ impl Storage {
                     .as_ref()
                     .is_some_and(|s| s.awakened_at.is_none())
                 && removed_archive_at.is_none()
+                && removed_set_aside.is_none()
             {
                 continue;
             }
@@ -420,11 +427,15 @@ impl Storage {
                 )?
                 .execute(params![key.account_id, key.source_id, key.key])?;
             }
+            if removed_set_aside.is_some() {
+                super::set_aside::delete_for_key(&tx, key)?;
+            }
             change.entries.push(SnoozeEntry {
                 key: key.clone(),
                 before_snooze,
                 after_snooze,
                 removed_archive_at,
+                removed_set_aside,
             });
         }
         tx.commit()?;
@@ -463,6 +474,9 @@ impl Storage {
                     entry.key.key,
                     archived_at
                 ])?;
+            }
+            if let Some(set_aside_at) = entry.removed_set_aside.as_deref() {
+                super::set_aside::write_state(&tx, &entry.key, Some(set_aside_at))?;
             }
         }
         tx.commit()?;

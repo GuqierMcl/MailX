@@ -110,6 +110,8 @@ export default function SettingsMenuScreen() {
         return t("settings:mobile.swipeStar", { defaultValue: "Star" });
       case "delete":
         return t("settings:mobile.swipeDelete", { defaultValue: "Delete" });
+      case "setAside":
+        return t("settings:mobile.swipeSetAside", { defaultValue: "Set aside" });
       default:
         return t("settings:mobile.swipeNone", { defaultValue: "Off" });
     }

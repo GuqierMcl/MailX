@@ -87,6 +87,8 @@ pub enum MarkReadScope {
     #[serde(rename_all = "camelCase")]
     Archived { account_id: Option<String> },
     #[serde(rename_all = "camelCase")]
+    SetAside { account_id: Option<String> },
+    #[serde(rename_all = "camelCase")]
     UnifiedRole { role: FolderRole },
     #[serde(rename_all = "camelCase")]
     InboxCategory {
@@ -141,6 +143,14 @@ pub struct Folder {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub snoozed_unread_count: Option<u32>,
+    /// Locally set-aside messages of this inbox (`None` when 0 or non-inbox).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub set_aside_count: Option<u32>,
+    /// Locally set-aside unread messages of this inbox (`None` when 0 or non-inbox).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub set_aside_unread_count: Option<u32>,
     /// `true` when child folders cannot be created under this folder (such as
     /// IMAP `\NoInferiors`, flat servers without a hierarchy delimiter, Trash,
     /// or provider-managed root containers).
@@ -873,6 +883,10 @@ pub struct EmailSummary {
     pub local_only: bool,
     /// Archived on this device only (inbox messages; the server still has it in INBOX).
     pub archived: bool,
+    /// Parked on this device only in Set Aside (inbox messages; timeless reference).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub set_aside: bool,
     /// When actively snoozed, the RFC 3339 timestamp when the reminder is due.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -1207,6 +1221,18 @@ pub enum SnoozeScope {
     Include,
 }
 
+/// Which locally set-aside inbox messages a list contains.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SetAsideScope {
+    /// Hide set-aside messages (inbox views).
+    Exclude,
+    /// Only set-aside messages (the Set Aside view).
+    Only,
+    /// Both; set-aside rows carry `setAside: true`.
+    Include,
+}
+
 /// Source kind of a persistent user reminder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -1310,6 +1336,10 @@ pub struct EmailListQuery {
     #[serde(default)]
     #[ts(optional)]
     pub snooze: Option<SnoozeScope>,
+    /// `None` hides set-aside messages, except in a text search, which finds them.
+    #[serde(default)]
+    #[ts(optional)]
+    pub set_aside: Option<SetAsideScope>,
     /// When true on an Inbox query, also resurface overdue watched Sent messages at top of Inbox.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -1426,6 +1456,9 @@ pub struct SelectedEmail {
     pub is_starred: bool,
     pub archived: bool,
     pub local_only: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub set_aside: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub snoozed: Option<bool>,

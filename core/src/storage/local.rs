@@ -73,6 +73,8 @@ fn folder_from_row(row: &rusqlite::Row<'_>, account_id: &str) -> rusqlite::Resul
         archived_unread_count: 0,
         snoozed_count: None,
         snoozed_unread_count: None,
+        set_aside_count: None,
+        set_aside_unread_count: None,
         no_inferiors: role == FolderRole::Trash,
         system_protected: false,
         virtual_summary: false,
@@ -603,6 +605,7 @@ impl Storage {
                 )?;
                 super::moves::clear_archive(&tx, &message_id)?;
                 super::snoozes::clear_orphaned_for_message(&tx, &message_id)?;
+                super::set_aside::clear_orphaned_for_message(&tx, &message_id)?;
                 deleted_count += 1;
             }
             tx.execute(

@@ -2034,6 +2034,7 @@ pub enum SwipeAction {
     Read,
     Archive,
     Snooze,
+    SetAside,
     Delete,
     Star,
     Summary,

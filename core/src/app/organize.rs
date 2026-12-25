@@ -241,8 +241,8 @@ impl MailxCore {
         partial: bool,
         source: MailChangeSource,
     ) -> Result<ArchiveOutcome, AppError> {
-        // Every archive / snooze and restoration path takes these locks in fixed order:
-        // service -> archive_undo -> snooze_undo.
+        // Every archive / snooze / set-aside and restoration path takes these locks in fixed order:
+        // service -> archive_undo -> snooze_undo -> set_aside_undo.
         let mut service = self.accounts()?;
         let mut registry = self
             .archive_undo
@@ -252,12 +252,17 @@ impl MailxCore {
             .snooze_undo
             .lock()
             .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let mut set_aside_registry = self
+            .set_aside_undo
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
         let mark_read =
             archive && source == MailChangeSource::User && self.mark_read_on_archive_or_delete();
         let changed = service.change_archive_with(email_ids, archive, partial, mark_read)?;
         // A later explicit operation, even a no-op, supersedes old undo intent.
         registry.invalidate(&changed.touched_keys);
         snooze_registry.invalidate(&changed.touched_keys);
+        set_aside_registry.invalidate(&changed.touched_keys);
         let undo_token = if !changed.entries.is_empty() {
             Some(registry.add(changed.entries))
         } else {
@@ -269,6 +274,7 @@ impl MailxCore {
             undo_token: undo_token.clone(),
             skipped_ids: changed.skipped_ids,
         };
+        drop(set_aside_registry);
         drop(snooze_registry);
         drop(registry);
         drop(service);
@@ -305,10 +311,15 @@ impl MailxCore {
             .snooze_undo
             .lock()
             .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let mut set_aside_registry = self
+            .set_aside_undo
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
         let mark_read = source == MailChangeSource::User && self.mark_read_on_archive_or_delete();
         let changed = service.archive_inbox_category(&request, mark_read)?;
         registry.invalidate(&changed.touched_keys);
         snooze_registry.invalidate(&changed.touched_keys);
+        set_aside_registry.invalidate(&changed.touched_keys);
         let undo_token = if !changed.entries.is_empty() {
             Some(registry.add(changed.entries))
         } else {
@@ -320,6 +331,7 @@ impl MailxCore {
             undo_token: undo_token.clone(),
             skipped_ids: changed.skipped_ids,
         };
+        drop(set_aside_registry);
         drop(snooze_registry);
         drop(registry);
         drop(service);
@@ -351,6 +363,10 @@ impl MailxCore {
             .snooze_undo
             .lock()
             .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let mut set_aside_registry = self
+            .set_aside_undo
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
         registry.prune();
         let receipt = registry
             .receipts
@@ -361,6 +377,8 @@ impl MailxCore {
         let keys = receipt.keys.clone();
         registry.invalidate(&keys);
         snooze_registry.invalidate(&keys);
+        set_aside_registry.invalidate(&keys);
+        drop(set_aside_registry);
         drop(snooze_registry);
         drop(registry);
         drop(service);

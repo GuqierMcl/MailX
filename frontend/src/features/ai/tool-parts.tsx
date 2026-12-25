@@ -21,6 +21,7 @@ import type { RunTool } from './use-assistant-run'
 
 async function runUndo(client: MailxClient, undo: ToolUndo) {
   if (undo.type === 'archive') return client.undoArchive(undo.token)
+  if (undo.type === 'setAside') return client.undoSetAside(undo.token)
   if (undo.type === 'tags') {
     const groups = new Map<string, { addTagIds: string[]; removeTagIds: string[]; emailIds: string[] }>()
     for (const item of undo.restore) {

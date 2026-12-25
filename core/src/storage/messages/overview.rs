@@ -22,7 +22,7 @@ use super::{
     OVERDUE_WATCH_LOCAL_BY_HEADER, OVERDUE_WATCH_LOCAL_BY_ID, OVERDUE_WATCH_LOCAL_SORT_AT,
     OVERDUE_WATCH_SORT_AT, SNOOZED_MESSAGES_BY_HEADER, SNOOZED_MESSAGES_BY_ID, SUMMARY_COLUMNS,
     SUMMARY_LEN, VISIBLE_MESSAGES, archived_sql, blocked_sql, body_state, effective_category_sql,
-    in_main_list_sql, priority_sql, snoozed_sql, summary,
+    in_main_list_sql, priority_sql, set_aside_sql, snoozed_sql, summary,
 };
 use crate::{
     AppError,
@@ -43,6 +43,8 @@ const INBOX: &str = concat!(
     archived_sql!(),
     " AND NOT ",
     snoozed_sql!(),
+    " AND NOT ",
+    set_aside_sql!(),
     " AND NOT ",
     blocked_sql!()
 );
@@ -581,9 +583,10 @@ impl Storage {
         Ok(self.db.query_row(
             &format!(
                 "SELECT COUNT(*), COALESCE(SUM(m.is_read = 0), 0) {VISIBLE_MESSAGES} {filter} AND {RECEIVED}
-                 AND NOT {} AND NOT {} AND m.received_at >= ?1 AND m.received_at < ?2",
+                 AND NOT {} AND NOT {} AND NOT {} AND m.received_at >= ?1 AND m.received_at < ?2",
                 archived_sql!(),
-                snoozed_sql!()
+                snoozed_sql!(),
+                set_aside_sql!()
             ),
             params![from, to, scope.json],
             |row| Ok((row.get(0)?, row.get(1)?)),
@@ -899,17 +902,18 @@ impl Storage {
     ) -> Result<SnoozeOverviewRows, AppError> {
         let filter = OverviewScope::clause("m", 2);
         let archived = archived_sql!();
+        let set_aside = set_aside_sql!();
         let blocked = blocked_sql!();
         let sort_col = SUMMARY_LEN + 1;
         let mut stmt = self.db.prepare(&format!(
             "SELECT * FROM (
                  SELECT {SUMMARY_COLUMNS}, {AWAKENED_SORT_AT} AS awakened_sort
                  {AWAKENED_MESSAGES_BY_HEADER}
-                 AND s.reminder_dismissed = 0 AND {NOT_MOVING} AND NOT {archived} AND NOT {blocked} {filter}
+                 AND s.reminder_dismissed = 0 AND {NOT_MOVING} AND NOT {archived} AND NOT {set_aside} AND NOT {blocked} {filter}
                  UNION ALL
                  SELECT {SUMMARY_COLUMNS}, {AWAKENED_SORT_AT} AS awakened_sort
                  {AWAKENED_MESSAGES_BY_ID}
-                 AND s.reminder_dismissed = 0 AND {NOT_MOVING} AND NOT {archived} AND NOT {blocked} {filter}
+                 AND s.reminder_dismissed = 0 AND {NOT_MOVING} AND NOT {archived} AND NOT {set_aside} AND NOT {blocked} {filter}
              )
              ORDER BY {sort_col} DESC, 1 DESC
              LIMIT ?1"

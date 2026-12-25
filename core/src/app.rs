@@ -94,7 +94,7 @@ pub use overview::{
     MailOverviewQuery, NewMailOverview, OverviewActionItem, OverviewActivity, OverviewCode,
     OverviewContact, OverviewSender, OverviewSnoozes, RecentAttachment, TodayActivity,
 };
-pub use snooze::SnoozeOutcome;
+pub use snooze::{SetAsideOutcome, SnoozeOutcome};
 pub use translation::{
     TranslationCacheStats, TranslationInfo, TranslationKeyState, TranslationProxyPasswordState,
     TranslationStatus, TranslationTest,
@@ -149,6 +149,7 @@ pub struct MailxCore {
     ews_discovery: Arc<ews_discovery::DiscoveryRegistry>,
     archive_undo: Arc<Mutex<organize::ArchiveUndoRegistry>>,
     snooze_undo: Arc<Mutex<snooze::SnoozeUndoRegistry>>,
+    set_aside_undo: Arc<Mutex<snooze::SetAsideUndoRegistry>>,
     watch_reply_undo: Arc<Mutex<snooze::WatchReplyUndoRegistry>>,
     snooze: Arc<snooze::SnoozeManager>,
     oauth_sessions: Arc<crate::accounts::oauth_sessions::SessionCoordinator>,
@@ -547,6 +548,7 @@ impl MailxCore {
             ews_discovery: Arc::default(),
             archive_undo: Arc::default(),
             snooze_undo: Arc::default(),
+            set_aside_undo: Arc::default(),
             watch_reply_undo: Arc::default(),
             snooze,
             oauth_sessions: Arc::default(),

@@ -3,10 +3,12 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import {
   Add01Icon,
   Archive03Icon,
+  Bookmark02Icon,
   Calendar03Icon,
   Cancel01Icon,
   Clock01Icon,
   Folder01Icon,
+  InboxIcon,
   MailOpen01Icon,
   MailReply01Icon,
   News01Icon,
@@ -170,6 +172,9 @@ export function EmailContextMenuContent({ email, openedAt, finalFocus, ...callba
     </ContextMenuSub>
   )
 
+  const rowSetAside = email.threadGroup && email.threadGroup.members.length > 0
+    ? email.threadGroup.members.some((member) => Boolean(member.setAside))
+    : Boolean(email.setAside)
   const snoozeSubmenu = canSnooze && (
     <ContextMenuSub>
       <ContextMenuSubTrigger>
@@ -194,6 +199,27 @@ export function EmailContextMenuContent({ email, openedAt, finalFocus, ...callba
             <HugeiconsIcon icon={Calendar03Icon} />
             {t('mail:snoozeCustom')}
           </ContextMenuItem>
+        )}
+        {!rowSetAside && callbacks.onSetAside && (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem onClick={() => callbacks.onSetAside?.(email)} className="justify-between">
+              <span className="flex items-center gap-2">
+                <HugeiconsIcon icon={Bookmark02Icon} />
+                <span>{t('mail:setAside')}</span>
+              </span>
+              <span className="text-xs text-muted-foreground">{t('mail:setAsideNoReminder')}</span>
+            </ContextMenuItem>
+          </>
+        )}
+        {rowSetAside && callbacks.onUnsetAside && (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem onClick={() => callbacks.onUnsetAside?.(email)}>
+              <HugeiconsIcon icon={InboxIcon} />
+              {t('mail:unsetAside')}
+            </ContextMenuItem>
+          </>
         )}
         {email.snoozedUntil && callbacks.onUnsnooze && (
           <>

@@ -5,6 +5,7 @@ import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import {
   Archive03Icon,
   AtSignIcon,
+  Bookmark02Icon,
   Clock01Icon,
   Delete02Icon,
   File01Icon,
@@ -191,6 +192,8 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
   const unifiedCountsKnown = inboxes.every((folder) => folder.countsKnown)
   const archivedUnread = inboxes.reduce((total, folder) => total + folder.archivedUnreadCount, 0)
   const snoozedTotal = inboxes.reduce((total, folder) => total + (folder.snoozedCount ?? 0), 0)
+  const setAsideTotal = inboxes.reduce((total, folder) => total + (folder.setAsideCount ?? 0), 0)
+  const setAsideUnread = inboxes.reduce((total, folder) => total + (folder.setAsideUnreadCount ?? 0), 0)
   const remindersDue = reminders?.due.length ?? 0
   const remindersTotal = Math.max(snoozedTotal, remindersDue + (reminders?.upcomingCount ?? 0))
   const remindersByAccount = useMemo(
@@ -198,6 +201,7 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
     [reminders?.accounts],
   )
   const showSnoozed = remindersTotal > 0 || mailbox.kind === 'snoozed'
+  const showSetAside = setAsideTotal > 0 || mailbox.kind === 'setAside'
   const showOutbox = outboxCount > 0 || mailbox.kind === 'outbox'
   const junkFolders = folders.filter((folder) => folder.selectable && folder.origin === 'remote' && folder.role === 'junk')
   const junkUnreadCount = junkFolders.reduce((total, folder) => total + folder.unreadCount, 0)
@@ -465,6 +469,41 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
       mark={remindersTotal > 0 && <RailCount count={remindersTotal} tone={remindersDue > 0 ? 'amber' : 'default'} />}
     />
   )
+  const renderSetAsideRail = () => {
+    const label = t('mail:setAsideView')
+    const open = choose({ kind: 'setAside', accountId: null })
+    const item = (
+      <RailItem
+        icon={Bookmark02Icon}
+        label={label}
+        name={setAsideTotal > 0 ? `${label} · ${t('mail:setAsideCount', { count: setAsideTotal })}` : label}
+        active={mailbox.kind === 'setAside' && !mailbox.accountId}
+        onClick={open}
+        mark={setAsideTotal > 0 && <RailCount count={setAsideTotal} />}
+        dropId="drop-rail:set-aside"
+        dropTarget={{ kind: 'setAside', accountId: null }}
+      />
+    )
+    if (!onMarkScopeRead) return item
+    return (
+      <FolderContextMenu
+        label={label}
+        onOpen={open}
+        markAllRead={{
+          enabled: setAsideUnread > 0,
+          onTrigger: () => onMarkScopeRead({
+            scope: { kind: 'setAside', accountId: null },
+            label,
+            unreadCount: setAsideUnread,
+            countsKnown: true,
+            alwaysConfirm: true,
+          }),
+        }}
+      >
+        <div className="flex items-center justify-center">{item}</div>
+      </FolderContextMenu>
+    )
+  }
   const renderOutboxRail = () => (
     <RailItem
       icon={MailUpload01Icon} label={t('mail:outbox')} name={outboxCount > 0 ? `${t('mail:outbox')} · ${t('mail:outboxCount', { count: outboxCount })}` : t('mail:outbox')}
@@ -486,10 +525,16 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
   if (showSnoozed && snoozedAnchor === null) {
     mainRailNodes.push(['snoozed', renderSnoozedRail])
   }
+  if (showSetAside && snoozedAnchor === null) {
+    mainRailNodes.push(['setAside', renderSetAsideRail])
+  }
   for (const id of resolvedSidebar.main) {
     mainRailNodes.push([id, () => renderRailStaticItem(id, 'main')])
     if (showSnoozed && id === snoozedAnchor) {
       mainRailNodes.push(['snoozed', renderSnoozedRail])
+    }
+    if (showSetAside && id === snoozedAnchor) {
+      mainRailNodes.push(['setAside', renderSetAsideRail])
     }
     if (showOutbox && id === outboxAnchor) {
       mainRailNodes.push(['outbox', renderOutboxRail])
@@ -671,6 +716,19 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
                               count={acctRemTotal}
                               active={mailbox.kind === 'snoozed' && mailbox.accountId === account.id}
                               onClick={choose({ kind: 'snoozed', accountId: account.id })}
+                            />,
+                          )
+                        }
+                        if ((folder.setAsideCount ?? 0) > 0 || (mailbox.kind === 'setAside' && mailbox.accountId === account.id)) {
+                          items.push(
+                            <MenuRow
+                              key={`${folder.id}:setAside`}
+                              icon={Bookmark02Icon}
+                              label={t('mail:setAsideFolder')}
+                              depth={depth}
+                              count={folder.setAsideCount ?? 0}
+                              active={mailbox.kind === 'setAside' && mailbox.accountId === account.id}
+                              onClick={choose({ kind: 'setAside', accountId: account.id })}
                             />,
                           )
                         }

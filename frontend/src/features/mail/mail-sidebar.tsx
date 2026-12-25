@@ -14,6 +14,7 @@ import {
   Archive03Icon,
   ArrowRight01Icon,
   AtSignIcon,
+  Bookmark02Icon,
   Clock01Icon,
   CloudDownloadIcon,
   CloudOffIcon,
@@ -591,6 +592,8 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
   // Locally archived & unified reminders/snoozes, counted apart from the inbox number.
   const archivedUnread = inboxes.reduce((total, folder) => total + folder.archivedUnreadCount, 0)
   const snoozedTotal = inboxes.reduce((total, folder) => total + (folder.snoozedCount ?? 0), 0)
+  const setAsideTotal = inboxes.reduce((total, folder) => total + (folder.setAsideCount ?? 0), 0)
+  const setAsideUnread = inboxes.reduce((total, folder) => total + (folder.setAsideUnreadCount ?? 0), 0)
   const remindersDue = reminders?.due.length ?? 0
   const remindersTotal = Math.max(snoozedTotal, remindersDue + (reminders?.upcomingCount ?? 0))
   const remindersByAccount = useMemo(
@@ -598,6 +601,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
     [reminders?.accounts],
   )
   const showSnoozed = remindersTotal > 0 || mailbox.kind === 'snoozed'
+  const showSetAside = setAsideTotal > 0 || mailbox.kind === 'setAside'
   const junkFolders = folders.filter((folder) => folder.selectable && folder.origin === 'remote' && folder.role === 'junk')
   const junkUnreadCount = junkFolders.reduce((total, folder) => total + folder.unreadCount, 0)
   const junkCountsKnown = junkFolders.every((folder) => folder.countsKnown)
@@ -874,6 +878,30 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
       mailbox: { kind: 'snoozed', accountId: account.id },
     }]
   })
+  const setAsideByAccount: AccountChild[] = remoteAccounts.flatMap((account) => {
+    const inbox = inboxes.find((folder) => folder.accountId === account.id)
+    const count = inbox?.setAsideCount ?? 0
+    const unread = inbox?.setAsideUnreadCount ?? 0
+    if (count === 0 && !(mailbox.kind === 'setAside' && mailbox.accountId === account.id)) return []
+    return [{
+      account,
+      badge: count > 0 ? <span aria-label={t('mail:setAsideCount', { count })}>{count}</span> : null,
+      active: mailbox.kind === 'setAside' && mailbox.accountId === account.id,
+      mailbox: { kind: 'setAside', accountId: account.id },
+      dropId: `drop-top-set-aside:${account.id}`,
+      dropTarget: { kind: 'setAside', accountId: account.id },
+      markAllRead: onMarkScopeRead ? {
+        enabled: unread > 0,
+        onTrigger: () => onMarkScopeRead({
+          scope: { kind: 'setAside', accountId: account.id },
+          label: `${account.displayName} · ${t('mail:setAsideFolder')}`,
+          unreadCount: unread,
+          countsKnown: true,
+          alwaysConfirm: false,
+        }),
+      } : undefined,
+    }]
+  })
   const unreadByAccount: AccountChild[] = remoteAccounts.map((account) => {
     const tree = partitionedTrees.get(account.id)?.visible ?? []
     const unread = tree.reduce((total, node) => total + node.unreadWithChildren, 0)
@@ -1135,6 +1163,31 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
       onSelectChild={onSelect}
     />
   )
+  const renderSetAsideRow = () => (
+    <TopRow
+      icon={Bookmark02Icon}
+      label={t('mail:setAsideView')}
+      badge={setAsideTotal > 0 ? <span aria-label={t('mail:setAsideCount', { count: setAsideTotal })}>{setAsideTotal}</span> : null}
+      active={mailbox.kind === 'setAside' && !mailbox.accountId}
+      onSelect={() => onSelect({ kind: 'setAside', accountId: null })}
+      accounts={setAsideByAccount}
+      open={isOpen('role:setAside')}
+      onOpenChange={(next) => setOpen('role:setAside', next)}
+      onSelectChild={onSelect}
+      dropId="drop-top-set-aside"
+      dropTarget={{ kind: 'setAside', accountId: null }}
+      markAllRead={onMarkScopeRead ? {
+        enabled: setAsideUnread > 0,
+        onTrigger: () => onMarkScopeRead({
+          scope: { kind: 'setAside', accountId: null },
+          label: t('mail:setAsideView'),
+          unreadCount: setAsideUnread,
+          countsKnown: true,
+          alwaysConfirm: remoteAccounts.length > 1,
+        }),
+      } : undefined}
+    />
+  )
   const renderOutboxRow = () => (
     <TopRow
       icon={MailUpload01Icon}
@@ -1167,10 +1220,16 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
   if (showSnoozed && snoozedAnchor === null) {
     mainRows.push(['snoozed', renderSnoozedRow])
   }
+  if (showSetAside && snoozedAnchor === null) {
+    mainRows.push(['setAside', renderSetAsideRow])
+  }
   for (const id of resolvedSidebar.main) {
     mainRows.push([id, () => renderStaticRow(id, 'main')])
     if (showSnoozed && id === snoozedAnchor) {
       mainRows.push(['snoozed', renderSnoozedRow])
+    }
+    if (showSetAside && id === snoozedAnchor) {
+      mainRows.push(['setAside', renderSetAsideRow])
     }
     if (showOutbox && id === outboxAnchor) {
       mainRows.push(['outbox', renderOutboxRow])
@@ -1246,6 +1305,12 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
     if (mailbox.kind === 'snoozed') {
       if (mailbox.accountId && !(snoozedByAccount.length > 1 && isOpen('role:snoozed'))) {
         return snoozedByAccount.length > 1 ? ['role:snoozed'] : [`account:${mailbox.accountId}`]
+      }
+      return []
+    }
+    if (mailbox.kind === 'setAside') {
+      if (mailbox.accountId && !(setAsideByAccount.length > 1 && isOpen('role:setAside'))) {
+        return setAsideByAccount.length > 1 ? ['role:setAside'] : [`account:${mailbox.accountId}`]
       }
       return []
     }
@@ -1593,6 +1658,27 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
                                           className={acctDue > 0 ? 'font-medium text-amber-600 dark:text-amber-400' : undefined}
                                         >
                                           {acctTotal}
+                                        </SidebarMenuBadge>
+                                      )}
+                                    </SidebarMenuItem>
+                                  )
+                                })()}
+                                {(() => {
+                                  const acctSetAside = node.folder.setAsideCount ?? 0
+                                  if (acctSetAside === 0 && !(mailbox.kind === 'setAside' && mailbox.accountId === account.id)) return null
+                                  return (
+                                    <SidebarMenuItem>
+                                      <SidebarMenuButton
+                                        data-nav-target=""
+                                        isActive={mailbox.kind === 'setAside' && mailbox.accountId === account.id}
+                                        onClick={() => onSelect({ kind: 'setAside', accountId: account.id })}
+                                      >
+                                        <SidebarIcon icon={Bookmark02Icon} />
+                                        <span>{t('mail:setAsideView')}</span>
+                                      </SidebarMenuButton>
+                                      {acctSetAside > 0 && (
+                                        <SidebarMenuBadge aria-label={t('mail:setAsideCount', { count: acctSetAside })}>
+                                          {acctSetAside}
                                         </SidebarMenuBadge>
                                       )}
                                     </SidebarMenuItem>

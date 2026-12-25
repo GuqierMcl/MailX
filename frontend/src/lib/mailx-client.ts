@@ -97,6 +97,7 @@ import type {
   ArchiveInboxCategoryRequest,
   ArchiveOutcome,
   MailCategory,
+  SetAsideOutcome,
   SnoozeOutcome,
   SnoozeDue,
   RemindersDue,
@@ -651,6 +652,12 @@ export interface MailxClient {
   suggestContacts(query: string, limit?: number, includeGroups?: boolean): Promise<ContactSuggestion[]>
   /** Restores only an archive operation's changes; newer changes are never overwritten. */
   undoArchive(undoToken: string): Promise<void>
+  /** Parks inbox emails locally outside the inbox without a reminder; the server is not touched. */
+  setAsideEmails(emailIds: string[], partial?: boolean): Promise<SetAsideOutcome>
+  /** Returns set-aside emails back to the inbox immediately. */
+  unsetAsideEmails(emailIds: string[], partial?: boolean): Promise<SetAsideOutcome>
+  /** Restores only a set-aside operation's changes; newer changes are never overwritten. */
+  undoSetAside(undoToken: string): Promise<void>
   /** Snoozes inbox emails locally until `snoozedUntil`; the server is not touched. */
   snoozeEmails(emailIds: string[], snoozedUntil: string, partial?: boolean): Promise<SnoozeOutcome>
   /** Cancels snooze and returns inbox emails immediately. */

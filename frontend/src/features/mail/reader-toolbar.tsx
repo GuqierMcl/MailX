@@ -4,6 +4,7 @@ import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import {
   Archive03Icon,
   ArrowLeft01Icon,
+  Bookmark02Icon,
   Calendar03Icon,
   Cancel01Icon,
   Clock01Icon,
@@ -99,6 +100,8 @@ export type ReaderToolbarProps = {
   onArchive?: (email: EmailSummary, archive: boolean) => void
   onSnooze?: (email: EmailSummary, until: Date) => void
   onUnsnooze?: (email: EmailSummary) => void
+  onSetAside?: (email: EmailSummary) => void
+  onUnsetAside?: (email: EmailSummary) => void
   onWatchReply?: (email: EmailSummary, until: Date) => void
   onUnwatchReply?: (email: EmailSummary) => void
   weekStartsOn?: WeekStartsOn
@@ -233,6 +236,8 @@ export function ReaderToolbar({
   onArchive,
   onSnooze,
   onUnsnooze,
+  onSetAside,
+  onUnsetAside,
   onWatchReply,
   onUnwatchReply,
   weekStartsOn = 'monday',
@@ -276,6 +281,7 @@ export function ReaderToolbar({
   const deleteLabel = t(triageConversation ? 'mail:deleteConversation' : 'mail:delete')
   const moveToLabel = t(triageConversation ? 'mail:moveConversationTo' : 'mail:moveTo')
   const allowMoveSlot = Boolean(summary && !triageLocalOnly)
+  const canUnsetAside = Boolean(summary && !localOnly && summary.setAside && onUnsetAside)
   const canMoveToInbox = Boolean(allowMoveSlot && summary && moving?.onMoveToInbox && moving.canMoveToInbox?.(summary))
   const canMove = Boolean(allowMoveSlot && summary && moving?.onMove)
   const canSave = Boolean(allowMoveSlot && summary && moving?.onSaveToLocal && (moving.canSaveToLocal?.(summary) ?? true))
@@ -323,9 +329,10 @@ export function ReaderToolbar({
         + (triageLocalOnly
           ? (onRemoveLocal ? GROUP_GAP_PX + ICON_SLOT_PX : 0)
           : GROUP_GAP_PX + ICON_SLOT_PX + ICON_SLOT_PX)
-      // Tier 3: ReplyAll + Forward (+ Edit as New for sent mail) + Move / MoveToInbox
+      // Tier 3: ReplyAll + Forward (+ Edit as New for sent mail) + Return to Inbox (when set aside) + Move / MoveToInbox
       let t3 = slot(text.replyAll, respondLabels) + slot(text.forward, respondLabels)
       if (editAsNewProminent) t3 += slot(text.editAsNew, respondLabels)
+      if (canUnsetAside) t3 += ICON_SLOT_PX
       if (canMoveToInbox) t3 += ICON_SLOT_PX
       if (canMove) t3 += ICON_SLOT_PX
       // Tier 2 (Zone 3 — Status & Follow-up): Read/Unread + Star + Tags + Snooze/Watch-for-Reply
@@ -345,7 +352,7 @@ export function ReaderToolbar({
       return { 1: t1, 2: t2, 3: t3, 4: t4 }
     }
     return { none: build('none'), respond: build('respond') }
-  }, [i18n, language, localOnly, triageLocalOnly, onRemoveLocal, canMoveToInbox, canMove, hasTagging, showFollowUpSlot, hasAiSummary, hasTranslation, hasLightPreview, hasExpandAll, hasThreadOrder, editAsNewProminent])
+  }, [i18n, language, localOnly, triageLocalOnly, onRemoveLocal, canUnsetAside, canMoveToInbox, canMove, hasTagging, showFollowUpSlot, hasAiSummary, hasTranslation, hasLightPreview, hasExpandAll, hasThreadOrder, editAsNewProminent])
 
   const hasLocalFileActions = Boolean(summary && (canSave || canExport))
   const hasRefetchBody = Boolean(onRefetchBody && summary && !localOnly)
@@ -453,6 +460,15 @@ export function ReaderToolbar({
                 >
                   <HugeiconsIcon icon={triageArchived ? Unarchive03Icon : Archive03Icon} />
                 </IconButton>
+                {showT3 && canUnsetAside && summary && (
+                  <IconButton
+                    label={t('mail:unsetAside')}
+                    tip={`${t('mail:unsetAside')} · P`}
+                    onClick={() => onUnsetAside?.(summary)}
+                  >
+                    <HugeiconsIcon icon={InboxIcon} />
+                  </IconButton>
+                )}
                 {showT3 && <MoveButtons summary={summary} moving={moving} isConversation={triageConversation} allowLocalSummary={!triageLocalOnly} />}
                 <IconButton
                   label={deleteLabel}
@@ -522,9 +538,12 @@ export function ReaderToolbar({
                 disabled={!snoozeEnabled}
                 tip={summary && !onSnooze ? t('mail:snoozeInboxOnly') : undefined}
                 currentUntil={summary?.snoozedUntil ?? null}
+                isSetAside={Boolean(summary?.setAside)}
                 weekStartsOn={weekStartsOn}
                 onPick={(date) => summary && onSnooze?.(summary, date)}
                 onUnsnooze={summary?.snoozedUntil && onUnsnooze ? () => onUnsnooze(summary) : undefined}
+                onSetAside={!summary?.setAside && summary && onSetAside ? () => onSetAside(summary) : undefined}
+                onUnsetAside={summary?.setAside && summary && onUnsetAside ? () => onUnsetAside(summary) : undefined}
               />
             ) : null}
           </div>
@@ -654,6 +673,12 @@ export function ReaderToolbar({
                       <HugeiconsIcon icon={MailForwardIcon} />
                       <span>{t('mail:forward')}</span>
                     </DropdownMenuItem>
+                    {canUnsetAside && summary && (
+                      <DropdownMenuItem onClick={() => onUnsetAside?.(summary)}>
+                        <HugeiconsIcon icon={InboxIcon} />
+                        <span>{t('mail:unsetAside')}</span>
+                      </DropdownMenuItem>
+                    )}
                     {canMoveToInbox && summary && (
                       <DropdownMenuItem onClick={() => moving?.onMoveToInbox?.(summary)}>
                         <HugeiconsIcon icon={InboxIcon} />
@@ -762,6 +787,32 @@ export function ReaderToolbar({
                               <HugeiconsIcon icon={Calendar03Icon} />
                               <span>{t('mail:snoozeCustom')}</span>
                             </DropdownMenuItem>
+                            {!summary.setAside && onSetAside && (
+                              <>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem
+                                  onClick={() => onSetAside(summary)}
+                                  className="justify-between"
+                                >
+                                  <span className="flex items-center gap-2">
+                                    <HugeiconsIcon icon={Bookmark02Icon} />
+                                    <span>{t('mail:setAside')}</span>
+                                  </span>
+                                  <span className="text-xs text-muted-foreground">
+                                    {t('mail:setAsideNoReminder')}
+                                  </span>
+                                </DropdownMenuItem>
+                              </>
+                            )}
+                            {summary.setAside && onUnsetAside && (
+                              <>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem onClick={() => onUnsetAside(summary)}>
+                                  <HugeiconsIcon icon={InboxIcon} />
+                                  <span>{t('mail:unsetAside')}</span>
+                                </DropdownMenuItem>
+                              </>
+                            )}
                             {summary.snoozedUntil && onUnsnooze && (
                               <>
                                 <DropdownMenuSeparator />
@@ -920,10 +971,13 @@ export function ReaderToolbar({
           open={customSnoozeOpen}
           initialMode="custom"
           currentUntil={summary.snoozedUntil ?? null}
+          isSetAside={Boolean(summary.setAside)}
           weekStartsOn={weekStartsOn}
           onOpenChange={setCustomSnoozeOpen}
           onPick={(date) => onSnooze(summary, date)}
           onUnsnooze={summary.snoozedUntil && onUnsnooze ? () => onUnsnooze(summary) : undefined}
+          onSetAside={!summary.setAside && onSetAside ? () => onSetAside(summary) : undefined}
+          onUnsetAside={summary.setAside && onUnsetAside ? () => onUnsetAside(summary) : undefined}
         />
       )}
       {summary && onWatchReply && (
