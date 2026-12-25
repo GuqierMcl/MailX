@@ -4,7 +4,12 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -15,6 +20,9 @@ import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
 import java.io.ByteArrayInputStream
+import java.lang.ref.WeakReference
+import kotlin.math.abs
+import kotlin.math.ceil
 
 /**
  * Isolated Android WebView container for untrusted email HTML.
@@ -23,8 +31,9 @@ import java.io.ByteArrayInputStream
  * `https://appassets.androidplatform.net/mailx-body/` via controlled
  * `shouldInterceptRequest` (preserving raw percent-encoded path segments for
  * inline `cid:` and `emailId` lookups) backed by `MailxNativeBridge.nativeBodyFetch`.
- * Content JavaScript, file/content URLs, persistent storage, and all direct
- * external network requests are disabled.
+ * Script execution is strictly locked to the single static host autosize script
+ * via CSP `script-src 'sha256-...'`; file/content URLs, persistent storage,
+ * cookies, and all direct external network requests are disabled.
  */
 @SuppressLint("ViewConstructor")
 internal class MailxBodyView(
@@ -34,30 +43,83 @@ internal class MailxBodyView(
   val onLinkPress by EventDispatcher()
   val onBodyLoaded by EventDispatcher()
   val onBodyError by EventDispatcher()
+  val onContentHeightChange by EventDispatcher()
 
   private var currentBodyUrl: String? = null
   private var isDarkMode: Boolean = false
+  private var isAutoHeight: Boolean = false
+  private var isClamped: Boolean = false
+  private var lastReportedHeightDp: Int = 0
   private var lastMainFrameFailed: Boolean = false
   private var isDestroyed: Boolean = false
+  private val mainHandler = Handler(Looper.getMainLooper())
 
-  private val webView: WebView = WebView(context).apply {
+  /**
+   * Zero-privilege height bridge exposed to the CSP-hashed static autosize
+   * script only. Never exposes MailxCore, tokens, files, or network actions.
+   */
+  private class BodyHeightBridge(view: MailxBodyView) {
+    private val viewRef = WeakReference(view)
+
+    @JavascriptInterface
+    fun reportHeight(height: Double, viewWidth: Double, clamped: Boolean) {
+      if (!height.isFinite() || height <= 0.0) return
+      viewRef.get()?.onScriptReportedHeight(height, viewWidth, clamped)
+    }
+  }
+
+  private inner class CardAwareWebView(context: Context) : WebView(context) {
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private var downX = 0f
+    private var downY = 0f
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+      if (isAutoHeight && !isClamped) {
+        when (event.actionMasked) {
+          MotionEvent.ACTION_DOWN -> {
+            downX = event.x
+            downY = event.y
+          }
+          MotionEvent.ACTION_MOVE -> {
+            val dx = abs(event.x - downX)
+            val dy = abs(event.y - downY)
+            if (dx > touchSlop && dx > dy && (canScrollHorizontally(-1) || canScrollHorizontally(1))) {
+              parent?.requestDisallowInterceptTouchEvent(true)
+            }
+          }
+          MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+            parent?.requestDisallowInterceptTouchEvent(false)
+          }
+        }
+      }
+      return super.onTouchEvent(event)
+    }
+  }
+
+  private val webView: WebView = CardAwareWebView(context).apply {
     layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
     overScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS
     clipToPadding = false
     configureHardenedSettings(settings)
     CookieManager.getInstance().setAcceptCookie(false)
     CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
+    addJavascriptInterface(BodyHeightBridge(this@MailxBodyView), JS_HEIGHT_BRIDGE_NAME)
     webViewClient = createBodyWebViewClient()
   }
 
   init {
     applyAppearance()
+    applyAutoHeightMode()
     addView(webView)
   }
 
+  @SuppressLint("SetJavaScriptEnabled")
   @Suppress("DEPRECATION")
   private fun configureHardenedSettings(ws: WebSettings) {
-    ws.javaScriptEnabled = false
+    // Locked to the single static host autosize script by CSP `script-src 'sha256-...'`
+    // (both HTTP response header and `<meta http-equiv="Content-Security-Policy">`).
+    ws.javaScriptEnabled = true
     ws.javaScriptCanOpenWindowsAutomatically = false
     ws.allowFileAccess = false
     ws.allowContentAccess = false
@@ -195,23 +257,89 @@ internal class MailxBodyView(
     webView.setBackgroundColor(bg)
   }
 
+  private fun applyAutoHeightMode() {
+    if (isAutoHeight) {
+      webView.settings.useWideViewPort = false
+      webView.settings.loadWithOverviewMode = false
+      webView.settings.setSupportZoom(false)
+      webView.settings.builtInZoomControls = false
+      webView.isVerticalScrollBarEnabled = isClamped
+      webView.overScrollMode = if (isClamped) OVER_SCROLL_IF_CONTENT_SCROLLS else OVER_SCROLL_NEVER
+    } else {
+      webView.settings.useWideViewPort = true
+      webView.settings.loadWithOverviewMode = true
+      webView.settings.setSupportZoom(true)
+      webView.settings.builtInZoomControls = true
+      webView.settings.displayZoomControls = false
+      webView.isVerticalScrollBarEnabled = true
+      webView.overScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS
+    }
+  }
+
+  private fun onScriptReportedHeight(
+    rawHeight: Double,
+    rawViewWidth: Double,
+    clamped: Boolean,
+  ) {
+    mainHandler.post {
+      if (isDestroyed || !isAutoHeight || currentBodyUrl.isNullOrBlank()) return@post
+      if (!rawHeight.isFinite() || rawHeight <= 0.0) return@post
+      val density = resources.displayMetrics.density.coerceAtLeast(1f)
+      val viewWidthDp = if (webView.width > 0) webView.width / density.toDouble() else 0.0
+      val adjusted = if (rawViewWidth.isFinite() && rawViewWidth > 0.0 && viewWidthDp > 0.0) {
+        rawHeight * (viewWidthDp / rawViewWidth)
+      } else {
+        rawHeight
+      }
+      val normalized = ceil(adjusted).toInt().coerceIn(36, 16000)
+      val clampedChanged = clamped != isClamped
+      if (clampedChanged) {
+        isClamped = clamped
+        applyAutoHeightMode()
+      }
+      if (clampedChanged || abs(normalized - lastReportedHeightDp) >= 1) {
+        lastReportedHeightDp = normalized
+        onContentHeightChange(
+          mapOf(
+            "height" to normalized.toDouble(),
+            "clamped" to clamped,
+          ),
+        )
+      }
+    }
+  }
+
   fun setDarkMode(dark: Boolean) {
     if (isDestroyed || dark == isDarkMode) return
     isDarkMode = dark
     applyAppearance()
   }
 
+  fun setAutoHeight(enabled: Boolean) {
+    if (isDestroyed || enabled == isAutoHeight) return
+    isAutoHeight = enabled
+    if (!enabled) {
+      isClamped = false
+    }
+    applyAutoHeightMode()
+  }
+
   fun setBottomInset(insetDp: Double) {
     if (isDestroyed) return
+    val effectiveDp = if (isAutoHeight) 0.0 else insetDp
     val density = resources.displayMetrics.density
-    val bottomPx = (insetDp.coerceAtLeast(0.0) * density).toInt()
+    val bottomPx = (effectiveDp.coerceAtLeast(0.0) * density).toInt()
     webView.setPadding(0, 0, 0, bottomPx)
   }
 
   fun setBodyUrl(urlString: String?) {
     if (isDestroyed || urlString == currentBodyUrl) return
     currentBodyUrl = urlString
+    mainHandler.removeCallbacksAndMessages(null)
+    lastReportedHeightDp = 0
+    isClamped = false
     lastMainFrameFailed = false
+    applyAutoHeightMode()
     if (urlString.isNullOrBlank()) {
       webView.stopLoading()
       webView.loadUrl("about:blank")
@@ -230,8 +358,10 @@ internal class MailxBodyView(
     if (isDestroyed) return
     isDestroyed = true
     currentBodyUrl = null
+    mainHandler.removeCallbacksAndMessages(null)
     runCatching {
       webView.stopLoading()
+      webView.removeJavascriptInterface(JS_HEIGHT_BRIDGE_NAME)
       webView.webViewClient = WebViewClient()
       removeView(webView)
       webView.destroy()
@@ -339,5 +469,6 @@ internal class MailxBodyView(
   companion object {
     const val VIRTUAL_HOST = "appassets.androidplatform.net"
     const val VIRTUAL_PATH_PREFIX = "/mailx-body/"
+    private const val JS_HEIGHT_BRIDGE_NAME = "__mailxBody"
   }
 }

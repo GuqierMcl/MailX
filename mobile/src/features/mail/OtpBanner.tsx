@@ -42,7 +42,7 @@ export function OtpBanner({
 
   const statusQuery = useQuery({
     queryKey: ["otpStatus", emailId],
-    queryFn: () => mobileClient.verificationCodeStatus(emailId, false),
+    queryFn: () => mobileClient.verificationCodeStatus(emailId, true),
     retry: false,
   });
 
@@ -87,8 +87,9 @@ export function OtpBanner({
           }),
           {
             onUndo: async () => {
-              await mobileClient.emailUndoDelete(batchId);
+              await mobileClient.verificationCodeUndoDelete(batchId);
               void queryClient.invalidateQueries({ queryKey: ["emails"] });
+              void queryClient.invalidateQueries({ queryKey: ["folders"] });
             },
           },
         );

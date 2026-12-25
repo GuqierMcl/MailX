@@ -237,7 +237,7 @@ public class MailxCoreBridgeModule: Module {
     }
 
     View(MailxBodyView.self) {
-      Events("onLinkPress", "onBodyLoaded", "onBodyError")
+      Events("onLinkPress", "onBodyLoaded", "onBodyError", "onContentHeightChange")
 
       Prop("bodyUrl") { (view: MailxBodyView, url: String?) in
         view.setBodyUrl(url)
@@ -249,6 +249,10 @@ public class MailxCoreBridgeModule: Module {
 
       Prop("bottomInset") { (view: MailxBodyView, bottomInset: Double) in
         view.setBottomInset(bottomInset)
+      }
+
+      Prop("autoHeight") { (view: MailxBodyView, autoHeight: Bool) in
+        view.setAutoHeight(autoHeight)
       }
     }
   }
