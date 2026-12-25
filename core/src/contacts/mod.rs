@@ -154,8 +154,21 @@ pub struct UpsertContactGroupInput {
     pub member_contact_ids: Option<Vec<String>>,
 }
 
-/// An automatically discovered correspondent aggregated from cached mail and outbox,
-/// not yet saved as a formal contact and not suppressed.
+/// Ranking order for [`CollectedContact`] queries.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum CollectedContactSort {
+    /// Ranks sent correspondents first by weighted interaction frequency (`sent * 3 + received`).
+    #[default]
+    Frequency,
+    /// Ranks sent correspondents first by `last_sent_at DESC`, filling remaining slots with
+    /// received-only correspondents by `last_received_at DESC`.
+    Recent,
+}
+
+/// A correspondent aggregated from cached mail and outbox, excluding own,
+/// noreply, blocked, and suppressed addresses (and saved contacts unless
+/// explicitly included).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CollectedContact {
@@ -169,6 +182,14 @@ pub struct CollectedContact {
     pub received_count: u32,
     /// RFC 3339 timestamp of the newest exchange with this address.
     pub last_interaction_at: String,
+    /// RFC 3339 timestamp of the newest message sent to this address, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub last_sent_at: Option<String>,
+    /// RFC 3339 timestamp of the newest message received from this address, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub last_received_at: Option<String>,
 }
 
 /// Summary returned by `contacts_import_vcard`.

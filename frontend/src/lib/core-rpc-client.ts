@@ -32,6 +32,7 @@ import type {
   ComposeAssistState,
   ComposeTask,
   CollectedContact,
+  CollectedContactSort,
   ConnectionInput,
   Contact,
   ContactAggregation,
@@ -522,10 +523,17 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport, createVe
     upsertContactGroup: (request: UpsertContactGroupInput) =>
       call<ContactGroup>('contacts_upsert_group', { request }),
     deleteContactGroup: (id: string) => call<boolean>('contacts_delete_group', { id }),
-    listCollectedContacts: (options?: { query?: string; limit?: number }) =>
+    listCollectedContacts: (options?: {
+      query?: string
+      limit?: number
+      includeSaved?: boolean
+      sort?: CollectedContactSort
+    }) =>
       call<CollectedContact[]>('contacts_list_collected', {
         ...(options?.query !== undefined ? { query: options.query } : {}),
         ...(options?.limit !== undefined ? { limit: options.limit } : {}),
+        ...(options?.includeSaved !== undefined ? { includeSaved: options.includeSaved } : {}),
+        ...(options?.sort !== undefined ? { sort: options.sort } : {}),
       }),
     listSuppressedSuggestions: () => call<string[]>('contacts_list_suppressions'),
     setSuggestionSuppression: (address: string, suppressed: boolean) =>

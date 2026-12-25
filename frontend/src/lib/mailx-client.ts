@@ -172,6 +172,7 @@ import type {
   ContactSenderPreview,
   ContactSuggestion,
   CollectedContact,
+  CollectedContactSort,
   CorrespondentAttachmentsPage,
   CsvExportResult,
   CsvImportResult,
@@ -559,8 +560,13 @@ export interface MailxClient {
   upsertContactGroup(request: UpsertContactGroupInput): Promise<ContactGroup>
   /** Deletes a contact group by ID. */
   deleteContactGroup(id: string): Promise<boolean>
-  /** Automatically collected correspondents not yet saved or suppressed. */
-  listCollectedContacts(options?: { query?: string; limit?: number }): Promise<CollectedContact[]>
+  /** Automatically collected correspondents (optionally including saved contacts and recent-first ranking). */
+  listCollectedContacts(options?: {
+    query?: string
+    limit?: number
+    includeSaved?: boolean
+    sort?: CollectedContactSort
+  }): Promise<CollectedContact[]>
   /** Addresses explicitly suppressed from autocomplete and collected contacts. */
   listSuppressedSuggestions(): Promise<string[]>
   /** Suppresses or restores an address in autocomplete and collected contacts. */

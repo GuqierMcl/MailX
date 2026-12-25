@@ -29,8 +29,38 @@ import { isValidAddress, type Recipient } from './address-parse'
 import type { RecipientRow } from './recipient-field'
 
 export const COMPOSER_CONTACTS_OPEN_KEY = 'mailx.composer.contactsOpen'
+export const COMPOSER_CONTACTS_TAB_KEY = 'mailx.composer.contactsTab'
 const COMPOSER_CONTACTS_OPEN_EVENT = 'mailx:composer-contacts-open'
+const RECENT_CONTACTS_LIMIT = 30
 let memoryOpenFallback: boolean | null = null
+let memoryTabFallback: SidebarTab | null = null
+
+type SidebarTab = 'recent' | 'all' | 'groups'
+
+function isSidebarTab(value: string | null): value is SidebarTab {
+  return value === 'recent' || value === 'all' || value === 'groups'
+}
+
+// eslint-disable-next-line react-refresh/only-export-components
+export function readComposerContactsTab(): SidebarTab {
+  try {
+    const raw = globalThis.localStorage?.getItem(COMPOSER_CONTACTS_TAB_KEY)
+    memoryTabFallback = null
+    return isSidebarTab(raw) ? raw : 'recent'
+  } catch {
+    return memoryTabFallback ?? 'recent'
+  }
+}
+
+// eslint-disable-next-line react-refresh/only-export-components
+export function writeComposerContactsTab(tab: SidebarTab): void {
+  try {
+    globalThis.localStorage?.setItem(COMPOSER_CONTACTS_TAB_KEY, tab)
+    memoryTabFallback = null
+  } catch {
+    memoryTabFallback = tab
+  }
+}
 
 // eslint-disable-next-line react-refresh/only-export-components
 export function readComposerContactsOpen(): boolean {
@@ -90,8 +120,6 @@ export type SidebarContactDragData = {
   isGroup?: boolean
 }
 
-type SidebarTab = 'all' | 'groups'
-
 type SidebarPersonItem = {
   key: string
   name: string | null
@@ -136,7 +164,11 @@ export type ComposerContactsSidebarProps = {
   onClose: () => void
 }
 
-function buildSavedItems(contacts: readonly Contact[]): { items: SidebarPersonItem[]; addressSet: Set<string> } {
+function buildSavedItems(contacts: readonly Contact[]): {
+  items: SidebarPersonItem[]
+  addressSet: Set<string>
+  byAddress: Map<string, SidebarPersonItem>
+} {
   const sorted = [...contacts].sort((a, b) => {
     if (a.isStarred !== b.isStarred) return a.isStarred ? -1 : 1
     const nameA = a.displayName.trim() || primaryAddressOf(a)
@@ -145,6 +177,7 @@ function buildSavedItems(contacts: readonly Contact[]): { items: SidebarPersonIt
   })
   const items: SidebarPersonItem[] = []
   const addressSet = new Set<string>()
+  const byAddress = new Map<string, SidebarPersonItem>()
   for (const contact of sorted) {
     const orderedEmails = [...contact.emails].sort((a, b) => (a.isPrimary === b.isPrimary ? 0 : a.isPrimary ? -1 : 1))
     const displayName = contact.displayName.trim() || null
@@ -153,7 +186,7 @@ function buildSavedItems(contacts: readonly Contact[]): { items: SidebarPersonIt
       const normalized = address.toLowerCase()
       if (!address || !isValidAddress(address) || addressSet.has(normalized)) continue
       addressSet.add(normalized)
-      items.push({
+      const item: SidebarPersonItem = {
         key: `saved:${contact.id}:${normalized}`,
         name: displayName,
         address,
@@ -163,10 +196,63 @@ function buildSavedItems(contacts: readonly Contact[]): { items: SidebarPersonIt
         title: contact.title.trim(),
         isStarred: contact.isStarred,
         source: 'saved',
-      })
+      }
+      items.push(item)
+      byAddress.set(normalized, item)
     }
   }
-  return { items, addressSet }
+  return { items, addressSet, byAddress }
+}
+
+function buildRecentItems(
+  recent: readonly CollectedContact[],
+  savedByAddress: ReadonlyMap<string, SidebarPersonItem>,
+  ownAddresses: ReadonlySet<string>,
+): SidebarPersonItem[] {
+  const seen = new Set<string>()
+  const filtered: CollectedContact[] = []
+  for (const item of recent) {
+    const address = item.address.trim()
+    const normalized = address.toLowerCase()
+    if (!address || !isValidAddress(address)) continue
+    if (ownAddresses.has(normalized) || seen.has(normalized)) continue
+    seen.add(normalized)
+    filtered.push(item)
+  }
+  filtered.sort((a, b) => {
+    const aSent = a.sentCount > 0 ? 0 : 1
+    const bSent = b.sentCount > 0 ? 0 : 1
+    if (aSent !== bSent) return aSent - bSent
+    const aTime = a.sentCount > 0 ? (a.lastSentAt ?? a.lastInteractionAt) : (a.lastReceivedAt ?? a.lastInteractionAt)
+    const bTime = b.sentCount > 0 ? (b.lastSentAt ?? b.lastInteractionAt) : (b.lastReceivedAt ?? b.lastInteractionAt)
+    if (aTime !== bTime) return bTime.localeCompare(aTime)
+    const aCount = a.sentCount > 0 ? a.sentCount : a.receivedCount
+    const bCount = b.sentCount > 0 ? b.sentCount : b.receivedCount
+    if (aCount !== bCount) return bCount - aCount
+    return a.address.localeCompare(b.address)
+  })
+  return filtered.slice(0, RECENT_CONTACTS_LIMIT).map((item) => {
+    const address = item.address.trim()
+    const normalized = address.toLowerCase()
+    const saved = savedByAddress.get(normalized)
+    if (saved) {
+      return {
+        ...saved,
+        key: `recent:${normalized}`,
+      }
+    }
+    return {
+      key: `recent:${normalized}`,
+      name: item.name?.trim() || null,
+      address,
+      normalizedAddress: normalized,
+      emailLabel: '',
+      company: '',
+      title: '',
+      isStarred: false,
+      source: 'collected',
+    }
+  })
 }
 
 function buildCollectedItems(
@@ -282,7 +368,11 @@ export function ComposerContactsSidebar({
   onClose,
 }: ComposerContactsSidebarProps) {
   useTranslation('composer')
-  const [tab, setTab] = useState<SidebarTab>('all')
+  const [tab, setTabState] = useState<SidebarTab>(readComposerContactsTab)
+  const setTab = useCallback((next: SidebarTab) => {
+    setTabState(next)
+    writeComposerContactsTab(next)
+  }, [])
   const [query, setQuery] = useState('')
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(() => new Set())
   const [backgroundQueriesEnabled, setBackgroundQueriesEnabled] = useState(false)
@@ -300,15 +390,25 @@ export function ComposerContactsSidebar({
     queryFn: () => client.listContacts(),
     enabled: !directory.ready,
   })
+  const recentQuery = useQuery({
+    queryKey: contactKeys.recent(RECENT_CONTACTS_LIMIT),
+    queryFn: () => client.listCollectedContacts({
+      limit: RECENT_CONTACTS_LIMIT,
+      includeSaved: true,
+      sort: 'recent',
+    }),
+    staleTime: 0,
+    enabled: backgroundQueriesEnabled && tab === 'recent',
+  })
   const groupsQuery = useQuery({
     queryKey: contactKeys.groups(),
     queryFn: () => client.listContactGroups(),
-    enabled: backgroundQueriesEnabled,
+    enabled: backgroundQueriesEnabled && tab === 'groups',
   })
   const collectedQuery = useQuery({
     queryKey: contactKeys.collected(null),
     queryFn: () => client.listCollectedContacts({ limit: 200 }),
-    enabled: backgroundQueriesEnabled,
+    enabled: backgroundQueriesEnabled && tab === 'all',
   })
 
   useEffect(() => {
@@ -336,12 +436,17 @@ export function ComposerContactsSidebar({
     () => (directory.ready ? directory.contacts : (contactsFallbackQuery.data ?? [])),
     [directory.ready, directory.contacts, contactsFallbackQuery.data],
   )
+  const recent = useMemo(() => recentQuery.data ?? [], [recentQuery.data])
   const groups = useMemo(() => groupsQuery.data ?? [], [groupsQuery.data])
   const collected = useMemo(() => collectedQuery.data ?? [], [collectedQuery.data])
 
-  const { items: savedItems, addressSet: savedAddressSet } = useMemo(
+  const { items: savedItems, addressSet: savedAddressSet, byAddress: savedByAddress } = useMemo(
     () => buildSavedItems(savedContacts),
     [savedContacts],
+  )
+  const recentItems = useMemo(
+    () => buildRecentItems(recent, savedByAddress, ownAddresses),
+    [recent, savedByAddress, ownAddresses],
   )
   const collectedItems = useMemo(
     () => buildCollectedItems(collected, savedAddressSet, ownAddresses),
@@ -353,6 +458,10 @@ export function ComposerContactsSidebar({
   )
 
   const trimmedQuery = query.trim()
+  const filteredRecent = useMemo(
+    () => (trimmedQuery ? recentItems.filter((item) => matchesPerson(item, trimmedQuery)) : recentItems),
+    [recentItems, trimmedQuery],
+  )
   const filteredSaved = useMemo(
     () => (trimmedQuery ? savedItems.filter((item) => matchesPerson(item, trimmedQuery)) : savedItems),
     [savedItems, trimmedQuery],
@@ -382,6 +491,8 @@ export function ComposerContactsSidebar({
 
   const savedLoading = !directory.ready && contactsFallbackQuery.isPending
   const savedError = !directory.ready && contactsFallbackQuery.isError
+  const isRecentLoading = recentQuery.isPending
+  const recentFailed = recentQuery.isError
   const collectedPending = collectedQuery.isPending
   const isAllLoading = (savedLoading && collectedPending) || (filteredSaved.length === 0 && collectedPending)
   const isGroupsLoading = groupsQuery.isPending || savedLoading
@@ -390,8 +501,9 @@ export function ComposerContactsSidebar({
   const retryAll = () => {
     if (!directory.ready) void contactsFallbackQuery.refetch()
     if (backgroundQueriesEnabled) {
-      void collectedQuery.refetch()
-      void groupsQuery.refetch()
+      if (tab === 'recent') void recentQuery.refetch()
+      else if (tab === 'all') void collectedQuery.refetch()
+      else void groupsQuery.refetch()
     } else {
       setBackgroundQueriesEnabled(true)
     }
@@ -500,10 +612,11 @@ export function ComposerContactsSidebar({
         </div>
       </div>
 
-      {/* People / Groups tabs */}
+      {/* Recent / People / Groups tabs */}
       <div className="shrink-0 px-3 pb-2">
         <div role="tablist" aria-label={t('composer:contacts.title')} className="flex items-center gap-0.5 rounded-lg bg-muted/60 p-0.5">
           {([
+            ['recent', 'composer:contacts.tabRecent'],
             ['all', 'composer:contacts.tabAll'],
             ['groups', 'composer:contacts.tabGroups'],
           ] as const).map(([key, labelKey], index, allTabs) => {
@@ -525,7 +638,7 @@ export function ComposerContactsSidebar({
                   buttons?.[nextIndex]?.focus()
                 }}
                 className={cn(
-                  'h-6 flex-1 rounded-md px-2 text-[11px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                  'h-6 min-w-0 flex-1 truncate rounded-md px-1.5 text-[11px] font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
                   active
                     ? 'bg-background text-foreground shadow-2xs'
                     : 'text-muted-foreground hover:text-foreground',
@@ -540,7 +653,36 @@ export function ComposerContactsSidebar({
 
       {/* Scrollable list */}
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-        {tab === 'all' ? (
+        {tab === 'recent' ? (
+          isRecentLoading ? (
+            <PersonListSkeleton rows={5} />
+          ) : recentFailed ? (
+            <div className="px-1 py-2">
+              <ErrorNotice
+                message={t('composer:contacts.loadFailed')}
+                detail={errorText(recentQuery.error)}
+                actionLabel={t('composer:action.retry')}
+                onAction={retryAll}
+              />
+            </div>
+          ) : filteredRecent.length === 0 ? (
+            <p className="px-2 py-8 text-center text-xs text-muted-foreground">
+              {trimmedQuery ? t('composer:contacts.emptySearch') : t('composer:contacts.emptyRecent')}
+            </p>
+          ) : (
+            <ul className="flex flex-col gap-0.5">
+              {filteredRecent.map((item) => (
+                <DraggablePersonRow
+                  key={item.key}
+                  item={item}
+                  assignedRow={rowByAddress.get(item.normalizedAddress) ?? null}
+                  disabled={readOnly}
+                  onSelect={() => onToggleRecipient({ name: item.name, address: item.address, valid: true })}
+                />
+              ))}
+            </ul>
+          )
+        ) : tab === 'all' ? (
           isAllLoading ? (
             <PersonListSkeleton rows={5} />
           ) : allFailed ? (

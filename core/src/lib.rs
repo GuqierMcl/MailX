@@ -88,8 +88,8 @@ pub use assistant::{
     ConversationsChanged, TurnState,
 };
 pub use contacts::{
-    AiContactSignatureResult, CollectedContact, Contact, ContactEmail, ContactEmailInput,
-    ContactGroup, ContactInteractionStats, ContactSource, ContextParticipant,
+    AiContactSignatureResult, CollectedContact, CollectedContactSort, Contact, ContactEmail,
+    ContactEmailInput, ContactGroup, ContactInteractionStats, ContactSource, ContextParticipant,
     ContextParticipantRole, CorrespondentAttachment, CorrespondentAttachmentsPage, CsvExportResult,
     CsvImportResult, EmailContextSnapshot, ExtractedContactProfile, LOCAL_DEFAULT_BOOK_ID,
     MAX_CONTACT_DISPLAY_NAME_CHARS, MAX_CONTACT_EMAIL_LABEL_CHARS, MAX_CONTACT_EMAILS,
