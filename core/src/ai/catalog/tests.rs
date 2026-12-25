@@ -108,6 +108,28 @@ fn magpie_and_xai_built_ins_have_the_expected_defaults() {
 }
 
 #[test]
+fn atlascloud_built_in_has_the_expected_defaults() {
+    let providers = super::providers(None);
+    let atlascloud = providers
+        .iter()
+        .find(|provider| provider.id == "atlascloud")
+        .unwrap();
+    assert_eq!(atlascloud.name, "Atlas Cloud");
+    assert_eq!(atlascloud.protocol, AiProtocol::OpenaiCompatible);
+    assert_eq!(atlascloud.base_url, "https://api.atlascloud.ai/v1");
+    assert_eq!(atlascloud.local, None);
+    assert!(atlascloud.built_in);
+
+    let position = |id: &str| {
+        providers
+            .iter()
+            .position(|provider| provider.id == id)
+            .unwrap()
+    };
+    assert_eq!(position("atlascloud"), position("xai") + 1);
+}
+
+#[test]
 fn trimming_reduces_models_to_the_fields_mailx_uses() {
     let providers = trimmed();
     let openai = find(&providers, "openai").unwrap();
