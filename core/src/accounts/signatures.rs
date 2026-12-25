@@ -267,6 +267,7 @@ impl AccountService {
         sender: Option<&str>,
         kind: DraftKind,
         selection: Option<&DraftSignatureSelection>,
+        include_divider: bool,
     ) -> Result<Option<(String, Vec<PreparedSignatureImage>)>, AppError> {
         let sig_id = match selection.unwrap_or(&DraftSignatureSelection::Default) {
             DraftSignatureSelection::None => return Ok(None),
@@ -281,7 +282,7 @@ impl AccountService {
                 signature_id.clone()
             }
         };
-        self.materialize_signature_block(account_id, &sig_id)
+        self.materialize_signature_block(account_id, &sig_id, include_divider)
             .map(Some)
     }
 
@@ -289,6 +290,7 @@ impl AccountService {
         &self,
         account_id: &str,
         signature_id: &str,
+        include_divider: bool,
     ) -> Result<(String, Vec<PreparedSignatureImage>), AppError> {
         let (signature, images) = self.storage.get_signature(signature_id)?;
         let (sender, _) = self.storage.account_sender(account_id)?;
@@ -311,7 +313,12 @@ impl AccountService {
             });
         }
         let rewritten = rewrite_cids(&signature.body_html, &mapping);
-        let block = signature_block_html(&signature.id, &rewritten, signature.editor_mode);
+        let block = signature_block_html(
+            &signature.id,
+            &rewritten,
+            signature.editor_mode,
+            include_divider,
+        );
         Ok((block, prepared))
     }
 
@@ -319,6 +326,19 @@ impl AccountService {
     pub fn draft_apply_signature(
         &mut self,
         request: ApplyDraftSignatureRequest,
+    ) -> Result<Draft, AppError> {
+        self.draft_apply_signature_with_divider(
+            request,
+            crate::settings::ComposeSettings::default().signature_divider,
+        )
+    }
+
+    /// Like [`Self::draft_apply_signature`], using the caller's live
+    /// `compose.signatureDivider` preference.
+    pub fn draft_apply_signature_with_divider(
+        &mut self,
+        request: ApplyDraftSignatureRequest,
+        signature_divider: bool,
     ) -> Result<Draft, AppError> {
         validate_uuid(&request.draft_id, "draftId")?;
         if let Some(sig_id) = request.signature_id.as_deref() {
@@ -334,7 +354,7 @@ impl AccountService {
         let (block, prepared_images) = match request.signature_id.as_deref() {
             Some(sig_id) => {
                 let (block, images) =
-                    self.materialize_signature_block(&draft.account_id, sig_id)?;
+                    self.materialize_signature_block(&draft.account_id, sig_id, signature_divider)?;
                 (Some(block), images)
             }
             None => (None, Vec::new()),

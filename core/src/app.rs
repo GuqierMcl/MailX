@@ -2267,6 +2267,17 @@ impl MailxCore {
         self.create_draft_with_origin(request, default_account_id, DraftOrigin::User)
     }
 
+    fn signature_divider(&self) -> bool {
+        self.settings
+            .read()
+            .ok()
+            .and_then(|s| s.get().ok())
+            .map_or_else(
+                || crate::settings::ComposeSettings::default().signature_divider,
+                |snap| snap.settings.compose.signature_divider,
+            )
+    }
+
     /// Like [`Self::draft_create`], recording who created the draft. Only host
     /// code (such as the MCP tool layer) can choose the origin: requests carry
     /// none, so the IPC cannot claim `Mcp`.
@@ -2276,9 +2287,13 @@ impl MailxCore {
         default_account_id: &str,
         origin: DraftOrigin,
     ) -> Result<Draft, AppError> {
-        let draft = self
-            .accounts()?
-            .draft_create(request, default_account_id, origin)?;
+        let signature_divider = self.signature_divider();
+        let draft = self.accounts()?.draft_create_with_divider(
+            request,
+            default_account_id,
+            origin,
+            signature_divider,
+        )?;
         self.announce_draft(&draft, DraftChange::Created);
         Ok(draft)
     }
@@ -2416,12 +2431,14 @@ impl MailxCore {
             }
             _ => Vec::new(),
         };
+        let signature_divider = self.signature_divider();
         let (draft, truncated) = self.accounts()?.create_draft_from_source(
             &request,
             &crate::accounts::SourceMessage {
                 detail: &detail,
                 headers: &headers,
                 forwarded: &forwarded,
+                signature_divider,
             },
             crate::accounts::local_offset(),
             locale,
@@ -2581,7 +2598,10 @@ impl MailxCore {
         &self,
         request: crate::ApplyDraftSignatureRequest,
     ) -> Result<Draft, AppError> {
-        let draft = self.accounts()?.draft_apply_signature(request)?;
+        let signature_divider = self.signature_divider();
+        let draft = self
+            .accounts()?
+            .draft_apply_signature_with_divider(request, signature_divider)?;
         self.announce_draft(&draft, DraftChange::Updated);
         Ok(draft)
     }

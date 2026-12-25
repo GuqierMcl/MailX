@@ -2,6 +2,7 @@ import { Editor } from '@tiptap/core'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DraftAttachmentSummary } from '@/generated/accounts'
 import { mailEditorOptions } from './mail-body-editor-schema'
+import { extractSignatureBlock } from './draft-html'
 import { InlineImageController } from './inline-image'
 import {
   MAIL_COLORS, MAIL_FONT_SIZES, MAIL_FONTS, MAIL_HIGHLIGHTS,
@@ -457,6 +458,14 @@ describe('styled horizontal rules', () => {
       new Event('paste') as ClipboardEvent,
     )
     expect(editor.getHTML()).toContain('<hr data-rule-color="#010203" data-rule-height="2px">')
+  })
+
+  it('keeps the exact visual signature block innerHTML with the default divider across round-trip', () => {
+    const inner = '<hr data-rule-color="#b5c4df" data-rule-width="210px" data-rule-height="1px"><p>Alice</p>'
+    const editor = engine(`<p></p><p></p><div data-mailx-signature="sig-1" data-mailx-signature-mode="visual">${inner}</div>`)
+    const extracted = extractSignatureBlock(editor.getHTML())
+    expect(extracted?.signatureId).toBe('sig-1')
+    expect(extracted?.innerHtml).toBe(inner)
   })
 
   it('keeps a plain sent rule bare and reads four-value centred margins', () => {

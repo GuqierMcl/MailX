@@ -1680,6 +1680,10 @@ pub struct ComposeSettings {
     /// it off keeps the full header expanded while writing.
     #[ts(as = "Option<bool>", optional)]
     pub collapse_header: bool,
+    /// Automatically insert a short light-blue horizontal divider above visual
+    /// signatures when creating or switching a draft's signature. On by default.
+    #[ts(as = "Option<bool>", optional)]
+    pub signature_divider: bool,
 }
 
 impl Default for ComposeSettings {
@@ -1691,6 +1695,7 @@ impl Default for ComposeSettings {
             auto_save_contacts: false,
             auto_save_contacts_prompt_dismissed: false,
             collapse_header: true,
+            signature_divider: true,
         }
     }
 }
@@ -2418,6 +2423,7 @@ impl AppSettings {
             auto_save_contacts: self.compose.auto_save_contacts,
             auto_save_contacts_prompt_dismissed: self.compose.auto_save_contacts_prompt_dismissed,
             collapse_header: self.compose.collapse_header,
+            signature_divider: self.compose.signature_divider,
         };
         Self {
             network: self.network.sanitized(),
@@ -3331,6 +3337,7 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                     "autoSaveContacts",
                     "autoSaveContactsPromptDismissed",
                     "collapseHeader",
+                    "signatureDivider",
                 ] {
                     if compose.get(key).is_some_and(|value| !value.is_boolean()) {
                         compose.remove(key);

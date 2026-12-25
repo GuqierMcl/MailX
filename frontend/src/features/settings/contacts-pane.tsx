@@ -281,13 +281,13 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
   return (
     <SettingsPage>
       <Tabs value={tab} onValueChange={(value) => switchTab(value as ContactsTab)} className="gap-4">
-        <TabsList>
-          <TabsTrigger value="incoming">{tabLabel(t('settings:contactsTabIncoming'), incomingRuleCount)}</TabsTrigger>
-          <TabsTrigger value="priority">{tabLabel(t('settings:contactsTabPriority'), priorityList.length)}</TabsTrigger>
-          <TabsTrigger value="categories">{tabLabel(t('settings:contactsTabCategories'), categorizedList.length)}</TabsTrigger>
-          <TabsTrigger value="grouped">{tabLabel(t('settings:contactsTabGrouped'), ruleList.length)}</TabsTrigger>
-          <TabsTrigger value="muted">{tabLabel(t('settings:contactsTabMuted'), mutedSenders.length)}</TabsTrigger>
-          <TabsTrigger value="blocked">{tabLabel(t('settings:contactsTabBlocked'), blockedList.length)}</TabsTrigger>
+        <TabsList className="max-w-full justify-start overflow-x-auto group-data-horizontal/tabs:h-auto group-data-horizontal/tabs:min-h-8">
+          <TabsTrigger value="incoming" className="shrink-0">{tabLabel(t('settings:contactsTabIncoming'), incomingRuleCount)}</TabsTrigger>
+          <TabsTrigger value="priority" className="shrink-0">{tabLabel(t('settings:contactsTabPriority'), priorityList.length)}</TabsTrigger>
+          <TabsTrigger value="categories" className="shrink-0">{tabLabel(t('settings:contactsTabCategories'), categorizedList.length)}</TabsTrigger>
+          <TabsTrigger value="grouped" className="shrink-0">{tabLabel(t('settings:contactsTabGrouped'), ruleList.length)}</TabsTrigger>
+          <TabsTrigger value="muted" className="shrink-0">{tabLabel(t('settings:contactsTabMuted'), mutedSenders.length)}</TabsTrigger>
+          <TabsTrigger value="blocked" className="shrink-0">{tabLabel(t('settings:contactsTabBlocked'), blockedList.length)}</TabsTrigger>
         </TabsList>
 
         {tab !== 'incoming' && (

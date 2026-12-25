@@ -113,21 +113,34 @@ export function SettingsDisclosure({ title, summary, open: controlled, onOpenCha
  * should name itself (e.g. a labelled radio group); without a control the row
  * is purely informational.
  */
-export function SettingsRow({ label, description, htmlFor, children }: {
+export function SettingsRow({ label, description, htmlFor, stack = false, wideControl = false, children }: {
   label: ReactNode
   description?: ReactNode
   htmlFor?: string
+  /** Always stack the control full-width below the label (for multi-button, pill-list, or wide pickers). */
+  stack?: boolean
+  /** Stack below `@lg/field-group` (512px) so wide controls fit comfortably at 780px `md` dialogs. */
+  wideControl?: boolean
   children?: ReactNode
 }) {
+  const orientation = stack || wideControl ? 'vertical' : 'responsive'
+  const fieldClass = stack
+    ? 'gap-y-2.5'
+    : wideControl
+      ? 'gap-x-6 gap-y-2.5 @lg/field-group:flex-row @lg/field-group:items-center @lg/field-group:*:w-auto @lg/field-group:*:data-[slot=field-label]:flex-auto'
+      : 'gap-x-6 gap-y-2.5 @md/field-group:has-[>[data-slot=field-content]]:items-center'
+  const controlClass = stack
+    ? 'flex w-full min-w-0 flex-wrap items-center gap-2'
+    : 'flex min-w-0 max-w-full shrink-0 items-center gap-2'
   return (
-    <Field data-settings-row="" orientation="responsive" className="gap-x-6 gap-y-2.5 @md/field-group:has-[>[data-slot=field-content]]:items-center">
+    <Field data-settings-row="" orientation={orientation} className={fieldClass}>
       <FieldContent className="gap-1">
         {htmlFor
           ? <FieldLabel htmlFor={htmlFor} className="text-sm leading-snug font-medium">{label}</FieldLabel>
           : <FieldTitle className="text-sm leading-snug font-medium">{label}</FieldTitle>}
         {description && <FieldDescription className="text-xs leading-relaxed">{description}</FieldDescription>}
       </FieldContent>
-      {children && <div className="flex shrink-0 items-center gap-2">{children}</div>}
+      {children && <div className={controlClass}>{children}</div>}
     </Field>
   )
 }

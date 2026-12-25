@@ -1625,7 +1625,12 @@ autoSaveContactsPromptDismissed?: boolean,
  * cursor is in the body (sending.md section 17.2). On by default; turning
  * it off keeps the full header expanded while writing.
  */
-collapseHeader?: boolean, };
+collapseHeader?: boolean,
+/**
+ * Automatically insert a short light-blue horizontal divider above visual
+ * signatures when creating or switching a draft's signature. On by default.
+ */
+signatureDivider?: boolean, };
 
 export type McpSettings = {
 /**

@@ -301,7 +301,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             })}
           />
         </SettingsRow>
-        <SettingsRow label={t('settings:subjectChangeThreading')} description={t('settings:subjectChangeThreadingHint')}>
+        <SettingsRow label={t('settings:subjectChangeThreading')} description={t('settings:subjectChangeThreadingHint')} wideControl>
           <SettingsSegmentedControl
             ariaLabel={t('settings:subjectChangeThreading')}
             value={subjectChangeThreading}
@@ -315,7 +315,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             })}
           />
         </SettingsRow>
-        <SettingsRow label={t('settings:threadOrder')}>
+        <SettingsRow label={t('settings:threadOrder')} wideControl>
           <SettingsSegmentedControl
             ariaLabel={t('settings:threadOrder')}
             value={threadOrder}

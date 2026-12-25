@@ -245,8 +245,8 @@ export function StoredSecretRow({ id, label, description, placeholder, configure
     onRemove().catch((error: unknown) => setFailure(errorText(error))).finally(() => setBusy(false))
   }
   const showSaved = configured && !replacing
-  return <SettingsRow label={label} htmlFor={showSaved ? undefined : id} description={description}>
-    <div className="flex flex-col items-end gap-1">
+  return <SettingsRow label={label} htmlFor={showSaved ? undefined : id} description={description} stack={!showSaved}>
+    <div className={showSaved ? 'flex flex-col items-end gap-1' : 'flex w-full min-w-0 flex-col gap-1'}>
       {showSaved ? (
         <div className="flex items-center gap-2">
           <span className="text-xs text-muted-foreground">{t('settings:translationKeySaved')}</span>
@@ -254,14 +254,14 @@ export function StoredSecretRow({ id, label, description, placeholder, configure
           <Button variant="outline" size="sm" disabled={busy} onClick={remove}>{t('settings:translationKeyRemove')}</Button>
         </div>
       ) : (
-        <form className="flex items-center gap-2" onSubmit={save}>
-          <Input id={id} type="password" autoComplete="off" spellCheck={false} className="w-48" value={value} disabled={busy || disabled}
+        <form className="flex w-full min-w-0 flex-wrap items-center gap-2" onSubmit={save}>
+          <Input id={id} type="password" autoComplete="off" spellCheck={false} className="min-w-0 flex-1 sm:max-w-64" value={value} disabled={busy || disabled}
             placeholder={placeholder} aria-invalid={failure !== null || undefined} onChange={(event) => setValue(event.target.value)} />
-          <Button type="submit" variant="outline" disabled={busy || disabled || !ready}>{t('settings:translationKeySave')}</Button>
-          {replacing && <Button type="button" variant="ghost" disabled={busy} onClick={() => { setReplacing(false); setValue(''); setFailure(null) }}>{t('settings:translationKeyCancel')}</Button>}
+          <Button type="submit" variant="outline" className="shrink-0" disabled={busy || disabled || !ready}>{t('settings:translationKeySave')}</Button>
+          {replacing && <Button type="button" variant="ghost" className="shrink-0" disabled={busy} onClick={() => { setReplacing(false); setValue(''); setFailure(null) }}>{t('settings:translationKeyCancel')}</Button>}
         </form>
       )}
-      {failure && <p role="alert" className="max-w-72 text-right text-xs text-destructive">{failure}</p>}
+      {failure && <p role="alert" className={showSaved ? 'max-w-72 text-right text-xs text-destructive' : 'text-xs text-destructive'}>{failure}</p>}
     </div>
   </SettingsRow>
 }

@@ -290,7 +290,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   let networkProxyPasswordValue: string | null = null
   let defaultRouteRevision = 1
   // A stored settings file that opens on the inbox (the app default is the Now page): the workbench tests start from the list.
-  let settings: import('@/generated/accounts').SettingsSnapshot = { effectiveLocale: cachedLanguage().effectiveLocale, revision: 1, settings: { profiles: mergeMockProfiles(undefined), general: { language: cachedLanguage().language, autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, showMenuBarUnreadCount: false, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: emptySeed ? 'now' : 'inbox', downloadDirectory: null, askDownloadLocation: true }, network: { route: { kind: 'system' } }, mail: DEFAULT_MAIL_SETTINGS, appearance: cachedAppearance(), security: { remoteImages: 'ask' as const, senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window', collapseHeader: true }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'inherit' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, comparisonLayout: 'inline', comparisonStyle: 'quote', consentedProvider: null, consentedAi: null } }, stored: !emptySeed, recovered: false }
+  let settings: import('@/generated/accounts').SettingsSnapshot = { effectiveLocale: cachedLanguage().effectiveLocale, revision: 1, settings: { profiles: mergeMockProfiles(undefined), general: { language: cachedLanguage().language, autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, showMenuBarUnreadCount: false, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: emptySeed ? 'now' : 'inbox', downloadDirectory: null, askDownloadLocation: true }, network: { route: { kind: 'system' } }, mail: DEFAULT_MAIL_SETTINGS, appearance: cachedAppearance(), security: { remoteImages: 'ask' as const, senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window', collapseHeader: true, signatureDivider: true }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'inherit' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, comparisonLayout: 'inline', comparisonStyle: 'quote', consentedProvider: null, consentedAi: null } }, stored: !emptySeed, recovered: false }
 
   function readStoredSettings() {
     try {
@@ -519,6 +519,69 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     const sigId = resolveEffectiveSignatureId(currentSignaturesState(), accountId, kind, alias)
     return sigId ? signatures.get(sigId) ?? null : null
   }
+  const DEFAULT_SIGNATURE_DIVIDER_HTML = '<hr data-rule-color="#b5c4df" data-rule-width="210px" data-rule-height="1px">'
+  const firstLineTextBeforeBr = (el: Element): string | null => {
+    let text = ''
+    const stack: Node[] = Array.from(el.childNodes).reverse()
+    while (stack.length > 0) {
+      const node = stack.pop()!
+      if (node.nodeType === Node.TEXT_NODE) {
+        text += node.nodeValue ?? ''
+      } else if (node.nodeType === Node.ELEMENT_NODE) {
+        const tag = (node as Element).tagName.toLowerCase()
+        if (tag === 'br') break
+        if (tag === 'img') return null
+        const children = Array.from(node.childNodes)
+        for (let i = children.length - 1; i >= 0; i--) stack.push(children[i])
+      }
+    }
+    return text
+  }
+  const isTextDividerLine = (text: string): boolean => {
+    const trimmed = text.trim()
+    return trimmed === '--' || /^--\s/u.test(trimmed) || (trimmed.length >= 2 && /^[-_—─━]+$/.test(trimmed))
+  }
+  const hasBlockChild = (el: Element): boolean => (
+    Array.from(el.children).some((child) => /^(p|div|blockquote|ul|ol|table|pre|hr|h[1-6])$/i.test(child.tagName))
+  )
+  const inspectLeadingNodes = (nodes: Node[]): boolean | null => {
+    for (const node of nodes) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        if (!(node.nodeValue ?? '').trim()) continue
+        return true
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) continue
+      const el = node as Element
+      const tag = el.tagName.toLowerCase()
+      if (tag === 'hr') return false
+      if (tag === 'p' && !(el.textContent ?? '').trim() && !el.querySelector('img')) continue
+      if (tag === 'div') {
+        if (hasBlockChild(el)) {
+          const inner = inspectLeadingNodes(Array.from(el.childNodes))
+          if (inner !== null) return inner
+          continue
+        }
+        if (!el.querySelector('img') && !(el.textContent ?? '').trim()) continue
+        const line = firstLineTextBeforeBr(el)
+        if (line === null) return true
+        if (!line.trim()) return true
+        return !isTextDividerLine(line)
+      }
+      if (tag === 'p') {
+        const line = firstLineTextBeforeBr(el)
+        if (line === null) return true
+        if (!line.trim()) return true
+        return !isTextDividerLine(line)
+      }
+      return true
+    }
+    return null
+  }
+  const shouldPrependSignatureDivider = (html: string): boolean => {
+    const template = document.createElement('template')
+    template.innerHTML = html
+    return inspectLeadingNodes(Array.from(template.content.childNodes)) ?? false
+  }
   const replaceSignatureBlock = (bodyHtml: string, sig: Signature | null): string => {
     // DOM, not a regex: a source signature may contain nested divs and tables, which a lazy
     // `</div>` match would cut in half and leave the rest of the body inside the signature.
@@ -529,7 +592,10 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     const wrapper = document.createElement('div')
     wrapper.setAttribute('data-mailx-signature', sig.id)
     wrapper.setAttribute('data-mailx-signature-mode', sig.editorMode)
-    wrapper.innerHTML = sig.bodyHtml
+    const includeDivider = (settings.settings.compose.signatureDivider ?? true)
+      && sig.editorMode === 'visual'
+      && shouldPrependSignatureDivider(sig.bodyHtml)
+    wrapper.innerHTML = `${includeDivider ? DEFAULT_SIGNATURE_DIVIDER_HTML : ''}${sig.bodyHtml}`
     const block = wrapper.outerHTML
     const trimmed = template.innerHTML.trim()
     if (!trimmed || trimmed === '<p></p>') return `<p></p><p></p>${block}`

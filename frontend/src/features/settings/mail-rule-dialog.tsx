@@ -756,7 +756,7 @@ export function MailRuleDialog({
                 items={accountItems}
                 onValueChange={handleAccountChange}
               >
-                <SelectTrigger aria-label={t('settings:mailRulesScopeLabel')}>
+                <SelectTrigger aria-label={t('settings:mailRulesScopeLabel')} className="w-full min-w-0">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -1020,14 +1020,14 @@ export function MailRuleDialog({
               {/* Filing / disposition */}
               <div className="flex flex-col gap-2.5 rounded-lg bg-muted/30 p-3">
                 <div className="grid gap-2.5 sm:grid-cols-2">
-                  <div className="flex flex-col gap-1.5">
+                  <div className="flex min-w-0 flex-col gap-1.5">
                     <Label className="text-xs text-muted-foreground">{t('settings:mailRulesDispositionLabel')}</Label>
                     <Select
                       value={disposition}
                       items={dispositionItems}
                       onValueChange={(value) => { if (value) handleDispositionChange(value as DispositionMode) }}
                     >
-                      <SelectTrigger aria-label={t('settings:mailRulesDispositionLabel')} className="h-9">
+                      <SelectTrigger aria-label={t('settings:mailRulesDispositionLabel')} className="h-9 w-full min-w-0">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -1040,14 +1040,14 @@ export function MailRuleDialog({
                     </Select>
                   </div>
 
-                  <div className="flex flex-col gap-1.5">
+                  <div className="flex min-w-0 flex-col gap-1.5">
                     <Label className="text-xs text-muted-foreground">{t('settings:mailRulesCategoryLabel')}</Label>
                     <Select
                       value={setCategory}
                       items={categoryItems}
                       onValueChange={(value) => { if (value) setSetCategory(value as CategoryChoice) }}
                     >
-                      <SelectTrigger aria-label={t('settings:mailRulesCategoryLabel')} className="h-9">
+                      <SelectTrigger aria-label={t('settings:mailRulesCategoryLabel')} className="h-9 w-full min-w-0">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -1102,7 +1102,7 @@ export function MailRuleDialog({
                         items={folderItems}
                         onValueChange={(value) => { if (value) setMoveToFolderId(value) }}
                       >
-                        <SelectTrigger aria-label={t('settings:mailRulesTargetFolderLabel')} className="h-9">
+                        <SelectTrigger aria-label={t('settings:mailRulesTargetFolderLabel')} className="h-9 w-full min-w-0">
                           <SelectValue placeholder={t('settings:mailRulesSelectFolderPlaceholder')} />
                         </SelectTrigger>
                         <SelectContent>

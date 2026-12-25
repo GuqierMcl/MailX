@@ -218,7 +218,7 @@ export function SignInAgain({ client, account, disabled = false, required = fals
 
   if (waiting && deviceCode) {
     return (
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex max-w-80 flex-wrap items-center justify-end gap-2">
         <code className="select-all rounded border border-border/70 bg-muted/50 px-2 py-1 font-mono text-xs font-semibold tracking-wider">
           {deviceCode.userCode}
         </code>

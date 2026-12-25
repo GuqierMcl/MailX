@@ -98,10 +98,13 @@ function ConsentRow({ client, ai, assistant, off }: { client: MailxClient; ai: A
     )
   }
   return <SettingsRow label={t('settings:assistantConsent')}>
-    <div className="flex flex-col items-end gap-1">
-      <div className="flex items-center gap-3">
-        <span className={service ? 'text-sm text-muted-foreground select-text' : 'text-sm text-muted-foreground'}>{service ? t('settings:assistantConsentGiven', { service }) : t('settings:assistantConsentNone')}</span>
-        {hasAny && <Button variant="outline" size="sm" disabled={off} onClick={revoke}>{t('settings:assistantConsentRevoke')}</Button>}
+    <div className="flex min-w-0 max-w-full flex-col items-end gap-1">
+      <div className="flex min-w-0 max-w-full items-center gap-3">
+        <span
+          title={service ?? undefined}
+          className={service ? 'min-w-0 max-w-52 truncate text-sm text-muted-foreground select-text' : 'text-sm text-muted-foreground'}
+        >{service ? t('settings:assistantConsentGiven', { service }) : t('settings:assistantConsentNone')}</span>
+        {hasAny && <Button variant="outline" size="sm" className="shrink-0" disabled={off} onClick={revoke}>{t('settings:assistantConsentRevoke')}</Button>}
       </div>
       {failure && <span role="alert" className="max-w-72 text-right text-xs text-destructive">{failure}</span>}
     </div>
@@ -122,13 +125,13 @@ function AccountsRow({ client, assistant, off, update }: { client: MailxClient; 
     else next.add(id)
     update.mutate({ excludedAccounts: [...next].sort() })
   }
-  return <SettingsRow label={t('settings:assistantAccounts')} description={t('settings:assistantAccountsDescription')}>
-    <div role="group" aria-label={t('settings:assistantAccounts')} className="flex flex-col items-start gap-2">
+  return <SettingsRow label={t('settings:assistantAccounts')} description={t('settings:assistantAccountsDescription')} stack>
+    <div role="group" aria-label={t('settings:assistantAccounts')} className="flex w-full min-w-0 flex-col items-start gap-2">
       {list.map((account) => (
-        <label key={account.id} className="flex min-w-0 items-center gap-2 text-sm">
+        <label key={account.id} className="flex max-w-full min-w-0 items-center gap-2 text-sm">
           <Checkbox checked={!excluded.has(account.id)} disabled={off} aria-label={account.displayName}
             onCheckedChange={(allowed) => toggle(account.id, allowed)} />
-          <AccountAvatar accountId={account.id} displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} icon={account.icon} className="size-[18px] text-[10px]" />
+          <AccountAvatar accountId={account.id} displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} icon={account.icon} className="size-[18px] shrink-0 text-[10px]" />
           <span className="truncate">{account.displayName}</span>
         </label>
       ))}

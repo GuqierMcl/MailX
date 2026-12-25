@@ -141,10 +141,11 @@ function Pop3PolicyEditor({ client, account, pop3, smtp, disabled, onSaved }: {
           label={t('accounts:pop3LeaveOnServerLabel')}
           description={t('accounts:pop3LeaveOnServerHint')}
           htmlFor="pop3.leaveOnServer"
+          wideControl
         >
-          <div className="flex gap-2">
+          <div className="flex min-w-0 gap-2">
             <Select items={POLICY_LABELS(dayCount)} value={policy} onValueChange={(value) => value && setPolicy(value as LeaveOnServerPolicy)}>
-              <SelectTrigger id="pop3.leaveOnServer" className="w-full"><SelectValue /></SelectTrigger>
+              <SelectTrigger id="pop3.leaveOnServer" className="w-full min-w-0"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="keepForever">{t('accounts:pop3KeepForever')}</SelectItem>
                 <SelectItem value="deleteAfterFetch">{t('accounts:pop3DeleteAfterFetch')}</SelectItem>
@@ -157,7 +158,7 @@ function Pop3PolicyEditor({ client, account, pop3, smtp, disabled, onSaved }: {
                 inputMode="numeric"
                 value={days}
                 onChange={(event) => setDays(event.target.value)}
-                className="h-8 w-20"
+                className="h-7 w-20 shrink-0"
               />
             )}
           </div>
