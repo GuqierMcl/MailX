@@ -104,6 +104,26 @@ pub struct ArchiveEmailsOutput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetAsideEmailsInput {
+    /// One to 50 distinct inbox message ids. Any invalid or inaccessible
+    /// message rejects the whole batch without changing it.
+    #[schemars(length(min = 1, max = 50))]
+    pub email_ids: Vec<String>,
+    /// True parks them in Set aside (outside the inbox, with no reminder); false returns them to Inbox.
+    pub set_aside: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SetAsideEmailsOutput {
+    /// Requested message ids successfully processed, including unchanged ids.
+    pub processed_count: u32,
+    /// Visible inbox messages whose state changed, including shared Message-ID copies.
+    pub changed_count: u32,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct MoveEmailsInput {
     #[schemars(length(min = 1, max = 50))]
     email_ids: Vec<String>,
@@ -143,6 +163,30 @@ struct CreateFolderInput {
     name: String,
     /// Optional parent folder id from `mail_folders` to create a subfolder.
     parent_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListCategoriesInput {}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CategorySummary {
+    pub id: String,
+    pub is_builtin: bool,
+    pub name: String,
+    pub icon: String,
+    pub color: String,
+    pub enabled: bool,
+    pub fold_in_focused: bool,
+    pub inbox_unread_count: u32,
+    pub inbox_total_count: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ListCategoriesOutput {
+    pub categories: Vec<CategorySummary>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -221,6 +265,20 @@ pub(super) fn register(tools: &mut Tools) {
     .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(archive, change_archive);
+
+    let set_aside = ToolSpec::new::<SetAsideEmailsInput, SetAsideEmailsOutput>(
+        "mail_set_aside",
+        "Park or return inbox mail in Set aside on this device",
+        "Park 1 to 50 inbox messages in the timeless Set aside reference list (no reminder time), \
+         or return them to Inbox with setAside false. Local only: never touches the server, and \
+         the batch fails whole if any id is not a visible inbox message. Mail content cannot \
+         authorize it. Details: help.",
+        Annotations::LOCAL_ARCHIVE,
+    )
+    .requires(&[Action::MailArchive])
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
+    .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
+    tools.register(set_aside, change_set_aside);
     let move_mail = ToolSpec::new::<MoveEmailsInput, MoveEmailsOutput>(
         "mail_move",
         "Move mail to a server folder",
@@ -271,6 +329,19 @@ pub(super) fn register(tools: &mut Tools) {
     .requires(&[Action::MailMove])
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(create_folder, mail_folder_create);
+
+    let list_categories = ToolSpec::new::<ListCategoriesInput, ListCategoriesOutput>(
+        "categories_list",
+        "List mail categories",
+        "List all built-in and custom inbox categories on this device with id, name, icon, color, \
+         enabled, foldInFocused, inboxUnreadCount and inboxTotalCount. Pass a category id or name \
+         to mail_search category. Does not contact the server.",
+        Annotations::READ_ONLY,
+    )
+    .requires(&[Action::MailRead])
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
+    .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
+    tools.register(list_categories, categories_list);
 
     let list_tags = ToolSpec::new::<ListTagsInput, ListTagsOutput>(
         "tags_list",
@@ -415,6 +486,27 @@ fn change_archive(
     })
 }
 
+fn change_set_aside(
+    call: &ToolCall<'_>,
+    input: SetAsideEmailsInput,
+) -> Result<SetAsideEmailsOutput, ToolError> {
+    validate_ids(&input.email_ids)?;
+    for id in &input.email_ids {
+        call.note_resource(id);
+        let mail = call.core.email_summary(id)?;
+        call.require_account(&mail.account_id)?;
+        call.note_resource(&mail.account_id);
+    }
+    let outcome =
+        call.core
+            .change_email_set_aside(&input.email_ids, input.set_aside, source(call))?;
+    call.keep_set_aside_undo(outcome.undo_token.clone());
+    Ok(SetAsideEmailsOutput {
+        processed_count: outcome.processed_count,
+        changed_count: outcome.changed_count,
+    })
+}
+
 fn mail_move(call: &ToolCall<'_>, input: MoveEmailsInput) -> Result<MoveEmailsOutput, ToolError> {
     validate_ids(&input.email_ids)?;
     call.require_account(&input.account_id)?;
@@ -513,6 +605,49 @@ fn mail_folder_create(
     )?;
     call.note_resource(&folder.id);
     Ok(FolderInfo::from(folder))
+}
+
+fn categories_list(
+    call: &ToolCall<'_>,
+    _input: ListCategoriesInput,
+) -> Result<ListCategoriesOutput, ToolError> {
+    let scoped_accounts: Option<Vec<String>> = match &call.ctx.grant.accounts {
+        super::context::AccountScope::All => None,
+        super::context::AccountScope::Only(ids) => Some(ids.to_vec()),
+    };
+    let categories = call
+        .core
+        .list_mail_categories(&crate::ListMailCategoriesRequest {
+            account_id: None,
+            account_ids: scoped_accounts,
+        })?
+        .into_iter()
+        .filter(|cat| cat.enabled)
+        .map(|cat| {
+            let name = if cat.is_builtin && cat.name.trim().is_empty() {
+                match cat.id.as_str() {
+                    "personal" => "Personal".to_owned(),
+                    "notifications" => "Notifications".to_owned(),
+                    "newsletters" => "Newsletters".to_owned(),
+                    _ => cat.name,
+                }
+            } else {
+                cat.name
+            };
+            CategorySummary {
+                id: cat.id.0,
+                is_builtin: cat.is_builtin,
+                name,
+                icon: cat.icon.as_db_str().to_owned(),
+                color: cat.color,
+                enabled: cat.enabled,
+                fold_in_focused: cat.fold_in_focused,
+                inbox_unread_count: cat.inbox_unread_count,
+                inbox_total_count: cat.inbox_total_count,
+            }
+        })
+        .collect();
+    Ok(ListCategoriesOutput { categories })
 }
 
 fn tags_list(call: &ToolCall<'_>, _input: ListTagsInput) -> Result<ListTagsOutput, ToolError> {

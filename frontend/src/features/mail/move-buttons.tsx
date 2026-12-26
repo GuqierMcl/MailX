@@ -1,47 +1,46 @@
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { FileExportIcon, FolderDownloadIcon, FolderExportIcon, InboxIcon } from '@hugeicons/core-free-icons'
+import { FolderExportIcon, InboxIcon } from '@hugeicons/core-free-icons'
 import type { EmailSummary } from '@/generated/accounts'
 import { IconButton } from '@/components/icon-button'
 import { t } from '@/i18n'
 import type { MoveMenu } from './email-menu-actions'
 
 /**
- * The reader toolbar's move and save actions for the open message: "move back
- * to inbox" in Trash, "move to…" wherever the message can move, and "save to
- * local folder…" wherever a copy can be kept on this device.
+ * The reader toolbar's inline move actions for the open message: "move back
+ * to inbox" in Trash/Junk and "move to…" wherever the message can move.
+ * Lower-frequency local backup/export actions live in the toolbar's `···` menu.
  */
-export function MoveButtons({ summary, moving }: { summary: EmailSummary | null; moving?: MoveMenu }) {
+export function MoveButtons({
+  summary,
+  moving,
+  isConversation = false,
+  allowLocalSummary,
+}: {
+  summary: EmailSummary | null
+  moving?: MoveMenu
+  isConversation?: boolean
+  allowLocalSummary?: boolean
+}) {
   useTranslation()
-  const canMove = Boolean(moving?.onMove && summary && !summary.localOnly)
-  const canSave = Boolean(summary && moving?.onSaveToLocal && (moving.canSaveToLocal?.(summary) ?? true))
-  const canExport = Boolean(summary && moving?.onExportLocal && moving.canExportLocal?.(summary))
-  if (!canMove && !canSave && !canExport) return null
-  const toInbox = summary && moving?.onMoveToInbox && moving.canMoveToInbox?.(summary)
+  const allow = Boolean(summary && (allowLocalSummary ?? !summary.localOnly))
+  const toInbox = Boolean(allow && summary && moving?.onMoveToInbox && moving.canMoveToInbox?.(summary))
+  const canMove = Boolean(allow && summary && moving?.onMove)
+  if (!canMove && !toInbox) return null
   return (
     <>
-      {toInbox && (
+      {toInbox && summary && (
         <IconButton label={t('mail:moveToInbox')} onClick={() => moving?.onMoveToInbox?.(summary)}>
           <HugeiconsIcon icon={InboxIcon} />
         </IconButton>
       )}
       {canMove && (
         <IconButton
-          label={t('mail:moveTo')}
+          label={t(isConversation ? 'mail:moveConversationTo' : 'mail:moveTo')}
           disabled={!summary || !moving?.canMove?.(summary)}
           onClick={() => summary && moving?.onMove?.(summary)}
         >
           <HugeiconsIcon icon={FolderExportIcon} />
-        </IconButton>
-      )}
-      {canSave && (
-        <IconButton label={t('mail:saveToLocal')} onClick={() => summary && moving?.onSaveToLocal?.(summary)}>
-          <HugeiconsIcon icon={FolderDownloadIcon} />
-        </IconButton>
-      )}
-      {canExport && (
-        <IconButton label={t('mail:exportEml')} onClick={() => summary && moving?.onExportLocal?.(summary)}>
-          <HugeiconsIcon icon={FileExportIcon} />
         </IconButton>
       )}
     </>

@@ -54,7 +54,8 @@ const NOTES: &[(&str, &str)] = &[
         "Searches locally synced headers and indexed bodies; nothing is downloaded and nothing is marked read. \
          Trash and junk are excluded unless folderRole or folderId names them. Results carry a cursor for the next \
          page and a coverage block: an empty page does not prove the server has no such mail. Use archive:only for \
-         locally archived mail and tag (id or case-insensitive name) for locally tagged mail. star/read filters are target states, not toggles.",
+         locally archived mail, setAside:only for locally set-aside mail, and tag (id or case-insensitive name) for \
+         locally tagged mail. star/read filters are target states, not toggles.",
     ),
     (
         "mail_read",
@@ -87,10 +88,20 @@ const NOTES: &[(&str, &str)] = &[
          id changes nothing.",
     ),
     (
+        "mail_set_aside",
+        "Local to this device: setAside:true parks inbox messages outside the inbox in the timeless Set aside \
+         reference list (no reminder time), false returns them to the inbox. Never touches the server; atomic across the batch.",
+    ),
+    (
         "mail_flags",
         "Sets target values for read and starred, at least one of them. Each field reports queued, unchanged, \
          localOnly (the server cannot keep that star) or failed with a code; partial success is possible. \
          Repeating the same values is safe.",
+    ),
+    (
+        "categories_list",
+        "Lists all enabled built-in and custom mail categories on this device with id, name, icon, color, \
+         foldInFocused, inboxUnreadCount and inboxTotalCount. Pass a category id or name to mail_search category.",
     ),
     (
         "tags_list",

@@ -122,6 +122,7 @@ fn queue(service: &mut AccountService, account: &str) -> (String, OutboxItem) {
                 expected_revision: draft.revision,
                 client_mutation_id: id(),
                 scheduled_at: None,
+                watch_reply_until: None,
                 openpgp: None,
             },
             0,

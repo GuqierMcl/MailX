@@ -329,8 +329,12 @@ describe('synced inbox headers', () => {
     expect(client.listEmails).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: null, limit: 100 }))
     // Folder reloads are coalesced, so they land shortly after the event.
     await waitFor(() => expect(client.listFolders).toHaveBeenCalledTimes(3), { timeout: 3000 })
-    expect(client.getEmail).toHaveBeenCalledTimes(1)
+    // The open message is read again with them. The core has no trace of the failed
+    // download, but the reader keeps the error instead of a placeholder that never ends.
+    await waitFor(() => expect(client.getEmail).toHaveBeenCalledTimes(2))
     expect(await screen.findByText('正文暂时无法加载。')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument()
+    expect(client.fetchBody).toHaveBeenCalledTimes(1)
   })
 
   it('keeps the opened message when a refreshed list no longer contains it, and only drops the highlight', async () => {

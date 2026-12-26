@@ -1,0 +1,131 @@
+import { describe, expect, test } from "bun:test";
+
+import {
+  buildSearchEmailQuery,
+  defaultSearchScopeMode,
+  isDraftsSearchScope,
+  MAX_RECENT_QUERY_LENGTH,
+  MAX_RECENT_SEARCHES,
+  recordRecentSearchPure,
+  removeRecentSearchPure,
+} from "./search-query";
+
+describe("search-storage pure helpers", () => {
+  test("trims, ignores blanks, deduplicates case-insensitively, and caps length", () => {
+    expect(recordRecentSearchPure(["Invoice"], "   ")).toEqual(["Invoice"]);
+    expect(recordRecentSearchPure(["Invoice", "Flight"], "  invoice ")).toEqual([
+      "invoice",
+      "Flight",
+    ]);
+
+    let list: string[] = [];
+    for (let i = 0; i < MAX_RECENT_SEARCHES + 4; i += 1) {
+      list = recordRecentSearchPure(list, `query-${i}`);
+    }
+    expect(list.length).toBe(MAX_RECENT_SEARCHES);
+    expect(list[0]).toBe(`query-${MAX_RECENT_SEARCHES + 3}`);
+
+    const longInput = "a".repeat(MAX_RECENT_QUERY_LENGTH + 25);
+    const withLong = recordRecentSearchPure([], longInput);
+    expect(withLong[0]?.length).toBe(MAX_RECENT_QUERY_LENGTH);
+  });
+
+  test("removes matching recent search entry case-insensitively", () => {
+    expect(
+      removeRecentSearchPure(["Invoice", "Receipt", "Hotel"], "receipt"),
+    ).toEqual(["Invoice", "Hotel"]);
+  });
+});
+
+describe("search-query helpers", () => {
+  test("picks default scope mode based on active mailbox view", () => {
+    expect(defaultSearchScopeMode({ kind: "unifiedInbox" })).toBe("all");
+    expect(defaultSearchScopeMode({ kind: "unified", role: "inbox" })).toBe(
+      "all",
+    );
+    expect(defaultSearchScopeMode({ kind: "unified", role: "sent" })).toBe(
+      "current",
+    );
+    expect(
+      defaultSearchScopeMode({
+        kind: "folder",
+        accountId: "acc-1",
+        folderId: "fld-1",
+        folderName: "Receipts",
+      }),
+    ).toBe("current");
+    expect(defaultSearchScopeMode({ kind: "drafts" })).toBe("current");
+    expect(isDraftsSearchScope({ kind: "drafts" }, "current")).toBe(true);
+    expect(isDraftsSearchScope({ kind: "drafts" }, "all")).toBe(false);
+  });
+
+  test("builds global all-mail search query excluding junk and trash", () => {
+    const q = buildSearchEmailQuery({
+      scope: {
+        kind: "folder",
+        accountId: "acc-1",
+        folderId: "fld-1",
+        folderName: "Work",
+      },
+      scopeMode: "all",
+      text: "  invoice  ",
+      unreadOnly: true,
+      starredOnly: false,
+      hasAttachmentOnly: true,
+    });
+    expect(q.accountIds).toBeNull();
+    expect(q.folderId).toBeNull();
+    expect(q.folderRole).toBeNull();
+    expect(q.excludeFolderRoles).toEqual(["junk", "trash"]);
+    expect(q.archive).toBe("include");
+    expect(q.snooze).toBe("include");
+    expect(q.text).toBe("invoice");
+    expect(q.unread).toBe(true);
+    expect(q.starred).toBeNull();
+    expect(q.hasAttachment).toBe(true);
+  });
+
+  test("builds narrowed current-scope search query for folder, tag, and trash", () => {
+    const folderQ = buildSearchEmailQuery({
+      scope: {
+        kind: "folder",
+        accountId: "acc-1",
+        folderId: "fld-1",
+        folderName: "Work",
+      },
+      scopeMode: "current",
+      text: "Q4",
+      unreadOnly: false,
+      starredOnly: true,
+      hasAttachmentOnly: false,
+    });
+    expect(folderQ.accountIds).toEqual(["acc-1"]);
+    expect(folderQ.folderId).toBe("fld-1");
+    expect(folderQ.archive).toBe("include");
+    expect(folderQ.starred).toBe(true);
+    expect(folderQ.text).toBe("Q4");
+
+    const tagQ = buildSearchEmailQuery({
+      scope: { kind: "tag", tagId: "tag-1", tagName: "Finance" },
+      scopeMode: "current",
+      text: "",
+      unreadOnly: false,
+      starredOnly: false,
+      hasAttachmentOnly: true,
+    });
+    expect(tagQ.tagId).toBe("tag-1");
+    expect(tagQ.text).toBeNull();
+    expect(tagQ.hasAttachment).toBe(true);
+
+    const trashQ = buildSearchEmailQuery({
+      scope: { kind: "unified", role: "trash" },
+      scopeMode: "current",
+      text: "old",
+      unreadOnly: false,
+      starredOnly: false,
+      hasAttachmentOnly: false,
+    });
+    expect(trashQ.folderRole).toBe("trash");
+    expect(trashQ.excludeFolderRoles).toEqual([]);
+  });
+});

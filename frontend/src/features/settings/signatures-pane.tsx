@@ -15,6 +15,7 @@ import { Button } from '@/components/ui/button'
 import { Delayed } from '@/components/ui/delayed'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
+import { Switch } from '@/components/ui/switch'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { sortAccountsForDisplay } from '@/features/accounts/account-order'
 import { loadMailTree } from '@/features/mail/mail-tree'
@@ -26,8 +27,8 @@ import type {
 } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
-import { SettingsGroup, SettingsLoadError, SettingsRow } from './settings-layout'
-import { useSettings } from './settings-queries'
+import { SettingsGroup, SettingsLoadError, SettingsRow, SettingsSaveError } from './settings-layout'
+import { useSettings, useUpdateCompose } from './settings-queries'
 import { SignatureDialog } from './signature-dialog'
 import { resolveGlobalReplySignatureId } from './signature-defaults'
 import { useDeleteSignature, useSetAccountSignature, useSetDefaultSignature, useSignatures } from './signature-queries'
@@ -50,6 +51,7 @@ export function SignaturesSection({ client }: { client: MailxClient }) {
   useTranslation('settings')
   const signatures = useSignatures(client)
   const settings = useSettings(client)
+  const updateCompose = useUpdateCompose(client)
   const accounts = useQuery({ queryKey: mailKeys.tree(), queryFn: () => loadMailTree(client), select: (tree) => tree.accounts })
   const remove = useDeleteSignature(client)
   const setGlobalDefault = useSetDefaultSignature(client)
@@ -276,6 +278,19 @@ export function SignaturesSection({ client }: { client: MailxClient }) {
               </SelectContent>
             </Select>
           </SettingsRow>
+          <SettingsRow
+            htmlFor="compose.signatureDivider"
+            label={t('settings:signaturesDivider')}
+            description={t('settings:signaturesDividerDescription')}
+          >
+            <Switch
+              id="compose.signatureDivider"
+              checked={settings.data?.settings.compose.signatureDivider ?? true}
+              disabled={settings.isPending || updateCompose.isPending}
+              onCheckedChange={(signatureDivider) => updateCompose.mutate({ signatureDivider })}
+            />
+          </SettingsRow>
+          <SettingsSaveError update={updateCompose} fields={['signatureDivider']} />
           {globalDefaultError && (
             <ErrorNotice message={t('settings:saveFailedTitle')} detail={globalDefaultError} />
           )}
@@ -302,24 +317,24 @@ export function SignaturesSection({ client }: { client: MailxClient }) {
               ...Object.fromEntries(state.signatures.map((sig) => [sig.id, sig.name])),
             }
             return (
-              <SettingsRow
-                key={account.id}
-                label={
-                  <span className="flex min-w-0 items-center gap-2">
-                    <AccountAvatar
-                      displayName={account.displayName}
-                      color={account.color}
-                      providerId={account.providerId}
-                      useProviderIcon={account.useProviderIcon}
-                      className="size-5 shrink-0 text-[10px]"
-                    />
-                    <span className="truncate">{account.displayName}</span>
-                  </span>
-                }
-                description={<span className="select-text">{account.emailAddress}</span>}
-              >
-                <div className="flex flex-wrap items-center justify-end gap-2">
-                  <div className="flex flex-col gap-1">
+              <div key={account.id} data-settings-row="" className="flex flex-col gap-2.5">
+                <div className="flex min-w-0 items-center gap-2">
+                  <AccountAvatar
+                    accountId={account.id}
+                    displayName={account.displayName}
+                    color={account.color}
+                    providerId={account.providerId}
+                    useProviderIcon={account.useProviderIcon}
+                    icon={account.icon}
+                    className="size-5 shrink-0 text-[10px]"
+                  />
+                  <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                    <span className="truncate text-sm font-medium">{account.displayName}</span>
+                    <span className="truncate text-xs text-muted-foreground select-text">{account.emailAddress}</span>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 gap-2 @sm/field-group:grid-cols-2">
+                  <div className="flex min-w-0 flex-col gap-1">
                     <label htmlFor={`signature.default.${account.id}`} className="text-[11px] text-muted-foreground">
                       {t('settings:signaturesNewMail')}
                     </label>
@@ -339,7 +354,7 @@ export function SignaturesSection({ client }: { client: MailxClient }) {
                           .catch((error: unknown) => setAccountDefaultError(errorText(error)))
                       }}
                     >
-                      <SelectTrigger id={`signature.default.${account.id}`} className="w-44">
+                      <SelectTrigger id={`signature.default.${account.id}`} className="w-full min-w-0">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -349,7 +364,7 @@ export function SignaturesSection({ client }: { client: MailxClient }) {
                       </SelectContent>
                     </Select>
                   </div>
-                  <div className="flex flex-col gap-1">
+                  <div className="flex min-w-0 flex-col gap-1">
                     <label htmlFor={`signature.replyDefault.${account.id}`} className="text-[11px] text-muted-foreground">
                       {t('settings:signaturesReplyForward')}
                     </label>
@@ -373,7 +388,7 @@ export function SignaturesSection({ client }: { client: MailxClient }) {
                           .catch((error: unknown) => setAccountDefaultError(errorText(error)))
                       }}
                     >
-                      <SelectTrigger id={`signature.replyDefault.${account.id}`} className="w-44">
+                      <SelectTrigger id={`signature.replyDefault.${account.id}`} className="w-full min-w-0">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -384,7 +399,7 @@ export function SignaturesSection({ client }: { client: MailxClient }) {
                     </Select>
                   </div>
                 </div>
-              </SettingsRow>
+              </div>
             )
           })}
           {accountDefaultError && <ErrorNotice message={t('settings:saveFailedTitle')} detail={accountDefaultError} />}

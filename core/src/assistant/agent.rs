@@ -1029,6 +1029,9 @@ fn summarize(
         "mail_folders" => ToolActivitySummary::Found {
             count: count(output.get("folders")),
         },
+        "categories_list" => ToolActivitySummary::Found {
+            count: count(output.get("categories")),
+        },
         "tags_list" => ToolActivitySummary::Found {
             count: count(output.get("tags")),
         },
@@ -1088,6 +1091,17 @@ fn summarize(
                 .archive_undo_token
                 .clone()
                 .map(|token| ToolUndo::Archive { token }),
+        },
+        "mail_set_aside" => ToolActivitySummary::Changed {
+            count: output
+                .get("changedCount")
+                .and_then(Value::as_u64)
+                .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
+            email_ids: strings(input.get("emailIds")),
+            undo: trusted
+                .set_aside_undo_token
+                .clone()
+                .map(|token| ToolUndo::SetAside { token }),
         },
         "mail_tags" => {
             let restore: Vec<TagRestore> = trusted
@@ -1487,6 +1501,7 @@ mod tests {
             ]}),
             &TrustedOutput {
                 archive_undo_token: None,
+                set_aside_undo_token: None,
                 previous_flags: vec![
                     PreviousFlags {
                         email_id: "a".into(),

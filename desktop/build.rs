@@ -1,4 +1,18 @@
 fn main() {
+    println!("cargo::rustc-check-cfg=cfg(mailx_portable)");
+    println!("cargo:rerun-if-env-changed=MAILX_PORTABLE");
+    let env_portable = std::env::var("MAILX_PORTABLE").ok().is_some_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes"
+        )
+    });
+    if env_portable {
+        println!("cargo:warning=MAILX_PORTABLE enabled compile-time portable mode");
+    }
+    if std::env::var_os("CARGO_FEATURE_PORTABLE").is_some() || env_portable {
+        println!("cargo:rustc-cfg=mailx_portable");
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         // Adds the foreground-presentation callback to the notification
         // delegate mac-notification-sys installs; see the file's header.
@@ -43,12 +57,21 @@ fn main() {
             "autostart_set",
             "default_mail_get",
             "default_mail_set",
+            "storage_get_location",
+            "storage_pick_directory",
+            "storage_apply_location",
+            "storage_cancel_migration",
+            "storage_restore_default",
+            "storage_cleanup_previous",
+            "storage_reveal_directory",
             "accounts_list",
             "accounts_get",
             "accounts_create",
             "accounts_remove",
             "accounts_update_connection",
             "accounts_update_profile",
+            "accounts_set_icon",
+            "accounts_get_icon",
             "accounts_update_route",
             "accounts_oauth_reauthorize",
             "accounts_oauth_begin",
@@ -131,15 +154,31 @@ fn main() {
             "emails_archive_category",
             "emails_unarchive",
             "emails_undo_archive",
+            "emails_set_aside",
+            "emails_unset_aside",
+            "emails_undo_set_aside",
             "emails_snooze",
             "emails_unsnooze",
             "emails_undo_snooze",
             "emails_acknowledge_snooze",
+            "emails_watch_reply",
+            "emails_unwatch_reply",
+            "emails_undo_watch_reply",
+            "reminders_list",
+            "reminders_dismiss",
+            "reminders_snooze",
             "emails_set_reply_dismissed",
             "emails_set_flags",
             "emails_set_tags",
+            "emails_set_category",
+            "emails_restore_category",
             "emails_mark_scope_read",
             "emails_select",
+            "categories_list",
+            "categories_create",
+            "categories_update",
+            "categories_delete",
+            "categories_reorder",
             "tags_list",
             "tags_create",
             "tags_update",

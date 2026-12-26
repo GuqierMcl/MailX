@@ -533,7 +533,7 @@ describe('attachments', () => {
   })
 
   describe('pasting files from the OS clipboard', () => {
-    const pngFile = { id: 'a2', fileName: 'photo.png', mediaType: 'image/png', size: 2048, origin: 'user' as const, inline: false, contentId: null, fromTemplate: false }
+    const pngFile = { id: 'a2', fileName: 'photo.png', mediaType: 'image/png', size: 2048, origin: 'user' as const, inline: true, contentId: 'photo@x.test', fromTemplate: false }
     const dispatchPaste = (target: Element, { files = [] as File[], types = [] as string[], html = '', text = '' } = {}) => {
       const event = createEvent.paste(target)
       Object.defineProperty(event, 'clipboardData', {
@@ -549,11 +549,13 @@ describe('attachments', () => {
 
     afterEach(() => { bodyHandle.insertInlineImages.mockClear() })
 
-    it('attaches copied OS files (including .png images) as regular attachments, shows foldersSkipped toast, and skips inline image insertion', async () => {
+    it('inserts copied OS image files inline, keeps other OS files as attachments, and shows foldersSkipped toast', async () => {
       const { client } = setup()
       const text = await body()
+      const inserted = [{ attachmentId: 'a2', contentId: 'photo@x.test', fileName: 'photo.png' }]
       client.addClipboardAttachments.mockResolvedValue({
         draft: draft({ revision: 2, attachments: [file, pngFile] }),
+        inserted,
         folders: 1,
       })
       const png = new File([new Uint8Array([1, 2, 3])], 'photo.png', { type: 'image/png' })
@@ -561,17 +563,17 @@ describe('attachments', () => {
       expect(event.defaultPrevented).toBe(true)
       await waitFor(() => expect(client.addClipboardAttachments).toHaveBeenCalledWith(DRAFT_ID, 1))
       expect(await screen.findByText('报表.pdf')).toBeInTheDocument()
-      expect(screen.getByText('photo.png')).toBeInTheDocument()
+      expect(screen.queryByText('photo.png')).not.toBeInTheDocument()
       expect(await screen.findByText('文件夹不能作为附件，已跳过 1 个')).toBeInTheDocument()
       expect(client.addInlineImageBytes).not.toHaveBeenCalled()
       expect(client.addAttachmentBytes).not.toHaveBeenCalled()
-      expect(bodyHandle.insertInlineImages).not.toHaveBeenCalled()
+      expect(bodyHandle.insertInlineImages).toHaveBeenCalledWith(inserted)
     })
 
     it('shows foldersSkipped toast without falling back when OS clipboard holds only folders', async () => {
       const { client } = setup()
       const text = await body()
-      client.addClipboardAttachments.mockResolvedValue({ draft: null, folders: 2 })
+      client.addClipboardAttachments.mockResolvedValue({ draft: null, inserted: [], folders: 2 })
       dispatchPaste(text, { types: ['Files'] })
       await waitFor(() => expect(client.addClipboardAttachments).toHaveBeenCalledWith(DRAFT_ID, 1))
       expect(await screen.findByText('文件夹不能作为附件，已跳过 2 个')).toBeInTheDocument()
@@ -616,11 +618,24 @@ describe('attachments', () => {
       expect(bodyHandle.insertInlineImages).toHaveBeenCalledWith(inserted)
     })
 
+    it('attaches an image the body refuses when pasted from bytes', async () => {
+      const { client } = setup()
+      const text = await body()
+      client.addClipboardAttachments.mockResolvedValue(null)
+      client.addInlineImageBytes.mockRejectedValueOnce(new MailxClientError({ code: 'unsupportedImage', message: 'x', field: null }))
+      client.addAttachmentBytes.mockResolvedValueOnce(draft({ revision: 2, attachments: [file] }))
+      const svg = new File(['<svg xmlns="http://www.w3.org/2000/svg"/>'], 'diagram.svg', { type: 'image/svg+xml' })
+      dispatchPaste(text, { files: [svg], types: ['Files'] })
+      await waitFor(() => expect(client.addAttachmentBytes).toHaveBeenCalledWith(DRAFT_ID, 1, 'diagram.svg', expect.any(Uint8Array)))
+      expect(bodyHandle.insertInlineImages).not.toHaveBeenCalled()
+    })
+
     it('attaches clipboard files pasted on the composer shell outside inputs, while leaving subject input paste alone', async () => {
       const { client } = setup()
       await body()
       client.addClipboardAttachments.mockResolvedValue({
         draft: draft({ revision: 2, attachments: [file] }),
+        inserted: [],
         folders: 0,
       })
 

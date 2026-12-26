@@ -586,16 +586,41 @@ function ProfileEditor({ client, account, profiles, onSaved, onPreview, removal 
     }
   }, [])
 
+  const [iconBusy, setIconBusy] = useState(false)
+
+  const handleIconSelect = async (next: import('@/generated/accounts').AccountIconInput | null) => {
+    if (removal.current.removed) return
+    setIconBusy(true)
+    if (alive.current) setStatus({ kind: 'saving' })
+    try {
+      const saved = await client.setAccountIcon({ accountId: account.id, icon: next })
+      if (removal.current.removed) return
+      if (alive.current) {
+        onSaved(saved)
+        setStatus({ kind: 'saved' })
+      }
+    } catch (cause) {
+      if (alive.current) setStatus({ kind: 'idle' })
+      throw cause
+    } finally {
+      if (alive.current) setIconBusy(false)
+    }
+  }
+
   return (
     <SettingsGroup
       title={t('accounts:profile')}
       badge={<SaveBadge status={status} />}>
       <ProfileFields
         layout="rows"
+        accountId={account.id}
         displayName={displayName}
         color={color}
         providerId={account.providerId}
         useProviderIcon={useProviderIcon}
+        icon={account.icon}
+        iconBusy={iconBusy}
+        onIconSelect={handleIconSelect}
         onUseProviderIconChange={(next) => {
           setUseProviderIcon(next)
           onPreview({ useProviderIcon: next })
@@ -668,8 +693,8 @@ function AccountProfileMembership({ accountId, profiles }: { accountId: string; 
   useTranslation('profiles')
   const { items, busy, onToggleAccount } = profiles
   return (
-    <SettingsRow label={t('profiles:memberProfiles')} description={t('profiles:memberProfilesHint')}>
-      <div role="group" aria-label={t('profiles:memberProfiles')} className="flex flex-wrap justify-end gap-1.5">
+    <SettingsRow label={t('profiles:memberProfiles')} description={t('profiles:memberProfilesHint')} stack>
+      <div role="group" aria-label={t('profiles:memberProfiles')} className="flex w-full flex-wrap gap-1.5">
         {items.map((profile) => {
           const included = profile.accountIds.includes(accountId)
           const soleMember = included && profile.accountIds.length === 1

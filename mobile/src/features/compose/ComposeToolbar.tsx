@@ -102,7 +102,7 @@ export function ComposeToolbar({
         {
           backgroundColor: palette.surface,
           borderTopColor: palette.border,
-          paddingBottom: keyboardVisible ? 4 : Math.max(insets.bottom, 6),
+          paddingBottom: keyboardVisible ? 0 : Math.max(insets.bottom, 8),
         },
       ]}
     >
@@ -144,10 +144,10 @@ export function ComposeToolbar({
                     styles.panelChip,
                     {
                       backgroundColor: active
-                        ? palette.selectionBg
+                        ? palette.controlActiveBg
                         : palette.surface,
                       borderColor: active
-                        ? palette.selectionBorder
+                        ? palette.controlActiveBorder
                         : palette.border,
                     },
                   ]}
@@ -155,7 +155,7 @@ export function ComposeToolbar({
                   <Text
                     style={[
                       styles.panelChipText,
-                      { color: active ? palette.primary : palette.text },
+                      { color: active ? palette.controlActiveText : palette.text },
                     ]}
                   >
                     {item.label}
@@ -172,10 +172,10 @@ export function ComposeToolbar({
                 styles.panelChip,
                 {
                   backgroundColor: formats.italic
-                    ? palette.selectionBg
+                    ? palette.controlActiveBg
                     : palette.surface,
                   borderColor: formats.italic
-                    ? palette.selectionBorder
+                    ? palette.controlActiveBorder
                     : palette.border,
                 },
               ]}
@@ -187,7 +187,7 @@ export function ComposeToolbar({
                 style={[
                   styles.panelChipText,
                   styles.italicText,
-                  { color: formats.italic ? palette.primary : palette.text },
+                  { color: formats.italic ? palette.controlActiveText : palette.text },
                 ]}
               >
                 I
@@ -200,10 +200,10 @@ export function ComposeToolbar({
                 styles.panelChip,
                 {
                   backgroundColor: formats.underline
-                    ? palette.selectionBg
+                    ? palette.controlActiveBg
                     : palette.surface,
                   borderColor: formats.underline
-                    ? palette.selectionBorder
+                    ? palette.controlActiveBorder
                     : palette.border,
                 },
               ]}
@@ -215,7 +215,7 @@ export function ComposeToolbar({
                 style={[
                   styles.panelChipText,
                   styles.underlineText,
-                  { color: formats.underline ? palette.primary : palette.text },
+                  { color: formats.underline ? palette.controlActiveText : palette.text },
                 ]}
               >
                 U
@@ -228,10 +228,10 @@ export function ComposeToolbar({
                 styles.panelChip,
                 {
                   backgroundColor: formats.strike
-                    ? palette.selectionBg
+                    ? palette.controlActiveBg
                     : palette.surface,
                   borderColor: formats.strike
-                    ? palette.selectionBorder
+                    ? palette.controlActiveBorder
                     : palette.border,
                 },
               ]}
@@ -243,7 +243,7 @@ export function ComposeToolbar({
                 style={[
                   styles.panelChipText,
                   styles.strikeText,
-                  { color: formats.strike ? palette.primary : palette.text },
+                  { color: formats.strike ? palette.controlActiveText : palette.text },
                 ]}
               >
                 S
@@ -256,10 +256,10 @@ export function ComposeToolbar({
                 styles.panelChip,
                 {
                   backgroundColor: formats.orderedList
-                    ? palette.selectionBg
+                    ? palette.controlActiveBg
                     : palette.surface,
                   borderColor: formats.orderedList
-                    ? palette.selectionBorder
+                    ? palette.controlActiveBorder
                     : palette.border,
                 },
               ]}
@@ -272,7 +272,7 @@ export function ComposeToolbar({
                   styles.panelChipText,
                   {
                     color: formats.orderedList
-                      ? palette.primary
+                      ? palette.controlActiveText
                       : palette.text,
                   },
                 ]}
@@ -287,10 +287,10 @@ export function ComposeToolbar({
                 styles.panelChip,
                 {
                   backgroundColor: formats.blockquote
-                    ? palette.selectionBg
+                    ? palette.controlActiveBg
                     : palette.surface,
                   borderColor: formats.blockquote
-                    ? palette.selectionBorder
+                    ? palette.controlActiveBorder
                     : palette.border,
                 },
               ]}
@@ -302,7 +302,7 @@ export function ComposeToolbar({
                 style={[
                   styles.panelChipText,
                   {
-                    color: formats.blockquote ? palette.primary : palette.text,
+                    color: formats.blockquote ? palette.controlActiveText : palette.text,
                   },
                 ]}
               >
@@ -349,11 +349,11 @@ export function ComposeToolbar({
                   {
                     backgroundColor:
                       currentSignatureId === null
-                        ? palette.selectionBg
+                        ? palette.controlActiveBg
                         : palette.surface,
                     borderColor:
                       currentSignatureId === null
-                        ? palette.selectionBorder
+                        ? palette.controlActiveBorder
                         : palette.border,
                   },
                 ]}
@@ -364,7 +364,7 @@ export function ComposeToolbar({
                     {
                       color:
                         currentSignatureId === null
-                          ? palette.primary
+                          ? palette.controlActiveText
                           : palette.textMuted,
                     },
                   ]}
@@ -382,10 +382,10 @@ export function ComposeToolbar({
                       styles.panelChip,
                       {
                         backgroundColor: active
-                          ? palette.selectionBg
+                          ? palette.controlActiveBg
                           : palette.surface,
                         borderColor: active
-                          ? palette.selectionBorder
+                          ? palette.controlActiveBorder
                           : palette.border,
                       },
                     ]}
@@ -393,7 +393,7 @@ export function ComposeToolbar({
                     <Text
                       style={[
                         styles.panelChipText,
-                        { color: active ? palette.primary : palette.text },
+                        { color: active ? palette.controlActiveText : palette.text },
                       ]}
                       numberOfLines={1}
                     >
@@ -415,7 +415,7 @@ export function ComposeToolbar({
             style={[
               styles.toolBtn,
               formatSheetOpen
-                ? { backgroundColor: palette.selectionBg }
+                ? { backgroundColor: palette.controlActiveBg }
                 : undefined,
             ]}
             accessibilityLabel={t("compose:format.more", {
@@ -425,7 +425,11 @@ export function ComposeToolbar({
             <Text
               style={[
                 styles.aaText,
-                { color: formatSheetOpen ? palette.primary : palette.text },
+                {
+                  color: formatSheetOpen
+                    ? palette.controlActiveText
+                    : palette.text,
+                },
               ]}
             >
               Aa
@@ -437,7 +441,7 @@ export function ComposeToolbar({
             style={[
               styles.toolBtn,
               formats.bold
-                ? { backgroundColor: palette.selectionBg }
+                ? { backgroundColor: palette.controlActiveBg }
                 : undefined,
             ]}
             accessibilityLabel={t("compose:format.bold", {
@@ -447,7 +451,11 @@ export function ComposeToolbar({
             <Text
               style={[
                 styles.boldText,
-                { color: formats.bold ? palette.primary : palette.text },
+                {
+                  color: formats.bold
+                    ? palette.controlActiveText
+                    : palette.text,
+                },
               ]}
             >
               B
@@ -459,7 +467,7 @@ export function ComposeToolbar({
             style={[
               styles.toolBtn,
               formats.bulletList
-                ? { backgroundColor: palette.selectionBg }
+                ? { backgroundColor: palette.controlActiveBg }
                 : undefined,
             ]}
             accessibilityLabel={t("compose:format.bulletList", {
@@ -469,7 +477,9 @@ export function ComposeToolbar({
             <Ionicons
               name="list-outline"
               size={20}
-              color={formats.bulletList ? palette.primary : palette.text}
+              color={
+                formats.bulletList ? palette.controlActiveText : palette.text
+              }
             />
           </Pressable>
 
@@ -478,7 +488,7 @@ export function ComposeToolbar({
             style={[
               styles.toolBtn,
               formats.link
-                ? { backgroundColor: palette.selectionBg }
+                ? { backgroundColor: palette.controlActiveBg }
                 : undefined,
             ]}
             accessibilityLabel={t("compose:format.link", {
@@ -488,7 +498,7 @@ export function ComposeToolbar({
             <Ionicons
               name="link-outline"
               size={20}
-              color={formats.link ? palette.primary : palette.text}
+              color={formats.link ? palette.controlActiveText : palette.text}
             />
           </Pressable>
         </View>
@@ -704,8 +714,9 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    height: 48,
     paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingVertical: 0,
   },
   cluster: {
     flexDirection: "row",

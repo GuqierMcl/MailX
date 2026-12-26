@@ -332,9 +332,9 @@ function ModelsAndThinkingGroup({
         <div className="flex flex-col gap-3 rounded-xl bg-muted/25 p-3">
           <div className="flex items-center justify-between text-xs font-medium text-muted-foreground">
             <span>{t('settings:aiModulesHeading')}</span>
-            <span>{t('settings:thinkingTitle')}</span>
           </div>
 
+          <div className="flex flex-col gap-3">
           <ModuleModelThinkingRow
             id="assistant.model"
             thinkingId="thinking-assistant"
@@ -385,6 +385,7 @@ function ModelsAndThinkingGroup({
             onPick={(model) => void onPickTranslation(model)}
             onEditParams={openModelParams}
           />
+          </div>
         </div>
       )}
 
@@ -432,9 +433,10 @@ function DefaultModelRow({ client, ai, onPick, onEditParams }: {
       label={t('settings:aiDefaultModel')}
       htmlFor="ai.model"
       description={none ? t('settings:aiModelNeedsProvider') : t('settings:aiDefaultModelDescription')}
+      stack
     >
-      <div className="flex flex-col items-end gap-1.5">
-        <div className="flex items-center gap-1.5">
+      <div className="flex w-full min-w-0 flex-col items-start gap-1.5">
+        <div className="flex w-full min-w-0 flex-wrap items-center gap-1.5">
           <Popover open={open} onOpenChange={setOpen}>
             <PopoverTrigger
               render={
@@ -444,7 +446,7 @@ function DefaultModelRow({ client, ai, onPick, onEditParams }: {
                   aria-label={t('settings:aiDefaultModel')}
                   aria-expanded={open}
                   variant="outline"
-                  className="w-56 justify-between font-normal"
+                  className="min-w-0 flex-1 justify-between font-normal sm:max-w-72"
                   disabled={none}
                 />
               }
@@ -493,7 +495,7 @@ function DefaultModelRow({ client, ai, onPick, onEditParams }: {
           <span className="text-[11px] text-muted-foreground tabular-nums">{samplingHints.join(' · ')}</span>
         )}
         {test.kind === 'works' && <span role="status" className="text-xs text-muted-foreground">{t('settings:aiTestWorks', { seconds: test.seconds })}</span>}
-        {test.kind === 'failed' && <span role="alert" className="max-w-72 text-right text-xs text-destructive">{test.reason}</span>}
+        {test.kind === 'failed' && <span role="alert" className="max-w-full text-left text-xs text-destructive">{test.reason}</span>}
       </div>
     </SettingsRow>
   )
@@ -541,74 +543,79 @@ function ModuleModelThinkingRow({
     onPick(model)
   }
   return (
-    <div className="flex flex-col gap-2 pt-2 first:pt-0 sm:flex-row sm:items-start sm:justify-between">
-      <div className="min-w-0 flex-1">
+    <div className="flex flex-col gap-2 border-t border-border/50 pt-3 first:border-t-0 first:pt-0">
+      <div className="min-w-0">
         <label htmlFor={id} className="block text-sm font-medium">{label}</label>
         <p className="text-xs text-muted-foreground">{description}</p>
       </div>
-      <div className="flex flex-col items-end gap-1">
-        <div className="flex flex-wrap items-start justify-end gap-1.5">
-          <Popover open={open} onOpenChange={setOpen}>
-            <PopoverTrigger
-              render={
-                <Button
-                  id={id}
-                  role="combobox"
-                  aria-label={label}
-                  aria-expanded={open}
-                  variant="outline"
-                  className="w-48 justify-between font-normal"
-                  disabled={disabled}
-                />
-              }
-            >
-              <span className="flex min-w-0 items-center gap-1.5">
-                <span className="truncate" title={fallbackTitle}>
-                  {chosen ? chosen.name : fallbackLabel}
-                </span>
-                {chosen?.contextLength != null && (
-                  <span className="shrink-0 text-[11px] text-muted-foreground">
-                    {formatTokens(chosen.contextLength)}
-                  </span>
-                )}
-              </span>
-              <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={2} className="size-4 shrink-0 text-muted-foreground" />
-            </PopoverTrigger>
-            <PopoverContent align="end" className="max-h-(--available-height) w-80 max-w-(--available-width) gap-0 overflow-hidden p-0">
-              <ModelList
-                client={client}
-                connections={ai.connections}
-                selectedModelId={chosen?.modelId ?? null}
-                onPick={choose}
-                leading={
-                  <CommandGroup>
-                    <CommandItem value="follow-default" onSelect={() => choose(null)}>{fallbackLabel}</CommandItem>
-                  </CommandGroup>
+      <div className="flex flex-col gap-1">
+        <div className="grid grid-cols-1 gap-2 @sm/field-group:grid-cols-[minmax(0,1fr)_auto] @sm/field-group:items-start">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Popover open={open} onOpenChange={setOpen}>
+              <PopoverTrigger
+                render={
+                  <Button
+                    id={id}
+                    role="combobox"
+                    aria-label={label}
+                    aria-expanded={open}
+                    variant="outline"
+                    className="w-full min-w-0 flex-1 justify-between font-normal"
+                    disabled={disabled}
+                  />
                 }
-              />
-            </PopoverContent>
-          </Popover>
-          {chosen && chosenConnection && (
-            <Button
-              type="button"
-              variant="outline"
-              size="icon"
+              >
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="truncate" title={fallbackTitle}>
+                    {chosen ? chosen.name : fallbackLabel}
+                  </span>
+                  {chosen?.contextLength != null && (
+                    <span className="shrink-0 text-[11px] text-muted-foreground">
+                      {formatTokens(chosen.contextLength)}
+                    </span>
+                  )}
+                </span>
+                <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={2} className="size-4 shrink-0 text-muted-foreground" />
+              </PopoverTrigger>
+              <PopoverContent align="end" className="max-h-(--available-height) w-80 max-w-(--available-width) gap-0 overflow-hidden p-0">
+                <ModelList
+                  client={client}
+                  connections={ai.connections}
+                  selectedModelId={chosen?.modelId ?? null}
+                  onPick={choose}
+                  leading={
+                    <CommandGroup>
+                      <CommandItem value="follow-default" onSelect={() => choose(null)}>{fallbackLabel}</CommandItem>
+                    </CommandGroup>
+                  }
+                />
+              </PopoverContent>
+            </Popover>
+            {chosen && chosenConnection && (
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                className="shrink-0"
+                disabled={disabled}
+                aria-label={t('settings:aiEditModelParamsNamed', { name: `${label} · ${chosen.name}` })}
+                title={t('settings:aiEditModelTitle')}
+                onClick={() => onEditParams(chosenConnection.id, chosen)}
+              >
+                <HugeiconsIcon icon={SlidersHorizontalIcon} strokeWidth={2} className="size-3.5" aria-hidden="true" />
+              </Button>
+            )}
+          </div>
+          <div className="flex items-start justify-start @sm/field-group:justify-end">
+            <ThinkingControl
+              id={thinkingId}
+              ariaLabel={thinkingLabel}
+              purpose={purpose}
+              ai={ai}
+              client={client}
               disabled={disabled}
-              aria-label={t('settings:aiEditModelParamsNamed', { name: `${label} · ${chosen.name}` })}
-              title={t('settings:aiEditModelTitle')}
-              onClick={() => onEditParams(chosenConnection.id, chosen)}
-            >
-              <HugeiconsIcon icon={SlidersHorizontalIcon} strokeWidth={2} className="size-3.5" aria-hidden="true" />
-            </Button>
-          )}
-          <ThinkingControl
-            id={thinkingId}
-            ariaLabel={thinkingLabel}
-            purpose={purpose}
-            ai={ai}
-            client={client}
-            disabled={disabled}
-          />
+            />
+          </div>
         </div>
         {samplingHints.length > 0 && (
           <span className="text-[11px] text-muted-foreground tabular-nums">{samplingHints.join(' · ')}</span>

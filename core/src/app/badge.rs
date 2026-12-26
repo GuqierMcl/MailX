@@ -46,10 +46,16 @@ pub(crate) fn badge_count_in(
     if !settings.enabled {
         return Ok(0);
     }
-    Ok(count_unread(
+    let unread = count_unread(
         &service.badge_inboxes(main_list_only, &settings.excluded_accounts)?,
         settings,
-    ))
+    );
+    let extra_reminders = if settings.include_reminders {
+        service.badge_extra_due_reminder_count(&settings.excluded_accounts, main_list_only)?
+    } else {
+        0
+    };
+    Ok(unread.saturating_add(extra_reminders))
 }
 
 /// Sums the unread count of every selectable inbox with known counts, outside

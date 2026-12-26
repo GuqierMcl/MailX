@@ -227,6 +227,34 @@ describe('on-demand body queries', () => {
     }
   })
 
+  it.each(['reader', 'conversation card'] as const)('keeps a failed body and its retry in the %s when the core has no trace of the failure', async (where) => {
+    const { client, cache, wrapper } = setup()
+    client.fetchBody.mockRejectedValueOnce(new Error('the call never reached the core'))
+    const queue = createBodyDownloadQueue()
+    const { result } = renderHook(() => {
+      const reader = useEmailBody(client, where === 'reader' ? mail().summary : null, [account], { [account.id]: state })
+      const card = useConversationCardBody({ client, message: mail().summary, identity: bodyIdentity(account, state), queue, enabled: where !== 'reader', priority: 1 })
+      return where === 'reader' ? reader : card
+    }, { wrapper })
+    await waitFor(() => expect(result.current.email?.summary.bodyState).toBe('failed'))
+
+    // A sync has it read again: the star is new, the body is still `missing` to the core.
+    client.getEmail.mockImplementation(async (id) => ({ ...mail(id), summary: { ...mail(id).summary, isStarred: true } }))
+    await act(async () => { await cache.invalidateQueries({ queryKey: mailKeys.email('one') }) })
+    await waitFor(() => expect(result.current.email?.summary.isStarred).toBe(true))
+    expect(result.current.email?.summary.bodyState).toBe('failed')
+    expect(client.fetchBody).toHaveBeenCalledTimes(1)
+
+    client.fetchBody.mockResolvedValue(mail('one', true))
+    act(() => result.current.download())
+    await waitFor(() => expect(result.current.email?.body?.text).toBe('cached text'))
+    // Once it is there, what the core says counts again.
+    client.getEmail.mockImplementation(async (id) => mail(id))
+    client.fetchBody.mockReturnValue(new Promise(() => undefined))
+    await act(async () => { await cache.invalidateQueries({ queryKey: mailKeys.email('one') }) })
+    await waitFor(() => expect(result.current.email?.summary.bodyState).toBe('missing'))
+  })
+
   it('applies attempt cooldown and transient recovery to conversation cards across unmount and remount', async () => {
     const { client, wrapper } = setup()
     let oneState = mail('one')

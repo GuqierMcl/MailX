@@ -938,6 +938,7 @@ pub mod record_kinds {
     pub const SIGNATURE_REPLY_BINDING: &str = "signature_reply_binding";
     pub const TEMPLATE: &str = "template";
     pub const TEMPLATE_BINDING: &str = "template_binding";
+    pub const MAIL_CATEGORY: &str = "mail_category";
     pub const MAIL_TAG: &str = "mail_tag";
     pub const SENDER_RULE: &str = "sender_rule";
     pub const MAIL_RULE: &str = "mail_rule";
@@ -972,6 +973,7 @@ pub mod record_kinds {
                 | SIGNATURE_REPLY_BINDING
                 | TEMPLATE
                 | TEMPLATE_BINDING
+                | MAIL_CATEGORY
                 | MAIL_TAG
                 | SENDER_RULE
                 | MAIL_RULE
@@ -1015,7 +1017,9 @@ pub mod record_kinds {
             | SIGNATURE_REPLY_BINDING
             | TEMPLATE
             | TEMPLATE_BINDING => categories.compose_assets,
-            MAIL_TAG | SENDER_RULE | MAIL_RULE | CONTACT_GROUP | CONTACT => categories.organize,
+            MAIL_CATEGORY | MAIL_TAG | SENDER_RULE | MAIL_RULE | CONTACT_GROUP | CONTACT => {
+                categories.organize
+            }
             PREF_GENERAL | PREF_APPEARANCE | PREF_MAIL | PREF_SECURITY | PREF_COMPOSE
             | PREF_TRANSLATION | PREF_ASSISTANT | PREF_NOW | PREF_PROFILES | PREF_AI => {
                 categories.preferences

@@ -40,6 +40,20 @@ export interface MailxPalette {
   /** Glass fallback surface for Android / non-Liquid-Glass platforms */
   glassFallbackBg: string;
   glassFallbackBorder: string;
+  /** Crisp flat inline controls & choice pills (both iOS & Android) */
+  controlBg: string;
+  controlBorder: string;
+  controlActiveBg: string;
+  controlActiveBorder: string;
+  controlActiveText: string;
+  controlDestructiveBg: string;
+  controlDestructiveBorder: string;
+  /** 100% opaque floating surfaces on Android (prevents elevation shadow bleed) */
+  floatingBg: string;
+  floatingBorder: string;
+  /** Perceptible translucent tints for iOS GlassView & BlurView floating docks */
+  iosGlassActiveTint: string;
+  iosGlassDestructiveTint: string;
 }
 
 export const LIGHT_PALETTE: MailxPalette = {
@@ -48,7 +62,7 @@ export const LIGHT_PALETTE: MailxPalette = {
   surface: "#FFFFFF",
   surfaceMuted: "#F3F4F6",
   surfaceElevated: "rgba(255, 255, 255, 0.94)",
-  selectionBg: "rgba(59, 130, 246, 0.09)",
+  selectionBg: "rgba(37, 99, 235, 0.11)",
   selectionBorder: "#3B82F6",
   text: "#111827",
   textMuted: "#4B5563",
@@ -68,6 +82,17 @@ export const LIGHT_PALETTE: MailxPalette = {
   warningBg: "rgba(245, 158, 11, 0.14)",
   glassFallbackBg: "rgba(255, 255, 255, 0.86)",
   glassFallbackBorder: "rgba(17, 24, 39, 0.1)",
+  controlBg: "#F1F3F5",
+  controlBorder: "rgba(17, 24, 39, 0.08)",
+  controlActiveBg: "#DBEAFE",
+  controlActiveBorder: "rgba(37, 99, 235, 0.34)",
+  controlActiveText: "#1D4ED8",
+  controlDestructiveBg: "#FEE2E2",
+  controlDestructiveBorder: "rgba(220, 38, 38, 0.28)",
+  floatingBg: "#FFFFFF",
+  floatingBorder: "rgba(17, 24, 39, 0.10)",
+  iosGlassActiveTint: "rgba(37, 99, 235, 0.20)",
+  iosGlassDestructiveTint: "rgba(220, 38, 38, 0.18)",
 };
 
 export const DARK_PALETTE: MailxPalette = {
@@ -96,4 +121,15 @@ export const DARK_PALETTE: MailxPalette = {
   warningBg: "rgba(251, 191, 36, 0.16)",
   glassFallbackBg: "rgba(32, 34, 38, 0.84)",
   glassFallbackBorder: "rgba(255, 255, 255, 0.14)",
+  controlBg: "#222429",
+  controlBorder: "rgba(255, 255, 255, 0.09)",
+  controlActiveBg: "#1E3A5F",
+  controlActiveBorder: "rgba(96, 165, 250, 0.44)",
+  controlActiveText: "#60A5FA",
+  controlDestructiveBg: "#3B1C1E",
+  controlDestructiveBorder: "rgba(248, 113, 113, 0.36)",
+  floatingBg: "#22242A",
+  floatingBorder: "rgba(255, 255, 255, 0.13)",
+  iosGlassActiveTint: "rgba(59, 130, 246, 0.28)",
+  iosGlassDestructiveTint: "rgba(248, 113, 113, 0.24)",
 };

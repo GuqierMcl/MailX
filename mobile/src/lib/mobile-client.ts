@@ -189,6 +189,7 @@ export const mobileClient = {
   syncStates: coreRpc.listSyncStates,
 
   foldersList: coreRpc.listFolders,
+  tagsList: coreRpc.listMailTags,
   emailsList: coreRpc.listEmails,
   emailGet: coreRpc.getEmail,
   mailConversation: coreRpc.getConversation,
@@ -283,9 +284,14 @@ export const mobileClient = {
   outboxRetrySentCopy: coreRpc.retrySentCopy,
   outboxResolveUnknown: coreRpc.resolveUnknown,
 
-  // Shared settings
+  // Shared settings & network diagnostics
   settingsGet: coreRpc.getSettings,
   settingsPatch: coreRpc.updateSettings,
+  clearImageCache: coreRpc.clearImageCache,
+  networkProxyPassword: coreRpc.networkProxyPassword,
+  setNetworkProxyPassword: coreRpc.setNetworkProxyPassword,
+  removeNetworkProxyPassword: coreRpc.removeNetworkProxyPassword,
+  testNetworkRoute: coreRpc.testNetworkRoute,
 
   // Native platform helpers
   copyToClipboard,

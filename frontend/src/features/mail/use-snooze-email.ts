@@ -25,6 +25,7 @@ export function useSnoozeEmail(client: MailxClient) {
     void queryClient.invalidateQueries({ queryKey: mailKeys.emailDetails() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.reminders() })
   }, [queryClient])
 
   const undo = useCallback(async (undoToken: string) => {

@@ -40,6 +40,12 @@ const ONLINE_RECOVERY_COOLDOWN: Duration = Duration::from_secs(3);
 /// Bounded retry attempts when IMAP refuses an OAuth login while the grant
 /// itself is still valid (enough rounds to span multiple refresh cooldowns).
 pub(super) const MAX_OAUTH_REJECTION_RETRIES: u32 = 8;
+/// Bounded automatic retry rounds when a previously-synced account receives
+/// `SyncFailureCode::Authentication` (2 retries = 3 total attempts, well below
+/// typical 5–10 attempt account-lockout thresholds).
+pub(super) const MAX_AUTH_REJECTION_RETRIES: u32 = 2;
+const AUTH_RETRY_DELAYS: [Duration; MAX_AUTH_REJECTION_RETRIES as usize] =
+    [Duration::from_secs(30), Duration::from_secs(120)];
 /// Retry delay after consecutive transient failures: exponential from 1s,
 /// capped at 5 minutes, with jitter so accounts do not retry in lockstep
 /// (docs/architecture/mail-sync.md §2).
@@ -223,16 +229,36 @@ pub(super) struct Shared {
     /// Per-account write-back notify handles so sync workers can wake write-back
     /// when incoming mail rules queue flags, moves, or deletions.
     writer_wakers: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
+    /// Accounts whose current worker generation is running a single-shot manual
+    /// recovery from a stopped `Authentication` state and has not yet
+    /// authenticated round 1 (suppresses concurrent write-back / push logins).
+    pending_single_shot_auth: Mutex<HashMap<String, u32>>,
 }
 
 impl Shared {
-    pub(super) fn wake_writer(&self, account_id: &str) {
-        if self.states.lock().is_ok_and(|states| {
+    /// Whether side connections (write-back, push watchers) must stay quiet
+    /// for this account because it is stopped (`!will_retry`), cooling down on
+    /// an `Authentication` retry, or awaiting single-shot manual auth confirmation.
+    pub(super) fn blocks_side_connections(&self, account_id: &str) -> bool {
+        if self
+            .pending_single_shot_auth
+            .lock()
+            .is_ok_and(|pending| pending.contains_key(account_id))
+        {
+            return true;
+        }
+        self.states.lock().is_ok_and(|states| {
             states
                 .get(account_id)
                 .and_then(|state| state.failure.as_ref())
-                .is_some_and(|failure| failure.code == SyncFailureCode::ProviderPolicy)
-        }) {
+                .is_some_and(|failure| {
+                    !failure.will_retry || failure.code == SyncFailureCode::Authentication
+                })
+        })
+    }
+
+    pub(super) fn wake_writer(&self, account_id: &str) {
+        if self.blocks_side_connections(account_id) {
             return;
         }
         if let Ok(wakers) = self.writer_wakers.lock()
@@ -550,6 +576,7 @@ pub(super) struct SyncWake {
     reconcile_all: AtomicBool,
     reconcile_inbox: AtomicBool,
     reset_backoff: AtomicBool,
+    manual_refresh: AtomicBool,
     pending_hot_wake: AtomicBool,
     requested_folders: Mutex<HashSet<String>>,
     last_requested_at: Mutex<HashMap<String, Instant>>,
@@ -568,6 +595,27 @@ impl SyncWake {
         self.reconcile_all.store(true, Ordering::Release);
         self.pending_hot_wake.store(true, Ordering::Release);
         self.notify.notify_one();
+    }
+
+    pub(super) fn notify_manual_refresh(&self) {
+        self.manual_refresh.store(true, Ordering::Release);
+        self.notify_reconcile_all();
+    }
+
+    /// Marks the initial round of a freshly spawned worker as an explicit
+    /// manual refresh without storing a leftover `Notify` permit that would
+    /// prematurely wake `wait_for_next_round` after round 1 completes.
+    pub(super) fn seed_manual_refresh(&self) {
+        if let Ok(mut last) = self.last_requested_at.lock() {
+            last.clear();
+        }
+        self.manual_refresh.store(true, Ordering::Release);
+        self.reconcile_all.store(true, Ordering::Release);
+        self.pending_hot_wake.store(true, Ordering::Release);
+    }
+
+    pub(super) fn take_manual_refresh(&self) -> bool {
+        self.manual_refresh.swap(false, Ordering::AcqRel)
     }
 
     pub(super) fn notify_reconcile_inbox(&self) {
@@ -674,7 +722,7 @@ pub(crate) struct SyncManager {
     watcher_healths: Mutex<HashMap<String, Arc<tokio::sync::watch::Sender<IdleHealth>>>>,
     /// Last applied effective sync interval per account so transitions out of
     /// `Manual` wake the worker immediately instead of waiting on an old timer.
-    effective_intervals: Mutex<HashMap<String, SyncInterval>>,
+    effective_intervals: Arc<Mutex<HashMap<String, SyncInterval>>>,
     sleep_watch: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// How the app is being used, as the host last said. Every worker watches
     /// it: coming to the front starts a fast round right away (unless Manual).
@@ -739,6 +787,7 @@ impl SyncManager {
                 events,
                 offline_notifier: Mutex::new(None),
                 writer_wakers: Mutex::new(HashMap::new()),
+                pending_single_shot_auth: Mutex::new(HashMap::new()),
             }),
             runtime,
             retired: Mutex::new(HashSet::new()),
@@ -749,7 +798,7 @@ impl SyncManager {
             watchers: Arc::new(Mutex::new(HashMap::new())),
             worker_tokens: Mutex::new(HashMap::new()),
             watcher_healths: Mutex::new(HashMap::new()),
-            effective_intervals: Mutex::new(HashMap::new()),
+            effective_intervals: Arc::new(Mutex::new(HashMap::new())),
             sleep_watch: Mutex::new(None),
             activity: tokio::sync::watch::channel(Activity::default()).0,
             config_rev: tokio::sync::watch::channel(0u64).0,
@@ -856,12 +905,7 @@ impl SyncManager {
 
     /// Tells the account's write-back worker that a local change is waiting.
     pub(crate) fn changes_waiting(&self, account_id: &str) {
-        if self.shared.states.lock().is_ok_and(|states| {
-            states
-                .get(account_id)
-                .and_then(|state| state.failure.as_ref())
-                .is_some_and(|failure| failure.code == SyncFailureCode::ProviderPolicy)
-        }) {
+        if self.shared.blocks_side_connections(account_id) {
             return;
         }
         if let Ok(writers) = self.writers.lock()
@@ -871,7 +915,7 @@ impl SyncManager {
         }
     }
 
-    fn start_writer(&self, account_id: &str, token: WorkerToken) {
+    fn start_writer(&self, account_id: &str, token: WorkerToken, wake_immediately: bool) {
         let Ok(mut writers) = self.writers.lock() else {
             return;
         };
@@ -883,8 +927,11 @@ impl SyncManager {
             wakers.insert(account_id.to_owned(), wake.clone());
         }
         // A change made before the worker existed (or before a restart) is
-        // picked up by the first round.
-        wake.notify_one();
+        // picked up by the first round, except during a single-shot auth
+        // recovery where write-back waits for round 1 to authenticate first.
+        if wake_immediately {
+            wake.notify_one();
+        }
         let service = self.shared.service.clone();
         let shared = self.shared.clone();
         let sync_wakers = self.wakers.clone();
@@ -908,6 +955,9 @@ impl SyncManager {
                     });
                     if !live || shared.policy_blocked(&token) {
                         return;
+                    }
+                    if shared.blocks_side_connections(&token.account_id) {
+                        break;
                     }
                     let end = {
                         let _guard = write_lock.lock().await;
@@ -993,11 +1043,14 @@ impl SyncManager {
     }
 
     /// Starts the next round of an account's worker now instead of after its
-    /// wait or backoff. A recognized provider policy—or a stopped
-    /// `signInRequired` failure whose OAuth grant still has a usable refresh
-    /// token—is explicitly retried by starting a fresh generation, including
-    /// flag write-back. Other stopped login/setup failures still require a
-    /// connection settings or sign-in change.
+    /// wait or backoff. A recognized provider policy, a stopped
+    /// `authentication` failure, or a stopped `signInRequired` failure whose
+    /// OAuth grant still has a usable refresh token is explicitly retried by
+    /// starting a fresh generation, including flag write-back. Stopped
+    /// `authentication` restarts run in single-shot mode (without an upfront
+    /// push watcher) so one manual click performs at most one login attempt.
+    /// Other stopped setup/credential failures still require a connection
+    /// settings or sign-in change.
     pub(crate) fn refresh(&self, account_id: &str) -> bool {
         let stopped_code = self.shared.states.lock().ok().and_then(|states| {
             states
@@ -1006,17 +1059,22 @@ impl SyncManager {
                 .filter(|failure| !failure.will_retry)
                 .map(|failure| failure.code)
         });
-        let should_restart = match stopped_code {
-            Some(SyncFailureCode::ProviderPolicy) => true,
-            Some(SyncFailureCode::SignInRequired) => self.oauth_grant_still_usable(account_id),
-            _ => false,
-        };
-        if should_restart {
-            // This is the explicit user recovery path. New flags and activity
-            // changes never restart a worker stopped by a security policy or
-            // exhausted OAuth rejections.
-            self.restart(account_id);
-            return true;
+        match stopped_code {
+            Some(SyncFailureCode::ProviderPolicy) => {
+                // Explicit user recovery path. Background signals never restart
+                // a stopped worker.
+                self.restart_inner(account_id, false, true);
+                return true;
+            }
+            Some(SyncFailureCode::SignInRequired) if self.oauth_grant_still_usable(account_id) => {
+                self.restart_inner(account_id, false, true);
+                return true;
+            }
+            Some(SyncFailureCode::Authentication) => {
+                self.restart_inner(account_id, true, true);
+                return true;
+            }
+            _ => {}
         }
         let running = self.workers.lock().is_ok_and(|workers| {
             workers
@@ -1030,7 +1088,7 @@ impl SyncManager {
             .and_then(|wakers| wakers.get(account_id).cloned());
         match (running, wake) {
             (true, Some(wake)) => {
-                wake.notify_reconcile_all();
+                wake.notify_manual_refresh();
                 true
             }
             _ => false,
@@ -1164,15 +1222,8 @@ impl SyncManager {
                 .ok()
                 .and_then(|mut map| map.insert(account_id.clone(), effective))
                 .is_some_and(SyncInterval::is_manual);
-            let hard_blocked = self.shared.states.lock().is_ok_and(|states| {
-                states.get(&account_id).is_some_and(|state| {
-                    state
-                        .failure
-                        .as_ref()
-                        .is_some_and(|failure| !failure.will_retry)
-                })
-            });
-            let worker_alive = running_ids.contains(&account_id) && !hard_blocked;
+            let side_blocked = self.shared.blocks_side_connections(&account_id);
+            let worker_alive = running_ids.contains(&account_id) && !side_blocked;
             if worker_alive
                 && was_manual
                 && !effective.is_manual()
@@ -1207,10 +1258,10 @@ impl SyncManager {
                 }
                 let _ = health.send(IdleHealth::Disabled);
             } else if worker_alive {
-                let has_watcher = self
-                    .watchers
-                    .lock()
-                    .is_ok_and(|map| map.contains_key(&account_id));
+                let has_watcher = self.watchers.lock().is_ok_and(|map| {
+                    map.get(&account_id)
+                        .is_some_and(|(task, _)| !task.is_finished())
+                });
                 if !has_watcher
                     && let Some(wake) = self
                         .wakers
@@ -1332,6 +1383,10 @@ impl SyncManager {
     /// Starts, or restarts with fresh settings, the worker for an account.
     /// An old connection is never reused after the account changes.
     pub(crate) fn restart(&self, account_id: &str) {
+        self.restart_inner(account_id, false, false);
+    }
+
+    fn restart_inner(&self, account_id: &str, single_shot_auth: bool, manual_wake: bool) {
         let Ok(retired) = self.retired.lock() else {
             return;
         };
@@ -1367,6 +1422,14 @@ impl SyncManager {
         let effective_interval = account
             .sync_interval
             .unwrap_or_else(|| self.shared.global_sync_interval());
+        let auth_policy = if single_shot_auth {
+            AuthRetryPolicy::SingleShot
+        } else {
+            let has_synced_before = service
+                .has_remote_folders(account_id, &account.mailbox_source_id)
+                .unwrap_or(false);
+            AuthRetryPolicy::Bounded { has_synced_before }
+        };
         let token = {
             let Ok(mut states) = self.shared.states.lock() else {
                 return;
@@ -1383,7 +1446,8 @@ impl SyncManager {
                     sequence: 0,
                     folder_revision: 0,
                     folders: Vec::new(),
-                    phase: if syncs_with_server && !effective_interval.is_manual() {
+                    phase: if syncs_with_server && (manual_wake || !effective_interval.is_manual())
+                    {
                         SyncPhase::Syncing
                     } else {
                         SyncPhase::Idle
@@ -1401,19 +1465,32 @@ impl SyncManager {
                 generation,
             }
         };
+        if let Ok(mut pending) = self.shared.pending_single_shot_auth.lock() {
+            if single_shot_auth && syncs_with_server {
+                pending.insert(account_id.to_owned(), token.generation);
+            } else {
+                pending.remove(account_id);
+            }
+        }
         drop(service);
         if !syncs_with_server {
             drop(workers);
-            self.start_writer(account_id, token);
+            self.start_writer(account_id, token, true);
             return;
         }
         let shared = self.shared.clone();
         let wake = Arc::new(SyncWake::default());
+        if manual_wake {
+            wake.seed_manual_refresh();
+        }
         if let Ok(mut wakers) = self.wakers.lock() {
             wakers.insert(account_id.to_owned(), wake.clone());
         }
         let is_push_capable = !token.is_graph();
-        let start_idle = is_push_capable && !effective_interval.is_manual();
+        // When explicitly retrying a stopped Authentication worker, defer
+        // starting the push watcher until round 1 authenticates so one manual
+        // refresh never fires two concurrent login attempts.
+        let start_idle = is_push_capable && !effective_interval.is_manual() && !single_shot_auth;
         let writer_token = token.clone();
         let watcher_token = token.clone();
         let stored_token = token.clone();
@@ -1434,26 +1511,40 @@ impl SyncManager {
         if let Ok(mut intervals) = self.effective_intervals.lock() {
             intervals.insert(account_id.to_owned(), effective_interval);
         }
+        // Reconcile push watcher and write-back BEFORE spawning `run_with_options`
+        // so round 1's `on_authenticated` / `on_blocked` hooks cannot race with
+        // watcher setup or teardown here.
+        if start_idle {
+            self.start_watcher(account_id, watcher_token, watcher_wake, health.clone());
+        } else if let Ok(mut watchers) = self.watchers.lock()
+            && let Some(old) = watchers.remove(account_id)
+        {
+            self.stop_watcher(old);
+        }
+        self.start_writer(account_id, writer_token, !single_shot_auth);
+        let hooks = WorkerHooks::live(
+            self.runtime.clone(),
+            self.watchers.clone(),
+            self.effective_intervals.clone(),
+            shared.clone(),
+            token.clone(),
+            wake.clone(),
+            health,
+        );
         workers.insert(
             account_id.to_owned(),
-            self.runtime.spawn(run(
+            self.runtime.spawn(run_with_options(
                 shared,
                 token,
                 wake,
                 self.activity.subscribe(),
                 health_receiver,
                 self.config_rev.subscribe(),
+                auth_policy,
+                hooks,
             )),
         );
         drop(workers);
-        self.start_writer(account_id, writer_token);
-        if start_idle {
-            self.start_watcher(account_id, watcher_token, watcher_wake, health);
-        } else if let Ok(mut watchers) = self.watchers.lock()
-            && let Some(old) = watchers.remove(account_id)
-        {
-            self.stop_watcher(old);
-        }
     }
 
     /// Starts the IDLE watcher next to the sync worker, on the same lifecycle:
@@ -1519,6 +1610,19 @@ impl SyncManager {
     }
 
     fn stop_workers(&self, account_id: &str) {
+        // Invalidate active generation state FIRST so concurrent worker hooks
+        // (`on_authenticated`, `on_blocked`) cannot spawn or remove watchers
+        // after `watchers` is drained below.
+        self.shared
+            .states
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(account_id);
+        self.shared
+            .pending_single_shot_auth
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(account_id);
         if let Some(worker) = self
             .workers
             .lock()
@@ -1567,11 +1671,6 @@ impl SyncManager {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(account_id);
-        self.shared
-            .states
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove(account_id);
         self.write_locks
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -1609,6 +1708,14 @@ impl SyncManager {
     /// stopped tasks so the caller can wait for them to finish.
     pub(crate) fn shutdown(&self) -> Vec<tokio::task::AbortHandle> {
         let mut stopped = Vec::new();
+        // Clear active state first so in-flight synchronous hooks cannot spawn
+        // an orphaned push watcher after `watchers` is drained below.
+        if let Ok(mut states) = self.shared.states.lock() {
+            states.clear();
+        }
+        if let Ok(mut pending) = self.shared.pending_single_shot_auth.lock() {
+            pending.clear();
+        }
         if let Ok(mut workers) = self.workers.lock() {
             for (_, worker) in workers.drain() {
                 worker.abort();
@@ -1680,11 +1787,183 @@ fn resolve_oauth_rejection(outcome: Outcome, oauth_rejections: &mut u32) -> Outc
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AuthRetryPolicy {
+    /// Normal worker: retry up to `MAX_AUTH_REJECTION_RETRIES` spaced rounds
+    /// only if the account has previously synced on its current source.
+    Bounded { has_synced_before: bool },
+    /// Explicit manual refresh of an already-stopped `Authentication` worker:
+    /// run one attempt and stop immediately if rejected again.
+    SingleShot,
+}
+
+fn resolve_auth_rejection(
+    outcome: Outcome,
+    ever_synced: bool,
+    single_shot: bool,
+    auth_rejections: &mut u32,
+) -> (Outcome, Option<Duration>) {
+    match outcome {
+        Outcome::Blocked(mut failure)
+            if failure.code == SyncFailureCode::Authentication
+                && !single_shot
+                && ever_synced
+                && (*auth_rejections as usize) < AUTH_RETRY_DELAYS.len() =>
+        {
+            let delay = AUTH_RETRY_DELAYS[*auth_rejections as usize];
+            *auth_rejections = auth_rejections.saturating_add(1);
+            failure.will_retry = true;
+            (Outcome::Transient(failure), Some(delay))
+        }
+        other => (other, None),
+    }
+}
+
+struct WorkerHooks {
+    live: Option<LiveWorkerHooks>,
+}
+
+struct LiveWorkerHooks {
+    runtime: Handle,
+    watchers: Arc<Mutex<HashMap<String, Watcher>>>,
+    effective_intervals: Arc<Mutex<HashMap<String, SyncInterval>>>,
+    shared: Arc<Shared>,
+    token: WorkerToken,
+    wake: Arc<SyncWake>,
+    health: Arc<tokio::sync::watch::Sender<IdleHealth>>,
+}
+
+impl WorkerHooks {
+    #[cfg(test)]
+    fn noop() -> Self {
+        Self { live: None }
+    }
+
+    fn live(
+        runtime: Handle,
+        watchers: Arc<Mutex<HashMap<String, Watcher>>>,
+        effective_intervals: Arc<Mutex<HashMap<String, SyncInterval>>>,
+        shared: Arc<Shared>,
+        token: WorkerToken,
+        wake: Arc<SyncWake>,
+        health: Arc<tokio::sync::watch::Sender<IdleHealth>>,
+    ) -> Self {
+        Self {
+            live: Some(LiveWorkerHooks {
+                runtime,
+                watchers,
+                effective_intervals,
+                shared,
+                token,
+                wake,
+                health,
+            }),
+        }
+    }
+
+    fn is_active(&self) -> bool {
+        let Some(live) = &self.live else {
+            return false;
+        };
+        live.shared.states.lock().is_ok_and(|states| {
+            states
+                .get(&live.token.account_id)
+                .is_some_and(|state| Shared::active(state, &live.token))
+        })
+    }
+
+    fn clear_pending_single_shot(&self) {
+        let Some(live) = &self.live else {
+            return;
+        };
+        if let Ok(mut pending) = live.shared.pending_single_shot_auth.lock()
+            && pending.get(&live.token.account_id) == Some(&live.token.generation)
+        {
+            pending.remove(&live.token.account_id);
+        }
+    }
+
+    /// Revives a stopped/deferred push watcher after a round authenticates, and
+    /// nudges write-back when recovering from an authentication failure.
+    fn on_authenticated(&self, recovered_from_auth: bool) {
+        let Some(live) = &self.live else {
+            return;
+        };
+        self.clear_pending_single_shot();
+        if !live.token.is_graph()
+            && let Ok(mut watchers) = live.watchers.lock()
+        {
+            let is_manual = live
+                .effective_intervals
+                .lock()
+                .ok()
+                .and_then(|map| map.get(&live.token.account_id).copied())
+                .is_some_and(SyncInterval::is_manual);
+            let alive = watchers
+                .get(&live.token.account_id)
+                .is_some_and(|(task, _)| !task.is_finished());
+            if !is_manual && !alive && self.is_active() {
+                let _ = live.health.send(IdleHealth::Starting);
+                let control = Arc::new(IdleControl::default());
+                let context = idle::WatchContext {
+                    health: live.health.clone(),
+                    sync_wake: live.wake.clone(),
+                    control: control.clone(),
+                    timing: idle::Timing::default(),
+                };
+                let task = if live.token.is_ews() {
+                    live.runtime.spawn(super::ews_push::run(
+                        live.shared.clone(),
+                        live.token.clone(),
+                        context,
+                    ))
+                } else {
+                    live.runtime
+                        .spawn(idle::run(live.shared.clone(), live.token.clone(), context))
+                };
+                watchers.insert(live.token.account_id.clone(), (task, control));
+            }
+        }
+        if recovered_from_auth && self.is_active() {
+            live.shared.wake_writer(&live.token.account_id);
+        }
+    }
+
+    /// Stops any lingering push watcher when this worker generation stops due
+    /// to a blocked failure so IDLE/EWS push does not reconnect in the background.
+    fn on_blocked(&self) {
+        let Some(live) = &self.live else {
+            return;
+        };
+        self.clear_pending_single_shot();
+        let removed = live.watchers.lock().ok().and_then(|mut watchers| {
+            // Re-check generation ownership while holding `watchers` so a stale
+            // generation can never remove a newer generation's watcher.
+            if !self.is_active() {
+                return None;
+            }
+            let _ = live.health.send(IdleHealth::Disabled);
+            watchers.remove(&live.token.account_id)
+        });
+        if let Some((task, control)) = removed {
+            control.stop.notify_one();
+            let backstop = task.abort_handle();
+            live.runtime.spawn(async move {
+                tokio::time::sleep(WATCHER_GRACE).await;
+                backstop.abort();
+            });
+        }
+    }
+}
+
 /// What the worker does after a round: wait the schedule's time, or retry a
 /// failure after its own backoff.
 enum Pause {
     Cadence,
     Backoff(Duration),
+    /// Conservative cooldown between bounded `Authentication` retries: never
+    /// shortened by window focus or automatic background wakes.
+    AuthBackoff(Duration),
 }
 
 /// Folder and listing revisions summed: moves whenever a round changed anything
@@ -1716,16 +1995,51 @@ pub(super) fn record_round(
     cadence.record(revision_total(shared, token) != before);
 }
 
+#[cfg(test)]
 async fn run(
+    shared: Arc<Shared>,
+    token: WorkerToken,
+    wake: Arc<SyncWake>,
+    activity: tokio::sync::watch::Receiver<Activity>,
+    idle_health: tokio::sync::watch::Receiver<IdleHealth>,
+    config_rev: tokio::sync::watch::Receiver<u64>,
+) {
+    run_with_options(
+        shared,
+        token,
+        wake,
+        activity,
+        idle_health,
+        config_rev,
+        AuthRetryPolicy::Bounded {
+            has_synced_before: false,
+        },
+        WorkerHooks::noop(),
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_with_options(
     shared: Arc<Shared>,
     token: WorkerToken,
     wake: Arc<SyncWake>,
     mut activity: tokio::sync::watch::Receiver<Activity>,
     mut idle_health: tokio::sync::watch::Receiver<IdleHealth>,
     mut config_rev: tokio::sync::watch::Receiver<u64>,
+    auth_policy: AuthRetryPolicy,
+    hooks: WorkerHooks,
 ) {
     let mut failures = 0u32;
     let mut oauth_rejections = 0u32;
+    let mut auth_rejections = 0u32;
+    let mut ever_synced = matches!(
+        auth_policy,
+        AuthRetryPolicy::Bounded {
+            has_synced_before: true
+        }
+    );
+    let mut single_shot_auth = matches!(auth_policy, AuthRetryPolicy::SingleShot);
     let mut last_folder_refresh = None;
     let mut last_full_sweep: Option<Instant> = None;
     let mut memory = messages::FolderMemory::new();
@@ -1767,6 +2081,7 @@ async fn run(
         if wake.take_reset_backoff() {
             failures = 0;
         }
+        let _ = wake.take_manual_refresh();
         let reconcile = wake.take_reconcile();
         let requested_folders = wake.take_requested_folders();
         if reconcile.all {
@@ -1842,7 +2157,7 @@ async fn run(
         if let (Some(log), Some(previous)) = (&diagnostics, failed_at) {
             log.retry(previous.elapsed());
         }
-        let outcome = resolve_oauth_rejection(
+        let raw_outcome = resolve_oauth_rejection(
             sync_once(
                 &shared,
                 &token,
@@ -1855,6 +2170,12 @@ async fn run(
             )
             .await,
             &mut oauth_rejections,
+        );
+        let (outcome, auth_delay) = resolve_auth_rejection(
+            raw_outcome,
+            ever_synced,
+            single_shot_auth,
+            &mut auth_rejections,
         );
         // Notify only after a round that could have stored new headers, so a
         // failing account's retry cadence cannot bypass offline backoff.
@@ -1875,8 +2196,12 @@ async fn run(
         }
         let pause = match outcome {
             Outcome::Synced => {
+                let recovered_from_auth = auth_rejections > 0 || single_shot_auth;
                 failures = 0;
                 oauth_rejections = 0;
+                auth_rejections = 0;
+                ever_synced = true;
+                single_shot_auth = false;
                 if is_full_sweep {
                     last_full_sweep = Some(Instant::now());
                 }
@@ -1899,12 +2224,17 @@ async fn run(
                         state.failure_since = None;
                     }
                 });
+                hooks.on_authenticated(recovered_from_auth);
                 record_round(&mut cadence, &shared, &token, before);
                 Pause::Cadence
             }
             Outcome::Partial(failure) => {
+                let recovered_from_auth = auth_rejections > 0 || single_shot_auth;
                 failures = 0;
                 oauth_rejections = 0;
+                auth_rejections = 0;
+                ever_synced = true;
+                single_shot_auth = false;
                 if is_full_sweep {
                     last_full_sweep = Some(Instant::now());
                 }
@@ -1915,13 +2245,12 @@ async fn run(
                     // too, so a long outage cannot hide behind an early partial.
                     state.failure_since.get_or_insert_with(now_rfc3339);
                 });
+                hooks.on_authenticated(recovered_from_auth);
                 // Something is wrong in one folder: not a quiet mailbox, so no backing off.
                 cadence.record(true);
                 Pause::Cadence
             }
             Outcome::Transient(failure) => {
-                let wait = backoff(failures);
-                failures = failures.saturating_add(1);
                 shared.update(&token, |state| {
                     state.phase = SyncPhase::Failed;
                     state.failure = Some(failure);
@@ -1929,7 +2258,13 @@ async fn run(
                     // failures to last long enough to be worth showing.
                     state.failure_since.get_or_insert_with(now_rfc3339);
                 });
-                Pause::Backoff(wait)
+                if let Some(wait) = auth_delay {
+                    Pause::AuthBackoff(wait)
+                } else {
+                    let wait = backoff(failures);
+                    failures = failures.saturating_add(1);
+                    Pause::Backoff(wait)
+                }
             }
             Outcome::OAuthRejected => {
                 unreachable!("resolve_oauth_rejection maps OAuthRejected before matching")
@@ -1939,6 +2274,7 @@ async fn run(
                     state.phase = SyncPhase::Failed;
                     state.failure = Some(failure);
                 });
+                hooks.on_blocked();
                 return;
             }
             // The account was removed, or the core closed.
@@ -2018,9 +2354,10 @@ async fn wait_for_next_round(
         // A failed round retries on its own backoff whatever the app is doing
         // (unless the user explicitly chose Manual mode, in which case only an
         // explicit refresh or manual action retries).
+        let is_auth_backoff = matches!(pause, Pause::AuthBackoff(_));
         let wait = match pause {
-            Pause::Backoff(_) if interval.is_manual() => None,
-            Pause::Backoff(wait) => Some(*wait),
+            Pause::Backoff(_) | Pause::AuthBackoff(_) if interval.is_manual() => None,
+            Pause::Backoff(wait) | Pause::AuthBackoff(wait) => Some(*wait),
             Pause::Cadence => cadence.wait_for(current, interval, idle_live),
         };
         tokio::select! {
@@ -2031,6 +2368,9 @@ async fn wait_for_next_round(
                 }
             } => return true,
             () = wake.notified() => {
+                if is_auth_backoff && !wake.take_manual_refresh() {
+                    continue;
+                }
                 cadence.reset();
                 return true;
             }
@@ -2048,7 +2388,8 @@ async fn wait_for_next_round(
                 if changed.is_err() {
                     return false;
                 }
-                if current != Activity::Active
+                if !is_auth_backoff
+                    && current != Activity::Active
                     && *activity.borrow() == Activity::Active
                     && !shared.effective_sync_interval(account_id).is_manual()
                 {
@@ -2927,6 +3268,7 @@ mod tests {
                 focused_folders: Mutex::new(HashMap::new()),
                 offline_notifier: Mutex::new(None),
                 writer_wakers: Mutex::new(HashMap::new()),
+                pending_single_shot_auth: Mutex::new(HashMap::new()),
                 events: Arc::new(|_: &CoreEvent| {}),
             });
             let wake = Arc::new(SyncWake::default());
@@ -3261,6 +3603,208 @@ mod tests {
     }
 
     #[test]
+    fn auth_rejection_retries_twice_only_when_previously_synced_and_never_in_single_shot() {
+        let auth_blocked =
+            || Outcome::Blocked(failure(SyncFailureCode::Authentication, None, false));
+
+        // 1. Never-synced account stops immediately on first auth failure.
+        let mut retries = 0;
+        let (outcome, delay) = resolve_auth_rejection(auth_blocked(), false, false, &mut retries);
+        assert_eq!(retries, 0);
+        assert!(delay.is_none());
+        assert!(matches!(
+            outcome,
+            Outcome::Blocked(SyncFailure {
+                code: SyncFailureCode::Authentication,
+                will_retry: false,
+                ..
+            })
+        ));
+
+        // 2. Single-shot manual retry stops immediately on failure.
+        let mut retries = 0;
+        let (outcome, delay) = resolve_auth_rejection(auth_blocked(), true, true, &mut retries);
+        assert_eq!(retries, 0);
+        assert!(delay.is_none());
+        assert!(matches!(
+            outcome,
+            Outcome::Blocked(SyncFailure {
+                code: SyncFailureCode::Authentication,
+                will_retry: false,
+                ..
+            })
+        ));
+
+        // 3. Previously-synced account retries twice (30s, 120s), then blocks on attempt 3.
+        let mut retries = 0;
+        for expected_delay in AUTH_RETRY_DELAYS {
+            let (outcome, delay) =
+                resolve_auth_rejection(auth_blocked(), true, false, &mut retries);
+            assert_eq!(delay, Some(expected_delay));
+            assert!(matches!(
+                outcome,
+                Outcome::Transient(SyncFailure {
+                    code: SyncFailureCode::Authentication,
+                    will_retry: true,
+                    ..
+                })
+            ));
+        }
+        assert_eq!(retries, MAX_AUTH_REJECTION_RETRIES);
+        let (escalated, delay) = resolve_auth_rejection(auth_blocked(), true, false, &mut retries);
+        assert!(delay.is_none());
+        assert!(matches!(
+            escalated,
+            Outcome::Blocked(SyncFailure {
+                code: SyncFailureCode::Authentication,
+                will_retry: false,
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refresh_restarts_stopped_authentication_for_user_without_upfront_watcher_and_blocks_agent()
+     {
+        let directory = TempDir::new().unwrap();
+        let mut service =
+            AccountService::open(directory.path(), Arc::new(MemorySecrets::default())).unwrap();
+        let account = service
+            .create(
+                serde_json::from_value(json!({
+                    "requestId": uuid::Uuid::new_v4().to_string(),
+                    "config": config(json!({"kind": "direct"}))
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let service = Arc::new(Mutex::new(service));
+        let manager = SyncManager::new(
+            service.clone(),
+            Handle::current(),
+            Arc::new(|_: &CoreEvent| {}),
+        );
+        manager.restart(&account.id);
+        let old_gen = manager.states().pop().unwrap().generation;
+        let worker = manager.workers.lock().unwrap().remove(&account.id);
+        if let Some(worker) = worker {
+            worker.abort();
+            let _ = worker.await;
+        }
+        let watcher = manager.watchers.lock().unwrap().remove(&account.id);
+        if let Some(watcher) = watcher {
+            let _ = manager.stop_watcher(watcher);
+        }
+        {
+            let mut states = manager.shared.states.lock().unwrap();
+            let state = states.get_mut(&account.id).unwrap();
+            state.phase = SyncPhase::Failed;
+            state.failure = Some(failure(SyncFailureCode::Authentication, None, false));
+        }
+
+        // Background and agent signals (including local flag changes) must never
+        // revive a stopped Authentication worker or wake write-back.
+        let old_writer_signal = manager.writers.lock().unwrap()[&account.id].1.clone();
+        let _ = old_writer_signal.notified().now_or_never();
+        assert!(!manager.refresh_for_agent(&account.id));
+        manager.wake(&account.id);
+        manager.changes_waiting(&account.id);
+        assert!(old_writer_signal.notified().now_or_never().is_none());
+        manager.notify_network_online();
+        manager.set_activity(Activity::Background);
+        manager.set_activity(Activity::Active);
+        assert_eq!(manager.states().pop().unwrap().generation, old_gen);
+        assert!(!manager.watchers.lock().unwrap().contains_key(&account.id));
+
+        // Explicit user refresh restarts into a new generation without an upfront
+        // push watcher, without waking write-back, and without a leftover Notify permit.
+        assert!(manager.refresh(&account.id));
+        let restarted = manager.states().pop().unwrap();
+        assert!(restarted.generation > old_gen);
+        assert_eq!(restarted.phase, SyncPhase::Syncing);
+        assert!(restarted.failure.is_none());
+        assert!(
+            !manager.watchers.lock().unwrap().contains_key(&account.id),
+            "single-shot auth recovery must defer push watcher until round 1 authenticates"
+        );
+        let new_writer_signal = manager.writers.lock().unwrap()[&account.id].1.clone();
+        assert!(
+            new_writer_signal.notified().now_or_never().is_none(),
+            "single-shot auth recovery must not start write-back before round 1 authenticates"
+        );
+        manager.changes_waiting(&account.id);
+        assert!(
+            new_writer_signal.notified().now_or_never().is_none(),
+            "local changes during in-flight single-shot auth recovery must not wake write-back"
+        );
+        let new_wake = manager.wakers.lock().unwrap()[&account.id].clone();
+        assert!(new_wake.has_pending_hot_wake());
+        assert!(
+            new_wake.notified().now_or_never().is_none(),
+            "seeded manual refresh must not leave an unconsumed Notify permit"
+        );
+        manager.shutdown();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn auth_backoff_waits_full_cooldown_across_focus_and_background_wakes_until_manual_refresh()
+     {
+        let directory = TempDir::new().unwrap();
+        let mut service =
+            AccountService::open(directory.path(), Arc::new(MemorySecrets::default())).unwrap();
+        let account = service
+            .create(
+                serde_json::from_value(json!({
+                    "requestId": uuid::Uuid::new_v4().to_string(),
+                    "config": config(json!({"kind": "direct"}))
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let service = Arc::new(Mutex::new(service));
+        let manager = SyncManager::new(
+            service.clone(),
+            Handle::current(),
+            Arc::new(|_: &CoreEvent| {}),
+        );
+        let wake = Arc::new(SyncWake::default());
+        let (activity_tx, mut activity_rx) = tokio::sync::watch::channel(Activity::Background);
+        let mut health_rx = IdleHealth::watch_closed();
+        let (_config_tx, mut config_rx) = tokio::sync::watch::channel(0u64);
+        let shared = manager.shared.clone();
+        let account_id = account.id.clone();
+        let wake_task = wake.clone();
+        let waiter = tokio::spawn(async move {
+            let mut cadence = Cadence;
+            wait_for_next_round(
+                &Pause::AuthBackoff(Duration::from_secs(30)),
+                &mut cadence,
+                &shared,
+                &account_id,
+                &wake_task,
+                &mut activity_rx,
+                &mut health_rx,
+                &mut config_rx,
+            )
+            .await
+        });
+        tokio::task::yield_now().await;
+
+        // Window focus, ordinary wakes, and network-online must not cut auth cooldown short.
+        activity_tx.send(Activity::Active).unwrap();
+        wake.notify();
+        wake.notify_network_online();
+        tokio::time::advance(Duration::from_secs(10)).await;
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished());
+
+        // Explicit manual refresh cuts the cooldown immediately.
+        wake.notify_manual_refresh();
+        assert!(waiter.await.unwrap());
+        manager.shutdown();
+    }
+
+    #[test]
     fn oauth_rejection_retries_up_to_cap_then_escalates_to_signin_required() {
         let mut rejections = 0;
         for round in 0..MAX_OAUTH_REJECTION_RETRIES {
@@ -3559,6 +4103,7 @@ mod tests {
             focused_folders: Mutex::new(HashMap::new()),
             offline_notifier: Mutex::new(None),
             writer_wakers: Mutex::new(HashMap::new()),
+            pending_single_shot_auth: Mutex::new(HashMap::new()),
             events: Arc::new(|_: &CoreEvent| {}),
         };
         let token = WorkerToken {
@@ -3644,6 +4189,7 @@ mod tests {
             focused_folders: Mutex::new(HashMap::new()),
             offline_notifier: Mutex::new(None),
             writer_wakers: Mutex::new(HashMap::new()),
+            pending_single_shot_auth: Mutex::new(HashMap::new()),
             events: Arc::new(|_: &CoreEvent| {}),
         };
         let token = WorkerToken {

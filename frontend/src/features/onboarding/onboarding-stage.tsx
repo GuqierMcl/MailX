@@ -350,10 +350,12 @@ export function OnboardingStage({
                         {remoteAccounts.map((account) => (
                           <li key={account.id} className="flex items-center gap-3 rounded-xl bg-muted/45 px-3.5 py-2.5">
                             <AccountAvatar
+                              accountId={account.id}
                               displayName={account.displayName}
                               color={account.color}
                               providerId={account.providerId}
                               useProviderIcon={account.useProviderIcon}
+                              icon={account.icon}
                               className="size-7 shrink-0"
                             />
                             <div className="min-w-0 flex-1">
@@ -529,10 +531,12 @@ export function OnboardingStage({
                   className="mx-auto flex flex-wrap items-center gap-2.5 rounded-full bg-muted/65 px-3.5 py-1.5 text-xs text-muted-foreground shadow-2xs lg:mx-0 lg:self-start"
                 >
                   <AccountAvatar
+                    accountId={latestAccount.id}
                     displayName={latestAccount.displayName}
                     color={latestAccount.color}
                     providerId={latestAccount.providerId}
                     useProviderIcon={latestAccount.useProviderIcon}
+                    icon={latestAccount.icon}
                     className="size-4 shrink-0 text-[9px]"
                   />
                   <span className="font-medium text-foreground">

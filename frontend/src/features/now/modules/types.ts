@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
-import type { Account, AwaitingReplyItem, CategoryUnreadCounts, DraftSummary, EmailSummary, Folder, MailTag, MailboxLabel, OutboxItem, OverviewActionItem, OverviewActivity, OverviewCode, OverviewSender, OverviewSnoozes, RecentAttachment, WeekStartsOn } from '@/generated/accounts'
+import type { Account, AwaitingReplyItem, CategoryUnreadCounts, CategoryUnreadItem, DraftSummary, EmailSummary, Folder, MailCategory, MailCategoryDef, MailTag, MailboxLabel, OutboxItem, OverviewActionItem, OverviewActivity, OverviewCode, OverviewSender, OverviewSnoozes, RecentAttachment, WeekStartsOn } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import type { VerificationCodes, ReadyVerificationCode } from '@/features/mail/use-verification-codes'
 import type { Mailbox } from '@/features/mail/mailbox'
@@ -31,7 +31,7 @@ export type NowData = {
   /** Recent unfinished drafts in the current scope, newest first when available. */
   drafts?: DraftSummary[]
   codes: ShownCode[]
-  inbox: { newMail: number; unread: number; starredUnread: number; priorityUnread?: number; categoryUnread?: CategoryUnreadCounts; rows: EmailSummary[]; accountUnread?: AccountInboxUnread[] }
+  inbox: { newMail: number; unread: number; starredUnread: number; priorityUnread?: number; categoryUnread?: CategoryUnreadCounts; categoryUnreads?: CategoryUnreadItem[]; rows: EmailSummary[]; accountUnread?: AccountInboxUnread[] }
   attachments: RecentAttachment[]
   /** Absent while the overview is missing. */
   activity: OverviewActivity | undefined
@@ -77,6 +77,7 @@ export type NowRenderEnv = {
   accountsById?: ReadonlyMap<string, Account>
   /** Accounts excluded from the AI assistant in settings; never send their subjects/filenames to AI. */
   excludedAiAccounts?: ReadonlySet<string>
+  categoriesById?: ReadonlyMap<string, MailCategoryDef>
   tagsById?: ReadonlyMap<string, MailTag>
   mailboxLabel?: MailboxLabel
   weekStartsOn?: WeekStartsOn
@@ -95,9 +96,9 @@ export type NowRenderEnv = {
     onSelectMailbox: (mailbox: Mailbox) => void
     onOpenUnread: () => void
     onOpenPriority?: () => void
-    onOpenCategory?: (category: 'notifications' | 'newsletters') => void
-    onMarkCategoryRead?: (category: 'notifications' | 'newsletters', unreadCount: number) => void
-    onArchiveCategory?: (category: 'notifications' | 'newsletters') => void
+    onOpenCategory?: (category: MailCategory) => void
+    onMarkCategoryRead?: (category: MailCategory, unreadCount: number) => void
+    onArchiveCategory?: (category: MailCategory) => void
     /** One person's mail across folders and accounts. */
     onOpenContact: (contact: { address: string; name: string | null }) => void
     onOpenAccount: (accountId: string) => void

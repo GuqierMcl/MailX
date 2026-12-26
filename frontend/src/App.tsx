@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { AppearanceSync } from '@/features/settings/settings-queries'
 import { InstalledUpdateNotice } from '@/features/updater/installed-update-notice'
@@ -30,16 +30,15 @@ import { SettingsSync } from '@/i18n/settings-sync'
 import { createDesktopLifecycleClient, createPreviewLifecycleClient } from '@/features/lifecycle/lifecycle-client'
 import { LifecycleProvider } from '@/features/lifecycle/lifecycle-provider'
 import { ApplicationMenuActions, PreferencesMenuActions } from '@/features/settings/application-menu-actions'
-import type { WebAuthUser } from '@/features/web-auth/auth-api'
 import { McpOAuthConsentPage } from '@/features/web-auth/mcp-oauth-consent-page'
-import { WebUserSessionContext } from '@/features/web-auth/web-instance-security-context'
 import { WebAuthGate } from '@/features/web-auth/web-auth-gate'
 import { WebNotificationsSync } from '@/features/notifications/web-notifications'
+import { AccountIconSourceProvider } from '@/features/accounts/account-avatar'
 
 // A plain browser in development gets synthetic data so the UI can be designed without the desktop host.
 // `?composer=<id>` previews a composer window: that tab's own mock has no such draft, so it
 // starts one (blank, first account). "Opening" a composer from the main preview opens such a tab.
-const client: MailxClient = transport === 'mock'
+const localClient = transport === 'mock'
   ? createMockClient({
     seed: mockSeed(),
     resolveDraft: () => null,
@@ -53,26 +52,28 @@ const client: MailxClient = transport === 'mock'
       window.open(`${window.location.pathname}?${params}`, `composer-${draft.id}`, 'popup,width=760,height=680')
     },
   })
-  : transport === 'http'
-    ? createHttpClient()
-    : createDesktopClient()
+  : transport === 'http' ? null : createDesktopClient()
 
 // Browser preview only: `?seed=outbox` fills the mock with a draft and with sends that end failed,
 // unknown and waiting for a retry, so the drafts and outbox views can be looked at.
-if (transport === 'mock' && mockSeed() === 'outbox') {
-  void seedPreviewOutbox(client)
+if (localClient && transport === 'mock' && mockSeed() === 'outbox') {
+  void seedPreviewOutbox(localClient)
 }
-
-const queryClient = createQueryClient()
 
 const previewPlatform = import.meta.env.DEV ? previewPlatformFromUrl(window.location.search) : null
 const role = windowRole()
-const previewLifecycle = role.kind === 'main' && previewPlatform && host === 'browser'
-  ? createPreviewLifecycleClient(previewPlatform, client, previewPlatform === 'macos' || new URLSearchParams(window.location.search).get('tray') !== 'unavailable')
-  : null
-if (previewLifecycle && new URLSearchParams(window.location.search).get('close') === '1') void previewLifecycle.requestClose()
-const lifecycle = previewLifecycle ?? createDesktopLifecycleClient()
-const windowHost = previewPlatform ? createPreviewWindowHost(previewPlatform, () => { void previewLifecycle?.requestClose() }) : createDesktopWindowHost()
+
+function createWindowClients(client: MailxClient) {
+  const previewLifecycle = role.kind === 'main' && previewPlatform && host === 'browser'
+    ? createPreviewLifecycleClient(previewPlatform, client, previewPlatform === 'macos' || new URLSearchParams(window.location.search).get('tray') !== 'unavailable')
+    : null
+  const lifecycle = previewLifecycle ?? createDesktopLifecycleClient()
+  const windowHost = previewPlatform ? createPreviewWindowHost(previewPlatform, () => { void previewLifecycle?.requestClose() }) : createDesktopWindowHost()
+  return { client, queryClient: createQueryClient(), lifecycle, windowHost, previewLifecycle }
+}
+
+const localWindow = localClient && createWindowClients(localClient)
+
 // Start the editor in this WebView before rendering/reading the draft. The main
 // window still never imports the engine. Composer displays any load failure.
 if (role.kind === 'composer') void preloadMailBodyEditor().catch(() => undefined)
@@ -81,72 +82,76 @@ if (role.kind === 'composer') void preloadMailBodyEditor().catch(() => undefined
  * The event stream can resume after a gap (server restart, proxy drop, lagged
  * broadcast). Anything cached may have been missed, so re-read it all.
  */
-function WebResyncInvalidation() {
+function WebResyncInvalidation({ client }: { client: MailxClient }) {
   const queryClient = useQueryClient()
   useEffect(() => client.onResync(() => {
     void queryClient.invalidateQueries()
-  }), [queryClient])
+  }), [client, queryClient])
   return null
 }
 
-function App() {
-  if (transport === 'http') {
-    // Everything cached in this tab belongs to one session. Clearing it on both
-    // explicit logout and an expired session keeps a later login from seeing the
-    // previous user's mail, settings, or an open composer draft.
-    const discardSessionState = () => {
-      queryClient.clear()
-      resetSettingsCache(queryClient)
-    }
-    return (
-      <QueryClientProvider client={queryClient}>
-        <Toaster />
-        <WebAuthGate onSessionExpired={discardSessionState}>
-          {(user, onLoggedOut, session) =>
-            window.location.pathname === '/oauth/authorize' ? (
+function createWebSessionClients(generation = 0) {
+  const controller = new AbortController()
+  return { ...createWindowClients(createHttpClient(controller.signal)), controller, generation }
+}
+
+function WebApp() {
+  const [clients, setClients] = useState(createWebSessionClients)
+  const active = useRef(clients)
+  const discardSessionState = useCallback(() => {
+    // Revoke the old client before the gate publishes another user's CSRF token.
+    // Late callbacks retain their own cache even if they write after clear().
+    const { controller, queryClient, generation } = active.current
+    controller.abort()
+    queryClient.clear()
+    resetSettingsCache(queryClient)
+    active.current = createWebSessionClients(generation + 1)
+    setClients(active.current)
+  }, [])
+
+  const { client, queryClient } = clients
+  return (
+    <>
+      <Toaster />
+      <WebAuthGate onSessionExpired={discardSessionState}>
+        {(user, onLoggedOut) => (
+          <QueryClientProvider key={clients.generation} client={queryClient}>
+            {window.location.pathname === '/oauth/authorize' ? (
               <>
                 <SettingsSync client={client} />
                 <AppearanceSync client={client} importLegacy={false} />
-                <McpOAuthConsentPage
-                  user={user}
-                  client={client}
-                  onLoggedOut={() => {
-                    discardSessionState()
-                    onLoggedOut()
-                  }}
-                />
+                <McpOAuthConsentPage user={user} client={client} onLoggedOut={onLoggedOut} />
               </>
             ) : (
               <>
-                <WebResyncInvalidation />
-                <AuthenticatedWorkbench
-                  key={user.id}
-                  webUser={user}
-                  oidcProviderName={session.oidcProviderName}
-                  onWebLoggedOut={() => {
-                    discardSessionState()
-                    onLoggedOut()
-                  }}
-                />
+                <WebResyncInvalidation client={client} />
+                <AuthenticatedWorkbench {...clients} />
               </>
-            )
-          }
-        </WebAuthGate>
-      </QueryClientProvider>
-    )
-  }
+            )}
+          </QueryClientProvider>
+        )}
+      </WebAuthGate>
+    </>
+  )
+}
+
+function App() {
+  if (!localWindow) return <WebApp />
+  const { client, queryClient, windowHost } = localWindow
 
   if (role.kind === 'composer') {
     return (
       <QueryClientProvider client={queryClient}>
-        <SettingsSync client={client} />
-        <AppearanceSync client={client} importLegacy={false} />
-        <Toaster />
-        <TitleBarSlotsProvider>
-          <TooltipProvider>
-            <ComposerApp client={client} draftId={role.draftId} fresh={role.fresh} initialScheduledAt={composerScheduledAt()} host={windowHost} />
-          </TooltipProvider>
-        </TitleBarSlotsProvider>
+        <AccountIconSourceProvider client={client}>
+          <SettingsSync client={client} />
+          <AppearanceSync client={client} importLegacy={false} />
+          <Toaster />
+          <TitleBarSlotsProvider>
+            <TooltipProvider>
+              <ComposerApp client={client} draftId={role.draftId} fresh={role.fresh} initialScheduledAt={composerScheduledAt()} host={windowHost} />
+            </TooltipProvider>
+          </TitleBarSlotsProvider>
+        </AccountIconSourceProvider>
       </QueryClientProvider>
     )
   }
@@ -154,26 +159,21 @@ function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <Toaster />
-      <AuthenticatedWorkbench />
+      <AuthenticatedWorkbench {...localWindow} />
     </QueryClientProvider>
   )
 }
 
-function AuthenticatedWorkbench({
-  webUser,
-  oidcProviderName,
-  onWebLoggedOut,
-}: {
-  webUser?: WebAuthUser
-  oidcProviderName?: string | null
-  onWebLoggedOut?: () => void
-}) {
-  const webSession = useMemo(
-    () => (webUser && onWebLoggedOut ? { user: webUser, oidcProviderName, onLoggedOut: onWebLoggedOut } : null),
-    [webUser, oidcProviderName, onWebLoggedOut],
-  )
+function AuthenticatedWorkbench({ client, lifecycle, windowHost, previewLifecycle }: ReturnType<typeof createWindowClients>) {
+  const previewCloseRequested = useRef(false)
+  useEffect(() => {
+    if (!previewLifecycle || previewCloseRequested.current || new URLSearchParams(window.location.search).get('close') !== '1') return
+    previewCloseRequested.current = true
+    void previewLifecycle.requestClose()
+  }, [previewLifecycle])
+
   return (
-    <WebUserSessionContext.Provider value={webSession}>
+    <AccountIconSourceProvider client={client}>
       <SettingsSync client={client} />
       {/* Outside the startup gate: appearance applies even when the core failed to start. */}
       <AppearanceSync client={client} />
@@ -208,7 +208,7 @@ function AuthenticatedWorkbench({
           </TooltipProvider>
         </TitleBarSlotsProvider>
       </LifecycleProvider>
-    </WebUserSessionContext.Provider>
+    </AccountIconSourceProvider>
   )
 }
 

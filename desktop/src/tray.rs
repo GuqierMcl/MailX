@@ -328,6 +328,42 @@ pub(crate) async fn repaint(app: &AppHandle) -> crate::badge::Painted {
     rx.await.unwrap_or(crate::badge::Painted::Absent)
 }
 
+/// Starts flashing the tray icon when due reminders arrive while the main
+/// window is not in front and `reminders_tray_flash` is enabled. Windows only.
+pub(crate) fn reminders_due(app: &AppHandle, due: &mailx_core::RemindersDue) {
+    #[cfg(target_os = "windows")]
+    {
+        if due.count == 0 || due.items.is_empty() {
+            return;
+        }
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let Some(snapshot) = app
+                .try_state::<DesktopState>()
+                .and_then(|state| state.notification_snapshot())
+            else {
+                return;
+            };
+            if !snapshot.settings.notifications.reminders_tray_flash
+                || crate::notifications::window_in_front(&app)
+            {
+                return;
+            }
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if crate::notifications::window_in_front(&handle) {
+                    return;
+                }
+                if handle.try_state::<TrayState>().is_some() {
+                    windows_icon::start(&handle);
+                }
+            });
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (app, due);
+}
+
 /// Starts flashing the tray icon for new mail when the setting is on, the
 /// mail would be announced (notifications on, account not muted) and the
 /// main window is not in front. Windows only; elsewhere it does nothing.

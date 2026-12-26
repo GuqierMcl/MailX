@@ -275,6 +275,7 @@ impl IdleHttpConnection {
 
 struct Shared {
     service: Weak<Mutex<AccountService>>,
+    readers: Option<Weak<crate::accounts::ReadServicePool>>,
     flights: Mutex<Flights>,
     rebuild_gate: Arc<Semaphore>,
     diagnostics: Option<DiagnosticSink>,
@@ -552,6 +553,11 @@ fn wake_offline_hook(shared: &Shared, account_id: &str) {
     }
 }
 
+pub(super) enum ReadSource {
+    Pool(Arc<crate::accounts::ReadServicePool>),
+    Primary(Arc<Mutex<AccountService>>),
+}
+
 impl BodyManager {
     #[cfg(test)]
     pub(crate) fn set_test_connector(&self, connector: TestConnector) {
@@ -588,6 +594,7 @@ impl BodyManager {
         Self {
             shared: Arc::new(Shared {
                 service: Arc::downgrade(service),
+                readers: None,
                 flights: Mutex::new(Flights::default()),
                 rebuild_gate: Arc::new(Semaphore::new(LOCAL_REBUILD_CONCURRENCY)),
                 diagnostics,
@@ -601,6 +608,59 @@ impl BodyManager {
             }),
             runtime,
         }
+    }
+
+    pub(crate) fn with_readers(mut self, readers: &Arc<crate::accounts::ReadServicePool>) -> Self {
+        if let Some(shared) = Arc::get_mut(&mut self.shared) {
+            shared.readers = Some(Arc::downgrade(readers));
+        }
+        self
+    }
+
+    /// Upgrades the read handle synchronously so callers spawning detached
+    /// tasks hold a live reference before `runtime.spawn(...)` for
+    /// `Closing::drop` drain tracking.
+    pub(super) fn upgrade_read_source(&self) -> Option<ReadSource> {
+        if let Some(weak) = &self.shared.readers {
+            return weak.upgrade().map(ReadSource::Pool);
+        }
+        self.shared.service.upgrade().map(ReadSource::Primary)
+    }
+
+    pub(super) async fn spawn_read_with<T, F>(
+        &self,
+        source: ReadSource,
+        f: F,
+    ) -> Result<T, AppError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&AccountService) -> Result<T, AppError> + Send + 'static,
+    {
+        self.runtime
+            .spawn_blocking(move || match source {
+                ReadSource::Pool(pool) => {
+                    let service = pool.checkout()?;
+                    f(&service)
+                }
+                ReadSource::Primary(service) => {
+                    let service = crate::accounts::lock_service(&service);
+                    f(&service)
+                }
+            })
+            .await
+            .map_err(|_| internal())?
+    }
+
+    /// Runs a pure read-only query on a pooled WAL snapshot connection when
+    /// available, avoiding contention with the primary writer mutex. Upgrades
+    /// the handle before spawning so shutdown drains wait for it.
+    pub(super) async fn spawn_read<T, F>(&self, f: F) -> Result<T, AppError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&AccountService) -> Result<T, AppError> + Send + 'static,
+    {
+        let source = self.upgrade_read_source().ok_or_else(internal)?;
+        self.spawn_read_with(source, f).await
     }
 
     pub(crate) fn with_events(mut self, events: Events) -> Self {
@@ -717,20 +777,14 @@ impl BodyManager {
                 _ => return Err(internal()),
             }
         }
-        let service = self.shared.service.upgrade().ok_or_else(internal)?;
         let ready_full = self
-            .runtime
-            .spawn_blocking(move || {
-                let service = crate::accounts::lock_service(&service);
+            .spawn_read(move |service| {
                 let identity = service.body_identity(&id)?;
-                Ok::<_, AppError>(
-                    service
-                        .body_cache(&identity)?
-                        .is_some_and(|cached| !cached.is_partial),
-                )
+                Ok(service
+                    .body_cache(&identity)?
+                    .is_some_and(|cached| !cached.is_partial))
             })
-            .await
-            .map_err(|_| internal())??;
+            .await?;
         if ready_full {
             Ok(FullBodyFetchOutcome::Ready)
         } else {

@@ -366,6 +366,26 @@ frontend/src/features/startup/
 
 三张表均通过独立外键 `ON DELETE CASCADE` 引用 `signatures(id)`（以及账号 / 别名主键），删除某份仅用于回复的签名时只级联清理回复默认行，不影响账号或别名的新邮件签名绑定。端到端加密同步以独立记录类型 `signature_reply_binding`（`compose_assets` 分类）同步，旧版本客户端安全跳过未知记录类型。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+`0087_account_custom_icon.sql` 做纯 $O(1)$ DDL 结构变更（无历史扫描与回填），为 `accounts` 增加四个可空列 `custom_icon TEXT`、`icon_blob_hash TEXT`、`icon_blob_mime TEXT`、`icon_blob_size INTEGER`。`custom_icon` 为 `NULL` 时沿用原有的服务商图标 / 首字母规则；为 `preset:<id>` 时展示内置精选矢量图标；为 `emoji:<value>` 时展示表情图标；为 `blob` 时引用 `BlobStore` 中经后端归一化（光栅图裁切缩放至 `128×128` PNG 并去除 EXIF，SVG 经 `valid_svg` 校验）的用户上传图片，替换或清除时旧 `icon_blob_hash` 进入 `blob_retirements` 延迟回收，`BlobStore` 启动恢复与 GC 均保护当前引用的 `accounts.icon_blob_hash`。自定义图标随账号记录参与端到端加密同步及 `.mailxbak` 备份（自定义图片复用现有 blob / inline_blob 通道，旧设备记录缺省按 `NULL` 兼容）。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
+### 统一提醒追踪与发件关注回复
+
+`0088_unified_reminders_and_watch_reply.sql` 做纯 $O(1)$ 结构变更（不扫描 `messages` 等大表）：
+
+- 为 `message_snoozes` 新增可空列 `notified_at TEXT`，用于记录到期系统提醒已投递的时刻，避免离线/关机后重启漏提醒或重复弹窗；同时将升级前已到期唤醒的历史行一次性标为 `notified_at = awakened_at`，并建立部分索引 `message_snoozes_pending_reminder` 加速待处理提醒查询。
+- 新建 STRICT 表 `message_reply_watches(account_id, mailbox_source_id, archive_key, watched_at, due_at, overdue_at, notified_at, reminder_dismissed)` 及两个部分索引 `message_reply_watches_due`、`message_reply_watches_overdue`，按 `(account_id, mailbox_source_id, archive_key)` 跟踪发件的「关注回复」截止时间、超期状态、已通知时刻与确认状态；当收到对方回复、用户发送跟进回复、手动结束关注或归档/删除邮件时清理对应行。绑定键沿用 `message_archives` / `message_snoozes` 规则，`reconcile_sent_copies` 核对服务商重写 `Message-ID` 或将本机发件副本合并为服务器已发送副本时自动迁移关联键。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
+### 邮件暂放（仅本机）
+
+`0089_message_set_aside.sql` 做纯 $O(1)$ DDL 结构变更（不扫描或改动 `messages` 等大表），新建 STRICT 表 `message_set_aside(account_id, mailbox_source_id, archive_key, set_aside_at)`（主键 `(account_id, mailbox_source_id, archive_key)`，外键 `account_id REFERENCES accounts(id) ON DELETE CASCADE`）与索引 `message_set_aside_ordered(account_id, mailbox_source_id, set_aside_at DESC)`。键与 `message_archives` / `message_snoozes` 对齐，跨 `UIDVALIDITY` 重置保留，与本机归档和活跃延后互斥（互相切换时自动清理旧状态并在撤销时对称恢复）；不修改服务器文件夹或 `\Seen` 状态。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
+### 自定义邮件分类与单封分类覆盖
+
+`0090_custom_mail_categories.sql` 做纯 $O(1)$ 结构变更与轻量配置表转换（完全不触碰或扫描 `messages` 大表）：
+- 新建 STRICT 表 `mail_categories(id, is_builtin, name, icon, color, sort_order, enabled, fold_in_focused, mute_notifications, auto_rule_json, created_at, updated_at)` 与顺序索引 `mail_categories_order`，并预置三个系统内置分类行（`personal`、`notifications`、`newsletters`），通过 `CHECK` 保障 `personal` 始终启用、不折叠且不静音。
+- 新建 STRICT `WITHOUT ROWID` 表 `message_category_overrides(account_id, mailbox_source_id, archive_key, category_id, updated_at)` 与 `message_assigned_categories(account_id, mailbox_source_id, archive_key, source, category_id, updated_at)`（`source IN ('rule', 'auto')`），主键键结构与 `message_tags` / `message_set_aside` 一致（跨 `UIDVALIDITY` 重置与文件夹移动保留），外键 `category_id REFERENCES mail_categories(id) ON DELETE CASCADE` 保证删除自定义分类时自动清理覆盖与自动归类记录且绝不删除邮件。
+- 原地重建轻量配置表 `sender_rules` 与 `mail_rules`（连同 `mail_rule_tags` 一并无损迁移并重建全部索引），将 `category_override` 与 `set_category` 的旧三枚举 `CHECK` 放宽为任意 1–64 字符非空分类 ID，使发件人规则与收信规则可直接指向自定义分类。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

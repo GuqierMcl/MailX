@@ -5,36 +5,53 @@ sidebar:
   label: 自托管
 ---
 
-MailX Server 为单个或多个用户提供浏览器工作台，每位用户拥有独立的邮件存储（含服务端持久化的本地文件夹、`.eml`/`.mbox` 浏览器上传导入与流式导出，单次上传最多 100 个文件、总大小不超过 64 MiB，注意 Nginx/Caddy 反代请求体上限同步放行至 64 MiB 以上）。请在具备持久本地存储的机器或 NAS 上运行实例。
+MailX Server 为个人自托管提供浏览器工作台，让你在自己的机器或 NAS 上持久保存邮件与设置，在任意浏览器中打开同一个 MailX（多组邮箱或工作 / 个人身份可通过应用内「空间」区分），并支持服务端持久化的本地文件夹、`.eml`/`.mbox` 浏览器上传导入与流式导出（单次上传最多 100 个文件、总大小不超过 64 MiB，注意 Nginx/Caddy 反代请求体上限同步放行至 64 MiB 以上）。请在具备持久本地存储的机器或 NAS 上运行实例。
 
-默认情况下，MailX Server 支持**单端口（`8080`）零环境变量直接启动**：首次启动会自动生成持久主密钥并在容器日志打印一次性初始化令牌，邮件正文在同一端口下以隔离沙箱渲染；如需更高强度的跨源隔离，也可随时启用可选的双域名模式。
+MailX Server 默认使用**单端口（`8080`）**。首次启动时会自动生成并保存主密钥。邮件正文在同一端口的隔离沙箱中显示，也可以按需启用双域名模式。
 
 ## 快速开始（零配置单端口）
 
-无需预先生成密钥、无需修改宿主机目录属主，也不用填写任何环境变量，一条命令即可启动：
+**首个完成本地注册的人将成为管理员。** 网页注册仅在允许本地登录且实例中还没有任何用户时开放。请先限制访问范围，完成初始化后再对外开放。混合登录模式下，首次通过 OIDC 登录也会关闭网页注册。
+
+使用 Docker 启动服务：
 
 ```sh
 docker build -t mailx-server:local .
 docker run -d --name mailx -p 8080:8080 -v mailx-data:/data mailx-server:local
-docker logs mailx
 ```
 
 或直接使用仓库根目录的 `compose.example.yaml`：
 
 ```sh
 docker compose -f compose.example.yaml up -d --build
-docker compose -f compose.example.yaml logs mailx
 ```
 
-1. **查看一次性 Setup Token**：首次启动时，容器会在标准错误日志中醒目打印一次性初始化令牌（同时保存在 `/data/auth/local-setup.token`，完成后自动删除）。在飞牛 fnOS、群晖、Unraid 等 NAS 面板中直接打开容器日志即可复制。
-2. **完成首次引导**：在浏览器打开 `http://<你的设备地址>:8080`，按统一引导流程输入 Setup Token 创建管理员账号、使用验证器应用扫码并校验 6 位动态验证码、下载或保存 8 个一次性恢复码。
-3. **连接邮箱或一键恢复桌面端备份**：管理员初始化完成后会自动衔接邮箱连接步骤；如果已有 MailX 桌面端或其他实例导出的 `.mailxbak` 加密备份，可直接点击页面下方的**从 `.mailxbak` 备份恢复**一键迁移邮箱账号、签名、标签与规则。
+1. **创建管理员账号**。打开 `http://<你的设备地址>:8080`，填写邮箱地址、可选的显示名称和密码。
+2. **设置两步验证**。默认开启两步验证（TOTP）。请用验证器应用扫码，输入 6 位动态验证码并保存 8 个一次性恢复码。也可以取消勾选，稍后在「账户与安全」中开启。
+3. **连接邮箱或恢复备份**。注册成功后会自动登录。你可以直接连接邮箱，也可以点击页面下方的**从 `.mailxbak` 备份恢复**，导入桌面端或其他实例的邮箱账号、签名、标签和规则。
 
-> 本地模式只创建一个管理员账号：令牌使用后无法再新增本地账号，多用户托管请配置 OIDC。容器默认在 `/data/auth/master.key` 自动生成并持久化 32 字节主密钥（权限 `0600`），请将其与 `/data` 一同纳入备份策略。
+MailX Server 面向个人单用户设计：你可以使用本地账号，也可以接入自己的统一登录服务（OIDC，如 Authentik 或 Authelia）供本人登录。当前测试版本中的多用户托管模式**计划在后续版本移除**，并将 OIDC 收敛为单用户身份绑定（所有登录方式最终访问同一份个人数据，升级迁移时会兼顾现有 OIDC 单用户实例），因此请勿将单个实例用于多用户托管。容器默认将 32 字节主密钥保存在 `/data/auth/master.key`（权限 `0600`），请与 `/data` 一同备份。
+
+### 登录与账户安全
+
+登录本地账号时，先输入邮箱和密码。若已启用两步验证，再输入验证器当前显示的 6 位动态验证码或一个未使用的恢复码。
+
+本地登录默认有效 12 小时。在可信设备上可勾选**在此浏览器保持登录 30 天**（默认未勾选）。初始化和通过身份提供商（OIDC）登录时创建的会话均为 12 小时。持续使用不会自动续期，重启服务器后仍按原定时间到期。
+
+登录后如果工作台启动失败，可以在错误页面重试或退出登录。
+
+在**设置 → 账户与安全**中可查看本次登录的到期时间。实例允许本地登录时，还可管理本地账号的两步验证和其他浏览器的登录状态。
+
+- **启用两步验证**时，输入当前密码，用验证器扫描新的二维码，输入动态验证码并保存 8 个恢复码。启用或关闭两步验证后，其他浏览器会退出登录，当前浏览器仍按原定时间到期。
+- **关闭两步验证、重新生成恢复码或退出其他会话**时，输入当前密码。若已启用两步验证，还需输入新的动态验证码或未使用的恢复码。重新生成后，所有旧恢复码立即失效。
+
+已有 OIDC 用户的实例升级后可继续使用统一登录。如需补建本地管理员，请使用 `reset-local-admin` 命令。仅使用统一登录时，可设置 `MAILX_AUTH_MODE=oidc`。
+
+升级时请同步更新服务端和 Web 静态文件。若浏览器中已打开 MailX，请先刷新页面，再创建管理员或重新生成恢复码。已有管理员可直接登录。
 
 ### 通过局域网访问
 
-在同一网络中的设备上打开 `http://<服务器 IP>:8080`，即可添加邮箱、收发邮件和复制文本。使用 HTTP 时，初始化、登录和账户安全页面会提示连接未加密，请确认所在网络可信。
+在同一网络中的设备上打开 `http://<服务器 IP>:8080`，即可添加邮箱、收发邮件和复制文本。初始化、登录和账户安全页面会提示连接未加密。HTTP 下也可保持登录 30 天，请仅在可信的私有网络和设备上使用此选项。密码、验证码和登录 Cookie 均可能被截获。拿到 Cookie 的人可能在会话到期前访问你的邮箱，建议使用 HTTPS。
 
 部分浏览器会限制系统通知。你仍可查看标签页上的未读数量，或通过 HTTPS 访问并授予通知权限。局域网地址和 HTTPS 反向代理可以同时使用。
 
@@ -65,7 +82,7 @@ docker run -d --name mailx \
 | `MAILX_TRUSTED_PROXIES` | 允许提供 `X-Forwarded-For` / `X-Forwarded-Proto` 的对端 IP 或 CIDR，以逗号分隔，默认信任回环地址。采用最窄范围，并由公网代理覆盖传入的转发头。 |
 | `MAILX_DATA_DIR`、`MAILX_STATIC_DIR` | 持久数据和前端构建产物的路径。镜像分别使用 `/data` 和 `/app/static`。 |
 | `MAILX_MASTER_KEY_FILE` 或 `MAILX_MASTER_KEY` | 可选的 32 字节主密钥（十六进制、Base64 或 Base64url）。留空时自动生成并保存到 `/data/auth/master.key`；追求密钥与数据分离时，可通过只读 secret 挂载到 `/data` 之外。 |
-| `MAILX_AUTH_MODE` | `local`、`oidc` 或 `both`。默认 `local`，配置 OIDC 后默认 `both`。`local` 只创建一个管理员账号；多用户托管需要 OIDC。 |
+| `MAILX_AUTH_MODE` | `local`、`oidc` 或 `both`。默认 `local`，配置 OIDC 后默认 `both`。`local` 只创建一个本地管理员账号；当前 `oidc` / `both` 下的多用户自动建号属于过渡行为，计划收敛为单用户外部身份绑定。 |
 | `MAILX_OIDC_ISSUER`、`MAILX_OIDC_CLIENT_ID`、`MAILX_OIDC_CLIENT_SECRET_FILE` | HTTPS 签发者、客户端 ID 和可选的客户端密钥文件。也可用 `MAILX_OIDC_CLIENT_SECRET` 直接提供密钥。 |
 | `MAILX_OIDC_REDIRECT_URI`、`MAILX_OIDC_SCOPES` | 默认是主站源加 `/api/v1/auth/oidc/callback`，以及 `openid profile email`。 |
 | `MAILX_OIDC_PROVIDER_NAME`、`MAILX_OIDC_ROLE_CLAIM`、`MAILX_OIDC_ALLOWED_SUBS` | 界面显示名、可选角色声明及逗号分隔的 subject 允许名单。名单为空时准入该签发者的身份。 |
@@ -137,7 +154,7 @@ server {
 
 ### 双域名加固模式（可选）
 
-面向公网多用户部署且希望将邮件正文彻底隔离到独立源时，可在环境变量中同时配置 `MAILX_PUBLIC_ORIGIN=https://mail.example.com` 与 `MAILX_BODY_ORIGIN=https://mail-body.example.net`（并映射 `8081` 端口，以及按需通过 `MAILX_MASTER_KEY_FILE` 将主密钥挂载在 `/data` 之外）：
+面向公网部署且希望将邮件正文彻底隔离到独立源时，可在环境变量中同时配置 `MAILX_PUBLIC_ORIGIN=https://mail.example.com` 与 `MAILX_BODY_ORIGIN=https://mail-body.example.net`（并映射 `8081` 端口，以及按需通过 `MAILX_MASTER_KEY_FILE` 将主密钥挂载在 `/data` 之外）：
 
 ```caddyfile
 mail.example.com {
@@ -155,6 +172,12 @@ mail-body.example.net {
 ```
 
 ## 备份与恢复
+
+在容器内使用原数据目录和配套主密钥运行 `/app/mailx-server reset-local-admin --data-dir /data --email <管理员邮箱>`。`--email` 指定今后登录的邮箱。已有本地管理员时，命令会保留原账号的邮件和设置，撤销该管理员的全部网页登录会话，并重新启用两步验证。请用输出的新密钥配置验证器，妥善保存临时密码和新恢复码。
+
+如果实例中还没有本地管理员，命令会创建一个独立的本地账号。若检测到多个本地管理员，命令会停止并提示你核对账号和数据归属。
+
+回退到要求两步验证的旧版前，请先在当前版本中为本地管理员启用两步验证并保存恢复码。
 
 停止 MailX 后复制整个 `/data`，使 SQLite、附件、凭证与自动生成的主密钥处于同一时点。包括 `auth/mailx-auth.sqlite3`、`auth/master.key`（如未外置密钥文件）、各个 `users/<UUID>/mailx.sqlite3`、配对的 `vault.enc` 及 `/data` 下的其余文件。若使用了外置 `MAILX_MASTER_KEY_FILE`，请将其单独备份到受保护位置。SQLite 的 `.backup` 可以在线备份单个数据库，但不包含附件，也不提供整实例快照。避免在写入期间直接拷贝单个数据库文件。
 

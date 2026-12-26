@@ -220,6 +220,22 @@ export type UpdateConnectionRequest = { accountId: string, expectedRevision: num
 
 export type UpdateProfileRequest = { accountId: string, profile: AccountProfileInput, };
 
+export type AccountIcon = { "kind": "preset", id: string, } | { "kind": "emoji", value: string, } | { "kind": "custom", hash: string, mimeType: string, };
+
+export type AccountIconInput = { "kind": "preset", id: string, } | { "kind": "emoji", value: string, } | { "kind": "upload", dataBase64: string, };
+
+export type SetAccountIconRequest = { accountId: string,
+/**
+ * `null` clears the custom icon and restores the default provider logo / initial.
+ */
+icon: AccountIconInput | null, };
+
+export type AccountCustomIconData = { hash: string, mimeType: string,
+/**
+ * Base64-encoded image bytes (`image/png` or sanitized `image/svg+xml`).
+ */
+data: string, };
+
 export type UpdateAccountRouteRequest = { accountId: string, expectedRevision: number, route: RouteInput, };
 
 export type RemoveAccountRequest = { accountId: string, expectedRevision: number, confirmAuthoritativeDestroy?: boolean, };
@@ -280,6 +296,10 @@ senderName: string | null,
  * Appearance only. Defaults to true for credential journals from older builds.
  */
 useProviderIcon: boolean,
+/**
+ * Optional custom icon overriding the default provider logo / initial.
+ */
+icon?: AccountIcon,
 /**
  * Optional per-account override of the global history sync window.
  */
@@ -389,6 +409,14 @@ snoozedCount?: number,
  */
 snoozedUnreadCount?: number,
 /**
+ * Locally set-aside messages of this inbox (`None` when 0 or non-inbox).
+ */
+setAsideCount?: number,
+/**
+ * Locally set-aside unread messages of this inbox (`None` when 0 or non-inbox).
+ */
+setAsideUnreadCount?: number,
+/**
  * `true` when child folders cannot be created under this folder (such as
  * IMAP `\NoInferiors`, flat servers without a hierarchy delimiter, Trash,
  * or provider-managed root containers).
@@ -489,6 +517,10 @@ localOnly: boolean,
  */
 archived: boolean,
 /**
+ * Parked on this device only in Set Aside (inbox messages; timeless reference).
+ */
+setAside?: boolean,
+/**
  * When actively snoozed, the RFC 3339 timestamp when the reminder is due.
  */
 snoozedUntil?: string,
@@ -500,7 +532,19 @@ snoozeAwakenedAt?: string,
 /**
  * True while a woken snoozed message still awaits the user's attention (local-only).
  */
-snoozePending?: boolean, isPriority?: boolean, isBlocked?: boolean, category?: MailCategory, categoryGroup?: CategoryGroup,
+snoozePending?: boolean,
+/**
+ * When actively watching a sent message for a reply (not yet overdue), the RFC 3339 deadline.
+ */
+watchReplyUntil?: string,
+/**
+ * When a watched sent message passed its deadline without a reply, the RFC 3339 overdue timestamp.
+ */
+watchReplyOverdueAt?: string,
+/**
+ * True while an overdue watched sent message awaits user follow-up or dismissal.
+ */
+watchReplyPending?: boolean, isPriority?: boolean, isBlocked?: boolean, category?: MailCategory, categoryGroup?: CategoryGroup,
 /**
  * Local user tags attached to this message, ordered by tag `sort_order`.
  */
@@ -670,7 +714,41 @@ export type SenderRulesSnapshot = { rules: Array<SenderRule>,
  */
 ownAddresses: Array<string>, };
 
-export type MailCategory = "personal" | "notifications" | "newsletters";
+export type MailCategory = "personal" | "notifications" | "newsletters" | (string & {});
+
+export type CategoryIcon = "user" | "notification" | "news" | "academic" | "briefcase" | "finance" | "calendar" | "code" | "shopping" | "travel" | "heart" | "shield" | "document" | "chat" | "megaphone" | "folder";
+
+export type CategoryAutoRule = { sendersAndDomains: Array<string>, subjectKeywords: Array<string>, accountIds: Array<string>, };
+
+export type MailCategoryDef = { id: MailCategory, isBuiltin: boolean,
+/**
+ * Custom display name; empty string for built-in categories means use the localized default name.
+ */
+name: string, icon: CategoryIcon, color: string, sortOrder: number, enabled: boolean, foldInFocused: boolean, muteNotifications: boolean, autoRule?: CategoryAutoRule, inboxUnreadCount: number, inboxTotalCount: number, createdAt: string, updatedAt: string, };
+
+export type ListMailCategoriesRequest = { accountId?: string, accountIds?: Array<string> | null, };
+
+export type CreateMailCategoryRequest = { name: string, icon: CategoryIcon, color: string, foldInFocused?: boolean, muteNotifications?: boolean, autoRule?: CategoryAutoRule, applyToExisting?: boolean, };
+
+export type UpdateMailCategoryRequest = { id: MailCategory, name?: string, icon?: CategoryIcon, color?: string, enabled?: boolean, foldInFocused?: boolean, muteNotifications?: boolean,
+/**
+ * `None` leaves `auto_rule` unchanged; `Some(None)` clears it; `Some(Some(rule))` replaces it.
+ */
+autoRule?: CategoryAutoRule | null, applyToExisting?: boolean, };
+
+export type ReorderMailCategoriesRequest = { categoryIds: Array<MailCategory>, };
+
+export type SetEmailsCategoryRequest = { emailIds: Array<string>,
+/**
+ * `Some(id)` sets a per-message manual override; `None` clears the manual override (restore auto).
+ */
+category: MailCategory | null, };
+
+export type PreviousEmailCategoryOverride = { emailId: string, category: MailCategory | null, };
+
+export type SetEmailsCategoryOutcome = { processedCount: number, changedCount: number, previousOverrides: Array<PreviousEmailCategoryOverride>, };
+
+export type RestoreEmailsCategoryRequest = { entries: Array<PreviousEmailCategoryOverride>, };
 
 export type CategoryGroup = { category: MailCategory, total: number, unread: number,
 /**
@@ -679,6 +757,8 @@ export type CategoryGroup = { category: MailCategory, total: number, unread: num
 senders: Array<string>, };
 
 export type CategoryUnreadCounts = { notifications: number, newsletters: number, };
+
+export type CategoryUnreadItem = { category: MailCategory, unread: number, };
 
 export type ArchiveInboxCategoryRequest = { category: MailCategory, accountId?: string,
 /**
@@ -769,7 +849,17 @@ name: string | null, sentCount: number, receivedCount: number,
 /**
  * RFC 3339 timestamp of the newest exchange with this address.
  */
-lastInteractionAt: string, };
+lastInteractionAt: string,
+/**
+ * RFC 3339 timestamp of the newest message sent to this address, if any.
+ */
+lastSentAt?: string | null,
+/**
+ * RFC 3339 timestamp of the newest message received from this address, if any.
+ */
+lastReceivedAt?: string | null, };
+
+export type CollectedContactSort = "frequency" | "recent";
 
 export type VcardImportResult = { imported: number, updated: number, skipped: number, };
 
@@ -855,7 +945,19 @@ archive: ArchiveScope | null,
 /**
  * `None` hides actively snoozed messages, except in a text search, which finds them.
  */
-snooze?: SnoozeScope, text: string | null, unread: boolean | null,
+snooze?: SnoozeScope,
+/**
+ * `None` hides set-aside messages, except in a text search, which finds them.
+ */
+setAside?: SetAsideScope,
+/**
+ * When true on an Inbox query, also resurface overdue watched Sent messages at top of Inbox.
+ */
+includeOverdueWatches?: boolean,
+/**
+ * Unified "Reminders & Follow-ups" list filter (`all`, `due`, `snoozed`, `watching`).
+ */
+reminderFilter?: ReminderViewFilter, text: string | null, unread: boolean | null,
 /**
  * Messages that pass the `unread` filter whatever their read state, so
  * mail opened from an Unread view stays listed after it is read. Every
@@ -987,7 +1089,7 @@ fileNames: Array<string>,
  */
 attachments?: Array<AttachmentSummary>, };
 
-export type OverviewSnoozes = { awakened: Array<EmailSummary>, dueTodayCount: number, activeCount: number, nextDueAt: string | null, };
+export type OverviewSnoozes = { awakened: Array<EmailSummary>, dueTodayCount: number, activeCount: number, nextDueAt: string | null, overdueWatches?: Array<EmailSummary>, activeWatchCount?: number, nextWatchDueAt?: string, };
 
 export type OverviewActionItem = { email: EmailSummary, item: DetectedActionItem, };
 
@@ -1105,6 +1207,10 @@ focusedUnread?: Array<EmailSummary>,
  */
 categoryUnread?: CategoryUnreadCounts,
 /**
+ * Dynamic unread counts across all enabled folded inbox categories (built-in and custom).
+ */
+categoryUnreads?: Array<CategoryUnreadItem>,
+/**
  * Senders with at least three unread messages in the unified inbox
  * (locally archived mail left out), most unread first, then the most
  * recent; at most five.
@@ -1155,7 +1261,7 @@ export type ConversationPage = { messages: Array<EmailSummary>,
  */
 possiblyIncomplete: boolean, };
 
-export type SelectedEmail = { id: string, accountId: string, folderId: string, isRead: boolean, isStarred: boolean, archived: boolean, localOnly: boolean, snoozed?: boolean, tagIds?: Array<string>, senderAddress?: string, };
+export type SelectedEmail = { id: string, accountId: string, folderId: string, isRead: boolean, isStarred: boolean, archived: boolean, localOnly: boolean, setAside?: boolean, snoozed?: boolean, watchingReply?: boolean, tagIds?: Array<string>, senderAddress?: string, };
 
 export type EmailSelection = { items: Array<SelectedEmail>, truncated: boolean, };
 
@@ -1298,6 +1404,8 @@ export type ThreadExpand = "all" | "unreadAndLatest";
 
 export type SidebarMotion = "full" | "selection" | "off";
 
+export type SidebarFolderStyle = "standard" | "compact";
+
 export type AppearanceSettings = { theme: ThemeMode, appIcon: AppIcon,
 /**
  * `""` or a lowercase `#rrggbb` color.
@@ -1350,7 +1458,11 @@ collapseLongThreads: boolean, groupByDate: boolean, weekStartsOn: WeekStartsOn,
 /**
  * Interactive motion level for the sidebar and folded icon rail.
  */
-sidebarMotion: SidebarMotion, };
+sidebarMotion: SidebarMotion,
+/**
+ * How nested folders are drawn in the sidebar.
+ */
+sidebarFolderStyle: SidebarFolderStyle, };
 
 export type SystemFont = { family: string, label: string, };
 
@@ -1368,8 +1480,9 @@ group: number, role: RemoteImageRole, loading: boolean, error: ImageFetchError |
 
 export type SecuritySettings = { remoteImages: RemoteImagePolicy,
 /**
- * Look sender avatars up on Gravatar, which learns a hash of each sender
- * address. Off by default.
+ * Look sender avatars up on Gravatar (which learns a hash of each sender
+ * address) and DuckDuckGo / Google (which learn non-personal sender domains).
+ * On by default; can be turned off in Privacy & Security settings.
  */
 senderAvatars: boolean,
 /**
@@ -1503,13 +1616,32 @@ scope?: NotificationScope,
  * Quick-action buttons shown on single-message Windows notifications
  * (and previewed on test notifications). Defaults to star, read, archive.
  */
-actions?: Array<NotificationAction>, };
+actions?: Array<NotificationAction>,
+/**
+ * System/browser notifications when user-scheduled reminders (snooze,
+ * watch-for-reply, etc.) become due. Independent of passive new-mail mutes
+ * and foreground suppression.
+ */
+remindersEnabled?: boolean,
+/**
+ * Persistent top-center in-app reminder banner when reminders become due.
+ */
+remindersInAppBanner?: boolean,
+/**
+ * Flash the Windows tray icon when reminders become due while MailX is not focused.
+ */
+remindersTrayFlash?: boolean, };
 
 export type BadgeSettings = { enabled: boolean,
 /**
  * Accounts whose unread mail is left out of the number.
  */
-excludedAccounts: Array<string>, };
+excludedAccounts: Array<string>,
+/**
+ * Include unacknowledged due reminders (awakened read snoozes and overdue
+ * watch-for-reply messages) in the app badge count.
+ */
+includeReminders?: boolean, };
 
 export type NowArrangement = "auto" | "fixed";
 
@@ -1556,7 +1688,12 @@ autoSaveContactsPromptDismissed?: boolean,
  * cursor is in the body (sending.md section 17.2). On by default; turning
  * it off keeps the full header expanded while writing.
  */
-collapseHeader?: boolean, };
+collapseHeader?: boolean,
+/**
+ * Automatically insert a short light-blue horizontal divider above visual
+ * signatures when creating or switching a draft's signature. On by default.
+ */
+signatureDivider?: boolean, };
 
 export type McpSettings = {
 /**
@@ -1664,7 +1801,7 @@ httpStatus: number | null, };
 
 export type NetworkRouteTestResult = { ok: boolean, targetHost: string, targetPort: number, checkedSystemProxy: boolean, detectedSystemProxy: DetectedSystemProxy | null, steps: Array<NetworkTestStepResult>, };
 
-export type InboxView = "focused" | "simple";
+export type InboxView = "focused" | "split" | "simple";
 
 export type SubjectChangeThreading = "keep" | "split";
 
@@ -1672,7 +1809,7 @@ export type OfflineWindow = "off" | "days7" | "days30" | "days90" | "year1" | "a
 
 export type SyncInterval = "seconds30" | "minute1" | "minutes3" | "minutes5" | "minutes15" | "manual";
 
-export type SwipeAction = "none" | "read" | "archive" | "snooze" | "delete" | "star" | "summary" | "aiTranslate";
+export type SwipeAction = "none" | "read" | "archive" | "snooze" | "setAside" | "delete" | "star" | "summary" | "aiTranslate";
 
 export type MailSettings = {
 /**
@@ -1736,7 +1873,11 @@ subjectChangeThreading?: SubjectChangeThreading,
 /**
  * Exclude folded non-main-list categories from Inbox folder unread counts and badge.
  */
-unreadCountsMainListOnly?: boolean, };
+unreadCountsMainListOnly?: boolean,
+/**
+ * Resurface overdue Watch-for-Reply sent messages at the top of Inbox.
+ */
+resurfaceOverdueWatchInInbox?: boolean, };
 
 export type MailProfile = { id: string, name: string, color: string, accountIds: string[], defaultSenderAccountId: string | null, };
 
@@ -1791,7 +1932,7 @@ localOnlyStars: number, };
 
 export type MailChangeSource = "user" | "mcp" | "ai";
 
-export type MailStateChangeKind = "flags" | "archive" | "unarchive" | "undoArchive" | "snooze" | "unsnooze" | "undoSnooze" | "snoozeAwakened" | "senderRule" | "tags";
+export type MailStateChangeKind = "flags" | "archive" | "unarchive" | "undoArchive" | "setAside" | "unsetAside" | "undoSetAside" | "snooze" | "unsnooze" | "undoSnooze" | "snoozeAwakened" | "watchReply" | "unwatchReply" | "undoWatchReply" | "reminderDue" | "reminderDismissed" | "senderRule" | "tags" | "categories";
 
 export type MailStateChanged = { accountIds: Array<string>, emailIds: Array<string>, source: MailChangeSource, kind: MailStateChangeKind, changedCount: number,
 /**
@@ -1974,6 +2115,18 @@ undoToken: string | null,
  */
 skippedIds: Array<string>, };
 
+export type SetAsideScope = "exclude" | "only" | "include";
+
+export type SetAsideOutcome = { processedCount: number, changedCount: number,
+/**
+ * For the trusted host UI only. Tool results must not expose this token.
+ */
+undoToken: string | null,
+/**
+ * Ids a `partial` request skipped, in input order; always empty otherwise.
+ */
+skippedIds: Array<string>, };
+
 export type SnoozeScope = "exclude" | "only" | "include";
 
 export type SnoozeOutcome = { processedCount: number, changedCount: number,
@@ -1990,6 +2143,47 @@ export type SnoozeDueItem = { emailId: string, accountId: string, accountName: s
 
 export type SnoozeDue = { count: number, items: Array<SnoozeDueItem>, };
 
+export type ReminderKind = "snooze" | "watchReply";
+
+export type ReminderViewFilter = "all" | "due" | "snoozed" | "watching";
+
+export type ReminderItem = {
+/**
+ * Stable reminder identifier (`snooze:<account_id>:<archive_key>` or `watchReply:<account_id>:<archive_key>`).
+ */
+id: string, kind: ReminderKind, accountId: string, accountName: string,
+/**
+ * Current message id to open (`messages.id` or `local-sent:<outbox_id>`).
+ */
+emailId: string, conversationId?: string,
+/**
+ * Counterpart to display: sender for Snooze; primary recipient for WatchReply.
+ */
+counterpart: MailAddress, additionalRecipients?: number, subject: string,
+/**
+ * Original message timestamp (`received_at` or `sent_at` / `accepted_at`).
+ */
+messageAt: string,
+/**
+ * Scheduled deadline while upcoming, or wake/overdue timestamp once due.
+ */
+dueAt: string,
+/**
+ * True when due/overdue and awaiting user attention; false when upcoming.
+ */
+isDue: boolean,
+/**
+ * Whether the underlying message is already read (always true for sent watches;
+ * used by Web badge calculation to avoid double-counting unread awakened snoozes).
+ */
+isRead?: boolean, };
+
+export type AccountReminderCounts = { accountId: string, dueCount: number, upcomingCount: number, };
+
+export type RemindersSnapshot = { due: Array<ReminderItem>, upcomingCount: number, accounts: Array<AccountReminderCounts>, };
+
+export type RemindersDue = { count: number, items: Array<ReminderItem>, };
+
 export type FlagBatchItemOutcome = "unchanged" | "queued" | "localOnly" | "failed";
 
 export type FlagBatchItem = { emailId: string, outcome: FlagBatchItemOutcome,
@@ -2000,7 +2194,7 @@ code: ErrorCode | null, };
 
 export type FlagBatchOutcome = { results: Array<FlagBatchItem>, };
 
-export type MarkReadScope = { "kind": "folder", folderId: string, } | { "kind": "account", accountId: string, } | { "kind": "archived", accountId: string | null, } | { "kind": "unifiedRole", role: FolderRole, } | { "kind": "inboxCategory", category: MailCategory, accountId: string | null, focusedOnly?: boolean, } | { "kind": "tag", tagId: string, };
+export type MarkReadScope = { "kind": "folder", folderId: string, } | { "kind": "account", accountId: string, } | { "kind": "archived", accountId: string | null, } | { "kind": "setAside", accountId: string | null, } | { "kind": "unifiedRole", role: FolderRole, } | { "kind": "inboxCategory", category: MailCategory, accountId: string | null, focusedOnly?: boolean, } | { "kind": "tag", tagId: string, };
 
 export type MarkScopeReadOutcome = { changedCount: number, };
 
@@ -2755,6 +2949,10 @@ export type QueueSendRequest = { draftId: string, expectedRevision: number, clie
  */
 scheduledAt?: string,
 /**
+ * Optional RFC 3339 future deadline to remind the user if no reply arrives.
+ */
+watchReplyUntil?: string,
+/**
  * Sign and/or encrypt with OpenPGP (docs/architecture/openpgp.md).
  * Absent sends the message as composed.
  */
@@ -3318,7 +3516,7 @@ export type FinishedReason = "stop" | "limit" | "length";
 
 export type ToolStatus = "running" | "done" | "failed" | "denied";
 
-export type ToolUndo = { "type": "archive", token: string, } | { "type": "flags", restore: Array<FlagRestore>, } | { "type": "tags", restore: Array<TagRestore>, };
+export type ToolUndo = { "type": "archive", token: string, } | { "type": "setAside", token: string, } | { "type": "flags", restore: Array<FlagRestore>, } | { "type": "tags", restore: Array<TagRestore>, };
 
 export type FlagRestore = { emailId: string, isRead: boolean | null, isStarred: boolean | null, };
 
@@ -3330,7 +3528,7 @@ export type ConfirmWarning = "newRecipient" | "notInConversation" | "hasAttachme
 
 export type ConfirmAttachment = { fileName: string, size: number, };
 
-export type OrganizeChange = { "type": "archive" } | { "type": "unarchive" } | { "type": "flags", isRead: boolean | null, isStarred: boolean | null, } | { "type": "tags", add: Array<string>, remove: Array<string>, } | { "type": "refresh" };
+export type OrganizeChange = { "type": "archive" } | { "type": "unarchive" } | { "type": "setAside" } | { "type": "unsetAside" } | { "type": "flags", isRead: boolean | null, isStarred: boolean | null, } | { "type": "tags", add: Array<string>, remove: Array<string>, } | { "type": "refresh" };
 
 export type ConfirmDraftChange = { "type": "create" } | { "type": "update", fields: Array<string>, } | { "type": "delete" } | { "type": "attachmentAdded", fileName: string, } | { "type": "attachmentRemoved", fileName: string, };
 

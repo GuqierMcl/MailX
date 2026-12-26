@@ -98,20 +98,25 @@ function syncViewportPause() {
 }
 
 type Kind = keyof typeof TIMEOUT_MS
+type ToastAction = { label: string; onClick: () => void }
 type Options = {
   description?: string
   timeout?: number
-  /** One button on the toast; clicking runs it and dismisses the toast. */
-  action?: { label: string; onClick: () => void }
+  /** One primary button on the toast; clicking runs it and dismisses the toast. */
+  action?: ToastAction
+  /** Optional secondary inline actions rendered below the toast message (e.g. escalate to sender/domain). */
+  extraActions?: ToastAction[]
 }
 
 function show(kind: Kind, title: string, options: Options = {}) {
   const action = options.action
+  const extraActions = options.extraActions
   const timeout = options.timeout ?? TIMEOUT_MS[kind]
   const id: string = toastManager.add({
     title,
     description: options.description,
     type: kind,
+    data: extraActions && extraActions.length > 0 ? { extraActions } : undefined,
     // Disable Base UI's internal timer so our wall-clock tracker is the single source
     // of truth and does not freeze indefinitely on window blur / minimize to tray.
     timeout: 0,
@@ -179,6 +184,27 @@ function ToastList() {
         <ToastPrimitive.Content className={cn("flex min-w-0 flex-1 flex-col gap-0.5", kind === "error" && "select-text")}>
           <ToastPrimitive.Title className="text-sm font-medium tabular-nums" />
           <ToastPrimitive.Description className="text-xs text-muted-foreground" />
+          {(() => {
+            const extras = (item.data as { extraActions?: ToastAction[] } | undefined)?.extraActions
+            if (!extras || extras.length === 0) return null
+            return (
+              <div className="mt-1 flex flex-wrap gap-1.5">
+                {extras.map((extra) => (
+                  <button
+                    key={extra.label}
+                    type="button"
+                    onClick={() => {
+                      toast.close(item.id)
+                      extra.onClick()
+                    }}
+                    className="cursor-pointer rounded-md bg-muted/80 px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+                  >
+                    {extra.label}
+                  </button>
+                ))}
+              </div>
+            )
+          })()}
         </ToastPrimitive.Content>
         <ToastPrimitive.Action
           className="-my-0.5 shrink-0 rounded-md px-2 py-1 text-xs font-medium text-primary outline-hidden hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50"

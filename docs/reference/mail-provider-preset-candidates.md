@@ -1,11 +1,12 @@
 # 邮箱服务商预设候选
 
-新浪免费邮箱、中国电信 189 邮箱（个人）、飞书邮箱（中国版）、Lark 邮箱（国际版）、阿里云邮箱、阿里企业邮箱、Yahoo 邮箱（国际版）和 Yandex 邮箱已有独立添加入口，适用的账号范围见下表。预设存在不代表真实收发已经通过验收。其余服务商仍为候选，Fastmail 暂缓。
+LINUX DO 邮箱、新浪免费邮箱、中国电信 189 邮箱（个人）、飞书邮箱（中国版）、Lark 邮箱（国际版）、阿里云邮箱、阿里企业邮箱、Yahoo 邮箱（国际版）和 Yandex 邮箱已有独立添加入口，适用的账号范围见下表。预设存在不代表真实收发已经通过验收。其余服务商仍为候选，Fastmail 暂缓。
 
 ## 已采用的预设
 
 | 服务商与首轮范围 | IMAP / SMTP（均为隐式 TLS） | 为什么先选、用户需要做什么 |
 | --- | --- | --- |
+| LINUX DO 邮箱：`@linux.do` | `mail.linux.do:993` / `mail.linux.do:465` | 服务端（Dovecot / Mailu）当前仅提供 `AUTH=PLAIN` / `AUTH=LOGIN`，不提供 IMAP/SMTP XOAUTH2 或邮件 OAuth scope，故采用密码类预设。使用完整 `@linux.do` 地址和邮箱密码（开启两步验证时用应用专用密码，非论坛主站密码）；如网络受限可在高级设置将 SMTP 改为 `587` STARTTLS。[Webmail](https://webmail.linux.do/) |
 | 新浪免费邮箱：`@sina.com`、`@sina.cn` | `.com`：`imap.sina.com:993` / `smtp.sina.com:465`；`.cn`：`imap.sina.cn:993` / `smtp.sina.cn:465` | 复用现有授权码流程即可覆盖两个国内个人邮箱域。网页端要同时开启 IMAP4/SMTP、生成客户端授权码；仅生成授权码不够。两个域分别指定、分别验证，不能混用端点，VIP 不在此轮。[服务器表](https://help.sina.com.cn/comquestiondetail/view/158/) · [授权码说明](https://help.sina.com.cn/comquestiondetail/view/1566/) |
 | 中国电信 189 个人邮箱：`@189.cn` | `imap.189.cn:993` / `smtp.189.cn:465` | 沿用标准协议与密码类凭证；需在网页端开启 IMAP/SMTP，并在「设置 → 安全」生成客户端专用密码（只显示一次，可停用）。默认完整地址登录，高级设置可分别修改 IMAP / SMTP 用户名以兼容号码等登录名。不包含电信企业邮箱，拒绝子域、形似域和 `@189.com`。[电信客户端帮助](https://help.189.cn/client/client.html) |
 | 飞书邮箱：中国版、飞书实际托管的成员邮箱 | `imap.feishu.cn:993` / `smtp.feishu.cn:465` | 管理员允许第三方客户端后，成员在飞书桌面端按设备生成专用密码。邮件组不能这样登录；在飞书里绑定外部邮箱也不表示由飞书托管。[飞书客户端配置](https://www.feishu.cn/hc/zh-CN/articles/902478147400-在第三方邮箱客户端登录飞书邮箱) |

@@ -18,7 +18,7 @@ import {
   UserSearch01Icon,
   ViewIcon,
 } from '@hugeicons/core-free-icons'
-import type { EmailSummary, MailCategory, MailTag } from '@/generated/accounts'
+import type { EmailSummary, MailCategory, MailCategoryDef, MailTag } from '@/generated/accounts'
 import { openIntent, type OpenIntent } from '@/features/outbox/use-compose'
 import { MailForwardIcon, ReplyAllIcon, ReplyIcon } from './mail-action-icons'
 
@@ -34,6 +34,13 @@ export type EmailMenuCallbacks = {
   onUnsnooze?: (email: EmailSummary) => void
   onOpenCustomSnooze?: (email: EmailSummary, mode?: 'presets' | 'custom') => void
   canSnooze?: (email: EmailSummary) => boolean
+  onSetAside?: (email: EmailSummary) => void
+  onUnsetAside?: (email: EmailSummary) => void
+  canSetAside?: (email: EmailSummary) => boolean
+  onWatchReply?: (email: EmailSummary, until: Date) => void
+  onUnwatchReply?: (email: EmailSummary) => void
+  onOpenCustomWatchReply?: (email: EmailSummary, mode?: 'presets' | 'custom') => void
+  canWatchReply?: (email: EmailSummary) => boolean
   onDelete?: (email: EmailSummary) => void
   /** Opens the folder picker for the message. */
   onMove?: (email: EmailSummary) => void
@@ -76,14 +83,20 @@ export type EmailMenuCallbacks = {
   isBlocked?: (email: EmailSummary) => boolean
   /** Whether the sender is one of the user's own addresses. */
   isOwnSender?: (email: EmailSummary) => boolean
-  /** Resolves the sender's current effective category and manual override. */
+  /** Available mail categories for right-click categorization submenu and group rows. */
+  categories?: MailCategoryDef[]
+  /** Resolves the message/sender's current effective category and manual override. */
   getSenderCategory?: (email: EmailSummary) => { effective: MailCategory; override: MailCategory | null }
-  /** Sets or clears a manual category override for the message's sender. */
+  /** Sets or clears a category override for the targeted message(s) (or sender fallback). */
   onSetSenderCategory?: (email: EmailSummary, category: MailCategory | null) => void
-  /** Category group row actions (when right-clicking a folded Notifications/Newsletters row). */
-  onOpenCategory?: (category: 'notifications' | 'newsletters') => void
-  onMarkCategoryRead?: (category: 'notifications' | 'newsletters', unreadCount: number) => void
-  onArchiveCategory?: (category: 'notifications' | 'newsletters') => void
+  /** Opens the Create Category dialog from the context menu. */
+  onCreateCategory?: () => void
+  /** Opens the Edit Category dialog for a folded category group row. */
+  onEditCategory?: (category: MailCategoryDef) => void
+  /** Category group row actions (when right-clicking a folded category row). */
+  onOpenCategory?: (category: MailCategory) => void
+  onMarkCategoryRead?: (category: MailCategory, unreadCount: number) => void
+  onArchiveCategory?: (category: MailCategory) => void
   /** The sender whose contact view is on screen, if any; "view" is not offered for it again. */
   viewingContact?: string | { address: string; senderName?: string | null; subject?: string | null } | null
   /** Local tags catalog for right-click tagging submenu. */
@@ -100,12 +113,12 @@ export type EmailMenuCallbacks = {
 export type MoveMenu = Pick<EmailMenuCallbacks, 'onMove' | 'canMove' | 'onMoveToInbox' | 'canMoveToInbox' | 'onSaveToLocal' | 'canSaveToLocal' | 'onExportLocal' | 'canExportLocal'>
 
 export type EmailMenuAction = {
-  kind: 'groupMode' | 'subjectRead' | 'subjectArchive' | 'open' | RespondKind | 'viewContact' | 'aggregate' | 'unaggregate' | 'renameAggregation' | 'priority' | 'unpriority' | 'createRule' | 'blockSender' | 'unblockSender' | 'read' | 'unread' | 'star' | 'unstar' | 'archive' | 'unarchive' | 'moveToInbox' | 'move' | 'saveToLocal' | 'exportLocal' | 'delete' | 'removeLocal'
+  kind: 'groupMode' | 'subjectRead' | 'subjectArchive' | 'open' | RespondKind | 'viewContact' | 'aggregate' | 'unaggregate' | 'renameAggregation' | 'priority' | 'unpriority' | 'createRule' | 'blockSender' | 'unblockSender' | 'read' | 'unread' | 'star' | 'unstar' | 'archive' | 'unarchive' | 'unsetAside' | 'moveToInbox' | 'move' | 'saveToLocal' | 'exportLocal' | 'delete' | 'removeLocal'
   label:
     | 'mail:subjectGroupRead' | 'mail:subjectGroupArchive' | 'mail:switchToSenderGrouping' | 'mail:switchToSubjectGrouping'
     | 'mail:openMessage' | 'mail:reply' | 'mail:replyAll' | 'mail:forward' | 'mail:editAsNew'
     | 'mail:markRead' | 'mail:markUnread' | 'mail:star' | 'mail:unstar'
-    | 'mail:archive' | 'mail:unarchive' | 'mail:moveToInbox' | 'mail:moveTo' | 'mail:saveToLocal' | 'mail:exportEml' | 'mail:delete' | 'mail:removeLocalCopy'
+    | 'mail:archive' | 'mail:unarchive' | 'mail:unsetAside' | 'mail:moveToInbox' | 'mail:moveTo' | 'mail:saveToLocal' | 'mail:exportEml' | 'mail:delete' | 'mail:removeLocalCopy'
     | 'mail:viewContactMail' | 'mail:aggregateContact' | 'mail:unaggregateContact' | 'mail:renameAggregatedContact'
     | 'mail:markPriority' | 'mail:unmarkPriority' | 'mail:createMailRule' | 'mail:blockSender' | 'mail:unblockSender'
   icon: IconSvgElement
@@ -120,7 +133,7 @@ export type EmailMenuAction = {
  * star, archive, delete or contact items, only removal from this device. Empty groups are dropped.
  */
 export function emailMenuActions(email: EmailSummary, available: EmailMenuCallbacks): EmailMenuAction[][] {
-  const { onOpen, onRespond, onFlag, onArchive, onDelete, onMove, canMove, onMoveToInbox, canMoveToInbox, onSaveToLocal, canSaveToLocal, onExportLocal, canExportLocal, onRemoveLocal, canArchive, onViewContact, onAggregate, onRenameAggregation, isAggregated, onSetPriority, isPriority, onCreateRule, onBlockSender, onUnblockSender, isBlocked, isOwnSender, viewingContact } = available
+  const { onOpen, onRespond, onFlag, onArchive, onUnsetAside, onDelete, onMove, canMove, onMoveToInbox, canMoveToInbox, onSaveToLocal, canSaveToLocal, onExportLocal, canExportLocal, onRemoveLocal, canArchive, onViewContact, onAggregate, onRenameAggregation, isAggregated, onSetPriority, isPriority, onCreateRule, onBlockSender, onUnblockSender, isBlocked, isOwnSender, viewingContact } = available
   const localOnly = email.localOnly
   const hasServerMember = email.threadGroup && email.threadGroup.members.length > 0
     ? email.threadGroup.members.some((member) => !member.localOnly)
@@ -198,6 +211,12 @@ export function emailMenuActions(email: EmailSummary, available: EmailMenuCallba
         ? { kind: 'unarchive', label: 'mail:unarchive', icon: Unarchive03Icon, run: () => onArchive(email, false) }
         : { kind: 'archive', label: 'mail:archive', icon: Archive03Icon, run: () => onArchive(email, true) }]
     : []
+  const rowSetAside = email.threadGroup && email.threadGroup.members.length > 0
+    ? email.threadGroup.members.some((member) => Boolean(member.setAside))
+    : Boolean(email.setAside)
+  if (onUnsetAside && hasServerMember && rowSetAside) {
+    archive.push({ kind: 'unsetAside', label: 'mail:unsetAside', icon: InboxIcon, run: () => onUnsetAside(email) })
+  }
   if (onMoveToInbox && hasServerMember && canMoveToInbox?.(email)) {
     archive.push({ kind: 'moveToInbox', label: 'mail:moveToInbox', icon: InboxIcon, run: () => onMoveToInbox(email) })
   }

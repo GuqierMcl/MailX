@@ -24,10 +24,16 @@ const groups: { os: string; name: string; note: string; extra: string | null; co
     { id: 'arm', label: t.macos.arm, download: find('macos-arm64') },
     { id: 'intel', label: t.macos.intel, download: find('macos-x64') },
   ] }] },
-  { os: 'windows', name: t.windows.name, note: t.windows.note, extra: find('windows-arm64') ? t.windows.which : null, linkGroups: [{ links: [
-    { id: 'windows-x64', label: t.windows.x64, download: find('windows-x64') },
-    { id: 'windows-arm64', label: t.windows.arm64, download: find('windows-arm64') },
-  ] }] },
+  { os: 'windows', name: t.windows.name, note: t.windows.note, extra: find('windows-arm64') ? t.windows.which : null, linkGroups: [
+    { links: [
+      { id: 'windows-x64', label: t.windows.x64, download: find('windows-x64') },
+      { id: 'windows-arm64', label: t.windows.arm64, download: find('windows-arm64') },
+    ] },
+    { label: t.windows.portableGroup, links: [
+      { id: 'windows-x64-portable', label: t.windows.x64, download: find('windows-x64-portable') },
+      { id: 'windows-arm64-portable', label: t.windows.arm64, download: find('windows-arm64-portable') },
+    ] },
+  ] },
   { os: 'linux', name: t.linux.name, note: hasLinuxArm64 ? `${t.linux.minimum} ${t.linux.note}` : t.linux.note, extra: null, linkGroups: linuxArchitectures.map((arch) => ({
     label: t.linux[arch],
     links: linuxFormats.map((format) => ({

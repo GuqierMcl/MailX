@@ -10,8 +10,9 @@ import { toast } from '@/components/ui/toast'
 import { Button } from '@/components/ui/button'
 import { Delayed } from '@/components/ui/delayed'
 import { Spinner } from '@/components/ui/spinner'
-import { buildFolderTree, type FolderNode } from '@/features/mail/folder-tree'
+import { buildFolderTree, folderWithDescendants, type FolderNode } from '@/features/mail/folder-tree'
 import { folderLabel } from '@/features/mail/mailbox'
+import { removeAsUser } from '@/features/mail/own-removals'
 import { LocalFolderDialog } from '@/features/mail/local-folder-dialog'
 import { DeleteFolderDialog, EmptyFolderDialog } from '@/features/mail/folder-dialogs'
 import { ROLE_ICONS } from '@/features/mail/sidebar-shared'
@@ -220,11 +221,10 @@ export function LocalFoldersPane({ client }: { client: MailxClient }) {
           hasTrash={folders.some((row) => row.role === 'trash' && row.selectable)}
           onClose={() => setRemoving(null)}
           onConfirm={async (strategy) => {
-            if (strategy === 'moveToTrash') {
-              await client.deleteLocalFolder(removing.id)
-            } else {
-              await client.deleteFolder(removing.id, strategy)
-            }
+            const subtree = folderWithDescendants(folders, removing.id)
+            await removeAsUser<unknown>(client, (email) => subtree.includes(email.folderId), () => (
+              strategy === 'moveToTrash' ? client.deleteLocalFolder(removing.id) : client.deleteFolder(removing.id, strategy)
+            ))
             await refresh()
           }}
         />
@@ -235,7 +235,7 @@ export function LocalFoldersPane({ client }: { client: MailxClient }) {
           folder={emptying}
           onClose={() => setEmptying(null)}
           onConfirm={async () => {
-            await client.emptyFolder(emptying.id)
+            await removeAsUser(client, (email) => email.folderId === emptying.id, () => client.emptyFolder(emptying.id))
             toast.success(t('mail:folderEmptied', { name: folderLabel(emptying) }))
             await refresh()
           }}

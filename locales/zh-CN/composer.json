@@ -410,7 +410,9 @@
     "groupSuggestion_other": "分组 · {{count}} 人"
   },
   "inlineImage": {
-    "missing": "图片已丢失"
+    "missing": "图片已丢失",
+    "resize": "调整图片大小",
+    "resizeHint": "拖动或用方向键调整图片大小"
   },
   "attachment": {
     "button": "附件",
@@ -457,6 +459,22 @@
     "edit": "重新编辑",
     "cancel": "取消定时",
     "sendNow": "立即发送"
+  },
+  "watchReply": {
+    "button": "关注回复",
+    "tooltip": "发信后若对方未在设定时间内回复，到期提醒跟进",
+    "current": "关注回复：{{date}}",
+    "title": "关注回复",
+    "description": "若在截止时间前未收到对方回复，MailX 将提醒你跟进。",
+    "in1Day": "1 天后",
+    "in2Days": "2 天后",
+    "in3Days": "3 天后",
+    "in1Week": "1 周后",
+    "custom": "自定义日期与时间…",
+    "apply": "确定",
+    "clear": "取消关注回复",
+    "pastError": "请选择发信时间之后的日期和时间。",
+    "tooFarError": "关注回复时间最多支持一年内。"
   },
   "template": {
     "button": "模板",
@@ -608,6 +626,7 @@
     "searchPlaceholder": "搜索姓名、拼音或邮箱",
     "clearSearch": "清空搜索",
     "targetLabel": "填入",
+    "tabRecent": "最近",
     "tabAll": "联系人",
     "tabGroups": "分组",
     "sectionSaved": "已保存",
@@ -617,8 +636,10 @@
     "collapseGroup": "收起分组 {{name}}",
     "addGroup": "添加分组 {{name}} 到{{row}}",
     "empty": "暂无联系人",
+    "emptyRecent": "暂无最近往来联系人",
     "emptySearch": "没有匹配的联系人",
     "emptyGroups": "暂无联系人分组",
+    "loading": "正在加载联系人",
     "loadFailed": "无法加载联系人",
     "badgeTo": "收件",
     "badgeCc": "抄送",

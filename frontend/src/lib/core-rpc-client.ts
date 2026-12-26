@@ -2,6 +2,7 @@ import type {
   Account,
   AccountBackfillTask,
   AccountConnectionVerification,
+  AccountCustomIconData,
   AccountFolderRoles,
   AccountRemoval,
   AccountSyncState,
@@ -31,6 +32,7 @@ import type {
   ComposeAssistState,
   ComposeTask,
   CollectedContact,
+  CollectedContactSort,
   ConnectionInput,
   Contact,
   ContactAggregation,
@@ -94,7 +96,14 @@ import type {
   IdentitySuggestion,
   LocalFolderDeletion,
   LocalFolderSave,
+  CreateMailCategoryRequest,
+  ListMailCategoriesRequest,
   MailCategory,
+  MailCategoryDef,
+  RestoreEmailsCategoryRequest,
+  SetEmailsCategoryOutcome,
+  SetEmailsCategoryRequest,
+  UpdateMailCategoryRequest,
   MailOverview,
   MailOverviewQuery,
   MailStateChanged,
@@ -136,6 +145,7 @@ import type {
   SenderRulesSnapshot,
   SentCopiesChanged,
   ServiceRoute,
+  SetAsideOutcome,
   SetAccountSignatureRequest,
   SetAccountTemplateRequest,
   SetDefaultIdentityRequest,
@@ -148,6 +158,8 @@ import type {
   SignaturesState,
   SnoozeDue,
   SnoozeOutcome,
+  RemindersDue,
+  RemindersSnapshot,
   StartRun,
   TemplatesState,
   TranslationCacheStats,
@@ -160,6 +172,7 @@ import type {
   UpdateConnectionRequest,
   UpdateDraftRequest,
   UpdateMailTagRequest,
+  SetAccountIconRequest,
   UpdateProfileRequest,
   UpsertContactGroupInput,
   UpsertContactInput,
@@ -243,6 +256,7 @@ export const HOST_EVENTS = {
   verificationCodeCopied: 'mailx://verification-code-copied',
   verificationCodeChanged: 'mailx://verification-code-changed',
   snoozeDue: 'mailx://snooze-due',
+  remindersDue: 'mailx://reminders-due',
   mailStateChanged: 'mailx://mail-state-changed',
   deletions: 'mailx://deletions',
   moves: 'mailx://moves',
@@ -341,6 +355,8 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport, createVe
     createAccount: (request: CreateAccountRequest) => call<Account>('accounts_create', { request }),
     updateConnection: (request: UpdateConnectionRequest) => call<Account>('accounts_update_connection', { request }),
     updateProfile: (request: UpdateProfileRequest) => call<Account>('accounts_update_profile', { request }),
+    setAccountIcon: (request: SetAccountIconRequest) => call<Account>('accounts_set_icon', { request }),
+    getAccountIcon: (accountId: string) => call<AccountCustomIconData | null>('accounts_get_icon', { accountId }),
     updateAccountRoute: (request: UpdateAccountRouteRequest) => call<Account>('accounts_update_route', { request }),
     removeAccount: (request: RemoveAccountRequest) => call<AccountRemoval>('accounts_remove', { request }),
     onAccountRemoved: (listener: (removal: AccountRemoval) => void) =>
@@ -451,19 +467,55 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport, createVe
     unarchiveEmails: (emailIds: string[], partial = false) =>
       call<ArchiveOutcome>('emails_unarchive', { emailIds, partial }),
     undoArchive: (undoToken: string) => call<void>('emails_undo_archive', { undoToken }),
+    setAsideEmails: (emailIds: string[], partial = false) =>
+      call<SetAsideOutcome>('emails_set_aside', { emailIds, partial }),
+    unsetAsideEmails: (emailIds: string[], partial = false) =>
+      call<SetAsideOutcome>('emails_unset_aside', { emailIds, partial }),
+    undoSetAside: (undoToken: string) => call<void>('emails_undo_set_aside', { undoToken }),
     snoozeEmails: (emailIds: string[], snoozedUntil: string, partial = false) =>
       call<SnoozeOutcome>('emails_snooze', { emailIds, snoozedUntil, partial }),
     unsnoozeEmails: (emailIds: string[], partial = false) =>
       call<SnoozeOutcome>('emails_unsnooze', { emailIds, partial }),
     undoSnooze: (undoToken: string) => call<void>('emails_undo_snooze', { undoToken }),
     acknowledgeSnooze: (emailIds: string[]) => call<void>('emails_acknowledge_snooze', { emailIds }),
+    watchReplyEmails: (emailIds: string[], dueAt: string, partial = false) =>
+      call<SnoozeOutcome>('emails_watch_reply', { emailIds, dueAt, partial }),
+    unwatchReplyEmails: (emailIds: string[], partial = false) =>
+      call<SnoozeOutcome>('emails_unwatch_reply', { emailIds, partial }),
+    undoWatchReply: (undoToken: string) => call<void>('emails_undo_watch_reply', { undoToken }),
+    listReminders: (accountIds?: string[] | null) =>
+      accountIds == null
+        ? call<RemindersSnapshot>('reminders_list', {})
+        : call<RemindersSnapshot>('reminders_list', { accountIds }),
+    dismissReminders: (request: { reminderIds?: string[]; emailIds?: string[] }) =>
+      call<void>('reminders_dismiss', {
+        reminderIds: request.reminderIds ?? [],
+        emailIds: request.emailIds ?? [],
+      }),
+    snoozeReminder: (reminderId: string, dueAt: string) =>
+      call<void>('reminders_snooze', { reminderId, dueAt }),
     setReplyDismissed: (emailIds: string[], dismissed: boolean) => call<void>('emails_set_reply_dismissed', { emailIds, dismissed }),
     setFlags: (emailIds: string[], flag: 'read' | 'starred', wanted: boolean) =>
       call<FlagBatchOutcome>('emails_set_flags', { emailIds, flag, wanted }),
     setEmailTags: (request: SetEmailTagsRequest, partial = false) =>
       call<SetEmailTagsOutcome>('emails_set_tags', { ...request, partial }),
+    setEmailsCategory: (request: SetEmailsCategoryRequest) =>
+      call<SetEmailsCategoryOutcome>('emails_set_category', { request }),
+    restoreEmailsCategory: (request: RestoreEmailsCategoryRequest) =>
+      call<void>('emails_restore_category', { request }),
     markScopeRead: (scope: MarkReadScope, accountIds?: string[] | null) => call<MarkScopeReadOutcome>('emails_mark_scope_read', accountIds == null ? { scope } : { scope, accountIds }),
     selectEmails: (query: EmailListQuery) => call<EmailSelection>('emails_select', { query }),
+    listMailCategories: (request?: ListMailCategoriesRequest) =>
+      request && (request.accountId !== undefined || request.accountIds !== undefined)
+        ? call<MailCategoryDef[]>('categories_list', request as Record<string, unknown>)
+        : call<MailCategoryDef[]>('categories_list'),
+    createMailCategory: (request: CreateMailCategoryRequest) =>
+      call<MailCategoryDef>('categories_create', { request }),
+    updateMailCategory: (request: UpdateMailCategoryRequest) =>
+      call<MailCategoryDef>('categories_update', { request }),
+    deleteMailCategory: (id: string) => call<void>('categories_delete', { id }),
+    reorderMailCategories: (categoryIds: MailCategory[]) =>
+      call<MailCategoryDef[]>('categories_reorder', { request: { categoryIds } }),
     listMailTags: (accountIds?: string[] | null) => accountIds == null ? call<MailTag[]>('tags_list') : call<MailTag[]>('tags_list', { accountIds }),
     createMailTag: (request: CreateMailTagRequest) => call<MailTag>('tags_create', { request }),
     updateMailTag: (request: UpdateMailTagRequest) => call<MailTag>('tags_update', { request }),
@@ -480,6 +532,8 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport, createVe
     clearImageCache: () => call<void>('image_cache_clear'),
     onSnoozeDue: (listener: (due: SnoozeDue) => void) =>
       subscribe<SnoozeDue>(HOST_EVENTS.snoozeDue, listener),
+    onRemindersDue: (listener: (due: RemindersDue) => void) =>
+      subscribe<RemindersDue>(HOST_EVENTS.remindersDue, listener),
     onMailStateChanged: (listener: (change: MailStateChanged) => void) =>
       subscribe<MailStateChanged>(HOST_EVENTS.mailStateChanged, listener),
     onBodyDownloadProgress: (listener: (progress: BodyDownloadProgress) => void) =>
@@ -497,10 +551,17 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport, createVe
     upsertContactGroup: (request: UpsertContactGroupInput) =>
       call<ContactGroup>('contacts_upsert_group', { request }),
     deleteContactGroup: (id: string) => call<boolean>('contacts_delete_group', { id }),
-    listCollectedContacts: (options?: { query?: string; limit?: number }) =>
+    listCollectedContacts: (options?: {
+      query?: string
+      limit?: number
+      includeSaved?: boolean
+      sort?: CollectedContactSort
+    }) =>
       call<CollectedContact[]>('contacts_list_collected', {
         ...(options?.query !== undefined ? { query: options.query } : {}),
         ...(options?.limit !== undefined ? { limit: options.limit } : {}),
+        ...(options?.includeSaved !== undefined ? { includeSaved: options.includeSaved } : {}),
+        ...(options?.sort !== undefined ? { sort: options.sort } : {}),
       }),
     listSuppressedSuggestions: () => call<string[]>('contacts_list_suppressions'),
     setSuggestionSuppression: (address: string, suppressed: boolean) =>
@@ -581,7 +642,7 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport, createVe
       address: string,
       isPriority: boolean,
       isBlocked: boolean,
-      options?: { categoryOverride?: MailCategory | null; showInMainList?: boolean },
+      options?: { categoryOverride?: MailCategory | null; showInMainList?: boolean; clearMessageOverrides?: boolean },
     ) =>
       call<SenderRuleState>('contacts_set_sender_rule', {
         address,
@@ -589,6 +650,7 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport, createVe
         isBlocked,
         ...(options?.categoryOverride !== undefined ? { categoryOverride: options.categoryOverride } : {}),
         ...(options?.showInMainList !== undefined ? { showInMainList: options.showInMainList } : {}),
+        ...(options?.clearMessageOverrides ? { clearMessageOverrides: true } : {}),
       }),
     listContactAggregations: () => call<ContactAggregation[]>('contacts_list_aggregations'),
     setContactAggregation: (

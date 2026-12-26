@@ -355,6 +355,12 @@ pub fn import_backup_bytes(
                 .iter()
                 .map(|t| t.name.trim().to_lowercase())
                 .collect();
+            let local_cat_ids: std::collections::HashSet<String> = service
+                .storage()
+                .export_synced_mail_categories()?
+                .into_iter()
+                .map(|c| c.id)
+                .collect();
             let local_rule_addrs: std::collections::HashSet<String> = service
                 .storage()
                 .export_synced_sender_rules()?
@@ -477,6 +483,7 @@ pub fn import_backup_bytes(
                     }
                     super::model::record_kinds::SIGNATURE => local_sig_ids.contains(&env.id),
                     super::model::record_kinds::TEMPLATE => local_tmpl_ids.contains(&env.id),
+                    super::model::record_kinds::MAIL_CATEGORY => local_cat_ids.contains(&env.id),
                     super::model::record_kinds::MAIL_TAG => {
                         local_tag_ids.contains(&env.id)
                             || plain

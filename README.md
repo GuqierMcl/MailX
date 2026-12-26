@@ -76,7 +76,7 @@ English | [简体中文](README.zh-CN.md)
 MailX includes dedicated setup entries for these services, with server settings filled in automatically:
 
 - **Browser sign-in (OAuth):** Outlook, Microsoft 365
-- **Password / app-specific password / authorization code:** Gmail, iCloud Mail, Exchange (self-hosted), QQ Mail, 163 Mail, 126 Mail, Yeah Mail, 139 Mail, 189 Mail, Sina Free Mail, Feishu Mail, Lark Mail, Alibaba Cloud Mail, Alibaba Mail (Enterprise), Yahoo Mail, Yandex Mail
+- **Password / app-specific password / authorization code:** Gmail, iCloud Mail, Exchange (self-hosted), QQ Mail, 163 Mail, 126 Mail, Yeah Mail, LINUX DO Mail, 139 Mail, 189 Mail, Sina Free Mail, Feishu Mail, Lark Mail, Alibaba Cloud Mail, Alibaba Mail (Enterprise), Yahoo Mail, Yandex Mail
 
 <p align="center">
   <img src="frontend/src/assets/providers/gmail.svg" alt="Gmail" height="28">
@@ -88,6 +88,7 @@ MailX includes dedicated setup entries for these services, with server settings 
   <img src="frontend/src/assets/providers/netease-163.png" alt="NetEase 163 Mail" height="28">
   <img src="frontend/src/assets/providers/netease-126.png" alt="NetEase 126 Mail" height="28">
   <img src="frontend/src/assets/providers/netease-yeah.png" alt="NetEase Yeah Mail" height="28">
+  <img src="frontend/src/assets/providers/linuxdo.svg" alt="LINUX DO Mail" height="28">
   <img src="frontend/src/assets/providers/mail-139.png" alt="139 Mail" height="28">
   <img src="frontend/src/assets/providers/mail-189.png" alt="189 Mail" height="28">
   <img src="frontend/src/assets/providers/sina-mail.png" alt="Sina Free Mail" height="28">
@@ -98,7 +99,7 @@ MailX includes dedicated setup entries for these services, with server settings 
   <img src="frontend/src/assets/providers/yandex-mail.png" alt="Yandex Mail" height="28">
 </p>
 
-Gmail · iCloud Mail · Outlook · Microsoft 365 · Exchange (self-hosted) · QQ Mail · 163 Mail · 126 Mail · Yeah Mail · 139 Mail · 189 Mail · Sina Free Mail · Feishu Mail · Lark Mail · Alibaba Cloud Mail · Alibaba Mail (Enterprise) · Yahoo Mail · Yandex Mail
+Gmail · iCloud Mail · Outlook · Microsoft 365 · Exchange (self-hosted) · QQ Mail · 163 Mail · 126 Mail · Yeah Mail · LINUX DO Mail · 139 Mail · 189 Mail · Sina Free Mail · Feishu Mail · Lark Mail · Alibaba Cloud Mail · Alibaba Mail (Enterprise) · Yahoo Mail · Yandex Mail
 
 Mailboxes that are not on this list but support IMAP and SMTP can still be added by entering their server settings by hand. Setup details and requirements for each service are in the [account setup guide](docs/guides/README.md).
 
@@ -152,7 +153,7 @@ See [docs/development/README.md](docs/development/README.md) for the full list o
 
 ## Self-host MailX Server
 
-Build the server from this repository to use MailX in a browser. MailX Server supports multiple users, local sign-in or OIDC, and optional remote MCP. The [self-hosting guide](docs/guides/en/self-hosting.md) covers Compose, two HTTPS origins, backups and amd64 / arm64 builds.
+Build the server from this repository to run your personal MailX workspace in a browser (currently in pre-release testing), with local account sign-in (optional 2FA and 30-day trusted sessions), optional OIDC single sign-on, and optional remote MCP. The [self-hosting guide](docs/guides/en/self-hosting.md) covers Compose, optional dual-origin HTTPS, backups and amd64 / arm64 builds.
 
 ## Privacy & Data
 
@@ -161,7 +162,7 @@ Build the server from this repository to use MailX in a browser. MailX Server su
 | Mail, drafts & attachments | Local database & files (unencrypted cache) | No MailX account, cloud relay, or telemetry |
 | Passwords & API keys | System keychain (Keychain / Credential Manager / Secret Service) | Never displayed back in the app |
 | Mail connections & updates | Your mail servers (including Microsoft identity `login.microsoftonline.com` and Microsoft Graph `graph.microsoft.com` over HTTPS for Outlook / Microsoft 365 browser sign-in, Google OAuth `accounts.google.com` / `oauth2.googleapis.com` over HTTPS when using your own Desktop OAuth client for Gmail on desktop, plus sync, send, on-demand reading including connecting ahead of time when you point at or read a message, and optional recent inbox prefetch on desktop and self-hosted web); GitHub (default) or CNB mirror (launch & hourly update checks, with automatic fallback when unreachable; plus a handshake-only check to GitHub when you run the manual connectivity test in Network or Sync & Backup settings); on a self-hosted server, the server process checks GitHub (default) or CNB for a newer version and only announces it (on by default; the administrator can disable it with `MAILX_UPDATE_CHECK=off`) | Application default and per-account / per-feature SOCKS5/HTTP proxy (no direct fallback); prefetch and auto-download can be disabled, the update source can be switched in About, and self-hosted update checks can be turned off by the administrator |
-| Remote images & avatars | External image hosts | Remote images ask first; avatar lookups are off by default |
+| Remote images & avatars | External image hosts; Gravatar (sender address hash) and DuckDuckGo / Google (non-personal sender domain icon) for sender avatars | Remote images ask first; avatar lookups are on by default and can be turned off in Settings |
 | OpenPGP key lookup | The address's own mail domain and keys.openpgp.org (the address looked up) | Only when you search; uses the chosen account's proxy |
 | Translation | Your chosen translation service (subject & body text only) | Sent only after you agree; saved translations stay local |
 | End-to-end encrypted config sync & backup | Your chosen storage backend (WebDAV / S3 / GitHub Gist / Gitee / Gitea / GitLab / CNB) or local `.mailxbak` file | Off by default; encrypted on-device before upload; mail bodies, drafts, and OAuth tokens never sync; non-OAuth passwords & API keys are opt-in (off by default); optional desktop GitHub CLI (`gh`) reuse without storing tokens; dedicated proxy never falls back to direct |

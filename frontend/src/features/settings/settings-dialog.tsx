@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { useContext, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
-import { AiMagicIcon, ArrowLeft01Icon, ArrowRight01Icon, CloudSyncIcon, ComputerIcon, FilterHorizontalIcon, GlobalIcon, HardDriveDownloadIcon, HardDriveIcon, InboxIcon, KeyboardIcon, LanguagesIcon, MagicWand01Icon, McpServerIcon, Notification03Icon, PaintBoardIcon, PencilEdit02Icon, Shield01Icon, SquareLock02Icon, SunriseIcon, Tag01Icon, UserIcon } from '@hugeicons/core-free-icons'
+import { AiMagicIcon, ArrowLeft01Icon, ArrowRight01Icon, CloudSyncIcon, ComputerIcon, FilterHorizontalIcon, GlobalIcon, HardDriveDownloadIcon, HardDriveIcon, InboxIcon, KeyboardIcon, LanguagesIcon, Layers01Icon, MagicWand01Icon, McpServerIcon, Notification03Icon, PaintBoardIcon, PencilEdit02Icon, Shield01Icon, SquareLock02Icon, SunriseIcon, Tag01Icon, UserIcon } from '@hugeicons/core-free-icons'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import {
   Sidebar,
@@ -34,6 +34,7 @@ import { MailEnhancementsPane } from './mail-enhancements-pane'
 import { LocalFoldersPane } from './local-folders-pane'
 import { OfflineStoragePane } from './offline-storage-pane'
 import { ReceivingPane } from './receiving-pane'
+import { CategoriesPane } from './categories-pane'
 import { TagsPane } from './tags-pane'
 import { McpPane } from './mcp-pane'
 import { SyncBackupPane } from './sync-backup-pane'
@@ -44,7 +45,7 @@ import { WebUserSessionContext } from '@/features/web-auth/web-instance-security
 import { cn } from '@/lib/utils'
 
 /** `about` has no entry in the navigation; it opens from the MailX name and version at its foot. */
-export type SettingsSection = 'webAccount' | 'general' | 'network' | 'appearance' | 'now' | 'shortcuts' | 'notifications' | 'diagnostics' | 'receiving' | 'compose' | 'contacts' | 'mailEnhancements' | 'localFolders' | 'offlineStorage' | 'tags' | 'security' | 'encryption' | 'translation' | 'ai' | 'mcp' | 'syncBackup' | 'about'
+export type SettingsSection = 'webAccount' | 'general' | 'network' | 'appearance' | 'now' | 'shortcuts' | 'notifications' | 'diagnostics' | 'receiving' | 'compose' | 'contacts' | 'mailEnhancements' | 'localFolders' | 'offlineStorage' | 'categories' | 'tags' | 'security' | 'encryption' | 'translation' | 'ai' | 'mcp' | 'syncBackup' | 'about'
 /** Where the dialog opens. */
 export type SettingsTarget = { section: SettingsSection; contactsTab?: ContactsTab; ruleDraft?: MailRulePrefill; appearanceSection?: 'sidebar' }
 
@@ -87,6 +88,7 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
         { id: 'mailEnhancements', name: t('settings:mailEnhancements'), icon: MagicWand01Icon },
         { id: 'translation', name: t('settings:translation'), icon: LanguagesIcon },
         { id: 'contacts', name: t('settings:contacts'), icon: FilterHorizontalIcon },
+        { id: 'categories', name: t('settings:categories'), icon: Layers01Icon },
         { id: 'tags', name: t('settings:tags'), icon: Tag01Icon },
         { id: 'localFolders', name: t('settings:localFolders'), icon: HardDriveIcon },
         { id: 'offlineStorage', name: t('settings:offlineStorageNav'), icon: HardDriveDownloadIcon },
@@ -223,10 +225,30 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
               {section === 'diagnostics' && supports('diagnosticLogs') && <DiagnosticsPane client={client} />}
               {section === 'receiving' && <ReceivingPane client={client} onNavigate={selectSection} />}
               {section === 'compose' && <ComposePane client={client} />}
-              {section === 'contacts' && <ContactsPane client={client} initialTabRequest={contactsTabRequest} onViewContact={onViewContact} />}
+              {section === 'contacts' && (
+                <ContactsPane
+                  client={client}
+                  initialTabRequest={contactsTabRequest}
+                  onViewContact={onViewContact}
+                  onManageCategories={() => selectSection('categories')}
+                />
+              )}
               {section === 'mailEnhancements' && <MailEnhancementsPane client={client} />}
               {section === 'localFolders' && <LocalFoldersPane client={client} />}
-              {section === 'offlineStorage' && <OfflineStoragePane client={client} />}
+              {section === 'offlineStorage' && <OfflineStoragePane client={client} onNavigate={selectSection} />}
+              {section === 'categories' && (
+                <CategoriesPane
+                  client={client}
+                  onNavigate={(nextSection, options) => {
+                    if (nextSection === 'contacts' && options?.contactsTab) {
+                      setContactsTabRequest((prev) => ({ tab: options.contactsTab!, nonce: (prev?.nonce ?? 0) + 1 }))
+                      setSection('contacts')
+                    } else {
+                      selectSection(nextSection)
+                    }
+                  }}
+                />
+              )}
               {section === 'tags' && <TagsPane client={client} />}
               {section === 'security' && <SecurityPane client={client} />}
               {section === 'encryption' && <EncryptionPane client={client} />}

@@ -29,7 +29,7 @@ import { BackupDialog, ExpiryDialog, GenerateKeyDialog, LookupDialog, RevokeDial
 import {
   formatFingerprint, useDeleteOpenPgpKey, useOpenPgpState, useSetOpenPgpSenderDefaults, useSetOpenPgpSenderKey,
 } from './openpgp-queries'
-import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError } from './settings-layout'
+import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsSaveError } from './settings-layout'
 
 /** Select value for "no personal key". Fingerprints are hex, so it cannot collide. */
 const NO_KEY = 'none'
@@ -102,18 +102,21 @@ export function EncryptionPane({ client }: { client: MailxClient }) {
           if (boundKey && !(bound in items)) items[bound] = keyLabel(boundKey)
           const id = `openpgp.sender.${address}`
           return (
-            <div key={address} className="flex flex-col">
-              <SettingsRow label={address} htmlFor={id}>
+            <div key={address} data-settings-row="" className="flex flex-col gap-2.5">
+              <div className="flex min-w-0 flex-col gap-2 @md/field-group:flex-row @md/field-group:items-center @md/field-group:justify-between @md/field-group:gap-x-6">
+                <label htmlFor={id} title={address} className="min-w-0 flex-1 truncate text-sm leading-snug font-medium select-text">
+                  {address}
+                </label>
                 <Select value={bound} items={items} disabled={setSenderKey.isPending}
                   onValueChange={(value: string | null) => {
                     if (value !== null && value !== bound) setSenderKey.mutate({ address, fingerprint: value === NO_KEY ? null : value })
                   }}>
-                  <SelectTrigger id={id} className="w-56 max-w-full"><SelectValue /></SelectTrigger>
+                  <SelectTrigger id={id} className="w-full shrink-0 @md/field-group:w-56"><SelectValue /></SelectTrigger>
                   <SelectContent>{Object.entries(items).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent>
                 </Select>
-              </SettingsRow>
+              </div>
               {binding && (
-                <div className="flex flex-col gap-2 pb-3 pl-4">
+                <div className="flex flex-col gap-2 pl-4">
                   <label className="flex items-center justify-between gap-3 text-sm text-muted-foreground">
                     {t('settings:openpgpEncryptByDefault')}
                     <Switch checked={binding.encryptByDefault} disabled={setDefaults.isPending}

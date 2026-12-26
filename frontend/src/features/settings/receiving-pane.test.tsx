@@ -141,7 +141,7 @@ describe('receiving settings', () => {
     const modeGroup = screen.getByRole('radiogroup', { name: '对话视图' })
     await userEvent.click(within(modeGroup).getByRole('radio', { name: '关闭' }))
     await waitFor(() => expect(collapseSwitch).toHaveAttribute('aria-disabled', 'true'))
-    await userEvent.click(within(modeGroup).getByRole('radio', { name: '仅阅读区' }))
+    await userEvent.click(within(modeGroup).getByRole('radio', { name: '列表和阅读区' }))
     await waitFor(() => expect(collapseSwitch).not.toHaveAttribute('aria-disabled', 'true'))
 
     const posGroup = screen.getByRole('radiogroup', { name: '附件位置' })
@@ -218,12 +218,12 @@ describe('receiving settings', () => {
     const orderGroup = screen.getByRole('radiogroup', { name: '对话内的邮件顺序' })
     const expandGroup = screen.getByRole('radiogroup', { name: '默认展开邮件' })
 
-    await waitFor(() => expect(within(modeGroup).getByRole('radio', { name: '仅阅读区' })).toBeChecked())
+    await waitFor(() => expect(within(modeGroup).getByRole('radio', { name: '列表和阅读区' })).toBeChecked())
     expect(within(subjectGroup).getByRole('radio', { name: '保持同一对话' })).toBeChecked()
 
-    await userEvent.click(within(modeGroup).getByRole('radio', { name: '列表和阅读区' }))
+    await userEvent.click(within(modeGroup).getByRole('radio', { name: '仅阅读区' }))
     await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
-      appearance: { ...DEFAULT_APPEARANCE, conversationMode: 'listAndReader' },
+      appearance: { ...DEFAULT_APPEARANCE, conversationMode: 'readerOnly' },
     }))
 
     await userEvent.click(within(subjectGroup).getByRole('radio', { name: '拆分为新对话' }))

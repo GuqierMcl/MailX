@@ -5,7 +5,7 @@ import { errorText } from '@/i18n/errors'
 import type { ArchiveInboxCategoryRequest, EmailSummary, Folder, SelectedEmail } from '@/generated/accounts'
 import { toast } from '@/components/ui/toast'
 import type { MailxClient } from '@/lib/mailx-client'
-import { mailKeys } from '@/lib/query-client'
+import { categoryKeys, mailKeys } from '@/lib/query-client'
 import type { BatchSettle } from './use-delete-email'
 import { SELECTION_LIMIT } from './use-list-selection'
 
@@ -23,6 +23,7 @@ function useArchiveChange(client: MailxClient) {
     // The inbox and archived unread numbers move together.
     void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
+    void queryClient.invalidateQueries({ queryKey: categoryKeys.all })
   }, [queryClient])
 
   const invalidateDetails = useCallback((emailIds: string[]) => {
@@ -68,20 +69,21 @@ export function useArchiveEmail(client: MailxClient, onHidden: (email: EmailSumm
     latest.current = onHidden
   })
 
-  return useCallback(async (email: EmailSummary, archive: boolean) => {
+  return useCallback(async (email: EmailSummary, archive: boolean): Promise<boolean> => {
     let receipt
     try {
       receipt = await change([email.id], archive)
     } catch (error) {
       toast.error(t(archive ? 'mail:archiveFailed' : 'mail:unarchiveFailed'), { description: errorText(error) })
-      return
+      return false
     }
     latest.current(email)
-    if (receipt.changedCount === 0) return
+    if (receipt.changedCount === 0) return true
     const undoToken = receipt.undoToken
     toast.info(t(archive ? 'mail:archived' : 'mail:movedBackToInbox'), {
       action: undoToken ? { label: t('mail:undo'), onClick: () => undo(undoToken, [email.id]) } : undefined,
     })
+    return true
   }, [change, undo])
 }
 
@@ -138,6 +140,7 @@ export function useArchiveInboxCategory(client: MailxClient) {
     void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
+    void queryClient.invalidateQueries({ queryKey: categoryKeys.all })
   }, [queryClient])
 
   return useCallback(async (request: ArchiveInboxCategoryRequest) => {

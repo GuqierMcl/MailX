@@ -6,6 +6,7 @@ import type { EmailSummary, Folder, SelectedEmail } from '@/generated/accounts'
 import { toast } from '@/components/ui/toast'
 import { MailxClientError, type MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
+import { forgetUserRemovals, removeAsUser } from './own-removals'
 import { SELECTION_LIMIT } from './use-list-selection'
 
 /**
@@ -54,46 +55,53 @@ export function useDeleteEmail(client: MailxClient, folders: Folder[], onHidden:
   const refresh = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.reminders() })
     // Unread numbers in the sidebar move with hidden unread messages.
     void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
   }, [queryClient])
 
   useEffect(() => client.onDeletions(({ givenBack }) => {
     refresh()
-    if (givenBack > 0) toast.error(t('mail:deleteGivenBack', { count: givenBack }))
+    if (givenBack > 0) {
+      forgetUserRemovals(client)
+      toast.error(t('mail:deleteGivenBack', { count: givenBack }))
+    }
   }), [client, refresh])
 
   const undo = useCallback(async (batchId: string) => {
     try {
       await client.undoDelete(batchId)
+      forgetUserRemovals(client)
       refresh()
     } catch (error) {
       toast.error(t('mail:undoDeleteFailed'), { description: errorText(error) })
     }
   }, [client, refresh])
 
-  const run = useCallback(async (email: EmailSummary, confirmed: boolean) => {
+  const run = useCallback(async (email: EmailSummary, confirmed: boolean, settle?: BatchSettle) => {
     try {
-      const deletion = await client.deleteEmails([email.id], confirmed)
+      const deletion = await removeAsUser(client, ({ id }) => id === email.id, () => client.deleteEmails([email.id], confirmed))
       latest.current.onHidden(email)
       refresh()
       toast.info(deletion.permanent ? t('mail:deletedForGood') : t('mail:movedToTrash'), {
         timeout: undoTimeout(deletion.undoUntil),
         action: { label: t('mail:undo'), onClick: () => void undo(deletion.batchId) },
       })
+      settle?.({ done: [email.id], failed: [] })
     } catch (error) {
       // The folder list was out of date; ask now rather than fail.
       if (error instanceof MailxClientError && error.failure.code === 'confirmationRequired' && !confirmed) {
-        setConfirming({ kind: 'one', email })
+        setConfirming({ kind: 'one', email, settle })
         return
       }
       toast.error(t('mail:deleteFailed'), { description: errorText(error) })
+      settle?.({ done: [], failed: [email.id] })
     }
   }, [client, refresh, undo])
 
-  const request = useCallback((email: EmailSummary) => {
-    if (deletesForGood(email, latest.current.folders)) setConfirming({ kind: 'one', email })
-    else void run(email, false)
+  const request = useCallback((email: EmailSummary, settle?: BatchSettle) => {
+    if (deletesForGood(email, latest.current.folders)) setConfirming({ kind: 'one', email, settle })
+    else void run(email, false, settle)
   }, [run])
 
   // Several messages at once. Server messages go through `deleteEmails` (with
@@ -114,7 +122,7 @@ export function useDeleteEmail(client: MailxClient, folders: Folder[], onHidden:
     let serverSkipped: string[] = []
     if (serverIds.length > 0) {
       try {
-        serverDeletion = await client.deleteEmails(serverIds, confirmed, true)
+        serverDeletion = await removeAsUser(client, ({ id }) => serverIds.includes(id), () => client.deleteEmails(serverIds, confirmed, true))
         const skipped = new Set(serverDeletion.skippedIds)
         serverDone = serverIds.filter((id) => !skipped.has(id))
         serverSkipped = serverDeletion.skippedIds
@@ -194,12 +202,13 @@ export function useDeleteEmail(client: MailxClient, folders: Folder[], onHidden:
     permanentCount: confirming?.kind === 'batch' ? confirming.permanent : 1,
     onCancel: () => {
       if (confirming?.kind === 'batch') confirming.settle({ done: [], failed: confirming.items.map((item) => item.id) })
+      else if (confirming?.kind === 'one') confirming.settle?.({ done: [], failed: [confirming.email.id] })
       setConfirming(null)
     },
     onConfirm: () => {
       const pending = confirming
       setConfirming(null)
-      if (pending?.kind === 'one') void run(pending.email, true)
+      if (pending?.kind === 'one') void run(pending.email, true, pending.settle)
       else if (pending) void runBatch(pending.items, true, pending.settle)
     },
   }
@@ -211,5 +220,5 @@ export type BatchResult = { done: string[]; failed: string[] }
 export type BatchSettle = (result: BatchResult) => void
 
 type Confirming =
-  | { kind: 'one'; email: EmailSummary }
+  | { kind: 'one'; email: EmailSummary; settle?: BatchSettle }
   | { kind: 'batch'; items: SelectedEmail[]; permanent: number; settle: BatchSettle }

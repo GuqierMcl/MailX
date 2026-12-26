@@ -7,11 +7,6 @@
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "icon": "../branding/mobile/ios/AppIcon-512@2x.png",
-    "splash": {
-      "image": "../branding/mobile/ios/AppIcon-512@2x.png",
-      "resizeMode": "contain",
-      "backgroundColor": "#ffffff"
-    },
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.mailxapp.mobile",
@@ -22,14 +17,27 @@
     "android": {
       "package": "com.mailxapp.mobile",
       "adaptiveIcon": {
-        "foregroundImage": "../branding/mobile/ios/AppIcon-512@2x.png",
-        "backgroundColor": "#ffffff"
+        "foregroundImage": "../branding/mobile/android/mipmap-xxxhdpi/ic_launcher_foreground.png",
+        "backgroundImage": "../branding/mobile/android/mipmap-xxxhdpi/ic_launcher_background.png",
+        "monochromeImage": "../branding/mobile/android/mipmap-xxxhdpi/ic_launcher_monochrome.png"
       }
     },
     "plugins": [
       "expo-router",
       "expo-localization",
-      "./plugins/with-mailx-android"
+      "./plugins/with-mailx-android",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#FFFFFF",
+          "image": "../branding/png/mark-black-512.png",
+          "imageWidth": 88,
+          "dark": {
+            "backgroundColor": "#171717",
+            "image": "../branding/png/mark-white-512.png"
+          }
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true

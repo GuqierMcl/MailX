@@ -12,6 +12,19 @@ If an account shows a red exclamation mark, open **Accounts** in the sidebar, pi
 3. **Network or proxy issue**: check your connection mode under **Settings → Network** (follow system proxy by default, stay direct, or custom proxy) and run the connectivity test; if the account uses its own proxy, make sure that proxy is reachable too. MailX never falls back to a direct connection when a proxy fails. If receiving works but sending can't connect, your proxy line or network may block the ports used to send mail (such as `465` and `587`), or your system proxy may not match your proxy app's routing rules—try switching to a line that allows sending, checking the mode under **Settings → Network**, or confirming with your proxy provider or network administrator.
 4. **Server certificate can't be verified**: common with company mail servers or hosted organization mailboxes accessed via a custom domain alias whose certificate names the provider's domain, or with self-signed certificates. Click **View certificate** in the result to either switch to a matching provider hostname listed under **Valid for** or, once you're sure, trust it for this account only. See [Add an account](/en/docs/add-account/).
 
+## Gmail opens in my browser, so why can't MailX connect or why did syncing suddenly stop?
+
+MailX does not include a built-in proxy. Opening Gmail in a web browser uses the regular web port (`443`), while an email client must connect over dedicated mail ports (`imap.gmail.com:993` for receiving, and `smtp.gmail.com:465` or `587` for sending). Being able to open Gmail in a browser therefore does not guarantee that your proxy or network allows mail ports.
+
+If Gmail fails to connect—or worked for a few hours and then suddenly stopped syncing—check these two points first:
+
+1. **Your proxy node blocks mail ports (`993` / `465` / `587`) (most common)**: many proxy and VPN exit nodes block mail ports by default to prevent spam. Your local proxy accepts the connection, but the remote node immediately drops it during the encrypted handshake. If your proxy switches nodes automatically, syncing can work on one node and fail as soon as it moves to another. Switch manually to a different region or node that allows mail ports (check your proxy provider's notes), then click **Verify connection** in the account's details in MailX. If receiving works while sending fails, open **Advanced settings** for the account and try switching the outgoing port between `465` and `587`.
+2. **Proxy routing rules or TUN (virtual interface) mode**: open the **Connections / Logs** view in your proxy app and check how `imap.gmail.com:993` and `smtp.gmail.com:465` (or `587`) are routed—make sure they are not matched to `DIRECT` or `REJECT`. Note that when **TUN mode** is enabled in your proxy app, it captures traffic at the operating-system level, so switching between Direct, System proxy, and Custom proxy inside MailX will still route through the same exit node; change the node or rule inside your proxy app instead.
+
+:::tip
+The connectivity test under **Settings → Network** checks the HTTPS (`443`) path only; passing it confirms the proxy itself is reachable, not that mail ports are open. Use **Verify connection** in the account's details to test the actual mail ports. You can also assign a dedicated proxy for Gmail alone under **Advanced** at the bottom of the account's details.
+:::
+
 ## Why can't I find very old emails in search?
 
 To keep MailX fast and light on disk space, each folder's first sync downloads the most recent **30 days** of mail, and search only checks **content already stored on this computer** (unopened older bodies and text inside attachments are not searched). For older archives, check your provider's webmail.

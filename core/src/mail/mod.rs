@@ -25,7 +25,14 @@ pub use body_source::{
     render_body_css,
 };
 pub use category::{
-    ArchiveInboxCategoryRequest, CategoryGroup, CategoryUnreadCounts, MailCategory,
+    ArchiveInboxCategoryRequest, CategoryAutoRule, CategoryGroup, CategoryIcon,
+    CategoryUnreadCounts, CategoryUnreadItem, CreateMailCategoryRequest, ListMailCategoriesRequest,
+    MAX_CATEGORY_AUTO_RULE_ACCOUNTS, MAX_CATEGORY_AUTO_RULE_ITEM_CHARS,
+    MAX_CATEGORY_AUTO_RULE_ITEMS, MAX_CATEGORY_BATCH, MAX_CATEGORY_ID_CHARS,
+    MAX_CATEGORY_NAME_CHARS, MAX_MAIL_CATEGORIES, MailCategory, MailCategoryDef,
+    NEWSLETTERS_CATEGORY_ID, NOTIFICATIONS_CATEGORY_ID, PERSONAL_CATEGORY_ID,
+    PreviousEmailCategoryOverride, ReorderMailCategoriesRequest, RestoreEmailsCategoryRequest,
+    SetEmailsCategoryOutcome, SetEmailsCategoryRequest, UpdateMailCategoryRequest,
 };
 pub use header_insights::{
     AuthCheckResult, AuthMechanismStatus, DeliveryHop, EmailHeaderInsights, EmailOriginInsight,
@@ -87,6 +94,8 @@ pub enum MarkReadScope {
     #[serde(rename_all = "camelCase")]
     Archived { account_id: Option<String> },
     #[serde(rename_all = "camelCase")]
+    SetAside { account_id: Option<String> },
+    #[serde(rename_all = "camelCase")]
     UnifiedRole { role: FolderRole },
     #[serde(rename_all = "camelCase")]
     InboxCategory {
@@ -141,6 +150,14 @@ pub struct Folder {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub snoozed_unread_count: Option<u32>,
+    /// Locally set-aside messages of this inbox (`None` when 0 or non-inbox).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub set_aside_count: Option<u32>,
+    /// Locally set-aside unread messages of this inbox (`None` when 0 or non-inbox).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub set_aside_unread_count: Option<u32>,
     /// `true` when child folders cannot be created under this folder (such as
     /// IMAP `\NoInferiors`, flat servers without a hierarchy delimiter, Trash,
     /// or provider-managed root containers).
@@ -873,6 +890,10 @@ pub struct EmailSummary {
     pub local_only: bool,
     /// Archived on this device only (inbox messages; the server still has it in INBOX).
     pub archived: bool,
+    /// Parked on this device only in Set Aside (inbox messages; timeless reference).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub set_aside: bool,
     /// When actively snoozed, the RFC 3339 timestamp when the reminder is due.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -886,6 +907,18 @@ pub struct EmailSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub snooze_pending: Option<bool>,
+    /// When actively watching a sent message for a reply (not yet overdue), the RFC 3339 deadline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub watch_reply_until: Option<String>,
+    /// When a watched sent message passed its deadline without a reply, the RFC 3339 overdue timestamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub watch_reply_overdue_at: Option<String>,
+    /// True while an overdue watched sent message awaits user follow-up or dismissal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub watch_reply_pending: Option<bool>,
     #[serde(default)]
     #[ts(as = "Option<bool>", optional)]
     pub is_priority: bool,
@@ -1065,7 +1098,7 @@ pub struct ContactSenderPreview {
 }
 
 /// Global priority, local block, category override, and main-list flags for one exact sender address.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SenderRuleState {
     pub is_priority: bool,
@@ -1195,6 +1228,91 @@ pub enum SnoozeScope {
     Include,
 }
 
+/// Which locally set-aside inbox messages a list contains.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SetAsideScope {
+    /// Hide set-aside messages (inbox views).
+    Exclude,
+    /// Only set-aside messages (the Set Aside view).
+    Only,
+    /// Both; set-aside rows carry `setAside: true`.
+    Include,
+}
+
+/// Source kind of a persistent user reminder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ReminderKind {
+    Snooze,
+    WatchReply,
+}
+
+/// Filter tabs for the unified "Reminders & Follow-ups" view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ReminderViewFilter {
+    All,
+    Due,
+    Snoozed,
+    Watching,
+}
+
+/// One persistent reminder item surfaced in the Titlebar, Top-Center banner,
+/// and OS notifications.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ReminderItem {
+    /// Stable reminder identifier (`snooze:<account_id>:<archive_key>` or `watchReply:<account_id>:<archive_key>`).
+    pub id: String,
+    pub kind: ReminderKind,
+    pub account_id: String,
+    pub account_name: String,
+    /// Current message id to open (`messages.id` or `local-sent:<outbox_id>`).
+    pub email_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub conversation_id: Option<String>,
+    /// Counterpart to display: sender for Snooze; primary recipient for WatchReply.
+    pub counterpart: MailAddress,
+    #[serde(default)]
+    #[ts(as = "Option<u32>", optional)]
+    pub additional_recipients: u32,
+    pub subject: String,
+    /// Original message timestamp (`received_at` or `sent_at` / `accepted_at`).
+    pub message_at: String,
+    /// Scheduled deadline while upcoming, or wake/overdue timestamp once due.
+    pub due_at: String,
+    /// True when due/overdue and awaiting user attention; false when upcoming.
+    pub is_due: bool,
+    /// Whether the underlying message is already read (always true for sent watches;
+    /// used by Web badge calculation to avoid double-counting unread awakened snoozes).
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub is_read: bool,
+}
+
+/// Per-account counts powering the dynamic "Reminders & Follow-ups" sidebar entry.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountReminderCounts {
+    pub account_id: String,
+    #[ts(type = "number")]
+    pub due_count: u32,
+    #[ts(type = "number")]
+    pub upcoming_count: u32,
+}
+
+/// Authoritative snapshot of currently due reminders and upcoming counts.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RemindersSnapshot {
+    pub due: Vec<ReminderItem>,
+    #[ts(type = "number")]
+    pub upcoming_count: u32,
+    pub accounts: Vec<AccountReminderCounts>,
+}
+
 /// Which locally blocked senders' messages a list contains.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -1225,6 +1343,18 @@ pub struct EmailListQuery {
     #[serde(default)]
     #[ts(optional)]
     pub snooze: Option<SnoozeScope>,
+    /// `None` hides set-aside messages, except in a text search, which finds them.
+    #[serde(default)]
+    #[ts(optional)]
+    pub set_aside: Option<SetAsideScope>,
+    /// When true on an Inbox query, also resurface overdue watched Sent messages at top of Inbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub include_overdue_watches: Option<bool>,
+    /// Unified "Reminders & Follow-ups" list filter (`all`, `due`, `snoozed`, `watching`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reminder_filter: Option<ReminderViewFilter>,
     pub text: Option<String>,
     pub unread: Option<bool>,
     /// Messages that pass the `unread` filter whatever their read state, so
@@ -1333,9 +1463,15 @@ pub struct SelectedEmail {
     pub is_starred: bool,
     pub archived: bool,
     pub local_only: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub set_aside: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub snoozed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub watching_reply: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<String>>", optional)]
     pub tag_ids: Vec<String>,

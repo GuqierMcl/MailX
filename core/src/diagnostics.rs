@@ -347,6 +347,11 @@ pub enum DiagnosticEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         content_type: Option<crate::net::images::RemoteImageContentType>,
     },
+    /// The reader could not check a message for embedded images that are too
+    /// large to show, so it leaves their places as they are.
+    OversizedImageFailure {
+        code: crate::ErrorCode,
+    },
     /// An optional inbox download failed; records only the fixed reason code.
     InboxPrefetchFailure {
         code: crate::mail::BodyFailureCode,

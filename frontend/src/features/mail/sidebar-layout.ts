@@ -271,6 +271,7 @@ export function mailboxToSidebarItemId(mailbox: Mailbox): SidebarItemId | null {
       return null
     case 'folder':
     case 'snoozed':
+    case 'setAside':
     case 'outbox':
     case 'blocked':
     case 'tag':

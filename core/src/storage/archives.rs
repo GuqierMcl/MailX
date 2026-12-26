@@ -18,8 +18,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::Storage;
 use super::messages::{
-    archived_sql, blocked_sql, effective_category_sql, in_main_list_sql, snoozed_sql,
-    verification_code_cutoff,
+    archived_sql, blocked_sql, effective_category_sql, in_main_list_sql, set_aside_sql,
+    snoozed_sql, verification_code_cutoff,
 };
 use crate::error::{AppError, ErrorCode};
 
@@ -66,6 +66,7 @@ pub(crate) struct ArchiveEntry {
     before: Option<String>,
     after: Option<String>,
     removed_snooze: Option<super::snoozes::StoredSnooze>,
+    removed_set_aside: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -278,11 +279,21 @@ fn apply_archive_keys_in_tx(
         } else {
             None
         };
+        let removed_set_aside = if archive {
+            let existing = super::set_aside::stored(tx, key)?;
+            if existing.is_some() {
+                super::set_aside::delete_for_key(tx, key)?;
+            }
+            existing
+        } else {
+            None
+        };
         change.entries.push(ArchiveEntry {
             key: key.clone(),
             before,
             after,
             removed_snooze,
+            removed_set_aside,
         });
     }
     Ok(change)
@@ -421,10 +432,12 @@ impl Storage {
                AND NOT {}
                AND NOT {}
                AND NOT {}
+               AND NOT {}
                AND {} = ?1
                AND (?2 IS NULL OR m.account_id IN (SELECT value FROM json_each(?2))){extra}",
             archived_sql!(),
             snoozed_sql!(),
+            set_aside_sql!(),
             blocked_sql!(),
             effective_category_sql!(),
         );
@@ -497,6 +510,9 @@ impl Storage {
             write_state(&tx, &entry.key, entry.before.as_deref())?;
             if let Some(snooze) = &entry.removed_snooze {
                 super::snoozes::write_snooze(&tx, &entry.key, Some(snooze))?;
+            }
+            if let Some(set_aside_at) = entry.removed_set_aside.as_deref() {
+                super::set_aside::write_state(&tx, &entry.key, Some(set_aside_at))?;
             }
         }
         tx.commit()?;

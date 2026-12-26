@@ -246,10 +246,12 @@ export function TemplatesSection({ client }: { client: MailxClient }) {
               label={
                 <span className="flex min-w-0 items-center gap-2">
                   <AccountAvatar
+                    accountId={account.id}
                     displayName={account.displayName}
                     color={account.color}
                     providerId={account.providerId}
                     useProviderIcon={account.useProviderIcon}
+                    icon={account.icon}
                     className="size-5 shrink-0 text-[10px]"
                   />
                   <span className="truncate">{account.displayName}</span>

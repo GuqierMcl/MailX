@@ -66,7 +66,7 @@ pub use app::{
     OpenPgpBodyBinding, OpenedAttachmentStore, OverviewActionItem, OverviewActivity, OverviewCode,
     OverviewContact, OverviewSender, OverviewSnoozes, ProtocolVerification, REGULAR_RETENTION_DAYS,
     RecentAttachment, RemoteImageStatus, RemoveAiModel, SaveAiConnection, SaveAiModel,
-    SavedAiConnection, SnoozeOutcome, StageRequest, StagedCopy, TodayActivity,
+    SavedAiConnection, SetAsideOutcome, SnoozeOutcome, StageRequest, StagedCopy, TodayActivity,
     TranslationCacheStats, TranslationInfo, TranslationKeyState, TranslationProxyPasswordState,
     TranslationStatus, TranslationTest, VerificationCodeCleanup, VerificationCodeCopyOutcome,
     VerificationCodeCopyPolicy, VerificationCodeState, VerificationCodeStatus,
@@ -88,8 +88,8 @@ pub use assistant::{
     ConversationsChanged, TurnState,
 };
 pub use contacts::{
-    AiContactSignatureResult, CollectedContact, Contact, ContactEmail, ContactEmailInput,
-    ContactGroup, ContactInteractionStats, ContactSource, ContextParticipant,
+    AiContactSignatureResult, CollectedContact, CollectedContactSort, Contact, ContactEmail,
+    ContactEmailInput, ContactGroup, ContactInteractionStats, ContactSource, ContextParticipant,
     ContextParticipantRole, CorrespondentAttachment, CorrespondentAttachmentsPage, CsvExportResult,
     CsvImportResult, EmailContextSnapshot, ExtractedContactProfile, LOCAL_DEFAULT_BOOK_ID,
     MAX_CONTACT_DISPLAY_NAME_CHARS, MAX_CONTACT_EMAIL_LABEL_CHARS, MAX_CONTACT_EMAILS,
@@ -138,7 +138,7 @@ pub use e2ee_sync::model::{
 pub use error::{ApiFailure, ApiResult, ApiSuccess, AppError, ErrorCode};
 pub use events::{
     BodyDownloadProgress, CoreEvent, EmailPreviewItem, EmailPreviews, EventSink, Events,
-    MailChangeSource, MailStateChangeKind, MailStateChanged, NewMail, NewMailMessage,
+    MailChangeSource, MailStateChangeKind, MailStateChanged, NewMail, NewMailMessage, RemindersDue,
     SentCopiesChanged, SnoozeDue, SnoozeDueItem,
 };
 pub use fonts::SystemFont;
@@ -190,13 +190,16 @@ pub use settings::{
     NotificationAction, NotificationScope, NotificationSettings, NotificationSound, NowArrangement,
     NowSettings, OfflineWindow, PreviewLines, ProfilesSettings, ProfilesSettingsPatch, ReadingMode,
     RemoteImagePolicy, SecuritySettings, ServiceRoute, SettingsChanged, SettingsPatch,
-    SettingsSnapshot, SettingsStore, SidebarMotion, SidebarSettings, StartupView,
-    SubjectChangeThreading, SwipeAction, SyncInterval, SyncWindow, ThemeMode, ThreadExpand,
-    ThreadOrder, TranslationComparisonLayout, TranslationComparisonStyle, TranslationProviderId,
-    TranslationSettings, UpdateSource, WeekStartsOn, mail_body_css,
+    SettingsSnapshot, SettingsStore, SidebarFolderStyle, SidebarMotion, SidebarSettings,
+    StartupView, SubjectChangeThreading, SwipeAction, SyncInterval, SyncWindow, ThemeMode,
+    ThreadExpand, ThreadOrder, TranslationComparisonLayout, TranslationComparisonStyle,
+    TranslationProviderId, TranslationSettings, UpdateSource, WeekStartsOn, mail_body_css,
 };
 pub use startup::{StartupMigrationStatus, StartupStatus};
-pub use storage::MigrationProgress;
+pub use storage::{
+    DataDirLock, MigrationProgress, available_disk_space, export_database_snapshot,
+    try_lock_data_dir, validate_candidate_database, verify_database_integrity,
+};
 pub use sync::backfill::{AccountBackfillTask, BackfillControlAction, BackfillPhase};
 pub use sync::manager::{
     AccountSyncState, FlagWriteBack, FolderSyncPhase, FolderSyncState, MessagesDeleted,

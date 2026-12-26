@@ -977,10 +977,16 @@ mod tests {
                 .to_owned()
         };
         unsafe { mailx_body_response_free(ios_resp) };
+        let expected_script_src = format!(
+            "script-src {}",
+            crate::body_protocol::mobile_autosize_script_hash()
+        );
         assert!(
-            ios_csp.contains("script-src 'none'"),
+            ios_csp.contains(&expected_script_src),
             "unexpected CSP: {ios_csp}"
         );
+        assert!(!ios_csp.contains("script-src 'unsafe-inline'"));
+        assert!(!ios_csp.contains("unsafe-eval"));
         assert!(ios_csp.contains("img-src data: mailx-body://localhost"));
         assert!(!ios_body.contains("window.evil"));
         assert!(ios_body.contains("mailx-body://localhost/link/"));
@@ -1050,7 +1056,9 @@ mod tests {
             .to_owned()
         };
         unsafe { mailx_body_response_free(android_resp) };
-        assert!(android_csp.contains("script-src 'none'"));
+        assert!(android_csp.contains(&expected_script_src));
+        assert!(!android_csp.contains("script-src 'unsafe-inline'"));
+        assert!(!android_csp.contains("unsafe-eval"));
         assert!(android_csp.contains("img-src data: https://appassets.androidplatform.net"));
         assert!(
             android_body.contains(&format!("{android_prefix}/{android_token}/link/")),
@@ -1066,6 +1074,148 @@ mod tests {
         let spoofed_resp = unsafe { mailx_body_fetch(spoofed_url.as_ptr()) };
         assert_eq!(spoofed_resp.status, 404);
         unsafe { mailx_body_response_free(spoofed_resp) };
+
+        let _ = take_json(mailx_shutdown());
+    }
+
+    #[test]
+    fn body_protocol_autosize_script_hash_matches_csp_and_strips_viewport_heights() {
+        let _lock = test_lock();
+        let _ = take_json(mailx_shutdown());
+        install_test_secrets();
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(call_init(dir.path())["ok"], true);
+
+        let eml = dir.path().join("autosize.eml");
+        fs::write(
+            &eml,
+            concat!(
+                "From: Sender <sender@example.com>\r\n",
+                "To: Reader <reader@example.com>\r\n",
+                "Subject: Autosize Test\r\n",
+                "Message-ID: <autosize@example.com>\r\n",
+                "MIME-Version: 1.0\r\n",
+                "Content-Type: text/html; charset=utf-8\r\n\r\n",
+                "<style>.tall{min-height:100vh;position:fixed}</style>",
+                "<div style=\"height:100vh\"><table width=\"600\"><tr><td>Hello</td></tr></table></div>\r\n",
+            ),
+        )
+        .unwrap();
+
+        let host = clone_handles().unwrap();
+        let folder = host.core.create_local_folder("Autosize", None).unwrap();
+        host.core.import_local_messages(&folder.id, &[eml]).unwrap();
+        let page = call_invoke(
+            "emails_list",
+            Some(json!({ "query": { "folderId": folder.id } })),
+        );
+        let email_id = page["data"]["items"][0]["id"].as_str().unwrap();
+        let prepared = call_invoke("emails_prepare_body", Some(json!({ "emailId": email_id })));
+        assert_eq!(prepared["ok"], true, "{prepared}");
+        let url = CString::new(prepared["data"]["bodyUrl"].as_str().unwrap()).unwrap();
+        let response = unsafe { mailx_body_fetch(url.as_ptr()) };
+        assert_eq!(response.status, 200);
+        let csp = unsafe { CStr::from_ptr(response.csp) }
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let body = unsafe {
+            std::str::from_utf8(slice::from_raw_parts(response.body_ptr, response.body_len))
+                .unwrap()
+                .to_owned()
+        };
+        unsafe { mailx_body_response_free(response) };
+
+        let expected_hash =
+            mailx_core::mail::render::csp_sha256_hash(crate::body_protocol::MOBILE_AUTOSIZE_SCRIPT);
+        assert!(
+            csp.contains(&format!("script-src {expected_hash}")),
+            "CSP must lock script-src to exact sha256 hash: {csp}"
+        );
+        assert!(!csp.contains("script-src 'unsafe-inline'"));
+        assert!(!csp.contains("unsafe-eval"));
+        assert!(
+            body.contains("<meta http-equiv=\"Content-Security-Policy\""),
+            "meta CSP must be present in <head>"
+        );
+        assert!(body.contains(&format!(
+            "<script>{}</script>",
+            crate::body_protocol::MOBILE_AUTOSIZE_SCRIPT
+        )));
+        assert!(body.contains("<div class=\"mailx-page\">"));
+        assert!(
+            !body.contains("table {\n  max-width: 100%;") && !body.contains("table{max-width:100%"),
+            "must not force table max-width: 100%"
+        );
+        let (_, page_body) = body.split_once("<body>").expect("document has <body>");
+        assert!(
+            !page_body.contains("100vh") && !page_body.contains("position:fixed"),
+            "untrusted viewport height units should be stripped by prepare_autosize_html: {page_body}"
+        );
+
+        let _ = take_json(mailx_shutdown());
+    }
+
+    #[test]
+    fn embedded_pictures_over_the_pixel_limit_are_explained_in_place() {
+        let _lock = test_lock();
+        let _ = take_json(mailx_shutdown());
+        install_test_secrets();
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(call_init(dir.path())["ok"], true);
+
+        // PNG headers claiming 6000x6000, exactly the limit, and 6000x6100.
+        const AT_LIMIT: &str =
+            "iVBORw0KGgoAAAANSUhEUgAAF3AAABdwCAIAAAAAAAAAAAAAAUlEQVR4AAAAAAAAAABJRU5EAAAAAA==";
+        const OVER_LIMIT: &str =
+            "iVBORw0KGgoAAAANSUhEUgAAF3AAABfUCAIAAAAAAAAAAAAAAUlEQVR4AAAAAAAAAABJRU5EAAAAAA==";
+        let eml = dir.path().join("pictures.eml");
+        fs::write(
+            &eml,
+            format!(
+                "From: Sender <sender@example.com>\r\nTo: Reader <reader@example.com>\r\n\
+                 Subject: Pictures\r\nMessage-ID: <pictures@example.com>\r\n\
+                 MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=rel\r\n\r\n\
+                 --rel\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+                 <p>Pictures below</p><img src=\"cid:fine@x\"><img src=\"cid:large@x\">\r\n\
+                 --rel\r\nContent-Type: image/png\r\nContent-ID: <fine@x>\r\n\
+                 Content-Transfer-Encoding: base64\r\n\r\n{AT_LIMIT}\r\n\
+                 --rel\r\nContent-Type: image/png\r\nContent-ID: <large@x>\r\n\
+                 Content-Transfer-Encoding: base64\r\n\r\n{OVER_LIMIT}\r\n--rel--\r\n"
+            ),
+        )
+        .unwrap();
+        let host = clone_handles().unwrap();
+        let folder = host.core.create_local_folder("Pictures", None).unwrap();
+        host.core.import_local_messages(&folder.id, &[eml]).unwrap();
+        let page = call_invoke(
+            "emails_list",
+            Some(json!({ "query": { "folderId": folder.id } })),
+        );
+        let email_id = page["data"]["items"][0]["id"].as_str().unwrap();
+        let prepared = call_invoke("emails_prepare_body", Some(json!({ "emailId": email_id })));
+        assert_eq!(prepared["ok"], true, "{prepared}");
+        let url = CString::new(prepared["data"]["bodyUrl"].as_str().unwrap()).unwrap();
+        let response = unsafe { mailx_body_fetch(url.as_ptr()) };
+        assert_eq!(response.status, 200);
+        let body = unsafe {
+            std::str::from_utf8(slice::from_raw_parts(response.body_ptr, response.body_len))
+                .unwrap()
+                .to_owned()
+        };
+        unsafe { mailx_body_response_free(response) };
+
+        assert!(body.contains("Pictures below"), "{body}");
+        assert!(body.contains("/part/"), "the picture at the limit is bound");
+        assert_eq!(body.matches("<img").count(), 1, "{body}");
+        assert_eq!(
+            body.matches(" mailx-oversized-image\"").count(),
+            1,
+            "{body}"
+        );
+        // No script runs here, so nothing may look like a button.
+        assert!(!body.contains("role=\"button\""), "{body}");
+        assert!(!body.contains("data-oversized"), "{body}");
 
         let _ = take_json(mailx_shutdown());
     }

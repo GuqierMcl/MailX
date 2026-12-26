@@ -15,7 +15,11 @@ export function createQueryClient() {
   })
 }
 
-/** Everything under `all` is mail data that a sync round may change. */
+/**
+ * Everything under `all` is mail data that a sync round may change. Build every
+ * such key here, never from `all` by hand: `MAIL_AFTER_SYNC` below then makes you
+ * say what a sync does to it.
+ */
 export const mailKeys = {
   all: ['mail'] as const,
   tree: () => [...mailKeys.all, 'tree'] as const,
@@ -40,6 +44,64 @@ export const mailKeys = {
   /** The Now page's summary; refetched with the folder tree after a sync round or a state change. */
   overviews: () => [...mailKeys.all, 'overview'] as const,
   overview: (since: string | null, dayStarts: string[] = []) => [...mailKeys.overviews(), since, dayStarts] as const,
+  /** Unified reminders snapshot (due + upcoming counts across snooze and watch-for-reply). */
+  reminders: () => [...mailKeys.all, 'reminders'] as const,
+  remindersScoped: (accountIds: readonly string[] | null | undefined) =>
+    [...mailKeys.reminders(), accountIds ? [...accountIds].sort().join(',') : 'all'] as const,
+  /** Results listed while typing in the command palette. */
+  paletteResults: () => [...mailKeys.all, 'palette'] as const,
+  palette: (scope: string, mode: string, query: EmailListQuery) => [...mailKeys.paletteResults(), scope, mode, query] as const,
+  /** Mail exchanged with one contact, on the contact's page. */
+  correspondence: (accountIds: readonly string[] | null | undefined, contact: string, addresses: readonly string[]) =>
+    [...mailKeys.all, 'contacts-correspondence', accountIds ?? 'all', contact, addresses] as const,
+  /** The mail an assistant step or reply points to. */
+  assistantEmail: (emailId: string) => [...mailKeys.all, 'assistant-email', emailId] as const,
+}
+
+type MailKeyBuilder = Exclude<keyof typeof mailKeys, 'all' | 'emailIdFromDetailKey'>
+/** The second part of a mail key, which says what the entry holds. */
+export type MailDataKind = ReturnType<(typeof mailKeys)[MailKeyBuilder]>[1]
+
+/**
+ * What a sync round that changed mail does to each kind of cached mail data.
+ * Nothing here goes stale by itself, so data left off this list keeps showing
+ * what the sync replaced; the open message once did (#852).
+ *
+ * - `reread`: read again if it is on screen, otherwise the next time it is shown.
+ * - `markStale`: what is on screen stays put; read again the next time it is shown.
+ * - `keep`: a sync cannot change it.
+ */
+export const MAIL_AFTER_SYNC: Record<MailDataKind, 'reread' | 'markStale' | 'keep'> = {
+  tree: 'reread',
+  // The visible list refreshes through the workbench's own scope check, which keeps its pages.
+  emails: 'markStale',
+  // The open message and the cards of its conversation. A message that is gone answers
+  // `notFound`, and that is the only thing that makes the reader let go of it.
+  email: 'reread',
+  // The original header block of a stored message.
+  'email-headers': 'keep',
+  conversation: 'reread',
+  overview: 'reread',
+  reminders: 'reread',
+  // Results must not move under the pointer while the palette is open.
+  palette: 'markStale',
+  'contacts-correspondence': 'markStale',
+  'assistant-email': 'reread',
+}
+
+const mailKindIs = (effect: 'reread' | 'markStale') => (query: { queryKey: readonly unknown[] }) =>
+  MAIL_AFTER_SYNC[query.queryKey[1] as MailDataKind] === effect
+
+/** Runs at once for every sync event that changed data. */
+export function markMailStaleAfterSync(queryClient: QueryClient) {
+  void queryClient.invalidateQueries({ queryKey: mailKeys.all, predicate: mailKindIs('markStale'), refetchType: 'none' })
+}
+
+/** Runs once a burst of sync events has settled. */
+export function rereadMailAfterSync(queryClient: QueryClient) {
+  void queryClient.invalidateQueries({ queryKey: mailKeys.all, predicate: mailKindIs('reread') })
+  void queryClient.invalidateQueries({ queryKey: tagKeys.all })
+  void queryClient.invalidateQueries({ queryKey: categoryKeys.all })
 }
 
 /** The assistant's saved conversations (the history panel); the core's `assistant-conversations` event refetches them. */
@@ -117,6 +179,7 @@ export const contactKeys = {
   list: () => [...contactKeys.all, 'list'] as const,
   groups: () => [...contactKeys.all, 'groups'] as const,
   collected: (query: string | null) => [...contactKeys.all, 'collected', query] as const,
+  recent: (limit = 30) => [...contactKeys.all, 'recent', limit] as const,
   suppressions: () => [...contactKeys.all, 'suppressions'] as const,
   stats: (accountIds?: readonly string[] | null) => [...contactKeys.all, 'stats', accountIds ?? 'all'] as const,
   attachments: (addresses: readonly string[], accountIds?: readonly string[] | null) =>
@@ -134,6 +197,13 @@ export const contactKeys = {
 export const tagKeys = {
   all: ['tags'] as const,
   list: () => [...tagKeys.all, 'list'] as const,
+}
+
+/** Built-in and user-defined inbox categories and live inbox counts. */
+export const categoryKeys = {
+  all: ['categories'] as const,
+  list: (scope?: { accountId?: string | null; accountIds?: readonly string[] | null }) =>
+    [...categoryKeys.all, 'list', scope?.accountId ?? null, scope?.accountIds ? [...scope.accountIds].sort().join(',') : null] as const,
 }
 
 /** Incoming mail automation rules; refreshed on edits, manual runs, and E2EE sync. */
@@ -173,6 +243,7 @@ export function invalidateSyncedCaches(queryClient: QueryClient) {
   void queryClient.invalidateQueries({ queryKey: identityKeys.all })
   void queryClient.invalidateQueries({ queryKey: templateKeys.all })
   void queryClient.invalidateQueries({ queryKey: tagKeys.all })
+  void queryClient.invalidateQueries({ queryKey: categoryKeys.all })
   void queryClient.invalidateQueries({ queryKey: ruleKeys.all })
   void queryClient.invalidateQueries({ queryKey: contactKeys.all })
   void queryClient.invalidateQueries({ queryKey: aiKeys.all })

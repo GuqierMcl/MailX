@@ -2,13 +2,14 @@ import { DEFAULT_MAIL_SETTINGS } from '@/features/mail/mail-defaults'
 import { toast } from '@/components/ui/toast'
 import { act, fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { testClient } from '@/features/accounts/test-fixtures'
 import type { BodyLinkRequest } from '@/lib/mailx-client'
 import { DEFAULT_APPEARANCE } from '@/lib/appearance'
 import { setActiveWebBodyOrigin } from '@/features/web-auth/auth-api'
+import { WebInstanceSecurityContext } from '@/features/web-auth/web-instance-security-context'
 import { isTauri } from '@tauri-apps/api/core'
-import { BodyDocument } from './body-document'
+import { BodyDocument, BodySession } from './body-document'
 import { AUTOSIZE_TIMEOUT_MS, FALLBACK_AUTO_HEIGHT, MAX_AUTO_HEIGHT, createHeightGuard, resetLegacyWebviewNoticeForTests } from './body-height'
 import { ImageDetailsSlot, summarizeImageFailures } from './image-status'
 import { EmailView } from './email-view'
@@ -72,6 +73,96 @@ describe('reader image failure severity', () => {
     expect(summarizeImageFailures(oneFailed, { sparseText: true })).toMatchObject({ failed: 1, severe: true })
     expect(summarizeImageFailures(twoFailed, { sparseText: true })).toMatchObject({ failed: 2, severe: true })
     expect(summarizeImageFailures(oneOfTwoFailed, { sparseText: true })).toMatchObject({ failed: 1, severe: false })
+  })
+})
+
+describe('Web session rotation', () => {
+  beforeEach(() => { vi.mocked(isTauri).mockReturnValue(false) })
+  afterEach(() => { vi.mocked(isTauri).mockReturnValue(true) })
+
+  function webSession(csrfToken: string, body: React.ReactNode) {
+    const session = {
+      csrfToken,
+      remoteMcpEnabled: false,
+      mcpOAuthMode: 'disabled' as const,
+      mcpOAuthDcrEnabled: false,
+      mcpOAuthDcrAllowedHosts: [],
+      allowPrivateOutbound: false,
+      allowedPrivateHosts: [],
+      allowCustomProxies: false,
+    }
+    return <WebInstanceSecurityContext.Provider value={session}>{body}</WebInstanceSecurityContext.Provider>
+  }
+
+  async function loadWebBody() {
+    const body = await screen.findByTitle('邮件 HTML 正文')
+    // Let the host confirm delivery before closing or rotating the document.
+    await act(async () => { fireEvent.load(body) })
+    return body
+  }
+
+  it('replaces the loaded document and accepts links only from the new grant when CSRF rotates', async () => {
+    const { client, emit } = setup()
+    const view = (csrf: string) => webSession(csrf, <BodyDocument client={client} emailId="one" />)
+    const { rerender } = render(view('first'))
+    const original = await loadWebBody()
+    rerender(view('first'))
+    expect(screen.getByTitle('邮件 HTML 正文')).toBe(original)
+    rerender(view('second'))
+    expect(original).not.toBeInTheDocument()
+    expect(await frame()).toHaveAttribute('src', `${window.location.origin}/body/one/token-2/document`)
+    expect(client.releaseBody).toHaveBeenCalledWith('one', 'token-1')
+    emit('token-1', 'old')
+    emit('token-2', 'current')
+    expect(client.openLink).toHaveBeenCalledExactlyOnceWith({ emailId: 'one', index: 0, documentToken: 'token-2', requestId: 'current' })
+    expect(client.prepareBody).toHaveBeenCalledTimes(2)
+  })
+
+  it('discards a late translation grant while refreshing both mounted variants', async () => {
+    const { client } = setup()
+    let finish!: (value: { documentToken: string }) => void
+    const pending = new Promise<{ documentToken: string }>((resolve) => { finish = resolve })
+    client.prepareBody.mockImplementation(async (_id, _images, language) => language ? pending : { documentToken: 'original' })
+    const reader = <BodyDocument client={client} emailId="one" translated={{ target: 'en', version: 1, showing: true, onFailed: vi.fn() }} />
+    const { rerender } = render(webSession('first', reader))
+    await loadWebBody()
+    expect(client.prepareBody).toHaveBeenCalledWith('one', false, 'en')
+
+    client.prepareBody.mockImplementation(async (_id, _images, language) => ({ documentToken: language ? 'new-translation' : 'new-original' }))
+    rerender(webSession('second', reader))
+    const translated = await screen.findByTitle('邮件 HTML 正文（译文）')
+    await act(async () => { finish({ documentToken: 'late-translation' }) })
+    expect(client.releaseBody).toHaveBeenCalledWith('one', 'late-translation')
+    expect(translated).toHaveAttribute('src', expect.stringContaining('/one/new-translation/'))
+    expect(screen.getByTitle('邮件 HTML 正文')).toHaveAttribute('src', expect.stringContaining('/one/new-original/'))
+  })
+
+  it('reuses a recently closed document only within the issuing Web session', async () => {
+    const { client } = setup()
+    const view = (csrf: string, emailId: string) => webSession(csrf, <BodyDocument client={client} emailId={emailId} />)
+    const { rerender } = render(view('first', 'one'))
+    await loadWebBody()
+    rerender(view('first', 'two'))
+    await loadWebBody()
+    rerender(view('first', 'one'))
+    expect(await frame()).toHaveAttribute('src', expect.stringContaining('/one/token-1/'))
+    rerender(view('second', 'two'))
+    expect(await frame()).toHaveAttribute('src', expect.stringContaining('/two/token-3/'))
+  })
+
+  it.each(['draft', 'OpenPGP'])('prepares a fresh %s preview on rotation', async (kind) => {
+    const { client } = setup()
+    const draft = kind === 'draft'
+    const prepare = draft ? client.prepareDraftBody : client.prepareOpenPgpBody
+    prepare.mockResolvedValueOnce({ documentToken: 'before' }).mockResolvedValueOnce({ documentToken: 'after' })
+    const preview = <BodySession client={client} emailId="one" dark={false} draftRevision={draft ? 7 : undefined} openpgp={!draft} onReload={vi.fn()} />
+    const { rerender } = render(webSession('first', preview))
+    await loadWebBody()
+    rerender(webSession('second', preview))
+    expect(await frame()).toHaveAttribute('src', expect.stringContaining('/one/after/'))
+    expect(client.releaseBody).toHaveBeenCalledWith('one', 'before')
+    expect(prepare).toHaveBeenCalledTimes(2)
+    if (draft) expect(client.prepareDraftBody).toHaveBeenLastCalledWith('one', 7)
   })
 })
 
@@ -480,7 +571,7 @@ describe('isolated body, inline links and image policy', () => {
     expect(client.updateSettings).toHaveBeenLastCalledWith({
       security: {
         remoteImages: 'ask',
-        senderAvatars: false,
+        senderAvatars: true,
         trustedImageSenders: [],
         trustedImageDomains: ['news.example.com'],
       },
@@ -724,6 +815,74 @@ describe('auto-height body document and feedback guard', () => {
     for (const h of [120, 310, 415, 890, 950, 1420, 1510, 2100, 2240]) {
       expect(images.accept(h)).toEqual({ accept: true, height: h, locked: false })
     }
+
+    // Scrollbar-gutter W_a <-> W_b width bounces interleaved with height flips must
+    // not reset the guard; it locks at the taller height and still unlocks on a real resize.
+    let sbClock = 0
+    const sb = createHeightGuard(() => sbClock)
+    expect(sb.accept(760)).toEqual({ accept: true, height: 760, locked: false })
+    sbClock += 16
+    sb.noteWidthChange(590, 605)
+    expect(sb.accept(740)).toEqual({ accept: true, height: 740, locked: false })
+    sbClock += 16
+    sb.noteWidthChange(605, 590)
+    expect(sb.accept(760)).toEqual({ accept: true, height: 760, locked: false })
+    sbClock += 16
+    sb.noteWidthChange(590, 605)
+    expect(sb.accept(740)).toEqual({ accept: true, height: 740, locked: false })
+    sbClock += 16
+    sb.noteWidthChange(605, 590)
+    expect(sb.accept(760)).toEqual({ accept: true, height: 760, locked: false })
+    sbClock += 16
+    sb.noteWidthChange(590, 605)
+    expect(sb.accept(740)).toEqual({ accept: true, height: 760, locked: true })
+    // A trailing bounce back to the paired scrollbar width stays locked.
+    sbClock += 16
+    sb.noteWidthChange(605, 590)
+    expect(sb.isLocked()).toBe(true)
+    expect(sb.accept(740)).toEqual({ accept: false })
+    // A genuine user pane resize unlocks cleanly.
+    sbClock += 16
+    sb.noteWidthChange(720, 605)
+    expect(sb.isLocked()).toBe(false)
+    expect(sb.accept(680)).toEqual({ accept: true, height: 680, locked: false })
+
+    // Sub-pixel rounding drift (<= 1px) across A <-> B cycles still locks at the maximum.
+    let roundClock = 0
+    const rounded = createHeightGuard(() => roundClock)
+    expect(rounded.accept(760)).toEqual({ accept: true, height: 760, locked: false })
+    roundClock += 16
+    expect(rounded.accept(740)).toEqual({ accept: true, height: 740, locked: false })
+    roundClock += 16
+    expect(rounded.accept(761)).toEqual({ accept: true, height: 761, locked: false })
+    roundClock += 16
+    expect(rounded.accept(740)).toEqual({ accept: true, height: 740, locked: false })
+    roundClock += 16
+    expect(rounded.accept(760)).toEqual({ accept: true, height: 760, locked: false })
+    roundClock += 16
+    expect(rounded.accept(739)).toEqual({ accept: true, height: 761, locked: true })
+
+    // Incremental drag to an unseen width unlocks even when delta <= 32px.
+    roundClock += 16
+    rounded.noteWidthChange(590, 605)
+    expect(rounded.isLocked()).toBe(false)
+    // Slow manual resize back to 605 after DRIFT_WINDOW_MS also unlocks cleanly.
+    for (const [h, nextW, prevW] of [
+      [760, 590, 605],
+      [740, 605, 590],
+      [760, 590, 605],
+      [740, 605, 590],
+      [760, 590, 605],
+      [740, 605, 590],
+    ] as const) {
+      roundClock += 16
+      rounded.noteWidthChange(nextW, prevW)
+      rounded.accept(h)
+    }
+    expect(rounded.isLocked()).toBe(true)
+    roundClock += 2500
+    rounded.noteWidthChange(590, 605)
+    expect(rounded.isLocked()).toBe(false)
   })
 
   it('enables allow-scripts + autosize=1, validates source/origin, clamps height, forwards focus, and ignores forged messages', async () => {

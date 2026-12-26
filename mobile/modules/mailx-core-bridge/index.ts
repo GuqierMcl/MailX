@@ -29,13 +29,22 @@ export interface MailxBodyErrorEvent {
   };
 }
 
+export interface MailxBodyContentHeightEvent {
+  nativeEvent: {
+    height: number;
+    clamped?: boolean;
+  };
+}
+
 export interface MailxBodyViewProps extends ViewProps {
   bodyUrl: string | null;
   darkMode?: boolean;
   bottomInset?: number;
+  autoHeight?: boolean;
   onLinkPress?: (event: MailxBodyLinkPressEvent) => void;
   onBodyLoaded?: (event: MailxBodyLoadedEvent) => void;
   onBodyError?: (event: MailxBodyErrorEvent) => void;
+  onContentHeightChange?: (event: MailxBodyContentHeightEvent) => void;
 }
 
 interface MailxCoreBridgeNativeModule {

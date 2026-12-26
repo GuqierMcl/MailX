@@ -11,7 +11,6 @@ import {
   BackHandler,
   Keyboard,
   KeyboardAvoidingView,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -36,6 +35,7 @@ import type {
   MailAddress,
 } from "@mailx/generated/accounts";
 
+import { BottomSheetModal } from "@/components/BottomSheetModal";
 import { GlassButton } from "@/components/glass/GlassPrimitives";
 import { ComposeEditorBoundary } from "@/features/compose/ComposeEditorBoundary";
 import { ComposeToolbar } from "@/features/compose/ComposeToolbar";
@@ -101,14 +101,45 @@ export default function ComposeScreen() {
   const paramAccountId =
     typeof rawParams.accountId === "string" ? rawParams.accountId : undefined;
   const paramTo = typeof rawParams.to === "string" ? rawParams.to : undefined;
+  const isNewBlankDraft =
+    !paramDraftId &&
+    !(
+      paramEmailId &&
+      (paramMode === "reply" ||
+        paramMode === "replyAll" ||
+        paramMode === "forward")
+    );
+
+  const initialPreferredAccountId = useMemo(() => {
+    if (!isNewBlankDraft) return "";
+    const sendableAccounts = accounts.filter(canAccountSend);
+    const defaultId = settings?.settings.compose.defaultAccountId ?? null;
+    if (
+      paramAccountId &&
+      sendableAccounts.some((acc) => acc.id === paramAccountId)
+    ) {
+      return paramAccountId;
+    }
+    if (defaultId && sendableAccounts.some((acc) => acc.id === defaultId)) {
+      return defaultId;
+    }
+    return sendableAccounts[0]?.id ?? "";
+  }, [
+    accounts,
+    isNewBlankDraft,
+    paramAccountId,
+    settings?.settings.compose.defaultAccountId,
+  ]);
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [draftId, setDraftId] = useState<string | null>(null);
   const [draftKind, setDraftKind] = useState<DraftKind>(paramMode);
-  const [accountId, setAccountId] = useState<string>("");
+  const [accountId, setAccountId] = useState<string>(initialPreferredAccountId);
   const [senderAddress, setSenderAddress] = useState<string | null>(null);
-  const [to, setTo] = useState<MailAddress[]>([]);
+  const [to, setTo] = useState<MailAddress[]>(() =>
+    isNewBlankDraft && paramTo ? parseRecipientInput(paramTo) : [],
+  );
   const [cc, setCc] = useState<MailAddress[]>([]);
   const [bcc, setBcc] = useState<MailAddress[]>([]);
   const [ccExpanded, setCcExpanded] = useState(false);
@@ -122,15 +153,26 @@ export default function ComposeScreen() {
   const [formats, setFormats] =
     useState<ActiveEditorFormats>(EMPTY_EDITOR_FORMATS);
 
+  const [domMounted, setDomMounted] = useState(false);
+  const [editorReady, setEditorReady] = useState(false);
+  const [domLoadFailed, setDomLoadFailed] = useState(false);
+  const [editorContentHeight, setEditorContentHeight] = useState(280);
   const [saving, setSaving] = useState(false);
   const [sending, setSending] = useState(false);
   const [attaching, setAttaching] = useState(false);
   const [closing, setClosing] = useState(false);
   const [senderModalOpen, setSenderModalOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const [androidKeyboardHeight, setAndroidKeyboardHeight] = useState(0);
+  const [iosKeyboardOffset, setIosKeyboardOffset] = useState(44);
 
+  const containerRef = useRef<React.ComponentRef<typeof View> | null>(null);
+  const insetsBottomRef = useRef(insets.bottom);
+  insetsBottomRef.current = insets.bottom;
   const editorRef = useRef<MailBodyEditorHandle | null>(null);
+  const pendingBodyFocusRef = useRef(false);
+  const bodyModifiedRef = useRef(false);
   const toRef = useRef<RecipientFieldHandle | null>(null);
   const ccRef = useRef<RecipientFieldHandle | null>(null);
   const bccRef = useRef<RecipientFieldHandle | null>(null);
@@ -189,7 +231,23 @@ export default function ComposeScreen() {
     untouchedFingerprint,
   };
 
-  // Track virtual keyboard visibility (and height on Android edge-to-edge)
+  // Defer heavy WebView mount past the initial modal slide-up frames for 60fps open
+  useEffect(() => {
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const rafId = requestAnimationFrame(() => {
+      timer = setTimeout(() => {
+        if (active) setDomMounted(true);
+      }, 120);
+    });
+    return () => {
+      active = false;
+      cancelAnimationFrame(rafId);
+      if (timer) clearTimeout(timer);
+    };
+  }, []);
+
+  // Track virtual keyboard visibility & exact edge-to-edge overlap on Android
   useEffect(() => {
     const showEvent =
       Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow";
@@ -198,7 +256,26 @@ export default function ComposeScreen() {
     const showSub = Keyboard.addListener(showEvent, (e) => {
       setKeyboardVisible(true);
       if (Platform.OS === "android") {
-        setAndroidKeyboardHeight(e.endCoordinates?.height ?? 0);
+        const fallbackHeight = Math.max(
+          0,
+          Math.round((e.endCoordinates?.height ?? 0) + insetsBottomRef.current),
+        );
+        const screenY = e.endCoordinates?.screenY ?? 0;
+        if (containerRef.current && screenY > 0) {
+          containerRef.current.measureInWindow((_x, winY, _w, winH) => {
+            if (winH > 0) {
+              const exactOverlap = Math.max(
+                0,
+                Math.round(winY + winH - screenY),
+              );
+              setAndroidKeyboardHeight(exactOverlap);
+            } else {
+              setAndroidKeyboardHeight(fallbackHeight);
+            }
+          });
+        } else {
+          setAndroidKeyboardHeight(fallbackHeight);
+        }
       }
     });
     const hideSub = Keyboard.addListener(hideEvent, () => {
@@ -323,14 +400,42 @@ export default function ComposeScreen() {
 
     void initPromiseRef.current.promise
       .then((draft) => {
-        if (cancelled) return;
+        if (cancelled) {
+          if (
+            createdInSessionRef.current &&
+            !hasModifiedRef.current &&
+            !finalizedRef.current
+          ) {
+            void mobileClient.draftDelete(draft.id).catch(() => undefined);
+          }
+          return;
+        }
         initialRecipientsKeyRef.current = recipientsSignatureKey(
           draft.to,
           draft.cc,
           draft.bcc,
         );
-        applyDraftFromCore(draft, true);
-        setLoading(false);
+        if (isNewBlankDraft && hasModifiedRef.current) {
+          revisionRef.current = draft.revision;
+          setDraftId(draft.id);
+          setDraftKind(draft.kind);
+          setUntouchedFingerprint(draft.untouchedFingerprint);
+          if (!senderOrSigModifiedRef.current) {
+            setAccountId(draft.accountId);
+            setSenderAddress(draft.senderAddress);
+          }
+          if (!bodyModifiedRef.current) {
+            const nextHtml = draft.bodyHtml || "<p></p>";
+            setBodyHtml(nextHtml);
+            setInitialEditorHtml(nextHtml);
+            editorRef.current?.replaceHtml(nextHtml);
+          }
+          setLoading(false);
+          scheduleAutoSaveRef.current();
+        } else {
+          applyDraftFromCore(draft, true);
+          setLoading(false);
+        }
         void queryClient.invalidateQueries({ queryKey: ["drafts"] });
       })
       .catch((error: unknown) => {
@@ -344,6 +449,7 @@ export default function ComposeScreen() {
     };
   }, [
     applyDraftFromCore,
+    isNewBlankDraft,
     paramAccountId,
     paramDraftId,
     paramEmailId,
@@ -461,6 +567,9 @@ export default function ComposeScreen() {
       void flushSave().catch(() => undefined);
     }, 600);
   }, [flushSave]);
+
+  const scheduleAutoSaveRef = useRef(scheduleAutoSave);
+  scheduleAutoSaveRef.current = scheduleAutoSave;
 
   useEffect(() => {
     return () => {
@@ -1059,43 +1168,40 @@ export default function ComposeScreen() {
   );
 
   const topPad = Platform.OS === "ios" ? 12 : insets.top + 8;
+  const bodyPlaceholderText = t("compose:bodyPlaceholder", {
+    defaultValue: "Write your message…",
+  });
+  const canSubmitSend =
+    Boolean(draftId) && !loading && !sending && !closing && !attaching;
+  const fieldsLoading = loading && !isNewBlankDraft;
+  const showNativePlaceholderOverlay =
+    !editorReady && !domLoadFailed && !loadError;
 
-  if (loading) {
-    return (
-      <View style={[styles.centered, { backgroundColor: palette.surface }]}>
-        <ActivityIndicator size="large" color={palette.primary} />
-      </View>
-    );
-  }
-
-  if (loadError) {
-    return (
-      <View
-        style={[
-          styles.centered,
-          styles.errorPad,
-          { backgroundColor: palette.surface },
-        ]}
-      >
-        <Ionicons
-          name="alert-circle-outline"
-          size={40}
-          color={palette.destructive}
-        />
-        <Text style={[styles.errorText, { color: palette.textMuted }]}>
-          {loadError}
-        </Text>
-        <GlassButton
-          compact
-          onPress={() => router.back()}
-          label={t("common:close", { defaultValue: "Close" })}
-          accessibilityLabel={t("common:close", { defaultValue: "Close" })}
-        />
-      </View>
-    );
-  }
+  // Watchdog: fall back to native plain-text input if WebView DOM never becomes ready
+  useEffect(() => {
+    if (!domMounted || fieldsLoading || editorReady || domLoadFailed) {
+      return;
+    }
+    const watchdog = setTimeout(() => {
+      setDomLoadFailed(true);
+    }, 5000);
+    return () => clearTimeout(watchdog);
+  }, [domLoadFailed, domMounted, editorReady, fieldsLoading]);
 
   return (
+    <View
+      ref={containerRef}
+      style={[styles.container, { backgroundColor: palette.surface }]}
+      onLayout={() => {
+        if (Platform.OS === "ios") {
+          containerRef.current?.measureInWindow((_x, y) => {
+            if (Number.isFinite(y) && y >= 0) {
+              setIosKeyboardOffset(Math.round(y));
+            }
+          });
+        }
+      }}
+    >
     <KeyboardAvoidingView
       style={[
         styles.container,
@@ -1105,7 +1211,7 @@ export default function ComposeScreen() {
         },
       ]}
       behavior={Platform.OS === "ios" ? "padding" : undefined}
-      keyboardVerticalOffset={Platform.OS === "ios" ? 44 : 0}
+      keyboardVerticalOffset={Platform.OS === "ios" ? iosKeyboardOffset : 0}
     >
       {/* Top Modal Header */}
       <View
@@ -1120,6 +1226,7 @@ export default function ComposeScreen() {
       >
         <GlassButton
           compact
+          variant="nav"
           disabled={closing || sending}
           onPress={() => void handleClose()}
           accessibilityLabel={t("common:close", { defaultValue: "Close" })}
@@ -1137,40 +1244,48 @@ export default function ComposeScreen() {
             <Text style={[styles.savingText, { color: palette.textSubtle }]}>
               {t("compose:saving", { defaultValue: "Saving…" })}
             </Text>
+          ) : fieldsLoading ? (
+            <Text style={[styles.savingText, { color: palette.textSubtle }]}>
+              {t("compose:preparingDraft", { defaultValue: "Preparing…" })}
+            </Text>
           ) : null}
         </View>
 
         <View style={styles.topRightActions}>
           <GlassButton
             compact
-            disabled={closing || sending}
-            onPress={handleDiscard}
-            accessibilityLabel={t("compose:discard", {
-              defaultValue: "Discard",
+            variant="nav"
+            disabled={closing || sending || !draftId}
+            onPress={() => {
+              Keyboard.dismiss();
+              setMoreMenuOpen(true);
+            }}
+            accessibilityLabel={t("compose:moreActions", {
+              defaultValue: "More actions",
             })}
             icon={
               <Ionicons
-                name="trash-outline"
-                size={18}
+                name="ellipsis-horizontal"
+                size={19}
                 color={palette.textMuted}
               />
             }
           />
+
           <GlassButton
             compact
-            active
-            disabled={sending || closing || attaching}
+            variant="primary"
+            disabled={!canSubmitSend}
             onPress={handleSend}
-            label={t("compose:send", { defaultValue: "Send" })}
             accessibilityLabel={t("compose:send", { defaultValue: "Send" })}
             icon={
               sending ? (
-                <ActivityIndicator size="small" color={palette.primary} />
+                <ActivityIndicator size="small" color={palette.primaryText} />
               ) : (
                 <Ionicons
                   name="paper-plane"
-                  size={15}
-                  color={palette.primary}
+                  size={16}
+                  color={palette.primaryText}
                 />
               )
             }
@@ -1178,6 +1293,31 @@ export default function ComposeScreen() {
         </View>
       </View>
 
+      {loadError ? (
+        <View
+          style={[
+            styles.centered,
+            styles.errorPad,
+            { backgroundColor: palette.surface },
+          ]}
+        >
+          <Ionicons
+            name="alert-circle-outline"
+            size={40}
+            color={palette.destructive}
+          />
+          <Text style={[styles.errorText, { color: palette.textMuted }]}>
+            {loadError}
+          </Text>
+          <GlassButton
+            compact
+            onPress={() => router.back()}
+            label={t("common:close", { defaultValue: "Close" })}
+            accessibilityLabel={t("common:close", { defaultValue: "Close" })}
+          />
+        </View>
+      ) : (
+        <>
       {/* Scrollable progressive header + rich-text body */}
       <ScrollView
         style={styles.scroll}
@@ -1206,20 +1346,15 @@ export default function ComposeScreen() {
           }}
           rightAccessory={
             !ccExpanded ? (
-              <Pressable
+              <GlassButton
+                compact
+                variant="ghost"
                 onPress={() => setCcExpanded(true)}
-                hitSlop={8}
-                style={[
-                  styles.ccToggleBtn,
-                  { backgroundColor: palette.surfaceMuted },
-                ]}
-              >
-                <Text
-                  style={[styles.ccToggleText, { color: palette.textMuted }]}
-                >
-                  {t("compose:ccBcc", { defaultValue: "Cc/Bcc" })}
-                </Text>
-              </Pressable>
+                label={t("compose:ccBcc", { defaultValue: "Cc/Bcc" })}
+                accessibilityLabel={t("compose:ccBcc", {
+                  defaultValue: "Cc/Bcc",
+                })}
+              />
             ) : null
           }
         />
@@ -1406,55 +1541,116 @@ export default function ComposeScreen() {
           </View>
         ) : null}
 
-        {/* TipTap DOM Rich-Text Body Editor (wrapped in fallback error boundary) */}
-        <ComposeEditorBoundary
-          getFallbackHtml={() => stateRef.current.bodyHtml}
-          placeholder={t("compose:bodyPlaceholder", {
-            defaultValue: "Write your message…",
-          })}
-          textColor={palette.text}
-          placeholderColor={palette.textSubtle}
-          onFallbackChange={(html) => {
-            setBodyHtml(html);
-            scheduleAutoSave();
-          }}
-        >
-          <MailBodyDomEditor
-            ref={editorRef}
-            dom={{
-              matchContents: true,
-              scrollEnabled: false,
-              useExpoDOMWebView: true,
-              unstable_useExpoModulesBridge: false,
-              style: {
-                minHeight: 260,
-                backgroundColor: "transparent",
-              },
-            }}
-            initialHtml={initialEditorHtml}
-            draftKind={draftKind}
-            placeholder={t("compose:bodyPlaceholder", {
-              defaultValue: "Write your message…",
-            })}
-            expandQuoteLabel={t("compose:expandQuote", {
-              defaultValue: "Show quoted text",
-            })}
-            isDark={isDark}
-            palette={editorPalette}
-            onBodyChange={(html) => {
-              setBodyHtml(html);
-              scheduleAutoSave();
-            }}
-            onFormatStateChange={setFormats}
-          />
-        </ComposeEditorBoundary>
+        {/* TipTap DOM Rich-Text Body Editor (deferred past modal slide transition for 60fps open) */}
+        <View style={styles.bodyEditorWrap}>
+          {showNativePlaceholderOverlay ? (
+            <Pressable
+              onPress={() => {
+                pendingBodyFocusRef.current = true;
+                if (editorReady) {
+                  editorRef.current?.focusEditor();
+                }
+              }}
+              style={[
+                styles.nativeBodyOverlay,
+                { backgroundColor: palette.surface },
+              ]}
+            >
+              {fieldsLoading ? (
+                <View style={styles.inlineBodyLoader}>
+                  <ActivityIndicator size="small" color={palette.primary} />
+                </View>
+              ) : (
+                <Text
+                  style={[
+                    styles.nativeBodyPlaceholder,
+                    { color: palette.textSubtle },
+                  ]}
+                >
+                  {bodyPlaceholderText}
+                </Text>
+              )}
+            </Pressable>
+          ) : null}
+
+          {domMounted && !fieldsLoading ? (
+            <ComposeEditorBoundary
+              forceFallback={domLoadFailed}
+              getFallbackHtml={() => stateRef.current.bodyHtml}
+              placeholder={bodyPlaceholderText}
+              textColor={palette.text}
+              placeholderColor={palette.textSubtle}
+              onFallbackChange={(html) => {
+                bodyModifiedRef.current = true;
+                setEditorReady(true);
+                setBodyHtml(html);
+                scheduleAutoSave();
+              }}
+            >
+              <MailBodyDomEditor
+                ref={editorRef}
+                dom={{
+                  scrollEnabled: false,
+                  useExpoDOMWebView: true,
+                  unstable_useExpoModulesBridge: false,
+                  keyboardDisplayRequiresUserAction: false,
+                  onError: () => setDomLoadFailed(true),
+                  onHttpError: () => setDomLoadFailed(true),
+                  containerStyle: {
+                    width: "100%",
+                    minHeight: editorContentHeight,
+                  },
+                  style: {
+                    width: "100%",
+                    height: editorContentHeight,
+                    backgroundColor: "transparent",
+                  },
+                }}
+                initialHtml={initialEditorHtml}
+                draftKind={draftKind}
+                placeholder={bodyPlaceholderText}
+                expandQuoteLabel={t("compose:expandQuote", {
+                  defaultValue: "Show quoted text",
+                })}
+                isDark={isDark}
+                palette={editorPalette}
+                onBodyChange={(html) => {
+                  bodyModifiedRef.current = true;
+                  setBodyHtml(html);
+                  scheduleAutoSave();
+                }}
+                onFormatStateChange={setFormats}
+                onContentHeightChange={(nextHeight) => {
+                  const clamped = Math.max(280, Math.ceil(nextHeight));
+                  setEditorContentHeight((prev) =>
+                    Math.abs(prev - clamped) >= 2 ? clamped : prev,
+                  );
+                }}
+                onEditorReady={() => {
+                  setEditorReady(true);
+                  if (
+                    stateRef.current.bodyHtml &&
+                    stateRef.current.bodyHtml !== "<p></p>" &&
+                    stateRef.current.bodyHtml !== initialEditorHtml
+                  ) {
+                    editorRef.current?.replaceHtml(stateRef.current.bodyHtml);
+                  }
+                  if (pendingBodyFocusRef.current) {
+                    pendingBodyFocusRef.current = false;
+                    editorRef.current?.focusEditor();
+                  }
+                }}
+              />
+            </ComposeEditorBoundary>
+          ) : null}
+        </View>
       </ScrollView>
 
       {/* Single-Row Keyboard Toolbar */}
       <ComposeToolbar
         formats={formats}
         keyboardVisible={keyboardVisible}
-        attaching={attaching}
+        attaching={attaching || !draftId}
         signatures={signaturesQuery.data?.signatures ?? []}
         currentSignatureId={currentSignatureId}
         onToggleBold={() => editorRef.current?.toggleBold()}
@@ -1476,87 +1672,128 @@ export default function ComposeScreen() {
           editorRef.current?.blurEditor();
         }}
       />
+        </>
+      )}
+
+      {/* Compose Overflow Actions Sheet (decouples destructive discard from Send) */}
+      <BottomSheetModal
+        visible={moreMenuOpen}
+        onClose={() => setMoreMenuOpen(false)}
+        title={t("compose:moreActions", { defaultValue: "More actions" })}
+        closeAccessibilityLabel={t("common:close", { defaultValue: "Close" })}
+      >
+        {({ closeThen }) => (
+          <View style={styles.sheetList}>
+            <Pressable
+              onPress={() => closeThen(() => void handleClose())}
+              style={({ pressed }) => [
+                styles.sheetRow,
+                pressed
+                  ? { backgroundColor: palette.surfaceMuted }
+                  : undefined,
+              ]}
+            >
+              <View style={styles.sheetActionLeft}>
+                <Ionicons
+                  name="document-text-outline"
+                  size={19}
+                  color={palette.text}
+                />
+                <Text
+                  style={[styles.sheetRowPrimary, { color: palette.text }]}
+                >
+                  {t("compose:saveAndClose", {
+                    defaultValue: "Save draft & close",
+                  })}
+                </Text>
+              </View>
+            </Pressable>
+            <Pressable
+              onPress={() => closeThen(() => handleDiscard())}
+              style={({ pressed }) => [
+                styles.sheetRow,
+                pressed
+                  ? { backgroundColor: palette.destructiveBg }
+                  : undefined,
+              ]}
+            >
+              <View style={styles.sheetActionLeft}>
+                <Ionicons
+                  name="trash-outline"
+                  size={19}
+                  color={palette.destructive}
+                />
+                <Text
+                  style={[
+                    styles.sheetRowPrimary,
+                    { color: palette.destructive },
+                  ]}
+                >
+                  {t("compose:discard", { defaultValue: "Discard" })}
+                </Text>
+              </View>
+            </Pressable>
+          </View>
+        )}
+      </BottomSheetModal>
 
       {/* Sender / Alias Picker Modal */}
-      <Modal
+      <BottomSheetModal
         visible={senderModalOpen}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setSenderModalOpen(false)}
+        onClose={() => setSenderModalOpen(false)}
+        title={t("compose:chooseSender", { defaultValue: "Choose sender" })}
+        closeAccessibilityLabel={t("common:close", { defaultValue: "Close" })}
       >
-        <Pressable
-          style={styles.sheetScrim}
-          onPress={() => setSenderModalOpen(false)}
-        >
-          <Pressable
-            style={[
-              styles.sheetCard,
-              {
-                backgroundColor: palette.surface,
-                paddingBottom: Math.max(insets.bottom, 16) + 8,
-              },
-            ]}
-            onPress={() => undefined}
-          >
-            <View style={styles.sheetHeader}>
-              <Text style={[styles.sheetTitle, { color: palette.text }]}>
-                {t("compose:chooseSender", { defaultValue: "Choose sender" })}
-              </Text>
-              <Pressable onPress={() => setSenderModalOpen(false)} hitSlop={8}>
-                <Ionicons name="close" size={20} color={palette.textMuted} />
-              </Pressable>
-            </View>
-            <ScrollView style={styles.sheetList}>
-              {senderOptions.map((option) => {
-                const selected = option.key === currentSenderOption?.key;
-                return (
-                  <Pressable
-                    key={option.key}
-                    onPress={() => void handleSelectSender(option)}
+        <ScrollView style={styles.sheetList}>
+          {senderOptions.map((option) => {
+            const selected = option.key === currentSenderOption?.key;
+            return (
+              <Pressable
+                key={option.key}
+                onPress={() => void handleSelectSender(option)}
+                style={[
+                  styles.sheetRow,
+                  selected
+                    ? { backgroundColor: palette.selectionBg }
+                    : undefined,
+                ]}
+              >
+                <View style={styles.sheetRowText}>
+                  <Text
                     style={[
-                      styles.sheetRow,
-                      selected
-                        ? { backgroundColor: palette.selectionBg }
-                        : undefined,
+                      styles.sheetRowPrimary,
+                      {
+                        color: selected ? palette.primary : palette.text,
+                      },
                     ]}
+                    numberOfLines={1}
                   >
-                    <View style={styles.sheetRowText}>
-                      <Text
-                        style={[
-                          styles.sheetRowPrimary,
-                          {
-                            color: selected ? palette.primary : palette.text,
-                          },
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {option.address}
-                      </Text>
-                      <Text
-                        style={[
-                          styles.sheetRowSecondary,
-                          { color: palette.textSubtle },
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {option.accountName}
-                      </Text>
-                    </View>
-                    {selected ? (
-                      <Ionicons
-                        name="checkmark"
-                        size={18}
-                        color={palette.primary}
-                      />
-                    ) : null}
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
-          </Pressable>
-        </Pressable>
-      </Modal>
+                    {option.address}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.sheetRowSecondary,
+                      { color: palette.textSubtle },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {option.accountName}
+                  </Text>
+                </View>
+                {selected ? (
+                  <Ionicons
+                    name="checkmark"
+                    size={18}
+                    color={palette.primary}
+                  />
+                ) : null}
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      </BottomSheetModal>
     </KeyboardAvoidingView>
+    </View>
   );
 }
 
@@ -1603,6 +1840,35 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 8,
   },
+  bodyEditorWrap: {
+    position: "relative",
+    width: "100%",
+    minHeight: 280,
+    flexGrow: 1,
+  },
+  nativeBodyOverlay: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    minHeight: 280,
+    paddingHorizontal: 16,
+    paddingTop: 14,
+    zIndex: 2,
+  },
+  nativeBodyPlaceholder: {
+    fontSize: 16,
+    lineHeight: 24,
+  },
+  inlineBodyLoader: {
+    paddingTop: 28,
+    alignItems: "center",
+  },
+  sheetActionLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
   scroll: {
     flex: 1,
   },
@@ -1633,15 +1899,6 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: "500",
     paddingVertical: 4,
-  },
-  ccToggleBtn: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 8,
-  },
-  ccToggleText: {
-    fontSize: 12,
-    fontWeight: "600",
   },
   attachmentsSection: {
     borderBottomWidth: StyleSheet.hairlineWidth,
@@ -1676,28 +1933,6 @@ const styles = StyleSheet.create({
     fontSize: 11,
     paddingHorizontal: 16,
     marginTop: 4,
-  },
-  sheetScrim: {
-    flex: 1,
-    backgroundColor: "rgba(0, 0, 0, 0.36)",
-    justifyContent: "flex-end",
-  },
-  sheetCard: {
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    paddingTop: 14,
-    maxHeight: "60%",
-  },
-  sheetHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: 18,
-    paddingBottom: 10,
-  },
-  sheetTitle: {
-    fontSize: 16,
-    fontWeight: "700",
   },
   sheetList: {
     paddingHorizontal: 12,

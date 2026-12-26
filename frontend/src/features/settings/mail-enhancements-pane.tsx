@@ -9,7 +9,7 @@ import { errorText } from '@/i18n/errors'
 import { SettingsGroup, SettingsPage, SettingsRow, SettingsSaveError } from './settings-layout'
 import { useSettings, useUpdateMailSettings } from './settings-queries'
 
-const SWIPE_ACTIONS: SwipeAction[] = ['none', 'read', 'archive', 'snooze', 'delete', 'star', 'summary', 'aiTranslate']
+const SWIPE_ACTIONS: SwipeAction[] = ['none', 'read', 'archive', 'snooze', 'setAside', 'delete', 'star', 'summary', 'aiTranslate']
 
 export function MailEnhancementsPane({ client }: { client: MailxClient }) {
   const { t } = useTranslation('settings')
@@ -39,6 +39,21 @@ export function MailEnhancementsPane({ client }: { client: MailxClient }) {
         </SettingsRow>
       ))}
       <SettingsSaveError update={update} fields={['swipeLeft', 'swipeRight']} />
+    </SettingsGroup>
+    <SettingsGroup title={t('followUpSection')}>
+      <SettingsRow
+        label={t('resurfaceOverdueWatchInInbox')}
+        description={t('resurfaceOverdueWatchInInboxHint')}
+        htmlFor="mail.resurfaceOverdueWatchInInbox"
+      >
+        <Switch
+          id="mail.resurfaceOverdueWatchInInbox"
+          checked={settings.data?.settings.mail.resurfaceOverdueWatchInInbox !== false}
+          disabled={!settings.data}
+          onCheckedChange={(resurfaceOverdueWatchInInbox) => update.mutate({ resurfaceOverdueWatchInInbox })}
+        />
+      </SettingsRow>
+      <SettingsSaveError update={update} fields={['resurfaceOverdueWatchInInbox']} />
     </SettingsGroup>
     <SettingsGroup title={t('actionItemsDetection')}>
       <SettingsRow label={t('detectActionItems')} description={t('detectActionItemsHint')} htmlFor="mail.detectActionItems">

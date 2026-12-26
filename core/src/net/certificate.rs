@@ -7,6 +7,7 @@
 //! certificate, including a renewal, is refused again.
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -381,14 +382,37 @@ fn problem_of(error: &CertificateError) -> Option<CertificateProblem> {
     })
 }
 
+/// Whether a TLS 1.2 / 1.3 handshake signature verification error indicates
+/// that `rustls` (`webpki` / `ring`) cannot process the server's certificate or
+/// signature algorithm (for example X.509 v1, RSA < 2048 bits, ECDSA P-521,
+/// non-strict DER, or an unadvertised legacy signature scheme such as SHA-1)
+/// even though certificate trust verification already succeeded.
+fn is_signature_stack_incompatible(error: &rustls::Error) -> bool {
+    matches!(
+        error,
+        rustls::Error::InvalidCertificate(_)
+            | rustls::Error::PeerIncompatible(_)
+            | rustls::Error::PeerMisbehaved(
+                rustls::PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme
+            )
+    )
+}
+
 /// Delegates every decision to `inner`, except that a certificate refused by
 /// `inner` is accepted when its fingerprint equals `pin`. Otherwise the
 /// refused certificate is recorded so the caller can describe it.
+///
+/// Also records when certificate trust succeeded (via the system store or an
+/// exact `pin`) yet `rustls` subsequently rejected the handshake signature due
+/// to `webpki` / `ring` certificate or algorithm limits, so the caller can
+/// fall back once to the platform TLS stack where OS signature verification
+/// and exact pin checking still apply.
 #[derive(Debug)]
 pub(super) struct MailVerifier {
     inner: Arc<dyn ServerCertVerifier>,
     pin: Option<CertificatePin>,
     rejected: Mutex<Option<CertificateDetails>>,
+    signature_incompatible: AtomicBool,
 }
 
 impl MailVerifier {
@@ -397,6 +421,7 @@ impl MailVerifier {
             inner,
             pin,
             rejected: Mutex::new(None),
+            signature_incompatible: AtomicBool::new(false),
         }
     }
 
@@ -405,6 +430,10 @@ impl MailVerifier {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take()
+    }
+
+    pub(super) fn signature_incompatible(&self) -> bool {
+        self.signature_incompatible.load(Ordering::Relaxed)
     }
 }
 
@@ -450,7 +479,13 @@ impl ServerCertVerifier for MailVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        self.inner.verify_tls12_signature(message, cert, dss)
+        let result = self.inner.verify_tls12_signature(message, cert, dss);
+        if let Err(error) = &result
+            && is_signature_stack_incompatible(error)
+        {
+            self.signature_incompatible.store(true, Ordering::Relaxed);
+        }
+        result
     }
 
     fn verify_tls13_signature(
@@ -459,7 +494,13 @@ impl ServerCertVerifier for MailVerifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        self.inner.verify_tls13_signature(message, cert, dss)
+        let result = self.inner.verify_tls13_signature(message, cert, dss);
+        if let Err(error) = &result
+            && is_signature_stack_incompatible(error)
+        {
+            self.signature_incompatible.store(true, Ordering::Relaxed);
+        }
+        result
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
@@ -795,5 +836,45 @@ mod tests {
             .problem,
             CertificateProblem::Other
         );
+    }
+
+    #[test]
+    fn signature_stack_incompatibility_matches_only_expected_errors() {
+        for error in [
+            rustls::Error::InvalidCertificate(CertificateError::BadSignature),
+            rustls::Error::InvalidCertificate(CertificateError::BadEncoding),
+            rustls::Error::InvalidCertificate(CertificateError::Other(rustls::OtherError(
+                Arc::new(std::io::Error::other("unsupported cert version")),
+            ))),
+            rustls::Error::InvalidCertificate(
+                CertificateError::UnsupportedSignatureAlgorithmContext {
+                    signature_algorithm_id: Vec::new(),
+                    supported_algorithms: Vec::new(),
+                },
+            ),
+            rustls::Error::InvalidCertificate(
+                CertificateError::UnsupportedSignatureAlgorithmForPublicKeyContext {
+                    signature_algorithm_id: Vec::new(),
+                    public_key_algorithm_id: Vec::new(),
+                },
+            ),
+            rustls::Error::PeerIncompatible(rustls::PeerIncompatible::NoCipherSuitesInCommon),
+            rustls::Error::PeerMisbehaved(
+                rustls::PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme,
+            ),
+        ] {
+            assert!(is_signature_stack_incompatible(&error), "{error:?}");
+        }
+
+        for error in [
+            rustls::Error::General("transient".into()),
+            rustls::Error::PeerMisbehaved(rustls::PeerMisbehaved::UnsolicitedCertExtension),
+            rustls::Error::InappropriateMessage {
+                expect_types: Vec::new(),
+                got_type: rustls::ContentType::Alert,
+            },
+        ] {
+            assert!(!is_signature_stack_incompatible(&error), "{error:?}");
+        }
     }
 }

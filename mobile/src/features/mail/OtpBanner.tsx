@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Platform, StyleSheet, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -28,10 +28,21 @@ export function OtpBanner({
   const queryClient = useQueryClient();
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (copiedTimerRef.current) {
+        clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    },
+    [],
+  );
 
   const statusQuery = useQuery({
     queryKey: ["otpStatus", emailId],
-    queryFn: () => mobileClient.verificationCodeStatus(emailId, false),
+    queryFn: () => mobileClient.verificationCodeStatus(emailId, true),
     retry: false,
   });
 
@@ -59,7 +70,13 @@ export function OtpBanner({
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       }
       setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      if (copiedTimerRef.current) {
+        clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopied(false);
+      }, 1800);
 
       if (res.outcome.cleanup === "queued" && res.outcome.deletion) {
         const batchId = res.outcome.deletion.batchId;
@@ -70,8 +87,9 @@ export function OtpBanner({
           }),
           {
             onUndo: async () => {
-              await mobileClient.emailUndoDelete(batchId);
+              await mobileClient.verificationCodeUndoDelete(batchId);
               void queryClient.invalidateQueries({ queryKey: ["emails"] });
+              void queryClient.invalidateQueries({ queryKey: ["folders"] });
             },
           },
         );
@@ -94,8 +112,7 @@ export function OtpBanner({
       style={[
         styles.banner,
         {
-          backgroundColor: palette.selectionBg,
-          borderColor: palette.border,
+          backgroundColor: palette.controlActiveBg,
         },
       ]}
     >
@@ -115,22 +132,19 @@ export function OtpBanner({
 
       <GlassButton
         compact
-        active
+        active={!copied}
         disabled={busy}
         onPress={() => void handleCopy()}
-        label={
+        accessibilityLabel={
           copied
             ? t("mail:verificationCode.copied", { defaultValue: "Copied" })
             : t("mail:verificationCode.copy", { defaultValue: "Copy code" })
         }
-        accessibilityLabel={t("mail:verificationCode.copy", {
-          defaultValue: "Copy code",
-        })}
         icon={
           <Ionicons
             name={copied ? "checkmark" : "copy-outline"}
-            size={15}
-            color={palette.primary}
+            size={17}
+            color={copied ? palette.offlineGreen : palette.primary}
           />
         }
       />
@@ -149,7 +163,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 10,
     borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
   },
   left: {
     flexDirection: "row",

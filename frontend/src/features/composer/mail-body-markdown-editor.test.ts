@@ -114,11 +114,12 @@ describe('official Tiptap Markdown integration', () => {
 
   it('applies the existing HTML paste boundary to raw HTML inside Markdown', () => {
     const editor = engine()
-    paste(editor, '# 标题\n\n<span data-color="red" style="color:red">颜色</span> <mark data-highlight="yellow">高亮</mark>\n\n<img src="https://tracker.invalid/a.png" onerror="alert(1)">\n\n<script>alert(2)</script>')
+    paste(editor, '# 标题\n\n<span data-color="red" style="color:red">颜色</span> <mark data-highlight="yellow">高亮</mark> <span data-color="invalid" style="color:blue">普通</span>\n\n<img src="https://tracker.invalid/a.png" onerror="alert(1)">\n\n<script>alert(2)</script>')
     expect(editor.getHTML()).toContain('<h1>标题</h1>')
-    expect(editor.getText()).toContain('颜色')
-    expect(editor.getText()).toContain('高亮')
-    expect(editor.getHTML()).not.toMatch(/<img|<script|<span|<mark|data-color=|data-highlight=|style=/)
+    expect(editor.getHTML()).toContain('<span data-color="red">颜色</span>')
+    expect(editor.getHTML()).toContain('<mark data-highlight="yellow">高亮</mark>')
+    expect(editor.getText()).toContain('普通')
+    expect(editor.getHTML()).not.toMatch(/<img|<script|onerror=|style=|invalid|blue/)
   })
 
   it('parses Markdown inline code, attribute-free fenced code blocks and dividers on paste', () => {

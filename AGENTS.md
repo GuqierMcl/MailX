@@ -22,7 +22,7 @@ MailX 是本地优先、AI 原生邮件工作台。仓库包含 `core` Rust 库�
 - 不把规划中的功能写成已经可用，不编造启动命令、测试结果、发布地址或性能数据。常规文档描述稳定行为并链接权威来源，不绑定某个版本或提交的临时信息；具体版本与变更写入 CHANGELOG，实际验证结果写入 PR 描述与 CI，验证要求写入验证指引。
 - 分发名称与产物规则以 `docs/development/release.md` 和实际构建配置为准；`mailx-app`、`mx` 等初始示例不代表现有命名，服务器程序与镜像名称仍待设计。
 - Rust 核心合并原 core / infra 职责，存储、协议、共享工具层与共享正文源（`core/src/mail/body_source.rs` 中的 `BodySource` 与 `mail_body_css`）在 `core` 内按需分模块；`core` 不依赖 Tauri、Axum 或 UI。宿主无关的领域 RPC 命令统一收口在 `host-rpc/`（`mailx-host-rpc`）与前端 `frontend/src/lib/core-rpc-client.ts`，由 `desktop`、`server` 与 `mobile-ffi` 共用。
-- 多宿主优先级与架构边界（由 `bun run guardrails:check` 强制检查）：**Tier 1（桌面优先）**为 `core` + `host-rpc` + `frontend`（`CoreRpcClient` 与共享 UI）及 `desktop`；**Tier 2** 为当前处于 **MVP / 第一期**（未发布 / 测试中）的 `server` 与 `mobile-ffi` / `mobile`（按各自阶段推进并必须保持可编译、通过门禁，但不阻断桌面端演进）。禁止在 `server/` 或 `mobile-ffi/` 复制共享 RPC 分发分支或 `Args` 结构，也禁止为桌面专属 OS 能力（窗口外观、托盘、开机自启、原生选择器、更新器、本地 MCP Agent、原生日历等，严格归属 `desktop/` 并经 `frontend/src/lib/host/capabilities.ts` 门控）添加伪无操作桩。
+- 多宿主优先级与架构边界（由 `bun run guardrails:check` 强制检查）：**Tier 1（桌面优先）**为 `core` + `host-rpc` + `frontend`（`CoreRpcClient` 与共享 UI）及 `desktop`；**Tier 2** 为当前处于 **MVP / 第一期**（未发布 / 测试中）的 `server` 与 `mobile-ffi` / `mobile`（按各自阶段推进并必须保持可编译、通过门禁，但不阻断桌面端演进）。自托管 `server` 定位为**个人单用户自托管工作台**（与桌面端同构，多身份通过应用内「空间 Profile」区分），**不再新增多用户或多租户管理能力**；当前代码中存留的多租户 `TenantManager`（含按租户分配回收运行时、外部身份自动创建新用户与多用户角色管理）计划在正式发布前移除，收敛为常驻唯一 `MailxCore` 实例，同时保留本地密码（可选 TOTP、会话管理）、可选 OIDC 统一登录（收敛为单用户外部身份绑定，严格匹配 `issuer` 与 `subject`，所有登录方式访问同一账号与同一份数据）以及远程 MCP 的外部 OIDC 鉴权，迁移时尽量保留原用户 ID 及数据关联。禁止在 `server/` 或 `mobile-ffi/` 复制共享 RPC 分发分支或 `Args` 结构，也禁止为桌面专属 OS 能力（窗口外观、托盘、开机自启、原生选择器、更新器、本地 MCP Agent、原生日历等，严格归属 `desktop/` 并经 `frontend/src/lib/host/capabilities.ts` 门控）添加伪无操作桩。
 - 协议连接必须走账号路由；自定义代理失败不得回退直连。
 - 用户自定义的服务器（通用 IMAP / SMTP、自建 Exchange 及后续 POP3）尽量提供选项，包括不加密、信任系统拒绝的证书等危险选项：用最醒目的警告或强制确认把关，不剥夺用户的选择。危险选项只能由用户在界面上亲手开启，MCP、自动发现、预设与任何失败回退都不能设置或触发；只作用于单个账号的单个端点，开启后持续显示标记，不提供全局开关。服务商预设与 OAuth 入口不适用。细则见[网络与安全](docs/architecture/network-security.md#用户自定义服务器的危险选项)。
 - 服务商兼容遵循[邮箱服务商兼容层](docs/architecture/provider-compatibility.md)：主干提供中立接口与通用流程，服务商模块实现识别和差异规则，不在同步、发送或存储主流程中散布品牌分支；新增兼容时同步维护该文档与验证指引中的验收清单。
@@ -34,6 +34,7 @@ MailX 是本地优先、AI 原生邮件工作台。仓库包含 `core` Rust 库�
 - MailX 自有品牌图形的唯一源稿为 `branding/logo.svg`；更新后运行 `bun run icons:generate` 和 `bun run icons:check`，不手工修改桌面、网页和品牌目录中的生成副本。这套生成流程仅适用于 MailX 自有品牌，资源位置和选用规则见 `branding/README.md`。
 - 邮箱服务商图标使用可验证的官方原件并本地打包，PNG 可直接使用，不要求转为 SVG。禁止描摹、重画、裁掉品牌元素、去背景、改色、变形或用 AI 生成近似 Logo；没有合适官方素材时使用通用图标配服务商名称。新增或替换时同步记录来源、尺寸、哈希，并验证小尺寸下的浅深主题显示；权威细则见[服务商图标维护规范](frontend/src/assets/providers/README.md)。
 - 前端界面遵循 `docs/architecture/ui-design.md`：标题栏与导航同属画布，邮件列表与阅读区合成一个岛；岛内不加分割线和卡片边框；外壳用 `frontend/src/features/shell/` 的自有组件，不直接依赖 shadcn Sidebar。
+- 移动端界面遵循 `docs/architecture/mobile-ui-design.md`：控件统一走 `mobile/src/components/glass/GlassPrimitives.tsx` 适配双端材质（iOS 原生液态玻璃、Android 禁用半透明阴影脏边的干净扁平控件），按钮遵循“纯图标或纯短文本二选一”（通用高频动作一律纯图标，淘汰冗余“图标 + 文字”胶囊）。
 - 新增或修改错误提示时遵循[错误提示规范](docs/architecture/ui-design.md#错误提示)。整个内容区无法显示时居中，局部操作失败时就近提示，优先复用 `ErrorNotice`。
 - 版本号只通过 `bun run version:bump` / `version:set` 修改，更新日志在发版 PR 中统一整理进 `CHANGELOG.md`；发版由推送 `v*` 标签触发 `.github/workflows/release.yml`，生成草稿 Release，内含应用内更新使用的 `latest.json`（macOS 已签名公证，Windows 代码签名尚未实现）。流程见 `docs/development/release.md`。
 - 结构化代码查询优先使用可用的 CodeGraph 工具；文字与文档查找使用 `rg`。

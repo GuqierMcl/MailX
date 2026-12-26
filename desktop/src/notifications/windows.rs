@@ -59,6 +59,11 @@ struct Native {
 /// Isolated development builds use their own identifier and cannot replace the
 /// installed application's handler. No elevation or external process is used.
 pub(super) fn setup(app: &AppHandle, handler: CodeActionHandler) -> Result<(), ()> {
+    if crate::storage_location::PORTABLE_BUILD {
+        // Portable builds must never write HKCU protocol or AUMID keys; return
+        // Err so `notifications` cleanly uses its in-process plugin fallback.
+        return Err(());
+    }
     let identifier = &app.config().identifier;
     let scheme = scheme(identifier).ok_or(())?;
     let executable = std::env::current_exe().map_err(|_| ())?;
@@ -313,6 +318,34 @@ pub(super) fn show_plain(
         .map_err(|_| ())
 }
 
+/// Show a due reminder toast with quick-action buttons (`reminder_snooze`, `reminder_dismiss`).
+pub(super) fn show_reminder(
+    app: &AppHandle,
+    title: &str,
+    body: &str,
+    sound: bool,
+    token: &str,
+    reminder_actions: &[(&str, String)],
+) -> Result<(), ()> {
+    let native = app.try_state::<Native>().ok_or(())?;
+    let open = action_uri(&native.scheme, "open", token).ok_or(())?;
+    let mut buttons = Vec::with_capacity(reminder_actions.len());
+    for (action_name, label) in reminder_actions {
+        let uri = action_uri(&native.scheme, action_name, token).ok_or(())?;
+        buttons.push((label.clone(), uri));
+    }
+    let button_refs = buttons
+        .iter()
+        .map(|(label, uri)| (label.as_str(), uri.as_str()))
+        .collect::<Vec<_>>();
+    let document = toast_document(&open, title, body, &button_refs, sound).map_err(|_| ())?;
+    let toast = ToastNotification::CreateToastNotification(&document).map_err(|_| ())?;
+    toast.SetGroup(&HSTRING::from(MAIL_GROUP)).map_err(|_| ())?;
+    ToastNotificationManager::CreateToastNotifierWithId(&native.app_id)
+        .and_then(|notifier| notifier.Show(&toast))
+        .map_err(|_| ())
+}
+
 fn write_aumid_icon(app: &AppHandle, identity: &RegKey, icon: mailx_core::AppIcon) {
     let (file_name, bytes) = notification_icon_spec(icon);
     if let Ok(local_data_dir) = app.path().app_local_data_dir()
@@ -326,6 +359,9 @@ fn write_aumid_icon(app: &AppHandle, identity: &RegKey, icon: mailx_core::AppIco
 /// Updates the per-user AppUserModelId notification icon file and registry URI
 /// when the user switches between the Dark and Light app icons.
 pub(crate) fn update_app_icon(app: &AppHandle, icon: mailx_core::AppIcon) {
+    if crate::storage_location::PORTABLE_BUILD {
+        return;
+    }
     let identifier = &app.config().identifier;
     let classes = RegKey::predef(HKEY_CURRENT_USER);
     if let Ok((identity, _)) =
@@ -374,7 +410,15 @@ fn registration_command(executable: &Path) -> Option<String> {
 fn action_uri(scheme: &str, action: &str, token: &str) -> Option<String> {
     if !matches!(
         action,
-        "copy" | "open" | "undo" | "star" | "read" | "archive" | "delete"
+        "copy"
+            | "open"
+            | "undo"
+            | "star"
+            | "read"
+            | "archive"
+            | "delete"
+            | "reminder_snooze"
+            | "reminder_dismiss"
     ) || Uuid::parse_str(token).ok()?.hyphenated().to_string() != token
     {
         return None;
@@ -400,6 +444,8 @@ fn parse_launch(scheme: &str, args: &[String]) -> Option<CodeAction> {
         "copy" => Some(CodeAction::Copy(token.to_owned())),
         "open" => Some(CodeAction::Open(token.to_owned())),
         "undo" => Some(CodeAction::Undo(token.to_owned())),
+        "reminder_snooze" => Some(CodeAction::ReminderSnooze(token.to_owned())),
+        "reminder_dismiss" => Some(CodeAction::ReminderDismiss(token.to_owned())),
         _ => None,
     }
 }
@@ -521,6 +567,26 @@ mod tests {
         for action in ["copy", "star", "read", "archive", "delete"] {
             assert!(xml.contains(&format!("{scheme}://{action}/{TOKEN}")));
         }
+    }
+
+    #[test]
+    fn reminder_actions_round_trip_and_never_cold_start() {
+        let scheme = scheme("com.mailxapp.desktop").unwrap();
+        let snooze_uri = action_uri(&scheme, "reminder_snooze", TOKEN).unwrap();
+        assert!(matches!(
+            parse_launch(&scheme, &args(&snooze_uri)),
+            Some(CodeAction::ReminderSnooze(ref t)) if t == TOKEN
+        ));
+        assert!(is_action_launch(&args(&snooze_uri)));
+        assert!(!is_open_launch(&args(&snooze_uri)));
+
+        let dismiss_uri = action_uri(&scheme, "reminder_dismiss", TOKEN).unwrap();
+        assert!(matches!(
+            parse_launch(&scheme, &args(&dismiss_uri)),
+            Some(CodeAction::ReminderDismiss(ref t)) if t == TOKEN
+        ));
+        assert!(is_action_launch(&args(&dismiss_uri)));
+        assert!(!is_open_launch(&args(&dismiss_uri)));
     }
 
     #[test]

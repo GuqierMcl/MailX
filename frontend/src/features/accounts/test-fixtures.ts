@@ -5,6 +5,7 @@ import type { Account, AccountSyncState, FolderSyncState } from '@/generated/acc
 import type { StartupStatus } from '@/generated/startup'
 import { DEFAULT_APPEARANCE } from '@/lib/appearance'
 import { MailxClientError, type MailxClient } from '@/lib/mailx-client'
+import { defaultBuiltinCategories } from '@/features/mail/category-utils'
 import { DEFAULT_BADGE, DEFAULT_NOTIFICATIONS } from '@/features/notifications/defaults'
 import { DEFAULT_NOW } from '@/features/now/modules/defaults'
 import { DEFAULT_LAYOUT } from '@/features/shell/layout-defaults'
@@ -65,7 +66,7 @@ export function exampleSyncState(overrides: Partial<AccountSyncState> = {}): Acc
 }
 
 export function testClient(rows: Account[] = [], startup: StartupStatus = { state: 'ready', revision: 1 }) {
-  let preferences: import('@/generated/accounts').AppSettings = { profiles: { profiles: [], activeProfileId: null, shortcutSlots: [] }, general: { language: 'zh-CN', autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, showMenuBarUnreadCount: false, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true }, network: { route: { kind: 'system' } }, mail: DEFAULT_MAIL_SETTINGS, appearance: DEFAULT_APPEARANCE, security: { remoteImages: 'ask', senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window', collapseHeader: true }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: null, microsoftRegion: '', route: { kind: 'inherit' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, comparisonLayout: 'inline', comparisonStyle: 'quote', consentedProvider: null, consentedAi: null } }
+  let preferences: import('@/generated/accounts').AppSettings = { profiles: { profiles: [], activeProfileId: null, shortcutSlots: [] }, general: { language: 'zh-CN', autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, showMenuBarUnreadCount: false, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true }, network: { route: { kind: 'system' } }, mail: DEFAULT_MAIL_SETTINGS, appearance: DEFAULT_APPEARANCE, security: { remoteImages: 'ask', senderAvatars: true, trustedImageSenders: [], trustedImageDomains: [] }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window', collapseHeader: true, signatureDivider: true }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: null, microsoftRegion: '', route: { kind: 'inherit' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, comparisonLayout: 'inline', comparisonStyle: 'quote', consentedProvider: null, consentedAi: null } }
   let networkProxyPasswordConfigured = false
   let settingsRevision = 0
   let autostart = { enabled: false, available: true }
@@ -78,6 +79,36 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     setAutostart: vi.fn<MailxClient['setAutostart']>().mockImplementation(async (enabled) => (autostart = { enabled, available: true })),
     getDefaultMailClient: vi.fn<MailxClient['getDefaultMailClient']>().mockImplementation(async () => ({ ...defaultMailClient })),
     setDefaultMailClient: vi.fn<MailxClient['setDefaultMailClient']>().mockImplementation(async () => (defaultMailClient = { ...defaultMailClient, isDefault: true })),
+    getStorageLocation: vi.fn<MailxClient['getStorageLocation']>().mockResolvedValue({
+      mode: 'default',
+      currentDir: '/data/MailX',
+      defaultDir: '/data/MailX',
+      defaultDirHasDatabase: true,
+      canChange: true,
+      canRestoreDefault: false,
+      pendingCleanup: null,
+      migration: null,
+      lastMigrationError: null,
+      mcpAgentsNeedRefresh: false,
+    }),
+    pickStorageDirectory: vi.fn<MailxClient['pickStorageDirectory']>().mockResolvedValue(null),
+    applyStorageLocation: vi.fn<MailxClient['applyStorageLocation']>().mockResolvedValue(undefined),
+    cancelStorageMigration: vi.fn<MailxClient['cancelStorageMigration']>().mockResolvedValue(undefined),
+    restoreDefaultStorageLocation: vi.fn<MailxClient['restoreDefaultStorageLocation']>().mockResolvedValue(undefined),
+    cleanupPreviousStorageLocation: vi.fn<MailxClient['cleanupPreviousStorageLocation']>().mockResolvedValue({
+      mode: 'default',
+      currentDir: '/data/MailX',
+      defaultDir: '/data/MailX',
+      defaultDirHasDatabase: true,
+      canChange: true,
+      canRestoreDefault: false,
+      pendingCleanup: null,
+      migration: null,
+      lastMigrationError: null,
+      mcpAgentsNeedRefresh: false,
+    }),
+    revealStorageDirectory: vi.fn<MailxClient['revealStorageDirectory']>().mockResolvedValue(undefined),
+    onStorageMigration: vi.fn<MailxClient['onStorageMigration']>().mockReturnValue(() => undefined),
     getStartupStatus: vi.fn<MailxClient['getStartupStatus']>().mockResolvedValue(startup),
     retryStartup: vi.fn<MailxClient['retryStartup']>().mockResolvedValue(startup),
     listAccounts: vi.fn<MailxClient['listAccounts']>().mockResolvedValue(rows),
@@ -93,6 +124,16 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     reauthorizeOAuthAccount: vi.fn<MailxClient['reauthorizeOAuthAccount']>().mockResolvedValue({ sessionId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' }),
     updateConnection: vi.fn<MailxClient['updateConnection']>().mockImplementation(async ({ accountId, expectedRevision }) => ({ ...(rows.find((row) => row.id === accountId) ?? exampleAccount()), revision: expectedRevision + 1 })),
     updateProfile: vi.fn<MailxClient['updateProfile']>().mockImplementation(async ({ accountId, profile }) => ({ ...(rows.find((row) => row.id === accountId) ?? exampleAccount()), ...profile, useProviderIcon: profile.useProviderIcon ?? true, syncWindow: profile.syncWindow ?? null, syncInterval: profile.syncInterval ?? null })),
+    setAccountIcon: vi.fn<MailxClient['setAccountIcon']>().mockImplementation(async ({ accountId, icon }) => {
+      const base = rows.find((row) => row.id === accountId) ?? exampleAccount()
+      const next = { ...base }
+      if (!icon) delete next.icon
+      else if (icon.kind === 'preset') next.icon = { kind: 'preset', id: icon.id }
+      else if (icon.kind === 'emoji') next.icon = { kind: 'emoji', value: icon.value }
+      else next.icon = { kind: 'custom', hash: 'test-hash', mimeType: 'image/png' }
+      return next
+    }),
+    getAccountIcon: vi.fn<MailxClient['getAccountIcon']>().mockResolvedValue(null),
     updateAccountRoute: vi.fn<MailxClient['updateAccountRoute']>().mockImplementation(async ({ accountId, expectedRevision, route }) => {
       const base = rows.find((row) => row.id === accountId) ?? exampleAccount()
       const nextRoute: Account['route'] = route.kind === 'custom'
@@ -404,12 +445,22 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     })),
     suggestContacts: vi.fn<MailxClient['suggestContacts']>().mockResolvedValue([]),
     undoArchive: vi.fn<MailxClient['undoArchive']>().mockResolvedValue(undefined),
+    setAsideEmails: vi.fn<MailxClient['setAsideEmails']>().mockResolvedValue({ processedCount: 1, changedCount: 1, undoToken: 'set-aside-1', skippedIds: [] }),
+    unsetAsideEmails: vi.fn<MailxClient['unsetAsideEmails']>().mockResolvedValue({ processedCount: 1, changedCount: 1, undoToken: 'unset-aside-1', skippedIds: [] }),
+    undoSetAside: vi.fn<MailxClient['undoSetAside']>().mockResolvedValue(undefined),
     snoozeEmails: vi.fn<MailxClient['snoozeEmails']>().mockResolvedValue({ processedCount: 1, changedCount: 1, undoToken: 'snooze-1', skippedIds: [] }),
     unsnoozeEmails: vi.fn<MailxClient['unsnoozeEmails']>().mockResolvedValue({ processedCount: 1, changedCount: 1, undoToken: 'unsnooze-1', skippedIds: [] }),
     undoSnooze: vi.fn<MailxClient['undoSnooze']>().mockResolvedValue(undefined),
     acknowledgeSnooze: vi.fn<MailxClient['acknowledgeSnooze']>().mockResolvedValue(undefined),
+    watchReplyEmails: vi.fn<MailxClient['watchReplyEmails']>().mockResolvedValue({ processedCount: 1, changedCount: 1, undoToken: 'watch-1', skippedIds: [] }),
+    unwatchReplyEmails: vi.fn<MailxClient['unwatchReplyEmails']>().mockResolvedValue({ processedCount: 1, changedCount: 1, undoToken: 'unwatch-1', skippedIds: [] }),
+    undoWatchReply: vi.fn<MailxClient['undoWatchReply']>().mockResolvedValue(undefined),
+    listReminders: vi.fn<MailxClient['listReminders']>().mockResolvedValue({ due: [], upcomingCount: 0, accounts: [] }),
+    dismissReminders: vi.fn<MailxClient['dismissReminders']>().mockResolvedValue(undefined),
+    snoozeReminder: vi.fn<MailxClient['snoozeReminder']>().mockResolvedValue(undefined),
     setReplyDismissed: vi.fn<MailxClient['setReplyDismissed']>().mockResolvedValue(undefined),
     onSnoozeDue: vi.fn<MailxClient['onSnoozeDue']>().mockReturnValue(() => undefined),
+    onRemindersDue: vi.fn<MailxClient['onRemindersDue']>().mockReturnValue(() => undefined),
     onMailStateChanged: vi.fn<MailxClient['onMailStateChanged']>().mockReturnValue(() => undefined),
     onDeletions: vi.fn<MailxClient['onDeletions']>().mockReturnValue(() => undefined),
     onMoves: vi.fn<MailxClient['onMoves']>().mockReturnValue(() => undefined),
@@ -483,6 +534,47 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     onSyncState: vi.fn<MailxClient['onSyncState']>().mockReturnValue(() => undefined),
     onResync: vi.fn<MailxClient['onResync']>().mockReturnValue(() => undefined),
     listEmails: vi.fn<MailxClient['listEmails']>().mockResolvedValue({ items: [], nextCursor: null, coverage: { headersComplete: true, bodiesComplete: true, indexedBodies: 0, syncedAfter: null, syncedBefore: null, windowCapped: false, historyReachedEnd: false } }),
+    listMailCategories: vi.fn<MailxClient['listMailCategories']>().mockImplementation(async () => defaultBuiltinCategories()),
+    createMailCategory: vi.fn<MailxClient['createMailCategory']>().mockImplementation(async (request) => ({
+      id: 'cat-1',
+      isBuiltin: false,
+      name: request.name,
+      icon: request.icon,
+      color: request.color,
+      sortOrder: 30,
+      enabled: true,
+      foldInFocused: request.foldInFocused ?? true,
+      muteNotifications: request.muteNotifications ?? false,
+      ...(request.autoRule ? { autoRule: request.autoRule } : {}),
+      inboxUnreadCount: 0,
+      inboxTotalCount: 0,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    })),
+    updateMailCategory: vi.fn<MailxClient['updateMailCategory']>().mockImplementation(async (request) => ({
+      id: request.id,
+      isBuiltin: request.id === 'personal' || request.id === 'notifications' || request.id === 'newsletters',
+      name: request.name ?? 'Category',
+      icon: request.icon ?? 'folder',
+      color: request.color ?? '#2563eb',
+      sortOrder: 30,
+      enabled: request.enabled ?? true,
+      foldInFocused: request.foldInFocused ?? true,
+      muteNotifications: request.muteNotifications ?? false,
+      ...(request.autoRule ? { autoRule: request.autoRule } : {}),
+      inboxUnreadCount: 0,
+      inboxTotalCount: 0,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    })),
+    deleteMailCategory: vi.fn<MailxClient['deleteMailCategory']>().mockResolvedValue(undefined),
+    reorderMailCategories: vi.fn<MailxClient['reorderMailCategories']>().mockImplementation(async () => defaultBuiltinCategories()),
+    setEmailsCategory: vi.fn<MailxClient['setEmailsCategory']>().mockImplementation(async (request) => ({
+      processedCount: request.emailIds.length,
+      changedCount: request.emailIds.length,
+      previousOverrides: request.emailIds.map((emailId) => ({ emailId, category: null })),
+    })),
+    restoreEmailsCategory: vi.fn<MailxClient['restoreEmailsCategory']>().mockResolvedValue(undefined),
     listMailTags: vi.fn<MailxClient['listMailTags']>().mockResolvedValue([]),
     createMailTag: vi.fn<MailxClient['createMailTag']>().mockImplementation(async (request) => ({
       id: 'tag-1',

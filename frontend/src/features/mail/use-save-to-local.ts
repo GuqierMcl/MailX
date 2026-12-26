@@ -6,6 +6,7 @@ import type { LocalFolderSave } from '@/generated/accounts'
 import { toast } from '@/components/ui/toast'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
+import { forgetUserRemovals, removeAsUser } from './own-removals'
 import type { SaveToLocalRequest } from './save-to-local-dialog'
 
 const MAX_UNDO_TOAST_MS = 60_000
@@ -27,13 +28,14 @@ export function useSaveToLocal(client: MailxClient) {
   const refresh = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
-    void queryClient.invalidateQueries({ queryKey: [...mailKeys.all, 'email'] })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.emailDetails() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
   }, [queryClient])
 
   const undoDelete = useCallback(async (batchId: string) => {
     try {
       await client.undoDelete(batchId)
+      forgetUserRemovals(client)
       refresh()
     } catch (error) {
       toast.error(t('mail:undoDeleteFailed'), { description: errorText(error) })
@@ -52,7 +54,8 @@ export function useSaveToLocal(client: MailxClient) {
   const saveTo = useCallback(async (emailIds: string[], targetFolderId: string, deleteOriginal = false) => {
     if (emailIds.length === 0) return false
     try {
-      const save = await client.saveEmailsToLocal(emailIds, targetFolderId, deleteOriginal)
+      const save = await removeAsUser(client, ({ id }) => emailIds.includes(id),
+        () => client.saveEmailsToLocal(emailIds, targetFolderId, deleteOriginal), ({ deletion }) => deletion !== null)
       finish(save)
       return true
     } catch (error) {

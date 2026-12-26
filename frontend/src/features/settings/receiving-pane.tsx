@@ -141,7 +141,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
     { value: 'top', label: t('settings:attachmentPositionTop') },
   ]
   const showOfflineMarker = settings.data?.settings.appearance.showOfflineMarker ?? true
-  const conversationMode = settings.data?.settings.appearance.conversationMode ?? 'readerOnly'
+  const conversationMode = settings.data?.settings.appearance.conversationMode ?? 'listAndReader'
   const conversationOff = conversationMode === 'off'
   const subjectChangeThreading = settings.data?.settings.mail.subjectChangeThreading ?? 'keep'
   const threadOrder = settings.data?.settings.appearance.threadOrder ?? 'oldestFirst'
@@ -157,16 +157,29 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
     <SettingsPage>
       <SettingsGroup title={t('settings:focusedInboxGroup')}>
         <div className="flex flex-col gap-3 py-3.5">
-          <div className="flex flex-col gap-0.5">
-            <p className="text-sm font-medium">{t('settings:focusedInbox')}</p>
-            <p className="text-xs leading-relaxed text-muted-foreground">{t('settings:focusedInboxHint')}</p>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="flex flex-col gap-0.5">
+              <p className="text-sm font-medium">{t('settings:focusedInbox')}</p>
+              <p className="text-xs leading-relaxed text-muted-foreground">{t('settings:focusedInboxHint')}</p>
+            </div>
+            {onNavigate && (
+              <Button
+                type="button"
+                variant="link"
+                size="sm"
+                className="h-auto px-0 text-xs"
+                onClick={() => onNavigate('categories')}
+              >
+                {t('settings:openCategoriesLink')}
+              </Button>
+            )}
           </div>
           <InboxViewCards
             value={(settings.data?.settings.mail.inboxView ?? 'focused') as InboxView}
             disabled={!settings.data}
             ariaLabel={t('settings:focusedInbox')}
             onChange={(inboxView) => updateMail.mutate({ inboxView })}
-            className="max-w-md"
+            className="max-w-xl"
           />
         </div>
         <SettingsRow label={t('settings:unreadCountsMainListOnly')} description={t('settings:unreadCountsMainListOnlyHint')} htmlFor="mail.unreadCountsMainListOnly">
@@ -301,7 +314,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             })}
           />
         </SettingsRow>
-        <SettingsRow label={t('settings:subjectChangeThreading')} description={t('settings:subjectChangeThreadingHint')}>
+        <SettingsRow label={t('settings:subjectChangeThreading')} description={t('settings:subjectChangeThreadingHint')} wideControl>
           <SettingsSegmentedControl
             ariaLabel={t('settings:subjectChangeThreading')}
             value={subjectChangeThreading}
@@ -315,7 +328,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             })}
           />
         </SettingsRow>
-        <SettingsRow label={t('settings:threadOrder')}>
+        <SettingsRow label={t('settings:threadOrder')} wideControl>
           <SettingsSegmentedControl
             ariaLabel={t('settings:threadOrder')}
             value={threadOrder}

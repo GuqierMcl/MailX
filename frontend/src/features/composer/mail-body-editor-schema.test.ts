@@ -2,6 +2,7 @@ import { Editor } from '@tiptap/core'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DraftAttachmentSummary } from '@/generated/accounts'
 import { mailEditorOptions } from './mail-body-editor-schema'
+import { extractSignatureBlock } from './draft-html'
 import { InlineImageController } from './inline-image'
 import {
   MAIL_COLORS, MAIL_FONT_SIZES, MAIL_FONTS, MAIL_HIGHLIGHTS,
@@ -154,11 +155,33 @@ describe('heading, alignment and palette mail schema', () => {
     expect(editor.getHTML()).toBe('<h2>Title</h2>')
   })
 
-  it('strips external CSS and forged palette attributes on paste while retaining valid supported alignment', () => {
+  it('keeps controlled MailX palette attributes and hex colors on paste while stripping arbitrary external CSS', () => {
     const editor = engine()
-    editor.view.pasteHTML('<h2 data-align="center" style="color:red;text-align:right" class="bad">Title</h2><p data-align="right"><span data-color="red" data-font="serif" data-size="20" style="color:blue;font-family:Georgia;font-size:20px">Red</span><mark data-highlight="yellow">Yellow</mark></p><p data-align="justify" align="right">No alignment</p><div data-align="center">Container</div><blockquote data-align="right"><p>Quote</p></blockquote><p data-color="purple" data-highlight="blue" data-align="left">No attributes</p>', new Event('paste') as ClipboardEvent)
-    expect(editor.getHTML()).toBe('<h2 data-align="center">Title</h2><p data-align="right">RedYellow</p><p>No alignment</p><p>Container</p><blockquote><p>Quote</p></blockquote><p>No attributes</p>')
-    expect(editor.getHTML()).not.toMatch(/style=|class=|data-color=|data-highlight=|data-font=|data-size=|<span|<mark/)
+    editor.view.pasteHTML(
+      '<h2 data-align="center" style="color:red;text-align:right" class="bad">Title</h2>'
+      + '<p data-align="right"><span data-color="red" data-font="serif" data-size="20" style="color:blue;font-family:Georgia;font-size:20px">Red</span>'
+      + '<mark data-highlight="yellow">Yellow</mark>'
+      + '<span style="color:#dc2626;background-color:#fef08a">PaletteHex</span>'
+      + '<span style="color:#123456;background-color:#abcdef">ArbitraryHex</span></p>'
+      + '<p data-align="justify" align="right">No alignment</p>'
+      + '<div data-align="center">Container</div>'
+      + '<blockquote data-align="right"><p>Quote</p></blockquote>'
+      + '<p data-color="purple" data-highlight="blue" data-align="left">No attributes</p>',
+      new Event('paste') as ClipboardEvent,
+    )
+    const html = editor.getHTML()
+    expect(html).toContain('<h2 data-align="center">Title</h2>')
+    expect(html).toContain('<p data-align="right">')
+    expect(html).toContain('data-color="red"')
+    expect(html).toContain('data-font="serif"')
+    expect(html).toContain('data-size="20"')
+    expect(html).toContain('>Red<')
+    expect(html).toContain('<mark data-highlight="yellow">Yellow</mark>')
+    expect(html).toContain('PaletteHex')
+    expect(html).toMatch(/<span data-color="red"><mark data-highlight="yellow">PaletteHex<\/mark><\/span>|<mark data-highlight="yellow"><span data-color="red">PaletteHex<\/span><\/mark>/)
+    expect(html).toContain('ArbitraryHex</p>')
+    expect(html).toContain('<p>No alignment</p><p>Container</p><blockquote><p>Quote</p></blockquote><p>No attributes</p>')
+    expect(html).not.toMatch(/style=|class=|#123456|#abcdef|purple/)
   })
 
   it('round-trips every safe font family and discrete font size without inline styles', () => {
@@ -435,6 +458,14 @@ describe('styled horizontal rules', () => {
       new Event('paste') as ClipboardEvent,
     )
     expect(editor.getHTML()).toContain('<hr data-rule-color="#010203" data-rule-height="2px">')
+  })
+
+  it('keeps the exact visual signature block innerHTML with the default divider across round-trip', () => {
+    const inner = '<hr data-rule-color="#b5c4df" data-rule-width="210px" data-rule-height="1px"><p>Alice</p>'
+    const editor = engine(`<p></p><p></p><div data-mailx-signature="sig-1" data-mailx-signature-mode="visual">${inner}</div>`)
+    const extracted = extractSignatureBlock(editor.getHTML())
+    expect(extracted?.signatureId).toBe('sig-1')
+    expect(extracted?.innerHtml).toBe(inner)
   })
 
   it('keeps a plain sent rule bare and reads four-value centred margins', () => {

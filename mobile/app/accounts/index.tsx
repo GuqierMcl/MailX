@@ -11,6 +11,7 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { useQueryClient } from "@tanstack/react-query";
 import { Stack, useRouter } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 
 import type { Account } from "@mailx/generated/accounts";
@@ -27,6 +28,7 @@ import { useMailxTheme } from "@/theme/theme-context";
 
 export default function AccountsScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { t } = useTranslation();
   const { palette } = useMailxTheme();
   const queryClient = useQueryClient();
@@ -102,25 +104,31 @@ export default function AccountsScreen() {
             <GlassButton
               compact
               active
+              variant="nav"
+              inNativeHeader
               onPress={() => router.push("/accounts/add")}
-              label={t("common:add", { defaultValue: "Add" })}
               accessibilityLabel={t("accounts:addAccount", {
                 defaultValue: "Add account",
               })}
-              icon={<Ionicons name="add" size={16} color={palette.primary} />}
+              icon={<Ionicons name="add" size={22} color={palette.primary} />}
             />
           ),
         }}
       />
 
-      <ScrollView contentContainerStyle={styles.list}>
+      <ScrollView
+        contentContainerStyle={[
+          styles.list,
+          { paddingBottom: Math.max(insets.bottom, 16) + 24 },
+        ]}
+      >
         {accounts.length === 0 ? (
           <View style={styles.empty}>
             <Text style={[styles.emptyText, { color: palette.textMuted }]}>
               {t("accounts:emptyTitle", { defaultValue: "No accounts configured" })}
             </Text>
             <GlassButton
-              active
+              variant="primary"
               onPress={() => router.push("/accounts/add")}
               label={t("accounts:addAccount", { defaultValue: "Add account" })}
               accessibilityLabel={t("accounts:addAccount", {
@@ -205,9 +213,6 @@ export default function AccountsScreen() {
                       compact
                       disabled={verifying}
                       onPress={() => void handleVerifySaved(account)}
-                      label={t("accounts:testConnection", {
-                        defaultValue: "Verify",
-                      })}
                       accessibilityLabel={t("accounts:testConnection", {
                         defaultValue: "Verify connection",
                       })}
@@ -220,7 +225,7 @@ export default function AccountsScreen() {
                         ) : (
                           <Ionicons
                             name="shield-checkmark-outline"
-                            size={15}
+                            size={17}
                             color={palette.text}
                           />
                         )
@@ -233,14 +238,13 @@ export default function AccountsScreen() {
                           `/accounts/add?editId=${encodeURIComponent(account.id)}`,
                         )
                       }
-                      label={t("common:edit", { defaultValue: "Edit" })}
                       accessibilityLabel={t("common:edit", {
                         defaultValue: "Edit",
                       })}
                       icon={
                         <Ionicons
                           name="create-outline"
-                          size={15}
+                          size={17}
                           color={palette.text}
                         />
                       }
@@ -255,7 +259,7 @@ export default function AccountsScreen() {
                       icon={
                         <Ionicons
                           name="trash-outline"
-                          size={15}
+                          size={17}
                           color={palette.destructive}
                         />
                       }

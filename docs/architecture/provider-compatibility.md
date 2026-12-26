@@ -15,7 +15,7 @@
 
 发现有证据的服务商行为偏差时，优先在服务商模块中解释，并按需增加中立扩展点。遵循标准行为的账号继续使用默认策略，无需为新增前端预设建立空模块。通用主流程描述“需要什么结果”，服务商实现描述“怎样从该服务商的响应得到结果”。前端的服务商入口、图标与账号显示资料不是证明服务器行为的证据。
 
-新浪免费邮、189 邮箱、飞书邮箱（中国版）、Lark 邮箱（国际版）、阿里云邮箱、阿里企业邮箱、Yahoo 邮箱（国际版）和 Yandex 邮箱均沿用标准协议策略。新浪 IMAP 端点只提供 rustls 不支持的旧式套件，经通用的 TLS 回退连接，见[第 7 节](#7-连接-tls-实现)。新浪按地址后缀选择预先登记的端点；189 邮箱（`189`）仅精确匹配 `@189.cn` 个人邮箱并默认预填 `imap.189.cn:993` / `smtp.189.cn:465`（允许在高级设置分别修改 IMAP / SMTP 登录用户名），不包含中国电信企业邮箱；飞书与 Lark 接受企业自有域名，但分别使用用户所选服务商的固定端点；阿里云邮箱（`aliyun`）精确匹配 `@aliyun.com` 并预填 `imap.aliyun.com:993` / `smtp.aliyun.com:465`，阿里企业邮箱（`aliyun-qiye`）接受企业自定义域名并默认预填 `imap.qiye.aliyun.com:993` / `smtp.qiye.aliyun.com:465`（允许在高级设置改为香港/海外/旧版节点）；Yahoo 邮箱（`yahoo`）匹配国际版 Yahoo 域（`@yahoo.com`、`@ymail.com`、`@rocketmail.com`、`@myyahoo.com` 及常见国际地区后缀，显式排除 `@yahoo.co.jp` / `@yahoo.jp` / `@ymail.ne.jp`）并预填 `imap.mail.yahoo.com:993` / `smtp.mail.yahoo.com:465`；Yandex 邮箱（`yandex`）接受个人域与 Yandex 360 自定义域名并默认预填 `imap.yandex.com:993` / `smtp.yandex.com:465`（允许在高级设置改为 `imap.ya.ru` 等节点）。失败时不向另一个服务提交凭证，已有账号也不因地址后缀被重新归类。不以品牌标识在 core 中改变已发送副本、同步或连接路由；此外，通用 IMAP 文件夹角色识别（`core/src/sync/folders.rs`）已按品牌中立规则覆盖 `\Spam` 属性以及顶层 `Bulk` / `Bulk Mail` 与常见俄文系统目录名（`Отправленные`、`Черновики`、`Удаленные` / `Удалённые`、`Спам`、`Архив`）的兜底识别，不建立 Yahoo 或 Yandex 专属模块。端点、凭证与范围见[接入评估](../reference/mail-provider-preset-candidates.md)。
+LINUX DO 邮箱、新浪免费邮、189 邮箱、飞书邮箱（中国版）、Lark 邮箱（国际版）、阿里云邮箱、阿里企业邮箱、Yahoo 邮箱（国际版）和 Yandex 邮箱均沿用标准协议策略。新浪 IMAP 端点只提供 rustls 不支持的旧式套件，经通用的 TLS 回退连接，见[第 7 节](#7-连接-tls-实现)。LINUX DO 邮箱（`linuxdo`）仅精确匹配 `@linux.do` 并默认预填 `mail.linux.do:993` / `mail.linux.do:465`（隐式 TLS）；新浪按地址后缀选择预先登记的端点；189 邮箱（`189`）仅精确匹配 `@189.cn` 个人邮箱并默认预填 `imap.189.cn:993` / `smtp.189.cn:465`（允许在高级设置分别修改 IMAP / SMTP 登录用户名），不包含中国电信企业邮箱；飞书与 Lark 接受企业自有域名，但分别使用用户所选服务商的固定端点；阿里云邮箱（`aliyun`）精确匹配 `@aliyun.com` 并预填 `imap.aliyun.com:993` / `smtp.aliyun.com:465`，阿里企业邮箱（`aliyun-qiye`）接受企业自定义域名并默认预填 `imap.qiye.aliyun.com:993` / `smtp.qiye.aliyun.com:465`（允许在高级设置改为香港/海外/旧版节点）；Yahoo 邮箱（`yahoo`）匹配国际版 Yahoo 域（`@yahoo.com`、`@ymail.com`、`@rocketmail.com`、`@myyahoo.com` 及常见国际地区后缀，显式排除 `@yahoo.co.jp` / `@yahoo.jp` / `@ymail.ne.jp`）并预填 `imap.mail.yahoo.com:993` / `smtp.mail.yahoo.com:465`；Yandex 邮箱（`yandex`）接受个人域与 Yandex 360 自定义域名并默认预填 `imap.yandex.com:993` / `smtp.yandex.com:465`（允许在高级设置改为 `imap.ya.ru` 等节点）。失败时不向另一个服务提交凭证，已有账号也不因地址后缀被重新归类。不以品牌标识在 core 中改变已发送副本、同步或连接路由；此外，通用 IMAP 文件夹角色识别（`core/src/sync/folders.rs`）已按品牌中立规则覆盖 `\Spam` 属性以及顶层 `Bulk` / `Bulk Mail` 与常见俄文系统目录名（`Отправленные`、`Черновики`、`Удаленные` / `Удалённые`、`Спам`、`Архив`）的兜底识别，不建立 Yahoo 或 Yandex 专属模块。端点、凭证与范围见[接入评估](../reference/mail-provider-preset-candidates.md)。
 
 无匹配时省略 SEARCH 响应（iCloud 在有邮件的目录里即如此）的容错属于通用 IMAP 同步规则：匹配的 tagged OK 视作无匹配，只有搜索期间 UIDVALIDITY 变化时仍按失败处理。规则适用于各 IMAP 端点，不建立 iCloud 专属模块，详见[邮件同步](mail-sync.md)。
 
@@ -137,7 +137,7 @@ EWS 使用共用账号路由、SecretStore、消息缓存和发送队列。协�
 
 IMAP、SMTP 与 POP3 建连时按以下规则选择（`net::with_tls_fallback`）：
 
-1. 先用 rustls。仅当握手因协商失败而终止——服务器回 `handshake_failure`、`insufficient_security`、`protocol_version` 告警，或 rustls 判定对方不兼容（`PeerIncompatible`）——才从建立连接开始用系统 TLS 重试一次，STARTTLS 的明文阶段也重新进行。证书错误、超时、连接中断（握手完成前连接被关闭或重置，报告为连接失败）、代理失败和其他握手错误都不重试。
+1. 先用 rustls。仅当握手因协商或验签不兼容而终止——服务器回 `handshake_failure`、`insufficient_security`、`protocol_version` 告警，rustls 判定对方不兼容（`PeerIncompatible`），或证书信任已通过（系统信任或命中用户显式信任的指纹）但 rustls（`webpki` / `ring`）因证书格式或签名算法限制（如 X.509 v1、RSA-1024、ECDSA P-521、SHA-1 握手签名等）拒绝握手签名——才从建立连接开始用系统 TLS 重试一次，STARTTLS 的明文阶段也重新进行。证书本身被拒绝（`certificate`）、超时、连接中断（握手完成前连接被关闭或重置，报告为连接失败）、代理失败和其他握手错误都不重试。
 2. 结果按端点（小写主机名、端口）记在进程内存中，不持久化。重试成功的端点在本次运行内直接使用系统 TLS，正文连接、IDLE 和重连不再先失败一次；重试失败不记录，下次仍从 rustls 开始。
 3. 用 rustls 成功过的端点在本次运行内不再回退。
 
@@ -146,7 +146,7 @@ IMAP、SMTP 与 POP3 建连时按以下规则选择（`net::with_tls_fallback`�
 - 两次尝试都走同一账号路由，代理失败不回退直连。
 - 系统库按系统信任库验证证书，最低 TLS 1.2；非证书握手错误与 rustls 一样只返回脱敏的通用原因。未信任端点在系统 TLS 握手失败时，核心会沿同一路由执行一次仅提取对端证书的独立探测（读完立即断开、绝不返回流或发送凭证），解析可辨识的证书问题后返回 `certificate`；端点保存了用户信任的证书时，系统库跳过自身校验，握手后按 SHA-256 指纹比对，只接受那一张证书（见[网络与安全](network-security.md)）。
 - EWS 与 HTTPS（图片、翻译、AI、OAuth）只用 rustls，不经过回退。
-- 降级风险：主动攻击者可伪造告警，把本次运行内尚未用 rustls 成功连接过的端点推向系统 TLS，从而在服务器支持时协商没有前向保密的套件。证书仍由系统验证，攻击者无法冒充服务器。
+- 降级风险：主动攻击者可伪造告警或异常握手签名，把本次运行内尚未用 rustls 成功连接过的端点推向系统 TLS，从而在服务器支持时协商没有前向保密的套件。证书与握手签名仍由系统验证，攻击者无法冒充服务器。
 - Linux 安装包因此依赖系统 `libssl3`（DEB `libssl3t64 | libssl3`，RPM `libssl.so.3()(64bit)`）。
 
 Windows 上能否回退成功取决于系统启用的套件。Windows 11 默认启用静态 RSA（`TLS_RSA_*`），未启用 `TLS_DHE_RSA_*`，与上述服务器协商的是静态 RSA，没有前向保密。Windows Server 2022 起默认只启用 TLS 1.3 与 ECDHE 套件，这类服务器在其上无法连接；手动禁用静态 RSA 的客户端也是如此。若 Windows 11 日后默认禁用静态 RSA 而服务器仍未支持 ECDHE，需要改用其他 TLS 实现。真实端点的检查方式见[验证指引](../development/validation.md)。

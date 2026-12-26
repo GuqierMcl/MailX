@@ -3,6 +3,7 @@ import { errorText } from '@/i18n/errors'
 import { toast } from '@/components/ui/toast'
 import type { Folder } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
+import { removeAsUser } from './own-removals'
 
 /**
  * Imports files into a local folder through the host picker and reports what
@@ -29,7 +30,7 @@ export async function importIntoLocalFolder(
       label: t('mail:undo'),
       onClick: () => void (async () => {
         try {
-          await client.undoLocalImport(report.batchId)
+          await removeAsUser(client, (email) => email.folderId === folder.id, () => client.undoLocalImport(report.batchId))
           await refresh()
         } catch (cause) {
           toast.error(t('mail:undoImportFailed'), { description: errorText(cause) })

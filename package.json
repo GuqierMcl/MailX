@@ -1,6 +1,6 @@
 {
   "name": "mailx",
-  "version": "0.9.11",
+  "version": "0.9.13",
   "private": true,
   "description": "MailX workspace entrypoint",
   "license": "Apache-2.0",

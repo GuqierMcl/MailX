@@ -2,12 +2,13 @@
 
 use mailx_core::{
     AppError, ArchiveInboxCategoryRequest, EmailListQuery, FlagChange, MailChangeSource,
-    MailOverviewQuery, MarkReadScope, MessageFlag, SetEmailTagsRequest,
+    MailOverviewQuery, MarkReadScope, MessageFlag, RestoreEmailsCategoryRequest,
+    SetEmailTagsRequest, SetEmailsCategoryRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{BatchIdArgs, EmailIdArgs, EmptyArgs, HostRpcContext, parse_args, to_json};
+use crate::{BatchIdArgs, EmailIdArgs, EmptyArgs, HostRpcContext, WriteArgs, parse_args, to_json};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -158,6 +159,46 @@ pub struct UnsnoozeEmailsArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcknowledgeSnoozeArgs {
     pub email_ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WatchReplyEmailsArgs {
+    pub email_ids: Vec<String>,
+    pub due_at: String,
+    #[serde(default)]
+    pub partial: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UnwatchReplyEmailsArgs {
+    pub email_ids: Vec<String>,
+    #[serde(default)]
+    pub partial: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListRemindersArgs {
+    #[serde(default)]
+    pub account_ids: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DismissRemindersArgs {
+    #[serde(default)]
+    pub reminder_ids: Vec<String>,
+    #[serde(default)]
+    pub email_ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SnoozeReminderArgs {
+    pub reminder_id: String,
+    pub due_at: String,
 }
 
 #[derive(Deserialize)]
@@ -436,11 +477,80 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
             }
             .await,
         ),
+        "emails_set_category" => Some(
+            async {
+                let args: WriteArgs<SetEmailsCategoryRequest> = parse_args(payload)?;
+                to_json(
+                    ctx.run_core(move |core| {
+                        core.set_emails_category(&args.request, MailChangeSource::User)
+                    })
+                    .await?,
+                )
+            }
+            .await,
+        ),
+        "emails_restore_category" => Some(
+            async {
+                let args: WriteArgs<RestoreEmailsCategoryRequest> = parse_args(payload)?;
+                ctx.run_core(move |core| {
+                    core.restore_emails_category(&args.request, MailChangeSource::User)
+                })
+                .await?;
+                Ok(Value::Null)
+            }
+            .await,
+        ),
         "emails_undo_archive" => Some(
             async {
                 let args: UndoTokenArgs = parse_args(payload)?;
                 ctx.run_core(move |core| core.undo_archive(&args.undo_token))
                     .await?;
+                Ok(Value::Null)
+            }
+            .await,
+        ),
+        "emails_set_aside" => Some(
+            async {
+                let args: ArchiveEmailsArgs = parse_args(payload)?;
+                let result = ctx
+                    .run_core(move |core| {
+                        core.change_email_set_aside_partial(
+                            &args.email_ids,
+                            true,
+                            args.partial,
+                            MailChangeSource::User,
+                        )
+                    })
+                    .await?;
+                ctx.on_badge_changed();
+                to_json(result)
+            }
+            .await,
+        ),
+        "emails_unset_aside" => Some(
+            async {
+                let args: ArchiveEmailsArgs = parse_args(payload)?;
+                let result = ctx
+                    .run_core(move |core| {
+                        core.change_email_set_aside_partial(
+                            &args.email_ids,
+                            false,
+                            args.partial,
+                            MailChangeSource::User,
+                        )
+                    })
+                    .await?;
+                ctx.on_badge_changed();
+                to_json(result)
+            }
+            .await,
+        ),
+        "emails_undo_set_aside" => Some(
+            async {
+                let args: UndoTokenArgs = parse_args(payload)?;
+                ctx.run_core(move |core| core.undo_email_set_aside(&args.undo_token))
+                    .await?;
+                ctx.on_badge_changed();
                 Ok(Value::Null)
             }
             .await,
@@ -492,6 +602,79 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
             async {
                 let args: AcknowledgeSnoozeArgs = parse_args(payload)?;
                 ctx.run_core(move |core| core.acknowledge_email_snooze(&args.email_ids))
+                    .await?;
+                Ok(Value::Null)
+            }
+            .await,
+        ),
+        "emails_watch_reply" => Some(
+            async {
+                let args: WatchReplyEmailsArgs = parse_args(payload)?;
+                to_json(
+                    ctx.run_core(move |core| {
+                        core.change_email_watch_reply_partial(
+                            &args.email_ids,
+                            Some(&args.due_at),
+                            args.partial,
+                            MailChangeSource::User,
+                        )
+                    })
+                    .await?,
+                )
+            }
+            .await,
+        ),
+        "emails_unwatch_reply" => Some(
+            async {
+                let args: UnwatchReplyEmailsArgs = parse_args(payload)?;
+                to_json(
+                    ctx.run_core(move |core| {
+                        core.change_email_watch_reply_partial(
+                            &args.email_ids,
+                            None,
+                            args.partial,
+                            MailChangeSource::User,
+                        )
+                    })
+                    .await?,
+                )
+            }
+            .await,
+        ),
+        "emails_undo_watch_reply" => Some(
+            async {
+                let args: UndoTokenArgs = parse_args(payload)?;
+                ctx.run_core(move |core| core.undo_email_watch_reply(&args.undo_token))
+                    .await?;
+                Ok(Value::Null)
+            }
+            .await,
+        ),
+        "reminders_list" => Some(
+            async {
+                let args: ListRemindersArgs = parse_args(payload)?;
+                to_json(
+                    ctx.run_core(move |core| core.list_reminders(args.account_ids.as_deref()))
+                        .await?,
+                )
+            }
+            .await,
+        ),
+        "reminders_dismiss" => Some(
+            async {
+                let args: DismissRemindersArgs = parse_args(payload)?;
+                ctx.run_core(move |core| {
+                    core.dismiss_reminders(&args.reminder_ids, &args.email_ids)
+                })
+                .await?;
+                Ok(Value::Null)
+            }
+            .await,
+        ),
+        "reminders_snooze" => Some(
+            async {
+                let args: SnoozeReminderArgs = parse_args(payload)?;
+                ctx.run_core(move |core| core.snooze_reminder(&args.reminder_id, &args.due_at))
                     .await?;
                 Ok(Value::Null)
             }

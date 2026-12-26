@@ -145,4 +145,23 @@ describe('AppearancePane sidebar customization', () => {
     render(<AppearancePane client={createMockClient()} />)
     expect(await screen.findByText('当前系统已开启“减少动态效果”，侧边栏动画已自动停用。')).toBeInTheDocument()
   })
+
+  it('switches the folder hierarchy style and offers it next to interactive motion', async () => {
+    const client = createMockClient()
+    const spy = vi.spyOn(client, 'updateSettings')
+    const { root } = await renderAppearance(client)
+
+    const group = within(root).getByRole('radiogroup', { name: '文件夹层级' })
+    expect(within(root).getAllByRole('radiogroup').slice(0, 2).map((el) => el.getAttribute('aria-label'))).toEqual(['动态效果', '文件夹层级'])
+    expect(within(group).getByRole('radio', { name: '标准' })).toHaveAttribute('aria-checked', 'true')
+
+    await userEvent.click(within(group).getByRole('radio', { name: '紧凑' }))
+    await waitFor(() => expect(spy).toHaveBeenLastCalledWith({
+      appearance: { ...DEFAULT_APPEARANCE, sidebarFolderStyle: 'compact' },
+    }))
+    expect((await client.getSettings()).settings.appearance.sidebarFolderStyle).toBe('compact')
+    await expect(client.updateSettings({
+      appearance: { ...DEFAULT_APPEARANCE, sidebarFolderStyle: 'tree' as never },
+    })).rejects.toMatchObject({ failure: { field: 'appearance.sidebarFolderStyle' } })
+  })
 })

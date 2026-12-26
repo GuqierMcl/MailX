@@ -1,4 +1,5 @@
 import { useEffectEvent, useLayoutEffect, useRef } from 'react'
+import type { MailCategory } from '@/generated/accounts'
 import { isBrowserShortcut } from '@/lib/browser-defaults'
 import * as host from '@/lib/host'
 import { dismissAllBodyMenus, registerBodyInputHandler } from './body-height'
@@ -22,7 +23,7 @@ export type NavigationContact = {
 
 export type NavigationSnapshot = {
   mailbox: Mailbox
-  categoryView: 'notifications' | 'newsletters' | null
+  categoryView: MailCategory | null
   contact: NavigationContact | null
   opened: { id: string; accountId: string; source: string | null } | null
   thread: { sessionId: number; anchorId: string; entryId: string } | null
@@ -50,6 +51,7 @@ export function sameMailbox(a: Mailbox, b: Mailbox): boolean {
     case 'unread':
     case 'starred':
     case 'snoozed':
+    case 'setAside':
     case 'blocked':
     case 'drafts':
     case 'outbox':

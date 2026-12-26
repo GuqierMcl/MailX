@@ -89,7 +89,11 @@ impl Storage {
                      UNION
                      SELECT DISTINCT snapshot_hash
                      FROM outbox
-                     WHERE account_id = ?1 AND snapshot_hash IS NOT NULL",
+                     WHERE account_id = ?1 AND snapshot_hash IS NOT NULL
+                     UNION
+                     SELECT DISTINCT icon_blob_hash
+                     FROM accounts
+                     WHERE id = ?1 AND icon_blob_hash IS NOT NULL",
                     )?;
                     stmt.query_map([id], |row| row.get(0))?
                         .collect::<Result<_, _>>()?

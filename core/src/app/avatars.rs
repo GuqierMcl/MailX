@@ -1,4 +1,4 @@
-//! Sender avatars from public sources, an opt-in privacy trade-off.
+//! Sender avatars from public sources (on by default; configurable in Privacy & Security).
 //!
 //! Order for one sender: anything already cached (the sender's picture, then,
 //! unless the address belongs to a personal mailbox provider, a cached site
@@ -289,7 +289,7 @@ type ImageFuture<'a> =
     Pin<Box<dyn Future<Output = Result<InlineImage, ImageFetchError>> + Send + 'a>>;
 
 impl MailxCore {
-    /// The caller checks the independent avatar opt-in before and after this
+    /// The caller checks the independent sender-avatar setting before and after this
     /// request. No remote-image display grant is implied by an avatar lookup.
     pub async fn sender_avatar(
         &self,

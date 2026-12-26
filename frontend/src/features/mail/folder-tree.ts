@@ -220,3 +220,18 @@ export function loadExpanded(): Set<string> {
 export function saveExpanded(expanded: Set<string>) {
   localStorage.setItem(EXPANDED_KEY, JSON.stringify([...expanded]))
 }
+
+/** A folder and everything below it, as deleting the folder takes them all. */
+export function folderWithDescendants(folders: readonly Folder[], id: string): string[] {
+  const subtree = new Set([id])
+  for (let changed = true; changed;) {
+    changed = false
+    for (const row of folders) {
+      if (row.parentId && subtree.has(row.parentId) && !subtree.has(row.id)) {
+        subtree.add(row.id)
+        changed = true
+      }
+    }
+  }
+  return [...subtree]
+}

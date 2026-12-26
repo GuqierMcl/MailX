@@ -46,6 +46,13 @@ describe('createCoreRpcMethods', () => {
     await rpc.updateMailTag({ id: 'tag-1', name: 'Follow up' })
     await rpc.deleteMailTag('tag-1')
     await rpc.reorderMailTags(['tag-2', 'tag-1'])
+    await rpc.listMailCategories()
+    await rpc.createMailCategory({ name: 'Research', icon: 'academic', color: '#7c3aed' })
+    await rpc.updateMailCategory({ id: 'cat-1', name: 'Papers', foldInFocused: false })
+    await rpc.deleteMailCategory('cat-1')
+    await rpc.reorderMailCategories(['personal', 'cat-1', 'notifications'])
+    await rpc.setEmailsCategory({ emailIds: ['mail-1'], category: 'cat-1' })
+    await rpc.restoreEmailsCategory({ entries: [{ emailId: 'mail-1', category: null }] })
     await rpc.listMailRules()
     await rpc.upsertMailRule({
       id: null,
@@ -104,6 +111,13 @@ describe('createCoreRpcMethods', () => {
       ['tags_update', { request: { id: 'tag-1', name: 'Follow up' } }],
       ['tags_delete', { id: 'tag-1' }],
       ['tags_reorder', { request: { tagIds: ['tag-2', 'tag-1'] } }],
+      ['categories_list'],
+      ['categories_create', { request: { name: 'Research', icon: 'academic', color: '#7c3aed' } }],
+      ['categories_update', { request: { id: 'cat-1', name: 'Papers', foldInFocused: false } }],
+      ['categories_delete', { id: 'cat-1' }],
+      ['categories_reorder', { request: { categoryIds: ['personal', 'cat-1', 'notifications'] } }],
+      ['emails_set_category', { request: { emailIds: ['mail-1'], category: 'cat-1' } }],
+      ['emails_restore_category', { request: { entries: [{ emailId: 'mail-1', category: null }] } }],
       ['rules_list'],
       ['rules_upsert', {
         request: {

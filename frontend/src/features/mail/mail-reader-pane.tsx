@@ -41,7 +41,9 @@ import { canArchive } from './use-archive-email'
 import { useBodyEnvironment } from './use-body-environment'
 import { useCloseOnEscape } from './use-close-on-escape'
 import { canRefetchEmailBody, type OpenedEmail } from './use-email-body'
+import { canSetAsideEmail } from './use-set-aside-email'
 import { canSnoozeEmail } from './use-snooze-email'
+import { canWatchReplyEmail } from './use-watch-reply-email'
 import type { VerificationCodes } from './use-verification-codes'
 
 const MAX_LIGHT_PREVIEW_IDS = 100
@@ -84,8 +86,23 @@ export type MailReaderPaneProps = {
   onArchive?: (email: EmailSummary, archive: boolean) => void
   onSnooze: (email: EmailSummary, until: Date) => void
   onUnsnooze: (email: EmailSummary) => void
+  onSetAside?: (email: EmailSummary) => void
+  onUnsetAside?: (email: EmailSummary) => void
+  onAcknowledgeSnooze?: (email: EmailSummary) => void
+  onWatchReply?: (email: EmailSummary, until: Date) => void
+  onUnwatchReply?: (email: EmailSummary) => void
   weekStartsOn?: WeekStartsOn
   moving?: MoveMenu
+  /** Conversation-level top-toolbar triage actions when viewing a multi-message thread. */
+  toolbarConversation?: {
+    labelAsConversation: boolean
+    archived?: boolean
+    allLocalOnly?: boolean
+    onDelete?: () => void
+    onRemoveLocal?: () => void
+    onArchive?: () => void
+    moving?: MoveMenu
+  }
   onRequestPreviews: (ids: string[]) => void
   translation?: EmailTranslation
   aiSummary?: EmailSummaryState
@@ -159,8 +176,14 @@ export function MailReaderPane({
   onArchive,
   onSnooze,
   onUnsnooze,
+  onSetAside,
+  onUnsetAside,
+  onAcknowledgeSnooze,
+  onWatchReply,
+  onUnwatchReply,
   weekStartsOn,
   moving,
+  toolbarConversation,
   onRequestPreviews,
   translation,
   aiSummary,
@@ -258,6 +281,8 @@ export function MailReaderPane({
   const activeLocalOnly = activeSummary?.localOnly === true
   const activeArchivable = Boolean(activeSummary && !activeLocalOnly && canArchive(activeSummary, folders))
   const activeSnoozable = Boolean(activeSummary && !activeLocalOnly && canSnoozeEmail(activeSummary, folders))
+  const activeSetAsideable = Boolean(activeSummary && !activeLocalOnly && canSetAsideEmail(activeSummary, folders))
+  const activeWatchable = Boolean(activeSummary && onWatchReply && canWatchReplyEmail(activeSummary, folders, isOwnSender))
   const canRefetchActive = canRefetchEmailBody(activeSummary, accounts, folders)
 
   const lightPreview = useMemo(() => {
@@ -312,13 +337,28 @@ export function MailReaderPane({
                 if (targetId) onRespond(targetId, kind, intent)
               }}
               editAsNewProminent={activeSummary ? isSentLikeEmail(activeSummary, folders, isOwnSender) : false}
-              onDelete={onDelete}
-              onRemoveLocal={activeSummary ? () => setConfirmRemoveLocal(activeSummary) : undefined}
-              onArchive={activeArchivable ? onArchive : undefined}
+              onDelete={isThreadView && toolbarConversation ? (toolbarConversation.onDelete ? () => toolbarConversation.onDelete?.() : undefined) : onDelete}
+              onRemoveLocal={isThreadView && toolbarConversation?.onRemoveLocal
+                ? () => toolbarConversation.onRemoveLocal?.()
+                : (activeSummary ? () => setConfirmRemoveLocal(activeSummary) : undefined)}
+              onArchive={isThreadView && toolbarConversation
+                ? (toolbarConversation.onArchive ? () => toolbarConversation.onArchive?.() : undefined)
+                : (activeArchivable ? onArchive : undefined)}
               onSnooze={activeSnoozable ? onSnooze : undefined}
               onUnsnooze={activeSummary?.snoozedUntil ? onUnsnooze : undefined}
+              onSetAside={activeSetAsideable ? onSetAside : undefined}
+              onUnsetAside={activeSummary?.setAside ? onUnsetAside : undefined}
+              onWatchReply={activeWatchable ? onWatchReply : undefined}
+              onUnwatchReply={activeSummary?.watchReplyUntil || activeSummary?.watchReplyPending ? onUnwatchReply : undefined}
               weekStartsOn={weekStartsOn}
-              moving={moving}
+              moving={isThreadView && toolbarConversation?.moving ? toolbarConversation.moving : moving}
+              conversationTriage={isThreadView && toolbarConversation
+                ? {
+                    active: toolbarConversation.labelAsConversation,
+                    archived: toolbarConversation.archived,
+                    allLocalOnly: toolbarConversation.allLocalOnly,
+                  }
+                : undefined}
               tags={tags}
               tagBusy={tagBusy}
               onToggleTag={onToggleTag}
@@ -392,6 +432,11 @@ export function MailReaderPane({
                 onArchive={onArchive}
                 onSnooze={onSnooze}
                 onUnsnooze={onUnsnooze}
+                onSetAside={onSetAside}
+                onUnsetAside={onUnsetAside}
+                onAcknowledgeSnooze={onAcknowledgeSnooze}
+                onWatchReply={onWatchReply}
+                onUnwatchReply={onUnwatchReply}
                 weekStartsOn={weekStartsOn}
                 moving={moving}
                 onRequestPreviews={onRequestPreviews}
@@ -474,6 +519,11 @@ export function MailReaderPane({
                 onArchive={activeArchivable ? onArchive : undefined}
                 onSnooze={activeSnoozable ? onSnooze : undefined}
                 onUnsnooze={activeSummary?.snoozedUntil ? onUnsnooze : undefined}
+                onSetAside={activeSetAsideable ? onSetAside : undefined}
+                onUnsetAside={activeSummary?.setAside ? onUnsetAside : undefined}
+                onAcknowledgeSnooze={onAcknowledgeSnooze}
+                onWatchReply={activeWatchable ? onWatchReply : undefined}
+                onUnwatchReply={activeSummary?.watchReplyUntil || activeSummary?.watchReplyPending ? onUnwatchReply : undefined}
                 weekStartsOn={weekStartsOn}
                 addressActions={addressActions}
                 onMailto={onMailto ? (url) => onMailto(url, activeEmail?.summary.accountId ?? opened?.accountId) : undefined}

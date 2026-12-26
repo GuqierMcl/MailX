@@ -8,7 +8,8 @@ use uuid::Uuid;
 
 use super::local::{cancel_unstarted_message_work, ensure_no_active_folder_work};
 use super::messages::{
-    archived_sql, blocked_sql, in_main_list_sql, snoozed_sql, verification_code_cutoff,
+    archived_sql, blocked_sql, in_main_list_sql, set_aside_sql, snoozed_sql,
+    verification_code_cutoff,
 };
 use super::{Storage, decode, encode};
 use crate::accounts::backend::MailBackend;
@@ -550,9 +551,11 @@ impl Storage {
                AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
                AND NOT {}
                AND NOT {}
+               AND NOT {}
                AND NOT {}",
             archived_sql!(),
             snoozed_sql!(),
+            set_aside_sql!(),
             blocked_sql!(),
         ))?;
         let mut remaining = HashSet::new();
@@ -566,6 +569,22 @@ impl Storage {
             }
         }
         Ok(remaining)
+    }
+
+    pub(crate) fn has_remote_folders(
+        &self,
+        account_id: &str,
+        mailbox_source_id: &str,
+    ) -> Result<bool, AppError> {
+        let exists: bool = self.db.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM folders
+                WHERE account_id = ?1 AND mailbox_source_id = ?2 AND origin = 'remote'
+            )",
+            params![account_id, mailbox_source_id],
+            |row| row.get(0),
+        )?;
+        Ok(exists)
     }
 
     fn folder_counts(
@@ -678,6 +697,8 @@ impl Storage {
                     archived_unread_count: 0,
                     snoozed_count: None,
                     snoozed_unread_count: None,
+                    set_aside_count: None,
+                    set_aside_unread_count: None,
                     origin,
                     no_inferiors,
                     system_protected,
@@ -718,11 +739,20 @@ impl Storage {
                 .query_row(params![account_id, source_id], |row| row.get::<_, bool>(0))?,
             None => false,
         };
+        let has_set_aside = match rows.first() {
+            Some((_, source_id)) => self
+                .db
+                .prepare_cached(
+                    "SELECT EXISTS (SELECT 1 FROM message_set_aside WHERE account_id = ?1 AND mailbox_source_id = ?2)",
+                )?
+                .query_row(params![account_id, source_id], |row| row.get::<_, bool>(0))?,
+            None => false,
+        };
         let has_blocked: bool = self
             .db
             .prepare_cached("SELECT EXISTS (SELECT 1 FROM sender_rules WHERE is_blocked = 1)")?
             .query_row([], |row| row.get(0))?;
-        if !has_archives && !has_snoozes && !has_blocked && !main_list_only {
+        if !has_archives && !has_snoozes && !has_set_aside && !has_blocked && !main_list_only {
             return Ok(rows.into_iter().map(|(folder, _)| folder).collect());
         }
         let mut archived_counts = if has_archives {
@@ -787,6 +817,37 @@ impl Storage {
         } else {
             None
         };
+        let mut set_aside_counts = if has_set_aside {
+            Some(self.db.prepare_cached(
+                "SELECT COUNT(*), COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0) FROM (
+                   SELECT m.is_read
+                   FROM message_set_aside sa
+                   CROSS JOIN messages m ON m.account_id = sa.account_id
+                        AND m.message_id_header = substr(sa.archive_key, 3)
+                   WHERE sa.account_id = ?1 AND sa.mailbox_source_id = ?2
+                     AND sa.archive_key GLOB 'm:*' AND sa.archive_key <> 'm:'
+                     AND m.mailbox_source_id = sa.mailbox_source_id
+                     AND m.folder_id = ?3 AND m.remote_state = 'present'
+                     AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                     AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
+                     AND NOT EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)
+                   UNION ALL
+                   SELECT m.is_read
+                   FROM message_set_aside sa
+                   CROSS JOIN messages m ON m.id = substr(sa.archive_key, 3)
+                   WHERE sa.account_id = ?1 AND sa.mailbox_source_id = ?2
+                     AND sa.archive_key GLOB 'i:*'
+                     AND COALESCE(m.message_id_header, '') = ''
+                     AND m.account_id = sa.account_id AND m.mailbox_source_id = sa.mailbox_source_id
+                     AND m.folder_id = ?3 AND m.remote_state = 'present'
+                     AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                     AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
+                     AND NOT EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)
+                 )",
+            )?)
+        } else {
+            None
+        };
         let mut blocked_unread_stmt = if has_blocked {
             Some(self.db.prepare_cached(
                 "SELECT COUNT(*) FROM messages m
@@ -814,9 +875,11 @@ impl Storage {
                    AND NOT {}
                    AND NOT {}
                    AND NOT {}
+                   AND NOT {}
                    AND NOT {}",
                 archived_sql!(),
                 snoozed_sql!(),
+                set_aside_sql!(),
                 blocked_sql!(),
                 in_main_list_sql!(),
             ))?)
@@ -843,6 +906,16 @@ impl Storage {
                     folder.snoozed_count = (snoozed_count > 0).then_some(snoozed_count);
                     folder.snoozed_unread_count = (snoozed_unread > 0).then_some(snoozed_unread);
                     folder.unread_count = folder.unread_count.saturating_sub(snoozed_unread);
+                }
+                if let Some(stmt) = set_aside_counts.as_mut() {
+                    let (set_aside_count, set_aside_unread): (u32, u32) = stmt
+                        .query_row(params![account_id, source_id, folder.id], |row| {
+                            Ok((row.get(0)?, row.get(1)?))
+                        })?;
+                    folder.set_aside_count = (set_aside_count > 0).then_some(set_aside_count);
+                    folder.set_aside_unread_count =
+                        (set_aside_unread > 0).then_some(set_aside_unread);
+                    folder.unread_count = folder.unread_count.saturating_sub(set_aside_unread);
                 }
             }
             if matches!(
@@ -1798,6 +1871,7 @@ impl Storage {
                 )?;
                 super::moves::clear_archive(&tx, &message_id)?;
                 super::snoozes::clear_orphaned_for_message(&tx, &message_id)?;
+                super::set_aside::clear_orphaned_for_message(&tx, &message_id)?;
             }
             tx.execute(
                 "UPDATE messages SET remote_state = 'deleted', updated_at = ?2
@@ -2853,6 +2927,8 @@ pub(super) fn read_remote_folder(
                 archived_unread_count: 0,
                 snoozed_count: None,
                 snoozed_unread_count: None,
+                set_aside_count: None,
+                set_aside_unread_count: None,
                 no_inferiors,
                 system_protected,
                 virtual_summary,

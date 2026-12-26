@@ -24,6 +24,14 @@ describe('quiet retryable failures', () => {
     expect(visibleSyncFailure(sync, NOW)).toEqual(authentication)
   })
 
+  it('hides a young retrying authentication failure until the quiet window elapses', () => {
+    const retryingAuth = { ...authentication, willRetry: true }
+    const young = exampleSyncState({ phase: 'failed', failure: retryingAuth, failureSince: ago(5_000) })
+    expect(visibleSyncFailure(young, NOW)).toBeNull()
+    const old = exampleSyncState({ phase: 'failed', failure: retryingAuth, failureSince: ago(QUIET_FOR_MS) })
+    expect(visibleSyncFailure(old, NOW)).toEqual(retryingAuth)
+  })
+
   it('hides a young network failure and shows an old one', () => {
     const young = exampleSyncState({ phase: 'failed', failure: network, failureSince: ago(5_000) })
     expect(visibleSyncFailure(young, NOW)).toBeNull()

@@ -5,7 +5,6 @@ import {
   Archive03Icon,
   ArrowUp01Icon,
   Attachment01Icon,
-  Clock01Icon,
   Delete02Icon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
@@ -77,10 +76,11 @@ import { RemoveLocalCopyDialog } from './email-view'
 import type { AddressActions } from './address-popover'
 import { BlockedBannerSlot } from './blocked-sender-banner'
 import { isSenderBlockedSafe } from './use-sender-rules'
-import { displayName, formatFullTime, formatListTime, formatScheduledTime, normalizeThreadSubject, threadSubject } from './format'
+import { displayName, formatFullTime, formatListTime, normalizeThreadSubject, threadSubject } from './format'
 import { ImageDetailsSlot } from './image-status'
 import { ReaderToolbar, type ReaderToolbarThreadControls } from './reader-toolbar'
-import { SnoozePickerDialog, SnoozePopover } from './snooze-picker'
+import { SnoozePickerDialog } from './snooze-picker'
+import { ReaderReminderBanner } from '@/features/reminders/reader-reminder-banner'
 import { TagPickerDialog } from './tag-picker'
 import { SenderAvatar } from './sender-avatar'
 import { useContactDirectory, withContactName } from '@/features/contacts/contact-directory'
@@ -89,7 +89,9 @@ import type { EmailSummaryState } from './summary/use-email-summary'
 import { TranslationBar } from './translation/translation-bar'
 import type { EmailTranslation } from './translation/use-email-translation'
 import { canArchive } from './use-archive-email'
+import { canSetAsideEmail } from './use-set-aside-email'
 import { canSnoozeEmail } from './use-snooze-email'
+import { canWatchReplyEmail } from './use-watch-reply-email'
 import { useCloseOnEscape } from './use-close-on-escape'
 import { bodyFailureMessage, canRefetchEmailBody, useConversationCardBody } from './use-email-body'
 import { readyVerificationCode, type VerificationCodes } from './use-verification-codes'
@@ -165,6 +167,11 @@ export type ConversationViewProps = {
   onArchive?: (email: EmailSummary, archive: boolean) => void
   onSnooze?: (email: EmailSummary, until: Date) => void
   onUnsnooze?: (email: EmailSummary) => void
+  onSetAside?: (email: EmailSummary) => void
+  onUnsetAside?: (email: EmailSummary) => void
+  onAcknowledgeSnooze?: (email: EmailSummary) => void
+  onWatchReply?: (email: EmailSummary, until: Date) => void
+  onUnwatchReply?: (email: EmailSummary) => void
   weekStartsOn?: WeekStartsOn
   /** Moves the active message to another folder; see `useMoveEmail`. */
   moving?: MoveMenu
@@ -229,6 +236,11 @@ export function ConversationView({
   onArchive,
   onSnooze,
   onUnsnooze,
+  onSetAside,
+  onUnsetAside,
+  onAcknowledgeSnooze,
+  onWatchReply,
+  onUnwatchReply,
   weekStartsOn,
   moving,
   onRequestPreviews,
@@ -592,19 +604,31 @@ export function ConversationView({
     ?? messages.find((m) => m.id === activeMessageId)
     ?? messages[messages.length - 1]
     ?? null
-  const expandedPendingKey = !hidden
-    ? expandedOrder
-      .filter((id) => messages.some((m) => m.id === id && m.snoozePending))
-      .join(',')
-    : ''
-  useEffect(() => {
-    if (!expandedPendingKey) return
-    void client.acknowledgeSnooze(expandedPendingKey.split(',')).catch(() => undefined)
-  }, [client, expandedPendingKey])
+  // Show a reader reminder banner if the active message (or any message in the thread)
+  // has a due or upcoming reminder, instead of silently auto-clearing on open.
+  const reminderSummary = (
+    activeSummary && (
+      activeSummary.snoozePending
+      || activeSummary.watchReplyPending
+      || activeSummary.watchReplyUntil
+      || activeSummary.snoozedUntil
+    )
+  )
+    ? activeSummary
+    : messages.find((m) => m.snoozePending || m.watchReplyPending)
+      ?? messages.find((m) => m.watchReplyUntil || m.snoozedUntil)
+      ?? null
   const activeLocalOnly = activeSummary?.localOnly === true
   const activeArchivable = Boolean(activeSummary && !activeLocalOnly && onArchive && canArchive(activeSummary, folders))
   const activeSnoozable = Boolean(activeSummary && !activeLocalOnly && onSnooze && canArchive(activeSummary, folders))
-  const anchorMessage = messages.find((m) => m.id === entryId) ?? messages[messages.length - 1] ?? messages[0]
+  const activeSetAsideable = Boolean(activeSummary && !activeLocalOnly && onSetAside && canSetAsideEmail(activeSummary, folders))
+  const latestSubjectMessage = [...messages].reverse().find((m) => threadSubject(m.subject) !== '')
+  const entryMessage = messages.find((m) => m.id === entryId)
+  const anchorMessage = (preferEntry ? entryMessage : latestSubjectMessage)
+    ?? latestSubjectMessage
+    ?? entryMessage
+    ?? messages[messages.length - 1]
+    ?? messages[0]
   const subjectText = threadSubject(anchorMessage?.subject ?? '') || t('mail:noSubject')
   const normalizedHeaderSubject = normalizeThreadSubject(anchorMessage?.subject ?? '')
   const lastExpandedMessageId = useMemo(() => {
@@ -653,6 +677,10 @@ export function ConversationView({
           onArchive={activeArchivable ? onArchive : undefined}
           onSnooze={activeSnoozable ? onSnooze : undefined}
           onUnsnooze={activeSummary?.snoozedUntil ? onUnsnooze : undefined}
+          onSetAside={activeSetAsideable ? onSetAside : undefined}
+          onUnsetAside={activeSummary?.setAside ? onUnsetAside : undefined}
+          onWatchReply={activeSummary && onWatchReply && canWatchReplyEmail(activeSummary, folders, isOwnSender) ? onWatchReply : undefined}
+          onUnwatchReply={activeSummary?.watchReplyUntil || activeSummary?.watchReplyPending ? onUnwatchReply : undefined}
           weekStartsOn={weekStartsOn}
           moving={moving}
           tags={tags}
@@ -697,33 +725,19 @@ export function ConversationView({
         }}
         className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 pt-1 pb-6 [overflow-anchor:none]"
       >
-        {activeSummary?.snoozedUntil && (
-          <div className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
-            <span className="flex items-center gap-1.5 text-foreground">
-              <HugeiconsIcon icon={Clock01Icon} className="size-3.5 text-primary" aria-hidden="true" />
-              <span>{t('mail:snoozedBanner', { time: formatScheduledTime(new Date(activeSummary.snoozedUntil)) })}</span>
-            </span>
-            <div className="flex items-center gap-1">
-              {activeSnoozable && onSnooze && (
-                <SnoozePopover
-                  currentUntil={activeSummary.snoozedUntil}
-                  weekStartsOn={weekStartsOn}
-                  onPick={(date) => onSnooze(activeSummary, date)}
-                  onUnsnooze={onUnsnooze ? () => onUnsnooze(activeSummary) : undefined}
-                  trigger={(
-                    <Button type="button" variant="ghost" size="xs">
-                      {t('mail:snoozeChange')}
-                    </Button>
-                  )}
-                />
-              )}
-              {onUnsnooze && (
-                <Button type="button" variant="ghost" size="xs" onClick={() => onUnsnooze(activeSummary)}>
-                  {t('mail:unsnooze')}
-                </Button>
-              )}
-            </div>
-          </div>
+        {reminderSummary && (
+          <FailureBoundary area="readingPane" onFailure={reportFailureTo(client)} resetKey={reminderSummary.id}>
+            <ReaderReminderBanner
+              summary={reminderSummary}
+              weekStartsOn={weekStartsOn}
+              onSnooze={onSnooze}
+              onUnsnooze={onUnsnooze}
+              onAcknowledgeSnooze={onAcknowledgeSnooze}
+              onWatchReply={onWatchReply}
+              onUnwatchReply={onUnwatchReply}
+              onFollowUp={(msg) => onRespond(msg.id, 'reply')}
+            />
+          </FailureBoundary>
         )}
 
         {/* Thread subject block — rendered once, wraps naturally without clipping. */}
@@ -851,6 +865,8 @@ export function ConversationView({
                     onArchive={onArchive}
                     onSnooze={onSnooze}
                     onUnsnooze={onUnsnooze}
+                    onSetAside={onSetAside}
+                    onUnsetAside={onUnsetAside}
                     onOpenCustomSnooze={onSnooze ? () => setCustomSnoozeTarget(message) : undefined}
                     moving={moving}
                     onActionItemClick={(detected) => handleActionClickFromCard(message, detected)}
@@ -905,10 +921,13 @@ export function ConversationView({
           open
           initialMode="custom"
           currentUntil={customSnoozeTarget.snoozedUntil ?? null}
+          isSetAside={Boolean(customSnoozeTarget.setAside)}
           weekStartsOn={weekStartsOn}
           onOpenChange={(open) => { if (!open) setCustomSnoozeTarget(null) }}
           onPick={(date) => onSnooze(customSnoozeTarget, date)}
           onUnsnooze={customSnoozeTarget.snoozedUntil && onUnsnooze ? () => onUnsnooze(customSnoozeTarget) : undefined}
+          onSetAside={!customSnoozeTarget.setAside && onSetAside ? () => onSetAside(customSnoozeTarget) : undefined}
+          onUnsetAside={customSnoozeTarget.setAside && onUnsetAside ? () => onUnsetAside(customSnoozeTarget) : undefined}
         />
       )}
       {tagDialogTarget && tags && onToggleTag && onCreateAndApplyTag && (
@@ -1037,6 +1056,8 @@ function ExpandedCard({
   onArchive,
   onSnooze,
   onUnsnooze,
+  onSetAside,
+  onUnsetAside,
   onOpenCustomSnooze,
   moving,
   onActionItemClick,
@@ -1093,6 +1114,8 @@ function ExpandedCard({
   onArchive?: (email: EmailSummary, archive: boolean) => void
   onSnooze?: (email: EmailSummary, until: Date) => void
   onUnsnooze?: (email: EmailSummary) => void
+  onSetAside?: (email: EmailSummary) => void
+  onUnsetAside?: (email: EmailSummary) => void
   onOpenCustomSnooze?: () => void
   moving?: MoveMenu
   onActionItemClick: (item: DetectedActionItem) => void
@@ -1176,6 +1199,7 @@ function ExpandedCard({
   const senderBlocked = isSenderBlockedSafe(summary, addressActions)
   const archivable = !localOnly && Boolean(onArchive) && canArchive(summary, folders)
   const snoozable = !localOnly && Boolean(onSnooze) && canSnoozeEmail(summary, folders)
+  const setAsideable = !localOnly && Boolean(onSetAside) && canSetAsideEmail(summary, folders)
   const cardLightPreview = useMemo(() => (
     bodyDark && email?.body?.hasHtml
       ? { active: forceLight, onToggle: onToggleForceLight }
@@ -1191,6 +1215,9 @@ function ExpandedCard({
     onUnsnooze,
     onOpenCustomSnooze,
     canSnooze: snoozable,
+    onSetAside,
+    onUnsetAside,
+    canSetAside: setAsideable,
     moving,
     tags,
     onToggleTag: onToggleTag ? (target, tagId, attach) => { void onToggleTag(target, tagId, attach) } : undefined,
@@ -1215,6 +1242,9 @@ function ExpandedCard({
     onUnsnooze,
     onOpenCustomSnooze,
     snoozable,
+    onSetAside,
+    onUnsetAside,
+    setAsideable,
     moving,
     tags,
     onToggleTag,

@@ -25,7 +25,7 @@ pub(crate) fn spawn_search_backfill(
     service: &std::sync::Arc<std::sync::Mutex<AccountService>>,
     runtime: &tokio::runtime::Handle,
 ) -> tokio::task::AbortHandle {
-    const PAUSE: std::time::Duration = std::time::Duration::from_millis(20);
+    const PAUSE: std::time::Duration = std::time::Duration::from_millis(25);
     let weak = std::sync::Arc::downgrade(service);
     let task = runtime.spawn(async move {
         loop {
@@ -58,7 +58,8 @@ pub(crate) fn spawn_rethread_backfill(
     notify: std::sync::Arc<tokio::sync::Notify>,
     runtime: &tokio::runtime::Handle,
 ) -> tokio::task::AbortHandle {
-    const PAUSE: std::time::Duration = std::time::Duration::from_millis(20);
+    const PAUSE: std::time::Duration = std::time::Duration::from_millis(25);
+    const STEP_BUDGET: std::time::Duration = std::time::Duration::from_millis(25);
     const MAX_CONSECUTIVE_RETRIES: u32 = 3;
     let weak = std::sync::Arc::downgrade(service);
     let task = runtime.spawn(async move {
@@ -71,7 +72,7 @@ pub(crate) fn spawn_rethread_backfill(
                 };
                 let step = tokio::task::spawn_blocking(move || {
                     let mut service = super::lock_service(&service);
-                    service.rethread_step_detailed(RETHREAD_BATCH)
+                    service.rethread_step_with_budget(RETHREAD_BATCH, Some(STEP_BUDGET))
                 })
                 .await;
                 match step {
@@ -138,7 +139,7 @@ pub(crate) fn spawn_category_backfill(
         service,
         runtime,
         events,
-        std::time::Duration::from_millis(20),
+        std::time::Duration::from_millis(25),
         std::time::Duration::from_millis(500),
     )
 }
@@ -214,7 +215,7 @@ pub(crate) fn spawn_category_backfill_with(
     task.abort_handle()
 }
 
-const RETHREAD_BATCH: usize = 200;
+const RETHREAD_BATCH: usize = 64;
 
 impl AccountService {
     #[cfg(test)]
@@ -222,11 +223,20 @@ impl AccountService {
         self.storage.rethread_step(limit)
     }
 
+    #[cfg(test)]
     pub(crate) fn rethread_step_detailed(
         &mut self,
         limit: usize,
     ) -> Result<crate::storage::conversations::RethreadStepOutcome, AppError> {
         self.storage.rethread_step_detailed(limit)
+    }
+
+    pub(crate) fn rethread_step_with_budget(
+        &mut self,
+        limit: usize,
+        budget: Option<std::time::Duration>,
+    ) -> Result<crate::storage::conversations::RethreadStepOutcome, AppError> {
+        self.storage.rethread_step_with_budget(limit, budget)
     }
 
     pub(crate) fn set_subject_change_threading(
@@ -312,7 +322,13 @@ impl AccountService {
         &self,
         scope: &OverviewScope<'_>,
         code_cutoff: &str,
-    ) -> Result<crate::mail::CategoryUnreadCounts, AppError> {
+    ) -> Result<
+        (
+            crate::mail::CategoryUnreadCounts,
+            Vec<crate::mail::CategoryUnreadItem>,
+        ),
+        AppError,
+    > {
         self.storage.overview_category_unread(scope, code_cutoff)
     }
 
@@ -942,6 +958,65 @@ impl AccountService {
         tag_ids: &[String],
     ) -> Result<Vec<crate::mail::MailTag>, AppError> {
         self.storage.reorder_mail_tags(tag_ids)
+    }
+
+    pub fn list_mail_categories(
+        &self,
+        request: &crate::mail::ListMailCategoriesRequest,
+    ) -> Result<Vec<crate::mail::MailCategoryDef>, AppError> {
+        self.storage.list_mail_categories(request)
+    }
+
+    pub(crate) fn find_mail_category_by_id_or_name(
+        &self,
+        identifier: &str,
+    ) -> Result<Option<crate::mail::MailCategoryDef>, AppError> {
+        self.storage.find_mail_category_by_id_or_name(identifier)
+    }
+
+    pub fn create_mail_category(
+        &mut self,
+        request: &crate::mail::CreateMailCategoryRequest,
+    ) -> Result<crate::mail::MailCategoryDef, AppError> {
+        self.storage.create_mail_category(request)
+    }
+
+    pub fn update_mail_category(
+        &mut self,
+        request: &crate::mail::UpdateMailCategoryRequest,
+    ) -> Result<crate::mail::MailCategoryDef, AppError> {
+        self.storage.update_mail_category(request)
+    }
+
+    pub fn delete_mail_category(&mut self, id: &str) -> Result<(), AppError> {
+        self.storage.delete_mail_category(id)
+    }
+
+    pub fn reorder_mail_categories(
+        &mut self,
+        category_ids: &[crate::mail::MailCategory],
+    ) -> Result<Vec<crate::mail::MailCategoryDef>, AppError> {
+        self.storage.reorder_mail_categories(category_ids)
+    }
+
+    pub(crate) fn set_emails_category(
+        &mut self,
+        request: &crate::mail::SetEmailsCategoryRequest,
+    ) -> Result<
+        (
+            crate::mail::SetEmailsCategoryOutcome,
+            crate::storage::archives::ArchiveEffects,
+        ),
+        AppError,
+    > {
+        self.storage.set_emails_category(request)
+    }
+
+    pub(crate) fn restore_emails_category(
+        &mut self,
+        request: &crate::mail::RestoreEmailsCategoryRequest,
+    ) -> Result<crate::storage::archives::ArchiveEffects, AppError> {
+        self.storage.restore_emails_category(request)
     }
 
     pub fn list_mail_rules(&self) -> Result<Vec<crate::mail::MailRule>, AppError> {

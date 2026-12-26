@@ -12,7 +12,7 @@ import {
   FilterHorizontalIcon,
   PlayIcon,
 } from '@hugeicons/core-free-icons'
-import type { Account, MailCategory, MailRule, MailRuleCondition, MailRuleTextOp, MailTag } from '@/generated/accounts'
+import type { Account, MailCategoryDef, MailRule, MailRuleCondition, MailRuleTextOp, MailTag } from '@/generated/accounts'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -31,6 +31,8 @@ import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toast'
 import { formatListTime } from '@/features/mail/format'
+import { categoryDisplayName } from '@/features/mail/category-utils'
+import { useMailCategories } from '@/features/mail/use-mail-categories'
 import { useMailTags } from '@/features/mail/use-mail-tags'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
@@ -62,7 +64,11 @@ function summarizeCondition(cond: MailRuleCondition): string {
   return `${fieldLabel[cond.field]} ${opLabel[cond.op]} ${cond.values.join(' / ')}`
 }
 
-function summarizeActions(rule: MailRule, tagsById: Map<string, MailTag>): string[] {
+function summarizeActions(
+  rule: MailRule,
+  tagsById: Map<string, MailTag>,
+  categoriesById: ReadonlyMap<string, MailCategoryDef>,
+): string[] {
   const parts: string[] = []
   const tagNames = rule.actions.tagIds
     .map((id) => tagsById.get(id)?.name)
@@ -77,12 +83,9 @@ function summarizeActions(rule: MailRule, tagsById: Map<string, MailTag>): strin
     parts.push(t('settings:mailRulesSummaryMoveFolder'))
   }
   if (rule.actions.setCategory) {
-    const catLabels: Record<MailCategory, string> = {
-      personal: t('mail:categoryPersonal'),
-      notifications: t('mail:categoryNotifications'),
-      newsletters: t('mail:categoryNewsletters'),
-    }
-    parts.push(t('settings:mailRulesSummaryCategory', { category: catLabels[rule.actions.setCategory] }))
+    parts.push(t('settings:mailRulesSummaryCategory', {
+      category: categoryDisplayName(rule.actions.setCategory, categoriesById),
+    }))
   }
   if (rule.actions.markRead) parts.push(t('settings:mailRulesActionMarkRead'))
   if (rule.actions.markStarred) parts.push(t('settings:mailRulesActionMarkStarred'))
@@ -113,6 +116,7 @@ export function IncomingRulesTab({
     queryFn: () => client.listAccounts(),
   })
   const mailTags = useMailTags(client)
+  const { categoriesById } = useMailCategories(client)
 
   const [editorState, setEditorState] = useState<{
     mode: 'create' | 'edit'
@@ -248,7 +252,7 @@ export function IncomingRulesTab({
                 : (scopeAccount?.displayName || scopeAccount?.emailAddress || t('settings:mailRulesScopeUnknown'))
               const condGlue = rule.matchMode === 'all' ? ' · ' : ` ${t('settings:mailRulesOrWord')} `
               const condSummary = rule.conditions.map(summarizeCondition).join(condGlue)
-              const actionSummary = summarizeActions(rule, tagsById).join(' · ')
+              const actionSummary = summarizeActions(rule, tagsById, categoriesById).join(' · ')
 
               return (
                 <li

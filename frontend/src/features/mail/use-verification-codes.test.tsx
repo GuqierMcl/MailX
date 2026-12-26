@@ -7,6 +7,7 @@ import { Toaster } from '@/components/ui/toast'
 import { t } from '@/i18n'
 import { mailKeys } from '@/lib/query-client'
 import type { EmailSummary, VerificationCodeCopyOutcome } from '@/generated/accounts'
+import { removedByUser } from './own-removals'
 import { codeRequestLimiter, useVerificationCodes, type VerificationCodes, type VerificationTarget } from './use-verification-codes'
 
 function deferred<T>() {
@@ -17,6 +18,7 @@ function deferred<T>() {
 
 const target: VerificationTarget = { emailId: 'otp', bodyState: 'missing' }
 const targets = [target]
+const otp = { id: 'otp', folderId: 'inbox' }
 const result: VerificationCodeCopyOutcome = { emailId: 'otp', accountId: 'a', markedRead: false, cleanup: 'disabled', deletion: null }
 function Harness({ client, onHidden, visible = targets, reader = null, capture, onQueryClient }: {
   client: ReturnType<typeof testClient>; onHidden: (email: { id: string }) => void; visible?: VerificationTarget[]
@@ -103,10 +105,13 @@ describe('shared copy outcomes', () => {
     act(() => { void codes!.copy('otp', 'recognition'); void codes!.copy('otp', 'recognition') })
     expect(client.copyVerificationCode).toHaveBeenCalledTimes(1)
     expect(onHidden).not.toHaveBeenCalled()
+    // The core may hide the mail before it answers; that is not the server's doing.
+    expect(removedByUser(client, otp)).toBe(true)
     await act(async () => pending.resolve({ ...result, cleanup: 'queued', deletion: { batchId: 'batch', undoUntil: new Date(Date.now() + 5000).toISOString(), permanent: false, skippedIds: [] } }))
     await waitFor(() => expect(onHidden).toHaveBeenCalledWith({ id: 'otp' }))
     fireEvent.click(await screen.findByRole('button', { name: t('mail:undo') }))
     await waitFor(() => expect(client.undoVerificationCodeDelete).toHaveBeenCalledWith('batch'))
+    await waitFor(() => expect(removedByUser(client, otp)).toBe(false))
     expect(client.deleteEmails).not.toHaveBeenCalled()
   })
 
@@ -117,6 +122,7 @@ describe('shared copy outcomes', () => {
     fireEvent.click(screen.getByRole('button', { name: 'copy' }))
     expect((await screen.findAllByText(t(cleanup === 'failed' ? 'mail:verificationCleanupFailed' : 'mail:verificationCopiedKept')))[0]).toBeInTheDocument()
     expect(onHidden).not.toHaveBeenCalled()
+    expect(removedByUser(client, otp)).toBe(false)
   })
 
   it('leaves the email alone when copying fails', async () => {
