@@ -29,6 +29,7 @@ COPY server/Cargo.toml ./server/Cargo.toml
 RUN mkdir -p core/src core/benches host-rpc/src desktop/src mcp-server/src mcp-bridge/src mobile-ffi/src server/src \
     && touch core/src/lib.rs host-rpc/src/lib.rs mcp-server/src/lib.rs mobile-ffi/src/lib.rs server/src/lib.rs \
     && printf 'fn main() {}\n' > core/benches/body_fetch.rs \
+    && printf 'fn main() {}\n' > core/benches/body_open.rs \
     && printf 'fn main() {}\n' > desktop/src/main.rs \
     && printf 'fn main() {}\n' > desktop/build.rs \
     && printf 'fn main() {}\n' > mcp-bridge/src/main.rs \
