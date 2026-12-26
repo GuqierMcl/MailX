@@ -183,6 +183,9 @@ export function AddressChip({
   className,
   selectable = false,
   selected = false,
+  hasSelection = false,
+  onCopySelection,
+  onMenuOpenChange,
 }: {
   client: MailxClient
   accountId: string
@@ -200,6 +203,12 @@ export function AddressChip({
   selectable?: boolean
   /** Selected for a batch copy in the reading header; also exposed as aria-pressed. */
   selected?: boolean
+  /** Whether the reading row currently has selected address text. */
+  hasSelection?: boolean
+  /** Copy selected reading-row addresses as bare comma-separated text. */
+  onCopySelection?: () => void
+  /** Notifies the reading row while this address menu is open so its selection snapshot stays stable. */
+  onMenuOpenChange?: (open: boolean) => void
 }) {
   useTranslation()
   const [open, setOpen] = useState(false)
@@ -282,6 +291,7 @@ export function AddressChip({
       open={menuOpen}
       onOpenChange={(next) => {
         setMenuOpen(next)
+        onMenuOpenChange?.(next)
         if (next) {
           setOpen(false)
           setInitialEdit(null)
@@ -356,6 +366,15 @@ export function AddressChip({
         aria-label={t('mail:addressMenuLabel', { address: trimmedAddress })}
         className="w-52"
       >
+        {hasSelection && onCopySelection && (
+          <>
+            <ContextMenuItem onClick={() => void onCopySelection()}>
+              <HugeiconsIcon icon={Copy01Icon} />
+              <span>{t('mail:copySelectedText')}</span>
+            </ContextMenuItem>
+            <ContextMenuSeparator />
+          </>
+        )}
         <ContextMenuItem onClick={() => void copyAddressText(trimmedAddress, t('mail:emailAddressCopied'))}>
           <HugeiconsIcon icon={Copy01Icon} />
           <span>{t('mail:copyEmailAddress')}</span>
