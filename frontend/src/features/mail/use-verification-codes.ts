@@ -7,6 +7,7 @@ import { reportFailureTo } from '@/lib/report-failure'
 import { errorText } from '@/i18n/errors'
 import { t } from '@/i18n'
 import { toast } from '@/components/ui/toast'
+import { forgetUserRemovals, removeAsUser } from './own-removals'
 
 const COPIED_MS = 2000
 
@@ -106,6 +107,7 @@ export function useVerificationCodes(client: MailxClient, reader: EmailSummary |
   const undo = useCallback(async (batchId: string) => {
     try {
       await client.undoVerificationCodeDelete(batchId)
+      forgetUserRemovals(client)
       refresh()
     } catch (error) {
       toast.error(t('mail:undoDeleteFailed'), { description: errorText(error) })
@@ -144,7 +146,8 @@ export function useVerificationCodes(client: MailxClient, reader: EmailSummary |
     busyRef.current.add(emailId)
     setBusyIds(new Set(busyRef.current))
     try {
-      const outcome = await client.copyVerificationCode(emailId, recognitionId)
+      const outcome = await removeAsUser(client, ({ id }) => id === emailId,
+        () => client.copyVerificationCode(emailId, recognitionId), ({ deletion }) => deletion !== null)
       finish(outcome, true)
       const key = `${emailId}:${recognitionId}`
       setCopiedIds((current) => new Set(current).add(key))

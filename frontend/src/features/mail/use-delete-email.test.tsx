@@ -9,6 +9,7 @@ import { t } from '@/i18n'
 import { MailxClientError } from '@/lib/mailx-client'
 import { createQueryClient } from '@/lib/query-client'
 import { DeleteForGoodDialog } from './delete-for-good-dialog'
+import { removedByUser } from './own-removals'
 import { deletesForGood, useDeleteEmail } from './use-delete-email'
 
 function email(overrides: Partial<EmailSummary> = {}): EmailSummary {
@@ -80,6 +81,23 @@ describe('deleting an email', () => {
     await waitFor(() => expect(onHidden).toHaveBeenCalledWith(expect.objectContaining({ id: 'mail-1' })))
     await user.click(await screen.findByRole('button', { name: t('mail:undo') }))
     expect(client.undoDelete).toHaveBeenCalledWith('batch-1')
+    // It is back, so a sync taking it away later is news again.
+    await waitFor(() => expect(removedByUser(client, email())).toBe(false))
+  })
+
+  it('is on record as the user\'s own before the core answers, and off again if it fails', async () => {
+    const user = userEvent.setup()
+    const { client } = setup()
+    let fail!: (error: Error) => void
+    client.deleteEmails.mockImplementationOnce(() => {
+      expect(removedByUser(client, email())).toBe(true)
+      return new Promise((_, reject) => { fail = reject })
+    })
+    expect(removedByUser(client, email())).toBe(false)
+    await user.click(screen.getByRole('button', { name: 'delete' }))
+    expect(removedByUser(client, email())).toBe(true)
+    await act(async () => fail(new MailxClientError({ code: 'storageUnavailable', message: '', field: null })))
+    expect(removedByUser(client, email())).toBe(false)
   })
 
   it('asks before deleting for good and does nothing when the user backs out', async () => {

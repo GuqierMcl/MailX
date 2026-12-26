@@ -264,7 +264,7 @@ function PaletteBody({
   })
   const previewEnabled = open && !calendarOpen && trimmed !== '' && trimmed === debounced && primary.text.length <= SEARCH_MAX_CHARS
   const results = useQuery({
-    queryKey: [...mailKeys.all, 'palette', previewScope.identity, previewScope.mode, query],
+    queryKey: mailKeys.palette(previewScope.identity, previewScope.mode, query),
     queryFn: () => client.listEmails(query),
     enabled: previewEnabled,
     placeholderData: (previous, prior) =>

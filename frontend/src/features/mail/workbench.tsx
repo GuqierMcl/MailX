@@ -18,7 +18,7 @@ import { usePanelRef, type PanelImperativeHandle } from 'react-resizable-panels'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { cachedAppearance } from '@/lib/appearance'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
-import { composeKeys, contactKeys, identityKeys, mailKeys, tagKeys } from '@/lib/query-client'
+import { composeKeys, contactKeys, identityKeys, mailKeys, markMailStaleAfterSync, rereadMailAfterSync, tagKeys } from '@/lib/query-client'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import type { SwipeReaderAction } from './inbox-swipe'
 import { EmailList, type ListFilter, type RevealRequest } from './email-list'
@@ -133,6 +133,7 @@ import { useSenderRules } from './use-sender-rules'
 import { type AddressActions } from './address-popover'
 import { parseMailtoUrl, sanitizeDraftRecipient } from './mailto'
 import { useMailStateChanges } from './use-mail-state-changes'
+import { forgetUserRemovals, removeAsUser, removedByUser } from './own-removals'
 import { ReaderAddons, ReaderAddonSources } from './reader-addons'
 import { NO_VERIFICATION_CODES, useReaderAddonSlots } from './reader-addon-slots'
 import { isMailView } from './mailbox'
@@ -752,18 +753,15 @@ export function Workbench({ client }: { client: MailxClient }) {
     void queryClient.invalidateQueries({ queryKey: mailKeys.emailDetails() })
   }), [client, queryClient])
 
-  // One sync round can change many folders; reload the tree once for the burst.
+  // One sync round can change many folders; reload the tree, the open message and
+  // the rest of `MAIL_AFTER_SYNC` once for the burst.
   // The timer outlives the subscription effect below: snapshots are already
   // updated when it is scheduled, so dropping it on re-subscribe would lose the reload.
   const treeReloadTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const scheduleTreeReload = useCallback(() => {
     clearTimeout(treeReloadTimer.current)
     treeReloadTimer.current = setTimeout(() => {
-      void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
-      void queryClient.invalidateQueries({ queryKey: tagKeys.all })
-      // The Now page's counts and due reminders change with the same rounds.
-      void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
-      void queryClient.invalidateQueries({ queryKey: mailKeys.reminders() })
+      rereadMailAfterSync(queryClient)
       // A synced server message can settle a pending or failed copy even if its writer is idle.
       const outstanding = queryClient.getQueryData<OutboxItem[]>(composeKeys.outbox())
       if (outstanding?.some((item) => item.state === 'accepted' && (item.copyStatus === 'pending' || item.copyStatus === 'failed'))) {
@@ -820,7 +818,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         // Cached lists for other mailboxes may now be out of date. Mark them
         // stale without refetching; each refetches when shown again. The list on
         // screen refreshes through its own scope check below.
-        void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists(), refetchType: 'none' })
+        markMailStaleAfterSync(queryClient)
       }
     }
     const stop = client.onSyncState(apply)
@@ -1472,6 +1470,9 @@ export function Workbench({ client }: { client: MailxClient }) {
           // Migrate conversation anchor to a surviving sibling without changing sessionId.
           threadAnchorRef.current = neighbor.id
           queryClient.setQueryData(mailKeys.conversation(neighbor.id), nextPage)
+          // The lost anchor could not say what its conversation holds now, such as the
+          // message that replaced it. Ask again from one that is still there.
+          if (backgroundLossOfActive) void queryClient.invalidateQueries({ queryKey: mailKeys.conversation(neighbor.id) })
           setThreadSession((current) => current && current.sessionId === currentSession.sessionId
             ? { ...current, anchorId: neighbor.id }
             : current)
@@ -1551,6 +1552,28 @@ export function Workbench({ client }: { client: MailxClient }) {
       }
     })
   }, [letGo, navigationHistory])
+  useEffect(() => { forgetUserRemovals(client) }, [client, threadSession?.sessionId])
+  // The message the reader last had on screen. It stays on record while that message is
+  // read again, under a new key if its sync worker restarted, and once that finds it gone.
+  const lastShown = useRef<EmailSummary | null>(null)
+  const readerShowsMail = mailView && !readerHidden && !selecting && !inlineShown
+  useLayoutEffect(() => {
+    if (activeNotFound) return
+    if (!opened || !readerShowsMail) lastShown.current = null
+    else if (body.email) lastShown.current = body.email.summary
+    else if (lastShown.current?.id !== opened.id) lastShown.current = null
+  }, [activeNotFound, body.email, opened, readerShowsMail])
+  const lossNoticeId = useRef<string | null>(null)
+  // Says why a message left the screen, unless the user took it away or it was only
+  // the local copy of sent mail. Losing several in a row still shows one notice.
+  const explainLoss = useCallback((id: string) => {
+    const lost = lastShown.current
+    if (lost?.id !== id || lost.localOnly || removedByUser(client, lost)) return
+    if (lossNoticeId.current) toast.close(lossNoticeId.current)
+    lossNoticeId.current = toast.info(t('mail:openMessageGone'), {
+      description: t('mail:openMessageGoneHint'), timeout: 9000,
+    })
+  }, [client])
   // Handle background disappearance (notFound) of the active card safely inside an
   // effect instead of during render, recording lost IDs to prevent A <-> B loops.
   const activeIdForLoss = activeNotFound && openedState ? openedState.id : null
@@ -1559,10 +1582,31 @@ export function Workbench({ client }: { client: MailxClient }) {
     lostInSession.current.add(activeIdForLoss)
     let cancelled = false
     queueMicrotask(() => {
-      if (!cancelled) letGo({ id: activeIdForLoss })
+      if (cancelled) return
+      explainLoss(activeIdForLoss)
+      letGo({ id: activeIdForLoss })
     })
     return () => { cancelled = true }
-  }, [activeIdForLoss, letGo])
+  }, [activeIdForLoss, explainLoss, letGo])
+  // A conversation is asked for by the message it was opened from. Once that one is gone
+  // while another is being read, ask by the one being read: otherwise the lost card would
+  // stay, and what arrives later would never show up.
+  const lostAnchorId = openedState && anchorId !== openedState.id
+    && conversation.isError && clientFailureCode(conversation.error) === 'notFound' ? anchorId : null
+  useEffect(() => {
+    const reading = openedRef.current
+    if (!lostAnchorId || !reading) return
+    navigationHistory.pruneEmail(lostAnchorId)
+    const page = queryClient.getQueryData<ConversationPage>(mailKeys.conversation(lostAnchorId))
+    if (page) {
+      queryClient.setQueryData(mailKeys.conversation(reading.id), {
+        ...page, messages: page.messages.filter((message) => message.id !== lostAnchorId),
+      })
+    }
+    void queryClient.invalidateQueries({ queryKey: mailKeys.conversation(reading.id) })
+    threadAnchorRef.current = reading.id
+    setThreadSession((current) => current?.anchorId === lostAnchorId ? { ...current, anchorId: reading.id } : current)
+  }, [lostAnchorId, navigationHistory, queryClient])
   const removeLocalCopy = useCallback((email: { id: string }, settle?: BatchSettle) => {
     setRemoveError(null)
     client.removeLocalCopy(email.id).then(() => {
@@ -4877,7 +4921,7 @@ export function Workbench({ client }: { client: MailxClient }) {
           onClose={() => setEmptyingFolder(null)}
           onConfirm={async () => {
             const emptiedId = emptyingFolder.id
-            await client.emptyFolder(emptiedId)
+            await removeAsUser(client, (email) => email.folderId === emptiedId, () => client.emptyFolder(emptiedId))
             if (openedRef.current) navigationHistory.pruneEmail(openedRef.current.id)
             navigationHistory.pruneWhere((entry) => entry.mailbox.kind === 'folder' && entry.mailbox.folder.id === emptiedId && entry.opened !== null)
             setOpened(null)

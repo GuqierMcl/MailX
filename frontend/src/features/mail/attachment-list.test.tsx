@@ -1,9 +1,11 @@
 import { act, fireEvent, render, screen, within, waitFor } from '@/test/render'
 import userEvent from '@testing-library/user-event'
+import { QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { testClient } from '@/features/accounts/test-fixtures'
 import type { AttachmentSummary } from '@/generated/accounts'
-import { MailxClientError, type AttachmentSaveOutcome } from '@/lib/mailx-client'
+import { MailxClientError, type AttachmentSaveOutcome, type MailxClient } from '@/lib/mailx-client'
+import { createQueryClient, mailKeys } from '@/lib/query-client'
 import { AttachmentList } from './attachment-list'
 import { classifyAttachmentVisual, isPreviewableImageAttachment, middleTruncateFilename } from './attachment-format'
 import { i18n } from '@/i18n'
@@ -50,6 +52,31 @@ describe('attachment list', () => {
     expect(screen.getByText('1.2 MB')).toBeInTheDocument()
     expect(screen.queryByText('legacy message must not be shown')).not.toBeInTheDocument()
     expect(client.saveAttachment).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['saving', (client: MailxClient, error: Error) => { client.saveAttachment = vi.fn().mockRejectedValue(error) }, '保存附件 notes.txt'],
+    ['opening', (client: MailxClient, error: Error) => { client.openAttachment = vi.fn().mockRejectedValue(error) }, '打开附件 notes.txt'],
+    ['zipping', (client: MailxClient, error: Error) => { client.saveAttachmentArchive = vi.fn().mockRejectedValue(error) }, '打包下载'],
+  ] as const)('has the message read again when %s finds nothing, but not for other failures', async (_name, refuse, button) => {
+    const client = testClient()
+    const cache = createQueryClient()
+    const read = [...mailKeys.email('mail-1'), 'identity']
+    const other = [...mailKeys.email('mail-2'), 'identity']
+    for (const key of [read, other, mailKeys.conversation('mail-1')]) cache.setQueryData(key, {})
+    refuse(client, new MailxClientError({ code: 'storageUnavailable', field: null, message: '' }))
+    render(<QueryClientProvider client={cache}><AttachmentList client={client} emailId="mail-1" attachments={[report, notes]} /></QueryClientProvider>)
+    await userEvent.click(screen.getByRole('button', { name: button }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('无法读写本地数据')
+    expect(cache.getQueryState(read)?.isInvalidated).toBe(false)
+
+    refuse(client, new MailxClientError({ code: 'notFound', field: null, message: '' }))
+    await userEvent.click(screen.getByRole('button', { name: button }))
+    await waitFor(() => expect(cache.getQueryState(read)?.isInvalidated).toBe(true))
+    expect(cache.getQueryState(mailKeys.conversation('mail-1'))?.isInvalidated).toBe(true)
+    expect(cache.getQueryState(other)?.isInvalidated).toBe(false)
+    // The message may still be there; then the error is what the user has to go on.
+    expect(screen.getByRole('alert')).toHaveTextContent('内容不存在或已不可用。')
   })
 
   it('archives exactly the selected files and keeps inline parts out of the ZIP action', async () => {

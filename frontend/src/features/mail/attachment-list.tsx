@@ -1,6 +1,7 @@
 import { errorText } from '@/i18n/errors'
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
+import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Alert02Icon, Attachment01Icon, Download04Icon, Folder01Icon, SquareArrowUpRightIcon, Tick02Icon, ViewIcon } from '@hugeicons/core-free-icons'
@@ -10,7 +11,8 @@ import { FailureBoundary } from '@/components/failure-boundary'
 import { reportFailureTo } from '@/lib/report-failure'
 import type { AttachmentDisplay, AttachmentPosition, AttachmentSummary } from '@/generated/accounts'
 import { Spinner } from '@/components/ui/spinner'
-import { clientFailure, type AttachmentOpenOutcome, type AttachmentSaveOutcome, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
+import { clientFailure, clientFailureCode, type AttachmentOpenOutcome, type AttachmentSaveOutcome, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
+import { mailKeys } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
 import { useSettings } from '@/features/settings/settings-queries'
 import { formatSize } from './format'
@@ -108,17 +110,40 @@ export type SaveOneAttachment = (attachment: AttachmentSummary, options?: { prom
 /** Opens one listed attachment with the system default program. */
 export type OpenOneAttachment = (attachment: AttachmentSummary, options?: { confirm?: boolean }) => Promise<AttachmentOpenOutcome>
 
+/**
+ * Runs an attachment action. `notFound` can mean the message itself is gone and the
+ * reader has not heard yet, so the message is read again: if it is gone, the reader
+ * lets go of it, and if not, only the error stays.
+ */
+function useRereadWhenGone(emailId: string) {
+  const queryClient = useQueryClient()
+  return useCallback(async <T,>(run: () => Promise<T>): Promise<T> => {
+    try {
+      return await run()
+    } catch (error) {
+      if (clientFailureCode(error) === 'notFound') {
+        void queryClient.invalidateQueries({ queryKey: mailKeys.email(emailId) })
+        void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
+      }
+      throw error
+    }
+  }, [emailId, queryClient])
+}
+
 function useAttachmentListActions({
   client,
   emailId,
   attachments,
   saveOne,
+  openOne,
 }: {
   client: MailxClient
   emailId: string
   attachments: AttachmentSummary[]
   saveOne?: SaveOneAttachment
+  openOne?: OpenOneAttachment
 }) {
+  const rereadWhenGone = useRereadWhenGone(emailId)
   const settings = useSettings(client)
   const directSave = Boolean(
     settings.data?.settings.general.downloadDirectory
@@ -143,23 +168,23 @@ function useAttachmentListActions({
 
   const loadAttachmentImage = useCallback(async (item: PreviewAttachmentItem) => {
     if (!client.attachmentImagePreview) throw new Error('unavailable')
-    return client.attachmentImagePreview(emailId, item.attachment.id)
-  }, [client, emailId])
+    return rereadWhenGone(() => client.attachmentImagePreview!(emailId, item.attachment.id))
+  }, [client, emailId, rereadWhenGone])
 
   const saveFromLightbox = useCallback(async (item: PreviewAttachmentItem) => {
     try {
-      const outcome = await client.saveAttachment(emailId, item.attachment.id)
+      const outcome = await rereadWhenGone(() => client.saveAttachment(emailId, item.attachment.id))
       setSave(toSavedState(outcome))
     } catch (error) {
       setSave({ kind: 'failed', failure: clientFailure(error) })
     }
-  }, [client, emailId, setSave])
+  }, [client, emailId, rereadWhenGone, setSave])
 
   const pack = async (ids: string[], onPacked?: () => void) => {
     if (!ids.length || save.kind === 'saving') return
     setSave({ kind: 'saving' })
     try {
-      const result = await client.saveAttachmentArchive(emailId, ids)
+      const result = await rereadWhenGone(() => client.saveAttachmentArchive(emailId, ids))
       setSave(toSavedState(result))
       if (result.status !== 'cancelled') onPacked?.()
     } catch (error) {
@@ -181,6 +206,8 @@ function useAttachmentListActions({
   const openStored: OpenOneAttachment | undefined = client.openAttachment
     ? (file, options) => client.openAttachment!(emailId, file.id, options)
     : undefined
+  const saveListed = saveOne ?? saveStored
+  const openListed = saveOne ? openOne : openStored
 
   return {
     directSave,
@@ -194,8 +221,8 @@ function useAttachmentListActions({
     pack,
     reveal,
     openPreview,
-    saveStored,
-    openStored,
+    saveFile: ((file, options) => rereadWhenGone(() => saveListed(file, options))) satisfies SaveOneAttachment,
+    openFile: openListed && (((file, options) => rereadWhenGone(() => openListed(file, options))) satisfies OpenOneAttachment),
   }
 }
 
@@ -228,10 +255,9 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', po
     pack,
     reveal,
     openPreview,
-    saveStored,
-    openStored,
-  } = useAttachmentListActions({ client, emailId, attachments, saveOne })
-  const effectiveOpen = saveOne ? openOne : openStored
+    saveFile,
+    openFile,
+  } = useAttachmentListActions({ client, emailId, attachments, saveOne, openOne })
 
   const [expanded, setExpanded] = useState(false)
   const [hoverOpen, setHoverOpen] = useState(false)
@@ -254,8 +280,8 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', po
             emailId={emailId}
             attachment={attachment}
             directSave={directSave}
-            save={saveOne ?? saveStored}
-            open={effectiveOpen}
+            save={saveFile}
+            open={openFile}
             onPreview={canPreview ? () => openPreview(attachment.id) : undefined}
             onSaveAllZip={!saveOne && listed.length > 1 ? () => void pack(listed.map((a) => a.id), () => setSelecting(false)) : undefined}
             savingAllZip={save.kind === 'saving'}
@@ -375,10 +401,9 @@ export function HeaderAttachmentButton({
     pack,
     reveal,
     openPreview,
-    saveStored,
-    openStored,
-  } = useAttachmentListActions({ client, emailId, attachments, saveOne })
-  const effectiveOpen = saveOne ? openOne : openStored
+    saveFile,
+    openFile,
+  } = useAttachmentListActions({ client, emailId, attachments, saveOne, openOne })
   const [open, setOpen] = useState(false)
   const popoverGuard = useNestedOverlayGuard()
   const packPercent = useBodyDownloadPercent(client, emailId, save.kind === 'saving')
@@ -455,8 +480,8 @@ export function HeaderAttachmentButton({
                   emailId={emailId}
                   attachment={attachment}
                   directSave={directSave}
-                  save={saveOne ?? saveStored}
-                  open={effectiveOpen}
+                  save={saveFile}
+                  open={openFile}
                   fullWidth
                   onPreview={canPreview ? () => {
                     setOpen(false)

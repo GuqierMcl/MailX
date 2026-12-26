@@ -41,6 +41,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toast'
 import { formatListTime } from '@/features/mail/format'
+import { removeAsUser } from '@/features/mail/own-removals'
 import { TagDot } from '@/features/mail/tag-badge'
 import { nextTagColor } from '@/features/mail/tag-utils'
 import { t } from '@/i18n'
@@ -271,7 +272,8 @@ export function MailRulePreviewDialog({
     setRunning(true)
     setRunError(null)
     try {
-      const outcome = await client.runMailRule(request)
+      // A rule can move any message to Trash, including the one open behind this dialog.
+      const outcome = await removeAsUser(client, () => true, () => client.runMailRule(request), ({ appliedCount }) => appliedCount > 0)
       void queryClient.invalidateQueries({ queryKey: ruleKeys.all })
       void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
       void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
