@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type Ref } from 'react'
 import { DragDropProvider, DragOverlay } from '@dnd-kit/react'
-import { Accessibility, Feedback, PointerActivationConstraints, PointerSensor } from '@dnd-kit/dom'
+import { Accessibility, Feedback, PointerActivationConstraints, PointerSensor, type Draggable } from '@dnd-kit/dom'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { AlertCircleIcon, Attachment01Icon, MailOpen01Icon, QuillWrite01Icon, Tick02Icon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
 import type { Account, AttachmentPolicy, OpenPgpSendOptions, SenderIdentity } from '@/generated/accounts'
@@ -844,7 +844,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
         pasteClipboard(Array.from(event.clipboardData?.files ?? []))
       }}>
       <DragDropProvider
-        sensors={[PointerSensor.configure({ activationConstraints: dragActivation })]}
+        sensors={[PointerSensor.configure({ activationConstraints: dragActivation, preventActivation: preventChipDrag })]}
         plugins={(defaults) => defaults.filter((plugin) => plugin !== Accessibility).map((plugin) => plugin === Feedback ? Feedback.configure({ dropAnimation: null }) : plugin)}
         onDragStart={({ operation: { source } }) => {
           const data = source?.data as RecipientDragData | SidebarContactDragData | undefined
@@ -1238,6 +1238,12 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
 const dragActivation = (event: PointerEvent) => event.pointerType === 'touch'
   ? [new PointerActivationConstraints.Delay({ value: 250, tolerance: 5 })]
   : [new PointerActivationConstraints.Distance({ value: 4 })]
+
+// Shift on a recipient chip belongs to selecting several chips (RecipientField), never to a chip move.
+function preventChipDrag(event: PointerEvent, source: Draggable) {
+  const data = source.data as RecipientDragData | SidebarContactDragData | undefined
+  return !!data && !('kind' in data) && event.shiftKey
+}
 
 function formatRecipientGroup(list: Recipient[]) {
   const names = list.slice(0, 2).map((item) => item.name || item.address).join(t('composer:header.separator'))

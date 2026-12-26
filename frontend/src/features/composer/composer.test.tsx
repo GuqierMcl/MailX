@@ -1,6 +1,6 @@
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Toaster } from '@/components/ui/toast'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import type { Account, AppSettings, Draft, SenderIdentity, Signature } from '@/generated/accounts'
@@ -1097,6 +1097,177 @@ describe('moving recipients', () => {
     await userEvent.click(await screen.findByRole('menuitem', { name: '移到收件人' }))
     expect(screen.queryByRole('combobox', { name: '抄送' })).not.toBeInTheDocument()
     await waitFor(() => expect(client.updateDraft).toHaveBeenLastCalledWith(expect.objectContaining({ to: [zhang], cc: [], bcc: [li] })), { timeout: 3000 })
+  })
+})
+
+describe('selecting recipients', () => {
+  // jsdom lacks what @dnd-kit/dom's PositionObserver and feedback need once a drag starts.
+  const originalIntersectionObserver = globalThis.IntersectionObserver
+  const originalElementFromPoint = document.elementFromPoint
+  const originalDocumentGetAnimations = document.getAnimations
+  const originalAnimate = Element.prototype.animate
+  const originalSetPointerCapture = Element.prototype.setPointerCapture
+  const originalReleasePointerCapture = Element.prototype.releasePointerCapture
+
+  beforeEach(() => {
+    if (typeof globalThis.IntersectionObserver === 'undefined') {
+      vi.stubGlobal('IntersectionObserver', class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+        takeRecords() { return [] }
+      })
+    }
+    document.elementFromPoint = vi.fn(() => null)
+    document.getAnimations = vi.fn(() => [])
+    Element.prototype.animate = vi.fn(() => ({ finished: Promise.resolve(), cancel: vi.fn(), finish: vi.fn() }) as unknown as Animation)
+    Element.prototype.setPointerCapture = vi.fn()
+    Element.prototype.releasePointerCapture = vi.fn()
+  })
+
+  afterEach(() => {
+    if (originalIntersectionObserver) vi.stubGlobal('IntersectionObserver', originalIntersectionObserver)
+    else Reflect.deleteProperty(globalThis, 'IntersectionObserver')
+    document.elementFromPoint = originalElementFromPoint
+    document.getAnimations = originalDocumentGetAnimations
+    Element.prototype.animate = originalAnimate
+    Element.prototype.setPointerCapture = originalSetPointerCapture
+    Element.prototype.releasePointerCapture = originalReleasePointerCapture
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true })
+  })
+
+  const mockClipboard = () => {
+    const writeText = vi.fn(async () => undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    return writeText
+  }
+  const hint = () => document.querySelector('[data-slot="recipient-selection-hint"]') as HTMLElement | null
+  const rowOf = (label: string) => screen.getByRole('combobox', { name: label }).closest('[data-slot="recipient-field"]') as HTMLElement
+  const rect = (left: number, top: number, width: number, height: number) => ({ x: left, y: top, left, top, width, height, right: left + width, bottom: top + height, toJSON: () => ({}) }) as DOMRect
+
+  const dispatchPointer = (target: Document | Element, type: 'pointerdown' | 'pointermove' | 'pointerup', x: number, y: number, init: PointerEventInit = {}) => {
+    fireEvent(target, new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true, clientX: x, clientY: y, ...init }))
+  }
+
+  /** jsdom has no layout: give each chip and its row box so a sweep can hit them. */
+  const layOutChips = (row: HTMLElement) => {
+    const area = row.querySelector('[data-slot="recipient-chips"]') as HTMLElement
+    const chips = Array.from(row.querySelectorAll<HTMLElement>('[data-recipient-chip]'))
+    vi.spyOn(area, 'getBoundingClientRect').mockReturnValue(rect(0, 0, 600, 32))
+    chips.forEach((chip, index) => {
+      vi.spyOn(chip, 'getBoundingClientRect').mockReturnValue(rect(index * 90, 4, 80, 20))
+    })
+    return { area, chips }
+  }
+
+  it('sweeps chips from the blank part of a row, shows the hint and copies the focused row only', async () => {
+    const writeText = mockClipboard()
+    setup(draft({ to: [zhang, li], cc: [wang] }))
+    await body()
+    const to = rowOf('收件人')
+    const { area, chips } = layOutChips(to)
+
+    act(() => {
+      dispatchPointer(area, 'pointerdown', 300, 12)
+      dispatchPointer(document, 'pointermove', 100, 12)
+      dispatchPointer(document, 'pointerup', 100, 12)
+    })
+
+    expect(chips.map((chip) => chip.hasAttribute('data-selected'))).toEqual([false, true])
+    expect(within(to).getByRole('button', { name: 'li@example.org' })).toHaveAttribute('aria-selected', 'true')
+    expect(within(rowOf('抄送')).getByRole('button', { name: '王五' })).toHaveAttribute('aria-selected', 'false')
+    expect(hint()).toHaveTextContent(`已选 1 个地址 · ${MOD_KEY}+C 复制 · Esc 取消`)
+
+    const input = screen.getByRole('combobox', { name: '收件人' })
+    expect(input).toHaveFocus()
+    fireEvent.keyDown(input, { key: 'c', metaKey: true })
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('li@example.org'))
+
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(hint()).toBeNull()
+    expect(chips.some((chip) => chip.hasAttribute('data-selected'))).toBe(false)
+  })
+
+  it('selects every chip of the focused row with Cmd/Ctrl+A and copies names and addresses', async () => {
+    const writeText = mockClipboard()
+    setup(draft({ to: [zhang, li], cc: [wang] }))
+    await body()
+    const input = screen.getByRole('combobox', { name: '收件人' })
+    input.focus()
+    fireEvent.keyDown(input, { key: 'a', metaKey: true })
+
+    expect(within(rowOf('收件人')).getByRole('button', { name: '张三' })).toHaveAttribute('aria-selected', 'true')
+    expect(within(rowOf('抄送')).getByRole('button', { name: '王五' })).toHaveAttribute('aria-selected', 'false')
+    fireEvent.keyDown(input, { key: 'c', metaKey: true })
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('张三 <zs@example.com>, li@example.org'))
+  })
+
+  it('Shift+click selects a chip without editing it, and a plain click still edits it', async () => {
+    setup(draft({ to: [zhang, li] }))
+    await body()
+    const alpha = within(headerRows()).getByRole('button', { name: '张三' })
+    fireEvent.click(alpha, { shiftKey: true })
+    expect(alpha).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('combobox', { name: '收件人' })).toHaveValue('')
+
+    fireEvent.click(alpha)
+    expect(screen.getByRole('combobox', { name: '收件人' })).toHaveValue('张三 <zs@example.com>')
+  })
+
+  it('still starts a dnd chip drag from an unselected chip, and a drag that starts on a selected chip sweeps instead', async () => {
+    const { client } = setup(draft({ to: [zhang, li] }))
+    await body()
+    const row = rowOf('收件人')
+    const { chips } = layOutChips(row)
+    const zhangChip = within(row).getByRole('button', { name: '张三' })
+    const input = screen.getByRole('combobox', { name: '收件人' })
+
+    // Existing cross-row move: an unselected chip still picks up a dnd-kit drag after a few pixels.
+    act(() => {
+      dispatchPointer(zhangChip, 'pointerdown', 40, 12)
+      dispatchPointer(document, 'pointermove', 70, 12)
+    })
+    await waitFor(() => expect(chips[0]).toHaveAttribute('data-dragging', 'true'))
+    act(() => { dispatchPointer(document, 'pointerup', 70, 12) })
+    await waitFor(() => expect(chips[0]).not.toHaveAttribute('data-dragging'))
+    expect(chips[0]).not.toHaveAttribute('data-selected')
+
+    // A drag that starts on a selected chip is a selection sweep: no chip drag, no edit, chip stays put.
+    input.focus()
+    fireEvent.keyDown(input, { key: 'a', metaKey: true })
+    expect(chips.every((chip) => chip.hasAttribute('data-selected'))).toBe(true)
+    act(() => {
+      dispatchPointer(zhangChip, 'pointerdown', 40, 12)
+      dispatchPointer(document, 'pointermove', 120, 12)
+    })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(chips.some((chip) => chip.hasAttribute('data-dragging'))).toBe(false)
+    act(() => { dispatchPointer(document, 'pointerup', 120, 12) })
+    fireEvent.click(zhangChip)
+    expect(within(row).getByRole('button', { name: '张三' })).toBeInTheDocument()
+    expect(chips.every((chip) => chip.hasAttribute('data-selected'))).toBe(true)
+    expect(input).toHaveValue('')
+    expect(client.updateDraft).not.toHaveBeenCalledWith(expect.objectContaining({ cc: expect.anything() }))
+  })
+
+  it('Shift+drag on an unselected chip sweeps the selection and never starts a dnd chip drag', async () => {
+    setup(draft({ to: [zhang, li] }))
+    await body()
+    const row = rowOf('收件人')
+    const { chips } = layOutChips(row)
+    const zhangChip = within(row).getByRole('button', { name: '张三' })
+
+    act(() => {
+      dispatchPointer(zhangChip, 'pointerdown', 40, 12, { shiftKey: true })
+      dispatchPointer(document, 'pointermove', 120, 12, { shiftKey: true })
+    })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(chips.some((chip) => chip.hasAttribute('data-dragging'))).toBe(false)
+    act(() => { dispatchPointer(document, 'pointerup', 120, 12, { shiftKey: true }) })
+
+    expect(chips.map((chip) => chip.hasAttribute('data-selected'))).toEqual([true, true])
+    expect(within(row).getByRole('button', { name: '张三' })).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: '收件人' })).toHaveValue('')
   })
 })
 
