@@ -6,7 +6,7 @@
 //! initialization locks, `MAILX_MAX_ACTIVE_USERS` + `MAILX_IDLE_EVICT_SECS` eviction, and
 //! ordered graceful shutdown on `SIGTERM`/`SIGINT`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{
@@ -24,7 +24,7 @@ use mailx_core::{
 };
 use serde::Serialize;
 use serde_json::Value;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
 
 use crate::body_server::BodyTokenStore;
@@ -314,12 +314,63 @@ impl Drop for OwnedSseGuard {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum TenantError {
     InvalidUserId,
     ServerBusy,
     ShuttingDown,
     Core(AppError),
+}
+
+type OpenOutcome = Result<Arc<UserRuntime>, TenantError>;
+
+#[cfg(test)]
+type BeforeOpenHook = Arc<dyn Fn(&str) + Send + Sync>;
+
+struct InFlightOpenGuard<'a> {
+    in_flight: &'a Mutex<HashMap<String, watch::Receiver<Option<OpenOutcome>>>>,
+    canonical_uid: String,
+    active: bool,
+}
+
+impl InFlightOpenGuard<'_> {
+    fn clear(&mut self) {
+        if self.active {
+            if let Ok(mut map) = self.in_flight.lock() {
+                map.remove(&self.canonical_uid);
+            }
+            self.active = false;
+        }
+    }
+}
+
+impl Drop for InFlightOpenGuard<'_> {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+struct CapacitySlotGuard<'a> {
+    reserved: &'a Mutex<HashSet<String>>,
+    canonical_uid: String,
+    active: bool,
+}
+
+impl CapacitySlotGuard<'_> {
+    fn release(&mut self) {
+        if self.active {
+            if let Ok(mut set) = self.reserved.lock() {
+                set.remove(&self.canonical_uid);
+            }
+            self.active = false;
+        }
+    }
+}
+
+impl Drop for CapacitySlotGuard<'_> {
+    fn drop(&mut self) {
+        self.release();
+    }
 }
 
 impl TenantError {
@@ -337,8 +388,13 @@ pub struct TenantManager {
     users_root_canonical: PathBuf,
     runtimes: RwLock<HashMap<String, Arc<UserRuntime>>>,
     init_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    in_flight_opens: Mutex<HashMap<String, watch::Receiver<Option<OpenOutcome>>>>,
+    // Lock ordering: always acquire `capacity_lock` -> `runtimes` -> `reserved_slots`.
+    reserved_slots: Mutex<HashSet<String>>,
     capacity_lock: tokio::sync::Mutex<()>,
     shutting_down: AtomicBool,
+    #[cfg(test)]
+    before_open_hook: Mutex<Option<BeforeOpenHook>>,
 }
 
 impl TenantManager {
@@ -367,8 +423,12 @@ impl TenantManager {
             users_root_canonical,
             runtimes: RwLock::new(HashMap::new()),
             init_locks: Mutex::new(HashMap::new()),
+            in_flight_opens: Mutex::new(HashMap::new()),
+            reserved_slots: Mutex::new(HashSet::new()),
             capacity_lock: tokio::sync::Mutex::new(()),
             shutting_down: AtomicBool::new(false),
+            #[cfg(test)]
+            before_open_hook: Mutex::new(None),
         });
 
         Self::spawn_idle_evictor(Arc::clone(&manager));
@@ -415,7 +475,10 @@ impl TenantManager {
         None
     }
 
-    pub async fn get_or_open(&self, user_id: &str) -> Result<Arc<UserRuntime>, TenantError> {
+    pub async fn get_or_open(
+        self: &Arc<Self>,
+        user_id: &str,
+    ) -> Result<Arc<UserRuntime>, TenantError> {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(TenantError::ShuttingDown);
         }
@@ -428,30 +491,125 @@ impl TenantManager {
             return Ok(Arc::clone(existing));
         }
 
-        let user_lock = self.user_init_lock(&canonical_uid)?;
+        let mut rx = {
+            let mut in_flight = self
+                .in_flight_opens
+                .lock()
+                .map_err(|_| TenantError::Core(AppError::new(ErrorCode::Internal)))?;
+            if self.shutting_down.load(Ordering::Acquire) {
+                return Err(TenantError::ShuttingDown);
+            }
+            if let Ok(map) = self.runtimes.read()
+                && let Some(existing) = map.get(&canonical_uid)
+            {
+                existing.touch();
+                return Ok(Arc::clone(existing));
+            }
+            if let Some(existing_rx) = in_flight.get(&canonical_uid) {
+                existing_rx.clone()
+            } else {
+                let (tx, rx) = watch::channel::<Option<OpenOutcome>>(None);
+                in_flight.insert(canonical_uid.clone(), rx.clone());
+                let manager = Arc::clone(self);
+                let uid = canonical_uid.clone();
+                // Run the open sequence on a detached task so a cancelled caller
+                // never orphans a `spawn_blocking` thread holding `mailx.lock`;
+                // later callers coalesce onto the same single-flight attempt.
+                tokio::spawn(async move {
+                    manager.run_detached_open(uid, tx).await;
+                });
+                rx
+            }
+        };
+
+        loop {
+            if let Some(outcome) = rx.borrow_and_update().clone() {
+                if let Ok(ref rt) = outcome {
+                    rt.touch();
+                }
+                return outcome;
+            }
+            if rx.changed().await.is_err() {
+                return Err(TenantError::Core(AppError::new(ErrorCode::Internal)));
+            }
+        }
+    }
+
+    async fn run_detached_open(
+        self: Arc<Self>,
+        canonical_uid: String,
+        tx: watch::Sender<Option<OpenOutcome>>,
+    ) {
+        let mut guard = InFlightOpenGuard {
+            in_flight: &self.in_flight_opens,
+            canonical_uid: canonical_uid.clone(),
+            active: true,
+        };
+        let outcome = self.open_tenant_inner(&canonical_uid).await;
+        // Clear the entry before publishing the terminal outcome so subsequent
+        // calls after completion see `runtimes` (or retry cleanly on error).
+        guard.clear();
+        let _ = tx.send(Some(outcome));
+    }
+
+    async fn open_tenant_inner(&self, canonical_uid: &str) -> OpenOutcome {
+        let user_lock = self.user_init_lock(canonical_uid)?;
         let _init_guard = user_lock.lock().await;
 
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(TenantError::ShuttingDown);
         }
         if let Ok(map) = self.runtimes.read()
-            && let Some(existing) = map.get(&canonical_uid)
+            && let Some(existing) = map.get(canonical_uid)
         {
             existing.touch();
             return Ok(Arc::clone(existing));
         }
 
-        // Serialize capacity check + tenant admission so concurrent logins cannot exceed
-        // MAILX_MAX_ACTIVE_USERS or reopen an evicted tenant before graceful_stop completes.
-        let _cap_guard = self.capacity_lock.lock().await;
-        self.evict_one_if_at_capacity(&canonical_uid).await?;
+        // Reserve a capacity slot briefly under `capacity_lock`, then release the global
+        // lock so distinct cold tenants initialize their SQLite stores concurrently.
+        let mut slot_guard = {
+            let _cap_guard = self.capacity_lock.lock().await;
+            if self.shutting_down.load(Ordering::Acquire) {
+                return Err(TenantError::ShuttingDown);
+            }
+            if let Ok(map) = self.runtimes.read()
+                && let Some(existing) = map.get(canonical_uid)
+            {
+                existing.touch();
+                return Ok(Arc::clone(existing));
+            }
+            self.evict_one_if_at_capacity(canonical_uid).await?;
+            {
+                let mut reserved = self
+                    .reserved_slots
+                    .lock()
+                    .map_err(|_| TenantError::Core(AppError::new(ErrorCode::Internal)))?;
+                reserved.insert(canonical_uid.to_owned());
+            }
+            CapacitySlotGuard {
+                reserved: &self.reserved_slots,
+                canonical_uid: canonical_uid.to_owned(),
+                active: true,
+            }
+        };
 
-        let user_dir = self.prepare_isolated_user_dir(&canonical_uid)?;
+        let user_dir = self.prepare_isolated_user_dir(canonical_uid)?;
         let master_key = *self.config.master_key;
         let tokio_handle = tokio::runtime::Handle::current();
-        let uid_for_open = canonical_uid.clone();
+        let uid_for_open = canonical_uid.to_owned();
+        #[cfg(test)]
+        let before_open_hook = self
+            .before_open_hook
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone());
 
         let opened = tokio::task::spawn_blocking(move || -> Result<Arc<UserRuntime>, AppError> {
+            #[cfg(test)]
+            if let Some(hook) = before_open_hook {
+                hook(&uid_for_open);
+            }
             let secrets: Arc<dyn SecretStore> = Arc::new(
                 EncryptedVaultStore::new(&master_key, &uid_for_open, &user_dir)
                     .map_err(|_| AppError::new(ErrorCode::SecretStoreUnavailable))?,
@@ -538,8 +696,29 @@ impl TenantManager {
         .map_err(|_| TenantError::Core(AppError::new(ErrorCode::Internal)))?
         .map_err(TenantError::Core)?;
 
-        if let Ok(mut map) = self.runtimes.write() {
-            map.insert(canonical_uid, Arc::clone(&opened));
+        let inserted = {
+            let Ok(mut map) = self.runtimes.write() else {
+                slot_guard.release();
+                opened.graceful_stop().await;
+                drop(opened);
+                return Err(TenantError::Core(AppError::new(ErrorCode::Internal)));
+            };
+            let ok = if self.shutting_down.load(Ordering::Acquire) {
+                false
+            } else {
+                map.insert(canonical_uid.to_owned(), Arc::clone(&opened));
+                true
+            };
+            // Release the reserved slot while holding `runtimes.write()` so concurrent
+            // `evict_one_if_at_capacity` checks never double-count this tenant.
+            slot_guard.release();
+            ok
+        };
+        if !inserted {
+            // Drain and release `mailx.lock` immediately if shutdown raced open.
+            opened.graceful_stop().await;
+            drop(opened);
+            return Err(TenantError::ShuttingDown);
         }
         Ok(opened)
     }
@@ -552,7 +731,8 @@ impl TenantManager {
             let Ok(map) = self.runtimes.read() else {
                 return Err(TenantError::Core(AppError::new(ErrorCode::Internal)));
             };
-            if map.len() < self.config.max_active_users {
+            let reserved_len = self.reserved_slots.lock().map(|s| s.len()).unwrap_or(0);
+            if map.len() + reserved_len < self.config.max_active_users {
                 return Ok(());
             }
             let mut list: Vec<_> = map
@@ -583,7 +763,8 @@ impl TenantManager {
                 let Ok(mut map) = self.runtimes.write() else {
                     return Err(TenantError::Core(AppError::new(ErrorCode::Internal)));
                 };
-                if map.len() < self.config.max_active_users {
+                let reserved_len = self.reserved_slots.lock().map(|s| s.len()).unwrap_or(0);
+                if map.len() + reserved_len < self.config.max_active_users {
                     return Ok(());
                 }
                 let still_idle = map.get(&victim_uid).is_some_and(|rt| {
@@ -673,6 +854,19 @@ impl TenantManager {
 
     pub async fn shutdown_all(&self) {
         self.shutting_down.store(true, Ordering::Release);
+        let pending_opens: Vec<watch::Receiver<Option<OpenOutcome>>> = self
+            .in_flight_opens
+            .lock()
+            .ok()
+            .map(|map| map.values().cloned().collect())
+            .unwrap_or_default();
+        for mut rx in pending_opens {
+            while rx.borrow_and_update().is_none() {
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        }
         let drained: Vec<Arc<UserRuntime>> = self
             .runtimes
             .write()
@@ -682,6 +876,13 @@ impl TenantManager {
         for rt in drained {
             rt.graceful_stop().await;
             drop(rt);
+        }
+    }
+
+    #[cfg(test)]
+    fn set_before_open_hook(&self, hook: Option<BeforeOpenHook>) {
+        if let Ok(mut slot) = self.before_open_hook.lock() {
+            *slot = hook;
         }
     }
 
@@ -911,6 +1112,206 @@ mod tests {
         }
 
         mgr.shutdown_all().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_get_or_open_joins_single_flight_without_leaking_lock() {
+        use std::sync::Condvar;
+
+        let dir = tempfile::tempdir().unwrap();
+        let manager = test_manager(dir.path(), "4");
+        let uid = Uuid::new_v4().hyphenated().to_string();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+
+        let calls_hook = Arc::clone(&calls);
+        let entered_hook = Arc::clone(&entered);
+        let release_hook = Arc::clone(&release);
+        manager.set_before_open_hook(Some(Arc::new(move |_| {
+            calls_hook.fetch_add(1, Ordering::AcqRel);
+            {
+                let (lock, cv) = &*entered_hook;
+                *lock.lock().unwrap() = true;
+                cv.notify_all();
+            }
+            let (lock, cv) = &*release_hook;
+            let mut ready = lock.lock().unwrap();
+            while !*ready {
+                ready = cv.wait(ready).unwrap();
+            }
+        })));
+
+        let mgr1 = Arc::clone(&manager);
+        let uid1 = uid.clone();
+        let task1 = tokio::spawn(async move { mgr1.get_or_open(&uid1).await });
+
+        let entered_wait = Arc::clone(&entered);
+        tokio::task::spawn_blocking(move || {
+            let (lock, cv) = &*entered_wait;
+            let mut started = lock.lock().unwrap();
+            while !*started {
+                started = cv.wait(started).unwrap();
+            }
+        })
+        .await
+        .unwrap();
+
+        let mgr2 = Arc::clone(&manager);
+        let uid2 = uid.clone();
+        let task2 = tokio::spawn(async move { mgr2.get_or_open(&uid2).await });
+
+        task1.abort();
+        let _ = task1.await;
+
+        let mgr3 = Arc::clone(&manager);
+        let uid3 = uid.clone();
+        let task3 = tokio::spawn(async move { mgr3.get_or_open(&uid3).await });
+        tokio::task::yield_now().await;
+
+        {
+            let (lock, cv) = &*release;
+            *lock.lock().unwrap() = true;
+            cv.notify_all();
+        }
+
+        let rt2 = task2.await.unwrap().unwrap();
+        let rt3 = task3.await.unwrap().unwrap();
+        assert_eq!(calls.load(Ordering::Acquire), 1);
+        assert!(Arc::ptr_eq(&rt2, &rt3));
+        assert!(manager.get_if_open(&uid).is_some());
+        manager.shutdown_all().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_get_or_open_during_shutdown_releases_lock_cleanly() {
+        use std::sync::Condvar;
+
+        let dir = tempfile::tempdir().unwrap();
+        let manager = test_manager(dir.path(), "4");
+        let uid = Uuid::new_v4().hyphenated().to_string();
+        let entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+
+        let entered_hook = Arc::clone(&entered);
+        let release_hook = Arc::clone(&release);
+        manager.set_before_open_hook(Some(Arc::new(move |_| {
+            {
+                let (lock, cv) = &*entered_hook;
+                *lock.lock().unwrap() = true;
+                cv.notify_all();
+            }
+            let (lock, cv) = &*release_hook;
+            let mut ready = lock.lock().unwrap();
+            while !*ready {
+                ready = cv.wait(ready).unwrap();
+            }
+        })));
+
+        let mgr1 = Arc::clone(&manager);
+        let uid1 = uid.clone();
+        let task1 = tokio::spawn(async move { mgr1.get_or_open(&uid1).await });
+
+        let entered_wait = Arc::clone(&entered);
+        tokio::task::spawn_blocking(move || {
+            let (lock, cv) = &*entered_wait;
+            let mut started = lock.lock().unwrap();
+            while !*started {
+                started = cv.wait(started).unwrap();
+            }
+        })
+        .await
+        .unwrap();
+
+        task1.abort();
+        let _ = task1.await;
+
+        let mgr_shutdown = Arc::clone(&manager);
+        let shutdown_task = tokio::spawn(async move { mgr_shutdown.shutdown_all().await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        {
+            let (lock, cv) = &*release;
+            *lock.lock().unwrap() = true;
+            cv.notify_all();
+        }
+
+        shutdown_task.await.unwrap();
+        assert!(manager.get_if_open(&uid).is_none());
+
+        let reopened_manager = test_manager(dir.path(), "4");
+        assert!(reopened_manager.get_or_open(&uid).await.is_ok());
+        reopened_manager.shutdown_all().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_cold_opens_run_in_parallel_and_release_failed_slots() {
+        use std::sync::Condvar;
+
+        let dir = tempfile::tempdir().unwrap();
+        let manager = test_manager(dir.path(), "2");
+        let uid_a = Uuid::new_v4().hyphenated().to_string();
+        let uid_b = Uuid::new_v4().hyphenated().to_string();
+        let uid_c = Uuid::new_v4().hyphenated().to_string();
+        let uid_fail = Uuid::new_v4().hyphenated().to_string();
+
+        // Pre-create a regular file where the tenant directory belongs so cold open fails cleanly.
+        let users_dir = dir.path().join("users");
+        fs::create_dir_all(&users_dir).unwrap();
+        fs::write(users_dir.join(&uid_fail), b"not-a-directory").unwrap();
+        assert!(manager.get_or_open(&uid_fail).await.is_err());
+        assert_eq!(manager.reserved_slots.lock().unwrap().len(), 0);
+
+        // Prove two distinct cold tenants reach `spawn_blocking` concurrently without
+        // serializing on `capacity_lock`, while reserving both active capacity slots.
+        let state = Arc::new((Mutex::new((0usize, false)), Condvar::new()));
+        let state_hook = Arc::clone(&state);
+        manager.set_before_open_hook(Some(Arc::new(move |_| {
+            let (lock, cv) = &*state_hook;
+            let mut g = lock.lock().unwrap();
+            g.0 += 1;
+            cv.notify_all();
+            while !g.1 {
+                g = cv.wait(g).unwrap();
+            }
+        })));
+
+        let mgr_a = Arc::clone(&manager);
+        let ua = uid_a.clone();
+        let task_a = tokio::spawn(async move { mgr_a.get_or_open(&ua).await });
+        let mgr_b = Arc::clone(&manager);
+        let ub = uid_b.clone();
+        let task_b = tokio::spawn(async move { mgr_b.get_or_open(&ub).await });
+
+        let state_wait = Arc::clone(&state);
+        tokio::task::spawn_blocking(move || {
+            let (lock, cv) = &*state_wait;
+            let mut g = lock.lock().unwrap();
+            while g.0 < 2 {
+                g = cv.wait(g).unwrap();
+            }
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(manager.reserved_slots.lock().unwrap().len(), 2);
+        assert!(matches!(
+            manager.get_or_open(&uid_c).await,
+            Err(TenantError::ServerBusy)
+        ));
+
+        {
+            let (lock, cv) = &*state;
+            let mut g = lock.lock().unwrap();
+            g.1 = true;
+            cv.notify_all();
+        }
+
+        let rt_a = task_a.await.unwrap().unwrap();
+        let rt_b = task_b.await.unwrap().unwrap();
+        assert_eq!(manager.reserved_slots.lock().unwrap().len(), 0);
+        assert_ne!(rt_a.user_id, rt_b.user_id);
+        manager.shutdown_all().await;
     }
 
     #[allow(dead_code)]

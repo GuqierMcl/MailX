@@ -44,7 +44,7 @@ use crate::auth::oidc::BearerVerifyError;
 use crate::auth::{AuthError, SESSION_COOKIE_NAME, extract_cookie};
 use crate::config::McpOAuthMode;
 use crate::state::AppState;
-use crate::tenant_manager::UserRuntime;
+use crate::tenant_manager::{TenantError, UserRuntime};
 
 const MCP_SESSION_HEADER: &str = "mcp-session-id";
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
@@ -327,7 +327,7 @@ async fn authenticate_mcp(
             .tenants
             .get_or_open(&user_id)
             .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
+            .map_err(|err| mcp_tenant_unavailable(&user_id, err))?;
         return Ok((
             McpGrant {
                 token_id,
@@ -377,7 +377,7 @@ async fn authenticate_mcp(
             .tenants
             .get_or_open(&user_id)
             .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
+            .map_err(|err| mcp_tenant_unavailable(&user_id, err))?;
         return Ok((
             McpGrant {
                 token_id,
@@ -463,7 +463,7 @@ async fn authenticate_mcp(
         .tenants
         .get_or_open(&user_id)
         .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
+        .map_err(|err| mcp_tenant_unavailable(&user_id, err))?;
 
     Ok((
         McpGrant {
@@ -472,6 +472,32 @@ async fn authenticate_mcp(
         },
         runtime,
     ))
+}
+
+fn mcp_tenant_unavailable(user_id: &str, err: TenantError) -> Response {
+    let (code, message) = match err {
+        TenantError::ServerBusy | TenantError::ShuttingDown => (
+            "server_busy",
+            "Server is at active tenant capacity or shutting down",
+        ),
+        TenantError::InvalidUserId => ("invalid_user", "Invalid tenant user identifier"),
+        TenantError::Core(_) => (
+            "tenant_unavailable",
+            "Tenant mail runtime is temporarily unavailable",
+        ),
+    };
+    eprintln!("[mailx-server:mcp] user={user_id} runtime_open_failed code={code}");
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({
+            "ok": false,
+            "error": {
+                "code": code,
+                "message": message
+            }
+        })),
+    )
+        .into_response()
 }
 
 fn with_mcp_cors(mut resp: Response) -> Response {
@@ -2313,5 +2339,43 @@ mod tests {
             removed["result"]["structuredContent"]["removed"], true,
             "{removed}"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn mcp_returns_structured_503_when_tenant_runtime_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path(), None, true);
+        let user_id = provision_and_enable(&state, "busy-mcp", "busy@example.test").await;
+        let token_uid = user_id.clone();
+        let raw_token = state
+            .run_auth(move |auth| auth.create_mcp_token(&token_uid, "Test", None))
+            .await
+            .unwrap()
+            .token;
+        let app = api::router(Arc::clone(&state));
+        state.tenants.shutdown_all().await;
+
+        let response = app
+            .oneshot(request(
+                Method::POST,
+                "/mcp",
+                Some(&raw_token),
+                None,
+                None,
+                Some(initialize_body()),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .and_then(|v| v.to_str().ok()),
+            Some("*")
+        );
+        let body = response_body(response).await;
+        assert_eq!(body["ok"], false);
+        assert_eq!(body["error"]["code"], "server_busy");
     }
 }
