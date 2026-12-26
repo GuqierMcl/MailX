@@ -673,6 +673,13 @@ impl MailxCore {
         AppError,
     > {
         let changed = self.accounts()?.set_email_tags(request, partial)?;
+        for (account_id, message_id, deleted) in changed.e2ee_dirty {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::MESSAGE_TAG,
+                &format!("{account_id}\n{message_id}"),
+                deleted,
+            );
+        }
         self.emit_mail_state(changed.effects, source, MailStateChangeKind::Tags, None);
         Ok((changed.outcome, changed.restores))
     }

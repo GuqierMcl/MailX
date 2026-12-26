@@ -307,6 +307,14 @@ impl CloudSyncManager {
                     let stripped = record_id.strip_prefix("raw:").unwrap_or(record_id);
                     format!("raw:{}", stripped.to_ascii_lowercase())
                 }
+                record_kinds::MESSAGE_TAG => {
+                    let stripped = record_id.strip_prefix("raw:").unwrap_or(record_id);
+                    if let Some((acct, msg_id)) = stripped.split_once('\n') {
+                        format!("raw:{}\n{msg_id}", alias(acct))
+                    } else {
+                        format!("raw:{stripped}")
+                    }
+                }
                 _ => record_id.to_owned(),
             };
             let _ = svc
@@ -2404,6 +2412,20 @@ impl CloudSyncManager {
                     let key = format!("{}:{}", record_kinds::MAIL_TAG, tag.id);
                     if !is_live_in_remote(&key) {
                         svc.storage().delete_synced_mail_tag(&tag.id)?;
+                        svc.storage().delete_e2ee_sync_record(&key)?;
+                    }
+                }
+                for binding in svc.storage().export_synced_message_tags()? {
+                    let mapped = map_acct(&binding.account_id);
+                    let rec_id = crypto::hmac_record_id(
+                        &meta_key,
+                        record_kinds::MESSAGE_TAG,
+                        &format!("{mapped}\n{}", binding.message_id),
+                    );
+                    let key = format!("{}:{rec_id}", record_kinds::MESSAGE_TAG);
+                    if !is_live_in_remote(&key) {
+                        svc.storage()
+                            .delete_synced_message_tag(&binding.account_id, &binding.message_id)?;
                         svc.storage().delete_e2ee_sync_record(&key)?;
                     }
                 }
@@ -7419,5 +7441,210 @@ mod integration_tests {
         assert!(!restored_news.mute_notifications);
         assert_eq!(restored_news.color, "#16a34a");
         assert!(restored_news.name.is_empty());
+    }
+
+    #[test]
+    fn e2ee_sync_roundtrip_message_tag_bindings_and_tombstone() {
+        let src_dir = TempDir::new().unwrap();
+        let dst_dir = TempDir::new().unwrap();
+        let mut src_svc =
+            AccountService::open(src_dir.path(), Arc::new(MemorySecrets::default())).unwrap();
+        let mut dst_svc =
+            AccountService::open(dst_dir.path(), Arc::new(MemorySecrets::default())).unwrap();
+
+        let src_account = src_svc
+            .create(make_imap_account_request(
+                "sync-tags@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        let now = "2026-12-26T12:00:00.000Z";
+        for (acct, _) in src_svc.storage().export_synced_accounts().unwrap() {
+            dst_svc
+                .storage_mut()
+                .apply_synced_account(&acct, now)
+                .unwrap();
+        }
+
+        let tag_a = src_svc
+            .create_mail_tag(&crate::mail::CreateMailTagRequest {
+                name: "Urgent".into(),
+                color: "#dc2626".into(),
+            })
+            .unwrap();
+        let tag_b = src_svc
+            .create_mail_tag(&crate::mail::CreateMailTagRequest {
+                name: "Finance".into(),
+                color: "#2563eb".into(),
+            })
+            .unwrap();
+        for tag in src_svc.storage().export_synced_mail_tags().unwrap() {
+            dst_svc
+                .storage_mut()
+                .apply_synced_mail_tag(&tag, now)
+                .unwrap();
+        }
+
+        // Seed message_tags row with a portable 'm:<Message-ID>' archive_key on src.
+        let src_mb_src = src_account.mailbox_source_id.clone();
+        src_svc
+            .storage()
+            .db
+            .execute(
+                "INSERT INTO message_tags(account_id, mailbox_source_id, archive_key, tag_id, created_at)
+                 VALUES (?1, ?2, 'm:msg-sync-1@example.com', ?3, ?4),
+                        (?1, ?2, 'm:msg-sync-1@example.com', ?5, ?4)",
+                rusqlite::params![src_account.id, src_mb_src, tag_a.id, now, tag_b.id],
+            )
+            .unwrap();
+
+        let exported = src_svc.storage().export_synced_message_tags().unwrap();
+        assert_eq!(exported.len(), 1);
+        assert_eq!(exported[0].account_id, src_account.id);
+        assert_eq!(exported[0].message_id, "msg-sync-1@example.com");
+        assert_eq!(exported[0].tag_ids.len(), 2);
+
+        // Apply on dst before message arrives; binding persists and exports back identically.
+        dst_svc
+            .storage_mut()
+            .apply_synced_message_tag(&exported[0], now)
+            .unwrap();
+        let dst_exported = dst_svc.storage().export_synced_message_tags().unwrap();
+        assert_eq!(dst_exported, exported);
+
+        // Tombstone deletes the binding cleanly.
+        dst_svc
+            .storage()
+            .delete_synced_message_tag(&src_account.id, "msg-sync-1@example.com")
+            .unwrap();
+        assert!(
+            dst_svc
+                .storage()
+                .export_synced_message_tags()
+                .unwrap()
+                .is_empty()
+        );
+
+        // Partial missing tag defers (NotFound) instead of silently narrowing;
+        // once that tag is recorded as tombstoned, remaining tags apply cleanly.
+        let missing_tag_id = uuid::Uuid::new_v4().to_string();
+        let partial_payload = crate::storage::e2ee_sync::SyncedMessageTagPayload {
+            account_id: src_account.id.clone(),
+            message_id: "msg-sync-partial@example.com".to_owned(),
+            tag_ids: vec![tag_a.id.clone(), missing_tag_id.clone()],
+        };
+        let err = dst_svc
+            .storage_mut()
+            .apply_synced_message_tag(&partial_payload, now)
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotFound);
+
+        dst_svc
+            .storage()
+            .upsert_e2ee_sync_record(&crate::storage::e2ee_sync::E2eeSyncRecordRow {
+                record_key: format!("mail_tag:{missing_tag_id}"),
+                kind: record_kinds::MAIL_TAG.to_owned(),
+                record_id: missing_tag_id.clone(),
+                hlc: "1-0-dev".to_owned(),
+                deleted: true,
+                deleted_at_ms: Some(1),
+                dirty: false,
+                payload_hash: None,
+            })
+            .unwrap();
+        dst_svc
+            .storage_mut()
+            .apply_synced_message_tag(&partial_payload, now)
+            .unwrap();
+        let after_partial = dst_svc.storage().export_synced_message_tags().unwrap();
+        assert_eq!(after_partial.len(), 1);
+        assert_eq!(after_partial[0].tag_ids, vec![tag_a.id.clone()]);
+    }
+
+    #[test]
+    fn backup_prefer_local_preserves_message_tags_across_deduped_account_ids() {
+        let src_dir = TempDir::new().unwrap();
+        let dst_dir = TempDir::new().unwrap();
+        let src_secrets = Arc::new(MemorySecrets::default());
+        let dst_secrets = Arc::new(MemorySecrets::default());
+        let mut src_svc = AccountService::open(src_dir.path(), src_secrets.clone()).unwrap();
+        let mut dst_svc = AccountService::open(dst_dir.path(), dst_secrets.clone()).unwrap();
+        let src_settings = SettingsStore::open(src_dir.path()).unwrap();
+        let dst_settings = SettingsStore::open(dst_dir.path()).unwrap();
+
+        let src_acct = src_svc
+            .create(make_imap_account_request(
+                "prefer-local-tags@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        let dst_acct = dst_svc
+            .create(make_imap_account_request(
+                "prefer-local-tags@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        assert_ne!(src_acct.id, dst_acct.id);
+
+        let src_tag = src_svc
+            .create_mail_tag(&crate::mail::CreateMailTagRequest {
+                name: "BackupTag".into(),
+                color: "#2563eb".into(),
+            })
+            .unwrap();
+        let dst_tag = dst_svc
+            .create_mail_tag(&crate::mail::CreateMailTagRequest {
+                name: "LocalTag".into(),
+                color: "#16a34a".into(),
+            })
+            .unwrap();
+
+        let now = "2026-12-26T12:00:00.000Z";
+        src_svc
+            .storage()
+            .db
+            .execute(
+                "INSERT INTO message_tags(account_id, mailbox_source_id, archive_key, tag_id, created_at)
+                 VALUES (?1, ?2, 'm:shared-msg@example.test', ?3, ?4)",
+                rusqlite::params![src_acct.id, src_acct.mailbox_source_id, src_tag.id, now],
+            )
+            .unwrap();
+        dst_svc
+            .storage()
+            .db
+            .execute(
+                "INSERT INTO message_tags(account_id, mailbox_source_id, archive_key, tag_id, created_at)
+                 VALUES (?1, ?2, 'm:shared-msg@example.test', ?3, ?4)",
+                rusqlite::params![dst_acct.id, dst_acct.mailbox_source_id, dst_tag.id, now],
+            )
+            .unwrap();
+
+        let bak = export_backup_bytes(
+            &src_svc,
+            &src_settings,
+            &*src_secrets,
+            "prefer-local-pass",
+            false,
+            E2eeDocumentSource::ManualBackup,
+            Some(KdfParams::generate_fast_for_test().unwrap()),
+        )
+        .unwrap();
+
+        let _ = import_backup_bytes(
+            &mut dst_svc,
+            &dst_settings,
+            &*dst_secrets,
+            dst_dir.path(),
+            &bak,
+            VaultUnlock::Passphrase("prefer-local-pass"),
+            "prefer-local-pass",
+            E2eeMergeStrategy::PreferLocal,
+        )
+        .unwrap();
+
+        let dst_bindings = dst_svc.storage().export_synced_message_tags().unwrap();
+        assert_eq!(dst_bindings.len(), 1);
+        assert_eq!(dst_bindings[0].account_id, dst_acct.id);
+        assert_eq!(dst_bindings[0].tag_ids, vec![dst_tag.id]);
     }
 }

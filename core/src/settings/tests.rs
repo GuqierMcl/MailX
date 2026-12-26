@@ -840,6 +840,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "showOfflineMarker": true,
                     "previewLines": "one",
                     "mailboxLabel": "name",
+                    "tagIndicator": "dotAndName",
                     "conversationMode": "listAndReader",
                     "threadOrder": "oldestFirst",
                     "threadExpand": "all",
@@ -4365,6 +4366,7 @@ fn sidebar_settings_default_patch_merge_and_repair_per_field() {
                     main: vec!["unread".into(), "junk".into(), "starred".into()],
                     more: vec!["inbox".into(), "drafts".into()],
                     hidden: vec!["inbox".into(), "now".into(), "contacts".into()],
+                    ..SidebarSettings::default()
                 }),
                 ..Default::default()
             }),
@@ -4398,6 +4400,7 @@ fn sidebar_settings_default_patch_merge_and_repair_per_field() {
                 main: vec!["inbox".into()],
                 more: vec!["drafts".into()],
                 hidden: vec!["now".into()],
+                ..SidebarSettings::default()
             },
         ),
         (
@@ -4407,6 +4410,7 @@ fn sidebar_settings_default_patch_merge_and_repair_per_field() {
                 main: vec!["starred".into()],
                 more: vec!["trash".into()],
                 hidden: vec![],
+                ..SidebarSettings::default()
             },
         ),
         (
@@ -5128,6 +5132,66 @@ fn sidebar_folder_style_defaults_persists_validates_and_sanitizes() {
     assert_eq!(
         sanitized.settings.appearance.sidebar_folder_style,
         SidebarFolderStyle::Standard
+    );
+}
+
+#[test]
+fn tag_indicator_defaults_persists_validates_and_sanitizes() {
+    let directory = TempDir::new().unwrap();
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark"}}}"#,
+    )
+    .unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let legacy = store.get().unwrap();
+    assert!(!legacy.recovered);
+    assert_eq!(
+        legacy.settings.appearance.tag_indicator,
+        TagIndicatorStyle::DotAndName
+    );
+
+    for (style, wire) in [
+        (TagIndicatorStyle::DotOnly, "\"tagIndicator\": \"dotOnly\""),
+        (TagIndicatorStyle::Hidden, "\"tagIndicator\": \"hidden\""),
+        (
+            TagIndicatorStyle::DotAndName,
+            "\"tagIndicator\": \"dotAndName\"",
+        ),
+    ] {
+        let updated = store
+            .patch(SettingsPatch {
+                appearance: Some(AppearanceSettings {
+                    tag_indicator: style,
+                    ..AppearanceSettings::default()
+                }),
+                ..SettingsPatch::default()
+            })
+            .unwrap();
+        assert_eq!(updated.settings.appearance.tag_indicator, style);
+        assert!(file_text(&directory, SETTINGS_FILE_NAME).contains(wire));
+    }
+
+    let invalid_patch: SettingsPatch =
+        serde_json::from_str(r#"{"appearance":{"tagIndicator":"pill"}}"#).unwrap();
+    let err = store.patch(invalid_patch).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Validation);
+    assert_eq!(err.field.as_deref(), Some("appearance.tagIndicator"));
+
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark","tagIndicator":"pill"}}}"#,
+    )
+    .unwrap();
+    let sanitized = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!sanitized.recovered);
+    assert_eq!(sanitized.settings.appearance.theme, ThemeMode::Dark);
+    assert_eq!(
+        sanitized.settings.appearance.tag_indicator,
+        TagIndicatorStyle::DotAndName
     );
 }
 

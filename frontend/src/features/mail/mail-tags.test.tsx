@@ -31,6 +31,7 @@ import { testClient } from '@/features/accounts/test-fixtures'
 import { TagsPane } from '@/features/settings/tags-pane'
 import { EmailView } from './email-view'
 import { EmailRowTags, ReaderTagChips } from './tag-badge'
+import { TagDialog } from './tag-dialog'
 import { TagPickerBody } from './tag-picker'
 import { tagCheckState } from './tag-utils'
 import { toSelected } from './use-list-selection'
@@ -93,6 +94,57 @@ describe('EmailRowTags', () => {
       </TooltipProvider>,
     )
     expect(container.querySelector('[data-slot="email-row-tags"]')).toBeNull()
+  })
+
+  it('renders up to 4 dots plus +N overflow in dotOnly mode and renders nothing in hidden mode', () => {
+    const fiveTags = [
+      ...tags,
+      makeTag({ id: 't4', name: '法务', color: '#16a34a', sortOrder: 3 }),
+      makeTag({ id: 't5', name: '出行', color: '#dc2626', sortOrder: 4 }),
+    ]
+    const fiveMap = new Map(fiveTags.map((tag) => [tag.id, tag]))
+
+    const { container, rerender } = render(
+      <TooltipProvider>
+        <EmailRowTags tagIds={['t1', 't2', 't3', 't4', 't5']} tagsById={fiveMap} style="dotOnly" />
+      </TooltipProvider>,
+    )
+    expect(container.querySelector('[data-slot="email-row-tags"]')?.getAttribute('data-style')).toBe('dotOnly')
+    expect(container.querySelector('[data-slot="email-row-tags"]')?.getAttribute('aria-label')).toBe('待回复 · 财务 · 重要项目 · 法务 · 出行')
+    expect(container.querySelectorAll('.mail-tag-dot')).toHaveLength(4)
+    expect(screen.getByText('+1')).toBeTruthy()
+    expect(screen.queryByText('待回复')).toBeNull()
+
+    rerender(
+      <TooltipProvider>
+        <EmailRowTags tagIds={['t1', 't2']} tagsById={fiveMap} style="hidden" />
+      </TooltipProvider>,
+    )
+    expect(container.querySelector('[data-slot="email-row-tags"]')).toBeNull()
+  })
+})
+
+describe('TagDialog custom color', () => {
+  it('supports picking a custom hex color alongside presets', async () => {
+    const onSubmit = vi.fn(async () => undefined)
+    const onClose = vi.fn()
+    render(
+      <TagDialog
+        open
+        title="新建标签"
+        submitLabel="创建"
+        onClose={onClose}
+        onSubmit={onSubmit}
+      />,
+    )
+    const nameInput = screen.getByLabelText('标签名称')
+    fireEvent.change(nameInput, { target: { value: '自定义色标签' } })
+    const colorInput = document.querySelector<HTMLInputElement>('input[type="color"]')!
+    expect(colorInput).toBeTruthy()
+    fireEvent.input(colorInput, { target: { value: '#12ab34' } })
+    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ name: '自定义色标签', color: '#12ab34' }))
   })
 })
 
@@ -187,11 +239,26 @@ describe('Sidebar & Rail tags visibility', () => {
     outboxCount: 0,
   }
 
-  it('hides the Tags group in sidebar and rail when zero tags exist, and shows it once tags exist', () => {
+  it('shows a lightweight Tags section when zero tags exist, hides it when hideTagsSection is enabled, and renders dual-weight counts once tags exist', () => {
     const onSelect = vi.fn()
-    const { rerender } = render(
+    const onCreateTag = vi.fn(async (request: { name: string; color: string }) => makeTag({ id: 't-new', name: request.name, color: request.color }))
+    const { rerender, container } = render(
       <TooltipProvider>
-        <MailSidebar {...baseProps} loading={false} onSelect={onSelect} tags={[]} />
+        <MailSidebar {...baseProps} loading={false} onSelect={onSelect} onCreateTag={onCreateTag} tags={[]} />
+      </TooltipProvider>,
+    )
+    expect(screen.getByText('标签')).toBeTruthy()
+
+    rerender(
+      <TooltipProvider>
+        <MailSidebar
+          {...baseProps}
+          loading={false}
+          onSelect={onSelect}
+          onCreateTag={onCreateTag}
+          tags={[]}
+          sidebar={{ header: [], main: [], more: [], hidden: [], hideTagsSection: true }}
+        />
       </TooltipProvider>,
     )
     expect(screen.queryByText('标签')).toBeNull()
@@ -199,14 +266,18 @@ describe('Sidebar & Rail tags visibility', () => {
     const tags = [
       makeTag({ id: 't1', name: '待回复', color: '#d97706', unreadCount: 3, totalCount: 5 }),
       makeTag({ id: 't2', name: '已完成', color: '#16a34a', unreadCount: 0, totalCount: 4 }),
+      makeTag({ id: 't3', name: '空白', color: '#2563eb', unreadCount: 0, totalCount: 0 }),
     ]
     rerender(
       <TooltipProvider>
-        <MailSidebar {...baseProps} loading={false} onSelect={onSelect} tags={tags} />
+        <MailSidebar {...baseProps} loading={false} onSelect={onSelect} onCreateTag={onCreateTag} tags={tags} />
       </TooltipProvider>,
     )
     expect(screen.getByText('标签')).toBeTruthy()
-    expect(screen.getByText('3')).toBeTruthy()
+    const badges = container.querySelectorAll('[data-slot="tag-count-badge"]')
+    expect(badges).toHaveLength(2)
+    expect(badges[0].textContent).toBe('3/ 5')
+    expect(badges[1].textContent).toBe('4')
     fireEvent.click(screen.getByRole('button', { name: /待回复/ }))
     expect(onSelect).toHaveBeenCalledWith({ kind: 'tag', tagId: 't1' })
   })
@@ -228,6 +299,17 @@ describe('Sidebar & Rail tags visibility', () => {
       </TooltipProvider>,
     )
     expect(screen.getByRole('button', { name: '标签' })).toBeTruthy()
+
+    rerender(
+      <TooltipProvider>
+        <MailRail
+          {...baseProps}
+          sidebar={{ header: [], main: [], more: [], hidden: [], hideTagsSection: true }}
+          tags={[makeTag({ id: 't1', name: '待回复', color: '#d97706', unreadCount: 1, totalCount: 2 })]}
+        />
+      </TooltipProvider>,
+    )
+    expect(screen.queryByRole('button', { name: '标签' })).toBeNull()
   })
 
   it('opens the collapsed rail Tags dropdown cleanly, marks the active tag, and selects another tag', async () => {

@@ -967,7 +967,11 @@ keepIds: Array<string>,
 /**
  * Match the local desired star state, including pending server writes.
  */
-starred: boolean | null, priority?: boolean | null, blocked?: BlockedScope | null, category?: MailCategory | null, focusedInbox?: boolean | null, tagId?: string | null, hasAttachment: boolean | null,
+starred: boolean | null, priority?: boolean | null, blocked?: BlockedScope | null, category?: MailCategory | null, focusedInbox?: boolean | null, tagId?: string | null,
+/**
+ * Multi-tag AND filter used when combining tag filters in search.
+ */
+tagIds?: Array<string>, hasAttachment: boolean | null,
 /**
  * Only messages from this sender address (case-insensitive). Local Sent
  * copies match on the account's own address.
@@ -1440,6 +1444,10 @@ listDividers: boolean,
  */
 showOfflineMarker: boolean, previewLines: PreviewLines, mailboxLabel: MailboxLabel,
 /**
+ * How user mail tags appear on message rows in mail lists.
+ */
+tagIndicator: TagIndicatorStyle,
+/**
  * Where conversation grouping applies across the list and reading pane.
  */
 conversationMode?: ConversationMode,
@@ -1514,7 +1522,28 @@ more: Array<string>,
 /**
  * Item ids hidden from the sidebar and folded rail.
  */
-hidden: Array<string>, };
+hidden: Array<string>,
+/**
+ * Ordered lower sidebar section ids (e.g. `pinned`, `tags`, `mailboxes`, `localFolders`).
+ */
+sections?: Array<string>,
+/**
+ * Lower sidebar section ids currently collapsed by the user
+ * (`pinned`, `tags`, `mailboxes`; `localFolders` uses per-account tree expansion).
+ */
+collapsedSections?: Array<string>,
+/**
+ * Hide the lower `Tags` section when `true`.
+ */
+hideTagsSection?: boolean,
+/**
+ * Canonical UUIDs of user tags pinned into the `Pinned` section.
+ */
+pinnedTagIds?: Array<string>,
+/**
+ * Interleaved order tokens (`folder:<id>` / `tag:<uuid>`) for the `Pinned` section.
+ */
+pinnedOrder?: Array<string>, };
 
 export type LayoutSettings = {
 /**
@@ -1573,6 +1602,8 @@ export type ListDensity = "compact" | "default" | "comfortable";
 export type PreviewLines = "none" | "one" | "two" | "three";
 
 export type MailboxLabel = "name" | "bar" | "icon";
+
+export type TagIndicatorStyle = "dotAndName" | "dotOnly" | "hidden";
 
 export type NotificationAction = "star" | "read" | "archive" | "delete";
 

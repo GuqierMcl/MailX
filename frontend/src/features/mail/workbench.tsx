@@ -21,7 +21,7 @@ import { Accessibility } from '@dnd-kit/dom'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { File01Icon, Mail01Icon, MailUpload01Icon } from '@hugeicons/core-free-icons'
 import { hashKey, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { Account, AccountSyncState, ConversationPage, EmailListQuery, EmailSummary, Folder, FolderRole, MailAddress, MailCategory, MailCategoryDef, MailProfile, OutboxItem, ReminderViewFilter, SidebarSettings } from '@/generated/accounts'
+import type { Account, AccountSyncState, ConversationPage, EmailListQuery, EmailSummary, Folder, FolderRole, MailAddress, MailCategory, MailCategoryDef, MailProfile, MailTag, OutboxItem, ReminderViewFilter, SidebarSettings } from '@/generated/accounts'
 import { cn } from '@/lib/utils'
 import { toast } from '@/components/ui/toast'
 import { usePanelRef, type PanelImperativeHandle } from 'react-resizable-panels'
@@ -349,7 +349,6 @@ export function Workbench({ client }: { client: MailxClient }) {
     setPreferredSearchScope(mode)
   }, [])
   const queryText = search.text.trim()
-  const hasActiveSearch = Boolean(queryText || search.date || search.category)
   const now = useLocalDate()
   const [paletteOpen, setPaletteOpen] = useState(false)
   // Bumped by the palette's "问 AI": the Now page focuses its input when it changes.
@@ -465,6 +464,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const showOfflineMarker = settingsQuery.data?.settings.appearance.showOfflineMarker ?? true
   const previewLines = settingsQuery.data?.settings.appearance.previewLines ?? 'one'
   const mailboxLabel = settingsQuery.data?.settings.appearance.mailboxLabel ?? 'name'
+  const tagIndicator = settingsQuery.data?.settings.appearance.tagIndicator ?? 'dotAndName'
   const [cachedConversationMode] = useState(() => cachedAppearance().conversationMode)
   const conversationMode = settingsQuery.data?.settings.appearance.conversationMode ?? cachedConversationMode
   const defaultThreadMode: ThreadMode = conversationMode === 'off' ? 'single' : 'thread'
@@ -851,6 +851,21 @@ export function Workbench({ client }: { client: MailxClient }) {
 
   const senderRules = useSenderRules(client)
   const mailTags = useMailTags(client, !settingsQuery.isPending && !treeLoading, profileAccountIds)
+  const tagsReady = !mailTags.isPending && !mailTags.isError
+  const activeSearchTagIds = useMemo(() => {
+    if (!search.tagIds?.length) return undefined
+    const valid = tagsReady
+      ? search.tagIds.filter((id) => mailTags.tagsById.has(id))
+      : search.tagIds
+    return valid.length > 0 ? valid : undefined
+  }, [mailTags.tagsById, search.tagIds, tagsReady])
+  const effectiveSearch = useMemo(() => {
+    const prevLen = search.tagIds?.length ?? 0
+    const nextLen = activeSearchTagIds?.length ?? 0
+    if (prevLen === nextLen && (prevLen === 0 || search.tagIds === activeSearchTagIds)) return search
+    return { ...search, tagIds: activeSearchTagIds }
+  }, [activeSearchTagIds, search])
+  const hasActiveSearch = Boolean(queryText || search.date || search.category || activeSearchTagIds?.length)
   const reminders = useReminders(client, profileAccountIds)
   const rawSelectedAccountId = mailboxAccountId(mailbox)
   const excludedMailbox = profileAccountIds !== null && rawSelectedAccountId !== null && (
@@ -1131,6 +1146,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   }) : tagView ? emailQuery({
     accountIds: workspaceAccountIds,
     tagId: activeTagId,
+    ...(activeSearchTagIds ? { tagIds: activeSearchTagIds } : {}),
     archive: 'include',
     snooze: 'include',
     setAside: 'include',
@@ -1160,6 +1176,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     unread: unreadView || effectiveFilter === 'unread' ? true : null,
     ...(underlyingPriorityFilter ? { priority: true } : {}),
     text: queryText || null,
+    ...(activeSearchTagIds ? { tagIds: activeSearchTagIds } : {}),
     receivedAfter,
     receivedBefore,
     category: activeSearchCategory ?? showingCategoryList ?? (splitInboxActive ? (activeSplitCategoryTab === 'all' ? null : activeSplitCategoryTab) : null),
@@ -1173,7 +1190,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       exactSubject: contactView.subject,
     } : {}),
     limit: PAGE_SIZE,
-  }), [contactView, contactViewAddresses, blockedView, tagView, activeTagId, folderId, folderRole, archivedView, serverArchive, serverAccountIds, snoozedView, setAsideView, reminderFilter, unreadView, starredView, inboxView, showingCategoryList, focusedInboxActive, splitInboxActive, activeSplitCategoryTab, activeSearchCategory, resurfaceOverdueWatchInInbox, selectedAccountId, effectiveFilter, underlyingPriorityFilter, queryText, hasActiveSearch, receivedAfter, receivedBefore, workspaceAccountIds, groupConversations])
+  }), [contactView, contactViewAddresses, blockedView, tagView, activeTagId, activeSearchTagIds, folderId, folderRole, archivedView, serverArchive, serverAccountIds, snoozedView, setAsideView, reminderFilter, unreadView, starredView, inboxView, showingCategoryList, focusedInboxActive, splitInboxActive, activeSplitCategoryTab, activeSearchCategory, resurfaceOverdueWatchInInbox, selectedAccountId, effectiveFilter, underlyingPriorityFilter, queryText, hasActiveSearch, receivedAfter, receivedBefore, workspaceAccountIds, groupConversations])
   const globalListQuery = useMemo(() => emailQuery({
     accountIds: profileAccountIds,
     archive: 'include',
@@ -1184,12 +1201,13 @@ export function Workbench({ client }: { client: MailxClient }) {
     unread: effectiveFilter === 'unread' ? true : null,
     ...(globalPriorityFilter ? { priority: true } : {}),
     category: activeSearchCategory,
+    ...(activeSearchTagIds ? { tagIds: activeSearchTagIds } : {}),
     text: queryText || null,
     receivedAfter,
     receivedBefore,
     groupSenders: false,
     limit: PAGE_SIZE,
-  }), [profileAccountIds, effectiveFilter, globalPriorityFilter, activeSearchCategory, queryText, receivedAfter, receivedBefore])
+  }), [profileAccountIds, effectiveFilter, globalPriorityFilter, activeSearchCategory, activeSearchTagIds, queryText, receivedAfter, receivedBefore])
   const listQuery = globalSearchActive ? globalListQuery : underlyingListQuery
   const listKey = useMemo(() => mailKeys.emails(sourceIdentity, listQuery), [sourceIdentity, listQuery])
   // Mail opened from the Unread view stays listed, now read, until the view
@@ -3922,6 +3940,12 @@ export function Workbench({ client }: { client: MailxClient }) {
     onCreateTag: mailTags.createTag,
     onUpdateTag: mailTags.updateTag,
     onDeleteTag: mailTags.deleteTag,
+    onReorderTags: async (tagIds: string[]) => { await mailTags.reorderTags(tagIds) },
+    onCreateRuleFromTag: (tag: MailTag) => setSettings({
+      section: 'contacts',
+      contactsTab: 'incoming',
+      ruleDraft: { addTagIds: [tag.id], nameSuggestion: tag.name },
+    }),
     offlineStatuses,
     globalOfflineActive: (settingsQuery.data?.settings.mail.offlineWindow ?? 'off') !== 'off',
     sidebar: settingsQuery.data?.settings.layout.sidebar,
@@ -4120,7 +4144,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         ) : undefined}
       >
         <TitleBarActions side="center">
-          <MailSearch value={mailView ? search : EMPTY_SEARCH} scope={inactiveSearchScope} allScope={allMailSearchScope} categoriesById={mailCategories.categoriesById} onOpen={() => setPaletteOpen(true)} onClear={() => setSearch(EMPTY_SEARCH)} />
+          <MailSearch value={mailView ? effectiveSearch : EMPTY_SEARCH} scope={inactiveSearchScope} allScope={allMailSearchScope} categoriesById={mailCategories.categoriesById} tagsById={mailTags.tagsById} onOpen={() => setPaletteOpen(true)} onClear={() => setSearch(EMPTY_SEARCH)} />
         </TitleBarActions>
         <FailureBoundary area="app" onFailure={reportFailureTo(client)}>
           <RemindersTitleButton
@@ -4190,7 +4214,7 @@ export function Workbench({ client }: { client: MailxClient }) {
           open={paletteOpen}
           onOpenChange={setPaletteOpen}
           scope={currentSearchScope}
-          search={mailView ? search : EMPTY_SEARCH}
+          search={mailView ? effectiveSearch : EMPTY_SEARCH}
           now={now}
           scopeQuery={mailView ? {
             accountIds: underlyingListQuery.accountIds,
@@ -4686,7 +4710,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               filter={effectiveFilter}
               search={queryText}
               hasDateFilter={Boolean(search.date)}
-              hasCategoryFilter={Boolean(search.category)}
+              hasCategoryFilter={Boolean(search.category || activeSearchTagIds?.length)}
               onDateGroup={(kind) => setSearch((current) => ({ ...current, date: { kind } }))}
               indexedBodies={pages?.at(-1)?.coverage.indexedBodies ?? 0}
               searchScopeSwitch={mailView && hasActiveSearch ? (globalSearchActive ? {
@@ -4709,6 +4733,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               showOfflineMarker={showOfflineMarker}
               previewLines={previewLines}
               mailboxLabel={mailboxLabel}
+              tagIndicator={tagIndicator}
               groupByDate={groupByDate}
               weekStartsOn={weekStartsOn}
               onFilterChange={setFilter}

@@ -191,8 +191,8 @@ pub use settings::{
     NowSettings, OfflineWindow, PreviewLines, ProfilesSettings, ProfilesSettingsPatch, ReadingMode,
     RemoteImagePolicy, SecuritySettings, ServiceRoute, SettingsChanged, SettingsPatch,
     SettingsSnapshot, SettingsStore, SidebarFolderStyle, SidebarMotion, SidebarSettings,
-    StartupView, SubjectChangeThreading, SwipeAction, SyncInterval, SyncWindow, ThemeMode,
-    ThreadExpand, ThreadOrder, TranslationComparisonLayout, TranslationComparisonStyle,
+    StartupView, SubjectChangeThreading, SwipeAction, SyncInterval, SyncWindow, TagIndicatorStyle,
+    ThemeMode, ThreadExpand, ThreadOrder, TranslationComparisonLayout, TranslationComparisonStyle,
     TranslationProviderId, TranslationSettings, UpdateSource, WeekStartsOn, mail_body_css,
 };
 pub use startup::{StartupMigrationStatus, StartupStatus};

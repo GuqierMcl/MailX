@@ -1,4 +1,4 @@
-import type { MailCategory, MailCategoryDef, WeekStartsOn } from '@/generated/accounts'
+import type { MailCategory, MailCategoryDef, MailTag, WeekStartsOn } from '@/generated/accounts'
 import { t } from '@/i18n'
 import { categoryDisplayName } from './category-utils'
 import { dateGroupBoundaries, localMidnight } from './date-groups'
@@ -18,7 +18,7 @@ export type DateSearchFilter =
 
 export type SearchScopeMode = 'current' | 'all'
 
-export type MailSearchQuery = { text: string; date: DateSearchFilter | null; category?: MailCategory | null; scope?: SearchScopeMode }
+export type MailSearchQuery = { text: string; date: DateSearchFilter | null; category?: MailCategory | null; tagIds?: string[]; scope?: SearchScopeMode }
 
 const SEARCH_SCOPE_KEY = 'mailx.search.scope'
 
@@ -261,4 +261,42 @@ export function parseCategorySearch(
   const before = input.slice(0, match.index).trim()
   const after = input.slice((match.index ?? 0) + match[0].length).trim()
   return { text: [before, after].filter(Boolean).join(' '), category: resolved }
+}
+
+const tagExpression = /(?:^|\s)(?:tag:|标签[:：])(?:"([^"]+)"|'([^']+)'|([^\s]+))/gi
+
+/**
+ * Extract one or more `tag:<name>` / `标签:<name>` tokens matching defined tags
+ * (supports quoted names with spaces), returning deduplicated `tagIds` and the
+ * remaining free-text search query.
+ */
+export function parseTagSearch(
+  input: string,
+  tags: readonly MailTag[],
+): { text: string; tagIds: string[] } | null {
+  if (tags.length === 0) return null
+  const matches = Array.from(input.matchAll(tagExpression))
+  if (matches.length === 0) return null
+  const matchedIds: string[] = []
+  const ranges: Array<[number, number]> = []
+  for (const match of matches) {
+    const rawToken = (match[1] ?? match[2] ?? match[3] ?? '').trim().toLowerCase()
+    if (!rawToken) continue
+    const found = tags.find(
+      (tag) => tag.name.trim().toLowerCase() === rawToken || tag.id.toLowerCase() === rawToken,
+    )
+    if (!found) continue
+    if (!matchedIds.includes(found.id)) matchedIds.push(found.id)
+    const start = match.index ?? 0
+    ranges.push([start, start + match[0].length])
+  }
+  if (matchedIds.length === 0) return null
+  let remaining = ''
+  let cursor = 0
+  for (const [start, end] of ranges) {
+    if (start > cursor) remaining += `${input.slice(cursor, start)} `
+    cursor = end
+  }
+  if (cursor < input.length) remaining += input.slice(cursor)
+  return { text: remaining.replace(/\s+/g, ' ').trim(), tagIds: matchedIds }
 }

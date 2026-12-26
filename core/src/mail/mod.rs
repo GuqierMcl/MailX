@@ -1378,6 +1378,10 @@ pub struct EmailListQuery {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub tag_id: Option<String>,
+    /// Multi-tag AND filter used when combining tag filters in search.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub tag_ids: Vec<String>,
     pub has_attachment: Option<bool>,
     /// Only messages from this sender address (case-insensitive). Local Sent
     /// copies match on the account's own address.

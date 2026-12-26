@@ -3,12 +3,13 @@ import { useTranslation } from 'react-i18next'
 import { useEffectEvent, useId, useLayoutEffect } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Cancel01Icon, Search01Icon } from '@hugeicons/core-free-icons'
-import type { MailCategoryDef } from '@/generated/accounts'
+import type { MailCategoryDef, MailTag } from '@/generated/accounts'
 import { Button } from '@/components/ui/button'
 import { isMac } from '@/lib/host'
 import { cn } from '@/lib/utils'
 import { categoryDisplayName } from './category-utils'
 import { dateSearchLabel, type MailSearchQuery } from './date-search'
+import { TagDot } from './tag-badge'
 
 type MailSearchProps = {
   /** The search applied to the list; empty when the list is not filtered. */
@@ -18,6 +19,7 @@ type MailSearchProps = {
   /** Label shown in the pill when searching across all mail, e.g. "全部邮件" or "工作组 · 全部邮件". */
   allScope?: string
   categoriesById?: ReadonlyMap<string, MailCategoryDef>
+  tagsById?: ReadonlyMap<string, MailTag>
   onOpen: () => void
   onClear: () => void
 }
@@ -25,12 +27,15 @@ type MailSearchProps = {
 const SHORTCUT = isMac ? '⌘K' : 'Ctrl K'
 
 /** The title-bar search entry: it opens the command palette and shows the applied search. */
-export function MailSearch({ value, scope, allScope, categoriesById, onOpen, onClear }: MailSearchProps) {
+export function MailSearch({ value, scope, allScope, categoriesById, tagsById, onOpen, onClear }: MailSearchProps) {
   const { i18n } = useTranslation()
   const descriptionId = useId()
   const dateLabel = value.date ? dateSearchLabel(value.date, i18n.resolvedLanguage ?? 'zh-CN') : ''
   const categoryLabel = value.category ? categoryDisplayName(value.category, categoriesById) : ''
-  const active = Boolean(dateLabel || categoryLabel || value.text)
+  const activeTags = (value.tagIds ?? [])
+    .map((id) => tagsById?.get(id))
+    .filter((tag): tag is MailTag => Boolean(tag))
+  const active = Boolean(dateLabel || categoryLabel || activeTags.length > 0 || value.text)
   const isAllScope = active && value.scope === 'all'
   const globalLabel = isAllScope ? (allScope || t('mail:allMail')) : ''
   const handleOpen = useEffectEvent(onOpen)
@@ -62,11 +67,17 @@ export function MailSearch({ value, scope, allScope, categoriesById, onOpen, onC
         <HugeiconsIcon icon={Search01Icon} className="size-3.5 shrink-0" />
         {globalLabel && <span className="max-w-[35%] shrink-0 truncate rounded-full bg-muted px-2 text-muted-foreground">{globalLabel}</span>}
         {categoryLabel && <span className="max-w-[30%] shrink-0 truncate rounded-full bg-muted px-2 text-muted-foreground">{categoryLabel}</span>}
-        {dateLabel && <span className={cn('shrink-0 truncate rounded-full bg-muted px-2 text-muted-foreground', globalLabel || categoryLabel ? 'max-w-[35%]' : 'max-w-[60%]')}>{dateLabel}</span>}
+        {activeTags.map((tag) => (
+          <span key={tag.id} className="inline-flex max-w-[30%] shrink-0 items-center gap-1 truncate rounded-full bg-muted px-2 text-muted-foreground">
+            <TagDot color={tag.color} className="size-1.5" />
+            <span className="truncate">{tag.name}</span>
+          </span>
+        ))}
+        {dateLabel && <span className={cn('shrink-0 truncate rounded-full bg-muted px-2 text-muted-foreground', globalLabel || categoryLabel || activeTags.length > 0 ? 'max-w-[35%]' : 'max-w-[60%]')}>{dateLabel}</span>}
         <span className="min-w-0 flex-1 truncate">{active ? value.text : t('mail:searchIn', { scope })}</span>
         {!active && <kbd className="hidden shrink-0 font-sans text-[0.65rem] text-muted-foreground/70 @[220px]:inline">{SHORTCUT}</kbd>}
       </button>
-      {active && <span id={descriptionId} className="sr-only">{[globalLabel, categoryLabel, dateLabel, value.text].filter(Boolean).join(' · ')}</span>}
+      {active && <span id={descriptionId} className="sr-only">{[globalLabel, categoryLabel, ...activeTags.map((tag) => tag.name), dateLabel, value.text].filter(Boolean).join(' · ')}</span>}
       {active && (
         <Button
           variant="ghost"

@@ -1356,5 +1356,14 @@
   "headersCopyMessageId": "Copy Message-ID",
   "headersMessageIdCopied": "Message-ID copied",
   "headersCopyFailed": "Couldn't copy to clipboard",
-  "headersRawTruncated": "Raw headers exceeded the size limit; showing the leading section only."
+  "headersRawTruncated": "Raw headers exceeded the size limit; showing the leading section only.",
+  "sidebarSectionMoveUp": "Move section up",
+  "sidebarSectionMoveDown": "Move section down",
+  "sidebarHideTagsSection": "Hide “Tags” section",
+  "tagCountUnreadTotal": "{{unread}} unread, {{total}} total",
+  "tagCreateRule": "Create rule for this tag…",
+  "tagCustomColor": "Custom color…",
+  "tagCustomColorLabel": "Custom tag color",
+  "tagFilterSuggestions": "Filter by tag",
+  "filterByTagItem": "Tag: {{name}}"
 }

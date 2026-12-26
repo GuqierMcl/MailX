@@ -71,11 +71,14 @@ export type MailSidebarProps = {
   onFoldersChanged?: () => void | Promise<unknown>
   /** Marks all unread mail in a folder subtree, account, archived view, or unified role as read. */
   onMarkScopeRead?: (request: MarkScopeReadRequest) => void
-  /** Local user tags; the sidebar group stays hidden until at least one tag exists. */
+  /** Local user tags rendered in the collapsible Tags section. */
   tags?: MailTag[]
   onCreateTag?: (request: CreateMailTagRequest) => Promise<MailTag>
   onUpdateTag?: (request: UpdateMailTagRequest) => Promise<MailTag>
   onDeleteTag?: (id: string) => Promise<void>
+  onReorderTags?: (tagIds: string[]) => Promise<void>
+  /** Opens Settings -> Rules with a new rule prefilled to apply this tag. */
+  onCreateRuleFromTag?: (tag: MailTag) => void
   /** Optional lifted offline statuses so `Workbench` avoids duplicate subscriptions. */
   offlineStatuses?: Record<string, FolderOfflineStatus>
   /** True when global `offlineWindow` is enabled (shown in per-folder clear warning). */

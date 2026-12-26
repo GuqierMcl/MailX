@@ -6,7 +6,7 @@ import { useDraggable } from '@dnd-kit/react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Archive03Icon, ArrowRight01Icon, Attachment01Icon, Cancel01Icon, Clock01Icon, Delete02Icon, FlashIcon, Layers01Icon, MailReply01Icon, StarIcon, Tick02Icon, Unarchive03Icon } from '@hugeicons/core-free-icons'
-import type { Account, EmailRecipients, EmailSummary, ListDensity, MailboxLabel, MailCategoryDef, MailTag, PreviewLines } from '@/generated/accounts'
+import type { Account, EmailRecipients, EmailSummary, ListDensity, MailboxLabel, MailCategoryDef, MailTag, PreviewLines, TagIndicatorStyle } from '@/generated/accounts'
 import { categoryDisplayName, categoryIconElement } from './category-utils'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { IconButton } from '@/components/icon-button'
@@ -106,6 +106,8 @@ type EmailCardProps = {
   showOfflineMarker?: boolean
   /** How a multi-account view names the owning mailbox on each row. */
   mailboxLabel?: MailboxLabel
+  /** How user mail tags appear on message rows. */
+  tagIndicator?: TagIndicatorStyle
   index: number
   /** Zero-based position among emails, excluding date headings. */
   position?: number
@@ -153,7 +155,7 @@ type EmailCardProps = {
 export type RowClick = { toggle: boolean; range: boolean }
 
 /** A message row with its state slot and quick actions kept outside the main link. */
-export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onUnsnooze, snoozedView = false, onDelete, onRemoveLocal, canArchive, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, tagsById, categoriesById, activeTagId = null, highlightTerms, dragData = null, onSelect }: EmailCardProps) {
+export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', tagIndicator = 'dotAndName', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onUnsnooze, snoozedView = false, onDelete, onRemoveLocal, canArchive, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, tagsById, categoriesById, activeTagId = null, highlightTerms, dragData = null, onSelect }: EmailCardProps) {
   useTranslation()
   const contactDirectory = useContactDirectory()
   const density = ROW_DENSITY[listDensity]
@@ -764,7 +766,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
               )}
               {priorityMarker}
               {starMarker}
-              {!isGroup && <EmailRowTags tagIds={email.tagIds} tagsById={tagsById} activeTagId={activeTagId} />}
+              {!isGroup && <EmailRowTags tagIds={email.tagIds} tagsById={tagsById} activeTagId={activeTagId} style={tagIndicator} />}
               <span className="min-w-0 truncate">
                 {categoryGroup
                   ? categorySendersLine

@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Cancel01Icon } from '@hugeicons/core-free-icons'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import type { MailTag } from '@/generated/accounts'
+import type { MailTag, TagIndicatorStyle } from '@/generated/accounts'
 import { t } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { resolveOrderedTags, tagColorStyle } from './tag-utils'
@@ -17,47 +17,80 @@ export function TagDot({ color, className }: { color: string; className?: string
   )
 }
 
+const MAX_ROW_DOTS = 4
+
 /**
  * Fixed-height single-line tag indicator for EmailCard subject rows:
- * shows at most 1 borderless light-tinted micro-pill + `+N` without ever
- * changing virtualizer row height. Hides `activeTagId` inside that tag's own view.
+ * - `dotAndName`: 1 borderless light-tinted micro-pill + `+N`
+ * - `dotOnly`: up to 4 side-by-side colored dots + `+N`
+ * - `hidden`: omitted from mail lists (still shown in the reading pane)
+ * Never changes virtualizer row height. Hides `activeTagId` inside that tag's own view.
  */
 export function EmailRowTags({
   tagIds,
   tagsById,
   activeTagId = null,
+  style = 'dotAndName',
 }: {
   tagIds?: readonly string[]
   tagsById?: ReadonlyMap<string, MailTag>
   activeTagId?: string | null
+  style?: TagIndicatorStyle
 }) {
+  if (style === 'hidden') return null
   const allTags = resolveOrderedTags(tagIds, tagsById)
   const visible = activeTagId ? allTags.filter((tag) => tag.id !== activeTagId) : allTags
   if (visible.length === 0) return null
-  const primary = visible[0]
-  const overflow = visible.length - 1
   const summaryLabel = allTags.map((tag) => tag.name).join(' · ')
 
-  const content = (
-    <span data-slot="email-row-tags" className="inline-flex shrink-0 items-center gap-1 leading-none">
+  const content = style === 'dotOnly'
+    ? (
       <span
-        data-slot="email-row-tag-pill"
-        style={tagColorStyle(primary.color)}
-        className="mail-tag-pill inline-flex h-4 max-w-24 items-center gap-1 rounded-sm px-1.5 text-[11px] font-medium leading-none"
+        data-slot="email-row-tags"
+        data-style="dotOnly"
+        role="img"
+        aria-label={summaryLabel}
+        className="inline-flex shrink-0 items-center gap-1 leading-none"
       >
-        <TagDot color={primary.color} className="size-1.5" />
-        <span className="truncate">{primary.name}</span>
+        {visible.slice(0, MAX_ROW_DOTS).map((tag) => (
+          <TagDot key={tag.id} color={tag.color} className="size-2" />
+        ))}
+        {visible.length > MAX_ROW_DOTS && (
+          <span
+            data-slot="email-row-tag-overflow"
+            className="inline-flex h-4 items-center rounded-sm bg-foreground/6 px-1 text-[10px] font-medium text-muted-foreground tabular-nums leading-none"
+          >
+            +{visible.length - MAX_ROW_DOTS}
+          </span>
+        )}
       </span>
-      {overflow > 0 && (
-        <span
-          data-slot="email-row-tag-overflow"
-          className="inline-flex h-4 items-center rounded-sm bg-foreground/6 px-1 text-[10px] font-medium text-muted-foreground tabular-nums leading-none"
-        >
-          +{overflow}
+    )
+    : (() => {
+      const primary = visible[0]
+      const overflow = visible.length - 1
+      return (
+        <span data-slot="email-row-tags" data-style="dotAndName" className="inline-flex shrink-0 items-center gap-1 leading-none">
+          <span
+            data-slot="email-row-tag-pill"
+            style={tagColorStyle(primary.color)}
+            className="mail-tag-pill inline-flex h-4 max-w-24 items-center gap-1 rounded-sm px-1.5 text-[11px] font-medium leading-none"
+          >
+            <TagDot color={primary.color} className="size-1.5" />
+            <span className="truncate">{primary.name}</span>
+          </span>
+          {overflow > 0 && (
+            <span
+              data-slot="email-row-tag-overflow"
+              role="img"
+              aria-label={visible.slice(1).map((tag) => tag.name).join(' · ')}
+              className="inline-flex h-4 items-center rounded-sm bg-foreground/6 px-1 text-[10px] font-medium text-muted-foreground tabular-nums leading-none"
+            >
+              +{overflow}
+            </span>
+          )}
         </span>
-      )}
-    </span>
-  )
+      )
+    })()
 
   return (
     <Tooltip>

@@ -2017,5 +2017,14 @@
   "sidebarReorderStarted": "Picked up {{item}} in {{zone}}, position {{position}}",
   "sidebarReorderMoved": "Moved {{item}} to {{zone}}, position {{position}}",
   "sidebarReorderFinished": "Placed {{item}} in {{zone}}, position {{position}}",
-  "sidebarReorderCanceled": "Canceled moving {{item}}; stayed in {{zone}}, position {{position}}"
+  "sidebarReorderCanceled": "Canceled moving {{item}}; stayed in {{zone}}, position {{position}}",
+  "tagIndicator": "Mail list tags",
+  "tagIndicatorDescription": "Choose how tags appear on message rows. Full tags are always shown in the reading pane.",
+  "tagIndicatorDotAndName": "Dot & name",
+  "tagIndicatorDotOnly": "Dots only",
+  "tagIndicatorHidden": "Hidden",
+  "sidebarShowTagsSection": "Show “Tags” section",
+  "sidebarShowTagsSectionHint": "Show the Tags section in the sidebar. Tags remain available in Settings and search when hidden.",
+  "sidebarSectionsOrderLabel": "Sidebar sections",
+  "sidebarSectionsOrderHint": "Reorder Pinned, Tags, Mailboxes, and Local Folders in the sidebar."
 }

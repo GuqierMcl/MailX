@@ -16,7 +16,7 @@ function safeFormatTime(iso: string | null | undefined): string | null {
 }
 
 export function ScheduleView({ env }: { env: NowRenderEnv }) {
-  const { data, language, minute, folders, accountsById, tagsById, mailboxLabel, weekStartsOn, client, mailActions, actions } = env
+  const { data, language, minute, folders, accountsById, tagsById, mailboxLabel, tagIndicator, weekStartsOn, client, mailActions, actions } = env
   const snoozes = data.snoozes
   const awakened = snoozes?.awakened ?? []
   const overdueWatches = snoozes?.overdueWatches ?? []
@@ -47,6 +47,7 @@ export function ScheduleView({ env }: { env: NowRenderEnv }) {
                   accountColor={owner?.color ?? null}
                   accountName={owner?.displayName}
                   mailboxLabel={mailboxLabel}
+                  tagIndicator={tagIndicator}
                   tagsById={tagsById}
                   weekStartsOn={weekStartsOn}
                   onReportFailure={reportFailureTo(client)}

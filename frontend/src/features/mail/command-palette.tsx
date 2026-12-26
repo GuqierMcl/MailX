@@ -66,7 +66,8 @@ import { pinnedFolderLabel } from './folder-tree'
 import { cn } from '@/lib/utils'
 import { DateSearchCalendar } from './date-search-calendar'
 import { categoryDisplayName, categoryIconElement, defaultBuiltinCategories } from './category-utils'
-import { dateSearchLabel, parseCategorySearch, parseDateSearch, readSavedSearchScope, resolveDateSearch, writeSavedSearchScope, type DateSearchFilter, type MailSearchQuery, type SearchScopeMode } from './date-search'
+import { dateSearchLabel, parseCategorySearch, parseDateSearch, parseTagSearch, readSavedSearchScope, resolveDateSearch, writeSavedSearchScope, type DateSearchFilter, type MailSearchQuery, type SearchScopeMode } from './date-search'
+import { TagDot } from './tag-badge'
 import { parseHighlightTerms } from './search-highlight'
 import { HighlightText } from './search-highlight-text'
 
@@ -180,7 +181,7 @@ function PaletteBody({
   const appliedScope: SearchScopeMode = search.scope === 'all' ? 'all' : 'current'
   const [scopeMode, setScopeMode] = useState<SearchScopeMode>(() => {
     if (!canSwitchScope) return 'current'
-    if (search.text.trim() || search.date || search.category) return appliedScope
+    if (search.text.trim() || search.date || search.category || search.tagIds?.length) return appliedScope
     if (preferCurrentScope) return 'current'
     return preferredScope ?? readSavedSearchScope()
   })
@@ -206,34 +207,58 @@ function PaletteBody({
     () => effectiveCategories.filter((cat) => cat.enabled),
     [effectiveCategories],
   )
+  const tagsById = useMemo(
+    () => new Map(tags.map((tag) => [tag.id, tag])),
+    [tags],
+  )
   const theme = settings.data?.settings.appearance.theme
   const appearance = settings.data?.settings.appearance
   const weekStartsOn = appearance?.weekStartsOn ?? 'monday'
   const trimmed = text.trim()
-  const parsedCategory = parseCategorySearch(trimmed, effectiveCategories)
-  const textAfterCategory = parsedCategory ? parsedCategory.text : trimmed
+  const parsedTag = parseTagSearch(trimmed, tags)
+  const textAfterTag = parsedTag ? parsedTag.text : trimmed
+  const parsedCategory = parseCategorySearch(textAfterTag, effectiveCategories)
+  const textAfterCategory = parsedCategory ? parsedCategory.text : textAfterTag
   const parsed = parseDateSearch(textAfterCategory, now)
   const primaryText = [draft.text, parsed ? parsed.text : textAfterCategory].filter(Boolean).join(' ')
+  const draftTagIds = draft.tagIds ?? []
+  const mergedTagIds = [...draftTagIds]
+  for (const tid of parsedTag?.tagIds ?? []) {
+    if (!mergedTagIds.includes(tid)) mergedTagIds.push(tid)
+  }
   const primary: MailSearchQuery = {
     text: primaryText,
     date: parsed?.date ?? draft.date,
     category: parsedCategory?.category ?? draft.category ?? null,
+    tagIds: mergedTagIds.length > 0 ? mergedTagIds : undefined,
   }
   const mailHighlightTerms = useMemo(() => parseHighlightTerms(primaryText), [primaryText])
-  const literal: MailSearchQuery = { text: [draft.text, trimmed].filter(Boolean).join(' '), date: draft.date, category: draft.category ?? null }
-  const draftHasFilter = Boolean(draft.text.trim() || draft.date || draft.category)
+  const literal: MailSearchQuery = {
+    text: [draft.text, trimmed].filter(Boolean).join(' '),
+    date: draft.date,
+    category: draft.category ?? null,
+    tagIds: draftTagIds.length > 0 ? draftTagIds : undefined,
+  }
+  const sameTagIds = (a?: readonly string[], b?: readonly string[]) => {
+    const left = a ?? []
+    const right = b ?? []
+    return left.length === right.length && left.every((id, idx) => id === right[idx])
+  }
+  const draftHasFilter = Boolean(draft.text.trim() || draft.date || draft.category || draftTagIds.length > 0)
   const draftChanged = draft.text !== search.text
     || draft.date !== search.date
     || (draft.category ?? null) !== (search.category ?? null)
+    || !sameTagIds(draftTagIds, search.tagIds)
     || (draftHasFilter && scopeMode !== appliedScope)
   const label = (value: MailSearchQuery) =>
     [
       value.category && categoryDisplayName(value.category, categoriesById),
+      ...(value.tagIds ?? []).map((id) => tagsById.get(id)?.name).filter(Boolean),
       value.date && dateSearchLabel(value.date, i18n.language),
       value.text,
     ].filter(Boolean).join(' · ')
   const searchOptionLabel = (targetScope: string, value: MailSearchQuery) =>
-    value.date && !value.text && !value.category
+    value.date && !value.text && !value.category && !(value.tagIds?.length)
       ? t('mail:searchDateInScope', { scope: targetScope, date: label(value) })
       : t('mail:searchTermInScope', { scope: targetScope, query: label(value) })
 
@@ -253,6 +278,7 @@ function PaletteBody({
     const nextDraftChanged = draft.text !== search.text
       || draft.date !== search.date
       || (draft.category ?? null) !== (search.category ?? null)
+      || !sameTagIds(draftTagIds, search.tagIds)
       || (draftHasFilter && nextMode !== appliedScope)
     if (!trimmed) {
       if (nextDraftChanged) setActiveItem('search:draft')
@@ -281,6 +307,7 @@ function PaletteBody({
     snooze: previewScope.query.snooze ?? 'include',
     setAside: previewScope.query.setAside ?? 'include',
     category: primary.category ?? previewScope.query.category ?? null,
+    ...(primary.tagIds?.length ? { tagIds: primary.tagIds } : {}),
     text: primary.text || null,
     ...resolveDateSearch(primary.date, now, weekStartsOn),
     limit: RESULT_LIMIT,
@@ -306,16 +333,25 @@ function PaletteBody({
   }
   const applyDate = (date: DateSearchFilter) => {
     close()
-    onApplySearch({ text: draft.text, date, category: draft.category ?? null, scope: activeScope.mode })
+    onApplySearch({ text: draft.text, date, category: draft.category ?? null, tagIds: draftTagIds.length > 0 ? draftTagIds : undefined, scope: activeScope.mode })
   }
   const applyCategoryFilter = (category: MailCategory) => {
     close()
-    onApplySearch({ text: draft.text, date: draft.date, category, scope: activeScope.mode })
+    onApplySearch({ text: draft.text, date: draft.date, category, tagIds: draftTagIds.length > 0 ? draftTagIds : undefined, scope: activeScope.mode })
   }
-  const removeToken = (part: 'text' | 'date' | 'category') => {
+  const applyTagFilter = (tagId: string) => {
+    const nextTagIds = draftTagIds.includes(tagId) ? draftTagIds : [...draftTagIds, tagId]
+    close()
+    onApplySearch({ text: draft.text, date: draft.date, category: draft.category ?? null, tagIds: nextTagIds, scope: activeScope.mode })
+  }
+  const removeToken = (part: 'text' | 'date' | 'category' | `tag:${string}`) => {
     if (part === 'date') setDraft({ ...draft, date: null })
     else if (part === 'category') setDraft({ ...draft, category: null })
-    else setDraft({ ...draft, text: '' })
+    else if (part.startsWith('tag:')) {
+      const targetId = part.slice(4)
+      const nextTagIds = draftTagIds.filter((id) => id !== targetId)
+      setDraft({ ...draft, tagIds: nextTagIds.length > 0 ? nextTagIds : undefined })
+    } else setDraft({ ...draft, text: '' })
     if (!trimmed) setActiveItem('search:draft')
     inputRef.current?.focus()
   }
@@ -532,7 +568,7 @@ function PaletteBody({
       icon: SidebarLeftIcon,
       run: shell.toggleNav,
     }] : []),
-    ...(search.text || search.date || search.category ? [{ id: 'cmd:clear-search', title: t('mail:clearSearchTerm', { search: label(search) }), keywords: 'clear', icon: Cancel01Icon, run: () => onApplySearch({ text: '', date: null, category: null }) }] : []),
+    ...(search.text || search.date || search.category || search.tagIds?.length ? [{ id: 'cmd:clear-search', title: t('mail:clearSearchTerm', { search: label(search) }), keywords: 'clear', icon: Cancel01Icon, run: () => onApplySearch({ text: '', date: null, category: null }) }] : []),
   ]
 
   const shownJumps = jumps.filter((entry) => matches(trimmed, entry))
@@ -618,13 +654,28 @@ function PaletteBody({
         placeholder={t('mail:searchOrCommand', { scope: activeScope.label })}
         onKeyDown={(event) => {
           if (event.key !== 'Backspace' || text || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-          if (draft.text || draft.date || draft.category) {
+          if (draft.text || draft.date || draftTagIds.length > 0 || draft.category) {
             event.preventDefault()
-            removeToken(draft.text ? 'text' : draft.date ? 'date' : 'category')
+            if (draft.text) removeToken('text')
+            else if (draft.date) removeToken('date')
+            else if (draftTagIds.length > 0) removeToken(`tag:${draftTagIds[draftTagIds.length - 1]}`)
+            else removeToken('category')
           }
         }}
         tokens={<>
           {draft.category && <SearchToken text={categoryDisplayName(draft.category, categoriesById)} onRemove={() => removeToken('category')} />}
+          {draftTagIds.map((tagId) => {
+            const tag = tagsById.get(tagId)
+            if (!tag) return null
+            return (
+              <SearchToken
+                key={tag.id}
+                text={tag.name}
+                leading={<TagDot color={tag.color} className="size-1.5" />}
+                onRemove={() => removeToken(`tag:${tag.id}`)}
+              />
+            )
+          })}
           {draft.date && <SearchToken text={dateSearchLabel(draft.date, i18n.language)} onEdit={() => setCalendarOpen(true)} onRemove={() => removeToken('date')} />}
           {draft.text && <SearchToken text={draft.text} onRemove={() => removeToken('text')} />}
         </>}
@@ -680,7 +731,7 @@ function PaletteBody({
               <HugeiconsIcon icon={primary.date ? Calendar03Icon : Search01Icon} strokeWidth={2} />
               <span className="truncate">{searchOptionLabel(activeScope.label, primary)}</span>
             </CommandItem>
-            {(parsed || parsedCategory) && <CommandItem value="search:literal" disabled={literal.text.length > SEARCH_MAX_CHARS} onSelect={act(() => onApplySearch({ ...literal, scope: activeScope.mode }))}>
+            {(parsed || parsedCategory || parsedTag) && <CommandItem value="search:literal" disabled={literal.text.length > SEARCH_MAX_CHARS} onSelect={act(() => onApplySearch({ ...literal, scope: activeScope.mode }))}>
               <HugeiconsIcon icon={Search01Icon} strokeWidth={2} />
               <span className="truncate">{t('mail:searchTermInScope', { scope: activeScope.label, query: label(literal) })}</span>
             </CommandItem>}
@@ -751,6 +802,13 @@ function PaletteBody({
                 <span>{t('mail:filterByCategoryItem', { name: categoryDisplayName(cat) })}</span>
               </CommandItem>
             ))}
+          </CommandGroup>}{accounts.length > 0 && tags.some((tag) => !draftTagIds.includes(tag.id)) && <CommandGroup heading={t('mail:tagFilterSuggestions')}>
+            {tags.filter((tag) => !draftTagIds.includes(tag.id)).map((tag) => (
+              <CommandItem key={tag.id} value={`filter:tag:${tag.id}`} onSelect={() => applyTagFilter(tag.id)}>
+                <TagDot color={tag.color} />
+                <span>{t('mail:filterByTagItem', { name: tag.name })}</span>
+              </CommandItem>
+            ))}
           </CommandGroup>}{jumpGroup}</>}
         {nothingElse && <p role="status" className="px-3 pb-3 text-center text-xs text-muted-foreground">{t('mail:noMatches')}</p>}
       </CommandList>
@@ -758,12 +816,13 @@ function PaletteBody({
   )
 }
 
-function SearchToken({ text, onRemove, onEdit }: { text: string; onRemove: () => void; onEdit?: () => void }) {
+function SearchToken({ text, leading, onRemove, onEdit }: { text: string; leading?: React.ReactNode; onRemove: () => void; onEdit?: () => void }) {
   return (
     <span
       className="inline-flex min-w-0 max-w-[28%] items-center gap-1 rounded-full bg-muted px-2 py-1 text-xs"
       onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation() }}
     >
+      {leading}
       {onEdit
         ? <button type="button" className="truncate hover:underline" aria-label={t('mail:editSearchDate', { date: text })} onClick={onEdit}>{text}</button>
         : <span className="truncate">{text}</span>}
