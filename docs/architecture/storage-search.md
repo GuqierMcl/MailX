@@ -214,3 +214,35 @@ Web 在 M5 增加单管理员认证、Session 与 TOTP 恢复码表；不为未�
 后续在线备份采用 SQLite Backup API 生成数据库快照，同时冻结 blob 删除并复制快照引用的不可变文件；两者都完成后才能标记备份成功。[SQLite Backup API](https://www.sqlite.org/backup.html)。
 
 恢复到新目录，校验清单和 schema 兼容性后再切换。桌面系统凭据库不随数据目录备份，恢复后需重新授权；Web 主密钥须独立保管，丢失时只能重新配置凭证。每个发布版本至少演练一次“新目录恢复并读取草稿”的流程。
+
+## 8. 查询计划、索引与读写锁性能规范
+
+MailX 面向数万至十万级本地缓存邮件，且单库采用 SQLite WAL（单写多读）架构。所有新增或修改 `core/src/storage/` 表结构、查询与后台维护任务的改动，须遵守以下五项工程红线：
+
+### 8.1 启动路径与外键级联索引
+
+- **启动路径 $O(1)$**：`Storage::open_with` 与阻塞启动的编号 SQL 迁移（`00XX_*.sql`）禁止对 `messages`、`message_bodies`、`message_parts`、`search_docs` 等无界大表做全表扫描或回填。历史状态清理或派生数据补齐统一延后至 `StartupReady` 后的后台维护任务（如 `body_inflight` 活跃小表用于 $O(1)$ 启动恢复，旧库残留由 `sweep_legacy_fetching_bodies` 后台一次性清扫）。
+- **外键必有前导列索引**：任意指向 `messages`（及可能触发大表级联扫描的 `folders` / `accounts` / `drafts`）的外键约束，子表必须提供前导列覆盖该外键列的索引或主键（允许 `WHERE fk_col IS NOT NULL` 的部分索引）；否则每次 `DELETE FROM messages` 或目录清理都会退化为对子表的全表 `SCAN`。该约束由 `core/src/storage/perf_eqp_tests.rs` 中的全表自动化测试在 CI 中强制校验。
+
+### 8.2 无 `ANALYZE` 统计信息下的确定性查询计划
+
+- **不依赖 `sqlite_stat1`**：生产库与新建库均可能未运行 `ANALYZE`。所有面向大表的高频查询（邮件列表、文件夹计数、对话聚合、标签/联系人/分类筛选、概览、离线队列、已发送对账、退役 blob 回收等）必须在**未执行 `ANALYZE`** 的空库上仍选中预期索引，且不得对大表产生 `USE TEMP B-TREE FOR ORDER BY` 或 `SCAN messages`。
+- **合理钉死驱动索引**：当查询规划器在无统计信息下可能误选低选择度索引或颠倒 `JOIN` 顺序时，使用显式 `INDEXED BY`、`CROSS JOIN` 或一元 `+` 抑制低效索引，确保驱动顺序确定。
+- **部分索引谓词约束**：对部分索引使用 `INDEXED BY` 时，SQL `WHERE` 条件必须显式包含该部分索引定义的完整 `WHERE` 谓词，否则 SQLite 会在 `prepare` 阶段直接报错（`cannot use index`）。
+- **回归断言**：新增或修改大表查询路径时，须在 `core/src/storage/perf_eqp_tests.rs` 补充无 `ANALYZE` 的 `EXPLAIN QUERY PLAN` 断言。
+
+### 8.3 表达式可索引性、空表裁剪与轻量列投影
+
+- **不破坏索引列**：`WHERE` 与 `JOIN` 条件中禁止对已建索引列套用无对应表达式索引的函数（如 `COALESCE(...)`、`substr(...)`、未建索引的 `lower(...)`）或非等价改写，避免索引退化为全表扫描。JSON 数组类筛选（如收件人 / 抄送人）应先走可下推的轻量预过滤（注意转义字符与 Unicode 转义直通），再对少量候选行精确解析，不得直接在大表全量行上执行 `json_each(...)`。
+- **空辅助表按需裁剪**：主列表与计数查询涉及可选辅助表（如 `message_deletions`、`message_moves`、`message_archives`、`message_snoozes`、`message_set_aside`、`sender_rules`、`contact_aggregations`、`category_overrides` 等）时，先通过轻量存在性探测（如 `QueryTablePresence`、`CategoryQueryPlan`）判断表是否为空；空表分支直接裁剪对应的 `NOT EXISTS` / `JOIN` 子查询与 `CASE` 表达式，避免为未启用功能付出每行探测成本。
+- **列表不投影大列**：列表页、计数、候选项与预取查询禁止在 SQL 中 `SELECT` `body_html`、`plain_text`、`sanitized_html` 等大字段（例如 `draft_list` 在 SQL 层做截断预览与空白判断），正文大列仅在详情读取等单封路径按需拉取。
+
+### 8.4 读写连接分离（`ReadServicePool`）
+
+- 所有纯只读查询（列表、搜索、计数、概览、详情、正文准备、草稿列表、联系人、分类与设置读取等）一律走只读快照池 `ReadServicePool`（`PRAGMA query_only = ON`），禁止为图方便直接锁主写入 `AccountService`。
+- 禁止在主写锁或 SQLite 写事务内执行网络 I/O、大 MIME 解析、远程图片下载或 AI 请求；写事务只做已准备数据的短时落库。
+
+### 8.5 后台派生维护串行与时间片预算
+
+- 后台派生数据维护（FTS 索引补建、历史会话重串、旧 `fetching` 清扫、退役 blob 清理等）不得各自起独立无协调循环争抢唯一写锁，统一收口在 `spawn_background_maintenance` 内串行轮转执行。
+- 每次写事务应控制在约 `<= 15 ms` 的小批次时间片内（小批量提交后主动让出写锁），并设置 `PRAGMA busy_timeout`，避免后台补建导致前台标记、删除、发信或同步入库出现秒级卡顿。

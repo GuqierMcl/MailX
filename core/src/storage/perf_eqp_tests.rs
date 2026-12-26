@@ -921,3 +921,263 @@ fn dual_review_edge_cases_quoted_addresses_multi_tag_blank_draft_and_inflight_cl
         "clear_cached_rows must preserve body_inflight when body_state remains fetching"
     );
 }
+
+fn quote_sql_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+fn leading_cols_cover_fk(leading_cols: &[String], fk_cols: &[String]) -> bool {
+    if fk_cols.is_empty() || leading_cols.len() < fk_cols.len() {
+        return false;
+    }
+    let mut prefix: Vec<&str> = leading_cols[..fk_cols.len()]
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let mut target: Vec<&str> = fk_cols.iter().map(String::as_str).collect();
+    prefix.sort_unstable();
+    target.sort_unstable();
+    prefix == target
+}
+
+fn partial_index_only_excludes_null_fk(
+    db: &Connection,
+    index_name: &str,
+    fk_cols: &[String],
+) -> bool {
+    let sql: Option<String> = db
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?1",
+            [index_name],
+            |r| r.get(0),
+        )
+        .unwrap_or(None);
+    let Some(sql) = sql else {
+        return false;
+    };
+    let lower = sql.to_ascii_lowercase();
+    let Some((_, where_clause)) = lower.split_once(" where ") else {
+        return false;
+    };
+    let predicates: Vec<String> = where_clause
+        .split(" and ")
+        .map(|part| {
+            part.trim()
+                .trim_matches(|c| c == '(' || c == ')')
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    !predicates.is_empty()
+        && predicates.iter().all(|pred| {
+            fk_cols.iter().any(|col| {
+                let unquoted = format!("{col} is not null");
+                let quoted = format!("\"{col}\" is not null");
+                pred == &unquoted || pred == &quoted
+            })
+        })
+}
+
+fn eqp_line_scans_table(line: &str, table: &str) -> bool {
+    let needle = format!("SCAN {table}");
+    let Some(pos) = line.find(&needle) else {
+        return false;
+    };
+    let rest = &line[pos + needle.len()..];
+    rest.is_empty() || rest.starts_with(' ') || rest.starts_with('(')
+}
+
+#[test]
+fn all_foreign_keys_to_messages_are_indexed_and_cascades_never_scan_large_tables() {
+    use std::collections::BTreeMap;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let storage = Storage::open(dir.path()).expect("open storage");
+    let db = &storage.db;
+
+    let mut table_stmt = db
+        .prepare(
+            "SELECT name FROM sqlite_master
+             WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+             ORDER BY name",
+        )
+        .unwrap();
+    let tables: Vec<String> = table_stmt
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+
+    let mut checked_message_fks = 0usize;
+    let mut unindexed_fks = Vec::new();
+
+    for table in &tables {
+        let quoted_table = quote_sql_ident(table);
+        let mut fk_stmt = db
+            .prepare(&format!("PRAGMA foreign_key_list({quoted_table})"))
+            .unwrap();
+        let fk_rows: Vec<(i64, i64, String, String)> = fk_stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+
+        let mut grouped: BTreeMap<i64, (String, Vec<(i64, String)>)> = BTreeMap::new();
+        for (id, seq, parent, from_col) in fk_rows {
+            let entry = grouped.entry(id).or_insert_with(|| (parent, Vec::new()));
+            entry.1.push((seq, from_col.to_ascii_lowercase()));
+        }
+
+        let mut message_fks: Vec<Vec<String>> = Vec::new();
+        for (_id, (parent, mut cols)) in grouped {
+            if parent.eq_ignore_ascii_case("messages") {
+                cols.sort_by_key(|(seq, _)| *seq);
+                message_fks.push(cols.into_iter().map(|(_, col)| col).collect());
+            }
+        }
+        if message_fks.is_empty() {
+            continue;
+        }
+
+        // Collect primary-key columns in PK order.
+        let mut pk_stmt = db
+            .prepare(&format!("PRAGMA table_info({quoted_table})"))
+            .unwrap();
+        let mut pk_pairs: Vec<(i64, String)> = pk_stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, i64>(5)?, row.get::<_, String>(1)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .into_iter()
+            .filter(|(pk, _)| *pk > 0)
+            .map(|(pk, name)| (pk, name.to_ascii_lowercase()))
+            .collect();
+        pk_pairs.sort_by_key(|(pk, _)| *pk);
+        let pk_cols: Vec<String> = pk_pairs.into_iter().map(|(_, name)| name).collect();
+
+        // Collect all indexes and their leading column lists.
+        let mut idx_list_stmt = db
+            .prepare(&format!("PRAGMA index_list({quoted_table})"))
+            .unwrap();
+        let indexes: Vec<(String, bool)> = idx_list_stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(1)?, row.get::<_, i64>(4)? != 0))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+
+        let mut index_columns: Vec<(String, bool, Vec<String>)> = Vec::new();
+        for (idx_name, is_partial) in indexes {
+            let quoted_idx = quote_sql_ident(&idx_name);
+            let mut info_stmt = db
+                .prepare(&format!("PRAGMA index_info({quoted_idx})"))
+                .unwrap();
+            let mut cols: Vec<(i64, String)> = info_stmt
+                .query_map([], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(2)?))
+                })
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+                .into_iter()
+                .filter_map(|(seqno, name)| name.map(|n| (seqno, n.to_ascii_lowercase())))
+                .collect();
+            cols.sort_by_key(|(seqno, _)| *seqno);
+            index_columns.push((
+                idx_name,
+                is_partial,
+                cols.into_iter().map(|(_, n)| n).collect(),
+            ));
+        }
+
+        for fk_cols in message_fks {
+            checked_message_fks += 1;
+            let covered_by_pk = leading_cols_cover_fk(&pk_cols, &fk_cols);
+            let covered_by_idx = index_columns.iter().any(|(idx_name, is_partial, cols)| {
+                leading_cols_cover_fk(cols, &fk_cols)
+                    && (!*is_partial || partial_index_only_excludes_null_fk(db, idx_name, &fk_cols))
+            });
+            if !covered_by_pk && !covered_by_idx {
+                unindexed_fks.push(format!("{table}({})", fk_cols.join(", ")));
+            }
+        }
+    }
+
+    assert!(
+        checked_message_fks >= 10,
+        "expected at least 10 foreign keys referencing messages, found {checked_message_fks}"
+    );
+    assert!(
+        unindexed_fks.is_empty(),
+        "every foreign key referencing `messages` must have a leading-column index or PK; missing on: {unindexed_fks:?}"
+    );
+
+    // Deleting a row from `messages` must never trigger a full table SCAN on any child table.
+    let delete_msg_plan = eqp(db, "DELETE FROM messages WHERE id = '__fk_probe__'");
+    let msg_scans: Vec<&String> = delete_msg_plan
+        .iter()
+        .filter(|line| line.contains("SCAN "))
+        .collect();
+    assert!(
+        msg_scans.is_empty(),
+        "DELETE FROM messages must not full-scan any table: {msg_scans:?}\nfull plan: {delete_msg_plan:#?}"
+    );
+
+    // Parent deletes on folders/accounts/drafts must never full-scan unbounded mail/content tables.
+    // (Transient pending-writeback queues `flag_changes`, `message_deletions`, and `message_moves`
+    // are tiny short-lived tables already indexed by `message_id` for `DELETE FROM messages`.)
+    const LARGE_TABLES: &[&str] = &[
+        "messages",
+        "message_bodies",
+        "message_parts",
+        "search_docs",
+        "ews_items",
+        "graph_items",
+        "pop3_uidl_state",
+        "drafts",
+        "draft_attachments",
+        "message_thread_refs",
+        "message_tags",
+        "message_archives",
+        "message_snoozes",
+        "message_set_aside",
+        "message_reply_watches",
+    ];
+    // Pre-existing legacy exception: `ews_items` is indexed by `(folder_id, item_id)` for
+    // folder cascades, while its `account_id REFERENCES accounts(id)` check runs only on
+    // rare manual account removal. Do not add new entries to this allowlist.
+    const KNOWN_LEGACY_PARENT_SCANS: &[(&str, &str)] = &[("accounts", "ews_items")];
+    for parent in ["folders", "accounts", "drafts"] {
+        let plan = eqp(
+            db,
+            &format!("DELETE FROM {parent} WHERE id = '__fk_probe__'"),
+        );
+        let bad_scans: Vec<String> = plan
+            .iter()
+            .filter_map(|line| {
+                LARGE_TABLES
+                    .iter()
+                    .find(|tbl| {
+                        eqp_line_scans_table(line, tbl)
+                            && !KNOWN_LEGACY_PARENT_SCANS.contains(&(parent, *tbl))
+                    })
+                    .map(|tbl| format!("{parent} -> SCAN {tbl}: {line}"))
+            })
+            .collect();
+        assert!(
+            bad_scans.is_empty(),
+            "DELETE FROM {parent} must not full-scan large tables: {bad_scans:?}\nfull plan: {plan:#?}"
+        );
+    }
+}
