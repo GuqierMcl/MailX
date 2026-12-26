@@ -13,6 +13,31 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ## [Unreleased]
 
+## [0.9.13] - 2026-12-26
+
+### 🚀 Feature
+
+- Support changing the desktop "Data storage location" under Settings → Offline storage (with safe exit-and-restart migration, progress and cancellation, switching to an existing MailX dataset without overwriting, restoring the default folder, optional cleanup of the old copy, and startup recovery if an external drive is unavailable), and add a standalone Windows portable archive (`-portable.zip`) that keeps all mail data, settings, and WebView cache in a `data` folder next to the executable. / 桌面端在「设置 → 离线存储」新增「数据存储位置」自定义（支持安全重启迁移及进度/取消、直接切换至已有数据不覆盖、恢复默认目录、迁移后可选白名单清理旧副本及外置盘不可用时的启动自救），并新增 Windows 免安装便携版（`-portable.zip`，全部数据、设置与缓存独立保存在程序同级 `data` 目录）。 ([#855](https://github.com/GuqierMcl/MailX/pull/855))
+- Add local-only "Set aside" parking for Inbox reference emails without scheduling a reminder (via the `P` shortcut, Snooze menu, right-click menu, bulk actions, trackpad swipe, sidebar drag-and-drop, command palette, or built-in AI/MCP), displaying a dynamic sidebar "Set aside" view when non-empty without modifying server folders or read flags. / 为收件箱参考邮件新增仅本机的「暂放」功能（无需设置提醒，支持快捷键 `P`、延后菜单、右键菜单、批量操作、触控板横滑、侧栏拖拽、命令面板与内置 AI/MCP 调用），非空时在侧边栏动态展示「暂放」视图且不修改服务器目录与已读状态。 ([#848](https://github.com/GuqierMcl/MailX/pull/848))
+- Insert image files copied from Finder, File Explorer, or Linux file managers inline at the cursor when pasting into the composer (while keeping non-image files attached as regular attachments), and add a corner drag handle (plus Left/Right arrow keyboard resizing) on inline images in the composer to resize them proportionally with dimensions preserved in outgoing emails. / 写信界面粘贴从 Finder、资源管理器或 Linux 文件管理器复制的图片文件时改为直接在光标处插入为内嵌图片（非图片文件仍作为普通附件），并为写信区内的内嵌图片新增右下角等比缩放手柄（支持方向键微调，尺寸保留至发信正文）。 ([#849](https://github.com/GuqierMcl/MailX/pull/849))
+- Make reading pane top-toolbar Delete, Archive, and Move actions (as well as `Delete`/`Backspace`, `E`, `V` shortcuts and native app menu commands) act on the whole conversation in Conversation view while automatically protecting Sent copies and scoping Trash/Junk actions safely (per-card `···` menus and Single mode remain single-message). / 对话视图下阅读区顶栏的删除、归档、移动按钮、对应快捷键（`Delete`/`Backspace`、`E`、`V`）与应用菜单默认作用于整条对话，同时自动保护已发送副本并严格限定废纸篓/垃圾邮件范围（单卡 `···` 菜单与「单封」模式仍仅作用于单封）。 ([#836](https://github.com/GuqierMcl/MailX/pull/836))
+- Add a default "Recent" tab to the composer Contacts sidebar (Recent / People / Groups) ranking recently emailed people first with saved-contact details and Pinyin search, plus lazy per-tab loading. / 写信联系人侧栏新增默认「最近」标签页（最近 / 联系人 / 分组），优先按最近收发排序并关联已保存联系人备注与拼音搜索，同时按标签页延迟加载。 ([#837](https://github.com/GuqierMcl/MailX/pull/837))
+- Automatically prepend a short light-blue divider above inserted visual signatures by default (skipping duplicates when a signature already starts with a divider; toggleable via "Add divider above signature" under Settings → Mail → Sending → Signatures), and fix layout overflow and squished controls across Settings and Account dialogs. / 插入可视化签名时默认自动在上方添加一条浅蓝短分隔线（签名开头已有分隔线时不重复添加，可在「设置 → 邮件 → 发信 → 签名」中关闭「签名上方添加分隔线」），并顺手修复设置与账号弹窗多处宽控件溢出与挤压排版问题。 ([#838](https://github.com/GuqierMcl/MailX/pull/838))
+- Fix deeply nested sidebar folders being narrowed or clipped by switching to single-side indentation with right-aligned edges, dynamic unread-count spacing, and full-path hover tooltips, and add a "Folder hierarchy" style option (Standard / Compact) under Settings → Appearance → Sidebar. / 优化侧边栏多层级嵌套文件夹显示（改为单侧缩进、右边缘统一对齐、按未读位数动态留白并补齐完整路径悬停提示），并在「设置 → 外观 → 侧边栏」新增「文件夹层级」样式选项（「标准」/「紧凑」）。 ([#850](https://github.com/GuqierMcl/MailX/pull/850))
+
+### 🩹 Fixed
+
+- Fix the composer becoming unresponsive on Send or Close (and dropping subsequent edits) if typing continued while an autosave was in flight. / 修复写信期间在自动保存尚未完成时继续打字，可能导致后续修改丢失且点击「发送」或关闭写信窗口卡死无响应的问题。 ([#847](https://github.com/GuqierMcl/MailX/pull/847))
+- Refresh the open message and conversation after sync finishes (and when attachment actions hit a removed message), closing the reader or moving to an adjacent thread message with a clear notice when the message was updated or removed elsewhere (such as editing a draft in webmail). / 同步完成后自动刷新当前已打开的邮件与会话（操作附件遇到已移除邮件时亦触发刷新），当邮件在网页端等处被更新或移除时自动关闭阅读区或切换至相邻邮件并说明原因。 ([#857](https://github.com/GuqierMcl/MailX/pull/857))
+- Contain floated root layout tables inside isolated email bodies and account for horizontal page padding during responsive scaling so newsletters with floated tables and media queries no longer flicker continuously in the reading pane. / 修复部分采用浮动根布局表格与媒体查询的订阅邮件在阅读区触发自动测高循环、导致预览反复剧烈闪烁的问题。 ([#839](https://github.com/GuqierMcl/MailX/pull/839))
+- Preserve the original file extension (including compound extensions such as `.tar.gz`) when renaming a file without typing an extension in desktop Save Attachment dialogs, numbering duplicates instead of overwriting existing files. / 修复桌面端附件「另存为」改名未填写扩展名时丢失原扩展名的问题（完整保留如 `.tar.gz` 复合扩展名，若补全后重名自动编号避免覆盖已有文件）。 ([#845](https://github.com/GuqierMcl/MailX/pull/845))
+- Update folded conversation rows and the conversation reader header to display the latest subject when a sent or local-sent reply edits the subject while staying in the same conversation. / 修复「修改主题时」设为「保持同一对话」的情况下，回复修改主题后对话折叠行与对话阅读区顶部标题未同步更新为最新主题的问题。 ([#844](https://github.com/GuqierMcl/MailX/pull/844))
+- Fix sidebar button styles overriding custom vector account icon sizing, adjust icon and emoji inner padding, and slightly enlarge circular account avatars across the sidebar, collapsed icon rail, and settings dialogs. / 修复侧边栏样式覆盖自定义账号矢量图标尺寸导致贴边的问题，优化图标与 Emoji 圆内留白并适度放大侧边栏、折叠图标栏与设置页中的圆形账号头像。 ([#842](https://github.com/GuqierMcl/MailX/pull/842))
+
+### 🔄 Changed
+
+- Enable "Show sender avatars" by default under Settings → Privacy & Security for new setups (existing preferences with sender avatars disabled remain unchanged). / 将「设置 → 隐私与安全 → 显示发件人头像」默认调整为开启（已有用户显式关闭的偏好配置保持不变）。 ([#853](https://github.com/GuqierMcl/MailX/pull/853))
+
 ## [0.9.12] - 2026-12-25
 
 ### 🚀 Feature
@@ -836,7 +861,8 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 - 0.1.0-alpha.1 and 0.1.0-alpha.2 have no in-app updater, so you need to download and install a build with the updater once; in-app updates work from 0.1.0-alpha.3 onwards. / 0.1.0-alpha.1、0.1.0-alpha.2 不含应用内更新，需要手动下载安装带更新器的版本一次；自 0.1.0-alpha.3 起支持应用内更新。
 - From 0.1.0-alpha.2 the app identifier is `com.mailxapp.desktop`, the user data directory is `MailX` (macOS: `~/Library/Application Support/MailX`, Windows: `%APPDATA%\MailX`, Linux: `~/.local/share/MailX`) and the system credential entry uses the service name `MailX`. Upgrading from alpha.1 does not move the old directory or credentials automatically; move the data and enter each account password or authorization code again. Anyone on alpha.2 or later does not need to migrate again. / 自 0.1.0-alpha.2 起，应用标识为 `com.mailxapp.desktop`，用户数据目录为 `MailX`（macOS：`~/Library/Application Support/MailX`，Windows：`%APPDATA%\MailX`，Linux：`~/.local/share/MailX`），系统凭据条目使用服务名 `MailX`。从 alpha.1 升级时，旧目录中的数据和旧凭据不会自动迁移，需要迁移数据并重新输入各账号的密码或授权码；已使用 alpha.2 或更新版本的用户无需重复迁移。
 
-[Unreleased]: https://github.com/GuqierMcl/MailX/compare/v0.9.12...HEAD
+[Unreleased]: https://github.com/GuqierMcl/MailX/compare/v0.9.13...HEAD
+[0.9.13]: https://github.com/GuqierMcl/MailX/compare/v0.9.12...v0.9.13
 [0.9.12]: https://github.com/GuqierMcl/MailX/compare/v0.9.11...v0.9.12
 [0.9.11]: https://github.com/GuqierMcl/MailX/compare/v0.9.10...v0.9.11
 [0.9.10]: https://github.com/GuqierMcl/MailX/compare/v0.9.9...v0.9.10
