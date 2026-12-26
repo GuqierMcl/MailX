@@ -42,9 +42,13 @@ use serde_json::json;
 const ORIGIN: &str = "http://mailx-body.localhost";
 /// Messages of each kind opened per run when every open downloads.
 const DOWNLOADS_PER_KIND: usize = 3;
+/// From the hint a resting pointer sends to the click that follows it.
+const HOVER_BEFORE_CLICK: Duration = Duration::from_millis(300);
 
 /// A home connection to a mail provider: about 40 ms per round trip and 4 MiB/s.
-/// The mock server speaks no TLS, so TCP and TLS setup are part of `connect_delay`.
+/// The mock servers speak no TLS, so TCP and TLS setup are part of `connect_delay`.
+/// The Graph one can only hold back its first answer for it, so there that time
+/// shows as transfer instead of connect.
 fn network() -> MockImapProfile {
     MockImapProfile {
         connect_delay: Duration::from_millis(120),
@@ -71,6 +75,12 @@ enum Scenario {
     DownloadReused,
     /// The body is downloaded and no connection is open yet.
     DownloadConnect,
+    /// Microsoft 365: downloaded right after another message.
+    GraphNext,
+    /// Microsoft 365: the first download after a while.
+    GraphFirst,
+    /// Microsoft 365: the first download, after resting the pointer on its row.
+    GraphHovered,
 }
 
 impl Scenario {
@@ -79,6 +89,9 @@ impl Scenario {
             Self::Cached => "cached",
             Self::DownloadReused => "download, reused connection",
             Self::DownloadConnect => "download, new connection",
+            Self::GraphNext => "Microsoft 365, next download",
+            Self::GraphFirst => "Microsoft 365, first download",
+            Self::GraphHovered => "Microsoft 365, first download after hover",
         }
     }
 }
@@ -178,7 +191,11 @@ async fn open(fixture: &BodyBenchFixture, id: &str, download: bool) -> Sample {
         let started = Instant::now();
         let detail = core.fetch_body(id.to_owned()).await.expect("fetch body");
         sample.fetch = milliseconds(started);
-        assert!(detail.body.is_some(), "body was not downloaded");
+        assert!(
+            detail.body.is_some(),
+            "body was not downloaded: {:?}",
+            detail.body_failure
+        );
         for event in fixture.diagnostics.snapshot() {
             if let DiagnosticEvent::BodyFetch {
                 connect_ms,
@@ -236,8 +253,15 @@ async fn run(
 ) {
     let mut by_kind: BTreeMap<usize, Vec<Sample>> = BTreeMap::new();
     for (kind, id) in messages {
-        if scenario == Scenario::DownloadConnect {
+        if matches!(
+            scenario,
+            Scenario::DownloadConnect | Scenario::GraphFirst | Scenario::GraphHovered
+        ) {
             fixture.drop_sessions();
+        }
+        if scenario == Scenario::GraphHovered {
+            fixture.core.warm_body_session(id.clone());
+            tokio::time::sleep(HOVER_BEFORE_CLICK).await;
         }
         let sample = open(fixture, id, scenario != Scenario::Cached).await;
         by_kind.entry(*kind).or_default().push(sample);
@@ -394,6 +418,22 @@ fn main() {
         .collect::<Vec<_>>();
     let (downloads, rest) = messages.split_at(DOWNLOADS_PER_KIND * ReaderMailKind::ALL.len());
     let primer = &rest[0].1;
+    // The same mail again, in a Microsoft 365 mailbox.
+    let graph = rt.block_on(async {
+        fixture.add_graph_mailbox(
+            &tokio::runtime::Handle::current(),
+            &build_corpus_reader_kinds(),
+        )
+    });
+    let in_graph = |id: &String| {
+        let index = fixture.top50_ids.iter().position(|other| other == id);
+        graph.ids[index.expect("top 50 message")].clone()
+    };
+    let graph_downloads = downloads
+        .iter()
+        .map(|(kind, id)| (*kind, in_graph(id)))
+        .collect::<Vec<_>>();
+    let graph_primer = in_graph(primer);
 
     let cpu_before = cpu_calibration();
     let mut samples = Samples::new();
@@ -431,6 +471,26 @@ fn main() {
             downloads,
             &mut samples,
         ));
+
+        fixture.reset_graph(&graph, network());
+        rt.block_on(async {
+            fixture
+                .core
+                .fetch_body(graph_primer.clone())
+                .await
+                .expect("open the connection");
+            run(
+                &fixture,
+                Scenario::GraphNext,
+                &graph_downloads,
+                &mut samples,
+            )
+            .await;
+        });
+        for scenario in [Scenario::GraphFirst, Scenario::GraphHovered] {
+            fixture.reset_graph(&graph, network());
+            rt.block_on(run(&fixture, scenario, &graph_downloads, &mut samples));
+        }
     }
     let cpu_after = cpu_calibration();
 

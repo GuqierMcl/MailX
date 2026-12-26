@@ -8,7 +8,7 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -512,6 +512,110 @@ async fn write_tracked(
     stream.flush().await
 }
 
+/// Where Graph accounts of this process read mail instead of Microsoft's server.
+static GRAPH_BASE_URL: OnceLock<url::Url> = OnceLock::new();
+
+/// That server with a fixed token, so nothing asks Microsoft for a fresh one.
+pub(crate) fn graph_server() -> Option<(url::Url, crate::auth::credential::ProtocolCredential)> {
+    let token = SecretValue::new("bench-token".into());
+    GRAPH_BASE_URL.get().cloned().map(|url| {
+        let credential = crate::auth::credential::ProtocolCredential::OAuth2(token);
+        (url, credential)
+    })
+}
+
+/// Loopback Microsoft Graph that only serves `GET /me/messages/{id}/$value`.
+/// Like the real one it keeps a connection open between requests. It speaks no
+/// TLS, so `connect_delay` stands for TCP and TLS setup: it holds back the first
+/// answer on every new connection, counted from when the client connected.
+struct MockGraphServer {
+    base_url: url::Url,
+    profile: Arc<Mutex<MockImapProfile>>,
+    accept_task: JoinHandle<()>,
+}
+
+impl MockGraphServer {
+    fn spawn(handle: &Handle, messages: HashMap<String, Vec<u8>>) -> Self {
+        let std_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock graph");
+        std_listener
+            .set_nonblocking(true)
+            .expect("nonblocking mock graph");
+        let addr = std_listener.local_addr().expect("mock graph local addr");
+        let base_url = url::Url::parse(&format!("http://{addr}/v1.0")).expect("mock graph url");
+        let profile = Arc::new(Mutex::new(MockImapProfile::default()));
+        let messages = Arc::new(messages);
+        let accept_profile = profile.clone();
+        let accept_task = handle.spawn(async move {
+            let listener = TcpListener::from_std(std_listener).expect("tokio tcp listener");
+            while let Ok((stream, _)) = listener.accept().await {
+                let (messages, profile) = (messages.clone(), accept_profile.clone());
+                tokio::spawn(async move {
+                    let _ = serve_graph_client(stream, &messages, &profile).await;
+                });
+            }
+        });
+        Self {
+            base_url,
+            profile,
+            accept_task,
+        }
+    }
+}
+
+impl Drop for MockGraphServer {
+    fn drop(&mut self) {
+        self.accept_task.abort();
+    }
+}
+
+async fn serve_graph_client(
+    stream: TcpStream,
+    messages: &HashMap<String, Vec<u8>>,
+    profile: &Mutex<MockImapProfile>,
+) -> std::io::Result<()> {
+    let _ = stream.set_nodelay(true);
+    let connect_delay = profile.lock().unwrap().connect_delay;
+    tokio::time::sleep(connect_delay).await;
+    let mut reader = BufReader::new(stream);
+    let counters = MockCounters::default();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).await? == 0 {
+            return Ok(());
+        }
+        let raw = line
+            .strip_prefix("GET /v1.0/me/messages/")
+            .and_then(|rest| rest.split_once("/$value "))
+            .and_then(|(id, _)| messages.get(id));
+        while line != "\r\n" {
+            line.clear();
+            if reader.read_line(&mut line).await? == 0 {
+                return Ok(());
+            }
+        }
+        let profile = profile.lock().unwrap().clone();
+        tokio::time::sleep(profile.command_rtt).await;
+        let (status, body) = match raw {
+            Some(raw) => ("200 OK", raw.as_slice()),
+            None => ("404 Not Found", [].as_slice()),
+        };
+        let mut reply = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        reply.extend_from_slice(body);
+        write_tracked(
+            reader.get_mut(),
+            &reply,
+            &counters,
+            profile.bandwidth_bytes_per_sec,
+        )
+        .await?;
+    }
+}
+
 /// Valid 1x1 transparent PNG bytes used for synthetic inline `cid:` images.
 const TINY_PNG: &[u8] = &[
     0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
@@ -1005,6 +1109,13 @@ pub struct BodyBenchFixture {
     _dir: BenchDir,
 }
 
+/// A Microsoft 365 mailbox in the same database as the IMAP one.
+pub struct GraphBenchMailbox {
+    /// Newest first, like [`BodyBenchFixture::top50_ids`].
+    pub ids: Vec<String>,
+    server: MockGraphServer,
+}
+
 impl BodyBenchFixture {
     /// Creates a real 50,000-message SQLite WAL + FTS5 trigram mailbox backed by an
     /// offline loopback TCP Mock IMAP server (no background `SyncManager` workers).
@@ -1118,9 +1229,163 @@ impl BodyBenchFixture {
         self.core.body_manager().clear_sessions_for_bench();
     }
 
+    /// Adds a Microsoft 365 account whose Inbox holds `messages`. The account is
+    /// created and checked as usual; only the server and the token of its body
+    /// reads are replaced, for the whole process, so call this once.
+    pub fn add_graph_mailbox(
+        &self,
+        handle: &Handle,
+        messages: &[MockMessage],
+    ) -> GraphBenchMailbox {
+        let remote_id = |message: &MockMessage| format!("graph-{}", message.uid);
+        let server = MockGraphServer::spawn(
+            handle,
+            messages
+                .iter()
+                .map(|message| (remote_id(message), message.raw.clone()))
+                .collect(),
+        );
+        GRAPH_BASE_URL
+            .set(server.base_url.clone())
+            .expect("one Graph mailbox per process");
+
+        let registration = crate::providers::oauth::lookup("microsoft-work")
+            .expect("Microsoft 365 provider")
+            .registration()
+            .clone();
+        let mailbox = "bench-graph@example.test";
+        let request = crate::accounts::oauth::create_request(
+            &registration,
+            mailbox,
+            crate::RouteInput::Direct,
+            Uuid::new_v4().to_string(),
+            serde_json::from_value(json!({ "displayName": "Bench 365", "color": null }))
+                .expect("valid bench profile"),
+        );
+        let authorization = crate::auth::VerifiedAuthorization {
+            binding: crate::auth::GrantBinding {
+                provider_id: registration.id.clone(),
+                issuer: "https://login.microsoftonline.com/bench/v2.0".into(),
+                client_registration_id: registration.registration_id.clone(),
+                client_id: registration.client_id.clone(),
+                subject: "bench/bench".into(),
+                mailbox: mailbox.into(),
+                grant_id: Uuid::new_v4().to_string(),
+                generation: 1,
+                resource: registration.resource.clone(),
+                scopes: registration.scopes.clone(),
+            },
+            tokens: crate::auth::TokenSet {
+                access_token: SecretValue::new("bench-token".into()),
+                refresh_token: Some(SecretValue::new("bench-refresh".into())),
+                expires_at: u64::MAX / 2,
+                target: None,
+                scopes: registration.scopes.clone(),
+                client_secret: None,
+            },
+        };
+
+        let mut service = self.core.accounts().expect("lock service");
+        let account = service
+            .create_oauth(request, authorization, registration)
+            .expect("create Graph bench account");
+        service
+            .store_folders(
+                &account.id,
+                &account.mailbox_source_id,
+                &[FolderRecord {
+                    remote_name: "graph-inbox".into(),
+                    parent_remote_name: None,
+                    name: "Inbox".into(),
+                    delimiter: None,
+                    role: FolderRole::Inbox,
+                    selectable: true,
+                    attributes: Vec::new(),
+                    status: None,
+                }],
+            )
+            .expect("store Graph folder");
+        let target = crate::accounts::messages::SyncTarget {
+            account_id: account.id.clone(),
+            mailbox_source_id: account.mailbox_source_id.clone(),
+            folder_id: service
+                .sync_folders(&account.id, &account.mailbox_source_id)
+                .expect("Graph sync folders")[0]
+                .0
+                .clone(),
+            uid_validity: crate::storage::graph::UID_VALIDITY,
+        };
+        service
+            .ensure_generation(&target, "2026-01-01")
+            .expect("Graph generation");
+        let items = messages
+            .iter()
+            .map(|message| (remote_id(message), None))
+            .collect::<Vec<_>>();
+        let assigned = service
+            .graph_assign(&target, &items)
+            .expect("assign Graph items")
+            .expect("current Graph target");
+        let records = assigned
+            .iter()
+            .zip(messages)
+            .map(|(item, message)| crate::sync::headers::MessageRecord {
+                uid: item.uid,
+                message_id_header: Some(format!("graph-{}@example.test", message.uid)),
+                original_message_id: None,
+                sent_identity_policy: "standard",
+                in_reply_to: None,
+                references_header: None,
+                subject: format!("Synthetic Mail Subject #{:05} 邮件测试", message.uid),
+                from_name: Some("Synthetic".into()),
+                from_address: "sender@example.test".into(),
+                to_addresses: Vec::new(),
+                cc_addresses: Vec::new(),
+                reply_to_addresses: Vec::new(),
+                received_at: format!("2026-02-05T00:{:02}:00.000Z", message.uid % 50),
+                sent_at: None,
+                // Graph does not tell the size before a download.
+                size: None,
+                is_read: true,
+                is_flagged: false,
+                flags: Vec::new(),
+                has_attachment: false,
+                detected_category: crate::mail::MailCategory::Personal,
+                is_code_candidate: false,
+                list_unsubscribe: None,
+            })
+            .collect::<Vec<_>>();
+        let highest = assigned.iter().map(|item| item.uid).max().unwrap_or(0);
+        service
+            .store_message_batch(&target, &records, highest)
+            .expect("store Graph messages");
+        let ids = assigned
+            .iter()
+            .rev()
+            .map(|item| {
+                service
+                    .graph_message_id(&target, item.uid)
+                    .expect("read Graph message id")
+                    .expect("stored Graph message")
+            })
+            .collect();
+        GraphBenchMailbox { ids, server }
+    }
+
+    /// [`Self::reset_top50`] for the Microsoft 365 mailbox.
+    pub fn reset_graph(&self, mailbox: &GraphBenchMailbox, profile: MockImapProfile) {
+        self.forget_bodies(&mailbox.ids);
+        *mailbox.server.profile.lock().unwrap() = profile;
+    }
+
     /// Clears Top-50 cached bodies, removes their on-disk blobs, and refreshes
     /// their FTS5 entries so the next benchmark iteration measures full cold writes.
     pub fn reset_top50(&self, profile: MockImapProfile) {
+        self.forget_bodies(&self.top50_ids);
+        self.server.reset_metrics_and_faults(profile);
+    }
+
+    fn forget_bodies(&self, ids: &[String]) {
         self.core.body_manager().clear_sessions_for_bench();
         let mut stale_hashes = Vec::new();
         let blobs_root = self._dir.path().join("blobs");
@@ -1144,7 +1409,7 @@ impl BodyBenchFixture {
                          preview = '', preview_state = 'missing' WHERE id = ?1",
                     )
                     .unwrap();
-                for id in &self.top50_ids {
+                for id in ids {
                     if let Ok(sha) = select_sha.query_row([id], |row| row.get::<_, String>(0)) {
                         stale_hashes.push(sha);
                     }
@@ -1162,7 +1427,6 @@ impl BodyBenchFixture {
             }
         }
         self.diagnostics.clear();
-        self.server.reset_metrics_and_faults(profile);
     }
 
     pub fn collect_report(
