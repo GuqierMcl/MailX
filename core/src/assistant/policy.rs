@@ -43,6 +43,7 @@ const READ_TOOLS: &[&str] = &[
     "mail_search",
     "mail_read",
     "mail_folders",
+    "categories_list",
     "tags_list",
     "mail_conversation",
     "mail_contacts",

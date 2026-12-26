@@ -5,8 +5,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useDraggable } from '@dnd-kit/react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Archive03Icon, ArrowRight01Icon, Attachment01Icon, Cancel01Icon, Clock01Icon, Delete02Icon, FlashIcon, Layers01Icon, MailReply01Icon, News01Icon, Notification03Icon, StarIcon, Tick02Icon, Unarchive03Icon } from '@hugeicons/core-free-icons'
-import type { Account, EmailRecipients, EmailSummary, ListDensity, MailboxLabel, MailTag, PreviewLines } from '@/generated/accounts'
+import { Archive03Icon, ArrowRight01Icon, Attachment01Icon, Cancel01Icon, Clock01Icon, Delete02Icon, FlashIcon, Layers01Icon, MailReply01Icon, StarIcon, Tick02Icon, Unarchive03Icon } from '@hugeicons/core-free-icons'
+import type { Account, EmailRecipients, EmailSummary, ListDensity, MailboxLabel, MailCategoryDef, MailTag, PreviewLines } from '@/generated/accounts'
+import { categoryDisplayName, categoryIconElement } from './category-utils'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { IconButton } from '@/components/icon-button'
 import { cn } from '@/lib/utils'
@@ -137,6 +138,8 @@ type EmailCardProps = {
   onPointerHoverEnd?: (emailId: string) => void
   /** Local tags lookup for fixed-height row micro-pills. */
   tagsById?: ReadonlyMap<string, MailTag>
+  /** Mail categories lookup for dynamic folded CategoryGroup icon/name/color rendering. */
+  categoriesById?: ReadonlyMap<string, MailCategoryDef>
   /** When viewing a single tag view, hide that tag's own micro-pill on rows. */
   activeTagId?: string | null
   /** Pre-parsed search terms to highlight in-place on sender/recipient, subject, and preview. */
@@ -150,7 +153,7 @@ type EmailCardProps = {
 export type RowClick = { toggle: boolean; range: boolean }
 
 /** A message row with its state slot and quick actions kept outside the main link. */
-export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onUnsnooze, snoozedView = false, onDelete, onRemoveLocal, canArchive, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, tagsById, activeTagId = null, highlightTerms, dragData = null, onSelect }: EmailCardProps) {
+export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onUnsnooze, snoozedView = false, onDelete, onRemoveLocal, canArchive, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, tagsById, categoriesById, activeTagId = null, highlightTerms, dragData = null, onSelect }: EmailCardProps) {
   useTranslation()
   const contactDirectory = useContactDirectory()
   const density = ROW_DENSITY[listDensity]
@@ -408,8 +411,9 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   const mailboxBar = account && (!isGroup || group?.subject) && mailboxLabel === 'bar'
   const mailboxBadge = account && (!isGroup || group?.subject) && mailboxLabel === 'icon'
   const mailboxName = `${account?.displayName ?? ''} <${account?.emailAddress ?? ''}>`
+  const categoryDef = categoryGroup ? categoriesById?.get(categoryGroup.category) : undefined
   const categoryTitle = categoryGroup
-    ? t(categoryGroup.category === 'notifications' ? 'mail:categoryNotifications' : 'mail:categoryNewsletters')
+    ? categoryDisplayName(categoryGroup.category, categoriesById)
     : null
   const categorySendersLine = categoryGroup && categoryGroup.senders.length > 0
     ? categoryGroup.senders.join(t('mail:categorySenderSeparator'))
@@ -582,16 +586,17 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
             <span
               aria-hidden
               data-slot="category-group-icon"
+              style={categoryDef ? { backgroundColor: `${categoryDef.color}1e`, color: categoryDef.color } : undefined}
               className={cn(
                 'flex items-center justify-center rounded-full',
                 listDensity === 'compact' ? 'size-7' : 'size-8',
-                categoryGroup.category === 'notifications'
+                !categoryDef && (categoryGroup.category === 'notifications'
                   ? 'bg-blue-500/12 text-blue-600 dark:bg-blue-400/15 dark:text-blue-400'
-                  : 'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-400',
+                  : 'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-400'),
               )}
             >
               <HugeiconsIcon
-                icon={categoryGroup.category === 'notifications' ? Notification03Icon : News01Icon}
+                icon={categoryIconElement(categoryDef?.icon ?? (categoryGroup.category === 'notifications' ? 'notification' : categoryGroup.category === 'newsletters' ? 'news' : 'folder'))}
                 className="size-4"
               />
             </span>

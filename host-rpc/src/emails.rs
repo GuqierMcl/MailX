@@ -2,12 +2,13 @@
 
 use mailx_core::{
     AppError, ArchiveInboxCategoryRequest, EmailListQuery, FlagChange, MailChangeSource,
-    MailOverviewQuery, MarkReadScope, MessageFlag, SetEmailTagsRequest,
+    MailOverviewQuery, MarkReadScope, MessageFlag, RestoreEmailsCategoryRequest,
+    SetEmailTagsRequest, SetEmailsCategoryRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{BatchIdArgs, EmailIdArgs, EmptyArgs, HostRpcContext, parse_args, to_json};
+use crate::{BatchIdArgs, EmailIdArgs, EmptyArgs, HostRpcContext, WriteArgs, parse_args, to_json};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -473,6 +474,29 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
                     })
                     .await?,
                 )
+            }
+            .await,
+        ),
+        "emails_set_category" => Some(
+            async {
+                let args: WriteArgs<SetEmailsCategoryRequest> = parse_args(payload)?;
+                to_json(
+                    ctx.run_core(move |core| {
+                        core.set_emails_category(&args.request, MailChangeSource::User)
+                    })
+                    .await?,
+                )
+            }
+            .await,
+        ),
+        "emails_restore_category" => Some(
+            async {
+                let args: WriteArgs<RestoreEmailsCategoryRequest> = parse_args(payload)?;
+                ctx.run_core(move |core| {
+                    core.restore_emails_category(&args.request, MailChangeSource::User)
+                })
+                .await?;
+                Ok(Value::Null)
             }
             .await,
         ),

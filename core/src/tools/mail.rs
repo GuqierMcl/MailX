@@ -170,6 +170,9 @@ pub struct SearchEmailsInput {
     /// Filter to mail carrying this local tag (tag id or case-insensitive name).
     #[schemars(length(max = 64))]
     pub tag: Option<String>,
+    /// Filter to mail belonging to this category (category id or case-insensitive name).
+    #[schemars(length(max = 64))]
+    pub category: Option<String>,
     pub has_attachment: Option<bool>,
     /// Exact sender address, case-insensitive (at most 320 characters).
     #[schemars(length(max = 320))]
@@ -656,6 +659,22 @@ fn mail_search(
             }
         },
     };
+    let resolved_category = match input.category.as_deref().map(str::trim) {
+        None => None,
+        Some(raw) if raw.is_empty() || raw.chars().count() > crate::MAX_CATEGORY_ID_CHARS => {
+            return Err(ToolError::invalid("category", "invalid category"));
+        }
+        Some(raw) => match call.core.find_mail_category_by_id_or_name(raw)? {
+            Some(found) if found.enabled => Some(found.id),
+            _ => {
+                return Ok(SearchEmailsOutput {
+                    emails: Vec::new(),
+                    next_cursor: None,
+                    coverage: SearchCoverage::default(),
+                });
+            }
+        },
+    };
     let archive_scope = input
         .archive
         .map(ArchiveScope::from)
@@ -685,7 +704,7 @@ fn mail_search(
         starred: input.starred,
         priority: input.priority,
         blocked: None,
-        category: None,
+        category: resolved_category,
         focused_inbox: None,
         tag_id: resolved_tag_id,
         archive: archive_scope,

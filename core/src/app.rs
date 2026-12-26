@@ -1848,8 +1848,21 @@ impl MailxCore {
         address: &str,
         state: SenderRuleState,
     ) -> Result<SenderRuleState, AppError> {
-        let previous = self.accounts()?.set_sender_rule(address, state)?;
-        if previous != state {
+        self.set_sender_rule_with_options(address, state, false)
+    }
+
+    pub fn set_sender_rule_with_options(
+        &self,
+        address: &str,
+        state: SenderRuleState,
+        clear_message_overrides: bool,
+    ) -> Result<SenderRuleState, AppError> {
+        let previous = self.accounts()?.set_sender_rule_with_options(
+            address,
+            state.clone(),
+            clear_message_overrides,
+        )?;
+        if previous != state || clear_message_overrides {
             self.notify_e2ee_dirty(
                 crate::e2ee_sync::model::record_kinds::SENDER_RULE,
                 &address.trim().to_ascii_lowercase(),

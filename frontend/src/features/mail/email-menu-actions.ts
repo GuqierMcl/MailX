@@ -18,7 +18,7 @@ import {
   UserSearch01Icon,
   ViewIcon,
 } from '@hugeicons/core-free-icons'
-import type { EmailSummary, MailCategory, MailTag } from '@/generated/accounts'
+import type { EmailSummary, MailCategory, MailCategoryDef, MailTag } from '@/generated/accounts'
 import { openIntent, type OpenIntent } from '@/features/outbox/use-compose'
 import { MailForwardIcon, ReplyAllIcon, ReplyIcon } from './mail-action-icons'
 
@@ -83,14 +83,20 @@ export type EmailMenuCallbacks = {
   isBlocked?: (email: EmailSummary) => boolean
   /** Whether the sender is one of the user's own addresses. */
   isOwnSender?: (email: EmailSummary) => boolean
-  /** Resolves the sender's current effective category and manual override. */
+  /** Available mail categories for right-click categorization submenu and group rows. */
+  categories?: MailCategoryDef[]
+  /** Resolves the message/sender's current effective category and manual override. */
   getSenderCategory?: (email: EmailSummary) => { effective: MailCategory; override: MailCategory | null }
-  /** Sets or clears a manual category override for the message's sender. */
+  /** Sets or clears a category override for the targeted message(s) (or sender fallback). */
   onSetSenderCategory?: (email: EmailSummary, category: MailCategory | null) => void
-  /** Category group row actions (when right-clicking a folded Notifications/Newsletters row). */
-  onOpenCategory?: (category: 'notifications' | 'newsletters') => void
-  onMarkCategoryRead?: (category: 'notifications' | 'newsletters', unreadCount: number) => void
-  onArchiveCategory?: (category: 'notifications' | 'newsletters') => void
+  /** Opens the Create Category dialog from the context menu. */
+  onCreateCategory?: () => void
+  /** Opens the Edit Category dialog for a folded category group row. */
+  onEditCategory?: (category: MailCategoryDef) => void
+  /** Category group row actions (when right-clicking a folded category row). */
+  onOpenCategory?: (category: MailCategory) => void
+  onMarkCategoryRead?: (category: MailCategory, unreadCount: number) => void
+  onArchiveCategory?: (category: MailCategory) => void
   /** The sender whose contact view is on screen, if any; "view" is not offered for it again. */
   viewingContact?: string | { address: string; senderName?: string | null; subject?: string | null } | null
   /** Local tags catalog for right-click tagging submenu. */

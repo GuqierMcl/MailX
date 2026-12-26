@@ -75,14 +75,24 @@ import type {
   FolderOfflineStatus,
   FolderRole,
   ArchiveInboxCategoryRequest,
+  CategoryAutoRule,
   CategoryGroup,
+  CategoryUnreadItem,
+  CreateMailCategoryRequest,
+  ListMailCategoriesRequest,
   MailAddress,
   MailCategory,
+  MailCategoryDef,
   MailStateChanged,
   MailTag,
   MailRule,
   MailRulePreview,
   MailRuleRunOutcome,
+  PreviousEmailCategoryOverride,
+  RestoreEmailsCategoryRequest,
+  SetEmailsCategoryOutcome,
+  SetEmailsCategoryRequest,
+  UpdateMailCategoryRequest,
   UpsertMailRuleRequest,
   OfflineDownload,
   CreateMailTagRequest,
@@ -302,7 +312,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           ['appearance', 'security', 'layout', 'notifications', 'compose'].every((key) =>
             typeof value.settings[key as keyof typeof value.settings] === 'object')) {
         // Like the core, fields a stored copy lacks (saved by an older preview) take their defaults.
-        settings = { ...value, settings: { ...value.settings, network: value.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(value.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(value.settings.mail?.offlineWindow as never) ? value.settings.mail!.offlineWindow : ((value.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, markVerificationMailReadAfterCopy: value.settings.mail?.markVerificationMailReadAfterCopy === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', syncInterval: (['seconds30', 'minute1', 'minutes3', 'minutes5', 'minutes15', 'manual'] as const).includes(value.settings.mail?.syncInterval as never) ? value.settings.mail!.syncInterval : 'minute1', detectActionItems: value.settings.mail?.detectActionItems !== false, quickReplyBar: value.settings.mail?.quickReplyBar !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: value.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: value.settings.mail?.inboxView === 'simple' || value.settings.mail?.inboxView === 'focused' ? value.settings.mail.inboxView : ((value.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: value.settings.mail?.unreadCountsMainListOnly === true, subjectChangeThreading: value.settings.mail?.subjectChangeThreading === 'split' ? 'split' : 'keep', resurfaceOverdueWatchInInbox: value.settings.mail?.resurfaceOverdueWatchInInbox !== false }, notifications: { ...DEFAULT_NOTIFICATIONS, ...value.settings.notifications, scope: value.settings.notifications?.scope ?? (value.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, badge: { ...DEFAULT_BADGE, ...value.settings.badge }, translation: value.settings.translation ?? settings.settings.translation,
+        settings = { ...value, settings: { ...value.settings, network: value.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(value.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(value.settings.mail?.offlineWindow as never) ? value.settings.mail!.offlineWindow : ((value.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, markVerificationMailReadAfterCopy: value.settings.mail?.markVerificationMailReadAfterCopy === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', syncInterval: (['seconds30', 'minute1', 'minutes3', 'minutes5', 'minutes15', 'manual'] as const).includes(value.settings.mail?.syncInterval as never) ? value.settings.mail!.syncInterval : 'minute1', detectActionItems: value.settings.mail?.detectActionItems !== false, quickReplyBar: value.settings.mail?.quickReplyBar !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: value.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: value.settings.mail?.inboxView === 'simple' || value.settings.mail?.inboxView === 'split' || value.settings.mail?.inboxView === 'focused' ? value.settings.mail.inboxView : ((value.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: value.settings.mail?.unreadCountsMainListOnly === true, subjectChangeThreading: value.settings.mail?.subjectChangeThreading === 'split' ? 'split' : 'keep', resurfaceOverdueWatchInInbox: value.settings.mail?.resurfaceOverdueWatchInInbox !== false }, notifications: { ...DEFAULT_NOTIFICATIONS, ...value.settings.notifications, scope: value.settings.notifications?.scope ?? (value.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, badge: { ...DEFAULT_BADGE, ...value.settings.badge }, translation: value.settings.translation ?? settings.settings.translation,
           assistant: { ...settings.settings.assistant, ...value.settings.assistant },
           security: {
             remoteImages: value.settings.security?.remoteImages === 'automatic' || value.settings.security?.remoteImages === 'never'
@@ -1652,13 +1662,69 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     }
     return 'personal'
   }
+  const mailCategories: Omit<MailCategoryDef, 'inboxUnreadCount' | 'inboxTotalCount'>[] = [
+    { id: 'personal', isBuiltin: true, name: '', icon: 'user', color: '#2563eb', sortOrder: 0, enabled: true, foldInFocused: false, muteNotifications: false, createdAt: '1970-01-01T00:00:00.000Z', updatedAt: '1970-01-01T00:00:00.000Z' },
+    { id: 'notifications', isBuiltin: true, name: '', icon: 'notification', color: '#d97706', sortOrder: 10, enabled: true, foldInFocused: true, muteNotifications: false, createdAt: '1970-01-01T00:00:00.000Z', updatedAt: '1970-01-01T00:00:00.000Z' },
+    { id: 'newsletters', isBuiltin: true, name: '', icon: 'news', color: '#16a34a', sortOrder: 20, enabled: true, foldInFocused: true, muteNotifications: false, createdAt: '1970-01-01T00:00:00.000Z', updatedAt: '1970-01-01T00:00:00.000Z' },
+  ]
+  const messageCategoryOverrides = new Map<string, MailCategory>()
+  const messageAutoCategories = new Map<string, MailCategory>()
+  const categoryById = (id: MailCategory) => mailCategories.find((c) => c.id === id)
+  const isEnabledCategory = (id: MailCategory | null | undefined): id is MailCategory => Boolean(id && categoryById(id)?.enabled)
+  const matchesMockAutoRule = (rule: CategoryAutoRule, summary: EmailSummary): boolean => {
+    const senders = rule.sendersAndDomains ?? []
+    const keywords = rule.subjectKeywords ?? []
+    const accts = rule.accountIds ?? []
+    if (senders.length === 0 && keywords.length === 0 && accts.length === 0) return false
+    if (accts.length > 0 && !accts.includes(summary.accountId)) return false
+    if (senders.length === 0 && keywords.length === 0) return accts.length > 0
+    const from = summary.from.address.trim().toLowerCase()
+    const domain = from.split('@')[1] ?? ''
+    for (const raw of senders) {
+      const token = raw.trim().toLowerCase()
+      if (!token) continue
+      if (token.startsWith('@')) {
+        const d = token.slice(1)
+        if (domain === d || domain.endsWith(`.${d}`)) return true
+      } else if (token.includes('@')) {
+        if (from === token) return true
+      } else if (domain === token || domain.endsWith(`.${token}`)) {
+        return true
+      }
+    }
+    const subj = summary.subject.toLowerCase()
+    for (const kw of keywords) {
+      const needle = kw.trim().toLowerCase()
+      if (needle && subj.includes(needle)) return true
+    }
+    return false
+  }
+  const emitCategoryChange = (emailIds: string[] = []) => {
+    for (const listener of mailStateListeners) {
+      listener({
+        accountIds: [],
+        emailIds,
+        source: 'user',
+        kind: 'categories',
+        changedCount: Math.max(1, emailIds.length),
+        undoToken: null,
+      })
+    }
+  }
   const effectiveCategoryOf = (summary: EmailSummary): MailCategory => {
     if (summary.localOnly) return 'personal'
+    const manual = messageCategoryOverrides.get(summary.id)
+    if (isEnabledCategory(manual)) return manual
     const override = ruleForAddress(summary.from.address)?.categoryOverride
-    return override ?? detectSummaryCategory(summary)
+    if (isEnabledCategory(override)) return override
+    const autoAssigned = messageAutoCategories.get(summary.id)
+    if (isEnabledCategory(autoAssigned)) return autoAssigned
+    const detected = detectSummaryCategory(summary)
+    return isEnabledCategory(detected) ? detected : 'personal'
   }
   const isInMainListSummary = (summary: EmailSummary, now = Date.now()): boolean => {
-    if (effectiveCategoryOf(summary) === 'personal') return true
+    const cat = categoryById(effectiveCategoryOf(summary))
+    if (!cat || !cat.enabled || !cat.foldInFocused) return true
     const rule = ruleForAddress(summary.from.address)
     if (rule?.isPriority || rule?.showInMainList) return true
     if (summary.snoozePending) return true
@@ -1920,7 +1986,11 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     })
     const categoryItems: EmailSummary[] = []
     if (focused && exactSubject == null && foldedRows.length > 0) {
-      for (const cat of ['notifications', 'newsletters'] as const) {
+      const foldedDefs = [...mailCategories]
+        .filter((c) => c.enabled && c.foldInFocused)
+        .sort((a, b) => a.sortOrder - b.sortOrder)
+      for (const def of foldedDefs) {
+        const cat = def.id
         const bucket = foldedRows.filter((email) => effectiveCategoryOf(email) === cat)
         if (bucket.length === 0) continue
         const latest = bucket[0]
@@ -2862,6 +2932,10 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const touchedAccounts = new Set<string>()
       for (const email of emails) {
         if (!email.summary.localOnly && email.summary.from.address.trim().toLowerCase() === key) {
+          if (options?.clearMessageOverrides) {
+            messageCategoryOverrides.delete(email.summary.id)
+            messageAutoCategories.delete(email.summary.id)
+          }
           email.summary.isPriority = isPriority
           email.summary.isBlocked = isBlocked
           email.summary.category = effectiveCategoryOf(email.summary)
@@ -3632,6 +3706,14 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           notifications: inbox.filter((email) => !email.summary.isRead && !isInMainListSummary(email.summary, now) && effectiveCategoryOf(email.summary) === 'notifications').length,
           newsletters: inbox.filter((email) => !email.summary.isRead && !isInMainListSummary(email.summary, now) && effectiveCategoryOf(email.summary) === 'newsletters').length,
         },
+        categoryUnreads: [...mailCategories]
+          .filter((c) => c.enabled && c.foldInFocused)
+          .sort((a, b) => a.sortOrder - b.sortOrder)
+          .map((c): CategoryUnreadItem => ({
+            category: c.id,
+            unread: inbox.filter((email) => !email.summary.isRead && !isInMainListSummary(email.summary, now) && effectiveCategoryOf(email.summary) === c.id).length,
+          }))
+          .filter((item) => item.unread > 0),
         verificationCodes: inbox.filter((email) => within(email, 15 * 60_000)).flatMap((email) => {
           const found = code(email)
           return found ? [{ emailId: email.summary.id, accountId: email.summary.accountId, folderId: email.summary.folderId, from: email.summary.from, code: found, receivedAt: email.summary.receivedAt, bodyState: email.summary.bodyState }] : []
@@ -3778,6 +3860,154 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         results.push({ emailId, outcome: applyFlag(emailId, flag, wanted), code: null })
       }
       return { results }
+    },
+    async listMailCategories(request?: ListMailCategoriesRequest) {
+      const scopedInbox = emails.filter((row) => {
+        if (row.summary.localOnly || row.summary.archived || row.summary.snoozedUntil || row.summary.setAside || isBlockedSummary(row.summary)) return false
+        const folder = folders.find((f) => f.id === row.summary.folderId)
+        if (folder?.role !== 'inbox') return false
+        if (request?.accountId && row.summary.accountId !== request.accountId) return false
+        if (request?.accountIds != null && !request.accountIds.includes(row.summary.accountId)) return false
+        return true
+      })
+      return [...mailCategories]
+        .sort((a, b) => a.sortOrder - b.sortOrder)
+        .map((cat): MailCategoryDef => {
+          const matched = scopedInbox.filter((row) => effectiveCategoryOf(row.summary) === cat.id)
+          return structuredClone({
+            ...cat,
+            inboxUnreadCount: matched.filter((row) => !row.summary.isRead).length,
+            inboxTotalCount: matched.length,
+          })
+        })
+    },
+    async createMailCategory(request: CreateMailCategoryRequest) {
+      const name = request.name.trim()
+      const color = request.color.trim().toLowerCase()
+      if (!name || name.length > 48) {
+        throw new MailxClientError({ code: 'validation', message: '分类名称无效。', field: 'name' })
+      }
+      if (!/^#[0-9a-f]{6}$/.test(color)) {
+        throw new MailxClientError({ code: 'validation', message: '颜色格式无效。', field: 'color' })
+      }
+      if (mailCategories.some((c) => c.name && c.name.toLowerCase() === name.toLowerCase())) {
+        throw new MailxClientError({ code: 'conflict', message: '已存在同名分类。', field: 'name' })
+      }
+      const nowIso = new Date().toISOString()
+      const sortOrder = mailCategories.reduce((max, c) => Math.max(max, c.sortOrder), 0) + 10
+      const created: Omit<MailCategoryDef, 'inboxUnreadCount' | 'inboxTotalCount'> = {
+        id: randomUuid(),
+        isBuiltin: false,
+        name,
+        icon: request.icon,
+        color,
+        sortOrder,
+        enabled: true,
+        foldInFocused: request.foldInFocused ?? true,
+        muteNotifications: request.muteNotifications ?? false,
+        ...(request.autoRule ? { autoRule: structuredClone(request.autoRule) } : {}),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      }
+      mailCategories.push(created)
+      if (request.applyToExisting && created.autoRule) {
+        for (const row of emails) {
+          if (matchesMockAutoRule(created.autoRule, row.summary)) {
+            messageAutoCategories.set(row.summary.id, created.id)
+          }
+        }
+      }
+      emitCategoryChange()
+      return structuredClone({ ...created, inboxUnreadCount: 0, inboxTotalCount: 0 })
+    },
+    async updateMailCategory(request: UpdateMailCategoryRequest) {
+      const target = mailCategories.find((c) => c.id === request.id)
+      if (!target) {
+        throw new MailxClientError({ code: 'notFound', message: '分类不存在。', field: null })
+      }
+      if (request.name !== undefined) target.name = request.name.trim()
+      if (request.icon !== undefined) target.icon = request.icon
+      if (request.color !== undefined) target.color = request.color.trim().toLowerCase()
+      if (request.enabled !== undefined && target.id !== 'personal') target.enabled = request.enabled
+      if (request.foldInFocused !== undefined && target.id !== 'personal') target.foldInFocused = request.foldInFocused
+      if (request.muteNotifications !== undefined && target.id !== 'personal') target.muteNotifications = request.muteNotifications
+      if (request.autoRule !== undefined && target.id !== 'personal') {
+        target.autoRule = request.autoRule ? structuredClone(request.autoRule) : undefined
+      }
+      target.updatedAt = new Date().toISOString()
+      if (request.applyToExisting) {
+        for (const [id, assigned] of messageAutoCategories.entries()) {
+          if (assigned === target.id) messageAutoCategories.delete(id)
+        }
+        if (target.enabled && target.autoRule) {
+          for (const row of emails) {
+            if (matchesMockAutoRule(target.autoRule, row.summary)) {
+              messageAutoCategories.set(row.summary.id, target.id)
+            }
+          }
+        }
+      }
+      emitCategoryChange()
+      return structuredClone({ ...target, inboxUnreadCount: 0, inboxTotalCount: 0 })
+    },
+    async deleteMailCategory(id: string) {
+      const idx = mailCategories.findIndex((c) => c.id === id && !c.isBuiltin)
+      if (idx < 0) {
+        throw new MailxClientError({ code: 'validation', message: '无法删除此分类。', field: 'id' })
+      }
+      mailCategories.splice(idx, 1)
+      for (const [eid, cat] of messageCategoryOverrides.entries()) {
+        if (cat === id) messageCategoryOverrides.delete(eid)
+      }
+      for (const [eid, cat] of messageAutoCategories.entries()) {
+        if (cat === id) messageAutoCategories.delete(eid)
+      }
+      for (const [addr, rule] of senderRules.entries()) {
+        if (rule.categoryOverride === id) {
+          rule.categoryOverride = null
+          if (!rule.isPriority && !rule.isBlocked && !rule.showInMainList) senderRules.delete(addr)
+        }
+      }
+      emitCategoryChange()
+    },
+    async reorderMailCategories(categoryIds: MailCategory[]) {
+      const ordered = ['personal', ...categoryIds.filter((id) => id !== 'personal')]
+      ordered.forEach((id, idx) => {
+        const cat = mailCategories.find((c) => c.id === id)
+        if (cat) cat.sortOrder = idx * 10
+      })
+      emitCategoryChange()
+      return this.listMailCategories()
+    },
+    async setEmailsCategory(request: SetEmailsCategoryRequest): Promise<SetEmailsCategoryOutcome> {
+      const previousOverrides: PreviousEmailCategoryOverride[] = []
+      let processedCount = 0
+      let changedCount = 0
+      const changedIds: string[] = []
+      for (const emailId of request.emailIds) {
+        const row = emails.find((e) => e.summary.id === emailId)
+        if (!row) continue
+        processedCount += 1
+        const prev = messageCategoryOverrides.get(emailId) ?? null
+        previousOverrides.push({ emailId, category: prev })
+        if (prev !== request.category) {
+          if (request.category) messageCategoryOverrides.set(emailId, request.category)
+          else messageCategoryOverrides.delete(emailId)
+          changedCount += 1
+          changedIds.push(emailId)
+        }
+      }
+      if (changedCount > 0) emitCategoryChange(changedIds)
+      return { processedCount, changedCount, previousOverrides }
+    },
+    async restoreEmailsCategory(request: RestoreEmailsCategoryRequest) {
+      const changedIds: string[] = []
+      for (const entry of request.entries) {
+        if (entry.category) messageCategoryOverrides.set(entry.emailId, entry.category)
+        else messageCategoryOverrides.delete(entry.emailId)
+        changedIds.push(entry.emailId)
+      }
+      if (changedIds.length > 0) emitCategoryChange(changedIds)
     },
     async listMailTags(accountIds) {
       return structuredClone(listMockTags(accountIds))
@@ -5802,7 +6032,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           const next = JSON.parse(event.newValue) as typeof settings
           if (typeof next.revision === 'number' && next.revision > settings.revision &&
               (next.effectiveLocale === 'en' || next.effectiveLocale === 'zh-CN') && next.settings?.general) {
-            settings = { ...next, settings: { ...next.settings, network: next.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(next.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(next.settings.mail?.offlineWindow as never) ? next.settings.mail!.offlineWindow : ((next.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, markVerificationMailReadAfterCopy: next.settings.mail?.markVerificationMailReadAfterCopy === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', syncInterval: (['seconds30', 'minute1', 'minutes3', 'minutes5', 'minutes15', 'manual'] as const).includes(next.settings.mail?.syncInterval as never) ? next.settings.mail!.syncInterval : 'minute1', detectActionItems: next.settings.mail?.detectActionItems !== false, quickReplyBar: next.settings.mail?.quickReplyBar !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: next.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: next.settings.mail?.inboxView === 'simple' || next.settings.mail?.inboxView === 'focused' ? next.settings.mail.inboxView : ((next.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: next.settings.mail?.unreadCountsMainListOnly === true, subjectChangeThreading: next.settings.mail?.subjectChangeThreading === 'split' ? 'split' : 'keep', resurfaceOverdueWatchInInbox: next.settings.mail?.resurfaceOverdueWatchInInbox !== false }, notifications: { ...DEFAULT_NOTIFICATIONS, ...next.settings.notifications, scope: next.settings.notifications?.scope ?? (next.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, badge: { ...DEFAULT_BADGE, ...next.settings.badge }, now: { ...DEFAULT_NOW, ...next.settings.now }, layout: { ...DEFAULT_LAYOUT, ...next.settings.layout, sidebar: normalizeSidebarSettings(next.settings.layout?.sidebar) } } }
+            settings = { ...next, settings: { ...next.settings, network: next.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(next.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(next.settings.mail?.offlineWindow as never) ? next.settings.mail!.offlineWindow : ((next.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, markVerificationMailReadAfterCopy: next.settings.mail?.markVerificationMailReadAfterCopy === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', syncInterval: (['seconds30', 'minute1', 'minutes3', 'minutes5', 'minutes15', 'manual'] as const).includes(next.settings.mail?.syncInterval as never) ? next.settings.mail!.syncInterval : 'minute1', detectActionItems: next.settings.mail?.detectActionItems !== false, quickReplyBar: next.settings.mail?.quickReplyBar !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: next.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: next.settings.mail?.inboxView === 'simple' || next.settings.mail?.inboxView === 'split' || next.settings.mail?.inboxView === 'focused' ? next.settings.mail.inboxView : ((next.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: next.settings.mail?.unreadCountsMainListOnly === true, subjectChangeThreading: next.settings.mail?.subjectChangeThreading === 'split' ? 'split' : 'keep', resurfaceOverdueWatchInInbox: next.settings.mail?.resurfaceOverdueWatchInInbox !== false }, notifications: { ...DEFAULT_NOTIFICATIONS, ...next.settings.notifications, scope: next.settings.notifications?.scope ?? (next.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, badge: { ...DEFAULT_BADGE, ...next.settings.badge }, now: { ...DEFAULT_NOW, ...next.settings.now }, layout: { ...DEFAULT_LAYOUT, ...next.settings.layout, sidebar: normalizeSidebarSettings(next.settings.layout?.sidebar) } } }
             listener({ revision: settings.revision })
           }
         } catch { /* Ignore an invalid preview cache. */ }

@@ -20,6 +20,7 @@ pub(crate) mod archives;
 pub(crate) mod assistant_chats;
 pub(crate) mod attachments;
 pub(crate) mod bodies;
+pub(crate) mod categories;
 pub(crate) mod category_backfill;
 pub(crate) mod contacts;
 pub(crate) mod contacts_book;

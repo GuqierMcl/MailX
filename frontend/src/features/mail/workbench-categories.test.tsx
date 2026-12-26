@@ -64,6 +64,19 @@ function makePage(rows: EmailSummary[]): EmailPage {
   }
 }
 
+async function pickContextSubmenuItem(
+  user: ReturnType<typeof userEvent.setup>,
+  subTriggerName: string,
+  itemName: string,
+) {
+  const subTrigger = await screen.findByRole('menuitem', { name: subTriggerName })
+  subTrigger.focus()
+  await user.keyboard('{ArrowRight}')
+  const item = await screen.findByRole('menuitem', { name: itemName })
+  item.focus()
+  await user.keyboard('{Enter}')
+}
+
 describe('Workbench Focused Inbox category navigation and batch actions', () => {
   it('navigates Inbox -> Notifications -> Sender and returns step-by-step on Escape, and archives category with undo', async () => {
     const user = userEvent.setup()
@@ -221,5 +234,181 @@ describe('Workbench Focused Inbox category navigation and batch actions', () => 
       })
     })
     expect(await screen.findByText('POP3 新通知')).toBeInTheDocument()
+  })
+
+  it('renders Split Inbox category tabs, cycles with [ / ], and queries per-tab categories', async () => {
+    const user = userEvent.setup()
+    const client = testClient([account])
+    client.listFolders.mockResolvedValue([inbox])
+    client.listSyncStates.mockResolvedValue([exampleSyncState({ folders: [exampleFolderSyncState(inbox.id)] })])
+    const settings = await client.getSettings()
+    client.getSettings.mockResolvedValue({
+      ...settings,
+      settings: {
+        ...settings.settings,
+        mail: { ...settings.settings.mail, inboxView: 'split' },
+      },
+    })
+    client.listMailCategories.mockResolvedValue([
+      {
+        id: 'personal', isBuiltin: true, name: '', icon: 'user', color: '#2563eb',
+        sortOrder: 0, enabled: true, foldInFocused: false, muteNotifications: false,
+        inboxUnreadCount: 1, inboxTotalCount: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+      },
+      {
+        id: 'notifications', isBuiltin: true, name: '', icon: 'notification', color: '#d97706',
+        sortOrder: 10, enabled: true, foldInFocused: true, muteNotifications: false,
+        inboxUnreadCount: 2, inboxTotalCount: 2, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+      },
+      {
+        id: 'cat-research', isBuiltin: false, name: '学术', icon: 'academic', color: '#7c3aed',
+        sortOrder: 30, enabled: true, foldInFocused: true, muteNotifications: false,
+        inboxUnreadCount: 1, inboxTotalCount: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+      },
+    ])
+
+    const personalMail = makeEmail('p1', { subject: '个人来信', category: 'personal' })
+    const researchMail = makeEmail('r1', { subject: '论文评审邀请', category: 'cat-research' })
+    client.listEmails.mockImplementation(async (query) => {
+      if (query.category === 'cat-research') return makePage([researchMail])
+      if (query.category === 'personal') return makePage([personalMail])
+      return makePage([personalMail, researchMail])
+    })
+
+    render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
+
+    const tablist = await screen.findByRole('tablist', { name: '收件箱分类标签栏' })
+    expect(within(tablist).getByRole('tab', { name: /个人/ })).toHaveAttribute('aria-selected', 'true')
+    expect(await screen.findByText('个人来信')).toBeInTheDocument()
+
+    // Click custom category tab -> queries focusedInbox: false, category: 'cat-research'.
+    await user.click(within(tablist).getByRole('tab', { name: /学术/ }))
+    expect(await screen.findByText('论文评审邀请')).toBeInTheDocument()
+    expect(client.listEmails).toHaveBeenCalledWith(expect.objectContaining({
+      focusedInbox: false,
+      category: 'cat-research',
+    }))
+
+    // Press ']' cycles from 'cat-research' -> 'all' (category: null).
+    await user.keyboard(']')
+    await waitFor(() => expect(within(tablist).getByRole('tab', { name: '全部' })).toHaveAttribute('aria-selected', 'true'))
+    expect(client.listEmails).toHaveBeenCalledWith(expect.objectContaining({
+      focusedInbox: false,
+      category: null,
+    }))
+
+    // Press '[' steps back to 'cat-research'.
+    await user.keyboard('[[')
+    await waitFor(() => expect(within(tablist).getByRole('tab', { name: /学术/ })).toHaveAttribute('aria-selected', 'true'))
+
+    // Right-click Personal tab does NOT offer '全部归档', while custom tab does.
+    await user.pointer({ keys: '[MouseRight]', target: within(tablist).getByRole('tab', { name: /个人/ }) })
+    expect(await screen.findByRole('menuitem', { name: '全部标为已读' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: '全部归档' })).not.toBeInTheDocument()
+    await user.keyboard('{Escape}')
+
+    await user.pointer({ keys: '[MouseRight]', target: within(tablist).getByRole('tab', { name: /学术/ }) })
+    expect(await screen.findByRole('menuitem', { name: '全部归档' })).toBeInTheDocument()
+  })
+
+  it('categorizes a single message with Undo and one-click sender escalation', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 })
+    const client = testClient([account])
+    client.listFolders.mockResolvedValue([inbox])
+    client.listSyncStates.mockResolvedValue([exampleSyncState({ folders: [exampleFolderSyncState(inbox.id)] })])
+    client.listMailCategories.mockResolvedValue([
+      {
+        id: 'personal', isBuiltin: true, name: '', icon: 'user', color: '#2563eb',
+        sortOrder: 0, enabled: true, foldInFocused: false, muteNotifications: false,
+        inboxUnreadCount: 1, inboxTotalCount: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+      },
+      {
+        id: 'cat-research', isBuiltin: false, name: '学术', icon: 'academic', color: '#7c3aed',
+        sortOrder: 30, enabled: true, foldInFocused: true, muteNotifications: false,
+        inboxUnreadCount: 0, inboxTotalCount: 0, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+      },
+    ])
+    client.setEmailsCategory.mockResolvedValue({
+      processedCount: 1,
+      changedCount: 1,
+      previousOverrides: [{ emailId: 'm1', category: null }],
+    })
+
+    const msg = makeEmail('m1', {
+      subject: '会议征稿',
+      from: { name: 'Prof', address: 'prof@univ.edu' },
+      category: 'personal',
+    })
+    client.listEmails.mockResolvedValue(makePage([msg]))
+
+    render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
+
+    const list = await screen.findByRole('list', { name: '邮件列表' })
+    const row = within(list).getByText('会议征稿')
+    await user.pointer({ keys: '[MouseRight]', target: row })
+    await pickContextSubmenuItem(user, '分类为', '学术')
+
+    await waitFor(() => expect(client.setEmailsCategory).toHaveBeenCalledWith({
+      emailIds: ['m1'],
+      category: 'cat-research',
+    }))
+    expect(client.setSenderRule).not.toHaveBeenCalled()
+
+    // Toast offers both Undo and Apply-to-sender escalation.
+    expect(await screen.findByRole('button', { name: '撤销' })).toBeInTheDocument()
+    const applySenderBtn = await screen.findByRole('button', { name: '应用到此发件人' })
+    await user.click(applySenderBtn)
+    await waitFor(() => expect(client.setSenderRule).toHaveBeenCalledWith(
+      'prof@univ.edu',
+      false,
+      false,
+      { categoryOverride: 'cat-research', showInMainList: false, clearMessageOverrides: true },
+    ))
+  })
+
+  it('clears a sender-level category override from Reset to automatic when no per-message override exists', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 })
+    const client = testClient([account])
+    client.listFolders.mockResolvedValue([inbox])
+    client.listSyncStates.mockResolvedValue([exampleSyncState({ folders: [exampleFolderSyncState(inbox.id)] })])
+    client.listSenderRules.mockResolvedValue({
+      rules: [{
+        address: 'sender@corp.example',
+        name: 'Corp',
+        isPriority: false,
+        isBlocked: false,
+        categoryOverride: 'notifications',
+        detectedCategory: 'personal',
+        showInMainList: false,
+        messageCount: 1,
+        latestReceivedAt: '2026-10-18T08:00:00.000Z',
+        updatedAt: '2026-10-18T08:00:00.000Z',
+      }],
+      ownAddresses: [account.emailAddress],
+    })
+    client.setEmailsCategory.mockResolvedValue({
+      processedCount: 1,
+      changedCount: 0,
+      previousOverrides: [{ emailId: 'm-sender', category: null }],
+    })
+    const msg = makeEmail('m-sender', {
+      subject: '发件人覆盖测试',
+      from: { name: 'Corp', address: 'sender@corp.example' },
+      category: 'notifications',
+    })
+    client.listEmails.mockResolvedValue(makePage([msg]))
+
+    render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
+
+    const list = await screen.findByRole('list', { name: '邮件列表' })
+    await waitFor(() => expect(client.listSenderRules).toHaveBeenCalled())
+    await user.pointer({ keys: '[MouseRight]', target: within(list).getByText('发件人覆盖测试') })
+    await pickContextSubmenuItem(user, '分类为', '恢复自动判断')
+
+    await waitFor(() => expect(client.setSenderRule).toHaveBeenCalledWith(
+      'sender@corp.example',
+      false,
+      false,
+    ))
   })
 })

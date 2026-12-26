@@ -164,7 +164,7 @@ impl Fixture {
                 is_flagged: mail.starred,
                 flags: vec![],
                 has_attachment: mail.attachment,
-                detected_category: crate::mail::MailCategory::Personal,
+                detected_category: crate::mail::MailCategory::personal(),
                 is_code_candidate: false,
                 list_unsubscribe: None,
             })
@@ -731,7 +731,7 @@ impl Fixture {
                     is_flagged: false,
                     flags: vec![],
                     has_attachment: false,
-                    detected_category: crate::mail::MailCategory::Personal,
+                    detected_category: crate::mail::MailCategory::personal(),
                     is_code_candidate: false,
                     list_unsubscribe: None,
                 }

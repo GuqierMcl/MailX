@@ -1,6 +1,6 @@
 import { createContext, useContext } from 'react'
 import { PointerActivationConstraints, PointerSensor } from '@dnd-kit/dom'
-import type { Account, EmailSummary, Folder } from '@/generated/accounts'
+import type { Account, EmailSummary, Folder, MailCategory } from '@/generated/accounts'
 import { canArchive } from './use-archive-email'
 import { deletesForGood } from './use-delete-email'
 import { accountMoveAbility, canRestoreToInbox, moveTargets, type MoveItem } from './use-move-email'
@@ -86,6 +86,7 @@ export type SidebarDropTarget =
   | { kind: 'setAside'; accountId: string | null }
   | { kind: 'star'; accountId: string | null }
   | { kind: 'tag'; tagId: string }
+  | { kind: 'category'; category: MailCategory }
 
 export type SidebarDropData = {
   kind: 'sidebar-drop'
@@ -109,6 +110,7 @@ export type MailDropOutcome =
   | { kind: 'unsetAside'; items: MailDragItem[] }
   | { kind: 'star'; items: MailDragItem[] }
   | { kind: 'tag'; emailIds: string[]; tagId: string }
+  | { kind: 'category'; emailIds: string[]; category: MailCategory }
   | null
 
 /**
@@ -254,6 +256,13 @@ export function resolveSidebarDrop(
     const eligible = items.filter((item) => !(item.tagIds ?? []).includes(dropTarget.tagId))
     return eligible.length > 0
       ? { kind: 'tag', emailIds: eligible.map((item) => item.id), tagId: dropTarget.tagId }
+      : null
+  }
+
+  if (dropTarget.kind === 'category') {
+    const distinctIds = [...new Set(items.map((item) => item.id))]
+    return distinctIds.length > 0
+      ? { kind: 'category', emailIds: distinctIds, category: dropTarget.category }
       : null
   }
 

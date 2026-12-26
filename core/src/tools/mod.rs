@@ -45,8 +45,9 @@ pub use mail::{
     Recipients, SearchEmailsInput, SearchEmailsOutput,
 };
 pub use organize::{
-    ArchiveEmailsInput, ArchiveEmailsOutput, ListTagsInput, ListTagsOutput, SetEmailFlagsInput,
-    SetEmailFlagsOutput, SetMailTagsInput, SetMailTagsOutput, TagSummary,
+    ArchiveEmailsInput, ArchiveEmailsOutput, CategorySummary, ListCategoriesInput,
+    ListCategoriesOutput, ListTagsInput, ListTagsOutput, SetEmailFlagsInput, SetEmailFlagsOutput,
+    SetMailTagsInput, SetMailTagsOutput, TagSummary,
 };
 pub use sending::{
     ListOutboxInput, ListOutboxOutput, OutboxFailure, OutboxIdInput, OutboxInfo, SendAction,

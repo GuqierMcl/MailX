@@ -122,6 +122,7 @@
       "mail_read_attachment": { "running": "正在读取附件…", "done_other": "读取了 {{count}} 封邮件的附件" },
       "accounts_list": { "running": "正在查看账号…", "done": "查看了账号" },
       "mail_folders": { "running": "正在查看文件夹…", "done": "查看了文件夹" },
+      "categories_list": { "running": "正在查看分类…", "done": "查看了分类" },
       "tags_list": { "running": "正在查看标签…", "done": "查看了标签" },
       "draft_list": { "running": "正在查看草稿…", "done": "查看了草稿" },
       "draft_read": { "running": "正在查看草稿…", "done": "查看了草稿" },

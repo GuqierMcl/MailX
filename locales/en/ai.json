@@ -125,6 +125,7 @@
       "mail_read_attachment": { "running": "Reading the attachment…", "done_one": "Read an attachment", "done_other": "Read attachments on {{count}} emails" },
       "accounts_list": { "running": "Looking at accounts…", "done": "Looked at accounts" },
       "mail_folders": { "running": "Looking at folders…", "done": "Looked at folders" },
+      "categories_list": { "running": "Looking at categories…", "done": "Looked at categories" },
       "tags_list": { "running": "Looking at tags…", "done": "Looked at tags" },
       "draft_list": { "running": "Looking at drafts…", "done": "Looked at drafts" },
       "draft_read": { "running": "Looking at a draft…", "done": "Looked at a draft" },

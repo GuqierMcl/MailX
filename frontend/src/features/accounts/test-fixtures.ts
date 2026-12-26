@@ -5,6 +5,7 @@ import type { Account, AccountSyncState, FolderSyncState } from '@/generated/acc
 import type { StartupStatus } from '@/generated/startup'
 import { DEFAULT_APPEARANCE } from '@/lib/appearance'
 import { MailxClientError, type MailxClient } from '@/lib/mailx-client'
+import { defaultBuiltinCategories } from '@/features/mail/category-utils'
 import { DEFAULT_BADGE, DEFAULT_NOTIFICATIONS } from '@/features/notifications/defaults'
 import { DEFAULT_NOW } from '@/features/now/modules/defaults'
 import { DEFAULT_LAYOUT } from '@/features/shell/layout-defaults'
@@ -533,6 +534,47 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     onSyncState: vi.fn<MailxClient['onSyncState']>().mockReturnValue(() => undefined),
     onResync: vi.fn<MailxClient['onResync']>().mockReturnValue(() => undefined),
     listEmails: vi.fn<MailxClient['listEmails']>().mockResolvedValue({ items: [], nextCursor: null, coverage: { headersComplete: true, bodiesComplete: true, indexedBodies: 0, syncedAfter: null, syncedBefore: null, windowCapped: false, historyReachedEnd: false } }),
+    listMailCategories: vi.fn<MailxClient['listMailCategories']>().mockImplementation(async () => defaultBuiltinCategories()),
+    createMailCategory: vi.fn<MailxClient['createMailCategory']>().mockImplementation(async (request) => ({
+      id: 'cat-1',
+      isBuiltin: false,
+      name: request.name,
+      icon: request.icon,
+      color: request.color,
+      sortOrder: 30,
+      enabled: true,
+      foldInFocused: request.foldInFocused ?? true,
+      muteNotifications: request.muteNotifications ?? false,
+      ...(request.autoRule ? { autoRule: request.autoRule } : {}),
+      inboxUnreadCount: 0,
+      inboxTotalCount: 0,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    })),
+    updateMailCategory: vi.fn<MailxClient['updateMailCategory']>().mockImplementation(async (request) => ({
+      id: request.id,
+      isBuiltin: request.id === 'personal' || request.id === 'notifications' || request.id === 'newsletters',
+      name: request.name ?? 'Category',
+      icon: request.icon ?? 'folder',
+      color: request.color ?? '#2563eb',
+      sortOrder: 30,
+      enabled: request.enabled ?? true,
+      foldInFocused: request.foldInFocused ?? true,
+      muteNotifications: request.muteNotifications ?? false,
+      ...(request.autoRule ? { autoRule: request.autoRule } : {}),
+      inboxUnreadCount: 0,
+      inboxTotalCount: 0,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    })),
+    deleteMailCategory: vi.fn<MailxClient['deleteMailCategory']>().mockResolvedValue(undefined),
+    reorderMailCategories: vi.fn<MailxClient['reorderMailCategories']>().mockImplementation(async () => defaultBuiltinCategories()),
+    setEmailsCategory: vi.fn<MailxClient['setEmailsCategory']>().mockImplementation(async (request) => ({
+      processedCount: request.emailIds.length,
+      changedCount: request.emailIds.length,
+      previousOverrides: request.emailIds.map((emailId) => ({ emailId, category: null })),
+    })),
+    restoreEmailsCategory: vi.fn<MailxClient['restoreEmailsCategory']>().mockResolvedValue(undefined),
     listMailTags: vi.fn<MailxClient['listMailTags']>().mockResolvedValue([]),
     createMailTag: vi.fn<MailxClient['createMailTag']>().mockImplementation(async (request) => ({
       id: 'tag-1',

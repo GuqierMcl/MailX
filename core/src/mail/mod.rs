@@ -25,7 +25,14 @@ pub use body_source::{
     render_body_css,
 };
 pub use category::{
-    ArchiveInboxCategoryRequest, CategoryGroup, CategoryUnreadCounts, MailCategory,
+    ArchiveInboxCategoryRequest, CategoryAutoRule, CategoryGroup, CategoryIcon,
+    CategoryUnreadCounts, CategoryUnreadItem, CreateMailCategoryRequest, ListMailCategoriesRequest,
+    MAX_CATEGORY_AUTO_RULE_ACCOUNTS, MAX_CATEGORY_AUTO_RULE_ITEM_CHARS,
+    MAX_CATEGORY_AUTO_RULE_ITEMS, MAX_CATEGORY_BATCH, MAX_CATEGORY_ID_CHARS,
+    MAX_CATEGORY_NAME_CHARS, MAX_MAIL_CATEGORIES, MailCategory, MailCategoryDef,
+    NEWSLETTERS_CATEGORY_ID, NOTIFICATIONS_CATEGORY_ID, PERSONAL_CATEGORY_ID,
+    PreviousEmailCategoryOverride, ReorderMailCategoriesRequest, RestoreEmailsCategoryRequest,
+    SetEmailsCategoryOutcome, SetEmailsCategoryRequest, UpdateMailCategoryRequest,
 };
 pub use header_insights::{
     AuthCheckResult, AuthMechanismStatus, DeliveryHop, EmailHeaderInsights, EmailOriginInsight,
@@ -1091,7 +1098,7 @@ pub struct ContactSenderPreview {
 }
 
 /// Global priority, local block, category override, and main-list flags for one exact sender address.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SenderRuleState {
     pub is_priority: bool,

@@ -96,7 +96,14 @@ import type {
   IdentitySuggestion,
   LocalFolderDeletion,
   LocalFolderSave,
+  CreateMailCategoryRequest,
+  ListMailCategoriesRequest,
   MailCategory,
+  MailCategoryDef,
+  RestoreEmailsCategoryRequest,
+  SetEmailsCategoryOutcome,
+  SetEmailsCategoryRequest,
+  UpdateMailCategoryRequest,
   MailOverview,
   MailOverviewQuery,
   MailStateChanged,
@@ -492,8 +499,23 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport, createVe
       call<FlagBatchOutcome>('emails_set_flags', { emailIds, flag, wanted }),
     setEmailTags: (request: SetEmailTagsRequest, partial = false) =>
       call<SetEmailTagsOutcome>('emails_set_tags', { ...request, partial }),
+    setEmailsCategory: (request: SetEmailsCategoryRequest) =>
+      call<SetEmailsCategoryOutcome>('emails_set_category', { request }),
+    restoreEmailsCategory: (request: RestoreEmailsCategoryRequest) =>
+      call<void>('emails_restore_category', { request }),
     markScopeRead: (scope: MarkReadScope, accountIds?: string[] | null) => call<MarkScopeReadOutcome>('emails_mark_scope_read', accountIds == null ? { scope } : { scope, accountIds }),
     selectEmails: (query: EmailListQuery) => call<EmailSelection>('emails_select', { query }),
+    listMailCategories: (request?: ListMailCategoriesRequest) =>
+      request && (request.accountId !== undefined || request.accountIds !== undefined)
+        ? call<MailCategoryDef[]>('categories_list', request as Record<string, unknown>)
+        : call<MailCategoryDef[]>('categories_list'),
+    createMailCategory: (request: CreateMailCategoryRequest) =>
+      call<MailCategoryDef>('categories_create', { request }),
+    updateMailCategory: (request: UpdateMailCategoryRequest) =>
+      call<MailCategoryDef>('categories_update', { request }),
+    deleteMailCategory: (id: string) => call<void>('categories_delete', { id }),
+    reorderMailCategories: (categoryIds: MailCategory[]) =>
+      call<MailCategoryDef[]>('categories_reorder', { request: { categoryIds } }),
     listMailTags: (accountIds?: string[] | null) => accountIds == null ? call<MailTag[]>('tags_list') : call<MailTag[]>('tags_list', { accountIds }),
     createMailTag: (request: CreateMailTagRequest) => call<MailTag>('tags_create', { request }),
     updateMailTag: (request: UpdateMailTagRequest) => call<MailTag>('tags_update', { request }),
@@ -620,7 +642,7 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport, createVe
       address: string,
       isPriority: boolean,
       isBlocked: boolean,
-      options?: { categoryOverride?: MailCategory | null; showInMainList?: boolean },
+      options?: { categoryOverride?: MailCategory | null; showInMainList?: boolean; clearMessageOverrides?: boolean },
     ) =>
       call<SenderRuleState>('contacts_set_sender_rule', {
         address,
@@ -628,6 +650,7 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport, createVe
         isBlocked,
         ...(options?.categoryOverride !== undefined ? { categoryOverride: options.categoryOverride } : {}),
         ...(options?.showInMainList !== undefined ? { showInMainList: options.showInMainList } : {}),
+        ...(options?.clearMessageOverrides ? { clearMessageOverrides: true } : {}),
       }),
     listContactAggregations: () => call<ContactAggregation[]>('contacts_list_aggregations'),
     setContactAggregation: (

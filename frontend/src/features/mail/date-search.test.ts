@@ -1,7 +1,8 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DateSearchFilter } from './date-search'
-import { dateSearchLabel, localDateFromKey, localDayKey, parseDateSearch, resolveDateSearch } from './date-search'
+import { defaultBuiltinCategories } from './category-utils'
+import { dateSearchLabel, localDateFromKey, localDayKey, parseCategorySearch, parseDateSearch, resolveDateSearch } from './date-search'
 import { useLocalDate } from './use-local-date'
 
 const now = new Date(2026, 10, 29, 14)
@@ -185,5 +186,46 @@ describe('local date clock', () => {
     act(() => { window.dispatchEvent(new Event('focus')) })
     expect(localDayKey(result.current)).toBe('2027-01-05')
     unmount()
+  })
+})
+
+describe('category search syntax', () => {
+  const categories = [
+    ...defaultBuiltinCategories(),
+    {
+      id: 'cat-research',
+      isBuiltin: false,
+      name: '学术',
+      icon: 'academic' as const,
+      color: '#7c3aed',
+      sortOrder: 30,
+      enabled: true,
+      foldInFocused: true,
+      muteNotifications: false,
+      inboxUnreadCount: 0,
+      inboxTotalCount: 0,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    },
+  ]
+
+  it('extracts builtin and custom category tokens alongside keywords', () => {
+    expect(parseCategorySearch('category:notifications invoice', categories)).toEqual({
+      text: 'invoice',
+      category: 'notifications',
+    })
+    expect(parseCategorySearch('论文 分类:学术', categories)).toEqual({
+      text: '论文',
+      category: 'cat-research',
+    })
+    expect(parseCategorySearch('分类：订阅 周刊', categories)).toEqual({
+      text: '周刊',
+      category: 'newsletters',
+    })
+  })
+
+  it('ignores unknown or duplicate category tokens', () => {
+    expect(parseCategorySearch('category:unknown hello', categories)).toBeNull()
+    expect(parseCategorySearch('category:notifications 分类:学术', categories)).toBeNull()
   })
 })

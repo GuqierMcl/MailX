@@ -99,6 +99,11 @@ const NOTES: &[(&str, &str)] = &[
          Repeating the same values is safe.",
     ),
     (
+        "categories_list",
+        "Lists all enabled built-in and custom mail categories on this device with id, name, icon, color, \
+         foldInFocused, inboxUnreadCount and inboxTotalCount. Pass a category id or name to mail_search category.",
+    ),
+    (
         "tags_list",
         "Lists all local mail tags on this device with id, name, color, unreadCount and totalCount. Local tags \
          span all accounts and folders without touching any mail server.",

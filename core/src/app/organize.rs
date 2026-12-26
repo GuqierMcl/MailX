@@ -474,6 +474,105 @@ impl MailxCore {
         Ok(tags)
     }
 
+    pub fn list_mail_categories(
+        &self,
+        request: &crate::mail::ListMailCategoriesRequest,
+    ) -> Result<Vec<crate::mail::MailCategoryDef>, AppError> {
+        if let Some(id) = request.account_id.as_deref() {
+            crate::accounts::validate_uuid(id, "accountId")?;
+        }
+        for id in request.account_ids.iter().flatten() {
+            crate::accounts::validate_uuid(id, "accountIds")?;
+        }
+        self.read_accounts()?.list_mail_categories(request)
+    }
+
+    pub(crate) fn find_mail_category_by_id_or_name(
+        &self,
+        identifier: &str,
+    ) -> Result<Option<crate::mail::MailCategoryDef>, AppError> {
+        self.read_accounts()?
+            .find_mail_category_by_id_or_name(identifier)
+    }
+
+    pub fn create_mail_category(
+        &self,
+        request: &crate::mail::CreateMailCategoryRequest,
+        source: MailChangeSource,
+    ) -> Result<crate::mail::MailCategoryDef, AppError> {
+        let cat = self.accounts()?.create_mail_category(request)?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::MAIL_CATEGORY,
+            cat.id.as_str(),
+            false,
+        );
+        self.emit_categories_catalog_changed(source);
+        Ok(cat)
+    }
+
+    pub fn update_mail_category(
+        &self,
+        request: &crate::mail::UpdateMailCategoryRequest,
+        source: MailChangeSource,
+    ) -> Result<crate::mail::MailCategoryDef, AppError> {
+        let cat = self.accounts()?.update_mail_category(request)?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::MAIL_CATEGORY,
+            cat.id.as_str(),
+            false,
+        );
+        self.emit_categories_catalog_changed(source);
+        Ok(cat)
+    }
+
+    pub fn delete_mail_category(&self, id: &str, source: MailChangeSource) -> Result<(), AppError> {
+        self.accounts()?.delete_mail_category(id)?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::MAIL_CATEGORY,
+            id,
+            true,
+        );
+        self.emit_categories_catalog_changed(source);
+        Ok(())
+    }
+
+    pub fn reorder_mail_categories(
+        &self,
+        category_ids: &[crate::mail::MailCategory],
+        source: MailChangeSource,
+    ) -> Result<Vec<crate::mail::MailCategoryDef>, AppError> {
+        let cats = self.accounts()?.reorder_mail_categories(category_ids)?;
+        for cat in &cats {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::MAIL_CATEGORY,
+                cat.id.as_str(),
+                false,
+            );
+        }
+        self.emit_categories_catalog_changed(source);
+        Ok(cats)
+    }
+
+    pub fn set_emails_category(
+        &self,
+        request: &crate::mail::SetEmailsCategoryRequest,
+        source: MailChangeSource,
+    ) -> Result<crate::mail::SetEmailsCategoryOutcome, AppError> {
+        let (outcome, effects) = self.accounts()?.set_emails_category(request)?;
+        self.emit_mail_state(effects, source, MailStateChangeKind::Categories, None);
+        Ok(outcome)
+    }
+
+    pub fn restore_emails_category(
+        &self,
+        request: &crate::mail::RestoreEmailsCategoryRequest,
+        source: MailChangeSource,
+    ) -> Result<(), AppError> {
+        let effects = self.accounts()?.restore_emails_category(request)?;
+        self.emit_mail_state(effects, source, MailStateChangeKind::Categories, None);
+        Ok(())
+    }
+
     pub fn list_mail_rules(&self) -> Result<Vec<crate::mail::MailRule>, AppError> {
         self.read_accounts()?.list_mail_rules()
     }
@@ -585,6 +684,18 @@ impl MailxCore {
                 email_ids: Vec::new(),
                 source,
                 kind: MailStateChangeKind::Tags,
+                changed_count: 1,
+                undo_token: None,
+            }));
+    }
+
+    fn emit_categories_catalog_changed(&self, source: MailChangeSource) {
+        self.events
+            .emit(&CoreEvent::MailStateChanged(MailStateChanged {
+                account_ids: Vec::new(),
+                email_ids: Vec::new(),
+                source,
+                kind: MailStateChangeKind::Categories,
                 changed_count: 1,
                 undo_token: None,
             }));

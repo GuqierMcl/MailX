@@ -2086,9 +2086,11 @@ pub enum SwipeAction {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum InboxView {
-    /// Fold Notifications and Newsletters into summary rows beneath main-list mail.
+    /// Fold secondary categories into summary rows beneath main-list mail.
     #[default]
     Focused,
+    /// Show a horizontal category tab bar at the top of Inbox for direct bucket switching.
+    Split,
     /// Show every inbox message in a single chronological list.
     Simple,
 }

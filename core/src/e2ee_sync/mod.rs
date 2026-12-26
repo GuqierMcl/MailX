@@ -2393,6 +2393,13 @@ impl CloudSyncManager {
             }
 
             if categories.organize {
+                for cat in svc.storage().export_synced_mail_categories()? {
+                    let key = format!("{}:{}", record_kinds::MAIL_CATEGORY, cat.id);
+                    if !is_live_in_remote(&key) {
+                        svc.storage_mut().delete_synced_mail_category(&cat.id)?;
+                        svc.storage().delete_e2ee_sync_record(&key)?;
+                    }
+                }
                 for tag in svc.storage().export_synced_mail_tags()? {
                     let key = format!("{}:{}", record_kinds::MAIL_TAG, tag.id);
                     if !is_live_in_remote(&key) {
@@ -5658,7 +5665,7 @@ mod integration_tests {
                     crate::mail::SenderRuleState {
                         is_priority: false,
                         is_blocked: false,
-                        category_override: Some(crate::mail::MailCategory::Newsletters),
+                        category_override: Some(crate::mail::MailCategory::newsletters()),
                         show_in_main_list: true,
                     },
                 )
@@ -5695,7 +5702,7 @@ mod integration_tests {
                 .expect("Device B must receive synced 4-column sender rule");
             assert_eq!(
                 synced_rule.category_override,
-                Some(crate::mail::MailCategory::Newsletters)
+                Some(crate::mail::MailCategory::newsletters())
             );
             assert!(synced_rule.show_in_main_list);
 
@@ -7318,5 +7325,99 @@ mod integration_tests {
             dst_alias_after.reply_signature,
             crate::IdentityReplySignature::Auto
         );
+    }
+
+    #[test]
+    fn e2ee_sync_roundtrip_custom_and_builtin_mail_categories() {
+        let src_dir = TempDir::new().unwrap();
+        let dst_dir = TempDir::new().unwrap();
+        let mut src_svc =
+            AccountService::open(src_dir.path(), Arc::new(MemorySecrets::default())).unwrap();
+        let mut dst_svc =
+            AccountService::open(dst_dir.path(), Arc::new(MemorySecrets::default())).unwrap();
+
+        let created = src_svc
+            .create_mail_category(&crate::mail::CreateMailCategoryRequest {
+                name: "Research".into(),
+                icon: crate::mail::CategoryIcon::Academic,
+                color: "#7c3aed".into(),
+                fold_in_focused: Some(false),
+                mute_notifications: Some(true),
+                auto_rule: Some(crate::mail::CategoryAutoRule {
+                    senders_and_domains: vec!["@edu.cn".into()],
+                    subject_keywords: vec!["conference".into()],
+                    account_ids: vec![],
+                }),
+                apply_to_existing: Some(false),
+            })
+            .unwrap();
+        src_svc
+            .update_mail_category(&crate::mail::UpdateMailCategoryRequest {
+                id: crate::mail::MailCategory::newsletters(),
+                name: None,
+                icon: None,
+                color: Some("#0891b2".into()),
+                enabled: Some(false),
+                fold_in_focused: None,
+                mute_notifications: Some(true),
+                auto_rule: None,
+                apply_to_existing: Some(false),
+            })
+            .unwrap();
+
+        // Only custom categories and customized built-ins are exported (unmodified defaults are skipped).
+        let exported = src_svc.storage().export_synced_mail_categories().unwrap();
+        assert_eq!(exported.len(), 2);
+        let now = "2026-12-26T12:00:00.000Z";
+        for item in &exported {
+            dst_svc
+                .storage_mut()
+                .apply_synced_mail_category(item, now)
+                .unwrap();
+        }
+
+        let dst_cats = dst_svc
+            .list_mail_categories(&crate::mail::ListMailCategoriesRequest::default())
+            .unwrap();
+        let dst_research = dst_cats.iter().find(|c| c.id == created.id).unwrap();
+        assert_eq!(dst_research.name, "Research");
+        assert_eq!(dst_research.icon, crate::mail::CategoryIcon::Academic);
+        assert_eq!(dst_research.color, "#7c3aed");
+        assert!(!dst_research.fold_in_focused);
+        assert!(dst_research.mute_notifications);
+        assert_eq!(
+            dst_research.auto_rule.as_ref().unwrap().senders_and_domains,
+            vec!["@edu.cn".to_owned()]
+        );
+
+        let dst_news = dst_cats
+            .iter()
+            .find(|c| c.id == crate::mail::MailCategory::newsletters())
+            .unwrap();
+        assert!(!dst_news.enabled);
+        assert!(dst_news.mute_notifications);
+        assert_eq!(dst_news.color, "#0891b2");
+
+        // Tombstone deletion removes custom category cleanly and resets built-in back to defaults.
+        dst_svc
+            .storage_mut()
+            .delete_synced_mail_category(&created.id.0)
+            .unwrap();
+        dst_svc
+            .storage_mut()
+            .delete_synced_mail_category("newsletters")
+            .unwrap();
+        let after_delete = dst_svc
+            .list_mail_categories(&crate::mail::ListMailCategoriesRequest::default())
+            .unwrap();
+        assert!(after_delete.iter().all(|c| c.id != created.id));
+        let restored_news = after_delete
+            .iter()
+            .find(|c| c.id == crate::mail::MailCategory::newsletters())
+            .unwrap();
+        assert!(restored_news.enabled);
+        assert!(!restored_news.mute_notifications);
+        assert_eq!(restored_news.color, "#16a34a");
+        assert!(restored_news.name.is_empty());
     }
 }

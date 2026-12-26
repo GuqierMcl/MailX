@@ -12,7 +12,6 @@ import {
   Download04Icon,
   FlashIcon,
   Mail01Icon,
-  News01Icon,
   Notification03Icon,
   PencilEdit02Icon,
   SparklesIcon,
@@ -61,6 +60,8 @@ import { AttachmentOpenDialog, type PendingAttachmentOpen } from '@/features/mai
 import { emailQuery, formatListTime, formatSize } from '@/features/mail/format'
 import { ImageLightbox, type LightboxImageItem } from '@/features/mail/image-lightbox'
 import { GroupingModeSelect } from '@/features/mail/contact-aggregation-dialog'
+import { categoryDisplayName, categoryIconElement } from '@/features/mail/category-utils'
+import { useMailCategories } from '@/features/mail/use-mail-categories'
 import { useSenderRules } from '@/features/mail/use-sender-rules'
 import { useOpenPgpState } from '@/features/settings/openpgp-queries'
 import { useSettings, useUpdateNotifications } from '@/features/settings/settings-queries'
@@ -517,6 +518,7 @@ function InteractiveRulesSection({
   onOpenOpenPgpSettings?: () => void
 }) {
   const senderRules = useSenderRules(client)
+  const { enabledCategories, categoriesById } = useMailCategories(client)
   const settings = useSettings(client)
   const updateNotifications = useUpdateNotifications(client)
   const aggregations = useQuery({
@@ -642,44 +644,29 @@ function InteractiveRulesSection({
             <DropdownMenu>
               <DropdownMenuTrigger className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground hover:bg-muted/80">
                 <HugeiconsIcon
-                  icon={
-                    categoryInfo.effective === 'notifications'
-                      ? Notification03Icon
-                      : categoryInfo.effective === 'newsletters'
-                        ? News01Icon
-                        : UserIcon
-                  }
+                  icon={categoryIconElement(categoriesById.get(categoryInfo.effective)?.icon)}
                   className="size-3"
+                  style={categoriesById.get(categoryInfo.effective)?.color ? { color: categoriesById.get(categoryInfo.effective)?.color } : undefined}
                 />
-                <span>
-                  {t(
-                    categoryInfo.effective === 'notifications'
-                      ? 'mail:categoryNotifications'
-                      : categoryInfo.effective === 'newsletters'
-                        ? 'mail:categoryNewsletters'
-                        : 'mail:categoryPersonal',
-                  )}
-                </span>
+                <span>{categoryDisplayName(categoryInfo.effective, categoriesById)}</span>
                 <HugeiconsIcon icon={ArrowDown01Icon} className="size-3 text-muted-foreground" />
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-40">
-                {(
-                  [
-                    ['personal', 'mail:categoryPersonal', UserIcon],
-                    ['notifications', 'mail:categoryNotifications', Notification03Icon],
-                    ['newsletters', 'mail:categoryNewsletters', News01Icon],
-                  ] as const
-                ).map(([value, labelKey, icon]) => (
+              <DropdownMenuContent align="end" className="w-44">
+                {enabledCategories.map((cat) => (
                   <DropdownMenuItem
-                    key={value}
-                    onClick={() => void senderRules.setCategoryOverride(primaryAddress, value)}
+                    key={cat.id}
+                    onClick={() => void senderRules.setCategoryOverride(primaryAddress, cat.id)}
                     className="justify-between"
                   >
                     <span className="flex items-center gap-2">
-                      <HugeiconsIcon icon={icon} className="size-3.5" />
-                      <span>{t(labelKey)}</span>
+                      <HugeiconsIcon
+                        icon={categoryIconElement(cat.icon)}
+                        className="size-3.5"
+                        style={{ color: cat.color }}
+                      />
+                      <span>{categoryDisplayName(cat)}</span>
                     </span>
-                    {categoryInfo.effective === value && <HugeiconsIcon icon={Tick02Icon} className="size-3.5 text-primary" />}
+                    {categoryInfo.effective === cat.id && <HugeiconsIcon icon={Tick02Icon} className="size-3.5 text-primary" />}
                   </DropdownMenuItem>
                 ))}
                 {categoryInfo.override !== null && (

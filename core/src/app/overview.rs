@@ -96,6 +96,10 @@ pub struct MailOverview {
     #[serde(default)]
     #[ts(as = "Option<CategoryUnreadCounts>", optional)]
     pub category_unread: CategoryUnreadCounts,
+    /// Dynamic unread counts across all enabled folded inbox categories (built-in and custom).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<crate::mail::CategoryUnreadItem>>", optional)]
+    pub category_unreads: Vec<crate::mail::CategoryUnreadItem>,
     /// Senders with at least three unread messages in the unified inbox
     /// (locally archived mail left out), most unread first, then the most
     /// recent; at most five.
@@ -476,6 +480,9 @@ pub(crate) fn overview_at(
         .map(|(email, draft_id)| AwaitingReplyItem { email, draft_id })
         .collect();
 
+    let (category_unread, category_unreads) =
+        service.overview_category_unread(scope, &code_since)?;
+
     Ok(MailOverview {
         new_mail,
         starred_unread: service.overview_starred_unread(scope)?,
@@ -485,7 +492,8 @@ pub(crate) fn overview_at(
             &code_since,
             OVERVIEW_FOCUSED_UNREAD,
         )?,
-        category_unread: service.overview_category_unread(scope, &code_since)?,
+        category_unread,
+        category_unreads,
         unread_senders: service
             .overview_unread_senders(scope, OVERVIEW_UNREAD_SENDER_MIN, OVERVIEW_SENDERS)?
             .into_iter()

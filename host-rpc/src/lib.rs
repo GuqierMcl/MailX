@@ -10,6 +10,7 @@ pub mod accounts;
 pub mod action_items;
 pub mod ai;
 pub mod assistant;
+pub mod categories;
 pub mod compose_assist;
 pub mod contacts;
 pub mod drafts;
@@ -293,10 +294,18 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "emails_set_reply_dismissed",
     "emails_set_flags",
     "emails_set_tags",
+    "emails_set_category",
+    "emails_restore_category",
     "emails_mark_scope_read",
     "emails_select",
     "avatars_get",
     "image_cache_clear",
+    // categories (5)
+    "categories_list",
+    "categories_create",
+    "categories_update",
+    "categories_delete",
+    "categories_reorder",
     // tags (5)
     "tags_list",
     "tags_create",
@@ -488,6 +497,7 @@ enum RpcDomain {
     Accounts,
     Folders,
     Emails,
+    Categories,
     Tags,
     Rules,
     Sync,
@@ -584,10 +594,15 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "emails_set_reply_dismissed"
         | "emails_set_flags"
         | "emails_set_tags"
+        | "emails_set_category"
+        | "emails_restore_category"
         | "emails_mark_scope_read"
         | "emails_select"
         | "avatars_get"
         | "image_cache_clear" => Some(RpcDomain::Emails),
+
+        "categories_list" | "categories_create" | "categories_update" | "categories_delete"
+        | "categories_reorder" => Some(RpcDomain::Categories),
 
         "tags_list" | "tags_create" | "tags_update" | "tags_delete" | "tags_reorder" => {
             Some(RpcDomain::Tags)
@@ -784,6 +799,7 @@ pub async fn dispatch<C: HostRpcContext>(
         RpcDomain::Accounts => accounts::dispatch(ctx, command, payload).await,
         RpcDomain::Folders => folders::dispatch(ctx, command, payload).await,
         RpcDomain::Emails => emails::dispatch(ctx, command, payload).await,
+        RpcDomain::Categories => categories::dispatch(ctx, command, payload).await,
         RpcDomain::Tags => tags::dispatch(ctx, command, payload).await,
         RpcDomain::Rules => rules::dispatch(ctx, command, payload).await,
         RpcDomain::Sync => sync::dispatch(ctx, command, payload).await,

@@ -1,6 +1,7 @@
 import { Radio } from '@base-ui/react/radio'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
+  FilterHorizontalIcon,
   Layers01Icon,
   LeftToRightListBulletIcon,
   News01Icon,
@@ -27,6 +28,12 @@ const INBOX_VIEW_OPTIONS: InboxViewOption[] = [
     icon: Layers01Icon,
   },
   {
+    value: 'split',
+    label: () => t('mail:splitInboxTitle'),
+    subtitle: () => t('mail:splitInboxSubtitle'),
+    icon: FilterHorizontalIcon,
+  },
+  {
     value: 'simple',
     label: () => t('mail:classicInboxTitle'),
     subtitle: () => t('mail:classicInboxSubtitle'),
@@ -37,7 +44,6 @@ const INBOX_VIEW_OPTIONS: InboxViewOption[] = [
 function FocusedPreview() {
   return (
     <div aria-hidden="true" className="flex h-[108px] w-full flex-col gap-1.5 px-2.5 pt-2.5 pb-4">
-      {/* Main-list highlighted row (priority / fresh code) */}
       <div className="flex items-center gap-1.5 rounded-[5px] bg-primary/12 px-1.5 py-1">
         <span className="size-2 shrink-0 rounded-full bg-primary" />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -45,7 +51,6 @@ function FocusedPreview() {
           <span className="h-[2.5px] w-full rounded-full bg-foreground/20" />
         </div>
       </div>
-      {/* Regular personal mail rows */}
       <div className="flex items-center gap-1.5 px-1.5 py-0.5">
         <span className="size-2 shrink-0 rounded-full bg-amber-500" />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -53,29 +58,47 @@ function FocusedPreview() {
           <span className="h-[2.5px] w-11/12 rounded-full bg-foreground/15" />
         </div>
       </div>
-      <div className="flex items-center gap-1.5 px-1.5 py-0.5">
-        <span className="size-2 shrink-0 rounded-full bg-emerald-500" />
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="h-[3.5px] w-1/2 rounded-full bg-foreground/38" />
-          <span className="h-[2.5px] w-4/5 rounded-full bg-foreground/15" />
-        </div>
-      </div>
-      {/* Collapsed category summary rows */}
       <div className="mt-auto flex flex-col gap-1.5 rounded-[5px] bg-muted/55 px-1.5 py-1.5">
         <div className="flex items-center gap-1.5">
           <HugeiconsIcon icon={Notification03Icon} className="size-2.5 shrink-0 text-muted-foreground" strokeWidth={2} />
           <span className="h-[3px] w-4.5 shrink-0 rounded-full bg-foreground/32" />
           <span className="size-1 shrink-0 rounded-full bg-blue-500" />
           <span className="h-[2.5px] flex-1 rounded-full bg-foreground/14" />
-          <span className="size-1 shrink-0 rounded-full bg-sky-500" />
         </div>
         <div className="flex items-center gap-1.5">
           <HugeiconsIcon icon={News01Icon} className="size-2.5 shrink-0 text-muted-foreground" strokeWidth={2} />
           <span className="h-[3px] w-4.5 shrink-0 rounded-full bg-foreground/32" />
           <span className="size-1 shrink-0 rounded-full bg-emerald-500" />
           <span className="h-[2.5px] flex-1 rounded-full bg-foreground/14" />
-          <span className="size-1 shrink-0 rounded-full bg-amber-500" />
         </div>
+      </div>
+    </div>
+  )
+}
+
+function SplitPreview() {
+  return (
+    <div aria-hidden="true" className="flex h-[108px] w-full flex-col gap-2 px-2 pt-2.5 pb-4">
+      <div className="flex items-center gap-1">
+        <span className="h-3.5 w-7 rounded-full bg-primary/80" />
+        <span className="h-3.5 w-6 rounded-full bg-violet-500/25" />
+        <span className="h-3.5 w-6 rounded-full bg-amber-500/25" />
+        <span className="h-3.5 w-5 rounded-full bg-muted" />
+      </div>
+      <div className="flex flex-1 flex-col justify-between px-0.5">
+        {[
+          { dot: 'bg-primary', w1: 'w-2/3', w2: 'w-full' },
+          { dot: 'bg-violet-500', w1: 'w-3/5', w2: 'w-11/12' },
+          { dot: 'bg-emerald-500', w1: 'w-1/2', w2: 'w-4/5' },
+        ].map((row, idx) => (
+          <div key={idx} className="flex items-center gap-1.5">
+            <span className={cn('size-2 shrink-0 rounded-full', row.dot)} />
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className={cn('h-[3.5px] rounded-full bg-foreground/42', row.w1)} />
+              <span className={cn('h-[2.5px] rounded-full bg-foreground/15', row.w2)} />
+            </div>
+          </div>
+        ))}
       </div>
     </div>
   )
@@ -124,11 +147,11 @@ export function InboxViewCards({
       value={value}
       disabled={disabled}
       onValueChange={(next) => {
-        if (next === 'focused' || next === 'simple') {
+        if (next === 'focused' || next === 'split' || next === 'simple') {
           onChange(next)
         }
       }}
-      className={cn('grid grid-cols-2 gap-3', className)}
+      className={cn('grid grid-cols-3 gap-2.5', className)}
     >
       {INBOX_VIEW_OPTIONS.map((option) => (
         <Radio.Root
@@ -148,7 +171,7 @@ export function InboxViewCards({
                 'group-data-checked/view:border-primary group-data-checked/view:group-hover/view:border-primary',
               )}
             >
-              {option.value === 'focused' ? <FocusedPreview /> : <SimplePreview />}
+              {option.value === 'focused' ? <FocusedPreview /> : option.value === 'split' ? <SplitPreview /> : <SimplePreview />}
             </div>
             <span
               aria-hidden="true"

@@ -135,6 +135,7 @@ pub enum MailStateChangeKind {
     ReminderDismissed,
     SenderRule,
     Tags,
+    Categories,
 }
 
 /// Local change hints. Email IDs are bounded to 500; invalidate the account's

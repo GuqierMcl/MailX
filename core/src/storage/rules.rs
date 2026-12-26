@@ -308,7 +308,7 @@ fn merge_rules_for_message(msg: &RuleCandidateMessage, rules: &[StoredRule]) -> 
         merged.mark_starred |= rule.actions.mark_starred;
         merged.mute_notification |= rule.actions.mute_notification;
         if merged.set_category.is_none() && rule.actions.set_category.is_some() {
-            merged.set_category = rule.actions.set_category;
+            merged.set_category = rule.actions.set_category.clone();
         }
         if merged.disposition.is_none() {
             if rule.actions.move_to_trash {
@@ -667,6 +667,13 @@ fn update_rule_categories(
     if updates.is_empty() {
         return Ok(());
     }
+    let mut upsert_assigned = tx.prepare_cached(
+        "INSERT INTO message_assigned_categories(
+             account_id, mailbox_source_id, archive_key, source, category_id, updated_at
+         ) VALUES (?1, ?2, ?3, 'rule', ?4, ?5)
+         ON CONFLICT(account_id, mailbox_source_id, archive_key, source)
+         DO UPDATE SET category_id = excluded.category_id, updated_at = excluded.updated_at",
+    )?;
     let mut by_id =
         tx.prepare_cached("UPDATE messages SET rule_category = ?1, updated_at = ?2 WHERE id = ?3")?;
     let mut by_sibling = tx.prepare_cached(
@@ -676,10 +683,23 @@ fn update_rule_categories(
            AND message_id_header = ?5 AND remote_state = 'present'",
     )?;
     for (id, account_id, source_id, msg_id_header, category) in updates {
-        let cat = category.as_db_str();
-        by_id.execute(params![cat, timestamp, id])?;
-        if let Some(mid) = msg_id_header.as_deref().filter(|m| !m.is_empty()) {
-            by_sibling.execute(params![cat, timestamp, account_id, source_id, mid])?;
+        let archive_key = match msg_id_header.as_deref().filter(|m| !m.is_empty()) {
+            Some(mid) => format!("m:{mid}"),
+            None => format!("i:{id}"),
+        };
+        upsert_assigned.execute(params![
+            account_id,
+            source_id,
+            archive_key,
+            category.as_db_str(),
+            timestamp,
+        ])?;
+        if category.is_builtin() {
+            let cat = category.as_db_str();
+            by_id.execute(params![cat, timestamp, id])?;
+            if let Some(mid) = msg_id_header.as_deref().filter(|m| !m.is_empty()) {
+                by_sibling.execute(params![cat, timestamp, account_id, source_id, mid])?;
+            }
         }
     }
     Ok(())
@@ -758,9 +778,18 @@ impl Storage {
         if !has_any_action(&request.actions) && move_to_folder_remote_name.is_none() {
             return Err(AppError::validation("actions"));
         }
+        if let Some(cat) = &request.actions.set_category
+            && !super::categories::category_exists(&self.db, cat)?
+        {
+            return Err(AppError::validation("actions.setCategory"));
+        }
         let conditions_json =
             serde_json::to_string(&conditions).map_err(|_| AppError::new(ErrorCode::Internal))?;
-        let set_category = request.actions.set_category.map(MailCategory::as_db_str);
+        let set_category = request
+            .actions
+            .set_category
+            .as_ref()
+            .map(MailCategory::as_db_str);
         let stamp = now_iso();
 
         let tx = self.db.transaction()?;
@@ -954,7 +983,7 @@ impl Storage {
                                 mark_starred: draft.actions.mark_starred,
                                 mute_notification: draft.actions.mute_notification,
                                 move_to_trash: draft.actions.move_to_trash,
-                                set_category: draft.actions.set_category,
+                                set_category: draft.actions.set_category.clone(),
                             },
                             stop_processing: draft.stop_processing,
                             hit_count: 0,
@@ -1128,7 +1157,15 @@ impl Storage {
                         .is_none_or(|acct| acct == target.account_id)
             })
             .collect();
-        if rules.is_empty() {
+        let has_category_automation: bool = self.db.query_row(
+            "SELECT EXISTS (
+                 SELECT 1 FROM mail_categories
+                 WHERE enabled = 1 AND (auto_rule_json IS NOT NULL OR mute_notifications = 1)
+             )",
+            [],
+            |r| r.get(0),
+        )?;
+        if rules.is_empty() && !has_category_automation {
             return Ok(IncomingRuleEffects::default());
         }
 
@@ -1201,7 +1238,15 @@ impl Storage {
                         .is_none_or(|acct| acct == account_id)
             })
             .collect();
-        if rules.is_empty() {
+        let has_category_automation: bool = self.db.query_row(
+            "SELECT EXISTS (
+                 SELECT 1 FROM mail_categories
+                 WHERE enabled = 1 AND (auto_rule_json IS NOT NULL OR mute_notifications = 1)
+             )",
+            [],
+            |r| r.get(0),
+        )?;
+        if rules.is_empty() && !has_category_automation {
             return Ok(IncomingRuleEffects::default());
         }
 
@@ -1355,7 +1400,39 @@ impl Storage {
 
             update_rule_categories(&tx, &category_updates, &stamp)?;
             record_rule_hits(&tx, &hit_counts, &stamp)?;
+            if record_hits {
+                let auto_candidates: Vec<super::categories::AutoRuleCandidate> = candidates
+                    .iter()
+                    .map(|m| super::categories::AutoRuleCandidate {
+                        account_id: m.account_id.clone(),
+                        mailbox_source_id: m.mailbox_source_id.clone(),
+                        archive_key: m.archive_key.clone(),
+                        from_address: m.from_address.clone(),
+                        subject: m.subject.clone(),
+                        is_blocked: m.is_blocked,
+                    })
+                    .collect();
+                let auto_applied = super::categories::apply_category_auto_rules_in_tx(
+                    &tx,
+                    &auto_candidates,
+                    &stamp,
+                )?;
+                if auto_applied > 0 {
+                    for m in candidates {
+                        affected_accounts.insert(m.account_id.clone());
+                    }
+                }
+            }
             tx.commit()?;
+        }
+
+        // Suppress OS notifications for newly arrived messages whose effective category is muted.
+        if record_hits {
+            for msg in candidates {
+                if !msg.is_blocked && self.is_message_category_muted(&msg.id) {
+                    effects.suppress_notification_ids.insert(msg.id.clone());
+                }
+            }
         }
 
         // Apply tags (reusing `set_email_tags` so archive_key & overlapping Gmail siblings work).
@@ -1550,7 +1627,7 @@ impl Storage {
             }
             _ => None,
         };
-        let set_category = payload.set_category.map(MailCategory::as_db_str);
+        let set_category = payload.set_category.as_ref().map(MailCategory::as_db_str);
 
         let tx = self.db.transaction()?;
         // Keep only tags that exist locally (MAIL_TAG applies before MAIL_RULE).
@@ -1644,8 +1721,9 @@ impl Storage {
     }
 
     /// Recomputes whether a cached message belongs in the Focused Inbox main list
-    /// (honoring `messages.rule_category` after incoming rules run).
-    pub(crate) fn is_message_in_main_list(&self, message_id: &str) -> bool {
+    /// (honoring overrides, rules, sender rules, auto-rules, and `fold_in_focused`).
+    /// Returns `None` when `message_id` is not persisted in `messages`.
+    pub(crate) fn try_is_message_in_main_list(&self, message_id: &str) -> Option<bool> {
         let code_cutoff = super::messages::verification_code_cutoff();
         let sql = format!(
             "SELECT {}
@@ -1659,7 +1737,13 @@ impl Storage {
             .query_row(&sql, params![code_cutoff, message_id], |row| {
                 row.get::<_, bool>(0)
             })
-            .unwrap_or(true)
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub(crate) fn is_message_in_main_list(&self, message_id: &str) -> bool {
+        self.try_is_message_in_main_list(message_id).unwrap_or(true)
     }
 }
 
@@ -1788,7 +1872,7 @@ mod tests {
             is_flagged: false,
             flags: vec![],
             has_attachment,
-            detected_category: MailCategory::Notifications,
+            detected_category: MailCategory::notifications(),
             is_code_candidate: false,
             list_unsubscribe: None,
         }
@@ -1956,7 +2040,7 @@ mod tests {
                 }],
                 actions: MailRuleActions {
                     tag_ids: vec![tag_a.id.clone()],
-                    set_category: Some(MailCategory::Personal),
+                    set_category: Some(MailCategory::personal()),
                     ..Default::default()
                 },
                 stop_processing: false,
@@ -1979,7 +2063,7 @@ mod tests {
                 }],
                 actions: MailRuleActions {
                     tag_ids: vec![tag_b.id.clone()],
-                    set_category: Some(MailCategory::Newsletters),
+                    set_category: Some(MailCategory::newsletters()),
                     move_to_folder_id: Some(receipts_id.clone()),
                     ..Default::default()
                 },

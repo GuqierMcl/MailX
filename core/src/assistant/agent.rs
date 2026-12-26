@@ -1029,6 +1029,9 @@ fn summarize(
         "mail_folders" => ToolActivitySummary::Found {
             count: count(output.get("folders")),
         },
+        "categories_list" => ToolActivitySummary::Found {
+            count: count(output.get("categories")),
+        },
         "tags_list" => ToolActivitySummary::Found {
             count: count(output.get("tags")),
         },

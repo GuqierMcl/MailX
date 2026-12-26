@@ -5,7 +5,7 @@ import { errorText } from '@/i18n/errors'
 import { toast } from '@/components/ui/toast'
 import type { MailCategory, SenderRule, SenderRuleState } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
-import { contactKeys, mailKeys, verificationCodeKeys } from '@/lib/query-client'
+import { categoryKeys, contactKeys, mailKeys, verificationCodeKeys } from '@/lib/query-client'
 
 export function normalizeSenderAddress(address: string) {
   return address.trim().toLowerCase()
@@ -42,6 +42,7 @@ export function useSenderRules(client: MailxClient) {
   })
 
   const invalidateAll = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: categoryKeys.all })
     void queryClient.invalidateQueries({ queryKey: contactKeys.senderRules() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
@@ -93,15 +94,17 @@ export function useSenderRules(client: MailxClient) {
       isBlocked: boolean
       categoryOverride?: MailCategory | null
       showInMainList?: boolean
+      clearMessageOverrides?: boolean
     }
   >({
-    mutationFn: ({ address, isPriority, isBlocked, categoryOverride, showInMainList }) => {
-      if (categoryOverride == null && !showInMainList) {
+    mutationFn: ({ address, isPriority, isBlocked, categoryOverride, showInMainList, clearMessageOverrides }) => {
+      if (categoryOverride == null && !showInMainList && !clearMessageOverrides) {
         return client.setSenderRule(address, isPriority, isBlocked)
       }
       return client.setSenderRule(address, isPriority, isBlocked, {
         categoryOverride: categoryOverride ?? null,
         showInMainList: Boolean(showInMainList),
+        ...(clearMessageOverrides ? { clearMessageOverrides: true } : {}),
       })
     },
     onSuccess: () => {
@@ -160,7 +163,11 @@ export function useSenderRules(client: MailxClient) {
     }
   }, [isBlocked, mutateAsync, ruleOf])
 
-  const setCategoryOverride = useCallback(async (address: string, category: MailCategory | null) => {
+  const setCategoryOverride = useCallback(async (
+    address: string,
+    category: MailCategory | null,
+    options?: { clearMessageOverrides?: boolean },
+  ) => {
     const existing = ruleOf(address)
     try {
       await mutateAsync({
@@ -169,6 +176,7 @@ export function useSenderRules(client: MailxClient) {
         isBlocked: Boolean(existing?.isBlocked),
         categoryOverride: category,
         showInMainList: category === null || category === 'personal' ? false : Boolean(existing?.showInMainList),
+        clearMessageOverrides: options?.clearMessageOverrides,
       })
       return true
     } catch (error) {

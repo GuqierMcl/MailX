@@ -322,7 +322,13 @@ impl AccountService {
         &self,
         scope: &OverviewScope<'_>,
         code_cutoff: &str,
-    ) -> Result<crate::mail::CategoryUnreadCounts, AppError> {
+    ) -> Result<
+        (
+            crate::mail::CategoryUnreadCounts,
+            Vec<crate::mail::CategoryUnreadItem>,
+        ),
+        AppError,
+    > {
         self.storage.overview_category_unread(scope, code_cutoff)
     }
 
@@ -952,6 +958,65 @@ impl AccountService {
         tag_ids: &[String],
     ) -> Result<Vec<crate::mail::MailTag>, AppError> {
         self.storage.reorder_mail_tags(tag_ids)
+    }
+
+    pub fn list_mail_categories(
+        &self,
+        request: &crate::mail::ListMailCategoriesRequest,
+    ) -> Result<Vec<crate::mail::MailCategoryDef>, AppError> {
+        self.storage.list_mail_categories(request)
+    }
+
+    pub(crate) fn find_mail_category_by_id_or_name(
+        &self,
+        identifier: &str,
+    ) -> Result<Option<crate::mail::MailCategoryDef>, AppError> {
+        self.storage.find_mail_category_by_id_or_name(identifier)
+    }
+
+    pub fn create_mail_category(
+        &mut self,
+        request: &crate::mail::CreateMailCategoryRequest,
+    ) -> Result<crate::mail::MailCategoryDef, AppError> {
+        self.storage.create_mail_category(request)
+    }
+
+    pub fn update_mail_category(
+        &mut self,
+        request: &crate::mail::UpdateMailCategoryRequest,
+    ) -> Result<crate::mail::MailCategoryDef, AppError> {
+        self.storage.update_mail_category(request)
+    }
+
+    pub fn delete_mail_category(&mut self, id: &str) -> Result<(), AppError> {
+        self.storage.delete_mail_category(id)
+    }
+
+    pub fn reorder_mail_categories(
+        &mut self,
+        category_ids: &[crate::mail::MailCategory],
+    ) -> Result<Vec<crate::mail::MailCategoryDef>, AppError> {
+        self.storage.reorder_mail_categories(category_ids)
+    }
+
+    pub(crate) fn set_emails_category(
+        &mut self,
+        request: &crate::mail::SetEmailsCategoryRequest,
+    ) -> Result<
+        (
+            crate::mail::SetEmailsCategoryOutcome,
+            crate::storage::archives::ArchiveEffects,
+        ),
+        AppError,
+    > {
+        self.storage.set_emails_category(request)
+    }
+
+    pub(crate) fn restore_emails_category(
+        &mut self,
+        request: &crate::mail::RestoreEmailsCategoryRequest,
+    ) -> Result<crate::storage::archives::ArchiveEffects, AppError> {
+        self.storage.restore_emails_category(request)
     }
 
     pub fn list_mail_rules(&self) -> Result<Vec<crate::mail::MailRule>, AppError> {
