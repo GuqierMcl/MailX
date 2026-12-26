@@ -2,6 +2,8 @@
 
 状态：**已入仓（测试 / 未发布，Tier 2 排在桌面端迭代之后）**。实现位于 `server/`，部署参数、反代和备份流程见[自托管指南](../guides/zh-CN/self-hosting.md)。
 
+> **演进方向（Accepted / Planned）**：MailX 主打个人本地优先、AI 原生邮件工作台，`mailx-server` 定位为**个人单用户自托管工作台**（与桌面端同构，多身份视图通过「空间」区分，`.mailxbak` 与端到端同步 1:1 对齐）。下文记录当前已入仓的过渡实现；正式发布前计划**移除多用户管理与多租户 `TenantManager`**（取消自动创建外部新用户、多用户角色管理与按租户空闲回收，收敛为进程内常驻唯一 `MailxCore` 实例以保障 7×24 后台 IMAP IDLE、定时同步与提醒），同时**保留本地密码（可选 TOTP、会话管理）、可选 OIDC 统一登录与远程 MCP 的外部 OIDC 鉴权**——将 OIDC 收敛为由主人绑定的单用户外部身份（严格匹配 `issuer` 与 `subject`，所有登录方式最终访问同一账号与同一份数据）。后续不再扩展多用户或多租户能力；迁移时尽量保留原用户 ID 与数据关联，兼顾当前仅通过 OIDC 登录的单用户实例平滑过渡。详见 [ADR 0006](../adr/0006-server-multi-client-backend.md#2026-12-修订收敛为单用户自托管实例)。
+
 ## 宿主生命周期与租户隔离
 
 `mailx-server serve` 先校验配置和主密钥，再初始化认证库、租户管理器和主监听器，按配置启用独立的正文监听器。主监听器提供静态工作台（对 `index.html`、`/oauth/authorize` 及 SPA 回退 HTML 返回 `Cache-Control: no-cache`，对带内容指纹的 `/assets/*` 返回 `public, max-age=31536000, immutable`，对其余根级静态图标与 manifest 返回 `public, max-age=3600, stale-while-revalidate=86400`）、`/api/v1`、SSE 事件和可选的远程 MCP。健康和就绪探针位于主监听器。进程关闭时停止接收新连接，排空租户运行时。

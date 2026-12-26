@@ -55,7 +55,7 @@ MCP bridge 完成 token 握手后只转发 MCP 消息，本地 MCP 服务与工�
 | 存储 | SQLite + `rusqlite`，已采用 | 单写入连接 + 有界只读 WAL 快照池、默认 `NORMAL` 同步（外部副作用屏障临时提升至 `FULL`）、外键、迁移校验与目录锁；FTS5 trigram 索引头部、预览、已缓存正文、附件名和本机已发送副本，短词退回 LIKE；覆盖边界见[存储与搜索](storage-search.md) |
 | AI | Rust 流式适配器，支持 OpenAI 与 Anthropic 兼容接口 | Ollama 使用 OpenAI 兼容接口。模型和专用代理由用户配置，见[模型服务商配置](ai-providers.md) |
 | MCP | [官方 Rust SDK `rmcp`](https://github.com/modelcontextprotocol/rust-sdk)（仅 `server` 功能，独立 MCP 适配 crate） | 本地 IPC、stdio bridge、桌面开关与邮件工具已有实现；能力与授权边界见 [MCP 契约](../contracts/mcp.md) |
-| Web | Axum + 静态 SPA + HTTP / SSE（测试 / 未发布） | 多租户、本地密码登录（可选 TOTP）、OIDC、经 `mailx-host-rpc` 复用共享领域命令、经 `BodySource` 提供独立正文源和可选远程 MCP |
+| Web | Axum + 静态 SPA + HTTP / SSE（测试 / 未发布） | 面向个人单用户自托管：本地密码登录（可选 TOTP）、可选 OIDC 统一登录、经 `mailx-host-rpc` 复用共享领域命令、经 `BodySource` 提供独立正文源和可选远程 MCP（当前代码仍存留过渡期多租户层，计划在正式发布前移除多用户管理与 `TenantManager`，将 OIDC 收敛为单用户身份绑定并常驻唯一 `MailxCore`） |
 | 工具链 | Rust / Cargo、Bun | 工具链版本以根 `rust-toolchain.toml` 和 `package.json` 为准；`bun.lock`、`Cargo.lock` 锁定依赖 |
 
 依赖版本以各包清单和锁文件为准。选型理由见 [ADR 0001](../adr/0001-shared-core-and-hosts.md)、[ADR 0002](../adr/0002-stack-and-storage.md)。协议库的官方接口文档用于 M0 接入验证：[async-imap](https://docs.rs/async-imap/latest/async_imap/)、[lettre](https://docs.rs/lettre/latest/lettre/transport/smtp/struct.AsyncSmtpTransport.html)。
@@ -92,7 +92,7 @@ desktop/                    # mailx-desktop，Tauri 桌面宿主（已发布主�
   src/mcp.rs                # 本地 MCP 服务的启停、状态事件与命令
   capabilities/             # 主窗口权限
   icons/                    # 正式桌面应用图标与托盘图标资源
-server/                     # mailx-server，多用户自托管 Web 宿主与远程 MCP（测试 / 未发布）
+server/                     # mailx-server，个人自托管 Web 宿主与远程 MCP（测试 / 未发布；计划移除过渡期多租户层，收敛为单用户常驻核心与可选 OIDC 身份绑定）
 mobile-ffi/                 # mailx-mobile-ffi，移动端 C-ABI 桥接（测试 / 未发布）
 frontend/                   # React + TypeScript + Vite + shadcn 前端
   src/features/accounts/    # 账号管理、修改连接与添加账号弹窗，资料与连接表单
