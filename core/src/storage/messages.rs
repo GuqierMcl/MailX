@@ -1922,19 +1922,7 @@ impl Storage {
             let scope = ScopeFilter::new(query)?;
             let mut all_clauses = scope.clauses;
             all_clauses.extend(msg_extra_clauses);
-            let source = if query.from_address.is_some()
-                && query.folder_id.is_none()
-                && terms.is_none()
-                && req_tags.is_empty()
-            {
-                if query.from_sender_name.is_some() {
-                    "FROM messages m INDEXED BY messages_by_sender_scope"
-                } else {
-                    "FROM messages m INDEXED BY messages_by_sender"
-                }
-            } else {
-                "FROM messages m"
-            };
+            let source = sender_pinned_source(query, terms.is_some(), !req_tags.is_empty());
             let vis_plain = presence.visible_messages(source);
             arms.push(format!(
                 "SELECT {summary_cols}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, m.received_at {vis_plain}{not_moving} AND {} ORDER BY m.received_at DESC, m.id DESC LIMIT ?",
@@ -3426,19 +3414,7 @@ impl Storage {
             let scope = ScopeFilter::new(query)?;
             let mut all_clauses = scope.clauses;
             all_clauses.extend(msg_extra_clauses);
-            let source = if query.from_address.is_some()
-                && query.folder_id.is_none()
-                && terms.is_none()
-                && req_tags.is_empty()
-            {
-                if query.from_sender_name.is_some() {
-                    "FROM messages m INDEXED BY messages_by_sender_scope"
-                } else {
-                    "FROM messages m INDEXED BY messages_by_sender"
-                }
-            } else {
-                "FROM messages m"
-            };
+            let source = sender_pinned_source(query, terms.is_some(), !req_tags.is_empty());
             let vis_plain = presence.visible_messages(source);
             arms.push(format!(
                 "SELECT {selected_cols} {vis_plain}{not_moving} AND {} ORDER BY m.received_at DESC, m.id DESC LIMIT ?",
@@ -5064,6 +5040,25 @@ fn required_tag_ids(query: &EmailListQuery) -> Vec<String> {
         }
     }
     ids
+}
+
+/// Pins sender drill-downs (including folder-scoped sender and subject groups)
+/// to `messages_by_sender` / `messages_by_sender_scope` so un-`ANALYZE`d SQLite
+/// never falls back to `messages_by_account` when `f.id = ?` is also present.
+pub(super) fn sender_pinned_source(
+    query: &EmailListQuery,
+    has_terms: bool,
+    has_tags: bool,
+) -> &'static str {
+    if query.from_address.is_some() && !has_terms && !has_tags {
+        if query.from_sender_name.is_some() {
+            "FROM messages m INDEXED BY messages_by_sender_scope"
+        } else {
+            "FROM messages m INDEXED BY messages_by_sender"
+        }
+    } else {
+        "FROM messages m"
+    }
 }
 
 fn per_folder_ok(
