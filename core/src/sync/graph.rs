@@ -23,6 +23,7 @@ use crate::{
     graph::{DeltaOutcome, GraphClient, GraphError, GraphFolder, GraphMessage, GraphRecipient},
     imap::ImapError,
     mail::MailAddress,
+    net::http::KeptConnection,
     storage::{
         graph::{GraphFolderCursor, GraphItemRecord, UID_VALIDITY},
         messages::{FolderSyncCursor, SyncTarget},
@@ -731,7 +732,7 @@ pub(crate) async fn fetch_mime(
     item: &GraphItemRecord,
     limit: usize,
 ) -> Result<Option<Vec<u8>>, ImapError> {
-    fetch_mime_bounded(plan, item, limit, None).await
+    fetch_mime_bounded(plan, item, limit, None, &mut KeptConnection::default()).await
 }
 
 pub(crate) async fn fetch_mime_bounded(
@@ -739,9 +740,10 @@ pub(crate) async fn fetch_mime_bounded(
     item: &GraphItemRecord,
     limit: usize,
     timeouts: Option<(std::time::Duration, std::time::Duration)>,
+    kept: &mut KeptConnection,
 ) -> Result<Option<Vec<u8>>, ImapError> {
     let client = GraphClient::from_plan(plan);
-    let fut = client.fetch_mime(&item.item_id, limit);
+    let fut = client.fetch_mime(&item.item_id, limit, kept);
     let fetched = match timeouts {
         Some((_, fetch_timeout)) => tokio::time::timeout(fetch_timeout, fut)
             .await

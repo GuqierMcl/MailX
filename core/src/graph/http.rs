@@ -11,8 +11,8 @@ use crate::{
     net::{
         NetRoute,
         http::{
-            HttpError, HttpReply, HttpRequest, StreamLimits, send as http_send,
-            send_streaming_with_accept, sensitive_header,
+            HttpError, HttpReply, HttpRequest, KeptConnection, StreamLimits, send as http_send,
+            send_streaming_kept, sensitive_header,
         },
     },
 };
@@ -282,11 +282,13 @@ impl GraphClient {
     }
 
     /// Streams raw RFC 822 MIME bytes from `GET /me/messages/{id}/$value`,
-    /// stopping immediately if the payload exceeds `max_bytes`.
+    /// stopping immediately if the payload exceeds `max_bytes`. Uses the kept
+    /// connection when it can, and leaves one behind for the next read.
     pub(crate) async fn fetch_mime(
         &self,
         item_id: &str,
         max_bytes: usize,
+        kept: &mut KeptConnection,
     ) -> Result<Vec<u8>, GraphError> {
         let encoded = encode_path_segment(item_id);
         let url = self.endpoint(&format!("/me/messages/{encoded}/$value"))?;
@@ -307,7 +309,8 @@ impl GraphClient {
             let bearer = resolved.secret().map_err(map_oauth_error)?;
             let auth = sensitive_header(&format!("Bearer {}", bearer.expose_secret()))
                 .ok_or(GraphError::Protocol)?;
-            let mut stream = send_streaming_with_accept(
+            let mut stream = send_streaming_kept(
+                kept,
                 HttpRequest {
                     method: Method::GET,
                     url: &url,
@@ -339,6 +342,7 @@ impl GraphClient {
             while let Some(chunk) = stream.next_chunk().await.map_err(map_http_error)? {
                 out.extend_from_slice(&chunk);
             }
+            kept.connection = stream.into_connection();
             return Ok(out);
         }
     }
