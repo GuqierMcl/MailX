@@ -1,0 +1,923 @@
+//! Deterministic `EXPLAIN QUERY PLAN` and functional regression tests for
+//! holistic SQLite storage performance optimizations (migration 0091 and
+//! query-plan pinning).
+//!
+//! All query-plan assertions run on a freshly migrated, un-`ANALYZE`d database
+//! so index selection never relies on `sqlite_stat1`.
+
+use std::sync::Arc;
+
+use chrono::{SecondsFormat, Utc};
+use rusqlite::{Connection, params};
+use serde_json::json;
+use tempfile::TempDir;
+use uuid::Uuid;
+
+use super::Storage;
+use super::contacts::CandidateFilter;
+use super::messages::{OverviewScope, SyncTarget};
+use crate::accounts::AccountService;
+use crate::accounts::types::CreateAccountRequest;
+use crate::mail::{
+    CreateMailTagRequest, EmailListQuery, FolderRole, ListMailCategoriesRequest, MailAddress,
+    MailCategory,
+};
+use crate::secrets::test_support::MemorySecrets;
+use crate::sync::folders::FolderRecord;
+use crate::sync::headers::MessageRecord;
+
+struct Fixture {
+    _dir: TempDir,
+    service: AccountService,
+    account_id: String,
+    inbox_id: String,
+    archive_id: String,
+    inbox_target: SyncTarget,
+    archive_target: SyncTarget,
+}
+
+fn setup() -> Fixture {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let secrets: Arc<dyn crate::secrets::SecretStore> = Arc::new(MemorySecrets::default());
+    let mut service = AccountService::open(dir.path(), secrets).expect("open service");
+    let req: CreateAccountRequest = serde_json::from_value(json!({
+        "requestId": Uuid::new_v4().to_string(),
+        "config": {
+            "displayName": "Perf Test",
+            "emailAddress": "me@example.test",
+            "providerId": null,
+            "imap": { "host": "127.0.0.1", "port": 143, "tls": "none", "username": "me@example.test" },
+            "smtp": { "host": "127.0.0.1", "port": 25, "tls": "none", "username": "me@example.test" },
+            "authentication": {
+                "kind": "password",
+                "mode": "shared",
+                "password": { "action": "replace", "value": "secret" }
+            },
+            "route": { "kind": "direct" }
+        }
+    }))
+    .expect("valid CreateAccountRequest");
+    let account = service.create(req).expect("create account");
+
+    let mk_folder = |remote: &str, name: &str, role: FolderRole, unseen: u32| FolderRecord {
+        remote_name: remote.into(),
+        parent_remote_name: None,
+        name: name.into(),
+        delimiter: Some("/".into()),
+        role,
+        selectable: true,
+        attributes: Vec::new(),
+        status: Some(crate::imap::FolderStatus {
+            messages: unseen,
+            unseen,
+            uid_next: Some(unseen + 1),
+            uid_validity: Some(7),
+            highest_modseq: None,
+        }),
+    };
+    service
+        .store_folders(
+            &account.id,
+            &account.mailbox_source_id,
+            &[
+                mk_folder("INBOX", "Inbox", FolderRole::Inbox, 3),
+                mk_folder("Archive", "Archive", FolderRole::Archive, 3),
+                mk_folder("Sent", "Sent", FolderRole::Sent, 0),
+            ],
+        )
+        .expect("store_folders");
+
+    let folders = service.mail_folders(&account.id).expect("mail_folders");
+    let inbox_id = folders
+        .iter()
+        .find(|f| f.role == FolderRole::Inbox)
+        .unwrap()
+        .id
+        .clone();
+    let archive_id = folders
+        .iter()
+        .find(|f| f.role == FolderRole::Archive)
+        .unwrap()
+        .id
+        .clone();
+
+    let inbox_target = SyncTarget {
+        account_id: account.id.clone(),
+        mailbox_source_id: account.mailbox_source_id.clone(),
+        folder_id: inbox_id.clone(),
+        uid_validity: 7,
+    };
+    let archive_target = SyncTarget {
+        account_id: account.id.clone(),
+        mailbox_source_id: account.mailbox_source_id.clone(),
+        folder_id: archive_id.clone(),
+        uid_validity: 7,
+    };
+    service
+        .ensure_generation(&inbox_target, "2026-01-01")
+        .unwrap()
+        .unwrap();
+    service
+        .ensure_generation(&archive_target, "2026-01-01")
+        .unwrap()
+        .unwrap();
+
+    Fixture {
+        _dir: dir,
+        service,
+        account_id: account.id,
+        inbox_id,
+        archive_id,
+        inbox_target,
+        archive_target,
+    }
+}
+
+fn eqp(db: &Connection, sql: &str) -> Vec<String> {
+    let mut stmt = db
+        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+        .unwrap_or_else(|err| panic!("EXPLAIN failed for:\n{sql}\nerror: {err}"));
+    stmt.query_map([], |row| row.get::<_, String>(3))
+        .expect("query_map eqp")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("collect eqp")
+}
+
+fn make_record(uid: u32, from: &str, subject: &str, received_at: &str) -> MessageRecord {
+    MessageRecord {
+        uid,
+        message_id_header: Some(format!("msg-{uid}@example.test")),
+        original_message_id: None,
+        sent_identity_policy: crate::providers::for_imap_host("").policy_key(),
+        in_reply_to: None,
+        references_header: None,
+        subject: subject.into(),
+        from_name: Some("Sender".into()),
+        from_address: from.into(),
+        to_addresses: vec![MailAddress {
+            name: Some("Me".into()),
+            address: "me@example.test".into(),
+        }],
+        cc_addresses: Vec::new(),
+        reply_to_addresses: Vec::new(),
+        received_at: received_at.into(),
+        sent_at: Some(received_at.into()),
+        size: Some(2048),
+        is_read: false,
+        is_flagged: false,
+        flags: Vec::new(),
+        has_attachment: false,
+        detected_category: MailCategory::personal(),
+        is_code_candidate: false,
+        list_unsubscribe: None,
+    }
+}
+
+#[test]
+fn migration_0091_objects_and_fk_cascade_index_exist() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let storage = Storage::open(dir.path()).expect("open storage");
+
+    for table in ["body_inflight", "storage_perf_state", "message_thread_refs"] {
+        let exists: bool = storage
+            .db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+                [table],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(exists, "missing table {table}");
+    }
+
+    for index in [
+        "drafts_by_source_email",
+        "drafts_by_account_source_email",
+        "outbox_unreconciled_sent",
+        "outbox_by_conversation",
+        "folder_sync_cursors_active_history",
+        "blob_retirements_by_time",
+        "message_thread_refs_by_message",
+    ] {
+        let exists: bool = storage
+            .db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1)",
+                [index],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(exists, "missing index {index}");
+    }
+
+    // Deleting a message triggers ON DELETE SET NULL check on `drafts(source_email_id)`.
+    let delete_plan = eqp(&storage.db, "DELETE FROM messages WHERE id = 'nonexistent'");
+    assert!(
+        delete_plan
+            .iter()
+            .any(|line| line.contains("drafts_by_source_email")),
+        "DELETE FROM messages must use drafts_by_source_email for FK check: {delete_plan:?}"
+    );
+    assert!(
+        !delete_plan.iter().any(|line| line.contains("SCAN drafts")),
+        "DELETE FROM messages must not full-scan drafts: {delete_plan:?}"
+    );
+}
+
+#[test]
+fn explain_query_plans_pin_expected_indexes_without_analyze() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let storage = Storage::open(dir.path()).expect("open storage");
+
+    // 1. Folder list & body_prefetch_neighbors -> messages_by_folder, zero temp B-tree.
+    let folder_plan = eqp(
+        &storage.db,
+        "SELECT m.id FROM messages m INDEXED BY messages_by_folder
+         WHERE m.folder_id = 'f1' AND m.remote_state = 'present'
+         ORDER BY m.received_at DESC, m.id DESC LIMIT 50",
+    );
+    assert!(
+        folder_plan.iter().any(|l| l.contains("messages_by_folder")),
+        "folder list plan: {folder_plan:?}"
+    );
+    assert!(
+        !folder_plan.iter().any(|l| l.contains("TEMP B-TREE")),
+        "folder list should not sort via temp B-tree: {folder_plan:?}"
+    );
+
+    // 2. Conversation sibling query -> messages_by_conversation.
+    let conv_plan = eqp(
+        &storage.db,
+        "SELECT m.id FROM messages m INDEXED BY messages_by_conversation
+         WHERE m.account_id = 'a1' AND m.conversation_id = 'c1' AND m.remote_state = 'present'",
+    );
+    assert!(
+        conv_plan
+            .iter()
+            .any(|l| l.contains("messages_by_conversation")),
+        "conversation sibling plan: {conv_plan:?}"
+    );
+
+    // 3. Tag view -> message_tags_by_tag + messages_by_message_id (no SCAN m).
+    let tag_plan = eqp(
+        &storage.db,
+        "SELECT m.id
+         FROM message_tags mt INDEXED BY message_tags_by_tag
+         JOIN messages m INDEXED BY messages_by_message_id
+           ON m.account_id = mt.account_id
+          AND m.mailbox_source_id = mt.mailbox_source_id
+          AND m.message_id_header = substr(mt.archive_key, 3)
+         WHERE mt.tag_id = 't1' AND mt.archive_key LIKE 'm:%' AND m.remote_state = 'present'",
+    );
+    assert!(
+        tag_plan.iter().any(|l| l.contains("message_tags_by_tag"))
+            && tag_plan
+                .iter()
+                .any(|l| l.contains("messages_by_message_id")),
+        "tag view plan: {tag_plan:?}"
+    );
+    assert!(
+        !tag_plan.iter().any(|l| l.contains("SCAN m")),
+        "tag view must not scan messages: {tag_plan:?}"
+    );
+
+    // 4. Contact drill-down & list_sender_rules -> messages_by_sender.
+    let sender_plan = eqp(
+        &storage.db,
+        "SELECT m.id FROM messages m INDEXED BY messages_by_sender
+         WHERE lower(m.from_address) = 'alice@example.test' AND m.remote_state = 'present'
+         ORDER BY m.received_at DESC, m.id DESC LIMIT 50",
+    );
+    assert!(
+        sender_plan.iter().any(|l| l.contains("messages_by_sender")),
+        "contact drill-down plan: {sender_plan:?}"
+    );
+
+    // 5. list_contact_aggregations -> messages_by_sender_scope.
+    let agg_plan = eqp(
+        &storage.db,
+        "SELECT r.address,
+                (SELECT COUNT(*) FROM messages m INDEXED BY messages_by_sender_scope
+                 WHERE lower(m.from_address) = +r.address
+                   AND lower(trim(COALESCE(m.from_name, ''), ' ' || char(9, 10, 13))) = +r.sender_name_key
+                   AND m.remote_state = 'present')
+         FROM contact_aggregations r",
+    );
+    assert!(
+        agg_plan
+            .iter()
+            .any(|l| l.contains("messages_by_sender_scope")),
+        "contact_aggregations plan: {agg_plan:?}"
+    );
+
+    // 6. Global contact_candidates -> USING COVERING INDEX messages_by_sender_name.
+    let cand_plan = eqp(
+        &storage.db,
+        "SELECT m.from_address, m.from_name
+         FROM messages m INDEXED BY messages_by_sender_name
+         WHERE m.from_address <> ''",
+    );
+    assert!(
+        cand_plan
+            .iter()
+            .any(|l| l.contains("COVERING INDEX messages_by_sender_name")),
+        "global contact_candidates must use covering index: {cand_plan:?}"
+    );
+
+    // 7. Overview starred unread -> messages_starred_unread; folder_counts blocked -> messages_unread_by_sender.
+    let starred_plan = eqp(
+        &storage.db,
+        "SELECT m.id FROM messages m INDEXED BY messages_starred_unread
+         WHERE m.is_flagged = 1 AND m.is_read = 0 AND m.remote_state = 'present'",
+    );
+    assert!(
+        starred_plan
+            .iter()
+            .any(|l| l.contains("messages_starred_unread")),
+        "starred unread plan: {starred_plan:?}"
+    );
+
+    let unread_sender_plan = eqp(
+        &storage.db,
+        "SELECT m.folder_id, COUNT(*)
+         FROM sender_rules sr
+         JOIN messages m INDEXED BY messages_unread_by_sender
+           ON lower(m.from_address) = +sr.address
+         WHERE sr.is_blocked = 1 AND m.is_read = 0 AND m.remote_state = 'present'
+         GROUP BY m.folder_id",
+    );
+    assert!(
+        unread_sender_plan
+            .iter()
+            .any(|l| l.contains("messages_unread_by_sender")),
+        "folder_counts blocked unread plan: {unread_sender_plan:?}"
+    );
+
+    // 8. offline_pending_candidates -> messages_by_folder without temp B-tree.
+    let offline_plan = eqp(
+        &storage.db,
+        "SELECT m.id FROM messages m INDEXED BY messages_by_folder
+         WHERE m.folder_id = 'f1' AND m.remote_state = 'present'
+           AND m.received_at >= '' AND m.body_state <> 'failed'
+         ORDER BY m.received_at DESC, m.id DESC LIMIT 20",
+    );
+    assert!(
+        offline_plan
+            .iter()
+            .any(|l| l.contains("messages_by_folder"))
+            && !offline_plan.iter().any(|l| l.contains("TEMP B-TREE")),
+        "offline_pending_candidates plan: {offline_plan:?}"
+    );
+
+    // 9. prune_retired_blobs -> blob_retirements_by_time.
+    let prune_plan = eqp(
+        &storage.db,
+        "SELECT DISTINCT r.raw_sha256
+         FROM blob_retirements r INDEXED BY blob_retirements_by_time
+         WHERE r.retired_at <= '2026-01-01T00:00:00.000Z' LIMIT 100",
+    );
+    assert!(
+        prune_plan
+            .iter()
+            .any(|l| l.contains("blob_retirements_by_time")),
+        "prune_retired_blobs plan: {prune_plan:?}"
+    );
+
+    // 10. reconcile_sent_copies -> outbox_unreconciled_sent.
+    let outbox_plan = eqp(
+        &storage.db,
+        "SELECT o.id FROM outbox o INDEXED BY outbox_unreconciled_sent
+         WHERE o.account_id = 'a1' AND o.state = 'accepted'
+           AND o.server_copy_message_id IS NULL
+           AND o.copy_status IN ('notNeeded', 'written')",
+    );
+    assert!(
+        outbox_plan
+            .iter()
+            .any(|l| l.contains("outbox_unreconciled_sent")),
+        "reconcile_sent_copies plan: {outbox_plan:?}"
+    );
+}
+
+#[test]
+fn folder_counts_main_list_only_handles_pending_moves_accurately() {
+    let mut f = setup();
+    let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+
+    let mut newsletter_stay = make_record(3, "news-stay@example.test", "Weekly Digest", &now);
+    newsletter_stay.detected_category = MailCategory::newsletters();
+    let mut newsletter_in = make_record(12, "news-in@example.test", "Monthly Digest", &now);
+    newsletter_in.detected_category = MailCategory::newsletters();
+
+    f.service
+        .store_message_batch(
+            &f.inbox_target,
+            &[
+                make_record(1, "normal@example.test", "Normal Inbox", &now),
+                make_record(2, "blocked@example.test", "Blocked Inbox", &now),
+                newsletter_stay,
+                make_record(4, "moving-out@example.test", "Moving Out", &now),
+            ],
+            4,
+        )
+        .unwrap();
+    f.service
+        .store_message_batch(
+            &f.archive_target,
+            &[
+                make_record(10, "arch@example.test", "Archive Stay", &now),
+                make_record(11, "blocked@example.test", "Blocked Moving In", &now),
+                newsletter_in,
+            ],
+            12,
+        )
+        .unwrap();
+
+    f.service
+        .storage()
+        .db
+        .execute(
+            "INSERT INTO sender_rules (address, is_priority, is_blocked, updated_at)
+             VALUES ('blocked@example.test', 0, 1, ?1)",
+            [&now],
+        )
+        .expect("block sender");
+
+    let db = &f.service.storage().db;
+    let id_for = |uid: u32| -> String {
+        db.query_row("SELECT id FROM messages WHERE uid = ?1", [uid], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    let moving_out_id = id_for(4);
+    let blocked_in_id = id_for(11);
+    let news_in_id = id_for(12);
+
+    // Reflect pending local moves on both `message_moves` and stored `folders.unread_count`
+    // (as `schedule_move` does): Inbox 4 - 1 + 2 = 5; Archive 3 - 2 + 1 = 2.
+    for (msg_id, src_folder, uid, target) in [
+        (&moving_out_id, &f.inbox_id, 4u32, &f.archive_id),
+        (&blocked_in_id, &f.archive_id, 11u32, &f.inbox_id),
+        (&news_in_id, &f.archive_id, 12u32, &f.inbox_id),
+    ] {
+        db.execute(
+            "INSERT INTO message_moves (
+                message_id, batch_id, account_id, mailbox_source_id, folder_id,
+                uid_validity, uid, target_folder_id, due_at, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, 7, ?6, ?7, ?8, ?8)",
+            params![
+                msg_id,
+                Uuid::new_v4().to_string(),
+                f.account_id,
+                f.inbox_target.mailbox_source_id,
+                src_folder,
+                uid,
+                target,
+                now
+            ],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "UPDATE folders SET unread_count = 5 WHERE id = ?1",
+        [&f.inbox_id],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE folders SET unread_count = 2 WHERE id = ?1",
+        [&f.archive_id],
+    )
+    .unwrap();
+
+    // `main_list_only = false`: subtracts blocked senders (uid 2 stationary + uid 11 moving in) -> 5 - 2 = 3.
+    let raw = f
+        .service
+        .mail_folders_with_options(&f.account_id, false)
+        .unwrap();
+    let inbox_raw = raw
+        .iter()
+        .find(|x| x.id == f.inbox_id)
+        .unwrap()
+        .unread_count;
+    let arch_raw = raw
+        .iter()
+        .find(|x| x.id == f.archive_id)
+        .unwrap()
+        .unread_count;
+    assert_eq!(inbox_raw, 3);
+    assert_eq!(arch_raw, 2);
+
+    // `main_list_only = true`: also subtracts folded newsletters (uid 3 stationary + uid 12 moving in) -> 3 - 2 = 1.
+    let main = f
+        .service
+        .mail_folders_with_options(&f.account_id, true)
+        .unwrap();
+    let inbox_main = main
+        .iter()
+        .find(|x| x.id == f.inbox_id)
+        .unwrap()
+        .unread_count;
+    let arch_main = main
+        .iter()
+        .find(|x| x.id == f.archive_id)
+        .unwrap()
+        .unread_count;
+    assert_eq!(inbox_main, 1);
+    assert_eq!(arch_main, 2);
+}
+
+#[test]
+fn email_coverage_skips_indexed_bodies_without_search_and_counts_with_search() {
+    let mut f = setup();
+    let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    f.service
+        .store_message_batch(
+            &f.inbox_target,
+            &[make_record(1, "alice@example.test", "Invoice 2026", &now)],
+            1,
+        )
+        .unwrap();
+    f.service
+        .storage()
+        .db
+        .execute("UPDATE search_docs SET has_body = 1", [])
+        .unwrap();
+
+    // Non-search browse omits `indexed_bodies` scan and reports 0.
+    let browse = f
+        .service
+        .list_emails(&EmailListQuery {
+            folder_id: Some(f.inbox_id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(browse.items.len(), 1);
+    assert_eq!(browse.coverage.indexed_bodies, 0);
+
+    // Search query computes `indexed_bodies` accurately.
+    let search = f
+        .service
+        .list_emails(&EmailListQuery {
+            folder_id: Some(f.inbox_id.clone()),
+            text: Some("Invoice".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(search.coverage.indexed_bodies, 1);
+}
+
+#[test]
+fn startup_recovers_body_inflight_in_o1_and_defers_legacy_fetching_sweep() {
+    let f = setup();
+    let dir_path = f._dir.path().to_path_buf();
+    let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    let mut service = f.service;
+    service
+        .store_message_batch(
+            &f.inbox_target,
+            &[
+                make_record(1, "a@example.test", "Legacy Fetching", &now),
+                make_record(2, "b@example.test", "Inflight Fetching", &now),
+            ],
+            2,
+        )
+        .unwrap();
+    let legacy_id: String = service
+        .storage()
+        .db
+        .query_row("SELECT id FROM messages WHERE uid = 1", [], |r| r.get(0))
+        .unwrap();
+    let inflight_id: String = service
+        .storage()
+        .db
+        .query_row("SELECT id FROM messages WHERE uid = 2", [], |r| r.get(0))
+        .unwrap();
+    service
+        .storage()
+        .db
+        .execute(
+            "UPDATE messages SET body_state = 'fetching' WHERE id IN (?1, ?2)",
+            params![legacy_id, inflight_id],
+        )
+        .unwrap();
+    service
+        .storage()
+        .db
+        .execute(
+            "INSERT INTO body_inflight (message_id) VALUES (?1)",
+            [&inflight_id],
+        )
+        .unwrap();
+    service
+        .storage()
+        .db
+        .execute(
+            "UPDATE storage_perf_state SET legacy_fetching_swept = 0 WHERE id = 1",
+            [],
+        )
+        .unwrap();
+    drop(service);
+
+    // Reopening recovers `body_inflight` immediately without scanning all `messages`.
+    let mut reopened = Storage::open(&dir_path).expect("reopen storage");
+    let state_of = |db: &Connection, id: &str| -> String {
+        db.query_row("SELECT body_state FROM messages WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(state_of(&reopened.db, &inflight_id), "missing");
+    assert_eq!(state_of(&reopened.db, &legacy_id), "fetching");
+
+    // Deferred background sweep cleans legacy rows and sets `legacy_fetching_swept = 1`.
+    assert!(reopened.sweep_legacy_fetching_bodies().unwrap());
+    assert_eq!(state_of(&reopened.db, &legacy_id), "missing");
+    assert!(!reopened.sweep_legacy_fetching_bodies().unwrap());
+}
+
+#[test]
+fn optimized_storage_queries_smoke_execute_cleanly() {
+    let mut f = setup();
+    let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    f.service
+        .store_message_batch(
+            &f.inbox_target,
+            &[
+                make_record(1, "alice@example.test", "Hello Alpha", &now),
+                make_record(2, "bob@example.test", "Hello Beta", &now),
+            ],
+            2,
+        )
+        .unwrap();
+
+    let tag = f
+        .service
+        .create_mail_tag(&CreateMailTagRequest {
+            name: "Important".into(),
+            color: "#ff0000".into(),
+        })
+        .unwrap();
+    let _ = f
+        .service
+        .list_emails(&EmailListQuery {
+            tag_id: Some(tag.id),
+            ..Default::default()
+        })
+        .unwrap();
+    let _ = f
+        .service
+        .list_emails(&EmailListQuery {
+            from_address: Some("alice@example.test".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let _ = f
+        .service
+        .list_emails(&EmailListQuery {
+            correspondent_addresses: vec!["alice@example.test".into()],
+            ..Default::default()
+        })
+        .unwrap();
+    let _ = f
+        .service
+        .list_mail_categories(&ListMailCategoriesRequest::default())
+        .unwrap();
+    let _ = f.service.storage().list_contact_aggregations().unwrap();
+    let _ = f.service.storage().list_sender_rules().unwrap();
+    let acct_slice = [f.account_id.clone()];
+    for filter in [
+        CandidateFilter::All,
+        CandidateFilter::Contains {
+            text: "alice".into(),
+            pinyin: false,
+        },
+        CandidateFilter::Contains {
+            text: "alice".into(),
+            pinyin: true,
+        },
+        CandidateFilter::Prefix {
+            text: "alice".into(),
+            pinyin: false,
+        },
+        CandidateFilter::Prefix {
+            text: "alice".into(),
+            pinyin: true,
+        },
+    ] {
+        let _ = f
+            .service
+            .storage()
+            .contact_candidates(&filter, None)
+            .unwrap();
+        let _ = f
+            .service
+            .storage()
+            .contact_candidates(&filter, Some(&acct_slice))
+            .unwrap();
+    }
+    let _ = f
+        .service
+        .storage()
+        .offline_pending_candidates(&f.account_id, 20)
+        .unwrap();
+    let scope = OverviewScope::new(None).unwrap();
+    let _ = f.service.storage().overview_starred_unread(&scope).unwrap();
+    let _ = f
+        .service
+        .storage()
+        .overview_priority_unread(&scope)
+        .unwrap();
+    let _ = f
+        .service
+        .storage()
+        .overview_inbox_unread(
+            &scope,
+            "2020-01-01T00:00:00.000Z",
+            "2099-01-01T00:00:00.000Z",
+        )
+        .unwrap();
+    let _ = f
+        .service
+        .storage()
+        .overview_awaiting_replies(&scope, "2020-01-01T00:00:00.000Z", 20)
+        .unwrap();
+    let _ = f.service.prune_retired_blobs(300, 100).unwrap();
+}
+
+#[test]
+fn dual_review_edge_cases_quoted_addresses_multi_tag_blank_draft_and_inflight_clear() {
+    let mut f = setup();
+    let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+
+    // 1. Quoted RFC 5322 recipient address (`"john doe"@example.test`) must not be
+    //    dropped by the JSON `instr()` prefilter in correspondent queries (Claude P2-1).
+    let mut sent_quoted = make_record(101, "me@example.test", "Quoted To", &now);
+    sent_quoted.to_addresses = vec![MailAddress {
+        name: Some("John Doe".into()),
+        address: "\"john doe\"@example.test".into(),
+    }];
+    let folders = f.service.mail_folders(&f.account_id).unwrap();
+    let sent_id = folders
+        .iter()
+        .find(|fld| fld.role == FolderRole::Sent)
+        .unwrap()
+        .id
+        .clone();
+    let sent_target = SyncTarget {
+        account_id: f.account_id.clone(),
+        mailbox_source_id: f.inbox_target.mailbox_source_id.clone(),
+        folder_id: sent_id,
+        uid_validity: 7,
+    };
+    f.service
+        .ensure_generation(&sent_target, "2026-01-01")
+        .unwrap()
+        .unwrap();
+    f.service
+        .store_message_batch(&sent_target, &[sent_quoted], 101)
+        .unwrap();
+    let corr_page = f
+        .service
+        .list_emails(&EmailListQuery {
+            correspondent_addresses: vec!["\"john doe\"@example.test".into()],
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(corr_page.items.len(), 1);
+    assert_eq!(corr_page.items[0].subject, "Quoted To");
+
+    // 2. Multi-tag AND filter (`tag_ids`) via indexed `tag_driven` path (#863 integration).
+    f.service
+        .store_message_batch(
+            &f.inbox_target,
+            &[
+                make_record(201, "alice@example.test", "Both Tags", &now),
+                make_record(202, "bob@example.test", "One Tag Only", &now),
+            ],
+            202,
+        )
+        .unwrap();
+    let id_both: String = f
+        .service
+        .storage()
+        .db
+        .query_row("SELECT id FROM messages WHERE uid = 201", [], |r| r.get(0))
+        .unwrap();
+    let id_one: String = f
+        .service
+        .storage()
+        .db
+        .query_row("SELECT id FROM messages WHERE uid = 202", [], |r| r.get(0))
+        .unwrap();
+    let tag_a = f
+        .service
+        .create_mail_tag(&CreateMailTagRequest {
+            name: "Alpha".into(),
+            color: "#ff0000".into(),
+        })
+        .unwrap();
+    let tag_b = f
+        .service
+        .create_mail_tag(&CreateMailTagRequest {
+            name: "Beta".into(),
+            color: "#00ff00".into(),
+        })
+        .unwrap();
+    f.service
+        .set_email_tags(
+            &crate::mail::SetEmailTagsRequest {
+                email_ids: vec![id_both.clone()],
+                add_tag_ids: vec![tag_a.id.clone(), tag_b.id.clone()],
+                remove_tag_ids: Vec::new(),
+            },
+            false,
+        )
+        .unwrap();
+    f.service
+        .set_email_tags(
+            &crate::mail::SetEmailTagsRequest {
+                email_ids: vec![id_one],
+                add_tag_ids: vec![tag_a.id.clone()],
+                remove_tag_ids: Vec::new(),
+            },
+            false,
+        )
+        .unwrap();
+    let multi_tag_page = f
+        .service
+        .list_emails(&EmailListQuery {
+            tag_ids: vec![tag_a.id, tag_b.id],
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(multi_tag_page.items.len(), 1);
+    assert_eq!(multi_tag_page.items[0].id, id_both);
+
+    // 3. `draft_list` filters out whitespace-only (`\n\t`) and signature-only drafts
+    //    even when `untouched_fingerprint IS NULL` (Subagent P2-1 + Claude P3-1).
+    let blank_ws_id = Uuid::new_v4().to_string();
+    let blank_sig_id = Uuid::new_v4().to_string();
+    f.service
+        .storage()
+        .db
+        .execute(
+            "INSERT INTO drafts (
+                id, account_id, kind, client_mutation_id, create_canonical,
+                to_addresses, cc_addresses, bcc_addresses, subject,
+                body_text, body_html, revision, created_at, updated_at, untouched_fingerprint
+             ) VALUES (?1, ?2, 'new', ?3, 'c1', '[]', '[]', '[]', '', '\n\t  \n', '<p><br></p>', 1, ?4, ?4, NULL)",
+            params![blank_ws_id, f.account_id, Uuid::new_v4().to_string(), now],
+        )
+        .unwrap();
+    f.service
+        .storage()
+        .db
+        .execute(
+            "INSERT INTO drafts (
+                id, account_id, kind, client_mutation_id, create_canonical,
+                to_addresses, cc_addresses, bcc_addresses, subject,
+                body_text, body_html, revision, created_at, updated_at, untouched_fingerprint
+             ) VALUES (?1, ?2, 'new', ?3, 'c2', '[]', '[]', '[]', '', '-- My Sig', '<div data-mailx-signature=\"1\">-- My Sig</div>', 1, ?4, ?4, NULL)",
+            params![blank_sig_id, f.account_id, Uuid::new_v4().to_string(), now],
+        )
+        .unwrap();
+    let listed_drafts = f.service.storage().draft_list(Some(&f.account_id)).unwrap();
+    assert!(
+        listed_drafts.is_empty(),
+        "whitespace-only and signature-only drafts must be filtered out: {listed_drafts:?}"
+    );
+
+    // 4. Clearing offline cache must NOT delete `body_inflight` for rows still in `fetching` (Subagent P2-2).
+    f.service
+        .storage()
+        .db
+        .execute(
+            "UPDATE messages SET body_state = 'fetching', offline_failure = 'tooLarge' WHERE id = ?1",
+            [&id_both],
+        )
+        .unwrap();
+    f.service
+        .storage()
+        .db
+        .execute(
+            "INSERT INTO body_inflight (message_id) VALUES (?1)",
+            [&id_both],
+        )
+        .unwrap();
+    let _ = f.service.offline_clear_folder(&f.inbox_id).unwrap();
+    let still_inflight: bool = f
+        .service
+        .storage()
+        .db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM body_inflight WHERE message_id = ?1)",
+            [&id_both],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        still_inflight,
+        "clear_cached_rows must preserve body_inflight when body_state remains fetching"
+    );
+}

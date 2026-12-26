@@ -658,15 +658,24 @@ impl MailxCore {
             cache.requests.entry(url.clone()).or_default().clone()
         };
         let _request = request.lock().await;
+        let verify_not_blocked = |core: MailxCore, saved: BodyBinding| async move {
+            tokio::task::spawn_blocking(move || {
+                let service = core.read_accounts().map_err(unavailable)?;
+                check(&service, &saved).map_err(unavailable)?;
+                if service
+                    .is_message_sender_blocked(&saved.identity.message_id)
+                    .map_err(unavailable)?
+                {
+                    return Err(ImageFetchError::Cancelled);
+                }
+                Ok(())
+            })
+            .await
+            .map_err(unavailable)?
+            .map_err(ImageFetchFailure::from)
+        };
         if let Some(image) = binding.cached_remote_image(&url).map_err(unavailable)? {
-            let service = self.accounts().map_err(unavailable)?;
-            check(&service, binding).map_err(unavailable)?;
-            if service
-                .is_message_sender_blocked(&binding.identity.message_id)
-                .map_err(unavailable)?
-            {
-                return Err(ImageFetchError::Cancelled.into());
-            }
+            verify_not_blocked(self.clone(), binding.clone()).await?;
             return Ok(image);
         }
         if let Some(failure) = binding
@@ -680,21 +689,14 @@ impl MailxCore {
         }
         let cache_key = remote_cache_key(binding, &url);
         if let Some(image) = self.images.get(&cache_key, REMOTE_IMAGE_TTL) {
-            let service = self.accounts().map_err(unavailable)?;
-            check(&service, binding).map_err(unavailable)?;
-            if service
-                .is_message_sender_blocked(&binding.identity.message_id)
-                .map_err(unavailable)?
-            {
-                return Err(ImageFetchError::Cancelled.into());
-            }
+            verify_not_blocked(self.clone(), binding.clone()).await?;
             binding.cache_remote_image(url, &image)?;
             return Ok(image);
         }
         let core = self.clone();
         let saved = binding.clone();
         let route = tokio::task::spawn_blocking(move || {
-            let service = core.accounts().map_err(unavailable)?;
+            let service = core.read_accounts().map_err(unavailable)?;
             check(&service, &saved).map_err(unavailable)?;
             if service
                 .is_message_sender_blocked(&saved.identity.message_id)
@@ -724,16 +726,7 @@ impl MailxCore {
                 return Err(failure);
             }
         };
-        {
-            let service = self.accounts().map_err(unavailable)?;
-            check(&service, binding).map_err(unavailable)?;
-            if service
-                .is_message_sender_blocked(&binding.identity.message_id)
-                .map_err(unavailable)?
-            {
-                return Err(ImageFetchError::Cancelled.into());
-            }
-        }
+        verify_not_blocked(self.clone(), binding.clone()).await?;
         binding.cache_remote_image(url, &image)?;
         self.images.put(&cache_key, &image);
         Ok(image)

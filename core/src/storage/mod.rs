@@ -66,6 +66,8 @@ pub(crate) mod templates;
 pub(crate) mod translations;
 
 #[cfg(test)]
+mod perf_eqp_tests;
+#[cfg(test)]
 mod phase1_tests;
 #[cfg(test)]
 mod phase2_tests;
@@ -141,7 +143,7 @@ impl Storage {
         db.pragma_update(None, "foreign_keys", true)?;
         db.pragma_update(None, "query_only", true)?;
         db.pragma_update(None, "temp_store", "MEMORY")?;
-        db.pragma_update(None, "cache_size", -16_000i64)?;
+        db.pragma_update(None, "cache_size", -32_000i64)?;
         #[cfg(not(windows))]
         let _ = db.pragma_update(None, "mmap_size", 268_435_456i64);
         Ok(Self {
@@ -191,6 +193,8 @@ impl Storage {
         let mut db = Connection::open(directory.join("mailx.sqlite3"))?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "foreign_keys", true)?;
+        db.pragma_update(None, "temp_store", "MEMORY")?;
+        db.pragma_update(None, "cache_size", -32_000i64)?;
         migrations::apply_with(
             &mut db,
             migrations::MIGRATIONS,
@@ -216,7 +220,8 @@ impl Storage {
         };
         storage.migrate_outbox_snapshots()?;
         storage.backfill_outbox_list_fields()?;
-        storage.recover_bodies()?;
+        storage.recover_inflight_bodies()?;
+        let _ = storage.recover_blobs_at(chrono::Utc::now())?;
         storage.ensure_search_index_version()?;
         storage.ensure_category_backfill_version()?;
         storage.reconcile_cached_sent_copies()?;

@@ -287,29 +287,30 @@ pub(super) fn delete_draft_and_dead_sends(
 /// Reconcile accepted sends against current, visible Sent identities. Used in
 /// both arrival orders and at startup; provider rules have already extracted
 /// the optional original identity. Standard IDs take precedence over aliases.
-pub(super) fn reconcile_sent_copies(
+pub(crate) fn reconcile_sent_copies(
     tx: &rusqlite::Connection,
     account_id: &str,
     folder_id: Option<&str>,
     now: &str,
 ) -> Result<usize, AppError> {
-    let pending: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM outbox WHERE account_id = ?1 AND state = 'accepted'
-         AND copy_status IN ('notNeeded','written') AND server_copy_message_id IS NULL AND (?2 IS NULL OR copy_folder_id = ?2
-             OR (copy_folder_id IS NULL AND copy_status = 'notNeeded'
-                 AND EXISTS(SELECT 1 FROM folders WHERE id = ?2 AND role = 'sent'))))",
-        params![account_id, folder_id],
-        |row| row.get(0),
-    )?;
+    let pending: bool = tx
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM outbox INDEXED BY outbox_unreconciled_sent
+             WHERE account_id = ?1 AND state = 'accepted'
+               AND copy_status IN ('notNeeded','written') AND server_copy_message_id IS NULL
+               AND (?2 IS NULL OR copy_folder_id = ?2
+                 OR (copy_folder_id IS NULL AND copy_status = 'notNeeded'
+                     AND EXISTS(SELECT 1 FROM folders WHERE id = ?2 AND role = 'sent'))))",
+        )?
+        .query_row(params![account_id, folder_id], |row| row.get(0))?;
     if !pending {
         return Ok(0);
     }
     let host: String = tx
-        .query_row(
+        .prepare_cached(
             "SELECT host FROM mail_connections WHERE account_id = ?1 AND protocol = 'imap'",
-            [account_id],
-            |row| row.get(0),
-        )
+        )?
+        .query_row([account_id], |row| row.get(0))
         .optional()?
         .unwrap_or_default();
     let policy = crate::providers::for_imap_host(&host).policy_key();
@@ -322,156 +323,282 @@ pub(super) fn reconcile_sent_copies(
         Err(error) if error.code == ErrorCode::NotFound => return Ok(0),
         Err(error) => return Err(error),
     };
-    let ids = {
-        let mut select = tx.prepare_cached(
-            "SELECT o.id FROM outbox o
-             WHERE o.account_id = ?1 AND o.state = 'accepted' AND o.server_copy_message_id IS NULL
-             AND o.copy_status IN ('notNeeded','written')
-             AND EXISTS (
-               SELECT 1 FROM messages m
-               JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
-               JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
-                 AND f.mailbox_source_id = m.mailbox_source_id
-               WHERE m.account_id = o.account_id AND (?3 IS NULL OR m.folder_id = ?3)
-                 AND f.selectable = 1 AND f.origin = 'remote' AND f.role NOT IN ('junk','trash')
-                 AND (o.copy_source_id IS NULL OR o.copy_source_id = m.mailbox_source_id
-                      OR (o.copy_status = 'notNeeded' AND o.copy_folder_id IS NULL AND ?4))
-                 AND (o.copy_remote_name IS NULL OR o.copy_remote_name = f.remote_name)
-                 AND (o.copy_target_uid_validity IS NULL OR o.copy_target_uid_validity = m.uid_validity)
-                 AND (f.id = o.copy_folder_id OR
-                      (o.copy_folder_id IS NULL AND o.copy_status = 'notNeeded' AND f.role = 'sent'))
-                 AND m.remote_state = 'present'
-                 AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-                 AND ((o.copy_status = 'written' AND m.uid_validity = o.copy_uid_validity AND m.uid = o.copy_uid)
-                   OR m.message_id_header = trim(o.message_id, '<>')
-                   OR (m.original_message_id = trim(o.message_id, '<>') AND m.sent_identity_policy = ?2
-                     AND lower(m.from_address) = lower(json_extract(o.envelope, '$.from'))
-                     AND NOT EXISTS (SELECT 1 FROM outbox direct WHERE direct.account_id = m.account_id
-                       AND trim(direct.message_id, '<>') = m.message_id_header))))",
-        )?;
-        select
-            .query_map(
-                params![account_id, policy, folder_id, server_saves_sent],
-                |row| row.get::<_, String>(0),
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?
+    let account_source_id: Option<String> = tx
+        .prepare_cached("SELECT mailbox_source_id FROM accounts WHERE id = ?1")?
+        .query_row([account_id], |row| row.get(0))
+        .optional()?;
+    let Some(account_source_id) = account_source_id else {
+        return Ok(0);
     };
-    for id in &ids {
-        // Carry forward any local tags placed on the local Sent copy when the
-        // server rewrote or stripped Message-ID (e.g. provider compatibility or APPEND).
-        // Applies the exact same folder, deletion, and direct-match guards as the
-        // reconciliation SELECT above so tags never leak across folders sharing (uid_validity, uid).
-        tx.execute(
-            "INSERT OR IGNORE INTO message_tags (account_id, mailbox_source_id, archive_key, tag_id, created_at)
-             SELECT mt.account_id, mt.mailbox_source_id,
-                    CASE WHEN COALESCE(m.message_id_header, '') <> '' THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END,
-                    mt.tag_id, mt.created_at
-             FROM outbox o
-             JOIN accounts a ON a.id = o.account_id
-             JOIN message_tags mt
-               ON mt.account_id = o.account_id
-              AND mt.mailbox_source_id = a.mailbox_source_id
-              AND mt.archive_key = CASE WHEN trim(o.message_id, '<>') <> '' THEN 'm:' || trim(o.message_id, '<>') ELSE 'o:' || o.id END
-             JOIN messages m
-               ON m.account_id = o.account_id
-              AND m.mailbox_source_id = a.mailbox_source_id
-              AND (?3 IS NULL OR m.folder_id = ?3)
-              AND m.remote_state = 'present'
-              AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-             JOIN folders f
-               ON f.id = m.folder_id AND f.account_id = m.account_id
-              AND f.mailbox_source_id = m.mailbox_source_id
-              AND f.selectable = 1 AND f.origin = 'remote' AND f.role NOT IN ('junk', 'trash')
-              AND (o.copy_source_id IS NULL OR o.copy_source_id = m.mailbox_source_id
-                   OR (o.copy_status = 'notNeeded' AND o.copy_folder_id IS NULL AND ?4))
-              AND (o.copy_remote_name IS NULL OR o.copy_remote_name = f.remote_name)
-              AND (o.copy_target_uid_validity IS NULL OR o.copy_target_uid_validity = m.uid_validity)
-              AND (f.id = o.copy_folder_id OR
-                   (o.copy_folder_id IS NULL AND o.copy_status = 'notNeeded' AND f.role = 'sent'))
-             WHERE o.id = ?1
-               AND (COALESCE(m.message_id_header, '') = '' OR m.message_id_header <> trim(o.message_id, '<>'))
-               AND ((o.copy_status = 'written' AND m.uid_validity = o.copy_uid_validity AND m.uid = o.copy_uid)
-                 OR (m.original_message_id = trim(o.message_id, '<>') AND m.sent_identity_policy = ?2
-                     AND lower(m.from_address) = lower(json_extract(o.envelope, '$.from'))
-                     AND NOT EXISTS (SELECT 1 FROM outbox direct WHERE direct.account_id = m.account_id
-                       AND trim(direct.message_id, '<>') = m.message_id_header)))",
-            params![id, policy, folder_id, server_saves_sent],
+
+    struct PendingOutbox {
+        id: String,
+        trimmed_msg_id: String,
+        from_lower: Option<String>,
+        copy_status: String,
+        copy_folder_id: Option<String>,
+        copy_source_id: Option<String>,
+        copy_remote_name: Option<String>,
+        copy_target_uid_validity: Option<i64>,
+        copy_uid_validity: Option<i64>,
+        copy_uid: Option<i64>,
+    }
+
+    let pending_rows: Vec<PendingOutbox> = {
+        let mut stmt = tx.prepare_cached(
+            "SELECT o.id, trim(o.message_id, '<>'), lower(json_extract(o.envelope, '$.from')),
+                    o.copy_status, o.copy_folder_id, o.copy_source_id, o.copy_remote_name,
+                    o.copy_target_uid_validity, o.copy_uid_validity, o.copy_uid
+             FROM outbox o INDEXED BY outbox_unreconciled_sent
+             WHERE o.account_id = ?1 AND o.state = 'accepted'
+               AND o.server_copy_message_id IS NULL
+               AND o.copy_status IN ('notNeeded','written')",
         )?;
-        // Carry forward any local "Watch for Reply" tracking onto the server copy
-        // when the provider rewrote or stripped the outgoing Message-ID.
-        let carried_watch = tx.execute(
-            "INSERT OR IGNORE INTO message_reply_watches
-                (account_id, mailbox_source_id, archive_key, watched_at, due_at, overdue_at, notified_at, reminder_dismissed)
-             SELECT w.account_id, w.mailbox_source_id,
-                    CASE WHEN COALESCE(m.message_id_header, '') <> '' THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END,
-                    w.watched_at, w.due_at, w.overdue_at, w.notified_at, w.reminder_dismissed
-             FROM outbox o
-             JOIN accounts a ON a.id = o.account_id
-             JOIN message_reply_watches w
-               ON w.account_id = o.account_id
-              AND w.mailbox_source_id = a.mailbox_source_id
-              AND w.archive_key = CASE WHEN trim(o.message_id, '<>') <> '' THEN 'm:' || trim(o.message_id, '<>') ELSE 'o:' || o.id END
-             JOIN messages m
-               ON m.account_id = o.account_id
-              AND m.mailbox_source_id = a.mailbox_source_id
-              AND (?3 IS NULL OR m.folder_id = ?3)
-              AND m.remote_state = 'present'
-              AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-             JOIN folders f
-               ON f.id = m.folder_id AND f.account_id = m.account_id
+        stmt.query_map([account_id], |row| {
+            Ok(PendingOutbox {
+                id: row.get(0)?,
+                trimmed_msg_id: row.get(1)?,
+                from_lower: row.get(2)?,
+                copy_status: row.get(3)?,
+                copy_folder_id: row.get(4)?,
+                copy_source_id: row.get(5)?,
+                copy_remote_name: row.get(6)?,
+                copy_target_uid_validity: row.get(7)?,
+                copy_uid_validity: row.get(8)?,
+                copy_uid: row.get(9)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+
+    // Probe 1: Exact `(folder_id, uid_validity, uid)` UNIQUE index lookup for IMAP APPENDUID copies.
+    let mut probe_uid = tx.prepare_cached(
+        "SELECT m.id, COALESCE(m.message_id_header, '')
+         FROM messages m
+         JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
               AND f.mailbox_source_id = m.mailbox_source_id
-              AND f.selectable = 1 AND f.origin = 'remote' AND f.role NOT IN ('junk', 'trash')
-              AND (o.copy_source_id IS NULL OR o.copy_source_id = m.mailbox_source_id
-                   OR (o.copy_status = 'notNeeded' AND o.copy_folder_id IS NULL AND ?4))
-              AND (o.copy_remote_name IS NULL OR o.copy_remote_name = f.remote_name)
-              AND (o.copy_target_uid_validity IS NULL OR o.copy_target_uid_validity = m.uid_validity)
-              AND (f.id = o.copy_folder_id OR
-                   (o.copy_folder_id IS NULL AND o.copy_status = 'notNeeded' AND f.role = 'sent'))
-             WHERE o.id = ?1
-               AND (COALESCE(m.message_id_header, '') = '' OR m.message_id_header <> trim(o.message_id, '<>'))
-               AND ((o.copy_status = 'written' AND m.uid_validity = o.copy_uid_validity AND m.uid = o.copy_uid)
-                 OR (m.original_message_id = trim(o.message_id, '<>') AND m.sent_identity_policy = ?2
-                     AND lower(m.from_address) = lower(json_extract(o.envelope, '$.from'))
-                     AND NOT EXISTS (SELECT 1 FROM outbox direct WHERE direct.account_id = m.account_id
-                       AND trim(direct.message_id, '<>') = m.message_id_header)))",
-            params![id, policy, folder_id, server_saves_sent],
-        )?;
-        if carried_watch > 0 {
-            tx.execute(
+         WHERE m.folder_id = ?1 AND m.uid_validity = ?2 AND m.uid = ?3
+           AND m.account_id = ?4 AND m.mailbox_source_id = ?5
+           AND (?6 IS NULL OR m.folder_id = ?6)
+           AND f.selectable = 1 AND f.origin = 'remote' AND f.role NOT IN ('junk','trash')
+           AND (?7 IS NULL OR ?7 = m.mailbox_source_id)
+           AND (?8 IS NULL OR ?8 = f.remote_name)
+           AND (?9 IS NULL OR ?9 = m.uid_validity)
+           AND m.remote_state = 'present'
+           AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+         LIMIT 1",
+    )?;
+    // Probe 2: Indexed `(account_id, message_id_header)` lookup.
+    let mut probe_msg_id = tx.prepare_cached(
+        "SELECT m.id, COALESCE(m.message_id_header, '')
+         FROM messages m INDEXED BY messages_by_message_id
+         JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
+              AND f.mailbox_source_id = m.mailbox_source_id
+         WHERE m.account_id = ?1 AND m.message_id_header = ?2
+           AND m.mailbox_source_id = ?3
+           AND (?4 IS NULL OR m.folder_id = ?4)
+           AND f.selectable = 1 AND f.origin = 'remote' AND f.role NOT IN ('junk','trash')
+           AND (?5 IS NULL OR ?5 = m.mailbox_source_id
+                OR (?6 = 'notNeeded' AND ?7 IS NULL AND ?8))
+           AND (?9 IS NULL OR ?9 = f.remote_name)
+           AND (?10 IS NULL OR ?10 = m.uid_validity)
+           AND (f.id = ?7 OR (?7 IS NULL AND ?6 = 'notNeeded' AND f.role = 'sent'))
+           AND m.remote_state = 'present'
+           AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+         LIMIT 1",
+    )?;
+    // Probe 3: Indexed partial `(account_id, original_message_id)` lookup for provider-rewritten IDs.
+    let mut probe_orig_id = tx.prepare_cached(
+        "SELECT m.id, COALESCE(m.message_id_header, '')
+         FROM messages m INDEXED BY messages_by_original_message_id
+         JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
+              AND f.mailbox_source_id = m.mailbox_source_id
+         WHERE m.account_id = ?1 AND m.original_message_id = ?2
+           AND m.original_message_id IS NOT NULL
+           AND m.mailbox_source_id = ?3
+           AND m.sent_identity_policy = ?4
+           AND lower(m.from_address) = ?5
+           AND (?6 IS NULL OR m.folder_id = ?6)
+           AND f.selectable = 1 AND f.origin = 'remote' AND f.role NOT IN ('junk','trash')
+           AND (?7 IS NULL OR ?7 = m.mailbox_source_id
+                OR (?8 = 'notNeeded' AND ?9 IS NULL AND ?10))
+           AND (?11 IS NULL OR ?11 = f.remote_name)
+           AND (?12 IS NULL OR ?12 = m.uid_validity)
+           AND (f.id = ?9 OR (?9 IS NULL AND ?8 = 'notNeeded' AND f.role = 'sent'))
+           AND m.remote_state = 'present'
+           AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+           AND NOT EXISTS (SELECT 1 FROM outbox direct WHERE direct.account_id = m.account_id
+               AND direct.message_id IN (m.message_id_header, '<' || m.message_id_header || '>'))
+         LIMIT 1",
+    )?;
+
+    type MatchedOutboxEntry = (PendingOutbox, String, String, Option<(String, String)>);
+    let mut matched_entries: Vec<MatchedOutboxEntry> = Vec::new();
+    for row in pending_rows {
+        let mut found: Option<(String, String)> = None;
+        let mut rewritten_extra: Option<(String, String)> = None;
+        // Standard Message-ID match first (matches original precedence).
+        if !row.trimmed_msg_id.is_empty() {
+            found = probe_msg_id
+                .query_row(
+                    params![
+                        account_id,
+                        row.trimmed_msg_id,
+                        account_source_id,
+                        folder_id,
+                        row.copy_source_id,
+                        row.copy_status,
+                        row.copy_folder_id,
+                        server_saves_sent,
+                        row.copy_remote_name,
+                        row.copy_target_uid_validity,
+                    ],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .optional()?;
+        }
+        if found.is_none()
+            && row.copy_status == "written"
+            && let (Some(cfid), Some(cuv), Some(cuid)) =
+                (&row.copy_folder_id, row.copy_uid_validity, row.copy_uid)
+        {
+            found = probe_uid
+                .query_row(
+                    params![
+                        cfid,
+                        cuv,
+                        cuid,
+                        account_id,
+                        account_source_id,
+                        folder_id,
+                        row.copy_source_id,
+                        row.copy_remote_name,
+                        row.copy_target_uid_validity,
+                    ],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .optional()?;
+        }
+        if !row.trimmed_msg_id.is_empty()
+            && let Some(ref from_lower) = row.from_lower
+        {
+            let needs_orig_probe = match &found {
+                None => true,
+                // If an exact Message-ID copy matched, still check whether a
+                // provider-rewritten copy also exists so tags/watches carry over.
+                Some((_, hdr)) => hdr == &row.trimmed_msg_id,
+            };
+            if needs_orig_probe {
+                let orig = probe_orig_id
+                    .query_row(
+                        params![
+                            account_id,
+                            row.trimmed_msg_id,
+                            account_source_id,
+                            policy,
+                            from_lower,
+                            folder_id,
+                            row.copy_source_id,
+                            row.copy_status,
+                            row.copy_folder_id,
+                            server_saves_sent,
+                            row.copy_remote_name,
+                            row.copy_target_uid_validity,
+                        ],
+                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                    )
+                    .optional()?;
+                if found.is_none() {
+                    found = orig;
+                } else {
+                    rewritten_extra = orig;
+                }
+            }
+        }
+        if let Some((msg_id, msg_hdr)) = found {
+            matched_entries.push((row, msg_id, msg_hdr, rewritten_extra));
+        }
+    }
+    drop(probe_uid);
+    drop(probe_msg_id);
+    drop(probe_orig_id);
+
+    for (row, matched_msg_id, matched_msg_hdr, rewritten_extra) in &matched_entries {
+        let old_key = if !row.trimmed_msg_id.is_empty() {
+            format!("m:{}", row.trimmed_msg_id)
+        } else {
+            format!("o:{}", row.id)
+        };
+        let mut target_keys: Vec<String> = Vec::new();
+        let primary_key = if !matched_msg_hdr.is_empty() {
+            format!("m:{matched_msg_hdr}")
+        } else {
+            format!("i:{matched_msg_id}")
+        };
+        if primary_key != old_key {
+            target_keys.push(primary_key);
+        }
+        if let Some((extra_id, extra_hdr)) = rewritten_extra {
+            let extra_key = if !extra_hdr.is_empty() {
+                format!("m:{extra_hdr}")
+            } else {
+                format!("i:{extra_id}")
+            };
+            if extra_key != old_key && !target_keys.contains(&extra_key) {
+                target_keys.push(extra_key);
+            }
+        }
+        let mut any_carried_watch = false;
+        for new_key in &target_keys {
+            tx.prepare_cached(
+                "INSERT OR IGNORE INTO message_tags (account_id, mailbox_source_id, archive_key, tag_id, created_at)
+                 SELECT account_id, mailbox_source_id, ?4, tag_id, created_at
+                 FROM message_tags
+                 WHERE account_id = ?1 AND mailbox_source_id = ?2 AND archive_key = ?3",
+            )?
+            .execute(params![account_id, account_source_id, old_key, new_key])?;
+            let carried_watch = tx
+                .prepare_cached(
+                    "INSERT OR IGNORE INTO message_reply_watches
+                        (account_id, mailbox_source_id, archive_key, watched_at, due_at, overdue_at, notified_at, reminder_dismissed)
+                     SELECT account_id, mailbox_source_id, ?4, watched_at, due_at, overdue_at, notified_at, reminder_dismissed
+                     FROM message_reply_watches
+                     WHERE account_id = ?1 AND mailbox_source_id = ?2 AND archive_key = ?3",
+                )?
+                .execute(params![account_id, account_source_id, old_key, new_key])?;
+            if carried_watch > 0 {
+                any_carried_watch = true;
+            }
+        }
+        if any_carried_watch {
+            tx.prepare_cached(
                 "DELETE FROM message_reply_watches
-                 WHERE (account_id, mailbox_source_id, archive_key) IN (
-                     SELECT o.account_id, a.mailbox_source_id,
-                            CASE WHEN trim(o.message_id, '<>') <> '' THEN 'm:' || trim(o.message_id, '<>') ELSE 'o:' || o.id END
-                     FROM outbox o
-                     JOIN accounts a ON a.id = o.account_id
-                     WHERE o.id = ?1
-                 )",
-                [id],
-            )?;
+                 WHERE account_id = ?1 AND mailbox_source_id = ?2 AND archive_key = ?3",
+            )?
+            .execute(params![account_id, account_source_id, old_key])?;
         }
         if let Some(hash) = tx
-            .query_row(
+            .prepare_cached(
                 "SELECT snapshot_hash FROM outbox
                  WHERE id = ?1 AND state = 'accepted' AND server_copy_message_id IS NULL",
-                [id],
-                |r| r.get::<_, Option<String>>(0),
-            )
+            )?
+            .query_row([&row.id], |r| r.get::<_, Option<String>>(0))
             .optional()?
             .flatten()
         {
             super::bodies::retire_blob_hashes(tx, [hash.as_str()], "reconcile_sent_copy", now)?;
         }
-        tx.execute(
+        tx.prepare_cached(
             "UPDATE outbox SET server_copy_message_id = message_id, snapshot_hash = NULL,
              snapshot_size = NULL, snapshot_released_at = ?2, updated_at = ?2,
              copy_status = CASE WHEN copy_status = 'notNeeded' THEN 'notNeeded' ELSE 'written' END,
              copy_error = NULL, copy_next_attempt_at = NULL
              WHERE id = ?1 AND state = 'accepted' AND server_copy_message_id IS NULL",
-            params![id, now],
-        )?;
-        super::search_index::remove_local(tx, id)?;
+        )?
+        .execute(params![row.id, now])?;
+        super::search_index::remove_local(tx, &row.id)?;
     }
-    Ok(ids.len())
+    Ok(matched_entries.len())
 }
 
 impl Storage {

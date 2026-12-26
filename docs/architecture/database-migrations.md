@@ -386,6 +386,14 @@ frontend/src/features/startup/
 - 新建 STRICT `WITHOUT ROWID` 表 `message_category_overrides(account_id, mailbox_source_id, archive_key, category_id, updated_at)` 与 `message_assigned_categories(account_id, mailbox_source_id, archive_key, source, category_id, updated_at)`（`source IN ('rule', 'auto')`），主键键结构与 `message_tags` / `message_set_aside` 一致（跨 `UIDVALIDITY` 重置与文件夹移动保留），外键 `category_id REFERENCES mail_categories(id) ON DELETE CASCADE` 保证删除自定义分类时自动清理覆盖与自动归类记录且绝不删除邮件。
 - 原地重建轻量配置表 `sender_rules` 与 `mail_rules`（连同 `mail_rule_tags` 一并无损迁移并重建全部索引），将 `category_override` 与 `set_category` 的旧三枚举 `CHECK` 放宽为任意 1–64 字符非空分类 ID，使发件人规则与收信规则可直接指向自定义分类。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 存储查询与启动恢复性能索引
+
+`0091_storage_performance_indexes.sql` 做纯 $O(1)$ 结构变更（严格不触碰或扫描 `messages`、`message_bodies`、`message_parts`、`search_docs`、`search_fts`、`ews_items` 等大表）：
+
+- 在小表 `drafts` 上建立部分索引 `drafts_by_source_email` 与 `drafts_by_account_source_email`，避免删除邮件时 `ON DELETE SET NULL` 全表扫描草稿；在 `outbox` 上建立 `outbox_unreconciled_sent` 并放宽 `outbox_by_conversation` 覆盖范围；在 `folder_sync_cursors` 上建立 `folder_sync_cursors_active_history` 并新增可空列 `sent_identity_policy_done`；在 `blob_retirements` 上建立 `blob_retirements_by_time` 加速批量清理。
+- 新建 STRICT `WITHOUT ROWID` 表 `body_inflight(message_id)` 与单行状态表 `storage_perf_state(id, legacy_fetching_swept)`，使正常启动的正文恢复仅处理在途行（$O(1)$），升级后遗留的 `'fetching'` 行扫描与 `BlobStore` 全量孤儿清理由 `StartupReady` 后的统一后台维护任务异步完成。
+- 新建 STRICT `WITHOUT ROWID` 倒排引用表 `message_thread_refs(account_id, ref_message_id, message_id)`（附按 `message_id` 索引），并为 `threading_state` 新增 `refs_version`、`refs_backfill_done`、`refs_cursor_id` 列；新写入与头刷新实时维护引用关系，历史行由后台分批任务按主键游标补齐，完成后消除对话串接对 `references_header` 的全账号扫描。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

@@ -236,7 +236,7 @@ impl MailxCore {
         if should_upgrade {
             self.ensure_full_body_blocking(email_id)?;
         }
-        let service = self.accounts()?;
+        let service = self.read_accounts()?;
         // Resolve the visible summary first so unknown or cross-tenant IDs
         // fail consistently with `NotFound` rather than `BodyNotCached`.
         let summary = service.email_summary(email_id)?;
@@ -257,7 +257,7 @@ impl MailxCore {
         &self,
         folder_id: &str,
     ) -> Result<LocalFolderExportPlan, AppError> {
-        let service = self.accounts()?;
+        let service = self.read_accounts()?;
         let name = service.export_folder_name(folder_id)?;
         let rows = service.export_local_folder_rows(folder_id)?;
         Ok(LocalFolderExportPlan {
@@ -344,7 +344,7 @@ impl MailxCore {
 
     /// Every complete message of a local folder as mboxrd, lossless.
     pub fn export_local_folder(&self, folder_id: &str) -> Result<(String, Vec<u8>), AppError> {
-        let service = self.accounts()?;
+        let service = self.read_accounts()?;
         let name = service.export_folder_name(folder_id)?;
         let rows = service.export_local_folder_rows(folder_id)?;
         let mut out = Vec::new();

@@ -161,6 +161,10 @@ impl AccountService {
         self.storage.wake_due_snoozes(now)
     }
 
+    pub(crate) fn has_due_reminders(&self, now: &str) -> Result<bool, AppError> {
+        self.storage.has_due_reminders(now)
+    }
+
     pub(crate) fn next_reminder_due(&self, now: &str) -> Result<Option<String>, AppError> {
         self.storage.next_reminder_due(now)
     }

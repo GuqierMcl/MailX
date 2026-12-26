@@ -21,6 +21,7 @@ use crate::{
 /// transaction per batch with the service lock released in between, so
 /// searches and writes interleave. Resumes from the stored progress and stops
 /// when the service is dropped.
+#[allow(dead_code)]
 pub(crate) fn spawn_search_backfill(
     service: &std::sync::Arc<std::sync::Mutex<AccountService>>,
     runtime: &tokio::runtime::Handle,
@@ -52,6 +53,7 @@ pub(crate) fn spawn_search_backfill(
 /// subject-change policy switch, in short batches with the service lock
 /// released in between. Parks on `notify` once caught up and wakes whenever
 /// settings or cloud sync change the threading policy.
+#[allow(dead_code)]
 pub(crate) fn spawn_rethread_backfill(
     service: &std::sync::Arc<std::sync::Mutex<AccountService>>,
     events: crate::events::Events,
@@ -130,6 +132,7 @@ pub(crate) fn spawn_rethread_backfill(
 /// the pass resumes from its stored cursor at the next start. Rows that were
 /// actually rewritten are announced with a throttled `MailStateChanged` so
 /// open lists, the summary rows and badge counts catch up.
+#[allow(dead_code)]
 pub(crate) fn spawn_category_backfill(
     service: &std::sync::Arc<std::sync::Mutex<AccountService>>,
     runtime: &tokio::runtime::Handle,
@@ -144,6 +147,7 @@ pub(crate) fn spawn_category_backfill(
     )
 }
 
+#[allow(dead_code)]
 pub(crate) fn spawn_category_backfill_with(
     service: &std::sync::Arc<std::sync::Mutex<AccountService>>,
     runtime: &tokio::runtime::Handle,
@@ -217,7 +221,229 @@ pub(crate) fn spawn_category_backfill_with(
 
 const RETHREAD_BATCH: usize = 64;
 
+/// Runs deferred post-startup maintenance and incremental backfills strictly
+/// sequentially through a single background task, yielding between short
+/// `<= 15 ms` writer-lock slices so interactive mutations and sync never face
+/// multi-worker lock stampedes.
+///
+/// Sequence:
+/// 1. One-time startup catch-up: legacy `fetching` body sweep.
+/// 2. Category backfill (with throttled `MailStateChanged` announcements).
+/// 3. Recurring loop (re-run on `rethread_notify`):
+///    a. `message_thread_refs` backfill (`<= 15 ms` slices)
+///    b. Threading rebuild (`<= 15 ms` slices)
+///    c. Local FTS5 search index backfill (`<= 15 ms` slices)
+pub(crate) fn spawn_background_maintenance(
+    service: &std::sync::Arc<std::sync::Mutex<AccountService>>,
+    events: crate::events::Events,
+    rethread_notify: std::sync::Arc<tokio::sync::Notify>,
+    runtime: &tokio::runtime::Handle,
+) -> tokio::task::AbortHandle {
+    use crate::events::{CoreEvent, MailChangeSource, MailStateChangeKind, MailStateChanged};
+
+    const PAUSE: std::time::Duration = std::time::Duration::from_millis(45);
+    const STEP_BUDGET: std::time::Duration = std::time::Duration::from_millis(15);
+    const THREAD_REFS_BATCH: usize = 200;
+    const SEARCH_BATCH: usize = 300;
+    const CATEGORY_ANNOUNCE_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+    const MAX_CONSECUTIVE_RETRIES: u32 = 3;
+
+    let weak = std::sync::Arc::downgrade(service);
+    let task = runtime.spawn(async move {
+        // Stage 1: category backfill (resumes from cursor across restarts).
+        {
+            let mut updated = 0usize;
+            let mut account_ids: Vec<String> = Vec::new();
+            let mut announced = std::time::Instant::now();
+            let flush = |updated: &mut usize,
+                         account_ids: &mut Vec<String>,
+                         announced: &mut std::time::Instant| {
+                if *updated == 0 {
+                    return;
+                }
+                events.emit(&CoreEvent::MailStateChanged(MailStateChanged {
+                    account_ids: std::mem::take(account_ids),
+                    email_ids: Vec::new(),
+                    source: MailChangeSource::User,
+                    kind: MailStateChangeKind::SenderRule,
+                    changed_count: u32::try_from(*updated).unwrap_or(u32::MAX),
+                    undo_token: None,
+                }));
+                *updated = 0;
+                *announced = std::time::Instant::now();
+            };
+            loop {
+                let Some(service) = weak.upgrade() else {
+                    return;
+                };
+                let step = tokio::task::spawn_blocking(move || {
+                    let mut service = super::lock_service(&service);
+                    service.category_backfill_step()
+                })
+                .await;
+                let Ok(Ok(step)) = step else {
+                    flush(&mut updated, &mut account_ids, &mut announced);
+                    break;
+                };
+                let crate::storage::category_backfill::CategoryBackfillStep {
+                    finished,
+                    updated: step_updated,
+                    account_ids: step_accounts,
+                } = step;
+                updated += step_updated;
+                for account_id in step_accounts {
+                    if !account_ids.contains(&account_id) {
+                        account_ids.push(account_id);
+                    }
+                }
+                if finished || announced.elapsed() >= CATEGORY_ANNOUNCE_EVERY {
+                    flush(&mut updated, &mut account_ids, &mut announced);
+                }
+                if finished {
+                    break;
+                }
+                tokio::time::sleep(PAUSE).await;
+            }
+        }
+
+        // Stage 2-5: legacy fetching sweep -> thread-refs backfill -> rethread
+        // -> search index backfill, then park on `rethread_notify` until woken.
+        let mut consecutive_failures = 0u32;
+        loop {
+            let mut stage_failed = false;
+
+            // Stage 2: one-time deferred sweep of pre-0091 `fetching` rows
+            // (O(1) no-op once swept; inside the retry loop so transient errors retry).
+            if let Some(service) = weak.upgrade() {
+                let swept = tokio::task::spawn_blocking(move || {
+                    let mut service = super::lock_service(&service);
+                    service.sweep_legacy_fetching_bodies()
+                })
+                .await;
+                match swept {
+                    Ok(Ok(true)) => tokio::time::sleep(PAUSE).await,
+                    Ok(Ok(false)) => {}
+                    _ => stage_failed = true,
+                }
+            } else {
+                return;
+            }
+
+            // Stage 3: populate `message_thread_refs` before running rethread so
+            // threading lookups can use the indexed reference table.
+            loop {
+                let Some(service) = weak.upgrade() else {
+                    return;
+                };
+                let step = tokio::task::spawn_blocking(move || {
+                    let mut service = super::lock_service(&service);
+                    service.thread_refs_backfill_step(THREAD_REFS_BATCH, Some(STEP_BUDGET))
+                })
+                .await;
+                match step {
+                    Ok(Ok(true)) => break,
+                    Ok(Ok(false)) => tokio::time::sleep(PAUSE).await,
+                    _ => {
+                        stage_failed = true;
+                        break;
+                    }
+                }
+            }
+
+            // Stage 4: incremental re-threading.
+            let mut rebuild_finished = false;
+            loop {
+                let Some(service) = weak.upgrade() else {
+                    return;
+                };
+                let step = tokio::task::spawn_blocking(move || {
+                    let mut service = super::lock_service(&service);
+                    service.rethread_step_with_budget(RETHREAD_BATCH, Some(STEP_BUDGET))
+                })
+                .await;
+                match step {
+                    Ok(Ok(outcome)) => {
+                        rebuild_finished |= outcome.rebuild_finished;
+                        if outcome.has_more {
+                            tokio::time::sleep(PAUSE).await;
+                        } else {
+                            break;
+                        }
+                    }
+                    _ => {
+                        stage_failed = true;
+                        break;
+                    }
+                }
+            }
+            if rebuild_finished {
+                events.emit(&CoreEvent::MailStateChanged(MailStateChanged {
+                    kind: MailStateChangeKind::Flags,
+                    source: MailChangeSource::User,
+                    account_ids: Vec::new(),
+                    changed_count: 1,
+                    email_ids: Vec::new(),
+                    undo_token: None,
+                }));
+            }
+
+            // Stage 5: local FTS5 search index backfill (time-budgeted).
+            loop {
+                let Some(service) = weak.upgrade() else {
+                    return;
+                };
+                let step = tokio::task::spawn_blocking(move || {
+                    let mut service = super::lock_service(&service);
+                    service.search_index_backfill_step_with_budget(SEARCH_BATCH, Some(STEP_BUDGET))
+                })
+                .await;
+                match step {
+                    Ok(Ok(true)) => break,
+                    Ok(Ok(false)) => tokio::time::sleep(PAUSE).await,
+                    _ => {
+                        stage_failed = true;
+                        break;
+                    }
+                }
+            }
+
+            if weak.upgrade().is_none() {
+                return;
+            }
+            if stage_failed {
+                consecutive_failures = consecutive_failures.saturating_add(1);
+            } else {
+                consecutive_failures = 0;
+            }
+            if consecutive_failures > 0 && consecutive_failures <= MAX_CONSECUTIVE_RETRIES {
+                let backoff = std::time::Duration::from_secs(1u64 << (consecutive_failures - 1));
+                tokio::select! {
+                    _ = rethread_notify.notified() => {
+                        consecutive_failures = 0;
+                    }
+                    _ = tokio::time::sleep(backoff) => {}
+                }
+            } else {
+                rethread_notify.notified().await;
+                consecutive_failures = 0;
+            }
+        }
+    });
+    task.abort_handle()
+}
+
 impl AccountService {
+    pub(crate) fn sweep_legacy_fetching_bodies(&mut self) -> Result<bool, AppError> {
+        self.storage.sweep_legacy_fetching_bodies()
+    }
+
+    pub(crate) fn thread_refs_backfill_step(
+        &mut self,
+        limit: usize,
+        budget: Option<std::time::Duration>,
+    ) -> Result<bool, AppError> {
+        self.storage.thread_refs_backfill_step(limit, budget)
+    }
     #[cfg(test)]
     pub(crate) fn rethread_step(&mut self, limit: usize) -> Result<usize, AppError> {
         self.storage.rethread_step(limit)
@@ -256,6 +482,15 @@ impl AccountService {
     pub(crate) fn search_index_backfill_step(&mut self) -> Result<bool, AppError> {
         self.storage
             .search_index_backfill_step(crate::storage::search_index::BACKFILL_BATCH)
+    }
+
+    pub(crate) fn search_index_backfill_step_with_budget(
+        &mut self,
+        batch: usize,
+        budget: Option<std::time::Duration>,
+    ) -> Result<bool, AppError> {
+        self.storage
+            .search_index_backfill_step_with_budget(batch, budget)
     }
 
     pub fn list_emails(&self, query: &EmailListQuery) -> Result<EmailPage, AppError> {

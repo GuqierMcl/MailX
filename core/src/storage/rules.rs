@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::Storage;
 use super::archives::ArchiveEffects;
-use super::messages::{archived_sql, blocked_sql};
+use super::messages::blocked_sql;
 use super::moves::MoveMode;
 use super::tags::parse_canonical_uuid;
 use crate::accounts::backend::MailBackend;
@@ -1007,37 +1007,49 @@ impl Storage {
         account_id: Option<&str>,
         include_archived: bool,
     ) -> Result<Vec<RuleCandidateMessage>, AppError> {
+        let presence = super::messages::QueryTablePresence::load(&self.db)?;
         let mut clauses = vec![
-            "m.remote_state = 'present'".to_owned(),
             "f.selectable = 1".to_owned(),
             "f.role = 'inbox'".to_owned(),
-            "NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)".to_owned(),
-            "NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)".to_owned(),
-            format!("NOT {}", blocked_sql!()),
+            "m.remote_state = 'present'".to_owned(),
         ];
-        if !include_archived {
-            clauses.push(format!("NOT {}", archived_sql!()));
+        if presence.has_deletions {
+            clauses.push(
+                "NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)"
+                    .to_owned(),
+            );
+        }
+        if presence.has_moves {
+            clauses.push(
+                "NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)".to_owned(),
+            );
+        }
+        let blocked_expr = presence.blocked_sql("m");
+        if presence.has_blocked_senders {
+            clauses.push(format!("NOT {blocked_expr}"));
+        }
+        if !include_archived && presence.has_archives {
+            clauses.push(format!("NOT {}", presence.archived_sql("m", "f")));
         }
         let mut values: Vec<Value> = Vec::new();
         if let Some(acct) = account_id {
-            clauses.push("m.account_id = ?".to_owned());
+            clauses.push("f.account_id = ?".to_owned());
             values.push(acct.to_owned().into());
         }
         let sql = format!(
             "SELECT m.id, m.account_id, m.mailbox_source_id, m.message_id_header,
                     m.from_name, m.from_address, m.to_addresses, m.cc_addresses,
                     m.subject, m.has_attachment, m.received_at, m.body_state,
-                    {} AS is_blocked
-             FROM messages m
-             JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
-             JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
-                  AND f.mailbox_source_id = m.mailbox_source_id
-             WHERE {}
+                    {blocked_expr} AS is_blocked
+             FROM folders f
+             JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+             CROSS JOIN messages m INDEXED BY messages_by_folder ON m.folder_id = f.id
+             WHERE m.account_id = f.account_id AND m.mailbox_source_id = f.mailbox_source_id
+               AND {}
              ORDER BY m.received_at DESC, m.id DESC",
-            blocked_sql!(),
             clauses.join(" AND ")
         );
-        let mut stmt = self.db.prepare(&sql)?;
+        let mut stmt = self.db.prepare_cached(&sql)?;
         let rows = stmt
             .query_map(params_from_iter(values), candidate_from_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;

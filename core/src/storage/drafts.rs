@@ -280,38 +280,106 @@ impl Storage {
         &self,
         account_id: Option<&str>,
     ) -> Result<Vec<DraftSummary>, AppError> {
-        let mut statement = self.db.prepare(&format!(
-            "SELECT {COLUMNS} FROM drafts WHERE (?1 IS NULL OR account_id = ?1)
+        // Lightweight projection avoids reading megabyte `body_html` blobs or
+        // running N+1 `with_attachments` queries for drafts that clearly have
+        // recipients or a non-empty subject.
+        let mut statement = self.db.prepare_cached(
+            "SELECT id, account_id, sender_address, kind, source_email_id,
+                    to_addresses, cc_addresses, bcc_addresses, subject,
+                    substr(body_text, 1, 4096), updated_at, revision, origin,
+                    untouched_fingerprint
+             FROM drafts
+             WHERE (?1 IS NULL OR account_id = ?1)
                AND NOT EXISTS (
                  SELECT 1 FROM outbox o
                  WHERE o.draft_id = drafts.id
                    AND (o.state IN ('queued', 'sending') OR (o.state = 'unknown' AND o.resolution IS NULL))
                )
-             ORDER BY updated_at DESC, id DESC"
-        ))?;
-        let rows = statement
-            .query_map([account_id], parse)?
-            .collect::<Result<Vec<_>, _>>()?;
-        rows.into_iter()
-            .map(|draft| draft.and_then(|draft| self.with_attachments(draft)))
-            .filter(|draft| !matches!(draft, Ok(draft) if draft.is_blank()))
-            .map(|draft| {
-                let draft = draft?;
-                Ok(DraftSummary {
-                    preview: preview(&draft.body_text),
-                    id: draft.id,
-                    account_id: draft.account_id,
-                    sender_address: draft.sender_address,
-                    kind: draft.kind,
-                    source_email_id: draft.source_email_id,
-                    to: draft.to,
-                    subject: draft.subject,
-                    updated_at: draft.updated_at,
-                    revision: draft.revision,
-                    origin: draft.origin,
-                })
-            })
-            .collect()
+             ORDER BY updated_at DESC, id DESC",
+        )?;
+        let rows: Vec<_> = statement
+            .query_map([account_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, String>(8)?,
+                    row.get::<_, String>(9)?,
+                    row.get::<_, String>(10)?,
+                    row.get::<_, u32>(11)?,
+                    row.get::<_, String>(12)?,
+                    row.get::<_, Option<String>>(13)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(statement);
+
+        let mut summaries = Vec::with_capacity(rows.len());
+        for (
+            id,
+            account_id,
+            sender_address,
+            kind_str,
+            source_email_id,
+            to_json,
+            cc_json,
+            bcc_json,
+            subject,
+            body_head,
+            updated_at,
+            revision,
+            origin_str,
+            untouched_fp,
+        ) in rows
+        {
+            let kind = DraftKind::parse(&kind_str)
+                .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+            let origin = DraftOrigin::parse(&origin_str)
+                .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+            let to: Vec<crate::mail::MailAddress> = decode(&to_json)?;
+            // Only skip `get_draft()?.is_blank()` when recipients or subject
+            // already prove the draft is non-blank; body-only drafts always
+            // run `is_blank()` so signature-only and Unicode-whitespace-only
+            // drafts keep exact parity with `Draft::is_blank()`.
+            let clearly_non_blank = untouched_fp.is_none()
+                && (!to.is_empty()
+                    || cc_json != "[]"
+                    || bcc_json != "[]"
+                    || !subject.trim().is_empty());
+            let mut draft_preview = preview(&body_head);
+            if !clearly_non_blank {
+                let full = self.get_draft(&id)?;
+                if full.is_blank() {
+                    continue;
+                }
+                draft_preview = preview(&full.body_text);
+            } else if body_head.chars().count() >= 4096 && draft_preview.chars().count() < 120 {
+                let full_body: String = self
+                    .db
+                    .prepare_cached("SELECT body_text FROM drafts WHERE id = ?1")?
+                    .query_row([&id], |r| r.get(0))?;
+                draft_preview = preview(&full_body);
+            }
+            summaries.push(DraftSummary {
+                preview: draft_preview,
+                id,
+                account_id,
+                sender_address,
+                kind,
+                source_email_id,
+                to,
+                subject,
+                updated_at,
+                revision,
+                origin,
+            });
+        }
+        Ok(summaries)
     }
 
     /// Account and content filters run before the keyset cursor and LIMIT.

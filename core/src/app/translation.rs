@@ -554,7 +554,7 @@ impl MailxCore {
                 ))
             }
             ServiceRoute::Inherit => {
-                let default_route = self.accounts()?.default_route();
+                let default_route = self.read_accounts()?.default_route();
                 let password = if default_route.needs_password() {
                     let secrets = self.translation.secrets.clone();
                     self.blocking(move |_| {

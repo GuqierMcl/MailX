@@ -38,6 +38,7 @@ pub(crate) struct PreviewManager {
 
 struct Shared {
     service: Weak<Mutex<AccountService>>,
+    readers: Option<Weak<crate::accounts::ReadServicePool>>,
     events: Events,
     sequence: AtomicU64,
     state: Mutex<State>,
@@ -76,6 +77,7 @@ impl PreviewManager {
         Self {
             shared: Arc::new(Shared {
                 service: Arc::downgrade(service),
+                readers: None,
                 events,
                 sequence: AtomicU64::new(0),
                 state: Mutex::new(State::default()),
@@ -84,6 +86,13 @@ impl PreviewManager {
             }),
             runtime,
         }
+    }
+
+    pub(crate) fn with_readers(mut self, readers: &Arc<crate::accounts::ReadServicePool>) -> Self {
+        if let Some(shared) = Arc::get_mut(&mut self.shared) {
+            shared.readers = Some(Arc::downgrade(readers));
+        }
+        self
     }
 
     /// `ids` is everything the list wants right now. Returns at once; results
@@ -111,11 +120,16 @@ impl PreviewManager {
 
     /// Caller holds the service lock after deletion.
     pub(crate) fn retire(&self, account_id: &str) {
+        // Advance the sequence barrier so any in-flight `apply` that read
+        // `preview_targets` on a pre-delete reader snapshot is discarded rather
+        // than re-creating a lane for the retired account.
+        let barrier = self.shared.sequence.fetch_add(1, Ordering::SeqCst) + 1;
         let mut state = self
             .shared
             .state
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        state.applied = state.applied.max(barrier);
         if let Some(lane) = state.lanes.remove(account_id)
             && let Some(worker) = lane.worker
         {
@@ -152,8 +166,12 @@ fn apply(
     sequence: u64,
     ids: &[String],
 ) -> Result<(), AppError> {
-    let service = crate::accounts::lock_service(service);
-    let targets = service.preview_targets(ids)?;
+    let targets = if let Some(readers) = shared.readers.as_ref().and_then(Weak::upgrade) {
+        readers.checkout()?.preview_targets(ids)?
+    } else {
+        let service = crate::accounts::lock_service(service);
+        service.preview_targets(ids)?
+    };
     let mut state = shared.state.lock().map_err(|_| internal())?;
     if sequence <= state.applied {
         return Ok(());

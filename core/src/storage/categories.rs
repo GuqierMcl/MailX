@@ -11,9 +11,6 @@ use uuid::Uuid;
 
 use super::Storage;
 use super::archives::ArchiveEffects;
-use super::messages::{
-    VISIBLE_MESSAGES, archived_sql, blocked_sql, effective_category_sql, set_aside_sql, snoozed_sql,
-};
 use super::tags::parse_canonical_uuid;
 use crate::error::{AppError, ErrorCode};
 use crate::mail::{
@@ -247,49 +244,77 @@ fn category_inbox_counts(
     if account_ids.is_some_and(|ids| ids.is_empty()) {
         return Ok(HashMap::new());
     }
-    let mut values: Vec<Value> = Vec::new();
-    let mut extra = String::new();
-    if let Some(aid) = account_id {
-        extra.push_str(" AND m.account_id = ?");
-        values.push(aid.to_owned().into());
+    let inbox_folder_ids: Vec<String> = {
+        let mut f_vals: Vec<Value> = Vec::new();
+        let mut f_extra = String::new();
+        if let Some(aid) = account_id {
+            f_extra.push_str(" AND f.account_id = ?");
+            f_vals.push(aid.to_owned().into());
+        }
+        if let Some(ids) = account_ids {
+            let marks = vec!["?"; ids.len()].join(",");
+            f_extra.push_str(&format!(" AND f.account_id IN ({marks})"));
+            f_vals.extend(ids.iter().cloned().map(Value::from));
+        }
+        let f_sql = format!(
+            "SELECT f.id FROM folders f
+             JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+             WHERE f.selectable = 1 AND f.role = 'inbox'{f_extra}"
+        );
+        let mut stmt = conn.prepare_cached(&f_sql)?;
+        stmt.query_map(params_from_iter(f_vals), |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    if inbox_folder_ids.is_empty() {
+        return Ok(HashMap::new());
     }
-    if let Some(ids) = account_ids {
-        let json = serde_json::to_string(ids).map_err(|_| AppError::new(ErrorCode::Internal))?;
-        extra.push_str(" AND m.account_id IN (SELECT value FROM json_each(?))");
-        values.push(json.into());
+
+    let presence = super::messages::QueryTablePresence::load(conn)?;
+    let cat_expr = presence.cat.effective_category_sql("m");
+    let vis_folder = presence.visible_messages("FROM messages m INDEXED BY messages_by_folder");
+    let mut guards = String::new();
+    if presence.has_moves {
+        guards
+            .push_str(" AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)");
     }
-    let cat_expr = effective_category_sql!();
+    if presence.has_archives {
+        guards.push_str(&format!(" AND NOT {}", presence.archived_sql("m", "f")));
+    }
+    if presence.has_active_snoozes {
+        guards.push_str(&format!(" AND NOT {}", presence.snoozed_sql("m", "f")));
+    }
+    if presence.has_set_aside {
+        guards.push_str(&format!(" AND NOT {}", presence.set_aside_sql("m", "f")));
+    }
+    if presence.has_blocked_senders {
+        guards.push_str(&format!(" AND NOT {}", presence.blocked_sql("m")));
+    }
     let sql = format!(
         "SELECT {cat_expr} AS cat,
                 COUNT(*) AS total_count,
                 SUM(CASE WHEN m.is_read = 0 THEN 1 ELSE 0 END) AS unread_count
-         {VISIBLE_MESSAGES}
-           AND f.role = 'inbox'
-           AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
-           AND NOT {}
-           AND NOT {}
-           AND NOT {}
-           AND NOT {}
-           {extra}
-         GROUP BY cat",
-        archived_sql!(),
-        snoozed_sql!(),
-        set_aside_sql!(),
-        blocked_sql!(),
+         {vis_folder}
+           AND m.folder_id = ?1
+           {guards}
+         GROUP BY cat"
     );
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt
-        .query_map(params_from_iter(values), |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                u32::try_from(row.get::<_, i64>(1)?).unwrap_or(u32::MAX),
-                u32::try_from(row.get::<_, i64>(2)?).unwrap_or(u32::MAX),
-            ))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut map = HashMap::with_capacity(rows.len());
-    for (cat, total, unread) in rows {
-        map.insert(cat, (unread, total));
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let mut map: HashMap<String, (u32, u32)> = HashMap::new();
+    for folder_id in &inbox_folder_ids {
+        let rows = stmt
+            .query_map([folder_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    u32::try_from(row.get::<_, i64>(1)?).unwrap_or(u32::MAX),
+                    u32::try_from(row.get::<_, i64>(2)?).unwrap_or(u32::MAX),
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (cat, total, unread) in rows {
+            let entry = map.entry(cat).or_insert((0, 0));
+            entry.0 = entry.0.saturating_add(unread);
+            entry.1 = entry.1.saturating_add(total);
+        }
     }
     Ok(map)
 }
@@ -395,35 +420,52 @@ fn recompute_all_auto_assignments_in_tx(
         return Ok(0);
     }
 
+    let inbox_folder_ids: Vec<String> = {
+        let mut stmt = tx.prepare_cached(
+            "SELECT f.id FROM folders f
+             JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+             WHERE f.selectable = 1 AND f.role = 'inbox'",
+        )?;
+        stmt.query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let presence = super::messages::QueryTablePresence::load(tx)?;
+    let vis_folder = presence.visible_messages("FROM messages m INDEXED BY messages_by_folder");
+    let blocked_guard = if presence.has_blocked_senders {
+        format!(" AND NOT {}", presence.blocked_sql("m"))
+    } else {
+        String::new()
+    };
     let sql = format!(
         "SELECT m.account_id, m.mailbox_source_id,
                 CASE WHEN COALESCE(m.message_id_header, '') <> ''
                      THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END AS archive_key,
                 m.from_address, m.subject
-         {VISIBLE_MESSAGES}
-           AND f.role = 'inbox'
-           AND NOT {}",
-        blocked_sql!(),
+         {vis_folder}
+           AND m.folder_id = ?1
+           {blocked_guard}"
     );
     let matches: Vec<(String, String, String, String)> = {
-        let mut stmt = tx.prepare(&sql)?;
-        let rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-            ))
-        })?;
+        let mut stmt = tx.prepare_cached(&sql)?;
         let mut out = Vec::new();
-        for row in rows {
-            let (account_id, source_id, archive_key, from_address, subject) = row?;
-            if let Some((cat_id, _)) = rules
-                .iter()
-                .find(|(_, rule)| rule.matches(&account_id, &from_address, &subject))
-            {
-                out.push((account_id, source_id, archive_key, cat_id.clone()));
+        for folder_id in &inbox_folder_ids {
+            let rows = stmt.query_map([folder_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })?;
+            for row in rows {
+                let (account_id, source_id, archive_key, from_address, subject) = row?;
+                if let Some((cat_id, _)) = rules
+                    .iter()
+                    .find(|(_, rule)| rule.matches(&account_id, &from_address, &subject))
+                {
+                    out.push((account_id, source_id, archive_key, cat_id.clone()));
+                }
             }
         }
         out
@@ -962,17 +1004,21 @@ impl Storage {
 
     /// Returns true if the message's effective category has `mute_notifications = 1`.
     pub(crate) fn is_message_category_muted(&self, message_id: &str) -> bool {
+        let Ok(plan) = super::messages::CategoryQueryPlan::load(&self.db) else {
+            return false;
+        };
+        let cat_expr = plan.effective_category_sql("m");
         let sql = format!(
             "SELECT EXISTS (
                  SELECT 1 FROM mail_categories mc
-                 WHERE mc.id = ({}) AND mc.enabled = 1 AND mc.mute_notifications = 1
+                 WHERE mc.id = ({cat_expr}) AND mc.enabled = 1 AND mc.mute_notifications = 1
              )
              FROM messages m
-             WHERE m.id = ?1",
-            effective_category_sql!(),
+             WHERE m.id = ?1"
         );
         self.db
-            .query_row(&sql, [message_id], |row| row.get::<_, bool>(0))
+            .prepare_cached(&sql)
+            .and_then(|mut stmt| stmt.query_row([message_id], |row| row.get::<_, bool>(0)))
             .unwrap_or(false)
     }
 

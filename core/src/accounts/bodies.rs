@@ -181,4 +181,14 @@ impl AccountService {
     pub(crate) fn bench_db_mut(&mut self) -> &mut rusqlite::Connection {
         &mut self.storage.db
     }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn bench_storage(&self) -> &crate::storage::Storage {
+        &self.storage
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn bench_storage_mut(&mut self) -> &mut crate::storage::Storage {
+        &mut self.storage
+    }
 }

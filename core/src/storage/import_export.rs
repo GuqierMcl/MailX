@@ -182,6 +182,14 @@ impl Storage {
                 list_unsubscribe,
             ],
         )?;
+        super::conversations::sync_message_thread_refs_in_tx(
+            &tx,
+            &account_id,
+            &message_id,
+            record.message_id_header.as_deref(),
+            record.in_reply_to.as_deref(),
+            record.references_header.as_deref(),
+        )?;
         tx.execute(
             "INSERT INTO message_bodies (message_id, raw_sha256, raw_size, plain_text,
                 sanitized_html, sanitizer_version, links, remote_images_blocked, truncated, fetched_at)

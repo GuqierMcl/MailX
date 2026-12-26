@@ -193,6 +193,43 @@ impl Storage {
             ] {
                 tx.execute(&format!("DELETE FROM {table} WHERE account_id = ?1"), [id])?;
             }
+            // Bulk-delete FTS5 / search_docs and EWS item rows via their PK/folder_id
+            // indexes before cascading `DELETE FROM accounts`, avoiding per-row trigger
+            // overhead and full `ews_items` table scans.
+            tx.execute(
+                "DELETE FROM search_fts WHERE rowid IN (
+                   SELECT d.rowid FROM search_docs d
+                   JOIN messages m ON m.id = d.email_id
+                   WHERE m.account_id = ?1
+                 )",
+                [id],
+            )?;
+            tx.execute(
+                "DELETE FROM search_docs WHERE email_id IN (
+                   SELECT id FROM messages WHERE account_id = ?1
+                 )",
+                [id],
+            )?;
+            tx.execute(
+                "DELETE FROM search_fts WHERE rowid IN (
+                   SELECT d.rowid FROM search_docs d
+                   JOIN outbox o ON d.email_id = 'local-sent:' || o.id
+                   WHERE o.account_id = ?1
+                 )",
+                [id],
+            )?;
+            tx.execute(
+                "DELETE FROM search_docs WHERE email_id IN (
+                   SELECT 'local-sent:' || id FROM outbox WHERE account_id = ?1
+                 )",
+                [id],
+            )?;
+            tx.execute(
+                "DELETE FROM ews_items WHERE folder_id IN (
+                   SELECT id FROM folders WHERE account_id = ?1
+                 )",
+                [id],
+            )?;
             // Saved assistant conversations whose tool calls touched this account
             // go with it; their messages and account links follow by cascade.
             tx.execute(

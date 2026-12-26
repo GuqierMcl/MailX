@@ -218,6 +218,70 @@ fn adopt(
     Ok(cid)
 }
 
+pub(crate) const THREAD_REFS_VERSION: i64 = 1;
+
+fn refs_backfill_done_in(tx: &Connection) -> bool {
+    tx.prepare_cached("SELECT refs_backfill_done FROM threading_state WHERE id = 1")
+        .and_then(|mut s| s.query_row([], |r| r.get::<_, bool>(0)))
+        .unwrap_or(false)
+}
+
+/// Synchronizes `message_thread_refs` rows for one message inside the caller's
+/// transaction using the exact same tokenization as `collect_reference_ids`.
+pub(crate) fn sync_message_thread_refs_in_tx(
+    tx: &Connection,
+    account_id: &str,
+    message_id: &str,
+    message_id_header: Option<&str>,
+    in_reply_to: Option<&str>,
+    references_header: Option<&str>,
+) -> Result<(), AppError> {
+    let own_hdr = message_id_header
+        .map(|s| s.trim().trim_matches(['<', '>']))
+        .filter(|s| !s.is_empty());
+    let refs = collect_reference_ids(own_hdr, in_reply_to, references_header);
+    tx.prepare_cached("DELETE FROM message_thread_refs WHERE message_id = ?1")?
+        .execute([message_id])?;
+    if !refs.is_empty() {
+        let mut ins = tx.prepare_cached(
+            "INSERT OR IGNORE INTO message_thread_refs (account_id, ref_message_id, message_id)
+             VALUES (?1, ?2, ?3)",
+        )?;
+        for ref_id in refs {
+            ins.execute(params![account_id, ref_id, message_id])?;
+        }
+    }
+    Ok(())
+}
+
+/// Refreshes `message_thread_refs` for `message_id` by reading its stored headers.
+pub(crate) fn sync_message_thread_refs_by_id_in_tx(
+    tx: &Connection,
+    message_id: &str,
+) -> Result<(), AppError> {
+    type HeaderRefRow = (String, Option<String>, Option<String>, Option<String>);
+    let row: Option<HeaderRefRow> = tx
+        .prepare_cached(
+            "SELECT account_id, message_id_header, in_reply_to, references_header
+             FROM messages WHERE id = ?1",
+        )?
+        .query_row([message_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .optional()?;
+    if let Some((account_id, msg_hdr, in_reply_to, references)) = row {
+        sync_message_thread_refs_in_tx(
+            tx,
+            &account_id,
+            message_id,
+            msg_hdr.as_deref(),
+            in_reply_to.as_deref(),
+            references.as_deref(),
+        )?;
+    }
+    Ok(())
+}
+
 fn collect_reference_ids(
     message_id: Option<&str>,
     in_reply_to: Option<&str>,
@@ -262,40 +326,70 @@ fn by_references(
     // `references_header` in a single account scan (skipping NULL/empty
     // references with a cheap substring pre-check before concatenating spaces).
     let marks = vec!["?"; wanted.len()].join(",");
-    let tokens = vec![
-        "(instr(references_header, ?) > 0 AND instr(' ' || references_header || ' ', ' ' || ? || ' ') > 0)";
-        wanted.len()
-    ]
-    .join(" OR ");
-    let sql = format!(
-        "SELECT id, conversation_id, threading_version, subject FROM (
-             SELECT id, conversation_id, threading_version, subject, received_at FROM messages
-              WHERE account_id = ? AND id <> ? AND message_id_header IN ({marks})
-             UNION
-             SELECT id, conversation_id, threading_version, subject, received_at FROM messages
-              WHERE account_id = ? AND id <> ?
-                AND (in_reply_to IN ({marks})
-                     OR (references_header IS NOT NULL AND references_header <> '' AND ({tokens})))
-         )
-         ORDER BY received_at ASC, id ASC"
-    );
-    let mut values: Vec<Value> = Vec::with_capacity(4 + wanted.len() * 4);
-    values.push(message.account_id.clone().into());
-    values.push(message.id.clone().into());
-    values.extend(wanted.iter().cloned().map(Value::from));
-    values.push(message.account_id.clone().into());
-    values.push(message.id.clone().into());
-    values.extend(wanted.iter().cloned().map(Value::from));
-    for id in &wanted {
-        values.push(Value::from(id.clone()));
-        values.push(Value::from(id.clone()));
-    }
-    let raw_matched: Vec<(String, Option<String>, i64, String)> = tx
-        .prepare(&sql)?
-        .query_map(params_from_iter(values), |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-        })?
-        .collect::<Result<_, _>>()?;
+    let raw_matched: Vec<(String, Option<String>, i64, String)> = if refs_backfill_done_in(tx) {
+        let sql = format!(
+            "SELECT id, conversation_id, threading_version, subject FROM (
+                 SELECT id, conversation_id, threading_version, subject, received_at
+                 FROM messages INDEXED BY messages_by_message_id
+                 WHERE account_id = ? AND id <> ? AND remote_state = 'present'
+                   AND message_id_header IN ({marks})
+                 UNION
+                 SELECT m.id, m.conversation_id, m.threading_version, m.subject, m.received_at
+                 FROM message_thread_refs r
+                 JOIN messages m ON m.id = r.message_id
+                 WHERE r.account_id = ? AND r.ref_message_id IN ({marks})
+                   AND m.account_id = ? AND m.remote_state = 'present' AND m.id <> ?
+             )
+             ORDER BY received_at ASC, id ASC"
+        );
+        let mut values: Vec<Value> = Vec::with_capacity(4 + wanted.len() * 2);
+        values.push(message.account_id.clone().into());
+        values.push(message.id.clone().into());
+        values.extend(wanted.iter().cloned().map(Value::from));
+        values.push(message.account_id.clone().into());
+        values.extend(wanted.iter().cloned().map(Value::from));
+        values.push(message.account_id.clone().into());
+        values.push(message.id.clone().into());
+        tx.prepare(&sql)?
+            .query_map(params_from_iter(values), |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
+            .collect::<Result<_, _>>()?
+    } else {
+        let tokens = vec![
+            "(instr(references_header, ?) > 0 AND instr(' ' || references_header || ' ', ' ' || ? || ' ') > 0)";
+            wanted.len()
+        ]
+        .join(" OR ");
+        let sql = format!(
+            "SELECT id, conversation_id, threading_version, subject FROM (
+                 SELECT id, conversation_id, threading_version, subject, received_at FROM messages
+                  WHERE account_id = ? AND id <> ? AND message_id_header IN ({marks})
+                 UNION
+                 SELECT id, conversation_id, threading_version, subject, received_at FROM messages
+                  WHERE account_id = ? AND id <> ?
+                    AND (in_reply_to IN ({marks})
+                         OR (references_header IS NOT NULL AND references_header <> '' AND ({tokens})))
+             )
+             ORDER BY received_at ASC, id ASC"
+        );
+        let mut values: Vec<Value> = Vec::with_capacity(4 + wanted.len() * 4);
+        values.push(message.account_id.clone().into());
+        values.push(message.id.clone().into());
+        values.extend(wanted.iter().cloned().map(Value::from));
+        values.push(message.account_id.clone().into());
+        values.push(message.id.clone().into());
+        values.extend(wanted.iter().cloned().map(Value::from));
+        for id in &wanted {
+            values.push(Value::from(id.clone()));
+            values.push(Value::from(id.clone()));
+        }
+        tx.prepare(&sql)?
+            .query_map(params_from_iter(values), |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
+            .collect::<Result<_, _>>()?
+    };
     let matched: Matched = raw_matched
         .into_iter()
         .filter(|(_, _, _, other_subject)| {
@@ -305,17 +399,22 @@ fn by_references(
         .collect();
 
     // Also link against any unreconciled accepted local Sent copies referenced by this reply.
+    let outbox_marks = vec!["?"; wanted.len() * 2].join(",");
     let outbox_sql = format!(
         "SELECT id, conversation_id, subject FROM outbox
          WHERE account_id = ?
            AND state = 'accepted' AND server_copy_message_id IS NULL
            AND deleted_locally_at IS NULL AND snapshot_released_at IS NULL
            AND snapshot_hash IS NOT NULL
-           AND trim(COALESCE(message_id, ''), '<>') IN ({marks})
+           AND message_id IN ({outbox_marks})
          ORDER BY accepted_at ASC, id ASC"
     );
-    let mut outbox_values: Vec<Value> = vec![message.account_id.clone().into()];
-    outbox_values.extend(wanted.iter().cloned().map(Value::from));
+    let mut outbox_values: Vec<Value> = Vec::with_capacity(1 + wanted.len() * 2);
+    outbox_values.push(message.account_id.clone().into());
+    for id in &wanted {
+        outbox_values.push(Value::from(id.clone()));
+        outbox_values.push(Value::from(format!("<{id}>")));
+    }
     let matched_outbox: Vec<(String, Option<String>)> = tx
         .prepare(&outbox_sql)?
         .query_map(params_from_iter(outbox_values), |row| {
@@ -369,8 +468,21 @@ fn by_children(
     let Some(message_id) = message.message_id.as_deref() else {
         return Ok(None);
     };
-    let raw_matched: Vec<(String, Option<String>, i64, String)> = tx
-        .prepare(
+    let raw_matched: Vec<(String, Option<String>, i64, String)> = if refs_backfill_done_in(tx) {
+        tx.prepare_cached(
+            "SELECT m.id, m.conversation_id, m.threading_version, m.subject
+             FROM message_thread_refs r
+             JOIN messages m ON m.id = r.message_id
+             WHERE r.account_id = ?1 AND r.ref_message_id = ?3
+               AND m.account_id = ?1 AND m.remote_state = 'present' AND m.id <> ?2
+             ORDER BY m.received_at ASC, m.id ASC",
+        )?
+        .query_map(params![message.account_id, message.id, message_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
+        .collect::<Result<_, _>>()?
+    } else {
+        tx.prepare_cached(
             "SELECT id, conversation_id, threading_version, subject FROM messages
              WHERE account_id = ?1 AND id <> ?2
                AND (in_reply_to = ?3
@@ -382,7 +494,8 @@ fn by_children(
         .query_map(params![message.account_id, message.id, message_id], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })?
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<_, _>>()?
+    };
     let matched: Matched = raw_matched
         .into_iter()
         .filter(|(_, _, _, other_subject)| {
@@ -508,36 +621,76 @@ fn by_subject(tx: &Connection, message: &Row, generation: i64) -> Result<Option<
     // SQLite folds only ASCII case, so the pre-filter works on the stripped
     // subject with the same folding; the exact comparison happens below.
     let prefilter = strip_prefixes(&message.subject).to_ascii_lowercase();
-    let mut statement = tx.prepare(
-        "SELECT id, conversation_id, threading_version, subject, from_address, to_addresses, cc_addresses FROM messages
-         WHERE account_id = ?1 AND id <> ?2 AND in_reply_to IS NULL AND references_header IS NULL
-           AND abs(julianday(received_at) - julianday(?3)) <= ?4
-           AND instr(lower(subject), ?5) > 0
-         ORDER BY received_at ASC, id ASC",
-    )?;
-    let candidates = statement.query_map(
-        params![
-            message.account_id,
-            message.id,
-            message.received_at,
-            SUBJECT_WINDOW_DAYS,
-            prefilter
-        ],
-        |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, Option<String>>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, String>(6)?,
-            ))
-        },
-    )?;
+    let date_window = chrono::DateTime::parse_from_rfc3339(&message.received_at)
+        .ok()
+        .map(|dt| {
+            let utc = dt.with_timezone(&chrono::Utc);
+            let window = chrono::Duration::days(SUBJECT_WINDOW_DAYS as i64);
+            let lo = (utc - window).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            let hi = (utc + window).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            (lo, hi)
+        });
+    type SubjectCandidateRow = (String, Option<String>, i64, String, String, String, String);
+    let candidates: Vec<SubjectCandidateRow> = if let Some((lo, hi)) = date_window {
+        let mut statement = tx.prepare_cached(
+                "SELECT id, conversation_id, threading_version, subject, from_address, to_addresses, cc_addresses
+                 FROM messages INDEXED BY messages_by_account
+                 WHERE account_id = ?1 AND remote_state = 'present'
+                   AND received_at >= ?3 AND received_at <= ?4
+                   AND id <> ?2 AND in_reply_to IS NULL AND references_header IS NULL
+                   AND instr(lower(subject), ?5) > 0
+                 ORDER BY received_at ASC, id ASC",
+            )?;
+        statement
+            .query_map(
+                params![message.account_id, message.id, lo, hi, prefilter],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, String>(6)?,
+                    ))
+                },
+            )?
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        let mut statement = tx.prepare_cached(
+                "SELECT id, conversation_id, threading_version, subject, from_address, to_addresses, cc_addresses
+                 FROM messages
+                 WHERE account_id = ?1 AND remote_state = 'present' AND id <> ?2 AND in_reply_to IS NULL AND references_header IS NULL
+                   AND abs(julianday(received_at) - julianday(?3)) <= ?4
+                   AND instr(lower(subject), ?5) > 0
+                 ORDER BY received_at ASC, id ASC",
+            )?;
+        statement
+            .query_map(
+                params![
+                    message.account_id,
+                    message.id,
+                    message.received_at,
+                    SUBJECT_WINDOW_DAYS,
+                    prefilter
+                ],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, String>(6)?,
+                    ))
+                },
+            )?
+            .collect::<Result<Vec<_>, _>>()?
+    };
     let (mut matched, mut any_sent, mut any_received) = (Matched::new(), own_sent, !own_sent);
-    for candidate in candidates {
-        let (id, cid, ver, other, from, to, cc) = candidate?;
+    for (id, cid, ver, other, from, to, cc) in candidates {
         if normalize_subject(&other) != subject {
             continue;
         }
@@ -967,7 +1120,7 @@ fn assign_conversations_in_tx(
             let child_candidates: Vec<(String, Option<String>, i64, String)> = tx
                 .prepare(
                     "SELECT id, conversation_id, threading_version, subject FROM messages
-                     WHERE account_id = ?1 AND id <> ?2
+                     WHERE account_id = ?1 AND remote_state = 'present' AND id <> ?2
                        AND (in_reply_to = ?3
                             OR (references_header IS NOT NULL AND references_header <> ''
                                 AND instr(references_header, ?3) > 0
@@ -1127,8 +1280,96 @@ impl Storage {
         self.rethread_step_with_budget(limit, None)
     }
 
+    /// Populates one bounded batch of `message_thread_refs` rows walking
+    /// `messages.id > cursor ORDER BY id ASC LIMIT batch` (PK range scan).
+    /// Returns `true` when the backfill is complete.
+    pub(crate) fn thread_refs_backfill_step(
+        &mut self,
+        batch: usize,
+        budget: Option<std::time::Duration>,
+    ) -> Result<bool, AppError> {
+        let (version, done, cursor): (i64, bool, String) = self
+            .db
+            .prepare_cached(
+                "SELECT refs_version, refs_backfill_done, refs_cursor_id FROM threading_state WHERE id = 1",
+            )?
+            .query_row([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        if done && version == THREAD_REFS_VERSION {
+            return Ok(true);
+        }
+        let started = std::time::Instant::now();
+        let tx = self.db.transaction()?;
+        let effective_cursor = if version != THREAD_REFS_VERSION {
+            tx.execute("DELETE FROM message_thread_refs", [])?;
+            tx.execute(
+                "UPDATE threading_state SET refs_version = ?1, refs_backfill_done = 0, refs_cursor_id = '' WHERE id = 1",
+                [THREAD_REFS_VERSION],
+            )?;
+            String::new()
+        } else {
+            cursor
+        };
+        type BackfillRefRow = (
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let rows: Vec<BackfillRefRow> = {
+            let mut stmt = tx.prepare_cached(
+                "SELECT id, account_id, message_id_header, in_reply_to, references_header
+                 FROM messages
+                 WHERE id > ?1
+                 ORDER BY id ASC
+                 LIMIT ?2",
+            )?;
+            stmt.query_map(params![effective_cursor, batch as i64], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if rows.is_empty() {
+            tx.execute(
+                "UPDATE threading_state SET refs_backfill_done = 1 WHERE id = 1",
+                [],
+            )?;
+            tx.commit()?;
+            return Ok(true);
+        }
+        let mut last_id = rows[0].0.as_str();
+        let mut completed_batch = true;
+        for (idx, (id, account_id, msg_hdr, in_reply_to, references)) in rows.iter().enumerate() {
+            if in_reply_to.is_some() || references.is_some() {
+                sync_message_thread_refs_in_tx(
+                    &tx,
+                    account_id,
+                    id,
+                    msg_hdr.as_deref(),
+                    in_reply_to.as_deref(),
+                    references.as_deref(),
+                )?;
+            }
+            last_id = id.as_str();
+            if idx + 1 < rows.len()
+                && let Some(limit) = budget
+                && started.elapsed() >= limit
+            {
+                completed_batch = false;
+                break;
+            }
+        }
+        let finished = completed_batch && rows.len() < batch;
+        tx.execute(
+            "UPDATE threading_state SET refs_cursor_id = ?1, refs_backfill_done = ?2 WHERE id = 1",
+            params![last_id, i32::from(finished)],
+        )?;
+        tx.commit()?;
+        Ok(finished)
+    }
+
     /// Like [`Self::rethread_step_detailed`], optionally stopping early once
-    /// `budget` has elapsed after completing at least one small sub-batch so
+    /// `budget` has elapsed after completing at least one message so
     /// foreground writes never wait seconds on the primary writer mutex.
     pub(crate) fn rethread_step_with_budget(
         &mut self,

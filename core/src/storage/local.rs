@@ -763,11 +763,11 @@ pub(super) fn ensure_no_active_folder_work(
     tx: &Transaction<'_>,
     subtree: &[String],
 ) -> Result<(), AppError> {
-    let mut statement = tx.prepare(
-        "SELECT EXISTS(SELECT 1 FROM message_deletions d JOIN messages m ON m.id = d.message_id
-                        WHERE m.folder_id = ?1 AND d.started = 1),
-                EXISTS(SELECT 1 FROM message_moves v JOIN messages m ON m.id = v.message_id
-                        WHERE (m.folder_id = ?1 OR v.target_folder_id = ?1) AND v.started = 1)",
+    let mut statement = tx.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM message_deletions d CROSS JOIN messages m ON m.id = d.message_id
+                        WHERE d.started = 1 AND m.folder_id = ?1),
+                EXISTS(SELECT 1 FROM message_moves v CROSS JOIN messages m ON m.id = v.message_id
+                        WHERE v.started = 1 AND (v.target_folder_id = ?1 OR m.folder_id = ?1))",
     )?;
     let mut deleting = false;
     let mut moving = false;
@@ -953,6 +953,7 @@ fn copy_one_message_to_local(
     if body_rows != 1 {
         return Err(AppError::new(ErrorCode::BodyNotCached));
     }
+    super::conversations::sync_message_thread_refs_by_id_in_tx(tx, &new_id)?;
     tx.execute(
         "INSERT INTO message_parts (message_id, part_index, content_id, filename, mime_type, size, is_inline)
          SELECT ?1, part_index, content_id, filename, mime_type, size, is_inline

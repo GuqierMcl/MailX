@@ -41,8 +41,20 @@ impl Storage {
         folder: &str,
         policy: &str,
     ) -> Result<Vec<u32>, AppError> {
+        let already_done: bool = self
+            .db
+            .prepare_cached(
+                "SELECT COALESCE(sent_identity_policy_done, '') = ?2
+                 FROM folder_sync_cursors WHERE folder_id = ?1",
+            )?
+            .query_row(params![folder, policy], |row| row.get(0))
+            .optional()?
+            .unwrap_or(false);
+        if already_done {
+            return Ok(Vec::new());
+        }
         let mut query = self.db.prepare_cached(
-            "SELECT m.uid FROM messages m
+            "SELECT m.uid FROM messages m INDEXED BY messages_by_folder
              JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
              JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
                AND f.mailbox_source_id = m.mailbox_source_id
@@ -52,9 +64,34 @@ impl Storage {
                AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
              ORDER BY m.uid DESC LIMIT 200",
         )?;
-        Ok(query
+        let uids: Vec<u32> = query
             .query_map(params![account, source, folder, policy], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?)
+            .collect::<rusqlite::Result<_>>()?;
+        if uids.is_empty() && !self.is_read_only() {
+            // Only stamp completion when no present row in this folder has an older
+            // policy — including rows currently hidden by `message_deletions` that
+            // could still return on Undo Delete.
+            let any_pending_including_deleted: bool = self
+                .db
+                .prepare_cached(
+                    "SELECT EXISTS (
+                         SELECT 1 FROM messages m INDEXED BY messages_by_folder
+                         WHERE m.folder_id = ?1 AND m.remote_state = 'present'
+                           AND m.account_id = ?2 AND m.mailbox_source_id = ?3
+                           AND m.sent_identity_policy <> ?4
+                     )",
+                )?
+                .query_row(params![folder, account, source, policy], |row| row.get(0))?;
+            if !any_pending_including_deleted {
+                let _ = self
+                    .db
+                    .prepare_cached(
+                        "UPDATE folder_sync_cursors SET sent_identity_policy_done = ?2 WHERE folder_id = ?1",
+                    )?
+                    .execute(params![folder, policy]);
+            }
+        }
+        Ok(uids)
     }
 
     /// A successful UID FETCH is authoritative only for the requested UIDs.
@@ -78,14 +115,41 @@ impl Storage {
                 if record.sent_identity_policy != policy {
                     return Err(AppError::new(ErrorCode::Internal));
                 }
-                tx.execute(
-                    "UPDATE messages SET message_id_header = ?4, original_message_id = ?5,
-                     sent_identity_policy = ?6, in_reply_to = ?7, references_header = ?8
-                     WHERE folder_id = ?1 AND uid_validity = ?2 AND uid = ?3 AND remote_state = 'present'",
-                    params![target.folder_id, target.uid_validity, uid, record.message_id_header,
-                        record.original_message_id, policy, record.in_reply_to,
-                        record.references_header],
-                )?;
+                let updated = tx
+                    .prepare_cached(
+                        "UPDATE messages SET message_id_header = ?4, original_message_id = ?5,
+                         sent_identity_policy = ?6, in_reply_to = ?7, references_header = ?8
+                         WHERE folder_id = ?1 AND uid_validity = ?2 AND uid = ?3 AND remote_state = 'present'",
+                    )?
+                    .execute(params![
+                        target.folder_id,
+                        target.uid_validity,
+                        uid,
+                        record.message_id_header,
+                        record.original_message_id,
+                        policy,
+                        record.in_reply_to,
+                        record.references_header
+                    ])?;
+                if updated > 0
+                    && let Some(msg_id) = tx
+                        .prepare_cached(
+                            "SELECT id FROM messages WHERE folder_id = ?1 AND uid_validity = ?2 AND uid = ?3",
+                        )?
+                        .query_row(params![target.folder_id, target.uid_validity, uid], |r| {
+                            r.get::<_, String>(0)
+                        })
+                        .optional()?
+                {
+                    super::super::conversations::sync_message_thread_refs_in_tx(
+                        &tx,
+                        &target.account_id,
+                        &msg_id,
+                        record.message_id_header.as_deref(),
+                        record.in_reply_to.as_deref(),
+                        record.references_header.as_deref(),
+                    )?;
+                }
             } else {
                 changed += tx.execute(
                     "UPDATE messages SET remote_state = 'deleted', updated_at = ?4

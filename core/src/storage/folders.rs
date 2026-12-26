@@ -8,8 +8,7 @@ use uuid::Uuid;
 
 use super::local::{cancel_unstarted_message_work, ensure_no_active_folder_work};
 use super::messages::{
-    archived_sql, blocked_sql, in_main_list_sql, set_aside_sql, snoozed_sql,
-    verification_code_cutoff,
+    archived_sql, blocked_sql, set_aside_sql, snoozed_sql, verification_code_cutoff,
 };
 use super::{Storage, decode, encode};
 use crate::accounts::backend::MailBackend;
@@ -848,43 +847,96 @@ impl Storage {
         } else {
             None
         };
-        let mut blocked_unread_stmt = if has_blocked {
-            Some(self.db.prepare_cached(
-                "SELECT COUNT(*) FROM messages m
-                 WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
-                   AND m.is_read = 0 AND m.remote_state = 'present'
-                   AND COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id) = ?3
-                   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-                   AND EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)",
-            )?)
+        let has_moves: bool = self
+            .db
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM message_moves)")?
+            .query_row([], |row| row.get(0))?;
+        let has_deletions: bool = self
+            .db
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM message_deletions)")?
+            .query_row([], |row| row.get(0))?;
+        let del_guard = if has_deletions {
+            " AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)"
+        } else {
+            ""
+        };
+        let move_guard = if has_moves {
+            " AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)"
+        } else {
+            ""
+        };
+        let mut blocked_unread_stationary_stmt = if has_blocked {
+            Some(self.db.prepare_cached(&format!(
+                "SELECT COUNT(*)
+                 FROM sender_rules sr
+                 CROSS JOIN messages m INDEXED BY messages_unread_by_sender
+                   ON m.folder_id = ?3 AND lower(m.from_address) = +sr.address
+                 WHERE sr.is_blocked = 1
+                   AND m.account_id = ?1 AND m.mailbox_source_id = ?2
+                   AND m.is_read = 0 AND m.remote_state = 'present'{del_guard}{move_guard}"
+            ))?)
+        } else {
+            None
+        };
+        let mut blocked_unread_moving_stmt = if has_blocked && has_moves {
+            Some(self.db.prepare_cached(&format!(
+                "SELECT COUNT(*)
+                 FROM message_moves mv INDEXED BY message_moves_target
+                 CROSS JOIN messages m ON m.id = mv.message_id
+                 WHERE mv.target_folder_id = ?3
+                   AND m.account_id = ?1 AND m.mailbox_source_id = ?2
+                   AND m.is_read = 0 AND m.remote_state = 'present'{del_guard}
+                   AND EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_blocked = 1)"
+            ))?)
         } else {
             None
         };
         let code_cutoff = main_list_only.then(verification_code_cutoff);
-        let mut folded_unread_stmt = if main_list_only {
-            Some(self.db.prepare_cached(&format!(
+        let (mut folded_unread_stationary_stmt, mut folded_unread_moving_stmt) = if main_list_only {
+            let cat_plan = super::messages::CategoryQueryPlan::load(&self.db)?;
+            let in_main = cat_plan.in_main_list_sql("m", "f");
+            let mut extra_guards = String::new();
+            if has_archives {
+                extra_guards.push_str(&format!(" AND NOT {}", archived_sql!()));
+            }
+            if has_snoozes {
+                extra_guards.push_str(&format!(" AND NOT {}", snoozed_sql!()));
+            }
+            if has_set_aside {
+                extra_guards.push_str(&format!(" AND NOT {}", set_aside_sql!()));
+            }
+            if has_blocked {
+                extra_guards.push_str(&format!(" AND NOT {}", blocked_sql!()));
+            }
+            let stationary = self.db.prepare_cached(&format!(
                 "SELECT COUNT(*)
-                 FROM messages m
+                 FROM messages m INDEXED BY messages_unread_by_sender
                  JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
-                 JOIN folders f ON f.id = COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
-                      AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+                 JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
                  WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
-                   AND m.is_read = 0 AND m.remote_state = 'present'
-                   AND f.id = ?3 AND f.role = 'inbox'
-                   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-                   AND NOT {}
-                   AND NOT {}
-                   AND NOT {}
-                   AND NOT {}
-                   AND NOT {}",
-                archived_sql!(),
-                snoozed_sql!(),
-                set_aside_sql!(),
-                blocked_sql!(),
-                in_main_list_sql!(),
-            ))?)
+                   AND m.folder_id = ?3 AND m.is_read = 0 AND m.remote_state = 'present'
+                   AND f.selectable = 1 AND f.role = 'inbox'{del_guard}{move_guard}{extra_guards}
+                   AND NOT {in_main}"
+            ))?;
+            let moving = if has_moves {
+                Some(self.db.prepare_cached(&format!(
+                    "SELECT COUNT(*)
+                     FROM message_moves mv INDEXED BY message_moves_target
+                     CROSS JOIN messages m ON m.id = mv.message_id
+                     JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+                     JOIN folders f ON f.id = mv.target_folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+                     WHERE mv.target_folder_id = ?3
+                       AND m.account_id = ?1 AND m.mailbox_source_id = ?2
+                       AND m.is_read = 0 AND m.remote_state = 'present'
+                       AND f.selectable = 1 AND f.role = 'inbox'{del_guard}{extra_guards}
+                       AND NOT {in_main}"
+                ))?)
+            } else {
+                None
+            };
+            (Some(stationary), moving)
         } else {
-            None
+            (None, None)
         };
         let mut folders = Vec::with_capacity(rows.len());
         for (mut folder, source_id) in rows {
@@ -921,19 +973,32 @@ impl Storage {
             if matches!(
                 folder.role,
                 FolderRole::Inbox | FolderRole::Archive | FolderRole::Other
-            ) && let Some(stmt) = blocked_unread_stmt.as_mut()
+            ) && let Some(stmt) = blocked_unread_stationary_stmt.as_mut()
             {
-                let blocked_unread: u32 =
+                let mut blocked_unread: u32 =
                     stmt.query_row(params![account_id, source_id, folder.id], |row| row.get(0))?;
+                if let Some(mstmt) = blocked_unread_moving_stmt.as_mut() {
+                    let moving: u32 = mstmt
+                        .query_row(params![account_id, source_id, folder.id], |row| row.get(0))?;
+                    blocked_unread = blocked_unread.saturating_add(moving);
+                }
                 folder.unread_count = folder.unread_count.saturating_sub(blocked_unread);
             }
             if folder.role == FolderRole::Inbox
-                && let (Some(stmt), Some(cutoff)) = (folded_unread_stmt.as_mut(), &code_cutoff)
+                && let (Some(stmt), Some(cutoff)) =
+                    (folded_unread_stationary_stmt.as_mut(), &code_cutoff)
             {
-                let folded_unread: u32 = stmt
+                let mut folded_unread: u32 = stmt
                     .query_row(params![account_id, source_id, folder.id, cutoff], |row| {
                         row.get(0)
                     })?;
+                if let Some(mstmt) = folded_unread_moving_stmt.as_mut() {
+                    let moving: u32 = mstmt
+                        .query_row(params![account_id, source_id, folder.id, cutoff], |row| {
+                            row.get(0)
+                        })?;
+                    folded_unread = folded_unread.saturating_add(moving);
+                }
                 folder.unread_count = folder.unread_count.saturating_sub(folded_unread);
             }
             folders.push(folder);
@@ -2652,11 +2717,11 @@ fn remote_subtree_ids(conn: &Connection, folder_id: &str) -> Result<Vec<String>,
 }
 
 fn check_no_active_folder_work_conn(conn: &Connection, subtree: &[String]) -> Result<(), AppError> {
-    let mut stmt = conn.prepare(
-        "SELECT EXISTS(SELECT 1 FROM message_deletions d JOIN messages m ON m.id = d.message_id
-                        WHERE m.folder_id = ?1 AND d.started = 1),
-                EXISTS(SELECT 1 FROM message_moves v JOIN messages m ON m.id = v.message_id
-                        WHERE (m.folder_id = ?1 OR v.target_folder_id = ?1) AND v.started = 1)",
+    let mut stmt = conn.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM message_deletions d CROSS JOIN messages m ON m.id = d.message_id
+                        WHERE d.started = 1 AND m.folder_id = ?1),
+                EXISTS(SELECT 1 FROM message_moves v CROSS JOIN messages m ON m.id = v.message_id
+                        WHERE v.started = 1 AND (v.target_folder_id = ?1 OR m.folder_id = ?1))",
     )?;
     let mut deleting = false;
     let mut moving = false;

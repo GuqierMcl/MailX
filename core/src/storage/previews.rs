@@ -2,8 +2,6 @@
 //!
 //! A preview only ever fills a row whose body has not been downloaded: once
 //! `body_state` is `ready`, the preview written by `body_commit` is final.
-use rusqlite::OptionalExtension;
-
 use super::{
     Storage,
     bodies::{BodyIdentity, current, read_identity},
@@ -34,45 +32,49 @@ impl Storage {
         &self,
         message_ids: &[String],
     ) -> Result<Vec<BodyIdentity>, AppError> {
-        let mut targets = Vec::new();
-        for id in message_ids {
-            let row: Option<(String, String, i64, String, String)> = self
-                .db
-                .query_row(
-                    "SELECT preview_state, body_state, preview_version, account_id, preview
-                     FROM messages WHERE id = ?1",
-                    [id],
-                    |row| {
-                        Ok((
-                            row.get(0)?,
-                            row.get(1)?,
-                            row.get(2)?,
-                            row.get(3)?,
-                            row.get(4)?,
-                        ))
-                    },
-                )
-                .optional()?;
-            let wanted = match row {
-                Some((preview_state, body_state, preview_version, account_id, preview))
-                    if body_state != "ready" =>
-                {
-                    if preview_state == "missing" {
-                        true
-                    } else if preview_version == 0
-                        && preview_state == "ready"
-                        && self.account_backend(&account_id).is_ok_and(|profile| {
-                            profile.backend == crate::accounts::backend::MailBackend::ImapSmtp
-                        })
-                    {
-                        crate::mail::preview::looks_like_undecoded_base64_preview(&preview)
-                    } else {
-                        false
-                    }
-                }
-                _ => false,
+        if message_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids_json = serde_json::to_string(message_ids)
+            .map_err(|_| crate::AppError::new(crate::ErrorCode::Internal))?;
+        let mut stmt = self.db.prepare_cached(
+            "SELECT m.id, m.preview_state, m.body_state, m.preview_version, m.account_id, m.preview
+             FROM json_each(?1) j
+             JOIN messages m ON m.id = j.value
+             WHERE m.body_state <> 'ready'
+               AND (m.preview_state = 'missing' OR (m.preview_version = 0 AND m.preview_state = 'ready'))
+             ORDER BY j.key",
+        )?;
+        let candidates: Vec<(String, String, i64, String, String)> = stmt
+            .query_map([ids_json], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        let mut backend_cache: std::collections::HashMap<String, bool> =
+            std::collections::HashMap::new();
+        let mut targets = Vec::with_capacity(candidates.len());
+        for (id, preview_state, preview_version, account_id, preview) in candidates {
+            let wanted = if preview_state == "missing" {
+                true
+            } else if preview_version == 0 && preview_state == "ready" {
+                let is_imap = *backend_cache.entry(account_id.clone()).or_insert_with(|| {
+                    self.account_backend(&account_id).is_ok_and(|profile| {
+                        profile.backend == crate::accounts::backend::MailBackend::ImapSmtp
+                    })
+                });
+                is_imap && crate::mail::preview::looks_like_undecoded_base64_preview(&preview)
+            } else {
+                false
             };
-            if wanted && let Some(identity) = read_identity(&self.db, id)? {
+            if wanted && let Some(identity) = read_identity(&self.db, &id)? {
                 targets.push(identity);
             }
         }

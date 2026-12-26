@@ -168,6 +168,34 @@ impl SearchTerms {
             values,
         )
     }
+
+    /// Scoped `EXISTS` predicate for short-only queries (`long.is_empty()`), so
+    /// SQLite drives from the outer scoped `messages` rows and probes
+    /// `search_docs(email_id)` + `search_fts(rowid)` instead of scanning the
+    /// entire global FTS table.
+    pub(crate) fn scoped_exists_clause(&self, id_expr: &str) -> (String, Vec<Value>) {
+        debug_assert!(self.long.is_empty() && !self.short.is_empty());
+        let mut conditions = Vec::with_capacity(self.short.len());
+        let mut values = Vec::with_capacity(self.short.len() * LIKE_COLUMNS.len());
+        for term in &self.short {
+            let any = LIKE_COLUMNS
+                .iter()
+                .map(|column| format!("search_fts.{column} LIKE ? ESCAPE '\\'"))
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            conditions.push(format!("({any})"));
+            for _ in LIKE_COLUMNS {
+                values.push(Value::from(like_pattern(term)));
+            }
+        }
+        (
+            format!(
+                "EXISTS (SELECT 1 FROM search_docs d JOIN search_fts ON search_fts.rowid = d.rowid WHERE d.email_id = {id_expr} AND {})",
+                conditions.join(" AND ")
+            ),
+            values,
+        )
+    }
 }
 
 // ---------------------------------------------------------------- documents
@@ -197,78 +225,110 @@ fn addresses_text(json: Option<String>, out: &mut Vec<String>) {
 
 fn write_doc(db: &Connection, email_id: &str, doc: &Doc) -> rusqlite::Result<()> {
     let existing: Option<i64> = db
-        .query_row(
-            "SELECT rowid FROM search_docs WHERE email_id = ?1",
-            [email_id],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT rowid FROM search_docs WHERE email_id = ?1")?
+        .query_row([email_id], |row| row.get(0))
         .optional()?;
     let rowid = match existing {
         Some(rowid) => {
-            db.execute("DELETE FROM search_fts WHERE rowid = ?1", [rowid])?;
-            db.execute(
-                "UPDATE search_docs SET has_body = ?2 WHERE rowid = ?1",
-                params![rowid, doc.has_body],
-            )?;
+            db.prepare_cached("DELETE FROM search_fts WHERE rowid = ?1")?
+                .execute([rowid])?;
+            db.prepare_cached("UPDATE search_docs SET has_body = ?2 WHERE rowid = ?1")?
+                .execute(params![rowid, doc.has_body])?;
             rowid
         }
         None => {
-            db.execute(
-                "INSERT INTO search_docs (email_id, has_body) VALUES (?1, ?2)",
-                params![email_id, doc.has_body],
-            )?;
+            db.prepare_cached("INSERT INTO search_docs (email_id, has_body) VALUES (?1, ?2)")?
+                .execute(params![email_id, doc.has_body])?;
             db.last_insert_rowid()
         }
     };
-    db.execute(
+    db.prepare_cached(
         "INSERT INTO search_fts (rowid, subject, people, preview, body, attachments)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![
-            rowid,
-            index_text(&doc.subject),
-            index_text(&doc.people),
-            index_text(&doc.preview),
-            index_text(truncate_utf8(&doc.body, BODY_LIMIT)),
-            index_text(&doc.attachments),
-        ],
-    )?;
+    )?
+    .execute(params![
+        rowid,
+        index_text(&doc.subject),
+        index_text(&doc.people),
+        index_text(&doc.preview),
+        index_text(truncate_utf8(&doc.body, BODY_LIMIT)),
+        index_text(&doc.attachments),
+    ])?;
     Ok(())
 }
 
 fn remove_email(db: &Connection, email_id: &str) -> rusqlite::Result<()> {
-    db.execute(
+    db.prepare_cached(
         "DELETE FROM search_fts WHERE rowid IN (SELECT rowid FROM search_docs WHERE email_id = ?1)",
-        [email_id],
-    )?;
-    db.execute("DELETE FROM search_docs WHERE email_id = ?1", [email_id])?;
+    )?
+    .execute([email_id])?;
+    db.prepare_cached("DELETE FROM search_docs WHERE email_id = ?1")?
+        .execute([email_id])?;
     Ok(())
+}
+
+/// Indexes a newly inserted header-only message directly from its in-memory
+/// fields, avoiding 3 round-trip SELECTs (`messages`, `message_bodies`, `message_parts`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn index_new_header_record(
+    db: &Connection,
+    message_id: &str,
+    subject: &str,
+    from_name: Option<&str>,
+    from_address: &str,
+    to_addresses: &[crate::mail::MailAddress],
+    cc_addresses: &[crate::mail::MailAddress],
+    preview: &str,
+) -> rusqlite::Result<()> {
+    let mut people = Vec::with_capacity(2 + (to_addresses.len() + cc_addresses.len()) * 2);
+    if let Some(name) = from_name {
+        people.push(name);
+    }
+    people.push(from_address);
+    for addr in to_addresses.iter().chain(cc_addresses.iter()) {
+        if let Some(name) = addr.name.as_deref() {
+            people.push(name);
+        }
+        people.push(addr.address.as_str());
+    }
+    write_doc(
+        db,
+        message_id,
+        &Doc {
+            subject: subject.to_owned(),
+            people: people.join(" "),
+            preview: preview.to_owned(),
+            body: String::new(),
+            attachments: String::new(),
+            has_body: false,
+        },
+    )
 }
 
 /// Re-reads a server message from the database and rewrites its index row, or
 /// drops the row when the message is gone or no longer `present`.
 pub(crate) fn refresh_message(db: &Connection, message_id: &str) -> rusqlite::Result<()> {
     let row = db
-        .query_row(
+        .prepare_cached(
             "SELECT m.subject, m.from_name, m.from_address, m.to_addresses, m.cc_addresses,
                     m.preview, m.remote_state, m.body_state,
                     substr(b.plain_text, 1, ?2)
              FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id
              WHERE m.id = ?1",
-            params![message_id, BODY_LIMIT as i64],
-            |row| {
-                Ok((
-                    row.get::<_, Option<String>>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                    row.get::<_, Option<String>>(5)?,
-                    row.get::<_, String>(6)?,
-                    row.get::<_, String>(7)?,
-                    row.get::<_, Option<String>>(8)?,
-                ))
-            },
-        )
+        )?
+        .query_row(params![message_id, BODY_LIMIT as i64], |row| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, Option<String>>(8)?,
+            ))
+        })
         .optional()?;
     let Some((subject, from_name, from_address, to, cc, preview, remote_state, body_state, body)) =
         row
@@ -311,11 +371,10 @@ pub(crate) fn refresh_by_uid(
     uid: u32,
 ) -> rusqlite::Result<()> {
     let id: Option<String> = db
-        .query_row(
+        .prepare_cached(
             "SELECT id FROM messages WHERE folder_id = ?1 AND uid_validity = ?2 AND uid = ?3",
-            params![folder_id, uid_validity, uid],
-            |row| row.get(0),
-        )
+        )?
+        .query_row(params![folder_id, uid_validity, uid], |row| row.get(0))
         .optional()?;
     match id {
         Some(id) => refresh_message(db, &id),
@@ -324,16 +383,16 @@ pub(crate) fn refresh_by_uid(
 }
 
 pub(crate) fn remove_folder(db: &Connection, folder_id: &str) -> rusqlite::Result<()> {
-    db.execute(
+    db.prepare_cached(
         "DELETE FROM search_fts WHERE rowid IN (
             SELECT d.rowid FROM search_docs d JOIN messages m ON m.id = d.email_id
             WHERE m.folder_id = ?1)",
-        [folder_id],
-    )?;
-    db.execute(
+    )?
+    .execute([folder_id])?;
+    db.prepare_cached(
         "DELETE FROM search_docs WHERE email_id IN (SELECT id FROM messages WHERE folder_id = ?1)",
-        [folder_id],
-    )?;
+    )?
+    .execute([folder_id])?;
     Ok(())
 }
 
@@ -343,20 +402,19 @@ pub(crate) fn remove_folder(db: &Connection, folder_id: &str) -> rusqlite::Resul
 pub(crate) fn refresh_local(db: &Connection, outbox_id: &str) -> rusqlite::Result<()> {
     let email_id = format!("{LOCAL_PREFIX}{outbox_id}");
     let row = db
-        .query_row(
+        .prepare_cached(
             "SELECT subject, recipients_preview, preview FROM outbox
              WHERE id = ?1 AND state = 'accepted' AND server_copy_message_id IS NULL
                AND deleted_locally_at IS NULL AND snapshot_released_at IS NULL
                AND snapshot_hash IS NOT NULL",
-            [outbox_id],
-            |row| {
-                Ok((
-                    row.get::<_, Option<String>>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                ))
-            },
-        )
+        )?
+        .query_row([outbox_id], |row| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })
         .optional()?;
     let Some((subject, recipients, preview)) = row else {
         return remove_email(db, &email_id);
@@ -416,6 +474,14 @@ impl Storage {
     /// Indexes one batch of existing rows in one transaction and returns
     /// whether the backfill is finished. Resumable through the state table.
     pub(crate) fn search_index_backfill_step(&mut self, batch: usize) -> Result<bool, AppError> {
+        self.search_index_backfill_step_with_budget(batch, None)
+    }
+
+    pub(crate) fn search_index_backfill_step_with_budget(
+        &mut self,
+        batch: usize,
+        budget: Option<std::time::Duration>,
+    ) -> Result<bool, AppError> {
         let (done, cursor, local_done): (bool, String, bool) = self.db.query_row(
             "SELECT backfill_done, messages_cursor, local_done FROM search_index_state WHERE id = 1",
             [],
@@ -424,9 +490,10 @@ impl Storage {
         if done {
             return Ok(true);
         }
+        let started = std::time::Instant::now();
         let tx = self.db.transaction()?;
         let ids = {
-            let mut statement = tx.prepare(
+            let mut statement = tx.prepare_cached(
                 "SELECT id FROM messages WHERE remote_state = 'present' AND id > ?1
                  ORDER BY id LIMIT ?2",
             )?;
@@ -434,32 +501,53 @@ impl Storage {
                 .query_map(params![cursor, batch as i64], |row| row.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
-        if let Some(last) = ids.last() {
-            for id in &ids {
+        if !ids.is_empty() {
+            let mut last_processed = ids[0].as_str();
+            for (idx, id) in ids.iter().enumerate() {
                 refresh_message(&tx, id)?;
+                last_processed = id.as_str();
+                if idx > 0
+                    && let Some(limit) = budget
+                    && started.elapsed() >= limit
+                {
+                    break;
+                }
             }
             tx.execute(
                 "UPDATE search_index_state SET messages_cursor = ?1 WHERE id = 1",
-                [last],
+                [last_processed],
             )?;
         } else if !local_done {
             let ids = {
-                let mut statement = tx.prepare(
-                    "SELECT id FROM outbox WHERE state = 'accepted' AND server_copy_message_id IS NULL
-                       AND deleted_locally_at IS NULL AND snapshot_released_at IS NULL
-                       AND snapshot_hash IS NOT NULL",
+                let mut statement = tx.prepare_cached(
+                    "SELECT o.id FROM outbox o
+                     WHERE o.state = 'accepted' AND o.server_copy_message_id IS NULL
+                       AND o.deleted_locally_at IS NULL AND o.snapshot_released_at IS NULL
+                       AND o.snapshot_hash IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM search_docs d WHERE d.email_id = 'local-sent:' || o.id)
+                     ORDER BY o.id LIMIT ?1",
                 )?;
                 statement
-                    .query_map([], |row| row.get::<_, String>(0))?
+                    .query_map([batch as i64], |row| row.get::<_, String>(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?
             };
-            for id in &ids {
+            let mut processed_all = ids.len() < batch;
+            for (idx, id) in ids.iter().enumerate() {
                 refresh_local(&tx, id)?;
+                if idx + 1 < ids.len()
+                    && let Some(limit) = budget
+                    && started.elapsed() >= limit
+                {
+                    processed_all = false;
+                    break;
+                }
             }
-            tx.execute(
-                "UPDATE search_index_state SET local_done = 1 WHERE id = 1",
-                [],
-            )?;
+            if processed_all {
+                tx.execute(
+                    "UPDATE search_index_state SET local_done = 1 WHERE id = 1",
+                    [],
+                )?;
+            }
         } else {
             tx.execute(
                 "UPDATE search_index_state SET backfill_done = 1 WHERE id = 1",
@@ -734,35 +822,76 @@ fn mark_extra_terms(segments: Vec<SnippetSegment>, extra_terms: &[String]) -> Ve
 
 /// Snippet around the first occurrence of any short term, +-40 characters,
 /// marking every occurrence of `mark_terms` inside that window.
+/// Streams the text in a tiny ring buffer to locate the first hit without
+/// allocating full-body `Vec<char>` buffers for 64 KiB bodies.
 fn short_snippet(
     text: &str,
     center_terms: &[String],
     mark_terms: &[String],
 ) -> Option<Vec<SnippetSegment>> {
-    let chars: Vec<char> = text.chars().collect();
-    let folded: Vec<char> = chars.iter().map(|c| fold_char(*c)).collect();
     let center_needles = build_needles(center_terms);
-    let mut best: Option<(usize, usize)> = None;
-    for needle in &center_needles {
-        if needle.len() > folded.len() {
-            continue;
+    let max_needle = center_needles.iter().map(Vec::len).max().unwrap_or(0);
+    if max_needle == 0 {
+        return None;
+    }
+
+    // Stream through `text` keeping only a small sliding char-index ring of
+    // `(byte_idx, folded_char)` so we find the earliest needle match in O(N)
+    // with O(max_needle) memory instead of allocating two 64 KiB Vec<char>s.
+    let mut ring: std::collections::VecDeque<(usize, usize, char)> =
+        std::collections::VecDeque::with_capacity(max_needle + 1);
+    let mut best_match: Option<(usize, usize, usize)> = None; // (char_idx, byte_idx, needle_len)
+    for (char_idx, (byte_idx, ch)) in text.char_indices().enumerate() {
+        let f = fold_char(ch);
+        if ring.len() == max_needle {
+            ring.pop_front();
         }
-        let found = folded
-            .windows(needle.len())
-            .position(|w| w == needle.as_slice());
-        if let Some(at) = found
-            && best.is_none_or(|(start, _)| at < start)
+        ring.push_back((char_idx, byte_idx, f));
+        for needle in &center_needles {
+            let len = needle.len();
+            if len == 0 || ring.len() < len {
+                continue;
+            }
+            let start_off = ring.len() - len;
+            let matched = needle
+                .iter()
+                .enumerate()
+                .all(|(i, &nc)| ring[start_off + i].2 == nc);
+            if matched {
+                let (m_char, m_byte, _) = ring[start_off];
+                if best_match.is_none_or(|(best_c, _, _)| m_char < best_c) {
+                    best_match = Some((m_char, m_byte, len));
+                }
+            }
+        }
+        if let Some((best_c, _, _)) = best_match
+            && char_idx >= best_c + max_needle
         {
-            best = Some((at, needle.len()));
+            break;
         }
     }
-    let (at, len) = best?;
-    let from = at.saturating_sub(SHORT_CONTEXT);
-    let to = (at + len + SHORT_CONTEXT).min(chars.len());
-    let window_chars = &chars[from..to];
-    let window_folded = &folded[from..to];
+    let (at, match_byte, len) = best_match?;
+
+    // Collect only the +-SHORT_CONTEXT window around `match_byte`.
+    let mut before_chars: Vec<char> = text[..match_byte]
+        .chars()
+        .rev()
+        .take(SHORT_CONTEXT)
+        .collect();
+    before_chars.reverse();
+    let has_prefix = at > before_chars.len();
+    let mut after_iter = text[match_byte..].chars();
+    let mut window_chars = before_chars;
+    let mut taken_after = 0usize;
+    let want_after = len + SHORT_CONTEXT;
+    for ch in after_iter.by_ref().take(want_after) {
+        window_chars.push(ch);
+        taken_after += 1;
+    }
+    let has_suffix = taken_after == want_after && after_iter.next().is_some();
+    let window_folded: Vec<char> = window_chars.iter().map(|c| fold_char(*c)).collect();
     let mark_needles = build_needles(mark_terms);
-    let (hits, _) = mark_hit_mask(window_folded, &mark_needles);
+    let (hits, _) = mark_hit_mask(&window_folded, &mark_needles);
 
     let mut segments: Vec<SnippetSegment> = Vec::new();
     let mut run_start = 0;
@@ -784,7 +913,7 @@ fn short_snippet(
         run_start = run_end;
     }
 
-    if from > 0 {
+    if has_prefix {
         if let Some(first) = segments.first_mut()
             && !first.hit
         {
@@ -799,7 +928,7 @@ fn short_snippet(
             );
         }
     }
-    if to < chars.len() {
+    if has_suffix {
         if let Some(last) = segments.last_mut()
             && !last.hit
         {

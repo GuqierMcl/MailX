@@ -22,7 +22,7 @@ fn protection_secret_ref() -> String {
 impl MailxCore {
     /// Every stored key, the user's own addresses and their personal keys.
     pub fn openpgp_state(&self) -> Result<OpenPgpState, AppError> {
-        self.accounts()?.openpgp_state()
+        self.read_accounts()?.openpgp_state()
     }
 
     /// Reads key data without storing anything, for the import confirmation.
@@ -33,7 +33,7 @@ impl MailxCore {
         let bytes = openpgp::source_bytes(&source)?;
         let (keys, skipped) = openpgp::parse_keys(&bytes)?;
         let fingerprints: Vec<String> = keys.iter().map(openpgp::ParsedKey::fingerprint).collect();
-        let existing = self.accounts()?.openpgp_existing(&fingerprints)?;
+        let existing = self.read_accounts()?.openpgp_existing(&fingerprints)?;
         let now = chrono::Utc::now().timestamp();
         let candidates = keys
             .iter()
@@ -186,7 +186,7 @@ impl MailxCore {
     /// Secret keys are never exported.
     pub fn openpgp_export_public_key(&self, fingerprint: &str) -> Result<String, AppError> {
         let fingerprint = openpgp::normalize_fingerprint(fingerprint, "fingerprint")?;
-        let public = self.accounts()?.openpgp_public_key(&fingerprint)?;
+        let public = self.read_accounts()?.openpgp_public_key(&fingerprint)?;
         openpgp::armored_public(&public)
     }
 
@@ -228,7 +228,7 @@ impl MailxCore {
         if request.recipients.len() > MAX_COMPOSE_STATUS_RECIPIENTS {
             return Err(AppError::validation("recipients"));
         }
-        self.accounts()?.openpgp_compose_status(
+        self.read_accounts()?.openpgp_compose_status(
             &request.account_id,
             request.sender_address.as_deref(),
             &request.recipients,

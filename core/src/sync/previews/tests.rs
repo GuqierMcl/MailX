@@ -666,6 +666,7 @@ mod ews {
             let sink = events.clone();
             let shared = Arc::new(Shared {
                 service: Arc::downgrade(&service),
+                readers: None,
                 events: Arc::new(move |event: &CoreEvent| {
                     if let CoreEvent::Previews(previews) = event {
                         sink.lock().unwrap().push(previews.clone());

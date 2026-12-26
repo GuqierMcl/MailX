@@ -2326,6 +2326,11 @@ async fn cached_sent_identity_refreshes_despite_unchanged_status_then_stops() {
     let db = rusqlite::Connection::open(fixture._directory.path().join("mailx.sqlite3")).unwrap();
     db.execute("UPDATE messages SET sent_identity_policy = ''", [])
         .unwrap();
+    db.execute(
+        "UPDATE folder_sync_cursors SET sent_identity_policy_done = NULL",
+        [],
+    )
+    .unwrap();
     let before: String = db
         .query_row("SELECT id FROM messages WHERE uid = 2", [], |row| {
             row.get(0)

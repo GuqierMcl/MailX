@@ -548,31 +548,44 @@ impl Storage {
         limit: u32,
     ) -> Result<Vec<String>, AppError> {
         let pin_flag = i32::from(require_pinned);
-        let mut stmt = self.db.prepare(
-            "SELECT m.id FROM messages m
-             LEFT JOIN message_bodies b ON b.message_id = m.id
-             WHERE m.folder_id = ?1 AND m.remote_state = 'present'
-               AND m.sync_link_state = 'linked'
-               AND (?2 IS NULL OR m.received_at >= ?2)
-               AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-               AND NOT (
-                 m.body_state = 'ready' AND COALESCE(b.is_partial, 1) = 0
-                 AND (?3 = 0 OR m.body_retention IN ('pinned', 'authoritative'))
-               )
-               AND NOT (
-                 m.body_state = 'failed'
-                 AND m.body_failure IN ('tooLarge', 'corrupt', 'stale', 'parse')
-               )
-               AND m.offline_failure IS NULL
-             ORDER BY (m.body_state = 'failed') ASC, m.received_at DESC, m.id DESC
-             LIMIT ?4",
-        )?;
-        Ok(stmt
-            .query_map(
-                params![folder_id, cutoff_after, pin_flag, i64::from(limit)],
-                |row| row.get::<_, String>(0),
-            )?
-            .collect::<Result<_, _>>()?)
+        let cutoff = cutoff_after.unwrap_or("");
+        let mut out: Vec<String> = Vec::new();
+        // Split non-failed before failed so both queries walk `messages_by_folder`
+        // directly in `(received_at DESC, id DESC)` order with zero temp B-tree sort.
+        for state_clause in ["m.body_state <> 'failed'", "m.body_state = 'failed'"] {
+            let remaining = (limit as usize).saturating_sub(out.len());
+            if remaining == 0 {
+                break;
+            }
+            let mut stmt = self.db.prepare_cached(&format!(
+                "SELECT m.id FROM messages m INDEXED BY messages_by_folder
+                 LEFT JOIN message_bodies b ON b.message_id = m.id
+                 WHERE m.folder_id = ?1 AND m.remote_state = 'present'
+                   AND m.sync_link_state = 'linked'
+                   AND m.received_at >= ?2
+                   AND {state_clause}
+                   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                   AND NOT (
+                     m.body_state = 'ready' AND COALESCE(b.is_partial, 1) = 0
+                     AND (?3 = 0 OR m.body_retention IN ('pinned', 'authoritative'))
+                   )
+                   AND NOT (
+                     m.body_state = 'failed'
+                     AND m.body_failure IN ('tooLarge', 'corrupt', 'stale', 'parse')
+                   )
+                   AND m.offline_failure IS NULL
+                 ORDER BY m.received_at DESC, m.id DESC
+                 LIMIT ?4"
+            ))?;
+            let rows = stmt
+                .query_map(
+                    params![folder_id, cutoff, pin_flag, remaining as i64],
+                    |row| row.get::<_, String>(0),
+                )?
+                .collect::<Result<Vec<_>, _>>()?;
+            out.extend(rows);
+        }
+        Ok(out)
     }
 
     /// Pre-download estimate for one folder.
@@ -838,6 +851,10 @@ impl Storage {
                AND body_retention <> 'authoritative'",
             params![identity.message_id, code.as_db_str()],
         )? > 0;
+        if changed {
+            tx.prepare_cached("DELETE FROM body_inflight WHERE message_id = ?1")?
+                .execute([&identity.message_id])?;
+        }
         tx.commit()?;
         Ok(changed)
     }
@@ -885,15 +902,15 @@ impl Storage {
                     [message_id],
                 )?;
             }
-            tx.execute(
+            tx.prepare_cached(
                 "UPDATE messages
                  SET body_retention = 'cache',
                      body_state = CASE WHEN body_state = 'ready' THEN 'missing' ELSE body_state END,
                      body_failure = NULL,
                      offline_failure = NULL
                  WHERE id = ?1",
-                [message_id],
-            )?;
+            )?
+            .execute([message_id])?;
             super::search_index::refresh_message(&tx, message_id)?;
         }
         if !hashes.is_empty() {
