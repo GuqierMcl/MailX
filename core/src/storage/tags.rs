@@ -136,6 +136,12 @@ fn tag_counts_in(
     account_ids: Option<&[String]>,
 ) -> Result<HashMap<String, (u32, u32)>, AppError> {
     let mut counts: HashMap<String, (u32, u32)> = HashMap::new();
+    let has_any_tags: bool = tx
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM message_tags)")?
+        .query_row([], |row| row.get(0))?;
+    if !has_any_tags {
+        return Ok(counts);
+    }
     let account_json = match account_ids {
         Some([]) => return Ok(counts),
         Some(ids) => {
@@ -382,17 +388,24 @@ impl Storage {
     }
 
     pub(crate) fn next_tag_preset_color(&self) -> Result<String, AppError> {
-        let tags = list_tags_in(&self.db, None)?;
-        let used: HashSet<&str> = tags.iter().map(|tag| tag.color.as_str()).collect();
+        let mut stmt = self
+            .db
+            .prepare_cached("SELECT color FROM mail_tags ORDER BY sort_order ASC, id ASC")?;
+        let colors: Vec<String> = stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let used: HashSet<&str> = colors.iter().map(String::as_str).collect();
         let chosen = TAG_PRESET_COLORS
             .iter()
             .copied()
             .find(|color| !used.contains(color))
-            .unwrap_or(TAG_PRESET_COLORS[tags.len() % TAG_PRESET_COLORS.len()]);
+            .unwrap_or(TAG_PRESET_COLORS[colors.len() % TAG_PRESET_COLORS.len()]);
         Ok(chosen.to_owned())
     }
 
     /// Finds a tag by exact canonical UUID or Unicode case-insensitive name.
+    /// Note: this lightweight lookup returns `total_count: 0` and `unread_count: 0`;
+    /// use [`Self::list_mail_tags`] when per-tag message counts are needed.
     pub(crate) fn find_mail_tag_by_id_or_name(
         &self,
         identifier: &str,
@@ -401,14 +414,33 @@ impl Storage {
         if trimmed.is_empty() {
             return Ok(None);
         }
-        let tags = list_tags_in(&self.db, None)?;
-        if let Some(found) = tags.iter().find(|tag| tag.id == trimmed) {
-            return Ok(Some(found.clone()));
-        }
-        let lowered = trimmed.to_lowercase();
-        Ok(tags
-            .into_iter()
-            .find(|tag| tag.name.to_lowercase() == lowered))
+        let mut stmt = self.db.prepare_cached(
+            "SELECT id, name, color, sort_order, created_at, updated_at
+             FROM mail_tags
+             ORDER BY sort_order ASC, created_at ASC, id ASC",
+        )?;
+        let rows: Vec<MailTag> = stmt
+            .query_map([], |row| {
+                Ok(MailTag {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    color: row.get(2)?,
+                    sort_order: row.get(3)?,
+                    total_count: 0,
+                    unread_count: 0,
+                    created_at: row.get(4)?,
+                    updated_at: row.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let found = if let Some(exact) = rows.iter().find(|tag| tag.id == trimmed) {
+            Some(exact.clone())
+        } else {
+            let lowered = trimmed.to_lowercase();
+            rows.into_iter()
+                .find(|tag| tag.name.to_lowercase() == lowered)
+        };
+        Ok(found)
     }
 
     pub(crate) fn create_mail_tag(

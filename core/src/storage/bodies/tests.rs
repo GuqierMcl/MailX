@@ -506,6 +506,13 @@ fn startup_recovers_fetching_and_cleans_only_unreferenced_owned_files() {
             [],
         )
         .unwrap();
+    store
+        .db
+        .execute(
+            "INSERT INTO body_inflight (message_id) VALUES (?1)",
+            [&identity.message_id],
+        )
+        .unwrap();
     drop(store);
     let store = Storage::open(directory.path()).unwrap();
     assert_eq!(body_state(&store).0, "missing");
@@ -962,7 +969,8 @@ fn runtime_prune_respects_retirement_age_file_reuse_and_live_references() {
             )
             .unwrap();
     }
-    let path = |blob: &StoredBlob| store.blobs.root.join(&blob.sha256[..2]).join(&blob.sha256);
+    let root = store.blobs.root.clone();
+    let path = |blob: &StoredBlob| root.join(&blob.sha256[..2]).join(&blob.sha256);
     for blob in [&retired_a, &retired_b, &fresh, &reused, &live] {
         OpenOptions::new()
             .write(true)

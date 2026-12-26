@@ -98,7 +98,7 @@ impl MailxCore {
                 entity: Arc::new(entity),
                 parts: Arc::new(rendered.parts),
             };
-            check(&*core.accounts()?, &binding)?;
+            check(&*core.read_accounts()?, &binding)?;
             Ok(binding)
         })
         .await
@@ -111,7 +111,7 @@ impl MailxCore {
     ) -> Result<String, AppError> {
         let core = self.clone();
         tokio::task::spawn_blocking(move || {
-            check(&*core.accounts()?, &binding)?;
+            check(&*core.read_accounts()?, &binding)?;
             Ok((*binding.html).clone())
         })
         .await
@@ -124,7 +124,7 @@ impl MailxCore {
     ) -> Result<Vec<String>, AppError> {
         let core = self.clone();
         tokio::task::spawn_blocking(move || {
-            check(&*core.accounts()?, &binding)?;
+            check(&*core.read_accounts()?, &binding)?;
             Ok((*binding.links).clone())
         })
         .await
@@ -136,7 +136,7 @@ impl MailxCore {
         &self,
         binding: &OpenPgpBodyBinding,
     ) -> Result<Arc<Vec<u8>>, AppError> {
-        check(&*self.accounts()?, binding)?;
+        check(&*self.read_accounts()?, binding)?;
         Ok(Arc::clone(&binding.entity))
     }
 
@@ -148,7 +148,7 @@ impl MailxCore {
     ) -> Result<InlineImage, AppError> {
         let core = self.clone();
         tokio::task::spawn_blocking(move || {
-            check(&*core.accounts()?, &binding)?;
+            check(&*core.read_accounts()?, &binding)?;
             let part = binding
                 .parts
                 .iter()
@@ -173,7 +173,7 @@ impl MailxCore {
     ) -> Result<InlineImage, AppError> {
         let core = self.clone();
         tokio::task::spawn_blocking(move || {
-            check(&*core.accounts()?, &binding)?;
+            check(&*core.read_accounts()?, &binding)?;
             if !binding.parts.iter().any(|part| part.part_index == index) {
                 return Err(missing());
             }

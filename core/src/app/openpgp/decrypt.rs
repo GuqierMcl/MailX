@@ -175,7 +175,7 @@ impl MailxCore {
         )?;
 
         let (secret_rows, public_rows, secrets) = {
-            let service = self.accounts()?;
+            let service = self.read_accounts()?;
             let (secret_rows, public_rows) = service.openpgp_decryption_material()?;
             (secret_rows, public_rows, service.secret_store())
         };
@@ -226,7 +226,7 @@ impl MailxCore {
         else {
             return Ok(Opened::NotEncrypted);
         };
-        let public_rows = self.accounts()?.openpgp_decryption_material()?.1;
+        let public_rows = self.read_accounts()?.openpgp_decryption_material()?.1;
         let verifiers = public_keys(&public_rows);
         let now = chrono::Utc::now().timestamp();
         let mut signature = crate::diagnostics::addon(

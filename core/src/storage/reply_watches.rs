@@ -1121,11 +1121,10 @@ impl Storage {
         &mut self,
         now: &str,
     ) -> Result<WakeRemindersOutcome, AppError> {
-        // 1. Transition due snoozes first (sets awakened_at = now, notified_at = NULL).
-        let _awakened_snoozes = self.wake_due_snoozes(now)?;
-
-        let account_names = account_display_names(&self.db)?;
         let tx = self.db.transaction()?;
+        // 1. Transition due snoozes in the same transaction (sets awakened_at = now, notified_at = NULL).
+        let _awakened_snoozes = super::snoozes::wake_due_snoozes_in_tx(&tx, now)?;
+        let account_names = account_display_names(&tx)?;
 
         // 2. Transition due reply watches whose email has actually been sent
         //    (present in `messages` OR `outbox.state = 'accepted'`).
@@ -1176,7 +1175,7 @@ impl Storage {
                                 "SELECT EXISTS (
                                      SELECT 1 FROM outbox o
                                      WHERE o.account_id = ?1
-                                       AND trim(o.message_id, '<>') = ?2
+                                       AND o.message_id IN (?2, '<' || ?2 || '>')
                                        AND o.state IN ('queued', 'sending', 'failed', 'unknown')
                                  )",
                             )?
@@ -1283,6 +1282,46 @@ impl Storage {
             state_accounts.into_iter().collect(),
             state_emails,
         ))
+    }
+
+    /// Fast pure-read check used by `SnoozeManager` on `ReadServicePool` to avoid
+    /// acquiring the primary writer mutex when no snooze or reply watch is due
+    /// or awaiting notification.
+    pub(crate) fn has_due_reminders(&self, now: &str) -> Result<bool, AppError> {
+        let snooze_due: bool = self
+            .db
+            .prepare_cached(
+                "SELECT EXISTS (
+                     SELECT 1
+                     FROM message_snoozes s
+                     WHERE (s.snoozed_until IS NOT NULL AND s.snoozed_until <= ?1)
+                        OR (s.snoozed_until IS NULL AND s.awakened_at IS NOT NULL
+                            AND s.reminder_dismissed = 0 AND s.notified_at IS NULL
+                            AND EXISTS (
+                                SELECT 1 FROM accounts a
+                                WHERE a.id = s.account_id
+                                  AND a.mailbox_source_id = s.mailbox_source_id
+                            ))
+                 )",
+            )?
+            .query_row([now], |r| r.get(0))?;
+        if snooze_due {
+            return Ok(true);
+        }
+        let watch_due: bool = self
+            .db
+            .prepare_cached(
+                "SELECT EXISTS (
+                     SELECT 1
+                     FROM message_reply_watches w
+                     JOIN accounts a ON a.id = w.account_id AND a.mailbox_source_id = w.mailbox_source_id
+                     WHERE (w.due_at IS NOT NULL AND w.due_at <= ?1)
+                        OR (w.due_at IS NULL AND w.overdue_at IS NOT NULL
+                            AND w.reminder_dismissed = 0 AND w.notified_at IS NULL)
+                 )",
+            )?
+            .query_row([now], |r| r.get(0))?;
+        Ok(watch_due)
     }
 
     /// Earliest upcoming scheduled reminder timestamp strictly after `now` across snoozes and reply watches.

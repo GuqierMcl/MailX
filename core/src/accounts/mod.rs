@@ -245,7 +245,7 @@ impl AccountService {
     }
 
     pub(crate) fn prune_retired_blobs(
-        &self,
+        &mut self,
         min_age_secs: i64,
         limit: usize,
     ) -> Result<usize, AppError> {
@@ -1645,7 +1645,7 @@ pub(crate) fn spawn_retired_blob_pruner(
                 return;
             };
             let _ = tokio::task::spawn_blocking(move || {
-                if let Ok(service) = service.try_lock() {
+                if let Ok(mut service) = service.try_lock() {
                     let _ = service.prune_retired_blobs(MIN_AGE_SECS, BATCH_LIMIT);
                 }
             })

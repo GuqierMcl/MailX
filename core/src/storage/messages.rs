@@ -134,6 +134,7 @@ macro_rules! awakened_sql {
 }
 
 /// Global sender rule predicates matched on ASCII-lowercased `from_address`.
+#[allow(unused_macros)]
 macro_rules! priority_sql {
     () => {
         "EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND sr.is_priority = 1)"
@@ -146,7 +147,6 @@ macro_rules! priority_sql {
         )
     };
 }
-pub(super) use priority_sql;
 
 macro_rules! blocked_sql {
     () => {
@@ -263,6 +263,347 @@ pub(super) use in_main_list_sql;
 pub(super) fn verification_code_cutoff() -> String {
     (chrono::Utc::now() - chrono::Duration::minutes(15))
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+fn sql_quote_literal(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+/// Per-query, same-connection snapshot of small configuration/state tables so
+/// SQL generators can prune empty-table correlated subqueries without changing
+/// any observable semantics or shifting bound parameter indices.
+#[derive(Clone, Debug)]
+pub(super) struct CategoryQueryPlan {
+    has_overrides: bool,
+    has_rule_assigned: bool,
+    has_auto_assigned: bool,
+    has_sender_category_override: bool,
+    has_disabled_categories: bool,
+    has_priority_or_main_list_sender: bool,
+    has_awakened_unacknowledged_snooze: bool,
+    folded_category_ids: Vec<String>,
+}
+
+impl CategoryQueryPlan {
+    pub(super) fn load(conn: &Connection) -> Result<Self, AppError> {
+        let (
+            has_overrides,
+            has_rule_assigned,
+            has_auto_assigned,
+            has_sender_category_override,
+            has_disabled_categories,
+            has_priority_or_main_list_sender,
+            has_awakened_unacknowledged_snooze,
+        ): (bool, bool, bool, bool, bool, bool, bool) = conn
+            .prepare_cached(
+                "SELECT
+                   EXISTS(SELECT 1 FROM message_category_overrides),
+                   EXISTS(SELECT 1 FROM message_assigned_categories WHERE source = 'rule'),
+                   EXISTS(SELECT 1 FROM message_assigned_categories WHERE source = 'auto'),
+                   EXISTS(SELECT 1 FROM sender_rules WHERE category_override IS NOT NULL),
+                   EXISTS(SELECT 1 FROM mail_categories WHERE enabled = 0),
+                   EXISTS(SELECT 1 FROM sender_rules WHERE is_priority = 1 OR show_in_main_list = 1),
+                   EXISTS(SELECT 1 FROM message_snoozes WHERE snoozed_until IS NULL AND awakened_at IS NOT NULL AND reminder_dismissed = 0)",
+            )?
+            .query_row([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            })?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT id FROM mail_categories WHERE enabled = 1 AND fold_in_focused = 1",
+        )?;
+        let folded_category_ids = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(Self {
+            has_overrides,
+            has_rule_assigned,
+            has_auto_assigned,
+            has_sender_category_override,
+            has_disabled_categories,
+            has_priority_or_main_list_sender,
+            has_awakened_unacknowledged_snooze,
+            folded_category_ids,
+        })
+    }
+
+    /// Parameter-free SQL expression equivalent to `effective_category_sql!(m)`.
+    pub(super) fn effective_category_sql(&self, m: &str) -> String {
+        if !self.has_overrides
+            && !self.has_rule_assigned
+            && !self.has_auto_assigned
+            && !self.has_sender_category_override
+            && !self.has_disabled_categories
+        {
+            return format!("COALESCE({m}.rule_category, {m}.detected_category)");
+        }
+        let mut arms: Vec<String> = Vec::with_capacity(7);
+        if self.has_overrides {
+            arms.push(format!(
+                "(SELECT mc.id FROM message_category_overrides mco \
+                 JOIN mail_categories mc ON mc.id = mco.category_id AND mc.enabled = 1 \
+                 WHERE mco.account_id = {m}.account_id AND mco.mailbox_source_id = {m}.mailbox_source_id \
+                 AND mco.archive_key = CASE WHEN COALESCE({m}.message_id_header, '') <> '' THEN 'm:' || {m}.message_id_header ELSE 'i:' || {m}.id END)"
+            ));
+        }
+        if self.has_rule_assigned {
+            arms.push(format!(
+                "(SELECT mc.id FROM message_assigned_categories mac \
+                 JOIN mail_categories mc ON mc.id = mac.category_id AND mc.enabled = 1 \
+                 WHERE mac.account_id = {m}.account_id AND mac.mailbox_source_id = {m}.mailbox_source_id \
+                 AND mac.archive_key = CASE WHEN COALESCE({m}.message_id_header, '') <> '' THEN 'm:' || {m}.message_id_header ELSE 'i:' || {m}.id END AND mac.source = 'rule')"
+            ));
+        }
+        if self.has_disabled_categories {
+            arms.push(format!(
+                "(SELECT mc.id FROM mail_categories mc WHERE mc.id = {m}.rule_category AND mc.enabled = 1)"
+            ));
+        } else {
+            arms.push(format!("{m}.rule_category"));
+        }
+        if self.has_sender_category_override {
+            arms.push(format!(
+                "(SELECT mc.id FROM sender_rules sr \
+                 JOIN mail_categories mc ON mc.id = sr.category_override AND mc.enabled = 1 \
+                 WHERE sr.address = lower({m}.from_address))"
+            ));
+        }
+        if self.has_auto_assigned {
+            arms.push(format!(
+                "(SELECT mc.id FROM message_assigned_categories mac \
+                 JOIN mail_categories mc ON mc.id = mac.category_id AND mc.enabled = 1 \
+                 WHERE mac.account_id = {m}.account_id AND mac.mailbox_source_id = {m}.mailbox_source_id \
+                 AND mac.archive_key = CASE WHEN COALESCE({m}.message_id_header, '') <> '' THEN 'm:' || {m}.message_id_header ELSE 'i:' || {m}.id END AND mac.source = 'auto')"
+            ));
+        }
+        if self.has_disabled_categories {
+            arms.push(format!(
+                "(SELECT mc.id FROM mail_categories mc WHERE mc.id = {m}.detected_category AND mc.enabled = 1)"
+            ));
+        } else {
+            arms.push(format!("{m}.detected_category"));
+        }
+        arms.push("'personal'".to_owned());
+        format!("COALESCE({})", arms.join(", "))
+    }
+
+    /// SQL expression equivalent to `in_main_list_sql!(m, f)` with **exactly one**
+    /// anonymous `?` placeholder for `code_cutoff` (preserving caller bindings).
+    pub(super) fn in_main_list_sql(&self, m: &str, f: &str) -> String {
+        let mut disjuncts: Vec<String> = Vec::with_capacity(4);
+        if self.folded_category_ids.is_empty() {
+            disjuncts.push("1 = 1".to_owned());
+        } else {
+            let cat = self.effective_category_sql(m);
+            let list = self
+                .folded_category_ids
+                .iter()
+                .map(|id| sql_quote_literal(id))
+                .collect::<Vec<_>>()
+                .join(", ");
+            disjuncts.push(format!("{cat} NOT IN ({list})"));
+        }
+        if self.has_priority_or_main_list_sender {
+            disjuncts.push(format!(
+                "EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower({m}.from_address) AND (sr.is_priority = 1 OR sr.show_in_main_list = 1))"
+            ));
+        }
+        // Always include the code-candidate disjunct so the bound `?` count is always 1.
+        disjuncts.push(format!(
+            "({m}.is_code_candidate = 1 AND {m}.received_at >= ?)"
+        ));
+        if self.has_awakened_unacknowledged_snooze {
+            disjuncts.push(format!(
+                "({f}.role = 'inbox' AND EXISTS (SELECT 1 FROM message_snoozes s WHERE s.account_id = {m}.account_id AND s.mailbox_source_id = {m}.mailbox_source_id AND s.archive_key = CASE WHEN COALESCE({m}.message_id_header, '') <> '' THEN 'm:' || {m}.message_id_header ELSE 'i:' || {m}.id END AND s.snoozed_until IS NULL AND s.awakened_at IS NOT NULL AND s.reminder_dismissed = 0))"
+            ));
+        }
+        format!("({})", disjuncts.join(" OR "))
+    }
+}
+
+/// Same-connection snapshot of small overlay tables so list/select/conversation
+/// queries skip correlated EXISTS subqueries on empty tables.
+#[derive(Clone, Debug)]
+pub(super) struct QueryTablePresence {
+    pub(super) has_deletions: bool,
+    pub(super) has_pending_flag_changes: bool,
+    pub(super) has_moves: bool,
+    pub(super) has_archives: bool,
+    pub(super) has_active_snoozes: bool,
+    pub(super) has_set_aside: bool,
+    pub(super) has_priority_senders: bool,
+    pub(super) has_blocked_senders: bool,
+    pub(super) has_partial_bodies: bool,
+    pub(super) cat: CategoryQueryPlan,
+}
+
+impl QueryTablePresence {
+    pub(super) fn load(conn: &Connection) -> Result<Self, AppError> {
+        let (
+            has_deletions,
+            has_pending_flag_changes,
+            has_moves,
+            has_archives,
+            has_active_snoozes,
+            has_set_aside,
+            has_priority_senders,
+            has_blocked_senders,
+            has_partial_bodies,
+        ): (bool, bool, bool, bool, bool, bool, bool, bool, bool) = conn
+            .prepare_cached(
+                "SELECT
+                   EXISTS(SELECT 1 FROM message_deletions),
+                   EXISTS(SELECT 1 FROM flag_changes WHERE state = 'pending'),
+                   EXISTS(SELECT 1 FROM message_moves),
+                   EXISTS(SELECT 1 FROM message_archives),
+                   EXISTS(SELECT 1 FROM message_snoozes WHERE snoozed_until IS NOT NULL),
+                   EXISTS(SELECT 1 FROM message_set_aside),
+                   EXISTS(SELECT 1 FROM sender_rules WHERE is_priority = 1),
+                   EXISTS(SELECT 1 FROM sender_rules WHERE is_blocked = 1),
+                   EXISTS(SELECT 1 FROM message_bodies WHERE is_partial = 1)",
+            )?
+            .query_row([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                ))
+            })?;
+        let cat = CategoryQueryPlan::load(conn)?;
+        Ok(Self {
+            has_deletions,
+            has_pending_flag_changes,
+            has_moves,
+            has_archives,
+            has_active_snoozes,
+            has_set_aside,
+            has_priority_senders,
+            has_blocked_senders,
+            has_partial_bodies,
+            cat,
+        })
+    }
+
+    pub(super) fn visible_messages(&self, source: &str) -> String {
+        let del_guard = if self.has_deletions {
+            " AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)"
+        } else {
+            ""
+        };
+        format!(
+            "{source} JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id \
+             JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id \
+             WHERE m.remote_state = 'present' AND f.selectable = 1{del_guard}"
+        )
+    }
+
+    pub(super) fn shown_folder(&self, m: &str) -> String {
+        if self.has_moves {
+            format!(
+                "COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = {m}.id), {m}.folder_id)"
+            )
+        } else {
+            format!("{m}.folder_id")
+        }
+    }
+
+    pub(super) fn archived_sql(&self, m: &str, f: &str) -> String {
+        if self.has_archives {
+            format!(
+                "({f}.role = 'inbox' AND EXISTS (SELECT 1 FROM message_archives r WHERE r.account_id = {m}.account_id AND r.mailbox_source_id = {m}.mailbox_source_id AND r.archive_key = CASE WHEN COALESCE({m}.message_id_header, '') <> '' THEN 'm:' || {m}.message_id_header ELSE 'i:' || {m}.id END))"
+            )
+        } else {
+            "0".to_owned()
+        }
+    }
+
+    pub(super) fn snoozed_sql(&self, m: &str, f: &str) -> String {
+        if self.has_active_snoozes {
+            format!(
+                "({f}.role = 'inbox' AND EXISTS (SELECT 1 FROM message_snoozes s WHERE s.account_id = {m}.account_id AND s.mailbox_source_id = {m}.mailbox_source_id AND s.archive_key = CASE WHEN COALESCE({m}.message_id_header, '') <> '' THEN 'm:' || {m}.message_id_header ELSE 'i:' || {m}.id END AND s.snoozed_until IS NOT NULL))"
+            )
+        } else {
+            "0".to_owned()
+        }
+    }
+
+    pub(super) fn set_aside_sql(&self, m: &str, f: &str) -> String {
+        if self.has_set_aside {
+            format!(
+                "({f}.role = 'inbox' AND EXISTS (SELECT 1 FROM message_set_aside sa WHERE sa.account_id = {m}.account_id AND sa.mailbox_source_id = {m}.mailbox_source_id AND sa.archive_key = CASE WHEN COALESCE({m}.message_id_header, '') <> '' THEN 'm:' || {m}.message_id_header ELSE 'i:' || {m}.id END))"
+            )
+        } else {
+            "0".to_owned()
+        }
+    }
+
+    pub(super) fn priority_sql(&self, m: &str) -> String {
+        if self.has_priority_senders {
+            format!(
+                "EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower({m}.from_address) AND sr.is_priority = 1)"
+            )
+        } else {
+            "0".to_owned()
+        }
+    }
+
+    pub(super) fn blocked_sql(&self, m: &str) -> String {
+        if self.has_blocked_senders {
+            format!(
+                "EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower({m}.from_address) AND sr.is_blocked = 1)"
+            )
+        } else {
+            "0".to_owned()
+        }
+    }
+
+    pub(super) fn summary_columns(&self) -> String {
+        let shown = self.shown_folder("m");
+        let pending_flags = if self.has_pending_flag_changes {
+            "EXISTS (SELECT 1 FROM flag_changes c WHERE c.message_id = m.id AND c.flag IN ('seen', 'flagged') AND c.state = 'pending')"
+        } else {
+            "0"
+        };
+        let archived = self.archived_sql("m", "f");
+        let moving = if self.has_moves {
+            "EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)"
+        } else {
+            "0"
+        };
+        let priority = self.priority_sql("m");
+        let blocked = self.blocked_sql("m");
+        let cat = self.cat.effective_category_sql("m");
+        let partial = if self.has_partial_bodies {
+            "EXISTS (SELECT 1 FROM message_bodies b WHERE b.message_id = m.id AND b.is_partial = 1)"
+        } else {
+            "0"
+        };
+        format!(
+            "m.id, m.account_id, {shown}, m.subject, m.from_name, m.from_address, m.received_at, m.is_read, m.is_flagged, m.has_attachment, m.preview, m.body_state, {pending_flags}, m.preview_state, m.to_addresses, json_array_length(m.to_addresses), 0, {archived}, {moving}, m.body_failure, m.sync_link_state, {priority}, {blocked}, {cat}, {partial}, m.is_replied, m.is_forwarded, m.preview_version, a.protocol_kind"
+        )
+    }
+
+    pub(super) fn selected_columns(&self) -> String {
+        let shown = self.shown_folder("m");
+        let archived = self.archived_sql("m", "f");
+        let snoozed = self.snoozed_sql("m", "f");
+        format!(
+            "m.id, m.account_id, {shown}, m.received_at, m.is_read, m.is_flagged, {archived}, 0, {snoozed}, m.from_address"
+        )
+    }
 }
 
 macro_rules! local_priority_sql {
@@ -778,41 +1119,48 @@ impl Storage {
              list_unsubscribe = COALESCE(excluded.list_unsubscribe, NULLIF(messages.list_unsubscribe, '')),
              threading_version = CASE WHEN messages.remote_state <> 'present' THEN 0 ELSE messages.threading_version END,
              conversation_id = CASE WHEN messages.remote_state <> 'present' THEN NULL ELSE messages.conversation_id END,
-             remote_state = 'present', updated_at = excluded.updated_at",
+             remote_state = 'present', updated_at = excluded.updated_at
+             RETURNING id, body_state, preview",
         )?;
-        for record in records {
-            statement.execute(params![
-                Uuid::new_v4().to_string(),
-                target.account_id,
-                target.mailbox_source_id,
-                target.folder_id,
-                target.uid_validity,
-                record.uid,
-                record.message_id_header,
-                record.subject,
-                record.from_name,
-                record.from_address,
-                encode(&record.to_addresses)?,
-                encode(&record.cc_addresses)?,
-                encode(&record.reply_to_addresses)?,
-                record.received_at,
-                record.sent_at,
-                record.size,
-                record.is_read,
-                record.is_flagged,
-                encode_flags(&record.flags)?,
-                record.has_attachment,
-                timestamp,
-                record.original_message_id,
-                record.sent_identity_policy,
-                record.in_reply_to,
-                record.references_header,
-                record.detected_category.as_db_str(),
-                record.is_code_candidate,
-                record.list_unsubscribe,
-                flags_have_answered(&record.flags),
-                flags_have_forwarded(&record.flags),
-            ])?;
+        let mut stored_rows: Vec<(String, String, String, usize)> =
+            Vec::with_capacity(records.len());
+        for (idx, record) in records.iter().enumerate() {
+            let (stored_id, body_state, preview): (String, String, String) = statement.query_row(
+                params![
+                    Uuid::new_v4().to_string(),
+                    target.account_id,
+                    target.mailbox_source_id,
+                    target.folder_id,
+                    target.uid_validity,
+                    record.uid,
+                    record.message_id_header,
+                    record.subject,
+                    record.from_name,
+                    record.from_address,
+                    encode(&record.to_addresses)?,
+                    encode(&record.cc_addresses)?,
+                    encode(&record.reply_to_addresses)?,
+                    record.received_at,
+                    record.sent_at,
+                    record.size,
+                    record.is_read,
+                    record.is_flagged,
+                    encode_flags(&record.flags)?,
+                    record.has_attachment,
+                    timestamp,
+                    record.original_message_id,
+                    record.sent_identity_policy,
+                    record.in_reply_to,
+                    record.references_header,
+                    record.detected_category.as_db_str(),
+                    record.is_code_candidate,
+                    record.list_unsubscribe,
+                    flags_have_answered(&record.flags),
+                    flags_have_forwarded(&record.flags),
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            stored_rows.push((stored_id, body_state, preview, idx));
         }
         drop(statement);
         let target_is_sent: bool = tx
@@ -839,13 +1187,30 @@ impl Storage {
                 }
             }
         }
-        for record in records {
-            super::search_index::refresh_by_uid(
+        for (stored_id, body_state, preview, idx) in &stored_rows {
+            let record = &records[*idx];
+            super::conversations::sync_message_thread_refs_in_tx(
                 &tx,
-                &target.folder_id,
-                target.uid_validity,
-                record.uid,
+                &target.account_id,
+                stored_id,
+                record.message_id_header.as_deref(),
+                record.in_reply_to.as_deref(),
+                record.references_header.as_deref(),
             )?;
+            if body_state != "ready" {
+                super::search_index::index_new_header_record(
+                    &tx,
+                    stored_id,
+                    &record.subject,
+                    record.from_name.as_deref(),
+                    &record.from_address,
+                    &record.to_addresses,
+                    &record.cc_addresses,
+                    preview,
+                )?;
+            } else {
+                super::search_index::refresh_message(&tx, stored_id)?;
+            }
         }
         super::outbox::reconcile_sent_copies(
             &tx,
@@ -853,6 +1218,25 @@ impl Storage {
             Some(&target.folder_id),
             &timestamp,
         )?;
+        if let Some(first_policy) = records.first().map(|r| r.sent_identity_policy) {
+            let mixed_policy = records
+                .iter()
+                .any(|r| r.sent_identity_policy != first_policy);
+            if mixed_policy || first_policy.is_empty() {
+                tx.prepare_cached(
+                    "UPDATE folder_sync_cursors SET sent_identity_policy_done = NULL
+                     WHERE folder_id = ?1 AND sent_identity_policy_done IS NOT NULL",
+                )?
+                .execute([&target.folder_id])?;
+            } else {
+                tx.prepare_cached(
+                    "UPDATE folder_sync_cursors SET sent_identity_policy_done = NULL
+                     WHERE folder_id = ?1 AND sent_identity_policy_done IS NOT NULL
+                       AND sent_identity_policy_done <> ?2",
+                )?
+                .execute(params![&target.folder_id, first_policy])?;
+            }
+        }
         if update_cursor_highest {
             tx.execute(
                 "UPDATE folder_sync_cursors SET highest_uid = MAX(highest_uid, ?1), updated_at = ?2 WHERE folder_id = ?3",
@@ -1166,13 +1550,6 @@ impl Storage {
             .query_row([], |row| row.get(0))?)
     }
 
-    fn has_pending_deletions(&self) -> Result<bool, AppError> {
-        Ok(self
-            .db
-            .prepare_cached("SELECT EXISTS (SELECT 1 FROM message_deletions)")?
-            .query_row([], |row| row.get(0))?)
-    }
-
     /// Accounts in `scoped_folders` that span at least two folders and connect
     /// to an overlapping-label IMAP server.
     fn overlapping_label_accounts_in_scope(
@@ -1200,16 +1577,13 @@ impl Storage {
     ) -> Result<EmailPage, AppError> {
         let query = &validated.query;
         let scoped_folders = self.scoped_folders(query)?;
+        let presence = QueryTablePresence::load(&self.db)?;
         let overlapping_accounts = if query.folder_id.is_none() && query.folder_role.is_none() {
             self.overlapping_label_accounts_in_scope(&scoped_folders)?
         } else {
             Vec::new()
         };
-        let has_deletions = if overlapping_accounts.is_empty() {
-            false
-        } else {
-            self.has_pending_deletions()?
-        };
+        let has_deletions = presence.has_deletions && !overlapping_accounts.is_empty();
         let own_addresses = if query.correspondent_addresses.is_empty() {
             Vec::new()
         } else {
@@ -1223,6 +1597,7 @@ impl Storage {
             &overlapping_accounts,
             has_deletions,
             &own_addresses,
+            &presence,
         )?;
         if let Some(reminder_filter) = query.reminder_filter {
             return self.list_reminder_emails(validated, reminder_filter, terms);
@@ -1231,23 +1606,25 @@ impl Storage {
             return Ok(EmailPage {
                 items: Vec::new(),
                 next_cursor: None,
-                coverage: self.email_coverage(query, &scoped_folders)?,
+                coverage: self.email_coverage(query, &scoped_folders, terms.is_some())?,
             });
         }
         if snooze_scope == SnoozeScope::Only {
-            return self.list_snoozed_emails(validated, base_content, terms);
+            return self.list_snoozed_emails(validated, base_content, terms, &presence);
         }
         let focused_main = is_focused_main(query, &scoped_folders, snooze_scope, blocked_scope);
+        let in_main_sql = presence.cat.in_main_list_sql("m", "f");
         let content = if focused_main {
             let mut filtered = base_content.clone();
-            filtered.add(in_main_list_sql!(), code_cutoff.clone());
+            filtered.add(&in_main_sql, code_cutoff.clone());
             filtered
         } else {
             base_content.clone()
         };
+        let summary_cols = presence.summary_columns();
         let aggregated = self.aggregated_rules(query)?;
         let has_grouping = !aggregated.is_empty();
-        let has_moves = self.has_pending_moves()?;
+        let has_moves = presence.has_moves;
         let not_moving = if has_moves {
             format!(" AND {NOT_MOVING}")
         } else {
@@ -1301,6 +1678,7 @@ impl Storage {
                 has_grouping,
                 has_awakened,
                 include_local,
+                &presence,
             )?)
         } else {
             None
@@ -1325,29 +1703,59 @@ impl Storage {
             )?);
         }
         if focused_main && query.exact_subject.is_none() {
-            let scope = ScopeFilter::new(query)?;
-            values.extend(scope.values);
-            let mut cg_clauses = scope.clauses;
-            cg_clauses.extend(base_content.clauses.iter().cloned());
-            values.extend(base_content.values.iter().cloned());
-            cg_clauses.push(format!("NOT {}", in_main_list_sql!()));
-            values.push(code_cutoff.clone().into());
             let unread_guard = if query.unread == Some(true) {
                 " AND r.unread > 0"
             } else {
                 ""
             };
-            let cat_expr = effective_category_sql!();
+            let cat_expr = presence.cat.effective_category_sql("m");
+            let vis_folder =
+                presence.visible_messages("FROM messages m INDEXED BY messages_by_folder");
+            let mut cg_extra_clauses = base_content.clauses.clone();
+            cg_extra_clauses.push(format!("NOT {in_main_sql}"));
+            let cg_extra_sql = cg_extra_clauses.join(" AND ");
+            let inbox_folders: Vec<&ScopedFolder> = scoped_folders
+                .iter()
+                .filter(|folder| folder.role == "inbox")
+                .collect();
+            let cg_base_sql = if !inbox_folders.is_empty()
+                && inbox_folders.len() <= MAX_PER_FOLDER_ARMS
+            {
+                let mut parts = Vec::with_capacity(inbox_folders.len());
+                for folder in &inbox_folders {
+                    parts.push(format!(
+                        "SELECT m.id AS id,
+                                {cat_expr} AS cat,
+                                CASE WHEN m.is_read = 0 THEN 1 ELSE 0 END AS unread_flag,
+                                COALESCE(NULLIF(TRIM(m.from_name), ''), m.from_address) AS sender_label,
+                                m.from_address AS sender_addr,
+                                m.received_at AS effective_at
+                         {vis_folder}{not_moving} AND m.folder_id = ? AND {cg_extra_sql}"
+                    ));
+                    values.push(folder.id.clone().into());
+                    values.extend(base_content.values.iter().cloned());
+                    values.push(code_cutoff.clone().into());
+                }
+                parts.join(" UNION ALL ")
+            } else {
+                let scope = ScopeFilter::new(query)?;
+                values.extend(scope.values);
+                values.extend(base_content.values.iter().cloned());
+                values.push(code_cutoff.clone().into());
+                let vis_plain = presence.visible_messages("FROM messages m");
+                format!(
+                    "SELECT m.id AS id,
+                            {cat_expr} AS cat,
+                            CASE WHEN m.is_read = 0 THEN 1 ELSE 0 END AS unread_flag,
+                            COALESCE(NULLIF(TRIM(m.from_name), ''), m.from_address) AS sender_label,
+                            m.from_address AS sender_addr,
+                            m.received_at AS effective_at
+                     {vis_plain}{not_moving} AND {} AND {cg_extra_sql}",
+                    scope.clauses.join(" AND ")
+                )
+            };
             ctes.push(format!(
-                "cg_base AS (
-                    SELECT m.id AS id,
-                           {cat_expr} AS cat,
-                           CASE WHEN m.is_read = 0 THEN 1 ELSE 0 END AS unread_flag,
-                           COALESCE(NULLIF(TRIM(m.from_name), ''), m.from_address) AS sender_label,
-                           m.from_address AS sender_addr,
-                           m.received_at AS effective_at
-                    {VISIBLE_MESSAGES}{not_moving} AND {}
-                ),
+                "cg_base AS ({cg_base_sql}),
                 cg_ranked AS (
                     SELECT id, cat, unread_flag, sender_label, sender_addr, effective_at,
                            COUNT(*) OVER (PARTITION BY cat) AS total,
@@ -1378,18 +1786,57 @@ impl Storage {
                     FROM cg_ranked r
                     LEFT JOIN cg_senders s ON s.cat = r.cat
                     WHERE r.cat_rn = 1{unread_guard}
-                )",
-                cg_clauses.join(" AND ")
+                )"
             ));
         }
+
+        let use_corr_cte = !query.correspondent_addresses.is_empty() && terms.is_none();
+        if use_corr_cte {
+            let (corr_sql, corr_vals) = build_correspondent_matched_ids_sql(query, &own_addresses)?;
+            ctes.push(format!("corr_ids AS MATERIALIZED ({corr_sql})"));
+            values.extend(corr_vals);
+        }
+
         let prefix = if ctes.is_empty() {
             String::new()
         } else {
             format!("WITH {} ", ctes.join(", "))
         };
 
-        let mut msg_extra_clauses: Vec<String> = content.clauses.clone();
-        let mut msg_extra_values: Vec<Value> = content.values.clone();
+        let req_tags = required_tag_ids(query);
+        let tag_driven = !req_tags.is_empty()
+            && terms.is_none()
+            && query.from_address.is_none()
+            && query.correspondent_addresses.is_empty()
+            && !use_corr_cte;
+
+        let (stationary_content, _) = if tag_driven || use_corr_cte {
+            let (c, _, _, _, _) = content_filters_aliased_with_skips(
+                query,
+                &scoped_folders,
+                &code_cutoff,
+                &overlapping_accounts,
+                has_deletions,
+                &own_addresses,
+                QueryAliases::Main,
+                &presence,
+                tag_driven,
+                use_corr_cte,
+            )?;
+            let c = if focused_main {
+                let mut filtered = c;
+                filtered.add(&in_main_sql, code_cutoff.clone());
+                filtered
+            } else {
+                c
+            };
+            (c, ())
+        } else {
+            (content.clone(), ())
+        };
+
+        let mut msg_extra_clauses: Vec<String> = stationary_content.clauses.clone();
+        let mut msg_extra_values: Vec<Value> = stationary_content.values.clone();
         if has_grouping {
             msg_extra_clauses.push(format!("NOT {SENDER_GROUPED}"));
         }
@@ -1411,10 +1858,17 @@ impl Storage {
             msg_extra_values.extend([cursor.r.clone().into(), cursor.i.clone().into()]);
         }
 
-        let per_folder = per_folder_ok(query, scoped_folders.len(), msg_extra_values.len());
+        let per_folder = per_folder_ok(
+            query,
+            terms.as_ref(),
+            scoped_folders.len(),
+            msg_extra_values.len(),
+        );
         let only_inbox_state = matches!(query.archive, Some(ArchiveScope::Only))
             || matches!(query.set_aside, Some(SetAsideScope::Only));
         if per_folder {
+            let vis_folder =
+                presence.visible_messages("FROM messages m INDEXED BY messages_by_folder");
             let extra_sql = if msg_extra_clauses.is_empty() {
                 String::new()
             } else {
@@ -1425,18 +1879,65 @@ impl Storage {
                     continue;
                 }
                 arms.push(format!(
-                    "SELECT {SUMMARY_COLUMNS}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, m.received_at {VISIBLE_MESSAGES}{not_moving} AND f.id = ?{extra_sql} ORDER BY m.received_at DESC, m.id DESC LIMIT ?"
+                    "SELECT {summary_cols}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, m.received_at {vis_folder}{not_moving} AND m.folder_id = ?{extra_sql} ORDER BY m.received_at DESC, m.id DESC LIMIT ?"
                 ));
                 values.push(folder.id.clone().into());
                 values.extend(msg_extra_values.iter().cloned());
                 values.push(page_limit.into());
             }
+        } else if tag_driven {
+            let tag_id = &req_tags[0];
+            let scope = ScopeFilter::new(query)?;
+            let mut all_clauses = scope.clauses;
+            all_clauses.extend(msg_extra_clauses);
+            let clause_sql = all_clauses.join(" AND ");
+            let del_guard = if presence.has_deletions {
+                " AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)"
+            } else {
+                ""
+            };
+            for source in [TAGGED_MESSAGES_BY_HEADER, TAGGED_MESSAGES_BY_ID] {
+                arms.push(format!(
+                    "SELECT {summary_cols}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, m.received_at {source}{del_guard}{not_moving} AND {clause_sql} ORDER BY m.received_at DESC, m.id DESC LIMIT ?"
+                ));
+                values.push(tag_id.clone().into());
+                values.extend(scope.values.iter().cloned());
+                values.extend(msg_extra_values.iter().cloned());
+                values.push(page_limit.into());
+            }
+        } else if use_corr_cte {
+            let scope = ScopeFilter::new(query)?;
+            let mut all_clauses = scope.clauses;
+            all_clauses.extend(msg_extra_clauses);
+            let vis_corr = presence
+                .visible_messages("FROM corr_ids CROSS JOIN messages m ON m.id = corr_ids.id");
+            arms.push(format!(
+                "SELECT {summary_cols}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, m.received_at {vis_corr}{not_moving} AND {} ORDER BY m.received_at DESC, m.id DESC LIMIT ?",
+                all_clauses.join(" AND ")
+            ));
+            values.extend(scope.values);
+            values.extend(msg_extra_values);
+            values.push(page_limit.into());
         } else {
             let scope = ScopeFilter::new(query)?;
             let mut all_clauses = scope.clauses;
             all_clauses.extend(msg_extra_clauses);
+            let source = if query.from_address.is_some()
+                && query.folder_id.is_none()
+                && terms.is_none()
+                && req_tags.is_empty()
+            {
+                if query.from_sender_name.is_some() {
+                    "FROM messages m INDEXED BY messages_by_sender_scope"
+                } else {
+                    "FROM messages m INDEXED BY messages_by_sender"
+                }
+            } else {
+                "FROM messages m"
+            };
+            let vis_plain = presence.visible_messages(source);
             arms.push(format!(
-                "SELECT {SUMMARY_COLUMNS}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, m.received_at {VISIBLE_MESSAGES}{not_moving} AND {} ORDER BY m.received_at DESC, m.id DESC LIMIT ?",
+                "SELECT {summary_cols}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, m.received_at {vis_plain}{not_moving} AND {} ORDER BY m.received_at DESC, m.id DESC LIMIT ?",
                 all_clauses.join(" AND ")
             ));
             values.extend(scope.values);
@@ -1470,7 +1971,7 @@ impl Storage {
             let clause_sql = clauses.join(" AND ");
             for source in [AWAKENED_MESSAGES_BY_HEADER, AWAKENED_MESSAGES_BY_ID] {
                 arms.push(format!(
-                    "SELECT {SUMMARY_COLUMNS}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, {AWAKENED_SORT_AT} {source}{not_moving} AND {clause_sql} ORDER BY {AWAKENED_SORT_AT} DESC, m.id DESC LIMIT ?"
+                    "SELECT {summary_cols}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, {AWAKENED_SORT_AT} {source}{not_moving} AND {clause_sql} ORDER BY {AWAKENED_SORT_AT} DESC, m.id DESC LIMIT ?"
                 ));
                 values.extend(awakened_values.iter().cloned());
                 values.push(page_limit.into());
@@ -1493,11 +1994,11 @@ impl Storage {
             if conv_sibling.is_some() {
                 watch_clauses.push(
                     "(m.conversation_id IS NULL OR NOT EXISTS (
-                        SELECT 1 FROM messages im
+                        SELECT 1 FROM messages im INDEXED BY messages_by_conversation
                         JOIN folders inf ON inf.id = COALESCE((SELECT mv.target_folder_id FROM message_moves mv WHERE mv.message_id = im.id), im.folder_id)
                              AND inf.account_id = im.account_id AND inf.mailbox_source_id = im.mailbox_source_id
                         WHERE im.account_id = m.account_id AND im.mailbox_source_id = m.mailbox_source_id
-                          AND im.conversation_id = m.conversation_id
+                          AND im.conversation_id = m.conversation_id AND im.conversation_id IS NOT NULL
                           AND im.remote_state = 'present' AND inf.selectable = 1 AND inf.role = 'inbox'
                           AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = im.id)
                           AND NOT EXISTS (SELECT 1 FROM message_archives ar WHERE ar.account_id = im.account_id AND ar.mailbox_source_id = im.mailbox_source_id AND ar.archive_key = CASE WHEN COALESCE(im.message_id_header, '') <> '' THEN 'm:' || im.message_id_header ELSE 'i:' || im.id END)
@@ -1521,7 +2022,7 @@ impl Storage {
                 OVERDUE_WATCH_MESSAGES_BY_ID,
             ] {
                 arms.push(format!(
-                    "SELECT {SUMMARY_COLUMNS}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, {OVERDUE_WATCH_SORT_AT} {source}{not_moving}{extra_sql} ORDER BY {OVERDUE_WATCH_SORT_AT} DESC, m.id DESC LIMIT ?"
+                    "SELECT {summary_cols}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, {OVERDUE_WATCH_SORT_AT} {source}{not_moving}{extra_sql} ORDER BY {OVERDUE_WATCH_SORT_AT} DESC, m.id DESC LIMIT ?"
                 ));
                 values.extend(watch_values.iter().cloned());
                 values.push(page_limit.into());
@@ -1542,11 +2043,11 @@ impl Storage {
             if conv_sibling.is_some() {
                 local_watch_clauses.push(
                     "(o.conversation_id IS NULL OR NOT EXISTS (
-                        SELECT 1 FROM messages im
+                        SELECT 1 FROM messages im INDEXED BY messages_by_conversation
                         JOIN folders inf ON inf.id = COALESCE((SELECT mv.target_folder_id FROM message_moves mv WHERE mv.message_id = im.id), im.folder_id)
                              AND inf.account_id = im.account_id AND inf.mailbox_source_id = im.mailbox_source_id
                         WHERE im.account_id = o.account_id AND im.mailbox_source_id = a.mailbox_source_id
-                          AND im.conversation_id = o.conversation_id
+                          AND im.conversation_id = o.conversation_id AND im.conversation_id IS NOT NULL
                           AND im.remote_state = 'present' AND inf.selectable = 1 AND inf.role = 'inbox'
                           AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = im.id)
                           AND NOT EXISTS (SELECT 1 FROM message_archives ar WHERE ar.account_id = im.account_id AND ar.mailbox_source_id = im.mailbox_source_id AND ar.archive_key = CASE WHEN COALESCE(im.message_id_header, '') <> '' THEN 'm:' || im.message_id_header ELSE 'i:' || im.id END)
@@ -1625,7 +2126,7 @@ impl Storage {
                 moving_values.extend([cursor.r.clone().into(), cursor.i.clone().into()]);
             }
             arms.push(format!(
-                "SELECT {SUMMARY_COLUMNS}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, m.received_at {MOVING_MESSAGES} AND {} ORDER BY m.received_at DESC, m.id DESC LIMIT ?",
+                "SELECT {summary_cols}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, m.received_at {MOVING_MESSAGES} AND {} ORDER BY m.received_at DESC, m.id DESC LIMIT ?",
                 clauses.join(" AND ")
             ));
             values.extend(moving_values);
@@ -1640,7 +2141,7 @@ impl Storage {
                 ""
             };
             arms.push(format!(
-                "SELECT {SUMMARY_COLUMNS}, g.grp_key, g.total, g.unread, NULL, NULL, NULL, NULL, g.effective_at FROM g JOIN messages m ON m.id = g.id JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id{cursor_sql} ORDER BY g.effective_at DESC, m.id DESC LIMIT ?"
+                "SELECT {summary_cols}, g.grp_key, g.total, g.unread, NULL, NULL, NULL, NULL, g.effective_at FROM g JOIN messages m ON m.id = g.id JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id{cursor_sql} ORDER BY g.effective_at DESC, m.id DESC LIMIT ?"
             ));
             values.push(page_limit.into());
         }
@@ -1653,7 +2154,7 @@ impl Storage {
                 ""
             };
             arms.push(format!(
-                "SELECT {SUMMARY_COLUMNS}, NULL, NULL, NULL, cg.cat, cg.total, cg.unread, cg.senders_json, cg.effective_at FROM cg JOIN messages m ON m.id = cg.id JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id{cursor_sql} ORDER BY cg.effective_at DESC, m.id DESC LIMIT ?"
+                "SELECT {summary_cols}, NULL, NULL, NULL, cg.cat, cg.total, cg.unread, cg.senders_json, cg.effective_at FROM cg JOIN messages m ON m.id = cg.id JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id{cursor_sql} ORDER BY cg.effective_at DESC, m.id DESC LIMIT ?"
             ));
             values.push(page_limit.into());
         }
@@ -1662,7 +2163,7 @@ impl Storage {
             return Ok(EmailPage {
                 items: Vec::new(),
                 next_cursor: None,
-                coverage: self.email_coverage(query, &scoped_folders)?,
+                coverage: self.email_coverage(query, &scoped_folders, terms.is_some())?,
             });
         }
         let sql = if arms.len() == 1 {
@@ -1715,7 +2216,7 @@ impl Storage {
         self.attach_reply_watches(&mut items)?;
         self.attach_tags(&mut items)?;
         if let Some(sibling) = &conv_sibling {
-            self.attach_thread_groups(sibling, &mut items)?;
+            self.attach_thread_groups(sibling, &presence, &mut items)?;
         }
         if !aggregated.is_empty() {
             let meta_by_key: std::collections::HashMap<(&str, &str), &AggregatedRuleMeta> =
@@ -1773,7 +2274,7 @@ impl Storage {
         Ok(EmailPage {
             items,
             next_cursor,
-            coverage: self.email_coverage(query, &scoped_folders)?,
+            coverage: self.email_coverage(query, &scoped_folders, terms.is_some())?,
         })
     }
 
@@ -1783,14 +2284,16 @@ impl Storage {
         validated: &ValidatedEmailQuery,
         content: ScopeFilter,
         terms: Option<super::search_index::SearchTerms>,
+        presence: &QueryTablePresence,
     ) -> Result<EmailPage, AppError> {
         let query = &validated.query;
-        let has_moves = self.has_pending_moves()?;
+        let has_moves = presence.has_moves;
         let not_moving = if has_moves {
             format!(" AND {NOT_MOVING}")
         } else {
             String::new()
         };
+        let summary_cols = presence.summary_columns();
         let page_limit = i64::from(validated.limit) + 1;
         let scope = ScopeFilter::new(query)?;
         let mut clauses = scope.clauses;
@@ -1806,7 +2309,7 @@ impl Storage {
         let mut snooze_arms = Vec::with_capacity(2);
         for source in [SNOOZED_MESSAGES_BY_HEADER, SNOOZED_MESSAGES_BY_ID] {
             snooze_arms.push(format!(
-                "SELECT * FROM (SELECT {SUMMARY_COLUMNS}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, s.snoozed_until {source}{not_moving} AND {clause_sql} ORDER BY s.snoozed_until ASC, m.id ASC LIMIT ?)"
+                "SELECT * FROM (SELECT {summary_cols}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, s.snoozed_until {source}{not_moving} AND {clause_sql} ORDER BY s.snoozed_until ASC, m.id ASC LIMIT ?)"
             ));
             all_values.extend(values.iter().cloned());
             all_values.push(page_limit.into());
@@ -1862,7 +2365,7 @@ impl Storage {
         Ok(EmailPage {
             items,
             next_cursor,
-            coverage: self.email_coverage(query, &self.scoped_folders(query)?)?,
+            coverage: self.email_coverage(query, &self.scoped_folders(query)?, terms.is_some())?,
         })
     }
 
@@ -1988,7 +2491,7 @@ impl Storage {
         Ok(EmailPage {
             items,
             next_cursor,
-            coverage: self.email_coverage(query, &scoped_folders)?,
+            coverage: self.email_coverage(query, &scoped_folders, terms.is_some())?,
         })
     }
 
@@ -2170,29 +2673,57 @@ impl Storage {
     fn attach_thread_groups(
         &self,
         spec: &ConversationSiblingSpec,
+        presence: &QueryTablePresence,
         items: &mut [EmailSummary],
     ) -> Result<(), AppError> {
-        let mut candidates: Vec<(usize, String)> = Vec::new();
-        let mut account_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut msg_indices: Vec<(usize, &str)> = Vec::new();
+        let mut outbox_indices: Vec<(usize, &str)> = Vec::new();
         for (idx, item) in items.iter().enumerate() {
             if item.sender_group.is_some() || item.category_group.is_some() {
                 continue;
             }
-            let cid: Option<String> =
-                if let Some(outbox_id) = item.id.strip_prefix(LOCAL_SENT_PREFIX) {
-                    self.db
-                        .prepare_cached("SELECT conversation_id FROM outbox WHERE id = ?1")?
-                        .query_row([outbox_id], |row| row.get(0))
-                        .optional()?
-                        .flatten()
-                } else {
-                    self.db
-                        .prepare_cached("SELECT conversation_id FROM messages WHERE id = ?1")?
-                        .query_row([&item.id], |row| row.get(0))
-                        .optional()?
-                        .flatten()
-                };
-            if let Some(cid) = cid {
+            if let Some(outbox_id) = item.id.strip_prefix(LOCAL_SENT_PREFIX) {
+                outbox_indices.push((idx, outbox_id));
+            } else {
+                msg_indices.push((idx, item.id.as_str()));
+            }
+        }
+        if msg_indices.is_empty() && outbox_indices.is_empty() {
+            return Ok(());
+        }
+        let mut cid_by_id: std::collections::HashMap<String, String> =
+            std::collections::HashMap::with_capacity(msg_indices.len() + outbox_indices.len());
+        if !msg_indices.is_empty() {
+            let marks = vec!["?"; msg_indices.len()].join(",");
+            let mut stmt = self.db.prepare(&format!(
+                "SELECT id, conversation_id FROM messages WHERE id IN ({marks}) AND conversation_id IS NOT NULL"
+            ))?;
+            for row in stmt.query_map(
+                params_from_iter(msg_indices.iter().map(|(_, id)| *id)),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )? {
+                let (id, cid) = row?;
+                cid_by_id.insert(id, cid);
+            }
+        }
+        if !outbox_indices.is_empty() {
+            let marks = vec!["?"; outbox_indices.len()].join(",");
+            let mut stmt = self.db.prepare(&format!(
+                "SELECT id, conversation_id FROM outbox WHERE id IN ({marks}) AND conversation_id IS NOT NULL"
+            ))?;
+            for row in stmt.query_map(
+                params_from_iter(outbox_indices.iter().map(|(_, id)| *id)),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )? {
+                let (id, cid) = row?;
+                cid_by_id.insert(format!("{LOCAL_SENT_PREFIX}{id}"), cid);
+            }
+        }
+
+        let mut candidates: Vec<(usize, String)> = Vec::new();
+        let mut account_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for (idx, item) in items.iter().enumerate() {
+            if let Some(cid) = cid_by_id.remove(&item.id) {
                 account_set.insert(item.account_id.clone());
                 candidates.push((idx, cid));
             }
@@ -2202,61 +2733,85 @@ impl Storage {
         }
         let account_ids: Vec<String> = account_set.into_iter().collect();
         let own_addresses = self.own_addresses(Some(&account_ids))?;
+        let has_any_snoozes = self.has_any_snoozes()?;
+        let has_any_reply_watches = self.has_any_reply_watches()?;
+        let has_any_set_aside = presence.has_set_aside;
+        let has_any_tags: bool = self
+            .db
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM message_tags)")?
+            .query_row([], |row| row.get(0))?;
+        let has_unreconciled_local: bool = self
+            .db
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM outbox WHERE state = 'accepted' AND server_copy_message_id IS NULL AND deleted_locally_at IS NULL AND snapshot_released_at IS NULL AND snapshot_hash IS NOT NULL AND conversation_id IS NOT NULL)",
+            )?
+            .query_row([], |row| row.get(0))?;
 
+        let vis_conv =
+            presence.visible_messages("FROM messages m INDEXED BY messages_by_conversation");
+        let blocked_expr = presence.blocked_sql("m");
         let thread_msg_sql = format!(
             "SELECT m.id, m.from_name, m.from_address, m.received_at, m.is_read, m.has_attachment,
                     m.is_replied, m.is_forwarded,
                     NULLIF(trim(COALESCE(m.message_id_header, ''), ' <>'), ''),
                     CASE WHEN COALESCE(f.role, '') = 'sent' THEN 1 ELSE 0 END,
                     m.subject
-             {VISIBLE_MESSAGES} AND m.account_id = ?1 AND m.conversation_id = ?2
+             {vis_conv} AND m.account_id = ?1 AND m.conversation_id = ?2 AND m.conversation_id IS NOT NULL
                AND (COALESCE(f.role, '') NOT IN ('junk', 'trash') OR m.id = ?3)
-               AND (NOT {} OR m.id = ?3 OR ?4 OR (?5 IS NOT NULL AND lower(m.from_address) = ?5))
-             ORDER BY m.received_at ASC, m.id ASC",
-            blocked_sql!()
+               AND (NOT {blocked_expr} OR m.id = ?3 OR ?4 OR (?5 IS NOT NULL AND lower(m.from_address) = ?5))"
         );
-        let thread_local_sql = format!(
-            "SELECT 'local-sent:' || o.id, json_extract(o.envelope, '$.fromName'),
-                    COALESCE(json_extract(o.envelope, '$.from'), ''),
-                    o.accepted_at, 1, COALESCE(o.attachment_count, 0) > 0,
-                    0, 0,
-                    NULLIF(trim(COALESCE(o.message_id, ''), ' <>'), ''), 2,
-                    o.subject
-             {LOCAL_COPIES} AND o.account_id = ?1 AND o.conversation_id = ?2
-             ORDER BY o.accepted_at ASC, 'local-sent:' || o.id ASC"
-        );
-        let member_msg_sql = format!(
-            "SELECT sm.id, sm.account_id, {shown}, {eff_at}, sm.is_read, sm.is_flagged,
-                    {archived}, 0, {snoozed}, sm.from_address
-             FROM messages sm
-             JOIN accounts sa ON sa.id = sm.account_id AND sa.mailbox_source_id = sm.mailbox_source_id
-             JOIN folders sf ON sf.id = {shown}
-                  AND sf.account_id = sm.account_id AND sf.mailbox_source_id = sm.mailbox_source_id
-             WHERE sm.account_id = ? AND sm.conversation_id = ?
-               AND sm.remote_state = 'present' AND sf.selectable = 1
-               AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = sm.id)
-               AND {clauses}",
-            shown = shown_folder!("sm"),
-            eff_at = spec.sm_eff_at,
-            archived = archived_sql!("sm", "sf"),
-            snoozed = snoozed_sql!("sm", "sf"),
-            clauses = spec.sm_clauses_sql,
-        );
-        let member_local_sql = spec.so_clauses_sql.as_ref().map(|so_clauses| {
+        let thread_local_sql = has_unreconciled_local.then(|| {
             format!(
-                "SELECT 'local-sent:' || so.id, so.account_id, sf.id, so.accepted_at, 1, 0, 0, 1, 0, NULL
-                 FROM outbox so
-                 JOIN accounts sa ON sa.id = so.account_id
-                 JOIN folders sf ON sf.account_id = so.account_id AND sf.mailbox_source_id = sa.mailbox_source_id
-                      AND sf.role = 'sent' AND sf.selectable = 1
-                      AND sf.id = (SELECT MIN(s2.id) FROM folders s2 WHERE s2.account_id = so.account_id AND s2.mailbox_source_id = sa.mailbox_source_id AND s2.role = 'sent' AND s2.selectable = 1)
-                 WHERE so.account_id = ? AND so.conversation_id = ?
-                   AND so.state = 'accepted' AND so.server_copy_message_id IS NULL
-                   AND so.deleted_locally_at IS NULL AND so.snapshot_released_at IS NULL
-                   AND so.snapshot_hash IS NOT NULL
-                   AND {so_clauses}"
+                "SELECT 'local-sent:' || o.id, json_extract(o.envelope, '$.fromName'),
+                        COALESCE(json_extract(o.envelope, '$.from'), ''),
+                        o.accepted_at, 1, COALESCE(o.attachment_count, 0) > 0,
+                        0, 0,
+                        NULLIF(trim(COALESCE(o.message_id, ''), ' <>'), ''), 2,
+                        o.subject
+                 {} AND o.account_id = ?1 AND o.conversation_id = ?2 AND o.conversation_id IS NOT NULL",
+                LOCAL_COPIES.replace("FROM outbox o", "FROM outbox o INDEXED BY outbox_by_conversation")
             )
         });
+        let shown_sm = presence.shown_folder("sm");
+        let del_guard_sm = if presence.has_deletions {
+            " AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = sm.id)"
+        } else {
+            ""
+        };
+        let member_msg_sql = format!(
+            "SELECT sm.id, sm.account_id, {shown_sm}, {eff_at}, sm.is_read, sm.is_flagged,
+                    {archived}, 0, {snoozed}, sm.from_address
+             FROM messages sm INDEXED BY messages_by_conversation
+             JOIN accounts sa ON sa.id = sm.account_id AND sa.mailbox_source_id = sm.mailbox_source_id
+             JOIN folders sf ON sf.id = {shown_sm}
+                  AND sf.account_id = sm.account_id AND sf.mailbox_source_id = sm.mailbox_source_id
+             WHERE sm.account_id = ? AND sm.conversation_id = ? AND sm.conversation_id IS NOT NULL
+               AND sm.remote_state = 'present' AND sf.selectable = 1{del_guard_sm}
+               AND {clauses}",
+            eff_at = spec.sm_eff_at,
+            archived = presence.archived_sql("sm", "sf"),
+            snoozed = presence.snoozed_sql("sm", "sf"),
+            clauses = spec.sm_clauses_sql,
+        );
+        let member_local_sql = if has_unreconciled_local {
+            spec.so_clauses_sql.as_ref().map(|so_clauses| {
+                format!(
+                    "SELECT 'local-sent:' || so.id, so.account_id, sf.id, so.accepted_at, 1, 0, 0, 1, 0, NULL
+                     FROM outbox so INDEXED BY outbox_by_conversation
+                     JOIN accounts sa ON sa.id = so.account_id
+                     JOIN folders sf ON sf.account_id = so.account_id AND sf.mailbox_source_id = sa.mailbox_source_id
+                          AND sf.role = 'sent' AND sf.selectable = 1
+                          AND sf.id = (SELECT MIN(s2.id) FROM folders s2 WHERE s2.account_id = so.account_id AND s2.mailbox_source_id = sa.mailbox_source_id AND s2.role = 'sent' AND s2.selectable = 1)
+                     WHERE so.account_id = ? AND so.conversation_id = ? AND so.conversation_id IS NOT NULL
+                       AND so.state = 'accepted' AND so.server_copy_message_id IS NULL
+                       AND so.deleted_locally_at IS NULL AND so.snapshot_released_at IS NULL
+                       AND so.snapshot_hash IS NOT NULL
+                       AND {so_clauses}"
+                )
+            })
+        } else {
+            None
+        };
 
         struct ThreadMemberLite {
             id: String,
@@ -2270,7 +2825,10 @@ impl Storage {
         }
 
         let mut thread_msg_stmt = self.db.prepare(&thread_msg_sql)?;
-        let mut thread_local_stmt = self.db.prepare(&thread_local_sql)?;
+        let mut thread_local_stmt = thread_local_sql
+            .as_deref()
+            .map(|sql| self.db.prepare(sql))
+            .transpose()?;
         let mut member_msg_stmt = self.db.prepare(&member_msg_sql)?;
         let mut member_local_stmt = member_local_sql
             .as_deref()
@@ -2332,26 +2890,28 @@ impl Storage {
             )? {
                 raw_rows.push(row?);
             }
-            for row in thread_local_stmt.query_map(params![item.account_id, cid], |row| {
-                Ok((
-                    ThreadMemberLite {
-                        id: row.get(0)?,
-                        from: MailAddress {
-                            name: row.get(1)?,
-                            address: row.get(2)?,
+            if let Some(stmt) = thread_local_stmt.as_mut() {
+                for row in stmt.query_map(params![item.account_id, cid], |row| {
+                    Ok((
+                        ThreadMemberLite {
+                            id: row.get(0)?,
+                            from: MailAddress {
+                                name: row.get(1)?,
+                                address: row.get(2)?,
+                            },
+                            received_at: row.get(3)?,
+                            is_read: row.get(4)?,
+                            has_attachment: row.get(5)?,
+                            is_replied: row.get(6)?,
+                            is_forwarded: row.get(7)?,
+                            subject: row.get(10)?,
                         },
-                        received_at: row.get(3)?,
-                        is_read: row.get(4)?,
-                        has_attachment: row.get(5)?,
-                        is_replied: row.get(6)?,
-                        is_forwarded: row.get(7)?,
-                        subject: row.get(10)?,
-                    },
-                    row.get::<_, Option<String>>(8)?,
-                    row.get::<_, u8>(9)?,
-                ))
-            })? {
-                raw_rows.push(row?);
+                        row.get::<_, Option<String>>(8)?,
+                        row.get::<_, u8>(9)?,
+                    ))
+                })? {
+                    raw_rows.push(row?);
+                }
             }
             raw_rows.sort_by(|a, b| {
                 a.0.received_at
@@ -2406,8 +2966,12 @@ impl Storage {
                     members.push(member);
                 }
             }
-            self.attach_selected_set_aside(&mut members)?;
-            self.attach_selected_tags(&mut members)?;
+            if has_any_set_aside {
+                self.attach_selected_set_aside(&mut members)?;
+            }
+            if has_any_tags {
+                self.attach_selected_tags(&mut members)?;
+            }
 
             let mut unread_self = false;
             let mut unread_addrs: std::collections::HashSet<String> =
@@ -2513,7 +3077,7 @@ impl Storage {
             item.has_attachment = item.has_attachment || thread_has_attachment;
             // Surface active/due reminder cues from any message in this thread so
             // collapsed conversation rows never hide snooze or watch-for-reply badges.
-            if (self.has_any_snoozes()? || self.has_any_reply_watches()?) && !collapsed.is_empty() {
+            if (has_any_snoozes || has_any_reply_watches) && !collapsed.is_empty() {
                 let mut normal_ids = Vec::new();
                 let mut local_ids = Vec::new();
                 for row in &collapsed {
@@ -2523,7 +3087,7 @@ impl Storage {
                         normal_ids.push(row.id.clone());
                     }
                 }
-                if item.snooze_pending != Some(true) && !normal_ids.is_empty() {
+                if has_any_snoozes && item.snooze_pending != Some(true) && !normal_ids.is_empty() {
                     let snooze_map = self.lookup_snoozes_for_ids(&normal_ids)?;
                     for info in snooze_map.values() {
                         if info.snoozed_until.is_none()
@@ -2538,7 +3102,7 @@ impl Storage {
                         }
                     }
                 }
-                if item.watch_reply_pending != Some(true) {
+                if has_any_reply_watches && item.watch_reply_pending != Some(true) {
                     let watch_map = self.lookup_reply_watches_for_ids(&normal_ids, &local_ids)?;
                     for info in watch_map.values() {
                         if info.due_at.is_none()
@@ -2592,29 +3156,27 @@ impl Storage {
         limit: u32,
     ) -> Result<EmailSelection, AppError> {
         let scoped_folders = self.scoped_folders(query)?;
+        let presence = QueryTablePresence::load(&self.db)?;
         let overlapping_accounts = if query.folder_id.is_none() && query.folder_role.is_none() {
             self.overlapping_label_accounts_in_scope(&scoped_folders)?
         } else {
             Vec::new()
         };
-        let has_deletions = if overlapping_accounts.is_empty() {
-            false
-        } else {
-            self.has_pending_deletions()?
-        };
+        let has_deletions = presence.has_deletions && !overlapping_accounts.is_empty();
         let own_addresses = if query.correspondent_addresses.is_empty() {
             Vec::new()
         } else {
             self.own_addresses(query.account_ids.as_deref())?
         };
         let code_cutoff = verification_code_cutoff();
-        let (base_content, local_content, _, snooze_scope, blocked_scope) = content_filters(
+        let (base_content, local_content, terms, snooze_scope, blocked_scope) = content_filters(
             query,
             &scoped_folders,
             &code_cutoff,
             &overlapping_accounts,
             has_deletions,
             &own_addresses,
+            &presence,
         )?;
         if let Some(reminder_filter) = query.reminder_filter {
             let rows = self.collect_reminder_rows(query, reminder_filter)?;
@@ -2655,14 +3217,16 @@ impl Storage {
             });
         }
         let focused_main = is_focused_main(query, &scoped_folders, snooze_scope, blocked_scope);
+        let in_main_sql = presence.cat.in_main_list_sql("m", "f");
         let content = if focused_main {
             let mut filtered = base_content;
-            filtered.add(in_main_list_sql!(), code_cutoff.clone());
+            filtered.add(&in_main_sql, code_cutoff.clone());
             filtered
         } else {
             base_content
         };
-        let has_moves = self.has_pending_moves()?;
+        let selected_cols = presence.selected_columns();
+        let has_moves = presence.has_moves;
         let not_moving = if has_moves {
             format!(" AND {NOT_MOVING}")
         } else {
@@ -2702,7 +3266,7 @@ impl Storage {
         }
         let has_grouping = self.has_aggregated_rules(query)?;
         let mut values = Vec::new();
-        let mut prefix = String::new();
+        let mut ctes: Vec<String> = Vec::new();
         let mut selectable = format!("NOT {SENDER_GROUPED}");
         if has_grouping
             && self.db.query_row(
@@ -2722,18 +3286,30 @@ impl Storage {
                     &overlapping_accounts,
                     has_deletions,
                     &own_addresses,
+                    &presence,
                 )?
                 .0;
                 if focused_main {
-                    original.add(in_main_list_sql!(), code_cutoff);
+                    original.add(&in_main_sql, code_cutoff.clone());
                 }
             }
             let groups =
                 sender_groups(query, &original, &not_moving, "m.received_at", &mut values)?;
-            prefix = format!("WITH {groups} ");
+            ctes.push(groups);
             selectable =
                 format!("({selectable} OR m.id IN (SELECT id FROM g WHERE grp_key IS NULL))");
         }
+        let use_corr_cte = !query.correspondent_addresses.is_empty() && terms.is_none();
+        if use_corr_cte {
+            let (corr_sql, corr_vals) = build_correspondent_matched_ids_sql(query, &own_addresses)?;
+            ctes.push(format!("corr_ids AS MATERIALIZED ({corr_sql})"));
+            values.extend(corr_vals);
+        }
+        let prefix = if ctes.is_empty() {
+            String::new()
+        } else {
+            format!("WITH {} ", ctes.join(", "))
+        };
         let has_awakened = !matches!(query.archive, Some(ArchiveScope::Only))
             && !matches!(query.set_aside, Some(SetAsideScope::Only))
             && scoped_folders.iter().any(|folder| folder.role == "inbox")
@@ -2749,8 +3325,35 @@ impl Storage {
                 .as_ref()
                 .is_none_or(MailCategory::is_personal);
 
-        let mut msg_extra_clauses = content.clauses.clone();
-        let msg_extra_values = content.values.clone();
+        let req_tags = required_tag_ids(query);
+        let tag_driven = !req_tags.is_empty()
+            && terms.is_none()
+            && query.from_address.is_none()
+            && query.correspondent_addresses.is_empty()
+            && !use_corr_cte;
+        let stationary_content = if tag_driven || use_corr_cte {
+            let (mut c, _, _, _, _) = content_filters_aliased_with_skips(
+                query,
+                &scoped_folders,
+                &code_cutoff,
+                &overlapping_accounts,
+                has_deletions,
+                &own_addresses,
+                QueryAliases::Main,
+                &presence,
+                tag_driven,
+                use_corr_cte,
+            )?;
+            if focused_main {
+                c.add(&in_main_sql, code_cutoff);
+            }
+            c
+        } else {
+            content.clone()
+        };
+
+        let mut msg_extra_clauses = stationary_content.clauses.clone();
+        let msg_extra_values = stationary_content.values.clone();
         if has_grouping {
             msg_extra_clauses.push(selectable.clone());
         }
@@ -2759,10 +3362,17 @@ impl Storage {
         }
 
         let mut arms: Vec<String> = Vec::new();
-        let per_folder = per_folder_ok(query, scoped_folders.len(), msg_extra_values.len());
+        let per_folder = per_folder_ok(
+            query,
+            terms.as_ref(),
+            scoped_folders.len(),
+            msg_extra_values.len(),
+        );
         let only_inbox_state = matches!(query.archive, Some(ArchiveScope::Only))
             || matches!(query.set_aside, Some(SetAsideScope::Only));
         if per_folder {
+            let vis_folder =
+                presence.visible_messages("FROM messages m INDEXED BY messages_by_folder");
             let extra_sql = if msg_extra_clauses.is_empty() {
                 String::new()
             } else {
@@ -2773,18 +3383,65 @@ impl Storage {
                     continue;
                 }
                 arms.push(format!(
-                    "SELECT {SELECTED_COLUMNS} {VISIBLE_MESSAGES}{not_moving} AND f.id = ?{extra_sql} ORDER BY m.received_at DESC, m.id DESC LIMIT ?"
+                    "SELECT {selected_cols} {vis_folder}{not_moving} AND m.folder_id = ?{extra_sql} ORDER BY m.received_at DESC, m.id DESC LIMIT ?"
                 ));
                 values.push(folder.id.clone().into());
                 values.extend(msg_extra_values.iter().cloned());
                 values.push(page_limit.into());
             }
+        } else if tag_driven {
+            let tag_id = &req_tags[0];
+            let scope = ScopeFilter::new(query)?;
+            let mut all_clauses = scope.clauses;
+            all_clauses.extend(msg_extra_clauses);
+            let clause_sql = all_clauses.join(" AND ");
+            let del_guard = if presence.has_deletions {
+                " AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)"
+            } else {
+                ""
+            };
+            for source in [TAGGED_MESSAGES_BY_HEADER, TAGGED_MESSAGES_BY_ID] {
+                arms.push(format!(
+                    "SELECT {selected_cols} {source}{del_guard}{not_moving} AND {clause_sql} ORDER BY m.received_at DESC, m.id DESC LIMIT ?"
+                ));
+                values.push(tag_id.clone().into());
+                values.extend(scope.values.iter().cloned());
+                values.extend(msg_extra_values.iter().cloned());
+                values.push(page_limit.into());
+            }
+        } else if use_corr_cte {
+            let scope = ScopeFilter::new(query)?;
+            let mut all_clauses = scope.clauses;
+            all_clauses.extend(msg_extra_clauses);
+            let vis_corr = presence
+                .visible_messages("FROM corr_ids CROSS JOIN messages m ON m.id = corr_ids.id");
+            arms.push(format!(
+                "SELECT {selected_cols} {vis_corr}{not_moving} AND {} ORDER BY m.received_at DESC, m.id DESC LIMIT ?",
+                all_clauses.join(" AND ")
+            ));
+            values.extend(scope.values);
+            values.extend(msg_extra_values);
+            values.push(page_limit.into());
         } else {
             let scope = ScopeFilter::new(query)?;
             let mut all_clauses = scope.clauses;
             all_clauses.extend(msg_extra_clauses);
+            let source = if query.from_address.is_some()
+                && query.folder_id.is_none()
+                && terms.is_none()
+                && req_tags.is_empty()
+            {
+                if query.from_sender_name.is_some() {
+                    "FROM messages m INDEXED BY messages_by_sender_scope"
+                } else {
+                    "FROM messages m INDEXED BY messages_by_sender"
+                }
+            } else {
+                "FROM messages m"
+            };
+            let vis_plain = presence.visible_messages(source);
             arms.push(format!(
-                "SELECT {SELECTED_COLUMNS} {VISIBLE_MESSAGES}{not_moving} AND {} ORDER BY m.received_at DESC, m.id DESC LIMIT ?",
+                "SELECT {selected_cols} {vis_plain}{not_moving} AND {} ORDER BY m.received_at DESC, m.id DESC LIMIT ?",
                 all_clauses.join(" AND ")
             ));
             values.extend(scope.values);
@@ -2832,7 +3489,7 @@ impl Storage {
             clauses.extend(content.clauses);
             moving_values.extend(content.values);
             arms.push(format!(
-                "SELECT {SELECTED_COLUMNS} {MOVING_MESSAGES} AND {} ORDER BY m.received_at DESC, m.id DESC LIMIT ?",
+                "SELECT {selected_cols} {MOVING_MESSAGES} AND {} ORDER BY m.received_at DESC, m.id DESC LIMIT ?",
                 clauses.join(" AND ")
             ));
             values.extend(moving_values);
@@ -2871,6 +3528,7 @@ impl Storage {
         &self,
         query: &EmailListQuery,
         scoped: &[ScopedFolder],
+        include_indexed_bodies: bool,
     ) -> Result<Coverage, AppError> {
         let backends = self.account_backend_map()?;
         let mut total = 0i64;
@@ -2931,12 +3589,16 @@ impl Storage {
             }
         }
         let history_reached_end = total > 0 && total == reached_end_count;
-        let indexed_filter = ScopeFilter::new(query)?;
-        let indexed_bodies: i64 = self.db.query_row(
-            &indexed_bodies_sql(&indexed_filter),
-            params_from_iter(indexed_filter.values),
-            |row| row.get(0),
-        )?;
+        let indexed_bodies: i64 = if include_indexed_bodies {
+            let indexed_filter = ScopeFilter::new(query)?;
+            self.db.query_row(
+                &indexed_bodies_sql(&indexed_filter),
+                params_from_iter(indexed_filter.values),
+                |row| row.get(0),
+            )?
+        } else {
+            0
+        };
         Ok(Coverage {
             headers_complete: total > 0 && total == complete,
             window_capped,
@@ -2957,6 +3619,9 @@ impl Storage {
     /// same conversation. An email without a conversation is returned alone.
     /// Junk and Trash copies are left out unless they are the opened email itself.
     pub(crate) fn mail_conversation(&self, email_id: &str) -> Result<ConversationPage, AppError> {
+        let presence = QueryTablePresence::load(&self.db)?;
+        let summary_cols = presence.summary_columns();
+        let vis_plain = presence.visible_messages("FROM messages m");
         let (own_checked, conversation_id, seed_in_junk_or_trash) = if let Some(outbox_id) =
             email_id.strip_prefix(LOCAL_SENT_PREFIX)
         {
@@ -2975,7 +3640,7 @@ impl Storage {
                 .ok_or_else(|| AppError::new(ErrorCode::NotFound))?
         } else {
             let sql = format!(
-                "SELECT {SUMMARY_COLUMNS}, m.conversation_id, COALESCE(f.role, '') IN ('junk', 'trash') {VISIBLE_MESSAGES} AND m.id = ?1"
+                "SELECT {summary_cols}, m.conversation_id, COALESCE(f.role, '') IN ('junk', 'trash') {vis_plain} AND m.id = ?1"
             );
             self.db
                 .query_row(&sql, [email_id], |row| {
@@ -3005,14 +3670,15 @@ impl Storage {
             .is_blocked
             .then(|| own.from.address.trim().to_ascii_lowercase())
             .filter(|addr| !addr.is_empty());
+        let vis_conv =
+            presence.visible_messages("FROM messages m INDEXED BY messages_by_conversation");
+        let blocked_expr = presence.blocked_sql("m");
         let sql = format!(
-            "SELECT {SUMMARY_COLUMNS}, NULLIF(trim(COALESCE(m.message_id_header, ''), ' <>'), ''),
+            "SELECT {summary_cols}, NULLIF(trim(COALESCE(m.message_id_header, ''), ' <>'), ''),
                     CASE WHEN COALESCE(f.role, '') = 'sent' THEN 1 ELSE 0 END
-             {VISIBLE_MESSAGES} AND m.account_id = ?1 AND m.conversation_id = ?2
+             {vis_conv} AND m.account_id = ?1 AND m.conversation_id = ?2 AND m.conversation_id IS NOT NULL
              AND (COALESCE(f.role, '') NOT IN ('junk', 'trash') OR m.id = ?3)
-             AND (NOT {} OR m.id = ?3 OR ?4 OR (?5 IS NOT NULL AND lower(m.from_address) = ?5))
-             ORDER BY m.received_at ASC, m.id ASC",
-            blocked_sql!()
+             AND (NOT {blocked_expr} OR m.id = ?3 OR ?4 OR (?5 IS NOT NULL AND lower(m.from_address) = ?5))"
         );
         let raw_rows = self
             .db
@@ -3042,27 +3708,39 @@ impl Storage {
             }
             rows.push((item, header, copy_rank));
         }
-        let local_sql = format!(
-            "SELECT {LOCAL_SUMMARY_COLUMNS}, NULLIF(trim(COALESCE(o.message_id, ''), ' <>'), '')
-             {LOCAL_COPIES} AND o.account_id = ?1 AND o.conversation_id = ?2
-             ORDER BY o.accepted_at ASC, 'local-sent:' || o.id ASC"
-        );
-        let local_rows = self
+        let has_local_for_conv: bool = self
             .db
-            .prepare(&local_sql)?
-            .query_map(params![own.account_id, conversation_id], |row| {
-                Ok((
-                    summary_with_anomaly(row)?,
-                    row.get::<_, Option<String>>(SUMMARY_LEN)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (checked, header) in local_rows {
-            let (item, anomaly) = checked?;
-            if anomaly {
-                self.emit_local_body_unavailable(&item.id);
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM outbox INDEXED BY outbox_by_conversation
+                 WHERE account_id = ?1 AND conversation_id = ?2 AND conversation_id IS NOT NULL
+                   AND state = 'accepted' AND server_copy_message_id IS NULL
+                   AND deleted_locally_at IS NULL AND snapshot_released_at IS NULL
+                   AND snapshot_hash IS NOT NULL)",
+            )?
+            .query_row(params![own.account_id, conversation_id], |row| row.get(0))?;
+        if has_local_for_conv {
+            let local_sql = format!(
+                "SELECT {LOCAL_SUMMARY_COLUMNS}, NULLIF(trim(COALESCE(o.message_id, ''), ' <>'), '')
+                 {} AND o.account_id = ?1 AND o.conversation_id = ?2 AND o.conversation_id IS NOT NULL",
+                LOCAL_COPIES.replace("FROM outbox o", "FROM outbox o INDEXED BY outbox_by_conversation")
+            );
+            let local_rows = self
+                .db
+                .prepare(&local_sql)?
+                .query_map(params![own.account_id, conversation_id], |row| {
+                    Ok((
+                        summary_with_anomaly(row)?,
+                        row.get::<_, Option<String>>(SUMMARY_LEN)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for (checked, header) in local_rows {
+                let (item, anomaly) = checked?;
+                if anomaly {
+                    self.emit_local_body_unavailable(&item.id);
+                }
+                rows.push((item, header, 2));
             }
-            rows.push((item, header, 2));
         }
         rows.sort_by(|a, b| {
             a.0.received_at
@@ -3164,21 +3842,30 @@ impl Storage {
             .is_blocked
             .then(|| own.from.address.trim().to_ascii_lowercase())
             .filter(|addr| !addr.is_empty());
+        let presence = QueryTablePresence::load(&self.db)?;
+        let summary_cols = presence.summary_columns();
+        let vis_conv =
+            presence.visible_messages("FROM messages m INDEXED BY messages_by_conversation");
+        let blocked_expr = presence.blocked_sql("m");
+        let local_conv = LOCAL_COPIES.replace(
+            "FROM outbox o",
+            "FROM outbox o INDEXED BY outbox_by_conversation",
+        );
         let sql = format!(
             "WITH combined AS (
-               SELECT {SUMMARY_COLUMNS}, m.id AS cursor_id, m.received_at AS cursor_at,
+               SELECT {summary_cols}, m.id AS cursor_id, m.received_at AS cursor_at,
                       CASE WHEN COALESCE(trim(m.message_id_header, ' <>'), '') = ''
                         THEN 'i:' || m.id ELSE 'm:' || trim(m.message_id_header, ' <>') END AS dedup_key,
                       CASE WHEN COALESCE(f.role, '') = 'sent' THEN 1 ELSE 0 END AS copy_priority
-               {VISIBLE_MESSAGES} AND m.account_id = ?1 AND m.conversation_id = ?2
+               {vis_conv} AND m.account_id = ?1 AND m.conversation_id = ?2 AND m.conversation_id IS NOT NULL
                  AND (COALESCE(f.role, '') NOT IN ('junk', 'trash') OR m.id = ?3)
-                 AND (NOT {} OR m.id = ?3 OR ?7 OR (?8 IS NOT NULL AND lower(m.from_address) = ?8))
+                 AND (NOT {blocked_expr} OR m.id = ?3 OR ?7 OR (?8 IS NOT NULL AND lower(m.from_address) = ?8))
                UNION ALL
                SELECT {LOCAL_SUMMARY_COLUMNS}, 'local-sent:' || o.id AS cursor_id, o.accepted_at AS cursor_at,
                       CASE WHEN COALESCE(trim(o.message_id, ' <>'), '') = ''
                         THEN 'i:local-sent:' || o.id ELSE 'm:' || trim(o.message_id, ' <>') END AS dedup_key,
                       2 AS copy_priority
-               {LOCAL_COPIES} AND o.account_id = ?1 AND o.conversation_id = ?2
+               {local_conv} AND o.account_id = ?1 AND o.conversation_id = ?2 AND o.conversation_id IS NOT NULL
              ),
              ranked AS (
                SELECT *, ROW_NUMBER() OVER (
@@ -3189,8 +3876,7 @@ impl Storage {
              )
              SELECT * FROM ranked WHERE copy_rank = 1
                AND (?4 IS NULL OR cursor_at > ?4 OR (cursor_at = ?4 AND cursor_id > ?5))
-             ORDER BY cursor_at ASC, cursor_id ASC LIMIT ?6",
-            blocked_sql!()
+             ORDER BY cursor_at ASC, cursor_id ASC LIMIT ?6"
         );
         let raw_messages = self
             .db
@@ -3768,6 +4454,26 @@ pub(super) const AWAKENED_MESSAGES_BY_ID: &str = "FROM message_snoozes s
    AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
    AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)";
 
+const TAGGED_MESSAGES_BY_HEADER: &str = "FROM message_tags mt INDEXED BY message_tags_by_tag
+ CROSS JOIN messages m INDEXED BY messages_by_message_id
+   ON m.account_id = mt.account_id AND m.message_id_header = substr(mt.archive_key, 3)
+ JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+ JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+ WHERE mt.tag_id = ?
+   AND mt.archive_key GLOB 'm:*' AND mt.archive_key <> 'm:'
+   AND m.mailbox_source_id = mt.mailbox_source_id
+   AND m.remote_state = 'present' AND f.selectable = 1";
+
+const TAGGED_MESSAGES_BY_ID: &str = "FROM message_tags mt INDEXED BY message_tags_by_tag
+ CROSS JOIN messages m ON m.id = substr(mt.archive_key, 3)
+ JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+ JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+ WHERE mt.tag_id = ?
+   AND mt.archive_key GLOB 'i:*'
+   AND COALESCE(m.message_id_header, '') = ''
+   AND m.account_id = mt.account_id AND m.mailbox_source_id = mt.mailbox_source_id
+   AND m.remote_state = 'present' AND f.selectable = 1";
+
 const SUMMARY_COLUMNS: &str = concat!(
     "m.id, m.account_id, ",
     shown_folder!(),
@@ -3790,6 +4496,7 @@ const LOCAL_SUMMARY_COLUMNS: &str = concat!(
     ", 0, 'personal', 0, 0, 0, 1, NULL"
 );
 /// `select_emails` columns; the fourth is the sort key, as in a summary row.
+#[allow(dead_code)]
 const SELECTED_COLUMNS: &str = concat!(
     "m.id, m.account_id, ",
     shown_folder!(),
@@ -3887,7 +4594,7 @@ fn sender_groups(
                            NOT m.is_read AS unread_flag, {sort} AS effective_at
                     {RULE_MESSAGES}{not_moving} AND {filters}
                       AND lower(m.from_address) = +r.address
-                      AND (r.sender_name_key = '' OR r.sender_name_key = {SENDER_NAME_KEY_SQL})
+                      AND (r.sender_name_key = '' OR +r.sender_name_key = {SENDER_NAME_KEY_SQL})
                 )
                 WINDOW members AS (PARTITION BY rule_key, topic COLLATE BINARY, single_id)
             ) WHERE rn = 1
@@ -4182,6 +4889,8 @@ struct ConversationSiblingSpec {
     sm_clauses_sql: String,
     sm_values: Vec<Value>,
     sm_eff_at: &'static str,
+    sm_shown_folder: String,
+    sm_del_guard: &'static str,
     so_clauses_sql: Option<String>,
     so_values: Vec<Value>,
 }
@@ -4199,6 +4908,7 @@ impl ConversationSiblingSpec {
         has_grouping: bool,
         has_awakened: bool,
         include_local: bool,
+        presence: &QueryTablePresence,
     ) -> Result<Self, AppError> {
         let (mut sm_content, so_content, _, _, _) = content_filters_aliased(
             query,
@@ -4208,9 +4918,11 @@ impl ConversationSiblingSpec {
             has_deletions,
             own_addresses,
             QueryAliases::Sibling,
+            presence,
         )?;
         if focused_main {
-            sm_content.add(in_main_list_sql!("sm", "sf"), code_cutoff.to_owned());
+            let in_main = presence.cat.in_main_list_sql("sm", "sf");
+            sm_content.add(&in_main, code_cutoff.to_owned());
         }
         let sm_scope = ScopeFilter::new_aliased(query, "sf")?;
         let mut sm_clauses = sm_scope.clauses;
@@ -4244,6 +4956,12 @@ impl ConversationSiblingSpec {
             sm_clauses_sql: sm_clauses.join(" AND "),
             sm_values,
             sm_eff_at,
+            sm_shown_folder: presence.shown_folder("sm"),
+            sm_del_guard: if presence.has_deletions {
+                " AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = sm.id)"
+            } else {
+                ""
+            },
             so_clauses_sql,
             so_values,
         })
@@ -4261,19 +4979,20 @@ impl ConversationSiblingSpec {
         let sm_exists = format!(
             "NOT EXISTS (
                 SELECT 1
-                FROM messages sm
+                FROM messages sm INDEXED BY messages_by_conversation
                 JOIN accounts sa ON sa.id = sm.account_id AND sa.mailbox_source_id = sm.mailbox_source_id
                 JOIN folders sf ON sf.id = {shown}
                      AND sf.account_id = sm.account_id AND sf.mailbox_source_id = sm.mailbox_source_id
                 WHERE sm.account_id = {outer_acct}
                   AND sm.conversation_id = {outer_conv}
+                  AND sm.conversation_id IS NOT NULL
                   AND sm.remote_state = 'present'
-                  AND sf.selectable = 1
-                  AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = sm.id)
+                  AND sf.selectable = 1{del_guard}
                   AND {sm_clauses}
                   AND ({sm_eff_at} > {outer_sort_at} OR ({sm_eff_at} = {outer_sort_at} AND sm.id > {outer_id}))
             )",
-            shown = shown_folder!("sm"),
+            shown = self.sm_shown_folder,
+            del_guard = self.sm_del_guard,
             sm_clauses = self.sm_clauses_sql,
             sm_eff_at = self.sm_eff_at,
         );
@@ -4282,13 +5001,14 @@ impl ConversationSiblingSpec {
             let so_exists = format!(
                 "NOT EXISTS (
                     SELECT 1
-                    FROM outbox so
+                    FROM outbox so INDEXED BY outbox_by_conversation
                     JOIN accounts sa ON sa.id = so.account_id
                     JOIN folders sf ON sf.account_id = so.account_id AND sf.mailbox_source_id = sa.mailbox_source_id
                          AND sf.role = 'sent' AND sf.selectable = 1
                          AND sf.id = (SELECT MIN(s2.id) FROM folders s2 WHERE s2.account_id = so.account_id AND s2.mailbox_source_id = sa.mailbox_source_id AND s2.role = 'sent' AND s2.selectable = 1)
                     WHERE so.account_id = {outer_acct}
                       AND so.conversation_id = {outer_conv}
+                      AND so.conversation_id IS NOT NULL
                       AND so.state = 'accepted' AND so.server_copy_message_id IS NULL
                       AND so.deleted_locally_at IS NULL AND so.snapshot_released_at IS NULL
                       AND so.snapshot_hash IS NOT NULL
@@ -4346,8 +5066,17 @@ fn required_tag_ids(query: &EmailListQuery) -> Vec<String> {
     ids
 }
 
-fn per_folder_ok(query: &EmailListQuery, folders: usize, extra_values: usize) -> bool {
-    query.text.is_none()
+fn per_folder_ok(
+    query: &EmailListQuery,
+    terms: Option<&super::search_index::SearchTerms>,
+    folders: usize,
+    extra_values: usize,
+) -> bool {
+    let text_ok = match terms {
+        None => true,
+        Some(t) => t.long.is_empty() && folders <= 8,
+    };
+    text_ok
         && query.from_address.is_none()
         && query.correspondent_addresses.is_empty()
         && query.tag_id.is_none()
@@ -4379,8 +5108,103 @@ enum QueryAliases {
     Sibling,
 }
 
+/// Builds the matched message-ID subquery for `correspondent_addresses`,
+/// scoping each branch by `remote_state = 'present'` and optional `account_ids`,
+/// driving sender branches via `messages_by_sender` and Sent branches via
+/// `messages_by_folder`, and pre-filtering recipient JSON via cheap `instr()`.
+/// Returns the JSON-escaped body of an ASCII-lowercased email address (with
+/// outer JSON quotes stripped) for lossless `instr()` prefiltering against
+/// `serde_json`-encoded recipient arrays (`to_addresses` / `cc_addresses`).
+pub(super) fn json_escaped_address_probe(addr_lower: &str) -> String {
+    let encoded = serde_json::to_string(addr_lower).unwrap_or_else(|_| addr_lower.to_owned());
+    encoded
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(&encoded)
+        .to_ascii_lowercase()
+}
+
+fn build_correspondent_matched_ids_sql(
+    query: &EmailListQuery,
+    own_addresses: &[String],
+) -> Result<(String, Vec<Value>), AppError> {
+    let addrs_json = serde_json::to_string(&query.correspondent_addresses)
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
+    let own_json =
+        serde_json::to_string(own_addresses).map_err(|_| AppError::new(ErrorCode::Internal))?;
+    let mut vals: Vec<Value> = Vec::new();
+    let acct_clause = |alias: &str, vals: &mut Vec<Value>| -> Result<String, AppError> {
+        if let Some(accounts) = &query.account_ids {
+            if accounts.is_empty() {
+                return Ok(" AND 0 = 1".to_owned());
+            }
+            let marks = vec!["?"; accounts.len()].join(",");
+            vals.extend(accounts.iter().cloned().map(Value::from));
+            Ok(format!(" AND {alias}.account_id IN ({marks})"))
+        } else {
+            Ok(String::new())
+        }
+    };
+    let recipient_prefilter = |alias: &str, vals: &mut Vec<Value>| -> String {
+        let mut checks = Vec::with_capacity(query.correspondent_addresses.len() + 1);
+        for addr in &query.correspondent_addresses {
+            let probe = json_escaped_address_probe(addr);
+            checks.push(format!(
+                "(instr(lower({alias}.to_addresses), ?) > 0 OR instr(lower({alias}.cc_addresses), ?) > 0)"
+            ));
+            vals.push(probe.clone().into());
+            vals.push(probe.into());
+        }
+        // Pass through any row with `\uXXXX` JSON escapes to exact `json_each` evaluation.
+        checks.push(format!(
+            "(instr({alias}.to_addresses, '\\u') > 0 OR instr({alias}.cc_addresses, '\\u') > 0)"
+        ));
+        format!("({})", checks.join(" OR "))
+    };
+
+    let m2_acct = acct_clause("m2", &mut vals)?;
+    vals.push(addrs_json.clone().into());
+
+    let m3_acct = acct_clause("m3", &mut vals)?;
+    let m3_pre = recipient_prefilter("m3", &mut vals);
+    vals.push(addrs_json.clone().into());
+    vals.push(addrs_json.clone().into());
+
+    let m4_acct = acct_clause("m4", &mut vals)?;
+    vals.push(own_json.into());
+    let m4_pre = recipient_prefilter("m4", &mut vals);
+    vals.push(addrs_json.clone().into());
+    vals.push(addrs_json.into());
+
+    let sql = format!(
+        "SELECT m2.id FROM messages m2 INDEXED BY messages_by_sender
+          WHERE m2.remote_state = 'present'{m2_acct}
+            AND lower(m2.from_address) IN (SELECT value FROM json_each(?))
+         UNION
+         SELECT m3.id FROM folders sf3
+         CROSS JOIN messages m3 INDEXED BY messages_by_folder ON m3.folder_id = sf3.id
+          WHERE sf3.role = 'sent' AND m3.remote_state = 'present'{m3_acct}
+            AND {m3_pre}
+            AND (
+              EXISTS (SELECT 1 FROM json_each(m3.to_addresses) j WHERE lower(json_extract(j.value, '$.address')) IN (SELECT value FROM json_each(?)))
+              OR EXISTS (SELECT 1 FROM json_each(m3.cc_addresses) j WHERE lower(json_extract(j.value, '$.address')) IN (SELECT value FROM json_each(?)))
+            )
+         UNION
+         SELECT m4.id FROM messages m4 INDEXED BY messages_by_sender
+          WHERE m4.remote_state = 'present'{m4_acct}
+            AND lower(m4.from_address) IN (SELECT value FROM json_each(?))
+            AND {m4_pre}
+            AND (
+              EXISTS (SELECT 1 FROM json_each(m4.to_addresses) j WHERE lower(json_extract(j.value, '$.address')) IN (SELECT value FROM json_each(?)))
+              OR EXISTS (SELECT 1 FROM json_each(m4.cc_addresses) j WHERE lower(json_extract(j.value, '$.address')) IN (SELECT value FROM json_each(?)))
+            )"
+    );
+    Ok((sql, vals))
+}
+
 /// Content filters of a query (excluding account/folder scope, cursor, and
 /// sender grouping), built separately for server messages and local Sent copies.
+#[allow(clippy::too_many_arguments)]
 fn content_filters(
     query: &EmailListQuery,
     scoped_folders: &[ScopedFolder],
@@ -4388,6 +5212,7 @@ fn content_filters(
     overlapping_accounts: &[String],
     has_deletions: bool,
     own_addresses: &[String],
+    presence: &QueryTablePresence,
 ) -> Result<
     (
         ScopeFilter,
@@ -4406,9 +5231,11 @@ fn content_filters(
         has_deletions,
         own_addresses,
         QueryAliases::Main,
+        presence,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn content_filters_aliased(
     query: &EmailListQuery,
     scoped_folders: &[ScopedFolder],
@@ -4417,6 +5244,43 @@ fn content_filters_aliased(
     has_deletions: bool,
     own_addresses: &[String],
     aliases: QueryAliases,
+    presence: &QueryTablePresence,
+) -> Result<
+    (
+        ScopeFilter,
+        ScopeFilter,
+        Option<super::search_index::SearchTerms>,
+        SnoozeScope,
+        BlockedScope,
+    ),
+    AppError,
+> {
+    content_filters_aliased_with_skips(
+        query,
+        scoped_folders,
+        code_cutoff,
+        overlapping_accounts,
+        has_deletions,
+        own_addresses,
+        aliases,
+        presence,
+        false,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn content_filters_aliased_with_skips(
+    query: &EmailListQuery,
+    scoped_folders: &[ScopedFolder],
+    code_cutoff: &str,
+    overlapping_accounts: &[String],
+    has_deletions: bool,
+    own_addresses: &[String],
+    aliases: QueryAliases,
+    presence: &QueryTablePresence,
+    skip_tag_filter: bool,
+    skip_correspondent_filter: bool,
 ) -> Result<
     (
         ScopeFilter,
@@ -4431,38 +5295,17 @@ fn content_filters_aliased(
         QueryAliases::Main => ("m", "f", "o", "a"),
         QueryAliases::Sibling => ("sm", "sf", "so", "sa"),
     };
-    let priority = match aliases {
-        QueryAliases::Main => priority_sql!("m"),
-        QueryAliases::Sibling => priority_sql!("sm"),
-    };
+    let priority = presence.priority_sql(m);
     let local_priority = match aliases {
         QueryAliases::Main => local_priority_sql!("o"),
         QueryAliases::Sibling => local_priority_sql!("so"),
     };
-    let blocked = match aliases {
-        QueryAliases::Main => blocked_sql!("m"),
-        QueryAliases::Sibling => blocked_sql!("sm"),
-    };
-    let effective_category = match aliases {
-        QueryAliases::Main => effective_category_sql!("m"),
-        QueryAliases::Sibling => effective_category_sql!("sm"),
-    };
-    let in_main_list = match aliases {
-        QueryAliases::Main => in_main_list_sql!("m", "f"),
-        QueryAliases::Sibling => in_main_list_sql!("sm", "sf"),
-    };
-    let archived = match aliases {
-        QueryAliases::Main => archived_sql!("m", "f"),
-        QueryAliases::Sibling => archived_sql!("sm", "sf"),
-    };
-    let snoozed = match aliases {
-        QueryAliases::Main => snoozed_sql!("m", "f"),
-        QueryAliases::Sibling => snoozed_sql!("sm", "sf"),
-    };
-    let set_aside = match aliases {
-        QueryAliases::Main => set_aside_sql!("m", "f"),
-        QueryAliases::Sibling => set_aside_sql!("sm", "sf"),
-    };
+    let blocked = presence.blocked_sql(m);
+    let effective_category = presence.cat.effective_category_sql(m);
+    let in_main_list = presence.cat.in_main_list_sql(m, f);
+    let archived = presence.archived_sql(m, f);
+    let snoozed = presence.snoozed_sql(m, f);
+    let set_aside = presence.set_aside_sql(m, f);
     let mut filter = ScopeFilter::empty();
     let mut local = ScopeFilter::empty();
     if let Some(unread) = query.unread {
@@ -4492,9 +5335,14 @@ fn content_filters_aliased(
     }
     if let Some(is_priority) = query.priority {
         if is_priority {
-            filter.clauses.push(priority.into());
-            local.clauses.push(local_priority.into());
-        } else {
+            if presence.has_priority_senders {
+                filter.clauses.push(priority);
+                local.clauses.push(local_priority.into());
+            } else {
+                filter.clauses.push("0 = 1".into());
+                local.clauses.push("0 = 1".into());
+            }
+        } else if presence.has_priority_senders {
             filter.clauses.push(format!("NOT {priority}"));
             local.clauses.push(format!("NOT {local_priority}"));
         }
@@ -4511,9 +5359,17 @@ fn content_filters_aliased(
     let blocked_scope = query.blocked.unwrap_or(default_blocked);
     match blocked_scope {
         BlockedScope::Include => {}
-        BlockedScope::Exclude => filter.clauses.push(format!("NOT {blocked}")),
+        BlockedScope::Exclude => {
+            if presence.has_blocked_senders {
+                filter.clauses.push(format!("NOT {blocked}"));
+            }
+        }
         BlockedScope::Only => {
-            filter.clauses.push(blocked.into());
+            if presence.has_blocked_senders {
+                filter.clauses.push(blocked);
+            } else {
+                filter.clauses.push("0 = 1".into());
+            }
             local.clauses.push("0 = 1".into());
         }
     }
@@ -4554,36 +5410,13 @@ fn content_filters_aliased(
         }
     }
     if !query.correspondent_addresses.is_empty() {
+        if !skip_correspondent_filter {
+            let (corr_sql, corr_vals) = build_correspondent_matched_ids_sql(query, own_addresses)?;
+            filter.clauses.push(format!("{m}.id IN ({corr_sql})"));
+            filter.values.extend(corr_vals);
+        }
         let addrs_json = serde_json::to_string(&query.correspondent_addresses)
             .map_err(|_| AppError::new(ErrorCode::Internal))?;
-        let own_json =
-            serde_json::to_string(own_addresses).map_err(|_| AppError::new(ErrorCode::Internal))?;
-        filter.clauses.push(format!(
-            "{m}.id IN (
-                SELECT m2.id FROM messages m2
-                 WHERE lower(m2.from_address) IN (SELECT value FROM json_each(?))
-                UNION
-                SELECT m3.id FROM messages m3
-                 WHERE m3.folder_id IN (SELECT id FROM folders WHERE role = 'sent')
-                   AND (
-                     EXISTS (SELECT 1 FROM json_each(m3.to_addresses) j WHERE lower(json_extract(j.value, '$.address')) IN (SELECT value FROM json_each(?)))
-                     OR EXISTS (SELECT 1 FROM json_each(m3.cc_addresses) j WHERE lower(json_extract(j.value, '$.address')) IN (SELECT value FROM json_each(?)))
-                   )
-                UNION
-                SELECT m4.id FROM messages m4
-                 WHERE lower(m4.from_address) IN (SELECT value FROM json_each(?))
-                   AND (
-                     EXISTS (SELECT 1 FROM json_each(m4.to_addresses) j WHERE lower(json_extract(j.value, '$.address')) IN (SELECT value FROM json_each(?)))
-                     OR EXISTS (SELECT 1 FROM json_each(m4.cc_addresses) j WHERE lower(json_extract(j.value, '$.address')) IN (SELECT value FROM json_each(?)))
-                   )
-            )"
-        ));
-        filter.values.push(addrs_json.clone().into());
-        filter.values.push(addrs_json.clone().into());
-        filter.values.push(addrs_json.clone().into());
-        filter.values.push(own_json.into());
-        filter.values.push(addrs_json.clone().into());
-        filter.values.push(addrs_json.clone().into());
         local.add(
             &format!(
                 "EXISTS (SELECT 1 FROM json_each({o}.envelope, '$.recipients') j WHERE j.key < COALESCE(json_extract({o}.envelope, '$.explicitRecipientCount'), json_array_length({o}.envelope, '$.recipients')) AND lower(j.value) IN (SELECT value FROM json_each(?)))"
@@ -4607,13 +5440,15 @@ fn content_filters_aliased(
             filter.add(&format!("NOT {in_main_list}"), code_cutoff.to_owned());
         }
     }
-    for tag_id in required_tag_ids(query) {
-        filter.add(
-            &format!(
-                "EXISTS (SELECT 1 FROM message_tags mt WHERE mt.account_id = {m}.account_id AND mt.mailbox_source_id = {m}.mailbox_source_id AND mt.archive_key = CASE WHEN COALESCE({m}.message_id_header, '') <> '' THEN 'm:' || {m}.message_id_header ELSE 'i:' || {m}.id END AND mt.tag_id = ?)"
-            ),
-            tag_id.clone(),
-        );
+    for (idx, tag_id) in required_tag_ids(query).into_iter().enumerate() {
+        if !(skip_tag_filter && idx == 0) {
+            filter.add(
+                &format!(
+                    "EXISTS (SELECT 1 FROM message_tags mt WHERE mt.account_id = {m}.account_id AND mt.mailbox_source_id = {m}.mailbox_source_id AND mt.archive_key = CASE WHEN COALESCE({m}.message_id_header, '') <> '' THEN 'm:' || {m}.message_id_header ELSE 'i:' || {m}.id END AND mt.tag_id = ?)"
+                ),
+                tag_id.clone(),
+            );
+        }
         local.add(
             &format!(
                 "EXISTS (SELECT 1 FROM message_tags mt WHERE mt.account_id = {o}.account_id AND mt.mailbox_source_id = {a}.mailbox_source_id AND mt.archive_key = CASE WHEN trim({o}.message_id, '<>') <> '' THEN 'm:' || trim({o}.message_id, '<>') ELSE 'o:' || {o}.id END AND mt.tag_id = ?)"
@@ -4632,9 +5467,17 @@ fn content_filters_aliased(
         ArchiveScope::Exclude
     }) {
         ArchiveScope::Include => {}
-        ArchiveScope::Exclude => filter.clauses.push(format!("NOT {archived}")),
+        ArchiveScope::Exclude => {
+            if presence.has_archives {
+                filter.clauses.push(format!("NOT {archived}"));
+            }
+        }
         ArchiveScope::Only => {
-            filter.clauses.push(archived.into());
+            if presence.has_archives {
+                filter.clauses.push(archived);
+            } else {
+                filter.clauses.push("0 = 1".into());
+            }
             local.clauses.push("0 = 1".into());
         }
     }
@@ -4648,7 +5491,11 @@ fn content_filters_aliased(
     });
     match snooze_scope {
         SnoozeScope::Include => {}
-        SnoozeScope::Exclude => filter.clauses.push(format!("NOT {snoozed}")),
+        SnoozeScope::Exclude => {
+            if presence.has_active_snoozes {
+                filter.clauses.push(format!("NOT {snoozed}"));
+            }
+        }
         SnoozeScope::Only => {
             local.clauses.push("0 = 1".into());
         }
@@ -4660,20 +5507,38 @@ fn content_filters_aliased(
         SetAsideScope::Exclude
     }) {
         SetAsideScope::Include => {}
-        SetAsideScope::Exclude => filter.clauses.push(format!("NOT {set_aside}")),
+        SetAsideScope::Exclude => {
+            if presence.has_set_aside {
+                filter.clauses.push(format!("NOT {set_aside}"));
+            }
+        }
         SetAsideScope::Only => {
-            filter.clauses.push(set_aside.into());
+            if presence.has_set_aside {
+                filter.clauses.push(set_aside);
+            } else {
+                filter.clauses.push("0 = 1".into());
+            }
             local.clauses.push("0 = 1".into());
         }
     }
     if let Some(terms) = &terms {
-        let (subquery, values) = terms.email_ids_subquery();
-        filter.clauses.push(format!("{m}.id IN ({subquery})"));
-        filter.values.extend(values.iter().cloned());
-        local
-            .clauses
-            .push(format!("('local-sent:' || {o}.id) IN ({subquery})"));
-        local.values.extend(values);
+        if terms.long.is_empty() && !terms.short.is_empty() {
+            let (msg_clause, msg_vals) = terms.scoped_exists_clause(&format!("{m}.id"));
+            filter.clauses.push(msg_clause);
+            filter.values.extend(msg_vals);
+            let (local_clause, local_vals) =
+                terms.scoped_exists_clause(&format!("('local-sent:' || {o}.id)"));
+            local.clauses.push(local_clause);
+            local.values.extend(local_vals);
+        } else {
+            let (subquery, values) = terms.email_ids_subquery();
+            filter.clauses.push(format!("{m}.id IN ({subquery})"));
+            filter.values.extend(values.iter().cloned());
+            local
+                .clauses
+                .push(format!("('local-sent:' || {o}.id) IN ({subquery})"));
+            local.values.extend(values);
+        }
     }
     if let Some(after) = &query.received_after {
         filter.add(&format!("{m}.received_at >= ?"), after.clone());

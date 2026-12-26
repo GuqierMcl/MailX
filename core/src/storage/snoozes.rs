@@ -579,47 +579,58 @@ impl Storage {
     /// them to awakened (`snoozed_until = NULL, awakened_at = now, reminder_dismissed = 0`).
     pub(crate) fn wake_due_snoozes(&mut self, now: &str) -> Result<Vec<AwakenedSnooze>, AppError> {
         let tx = self.db.transaction()?;
-        let due_keys: Vec<(String, String, String)> = {
-            let mut stmt = tx.prepare_cached(
-                "SELECT account_id, mailbox_source_id, archive_key FROM message_snoozes
-                 WHERE snoozed_until IS NOT NULL AND snoozed_until <= ?1
-                 ORDER BY snoozed_until ASC, archive_key ASC",
-            )?;
-            stmt.query_map([now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                .collect::<Result<Vec<_>, _>>()?
-        };
-        if due_keys.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut awakened = Vec::new();
-        let mut seen_ids = HashSet::new();
-        for (account_id, source_id, key) in &due_keys {
-            tx.prepare_cached(
-                "UPDATE message_snoozes
-                 SET snoozed_until = NULL, awakened_at = ?4, notified_at = NULL, reminder_dismissed = 0
-                 WHERE account_id = ?1 AND mailbox_source_id = ?2 AND archive_key = ?3
-                   AND snoozed_until IS NOT NULL AND snoozed_until <= ?4",
-            )?
-            .execute(params![account_id, source_id, key, now])?;
+        let awakened = wake_due_snoozes_in_tx(&tx, now)?;
+        tx.commit()?;
+        Ok(awakened)
+    }
+}
 
-            if let Some(header) = key.strip_prefix("m:") {
-                if !header.is_empty() {
-                    let mut stmt = tx.prepare_cached(
-                        "SELECT m.id, m.account_id, m.from_name, m.from_address, m.subject
-                         FROM messages m
-                         JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
-                         JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
-                              AND f.mailbox_source_id = m.mailbox_source_id
-                         WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
-                           AND m.message_id_header = ?3
-                           AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
-                           AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-                           AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
-                         ORDER BY m.received_at DESC, m.id DESC",
-                    )?;
-                    let rows = stmt
-                        .query_map(params![account_id, source_id, header], |r| {
-                            Ok(AwakenedSnooze {
+pub(super) fn wake_due_snoozes_in_tx(
+    tx: &rusqlite::Connection,
+    now: &str,
+) -> Result<Vec<AwakenedSnooze>, AppError> {
+    let due_keys: Vec<(String, String, String)> = {
+        let mut stmt = tx.prepare_cached(
+            "SELECT account_id, mailbox_source_id, archive_key FROM message_snoozes
+             WHERE snoozed_until IS NOT NULL AND snoozed_until <= ?1
+             ORDER BY snoozed_until ASC, archive_key ASC",
+        )?;
+        stmt.query_map([now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    if due_keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut awakened = Vec::new();
+    let mut seen_ids = HashSet::new();
+    for (account_id, source_id, key) in &due_keys {
+        tx.prepare_cached(
+            "UPDATE message_snoozes
+             SET snoozed_until = NULL, awakened_at = ?4, notified_at = NULL, reminder_dismissed = 0
+             WHERE account_id = ?1 AND mailbox_source_id = ?2 AND archive_key = ?3
+               AND snoozed_until IS NOT NULL AND snoozed_until <= ?4",
+        )?
+        .execute(params![account_id, source_id, key, now])?;
+
+        if let Some(header) = key.strip_prefix("m:") {
+            if !header.is_empty() {
+                let mut stmt = tx.prepare_cached(
+                    "SELECT m.id, m.account_id, m.from_name, m.from_address, m.subject, m.received_at
+                     FROM messages m INDEXED BY messages_by_message_id
+                     JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+                     JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
+                          AND f.mailbox_source_id = m.mailbox_source_id
+                     WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
+                       AND m.message_id_header = ?3
+                       AND +m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
+                       AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                       AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)",
+                )?;
+                let mut rows = stmt
+                    .query_map(params![account_id, source_id, header], |r| {
+                        Ok((
+                            r.get::<_, String>(5)?,
+                            AwakenedSnooze {
                                 email_id: r.get(0)?,
                                 account_id: r.get(1)?,
                                 from: MailAddress {
@@ -627,50 +638,50 @@ impl Storage {
                                     address: r.get(3)?,
                                 },
                                 subject: r.get(4)?,
-                            })
-                        })?
-                        .collect::<Result<Vec<_>, _>>()?;
-                    for item in rows {
-                        if seen_ids.insert(item.email_id.clone()) {
-                            awakened.push(item);
-                        }
+                            },
+                        ))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.email_id.cmp(&a.1.email_id)));
+                for (_, item) in rows {
+                    if seen_ids.insert(item.email_id.clone()) {
+                        awakened.push(item);
                     }
                 }
-            } else if let Some(msg_id) = key.strip_prefix("i:") {
-                let mut stmt = tx.prepare_cached(
-                    "SELECT m.id, m.account_id, m.from_name, m.from_address, m.subject
-                     FROM messages m
-                     JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
-                     JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
-                          AND f.mailbox_source_id = m.mailbox_source_id
-                     WHERE m.id = ?3 AND m.account_id = ?1 AND m.mailbox_source_id = ?2
-                       AND COALESCE(m.message_id_header, '') = ''
-                       AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
-                       AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-                       AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)",
-                )?;
-                if let Some(item) = stmt
-                    .query_row(params![account_id, source_id, msg_id], |r| {
-                        Ok(AwakenedSnooze {
-                            email_id: r.get(0)?,
-                            account_id: r.get(1)?,
-                            from: MailAddress {
-                                name: r.get(2)?,
-                                address: r.get(3)?,
-                            },
-                            subject: r.get(4)?,
-                        })
+            }
+        } else if let Some(msg_id) = key.strip_prefix("i:") {
+            let mut stmt = tx.prepare_cached(
+                "SELECT m.id, m.account_id, m.from_name, m.from_address, m.subject
+                 FROM messages m
+                 JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+                 JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
+                      AND f.mailbox_source_id = m.mailbox_source_id
+                 WHERE m.id = ?3 AND m.account_id = ?1 AND m.mailbox_source_id = ?2
+                   AND COALESCE(m.message_id_header, '') = ''
+                   AND m.remote_state = 'present' AND f.selectable = 1 AND f.role = 'inbox'
+                   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                   AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)",
+            )?;
+            if let Some(item) = stmt
+                .query_row(params![account_id, source_id, msg_id], |r| {
+                    Ok(AwakenedSnooze {
+                        email_id: r.get(0)?,
+                        account_id: r.get(1)?,
+                        from: MailAddress {
+                            name: r.get(2)?,
+                            address: r.get(3)?,
+                        },
+                        subject: r.get(4)?,
                     })
-                    .optional()?
-                    && seen_ids.insert(item.email_id.clone())
-                {
-                    awakened.push(item);
-                }
+                })
+                .optional()?
+                && seen_ids.insert(item.email_id.clone())
+            {
+                awakened.push(item);
             }
         }
-        tx.commit()?;
-        Ok(awakened)
     }
+    Ok(awakened)
 }
 
 #[cfg(test)]

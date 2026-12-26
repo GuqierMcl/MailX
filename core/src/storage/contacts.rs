@@ -385,29 +385,33 @@ impl Storage {
     /// outside junk and trash (what the contact view lists), ordered by
     /// display name without regard to case.
     pub(crate) fn list_contact_aggregations(&self) -> Result<Vec<ContactAggregation>, AppError> {
+        // Unary `+` removes STRICT TEXT affinity on `r.address` / `r.sender_name_key`
+        // so SQLite seeks `messages_by_sender_scope` instead of scanning the full index.
+        let vis_scope = super::messages::QueryTablePresence::load(&self.db)?
+            .visible_messages("FROM messages m INDEXED BY messages_by_sender_scope");
         let scope_match = format!(
-            "lower(m.from_address) = r.address AND (r.sender_name_key = '' OR {SENDER_NAME_KEY_SQL} = r.sender_name_key)"
+            "lower(m.from_address) = +r.address AND (r.sender_name_key = '' OR {SENDER_NAME_KEY_SQL} = +r.sender_name_key)"
         );
         let multi_sender_sql = format!(
             "(SELECT COUNT(*) >= 2 FROM (
                  SELECT DISTINCT {SENDER_NAME_KEY_SQL} AS k
-                 {VISIBLE_MESSAGES}
+                 {vis_scope}
                    AND {OUTSIDE_JUNK}
-                   AND lower(m.from_address) = r.address
+                   AND lower(m.from_address) = +r.address
                    AND {SENDER_NAME_KEY_SQL} <> ''
                  LIMIT 2
              ))"
         );
         let sql = format!(
             "SELECT r.address, r.sender_name_key, r.sender_name, r.custom_name, r.created_at,
-                (SELECT COUNT(*) {VISIBLE_MESSAGES} AND {scope_match} AND {OUTSIDE_JUNK}),
-                (SELECT m.from_name {VISIBLE_MESSAGES} AND {scope_match} AND {OUTSIDE_JUNK}
+                (SELECT COUNT(*) {vis_scope} AND {scope_match} AND {OUTSIDE_JUNK}),
+                (SELECT m.from_name {vis_scope} AND {scope_match} AND {OUTSIDE_JUNK}
                     ORDER BY m.received_at DESC, m.id DESC LIMIT 1),
-                (SELECT MAX(m.received_at) {VISIBLE_MESSAGES} AND {scope_match} AND {OUTSIDE_JUNK}),
+                (SELECT MAX(m.received_at) {vis_scope} AND {scope_match} AND {OUTSIDE_JUNK}),
                 {multi_sender_sql}, r.group_by_subject
              FROM contact_aggregations r"
         );
-        let mut statement = self.db.prepare(&sql)?;
+        let mut statement = self.db.prepare_cached(&sql)?;
         let mut items = statement
             .query_map(params_from_iter(std::iter::empty::<i64>()), |row| {
                 let address: String = row.get(0)?;
@@ -563,18 +567,20 @@ impl Storage {
     /// Every configured sender rule with the newest visible sender name and
     /// message count outside junk and trash, newest updated first.
     pub(crate) fn list_sender_rules(&self) -> Result<Vec<SenderRule>, AppError> {
+        let vis_sender = super::messages::QueryTablePresence::load(&self.db)?
+            .visible_messages("FROM messages m INDEXED BY messages_by_sender");
         let sql = format!(
             "SELECT r.address, r.is_priority, r.is_blocked, r.category_override, r.show_in_main_list, r.updated_at,
-                (SELECT COUNT(*) {VISIBLE_MESSAGES} AND lower(m.from_address) = r.address AND {OUTSIDE_JUNK}),
-                (SELECT m.from_name {VISIBLE_MESSAGES} AND lower(m.from_address) = r.address AND {OUTSIDE_JUNK}
+                (SELECT COUNT(*) {vis_sender} AND lower(m.from_address) = +r.address AND {OUTSIDE_JUNK}),
+                (SELECT m.from_name {vis_sender} AND lower(m.from_address) = +r.address AND {OUTSIDE_JUNK}
                     ORDER BY m.received_at DESC, m.id DESC LIMIT 1),
-                (SELECT MAX(m.received_at) {VISIBLE_MESSAGES} AND lower(m.from_address) = r.address AND {OUTSIDE_JUNK}),
-                (SELECT m.detected_category {VISIBLE_MESSAGES} AND lower(m.from_address) = r.address AND {OUTSIDE_JUNK}
+                (SELECT MAX(m.received_at) {vis_sender} AND lower(m.from_address) = +r.address AND {OUTSIDE_JUNK}),
+                (SELECT m.detected_category {vis_sender} AND lower(m.from_address) = +r.address AND {OUTSIDE_JUNK}
                     ORDER BY m.received_at DESC, m.id DESC LIMIT 1)
              FROM sender_rules r
              ORDER BY r.updated_at DESC, r.address ASC"
         );
-        let mut statement = self.db.prepare(&sql)?;
+        let mut statement = self.db.prepare_cached(&sql)?;
         let items = statement
             .query_map([], |row| {
                 let address: String = row.get(0)?;
@@ -671,39 +677,46 @@ impl Storage {
     ) -> Result<Vec<String>, AppError> {
         let address = "json_extract(j.value, '$.address')";
         let name = "json_extract(j.value, '$.name')";
-        // Both sides are deduplicated before the filter runs: distinct
-        // (address, name) pairs straight from `messages_by_sender_name`, and
-        // distinct recipient lists of sent-role rows.
+        // Omit the account predicate when `account_ids` is `None` so `p` executes
+        // as a pure `USING COVERING INDEX messages_by_sender_name` scan without
+        // touching the `messages` table heap, and drive `u` via `messages_by_folder`.
+        let (p_acct, u_acct, o_acct) = if account_ids.is_some() {
+            (
+                " WHERE account_id IN (SELECT value FROM json_each(?6))",
+                " AND m.account_id IN (SELECT value FROM json_each(?6))",
+                " AND o.account_id IN (SELECT value FROM json_each(?6))",
+            )
+        } else {
+            ("", "", "")
+        };
         let sql = format!(
             "WITH p AS MATERIALIZED (SELECT DISTINCT from_address AS address, from_name AS name
-                                       FROM messages WHERE (?6 IS NULL OR account_id IN (SELECT value FROM json_each(?6)))),
-                  u AS MATERIALIZED (SELECT DISTINCT to_addresses AS to_list, cc_addresses AS cc_list
-                                       FROM messages
-                                      WHERE folder_id IN (SELECT id FROM folders WHERE role = 'sent')
-                                        AND (?6 IS NULL OR account_id IN (SELECT value FROM json_each(?6)))),
+                                       FROM messages{p_acct}),
+                  u AS MATERIALIZED (SELECT DISTINCT m.to_addresses AS to_list, m.cc_addresses AS cc_list
+                                       FROM folders f
+                                       CROSS JOIN messages m INDEXED BY messages_by_folder ON m.folder_id = f.id
+                                      WHERE f.role = 'sent' AND m.remote_state = 'present'{u_acct}),
                   t AS (SELECT to_list AS list FROM u UNION SELECT cc_list FROM u)
              SELECT lower(p.address) FROM p WHERE p.address <> '' AND ({})
              UNION
              SELECT lower({address}) FROM t, json_each(t.list) j WHERE ({})
              UNION
              SELECT lower(j.value) FROM outbox o, json_each(o.envelope, '$.recipients') j
-              WHERE o.state = 'accepted' AND {EXPLICIT_RECIPIENT} AND (?6 IS NULL OR o.account_id IN (SELECT value FROM json_each(?6))) AND ({})",
+              WHERE o.state = 'accepted' AND {EXPLICIT_RECIPIENT}{o_acct} AND ({})",
             filter.sql("p.address", Some("p.name")),
             filter.sql(address, Some(name)),
             filter.sql("j.value", None),
         );
-        let mut statement = self.db.prepare(&sql)?;
+        let mut statement = self.db.prepare_cached(&sql)?;
+        let mut params_vec: Vec<Option<String>> = filter.params().into_iter().map(Some).collect();
+        if let Some(ids) = account_ids {
+            params_vec.push(Some(keys(ids)?));
+        }
+        let bound_count = statement.parameter_count();
         let rows = statement
-            .query_map(
-                params_from_iter(
-                    filter
-                        .params()
-                        .into_iter()
-                        .map(Some)
-                        .chain(std::iter::once(account_ids.map(keys).transpose()?)),
-                ),
-                |row| row.get::<_, Option<String>>(0),
-            )?
+            .query_map(params_from_iter(&params_vec[..bound_count]), |row| {
+                row.get::<_, Option<String>>(0)
+            })?
             .filter_map(Result::transpose)
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows
@@ -723,9 +736,11 @@ impl Storage {
         if addresses.is_empty() {
             return Ok(vec![]);
         }
+        let vis_sender = super::messages::QueryTablePresence::load(&self.db)?
+            .visible_messages("FROM messages m INDEXED BY messages_by_sender");
         let sql = format!(
             "SELECT lower(m.from_address), COUNT(*), MAX(m.received_at), {}
-             {VISIBLE_MESSAGES} AND {OUTSIDE_JUNK}
+             {vis_sender} AND {OUTSIDE_JUNK}
                AND lower(m.from_address) IN (SELECT value FROM json_each(?1))
                AND (?2 IS NULL OR m.account_id IN (SELECT value FROM json_each(?2)))
              GROUP BY lower(m.from_address)",
@@ -733,7 +748,7 @@ impl Storage {
         );
         Ok(self
             .db
-            .prepare(&sql)?
+            .prepare_cached(&sql)?
             .query_map(
                 params![keys(addresses)?, account_ids.map(keys).transpose()?],
                 stats,
@@ -753,12 +768,14 @@ impl Storage {
         if addresses.is_empty() {
             return Ok(vec![]);
         }
+        let vis_folder = super::messages::QueryTablePresence::load(&self.db)?
+            .visible_messages("FROM messages m INDEXED BY messages_by_folder");
         let sql = format!(
             "WITH k AS (SELECT value AS address FROM json_each(?1)),
-                  s AS (SELECT m.id, m.received_at, m.to_addresses, m.cc_addresses
-                        {VISIBLE_MESSAGES} AND {SENT}
+                  s AS MATERIALIZED (SELECT m.id, m.received_at, m.to_addresses, m.cc_addresses
+                        {vis_folder} AND {SENT}
                           AND (?2 IS NULL OR m.account_id IN (SELECT value FROM json_each(?2)))),
-                  l AS (SELECT o.id, o.accepted_at, o.envelope {LOCAL_COPIES}
+                  l AS MATERIALIZED (SELECT o.id, o.accepted_at, o.envelope {LOCAL_COPIES}
                           AND (?2 IS NULL OR o.account_id IN (SELECT value FROM json_each(?2)))),
                   r(message, address, name, at) AS (
                     SELECT s.id, lower(json_extract(j.value, '$.address')),
@@ -778,7 +795,7 @@ impl Storage {
         );
         Ok(self
             .db
-            .prepare(&sql)?
+            .prepare_cached(&sql)?
             .query_map(
                 params![keys(addresses)?, account_ids.map(keys).transpose()?],
                 stats,
@@ -793,11 +810,13 @@ impl Storage {
         &self,
         account_ids: Option<&[String]>,
     ) -> Result<Vec<(String, ContactStats)>, AppError> {
+        let vis_folder = super::messages::QueryTablePresence::load(&self.db)?
+            .visible_messages("FROM messages m INDEXED BY messages_by_folder");
         let sql = format!(
-            "WITH s AS (SELECT m.id, m.received_at, m.to_addresses, m.cc_addresses
-                        {VISIBLE_MESSAGES} AND {SENT}
+            "WITH s AS MATERIALIZED (SELECT m.id, m.received_at, m.to_addresses, m.cc_addresses
+                        {vis_folder} AND {SENT}
                           AND (?1 IS NULL OR m.account_id IN (SELECT value FROM json_each(?1)))),
-                  l AS (SELECT o.id, o.accepted_at, o.envelope {LOCAL_COPIES}
+                  l AS MATERIALIZED (SELECT o.id, o.accepted_at, o.envelope {LOCAL_COPIES}
                           AND (?1 IS NULL OR o.account_id IN (SELECT value FROM json_each(?1)))),
                   r(message, address, name, at) AS (
                     SELECT s.id, lower(json_extract(j.value, '$.address')),
@@ -818,7 +837,7 @@ impl Storage {
         );
         Ok(self
             .db
-            .prepare(&sql)?
+            .prepare_cached(&sql)?
             .query_map(params![account_ids.map(keys).transpose()?], stats)?
             .collect::<Result<Vec<_>, _>>()?)
     }
@@ -829,9 +848,11 @@ impl Storage {
         &self,
         account_ids: Option<&[String]>,
     ) -> Result<Vec<(String, ContactStats)>, AppError> {
+        let vis_sender = super::messages::QueryTablePresence::load(&self.db)?
+            .visible_messages("FROM messages m INDEXED BY messages_by_sender");
         let sql = format!(
             "SELECT lower(m.from_address), COUNT(*), MAX(m.received_at), {}
-             {VISIBLE_MESSAGES} AND {OUTSIDE_JUNK}
+             {vis_sender} AND {OUTSIDE_JUNK}
                AND m.from_address <> ''
                AND (?1 IS NULL OR m.account_id IN (SELECT value FROM json_each(?1)))
              GROUP BY lower(m.from_address)",
@@ -839,7 +860,7 @@ impl Storage {
         );
         Ok(self
             .db
-            .prepare(&sql)?
+            .prepare_cached(&sql)?
             .query_map(params![account_ids.map(keys).transpose()?], stats)?
             .collect::<Result<Vec<_>, _>>()?)
     }

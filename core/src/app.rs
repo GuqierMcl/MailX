@@ -172,9 +172,7 @@ pub struct MailxCore {
 struct Closing {
     readers: std::sync::Weak<crate::accounts::ReadServicePool>,
     service: std::sync::Weak<Mutex<AccountService>>,
-    search_backfill: tokio::task::AbortHandle,
-    rethread_backfill: tokio::task::AbortHandle,
-    category_backfill: tokio::task::AbortHandle,
+    background_maintenance: tokio::task::AbortHandle,
     retired_blob_pruner: tokio::task::AbortHandle,
     sync: Arc<SyncManager>,
     pop3: Arc<crate::sync::pop3::Pop3Manager>,
@@ -204,14 +202,10 @@ impl Closing {
 impl Drop for Closing {
     fn drop(&mut self) {
         let mut stopped = vec![
-            self.search_backfill.clone(),
-            self.rethread_backfill.clone(),
-            self.category_backfill.clone(),
+            self.background_maintenance.clone(),
             self.retired_blob_pruner.clone(),
         ];
-        self.search_backfill.abort();
-        self.rethread_backfill.abort();
-        self.category_backfill.abort();
+        self.background_maintenance.abort();
         self.retired_blob_pruner.abort();
         stopped.extend(self.sync.shutdown());
         stopped.extend(self.pop3.shutdown());
@@ -322,28 +316,24 @@ impl MailxCore {
         let accounts = service.list()?;
         let service = Arc::new(Mutex::new(service));
         let rethread_notify = Arc::new(tokio::sync::Notify::new());
-        let search_backfill = crate::accounts::messages::spawn_search_backfill(&service, &runtime);
-        let rethread_backfill = crate::accounts::messages::spawn_rethread_backfill(
+        let background_maintenance = crate::accounts::messages::spawn_background_maintenance(
             &service,
             events.clone(),
             rethread_notify.clone(),
             &runtime,
         );
-        let category_backfill =
-            crate::accounts::messages::spawn_category_backfill(&service, &runtime, &events);
         let retired_blob_pruner = crate::accounts::spawn_retired_blob_pruner(&service, &runtime);
         let bodies = Arc::new(
             BodyManager::new(&service, runtime.clone(), diagnostics)
                 .with_readers(&readers)
                 .with_events(events.clone()),
         );
-        let previews = Arc::new(PreviewManager::new(
-            &service,
-            runtime.clone(),
-            events.clone(),
-        ));
+        let previews = Arc::new(
+            PreviewManager::new(&service, runtime.clone(), events.clone()).with_readers(&readers),
+        );
         let snooze = Arc::new(snooze::SnoozeManager::new(
             &service,
+            Some(&readers),
             runtime.clone(),
             events.clone(),
         ));
@@ -520,9 +510,7 @@ impl MailxCore {
             _closing: Arc::new(Closing {
                 service: Arc::downgrade(&service),
                 readers: Arc::downgrade(&readers),
-                search_backfill,
-                rethread_backfill,
-                category_backfill,
+                background_maintenance,
                 retired_blob_pruner,
                 sync: sync.clone(),
                 pop3: pop3.clone(),
@@ -1469,7 +1457,7 @@ impl MailxCore {
         &self,
         account_id: &str,
     ) -> Result<Option<crate::accounts::types::AccountCustomIconData>, AppError> {
-        let service = self.accounts()?;
+        let service = self.read_accounts()?;
         service.get_icon(account_id)
     }
 
@@ -3918,7 +3906,7 @@ mod tests {
             .db
             .pragma_query_value(None, "cache_size", |row| row.get(0))
             .unwrap();
-        assert_eq!(cache_size, -16_000);
+        assert_eq!(cache_size, -32_000);
         #[cfg(windows)]
         {
             let mmap_size: i64 = reader

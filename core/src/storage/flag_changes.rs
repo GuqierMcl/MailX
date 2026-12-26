@@ -9,8 +9,7 @@ use rusqlite::{OptionalExtension, Transaction, params, params_from_iter, types::
 use super::Storage;
 use super::archives::ArchiveEffects;
 use super::messages::{
-    archived_sql, blocked_sql, effective_category_sql, in_main_list_sql, set_aside_sql,
-    snoozed_sql, verification_code_cutoff,
+    archived_sql, blocked_sql, set_aside_sql, snoozed_sql, verification_code_cutoff,
 };
 use crate::mail::{FolderRole, MarkReadScope};
 use crate::{AppError, ErrorCode};
@@ -810,32 +809,78 @@ impl Storage {
                 if folder_ids.is_empty() {
                     Vec::new()
                 } else {
+                    let presence = super::messages::QueryTablePresence::load(&tx)?;
+                    let del_guard = if presence.has_deletions {
+                        " AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)"
+                    } else {
+                        ""
+                    };
+                    let move_guard = if presence.has_moves {
+                        " AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)"
+                    } else {
+                        ""
+                    };
+                    let mut guards = String::new();
+                    if presence.has_archives {
+                        guards.push_str(&format!(" AND NOT {}", presence.archived_sql("m", "f")));
+                    }
+                    if presence.has_active_snoozes {
+                        guards.push_str(&format!(" AND NOT {}", presence.snoozed_sql("m", "f")));
+                    }
+                    if presence.has_set_aside {
+                        guards.push_str(&format!(" AND NOT {}", presence.set_aside_sql("m", "f")));
+                    }
+                    if presence.has_blocked_senders {
+                        guards.push_str(&format!(
+                            " AND (f.role IN ('junk', 'trash') OR NOT {})",
+                            presence.blocked_sql("m")
+                        ));
+                    }
                     let encoded = super::encode(&folder_ids)?;
-                    let sql = format!(
-                        "SELECT m.id
-                         FROM messages m
-                         JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
-                         JOIN folders f ON f.id = COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
-                              AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
-                         WHERE m.account_id = ?1 AND m.mailbox_source_id = ?2
-                           AND m.remote_state = 'present' AND m.is_read = 0 AND f.selectable = 1
-                           AND f.id IN (SELECT value FROM json_each(?3))
-                           AND (?4 IS NULL OR m.account_id IN (SELECT value FROM json_each(?4)))
-                           AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-                           AND NOT {}
-                           AND NOT {}
-                           AND NOT {}
-                           AND (f.role IN ('junk', 'trash') OR NOT {})",
-                        archived_sql!(),
-                        snoozed_sql!(),
-                        set_aside_sql!(),
-                        blocked_sql!()
-                    );
-                    let mut stmt = tx.prepare(&sql)?;
-                    stmt.query_map(params![account_id, source_id, encoded, account_ids], |r| {
-                        r.get(0)
-                    })?
-                    .collect::<Result<Vec<_>, _>>()?
+                    let mut ids: Vec<String> = {
+                        let sql = format!(
+                            "SELECT m.id
+                             FROM folders f
+                             JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+                             CROSS JOIN messages m INDEXED BY messages_unread_by_sender ON m.folder_id = f.id
+                             WHERE f.id IN (SELECT value FROM json_each(?3))
+                               AND f.account_id = ?1 AND f.mailbox_source_id = ?2 AND f.selectable = 1
+                               AND m.account_id = ?1 AND m.mailbox_source_id = ?2
+                               AND m.remote_state = 'present' AND m.is_read = 0
+                               AND (?4 IS NULL OR m.account_id IN (SELECT value FROM json_each(?4)))
+                               {del_guard}{move_guard}{guards}"
+                        );
+                        let mut stmt = tx.prepare_cached(&sql)?;
+                        stmt.query_map(params![account_id, source_id, encoded, account_ids], |r| {
+                            r.get(0)
+                        })?
+                        .collect::<Result<Vec<_>, _>>()?
+                    };
+                    if presence.has_moves {
+                        let moving_sql = format!(
+                            "SELECT m.id
+                             FROM message_moves mv INDEXED BY message_moves_target
+                             CROSS JOIN messages m ON m.id = mv.message_id
+                             JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+                             JOIN folders f ON f.id = mv.target_folder_id
+                                  AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+                             WHERE mv.target_folder_id IN (SELECT value FROM json_each(?3))
+                               AND m.account_id = ?1 AND m.mailbox_source_id = ?2
+                               AND m.remote_state = 'present' AND m.is_read = 0 AND f.selectable = 1
+                               AND (?4 IS NULL OR m.account_id IN (SELECT value FROM json_each(?4)))
+                               {del_guard}{guards}"
+                        );
+                        let mut mstmt = tx.prepare_cached(&moving_sql)?;
+                        ids.extend(
+                            mstmt
+                                .query_map(
+                                    params![account_id, source_id, encoded, account_ids],
+                                    |r| r.get(0),
+                                )?
+                                .collect::<Result<Vec<String>, _>>()?,
+                        );
+                    }
+                    ids
                 }
             }
             MarkReadScope::Account { account_id } => {
@@ -972,6 +1017,7 @@ impl Storage {
                 account_id,
                 focused_only,
             } => {
+                let presence = super::messages::QueryTablePresence::load(&tx)?;
                 let mut values: Vec<Value> = vec![
                     category.as_db_str().to_owned().into(),
                     account_ids.clone().into(),
@@ -988,33 +1034,73 @@ impl Storage {
                     values.push(aid.clone().into());
                 }
                 if *focused_only {
-                    extra.push_str(&format!(" AND NOT {}", in_main_list_sql!()));
+                    extra.push_str(&format!(
+                        " AND NOT {}",
+                        presence.cat.in_main_list_sql("m", "f")
+                    ));
                     values.push(verification_code_cutoff().into());
+                }
+                let cat_expr = presence.cat.effective_category_sql("m");
+                let del_guard = if presence.has_deletions {
+                    " AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)"
+                } else {
+                    ""
+                };
+                let move_guard = if presence.has_moves {
+                    " AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)"
+                } else {
+                    ""
+                };
+                let mut guards = String::new();
+                if presence.has_archives {
+                    guards.push_str(&format!(" AND NOT {}", presence.archived_sql("m", "f")));
+                }
+                if presence.has_active_snoozes {
+                    guards.push_str(&format!(" AND NOT {}", presence.snoozed_sql("m", "f")));
+                }
+                if presence.has_set_aside {
+                    guards.push_str(&format!(" AND NOT {}", presence.set_aside_sql("m", "f")));
+                }
+                if presence.has_blocked_senders {
+                    guards.push_str(&format!(" AND NOT {}", presence.blocked_sql("m")));
                 }
                 let sql = format!(
                     "SELECT m.id
-                     FROM messages m
-                     JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
-                     JOIN folders f ON f.id = COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
-                          AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
-                     WHERE m.remote_state = 'present' AND m.is_read = 0
-                       AND f.selectable = 1 AND f.origin = 'remote' AND f.role = 'inbox'
-                       AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-                       AND NOT {}
-                       AND NOT {}
-                       AND NOT {}
-                       AND NOT {}
-                       AND {} = ?1
-                       AND (?2 IS NULL OR m.account_id IN (SELECT value FROM json_each(?2))){extra}",
-                    archived_sql!(),
-                    snoozed_sql!(),
-                    set_aside_sql!(),
-                    blocked_sql!(),
-                    effective_category_sql!(),
+                     FROM folders f
+                     JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+                     CROSS JOIN messages m INDEXED BY messages_unread_by_sender ON m.folder_id = f.id
+                     WHERE f.selectable = 1 AND f.origin = 'remote' AND f.role = 'inbox'
+                       AND m.account_id = f.account_id AND m.mailbox_source_id = f.mailbox_source_id
+                       AND m.remote_state = 'present' AND m.is_read = 0
+                       {del_guard}{move_guard}{guards}
+                       AND {cat_expr} = ?1
+                       AND (?2 IS NULL OR m.account_id IN (SELECT value FROM json_each(?2))){extra}"
                 );
-                let mut stmt = tx.prepare(&sql)?;
-                stmt.query_map(params_from_iter(values), |r| r.get(0))?
-                    .collect::<Result<Vec<_>, _>>()?
+                let mut ids: Vec<String> = tx
+                    .prepare_cached(&sql)?
+                    .query_map(params_from_iter(values.iter().cloned()), |r| r.get(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                if presence.has_moves {
+                    let moving_sql = format!(
+                        "SELECT m.id
+                         FROM message_moves mv INDEXED BY message_moves_target
+                         CROSS JOIN messages m ON m.id = mv.message_id
+                         JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+                         JOIN folders f ON f.id = mv.target_folder_id
+                              AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+                         WHERE f.selectable = 1 AND f.origin = 'remote' AND f.role = 'inbox'
+                           AND m.remote_state = 'present' AND m.is_read = 0
+                           {del_guard}{guards}
+                           AND {cat_expr} = ?1
+                           AND (?2 IS NULL OR m.account_id IN (SELECT value FROM json_each(?2))){extra}"
+                    );
+                    ids.extend(
+                        tx.prepare_cached(&moving_sql)?
+                            .query_map(params_from_iter(values), |r| r.get(0))?
+                            .collect::<Result<Vec<String>, _>>()?,
+                    );
+                }
+                ids
             }
             MarkReadScope::Tag { tag_id } => {
                 let tag_id = super::tags::parse_canonical_uuid(tag_id, "tagId")?;
@@ -1025,28 +1111,43 @@ impl Storage {
                     return Err(AppError::new(ErrorCode::NotFound));
                 }
                 let mirror_f = super::folders::virtual_mirror_folder_sql!("f");
+                let blocked = blocked_sql!();
                 let sql = format!(
                     "SELECT m.id
-                     FROM messages m
+                     FROM message_tags mt INDEXED BY message_tags_by_tag
+                     CROSS JOIN messages m INDEXED BY messages_by_message_id
+                       ON m.account_id = mt.account_id AND m.message_id_header = substr(mt.archive_key, 3)
                      JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
                      JOIN folders f ON f.id = COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
                           AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
-                     WHERE m.remote_state = 'present' AND m.is_read = 0
+                     WHERE mt.tag_id = ?1
+                       AND mt.archive_key GLOB 'm:*' AND mt.archive_key <> 'm:'
+                       AND m.mailbox_source_id = mt.mailbox_source_id
+                       AND m.remote_state = 'present' AND m.is_read = 0
                        AND f.selectable = 1 AND f.role NOT IN ('junk', 'trash')
                        AND NOT {mirror_f}
                        AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-                       AND NOT {}
-                       AND EXISTS (
-                         SELECT 1 FROM message_tags mt
-                         WHERE mt.account_id = m.account_id
-                           AND mt.mailbox_source_id = m.mailbox_source_id
-                           AND mt.archive_key = CASE WHEN COALESCE(m.message_id_header, '') <> '' THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END
-                           AND mt.tag_id = ?1
-                       )
-                       AND (?2 IS NULL OR m.account_id IN (SELECT value FROM json_each(?2)))",
-                    blocked_sql!()
+                       AND NOT {blocked}
+                       AND (?2 IS NULL OR m.account_id IN (SELECT value FROM json_each(?2)))
+                     UNION
+                     SELECT m.id
+                     FROM message_tags mt INDEXED BY message_tags_by_tag
+                     CROSS JOIN messages m ON m.id = substr(mt.archive_key, 3)
+                     JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+                     JOIN folders f ON f.id = COALESCE((SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
+                          AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+                     WHERE mt.tag_id = ?1
+                       AND mt.archive_key GLOB 'i:*'
+                       AND COALESCE(m.message_id_header, '') = ''
+                       AND m.account_id = mt.account_id AND m.mailbox_source_id = mt.mailbox_source_id
+                       AND m.remote_state = 'present' AND m.is_read = 0
+                       AND f.selectable = 1 AND f.role NOT IN ('junk', 'trash')
+                       AND NOT {mirror_f}
+                       AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                       AND NOT {blocked}
+                       AND (?2 IS NULL OR m.account_id IN (SELECT value FROM json_each(?2)))"
                 );
-                let mut stmt = tx.prepare(&sql)?;
+                let mut stmt = tx.prepare_cached(&sql)?;
                 stmt.query_map(params![tag_id, account_ids], |r| r.get(0))?
                     .collect::<Result<Vec<_>, _>>()?
             }

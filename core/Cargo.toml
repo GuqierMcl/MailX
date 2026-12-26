@@ -110,5 +110,10 @@ name = "body_open"
 harness = false
 required-features = ["test-support"]
 
+[[bench]]
+name = "storage_perf"
+harness = false
+required-features = ["test-support"]
+
 [lints]
 workspace = true

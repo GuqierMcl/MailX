@@ -21,8 +21,8 @@ use super::{
     AWAKENED_SORT_AT, LOCAL_COPIES, LOCAL_SUMMARY_COLUMNS, NOT_MOVING,
     OVERDUE_WATCH_LOCAL_BY_HEADER, OVERDUE_WATCH_LOCAL_BY_ID, OVERDUE_WATCH_LOCAL_SORT_AT,
     OVERDUE_WATCH_SORT_AT, SNOOZED_MESSAGES_BY_HEADER, SNOOZED_MESSAGES_BY_ID, SUMMARY_COLUMNS,
-    SUMMARY_LEN, VISIBLE_MESSAGES, archived_sql, blocked_sql, body_state, effective_category_sql,
-    in_main_list_sql, priority_sql, set_aside_sql, snoozed_sql, summary,
+    SUMMARY_LEN, VISIBLE_MESSAGES, archived_sql, blocked_sql, body_state, set_aside_sql,
+    snoozed_sql, summary,
 };
 use crate::{
     AppError,
@@ -38,8 +38,12 @@ use crate::{
 };
 
 /// The inbox rows of the overview, newest first.
+/// Repeating `m.folder_id IN (SELECT id FROM folders WHERE role = 'inbox')` lets
+/// SQLite drive from `messages_by_folder` / `messages_unread_by_sender` without
+/// scanning non-inbox folders.
+#[allow(dead_code)]
 const INBOX: &str = concat!(
-    "f.role = 'inbox' AND NOT ",
+    "f.role = 'inbox' AND m.folder_id IN (SELECT id FROM folders WHERE role = 'inbox') AND NOT ",
     archived_sql!(),
     " AND NOT ",
     snoozed_sql!(),
@@ -151,6 +155,39 @@ impl<'a> OverviewScope<'a> {
             "AND (?{index} IS NULL OR {alias}.account_id IN (SELECT value FROM json_each(?{index})))"
         )
     }
+
+    /// Emits an account filter only when `self.ids.is_some()`, avoiding
+    /// `(?N IS NULL OR ...)` disjunctions that disqualify partial indexes.
+    fn opt_clause(&self, alias: &str, values: &mut Vec<Value>) -> String {
+        match self.ids {
+            None => String::new(),
+            Some([]) => " AND 0 = 1".to_owned(),
+            Some(ids) => {
+                let marks = vec!["?"; ids.len()].join(",");
+                values.extend(ids.iter().cloned().map(Value::from));
+                format!(" AND {alias}.account_id IN ({marks})")
+            }
+        }
+    }
+}
+
+fn inbox_pruned_guards(presence: &super::QueryTablePresence) -> String {
+    let mut s = String::from(
+        "f.role = 'inbox' AND m.folder_id IN (SELECT id FROM folders WHERE role = 'inbox')",
+    );
+    if presence.has_archives {
+        s.push_str(&format!(" AND NOT {}", presence.archived_sql("m", "f")));
+    }
+    if presence.has_active_snoozes {
+        s.push_str(&format!(" AND NOT {}", presence.snoozed_sql("m", "f")));
+    }
+    if presence.has_set_aside {
+        s.push_str(&format!(" AND NOT {}", presence.set_aside_sql("m", "f")));
+    }
+    if presence.has_blocked_senders {
+        s.push_str(&format!(" AND NOT {}", presence.blocked_sql("m")));
+    }
+    s
 }
 
 impl Storage {
@@ -162,24 +199,33 @@ impl Storage {
         since: &str,
         latest: u32,
     ) -> Result<NewMailRows, AppError> {
-        let filter = OverviewScope::clause("m", 2);
-        let mut statement = self.db.prepare(&format!(
-            "SELECT m.account_id, COUNT(*) {VISIBLE_MESSAGES} AND {INBOX} AND m.received_at > ?1 {filter}
+        let presence = super::QueryTablePresence::load(&self.db)?;
+        let vis_folder = presence.visible_messages("FROM messages m INDEXED BY messages_by_folder");
+        let inbox = inbox_pruned_guards(&presence);
+        let summary_cols = presence.summary_columns();
+
+        let mut count_vals: Vec<Value> = vec![Value::from(since.to_owned())];
+        let count_acct = scope.opt_clause("m", &mut count_vals);
+        let mut statement = self.db.prepare_cached(&format!(
+            "SELECT m.account_id, COUNT(*) {vis_folder} AND {inbox} AND m.received_at > ?{count_acct}
              GROUP BY m.account_id ORDER BY m.account_id"
         ))?;
         let counts = statement
-            .query_map(params![since, scope.json], |row| {
+            .query_map(params_from_iter(count_vals), |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         drop(statement);
-        let filter = OverviewScope::clause("m", 3);
-        let mut statement = self.db.prepare(&format!(
-            "SELECT {SUMMARY_COLUMNS} {VISIBLE_MESSAGES} AND {INBOX} AND m.received_at > ?1 {filter}
-             ORDER BY m.received_at DESC, m.id DESC LIMIT ?2"
+
+        let mut item_vals: Vec<Value> = vec![Value::from(since.to_owned())];
+        let item_acct = scope.opt_clause("m", &mut item_vals);
+        item_vals.push(Value::from(i64::from(latest)));
+        let mut statement = self.db.prepare_cached(&format!(
+            "SELECT {summary_cols} {vis_folder} AND {inbox} AND m.received_at > ?{item_acct}
+             ORDER BY m.received_at DESC, m.id DESC LIMIT ?"
         ))?;
         let mut items = statement
-            .query_map(params![since, latest, scope.json], summary)?
+            .query_map(params_from_iter(item_vals), summary)?
             .collect::<rusqlite::Result<Vec<_>>>()?
             .into_iter()
             .collect::<Result<Vec<_>, AppError>>()?;
@@ -193,17 +239,22 @@ impl Storage {
     /// `VISIBLE_MESSAGES` aliases whose placeholders are `?1..?n`, bound to
     /// `values`), at least `min_count` each, most messages first, then the
     /// most recently heard from, then by address; at most `limit`.
+    #[allow(clippy::too_many_arguments)]
     fn overview_top_senders(
         &self,
+        presence: &super::QueryTablePresence,
+        source: &str,
         scope: &str,
         values: Vec<Value>,
         min_count: u32,
         limit: u32,
         include_unsubscribe: bool,
     ) -> Result<Vec<TopSender>, AppError> {
+        let vis = presence.visible_messages(source);
+        let vis_sender = presence.visible_messages("FROM messages m INDEXED BY messages_by_sender");
         let next = values.len() + 1;
-        let mut statement = self.db.prepare(&format!(
-            "SELECT lower(m.from_address), COUNT(*) {VISIBLE_MESSAGES} AND {scope}
+        let mut statement = self.db.prepare_cached(&format!(
+            "SELECT lower(m.from_address), COUNT(*) {vis} AND {scope}
              AND m.from_address <> '' GROUP BY lower(m.from_address)
              HAVING COUNT(*) >= ?{next}
              ORDER BY COUNT(*) DESC, MAX(m.received_at) DESC, lower(m.from_address)
@@ -219,14 +270,17 @@ impl Storage {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         drop(statement);
-        let mut names = self.db.prepare(&format!(
-            "SELECT TRIM(m.from_name) {VISIBLE_MESSAGES} AND {scope}
+        if groups.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut names = self.db.prepare_cached(&format!(
+            "SELECT TRIM(m.from_name) {vis_sender} AND {scope}
              AND lower(m.from_address) = ?{next} AND COALESCE(TRIM(m.from_name), '') <> ''
              ORDER BY m.received_at DESC, m.id DESC LIMIT 1"
         ))?;
         let mut latest_account = if include_unsubscribe {
-            Some(self.db.prepare(&format!(
-                "SELECT m.account_id {VISIBLE_MESSAGES} AND {scope}
+            Some(self.db.prepare_cached(&format!(
+                "SELECT m.account_id {vis_sender} AND {scope}
                  AND lower(m.from_address) = ?{next}
                  ORDER BY m.received_at DESC, m.id DESC LIMIT 1"
             ))?)
@@ -234,8 +288,8 @@ impl Storage {
             None
         };
         let mut unsubscribes = if include_unsubscribe {
-            Some(self.db.prepare(&format!(
-                "SELECT m.list_unsubscribe, m.account_id {VISIBLE_MESSAGES} AND {scope}
+            Some(self.db.prepare_cached(&format!(
+                "SELECT m.list_unsubscribe, m.account_id {vis_sender} AND {scope}
                  AND lower(m.from_address) = ?{next}
                  AND m.list_unsubscribe IS NOT NULL AND m.list_unsubscribe <> ''
                  ORDER BY m.received_at DESC, m.id DESC LIMIT 1"
@@ -294,15 +348,20 @@ impl Storage {
         since: &str,
         limit: u32,
     ) -> Result<Vec<TopSender>, AppError> {
+        let presence = super::QueryTablePresence::load(&self.db)?;
+        let inbox = inbox_pruned_guards(&presence);
+        let mut vals = vec![Value::from(since.to_owned())];
+        let acct = if scope.ids.is_some() {
+            vals.push(scope.json.clone().map_or(Value::Null, Value::Text));
+            " AND m.account_id IN (SELECT value FROM json_each(?2))"
+        } else {
+            ""
+        };
         self.overview_top_senders(
-            &format!(
-                "{INBOX} AND m.received_at > ?1 {}",
-                OverviewScope::clause("m", 2)
-            ),
-            vec![
-                Value::from(since.to_owned()),
-                scope.json.clone().map_or(Value::Null, Value::Text),
-            ],
+            &presence,
+            "FROM messages m INDEXED BY messages_by_folder",
+            &format!("{inbox} AND m.received_at > ?1{acct}"),
+            vals,
             1,
             limit,
             false,
@@ -319,12 +378,20 @@ impl Storage {
         min_count: u32,
         limit: u32,
     ) -> Result<Vec<TopSender>, AppError> {
+        let presence = super::QueryTablePresence::load(&self.db)?;
+        let inbox = inbox_pruned_guards(&presence);
+        let mut vals = Vec::new();
+        let acct = if scope.ids.is_some() {
+            vals.push(scope.json.clone().map_or(Value::Null, Value::Text));
+            " AND m.account_id IN (SELECT value FROM json_each(?1))"
+        } else {
+            ""
+        };
         self.overview_top_senders(
-            &format!(
-                "{INBOX} AND m.is_read = 0 {}",
-                OverviewScope::clause("m", 1)
-            ),
-            vec![scope.json.clone().map_or(Value::Null, Value::Text)],
+            &presence,
+            "FROM messages m INDEXED BY messages_unread_by_sender",
+            &format!("{inbox} AND m.is_read = 0{acct}"),
+            vals,
             min_count,
             limit,
             true,
@@ -338,16 +405,23 @@ impl Storage {
         &self,
         scope: &OverviewScope<'_>,
     ) -> Result<u32, AppError> {
-        let filter = OverviewScope::clause("m", 1);
-        Ok(self.db.query_row(
-            &format!(
-                "SELECT COUNT(*) {VISIBLE_MESSAGES} {filter} AND m.is_flagged = 1 AND m.is_read = 0
-                 AND f.role <> 'junk' AND f.role <> 'trash' AND NOT {}",
-                blocked_sql!()
-            ),
-            [scope.json.as_deref()],
-            |row| row.get(0),
-        )?)
+        let presence = super::QueryTablePresence::load(&self.db)?;
+        let vis_starred =
+            presence.visible_messages("FROM messages m INDEXED BY messages_starred_unread");
+        let blocked_guard = if presence.has_blocked_senders {
+            format!(" AND NOT {}", presence.blocked_sql("m"))
+        } else {
+            String::new()
+        };
+        let mut vals: Vec<Value> = Vec::new();
+        let acct = scope.opt_clause("m", &mut vals);
+        Ok(self
+            .db
+            .prepare_cached(&format!(
+                "SELECT COUNT(*) {vis_starred}{acct} AND m.is_flagged = 1 AND m.is_read = 0
+                 AND f.role <> 'junk' AND f.role <> 'trash'{blocked_guard}"
+            ))?
+            .query_row(params_from_iter(vals), |row| row.get(0))?)
     }
 
     /// Unread messages from priority senders in the unified inbox scope
@@ -356,15 +430,42 @@ impl Storage {
         &self,
         scope: &OverviewScope<'_>,
     ) -> Result<u32, AppError> {
-        let filter = OverviewScope::clause("m", 1);
-        Ok(self.db.query_row(
-            &format!(
-                "SELECT COUNT(*) {VISIBLE_MESSAGES} {filter} AND {INBOX} AND m.is_read = 0 AND {}",
-                priority_sql!()
-            ),
-            [scope.json.as_deref()],
-            |row| row.get(0),
-        )?)
+        let presence = super::QueryTablePresence::load(&self.db)?;
+        if !presence.has_priority_senders {
+            return Ok(0);
+        }
+        let mut guards = String::new();
+        if presence.has_deletions {
+            guards.push_str(
+                " AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)",
+            );
+        }
+        if presence.has_archives {
+            guards.push_str(&format!(" AND NOT {}", presence.archived_sql("m", "f")));
+        }
+        if presence.has_active_snoozes {
+            guards.push_str(&format!(" AND NOT {}", presence.snoozed_sql("m", "f")));
+        }
+        if presence.has_set_aside {
+            guards.push_str(&format!(" AND NOT {}", presence.set_aside_sql("m", "f")));
+        }
+        let mut vals: Vec<Value> = Vec::new();
+        let acct = scope.opt_clause("f", &mut vals);
+        Ok(self
+            .db
+            .prepare_cached(&format!(
+                "SELECT COUNT(*)
+                 FROM sender_rules sr
+                 CROSS JOIN folders f
+                 JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+                 CROSS JOIN messages m INDEXED BY messages_unread_by_sender
+                   ON m.folder_id = f.id AND lower(m.from_address) = +sr.address
+                 WHERE sr.is_priority = 1
+                   AND f.role = 'inbox' AND f.selectable = 1{acct}
+                   AND m.account_id = f.account_id AND m.mailbox_source_id = f.mailbox_source_id
+                   AND m.remote_state = 'present' AND m.is_read = 0{guards}"
+            ))?
+            .query_row(params_from_iter(vals), |row| row.get(0))?)
     }
 
     /// Up to `limit` newest unread inbox messages shown directly in Focused Inbox
@@ -375,16 +476,21 @@ impl Storage {
         code_cutoff: &str,
         limit: u32,
     ) -> Result<Vec<EmailSummary>, AppError> {
-        // The main-list macro contains the anonymous parameter bound to code_cutoff.
-        let filter = OverviewScope::clause("m", 3);
-        let mut statement = self.db.prepare(&format!(
-            "SELECT {SUMMARY_COLUMNS} {VISIBLE_MESSAGES} AND {INBOX} AND m.is_read = 0
-             AND {} {filter}
-             ORDER BY m.received_at DESC, m.id DESC LIMIT ?2",
-            in_main_list_sql!(),
+        let presence = super::QueryTablePresence::load(&self.db)?;
+        let vis_folder = presence.visible_messages("FROM messages m INDEXED BY messages_by_folder");
+        let inbox = inbox_pruned_guards(&presence);
+        let summary_cols = presence.summary_columns();
+        let in_main = presence.cat.in_main_list_sql("m", "f");
+        let mut vals: Vec<Value> = vec![Value::from(code_cutoff.to_owned())];
+        let acct = scope.opt_clause("m", &mut vals);
+        vals.push(Value::from(i64::from(limit)));
+        let mut statement = self.db.prepare_cached(&format!(
+            "SELECT {summary_cols} {vis_folder} AND {inbox} AND m.is_read = 0
+             AND {in_main}{acct}
+             ORDER BY m.received_at DESC, m.id DESC LIMIT ?"
         ))?;
         let mut items = statement
-            .query_map(params![code_cutoff, limit, scope.json], summary)?
+            .query_map(params_from_iter(vals), summary)?
             .collect::<rusqlite::Result<Vec<_>>>()?
             .into_iter()
             .collect::<Result<Vec<_>, AppError>>()?;
@@ -402,24 +508,29 @@ impl Storage {
         scope: &OverviewScope<'_>,
         code_cutoff: &str,
     ) -> Result<(CategoryUnreadCounts, Vec<CategoryUnreadItem>), AppError> {
-        let filter = OverviewScope::clause("m", 2);
+        let presence = super::QueryTablePresence::load(&self.db)?;
+        let vis_unread =
+            presence.visible_messages("FROM messages m INDEXED BY messages_unread_by_sender");
+        let inbox = inbox_pruned_guards(&presence);
+        let cat_expr = presence.cat.effective_category_sql("m");
+        let in_main = presence.cat.in_main_list_sql("m", "f");
+        let mut vals: Vec<Value> = vec![Value::from(code_cutoff.to_owned())];
+        let acct = scope.opt_clause("m", &mut vals);
         let mut counts = CategoryUnreadCounts::default();
-        let cat_expr = effective_category_sql!();
-        let mut statement = self.db.prepare(&format!(
+        let mut statement = self.db.prepare_cached(&format!(
             "WITH unread_by_cat AS (
                  SELECT {cat_expr} AS cat, COUNT(*) AS cnt
-                 {VISIBLE_MESSAGES} AND {INBOX} AND m.is_read = 0
-                 AND NOT {} {filter}
+                 {vis_unread} AND {inbox} AND m.is_read = 0
+                 AND NOT {in_main}{acct}
                  GROUP BY cat
              )
              SELECT u.cat, u.cnt
              FROM unread_by_cat u
              JOIN mail_categories mc ON mc.id = u.cat AND mc.enabled = 1 AND mc.fold_in_focused = 1
-             ORDER BY mc.sort_order ASC, mc.created_at ASC, mc.id ASC",
-            in_main_list_sql!(),
+             ORDER BY mc.sort_order ASC, mc.created_at ASC, mc.id ASC"
         ))?;
         let rows = statement
-            .query_map(params![code_cutoff, scope.json], |row| {
+            .query_map(params_from_iter(vals), |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -453,22 +564,27 @@ impl Storage {
         limit: u32,
         max_text_bytes: usize,
     ) -> Result<Vec<CodeSource>, AppError> {
-        let filter = OverviewScope::clause("m", 4);
+        let presence = super::QueryTablePresence::load(&self.db)?;
+        let vis_folder = presence.visible_messages("FROM messages m INDEXED BY messages_by_folder");
+        let inbox = inbox_pruned_guards(&presence);
         let max_text_bytes = i64::try_from(max_text_bytes).unwrap_or(i64::MAX);
-        let mut statement = self.db.prepare(&format!(
+        let mut vals: Vec<Value> = vec![Value::from(max_text_bytes), Value::from(after.to_owned())];
+        let acct = scope.opt_clause("m", &mut vals);
+        vals.push(Value::from(i64::from(limit)));
+        let mut statement = self.db.prepare_cached(&format!(
             "SELECT m.id, m.account_id, m.folder_id, m.subject, m.from_name, m.from_address,
                     m.received_at, m.body_state, m.preview,
                     (SELECT length(CAST(b.plain_text AS BLOB)) FROM message_bodies b
                       WHERE b.message_id = m.id),
                     (SELECT b.plain_text FROM message_bodies b
-                      WHERE b.message_id = m.id AND length(CAST(b.plain_text AS BLOB)) <= ?3),
+                      WHERE b.message_id = m.id AND length(CAST(b.plain_text AS BLOB)) <= ?),
                     m.preview_version,
                     a.protocol_kind
-             {VISIBLE_MESSAGES} {filter} AND {INBOX} AND m.received_at >= ?1
-             ORDER BY m.received_at DESC, m.id DESC LIMIT ?2"
+             {vis_folder} AND {inbox} AND m.received_at >= ?{acct}
+             ORDER BY m.received_at DESC, m.id DESC LIMIT ?"
         ))?;
         let rows = statement
-            .query_map(params![after, limit, max_text_bytes, scope.json], |row| {
+            .query_map(params_from_iter(vals), |row| {
                 let body_state = body_state(&row.get::<_, String>(7)?)?;
                 let ready = body_state == BodyState::Ready;
                 let preview: String = row.get(8)?;
@@ -517,13 +633,19 @@ impl Storage {
         after: &str,
         limit: u32,
     ) -> Result<Vec<(EmailSummary, Vec<AttachmentSummary>)>, AppError> {
-        let filter = OverviewScope::clause("m", 3);
-        let mut statement = self.db.prepare(&format!(
-            "SELECT {SUMMARY_COLUMNS} {VISIBLE_MESSAGES} {filter} AND {INBOX} AND m.has_attachment = 1
-             AND m.received_at >= ?1 ORDER BY m.received_at DESC, m.id DESC LIMIT ?2"
+        let presence = super::QueryTablePresence::load(&self.db)?;
+        let vis_folder = presence.visible_messages("FROM messages m INDEXED BY messages_by_folder");
+        let inbox = inbox_pruned_guards(&presence);
+        let summary_cols = presence.summary_columns();
+        let mut vals: Vec<Value> = vec![Value::from(after.to_owned())];
+        let acct = scope.opt_clause("m", &mut vals);
+        vals.push(Value::from(i64::from(limit)));
+        let mut statement = self.db.prepare_cached(&format!(
+            "SELECT {summary_cols} {vis_folder} AND {inbox} AND m.has_attachment = 1
+             AND m.received_at >= ?{acct} ORDER BY m.received_at DESC, m.id DESC LIMIT ?"
         ))?;
         let mut items = statement
-            .query_map(params![after, limit, scope.json], summary)?
+            .query_map(params_from_iter(vals), summary)?
             .collect::<rusqlite::Result<Vec<_>>>()?
             .into_iter()
             .collect::<Result<Vec<_>, AppError>>()?;
@@ -831,7 +953,14 @@ impl Storage {
         }
         let remote = OverviewScope::clause("m", 1);
         let mut remote_statement = self.db.prepare_cached(&format!(
-            "SELECT m.to_addresses, m.cc_addresses {VISIBLE_MESSAGES} {remote} AND {SENT}"
+            "SELECT m.to_addresses, m.cc_addresses
+             FROM messages m INDEXED BY messages_by_folder
+             JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+             JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+             WHERE m.remote_state = 'present' AND f.selectable = 1
+               AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+               {remote} AND {SENT}
+             ORDER BY m.received_at DESC, m.id DESC"
         ))?;
         let mut rows = remote_statement.query([scope.json.as_deref()])?;
         while let Some(row) = rows.next()? {
@@ -878,11 +1007,19 @@ impl Storage {
         account_id: &str,
         candidates: &[String],
     ) -> Result<Vec<String>, AppError> {
-        let mut by_sender = self.db.prepare_cached(&format!(
-            "SELECT 1 {VISIBLE_MESSAGES} AND m.account_id = ?1 AND lower(m.from_address) = ?2 LIMIT 1"
-        ))?;
+        let mut by_sender = self.db.prepare_cached(
+            "SELECT 1 FROM messages m INDEXED BY messages_by_sender
+             JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+             JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+             WHERE m.remote_state = 'present' AND f.selectable = 1
+               AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+               AND m.account_id = ?1 AND lower(m.from_address) = ?2 LIMIT 1",
+        )?;
         let mut by_recipient = self.db.prepare_cached(&format!(
-            "SELECT 1 {VISIBLE_MESSAGES} AND m.account_id = ?1 AND (
+            "SELECT 1 {VISIBLE_MESSAGES} AND m.account_id = ?1
+             AND (instr(lower(m.to_addresses), ?3) > 0 OR instr(lower(m.cc_addresses), ?3) > 0
+                  OR instr(m.to_addresses, '\\u') > 0 OR instr(m.cc_addresses, '\\u') > 0)
+             AND (
                  EXISTS (SELECT 1 FROM json_each(m.to_addresses) j
                          WHERE lower(json_extract(j.value, '$.address')) = ?2)
               OR EXISTS (SELECT 1 FROM json_each(m.cc_addresses) j
@@ -894,8 +1031,12 @@ impl Storage {
         ))?;
         let mut known = Vec::new();
         for address in candidates {
+            let probe = super::json_escaped_address_probe(address);
             let args = params![account_id, address];
-            if by_sender.exists(args)? || by_recipient.exists(args)? || by_copy.exists(args)? {
+            if by_sender.exists(args)?
+                || by_recipient.exists(params![account_id, address, probe])?
+                || by_copy.exists(args)?
+            {
                 known.push(address.clone());
             }
         }
@@ -1110,29 +1251,46 @@ impl Storage {
         // dismissed invites — so a cached L2 AI extraction never resurrects them.
         let mut l0_starts: HashSet<(String, EventStart)> = HashSet::new();
 
+        let presence = super::QueryTablePresence::load(&self.db)?;
+        let vis_folder = presence.visible_messages("FROM messages m INDEXED BY messages_by_folder");
+        let inbox = inbox_pruned_guards(&presence);
+        let summary_cols = presence.summary_columns();
+
         // 1. L0 `.ics` invites from locally cached inbox messages (bounded).
-        let filter = OverviewScope::clause("m", 3);
-        let mut ics_stmt = self.db.prepare(&format!(
-            "SELECT {SUMMARY_COLUMNS}
-             {VISIBLE_MESSAGES} {filter} AND {INBOX} AND m.received_at >= ?1
-             AND EXISTS (
-                 SELECT 1 FROM message_parts p
-                 WHERE p.message_id = m.id
-                   AND (lower(p.mime_type) LIKE 'text/calendar%' OR lower(p.filename) LIKE '%.ics')
-             )
-             AND EXISTS (
-                 SELECT 1 FROM message_bodies b
-                 WHERE b.message_id = m.id AND b.raw_size <= {MAX_ICS_RAW_BYTES}
-             )
-             ORDER BY m.received_at DESC, m.id DESC
-             LIMIT ?2"
-        ))?;
-        let ics_emails = ics_stmt
-            .query_map(params![since_14d, MAX_ICS_CANDIDATES, scope.json], summary)?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-            .into_iter()
-            .collect::<Result<Vec<_>, AppError>>()?;
-        drop(ics_stmt);
+        // Use an O(1) empty-table gate instead of scanning `message_parts` by
+        // unindexed `mime_type` / `filename`; recent 14-day inbox rows probe
+        // `message_parts` by PK below.
+        let has_any_parts: bool = self
+            .db
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM message_parts)")?
+            .query_row([], |r| r.get(0))?;
+        let ics_emails = if has_any_parts {
+            let mut ics_vals: Vec<Value> = vec![Value::from(since_14d.to_owned())];
+            let ics_acct = scope.opt_clause("m", &mut ics_vals);
+            ics_vals.push(Value::from(i64::from(MAX_ICS_CANDIDATES)));
+            let mut ics_stmt = self.db.prepare_cached(&format!(
+                "SELECT {summary_cols}
+                 {vis_folder} AND {inbox} AND m.received_at >= ?{ics_acct}
+                 AND EXISTS (
+                     SELECT 1 FROM message_parts p
+                     WHERE p.message_id = m.id
+                       AND (lower(p.mime_type) LIKE 'text/calendar%' OR lower(p.filename) LIKE '%.ics')
+                 )
+                 AND EXISTS (
+                     SELECT 1 FROM message_bodies b
+                     WHERE b.message_id = m.id AND b.raw_size <= {MAX_ICS_RAW_BYTES}
+                 )
+                 ORDER BY m.received_at DESC, m.id DESC
+                 LIMIT ?"
+            ))?;
+            ics_stmt
+                .query_map(params_from_iter(ics_vals), summary)?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .into_iter()
+                .collect::<Result<Vec<_>, AppError>>()?
+        } else {
+            Vec::new()
+        };
         for email in ics_emails {
             let Ok(identity) = self.body_identity(&email.id) else {
                 continue;
@@ -1172,29 +1330,36 @@ impl Storage {
         }
 
         // 2. Cached L2 AI extractions for recent visible inbox messages.
-        let filter = OverviewScope::clause("m", 3);
-        let mut l2_stmt = self.db.prepare(&format!(
-            "SELECT {SUMMARY_COLUMNS},
-                    (SELECT e.items_json FROM message_action_extractions e WHERE e.message_id = m.id)
-             {VISIBLE_MESSAGES} {filter} AND {INBOX} AND m.received_at >= ?1
-             AND m.id IN (SELECT message_id FROM message_action_extractions)
-             ORDER BY m.received_at DESC, m.id DESC
-             LIMIT ?2"
-        ))?;
-        let l2_rows: Vec<(EmailSummary, String)> = l2_stmt
-            .query_map(
-                params![since_14d, MAX_ACTION_EXTRACTION_ROWS, scope.json],
-                |row| {
+        let has_l2_extractions: bool = self
+            .db
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM message_action_extractions)")?
+            .query_row([], |r| r.get(0))?;
+        let l2_rows: Vec<(EmailSummary, String)> = if has_l2_extractions {
+            let vis_l2 = presence.visible_messages(
+                "FROM message_action_extractions e CROSS JOIN messages m ON m.id = e.message_id",
+            );
+            let mut l2_vals: Vec<Value> = vec![Value::from(since_14d.to_owned())];
+            let l2_acct = scope.opt_clause("m", &mut l2_vals);
+            l2_vals.push(Value::from(i64::from(MAX_ACTION_EXTRACTION_ROWS)));
+            let mut l2_stmt = self.db.prepare_cached(&format!(
+                "SELECT {summary_cols}, e.items_json
+                 {vis_l2} AND {inbox} AND m.received_at >= ?{l2_acct}
+                 ORDER BY m.received_at DESC, m.id DESC
+                 LIMIT ?"
+            ))?;
+            l2_stmt
+                .query_map(params_from_iter(l2_vals), |row| {
                     let email = summary(row)?;
                     let items_json: String = row.get(SUMMARY_LEN)?;
                     Ok((email, items_json))
-                },
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-            .into_iter()
-            .map(|(email, json)| Ok((email?, json)))
-            .collect::<Result<Vec<_>, AppError>>()?;
-        drop(l2_stmt);
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .into_iter()
+                .map(|(email, json)| Ok((email?, json)))
+                .collect::<Result<Vec<_>, AppError>>()?
+        } else {
+            Vec::new()
+        };
         for (email, items_json) in l2_rows {
             let Ok(mut items) = serde_json::from_str::<Vec<DetectedActionItem>>(&items_json) else {
                 continue;
@@ -1276,14 +1441,19 @@ impl Storage {
             serde_json::to_string(&own).map_err(|_| AppError::new(crate::ErrorCode::Internal))?;
         let key_expr = "CASE WHEN m.message_id_header IS NOT NULL AND m.message_id_header <> '' \
                         THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END";
+        let presence = super::QueryTablePresence::load(&self.db)?;
+        let vis_folder = presence.visible_messages("FROM messages m INDEXED BY messages_by_folder");
+        let inbox = inbox_pruned_guards(&presence);
+        let summary_cols = presence.summary_columns();
+        let cat_expr = presence.cat.effective_category_sql("m");
         let filter = OverviewScope::clause("m", 3);
-        let mut stmt = self.db.prepare(&format!(
-            "SELECT {SUMMARY_COLUMNS}
-             {VISIBLE_MESSAGES} {filter} AND {INBOX}
+        let mut stmt = self.db.prepare_cached(&format!(
+            "SELECT {summary_cols}
+             {vis_folder} {filter} AND {inbox}
              AND m.is_read = 1
              AND m.is_replied = 0
              AND m.received_at >= ?1
-             AND {} = 'personal'
+             AND {cat_expr} = 'personal'
              AND COALESCE(m.list_unsubscribe, '') = ''
              AND m.is_code_candidate = 0
              AND m.from_address <> ''
@@ -1309,13 +1479,14 @@ impl Storage {
              AND (
                  m.conversation_id IS NULL
                  OR NOT EXISTS (
-                     SELECT 1 FROM messages r
+                     SELECT 1 FROM messages r INDEXED BY messages_by_conversation
                      JOIN folders rf
                        ON rf.id = r.folder_id
                       AND rf.account_id = r.account_id
                       AND rf.mailbox_source_id = r.mailbox_source_id
                      WHERE r.account_id = m.account_id
                        AND r.mailbox_source_id = m.mailbox_source_id
+                       AND r.conversation_id IS NOT NULL
                        AND r.conversation_id = m.conversation_id
                        AND r.remote_state = 'present'
                        AND rf.selectable = 1
@@ -1342,8 +1513,7 @@ impl Storage {
                    )
              )
              ORDER BY m.received_at DESC, m.id DESC
-             LIMIT ?2",
-            effective_category_sql!()
+             LIMIT ?2"
         ))?;
         let mut items = stmt
             .query_map(params![since_14d, limit, scope.json, own_json], summary)?

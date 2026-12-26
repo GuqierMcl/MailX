@@ -37,6 +37,8 @@ pub mod settings;
 mod smtp;
 mod startup;
 mod storage;
+#[cfg(feature = "test-support")]
+pub mod storage_perf_bench;
 mod sync;
 pub mod tools;
 pub mod translate;

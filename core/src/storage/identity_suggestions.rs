@@ -1,6 +1,6 @@
 use rusqlite::params;
 
-use super::{Storage, messages::VISIBLE_MESSAGES};
+use super::Storage;
 use crate::{
     AppError, IdentitySuggestion,
     identities::{sender_identity, valid_sender_address},
@@ -10,13 +10,19 @@ const PER_ACCOUNT: usize = 5;
 
 impl Storage {
     pub(crate) fn identity_suggestions(&self) -> Result<Vec<IdentitySuggestion>, AppError> {
-        let mut candidates = self.db.prepare(&format!(
+        let mut candidates = self.db.prepare_cached(
             "SELECT lower(m.from_address), COUNT(*), MAX(COALESCE(m.sent_at, m.received_at))
-             {VISIBLE_MESSAGES} AND m.account_id = ?1 AND f.role = 'sent'
-             AND NOT EXISTS (SELECT 1 FROM identity_suggestion_dismissals d
-                             WHERE d.account_id = m.account_id AND d.address = lower(m.from_address))
-             GROUP BY lower(m.from_address) ORDER BY 2 DESC, 3 DESC, 1"
-        ))?;
+             FROM accounts a
+             JOIN folders f ON f.account_id = a.id AND f.mailbox_source_id = a.mailbox_source_id
+             CROSS JOIN messages m INDEXED BY messages_by_folder ON m.folder_id = f.id
+             WHERE a.id = ?1 AND f.role = 'sent' AND f.selectable = 1
+               AND m.account_id = a.id AND m.mailbox_source_id = a.mailbox_source_id
+               AND m.remote_state = 'present'
+               AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+               AND NOT EXISTS (SELECT 1 FROM identity_suggestion_dismissals d
+                               WHERE d.account_id = m.account_id AND d.address = lower(m.from_address))
+             GROUP BY lower(m.from_address) ORDER BY 2 DESC, 3 DESC, 1",
+        )?;
         let identities = self.sender_identities(None)?;
         let mut suggestions = Vec::new();
         for account in identities.chunk_by(|a, b| a.account_id == b.account_id) {

@@ -271,7 +271,7 @@ impl MailxCore {
         &self,
         email_id: &str,
     ) -> Result<VerificationCodeStatus, AppError> {
-        let service = self.accounts()?;
+        let service = self.read_accounts()?;
         let Some((_subject, identity)) = visible_identity(&service, email_id)? else {
             return Ok(VerificationCodeStatus::empty(
                 email_id.to_owned(),
@@ -497,7 +497,7 @@ impl MailxCore {
         account_id: &str,
         email_id: &str,
     ) -> Result<bool, AppError> {
-        let service = self.accounts()?;
+        let service = self.read_accounts()?;
         Ok(eligible(&service, email_id, false)?
             .is_some_and(|identity| identity.account_id == account_id))
     }

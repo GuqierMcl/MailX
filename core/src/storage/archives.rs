@@ -17,10 +17,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::Storage;
-use super::messages::{
-    archived_sql, blocked_sql, effective_category_sql, in_main_list_sql, set_aside_sql,
-    snoozed_sql, verification_code_cutoff,
-};
+use super::messages::verification_code_cutoff;
 use crate::error::{AppError, ErrorCode};
 
 /// The most messages one request may archive or unarchive.
@@ -414,32 +411,50 @@ impl Storage {
             extra.push_str(" AND m.account_id = ?");
             values.push(aid.clone().into());
         }
+        let presence = super::messages::QueryTablePresence::load(&tx)?;
         if request.focused_only {
-            extra.push_str(&format!(" AND NOT {}", in_main_list_sql!()));
+            extra.push_str(&format!(
+                " AND NOT {}",
+                presence.cat.in_main_list_sql("m", "f")
+            ));
             values.push(verification_code_cutoff().into());
+        }
+        let cat_expr = presence.cat.effective_category_sql("m");
+        let mut guards = String::new();
+        if presence.has_deletions {
+            guards.push_str(
+                " AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)",
+            );
+        }
+        if presence.has_moves {
+            guards.push_str(
+                " AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)",
+            );
+        }
+        if presence.has_archives {
+            guards.push_str(&format!(" AND NOT {}", presence.archived_sql("m", "f")));
+        }
+        if presence.has_active_snoozes {
+            guards.push_str(&format!(" AND NOT {}", presence.snoozed_sql("m", "f")));
+        }
+        if presence.has_set_aside {
+            guards.push_str(&format!(" AND NOT {}", presence.set_aside_sql("m", "f")));
+        }
+        if presence.has_blocked_senders {
+            guards.push_str(&format!(" AND NOT {}", presence.blocked_sql("m")));
         }
         let sql = format!(
             "SELECT DISTINCT m.account_id, m.mailbox_source_id,
                     CASE WHEN COALESCE(m.message_id_header, '') <> ''
                          THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END
-             FROM messages m
-             JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
-             JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
-                  AND f.mailbox_source_id = m.mailbox_source_id
-             WHERE m.remote_state = 'present' AND f.selectable = 1 AND f.origin = 'remote' AND f.role = 'inbox'
-               AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
-               AND NOT EXISTS (SELECT 1 FROM message_moves v WHERE v.message_id = m.id)
-               AND NOT {}
-               AND NOT {}
-               AND NOT {}
-               AND NOT {}
-               AND {} = ?1
+             FROM folders f
+             JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+             CROSS JOIN messages m INDEXED BY messages_by_folder ON m.folder_id = f.id
+             WHERE f.selectable = 1 AND f.origin = 'remote' AND f.role = 'inbox'
+               AND m.account_id = f.account_id AND m.mailbox_source_id = f.mailbox_source_id
+               AND m.remote_state = 'present'{guards}
+               AND {cat_expr} = ?1
                AND (?2 IS NULL OR m.account_id IN (SELECT value FROM json_each(?2))){extra}",
-            archived_sql!(),
-            snoozed_sql!(),
-            set_aside_sql!(),
-            blocked_sql!(),
-            effective_category_sql!(),
         );
         let keys: BTreeSet<ArchiveKey> = {
             let mut stmt = tx.prepare(&sql)?;

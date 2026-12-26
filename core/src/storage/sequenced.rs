@@ -281,6 +281,14 @@ impl Storage {
         if let Some(body) = &message.body {
             Self::store_sequenced_body(tx, &message.message_id, body, timestamp)?;
         }
+        super::conversations::sync_message_thread_refs_in_tx(
+            tx,
+            account_id,
+            &message.message_id,
+            message.header.message_id_header.as_deref(),
+            message.header.in_reply_to.as_deref(),
+            message.header.references_header.as_deref(),
+        )?;
         search_index::refresh_message(tx, &message.message_id)?;
         Ok(uid)
     }

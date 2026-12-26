@@ -800,9 +800,14 @@ impl Storage {
         let mut ids = Vec::with_capacity(4);
         for (comparison, order) in [("<", "DESC"), (">", "ASC")] {
             let mut query = self.db.prepare_cached(&format!(
-                "SELECT m.id, m.body_state, m.sync_link_state {VISIBLE_MESSAGES}
-                 AND m.folder_id = ?1
-                 AND (m.received_at, m.id) {comparison} (?2, ?3)
+                "SELECT m.id, m.body_state, m.sync_link_state
+                 FROM messages m INDEXED BY messages_by_folder
+                 JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+                 JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+                 WHERE m.remote_state = 'present' AND f.selectable = 1
+                   AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+                   AND m.folder_id = ?1
+                   AND (m.received_at, m.id) {comparison} (?2, ?3)
                  ORDER BY m.received_at {order}, m.id {order} LIMIT 2"
             ))?;
             for row in query.query_map(params![folder, received, id], |row| {
@@ -975,6 +980,10 @@ impl Storage {
                              OR body_failure NOT IN ('tooLarge', 'corrupt', 'stale', 'parse'))))",
             [&identity.message_id],
         )? > 0;
+        if changed {
+            tx.prepare_cached("INSERT OR IGNORE INTO body_inflight (message_id) VALUES (?1)")?
+                .execute([&identity.message_id])?;
+        }
         tx.commit()?;
         Ok(changed)
     }
@@ -1002,6 +1011,10 @@ impl Storage {
                AND body_state IN ('missing', 'fetching', 'failed')",
             [&identity.message_id],
         )? > 0;
+        if changed {
+            tx.prepare_cached("INSERT OR IGNORE INTO body_inflight (message_id) VALUES (?1)")?
+                .execute([&identity.message_id])?;
+        }
         tx.commit()?;
         Ok(changed)
     }
@@ -1017,6 +1030,10 @@ impl Storage {
              WHERE id = ?1 AND body_state = 'ready'",
             [&identity.message_id],
         )? > 0;
+        if changed {
+            tx.prepare_cached("INSERT OR IGNORE INTO body_inflight (message_id) VALUES (?1)")?
+                .execute([&identity.message_id])?;
+        }
         tx.commit()?;
         Ok(changed)
     }
@@ -1036,6 +1053,10 @@ impl Storage {
              WHERE id = ?1 AND body_state = 'fetching'",
             params![identity.message_id, failure_value(failure)],
         )? > 0;
+        if changed {
+            tx.prepare_cached("DELETE FROM body_inflight WHERE message_id = ?1")?
+                .execute([&identity.message_id])?;
+        }
         tx.commit()?;
         if changed && failure == BodyFailureCode::Corrupt {
             self.emit_diagnostic(crate::diagnostics::DiagnosticEvent::AuthoritativeBodyCorrupt);
@@ -1055,6 +1076,10 @@ impl Storage {
              WHERE id = ?1 AND body_state = 'fetching' AND body_retention <> 'authoritative'",
             [&identity.message_id],
         )? > 0;
+        if changed {
+            tx.prepare_cached("DELETE FROM body_inflight WHERE message_id = ?1")?
+                .execute([&identity.message_id])?;
+        }
         tx.commit()?;
         Ok(changed)
     }
@@ -1528,6 +1553,8 @@ impl Storage {
                 pin_offline,
             ],
         )?;
+        tx.prepare_cached("DELETE FROM body_inflight WHERE message_id = ?1")?
+            .execute([&identity.message_id])?;
         super::search_index::refresh_message(&tx, &identity.message_id)?;
         tx.commit()?;
         Ok(true)
@@ -1536,7 +1563,7 @@ impl Storage {
     /// Prunes a bounded batch while the service lock serializes DB publication.
     /// A recent file write or reuse gets the same grace period as a retirement.
     pub(crate) fn prune_retired_blobs(
-        &self,
+        &mut self,
         min_age_secs: i64,
         limit: usize,
     ) -> Result<usize, AppError> {
@@ -1546,52 +1573,215 @@ impl Storage {
             return Ok(0);
         };
         let cutoff_rfc3339 = cutoff.to_rfc3339_opts(SecondsFormat::Millis, true);
-        let mut candidates = self.db.prepare_cached(
-            "SELECT DISTINCT r.raw_sha256 FROM blob_retirements r
-             WHERE r.retired_at <= ?1
-               AND length(r.raw_sha256) = 64 AND r.raw_sha256 NOT GLOB '*[^0-9a-f]*'
-               AND NOT EXISTS (SELECT 1 FROM blob_retirements newer
-                   WHERE newer.raw_sha256 = r.raw_sha256 AND newer.retired_at > ?1)
-               AND NOT EXISTS (SELECT 1 FROM message_bodies b WHERE b.raw_sha256 = r.raw_sha256)
-               AND NOT EXISTS (SELECT 1 FROM draft_attachments a WHERE a.blob_hash = r.raw_sha256)
-               AND NOT EXISTS (SELECT 1 FROM signature_images i WHERE i.blob_hash = r.raw_sha256)
-               AND NOT EXISTS (SELECT 1 FROM template_files t WHERE t.blob_hash = r.raw_sha256)
-               AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.snapshot_hash = r.raw_sha256)
-               AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.icon_blob_hash = r.raw_sha256)
-             LIMIT ?2",
-        )?;
-        let hashes = candidates
-            .query_map(
-                params![cutoff_rfc3339, i64::try_from(limit).unwrap_or(i64::MAX)],
-                |row| row.get::<_, String>(0),
-            )?
-            .collect::<Result<Vec<_>, _>>()?;
+        let hashes: Vec<String> = {
+            let mut candidates = self.db.prepare_cached(
+                "SELECT DISTINCT r.raw_sha256
+                 FROM blob_retirements r INDEXED BY blob_retirements_by_time
+                 WHERE r.retired_at <= ?1
+                   AND length(r.raw_sha256) = 64 AND r.raw_sha256 NOT GLOB '*[^0-9a-f]*'
+                   AND NOT EXISTS (SELECT 1 FROM blob_retirements newer
+                       WHERE newer.raw_sha256 = r.raw_sha256 AND newer.retired_at > ?1)
+                   AND NOT EXISTS (SELECT 1 FROM message_bodies b WHERE b.raw_sha256 = r.raw_sha256)
+                   AND NOT EXISTS (SELECT 1 FROM draft_attachments a WHERE a.blob_hash = r.raw_sha256)
+                   AND NOT EXISTS (SELECT 1 FROM signature_images i WHERE i.blob_hash = r.raw_sha256)
+                   AND NOT EXISTS (SELECT 1 FROM template_files t WHERE t.blob_hash = r.raw_sha256)
+                   AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.snapshot_hash = r.raw_sha256)
+                   AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.icon_blob_hash = r.raw_sha256)
+                 LIMIT ?2",
+            )?;
+            candidates
+                .query_map(
+                    params![cutoff_rfc3339, i64::try_from(limit).unwrap_or(i64::MAX)],
+                    |row| row.get::<_, String>(0),
+                )?
+                .collect::<Result<Vec<_>, _>>()?
+        };
         let removed = self.blobs.remove_retired_batch(&hashes, cutoff.into())?;
-        let mut delete = self.db.prepare_cached(
-            "DELETE FROM blob_retirements WHERE raw_sha256 = ?1 AND retired_at <= ?2",
-        )?;
-        for hash in &removed {
-            delete.execute(params![hash, cutoff_rfc3339])?;
+        if !removed.is_empty() {
+            let tx = self.db.transaction()?;
+            {
+                let mut delete = tx.prepare_cached(
+                    "DELETE FROM blob_retirements WHERE raw_sha256 = ?1 AND retired_at <= ?2",
+                )?;
+                for hash in &removed {
+                    delete.execute(params![hash, cutoff_rfc3339])?;
+                }
+            }
+            tx.commit()?;
         }
         Ok(removed.len())
     }
 
-    /// Called exactly once by open(), before any service/worker exists.
-    pub(crate) fn recover_bodies(&mut self) -> Result<(), AppError> {
-        let _ = self.recover_bodies_at(chrono::Utc::now())?;
+    /// O(1) startup recovery of interrupted in-flight body downloads tracked in
+    /// `body_inflight`. Never scans `messages` or the 256-shard blob directory.
+    pub(crate) fn recover_inflight_bodies(&mut self) -> Result<(), AppError> {
+        type InflightRow = (String, String, Option<(String, i64)>);
+        let inflight: Vec<InflightRow> = {
+            let mut stmt = self.db.prepare_cached(
+                "SELECT m.id, m.body_retention, b.raw_sha256, b.raw_size
+                 FROM body_inflight bi
+                 JOIN messages m ON m.id = bi.message_id
+                 LEFT JOIN message_bodies b ON b.message_id = m.id",
+            )?;
+            stmt.query_map([], |row| {
+                let id: String = row.get(0)?;
+                let retention: String = row.get(1)?;
+                let sha: Option<String> = row.get(2)?;
+                let size: Option<i64> = row.get(3)?;
+                Ok((id, retention, sha.zip(size)))
+            })?
+            .collect::<Result<_, _>>()?
+        };
+        if inflight.is_empty() {
+            return Ok(());
+        }
+        let mut corrupt_events = 0usize;
+        let tx = self.db.transaction()?;
+        for (id, retention, stored) in &inflight {
+            if retention == "authoritative" {
+                let intact = stored.as_ref().is_some_and(|(sha256, raw_size)| {
+                    u64::try_from(*raw_size).ok().is_some_and(|size| {
+                        self.blobs
+                            .read(&StoredBlob {
+                                sha256: sha256.clone(),
+                                size,
+                            })
+                            .is_ok()
+                    })
+                });
+                if intact {
+                    tx.prepare_cached(
+                        "UPDATE messages SET body_state = 'ready', body_failure = NULL WHERE id = ?1 AND body_state = 'fetching'",
+                    )?
+                    .execute([id])?;
+                } else {
+                    tx.prepare_cached(
+                        "UPDATE messages SET body_state = 'failed', body_failure = 'corrupt' WHERE id = ?1 AND body_state = 'fetching'",
+                    )?
+                    .execute([id])?;
+                    corrupt_events += 1;
+                }
+            } else {
+                tx.prepare_cached(
+                    "UPDATE messages SET body_state = 'missing', body_failure = NULL
+                     WHERE id = ?1 AND body_state = 'fetching' AND body_retention <> 'authoritative'",
+                )?
+                .execute([id])?;
+            }
+        }
+        tx.execute("DELETE FROM body_inflight", [])?;
+        tx.commit()?;
+        for _ in 0..corrupt_events {
+            let event = crate::diagnostics::DiagnosticEvent::AuthoritativeBodyCorrupt;
+            if let Some(sink) = self.diagnostics.get() {
+                sink(event);
+            } else {
+                self.startup_diagnostics.push(event);
+            }
+        }
         Ok(())
     }
 
-    pub(crate) fn recover_bodies_at(
-        &mut self,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<BlobRecoveryReport, AppError> {
+    /// One-time deferred sweep of any legacy `'fetching'` rows predating
+    /// migration 0091's `body_inflight` table. Excludes rows currently in
+    /// `body_inflight` so live downloads started after `StartupReady` are never
+    /// clobbered, preserves `authoritative` blob verification, and marks
+    /// `storage_perf_state.legacy_fetching_swept = 1` atomically.
+    pub(crate) fn sweep_legacy_fetching_bodies(&mut self) -> Result<bool, AppError> {
+        let swept: bool = self
+            .db
+            .prepare_cached("SELECT legacy_fetching_swept FROM storage_perf_state WHERE id = 1")?
+            .query_row([], |row| row.get(0))?;
+        if swept {
+            return Ok(false);
+        }
         let authoritative_fetching: Vec<(String, Option<(String, i64)>)> = {
             let mut stmt = self.db.prepare(
                 "SELECT m.id, b.raw_sha256, b.raw_size
                  FROM messages m
                  LEFT JOIN message_bodies b ON b.message_id = m.id
-                 WHERE m.body_state = 'fetching' AND m.body_retention = 'authoritative'",
+                 WHERE m.body_state = 'fetching' AND m.body_retention = 'authoritative'
+                   AND NOT EXISTS (SELECT 1 FROM body_inflight bi WHERE bi.message_id = m.id)",
+            )?;
+            stmt.query_map([], |row| {
+                let id: String = row.get(0)?;
+                let sha: Option<String> = row.get(1)?;
+                let size: Option<i64> = row.get(2)?;
+                Ok((id, sha.zip(size)))
+            })?
+            .collect::<Result<_, _>>()?
+        };
+        let mut corrupt_events = 0usize;
+        let tx = self.db.transaction()?;
+        for (id, stored) in authoritative_fetching {
+            let intact = stored.is_some_and(|(sha256, raw_size)| {
+                u64::try_from(raw_size)
+                    .ok()
+                    .is_some_and(|size| self.blobs.read(&StoredBlob { sha256, size }).is_ok())
+            });
+            if intact {
+                tx.execute(
+                    "UPDATE messages SET body_state = 'ready', body_failure = NULL
+                     WHERE id = ?1 AND body_state = 'fetching'
+                       AND NOT EXISTS (SELECT 1 FROM body_inflight bi WHERE bi.message_id = messages.id)",
+                    [&id],
+                )?;
+            } else {
+                let changed = tx.execute(
+                    "UPDATE messages SET body_state = 'failed', body_failure = 'corrupt'
+                     WHERE id = ?1 AND body_state = 'fetching'
+                       AND NOT EXISTS (SELECT 1 FROM body_inflight bi WHERE bi.message_id = messages.id)",
+                    [&id],
+                )?;
+                if changed > 0 {
+                    corrupt_events += 1;
+                }
+            }
+        }
+        tx.execute(
+            "UPDATE messages SET body_state = 'missing', body_failure = NULL
+             WHERE body_state = 'fetching' AND body_retention <> 'authoritative'
+               AND NOT EXISTS (SELECT 1 FROM body_inflight bi WHERE bi.message_id = messages.id)",
+            [],
+        )?;
+        tx.execute(
+            "UPDATE storage_perf_state SET legacy_fetching_swept = 1 WHERE id = 1",
+            [],
+        )?;
+        tx.commit()?;
+        for _ in 0..corrupt_events {
+            let event = crate::diagnostics::DiagnosticEvent::AuthoritativeBodyCorrupt;
+            if let Some(sink) = self.diagnostics.get() {
+                sink(event);
+            } else {
+                self.startup_diagnostics.push(event);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Full body & blob recovery (kept for direct unit tests).
+    #[cfg(test)]
+    pub(crate) fn recover_bodies(&mut self) -> Result<(), AppError> {
+        let _ = self.recover_bodies_at(chrono::Utc::now())?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn recover_bodies_at(
+        &mut self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<BlobRecoveryReport, AppError> {
+        self.recover_inflight_bodies()?;
+        // Direct callers (including unit tests that manually flip `body_state = 'fetching'`
+        // via raw SQL without `body_inflight`) expect full legacy sweep semantics.
+        let authoritative_fetching: Vec<(String, Option<(String, i64)>)> = {
+            let mut stmt = self.db.prepare(
+                "SELECT m.id, b.raw_sha256, b.raw_size
+                 FROM messages m
+                 LEFT JOIN message_bodies b ON b.message_id = m.id
+                 WHERE m.body_state = 'fetching' AND m.body_retention = 'authoritative'
+                   AND NOT EXISTS (SELECT 1 FROM body_inflight bi WHERE bi.message_id = m.id)",
             )?;
             stmt.query_map([], |row| {
                 let id: String = row.get(0)?;
@@ -1627,9 +1817,21 @@ impl Storage {
         }
         self.db.execute(
             "UPDATE messages SET body_state = 'missing', body_failure = NULL
-             WHERE body_state = 'fetching' AND body_retention <> 'authoritative'",
+             WHERE body_state = 'fetching' AND body_retention <> 'authoritative'
+               AND NOT EXISTS (SELECT 1 FROM body_inflight bi WHERE bi.message_id = messages.id)",
             [],
         )?;
+        self.db.execute(
+            "UPDATE storage_perf_state SET legacy_fetching_swept = 1 WHERE id = 1",
+            [],
+        )?;
+        self.recover_blobs_at(now)
+    }
+
+    pub(crate) fn recover_blobs_at(
+        &mut self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<BlobRecoveryReport, AppError> {
         // Message bodies, draft attachments and the unreleased send snapshots.
         let referenced = {
             let mut statement = self.db.prepare(

@@ -173,10 +173,13 @@ pub(super) struct SnoozeManager {
 impl SnoozeManager {
     pub(super) fn new(
         service: &Arc<Mutex<AccountService>>,
+        readers: Option<&Arc<crate::accounts::ReadServicePool>>,
         runtime: Handle,
         events: Events,
     ) -> Self {
         let weak: Weak<Mutex<AccountService>> = Arc::downgrade(service);
+        let weak_readers: Option<Weak<crate::accounts::ReadServicePool>> =
+            readers.map(Arc::downgrade);
         let notify = Arc::new(Notify::new());
         let stop = Arc::new(AtomicBool::new(false));
         let loop_notify = notify.clone();
@@ -190,7 +193,8 @@ impl SnoozeManager {
                     let Some(service) = weak.upgrade() else {
                         return;
                     };
-                    let next_due = wake_and_next_due(service, events.clone()).await;
+                    let readers = weak_readers.as_ref().and_then(Weak::upgrade);
+                    let next_due = wake_and_next_due(service, readers, events.clone()).await;
                     if loop_stop.load(Ordering::Relaxed) {
                         return;
                     }
@@ -233,9 +237,20 @@ fn next_wait(next_due: Option<&str>) -> Duration {
 
 type ReminderWakeResult = (Vec<ReminderItem>, Vec<String>, Vec<String>, Option<String>);
 
-async fn wake_and_next_due(service: Arc<Mutex<AccountService>>, events: Events) -> Option<String> {
+async fn wake_and_next_due(
+    service: Arc<Mutex<AccountService>>,
+    readers: Option<Arc<crate::accounts::ReadServicePool>>,
+    events: Events,
+) -> Option<String> {
     let step = tokio::task::spawn_blocking(move || -> Result<ReminderWakeResult, AppError> {
         let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        if let Some(readers) = readers {
+            let reader = readers.checkout()?;
+            if !reader.has_due_reminders(&now)? {
+                let next_due = reader.next_reminder_due(&now)?;
+                return Ok((Vec::new(), Vec::new(), Vec::new(), next_due));
+            }
+        }
         let mut guard = crate::accounts::lock_service(&service);
         let (due_items, account_ids, email_ids) = guard.wake_and_collect_due_reminders(&now)?;
         let next_due = guard.next_reminder_due(&now)?;
