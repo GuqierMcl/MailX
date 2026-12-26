@@ -886,6 +886,14 @@ export function createHttpClient(session?: AbortSignal): MailxClient {
     setAutostart: async (): Promise<AutostartSnapshot> => ({ enabled: false, available: false }),
     getDefaultMailClient: async (): Promise<DefaultMailClientSnapshot> => ({ isDefault: false, available: false, opensSystemSettings: false }),
     setDefaultMailClient: async (): Promise<DefaultMailClientSnapshot> => ({ isDefault: false, available: false, opensSystemSettings: false }),
+    getStorageLocation: () => unsupportedInWeb(),
+    pickStorageDirectory: async () => null,
+    applyStorageLocation: () => unsupportedInWeb(),
+    cancelStorageMigration: () => unsupportedInWeb(),
+    restoreDefaultStorageLocation: () => unsupportedInWeb(),
+    cleanupPreviousStorageLocation: () => unsupportedInWeb(),
+    revealStorageDirectory: () => unsupportedInWeb(),
+    onStorageMigration: () => () => undefined,
     onSettingsChanged: async (listener) => sse.subscribe<{ revision: number }>(HOST_EVENTS.settingsChanged, listener),
     async testNotification(): Promise<void> {
       const permission = await requestBrowserNotificationPermission()

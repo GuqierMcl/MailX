@@ -51,4 +51,89 @@ describe('offline storage settings', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: '清除全部' }))
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('无法清除离线缓存')
   })
+
+  it('shows data storage location, migrates after confirmation, and cleans up old copy', async () => {
+    const client = testClient()
+    const onNavigate = vi.fn()
+    client.getOfflineStorage.mockResolvedValue({ totalBytes: 0, totalMessages: 0, folders: [] })
+    client.getStorageLocation.mockResolvedValue({
+      mode: 'custom',
+      currentDir: 'D:\\MailX',
+      defaultDir: 'C:\\Users\\Alice\\AppData\\Roaming\\MailX',
+      defaultDirHasDatabase: false,
+      canChange: true,
+      canRestoreDefault: true,
+      pendingCleanup: { path: 'C:\\Users\\Alice\\AppData\\Roaming\\MailX', bytes: 4_194_304 },
+      migration: null,
+      lastMigrationError: null,
+      mcpAgentsNeedRefresh: true,
+    })
+    client.pickStorageDirectory.mockResolvedValue({
+      pickToken: 'pick-1',
+      selectedDir: 'E:\\Backup',
+      resolvedDir: 'E:\\Backup\\MailX',
+      action: 'migrateToEmpty',
+      sourceBytes: 1_048_576,
+      availableBytes: 10_485_760,
+      existingDatabase: false,
+    })
+    client.cleanupPreviousStorageLocation.mockResolvedValue({
+      mode: 'custom',
+      currentDir: 'D:\\MailX',
+      defaultDir: 'C:\\Users\\Alice\\AppData\\Roaming\\MailX',
+      defaultDirHasDatabase: false,
+      canChange: true,
+      canRestoreDefault: true,
+      pendingCleanup: null,
+      migration: null,
+      lastMigrationError: null,
+      mcpAgentsNeedRefresh: true,
+    })
+
+    render(<OfflineStoragePane client={client} onNavigate={onNavigate} />)
+
+    expect(await screen.findByText('D:\\MailX')).toBeInTheDocument()
+    expect(screen.getByText('自定义')).toBeInTheDocument()
+    expect(screen.getByText('旧存储位置仍有历史副本')).toBeInTheDocument()
+
+    // MCP refresh quick link jumps to MCP settings.
+    await userEvent.click(screen.getByRole('button', { name: '前往 MCP 设置更新' }))
+    expect(onNavigate).toHaveBeenCalledWith('mcp')
+
+    // Change directory flow confirms resolved path and sends opaque pickToken.
+    await userEvent.click(screen.getByRole('button', { name: '更改目录…' }))
+    const migrateDialog = await screen.findByRole('dialog', { name: '迁移数据到新目录？' })
+    expect(within(migrateDialog).getByText('E:\\Backup\\MailX')).toBeInTheDocument()
+    await userEvent.click(within(migrateDialog).getByRole('button', { name: '重启并开始迁移' }))
+    await waitFor(() => expect(client.applyStorageLocation).toHaveBeenCalledWith('pick-1'))
+
+    // Old directory whitelist cleanup.
+    await userEvent.click(screen.getByRole('button', { name: '清理旧目录数据' }))
+    const cleanupDialog = await screen.findByRole('dialog', { name: '清理旧存储位置的 MailX 数据？' })
+    await userEvent.click(within(cleanupDialog).getByRole('button', { name: '确认清理' }))
+    await waitFor(() => expect(client.cleanupPreviousStorageLocation).toHaveBeenCalledWith(false))
+    expect(toast.success).toHaveBeenCalledWith('已清理旧存储位置的历史数据')
+  })
+
+  it('shows fixed portable badge without change buttons in portable mode', async () => {
+    const client = testClient()
+    client.getOfflineStorage.mockResolvedValue({ totalBytes: 0, totalMessages: 0, folders: [] })
+    client.getStorageLocation.mockResolvedValue({
+      mode: 'portable',
+      currentDir: 'D:\\MailXPortable\\data',
+      defaultDir: 'D:\\MailXPortable\\data',
+      defaultDirHasDatabase: true,
+      canChange: false,
+      canRestoreDefault: false,
+      pendingCleanup: null,
+      migration: null,
+      lastMigrationError: null,
+      mcpAgentsNeedRefresh: false,
+    })
+    render(<OfflineStoragePane client={client} />)
+    expect(await screen.findByText('便携版')).toBeInTheDocument()
+    expect(screen.getByText('D:\\MailXPortable\\data')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '更改目录…' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '恢复默认位置' })).toBeNull()
+  })
 })

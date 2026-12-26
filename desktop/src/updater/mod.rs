@@ -268,12 +268,13 @@ impl UpdaterState {
 fn can_install(app: &AppHandle) -> bool {
     #[cfg(target_os = "linux")]
     {
-        app.env().appimage.is_some()
+        !crate::storage_location::PORTABLE_BUILD && app.env().appimage.is_some()
     }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = app;
-        cfg!(any(target_os = "macos", target_os = "windows"))
+        !crate::storage_location::PORTABLE_BUILD
+            && cfg!(any(target_os = "macos", target_os = "windows"))
     }
 }
 

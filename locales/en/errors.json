@@ -118,5 +118,18 @@
   "openPgpDecryptFailed": "This message can't be decrypted. It may be damaged or use an unsupported format.",
   "openPgpLookupFailed": "Couldn't look up keys online. Check your network or proxy settings.",
   "openPgpRecipientKeyMissing": "Some recipients have no usable public key, so this message can't be sent encrypted.",
-  "openPgpSenderKeyMissing": "The sending address has no usable personal key to sign or encrypt with."
+  "openPgpSenderKeyMissing": "The sending address has no usable personal key to sign or encrypt with.",
+  "portableTempDir": "Extract the entire portable ZIP archive to a regular writable folder (such as D:\\MailX) before running MailX. Do not launch it directly from a ZIP preview or system temporary folder.",
+  "portableUnwritableDir": "The portable folder is not writable (for example, a protected system folder or read-only drive). Move the entire folder to a regular writable location and try again.",
+  "customStorageMissing": "The custom data storage folder could not be found (an external drive may be disconnected, or the folder was moved or renamed). MailX will not silently fall back to the default folder.",
+  "customStorageCorrupt": "The storage location configuration (storage-location.json) is damaged or points to an invalid path. Choose a data folder or restore the default location.",
+  "storageSameDirectory": "The selected folder is already the current data storage directory. Choose a different location.",
+  "storageNestedDirectory": "The target folder cannot be nested inside or contain the current or default MailX data directory.",
+  "storageInsideAppDirectory": "The data directory cannot be placed inside the MailX installation folder, as updates or uninstallation may remove files there.",
+  "storageInsideTempDirectory": "The data directory cannot be placed inside a system temporary folder.",
+  "storageDirectoryNotEmpty": "The target folder already contains other files and is not a MailX data directory. Choose an empty folder or another path.",
+  "storageUnwritableDirectory": "The selected folder is not writable or cannot be accessed. Check folder permissions and try again.",
+  "storageInsufficientSpace": "There is not enough free space on the target drive to copy your mail data. Free up space or choose another drive.",
+  "storageCloseComposers": "Save and close all separate composer windows before changing the data storage directory.",
+  "storageInvalidDatabase": "The mailx.sqlite3 file in the selected folder is corrupt or incompatible with this version of MailX. Choose another folder."
 }

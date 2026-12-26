@@ -60,7 +60,7 @@ const strings = {
     recommended: '适合你的电脑',
     others: '其他系统',
     macos: { name: 'macOS', note: '已通过 Apple 公证，下载后可以直接打开。', arm: 'Apple 芯片（M 系列）', intel: 'Intel 芯片', which: '不确定是哪种？点左上角苹果菜单 →“关于本机”，看“芯片”或“处理器”一栏。', homebrew: '也可以用 Homebrew 安装：', copy: '复制', copied: '已复制' },
-    windows: { name: 'Windows', note: '适用于 64 位 Windows。第一次打开时如果出现蓝色提示，点“更多信息”→“仍要运行”。', x64: 'x64（Intel / AMD）', arm64: 'ARM64（骁龙等）', which: '不确定是哪种？打开“设置”→“系统”→“系统信息”，看“系统类型”一栏。' },
+    windows: { name: 'Windows', note: '适用于 64 位 Windows。第一次打开时如果出现蓝色提示，点“更多信息”→“仍要运行”。', x64: 'x64（Intel / AMD）', arm64: 'ARM64（骁龙等）', portableGroup: '免安装便携版（ZIP）', which: '不确定是哪种？打开“设置”→“系统”→“系统信息”，看“系统类型”一栏。' },
     linux: { name: 'Linux', note: 'AppImage 可以在应用内自动更新；deb、rpm 需要手动安装新版本。', minimum: '支持 Ubuntu 22.04、Debian 12、Deepin 23、openKylin 2.0 或更新版本。', x64: 'x64（Intel / AMD）', arm64: 'ARM64', appimage: 'AppImage', deb: 'deb（Debian / Ubuntu / Deepin）', rpm: 'rpm（Fedora / openSUSE）' },
     fallback: '暂时无法读取最新版本，请前往 GitHub 下载。',
     allReleases: '全部版本',

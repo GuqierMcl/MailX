@@ -196,7 +196,10 @@ pub use settings::{
     TranslationProviderId, TranslationSettings, UpdateSource, WeekStartsOn, mail_body_css,
 };
 pub use startup::{StartupMigrationStatus, StartupStatus};
-pub use storage::MigrationProgress;
+pub use storage::{
+    DataDirLock, MigrationProgress, available_disk_space, export_database_snapshot,
+    try_lock_data_dir, validate_candidate_database, verify_database_integrity,
+};
 pub use sync::backfill::{AccountBackfillTask, BackfillControlAction, BackfillPhase};
 pub use sync::manager::{
     AccountSyncState, FlagWriteBack, FolderSyncPhase, FolderSyncState, MessagesDeleted,

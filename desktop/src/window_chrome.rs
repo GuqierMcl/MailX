@@ -49,6 +49,39 @@ pub(crate) fn window_state_plugin<R: Runtime>() -> TauriPlugin<R> {
         .build()
 }
 
+/// Saves the main window's geometry. In installed builds this delegates to
+/// `tauri-plugin-window-state`; in portable builds (where that plugin is not
+/// registered so `%APPDATA%` stays clean) it writes `<data_dir>/window-state.json`
+/// only when the portable data directory is ready and writable.
+pub(crate) fn save_main_window_state(app: &AppHandle) {
+    if crate::storage_location::PORTABLE_BUILD {
+        if let Some(storage) = app.try_state::<crate::storage_location::StorageLocationState>()
+            && let Some(dir) = storage.portable_window_state_dir()
+        {
+            let window = app.get_webview_window(MAIN_WINDOW);
+            crate::storage_location::window_state::save(window.as_ref(), &dir);
+        }
+    } else {
+        use tauri_plugin_window_state::AppHandleExt;
+        let _ = app.save_window_state(WINDOW_STATE_FLAGS);
+    }
+}
+
+/// Applies the portable WebView user-data directory when configured (compile-time
+/// portable builds only; normal installed builds return `None` and keep the OS default).
+pub(crate) fn apply_portable_webview_data_dir<'a, R: Runtime, M: Manager<R>>(
+    app: &AppHandle<R>,
+    builder: WebviewWindowBuilder<'a, R, M>,
+) -> WebviewWindowBuilder<'a, R, M> {
+    if let Some(storage) = app.try_state::<crate::storage_location::StorageLocationState>()
+        && let Some(webview_dir) = storage.webview_data_dir()
+    {
+        let _ = std::fs::create_dir_all(&webview_dir);
+        return builder.data_directory(webview_dir);
+    }
+    builder
+}
+
 /// Windows: WebView2 settings that page scripts cannot be relied on for.
 /// Keyboard accelerators are handled by the browser layer, and the form-data
 /// prompts and touch gestures are not events at all. The plugin owns the
@@ -303,36 +336,39 @@ fn create_main_window_attempt(
     // Created hidden: the window-state plugin restores size and position while
     // the window is built, and waiting for the initial page load avoids flashing
     // an empty window before the boot splash renders.
-    let builder = style_builder(
-        WebviewWindowBuilder::from_config(app, &config)?
-            .visible(false)
-            .focused(visible)
-            .on_navigation(move |url| crate::body_protocol::navigation(&navigation_app, url))
-            .on_page_load(move |window, payload| {
-                let finished = payload.event() == PageLoadEvent::Finished;
-                if finished {
-                    load_boot.finished.store(true, Ordering::SeqCst);
-                } else {
-                    load_boot.started.store(true, Ordering::SeqCst);
-                }
-                // A blank window after an update has to be told apart from a
-                // page that ran and failed: record how far the document got and
-                // how long it took to get there.
-                crate::diagnostics::record(
-                    window.app_handle(),
-                    DiagnosticEvent::WindowLoad {
-                        stage: if finished {
-                            WindowLoadStage::Finished
-                        } else {
-                            WindowLoadStage::Started
+    let builder = apply_portable_webview_data_dir(
+        app,
+        style_builder(
+            WebviewWindowBuilder::from_config(app, &config)?
+                .visible(false)
+                .focused(visible)
+                .on_navigation(move |url| crate::body_protocol::navigation(&navigation_app, url))
+                .on_page_load(move |window, payload| {
+                    let finished = payload.event() == PageLoadEvent::Finished;
+                    if finished {
+                        load_boot.finished.store(true, Ordering::SeqCst);
+                    } else {
+                        load_boot.started.store(true, Ordering::SeqCst);
+                    }
+                    // A blank window after an update has to be told apart from a
+                    // page that ran and failed: record how far the document got and
+                    // how long it took to get there.
+                    crate::diagnostics::record(
+                        window.app_handle(),
+                        DiagnosticEvent::WindowLoad {
+                            stage: if finished {
+                                WindowLoadStage::Finished
+                            } else {
+                                WindowLoadStage::Started
+                            },
+                            elapsed_ms: elapsed_ms(began),
                         },
-                        elapsed_ms: elapsed_ms(began),
-                    },
-                );
-                if finished {
-                    show_main_window(window.app_handle(), &load_boot);
-                }
-            }),
+                    );
+                    if finished {
+                        show_main_window(window.app_handle(), &load_boot);
+                    }
+                }),
+        ),
     );
     let window = builder.build().inspect_err(|_| {
         crate::diagnostics::record(
@@ -342,6 +378,12 @@ fn create_main_window_attempt(
             },
         );
     })?;
+    if crate::storage_location::PORTABLE_BUILD
+        && let Some(storage) = app.try_state::<crate::storage_location::StorageLocationState>()
+        && let Some(dir) = storage.portable_window_state_dir()
+    {
+        crate::storage_location::window_state::restore(&window, &dir);
+    }
     let current_icon = crate::app_icon::current(app);
     if current_icon == mailx_core::AppIcon::Light {
         crate::app_icon::apply_to_window(&window, current_icon);
@@ -609,6 +651,19 @@ pub(crate) fn watch_state(window: &WebviewWindow) {
     let label = window.label().to_owned();
     let last = Mutex::new(None);
     window.on_window_event(move |event| {
+        if crate::storage_location::PORTABLE_BUILD && label == MAIN_WINDOW {
+            match event {
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                    if let Some(window) = app.get_webview_window(&label) {
+                        crate::storage_location::window_state::record(&window);
+                    }
+                }
+                WindowEvent::CloseRequested { .. } => {
+                    save_main_window_state(&app);
+                }
+                _ => {}
+            }
+        }
         let focused = match event {
             WindowEvent::Focused(focused) => Some(*focused),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => None,

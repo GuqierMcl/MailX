@@ -15,8 +15,9 @@ Choose the installer for your computer on the [download page](/en/download/), th
 
 ### Windows
 
-- Built for 64-bit Windows. Run the installer and follow the steps on screen.
-- **x64** (Intel / AMD) and **ARM64** (Snapdragon and others) have separate installers. Not sure which one? Open **Settings** → **System** → **About** and look at “System type”. ARM64 installers are offered from newer releases on.
+- Built for 64-bit Windows, available as a **standard installer** (recommended, with automatic in-app updates) and a **portable ZIP archive**.
+- **x64** (Intel / AMD) and **ARM64** (Snapdragon and others) have separate downloads. Not sure which one? Open **Settings** → **System** → **About** and look at “System type”. ARM64 builds are offered from newer releases on.
+- **Portable ZIP archive**: **extract the entire archive** to a regular writable folder (such as `D:\MailX`) before running `MailX.exe` — do not launch it directly from a ZIP preview window. The portable build stores all mail data, settings, and browser cache inside the adjacent `data` folder without writing autostart or default-mail registry entries. MailX still notifies you of new versions; upgrade by extracting the new executable files over the old ones while keeping `data`.
 - If Windows shows a blue security prompt the first time you open it, click **More info** → **Run anyway**.
 
 ### Linux
