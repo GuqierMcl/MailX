@@ -71,6 +71,7 @@ export type ListSyncStatus = {
 
 /** Shown in the header while the list holds one sender's mail (the contact view). */
 export type ContactHeading = {
+  folderGroup?: boolean
   subject?: string | null
   name: string | null
   address: string
@@ -143,6 +144,8 @@ type EmailListProps = Pick<
   | 'onOpenTagPicker'
   | 'onCreateRule'
 > & {
+  /** Opens a sender/subject group row when clicked; falls back to `onViewContact`. */
+  onOpenSenderGroup?: (email: EmailSummary) => void
   categoriesById?: ReadonlyMap<string, MailCategoryDef>
   /** Set when Split Inbox tabs are active below the Inbox header. */
   splitInbox?: SplitInboxBarProps
@@ -716,7 +719,7 @@ function useSelectionKeys(
   }, [enabled])
 }
 
-function EmailRows({ archiveSource, swipe, moving, contact, activeTag, categories, categoriesById, tags, tagsById, onToggleTag, onOpenTagPicker, onCreateRule, initialScrollTop, scrollRestore, onScrollOffset, onViewContact, onAggregate, onRenameAggregation, onGroupMode, onSubjectAction, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onCreateCategory, onEditCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, sentView = false, blockedView = false, snoozedView = false, reminderFilter, emails, accounts, loading, syncStatus, localFolderRole, emptyProfile, error, filter, search, hasDateFilter, hasCategoryFilter, onDateGroup, indexedBodies = 0, searchScopeSwitch, selectedId, listDensity = 'default', listDividers = false, showOfflineMarker = true, previewLines, mailboxLabel, tagIndicator, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, onWarmBody, onPrefetchEmail, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onSetAside, onUnsetAside, canSetAside, onWatchReply, onUnwatchReply, onOpenCustomWatchReply, canWatchReply, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, canDragEmails = false, selection, reveal, historyCoverage }: EmailListProps) {
+function EmailRows({ archiveSource, swipe, moving, contact, activeTag, categories, categoriesById, tags, tagsById, onToggleTag, onOpenTagPicker, onCreateRule, initialScrollTop, scrollRestore, onScrollOffset, onOpenSenderGroup, onViewContact, onAggregate, onRenameAggregation, onGroupMode, onSubjectAction, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onCreateCategory, onEditCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, sentView = false, blockedView = false, snoozedView = false, reminderFilter, emails, accounts, loading, syncStatus, localFolderRole, emptyProfile, error, filter, search, hasDateFilter, hasCategoryFilter, onDateGroup, indexedBodies = 0, searchScopeSwitch, selectedId, listDensity = 'default', listDividers = false, showOfflineMarker = true, previewLines, mailboxLabel, tagIndicator, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, onWarmBody, onPrefetchEmail, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onSetAside, onUnsetAside, canSetAside, onWatchReply, onUnwatchReply, onOpenCustomWatchReply, canWatchReply, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, canDragEmails = false, selection, reveal, historyCoverage }: EmailListProps) {
   useTranslation()
   const highlightTerms = useMemo(() => parseHighlightTerms(search), [search])
   const metrics = DENSITY_METRICS[listDensity]
@@ -817,7 +820,7 @@ function EmailRows({ archiveSource, swipe, moving, contact, activeTag, categorie
       selection={selection}
       canDragEmails={canDragEmails}
       verification={verification}
-      viewingContact={contact ? { address: contact.address, senderName: contact.senderName ?? null, subject: contact.subject } : null} onViewContact={onViewContact} onAggregate={onAggregate} onRenameAggregation={onRenameAggregation} onGroupMode={onGroupMode} onSubjectAction={onSubjectAction} isAggregated={isAggregated}
+      viewingContact={contact ? { address: contact.address, senderName: contact.senderName ?? null, subject: contact.subject, folderGroup: contact.folderGroup } : null} onOpenSenderGroup={onOpenSenderGroup} onViewContact={onViewContact} onAggregate={onAggregate} onRenameAggregation={onRenameAggregation} onGroupMode={onGroupMode} onSubjectAction={onSubjectAction} isAggregated={isAggregated}
       onSetPriority={onSetPriority} isPriority={isPriority} onBlockSender={onBlockSender} onUnblockSender={onUnblockSender} isBlocked={isBlocked} isOwnSender={isOwnSender}
       categories={categories} categoriesById={categoriesById} getSenderCategory={getSenderCategory} onSetSenderCategory={onSetSenderCategory} onCreateCategory={onCreateCategory} onEditCategory={onEditCategory} onOpenCategory={onOpenCategory} onMarkCategoryRead={onMarkCategoryRead} onArchiveCategory={onArchiveCategory}
       activeTagId={activeTag?.id ?? null} tags={tags} tagsById={tagsById} onToggleTag={onToggleTag} onOpenTagPicker={onOpenTagPicker} onCreateRule={onCreateRule}
@@ -924,7 +927,7 @@ type VirtualRowsProps = {
   canDragEmails: boolean
   /** Present while picking messages. */
   selection?: ListSelection
-  viewingContact: string | { address: string; senderName?: string | null; subject?: string | null } | null
+  viewingContact: EmailMenuCallbacks['viewingContact']
   initialScrollTop?: number
   scrollRestore?: { top: number; seq: number } | null
   onScrollOffset?: (offset: number) => void
@@ -961,12 +964,13 @@ type VirtualRowsProps = {
   | 'onOpenTagPicker'
   | 'onCreateRule'
 > & {
+  onOpenSenderGroup?: (email: EmailSummary) => void
   activeTagId?: string | null
   categoriesById?: ReadonlyMap<string, MailCategoryDef>
   tagsById?: ReadonlyMap<string, MailTag>
 }
 
-function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, stale, selectedId, listDensity, listDividers, showOfflineMarker, previewLines, mailboxLabel, tagIndicator, groupByDate, weekStartsOn, onRequestPreviews, onWarmBody, onPrefetchEmail, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onSetAside, onUnsetAside, canSetAside, onWatchReply, onUnwatchReply, onOpenCustomWatchReply, canWatchReply, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, searchScopeSwitch, highlightTerms, onSelect, onLoadMore, canDragEmails, selection, viewingContact, onViewContact, onAggregate, onRenameAggregation, onGroupMode, onSubjectAction, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, categories, categoriesById, getSenderCategory, onSetSenderCategory, onCreateCategory, onEditCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, activeTagId = null, tags, tagsById, onToggleTag, onOpenTagPicker, onCreateRule, initialScrollTop, scrollRestore, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
+function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, stale, selectedId, listDensity, listDividers, showOfflineMarker, previewLines, mailboxLabel, tagIndicator, groupByDate, weekStartsOn, onRequestPreviews, onWarmBody, onPrefetchEmail, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onSetAside, onUnsetAside, canSetAside, onWatchReply, onUnwatchReply, onOpenCustomWatchReply, canWatchReply, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, searchScopeSwitch, highlightTerms, onSelect, onLoadMore, canDragEmails, selection, viewingContact, onOpenSenderGroup, onViewContact, onAggregate, onRenameAggregation, onGroupMode, onSubjectAction, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, categories, categoriesById, getSenderCategory, onSetSenderCategory, onCreateCategory, onEditCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, activeTagId = null, tags, tagsById, onToggleTag, onOpenTagPicker, onCreateRule, initialScrollTop, scrollRestore, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
   const { i18n } = useTranslation()
   const dates = useDateBoundaries(weekStartsOn)
   const boundaries = groupByDate ? dates : null
@@ -1233,7 +1237,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
     // A group row opens the sender's list; it is not a message, so it never opens in the
     // reader nor takes part in picking (picking mode ignores it).
     if (email.senderGroup) {
-      if (!selection?.active) onViewContact?.(email)
+      if (!selection?.active) (onOpenSenderGroup ?? onViewContact)?.(email)
       return
     }
     if (!selection) onSelect(email)

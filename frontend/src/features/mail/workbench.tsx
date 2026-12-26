@@ -1089,6 +1089,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const listPriorityFilter = globalSearchActive ? globalPriorityFilter : underlyingPriorityFilter
   const focusedInboxActive = inboxList && !showingCategoryList && focusedInboxSetting && !hasActiveSearch && !listPriorityFilter
   const splitInboxActive = inboxView && !showingCategoryList && splitInboxSetting && !hasActiveSearch && !listPriorityFilter
+  const splitInboxScopeActive = inboxList && !showingCategoryList && splitInboxSetting && !hasActiveSearch && !listPriorityFilter
   const activeSearchCategory = search.category ?? null
   const contactViewAddresses = useMemo(() => {
     if (!contactView || contactView.senderName || contactView.subject || contactView.folderGroup) return null
@@ -1182,7 +1183,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     ...(activeSearchTagIds ? { tagIds: activeSearchTagIds } : {}),
     receivedAfter,
     receivedBefore,
-    category: activeSearchCategory ?? showingCategoryList ?? (splitInboxActive ? (activeSplitCategoryTab === 'all' ? null : activeSplitCategoryTab) : null),
+    category: activeSearchCategory ?? showingCategoryList ?? (splitInboxScopeActive ? (activeSplitCategoryTab === 'all' ? null : activeSplitCategoryTab) : null),
     focusedInbox: focusedInboxActive,
     groupSenders,
     groupConversations,
@@ -1192,7 +1193,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       exactSubject: contactView.subject,
     } : {}),
     limit: PAGE_SIZE,
-  }), [contactView, contactViewAddresses, blockedView, tagView, activeTagId, activeSearchTagIds, folderId, folderRole, archivedView, serverArchive, serverAccountIds, snoozedView, setAsideView, reminderFilter, unreadView, starredView, inboxView, groupSenders, showingCategoryList, focusedInboxActive, splitInboxActive, activeSplitCategoryTab, activeSearchCategory, resurfaceOverdueWatchInInbox, selectedAccountId, effectiveFilter, underlyingPriorityFilter, queryText, hasActiveSearch, receivedAfter, receivedBefore, workspaceAccountIds, groupConversations])
+  }), [contactView, contactViewAddresses, blockedView, tagView, activeTagId, activeSearchTagIds, folderId, folderRole, archivedView, serverArchive, serverAccountIds, snoozedView, setAsideView, reminderFilter, unreadView, starredView, inboxView, groupSenders, showingCategoryList, focusedInboxActive, splitInboxScopeActive, activeSplitCategoryTab, activeSearchCategory, resurfaceOverdueWatchInInbox, selectedAccountId, effectiveFilter, underlyingPriorityFilter, queryText, hasActiveSearch, receivedAfter, receivedBefore, workspaceAccountIds, groupConversations])
   const globalListQuery = useMemo(() => emailQuery({
     accountIds: profileAccountIds,
     archive: 'include',
@@ -2440,21 +2441,31 @@ export function Workbench({ client }: { client: MailxClient }) {
         openScopedContactView({ address, senderName: null, name: displayName })
       })
   }, [client, contactRules, contactsQuery.data, openScopedContactView])
+  const openSenderGroup = useCallback((email: EmailSummary) => {
+    const group = email.senderGroup
+    if (!group) return
+    setContactReturnTarget(null)
+    openScopedContactView({
+      address: group.address,
+      folderGroup: customFolder,
+      subject: group.subject,
+      senderName: group.senderName ?? null,
+      name: group.customName?.trim() || group.displayName?.trim() || email.from.name?.trim() || null,
+    })
+  }, [customFolder, openScopedContactView])
   const viewContact = useCallback((email: EmailSummary) => {
     setContactReturnTarget(null)
     if (email.senderGroup) {
       const group = email.senderGroup
       openScopedContactView({
         address: group.address,
-        folderGroup: customFolder,
-        subject: group.subject,
         senderName: group.senderName ?? null,
         name: group.customName?.trim() || group.displayName?.trim() || email.from.name?.trim() || null,
       })
       return
     }
     openContactView(email.from)
-  }, [customFolder, openContactView, openScopedContactView])
+  }, [openContactView, openScopedContactView])
   const openContactInWorkspace = useCallback((contactId: string, edit = false) => {
     setContactReturnTarget(null)
     setContactsSession((prev) => ({
@@ -2646,7 +2657,9 @@ export function Workbench({ client }: { client: MailxClient }) {
       if (oneAtATime) closeReader()
     },
     onOpenContact: openContactInWorkspace,
-    viewingContact: contactView ? { address: contactView.address, senderName: contactView.senderName } : null,
+    viewingContact: contactView && !contactView.subject && !contactView.folderGroup
+      ? { address: contactView.address, senderName: contactView.senderName }
+      : null,
     onSearchAddress: (address) => {
       const trimmed = address.trim()
       if (!trimmed) return
@@ -4479,7 +4492,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             // The whole pane content slides as one piece on a base <-> category <-> contact switch; the
             // key replays it per view. Never the virtual rows themselves.
             <div
-              key={contactView ? `contact:${contactView.address.toLowerCase()}:${contactView.senderName?.toLowerCase() ?? ''}:${contactView.subject ?? ''}` : activeCategoryView ? `category:${activeCategoryView}` : 'base'}
+              key={contactView ? `contact:${contactView.address.toLowerCase()}:${contactView.senderName?.toLowerCase() ?? ''}:${contactView.subject ?? ''}:${contactView.folderGroup ? 'folder' : ''}` : activeCategoryView ? `category:${activeCategoryView}` : 'base'}
               data-slot="list-pane"
               className={cn('h-full min-h-0', slide && !reducedMotion && listSlideClass(slide))}
             >
@@ -4498,6 +4511,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                 ? (activeProfile ? undefined : t('profiles:allAccounts'))
                 : headerScopeName}
               contact={!globalSearchActive && contactView ? {
+                folderGroup: contactView.folderGroup,
                 name: contactView.name,
                 subject: contactView.subject,
                 address: contactView.address,
@@ -4604,6 +4618,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               initialScrollTop={contactView && !subjectView ? undefined : restoreScroll}
               scrollRestore={contactView && !subjectView ? null : scrollRestore}
               onScrollOffset={contactView && !subjectView ? undefined : trackScroll}
+              onOpenSenderGroup={openSenderGroup}
               onViewContact={viewContact}
               onAggregate={contactRules.setAggregated}
               onRenameAggregation={contactRules.openRenameForEmail}

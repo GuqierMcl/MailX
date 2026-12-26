@@ -194,6 +194,30 @@ describe('the contact items of the menu', () => {
     expect(kinds(groups)).toEqual([['aggregate']])
   })
 
+  it('still offers viewing the contact when the active view is narrowed to a folder group or subject', () => {
+    const target = email('a')
+    expect(kinds(emailMenuActions(target, {
+      ...contactCallbacks(),
+      viewingContact: { address: 'notifications@github.com', folderGroup: true },
+    }))).toEqual([['viewContact', 'aggregate']])
+    expect(kinds(emailMenuActions(target, {
+      ...contactCallbacks(),
+      viewingContact: { address: 'notifications@github.com', subject: 'Order shipped' },
+    }))).toEqual([['viewContact', 'aggregate']])
+  })
+
+  it('only offers subject-group archive when the row can be archived locally', () => {
+    const subjectRow = email('a', { senderGroup: { address: 'notifications@github.com', subject: 'Order shipped', total: 2, unread: 1 } })
+    expect(kinds(emailMenuActions(subjectRow, {
+      onSubjectAction: vi.fn(),
+      canArchive: () => true,
+    }))).toEqual([['subjectRead', 'subjectArchive']])
+    expect(kinds(emailMenuActions(subjectRow, {
+      onSubjectAction: vi.fn(),
+      canArchive: () => false,
+    }))).toEqual([['subjectRead']])
+  })
+
   it('hides the whole group for a local-only copy and for a row without a sender address', () => {
     expect(kinds(emailMenuActions(email('a', { localOnly: true }), contactCallbacks()))).toEqual([])
     expect(kinds(emailMenuActions(email('a', { from: { name: null, address: '' } }), contactCallbacks()))).toEqual([])
