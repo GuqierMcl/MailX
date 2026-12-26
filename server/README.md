@@ -1,8 +1,8 @@
 # mailx-server
 
-MailX 的自托管多用户宿主：同一进程为浏览器工作台提供 HTTP API 与 SSE，为远程 Agent 提供可选的 Streamable HTTP MCP，并通过沙箱隔离邮件正文，可选用独立正文源。账号、同步、检索、草稿、发送与工具逻辑全部来自 `core/`，宿主无关领域命令由 `host-rpc/`（`mailx-host-rpc`）统一分发，本包只负责认证、租户生命周期、传输与部署边界。
+MailX 的个人自托管 Web 宿主：同一进程为浏览器工作台提供 HTTP API 与 SSE，为远程 Agent 提供可选的 Streamable HTTP MCP，并通过沙箱隔离邮件正文，可选用独立正文源。账号、同步、检索、草稿、发送与工具逻辑全部来自 `core/`，宿主无关领域命令由 `host-rpc/`（`mailx-host-rpc`）统一分发，本包只负责认证、运行时生命周期、传输与部署边界。
 
-状态：**测试中 / 暂未正式发布（Tier 2，排在桌面端迭代之后）**，单实例部署可运行测试。部署与备份见[自托管指南](../docs/guides/zh-CN/self-hosting.md)，宿主设计见 [Web 服务器宿主](../docs/architecture/web-server.md)，验证方式见[验证指引](../docs/development/validation.md)；实际验证结果记录在当次 PR 与 CI。
+状态：**测试中 / 暂未正式发布（Tier 2，排在桌面端迭代之后）**，单实例部署可运行测试。本包定位为与桌面端 1:1 对齐的**个人单用户自托管实例**（多身份通过应用内「空间」区分）；当前代码中的多用户自动建号、多用户角色与多租户 `TenantManager` 属于未发布测试阶段的过渡实现，计划在正式发布前移除并收敛为进程内常驻唯一 `MailxCore`（不再新增多用户或多租户能力），同时保留本地密码（可选 TOTP、会话管理）、可选 OIDC（收敛为单用户 `issuer` + `subject` 身份绑定，所有登录方式访问同一账号与同一份数据）以及远程 MCP 外部 OIDC 鉴权，迁移时尽量保留原用户 ID 与数据关联。部署与备份见[自托管指南](../docs/guides/zh-CN/self-hosting.md)，宿主设计见 [Web 服务器宿主](../docs/architecture/web-server.md)，验证方式见[验证指引](../docs/development/validation.md)；实际验证结果记录在当次 PR 与 CI。
 
 ## 1. 边界
 
@@ -47,7 +47,7 @@ MailX 的自托管多用户宿主：同一进程为浏览器工作台提供 HTTP
 请求路径：
 
 - 工作台请求经主站会话 Cookie 解析出用户，再取该用户的租户运行时；业务命令统一走 `POST /api/v1/rpc/{command}`。
-- 正文请求经短期正文令牌（绑定邮件与租户）进入对应运行时，不使用会话 Cookie，并下发严格 CSP 与 `nosniff`。
+- 正文请求经短期正文令牌（绑定邮件、租户与签发会话）进入对应运行时，不使用会话 Cookie，并下发严格 CSP 与 `nosniff`。
 - 远程 MCP 请求经实例令牌或 OAuth Bearer 解析出用户和授权范围，拒绝会话 Cookie。
 
 租户按需打开，同一用户的并发首次访问只初始化一次；活跃运行时数量受 `MAILX_MAX_ACTIVE_USERS` 限制，空闲超过 `MAILX_IDLE_EVICT_SECS` 会被回收。收到 `SIGTERM` / `SIGINT` 后停止接收新连接、排空两个监听器，再依次关闭租户运行时。
@@ -60,7 +60,6 @@ MailX 的自托管多用户宿主：同一进程为浏览器工作台提供 HTTP
 /data/
   auth/
     mailx-auth.sqlite3        # 实例级：用户、身份、会话、MCP 令牌、OAuth 授权、审计
-    local-setup.token         # 本地模式的一次性引导令牌，用掉后删除
   users/<UUID>/
     mailx.sqlite3             # 租户邮件、草稿、队列与设置引用
     vault.enc                 # 租户凭证库，主密钥派生
@@ -93,15 +92,11 @@ export MAILX_DATA_DIR="$PWD/.mailx-server-dev"
 cargo run -p mailx-server --locked -- serve
 ```
 
-本地模式下首次启动会在数据目录写入一次性引导令牌：
+允许本地登录且实例中还没有任何用户时，可在工作台初始化页填写邮箱和密码。请在开放访问前完成注册。首个完成本地注册的用户会成为唯一的本地管理员并自动登录。默认启用 TOTP，扫码验证后保存 8 个一次性恢复码，也可明确选择跳过。多用户托管需要 OIDC。要加载真实前端，先 `bun run build`，再设置 `MAILX_STATIC_DIR=frontend/dist`；未设置时只有 API，没有静态工作台。
 
-```sh
-cat "$MAILX_DATA_DIR/auth/local-setup.token"
-```
+初始化和 OIDC 登录的会话有效期为 12 小时。本地登录默认 12 小时，可选择保持登录 30 天。会话保存在认证库中，重启服务后仍按原定时间到期。所有用户均可在「账户与安全」查看到期时间，本地账号还可退出其他会话。启用或关闭 TOTP 会撤销其他会话，并轮换当前会话的 Cookie 和 CSRF 令牌，保留原到期时间。详见[本地认证与会话接口](../docs/architecture/web-server.md#本地认证与会话接口)。
 
-在工作台初始化页使用该令牌创建管理员账号。本地模式只建立一个管理员，多用户托管需要 OIDC。要加载真实前端，先 `bun run build`，再设置 `MAILX_STATIC_DIR=frontend/dist`；未设置时只有 API，没有静态工作台。
-
-`healthcheck` 子命令向本机监听端口发起请求，供容器健康检查使用；`reset-local-admin` 在容器内重置本地管理员并吊销现有会话，用法见 `mailx-server --help`。
+`healthcheck` 子命令向本机监听端口发起请求，供容器健康检查使用。`reset-local-admin` 可补建本地管理员，或将唯一管理员的登录邮箱改为 `--email` 指定的地址，重置密码和 TOTP，生成新恢复码并撤销该管理员的所有 Web 会话。如有多个本地管理员，命令会停止并提示核对。用法见 `mailx-server --help`。回退到要求 TOTP 的旧版前，请先在当前版本启用 TOTP。
 
 ## 7. 新增能力落在哪里
 

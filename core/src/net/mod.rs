@@ -70,6 +70,22 @@ pub(crate) struct ProxyRoute {
     pub auth: Option<(String, SecretValue)>,
 }
 
+impl ProxyRoute {
+    /// The same proxy with the same sign-in.
+    fn same(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.host == other.host
+            && self.port == other.port
+            && match (&self.auth, &other.auth) {
+                (None, None) => true,
+                (Some((user, password)), Some((other_user, other_password))) => {
+                    user == other_user && password.expose_secret() == other_password.expose_secret()
+                }
+                _ => false,
+            }
+    }
+}
+
 /// How to reach a server. `Default` connects directly.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct NetRoute {
@@ -134,8 +150,9 @@ pub(crate) enum NetError {
     Timeout,
 }
 
-/// Reason recorded when the server and rustls share no TLS version or cipher
-/// suite. Kept inside `Tls` so every existing mapping treats it as a TLS failure.
+/// Reason recorded when the server and rustls share no compatible TLS version,
+/// cipher suite, or handshake signature verification support. Kept inside
+/// `Tls` so every existing mapping treats it as a TLS failure.
 const TLS_INCOMPATIBLE: &str = "no TLS parameters in common with the server";
 
 /// Generic sanitized reason recorded for TLS handshake or verification errors.
@@ -153,7 +170,8 @@ const TLS_TRANSPORT_CLOSED: &str = "connection closed during TLS handshake";
 /// Next recovery step [`with_tls_fallback`] may take after an attempt fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TlsFallbackStep {
-    /// Server shared no TLS parameters with rustls; retry once on `Platform`.
+    /// Server shared no compatible TLS parameters or handshake signature
+    /// support with rustls; retry once on `Platform`.
     RetryOnPlatform,
     /// Unpinned `Platform` handshake failed; probe the presented certificate
     /// once without returning an open stream or sending credentials.
@@ -177,8 +195,10 @@ impl NetError {
         }
     }
 
-    /// The server rejected every TLS version and cipher suite rustls offered.
-    /// Certificate, timeout and connection failures never qualify.
+    /// The server rejected every TLS version and cipher suite rustls offered,
+    /// or rustls could not verify the handshake signature of an otherwise
+    /// accepted certificate. Certificate refusal, timeout and connection
+    /// failures never qualify.
     pub(crate) fn is_tls_incompatible(&self) -> bool {
         self.tls_fallback_step() == Some(TlsFallbackStep::RetryOnPlatform)
     }
@@ -443,10 +463,15 @@ async fn mail_tls_stream(
     let config = mail_tls_config(verifier.clone(), share_resumption)?;
     match tls_handshake(stream, host, config).await {
         Ok(stream) => Ok(stream),
-        Err(error) => Err(verifier
-            .take_rejected()
-            .map(|details| NetError::Certificate(Box::new(details)))
-            .unwrap_or(error)),
+        Err(error) => {
+            if let Some(details) = verifier.take_rejected() {
+                return Err(NetError::Certificate(Box::new(details)));
+            }
+            if verifier.signature_incompatible() {
+                return Err(NetError::Tls(TLS_INCOMPATIBLE.into()));
+            }
+            Err(error)
+        }
     }
 }
 
@@ -1805,5 +1830,317 @@ mod certificate_tests {
             try_platform("legacy.example.test", None).await,
             Err(NetError::Tls(_))
         ));
+    }
+
+    /// Simulates a certificate that `rustls` (`webpki` / `ring`) rejects at
+    /// handshake signature verification (e.g. X.509 v1 or RSA-1024) even after
+    /// `verify_server_cert` accepts it via a user pin or system trust anchor.
+    #[derive(Debug)]
+    struct RefuseHandshakeSignature {
+        inner: Arc<dyn ServerCertVerifier>,
+        error: rustls::Error,
+    }
+
+    impl ServerCertVerifier for RefuseHandshakeSignature {
+        fn verify_server_cert(
+            &self,
+            end_entity: &rustls::pki_types::CertificateDer<'_>,
+            intermediates: &[rustls::pki_types::CertificateDer<'_>],
+            server_name: &ServerName<'_>,
+            ocsp_response: &[u8],
+            now: rustls::pki_types::UnixTime,
+        ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+            self.inner.verify_server_cert(
+                end_entity,
+                intermediates,
+                server_name,
+                ocsp_response,
+                now,
+            )
+        }
+        fn verify_tls12_signature(
+            &self,
+            _: &[u8],
+            _: &rustls::pki_types::CertificateDer<'_>,
+            _: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            Err(self.error.clone())
+        }
+        fn verify_tls13_signature(
+            &self,
+            _: &[u8],
+            _: &rustls::pki_types::CertificateDer<'_>,
+            _: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            Err(self.error.clone())
+        }
+        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+            self.inner.supported_verify_schemes()
+        }
+    }
+
+    #[tokio::test]
+    async fn pinned_certificate_signature_incompatibility_falls_back_to_platform_tls() {
+        let tls = TestTls::for_names(&["campus-legacy.example.test"]);
+        let served_pin = CertificatePin::of(tls.certificate.as_ref());
+        let mut store = RootCertStore::empty();
+        store.add(tls.certificate.clone()).unwrap();
+        let trusted_roots: Arc<dyn ServerCertVerifier> =
+            WebPkiServerVerifier::builder_with_provider(Arc::new(store), crypto_provider())
+                .build()
+                .unwrap();
+        let refuse_untrusted: Arc<dyn ServerCertVerifier> = Arc::new(RefuseAll(
+            WebPkiServerVerifier::builder_with_provider(
+                Arc::new({
+                    let mut roots = RootCertStore::empty();
+                    roots.add(tls.certificate.clone()).unwrap();
+                    roots
+                }),
+                crypto_provider(),
+            )
+            .build()
+            .unwrap(),
+        ));
+        let legacy_verifier: Arc<dyn ServerCertVerifier> = Arc::new(RefuseHandshakeSignature {
+            inner: refuse_untrusted.clone(),
+            error: rustls::Error::InvalidCertificate(rustls::CertificateError::BadSignature),
+        });
+        let trusted_legacy_verifier: Arc<dyn ServerCertVerifier> =
+            Arc::new(RefuseHandshakeSignature {
+                inner: trusted_roots,
+                error: rustls::Error::InvalidCertificate(rustls::CertificateError::BadSignature),
+            });
+        let general_failure_verifier: Arc<dyn ServerCertVerifier> =
+            Arc::new(RefuseHandshakeSignature {
+                inner: refuse_untrusted,
+                error: rustls::Error::General("transient".into()),
+            });
+
+        let run_rustls = |verifier: Arc<dyn ServerCertVerifier>, pin: Option<CertificatePin>| {
+            let server_cfg = tls.server.clone();
+            async move {
+                let (client, server) = tokio::io::duplex(16 * 1024);
+                let acceptor = tokio_rustls::TlsAcceptor::from(server_cfg);
+                let task = tokio::spawn(async move {
+                    if let Ok(mut stream) = acceptor.accept(server).await {
+                        let mut byte = [0];
+                        if stream.read_exact(&mut byte).await.is_ok() {
+                            let _ = stream.write_all(&byte).await;
+                        }
+                    }
+                });
+                let outcome = async {
+                    let mut stream = upgrade_mail_tls_with(
+                        Box::new(client),
+                        "campus-legacy.example.test",
+                        verifier,
+                        pin,
+                    )
+                    .await?;
+                    stream.write_all(b"x").await.unwrap();
+                    let mut byte = [0];
+                    stream.read_exact(&mut byte).await.unwrap();
+                    Ok::<(), NetError>(())
+                }
+                .await;
+                task.abort();
+                outcome
+            }
+        };
+
+        // 1. Before trusting: verify_server_cert fails first and surfaces NetError::Certificate
+        //    (never classified as TLS_INCOMPATIBLE).
+        let unpinned = run_rustls(legacy_verifier.clone(), None).await;
+        assert!(
+            matches!(unpinned, Err(NetError::Certificate(_))),
+            "{unpinned:?}"
+        );
+        assert_eq!(
+            unpinned.as_ref().unwrap_err().tls_fallback_step(),
+            Some(TlsFallbackStep::CertificateDescribed)
+        );
+
+        // 2. With a mismatched pin: still surfaces NetError::Certificate, never falls back.
+        let wrong_pin = CertificatePin::of(b"another certificate");
+        let mismatched = run_rustls(legacy_verifier.clone(), Some(wrong_pin.clone())).await;
+        assert!(
+            matches!(mismatched, Err(NetError::Certificate(_))),
+            "{mismatched:?}"
+        );
+
+        // 2b. Non-incompatibility errors from signature verification stay generic TLS errors.
+        let general = run_rustls(general_failure_verifier, Some(served_pin.clone())).await;
+        assert!(
+            matches!(general, Err(NetError::Tls(_)))
+                && !general.as_ref().unwrap_err().is_tls_incompatible(),
+            "{general:?}"
+        );
+
+        // 2c. Unpinned OS-trusted certificate whose handshake signature rustls rejects
+        //     also signals TLS_INCOMPATIBLE for Platform fallback.
+        let unpinned_trusted = run_rustls(trusted_legacy_verifier, None).await;
+        assert!(
+            unpinned_trusted
+                .as_ref()
+                .is_err_and(NetError::is_tls_incompatible),
+            "{unpinned_trusted:?}"
+        );
+
+        // 3. With the exact trusted pin: verify_server_cert passes, signature verification is
+        //    rejected by rustls, and mail_tls_stream signals TLS_INCOMPATIBLE so
+        //    with_tls_fallback retries once on Platform TLS (still enforcing the pin).
+        let pinned_rustls = run_rustls(legacy_verifier.clone(), Some(served_pin.clone())).await;
+        assert!(
+            pinned_rustls
+                .as_ref()
+                .is_err_and(NetError::is_tls_incompatible),
+            "{pinned_rustls:?}"
+        );
+
+        let tried = Mutex::new(Vec::new());
+        let host = "campus-legacy-pin-fallback.example.test";
+        let port = 2993;
+        let fallback_result = with_tls_fallback(
+            host,
+            port,
+            |stack| {
+                tried.lock().unwrap().push(stack);
+                let server_cfg = tls.server.clone();
+                let verifier = legacy_verifier.clone();
+                let pin = Some(served_pin.clone());
+                async move {
+                    let (client, server) = tokio::io::duplex(16 * 1024);
+                    let acceptor = tokio_rustls::TlsAcceptor::from(server_cfg);
+                    let task = tokio::spawn(async move {
+                        if let Ok(mut stream) = acceptor.accept(server).await {
+                            let mut byte = [0];
+                            if stream.read_exact(&mut byte).await.is_ok() {
+                                let _ = stream.write_all(&byte).await;
+                            }
+                        }
+                    });
+                    let outcome = async {
+                        let mut stream = match stack {
+                            TlsStack::Rustls => {
+                                upgrade_mail_tls_with(Box::new(client), host, verifier, pin).await?
+                            }
+                            TlsStack::Platform => {
+                                platform_handshake(Box::new(client), host, pin).await?
+                            }
+                            TlsStack::PlatformInspectCertificate => {
+                                return Err(
+                                    platform_inspect_certificate(Box::new(client), host).await
+                                );
+                            }
+                        };
+                        stream.write_all(b"p").await.unwrap();
+                        let mut byte = [0];
+                        stream.read_exact(&mut byte).await.unwrap();
+                        Ok::<(), NetError>(())
+                    }
+                    .await;
+                    task.abort();
+                    outcome
+                }
+            },
+            NetError::tls_fallback_step,
+        )
+        .await;
+        assert_eq!(fallback_result, Ok(()));
+        assert_eq!(
+            tried.into_inner().unwrap(),
+            [TlsStack::Rustls, TlsStack::Platform]
+        );
+
+        // 3b. If the server swaps certificates on the Platform retry, pin verification
+        //     still fails with NetError::Certificate and does not learn Platform.
+        let swapped_tls = TestTls::for_names(&["campus-legacy-swapped.example.test"]);
+        let swapped_host = "campus-legacy-swapped.example.test";
+        let swapped_port = 2994;
+        let swapped_result = with_tls_fallback(
+            swapped_host,
+            swapped_port,
+            |stack| {
+                let server_cfg = match stack {
+                    TlsStack::Rustls => tls.server.clone(),
+                    _ => swapped_tls.server.clone(),
+                };
+                let verifier = legacy_verifier.clone();
+                let pin = Some(served_pin.clone());
+                async move {
+                    let (client, server) = tokio::io::duplex(16 * 1024);
+                    let acceptor = tokio_rustls::TlsAcceptor::from(server_cfg);
+                    let task = tokio::spawn(async move {
+                        if let Ok(mut stream) = acceptor.accept(server).await {
+                            let mut byte = [0];
+                            if stream.read_exact(&mut byte).await.is_ok() {
+                                let _ = stream.write_all(&byte).await;
+                            }
+                        }
+                    });
+                    let outcome = async {
+                        match stack {
+                            TlsStack::Rustls => {
+                                upgrade_mail_tls_with(
+                                    Box::new(client),
+                                    swapped_host,
+                                    verifier,
+                                    pin,
+                                )
+                                .await?;
+                            }
+                            TlsStack::Platform => {
+                                platform_handshake(Box::new(client), swapped_host, pin).await?;
+                            }
+                            TlsStack::PlatformInspectCertificate => {
+                                return Err(platform_inspect_certificate(
+                                    Box::new(client),
+                                    swapped_host,
+                                )
+                                .await);
+                            }
+                        }
+                        Ok::<(), NetError>(())
+                    }
+                    .await;
+                    task.abort();
+                    outcome
+                }
+            },
+            NetError::tls_fallback_step,
+        )
+        .await;
+        assert!(
+            matches!(swapped_result, Err(NetError::Certificate(_))),
+            "{swapped_result:?}"
+        );
+        assert_eq!(
+            learned_stack(&(swapped_host.to_owned(), swapped_port)),
+            None
+        );
+
+        // 4. An endpoint already proven on Rustls still never downgrades to Platform.
+        let locked_host = "rustls-locked-signature-check.example.test";
+        let locked_port = 3993;
+        let _ = with_tls_fallback(
+            locked_host,
+            locked_port,
+            |_| async { Ok::<(), NetError>(()) },
+            NetError::tls_fallback_step,
+        )
+        .await;
+        let locked_tried = Mutex::new(Vec::new());
+        let locked_result = with_tls_fallback(
+            locked_host,
+            locked_port,
+            |stack| {
+                locked_tried.lock().unwrap().push(stack);
+                async { Err::<(), NetError>(NetError::Tls(TLS_INCOMPATIBLE.into())) }
+            },
+            NetError::tls_fallback_step,
+        )
+        .await;
+        assert!(locked_result.is_err());
+        assert_eq!(locked_tried.into_inner().unwrap(), [TlsStack::Rustls]);
     }
 }

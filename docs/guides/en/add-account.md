@@ -60,6 +60,8 @@ If you use Advanced Protection, security-key-only 2-Step Verification, or a work
 
 Later, you can click **Sign in again** in account settings without re-entering your client credentials, or click **Change client** to switch to a different Google Cloud client while keeping your local mail, archives, and rules. Your client secret stays in this computer's password store and is never uploaded by settings sync.
 
+If Gmail opens in your browser but MailX cannot connect or suddenly stops syncing, your proxy node is likely blocking mail ports (`993` / `465` / `587`) or routing them directly—see [Troubleshooting & FAQ](/en/docs/troubleshooting/#gmail-opens-in-my-browser-so-why-cant-mailx-connect-or-why-did-syncing-suddenly-stop).
+
 </details>
 
 <details>
@@ -70,6 +72,15 @@ Later, you can click **Sign in again** in account settings without re-entering y
 3. Choose **iCloud** in MailX and enter your iCloud Mail address and that password.
 
 Changing or resetting your Apple Account password revokes app-specific passwords; create a new one and update it in MailX.
+
+</details>
+
+<details>
+<summary><strong>LINUX DO Mail</strong></summary>
+
+1. Make sure your `@linux.do` mailbox is active and you can sign in on `webmail.linux.do`.
+2. Choose **LINUX DO Mail** in MailX and enter your full `@linux.do` address and mailbox password (or an app-specific password if two-factor authentication is enabled; not your forum login password).
+3. MailX fills in `mail.linux.do` (`993` IMAP / `465` SMTP, implicit TLS). If your network blocks port `465`, open **Advanced settings** and switch SMTP to port `587` with `STARTTLS`.
 
 </details>
 

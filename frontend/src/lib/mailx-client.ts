@@ -2,6 +2,8 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import type {
   ActionItemExportInput,
+  AccountCustomIconData,
+  SetAccountIconRequest,
   DeleteOpenPgpKeyRequest,
   ExportOpenPgpSecretKeyRequest,
   GenerateOpenPgpKeyRequest,
@@ -94,9 +96,19 @@ import type {
   MarkScopeReadOutcome,
   ArchiveInboxCategoryRequest,
   ArchiveOutcome,
+  CreateMailCategoryRequest,
+  ListMailCategoriesRequest,
   MailCategory,
+  MailCategoryDef,
+  RestoreEmailsCategoryRequest,
+  SetEmailsCategoryOutcome,
+  SetEmailsCategoryRequest,
+  UpdateMailCategoryRequest,
+  SetAsideOutcome,
   SnoozeOutcome,
   SnoozeDue,
+  RemindersDue,
+  RemindersSnapshot,
   CreateAccountRequest,
   CreateDraftFromRequest,
   CreateDraftRequest,
@@ -168,6 +180,7 @@ import type {
   ContactSenderPreview,
   ContactSuggestion,
   CollectedContact,
+  CollectedContactSort,
   CorrespondentAttachmentsPage,
   CsvExportResult,
   CsvImportResult,
@@ -348,6 +361,51 @@ export type OAuthSessionStart = OAuthSessionHandle & {
   deviceCode?: OAuthDeviceCodePrompt
 }
 
+export type StorageLocationMode = 'default' | 'custom' | 'portable' | 'envOverride'
+export type StorageTargetAction = 'migrateToEmpty' | 'switchToExisting'
+export type RestoreDefaultMode = 'migrate' | 'switchOnly'
+export type RevealStorageTarget = 'current' | 'pendingCleanup'
+export type StorageMigrationPhase = 'idle' | 'copying' | 'verifying' | 'switching' | 'completed' | 'cancelled' | 'failed'
+
+export interface StorageMigrationProgress {
+  phase: StorageMigrationPhase
+  sourceDir: string
+  targetDir: string
+  copiedBytes: number
+  totalBytes: number
+  copiedFiles: number
+  totalFiles: number
+  error: ClientFailure | null
+}
+
+export interface PendingStorageCleanup {
+  path: string
+  bytes: number
+}
+
+export interface StorageTargetInspection {
+  pickToken: string
+  selectedDir: string
+  resolvedDir: string
+  action: StorageTargetAction
+  sourceBytes: number
+  availableBytes: number | null
+  existingDatabase: boolean
+}
+
+export interface StorageLocationSnapshot {
+  mode: StorageLocationMode
+  currentDir: string
+  defaultDir: string
+  defaultDirHasDatabase: boolean
+  canChange: boolean
+  canRestoreDefault: boolean
+  pendingCleanup: PendingStorageCleanup | null
+  migration: StorageMigrationProgress | null
+  lastMigrationError: ClientFailure | null
+  mcpAgentsNeedRefresh: boolean
+}
+
 export interface MailxClient {
   readonly available: boolean
   getStartupStatus(): Promise<StartupStatus>
@@ -393,6 +451,10 @@ export interface MailxClient {
   updateConnection(request: UpdateConnectionRequest): Promise<Account>
   /** Renames or recolors the account; sync keeps running. */
   updateProfile(request: UpdateProfileRequest): Promise<Account>
+  /** Sets or clears an account's custom icon (preset, emoji, or normalized upload). */
+  setAccountIcon(request: SetAccountIconRequest): Promise<Account>
+  /** Loads normalized custom uploaded icon bytes for an account, or `null` if none. */
+  getAccountIcon(accountId: string): Promise<AccountCustomIconData | null>
   /** Replaces only the account's network route (works for OAuth2, IMAP/SMTP, POP3 and EWS). */
   updateAccountRoute(request: UpdateAccountRouteRequest): Promise<Account>
   /** Removes local data only. A sending item blocks removal; retries return the same receipt. */
@@ -523,6 +585,20 @@ export interface MailxClient {
   deleteMailTag(id: string): Promise<void>
   /** Reorders local mail tags by id. */
   reorderMailTags(tagIds: string[]): Promise<MailTag[]>
+  /** Lists all built-in and custom mail categories with scoped inbox unread/total counts. */
+  listMailCategories(request?: ListMailCategoriesRequest): Promise<MailCategoryDef[]>
+  /** Creates a user-defined mail category. */
+  createMailCategory(request: CreateMailCategoryRequest): Promise<MailCategoryDef>
+  /** Updates a built-in or user-defined mail category. */
+  updateMailCategory(request: UpdateMailCategoryRequest): Promise<MailCategoryDef>
+  /** Deletes a user-defined mail category without deleting any emails. */
+  deleteMailCategory(id: string): Promise<void>
+  /** Reorders mail categories (keeping `personal` first). */
+  reorderMailCategories(categoryIds: MailCategory[]): Promise<MailCategoryDef[]>
+  /** Sets or clears per-message manual category overrides for up to 500 emails. */
+  setEmailsCategory(request: SetEmailsCategoryRequest): Promise<SetEmailsCategoryOutcome>
+  /** Restores prior per-message manual category overrides returned by `setEmailsCategory`. */
+  restoreEmailsCategory(request: RestoreEmailsCategoryRequest): Promise<void>
   /** Lists incoming mail automation rules in execution priority order. */
   listMailRules(): Promise<MailRule[]>
   /** Creates or updates an incoming mail automation rule. */
@@ -551,8 +627,13 @@ export interface MailxClient {
   upsertContactGroup(request: UpsertContactGroupInput): Promise<ContactGroup>
   /** Deletes a contact group by ID. */
   deleteContactGroup(id: string): Promise<boolean>
-  /** Automatically collected correspondents not yet saved or suppressed. */
-  listCollectedContacts(options?: { query?: string; limit?: number }): Promise<CollectedContact[]>
+  /** Automatically collected correspondents (optionally including saved contacts and recent-first ranking). */
+  listCollectedContacts(options?: {
+    query?: string
+    limit?: number
+    includeSaved?: boolean
+    sort?: CollectedContactSort
+  }): Promise<CollectedContact[]>
   /** Addresses explicitly suppressed from autocomplete and collected contacts. */
   listSuppressedSuggestions(): Promise<string[]>
   /** Suppresses or restores an address in autocomplete and collected contacts. */
@@ -609,7 +690,7 @@ export interface MailxClient {
     address: string,
     isPriority: boolean,
     isBlocked: boolean,
-    options?: { categoryOverride?: MailCategory | null; showInMainList?: boolean },
+    options?: { categoryOverride?: MailCategory | null; showInMainList?: boolean; clearMessageOverrides?: boolean },
   ): Promise<SenderRuleState>
   /** The senders whose mail collapses into one row in inbox lists, with their visible message counts. */
   listContactAggregations(): Promise<ContactAggregation[]>
@@ -637,6 +718,12 @@ export interface MailxClient {
   suggestContacts(query: string, limit?: number, includeGroups?: boolean): Promise<ContactSuggestion[]>
   /** Restores only an archive operation's changes; newer changes are never overwritten. */
   undoArchive(undoToken: string): Promise<void>
+  /** Parks inbox emails locally outside the inbox without a reminder; the server is not touched. */
+  setAsideEmails(emailIds: string[], partial?: boolean): Promise<SetAsideOutcome>
+  /** Returns set-aside emails back to the inbox immediately. */
+  unsetAsideEmails(emailIds: string[], partial?: boolean): Promise<SetAsideOutcome>
+  /** Restores only a set-aside operation's changes; newer changes are never overwritten. */
+  undoSetAside(undoToken: string): Promise<void>
   /** Snoozes inbox emails locally until `snoozedUntil`; the server is not touched. */
   snoozeEmails(emailIds: string[], snoozedUntil: string, partial?: boolean): Promise<SnoozeOutcome>
   /** Cancels snooze and returns inbox emails immediately. */
@@ -645,9 +732,23 @@ export interface MailxClient {
   undoSnooze(undoToken: string): Promise<void>
   /** Dismisses the pending-reminder badge on awakened inbox emails without moving them. */
   acknowledgeSnooze(emailIds: string[]): Promise<void>
+  /** Enables or updates Watch-for-Reply tracking on sent/own-sent messages. */
+  watchReplyEmails(emailIds: string[], dueAt: string, partial?: boolean): Promise<SnoozeOutcome>
+  /** Cancels or ends Watch-for-Reply tracking on sent/own-sent messages. */
+  unwatchReplyEmails(emailIds: string[], partial?: boolean): Promise<SnoozeOutcome>
+  /** Restores only a Watch-for-Reply operation's changes. */
+  undoWatchReply(undoToken: string): Promise<void>
+  /** Lists currently due reminders and upcoming counts across the given accounts (or all). */
+  listReminders(accountIds?: string[] | null): Promise<RemindersSnapshot>
+  /** Dismisses due snooze reminders and/or ends watched reply reminders. */
+  dismissReminders(request: { reminderIds?: string[]; emailIds?: string[] }): Promise<void>
+  /** Reschedules any due or upcoming reminder by reminder id. */
+  snoozeReminder(reminderId: string, dueAt: string): Promise<void>
   setReplyDismissed(emailIds: string[], dismissed: boolean): Promise<void>
   /** Fires when one or more snoozed emails reach their reminder time. */
   onSnoozeDue(listener: (due: SnoozeDue) => void): () => void
+  /** Fires when one or more unified reminders (snooze, watch-for-reply, etc.) become due. */
+  onRemindersDue(listener: (due: RemindersDue) => void): () => void
   /** Committed local flag/archive changes, including those made by agents. */
   onMailStateChanged(listener: (change: MailStateChanged) => void): () => void
   /** Hears when deletions reached the server or came back (`givenBack`). */
@@ -668,7 +769,7 @@ export interface MailxClient {
   notifyNetworkOnline(): Promise<void>
   /** Receives historical backfill progress snapshots. */
   onBackfill(listener: (tasks: AccountBackfillTask[]) => void): () => void
-  /** `null` unless the user enabled sender avatars and the sender has one. */
+  /** `null` unless sender avatars are enabled and the sender has one. */
   getAvatar(accountId: string, address: string): Promise<AvatarImage | null>
   /** Saves the selected attachments as a ZIP to the default folder or through the save dialog. */
   saveAttachmentArchive(emailId: string, attachmentIds: string[], options?: { prompt?: boolean }): Promise<AttachmentSaveOutcome>
@@ -688,7 +789,7 @@ export interface MailxClient {
   hydrateBodyImage?(request: { emailId: string; documentToken: string; source: Exclude<BodyImageSource, { kind: 'data' }> }): Promise<HydratedBodyImage>
   /** Main window. Copies a validated body image (decoded RGBA bitmap) to the OS clipboard. */
   copyBodyImage?(request: { emailId: string; documentToken: string; source: BodyImageSource }): Promise<void>
-  /** Main window. Always prompts with the native Save As dialog to save a validated body image. */
+  /** Main window. Always prompts with the native Save As dialog to save a validated body image, or the original of an embedded one too large to show. */
   saveBodyImage?(request: { emailId: string; documentToken: string; source: BodyImageSource }): Promise<AttachmentSaveOutcome>
   /** Main window. Copies the original http(s) URL of a remote image slot strictly from local cache. */
   copyBodyImageUrl?(request: { emailId: string; documentToken: string; index: number }): Promise<void>
@@ -837,6 +938,14 @@ export interface MailxClient {
   setAutostart(enabled: boolean): Promise<AutostartSnapshot>
   getDefaultMailClient(): Promise<DefaultMailClientSnapshot>
   setDefaultMailClient(): Promise<DefaultMailClientSnapshot>
+  getStorageLocation(): Promise<StorageLocationSnapshot>
+  pickStorageDirectory(): Promise<StorageTargetInspection | null>
+  applyStorageLocation(pickToken: string): Promise<void>
+  cancelStorageMigration(): Promise<void>
+  restoreDefaultStorageLocation(mode: RestoreDefaultMode): Promise<void>
+  cleanupPreviousStorageLocation(dismissOnly: boolean): Promise<StorageLocationSnapshot>
+  revealStorageDirectory(target: RevealStorageTarget): Promise<void>
+  onStorageMigration(listener: (progress: StorageMigrationProgress) => void): () => void
   /** Resolves once the host event listener is registered. */
   onSettingsChanged(listener: (change: { revision: number }) => void): Promise<() => void>
   /** Shows a sample notification with the saved notification settings. */
@@ -873,8 +982,8 @@ export interface MailxClient {
   addDroppedAttachments(request: AddDroppedRequest): Promise<DroppedFilesAdded | null>
   /**
    * Composer window (own draft) or the main window's inline composer. Reads file paths directly from the OS
-   * clipboard in the desktop host (no path crosses IPC) and attaches regular files; `null` when the OS clipboard
-   * holds no file list.
+   * clipboard in the desktop host (no path crosses IPC), stores valid image files for insertion into the body,
+   * and attaches the rest; `null` when the OS clipboard holds no file list.
    */
   addClipboardAttachments(draftId: string, expectedRevision: number): Promise<ClipboardFilesAdded | null>
   /** Composer window (own draft) or the main window's inline composer. Attaches one pasted file from its raw bytes. */
@@ -1167,7 +1276,7 @@ export type FileDragEvent = {
 }
 export type AddDroppedRequest = { draftId: string; expectedRevision: number; dropId: string; placement: 'attachment' | 'inline' }
 export type DroppedFilesAdded = { draft: Draft; inserted: InlineImage[]; attachedInstead: number }
-export type ClipboardFilesAdded = { draft: Draft | null; folders: number }
+export type ClipboardFilesAdded = { draft: Draft | null; inserted: InlineImage[]; folders: number }
 
 export type NotificationOpen = { accountId: string; emailId: string | null; outboxId?: string | null }
 
@@ -1323,6 +1432,14 @@ export function createDesktopClient(): MailxClient {
     setAutostart: (enabled) => call<AutostartSnapshot>('autostart_set', { enabled }),
     getDefaultMailClient: () => call<DefaultMailClientSnapshot>('default_mail_get'),
     setDefaultMailClient: () => call<DefaultMailClientSnapshot>('default_mail_set'),
+    getStorageLocation: () => call<StorageLocationSnapshot>('storage_get_location'),
+    pickStorageDirectory: () => call<StorageTargetInspection | null>('storage_pick_directory'),
+    applyStorageLocation: (pickToken) => call<void>('storage_apply_location', { pickToken }),
+    cancelStorageMigration: () => call<void>('storage_cancel_migration'),
+    restoreDefaultStorageLocation: (mode) => call<void>('storage_restore_default', { mode }),
+    cleanupPreviousStorageLocation: (dismissOnly) => call<StorageLocationSnapshot>('storage_cleanup_previous', { dismissOnly }),
+    revealStorageDirectory: (target) => call<void>('storage_reveal_directory', { target }),
+    onStorageMigration: (listener) => subscribe<StorageMigrationProgress>('mailx://storage-migration', listener),
     testNotification: () => call<void>('notifications_test'),
     previewSound: (sound) => call<void>('notifications_preview_sound', { sound }),
     onNotificationOpen(listener, onReady) {

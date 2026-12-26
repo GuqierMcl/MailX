@@ -40,9 +40,12 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toast'
+import { categoryDisplayName } from '@/features/mail/category-utils'
 import { formatListTime } from '@/features/mail/format'
+import { removeAsUser } from '@/features/mail/own-removals'
 import { TagDot } from '@/features/mail/tag-badge'
 import { nextTagColor } from '@/features/mail/tag-utils'
+import { useMailCategories } from '@/features/mail/use-mail-categories'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import type { MailxClient } from '@/lib/mailx-client'
@@ -271,7 +274,8 @@ export function MailRulePreviewDialog({
     setRunning(true)
     setRunError(null)
     try {
-      const outcome = await client.runMailRule(request)
+      // A rule can move any message to Trash, including the one open behind this dialog.
+      const outcome = await removeAsUser(client, () => true, () => client.runMailRule(request), ({ appliedCount }) => appliedCount > 0)
       void queryClient.invalidateQueries({ queryKey: ruleKeys.all })
       void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
       void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
@@ -420,6 +424,7 @@ export function MailRuleDialog({
 }) {
   useTranslation(['settings', 'mail'])
   const queryClient = useQueryClient()
+  const { categories, enabledCategories, categoriesById } = useMailCategories(client, open)
 
   const selectableAccounts = useMemo(
     () => accounts.filter((acct) => !isLocalContainerAccount(acct)),
@@ -438,7 +443,7 @@ export function MailRuleDialog({
 
   const [name, setName] = useState<string>(() => (
     rule?.name
-      ?? (prefill ? (prefill.senderName?.trim() || prefill.senderAddress) : '')
+      ?? (prefill ? (prefill.nameSuggestion?.trim() || prefill.senderName?.trim() || prefill.senderAddress || '') : '')
   ))
   const [enabled, setEnabled] = useState<boolean>(() => rule?.enabled ?? true)
   const [accountId, setAccountId] = useState<string | null>(() => {
@@ -474,7 +479,7 @@ export function MailRuleDialog({
     }]
   })
 
-  const [selectedTagIds, setSelectedTagIds] = useState<string[]>(() => rule?.actions.tagIds ?? [])
+  const [selectedTagIds, setSelectedTagIds] = useState<string[]>(() => rule?.actions.tagIds ?? prefill?.addTagIds ?? [])
   const [skipInbox, setSkipInbox] = useState<boolean>(() => rule?.actions.skipInbox ?? false)
   const [disposition, setDisposition] = useState<DispositionMode>(() => initialDisposition)
   const [moveToFolderId, setMoveToFolderId] = useState<string | null>(() => rule?.actions.moveToFolderId ?? null)
@@ -699,11 +704,12 @@ export function MailRuleDialog({
         : acct.emailAddress,
     ])),
   }
-  const categoryItems: Record<CategoryChoice, string> = {
+  const categoryItems: Record<string, string> = {
     none: t('settings:mailRulesCategoryKeepAuto'),
-    personal: t('mail:categoryPersonal'),
-    notifications: t('mail:categoryNotifications'),
-    newsletters: t('mail:categoryNewsletters'),
+    ...Object.fromEntries(categories.map((cat) => [cat.id, categoryDisplayName(cat)])),
+    ...(setCategory !== 'none' && !categoriesById.has(setCategory)
+      ? { [setCategory]: categoryDisplayName(setCategory, categoriesById) }
+      : {}),
   }
   const dispositionItems: Record<DispositionMode, string> = {
     none: t('settings:mailRulesDispositionNone'),
@@ -756,7 +762,7 @@ export function MailRuleDialog({
                 items={accountItems}
                 onValueChange={handleAccountChange}
               >
-                <SelectTrigger aria-label={t('settings:mailRulesScopeLabel')}>
+                <SelectTrigger aria-label={t('settings:mailRulesScopeLabel')} className="w-full min-w-0">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -1020,14 +1026,14 @@ export function MailRuleDialog({
               {/* Filing / disposition */}
               <div className="flex flex-col gap-2.5 rounded-lg bg-muted/30 p-3">
                 <div className="grid gap-2.5 sm:grid-cols-2">
-                  <div className="flex flex-col gap-1.5">
+                  <div className="flex min-w-0 flex-col gap-1.5">
                     <Label className="text-xs text-muted-foreground">{t('settings:mailRulesDispositionLabel')}</Label>
                     <Select
                       value={disposition}
                       items={dispositionItems}
                       onValueChange={(value) => { if (value) handleDispositionChange(value as DispositionMode) }}
                     >
-                      <SelectTrigger aria-label={t('settings:mailRulesDispositionLabel')} className="h-9">
+                      <SelectTrigger aria-label={t('settings:mailRulesDispositionLabel')} className="h-9 w-full min-w-0">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -1040,21 +1046,24 @@ export function MailRuleDialog({
                     </Select>
                   </div>
 
-                  <div className="flex flex-col gap-1.5">
+                  <div className="flex min-w-0 flex-col gap-1.5">
                     <Label className="text-xs text-muted-foreground">{t('settings:mailRulesCategoryLabel')}</Label>
                     <Select
                       value={setCategory}
                       items={categoryItems}
                       onValueChange={(value) => { if (value) setSetCategory(value as CategoryChoice) }}
                     >
-                      <SelectTrigger aria-label={t('settings:mailRulesCategoryLabel')} className="h-9">
+                      <SelectTrigger aria-label={t('settings:mailRulesCategoryLabel')} className="h-9 w-full min-w-0">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem value="none">{categoryItems.none}</SelectItem>
-                        <SelectItem value="personal">{categoryItems.personal}</SelectItem>
-                        <SelectItem value="notifications">{categoryItems.notifications}</SelectItem>
-                        <SelectItem value="newsletters">{categoryItems.newsletters}</SelectItem>
+                        {enabledCategories.map((cat) => (
+                          <SelectItem key={cat.id} value={cat.id}>{categoryDisplayName(cat)}</SelectItem>
+                        ))}
+                        {setCategory !== 'none' && !enabledCategories.some((cat) => cat.id === setCategory) && (
+                          <SelectItem value={setCategory}>{categoryDisplayName(setCategory, categoriesById)}</SelectItem>
+                        )}
                       </SelectContent>
                     </Select>
                   </div>
@@ -1102,7 +1111,7 @@ export function MailRuleDialog({
                         items={folderItems}
                         onValueChange={(value) => { if (value) setMoveToFolderId(value) }}
                       >
-                        <SelectTrigger aria-label={t('settings:mailRulesTargetFolderLabel')} className="h-9">
+                        <SelectTrigger aria-label={t('settings:mailRulesTargetFolderLabel')} className="h-9 w-full min-w-0">
                           <SelectValue placeholder={t('settings:mailRulesSelectFolderPlaceholder')} />
                         </SelectTrigger>
                         <SelectContent>

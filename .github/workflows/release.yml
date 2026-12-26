@@ -270,6 +270,18 @@ jobs:
             --platform "${{ matrix.name }}"
           ls -l dist-release
           test -n "$(ls dist-release)"
+      # Built strictly AFTER the standard NSIS installer has been verified and
+      # copied into `dist-release/` so recompiling `mailx-desktop.exe` with
+      # `--features portable` can never alter the standard installer.
+      - name: Build Windows portable archive
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          bun scripts/build-windows-portable.mjs \
+            --platform "${{ matrix.name }}" \
+            --version "${{ needs.verify.outputs.version }}" \
+            --out-dir dist-release
+          ls -l dist-release
       - name: Verify Linux installer architectures and GLIBC baseline
         if: runner.os == 'Linux'
         env:

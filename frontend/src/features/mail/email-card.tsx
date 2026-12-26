@@ -5,8 +5,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useDraggable } from '@dnd-kit/react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Archive03Icon, ArrowRight01Icon, Attachment01Icon, Cancel01Icon, Clock01Icon, Delete02Icon, FlashIcon, Layers01Icon, News01Icon, Notification03Icon, StarIcon, Tick02Icon, Unarchive03Icon } from '@hugeicons/core-free-icons'
-import type { Account, EmailRecipients, EmailSummary, ListDensity, MailboxLabel, MailTag, PreviewLines } from '@/generated/accounts'
+import { Archive03Icon, ArrowRight01Icon, Attachment01Icon, Cancel01Icon, Clock01Icon, Delete02Icon, FlashIcon, Layers01Icon, MailReply01Icon, StarIcon, Tick02Icon, Unarchive03Icon } from '@hugeicons/core-free-icons'
+import type { Account, EmailRecipients, EmailSummary, ListDensity, MailboxLabel, MailCategoryDef, MailTag, PreviewLines, TagIndicatorStyle } from '@/generated/accounts'
+import { categoryDisplayName, categoryIconElement } from './category-utils'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { IconButton } from '@/components/icon-button'
 import { cn } from '@/lib/utils'
@@ -58,7 +59,7 @@ const ROW_DENSITY: Record<ListDensity, {
     header: 'gap-0.5',
     avatar: 'size-7 [&_[data-slot=avatar-fallback]]:text-xs',
     mailboxBadge: 'size-[16px] text-[8px]',
-    actions: 'top-0.5',
+    actions: 'top-1',
     groupArrow: 'bottom-1.5',
   },
   default: {
@@ -67,7 +68,7 @@ const ROW_DENSITY: Record<ListDensity, {
     header: 'gap-0.5',
     avatar: undefined,
     mailboxBadge: 'size-[18px] text-[9px]',
-    actions: 'top-1',
+    actions: 'top-1.5',
     groupArrow: 'bottom-2',
   },
   comfortable: {
@@ -76,7 +77,7 @@ const ROW_DENSITY: Record<ListDensity, {
     header: 'gap-1',
     avatar: undefined,
     mailboxBadge: 'size-[18px] text-[9px]',
-    actions: 'top-2',
+    actions: 'top-2.5',
     groupArrow: 'bottom-3',
   },
 }
@@ -105,6 +106,8 @@ type EmailCardProps = {
   showOfflineMarker?: boolean
   /** How a multi-account view names the owning mailbox on each row. */
   mailboxLabel?: MailboxLabel
+  /** How user mail tags appear on message rows. */
+  tagIndicator?: TagIndicatorStyle
   index: number
   /** Zero-based position among emails, excluding date headings. */
   position?: number
@@ -137,6 +140,8 @@ type EmailCardProps = {
   onPointerHoverEnd?: (emailId: string) => void
   /** Local tags lookup for fixed-height row micro-pills. */
   tagsById?: ReadonlyMap<string, MailTag>
+  /** Mail categories lookup for dynamic folded CategoryGroup icon/name/color rendering. */
+  categoriesById?: ReadonlyMap<string, MailCategoryDef>
   /** When viewing a single tag view, hide that tag's own micro-pill on rows. */
   activeTagId?: string | null
   /** Pre-parsed search terms to highlight in-place on sender/recipient, subject, and preview. */
@@ -150,7 +155,7 @@ type EmailCardProps = {
 export type RowClick = { toggle: boolean; range: boolean }
 
 /** A message row with its state slot and quick actions kept outside the main link. */
-export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onUnsnooze, snoozedView = false, onDelete, onRemoveLocal, canArchive, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, tagsById, activeTagId = null, highlightTerms, dragData = null, onSelect }: EmailCardProps) {
+export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', tagIndicator = 'dotAndName', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onUnsnooze, snoozedView = false, onDelete, onRemoveLocal, canArchive, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, tagsById, categoriesById, activeTagId = null, highlightTerms, dragData = null, onSelect }: EmailCardProps) {
   useTranslation()
   const contactDirectory = useContactDirectory()
   const density = ROW_DENSITY[listDensity]
@@ -408,8 +413,9 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   const mailboxBar = account && (!isGroup || group?.subject) && mailboxLabel === 'bar'
   const mailboxBadge = account && (!isGroup || group?.subject) && mailboxLabel === 'icon'
   const mailboxName = `${account?.displayName ?? ''} <${account?.emailAddress ?? ''}>`
+  const categoryDef = categoryGroup ? categoriesById?.get(categoryGroup.category) : undefined
   const categoryTitle = categoryGroup
-    ? t(categoryGroup.category === 'notifications' ? 'mail:categoryNotifications' : 'mail:categoryNewsletters')
+    ? categoryDisplayName(categoryGroup.category, categoriesById)
     : null
   const categorySendersLine = categoryGroup && categoryGroup.senders.length > 0
     ? categoryGroup.senders.join(t('mail:categorySenderSeparator'))
@@ -582,16 +588,17 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
             <span
               aria-hidden
               data-slot="category-group-icon"
+              style={categoryDef ? { backgroundColor: `${categoryDef.color}1e`, color: categoryDef.color } : undefined}
               className={cn(
                 'flex items-center justify-center rounded-full',
                 listDensity === 'compact' ? 'size-7' : 'size-8',
-                categoryGroup.category === 'notifications'
+                !categoryDef && (categoryGroup.category === 'notifications'
                   ? 'bg-blue-500/12 text-blue-600 dark:bg-blue-400/15 dark:text-blue-400'
-                  : 'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-400',
+                  : 'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-400'),
               )}
             >
               <HugeiconsIcon
-                icon={categoryGroup.category === 'notifications' ? Notification03Icon : News01Icon}
+                icon={categoryIconElement(categoryDef?.icon ?? (categoryGroup.category === 'notifications' ? 'notification' : categoryGroup.category === 'newsletters' ? 'news' : 'folder'))}
                 className="size-4"
               />
             </span>
@@ -620,7 +627,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 selectionMode && picked ? 'opacity-0' : avatarSelectable && 'group-hover/avatar-slot:opacity-0',
               )}
             >
-              <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} className={density.mailboxBadge} />
+              <AccountAvatar accountId={account.id} displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} icon={account.icon} className={density.mailboxBadge} />
             </span>
           )}
         </span>
@@ -727,10 +734,28 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                   <span>{t('mail:snoozeAwakenedBadge')}</span>
                 </span>
               )}
+              {email.watchReplyPending && !isGroup && (
+                <span
+                  data-slot="watch-reply-due-badge"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-sm bg-amber-500/12 px-1.5 py-0.5 text-[0.6875rem] font-medium text-amber-700 dark:text-amber-400"
+                >
+                  <HugeiconsIcon icon={MailReply01Icon} className="size-3" aria-hidden="true" />
+                  <span>{t('mail:watchReplyDueBadge')}</span>
+                </span>
+              )}
               {email.snoozedUntil && !snoozedView && !isGroup && (
                 <span className="inline-flex shrink-0 items-center gap-1 text-xs text-primary tabular-nums">
                   <HugeiconsIcon icon={Clock01Icon} className="size-3" aria-hidden="true" />
                   <span>{formatScheduledTime(new Date(email.snoozedUntil))}</span>
+                </span>
+              )}
+              {email.watchReplyUntil && !email.watchReplyPending && !isGroup && (
+                <span
+                  data-slot="watch-reply-active-badge"
+                  className="inline-flex shrink-0 items-center gap-1 text-xs text-amber-700/85 dark:text-amber-400/85 tabular-nums"
+                >
+                  <HugeiconsIcon icon={MailReply01Icon} className="size-3" aria-hidden="true" />
+                  <span>{formatScheduledTime(new Date(email.watchReplyUntil))}</span>
                 </span>
               )}
             </div>
@@ -741,7 +766,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
               )}
               {priorityMarker}
               {starMarker}
-              {!isGroup && <EmailRowTags tagIds={email.tagIds} tagsById={tagsById} activeTagId={activeTagId} />}
+              {!isGroup && <EmailRowTags tagIds={email.tagIds} tagsById={tagsById} activeTagId={activeTagId} style={tagIndicator} />}
               <span className="min-w-0 truncate">
                 {categoryGroup
                   ? categorySendersLine
@@ -812,7 +837,10 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
             <span role="img" aria-label={t('mail:unread')} className="pointer-events-none size-2 rounded-full bg-blue-500 dark:bg-blue-400" />
           )}
         </div>
-        <div className={cn('order-4 absolute right-3 flex h-7 items-center justify-end', density.actions)}>
+        {/* Out-of-flow flex children ignore `order` in Blink (CSS Flexbox §4.1), so
+            an explicit `z-10` keeps the timestamp and quick actions painted and hit-tested
+            above the `order-3 relative` content column on Windows WebView2 as well as macOS. */}
+        <div data-slot="email-top-right" className={cn('absolute right-3 z-10 flex h-6 items-center justify-end', density.actions)}>
           <time
             dateTime={snoozedView && email.snoozedUntil ? email.snoozedUntil : email.receivedAt}
             title={formatFullTime(snoozedView && email.snoozedUntil ? email.snoozedUntil : email.receivedAt)}
@@ -846,7 +874,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 }
               }}
               className={cn(
-                'row-backing row-actions absolute right-0 flex h-7 items-center',
+                'row-backing row-actions absolute right-0 flex h-6 items-center',
                 // Until armed, an ordinary hover lets clicks fall through to the row; a row
                 // that shifted under a stationary pointer absorbs toolbar clicks instead so
                 // a double click neither acts on nor opens the next message.

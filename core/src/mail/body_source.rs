@@ -6,11 +6,15 @@
 //! `Email` / `Draft` core binding adapter and appearance/dark-mode CSS helpers.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::{
     AppError, AppearanceSettings, BodyBinding, DraftBodyBinding, ErrorCode, MailxCore,
-    OpenPgpBodyBinding, mail::render::InlineImage, settings::mail_body_css,
+    OpenPgpBodyBinding, SupportedLocale,
+    diagnostics::DiagnosticEvent,
+    mail::render::{self, EmbeddedImage, InlineImage, OriginalImage},
+    settings::mail_body_css,
 };
 
 /// Default lifetime of a single-reading isolated body document token.
@@ -199,6 +203,66 @@ impl BodySource {
             Self::OpenPgp(binding) => core.openpgp_body_part_at(binding.clone(), index).await,
         }
     }
+
+    /// The raw message the document was rendered from. Blocking.
+    fn raw(&self, core: &MailxCore) -> Result<Arc<Vec<u8>>, AppError> {
+        match self {
+            Self::Email(binding) => core.body_raw_bound(binding).map(Arc::new),
+            // Draft images are checked when they are inserted.
+            Self::Draft(_) => Err(missing()),
+            Self::OpenPgp(binding) => core.openpgp_body_raw(binding),
+        }
+    }
+
+    /// Puts a notice in place of every embedded image that is too large to show,
+    /// so a message made of one such picture does not look empty. Hosts call it
+    /// after translation and before binding. `can_save` offers the original file
+    /// and belongs to hosts that handle that action.
+    ///
+    /// An add-on of reading: whatever goes wrong is logged and the document comes
+    /// back as it was. Only a document that shows embedded images costs a read of
+    /// the raw message.
+    pub async fn explain_oversized_images(
+        &self,
+        core: &MailxCore,
+        html: String,
+        locale: SupportedLocale,
+        can_save: bool,
+    ) -> String {
+        if matches!(self, Self::Draft(_)) || !render::has_embedded_images(&html) {
+            return html;
+        }
+        let html = Arc::new(html);
+        let (source, opened, served) = (self.clone(), core.clone(), Arc::clone(&html));
+        let internal = || AppError::new(ErrorCode::Internal);
+        let explained = tokio::task::spawn_blocking(move || {
+            let raw = source.raw(&opened)?;
+            render::explain_oversized_images(&served, &raw, locale, can_save)
+                .map_err(|_| internal())
+        })
+        .await
+        .unwrap_or_else(|_| Err(internal()))
+        .unwrap_or_else(|error| {
+            core.emit_diagnostic(DiagnosticEvent::OversizedImageFailure { code: error.code });
+            None
+        });
+        explained.unwrap_or_else(|| Arc::unwrap_or_clone(html))
+    }
+
+    /// The original file of an embedded image that is too large to show, to be
+    /// saved and never displayed. Refuses every other part.
+    pub async fn oversized_image(
+        &self,
+        core: &MailxCore,
+        image: EmbeddedImage,
+    ) -> Result<OriginalImage, AppError> {
+        let (source, core) = (self.clone(), core.clone());
+        tokio::task::spawn_blocking(move || {
+            render::oversized_original(&source.raw(&core)?, &image).map_err(|_| missing())
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?
+    }
 }
 
 #[cfg(test)]
@@ -372,5 +436,177 @@ mod tests {
             Some(ErrorCode::NotFound)
         );
         draft_source.release_remote_images();
+
+        // Draft images were checked when they were inserted: nothing to explain.
+        let page = r#"<img data-mailx-cid="logo@example.invalid">"#.to_owned();
+        assert_eq!(
+            draft_source
+                .explain_oversized_images(&core, page.clone(), SupportedLocale::En, true)
+                .await,
+            page
+        );
+        assert!(
+            draft_source
+                .oversized_image(
+                    &core,
+                    EmbeddedImage::ContentId("logo@example.invalid".into())
+                )
+                .await
+                .is_err()
+        );
+    }
+
+    #[derive(Default)]
+    struct RecordedDiagnostics(std::sync::Mutex<Vec<DiagnosticEvent>>);
+
+    struct RecordingEvents(Arc<RecordedDiagnostics>);
+
+    impl crate::EventSink for RecordingEvents {
+        fn emit(&self, _: &crate::CoreEvent) {}
+        fn diagnostics(&self) -> Option<crate::diagnostics::DiagnosticSink> {
+            let recorded = Arc::clone(&self.0);
+            Some(Arc::new(move |event| {
+                recorded.0.lock().unwrap().push(event);
+            }))
+        }
+    }
+
+    impl RecordedDiagnostics {
+        fn oversized_image_failures(&self) -> Vec<serde_json::Value> {
+            let events = self.0.lock().unwrap();
+            events
+                .iter()
+                .filter(|event| matches!(event, DiagnosticEvent::OversizedImageFailure { .. }))
+                .map(|event| serde_json::to_value(event).unwrap())
+                .collect()
+        }
+    }
+
+    async fn picture_source(
+        dir: &std::path::Path,
+        picture: &[u8],
+    ) -> (MailxCore, BodySource, String, Arc<RecordedDiagnostics>) {
+        let raw = MailxCore::body_test_picture(picture);
+        let recorded = Arc::new(RecordedDiagnostics::default());
+        let (core, ids) = MailxCore::body_test_fixture_with_events(
+            dir,
+            tokio::runtime::Handle::current(),
+            &[&raw],
+            Arc::new(RecordingEvents(Arc::clone(&recorded))),
+        )
+        .unwrap();
+        let links = core.body_links(ids[0].clone(), None).await.unwrap();
+        let source = BodySource::from(links.binding);
+        let html = source.document(&core).await.unwrap();
+        (core, source, html, recorded)
+    }
+
+    fn picture_reference() -> EmbeddedImage {
+        EmbeddedImage::ContentId("picture@example.invalid".into())
+    }
+
+    #[tokio::test]
+    async fn an_oversized_picture_is_explained_saved_unchanged_and_never_served() {
+        let dir = tempfile::tempdir().unwrap();
+        let picture = MailxCore::body_test_png(6000, 6100);
+        let (core, source, html, recorded) = picture_source(dir.path(), &picture).await;
+
+        let shown = source
+            .explain_oversized_images(&core, html.clone(), SupportedLocale::ZhCn, true)
+            .await;
+        assert!(shown.contains("Picture below"), "{shown}");
+        assert!(shown.contains("图片分辨率过高，无法直接预览"), "{shown}");
+        assert!(
+            shown.contains("data-oversized-cid=\"picture@example.invalid\""),
+            "{shown}"
+        );
+        assert!(!shown.contains("<img"), "{shown}");
+
+        let original = source
+            .oversized_image(&core, picture_reference())
+            .await
+            .unwrap();
+        assert_eq!(original.bytes, picture);
+        assert_eq!(original.mime_type, "image/png");
+        assert_eq!(
+            source
+                .part(&core, "picture@example.invalid".into())
+                .await
+                .err()
+                .map(|error| error.code),
+            Some(ErrorCode::NotFound)
+        );
+        assert!(recorded.oversized_image_failures().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_picture_within_the_limit_is_served_and_has_no_original_to_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let picture = MailxCore::body_test_png(6000, 6000);
+        let (core, source, html, _) = picture_source(dir.path(), &picture).await;
+        assert_eq!(
+            source
+                .explain_oversized_images(&core, html.clone(), SupportedLocale::ZhCn, true)
+                .await,
+            html
+        );
+        let served = source
+            .part(&core, "picture@example.invalid".into())
+            .await
+            .unwrap();
+        assert_eq!(served.bytes, picture);
+        assert!(
+            source
+                .oversized_image(&core, picture_reference())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_text_stays_readable_when_an_oversized_picture_cannot_be_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let picture = MailxCore::body_test_png(6000, 6100);
+        let (core, source, html, recorded) = picture_source(dir.path(), &picture).await;
+
+        // The raw message is gone from disk; the sanitized text is still cached.
+        let mut folders = vec![dir.path().to_path_buf()];
+        let mut removed = 0;
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let entry = entry.unwrap();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if entry.file_type().unwrap().is_dir() {
+                    folders.push(entry.path());
+                } else if name.len() == 64 && name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                    std::fs::remove_file(entry.path()).unwrap();
+                    removed += 1;
+                }
+            }
+        }
+        assert_eq!(removed, 1, "the fixture stores one raw message");
+
+        assert_eq!(source.document(&core).await.unwrap(), html);
+        assert_eq!(
+            source
+                .explain_oversized_images(&core, html.clone(), SupportedLocale::ZhCn, true)
+                .await,
+            html
+        );
+        // The log says that it happened and why, and nothing about the message.
+        let failures = recorded.oversized_image_failures();
+        let [failure] = failures.as_slice() else {
+            panic!("one failure is one record: {failures:?}");
+        };
+        let fields = failure.as_object().unwrap();
+        assert_eq!(fields["event"], "oversized_image_failure");
+        assert!(fields["code"].is_string(), "{failure}");
+        assert_eq!(fields.len(), 2, "{failure}");
+        assert!(
+            source
+                .oversized_image(&core, picture_reference())
+                .await
+                .is_err()
+        );
     }
 }

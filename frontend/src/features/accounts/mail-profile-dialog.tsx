@@ -200,12 +200,14 @@ export function MailProfileDialog({ profile, accounts, profiles, shortcutSlots, 
                       />
                       <AccountBar color={account.color} className="h-4 w-[3px]" />
                       <AccountAvatar
+                        accountId={account.id}
                         displayName={account.displayName}
                         color={account.color}
                         providerId={account.providerId}
                         useProviderIcon={account.useProviderIcon}
+                        icon={account.icon}
                         showColorRing={false}
-                        className="size-[18px] text-[10px]"
+                        className="size-5 text-[10px]"
                       />
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-sm">{account.displayName}</span>

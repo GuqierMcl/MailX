@@ -18,7 +18,7 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use url::{Host, Url};
 
-use super::{NetError, NetRoute};
+use super::{NetError, NetRoute, ProxyRoute};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HttpError {
@@ -80,61 +80,135 @@ pub(crate) async fn send(request: HttpRequest<'_>) -> Result<HttpReply, HttpErro
         .map_err(|_| HttpError::Timeout)?
 }
 
-/// What `open` hands back: a sender with its connection task guard.
-struct Opened {
-    sender: hyper::client::conn::http1::SendRequest<Full<Bytes>>,
-    connection: Connection,
-    request: Request<Full<Bytes>>,
+/// Where a connection leads: the server and the proxy it goes through.
+struct Target {
+    tls: bool,
+    host: String,
+    port: u16,
+    proxy: Option<ProxyRoute>,
 }
 
-/// Connects over the route (a failed proxy is an error, never a direct
-/// connection), upgrades to TLS for `https`, and builds the request.
-async fn open(request: HttpRequest<'_>, accept: &'static str) -> Result<Opened, HttpError> {
+impl Target {
+    fn new(url: &Url, route: &NetRoute) -> Result<Self, HttpError> {
+        let tls = match url.scheme() {
+            "https" => true,
+            "http" => false,
+            _ => return Err(HttpError::Invalid),
+        };
+        let port = url.port_or_known_default().ok_or(HttpError::Invalid)?;
+        // `Url` keeps IPv6 literals in brackets; sockets and TLS names want them bare.
+        let host = match url.host().ok_or(HttpError::Invalid)? {
+            Host::Ipv6(address) => address.to_string(),
+            other => other.to_string(),
+        };
+        let proxy = route.resolve_proxy_for(&host, port, &super::outbound_policy());
+        Ok(Self {
+            tls,
+            host,
+            port,
+            proxy,
+        })
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        self.tls == other.tls
+            && self.host == other.host
+            && self.port == other.port
+            && match (&self.proxy, &other.proxy) {
+                (None, None) => true,
+                (Some(proxy), Some(other)) => proxy.same(other),
+                _ => false,
+            }
+    }
+}
+
+/// One open HTTP/1.1 connection, ready for a request. Dropping it closes the
+/// socket.
+pub(crate) struct HttpConnection {
+    target: Target,
+    sender: hyper::client::conn::http1::SendRequest<Full<Bytes>>,
+    _task: Connection,
+}
+
+impl HttpConnection {
+    /// Connects over the route (a failed proxy is an error, never a direct
+    /// connection) and upgrades to TLS for `https`. Sends no request.
+    pub(crate) async fn open(url: &Url, route: &NetRoute) -> Result<Self, HttpError> {
+        let target = Target::new(url, route)?;
+        // The proxy choice is settled once, so `target` says how this
+        // connection really runs even if the system proxy changes meanwhile.
+        let route = NetRoute {
+            proxy: target.proxy.clone(),
+            ..NetRoute::default()
+        };
+        let mut stream = super::connect(&route, &target.host, target.port)
+            .await
+            .map_err(net_error)?;
+        if target.tls {
+            stream = super::upgrade_tls(stream, &target.host)
+                .await
+                .map_err(net_error)?;
+        }
+        let (sender, connection) = hyper::client::conn::http1::Builder::new()
+            .max_buf_size(64 * 1024)
+            .handshake(TokioIo::new(stream))
+            .await
+            .map_err(|_| HttpError::Network)?;
+        let task = Connection(tokio::spawn(async move {
+            let _ = connection.await;
+        }));
+        Ok(Self {
+            target,
+            sender,
+            _task: task,
+        })
+    }
+
+    /// The server or the network has closed it.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.sender.is_closed()
+    }
+
+    /// Whether a request for `url` over `route` would open this very
+    /// connection today: same server, same proxy, still open.
+    fn serves(&self, url: &Url, route: &NetRoute) -> bool {
+        !self.is_closed() && Target::new(url, route).is_ok_and(|target| target.same(&self.target))
+    }
+
+    async fn send(
+        &mut self,
+        request: Request<Full<Bytes>>,
+    ) -> Result<hyper::Response<Incoming>, HttpError> {
+        self.sender.ready().await.map_err(|_| HttpError::Network)?;
+        self.sender
+            .send_request(request)
+            .await
+            .map_err(|_| HttpError::Network)
+    }
+}
+
+fn build_request(
+    request: HttpRequest<'_>,
+    accept: &'static str,
+) -> Result<Request<Full<Bytes>>, HttpError> {
     let HttpRequest {
         method,
         url,
-        route,
         headers,
         body,
         ..
     } = request;
-    let tls = match url.scheme() {
-        "https" => true,
-        "http" => false,
-        _ => return Err(HttpError::Invalid),
-    };
-    let port = url.port_or_known_default().ok_or(HttpError::Invalid)?;
-    // `Url` keeps IPv6 literals in brackets; sockets and TLS names want them bare.
-    let (host, authority_host) = match url.host().ok_or(HttpError::Invalid)? {
-        Host::Ipv6(address) => (address.to_string(), format!("[{address}]")),
-        other => (other.to_string(), other.to_string()),
-    };
-    let default_port = if tls { 443 } else { 80 };
-    let authority = if port == default_port {
-        authority_host
-    } else {
-        format!("{authority_host}:{port}")
+    let host = url.host_str().ok_or(HttpError::Invalid)?;
+    // `Url::port` is `None` for the scheme's default port.
+    let authority = match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
     };
     let mut target = url.path().to_owned();
     if let Some(query) = url.query() {
         target.push('?');
         target.push_str(query);
     }
-
-    let mut stream = super::connect(route, &host, port)
-        .await
-        .map_err(net_error)?;
-    if tls {
-        stream = super::upgrade_tls(stream, &host).await.map_err(net_error)?;
-    }
-    let (sender, connection) = hyper::client::conn::http1::Builder::new()
-        .max_buf_size(64 * 1024)
-        .handshake(TokioIo::new(stream))
-        .await
-        .map_err(|_| HttpError::Network)?;
-    let connection = Connection(tokio::spawn(async move {
-        let _ = connection.await;
-    }));
     let mut builder = Request::builder()
         .method(method)
         .uri(target)
@@ -151,24 +225,15 @@ async fn open(request: HttpRequest<'_>, accept: &'static str) -> Result<Opened, 
     for (name, value) in headers {
         request.headers_mut().insert(name, value);
     }
-    Ok(Opened {
-        sender,
-        connection,
-        request,
-    })
+    Ok(request)
 }
 
 async fn send_inner(request: HttpRequest<'_>) -> Result<HttpReply, HttpError> {
     let max_response_bytes = request.max_response_bytes;
-    let Opened {
-        mut sender,
-        connection: _connection,
-        request,
-    } = open(request, "application/json").await?;
-    let response = sender
-        .send_request(request)
-        .await
-        .map_err(|_| HttpError::Network)?;
+    let mut connection = HttpConnection::open(request.url, request.route).await?;
+    let response = connection
+        .send(build_request(request, "application/json")?)
+        .await?;
     let status = response.status().as_u16();
     let headers = response.headers().clone();
     let mut body = response.into_body();
@@ -212,10 +277,35 @@ pub(crate) struct StreamingReply {
     limits: StreamLimits,
     deadline: Instant,
     received: usize,
-    _connection: Connection,
+    /// The body arrived in full, so the connection is free again.
+    finished: bool,
+    connection: HttpConnection,
 }
 
 impl StreamingReply {
+    fn new(
+        response: hyper::Response<Incoming>,
+        connection: HttpConnection,
+        limits: StreamLimits,
+        started: Instant,
+    ) -> Self {
+        Self {
+            status: response.status().as_u16(),
+            headers: response.headers().clone(),
+            body: response.into_body(),
+            limits,
+            deadline: started + limits.total,
+            received: 0,
+            finished: false,
+            connection,
+        }
+    }
+
+    /// The connection, for another request, once the whole body has been read.
+    pub(crate) fn into_connection(self) -> Option<HttpConnection> {
+        (self.finished && !self.connection.is_closed()).then_some(self.connection)
+    }
+
     /// The next piece of body, `None` at the end. Waits at most the idle
     /// limit, and never past the total limit (`Timeout`); a body beyond
     /// `max_bytes` is `TooLarge`.
@@ -226,6 +316,7 @@ impl StreamingReply {
                 .await
                 .map_err(|_| HttpError::Timeout)?;
             let Some(frame) = frame else {
+                self.finished = true;
                 return Ok(None);
             };
             let frame = frame.map_err(|_| HttpError::Network)?;
@@ -263,28 +354,254 @@ pub(crate) async fn send_streaming_with_accept(
     let started = Instant::now();
     let first_byte = limits.first_byte.min(limits.total);
     let (response, connection) = tokio::time::timeout(first_byte, async {
-        let Opened {
-            mut sender,
-            connection,
-            request,
-        } = open(request, accept).await?;
-        let response = sender
-            .send_request(request)
-            .await
-            .map_err(|_| HttpError::Network)?;
+        let mut connection = HttpConnection::open(request.url, request.route).await?;
+        let response = connection.send(build_request(request, accept)?).await?;
         Ok::<_, HttpError>((response, connection))
     })
     .await
     .map_err(|_| HttpError::Timeout)??;
-    let status = response.status().as_u16();
-    let headers = response.headers().clone();
-    Ok(StreamingReply {
-        status,
-        headers,
-        body: response.into_body(),
-        limits,
-        deadline: started + limits.total,
-        received: 0,
-        _connection: connection,
+    Ok(StreamingReply::new(response, connection, limits, started))
+}
+
+/// How long a kept connection may stay silent before a new one is tried next to
+/// it. One that died unnoticed (sleep, network change) never answers, while a
+/// slow server still may, so neither has to wait for the other.
+#[cfg(not(test))]
+const KEPT_HEAD_START: Duration = Duration::from_secs(3);
+#[cfg(test)]
+const KEPT_HEAD_START: Duration = Duration::from_secs(1);
+
+/// A connection kept between requests, and what the latest request did with it.
+#[derive(Default)]
+pub(crate) struct KeptConnection {
+    pub connection: Option<HttpConnection>,
+    /// Time spent opening connections since this value was made.
+    pub connect: Duration,
+    /// The latest answer came over a connection that was already open.
+    pub reused: bool,
+}
+
+/// Like [`send_streaming_with_accept`], but uses the kept connection when it
+/// leads to the same server over the same proxy. When that connection turns out
+/// to be closed or stays silent, the request is sent once more over a new one,
+/// so this is only for requests that change nothing on the server. The caller
+/// puts the connection back with [`StreamingReply::into_connection`].
+pub(crate) async fn send_streaming_kept(
+    kept: &mut KeptConnection,
+    request: HttpRequest<'_>,
+    limits: StreamLimits,
+    accept: &'static str,
+) -> Result<StreamingReply, HttpError> {
+    let started = Instant::now();
+    let first_byte = limits.first_byte.min(limits.total);
+    let (url, route) = (request.url, request.route);
+    let connection = kept
+        .connection
+        .take()
+        .filter(|connection| connection.serves(url, route));
+    let request = build_request(request, accept)?;
+    kept.reused = false;
+    let KeptConnection {
+        connect, reused, ..
+    } = kept;
+    let (response, connection) = tokio::time::timeout(first_byte, async {
+        let again = request.clone();
+        let over_kept = async {
+            let mut connection = connection?;
+            let response = connection.send(again).await.ok()?;
+            Some((response, connection))
+        };
+        let over_new = async {
+            let opening = Instant::now();
+            let connection = HttpConnection::open(url, route).await;
+            *connect += opening.elapsed();
+            let mut connection = connection?;
+            let response = connection.send(request).await?;
+            Ok::<_, HttpError>((response, connection))
+        };
+        tokio::pin!(over_kept);
+        match tokio::time::timeout(KEPT_HEAD_START, &mut over_kept).await {
+            Ok(Some(answer)) => {
+                *reused = true;
+                Ok(answer)
+            }
+            Ok(None) => over_new.await,
+            Err(_) => tokio::select! {
+                Some(answer) = &mut over_kept => {
+                    *reused = true;
+                    Ok(answer)
+                }
+                answer = over_new => answer,
+            },
+        }
     })
+    .await
+    .map_err(|_| HttpError::Timeout)??;
+    Ok(StreamingReply::new(response, connection, limits, started))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    use super::*;
+    use crate::accounts::types::ProxyKind;
+
+    /// What the server does with the second request on its first connection.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Second {
+        Answer,
+        Close,
+        Ignore,
+    }
+
+    async fn serve(mut stream: TcpStream, second: Second) {
+        for request in 0.. {
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                match stream.read_u8().await {
+                    Ok(byte) => head.push(byte),
+                    Err(_) => return,
+                }
+            }
+            match second {
+                Second::Close if request == 1 => return,
+                Second::Ignore if request == 1 => std::future::pending().await,
+                _ => {}
+            }
+            let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
+            if stream.write_all(reply).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Serves on loopback and counts the connections it accepted.
+    async fn server(second: Second) -> (Url, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}/a?b=c", listener.local_addr().unwrap())).unwrap();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let count = accepted.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let first = count.fetch_add(1, Ordering::SeqCst) == 0;
+                tokio::spawn(serve(stream, if first { second } else { Second::Answer }));
+            }
+        });
+        (url, accepted)
+    }
+
+    async fn ask(
+        kept: &mut KeptConnection,
+        url: &Url,
+        route: &NetRoute,
+    ) -> Result<StreamingReply, HttpError> {
+        let request = HttpRequest {
+            method: Method::GET,
+            url,
+            route,
+            headers: Vec::new(),
+            body: None,
+            timeout: Duration::from_secs(20),
+            max_response_bytes: 64,
+        };
+        let limits = StreamLimits {
+            first_byte: Duration::from_secs(20),
+            idle: Duration::from_secs(20),
+            total: Duration::from_secs(20),
+            max_bytes: 64,
+        };
+        send_streaming_kept(kept, request, limits, "*/*").await
+    }
+
+    /// One whole request; the connection is kept for the next one.
+    async fn get(kept: &mut KeptConnection, url: &Url) {
+        let mut reply = ask(kept, url, &NetRoute::default()).await.unwrap();
+        assert_eq!(reply.status, 200);
+        let mut body = Vec::new();
+        while let Some(chunk) = reply.next_chunk().await.unwrap() {
+            body.extend_from_slice(&chunk);
+        }
+        assert_eq!(body, b"hello");
+        kept.connection = reply.into_connection();
+    }
+
+    #[tokio::test]
+    async fn a_kept_connection_serves_the_next_request() {
+        let (url, accepted) = server(Second::Answer).await;
+        let mut kept = KeptConnection::default();
+        get(&mut kept, &url).await;
+        assert!(!kept.reused);
+        let connect = kept.connect;
+        assert!(!connect.is_zero());
+        for _ in 0..2 {
+            get(&mut kept, &url).await;
+            assert!(kept.reused);
+        }
+        assert_eq!(kept.connect, connect);
+        assert_eq!(accepted.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_request_lost_on_a_kept_connection_goes_out_again_on_a_new_one() {
+        // Closed right away, or gone silent as after sleep or a network change.
+        for second in [Second::Close, Second::Ignore] {
+            let (url, accepted) = server(second).await;
+            let mut kept = KeptConnection::default();
+            get(&mut kept, &url).await;
+            get(&mut kept, &url).await;
+            assert!(!kept.reused);
+            assert_eq!(accepted.load(Ordering::SeqCst), 2);
+            // The new connection is the one that is kept.
+            get(&mut kept, &url).await;
+            assert!(kept.reused);
+            assert_eq!(accepted.load(Ordering::SeqCst), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_kept_connection_never_stands_in_for_another_route_or_server() {
+        let (url, accepted) = server(Second::Answer).await;
+        let mut kept = KeptConnection::default();
+        get(&mut kept, &url).await;
+
+        // The proxy is unreachable: that is an error, although a direct
+        // connection to the server is still open.
+        let unused = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = unused.local_addr().unwrap().port();
+        drop(unused);
+        let proxied = NetRoute {
+            proxy: Some(ProxyRoute {
+                kind: ProxyKind::HttpConnect,
+                host: "127.0.0.1".into(),
+                port,
+                auth: None,
+            }),
+            ..NetRoute::default()
+        };
+        let refused = ask(&mut kept, &url, &proxied).await;
+        assert_eq!(refused.err(), Some(HttpError::Proxy));
+        assert!(kept.connection.is_none());
+        assert_eq!(accepted.load(Ordering::SeqCst), 1);
+
+        let (other, other_accepted) = server(Second::Answer).await;
+        get(&mut kept, &url).await;
+        get(&mut kept, &other).await;
+        assert!(!kept.reused);
+        assert_eq!(other_accepted.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_was_not_read_to_its_end_frees_no_connection() {
+        let (url, _) = server(Second::Answer).await;
+        let mut kept = KeptConnection::default();
+        let reply = ask(&mut kept, &url, &NetRoute::default()).await.unwrap();
+        assert!(reply.into_connection().is_none());
+    }
 }

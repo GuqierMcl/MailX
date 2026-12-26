@@ -34,11 +34,20 @@ export function splitRecipients(text: string): { segments: string[]; trailing: s
   let current = ''
   let quoted = false
   let angled = false
+  let escaped = false
   for (const char of text) {
-    if (char === '"' && !angled) quoted = !quoted
-    else if (char === '<' && !quoted) angled = true
-    else if (char === '>' && !quoted) angled = false
-    if (!quoted && !angled && SEPARATORS.has(char)) {
+    if (quoted) {
+      // Inside a quoted display name only an unescaped quote ends it, so `"Doe, \"Jo\""` stays one recipient.
+      if (escaped) escaped = false
+      else if (char === '\\') escaped = true
+      else if (char === '"') quoted = false
+      current += char
+      continue
+    }
+    if (char === '"' && !angled) quoted = true
+    else if (char === '<') angled = true
+    else if (char === '>' && angled) angled = false
+    if (!angled && SEPARATORS.has(char)) {
       if (current.trim()) segments.push(current.trim())
       current = ''
     } else current += char
@@ -90,4 +99,28 @@ export function toMailAddresses(list: Recipient[]): MailAddress[] {
 
 export function formatRecipient(item: { name: string | null; address: string }) {
   return item.name ? `${item.name} <${item.address}>` : item.address
+}
+
+const DISPLAY_NAME_SPECIALS = /[()<>[\]:;@\\,."]/
+
+/**
+ * RFC 5322 display name: plain names stay bare, the rest are quoted and
+ * backslash-escaped so commas, quotes and angle brackets survive a paste back.
+ */
+function formatDisplayName(name: string): string {
+  if (name !== '' && name === name.trim() && !DISPLAY_NAME_SPECIALS.test(name) && !/\p{Cc}/u.test(name)) return name
+  return `"${name.replace(/([\\"])/g, '\\$1')}"`
+}
+
+/** One mailbox as copied text: `"Doe, Jo" <jo@example.com>` or a bare address. */
+export function formatMailbox(item: { name: string | null; address: string }): string {
+  return item.name ? `${formatDisplayName(item.name)} <${item.address}>` : item.address
+}
+
+/**
+ * Comma-separated mailboxes for copying; `parseRecipients` reads the result
+ * back into the same chips (display names quoted per RFC 5322 where needed).
+ */
+export function formatMailboxList(items: readonly { name: string | null; address: string }[]): string {
+  return items.map(formatMailbox).join(', ')
 }

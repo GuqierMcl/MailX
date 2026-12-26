@@ -1,6 +1,6 @@
 import type { IconSvgElement } from '@hugeicons/react'
 import { Delete02Icon, Folder01Icon, InboxIcon, SentIcon, SpamIcon } from '@hugeicons/core-free-icons'
-import type { Account, AccountSyncState, CreateMailTagRequest, DefaultNetworkRoute, Folder, FolderOfflineStatus, FolderRole, MailTag, SidebarMotion, SidebarSettings, UpdateMailTagRequest } from '@/generated/accounts'
+import type { Account, AccountSyncState, CreateMailTagRequest, DefaultNetworkRoute, Folder, FolderOfflineStatus, FolderRole, MailTag, RemindersSnapshot, SidebarFolderStyle, SidebarMotion, SidebarSettings, UpdateMailTagRequest } from '@/generated/accounts'
 import { isMac } from '@/lib/host'
 import type { OpenIntent } from '@/features/outbox/use-compose'
 import type { MailxClient } from '@/lib/mailx-client'
@@ -41,6 +41,8 @@ export type MailSidebarProps = {
   onOpenWebAccount?: () => void
   /** Shift-click passes `{ flip: true }`: this once, the other open mode. */
   onCompose: (intent?: OpenIntent) => void
+  /** True while creating a draft and opening the composer. */
+  composing?: boolean
   /** Unfinished drafts; the entry is always there. */
   draftCount: number
   /** Unfinished draft counts keyed by accountId, for per-account Drafts tooltips. */
@@ -49,6 +51,8 @@ export type MailSidebarProps = {
   outboxCount: number
   /** Unfinished send counts keyed by accountId, for expanding Outbox by account. */
   outboxCountsByAccount?: Record<string, number>
+  /** Unified reminder counts (due Snoozes + due/upcoming Watch-for-Reply) across the active scope. */
+  reminders?: RemindersSnapshot
   /** Whether there are locally blocked senders (shows "Blocked" under More). */
   showBlocked?: boolean
   /** Starts the account's next sync round now. */
@@ -67,11 +71,14 @@ export type MailSidebarProps = {
   onFoldersChanged?: () => void | Promise<unknown>
   /** Marks all unread mail in a folder subtree, account, archived view, or unified role as read. */
   onMarkScopeRead?: (request: MarkScopeReadRequest) => void
-  /** Local user tags; the sidebar group stays hidden until at least one tag exists. */
+  /** Local user tags rendered in the collapsible Tags section. */
   tags?: MailTag[]
   onCreateTag?: (request: CreateMailTagRequest) => Promise<MailTag>
   onUpdateTag?: (request: UpdateMailTagRequest) => Promise<MailTag>
   onDeleteTag?: (id: string) => Promise<void>
+  onReorderTags?: (tagIds: string[]) => Promise<void>
+  /** Opens Settings -> Rules with a new rule prefilled to apply this tag. */
+  onCreateRuleFromTag?: (tag: MailTag) => void
   /** Optional lifted offline statuses so `Workbench` avoids duplicate subscriptions. */
   offlineStatuses?: Record<string, FolderOfflineStatus>
   /** True when global `offlineWindow` is enabled (shown in per-folder clear warning). */
@@ -84,4 +91,6 @@ export type MailSidebarProps = {
   onCustomizeSidebar?: () => void
   /** Interactive sidebar motion level (`appearance.sidebarMotion`). */
   sidebarMotion?: SidebarMotion
+  /** How nested folders are drawn (`appearance.sidebarFolderStyle`). */
+  sidebarFolderStyle?: SidebarFolderStyle
 }

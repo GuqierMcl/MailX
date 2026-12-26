@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Alert02Icon, Cancel01Icon, CheckmarkCircle02Icon, CloudIcon, LockPasswordIcon, MailUpload01Icon, SparklesIcon } from '@hugeicons/core-free-icons'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { Account, AccountSyncState, CodeCandidate, DraftSummary, Folder, OutboxItem, OverviewCode } from '@/generated/accounts'
+import type { Account, AccountSyncState, CodeCandidate, DraftSummary, Folder, MailCategory, OutboxItem, OverviewCode } from '@/generated/accounts'
 import { ErrorNotice } from '@/components/error-notice'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { IconButton } from '@/components/icon-button'
@@ -24,9 +24,11 @@ import { accountIssues, accountProblem } from '@/features/accounts/account-statu
 import { signInNeeded } from '@/features/accounts/sign-in-state'
 import { useContactDirectory, withContactName } from '@/features/contacts/contact-directory'
 import { displayName, emailQuery } from '@/features/mail/format'
+import { categoryDisplayName } from '@/features/mail/category-utils'
 import type { Mailbox } from '@/features/mail/mailbox'
 import { MarkScopeReadDialog } from '@/features/mail/mark-scope-read-dialog'
 import { useArchiveInboxCategory } from '@/features/mail/use-archive-email'
+import { useMailCategories } from '@/features/mail/use-mail-categories'
 import { useMailTags } from '@/features/mail/use-mail-tags'
 import { useMarkScopeRead } from '@/features/mail/use-mark-scope-read'
 import { useSnoozeEmail } from '@/features/mail/use-snooze-email'
@@ -86,8 +88,8 @@ export type NowPageProps = {
   onOpenUnread: () => void
   /** The unified inbox with the Priority filter on. */
   onOpenPriority?: () => void
-  /** The unified inbox drilled into a Focused Inbox category sub-view. */
-  onOpenCategory?: (category: 'notifications' | 'newsletters') => void
+  /** The unified inbox drilled into a Focused/Split Inbox category sub-view. */
+  onOpenCategory?: (category: MailCategory) => void
   /** One person's mail across folders and accounts, in the workbench's contact view. */
   onOpenContact: (contact: { address: string; name: string | null }) => void
   onOpenAccount: (accountId: string) => void
@@ -188,6 +190,7 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
     retry: false,
   })
   const contactDirectory = useContactDirectory()
+  const { categoriesById } = useMailCategories(client, true, profileScoped ? { accountIds } : undefined)
   const { tags, tagsById } = useMailTags(client)
   const snoozeAction = useSnoozeEmail(client)
   const markScopeRead = useMarkScopeRead(client)
@@ -240,6 +243,7 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
   const unreadPageItems = useMemo(() => unreadList.data?.pages[0]?.items ?? [], [unreadList.data])
   const inboxView = settings.data?.settings.mail.inboxView ?? 'focused'
   const focusedInboxOn = inboxView === 'focused'
+  const showCategoryPills = inboxView !== 'simple'
   const inboxRows = useMemo(() => {
     if (focusedInboxOn && data?.focusedUnread !== undefined) return data.focusedUnread
     const priorityIds = new Set(priorityItems.map((email) => email.id))
@@ -248,7 +252,11 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
       ...unreadPageItems.filter((email) => !priorityIds.has(email.id)),
     ].slice(0, UNREAD_ROWS)
   }, [focusedInboxOn, data?.focusedUnread, priorityItems, unreadPageItems])
-  const categoryUnread = focusedInboxOn ? data?.categoryUnread : undefined
+  const categoryUnread = showCategoryPills ? data?.categoryUnread : undefined
+  const categoryUnreads = showCategoryPills ? data?.categoryUnreads : undefined
+  const hasCategoryUnread = categoryUnreads !== undefined
+    ? categoryUnreads.some((item) => item.unread > 0)
+    : (categoryUnread?.notifications ?? 0) > 0 || (categoryUnread?.newsletters ?? 0) > 0
   const starredUnread = data?.starredUnread ?? 0
   const priorityUnread = data?.priorityUnread ?? 0
   const newMail = data?.newMail.total ?? 0
@@ -267,7 +275,7 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
     draftCount,
     drafts,
     codes,
-    inbox: { newMail, unread, starredUnread, priorityUnread, categoryUnread, rows: inboxRows, accountUnread },
+    inbox: { newMail, unread, starredUnread, priorityUnread, categoryUnread, categoryUnreads, rows: inboxRows, accountUnread },
     attachments,
     activity: data?.activity,
     away: { sinceTime: Date.parse(since), ms: now.getTime() - Date.parse(since), total: newMail, senders: data?.newMail.senders ?? [] },
@@ -298,9 +306,11 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
   }, [baseMailActions, snoozeAction, workflowBusyIds])
   const context = lineContext(now, language, { attention: urgent, newMail, unread })
   const nothingPending = data !== undefined && attention.length === 0 && draftCount === 0 && newMail === 0 && unread === 0
-    && starredUnread === 0 && priorityUnread === 0 && (categoryUnread?.notifications ?? 0) === 0 && (categoryUnread?.newsletters ?? 0) === 0
+    && starredUnread === 0 && priorityUnread === 0 && !hasCategoryUnread
     && codes.length === 0 && attachments.length === 0
-    && (snoozes?.awakened.length ?? 0) === 0 && (snoozes?.activeCount ?? 0) === 0 && scheduledOutbox.length === 0
+    && (snoozes?.awakened.length ?? 0) === 0 && (snoozes?.activeCount ?? 0) === 0
+    && (snoozes?.overdueWatches?.length ?? 0) === 0 && (snoozes?.activeWatchCount ?? 0) === 0
+    && scheduledOutbox.length === 0
     && actionItems.length === 0 && awaitingReplies.length === 0
 
   const defaultId = settings.data?.settings.compose.defaultAccountId
@@ -358,13 +368,17 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
   const acknowledgeSnooze = (emailId: string) => {
     if (workflowBusyIds.has(emailId)) return
     setWorkflowBusy(emailId, true)
-    void client.acknowledgeSnooze([emailId])
+    const work = typeof client.dismissReminders === 'function'
+      ? client.dismissReminders({ emailIds: [emailId] })
+      : client.acknowledgeSnooze([emailId])
+    void work
       .then(() => {
         void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
         void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
         void queryClient.invalidateQueries({ queryKey: mailKeys.emailDetails() })
         void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
         void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
+        void queryClient.invalidateQueries({ queryKey: mailKeys.reminders() })
       })
       .catch((error) => toast.error(t('now:snoozeAcknowledgeFailed'), { description: errorDetail(error) }))
       .finally(() => setWorkflowBusy(emailId, false))
@@ -404,8 +418,10 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
     contactAccountId: accounts[0]?.id ?? '',
     accountsById,
     excludedAiAccounts,
+    categoriesById,
     tagsById,
     mailboxLabel: settings.data?.settings.appearance.mailboxLabel ?? 'name',
+    tagIndicator: settings.data?.settings.appearance.tagIndicator ?? 'dotAndName',
     weekStartsOn: settings.data?.settings.appearance.weekStartsOn,
     accountIds,
     client,
@@ -417,16 +433,16 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
       onOpenPriority,
       onOpenCategory,
       onMarkCategoryRead: (category, unreadCount) => markScopeRead.requestMarkScopeRead({
-        scope: { kind: 'inboxCategory', category, accountId: null, focusedOnly: true },
+        scope: { kind: 'inboxCategory', category, accountId: null, focusedOnly: focusedInboxOn },
         accountIds: accountIds ?? undefined,
-        label: t(category === 'notifications' ? 'mail:categoryNotifications' : 'mail:categoryNewsletters'),
+        label: categoryDisplayName(category, categoriesById),
         unreadCount,
         countsKnown: true,
       }),
       onArchiveCategory: (category) => void archiveInboxCategory({
         category,
         ...(accountIds != null ? { accountIds } : {}),
-        focusedOnly: true,
+        focusedOnly: focusedInboxOn,
       }),
       onOpenContact,
       onOpenAccount,
@@ -458,7 +474,7 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
   // Adjacent compact modules pair into two columns on wide screens without changing order.
   const isPairable = (id: NowModuleId) => PAIRABLE_MODULES.has(id)
     && (id !== 'drafts' || (drafts?.length ?? 0) <= 1)
-    && (id !== 'schedule' || (snoozes?.awakened.length ?? 0) === 0)
+    && (id !== 'schedule' || ((snoozes?.awakened.length ?? 0) === 0 && (snoozes?.overdueWatches?.length ?? 0) === 0))
   const paired = new Set<NowModuleId>()
   for (let i = 0; i < visibleModules.length - 1; i += 1) {
     const current = visibleModules[i]
@@ -521,6 +537,7 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
     contacts: contactDirectory.contacts,
     emails: [
       ...(snoozes?.awakened ?? []),
+      ...(snoozes?.overdueWatches ?? []),
       ...awaitingReplies.map((item) => item.email),
       ...actionItems.map((item) => item.email),
       ...inboxRows,

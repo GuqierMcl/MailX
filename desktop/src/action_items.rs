@@ -63,6 +63,13 @@ struct PrivacySettingsArgs {
 struct EmptyArgs {}
 
 fn temp_ics_dir(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {
+    if crate::storage_location::PORTABLE_BUILD {
+        let state = app
+            .try_state::<DesktopState>()
+            .ok_or_else(|| AppError::new(ErrorCode::StorageUnavailable))?;
+        let data_dir = state.data_dir()?;
+        return Ok(data_dir.join("cache").join(TEMP_ICS_DIR));
+    }
     let base = app
         .path()
         .app_cache_dir()

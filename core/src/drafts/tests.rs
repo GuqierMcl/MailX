@@ -1157,6 +1157,7 @@ async fn oversized_legacy_html_keeps_all_text_when_only_headers_change_or_it_is_
                     expected_revision: draft.revision,
                     client_mutation_id: id(),
                     scheduled_at: None,
+                    watch_reply_until: None,
                     openpgp: None,
                 },
                 30,
@@ -1311,7 +1312,7 @@ async fn saved_rich_content_is_sanitized_and_generates_the_mime_alternatives() {
     ));
     assert!(html.contains("<p style=\"margin:0;text-align:right\">"));
     assert!(html.contains(
-        "<span style=\"color:#dc2626\"><mark style=\"background-color:#fef08a;color:inherit\">"
+        "<span style=\"color:#dc2626\"><mark style=\"background-color:#fef08a;color:#dc2626\">"
     ));
     assert!(!html.contains("data-"));
     assert!(html.contains("margin:0"));
@@ -1546,6 +1547,7 @@ async fn a_locked_draft_refuses_attachment_changes_before_the_blob_is_written() 
                     expected_revision: draft.revision,
                     client_mutation_id: id(),
                     scheduled_at: None,
+                    watch_reply_until: None,
                     openpgp: None,
                 },
                 30,
@@ -1681,6 +1683,7 @@ async fn forward_over_the_policy_still_creates_the_draft_and_blocks_sending() {
         expected_revision: draft.revision,
         client_mutation_id: id(),
         scheduled_at: None,
+        watch_reply_until: None,
         openpgp: None,
     };
     let service = f.core.service_for_tests();
@@ -1922,6 +1925,7 @@ async fn a_locked_draft_refuses_inline_images_and_stale_revisions() {
                 expected_revision: draft.revision,
                 client_mutation_id: id(),
                 scheduled_at: None,
+                watch_reply_until: None,
                 openpgp: None,
             },
             30,
@@ -1991,6 +1995,7 @@ fn queue_now(f: &Fixture, draft: &Draft) -> Result<(), AppError> {
                 expected_revision: draft.revision,
                 client_mutation_id: id(),
                 scheduled_at: None,
+                watch_reply_until: None,
                 openpgp: None,
             },
             30,
@@ -3026,6 +3031,7 @@ async fn literal_star_identities_keep_their_default_and_only_match_exactly() {
                 expected_revision: draft.revision,
                 client_mutation_id: id(),
                 scheduled_at: None,
+                watch_reply_until: None,
                 openpgp: None,
             },
             30,
@@ -3258,6 +3264,7 @@ async fn only_accepted_wildcard_senders_count_as_own() {
                 expected_revision: draft.revision,
                 client_mutation_id: id(),
                 scheduled_at: None,
+                watch_reply_until: None,
                 openpgp: None,
             },
             30,
@@ -3772,6 +3779,7 @@ async fn a_draft_keeps_saving_after_its_alias_is_removed_but_cannot_be_sent() {
                 expected_revision: saved.revision,
                 client_mutation_id: id(),
                 scheduled_at: None,
+                watch_reply_until: None,
                 openpgp: None,
             },
             0,
@@ -4705,6 +4713,160 @@ async fn reply_and_forward_default_signatures_resolve_across_global_account_and_
     assert_eq!(
         split.reply_signature,
         crate::identities::IdentityReplySignature::Auto
+    );
+}
+
+#[tokio::test]
+async fn default_signature_divider_follows_compose_setting_and_dedups() {
+    let f = fixture(&[plain("Original message")]);
+    let settings = std::sync::Arc::new(crate::SettingsStore::open(f._directory.path()).unwrap());
+    f.core.attach_settings_store(settings.clone());
+
+    let state = f
+        .core
+        .save_signature(crate::SaveSignatureRequest {
+            id: None,
+            name: "Visual".into(),
+            body_html: "<p>Alice</p>".into(),
+            editor_mode: Some(crate::SignatureEditorMode::Visual),
+            staged_images: vec![],
+        })
+        .unwrap();
+    let visual_id = state.signatures[0].id.clone();
+
+    let state = f
+        .core
+        .save_signature(crate::SaveSignatureRequest {
+            id: None,
+            name: "WithRule".into(),
+            body_html: "<hr><p>Alice</p>".into(),
+            editor_mode: Some(crate::SignatureEditorMode::Visual),
+            staged_images: vec![],
+        })
+        .unwrap();
+    let with_rule_id = state
+        .signatures
+        .iter()
+        .find(|s| s.name == "WithRule")
+        .unwrap()
+        .id
+        .clone();
+
+    f.core
+        .set_default_signature(crate::SetDefaultSignatureRequest {
+            signature_id: Some(visual_id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let divider = crate::drafts::body::DEFAULT_SIGNATURE_DIVIDER_HTML;
+
+    // 1. Default setting (signature_divider = true): new draft, reply draft, and apply_signature insert the divider inside the block.
+    let draft = f.core.draft_create(f.blank(Some(&f.account)), "").unwrap();
+    assert!(
+        draft.body_html.contains(&format!(
+            "<div data-mailx-signature=\"{visual_id}\" data-mailx-signature-mode=\"visual\">{divider}<p>Alice</p></div>"
+        )),
+        "{}",
+        draft.body_html
+    );
+    assert!(draft.is_blank());
+
+    let email_html = crate::drafts::body::email_document(&draft.body_html);
+    assert!(email_html.contains(
+        "<hr style=\"border:none;border-top:1px solid #b5c4df;width:210px;max-width:100%;margin:12px 0\">"
+    ));
+    assert!(!email_html.contains("data-mailx-signature"));
+
+    let reply = f
+        .core
+        .create_draft_from(CreateDraftFromRequest {
+            sender_address: None,
+            email_id: f.emails[0].clone(),
+            kind: DraftKind::Reply,
+            client_mutation_id: id(),
+            signature: None,
+            template: None,
+            quoted_text: None,
+        })
+        .unwrap();
+    assert!(reply.body_html.contains(divider), "{}", reply.body_html);
+
+    // 2. Signature that already starts with <hr> does not get a duplicate divider.
+    let dedup = f
+        .core
+        .draft_apply_signature(crate::ApplyDraftSignatureRequest {
+            draft_id: draft.id.clone(),
+            expected_revision: draft.revision,
+            signature_id: Some(with_rule_id),
+        })
+        .unwrap();
+    assert_eq!(
+        dedup.body_html.matches("<hr").count(),
+        1,
+        "{}",
+        dedup.body_html
+    );
+
+    // 3. Clearing the signature removes the divider too.
+    let cleared = f
+        .core
+        .draft_apply_signature(crate::ApplyDraftSignatureRequest {
+            draft_id: draft.id.clone(),
+            expected_revision: dedup.revision,
+            signature_id: None,
+        })
+        .unwrap();
+    assert!(!cleared.body_html.contains("<hr"), "{}", cleared.body_html);
+
+    // 4. Turning signature_divider off omits the divider on new drafts and draft_apply_signature.
+    settings
+        .patch(crate::SettingsPatch {
+            compose: Some(crate::ComposeSettings {
+                signature_divider: false,
+                ..crate::ComposeSettings::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let no_divider = f.core.draft_create(f.blank(Some(&f.account)), "").unwrap();
+    assert!(
+        !no_divider.body_html.contains("<hr"),
+        "{}",
+        no_divider.body_html
+    );
+
+    let reapplied = f
+        .core
+        .draft_apply_signature(crate::ApplyDraftSignatureRequest {
+            draft_id: cleared.id.clone(),
+            expected_revision: cleared.revision,
+            signature_id: Some(visual_id),
+        })
+        .unwrap();
+    assert!(
+        !reapplied.body_html.contains("<hr"),
+        "{}",
+        reapplied.body_html
+    );
+
+    let reply_no_divider = f
+        .core
+        .create_draft_from(CreateDraftFromRequest {
+            sender_address: None,
+            email_id: f.emails[0].clone(),
+            kind: DraftKind::Reply,
+            client_mutation_id: id(),
+            signature: None,
+            template: None,
+            quoted_text: None,
+        })
+        .unwrap();
+    assert!(
+        !reply_no_divider.body_html.contains("<hr"),
+        "{}",
+        reply_no_divider.body_html
     );
 }
 

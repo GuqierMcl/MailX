@@ -60,6 +60,8 @@ MailX 不需要你注册新账号，直接把已有的邮箱加进来就能用�
 
 之后在账号详情里可以直接一键 **重新登录**，也可以点 **更换客户端** 换用新的 Google Cloud 客户端凭据；只要登录同一个 Google 账号，本地邮件、归档和规则都会保留。客户端密钥只保存在这台电脑的系统密码库中，不会随配置同步上传。
 
+如果浏览器能打开网页版 Gmail，但 MailX 连不上或中途突然断连，多半是代理节点封禁了 `993` / `465` / `587` 邮件端口或分流规则未放行，排查步骤见[常见问题与排查](/zh-CN/docs/troubleshooting/#网页版-gmail-能打开为什么-mailx-连不上或突然同步不了)。
+
 </details>
 
 <details>
@@ -70,6 +72,15 @@ MailX 不需要你注册新账号，直接把已有的邮箱加进来就能用�
 3. 在 MailX 中选择 **iCloud**，填入你的 iCloud 邮箱地址和刚生成的专用密码。
 
 如果之后修改或重置了 Apple 账号密码，需要重新生成 App 专用密码并在 MailX 中更新。
+
+</details>
+
+<details>
+<summary><strong>LINUX DO 邮箱</strong></summary>
+
+1. 确认你已开通 `@linux.do` 社区邮箱并能登录 `webmail.linux.do`。
+2. 在 MailX 中选择 **LINUX DO 邮箱**，填入完整 `@linux.do` 邮箱地址及邮箱密码（如已开启两步验证，请填写应用专用密码；不是论坛主站密码）。
+3. 收发服务器已默认预填为 `mail.linux.do`（IMAP 993 / SMTP 465，隐式 TLS）；如网络不支持 465，可在**高级设置**中将 SMTP 切换为 `587` 与 `STARTTLS`。
 
 </details>
 

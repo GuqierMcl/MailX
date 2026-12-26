@@ -307,7 +307,7 @@ describe('drafts and sending commands', () => {
   })
 
   it('forwards clipboard file attachment and raw-byte attachment commands without file paths', async () => {
-    const added = { draft: { id: 'd', revision: 3 }, folders: 1 }
+    const added = { draft: { id: 'd', revision: 3 }, inserted: [], folders: 1 }
     vi.mocked(invoke)
       .mockResolvedValueOnce(ok(added))
       .mockResolvedValueOnce(ok(null))
@@ -365,7 +365,7 @@ describe('desktop provider help', () => {
   it('forwards only the provider ID to the fixed-help command', async () => {
     vi.mocked(invoke).mockResolvedValue({ ok: true, data: null, requestId: 'help' })
     const client = createDesktopClient()
-    const providers = ['qq', '139', '189', 'sina', 'feishu', 'lark', 'aliyun', 'aliyun-qiye', 'yahoo', 'yandex']
+    const providers = ['qq', 'linuxdo', '139', '189', 'sina', 'feishu', 'lark', 'aliyun', 'aliyun-qiye', 'yahoo', 'yandex']
     for (const providerId of providers) await client.openProviderHelp(providerId)
     expect(vi.mocked(invoke).mock.calls).toEqual(providers.map((providerId) => [
       'accounts_open_provider_help', { providerId },

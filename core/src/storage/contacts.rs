@@ -469,18 +469,37 @@ impl Storage {
     /// Sets or clears priority/block/category/main-list flags for an already normalized
     /// sender address, returning the state before the write. Clearing every rule
     /// removes the row.
+    #[cfg(test)]
     pub(crate) fn set_sender_rule(
         &mut self,
         address: &str,
+        state: SenderRuleState,
+    ) -> Result<SenderRuleState, AppError> {
+        self.set_sender_rule_with_options(address, state, false)
+    }
+
+    pub(crate) fn set_sender_rule_with_options(
+        &mut self,
+        address: &str,
         mut state: SenderRuleState,
+        clear_message_overrides: bool,
     ) -> Result<SenderRuleState, AppError> {
         if state.is_blocked {
             state.show_in_main_list = false;
         }
-        if state.category_override == Some(MailCategory::Personal) {
+        if state
+            .category_override
+            .as_ref()
+            .is_some_and(MailCategory::is_personal)
+        {
             state.show_in_main_list = false;
         }
         let tx = self.db.transaction()?;
+        if let Some(cat) = &state.category_override
+            && !super::categories::category_exists(&tx, cat)?
+        {
+            return Err(AppError::validation("categoryOverride"));
+        }
         let previous = tx
             .query_row(
                 "SELECT is_priority, is_blocked, category_override, show_in_main_list
@@ -525,11 +544,17 @@ impl Storage {
                     address,
                     i64::from(state.is_priority),
                     i64::from(state.is_blocked),
-                    state.category_override.map(MailCategory::as_db_str),
+                    state
+                        .category_override
+                        .as_ref()
+                        .map(MailCategory::as_db_str),
                     i64::from(state.show_in_main_list),
                     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
                 ],
             )?;
+        }
+        if clear_message_overrides {
+            super::categories::clear_manual_overrides_for_sender_in_tx(&tx, address)?;
         }
         tx.commit()?;
         Ok(previous)
@@ -758,6 +783,64 @@ impl Storage {
                 params![keys(addresses)?, account_ids.map(keys).transpose()?],
                 stats,
             )?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Aggregates sent-mail stats across all visible Sent recipients (and
+    /// accepted local Sent copies) in a single pass without requiring a
+    /// pre-materialized candidate address list.
+    pub(crate) fn contact_all_sent(
+        &self,
+        account_ids: Option<&[String]>,
+    ) -> Result<Vec<(String, ContactStats)>, AppError> {
+        let sql = format!(
+            "WITH s AS (SELECT m.id, m.received_at, m.to_addresses, m.cc_addresses
+                        {VISIBLE_MESSAGES} AND {SENT}
+                          AND (?1 IS NULL OR m.account_id IN (SELECT value FROM json_each(?1)))),
+                  l AS (SELECT o.id, o.accepted_at, o.envelope {LOCAL_COPIES}
+                          AND (?1 IS NULL OR o.account_id IN (SELECT value FROM json_each(?1)))),
+                  r(message, address, name, at) AS (
+                    SELECT s.id, lower(json_extract(j.value, '$.address')),
+                           json_extract(j.value, '$.name'), s.received_at
+                      FROM s, json_each(s.to_addresses) j
+                    UNION ALL
+                    SELECT s.id, lower(json_extract(j.value, '$.address')),
+                           json_extract(j.value, '$.name'), s.received_at
+                      FROM s, json_each(s.cc_addresses) j
+                    UNION ALL
+                    SELECT 'local-sent:' || l.id, lower(j.value), NULL, l.accepted_at
+                      FROM l, json_each(l.envelope, '$.recipients') j WHERE {EXPLICIT_RECIPIENT})
+             SELECT r.address, COUNT(DISTINCT r.message), MAX(r.at), {}
+               FROM r
+              WHERE r.address IS NOT NULL AND r.address <> ''
+              GROUP BY r.address",
+            newest_name("r.at", "r.name"),
+        );
+        Ok(self
+            .db
+            .prepare(&sql)?
+            .query_map(params![account_ids.map(keys).transpose()?], stats)?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Aggregates received-mail stats across all visible non-junk, non-trash
+    /// senders directly via `messages_by_sender` without a `json_each` filter.
+    pub(crate) fn contact_all_received(
+        &self,
+        account_ids: Option<&[String]>,
+    ) -> Result<Vec<(String, ContactStats)>, AppError> {
+        let sql = format!(
+            "SELECT lower(m.from_address), COUNT(*), MAX(m.received_at), {}
+             {VISIBLE_MESSAGES} AND {OUTSIDE_JUNK}
+               AND m.from_address <> ''
+               AND (?1 IS NULL OR m.account_id IN (SELECT value FROM json_each(?1)))
+             GROUP BY lower(m.from_address)",
+            newest_name("m.received_at", "m.from_name"),
+        );
+        Ok(self
+            .db
+            .prepare(&sql)?
+            .query_map(params![account_ids.map(keys).transpose()?], stats)?
             .collect::<Result<Vec<_>, _>>()?)
     }
 }

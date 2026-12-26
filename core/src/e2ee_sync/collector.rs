@@ -28,9 +28,9 @@ use crate::storage::bodies::StoredBlob;
 use crate::storage::e2ee_sync::{
     E2eeSyncRecordRow, SyncedAccountPayload, SyncedContactGroupPayload, SyncedContactPayload,
     SyncedIdentityDismissalPayload, SyncedIdentityPayload, SyncedMailRulePayload,
-    SyncedMailTagPayload, SyncedSenderRulePayload, SyncedSignatureBindingPayload,
-    SyncedSignaturePayload, SyncedTemplateBindingPayload, SyncedTemplatePayload, account_dedup_key,
-    account_secret_refs_from_snapshot,
+    SyncedMailTagPayload, SyncedMessageTagPayload, SyncedSenderRulePayload,
+    SyncedSignatureBindingPayload, SyncedSignaturePayload, SyncedTemplateBindingPayload,
+    SyncedTemplatePayload, account_dedup_key, account_secret_refs_from_snapshot,
 };
 
 fn is_valid_hmac_hex(id: &str) -> bool {
@@ -355,7 +355,8 @@ pub(super) fn collect_local_records(
         .filter(|(k, r)| {
             is_legacy_placeholder_key(k)
                 || ((r.kind == record_kinds::SENDER_RULE
-                    || r.kind == record_kinds::IDENTITY_DISMISSAL)
+                    || r.kind == record_kinds::IDENTITY_DISMISSAL
+                    || r.kind == record_kinds::MESSAGE_TAG)
                     && !is_valid_hmac_hex(&r.record_id))
         })
         .map(|(k, _)| k.clone())
@@ -375,6 +376,12 @@ pub(super) fn collect_local_records(
                     format!("{}:{}", map_account_id(acct), addr.to_ascii_lowercase())
                 } else {
                     stripped.to_ascii_lowercase()
+                }
+            } else if raw_row.kind == record_kinds::MESSAGE_TAG {
+                if let Some((acct, msg_id)) = stripped.split_once('\n') {
+                    format!("{}\n{msg_id}", map_account_id(acct))
+                } else {
+                    stripped.to_owned()
                 }
             } else {
                 stripped.to_ascii_lowercase()
@@ -447,6 +454,16 @@ pub(super) fn collect_local_records(
                 acct.route = RouteConfig::Inherit;
             }
             if categories.accounts {
+                if let (Some(crate::accounts::types::AccountIcon::Custom { hash, .. }), Some(size)) =
+                    (&acct.icon, acct.icon_blob_size)
+                    && !blobs.contains_key(hash)
+                    && let Ok(raw) = storage.blobs.read(&StoredBlob {
+                        sha256: hash.clone(),
+                        size,
+                    })
+                {
+                    blobs.insert(hash.clone(), raw);
+                }
                 let bytes =
                     serde_json::to_vec(&acct).map_err(|_| AppError::new(ErrorCode::Internal))?;
                 plain_entries.push((
@@ -632,11 +649,42 @@ pub(super) fn collect_local_records(
         }
     }
 
-    // 3. Organize (Mail tags & sender rules)
+    // 3. Organize (Mail categories, tags & sender rules)
     if categories.organize {
+        for mut cat in storage.export_synced_mail_categories()? {
+            if let Some(ref mut rule) = cat.auto_rule {
+                rule.account_ids = rule
+                    .account_ids
+                    .iter()
+                    .map(|acct| map_account_id(acct))
+                    .filter(|mapped| !remotely_tombstoned_accounts.contains(mapped))
+                    .collect();
+            }
+            let bytes = serde_json::to_vec(&cat).map_err(|_| AppError::new(ErrorCode::Internal))?;
+            plain_entries.push((
+                record_kinds::MAIL_CATEGORY.to_owned(),
+                cat.id.clone(),
+                bytes,
+            ));
+        }
         for tag in storage.export_synced_mail_tags()? {
             let bytes = serde_json::to_vec(&tag).map_err(|_| AppError::new(ErrorCode::Internal))?;
             plain_entries.push((record_kinds::MAIL_TAG.to_owned(), tag.id.clone(), bytes));
+        }
+        for mut msg_tag in storage.export_synced_message_tags()? {
+            let mapped = map_account_id(&msg_tag.account_id);
+            if remotely_tombstoned_accounts.contains(&mapped) {
+                continue;
+            }
+            msg_tag.account_id = mapped.clone();
+            let rec_id = hmac_record_id(
+                &meta_key,
+                record_kinds::MESSAGE_TAG,
+                &format!("{mapped}\n{}", msg_tag.message_id),
+            );
+            let bytes =
+                serde_json::to_vec(&msg_tag).map_err(|_| AppError::new(ErrorCode::Internal))?;
+            plain_entries.push((record_kinds::MESSAGE_TAG.to_owned(), rec_id, bytes));
         }
         for rule in storage.export_synced_sender_rules()? {
             // Privacy: hash sender email address so raw addresses never appear in outer keys.
@@ -987,10 +1035,11 @@ pub(super) fn collect_local_records(
             {
                 continue;
             }
-            // Defensive metadata-privacy guard: never emit an unhashed email key
-            // for `sender_rule` or `identity_dismissal` into the remote document.
+            // Defensive metadata-privacy guard: never emit an unhashed email or
+            // Message-ID key into the remote document for HMAC-keyed kinds.
             if (row.kind == record_kinds::SENDER_RULE
-                || row.kind == record_kinds::IDENTITY_DISMISSAL)
+                || row.kind == record_kinds::IDENTITY_DISMISSAL
+                || row.kind == record_kinds::MESSAGE_TAG)
                 && !is_valid_hmac_hex(&row.record_id)
             {
                 continue;
@@ -1269,11 +1318,12 @@ fn apply_remote_winners_inner(
             | record_kinds::SIGNATURE_REPLY_BINDING
             | record_kinds::TEMPLATE_BINDING
             | record_kinds::IDENTITY_DISMISSAL => 3,
-            record_kinds::MAIL_TAG | record_kinds::SENDER_RULE | record_kinds::CONTACT_GROUP => 4,
-            record_kinds::CONTACT | record_kinds::MAIL_RULE => 5,
-            k if k.starts_with("pref_") => 6,
-            k if record_kinds::is_secret(k) => 7,
-            _ => 8,
+            record_kinds::MAIL_CATEGORY | record_kinds::MAIL_TAG => 4,
+            record_kinds::SENDER_RULE | record_kinds::CONTACT_GROUP => 5,
+            record_kinds::CONTACT | record_kinds::MAIL_RULE | record_kinds::MESSAGE_TAG => 6,
+            k if k.starts_with("pref_") => 7,
+            k if record_kinds::is_secret(k) => 8,
+            _ => 9,
         }
     }
     decrypted.sort_by_key(|(_, env, _)| topo_rank(&env.kind));
@@ -1326,6 +1376,7 @@ fn apply_remote_winners_inner(
     let mut account_secret_refs: HashMap<String, crate::storage::e2ee_sync::AccountSecretRefs> =
         HashMap::new();
     let mut identity_smtp_refs: HashMap<String, String> = HashMap::new();
+    let mut msg_tag_tombstone_index: Option<HashMap<String, Vec<(String, String)>>> = None;
 
     // Deferred preference mutations applied atomically in one SettingsStore write.
     let mut pref_general: Option<GeneralSettings> = None;
@@ -1364,6 +1415,34 @@ fn apply_remote_winners_inner(
                             .load(&acct.id)
                             .map(|snap| snap.account.route)
                             .unwrap_or(RouteConfig::Inherit);
+                    }
+                    if let Some(crate::accounts::types::AccountIcon::Custom { hash, .. }) =
+                        &acct.icon
+                    {
+                        if let Some(raw) = decrypted_blobs.get(hash) {
+                            match service.storage().blobs.put(raw) {
+                                Ok(stored) => acct.icon_blob_size = Some(stored.size),
+                                Err(_) => {
+                                    acct.icon = None;
+                                    acct.icon_blob_size = None;
+                                }
+                            }
+                        } else {
+                            let local_present = acct.icon_blob_size.is_some_and(|size| {
+                                service
+                                    .storage()
+                                    .blobs
+                                    .read(&StoredBlob {
+                                        sha256: hash.clone(),
+                                        size,
+                                    })
+                                    .is_ok()
+                            });
+                            if !local_present {
+                                acct.icon = None;
+                                acct.icon_blob_size = None;
+                            }
+                        }
                     }
                     let refs = service.storage_mut().apply_synced_account(&acct, &now)?;
                     account_secret_refs.insert(acct.id.clone(), refs);
@@ -1605,6 +1684,32 @@ fn apply_remote_winners_inner(
                     }
                 }
             }
+            record_kinds::MAIL_CATEGORY => {
+                if env.deleted {
+                    service.storage_mut().delete_synced_mail_category(&env.id)?;
+                    report.applied_records += 1;
+                } else {
+                    let mut cat: crate::storage::categories::SyncedMailCategoryPayload =
+                        serde_json::from_slice(plain)
+                            .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                    if let Some(ref mut rule) = cat.auto_rule {
+                        rule.account_ids = rule
+                            .account_ids
+                            .iter()
+                            .map(|id| {
+                                account_id_remap
+                                    .get(id)
+                                    .cloned()
+                                    .unwrap_or_else(|| id.clone())
+                            })
+                            .collect();
+                    }
+                    service
+                        .storage_mut()
+                        .apply_synced_mail_category(&cat, &now)?;
+                    report.applied_records += 1;
+                }
+            }
             record_kinds::MAIL_TAG => {
                 if env.deleted {
                     service.storage().delete_synced_mail_tag(&env.id)?;
@@ -1614,6 +1719,80 @@ fn apply_remote_winners_inner(
                         .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
                     service.storage_mut().apply_synced_mail_tag(&tag, &now)?;
                     report.applied_records += 1;
+                }
+            }
+            record_kinds::MESSAGE_TAG => {
+                if env.deleted {
+                    if msg_tag_tombstone_index.is_none() {
+                        let mut index: HashMap<String, Vec<(String, String)>> = HashMap::new();
+                        let mut local_to_portables: HashMap<&str, Vec<&str>> = HashMap::new();
+                        for (portable, local) in &account_id_remap {
+                            local_to_portables
+                                .entry(local.as_str())
+                                .or_default()
+                                .push(portable.as_str());
+                        }
+                        for binding in service.storage().export_synced_message_tags()? {
+                            let pair = (binding.account_id.clone(), binding.message_id.clone());
+                            let direct_hmac = hmac_record_id(
+                                &meta_key,
+                                record_kinds::MESSAGE_TAG,
+                                &format!("{}\n{}", binding.account_id, binding.message_id),
+                            );
+                            index.entry(direct_hmac).or_default().push(pair.clone());
+                            if let Some(portables) =
+                                local_to_portables.get(binding.account_id.as_str())
+                            {
+                                for portable in portables {
+                                    let alias_hmac = hmac_record_id(
+                                        &meta_key,
+                                        record_kinds::MESSAGE_TAG,
+                                        &format!("{portable}\n{}", binding.message_id),
+                                    );
+                                    index.entry(alias_hmac).or_default().push(pair.clone());
+                                }
+                            }
+                        }
+                        msg_tag_tombstone_index = Some(index);
+                    }
+                    if let Some(matches) = msg_tag_tombstone_index
+                        .as_mut()
+                        .and_then(|idx| idx.remove(&env.id))
+                    {
+                        for (account_id, message_id) in matches {
+                            service
+                                .storage()
+                                .delete_synced_message_tag(&account_id, &message_id)?;
+                            if !report.affected_account_ids.contains(&account_id) {
+                                report.affected_account_ids.push(account_id);
+                            }
+                        }
+                    }
+                    report.applied_records += 1;
+                } else {
+                    let mut binding: SyncedMessageTagPayload = serde_json::from_slice(plain)
+                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                    if let Some(mapped) = account_id_remap.get(&binding.account_id) {
+                        binding.account_id = mapped.clone();
+                    }
+                    match service
+                        .storage_mut()
+                        .apply_synced_message_tag(&binding, &now)
+                    {
+                        Ok(()) => {
+                            if !report.affected_account_ids.contains(&binding.account_id) {
+                                report.affected_account_ids.push(binding.account_id);
+                            }
+                            report.applied_records += 1;
+                        }
+                        Err(e) if e.code == ErrorCode::NotFound => {
+                            service
+                                .storage()
+                                .upsert_e2ee_pending(key, &env.kind, &env.hlc, env)?;
+                            applied_ok = false;
+                        }
+                        Err(e) => return Err(e),
+                    }
                 }
             }
             record_kinds::SENDER_RULE => {

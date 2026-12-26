@@ -68,12 +68,14 @@ describe('mock account preferences, removal and verification', () => {
       expect(open).toHaveBeenLastCalledWith('https://support.google.com/accounts/answer/185833', '_blank', 'noopener,noreferrer')
       await client.openProviderHelp('qq')
       expect(open).toHaveBeenLastCalledWith('https://help.mail.qq.com/detail/0/1087', '_blank', 'noopener,noreferrer')
+      await client.openProviderHelp('linuxdo')
+      expect(open).toHaveBeenLastCalledWith('https://webmail.linux.do/', '_blank', 'noopener,noreferrer')
       await client.openProviderHelp('189')
       expect(open).toHaveBeenLastCalledWith('https://help.189.cn/client/client.html', '_blank', 'noopener,noreferrer')
-      for (const bad of ['https://example.com', 'constructor', 'gmail.com', '189.cn', '189/../', '']) {
+      for (const bad of ['https://example.com', 'constructor', 'gmail.com', 'linux.do', 'linuxdo/../', '189.cn', '189/../', '']) {
         await expect(client.openProviderHelp(bad)).rejects.toMatchObject({ failure: { code: 'validation', field: 'providerId' } })
       }
-      expect(open).toHaveBeenCalledTimes(3)
+      expect(open).toHaveBeenCalledTimes(4)
     } finally {
       open.mockRestore()
     }
@@ -489,6 +491,59 @@ describe('mock OAuth sign-in, translation, assistant, signatures and proxy fallb
     const applied = await client.applyDraftSignature({ draftId: draft.id, expectedRevision: draft.revision, signatureId: visual.id })
     expect(applied.bodyHtml).toContain('After')
     expect(applied.bodyHtml).not.toContain('Inner')
+  })
+
+  it('applies compose.signatureDivider to visual signatures with dedup and empty-body guards', async () => {
+    const client = createMockClient()
+    const accounts = await client.listAccounts()
+    const account = accounts[0]
+    const divider = '<hr data-rule-color="#b5c4df" data-rule-width="210px" data-rule-height="1px">'
+
+    const saved = await client.saveSignature({
+      id: null, name: 'Normal', bodyHtml: '<p>Alice</p>', editorMode: 'visual', stagedImages: [],
+    })
+    const normalId = saved.signatures.find((s) => s.name === 'Normal')!.id
+    const savedEmpty = await client.saveSignature({
+      id: null, name: 'Empty', bodyHtml: '<p></p>', editorMode: 'visual', stagedImages: [],
+    })
+    const emptyId = savedEmpty.signatures.find((s) => s.name === 'Empty')!.id
+    const savedBr = await client.saveSignature({
+      id: null, name: 'BrDash', bodyHtml: '<p>--<br>Alice</p>', editorMode: 'visual', stagedImages: [],
+    })
+    const brId = savedBr.signatures.find((s) => s.name === 'BrDash')!.id
+    const savedNbsp = await client.saveSignature({
+      id: null, name: 'NbspDash', bodyHtml: '<p>--&nbsp;Alice</p>', editorMode: 'visual', stagedImages: [],
+    })
+    const nbspId = savedNbsp.signatures.find((s) => s.name === 'NbspDash')!.id
+    const savedLeadingBr = await client.saveSignature({
+      id: null, name: 'LeadingBr', bodyHtml: '<p><br>Alice</p>', editorMode: 'visual', stagedImages: [],
+    })
+    const leadingBrId = savedLeadingBr.signatures.find((s) => s.name === 'LeadingBr')!.id
+
+    const draft = await client.createDraft({
+      accountId: account.id, to: [], cc: [], bcc: [], subject: '', bodyHtml: '<p></p>',
+      clientMutationId: 'sig-divider-test', signature: { mode: 'none' },
+    })
+
+    const withDivider = await client.applyDraftSignature({ draftId: draft.id, expectedRevision: draft.revision, signatureId: normalId })
+    expect(withDivider.bodyHtml).toContain(`${divider}<p>Alice</p>`)
+
+    const emptyApplied = await client.applyDraftSignature({ draftId: draft.id, expectedRevision: withDivider.revision, signatureId: emptyId })
+    expect(emptyApplied.bodyHtml).not.toContain('<hr')
+
+    const brApplied = await client.applyDraftSignature({ draftId: draft.id, expectedRevision: emptyApplied.revision, signatureId: brId })
+    expect(brApplied.bodyHtml).not.toContain('<hr')
+
+    const nbspApplied = await client.applyDraftSignature({ draftId: draft.id, expectedRevision: brApplied.revision, signatureId: nbspId })
+    expect(nbspApplied.bodyHtml).not.toContain('<hr')
+
+    const leadingBrApplied = await client.applyDraftSignature({ draftId: draft.id, expectedRevision: nbspApplied.revision, signatureId: leadingBrId })
+    expect(leadingBrApplied.bodyHtml).toContain(`${divider}<p><br>Alice</p>`)
+
+    const current = await client.getSettings()
+    await client.updateSettings({ compose: { ...current.settings.compose, signatureDivider: false } })
+    const withoutDivider = await client.applyDraftSignature({ draftId: draft.id, expectedRevision: leadingBrApplied.revision, signatureId: normalId })
+    expect(withoutDivider.bodyHtml).not.toContain('<hr')
   })
 
   it('returns no-op subscribers for unimplemented on* properties and rejects other unimplemented methods cleanly', async () => {

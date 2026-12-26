@@ -2,10 +2,9 @@
 #
 # Quick start:
 #   docker compose -f compose.example.yaml up -d --build
-#   docker compose -f compose.example.yaml logs mailx
 #
-# Copy the one-time setup token from the logs, open http://localhost:8080
-# (or your NAS/LAN IP), and finish the first-run setup wizard in your browser.
+# Limit access to the deployer until setup is complete. Open http://localhost:8080
+# (or your NAS/LAN IP) and create the administrator account in your browser.
 services:
   mailx:
     image: ${MAILX_IMAGE:-mailx-server:local}

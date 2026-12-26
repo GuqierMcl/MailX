@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type Ref } from 'react'
 import { DragDropProvider, DragOverlay } from '@dnd-kit/react'
-import { Accessibility, Feedback, PointerActivationConstraints, PointerSensor } from '@dnd-kit/dom'
+import { Accessibility, Feedback, PointerActivationConstraints, PointerSensor, type Draggable } from '@dnd-kit/dom'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { AlertCircleIcon, Attachment01Icon, MailOpen01Icon, QuillWrite01Icon, Tick02Icon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
 import type { Account, AttachmentPolicy, OpenPgpSendOptions, SenderIdentity } from '@/generated/accounts'
@@ -15,7 +15,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { MOD_KEY } from '@/features/mail/shortcuts'
+import { IS_MAC, MOD_KEY } from '@/features/mail/shortcuts'
 import { normalizeThreadSubject } from '@/features/mail/format'
 import {
   AlertDialog,
@@ -66,6 +66,7 @@ import type { MailBodyEditorHandle } from './mail-body-editor'
 import { clipboardMayContainFiles } from './mail-body-editor-schema'
 import { DraftUnsavedError, fieldsAreBlank, useDraftEditor, type SaveStatus } from './use-draft-editor'
 import { ScheduleSendMenu } from './schedule-send-menu'
+import { WatchReplyMenu } from './watch-reply-menu'
 import { TemplateMenu } from './template-menu'
 import { useTemplateFollow } from './use-template-follow'
 import { useTemplates } from '@/features/settings/template-queries'
@@ -131,7 +132,7 @@ type ComposerProps = {
   initialScheduledAt?: string | null
 }
 
-type ValidationKey = 'composer:validation.recipientsRequired' | 'composer:validation.invalidRecipients' | 'composer:validation.senderUnavailable' | 'composer:validation.receiveOnly' | 'composer:validation.credentials' | 'composer:validation.aliasCredentials' | 'composer:validation.unsaved' | 'composer:validation.alreadyQueued' | 'composer:schedule.pastError' | 'composer:schedule.tooFarError' | 'composer:openpgp.blocked' | 'composer:openpgp.statusFailed' | 'composer:openpgp.noSenderKey'
+type ValidationKey = 'composer:validation.recipientsRequired' | 'composer:validation.invalidRecipients' | 'composer:validation.senderUnavailable' | 'composer:validation.receiveOnly' | 'composer:validation.credentials' | 'composer:validation.aliasCredentials' | 'composer:validation.unsaved' | 'composer:validation.alreadyQueued' | 'composer:schedule.pastError' | 'composer:schedule.tooFarError' | 'composer:watchReply.pastError' | 'composer:watchReply.tooFarError' | 'composer:openpgp.blocked' | 'composer:openpgp.statusFailed' | 'composer:openpgp.noSenderKey'
 type ComposerProblem = { key: ValidationKey } | { cause: unknown }
 
 const STATUS_TEXT: Record<SaveStatus, string> = { idle: '', get saved() { return t('composer:save.saved') }, get saving() { return t('composer:save.saving') }, get failed() { return t('composer:save.failed') } }
@@ -172,6 +173,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     const parsed = new Date(initialScheduledAt)
     return Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now() ? null : parsed
   })
+  const [watchReplyAt, setWatchReplyAt] = useState<Date | null>(null)
   const settingsQuery = useSettings(client)
   const weekStartsOn = settingsQuery.data?.settings.appearance.weekStartsOn ?? 'monday'
   const contactDirectory = useContactDirectory()
@@ -491,6 +493,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       if (supports('osClipboardFiles')) {
         const clip = await addClipboardAttachments()
         if (clip.matched) {
+          if (clip.inserted.length > 0) bodyRef.current?.insertInlineImages(clip.inserted)
           if (clip.folders > 0) toast.info(t('composer:notice.foldersSkipped', { count: clip.folders }))
           return
         }
@@ -499,7 +502,15 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       const images = files.filter((file) => file.type.startsWith('image/'))
       // Regular attachments run before inline images so inline cleanup never drops a newly inserted image.
       for (const file of regularFiles) await addAttachmentFile(file)
-      for (const file of images) bodyRef.current?.insertInlineImages(await addInlineImageBytes(file))
+      for (const file of images) {
+        try {
+          bodyRef.current?.insertInlineImages(await addInlineImageBytes(file))
+        } catch (cause) {
+          // The host path already attaches images the body refuses (for example SVG); match it when only bytes are available.
+          if (clientFailureCode(cause) !== 'unsupportedImage') throw cause
+          await addAttachmentFile(file)
+        }
+      }
     })
   }, [addAttachmentFile, addClipboardAttachments, addInlineImageBytes, canAttach, runAttachment])
   const attach = () => runAttachment(addAttachments)
@@ -649,6 +660,17 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
         return null
       }
     }
+    if (watchReplyAt !== null) {
+      const baseMs = scheduledAt ? scheduledAt.getTime() : Date.now()
+      if (watchReplyAt.getTime() <= baseMs + 5_000) {
+        setError({ key: 'composer:watchReply.pastError' })
+        return null
+      }
+      if (watchReplyAt.getTime() > baseMs + 366 * 86_400_000) {
+        setError({ key: 'composer:watchReply.tooFarError' })
+        return null
+      }
+    }
     // Encrypted mail is never sent to someone who cannot read it, nor silently
     // in plain text: the check reads the status afresh and fails closed.
     const openPgpCheck = await openPgp.check()
@@ -699,14 +721,19 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       setError({ key: 'composer:schedule.pastError' })
       return
     }
+    if (watchReplyAt && watchReplyAt.getTime() <= (scheduledAt ? scheduledAt.getTime() : Date.now())) {
+      setError({ key: 'composer:watchReply.pastError' })
+      return
+    }
     setBusy(true)
     try {
       // Exactly what the send check approved.
       const protection = protectionRef.current ? { openpgp: protectionRef.current } : {}
+      const watchOption = watchReplyAt ? { watchReplyUntil: watchReplyAt.toISOString() } : {}
       await client.queueSend(
         scheduledAt
-          ? { draftId, expectedRevision, clientMutationId: randomUuid(), scheduledAt: scheduledAt.toISOString(), ...protection }
-          : { draftId, expectedRevision, clientMutationId: randomUuid(), ...protection },
+          ? { draftId, expectedRevision, clientMutationId: randomUuid(), scheduledAt: scheduledAt.toISOString(), ...watchOption, ...protection }
+          : { draftId, expectedRevision, clientMutationId: randomUuid(), ...watchOption, ...protection },
       )
       if (!editor.isAvailable()) return
       onSent()
@@ -817,7 +844,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
         pasteClipboard(Array.from(event.clipboardData?.files ?? []))
       }}>
       <DragDropProvider
-        sensors={[PointerSensor.configure({ activationConstraints: dragActivation })]}
+        sensors={[PointerSensor.configure({ activationConstraints: dragActivation, preventActivation: preventChipDrag })]}
         plugins={(defaults) => defaults.filter((plugin) => plugin !== Accessibility).map((plugin) => plugin === Feedback ? Feedback.configure({ dropAnimation: null }) : plugin)}
         onDragStart={({ operation: { source } }) => {
           const data = source?.data as RecipientDragData | SidebarContactDragData | undefined
@@ -899,7 +926,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
                 )}
                 <span aria-hidden="true" className="w-14 shrink-0 text-xs leading-6 text-muted-foreground">{t('composer:field.from')}</span>
                 <span aria-hidden="true" className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
-                  {account && <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} showColorRing={false} className="size-5 text-[10px]" />}
+                  {account && <AccountAvatar accountId={account.id} displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} icon={account.icon} showColorRing={false} className="size-5 text-[10px]" />}
                   <span className="max-w-[45%] shrink-0 truncate">{account?.displayName}</span>
                   <span className="shrink-0 text-muted-foreground">→</span>
                   <span className="min-w-0 truncate">{summaryText}</span>
@@ -1105,6 +1132,13 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
           disabled={!canAttach}
           onChange={(next) => { setScheduledAt(next); setError(null) }}
         />
+        <WatchReplyMenu
+          value={watchReplyAt}
+          baseDate={scheduledAt}
+          weekStartsOn={weekStartsOn}
+          disabled={!canAttach}
+          onChange={(next) => { setWatchReplyAt(next); setError(null) }}
+        />
         <OpenPgpSendMenu openPgp={openPgp} disabled={!canAttach} />
         <div className="flex min-w-0 flex-1 items-center gap-2 text-xs">
           {/* The width and height are reserved so the status coming and going never moves the buttons. */}
@@ -1136,7 +1170,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
           subjectEmpty={!fields.subject.trim()}
           scheduled={scheduledAt !== null}
           disabled={readOnly || busy || editor.attaching || confirmDiscard || Boolean(wildcard)}
-          resetToken={`${wildcard?.id ?? ''}:${editor.changeToken}:${scheduledAt?.getTime() ?? 0}:${openPgp.encrypt}:${openPgp.sign}`}
+          resetToken={`${wildcard?.id ?? ''}:${editor.changeToken}:${scheduledAt?.getTime() ?? 0}:${watchReplyAt?.getTime() ?? 0}:${openPgp.encrypt}:${openPgp.sign}`}
           onPrepare={prepare}
           onConfirm={send}
           controlRef={sendRef}
@@ -1204,6 +1238,12 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
 const dragActivation = (event: PointerEvent) => event.pointerType === 'touch'
   ? [new PointerActivationConstraints.Delay({ value: 250, tolerance: 5 })]
   : [new PointerActivationConstraints.Distance({ value: 4 })]
+
+// Shift or Cmd/Ctrl on a recipient chip belongs to selecting several chips (RecipientField), never to a chip move.
+function preventChipDrag(event: PointerEvent, source: Draggable) {
+  const data = source.data as RecipientDragData | SidebarContactDragData | undefined
+  return !!data && !('kind' in data) && !event.altKey && (event.shiftKey || event.metaKey || (!IS_MAC && event.ctrlKey))
+}
 
 function formatRecipientGroup(list: Recipient[]) {
   const names = list.slice(0, 2).map((item) => item.name || item.address).join(t('composer:header.separator'))

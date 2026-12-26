@@ -57,6 +57,8 @@ desktop_rpc_commands!(
     accounts_remove,
     accounts_update_connection,
     accounts_update_profile,
+    accounts_set_icon,
+    accounts_get_icon,
     accounts_update_route,
     accounts_verify_connection,
     accounts_cancel_verification,
@@ -106,15 +108,31 @@ desktop_rpc_commands!(
     emails_archive_category,
     emails_unarchive,
     emails_undo_archive,
+    emails_set_aside,
+    emails_unset_aside,
+    emails_undo_set_aside,
     emails_snooze,
     emails_unsnooze,
     emails_undo_snooze,
     emails_acknowledge_snooze,
+    emails_watch_reply,
+    emails_unwatch_reply,
+    emails_undo_watch_reply,
+    reminders_list,
+    reminders_dismiss,
+    reminders_snooze,
     emails_set_reply_dismissed,
     emails_set_flags,
     emails_set_tags,
+    emails_set_category,
+    emails_restore_category,
     emails_mark_scope_read,
     emails_select,
+    categories_list,
+    categories_create,
+    categories_update,
+    categories_delete,
+    categories_reorder,
     tags_list,
     tags_create,
     tags_update,
@@ -1556,8 +1574,8 @@ pub(crate) async fn attachments_save(
     request: tauri::ipc::Request<'_>,
 ) -> Result<ApiResult<crate::attachment_save::AttachmentSaveOutcome>, ()> {
     use crate::attachment_save::{
-        AttachmentSaveOutcome, usable_directory, write_atomically, write_atomically_private,
-        write_unique_in_dir,
+        AttachmentSaveOutcome, picked_destination, usable_directory, write_atomically,
+        write_atomically_private, write_unique_in_dir,
     };
     use tauri_plugin_dialog::DialogExt;
 
@@ -1759,9 +1777,13 @@ pub(crate) async fn attachments_save(
         let Some(picked) = picked else {
             return Ok(AttachmentSaveOutcome::Cancelled);
         };
-        let destination = picked
+        let picked = picked
             .into_path()
             .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+        let destination =
+            tauri::async_runtime::spawn_blocking(move || picked_destination(picked, &name))
+                .await
+                .map_err(|_| AppError::new(ErrorCode::Internal))?;
         let saved_path = destination.clone();
         match content {
             PendingSave::Bytes { bytes, private } => {
@@ -1984,8 +2006,9 @@ pub(crate) async fn emails_copy_body_image(
     Ok(respond(result))
 }
 
-/// Saves a validated body image through the native Save As dialog (always
-/// prompting for destination) and returns an opaque reveal token on success.
+/// Saves a body image, or the original of one too large to show, through the
+/// native Save As dialog (always prompting for destination) and returns an
+/// opaque reveal token on success.
 #[tauri::command]
 pub(crate) async fn emails_save_body_image(
     window: WebviewWindow,
@@ -2008,12 +2031,12 @@ pub(crate) async fn emails_save_body_image(
             .as_ref()
             .map(|snap| snap.settings.security.remote_images)
             .unwrap_or(mailx_core::RemoteImagePolicy::Never);
-        let image = protocol
-            .preview_image(
+        let (bytes, mime_type) = protocol
+            .image_to_save(
                 &core,
                 &args.email_id,
                 &args.document_token,
-                args.source.clone(),
+                &args.source,
                 policy,
             )
             .await?;
@@ -2023,7 +2046,7 @@ pub(crate) async fn emails_save_body_image(
                 &args.email_id,
                 &args.document_token,
                 &args.source,
-                &image.mime_type,
+                &mime_type,
             )
             .await;
         let configured_dir = snapshot
@@ -2061,7 +2084,6 @@ pub(crate) async fn emails_save_body_image(
             ext,
         );
         let saved_path = destination.clone();
-        let bytes = image.bytes;
         tauri::async_runtime::spawn_blocking(move || write_atomically(&destination, &bytes))
             .await
             .map_err(|_| AppError::new(ErrorCode::Internal))??;
@@ -2495,6 +2517,7 @@ mod tests {
                 "aliyun-qiye",
                 "https://help.aliyun.com/zh/document_detail/36576.html",
             ),
+            ("linuxdo", "https://webmail.linux.do/"),
             ("189", "https://help.189.cn/client/client.html"),
             (
                 "yahoo",
@@ -2524,6 +2547,9 @@ mod tests {
             "yeah",
             "139.com",
             "139/../",
+            "LINUXDO",
+            "linux.do",
+            "linuxdo/../",
             "189.cn",
             "189/../",
             "189.com",
@@ -2565,6 +2591,7 @@ mod tests {
             );
         }
         for provider in [
+            "linuxdo",
             "139",
             "icloud",
             "gmail",

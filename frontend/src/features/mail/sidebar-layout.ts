@@ -15,6 +15,16 @@ export type SidebarItemId =
 
 export type SidebarZone = 'header' | 'main' | 'more' | 'hidden'
 
+export type SidebarSectionId = 'pinned' | 'tags' | 'mailboxes' | 'localFolders'
+
+export const DEFAULT_SIDEBAR_SECTIONS: readonly SidebarSectionId[] = ['pinned', 'tags', 'mailboxes', 'localFolders']
+
+const SIDEBAR_SECTION_IDS = new Set<string>(DEFAULT_SIDEBAR_SECTIONS)
+
+export function isSidebarSectionId(value: string): value is SidebarSectionId {
+  return SIDEBAR_SECTION_IDS.has(value)
+}
+
 export type ResolvedSidebarLayout = Record<SidebarZone, SidebarItemId[]>
 
 export const SIDEBAR_ZONES: readonly SidebarZone[] = ['header', 'main', 'more', 'hidden']
@@ -57,7 +67,27 @@ export const DEFAULT_RESOLVED_SIDEBAR_LAYOUT: ResolvedSidebarLayout = {
 
 const MAX_IDS = 32
 const MAX_ID_CHARS = 32
+const MAX_PINNED_ORDER = 64
 const VALID_ID_RE = /^[a-z][a-zA-Z]*$/
+const VALID_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+function takeUniqueValid(raw: unknown, maxLen: number, predicate: (entry: string) => boolean): string[] {
+  if (!Array.isArray(raw)) return []
+  const kept: string[] = []
+  for (const entry of raw) {
+    if (kept.length >= maxLen) break
+    if (typeof entry !== 'string') continue
+    if (predicate(entry) && !kept.includes(entry)) kept.push(entry)
+  }
+  return kept
+}
+
+function validPinnedToken(token: string): boolean {
+  if (token.length > 80) return false
+  if (token.startsWith('tag:')) return VALID_UUID_RE.test(token.slice(4))
+  if (token.startsWith('folder:')) return token.length > 7
+  return false
+}
 
 export function isSidebarItemId(value: string): value is SidebarItemId {
   return SIDEBAR_ITEM_IDS.has(value)
@@ -88,12 +118,188 @@ export function normalizeSidebarSettings(raw?: Partial<SidebarSettings> | null):
     }
     return kept
   }
+  const sections = takeUniqueValid(raw?.sections, MAX_IDS, (id) => id.length <= MAX_ID_CHARS && VALID_ID_RE.test(id))
+  const collapsedSections = takeUniqueValid(raw?.collapsedSections, MAX_IDS, (id) => id.length <= MAX_ID_CHARS && VALID_ID_RE.test(id))
+  const hideTagsSection = Boolean(raw?.hideTagsSection)
+  const pinnedTagIds = takeUniqueValid(raw?.pinnedTagIds, MAX_IDS, (id) => VALID_UUID_RE.test(id))
+  const pinnedOrder = takeUniqueValid(raw?.pinnedOrder, MAX_PINNED_ORDER, validPinnedToken)
   return {
     header: takeZone(raw?.header, false),
     main: takeZone(raw?.main, false),
     more: takeZone(raw?.more, true),
     hidden: takeZone(raw?.hidden, true),
+    ...(sections.length > 0 ? { sections } : {}),
+    ...(collapsedSections.length > 0 ? { collapsedSections } : {}),
+    ...(hideTagsSection ? { hideTagsSection: true } : {}),
+    ...(pinnedTagIds.length > 0 ? { pinnedTagIds } : {}),
+    ...(pinnedOrder.length > 0 ? { pinnedOrder } : {}),
   }
+}
+
+function extraSectionFields(previousRaw?: SidebarSettings | null): Pick<SidebarSettings, 'sections' | 'collapsedSections' | 'hideTagsSection' | 'pinnedTagIds' | 'pinnedOrder'> {
+  if (!previousRaw) return {}
+  const normalized = normalizeSidebarSettings(previousRaw)
+  return {
+    ...(normalized.sections?.length ? { sections: normalized.sections } : {}),
+    ...(normalized.collapsedSections?.length ? { collapsedSections: normalized.collapsedSections } : {}),
+    ...(normalized.hideTagsSection ? { hideTagsSection: true } : {}),
+    ...(normalized.pinnedTagIds?.length ? { pinnedTagIds: normalized.pinnedTagIds } : {}),
+    ...(normalized.pinnedOrder?.length ? { pinnedOrder: normalized.pinnedOrder } : {}),
+  }
+}
+
+/** Resolves lower sidebar section order, appending any omitted built-in sections in default order. */
+export function resolveSidebarSections(settings?: SidebarSettings | null): SidebarSectionId[] {
+  const result: SidebarSectionId[] = []
+  for (const id of settings?.sections ?? []) {
+    if (isSidebarSectionId(id) && !result.includes(id)) result.push(id)
+  }
+  for (const id of DEFAULT_SIDEBAR_SECTIONS) {
+    if (!result.includes(id)) result.push(id)
+  }
+  return result
+}
+
+export function isDefaultSidebarSections(sections: readonly SidebarSectionId[]): boolean {
+  return sections.length === DEFAULT_SIDEBAR_SECTIONS.length
+    && sections.every((id, index) => id === DEFAULT_SIDEBAR_SECTIONS[index])
+}
+
+export function setSidebarSections(
+  previousRaw: SidebarSettings | undefined,
+  nextOrder: readonly SidebarSectionId[],
+): SidebarSettings {
+  const base = normalizeSidebarSettings(previousRaw)
+  const deduped: SidebarSectionId[] = []
+  for (const id of nextOrder) {
+    if (isSidebarSectionId(id) && !deduped.includes(id)) deduped.push(id)
+  }
+  for (const id of DEFAULT_SIDEBAR_SECTIONS) {
+    if (!deduped.includes(id)) deduped.push(id)
+  }
+  const unknown = (base.sections ?? []).filter((entry) => !isSidebarSectionId(entry))
+  const nextSettings: SidebarSettings = { ...base }
+  if (unknown.length === 0 && isDefaultSidebarSections(deduped)) delete nextSettings.sections
+  else nextSettings.sections = [...deduped, ...unknown]
+  return nextSettings
+}
+
+export function moveSidebarSection(
+  previousRaw: SidebarSettings | undefined,
+  id: SidebarSectionId,
+  offset: -1 | 1,
+): SidebarSettings {
+  const base = normalizeSidebarSettings(previousRaw)
+  const ordered = resolveSidebarSections(base)
+  const from = ordered.indexOf(id)
+  const to = from + offset
+  if (from < 0 || to < 0 || to >= ordered.length) return base
+  const next = [...ordered]
+  next.splice(to, 0, next.splice(from, 1)[0])
+  return setSidebarSections(base, next)
+}
+
+export function isSidebarSectionCollapsed(
+  settings: SidebarSettings | undefined,
+  id: SidebarSectionId,
+): boolean {
+  return Boolean(settings?.collapsedSections?.includes(id))
+}
+
+export function setSidebarSectionCollapsed(
+  previousRaw: SidebarSettings | undefined,
+  id: SidebarSectionId,
+  collapsed: boolean,
+): SidebarSettings {
+  const base = normalizeSidebarSettings(previousRaw)
+  const current = new Set(base.collapsedSections ?? [])
+  if (collapsed) current.add(id)
+  else current.delete(id)
+  const nextSettings: SidebarSettings = { ...base }
+  const arr = [...current]
+  if (arr.length > 0) nextSettings.collapsedSections = arr
+  else delete nextSettings.collapsedSections
+  return nextSettings
+}
+
+export function setHideTagsSection(
+  previousRaw: SidebarSettings | undefined,
+  hidden: boolean,
+): SidebarSettings {
+  const base = normalizeSidebarSettings(previousRaw)
+  const nextSettings: SidebarSettings = { ...base }
+  if (hidden) nextSettings.hideTagsSection = true
+  else delete nextSettings.hideTagsSection
+  return nextSettings
+}
+
+export function togglePinnedTag(
+  previousRaw: SidebarSettings | undefined,
+  tagId: string,
+): SidebarSettings {
+  const base = normalizeSidebarSettings(previousRaw)
+  const current = base.pinnedTagIds ?? []
+  const token = `tag:${tagId}`
+  const isPinned = current.includes(tagId)
+  const nextPinned = isPinned ? current.filter((id) => id !== tagId) : [...current, tagId]
+  const currentOrder = base.pinnedOrder ?? []
+  const nextOrder = isPinned
+    ? currentOrder.filter((entry) => entry !== token)
+    : (currentOrder.includes(token) ? currentOrder : [...currentOrder, token])
+  const nextSettings: SidebarSettings = { ...base }
+  if (nextPinned.length > 0) nextSettings.pinnedTagIds = nextPinned
+  else delete nextSettings.pinnedTagIds
+  if (nextOrder.length > 0) nextSettings.pinnedOrder = nextOrder
+  else delete nextSettings.pinnedOrder
+  return nextSettings
+}
+
+export function setPinnedOrder(
+  previousRaw: SidebarSettings | undefined,
+  orderedTokens: string[],
+  pinnedTagIds?: string[],
+  visibleScopeKeys?: ReadonlySet<string>,
+): SidebarSettings {
+  const base = normalizeSidebarSettings(previousRaw)
+  let mergedOrder: string[]
+  if (visibleScopeKeys && base.pinnedOrder && base.pinnedOrder.length > 0) {
+    // Splice the reordered visible items back into their slots so pinned items
+    // belonging to accounts outside the active Profile keep their saved positions.
+    const nextQueue = [...orderedTokens]
+    const seen = new Set<string>()
+    mergedOrder = []
+    let cursor = 0
+    for (const token of base.pinnedOrder) {
+      if (visibleScopeKeys.has(token)) {
+        while (cursor < nextQueue.length && seen.has(nextQueue[cursor])) cursor += 1
+        if (cursor < nextQueue.length) {
+          const item = nextQueue[cursor++]
+          mergedOrder.push(item)
+          seen.add(item)
+        }
+      } else if (!seen.has(token)) {
+        mergedOrder.push(token)
+        seen.add(token)
+      }
+    }
+    while (cursor < nextQueue.length) {
+      const item = nextQueue[cursor++]
+      if (!seen.has(item)) {
+        mergedOrder.push(item)
+        seen.add(item)
+      }
+    }
+  } else {
+    mergedOrder = orderedTokens
+  }
+  const nextSettings: SidebarSettings = { ...base }
+  if (mergedOrder.length > 0) nextSettings.pinnedOrder = mergedOrder
+  else delete nextSettings.pinnedOrder
+  if (pinnedTagIds !== undefined) {
+    if (pinnedTagIds.length > 0) nextSettings.pinnedTagIds = pinnedTagIds
+    else delete nextSettings.pinnedTagIds
+  }
+  return nextSettings
 }
 
 /**
@@ -167,14 +373,16 @@ export function toSidebarSettings(
       }
     }
   }
+  const extra = extraSectionFields(previousRaw)
   if (!hasUnknown && isDefaultSidebarLayout(resolved)) {
-    return { header: [], main: [], more: [], hidden: [] }
+    return { header: [], main: [], more: [], hidden: [], ...extra }
   }
   return {
     header: [...resolved.header, ...unknownByZone.header],
     main: [...resolved.main, ...unknownByZone.main],
     more: [...resolved.more, ...unknownByZone.more],
     hidden: [...resolved.hidden, ...unknownByZone.hidden],
+    ...extra,
   }
 }
 
@@ -271,6 +479,7 @@ export function mailboxToSidebarItemId(mailbox: Mailbox): SidebarItemId | null {
       return null
     case 'folder':
     case 'snoozed':
+    case 'setAside':
     case 'outbox':
     case 'blocked':
     case 'tag':

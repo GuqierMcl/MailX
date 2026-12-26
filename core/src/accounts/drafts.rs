@@ -30,6 +30,8 @@ pub(crate) struct SourceMessage<'a> {
     /// What a forward carries over from the message, already in the blob store;
     /// empty for replies and for messages without files.
     pub forwarded: &'a [ForwardedFile],
+    /// Live `compose.signatureDivider` preference.
+    pub signature_divider: bool,
 }
 
 /// What `create_draft_from` needs from the store before it touches any file.
@@ -137,6 +139,23 @@ impl AccountService {
         default_account_id: &str,
         origin: DraftOrigin,
     ) -> Result<Draft, AppError> {
+        self.draft_create_with_divider(
+            request,
+            default_account_id,
+            origin,
+            crate::settings::ComposeSettings::default().signature_divider,
+        )
+    }
+
+    /// Like [`Self::draft_create`], using the caller's live
+    /// `compose.signatureDivider` preference.
+    pub fn draft_create_with_divider(
+        &mut self,
+        request: CreateDraftRequest,
+        default_account_id: &str,
+        origin: DraftOrigin,
+        signature_divider: bool,
+    ) -> Result<Draft, AppError> {
         validate_uuid(&request.client_mutation_id, "clientMutationId")?;
         let source_signature_ids = self.storage.source_signature_ids()?;
         let base_content = validate::normalize(
@@ -209,6 +228,7 @@ impl AccountService {
             sender.as_deref(),
             DraftKind::New,
             request.signature.as_ref(),
+            signature_divider,
         )? {
             Some((block, images)) if !block.is_empty() => {
                 content.body_html = crate::drafts::body::apply_signature_to_html(
@@ -395,6 +415,7 @@ impl AccountService {
             detail,
             headers,
             forwarded,
+            signature_divider,
         } = source;
         let source_signature_ids = self.storage.source_signature_ids()?;
         let text = detail
@@ -526,6 +547,7 @@ impl AccountService {
             sender.as_deref(),
             request.kind,
             request.signature.as_ref().or(no_signature),
+            *signature_divider,
         )? {
             Some((block, images)) if !block.is_empty() => {
                 content.body_html = crate::drafts::body::apply_signature_to_html(

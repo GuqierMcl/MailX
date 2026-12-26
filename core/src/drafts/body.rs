@@ -730,20 +730,137 @@ pub(crate) fn rewrite_cids(html: &str, mapping: &HashMap<String, String>) -> Str
     result
 }
 
+/// Default short light-blue divider placed above visual signatures. Attribute
+/// order matches both our serializer and Tiptap's `MailHorizontalRule.renderHTML`
+/// so an untouched signature block keeps matching `expectedSignatureRef`.
+pub(crate) const DEFAULT_SIGNATURE_DIVIDER_HTML: &str =
+    "<hr data-rule-color=\"#b5c4df\" data-rule-width=\"210px\" data-rule-height=\"1px\">";
+
+fn first_line_text_before_br(el: ElementRef<'_>) -> Option<String> {
+    let mut text = String::new();
+    let mut stack: Vec<ego_tree::NodeRef<'_, Node>> = el.children().rev().collect();
+    while let Some(node) = stack.pop() {
+        match node.value() {
+            Node::Text(t) => text.push_str(&t.text),
+            Node::Element(child) => {
+                let tag = child.name();
+                if tag == "br" {
+                    break;
+                }
+                if tag == "img" {
+                    return None;
+                }
+                stack.extend(node.children().rev());
+            }
+            _ => {}
+        }
+    }
+    Some(text)
+}
+
+fn is_text_divider_line(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed == "--" {
+        return true;
+    }
+    if let Some(rest) = trimmed.strip_prefix("--")
+        && rest.chars().next().is_some_and(char::is_whitespace)
+    {
+        return true;
+    }
+    trimmed.chars().count() >= 2
+        && trimmed
+            .chars()
+            .all(|c| matches!(c, '-' | '_' | '—' | '─' | '━'))
+}
+
+fn inspect_leading_nodes(nodes: &[ego_tree::NodeRef<'_, Node>]) -> Option<bool> {
+    for &node in nodes {
+        if let Node::Text(text) = node.value() {
+            if text.text.trim().is_empty() {
+                continue;
+            }
+            return Some(true);
+        }
+        let Some(el) = ElementRef::wrap(node) else {
+            continue;
+        };
+        let tag = el.value().name();
+        if tag == "hr" {
+            return Some(false);
+        }
+        if is_empty_paragraph(node) {
+            continue;
+        }
+        if tag == "div" {
+            if has_block_children(el) {
+                let children: Vec<_> = node.children().collect();
+                if let Some(result) = inspect_leading_nodes(&children) {
+                    return Some(result);
+                }
+                continue;
+            }
+            let has_img = el
+                .descendants()
+                .any(|d| ElementRef::wrap(d).is_some_and(|e| e.value().name() == "img"));
+            if !has_img && el.text().all(|s| s.trim().is_empty()) {
+                continue;
+            }
+            let Some(line) = first_line_text_before_br(el) else {
+                return Some(true);
+            };
+            if line.trim().is_empty() {
+                return Some(true);
+            }
+            return Some(!is_text_divider_line(&line));
+        }
+        if tag == "p" {
+            let Some(line) = first_line_text_before_br(el) else {
+                return Some(true);
+            };
+            if line.trim().is_empty() {
+                return Some(true);
+            }
+            return Some(!is_text_divider_line(&line));
+        }
+        return Some(true);
+    }
+    None
+}
+
+/// Returns `true` only when `html` has at least one meaningful node and its
+/// first meaningful node is not already a horizontal or text divider.
+fn should_prepend_signature_divider(html: &str) -> bool {
+    let document = Html::parse_fragment(html);
+    inspect_leading_nodes(&top_level_nodes(&document)).unwrap_or(false)
+}
+
 /// Wraps normalized signature HTML in a controlled signature block container.
 /// The mode tells the draft and outgoing serializers whether the contents may
-/// use the source profile.
+/// use the source profile. When `include_divider` is true, non-empty visual
+/// signatures that do not already begin with a divider get
+/// `DEFAULT_SIGNATURE_DIVIDER_HTML` inside the block so swapping or removing
+/// the signature cleans it up too.
 pub(crate) fn signature_block_html(
     signature_id: &str,
     sig_body_html: &str,
     mode: SignatureEditorMode,
+    include_divider: bool,
 ) -> String {
     let trimmed = sig_body_html.trim();
     if trimmed.is_empty() {
         return String::new();
     }
+    let prefix = if include_divider
+        && mode == SignatureEditorMode::Visual
+        && should_prepend_signature_divider(trimmed)
+    {
+        DEFAULT_SIGNATURE_DIVIDER_HTML
+    } else {
+        ""
+    };
     format!(
-        "<div data-mailx-signature=\"{signature_id}\" data-mailx-signature-mode=\"{}\">{trimmed}</div>",
+        "<div data-mailx-signature=\"{signature_id}\" data-mailx-signature-mode=\"{}\">{prefix}{trimmed}</div>",
         mode.as_str()
     )
 }
@@ -871,11 +988,91 @@ fn fingerprint_ignored(c: char) -> bool {
     c.is_whitespace() || matches!(c, '\u{feff}' | '\u{200b}' | '\u{85}')
 }
 
+const FINGERPRINT_FORMAT_ATTRS: &[&str] = &[
+    "data-align",
+    "data-indent",
+    "data-first-indent",
+    "data-color",
+    "data-highlight",
+    "data-font",
+    "data-size",
+    "data-bg",
+    "data-rule-color",
+    "data-rule-width",
+    "data-rule-height",
+];
+
+#[derive(Default)]
+struct FingerprintState {
+    text_part: String,
+    text_chars: usize,
+    images: usize,
+    table_cells: usize,
+    format_parts: Vec<String>,
+}
+
+fn walk_fingerprint_node(node: ego_tree::NodeRef<'_, Node>, state: &mut FingerprintState) {
+    match node.value() {
+        Node::Text(text) => {
+            for c in text.text.chars() {
+                if !fingerprint_ignored(c) {
+                    state.text_part.push(c);
+                    state.text_chars += 1;
+                }
+            }
+        }
+        Node::Element(_) => {
+            let Some(el) = ElementRef::wrap(node) else {
+                return;
+            };
+            if is_signature_div(el) {
+                return;
+            }
+            let tag = el.value().name();
+            if tag == "img"
+                && el
+                    .value()
+                    .attr("src")
+                    .is_some_and(|src| src.starts_with("cid:"))
+            {
+                state.images += 1;
+            }
+            if matches!(tag, "td" | "th") {
+                state.table_cells += 1;
+            }
+            let start_offset = state.text_chars;
+            // A chip's label is display text in the UI language, and a
+            // value the app filled stays out until the user edits it.
+            if !app_variable(el) {
+                for child in node.children() {
+                    walk_fingerprint_node(child, state);
+                }
+            }
+            let span_len = state.text_chars - start_offset;
+            if matches!(tag, "u" | "s" | "strike" | "del") {
+                let canon = if tag == "u" { "u" } else { "s" };
+                state
+                    .format_parts
+                    .push(format!("{canon}@{start_offset}:{span_len}"));
+            }
+            for &attr in FINGERPRINT_FORMAT_ATTRS {
+                if let Some(val) = el.value().attr(attr).filter(|v| !v.is_empty()) {
+                    state
+                        .format_parts
+                        .push(format!("{attr}={val}@{start_offset}:{span_len}"));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// A short fingerprint of what the user can change in a draft: the subject,
 /// the body text outside signature blocks (a variable chip's label, which
 /// follows the UI language, does not count), how many `cid:` images sit outside
-/// them, how many regular attachments a template brought in, and how many
-/// template-added recipients remain in the draft.
+/// them, how many regular attachments a template brought in, how many
+/// template-added recipients remain in the draft, table cell count, and
+/// controlled rich-text formatting outside signature blocks.
 /// Whitespace is ignored so an editor round trip keeps it. The frontend
 /// computes the same value (`draft-html.ts`); keep them in step.
 pub(crate) fn untouched_fingerprint(
@@ -885,50 +1082,18 @@ pub(crate) fn untouched_fingerprint(
     template_recipients: usize,
 ) -> String {
     let document = Html::parse_fragment(body_html);
+    let mut state = FingerprintState::default();
+    for node in top_level_nodes(&document) {
+        walk_fingerprint_node(node, &mut state);
+    }
     let mut canonical: String = subject
         .chars()
         .filter(|c| !fingerprint_ignored(*c))
         .collect();
     canonical.push('\u{1f}');
-    let mut images = 0usize;
-    let mut table_cells = 0usize;
-    for node in document.tree.nodes() {
-        match node.value() {
-            Node::Text(text) => {
-                let outside = node
-                    .parent()
-                    .and_then(ElementRef::wrap)
-                    .is_none_or(|parent| {
-                        !is_signature_div(parent)
-                            && !inside_signature(parent)
-                            // A chip's label is display text in the UI language, and a
-                            // value the app filled stays out until the user edits it.
-                            && !app_variable(parent)
-                    });
-                if outside {
-                    canonical.extend(text.text.chars().filter(|c| !fingerprint_ignored(*c)));
-                }
-            }
-            Node::Element(element)
-                if element.name() == "img"
-                    && element
-                        .attr("src")
-                        .is_some_and(|src| src.starts_with("cid:"))
-                    && ElementRef::wrap(node).is_some_and(|el| !inside_signature(el)) =>
-            {
-                images += 1;
-            }
-            Node::Element(element)
-                if matches!(element.name(), "td" | "th")
-                    && ElementRef::wrap(node).is_some_and(|el| !inside_signature(el)) =>
-            {
-                table_cells += 1;
-            }
-            _ => {}
-        }
-    }
+    canonical.push_str(&state.text_part);
     canonical.push('\u{1f}');
-    canonical.push_str(&images.to_string());
+    canonical.push_str(&state.images.to_string());
     if template_files > 0 {
         canonical.push('\u{1f}');
         canonical.push_str(&template_files.to_string());
@@ -938,10 +1103,15 @@ pub(crate) fn untouched_fingerprint(
         canonical.push('r');
         canonical.push_str(&template_recipients.to_string());
     }
-    if table_cells > 0 {
+    if state.table_cells > 0 {
         canonical.push('\u{1f}');
         canonical.push('t');
-        canonical.push_str(&table_cells.to_string());
+        canonical.push_str(&state.table_cells.to_string());
+    }
+    if !state.format_parts.is_empty() {
+        canonical.push('\u{1f}');
+        canonical.push('f');
+        canonical.push_str(&state.format_parts.join(","));
     }
     // FNV-1a, 64 bit: cheap, stable and easy to mirror in the frontend.
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -2110,6 +2280,69 @@ fn serialize_table(
     (result, full)
 }
 
+/// Nearest ancestor `<span data-color="...">` hex color outside signature boundaries.
+fn ancestor_text_color(element: ElementRef<'_>) -> Option<&'static str> {
+    for ancestor in element.ancestors().filter_map(ElementRef::wrap) {
+        if is_signature_div(ancestor) {
+            break;
+        }
+        if ancestor.value().name() == "span"
+            && let Some(hex) = ancestor
+                .value()
+                .attr("data-color")
+                .and_then(|name| palette_color(TEXT_COLORS, name))
+        {
+            return Some(hex);
+        }
+    }
+    None
+}
+
+/// Effective uniform text color for an outgoing `<a>` element: either inherited
+/// from an enclosing `<span data-color>`, or shared across every non-whitespace
+/// text node inside the link. Keeps underlines and link text colored across mail
+/// clients that override `a` with default link blue.
+fn effective_link_color(element: ElementRef<'_>) -> Option<&'static str> {
+    if let Some(hex) = ancestor_text_color(element) {
+        return Some(hex);
+    }
+    let link_id = element.id();
+    let mut uniform: Option<&'static str> = None;
+    let mut saw_text = false;
+    for node in element.descendants() {
+        let Node::Text(text) = node.value() else {
+            continue;
+        };
+        if text.text.chars().all(char::is_whitespace) {
+            continue;
+        }
+        saw_text = true;
+        let mut found: Option<&'static str> = None;
+        for ancestor in node.ancestors() {
+            if ancestor.id() == link_id {
+                break;
+            }
+            if let Some(el) = ElementRef::wrap(ancestor)
+                && el.value().name() == "span"
+                && let Some(hex) = el
+                    .value()
+                    .attr("data-color")
+                    .and_then(|name| palette_color(TEXT_COLORS, name))
+            {
+                found = Some(hex);
+                break;
+            }
+        }
+        let hex = found?;
+        match uniform {
+            None => uniform = Some(hex),
+            Some(existing) if existing == hex => {}
+            Some(_) => return None,
+        }
+    }
+    saw_text.then_some(uniform).flatten()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn serialize_nodes(
     nodes: &[ego_tree::NodeRef<'_, Node>],
@@ -2654,19 +2887,28 @@ fn serialize_nodes(
                     if let Some(color) = color.and_then(|name| palette_color(TEXT_COLORS, name)) {
                         push_style(&mut style, &format!("color:{color}"));
                     }
+                    if tag == "a"
+                        && let Some(link_color) = effective_link_color(element)
+                    {
+                        push_style(&mut style, &format!("color:{link_color}"));
+                    }
                     if let Some(stack) = font.as_deref().and_then(email_font_stack) {
                         push_style(&mut style, &format!("font-family:{stack}"));
                     }
                     if let Some(size) = size {
                         push_style(&mut style, &format!("font-size:{size}px"));
                     }
-                    if let Some(color) =
+                    if let Some(bg) =
                         highlight.and_then(|name| palette_color(HIGHLIGHT_COLORS, name))
                     {
-                        push_style(
-                            &mut style,
-                            &format!("background-color:{color};color:inherit"),
-                        );
+                        // Write the concrete ancestor text color on `<mark>` when present so
+                        // webmail sanitizers that drop `color:inherit` do not fall back to
+                        // browser UA `mark { color: MarkText }` (black).
+                        let fg = color
+                            .and_then(|name| palette_color(TEXT_COLORS, name))
+                            .or_else(|| ancestor_text_color(element))
+                            .unwrap_or("inherit");
+                        push_style(&mut style, &format!("background-color:{bg};color:{fg}"));
                     }
                     if !style.is_empty() {
                         open.push_str(&format!(" style=\"{}\"", escape_attr_amp(&style)));
@@ -3728,9 +3970,71 @@ mod tests {
             assert_eq!(body.text, "Both");
             assert_eq!(normalize(&body.html).unwrap(), body);
             let html = email_document(&body.html);
-            assert!(html.contains(&format!("<span style=\"color:#9333ea\"><mark style=\"background-color:{expected};color:inherit\"><strong>Both</strong></mark></span>")));
+            assert!(html.contains(&format!("<span style=\"color:#9333ea\"><mark style=\"background-color:{expected};color:#9333ea\"><strong>Both</strong></mark></span>")));
             assert!(!html.contains("data-"));
         }
+        // Standalone highlight without an enclosing text color keeps `color:inherit`.
+        let standalone = normalize("<p><mark data-highlight='yellow'>Only</mark></p>").unwrap();
+        assert!(
+            email_document(&standalone.html)
+                .contains("<mark style=\"background-color:#fef08a;color:inherit\">Only</mark>")
+        );
+        // Colored highlight round-trips cleanly through EditAsNew without extra spans.
+        let colored_highlight = email_document(
+            "<p><span data-color=\"red\"><mark data-highlight=\"yellow\">Warm</mark></span></p>",
+        );
+        assert!(colored_highlight.contains(
+            "<span style=\"color:#dc2626\"><mark style=\"background-color:#fef08a;color:#dc2626\">Warm</mark></span>"
+        ));
+        assert_eq!(
+            edit_cached_source(Some(&colored_highlight), &[], "", &HashMap::new()).html,
+            "<p><span data-color=\"red\"><mark data-highlight=\"yellow\">Warm</mark></span></p>"
+        );
+    }
+
+    #[test]
+    fn colored_links_emit_inline_color_on_anchor_and_round_trip_edit_as_new() {
+        let inner = normalize(
+            "<p><a href=\"https://example.com\"><span data-color=\"red\">红色链接</span></a></p>",
+        )
+        .unwrap();
+        let inner_email = email_document(&inner.html);
+        assert!(
+            inner_email.contains(
+                "<a href=\"https://example.com\" style=\"color:#dc2626\"><span style=\"color:#dc2626\">红色链接</span></a>"
+            ),
+            "{inner_email}"
+        );
+        let preview = crate::mail::render::sanitize_document(&inner_email);
+        assert_eq!(
+            edit_cached_source(Some(&preview.html), &preview.links, "", &HashMap::new(),).html,
+            "<p><a href=\"https://example.com/\"><span data-color=\"red\">红色链接</span></a></p>"
+        );
+
+        let outer = normalize(
+            "<p><span data-color=\"red\"><a href=\"https://example.com\">外包链接</a></span></p>",
+        )
+        .unwrap();
+        let outer_email = email_document(&outer.html);
+        assert!(
+            outer_email.contains(
+                "<span style=\"color:#dc2626\"><a href=\"https://example.com\" style=\"color:#dc2626\">外包链接</a></span>"
+            ),
+            "{outer_email}"
+        );
+
+        // Uncolored and partially colored links leave the `<a>` element unstyled.
+        let plain = normalize("<p><a href=\"https://example.com\">普通链接</a></p>").unwrap();
+        assert!(
+            email_document(&plain.html).contains("<a href=\"https://example.com\">普通链接</a>")
+        );
+        let mixed = normalize(
+            "<p><a href=\"https://example.com\">普通<span data-color=\"red\">标红</span></a></p>",
+        )
+        .unwrap();
+        assert!(email_document(&mixed.html).contains(
+            "<a href=\"https://example.com\">普通<span style=\"color:#dc2626\">标红</span></a>"
+        ));
     }
 
     #[test]
@@ -4258,9 +4562,12 @@ mod tests {
 
     #[test]
     fn email_images_get_responsive_style_and_quoting_still_drops_them() {
-        let body = normalize(&format!("<p><img src=\"{CID}\"></p>")).unwrap();
+        let body = normalize(&format!(
+            "<p><img src=\"{CID}\" width=\"260\" height=\"130\"></p>"
+        ))
+        .unwrap();
         assert!(email_document(&body.html).contains(&format!(
-            "<img src=\"{CID}\" style=\"max-width: 100%; height: auto\">"
+            "<img src=\"{CID}\" width=\"260\" height=\"130\" style=\"max-width: 100%; height: auto\">"
         )));
         let quoted = quote_source(
             Some(&format!("<p>t</p><img src=\"{CID}\" alt=\"gone\">")),
@@ -4563,24 +4870,103 @@ mod tests {
             "<p data-align=\"center\"><span data-color=\"red\"><mark data-highlight=\"yellow\"><strong>Alice</strong></mark></span></p>"
         );
         assert!(email_document(&body.html).contains(
-            "<p style=\"margin:0;text-align:center\"><span style=\"color:#dc2626\"><mark style=\"background-color:#fef08a;color:inherit\"><strong>Alice</strong></mark></span></p>"
+            "<p style=\"margin:0;text-align:center\"><span style=\"color:#dc2626\"><mark style=\"background-color:#fef08a;color:#dc2626\"><strong>Alice</strong></mark></span></p>"
         ));
     }
 
     #[test]
     fn signature_block_writer_records_the_editor_mode() {
         assert!(
-            signature_block_html(SIG_ID, "<p>x</p>", SignatureEditorMode::Source)
+            signature_block_html(SIG_ID, "<p>x</p>", SignatureEditorMode::Source, true)
                 .contains("data-mailx-signature-mode=\"source\"")
         );
         assert!(
-            signature_block_html(SIG_ID, "<p>x</p>", SignatureEditorMode::Visual)
+            signature_block_html(SIG_ID, "<p>x</p>", SignatureEditorMode::Visual, true)
                 .contains("data-mailx-signature-mode=\"visual\"")
         );
         assert_eq!(
-            signature_block_html(SIG_ID, "   ", SignatureEditorMode::Source),
+            signature_block_html(SIG_ID, "   ", SignatureEditorMode::Source, true),
             ""
         );
+    }
+
+    #[test]
+    fn signature_block_writer_prepends_divider_for_visual_only_with_dedup() {
+        let with_divider =
+            signature_block_html(SIG_ID, "<p>Alice</p>", SignatureEditorMode::Visual, true);
+        assert_eq!(
+            with_divider,
+            format!(
+                "<div data-mailx-signature=\"{SIG_ID}\" data-mailx-signature-mode=\"visual\">{DEFAULT_SIGNATURE_DIVIDER_HTML}<p>Alice</p></div>"
+            )
+        );
+        let email = email_document(&with_divider);
+        assert!(email.contains(
+            "<hr style=\"border:none;border-top:1px solid #b5c4df;width:210px;max-width:100%;margin:12px 0\">"
+        ));
+        assert!(!email.contains("data-mailx-signature"));
+
+        let outgoing = outgoing_body(&with_divider, &[]).unwrap();
+        assert!(
+            outgoing.text.contains("---\n\nAlice") || outgoing.text.contains("---\nAlice"),
+            "expected plain-text divider above signature, got {:?}",
+            outgoing.text
+        );
+
+        let without_divider =
+            signature_block_html(SIG_ID, "<p>Alice</p>", SignatureEditorMode::Visual, false);
+        assert!(!without_divider.contains("<hr"));
+
+        let source =
+            signature_block_html(SIG_ID, "<p>Alice</p>", SignatureEditorMode::Source, true);
+        assert!(!source.contains("<hr"));
+
+        for empty in ["<p></p>", "<p><br></p>", "<p>&nbsp;</p>", "<div></div>"] {
+            let block = signature_block_html(SIG_ID, empty, SignatureEditorMode::Visual, true);
+            assert!(
+                !block.contains("<hr"),
+                "empty visual signature must not get stray divider for {empty}: {block}"
+            );
+        }
+
+        for existing in [
+            "<hr><p>Alice</p>",
+            "<p></p><hr data-rule-width=\"100px\"><p>Alice</p>",
+            "<p><br></p><hr><p>Alice</p>",
+            "<div><hr></div><p>Alice</p>",
+            "<div></div><hr><p>Alice</p>",
+            "<p>-- </p><p>Alice</p>",
+            "<p>--</p><p>Alice</p>",
+            "<p>--&nbsp;</p><p>Alice</p>",
+            "<p>--&nbsp;Alice</p>",
+            "<p>--&nbsp;<br>Alice</p>",
+            "<p>--<br>Alice</p>",
+            "<p>---<br>Alice</p>",
+            "<p>---</p><p>Alice</p>",
+            "<p>———</p><p>Alice</p>",
+        ] {
+            let block = signature_block_html(SIG_ID, existing, SignatureEditorMode::Visual, true);
+            assert!(
+                !block.contains(DEFAULT_SIGNATURE_DIVIDER_HTML),
+                "unexpected duplicate divider for {existing}: {block}"
+            );
+        }
+
+        let leading_text = signature_block_html(
+            SIG_ID,
+            "<p>Best regards,</p><hr><p>Alice</p>",
+            SignatureEditorMode::Visual,
+            true,
+        );
+        assert!(leading_text.contains(DEFAULT_SIGNATURE_DIVIDER_HTML));
+
+        let leading_br = signature_block_html(
+            SIG_ID,
+            "<p><br>Alice</p>",
+            SignatureEditorMode::Visual,
+            true,
+        );
+        assert!(leading_br.contains(DEFAULT_SIGNATURE_DIVIDER_HTML));
     }
 
     #[test]

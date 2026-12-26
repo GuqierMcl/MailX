@@ -789,26 +789,60 @@ describe('conversation reader', () => {
     expect(timeM1).toHaveAttribute('title', formatFullTime(thread[0].receivedAt))
   })
 
-  it('shows distinct per-card sub-subjects only when a card subject differs from the entry heading and allows local-sent messages in threads', async () => {
-    const thread = [
+  it('uses the latest non-empty thread subject on normal open while keeping entryId heading for preferEntry search hits', async () => {
+    // 1) Normal Inbox open (`preferEntry = false`): entryId is older received m1 ('旧主题'),
+    // while our newer local-sent reply changed the subject to 'Re: 新主题' and a trailing
+    // prefix-only reply ('Re:  ') must not clobber the heading.
+    const updatedThread = [
+      email('m1', 8, { subject: '旧主题' }),
+      email('local-sent:o1', 9, { from: mine, subject: 'Re: 新主题', localOnly: true }),
+      email('m3', 10, { from: mine, subject: 'Re:  ', folderId: 'sent' }),
+    ]
+    const normalClient = setup(updatedThread, updatedThread[0])
+    const view1 = render(<>{withTitleBar(<Workbench client={normalClient} />)}<Toaster /></>)
+    const normalList = await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(within(normalList).getAllByRole('listitem')[0])
+
+    // Top conversation heading adopts the newest message with a non-empty base subject ('新主题').
+    expect(await screen.findByRole('heading', { name: '新主题' })).toBeInTheDocument()
+    expect(await screen.findByText('正文 local-sent:o1')).toBeInTheDocument()
+    expect(await screen.findByText('正文 m1')).toBeInTheDocument()
+
+    // Older card with different base subject ('旧主题') displays its distinct sub-subject,
+    // while the latest sent card matches the heading and does not duplicate it.
+    const oldCard = screen.getByText('正文 m1').closest('article')!
+    const sentCard = screen.getByText('正文 local-sent:o1').closest('article')!
+    expect(oldCard.querySelector('[data-slot="card-distinct-subject"]')).toHaveTextContent('主题：旧主题')
+    expect(sentCard.querySelector('[data-slot="card-distinct-subject"]')).toBeNull()
+    view1.unmount()
+
+    // 2) Active search open (`preferEntry = true`): clicking middle hit `local-sent:o1` anchors
+    // the conversation heading on `entryId` ('测试222的方法') rather than newer `m3` ('Re: 测试222').
+    const searchThread = [
       email('m1', 8, { subject: '测试222' }),
       email('local-sent:o1', 9, { from: mine, subject: 'Re: 测试222的方法', localOnly: true }),
       email('m3', 10, { subject: 'Re: 测试222' }),
     ]
-    const client = setup(thread, thread[1])
-    await open(client)
+    const searchClient = setup(searchThread, searchThread[1])
+    render(<>{withTitleBar(<Workbench client={searchClient} />)}<Toaster /></>)
+    await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(screen.getByRole('button', { name: '搜索邮件' }))
+    const searchInput = await screen.findByRole('combobox')
+    await userEvent.type(searchInput, '测试222的方法{Enter}')
 
-    // Entry heading follows entryId (`local-sent:o1` -> '测试222的方法').
+    const searchList = await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(within(searchList).getAllByRole('listitem')[0])
+
     expect(await screen.findByRole('heading', { name: '测试222的方法' })).toBeInTheDocument()
     expect(await screen.findByText('正文 local-sent:o1')).toBeInTheDocument()
     expect(await screen.findByText('正文 m1')).toBeInTheDocument()
 
-    // m1 and m3 have a different base subject ('测试222') from the entry heading ('测试222的方法'),
-    // whereas local-sent:o1 matches the heading and must not duplicate its own subject.
     const m1Card = screen.getByText('正文 m1').closest('article')!
     const localCard = screen.getByText('正文 local-sent:o1').closest('article')!
+    const m3Card = screen.getByText('正文 m3').closest('article')!
     expect(m1Card.querySelector('[data-slot="card-distinct-subject"]')).toHaveTextContent('主题：测试222')
     expect(localCard.querySelector('[data-slot="card-distinct-subject"]')).toBeNull()
+    expect(m3Card.querySelector('[data-slot="card-distinct-subject"]')).toHaveTextContent('主题：Re: 测试222')
   })
 
   it('opens in single-message mode by default when conversationMode is off and supports listAndReader thread rows', async () => {
@@ -934,5 +968,384 @@ describe('conversation reader', () => {
     await waitFor(() => expect(client.setFlags).toHaveBeenCalledWith(['m1'], 'read', true))
     await waitFor(() => expect(within(chain as HTMLElement).getByText('王芳')).not.toHaveClass('font-medium'))
     expect(screen.queryByText(/未能更改/)).not.toBeInTheDocument()
+  })
+
+  it('deletes the whole conversation from the top toolbar while preserving Sent copies, keeps per-card delete single, and restores single mode on Single tab', async () => {
+    const sent: Folder = { ...inbox, id: 'sent', name: 'Sent', role: 'sent' }
+    const trash: Folder = { ...inbox, id: 'trash', name: 'Trash', role: 'trash' }
+    const thread = [
+      email('m1', 8, { subject: '需求评审' }),
+      email('m2', 9, { from: mine, subject: 'Re: 需求评审', folderId: sent.id }),
+      email('m3', 10, { subject: 'Re: 需求评审' }),
+    ]
+    const client = setup(thread, thread[2])
+    client.listFolders.mockResolvedValue([inbox, sent, trash])
+    client.deleteEmails.mockResolvedValue({
+      batchId: 'del-batch-1',
+      permanent: false,
+      undoUntil: new Date(Date.now() + 8_000).toISOString(),
+      skippedIds: [],
+    })
+
+    await open(client)
+    await screen.findByText('正文 m3')
+
+    const toolbar = within(screen.getByRole('toolbar', { name: '邮件操作' }))
+    expect(toolbar.getByRole('button', { name: '删除对话' })).toBeEnabled()
+    expect(toolbar.getByRole('button', { name: '归档对话' })).toBeEnabled()
+    expect(toolbar.getByRole('button', { name: '移动对话到…' })).toBeEnabled()
+
+    // Switching to Single tab restores single-message labels on the top toolbar.
+    await userEvent.click(screen.getByRole('tab', { name: '单封' }))
+    expect(toolbar.getByRole('button', { name: '删除' })).toBeEnabled()
+    expect(toolbar.getByRole('button', { name: '归档' })).toBeEnabled()
+    expect(toolbar.getByRole('button', { name: '移动到…' })).toBeEnabled()
+
+    // Switch back to Conversation tab and trigger top-toolbar Delete conversation.
+    await userEvent.click(screen.getByRole('tab', { name: '对话' }))
+    await userEvent.click(toolbar.getByRole('button', { name: '删除对话' }))
+
+    // Only Inbox members m1 & m3 are deleted; Sent copy m2 is preserved, and the reader closes instead of stranding on m2.
+    await waitFor(() => expect(client.deleteEmails).toHaveBeenCalledWith(['m1', 'm3'], false, true))
+    await waitFor(() => expect(screen.queryByRole('heading', { name: '需求评审' })).not.toBeInTheDocument())
+    expect(screen.queryByText('正文 m2')).not.toBeInTheDocument()
+  })
+
+  it('deletes the inbox sibling and closes the reader even when the active card in a 2-message thread is the Sent reply, while per-card delete stays single', async () => {
+    const sent: Folder = { ...inbox, id: 'sent', name: 'Sent', role: 'sent' }
+    const trash: Folder = { ...inbox, id: 'trash', name: 'Trash', role: 'trash' }
+    const thread = [
+      email('m1', 8, { subject: '报价单' }),
+      email('m2', 9, { from: mine, subject: 'Re: 报价单', folderId: sent.id }),
+    ]
+    const client = setup(thread, thread[0])
+    client.listFolders.mockResolvedValue([inbox, sent, trash])
+    client.deleteEmails.mockResolvedValue({
+      batchId: 'del-one-1',
+      permanent: false,
+      undoUntil: new Date(Date.now() + 8_000).toISOString(),
+      skippedIds: [],
+    })
+
+    await open(client)
+    const sentBody = await screen.findByText('正文 m2')
+    await userEvent.click(sentBody)
+    expect(sentBody.closest('article')).toHaveAttribute('data-active', 'true')
+
+    // Top toolbar Archive and Delete remain enabled for the whole conversation even when the Sent card is focused.
+    const toolbar = within(screen.getByRole('toolbar', { name: '邮件操作' }))
+    expect(toolbar.getByRole('button', { name: '归档对话' })).toBeEnabled()
+    await userEvent.click(toolbar.getByRole('button', { name: '删除对话' }))
+
+    await waitFor(() => expect(client.deleteEmails).toHaveBeenCalledWith(['m1'], false))
+    await waitFor(() => expect(screen.queryByText('正文 m2')).not.toBeInTheDocument())
+  })
+
+  it('archives and moves the whole conversation from the top toolbar and closes the reader', async () => {
+    const sent: Folder = { ...inbox, id: 'sent', name: 'Sent', role: 'sent' }
+    const project: Folder = { ...inbox, id: 'proj', name: 'Project', role: 'other' }
+    const thread = [
+      email('m1', 8, { subject: '季度总结' }),
+      email('m2', 9, { from: mine, subject: 'Re: 季度总结', folderId: sent.id }),
+      email('m3', 10, { subject: 'Re: 季度总结' }),
+    ]
+    const client = setup(thread, thread[2])
+    client.listFolders.mockResolvedValue([inbox, sent, project])
+    client.archiveEmails.mockResolvedValue({ processedCount: 2, changedCount: 2, undoToken: 'undo-arch-1', skippedIds: [] })
+    client.moveEmails.mockResolvedValue({
+      batchId: 'move-batch-1',
+      undoUntil: new Date(Date.now() + 8_000).toISOString(),
+      undoable: true,
+      skippedIds: [],
+      serverCopiesGone: 0,
+    })
+
+    const { unmount } = render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
+    const list = await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(within(list).getAllByRole('listitem')[0])
+    const sentBody = await screen.findByText('正文 m2')
+    await userEvent.click(sentBody)
+
+    const toolbar = within(screen.getByRole('toolbar', { name: '邮件操作' }))
+    await userEvent.click(toolbar.getByRole('button', { name: '归档对话' }))
+    await waitFor(() => expect(client.archiveEmails).toHaveBeenCalledWith(['m1', 'm3'], true))
+    await waitFor(() => expect(screen.queryByText('正文 m2')).not.toBeInTheDocument())
+    unmount()
+
+    // Reopen and test Move conversation to…
+    render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
+    const list2 = await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(within(list2).getAllByRole('listitem')[0])
+    await screen.findByText('正文 m3')
+    const toolbar2 = within(screen.getByRole('toolbar', { name: '邮件操作' }))
+    await userEvent.click(toolbar2.getByRole('button', { name: '移动对话到…' }))
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.click(within(dialog).getByRole('option', { name: 'Project' }))
+    await waitFor(() => expect(client.moveEmails).toHaveBeenCalledWith(['m1', 'm3'], project.id, true))
+    await waitFor(() => expect(screen.queryByText('正文 m3')).not.toBeInTheDocument())
+  })
+
+  it('never deletes live Inbox or Sent siblings when deleting a Trash conversation member from Trash', async () => {
+    const sent: Folder = { ...inbox, id: 'sent', name: 'Sent', role: 'sent' }
+    const trash: Folder = { ...inbox, id: 'trash', name: 'Trash', role: 'trash' }
+    const trashThread = [
+      email('m1', 8, { subject: '合同草案', folderId: inbox.id }),
+      email('m2', 9, { from: mine, subject: 'Re: 合同草案', folderId: sent.id }),
+      email('m3', 10, { subject: 'Re: 合同草案', folderId: trash.id }),
+    ]
+    const client = setup(trashThread, trashThread[2])
+    client.listFolders.mockResolvedValue([inbox, sent, trash])
+    client.listEmails.mockImplementation(async (query) => page(query.folderRole === 'trash' ? [trashThread[2]] : []))
+    client.deleteEmails.mockResolvedValue({
+      batchId: 'del-trash-1',
+      permanent: true,
+      undoUntil: new Date(Date.now() + 8_000).toISOString(),
+      skippedIds: [],
+    })
+
+    render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
+    await userEvent.click(await screen.findByRole('button', { name: '更多' }))
+    await userEvent.click(screen.getByRole('button', { name: '已删除' }))
+    const list = await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(within(list).getAllByRole('listitem')[0])
+    await screen.findByText('正文 m3')
+
+    const toolbar = within(screen.getByRole('toolbar', { name: '邮件操作' }))
+    // In Trash with only 1 Trash member, top toolbar keeps single "删除" label and asks to permanently delete only m3.
+    await userEvent.click(toolbar.getByRole('button', { name: '删除' }))
+    const dialog = await screen.findByRole('alertdialog')
+    await userEvent.click(within(dialog).getByRole('button', { name: '永久删除' }))
+
+    await waitFor(() => expect(client.deleteEmails).toHaveBeenCalledWith(['m3'], true))
+    expect(client.deleteEmails).not.toHaveBeenCalledWith(expect.arrayContaining(['m1']), expect.anything(), expect.anything())
+    expect(client.deleteEmails).not.toHaveBeenCalledWith(expect.arrayContaining(['m2']), expect.anything(), expect.anything())
+  })
+
+  it('acts on the whole conversation row and advances to the next row for Delete, Archive (e), and Move (v) shortcuts', async () => {
+    const sent: Folder = { ...inbox, id: 'sent', name: 'Sent', role: 'sent' }
+    const trash: Folder = { ...inbox, id: 'trash', name: 'Trash', role: 'trash' }
+    const project: Folder = { ...inbox, id: 'proj', name: 'Project', role: 'other' }
+    const m1 = email('m1', 8, { subject: '方案讨论' })
+    const m2 = email('m2', 9, { from: mine, subject: 'Re: 方案讨论', folderId: sent.id })
+    const m3 = email('m3', 10, { subject: 'Re: 方案讨论' })
+    const threadRow: EmailSummary = {
+      ...m3,
+      threadGroup: {
+        conversationId: 'conv-shortcut',
+        total: 3,
+        unread: 0,
+        participants: [
+          { name: '王芳', address: 'wang@example.com', isSelf: false, hasUnread: false },
+          { name: '我自己', address: 'work@example.com', isSelf: true, hasUnread: false },
+        ],
+        participantCount: 2,
+        counterpart: { name: '王芳', address: 'wang@example.com' },
+        members: [
+          { id: 'm1', accountId: account.id, folderId: inbox.id, isRead: true, isStarred: false, archived: false, localOnly: false },
+          { id: 'm3', accountId: account.id, folderId: inbox.id, isRead: true, isStarred: false, archived: false, localOnly: false },
+        ],
+      },
+    }
+    const nextRow = email('m4', 11, { subject: '下一封邮件' })
+    const allById = new Map([m1, m2, m3, nextRow].map((item) => [item.id, item]))
+
+    const makeClient = () => {
+      const client = testClient([account])
+      client.listFolders.mockResolvedValue([inbox, sent, trash, project])
+      client.listSyncStates.mockResolvedValue([exampleSyncState({ folders: [exampleFolderSyncState('inbox')] })])
+      client.listEmails.mockResolvedValue(page([threadRow, nextRow]))
+      client.getEmail.mockImplementation(async (id) => detail(allById.get(id) ?? nextRow))
+      client.getConversation.mockImplementation(async (id): Promise<ConversationPage> => ({
+        messages: id === 'm4' ? [nextRow] : [m1, m2, m3],
+        possiblyIncomplete: false,
+      }))
+      client.deleteEmails.mockResolvedValue({
+        batchId: 'del-k', permanent: false, undoUntil: new Date(Date.now() + 8_000).toISOString(), skippedIds: [],
+      })
+      client.archiveEmails.mockResolvedValue({ processedCount: 2, changedCount: 2, undoToken: 'arch-k', skippedIds: [] })
+      client.moveEmails.mockResolvedValue({
+        batchId: 'move-k', undoUntil: new Date(Date.now() + 8_000).toISOString(), undoable: true, skippedIds: [], serverCopiesGone: 0,
+      })
+      return client
+    }
+
+    // 1) Delete key deletes [m1, m3] and advances to nextRow (m4).
+    const deleteClient = makeClient()
+    const view1 = render(<>{withTitleBar(<Workbench client={deleteClient} />)}<Toaster /></>)
+    await userEvent.click(within(await screen.findByRole('list', { name: '邮件列表' })).getAllByRole('listitem')[0])
+    await screen.findByText('正文 m3')
+    act(() => (document.activeElement as HTMLElement | null)?.blur())
+    await userEvent.keyboard('{Delete}')
+    await waitFor(() => expect(deleteClient.deleteEmails).toHaveBeenCalledWith(['m1', 'm3'], false, true))
+    expect(await screen.findByRole('heading', { name: '下一封邮件' })).toBeInTheDocument()
+    view1.unmount()
+
+    // 2) 'e' key archives [m1, m3] and advances to nextRow (m4).
+    const archiveClient = makeClient()
+    const view2 = render(<>{withTitleBar(<Workbench client={archiveClient} />)}<Toaster /></>)
+    await userEvent.click(within(await screen.findByRole('list', { name: '邮件列表' })).getAllByRole('listitem')[0])
+    await screen.findByText('正文 m3')
+    act(() => (document.activeElement as HTMLElement | null)?.blur())
+    await userEvent.keyboard('e')
+    await waitFor(() => expect(archiveClient.archiveEmails).toHaveBeenCalledWith(['m1', 'm3'], true))
+    expect(await screen.findByRole('heading', { name: '下一封邮件' })).toBeInTheDocument()
+    view2.unmount()
+
+    // 3) 'v' key opens move picker for [m1, m3] and advances to nextRow (m4) after picking Project.
+    const moveClient = makeClient()
+    const view3 = render(<>{withTitleBar(<Workbench client={moveClient} />)}<Toaster /></>)
+    await userEvent.click(within(await screen.findByRole('list', { name: '邮件列表' })).getAllByRole('listitem')[0])
+    await screen.findByText('正文 m3')
+    act(() => (document.activeElement as HTMLElement | null)?.blur())
+    await userEvent.keyboard('v')
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.click(within(dialog).getByRole('option', { name: 'Project' }))
+    await waitFor(() => expect(moveClient.moveEmails).toHaveBeenCalledWith(['m1', 'm3'], project.id, true))
+    expect(await screen.findByRole('heading', { name: '下一封邮件' })).toBeInTheDocument()
+    view3.unmount()
+  })
+
+  it('keeps per-card More menu delete single while top toolbar deletes the conversation, and protects Trash/Sent siblings across Split-view folder switches', async () => {
+    const sent: Folder = { ...inbox, id: 'sent', name: 'Sent', role: 'sent' }
+    const trash: Folder = { ...inbox, id: 'trash', name: 'Trash', role: 'trash' }
+    const m1 = email('m1', 8, { subject: '验收清单' })
+    const m2 = email('m2', 9, { from: mine, subject: 'Re: 验收清单', folderId: sent.id })
+    const m3 = email('m3', 10, { subject: 'Re: 验收清单', folderId: trash.id })
+    const client = setup([m1, m2, m3], m3)
+    client.listFolders.mockResolvedValue([inbox, sent, trash])
+    client.listEmails.mockImplementation(async (query) => {
+      if (query.folderRole === 'trash') return page([m3])
+      if (query.folderRole === 'inbox') return page([m1])
+      return page([])
+    })
+    client.deleteEmails.mockResolvedValue({
+      batchId: 'del-trash-split',
+      permanent: true,
+      undoUntil: new Date(Date.now() + 8_000).toISOString(),
+      skippedIds: [],
+    })
+
+    const view = render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
+    await userEvent.click(await screen.findByRole('button', { name: '更多' }))
+    await userEvent.click(screen.getByRole('button', { name: '已删除' }))
+    await userEvent.click(within(await screen.findByRole('list', { name: '邮件列表' })).getAllByRole('listitem')[0])
+    await screen.findByText('正文 m3')
+
+    // In Trash, Archive is disabled and pressing 'e' must NOT archive live Inbox sibling m1.
+    const toolbar = within(screen.getByRole('toolbar', { name: '邮件操作' }))
+    expect(toolbar.getByRole('button', { name: '归档' })).toBeDisabled()
+    act(() => (document.activeElement as HTMLElement | null)?.blur())
+    await userEvent.keyboard('e')
+    expect(client.archiveEmails).not.toHaveBeenCalled()
+
+    // Switch sidebar to Inbox in Split view while keeping the Trash thread open:
+    // Trash delete still targets ONLY m3 and cancelling the confirmation preserves the thread cleanly.
+    await userEvent.click(screen.getByRole('button', { name: '收件箱' }))
+    await userEvent.click(toolbar.getByRole('button', { name: '删除' }))
+    const confirm1 = await screen.findByRole('alertdialog')
+    await userEvent.click(within(confirm1).getByRole('button', { name: '取消' }))
+    expect(screen.getByText('正文 m3')).toBeInTheDocument()
+
+    // Deleting again and confirming deletes ONLY m3, never live Inbox m1 or Sent m2.
+    await userEvent.click(toolbar.getByRole('button', { name: '删除' }))
+    const confirm2 = await screen.findByRole('alertdialog')
+    await userEvent.click(within(confirm2).getByRole('button', { name: '永久删除' }))
+    await waitFor(() => expect(client.deleteEmails).toHaveBeenCalledWith(['m3'], true))
+    view.unmount()
+
+    // Verify per-card More menu delete stays single-message and keeps the conversation open.
+    const mA = email('m1', 8, { subject: '逐封删除' })
+    const mB = email('m2', 9, { subject: 'Re: 逐封删除' })
+    const singleClient = setup([mA, mB], mB)
+    singleClient.listFolders.mockResolvedValue([inbox, trash])
+    singleClient.deleteEmails.mockResolvedValue({
+      batchId: 'del-card-1',
+      permanent: false,
+      undoUntil: new Date(Date.now() + 8_000).toISOString(),
+      skippedIds: [],
+    })
+    await open(singleClient)
+    const m2Card = (await screen.findByText('正文 m2')).closest('article')!
+    await userEvent.click(within(m2Card).getByRole('button', { name: '更多操作' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '删除' }))
+    await waitFor(() => expect(singleClient.deleteEmails).toHaveBeenCalledWith(['m2'], false))
+    expect(await screen.findByText('正文 m1')).toBeInTheDocument()
+  })
+
+  it('skips same-thread sibling rows when advancing via Delete shortcut in readerOnly mode and migrates safely on partial batch failure', async () => {
+    const sent: Folder = { ...inbox, id: 'sent', name: 'Sent', role: 'sent' }
+    const trash: Folder = { ...inbox, id: 'trash', name: 'Trash', role: 'trash' }
+    const m1 = email('m1', 8, { subject: '长对话' })
+    const m2 = email('m2', 9, { from: mine, subject: 'Re: 长对话', folderId: sent.id })
+    const m3 = email('m3', 10, { subject: 'Re: 长对话' })
+    const m4 = email('m4', 11, { subject: 'Re: 长对话' })
+    const nextSolo = email('m5', 12, { subject: '另一段对话' })
+
+    // 1) readerOnly mode: list shows [m4, m3, m1, m5]; pressing Delete deletes [m1, m3, m4] and skips m3/m1 to open m5.
+    const allById = new Map([m1, m2, m3, m4, nextSolo].map((item) => [item.id, item]))
+    const readerOnlyClient = testClient([account])
+    readerOnlyClient.listFolders.mockResolvedValue([inbox, sent, trash])
+    readerOnlyClient.listSyncStates.mockResolvedValue([exampleSyncState({ folders: [exampleFolderSyncState('inbox')] })])
+    readerOnlyClient.listEmails.mockResolvedValue(page([m4, m3, m1, nextSolo]))
+    readerOnlyClient.getEmail.mockImplementation(async (id) => detail(allById.get(id) ?? nextSolo))
+    readerOnlyClient.getConversation.mockImplementation(async (id): Promise<ConversationPage> => ({
+      messages: id === 'm5' ? [nextSolo] : [m1, m2, m3, m4],
+      possiblyIncomplete: false,
+    }))
+    const snap = await readerOnlyClient.getSettings()
+    await readerOnlyClient.updateSettings({
+      appearance: { ...snap.settings.appearance, conversationMode: 'readerOnly' },
+    })
+    readerOnlyClient.deleteEmails.mockResolvedValue({
+      batchId: 'del-ro', permanent: false, undoUntil: new Date(Date.now() + 8_000).toISOString(), skippedIds: [],
+    })
+
+    const view1 = render(<>{withTitleBar(<Workbench client={readerOnlyClient} />)}<Toaster /></>)
+    await userEvent.click(within(await screen.findByRole('list', { name: '邮件列表' })).getAllByRole('listitem')[0])
+    await screen.findByText('正文 m4')
+    act(() => (document.activeElement as HTMLElement | null)?.blur())
+    await userEvent.keyboard('{Delete}')
+    await waitFor(() => expect(readerOnlyClient.deleteEmails).toHaveBeenCalledWith(['m1', 'm3', 'm4'], false, true))
+    expect(await screen.findByRole('heading', { name: '另一段对话' })).toBeInTheDocument()
+    view1.unmount()
+
+    // 2) Partial-batch failure: m3 (active) and m4 (its oldestFirst neighbor) succeed while m1 is skipped ->
+    //    sync openedRef update prevents stranding on deleted m4 and keeps surviving [m1, m2] active.
+    const deletedIds = new Set<string>()
+    const partialClient = testClient([account])
+    partialClient.listFolders.mockResolvedValue([inbox, sent, trash])
+    partialClient.listSyncStates.mockResolvedValue([exampleSyncState({ folders: [exampleFolderSyncState('inbox')] })])
+    partialClient.listEmails.mockResolvedValue(page([m4]))
+    partialClient.getEmail.mockImplementation(async (id) => detail(allById.get(id) ?? m1))
+    partialClient.getConversation.mockImplementation(async () => ({
+      messages: [m1, m2, m3, m4].filter((item) => !deletedIds.has(item.id)),
+      possiblyIncomplete: false,
+    }))
+    partialClient.deleteEmails.mockImplementation(async (ids) => {
+      for (const id of ids) {
+        if (id !== 'm1') deletedIds.add(id)
+      }
+      return {
+        batchId: 'del-partial',
+        permanent: false,
+        undoUntil: new Date(Date.now() + 8_000).toISOString(),
+        skippedIds: ['m1'],
+      }
+    })
+
+    render(<>{withTitleBar(<Workbench client={partialClient} />)}<Toaster /></>)
+    await userEvent.click(within(await screen.findByRole('list', { name: '邮件列表' })).getAllByRole('listitem')[0])
+    const m3Body = await screen.findByText('正文 m3')
+    await userEvent.click(m3Body)
+    expect(m3Body.closest('article')).toHaveAttribute('data-active', 'true')
+
+    const toolbar = within(screen.getByRole('toolbar', { name: '邮件操作' }))
+    await userEvent.click(toolbar.getByRole('button', { name: '删除对话' }))
+    await waitFor(() => expect(partialClient.deleteEmails).toHaveBeenCalledWith(['m1', 'm3', 'm4'], false, true))
+    // Conversation remains open on surviving [m1, m2] instead of stranding on deleted m4.
+    await waitFor(() => expect(screen.queryByText('正文 m3')).not.toBeInTheDocument())
+    expect(screen.queryByText('正文 m4')).not.toBeInTheDocument()
+    expect(screen.getByText('正文 m1')).toBeInTheDocument()
+    expect(screen.getByText('正文 m2').closest('article')).toHaveAttribute('data-active', 'true')
   })
 })

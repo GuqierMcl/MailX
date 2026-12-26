@@ -6,6 +6,7 @@ import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import { Toaster } from '@/components/ui/toast'
 import type { MailRule, MailTag } from '@/generated/accounts'
 import { createQueryClient } from '@/lib/query-client'
+import { removedByUser } from '@/features/mail/own-removals'
 import { IncomingRulesTab } from './incoming-rules-tab'
 import { normalizeRuleSubject, type MailRulePrefill } from './mail-rule-utils'
 
@@ -130,7 +131,12 @@ describe('incoming mail rules tab', () => {
         receivedAt: '2026-10-18T09:00:00.000Z',
       }],
     })
-    client.runMailRule.mockResolvedValue({ matchedCount: 3, appliedCount: 3, capped: false })
+    // A rule may move any message to Trash, including the open one.
+    const known: boolean[] = []
+    client.runMailRule.mockImplementation(async () => {
+      known.push(removedByUser(client, { id: 'any', folderId: 'inbox' }))
+      return { matchedCount: 3, appliedCount: 3, capped: false }
+    })
 
     expect(await screen.findByText('财务发票自动分流')).toBeInTheDocument()
     expect(screen.getByText(/本机已命中 12 次/)).toBeInTheDocument()
@@ -150,6 +156,7 @@ describe('incoming mail rules tab', () => {
       draft: null,
       includeArchived: false,
     }))
+    expect(known).toEqual([true])
   })
 
   it('constrains rule preview dialog width when sample subjects and senders are very long', async () => {

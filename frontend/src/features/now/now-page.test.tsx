@@ -12,7 +12,6 @@ import { daySegment, localDay } from './greeting'
 import { ENTRANCE_KEY, LAST_VISIT_KEY } from './visit'
 import { NOW_AMBIENT_KEY, NOW_AMBIENT_SCENE_KEY } from './ambient/preference'
 import { ATTACHMENTS_OPEN_KEY } from './modules/attachments-view'
-import { isWeeklyWindow } from './modules/weekly'
 import { dayStarts } from './activity'
 import { NowPage, type NowPageProps } from './now-page'
 import { SNOOZED_KEY } from './modules/snooze'
@@ -758,27 +757,53 @@ describe('Now page', () => {
   })
 
   describe('modules', () => {
-    beforeEach(() => localStorage.setItem(LAST_VISIT_KEY, new Date().toISOString()))
+    beforeEach(() => {
+      vi.useFakeTimers({ now: new Date(2026, 10, 25, 10, 0, 0), toFake: ['Date'] })
+      localStorage.setItem(LAST_VISIT_KEY, new Date().toISOString())
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+    })
 
     /** Names of the module regions, top to bottom. */
     const regions = () => [...document.querySelectorAll('[data-slot="now-content"] > section')].map((section) => section.getAttribute('aria-label') ?? section.querySelector('h2')?.textContent)
-    const everything = {
+    const everything = () => ({
       overview: { ...empty, verificationCodes: [overviewCode('c1', '482913')], newMail: { total: 2, accounts: [], latest: [], senders: [] }, activity: activityOf(), recentAttachments: [{ email: email('a1', { hasAttachment: true }), fileNames: ['合同.pdf'] }] } satisfies MailOverview,
       props: { draftCount: 2, folders: [inbox(3)] },
       statuses: { c1: ready('482913') },
-    }
+    })
 
     it('shows drafts as their own module right after the codes', async () => {
-      setup(everything)
+      setup(everything())
       await screen.findByRole('region', { name: '草稿' })
-      const expected = isWeeklyWindow(new Date())
-        ? ['验证码', '草稿', '收件箱', '近况', '本周回顾', '最近的附件']
-        : ['验证码', '草稿', '收件箱', '近况', '最近的附件']
-      await waitFor(() => expect(regions()).toEqual(expected))
+      await waitFor(() => expect(regions()).toEqual(['验证码', '草稿', '收件箱', '近况', '最近的附件']))
+    })
+
+    it('places weekly review ahead of activity on Friday 17:00-17:59 and after activity from 18:00 and on weekends', async () => {
+      vi.setSystemTime(new Date(2026, 10, 27, 17, 30, 0))
+      localStorage.setItem(LAST_VISIT_KEY, new Date().toISOString())
+      setup(everything())
+      await screen.findByRole('region', { name: '本周回顾' })
+      await waitFor(() => expect(regions()).toEqual(['验证码', '草稿', '收件箱', '本周回顾', '近况', '最近的附件']))
+
+      cleanup()
+      vi.setSystemTime(new Date(2026, 10, 27, 18, 30, 0))
+      localStorage.setItem(LAST_VISIT_KEY, new Date().toISOString())
+      setup(everything())
+      await screen.findByRole('region', { name: '本周回顾' })
+      await waitFor(() => expect(regions()).toEqual(['验证码', '草稿', '收件箱', '近况', '本周回顾', '最近的附件']))
+
+      cleanup()
+      vi.setSystemTime(new Date(2026, 10, 28, 10, 0, 0))
+      localStorage.setItem(LAST_VISIT_KEY, new Date().toISOString())
+      setup(everything())
+      await screen.findByRole('region', { name: '本周回顾' })
+      await waitFor(() => expect(regions()).toEqual(['验证码', '草稿', '收件箱', '近况', '本周回顾', '最近的附件']))
     })
 
     it('gives only the modules that can be hidden a menu, shown to the keyboard', async () => {
-      setup({ ...everything, props: { ...everything.props, outbox: [{ id: 'o1', state: 'failed' } as OutboxItem] } })
+      const base = everything()
+      setup({ ...base, props: { ...base.props, outbox: [{ id: 'o1', state: 'failed' } as OutboxItem] } })
       const attention = await screen.findByRole('region', { name: '需要处理' })
       expect(within(attention).queryByRole('button', { name: /更多操作/ })).not.toBeInTheDocument()
       const more = within(await screen.findByRole('region', { name: '草稿' })).getByRole('button', { name: '「草稿」的更多操作' })
@@ -788,7 +813,7 @@ describe('Now page', () => {
     })
 
     it('hides a module for today, and it returns when its content changes', async () => {
-      setup(everything)
+      setup(everything())
       const drafts = await screen.findByRole('region', { name: '草稿' })
       await userEvent.click(within(drafts).getByRole('button', { name: '「草稿」的更多操作' }))
       expect(await screen.findByRole('menuitem', { name: '不再显示' })).toBeInTheDocument()
@@ -804,22 +829,23 @@ describe('Now page', () => {
       // Hidden again; a later visit with the same content keeps it away, new content brings it back.
       localStorage.setItem(SNOOZED_KEY, JSON.stringify({ drafts: { day: localDay(new Date()), signature: '2' } }))
       cleanup()
-      setup(everything)
+      setup(everything())
       await screen.findByRole('region', { name: '验证码' })
       expect(screen.queryByRole('region', { name: '草稿' })).not.toBeInTheDocument()
       cleanup()
-      setup({ ...everything, props: { ...everything.props, draftCount: 3 } })
+      const updated = everything()
+      setup({ ...updated, props: { ...updated.props, draftCount: 3 } })
       expect(await screen.findByRole('region', { name: '草稿' })).toBeInTheDocument()
     })
 
     it('forgets a snooze from an earlier day', async () => {
       localStorage.setItem(SNOOZED_KEY, JSON.stringify({ drafts: { day: '2020-01-01', signature: '2' } }))
-      setup(everything)
+      setup(everything())
       expect(await screen.findByRole('region', { name: '草稿' })).toBeInTheDocument()
     })
 
     it('stops showing a module for good, saves it in the settings, and undoes that', async () => {
-      const { client } = setup(everything)
+      const { client } = setup(everything())
       const codes = await screen.findByRole('region', { name: '验证码' })
       await userEvent.click(within(codes).getByRole('button', { name: '「验证码」的更多操作' }))
       await userEvent.click(await screen.findByRole('menuitem', { name: '不再显示' }))
@@ -833,21 +859,16 @@ describe('Now page', () => {
     })
 
     it('leaves out the modules the settings hide', async () => {
-      setup({ ...everything, now: { hidden: ['codes', 'activity', 'future'] } })
+      setup({ ...everything(), now: { hidden: ['codes', 'activity', 'future'] } })
       await screen.findByRole('region', { name: '草稿' })
-      const expected = isWeeklyWindow(new Date())
-        ? ['草稿', '收件箱', '本周回顾', '最近的附件']
-        : ['草稿', '收件箱', '最近的附件']
-      await waitFor(() => expect(regions()).toEqual(expected))
+      await waitFor(() => expect(regions()).toEqual(['草稿', '收件箱', '最近的附件']))
     })
 
     it('follows a fixed order from the settings, with attention first, and appends the unplaced ones', async () => {
-      setup({ ...everything, now: { arrangement: 'fixed', order: ['activity', 'inbox'] }, props: { ...everything.props, outbox: [{ id: 'o1', state: 'failed' } as OutboxItem] } })
+      const base = everything()
+      setup({ ...base, now: { arrangement: 'fixed', order: ['activity', 'inbox'] }, props: { ...base.props, outbox: [{ id: 'o1', state: 'failed' } as OutboxItem] } })
       await screen.findByRole('region', { name: '近况' })
-      const expected = isWeeklyWindow(new Date())
-        ? ['需要处理', '近况', '收件箱', '验证码', '草稿', '本周回顾', '最近的附件']
-        : ['需要处理', '近况', '收件箱', '验证码', '草稿', '最近的附件']
-      await waitFor(() => expect(regions()).toEqual(expected))
+      await waitFor(() => expect(regions()).toEqual(['需要处理', '近况', '收件箱', '验证码', '草稿', '最近的附件']))
     })
 
     it('reports a failed overview once, where its first module would be, and retries', async () => {
@@ -1156,6 +1177,45 @@ describe('Now page', () => {
       await waitFor(() => expect(client.archiveInboxCategory).toHaveBeenCalledWith({ category: 'notifications', focusedOnly: true }))
     })
 
+    it('renders dynamic custom category unread pills from categoryUnreads', async () => {
+      const onOpenCategory = vi.fn()
+      setup({
+        overview: {
+          ...empty,
+          focusedUnread: [email('f1', { subject: '普通来信' })],
+          categoryUnread: { notifications: 1, newsletters: 0 },
+          categoryUnreads: [
+            { category: 'notifications', unread: 1 },
+            { category: 'cat-research', unread: 4 },
+          ],
+        },
+        props: { folders: [inbox(6)], onOpenCategory },
+        configure: (c) => {
+          c.listMailCategories.mockResolvedValue([
+            {
+              id: 'personal', isBuiltin: true, name: '', icon: 'user', color: '#2563eb',
+              sortOrder: 0, enabled: true, foldInFocused: false, muteNotifications: false,
+              inboxUnreadCount: 1, inboxTotalCount: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+            },
+            {
+              id: 'notifications', isBuiltin: true, name: '', icon: 'notification', color: '#d97706',
+              sortOrder: 10, enabled: true, foldInFocused: true, muteNotifications: false,
+              inboxUnreadCount: 1, inboxTotalCount: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+            },
+            {
+              id: 'cat-research', isBuiltin: false, name: '学术', icon: 'academic', color: '#7c3aed',
+              sortOrder: 30, enabled: true, foldInFocused: true, muteNotifications: false,
+              inboxUnreadCount: 4, inboxTotalCount: 4, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+            },
+          ])
+        },
+      })
+      const section = await screen.findByRole('region', { name: '收件箱' })
+      const customPill = await within(section).findByRole('button', { name: '学术，4 封未读' })
+      await userEvent.click(customPill)
+      expect(onOpenCategory).toHaveBeenCalledWith('cat-research')
+    })
+
     it('supports direct save, risk-confirmed open, and graceful Web degradation on Recent attachments', async () => {
       localStorage.setItem('mailx.now.attachmentsOpen', '1')
       const mailWithFiles = email('att-mail', { subject: '季度报表', hasAttachment: true })
@@ -1268,7 +1328,7 @@ describe('Now page', () => {
       const section = await screen.findByRole('region', { name: '排期与延后' })
       expect(within(section).getByText('回访提醒')).toBeInTheDocument()
       await userEvent.click(within(section).getByRole('button', { name: '知道了' }))
-      await waitFor(() => expect(client.acknowledgeSnooze).toHaveBeenCalledWith(['woken-1']))
+      await waitFor(() => expect(client.dismissReminders).toHaveBeenCalledWith({ emailIds: ['woken-1'] }))
 
       await userEvent.click(within(section).getByRole('button', { name: /今日有 1 封延后邮件到期/ }))
       expect(onSelectMailbox).toHaveBeenCalledWith({ kind: 'snoozed', accountId: null })

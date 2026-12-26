@@ -228,7 +228,7 @@ describe('Web sidebar bottom user menu and Settings WebAccountPane', () => {
     render(
       <WebInstanceSecurityContext.Provider value={instanceSecurity}>
         <WebUserSessionContext.Provider
-          value={{ user: webUser, oidcProviderName: 'Authelia', onLoggedOut: vi.fn() }}
+          value={{ user: { ...webUser, provider: 'local' }, onLoggedOut: vi.fn() }}
         >
           <SettingsDialog client={client} target={{ section: 'webAccount' }} onClose={vi.fn()} />
         </WebUserSessionContext.Provider>

@@ -6,9 +6,9 @@ use super::AccountService;
 use crate::{
     AppError,
     contacts::{
-        CollectedContact, Contact, ContactEmail, ContactGroup, ContactInteractionStats,
-        ContactSource, CorrespondentAttachmentsPage, CsvExportResult, CsvImportResult,
-        EmailContextSnapshot, ExtractedContactProfile, LOCAL_DEFAULT_BOOK_ID,
+        CollectedContact, CollectedContactSort, Contact, ContactEmail, ContactGroup,
+        ContactInteractionStats, ContactSource, CorrespondentAttachmentsPage, CsvExportResult,
+        CsvImportResult, EmailContextSnapshot, ExtractedContactProfile, LOCAL_DEFAULT_BOOK_ID,
         MAX_CONTACT_DISPLAY_NAME_CHARS, MAX_CONTACT_EMAIL_LABEL_CHARS, MAX_CONTACT_EMAILS,
         MAX_CONTACT_FIELD_CHARS, MAX_CONTACT_GROUP_NAME_CHARS, MAX_CONTACT_NOTES_CHARS,
         MAX_CORRESPONDENT_ADDRESSES, MergeContactsInput, OrganizationPeer, UpsertContactGroupInput,
@@ -16,7 +16,7 @@ use crate::{
         signature_extract, vcard,
     },
     mail::{
-        ContactAggregation, ContactSenderPreview, ContactSuggestion, MailAddress, MailCategory,
+        ContactAggregation, ContactSenderPreview, ContactSuggestion, MailAddress,
         SavedContactAggregation, SenderRuleState, SenderRulesSnapshot,
     },
     storage::{
@@ -306,6 +306,15 @@ impl AccountService {
         address: &str,
         state: SenderRuleState,
     ) -> Result<SenderRuleState, AppError> {
+        self.set_sender_rule_with_options(address, state, false)
+    }
+
+    pub fn set_sender_rule_with_options(
+        &mut self,
+        address: &str,
+        state: SenderRuleState,
+        clear_message_overrides: bool,
+    ) -> Result<SenderRuleState, AppError> {
         if state.is_priority && state.is_blocked {
             return Err(AppError::validation("rule"));
         }
@@ -319,7 +328,8 @@ impl AccountService {
         {
             return Err(AppError::validation("address"));
         }
-        self.storage.set_sender_rule(&address, state)
+        self.storage
+            .set_sender_rule_with_options(&address, state, clear_message_overrides)
     }
 
     /// Filters blocked senders out of newly arrived inbox mail and tags
@@ -342,8 +352,11 @@ impl AccountService {
         let mut messages = Vec::with_capacity(arrivals.len());
         for mut message in arrivals {
             let key = message.from.address.trim().to_ascii_lowercase();
-            let rule = rules.get(&key).copied().unwrap_or_default();
+            let rule = rules.get(&key).cloned().unwrap_or_default();
             if rule.is_blocked {
+                continue;
+            }
+            if self.storage.is_message_category_muted(&message.email_id) {
                 continue;
             }
             let within_code_window = chrono::DateTime::parse_from_rfc3339(&message.received_at)
@@ -358,14 +371,21 @@ impl AccountService {
                     },
                 )
                 .1;
-            let effective_personal = match rule.category_override {
-                Some(MailCategory::Personal) => true,
-                Some(MailCategory::Notifications | MailCategory::Newsletters) => false,
+            let effective_personal = match rule.category_override.as_ref() {
+                Some(cat) if cat.is_personal() => true,
+                Some(_) => false,
                 None => message.in_main_list,
             };
             message.is_priority = rule.is_priority;
-            message.in_main_list =
-                rule.is_priority || rule.show_in_main_list || is_fresh_code || effective_personal;
+            message.in_main_list = self
+                .storage
+                .try_is_message_in_main_list(&message.email_id)
+                .unwrap_or(
+                    rule.is_priority
+                        || rule.show_in_main_list
+                        || is_fresh_code
+                        || effective_personal,
+                );
             messages.push(message);
         }
         if messages.is_empty() {
@@ -379,6 +399,7 @@ impl AccountService {
         }))
     }
 
+    #[allow(dead_code)]
     pub(crate) fn sender_rules_for_addresses(
         &self,
         addresses: &[String],
@@ -781,6 +802,23 @@ impl AccountService {
         query: Option<&str>,
         limit: Option<u32>,
     ) -> Result<Vec<CollectedContact>, AppError> {
+        self.list_collected_contacts_with_options(
+            query,
+            limit,
+            false,
+            CollectedContactSort::Frequency,
+        )
+    }
+
+    /// Auto-collected correspondents discovered from cached mail & sent outbox,
+    /// with optional inclusion of saved contacts and selectable ranking order.
+    pub fn list_collected_contacts_with_options(
+        &self,
+        query: Option<&str>,
+        limit: Option<u32>,
+        include_saved: bool,
+        sort: CollectedContactSort,
+    ) -> Result<Vec<CollectedContact>, AppError> {
         const DEFAULT_COLLECTED_LIMIT: u32 = 200;
         const MAX_COLLECTED_LIMIT: u32 = 500;
         let limit = limit.unwrap_or(DEFAULT_COLLECTED_LIMIT);
@@ -799,38 +837,44 @@ impl AccountService {
             .contact_own_addresses(None)?
             .into_iter()
             .collect();
-        let saved = self.storage.saved_contact_addresses()?;
+        let saved = if include_saved {
+            HashSet::new()
+        } else {
+            self.storage.saved_contact_addresses()?
+        };
         let blocked = self.storage.blocked_sender_addresses()?;
         let suppressed = self.storage.suppressed_suggestion_set()?;
-
-        let filter = trimmed_query.map(prefilter).unwrap_or(CandidateFilter::All);
-        let candidates: Vec<String> = self
-            .storage
-            .contact_candidates(&filter, None)?
-            .into_iter()
-            .filter(|address| {
-                !own.contains(address)
-                    && !no_reply(address)
-                    && !saved.contains(address)
-                    && !blocked.contains(address)
-                    && !suppressed.contains(address)
-            })
-            .collect();
-        if candidates.is_empty() {
-            return Ok(Vec::new());
-        }
+        let allowed = |address: &str| {
+            !address.is_empty()
+                && !own.contains(address)
+                && !no_reply(address)
+                && (include_saved || !saved.contains(address))
+                && !blocked.contains(address)
+                && !suppressed.contains(address)
+        };
 
         #[derive(Default)]
         struct Row {
             sent_count: u32,
             received_count: u32,
             last: String,
+            last_sent: Option<String>,
+            last_received: Option<String>,
             name: Option<(String, String)>,
         }
-        let mut by_addr: HashMap<String, Row> = HashMap::new();
-        for (address, st) in self.storage.contact_sent(&candidates, None)? {
+        let merge_sent = |by_addr: &mut HashMap<String, Row>,
+                          address: String,
+                          st: crate::storage::contacts::ContactStats| {
             let entry = by_addr.entry(address).or_default();
             entry.sent_count = entry.sent_count.saturating_add(st.count);
+            if !st.last.is_empty()
+                && entry
+                    .last_sent
+                    .as_deref()
+                    .is_none_or(|cur| cur < st.last.as_str())
+            {
+                entry.last_sent = Some(st.last.clone());
+            }
             if entry.last < st.last {
                 entry.last = st.last;
             }
@@ -839,17 +883,90 @@ impl AccountService {
             {
                 entry.name = Some(named);
             }
-        }
-        for (address, st) in self.storage.contact_received(&candidates, None)? {
-            let entry = by_addr.entry(address).or_default();
-            entry.received_count = entry.received_count.saturating_add(st.count);
-            if entry.last < st.last {
-                entry.last = st.last;
+        };
+        let merge_received =
+            |by_addr: &mut HashMap<String, Row>,
+             address: String,
+             st: crate::storage::contacts::ContactStats| {
+                let entry = by_addr.entry(address).or_default();
+                entry.received_count = entry.received_count.saturating_add(st.count);
+                if !st.last.is_empty()
+                    && entry
+                        .last_received
+                        .as_deref()
+                        .is_none_or(|cur| cur < st.last.as_str())
+                {
+                    entry.last_received = Some(st.last.clone());
+                }
+                if entry.last < st.last {
+                    entry.last = st.last;
+                }
+                if let Some(named) = st.name
+                    && entry.name.as_ref().is_none_or(|cur| cur < &named)
+                {
+                    entry.name = Some(named);
+                }
+            };
+
+        let mut by_addr: HashMap<String, Row> = HashMap::new();
+        if let Some(q) = trimmed_query {
+            let filter = prefilter(q);
+            let candidates: Vec<String> = self
+                .storage
+                .contact_candidates(&filter, None)?
+                .into_iter()
+                .filter(|address| allowed(address))
+                .collect();
+            if candidates.is_empty() {
+                return Ok(Vec::new());
             }
-            if let Some(named) = st.name
-                && entry.name.as_ref().is_none_or(|cur| cur < &named)
-            {
-                entry.name = Some(named);
+            for (address, st) in self.storage.contact_sent(&candidates, None)? {
+                merge_sent(&mut by_addr, address, st);
+            }
+            for (address, st) in self.storage.contact_received(&candidates, None)? {
+                merge_received(&mut by_addr, address, st);
+            }
+        } else {
+            // Unfiltered fast path: aggregate Sent recipients directly without
+            // scanning every historical sender or passing a massive `json_each`
+            // candidate list. Sent correspondents strictly outrank received-only
+            // senders, so received-only senders are only queried when fewer than
+            // `limit` sent correspondents exist.
+            for (address, st) in self.storage.contact_all_sent(None)? {
+                if allowed(&address) {
+                    merge_sent(&mut by_addr, address, st);
+                }
+            }
+            if by_addr.len() < limit as usize {
+                // Fewer than `limit` sent correspondents exist: one pass over
+                // `contact_all_received` enriches sent correspondents AND fills
+                // the remaining slots with received-only senders.
+                for (address, st) in self.storage.contact_all_received(None)? {
+                    if allowed(&address) {
+                        merge_received(&mut by_addr, address, st);
+                    }
+                }
+            } else if !by_addr.is_empty() {
+                if sort == CollectedContactSort::Recent {
+                    // In `Recent` mode, when `>= limit` sent correspondents exist,
+                    // `last_sent` and `sent_count` alone determine the top `limit`
+                    // winners; pre-truncate before calling `contact_received` so we
+                    // enrich at most `limit` addresses instead of thousands.
+                    let mut sent_entries: Vec<(String, Row)> = by_addr.into_iter().collect();
+                    sent_entries.sort_by_cached_key(|(addr, row)| {
+                        (
+                            Reverse(row.last_sent.clone()),
+                            Reverse(row.sent_count),
+                            addr.clone(),
+                        )
+                    });
+                    sent_entries.truncate(limit as usize);
+                    by_addr = sent_entries.into_iter().collect();
+                }
+                let sent_addrs: Vec<String> = by_addr.keys().cloned().collect();
+                for (address, st) in self.storage.contact_received(&sent_addrs, None)? {
+                    merge_received(&mut by_addr, address, st);
+                }
             }
         }
 
@@ -866,18 +983,37 @@ impl AccountService {
                 }
             })
             .collect();
-        items.sort_by_cached_key(|(addr, row)| {
-            let score = row
-                .sent_count
-                .saturating_mul(SENT_WEIGHT)
-                .saturating_add(row.received_count);
-            (
-                row.sent_count == 0,
-                Reverse(score),
-                Reverse(row.last.clone()),
-                addr.clone(),
-            )
-        });
+        match sort {
+            CollectedContactSort::Frequency => {
+                items.sort_by_cached_key(|(addr, row)| {
+                    let score = row
+                        .sent_count
+                        .saturating_mul(SENT_WEIGHT)
+                        .saturating_add(row.received_count);
+                    (
+                        row.sent_count == 0,
+                        Reverse(score),
+                        Reverse(row.last.clone()),
+                        addr.clone(),
+                    )
+                });
+            }
+            CollectedContactSort::Recent => {
+                items.sort_by_cached_key(|(addr, row)| {
+                    let (primary_at, primary_count) = if row.sent_count > 0 {
+                        (row.last_sent.clone(), row.sent_count)
+                    } else {
+                        (row.last_received.clone(), row.received_count)
+                    };
+                    (
+                        row.sent_count == 0,
+                        Reverse(primary_at),
+                        Reverse(primary_count),
+                        addr.clone(),
+                    )
+                });
+            }
+        }
         items.truncate(limit as usize);
         Ok(items
             .into_iter()
@@ -887,6 +1023,8 @@ impl AccountService {
                 sent_count: row.sent_count,
                 received_count: row.received_count,
                 last_interaction_at: row.last,
+                last_sent_at: row.last_sent,
+                last_received_at: row.last_received,
             })
             .collect())
     }

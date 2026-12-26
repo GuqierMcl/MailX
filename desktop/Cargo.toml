@@ -88,6 +88,9 @@ tauri = { workspace = true, features = ["test"] }
 # Enable the custom protocol for loading bundled frontend assets in production builds.
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+# Compile a self-contained portable binary (data and WebView storage live beside
+# the executable; OS installer updater and registry writes are compiled out).
+portable = []
 
 [lints.rust]
 # Keep unsafe code local to reviewed native API boundaries: macOS EventKit

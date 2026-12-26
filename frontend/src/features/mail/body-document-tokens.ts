@@ -14,6 +14,7 @@ type Parked = {
   emailId: string
   token: string
   issuedAt: number
+  csrfToken?: string
   hydrateImages?: boolean
   legacyWebviewVersion?: string
   timer: ReturnType<typeof setTimeout>
@@ -45,10 +46,10 @@ export function bodyTokenKey(emailId: string, allowImages: boolean, translation:
 }
 
 /**
- * Takes the parked document for exactly this variant, if one is still fresh.
+ * Takes a fresh document for this variant and its issuing Web session.
  * It belongs to the caller from then on; nobody else can claim it.
  */
-export function claimBodyToken(client: MailxClient, key: string): {
+export function claimBodyToken(client: MailxClient, key: string, csrfToken?: string): {
   token: string
   issuedAt: number
   hydrateImages?: boolean
@@ -58,7 +59,7 @@ export function claimBodyToken(client: MailxClient, key: string): {
   const entry = parked?.get(key)
   if (!parked || !entry) return null
   parked.delete(key)
-  if (Date.now() - entry.issuedAt >= BODY_TOKEN_MAX_AGE_MS) {
+  if (entry.csrfToken !== csrfToken || Date.now() - entry.issuedAt >= BODY_TOKEN_MAX_AGE_MS) {
     release(client, entry)
     return null
   }
@@ -82,7 +83,7 @@ export function parkBodyToken(
   emailId: string,
   token: string,
   issuedAt: number,
-  meta?: { hydrateImages?: boolean; legacyWebviewVersion?: string },
+  meta?: { csrfToken?: string; hydrateImages?: boolean; legacyWebviewVersion?: string },
 ) {
   const parked = parkedFor(client)
   const previous = parked.get(key)
@@ -105,6 +106,7 @@ export function parkBodyToken(
     emailId,
     token,
     issuedAt,
+    csrfToken: meta?.csrfToken,
     ...(meta?.hydrateImages ? { hydrateImages: meta.hydrateImages } : {}),
     ...(meta?.legacyWebviewVersion ? { legacyWebviewVersion: meta.legacyWebviewVersion } : {}),
     timer,

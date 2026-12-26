@@ -471,6 +471,7 @@ mod tests {
             priority_unread: 0,
             focused_unread: vec![],
             category_unread: Default::default(),
+            category_unreads: vec![],
             unread_senders: vec![],
             verification_codes: vec![],
             code_candidates: vec![],

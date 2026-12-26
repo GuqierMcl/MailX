@@ -407,6 +407,12 @@ jobs:
         run: bun run types:check
       - run: bun run rust:clippy
         if: runner.os != 'macOS' || needs.changes.outputs.desktop_matrix == 'true'
+      - name: Check desktop portable build
+        if: runner.os != 'macOS' || needs.changes.outputs.desktop_matrix == 'true'
+        run: |
+          bun scripts/mcp-sidecar.mjs --placeholder
+          cargo clippy -p mailx-desktop --locked --features portable --all-targets -- -D warnings
+          cargo test -p mailx-desktop --locked --features portable storage_location::
       - uses: taiki-e/install-action@v2
         if: runner.os == 'Linux' && needs.changes.outputs.mobile_ios == 'true'
         with:

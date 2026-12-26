@@ -1,12 +1,13 @@
 import { createContext, useContext } from 'react'
 import { PointerActivationConstraints, PointerSensor } from '@dnd-kit/dom'
-import type { Account, EmailSummary, Folder } from '@/generated/accounts'
+import type { Account, EmailSummary, Folder, MailCategory } from '@/generated/accounts'
 import { canArchive } from './use-archive-email'
 import { deletesForGood } from './use-delete-email'
 import { accountMoveAbility, canRestoreToInbox, moveTargets, type MoveItem } from './use-move-email'
 
 export const MAIL_DRAG_TYPE = 'mail-item'
 export const PINNED_DRAG_TYPE = 'pinned-folder'
+export const TAG_DRAG_TYPE = 'sidebar-tag'
 
 export function siblingDragType(groupKey: string): string {
   return `sibling:${groupKey}`
@@ -54,6 +55,7 @@ export type MailDragItem = MoveItem & {
   isRead?: boolean
   isStarred?: boolean
   archived?: boolean
+  setAside?: boolean
   tagIds?: readonly string[]
 }
 
@@ -65,9 +67,13 @@ export type MailDragData = {
   fromSelection: boolean
 }
 
-export type PinnedDragData = {
-  kind: 'pinned-folder'
-  folder: Folder
+export type PinnedDragData =
+  | { kind: 'pinned-folder'; key: string; folder: Folder }
+  | { kind: 'pinned-tag'; key: string; tagId: string }
+
+export type TagDragData = {
+  kind: 'sidebar-tag'
+  tagId: string
 }
 
 export type SiblingDragData = {
@@ -82,8 +88,10 @@ export type SidebarDropTarget =
   | { kind: 'folder'; folder: Folder; fromPinned?: boolean }
   | { kind: 'unifiedRole'; role: 'inbox' | 'trash' | 'junk' }
   | { kind: 'archive'; accountId: string | null }
+  | { kind: 'setAside'; accountId: string | null }
   | { kind: 'star'; accountId: string | null }
   | { kind: 'tag'; tagId: string }
+  | { kind: 'category'; category: MailCategory }
 
 export type SidebarDropData = {
   kind: 'sidebar-drop'
@@ -92,19 +100,22 @@ export type SidebarDropData = {
 
 export type AutoExpandDropData = {
   kind: 'auto-expand'
-  targetType: 'account' | 'folder' | 'more'
+  targetType: 'account' | 'folder' | 'more' | 'section'
   id: string
 }
 
 export type MailDropOutcome =
   | { kind: 'move'; items: MailDragItem[]; target: Folder }
-  | { kind: 'moveByAccount'; moves: Array<{ items: MailDragItem[]; target: Folder }>; unarchiveItems?: MailDragItem[] }
+  | { kind: 'moveByAccount'; moves: Array<{ items: MailDragItem[]; target: Folder }>; unarchiveItems?: MailDragItem[]; unsetAsideItems?: MailDragItem[] }
   | { kind: 'copyToLocal'; emailIds: string[]; target: Folder }
   | { kind: 'trashBatch'; items: MailDragItem[] }
   | { kind: 'archive'; items: MailDragItem[] }
   | { kind: 'unarchive'; items: MailDragItem[] }
+  | { kind: 'setAside'; items: MailDragItem[] }
+  | { kind: 'unsetAside'; items: MailDragItem[] }
   | { kind: 'star'; items: MailDragItem[] }
   | { kind: 'tag'; emailIds: string[]; tagId: string }
+  | { kind: 'category'; emailIds: string[]; category: MailCategory }
   | null
 
 /**
@@ -157,9 +168,26 @@ export function resolveMailDrop(
   const archivedInTarget = targetFolder.role === 'inbox'
     ? inTarget.filter((item) => item.archived === true)
     : []
+  const setAsideInTarget = targetFolder.role === 'inbox'
+    ? inTarget.filter((item) => item.setAside === true)
+    : []
 
   if (outsideTarget.length === 0) {
-    return archivedInTarget.length > 0 ? { kind: 'unarchive', items: archivedInTarget } : null
+    if (archivedInTarget.length > 0 && setAsideInTarget.length === 0) {
+      return { kind: 'unarchive', items: archivedInTarget }
+    }
+    if (setAsideInTarget.length > 0 && archivedInTarget.length === 0) {
+      return { kind: 'unsetAside', items: setAsideInTarget }
+    }
+    if (archivedInTarget.length > 0 && setAsideInTarget.length > 0) {
+      return {
+        kind: 'moveByAccount',
+        moves: [],
+        unarchiveItems: archivedInTarget,
+        unsetAsideItems: setAsideInTarget,
+      }
+    }
+    return null
   }
 
   const ability = accountMoveAbility(targetAccount)
@@ -168,11 +196,12 @@ export function resolveMailDrop(
     || (targetFolder.role === 'inbox' && canRestoreToInbox(outsideTarget, folders, (id) => accountMoveAbility(accountsById.get(id))))
   if (!canMoveOutside) return null
 
-  if (archivedInTarget.length > 0) {
+  if (archivedInTarget.length > 0 || setAsideInTarget.length > 0) {
     return {
       kind: 'moveByAccount',
       moves: [{ items: outsideTarget, target: targetFolder }],
-      unarchiveItems: archivedInTarget,
+      ...(archivedInTarget.length > 0 ? { unarchiveItems: archivedInTarget } : {}),
+      ...(setAsideInTarget.length > 0 ? { unsetAsideItems: setAsideInTarget } : {}),
     }
   }
   return { kind: 'move', items: outsideTarget, target: targetFolder }
@@ -211,6 +240,15 @@ export function resolveSidebarDrop(
     return eligible.length > 0 ? { kind: 'archive', items: eligible } : null
   }
 
+  if (dropTarget.kind === 'setAside') {
+    const eligible = items.filter(
+      (item) => !item.setAside
+        && canArchive({ folderId: item.folderId, localOnly: Boolean(item.localOnly) }, folders)
+        && (dropTarget.accountId === null || item.accountId === dropTarget.accountId),
+    )
+    return eligible.length > 0 ? { kind: 'setAside', items: eligible } : null
+  }
+
   if (dropTarget.kind === 'star') {
     const eligible = items.filter(
       (item) => !item.isStarred
@@ -223,6 +261,13 @@ export function resolveSidebarDrop(
     const eligible = items.filter((item) => !(item.tagIds ?? []).includes(dropTarget.tagId))
     return eligible.length > 0
       ? { kind: 'tag', emailIds: eligible.map((item) => item.id), tagId: dropTarget.tagId }
+      : null
+  }
+
+  if (dropTarget.kind === 'category') {
+    const distinctIds = [...new Set(items.map((item) => item.id))]
+    return distinctIds.length > 0
+      ? { kind: 'category', emailIds: distinctIds, category: dropTarget.category }
       : null
   }
 
@@ -257,29 +302,34 @@ export function resolveSidebarDrop(
     return { kind: 'moveByAccount', moves }
   }
 
-  // Unified Inbox: move mail from other folders back to each account's Inbox and/or unarchive locally archived mail.
+  // Unified Inbox: move mail from other folders back to each account's Inbox and/or restore archived / set-aside mail.
   const moves: Array<{ items: MailDragItem[]; target: Folder }> = []
   const unarchiveItems: MailDragItem[] = []
+  const unsetAsideItems: MailDragItem[] = []
   for (const [accountId, groupItems] of groupByAccount(items)) {
     const inboxFolder = folders.find((folder) => folder.accountId === accountId && folder.role === 'inbox' && folder.selectable)
     if (!inboxFolder) continue
     const resolved = resolveMailDrop(groupItems, inboxFolder, accountsById, folders)
     if (resolved?.kind === 'move') moves.push({ items: resolved.items, target: resolved.target })
     else if (resolved?.kind === 'unarchive') unarchiveItems.push(...resolved.items)
+    else if (resolved?.kind === 'unsetAside') unsetAsideItems.push(...resolved.items)
     else if (resolved?.kind === 'moveByAccount') {
       moves.push(...resolved.moves)
       if (resolved.unarchiveItems) unarchiveItems.push(...resolved.unarchiveItems)
+      if (resolved.unsetAsideItems) unsetAsideItems.push(...resolved.unsetAsideItems)
     }
   }
-  if (moves.length === 0 && unarchiveItems.length === 0) return null
-  if (moves.length === 0) return { kind: 'unarchive', items: unarchiveItems }
-  if (moves.length === 1 && unarchiveItems.length === 0) {
+  if (moves.length === 0 && unarchiveItems.length === 0 && unsetAsideItems.length === 0) return null
+  if (moves.length === 0 && unsetAsideItems.length === 0) return { kind: 'unarchive', items: unarchiveItems }
+  if (moves.length === 0 && unarchiveItems.length === 0) return { kind: 'unsetAside', items: unsetAsideItems }
+  if (moves.length === 1 && unarchiveItems.length === 0 && unsetAsideItems.length === 0) {
     return { kind: 'move', items: moves[0].items, target: moves[0].target }
   }
   return {
     kind: 'moveByAccount',
     moves,
     ...(unarchiveItems.length > 0 ? { unarchiveItems } : {}),
+    ...(unsetAsideItems.length > 0 ? { unsetAsideItems } : {}),
   }
 }
 

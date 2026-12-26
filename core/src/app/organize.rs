@@ -241,8 +241,8 @@ impl MailxCore {
         partial: bool,
         source: MailChangeSource,
     ) -> Result<ArchiveOutcome, AppError> {
-        // Every archive / snooze and restoration path takes these locks in fixed order:
-        // service -> archive_undo -> snooze_undo.
+        // Every archive / snooze / set-aside and restoration path takes these locks in fixed order:
+        // service -> archive_undo -> snooze_undo -> set_aside_undo.
         let mut service = self.accounts()?;
         let mut registry = self
             .archive_undo
@@ -252,12 +252,17 @@ impl MailxCore {
             .snooze_undo
             .lock()
             .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let mut set_aside_registry = self
+            .set_aside_undo
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
         let mark_read =
             archive && source == MailChangeSource::User && self.mark_read_on_archive_or_delete();
         let changed = service.change_archive_with(email_ids, archive, partial, mark_read)?;
         // A later explicit operation, even a no-op, supersedes old undo intent.
         registry.invalidate(&changed.touched_keys);
         snooze_registry.invalidate(&changed.touched_keys);
+        set_aside_registry.invalidate(&changed.touched_keys);
         let undo_token = if !changed.entries.is_empty() {
             Some(registry.add(changed.entries))
         } else {
@@ -269,6 +274,7 @@ impl MailxCore {
             undo_token: undo_token.clone(),
             skipped_ids: changed.skipped_ids,
         };
+        drop(set_aside_registry);
         drop(snooze_registry);
         drop(registry);
         drop(service);
@@ -305,10 +311,15 @@ impl MailxCore {
             .snooze_undo
             .lock()
             .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let mut set_aside_registry = self
+            .set_aside_undo
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
         let mark_read = source == MailChangeSource::User && self.mark_read_on_archive_or_delete();
         let changed = service.archive_inbox_category(&request, mark_read)?;
         registry.invalidate(&changed.touched_keys);
         snooze_registry.invalidate(&changed.touched_keys);
+        set_aside_registry.invalidate(&changed.touched_keys);
         let undo_token = if !changed.entries.is_empty() {
             Some(registry.add(changed.entries))
         } else {
@@ -320,6 +331,7 @@ impl MailxCore {
             undo_token: undo_token.clone(),
             skipped_ids: changed.skipped_ids,
         };
+        drop(set_aside_registry);
         drop(snooze_registry);
         drop(registry);
         drop(service);
@@ -351,6 +363,10 @@ impl MailxCore {
             .snooze_undo
             .lock()
             .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let mut set_aside_registry = self
+            .set_aside_undo
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
         registry.prune();
         let receipt = registry
             .receipts
@@ -361,6 +377,8 @@ impl MailxCore {
         let keys = receipt.keys.clone();
         registry.invalidate(&keys);
         snooze_registry.invalidate(&keys);
+        set_aside_registry.invalidate(&keys);
+        drop(set_aside_registry);
         drop(snooze_registry);
         drop(registry);
         drop(service);
@@ -454,6 +472,105 @@ impl MailxCore {
         }
         self.emit_tags_catalog_changed(source);
         Ok(tags)
+    }
+
+    pub fn list_mail_categories(
+        &self,
+        request: &crate::mail::ListMailCategoriesRequest,
+    ) -> Result<Vec<crate::mail::MailCategoryDef>, AppError> {
+        if let Some(id) = request.account_id.as_deref() {
+            crate::accounts::validate_uuid(id, "accountId")?;
+        }
+        for id in request.account_ids.iter().flatten() {
+            crate::accounts::validate_uuid(id, "accountIds")?;
+        }
+        self.read_accounts()?.list_mail_categories(request)
+    }
+
+    pub(crate) fn find_mail_category_by_id_or_name(
+        &self,
+        identifier: &str,
+    ) -> Result<Option<crate::mail::MailCategoryDef>, AppError> {
+        self.read_accounts()?
+            .find_mail_category_by_id_or_name(identifier)
+    }
+
+    pub fn create_mail_category(
+        &self,
+        request: &crate::mail::CreateMailCategoryRequest,
+        source: MailChangeSource,
+    ) -> Result<crate::mail::MailCategoryDef, AppError> {
+        let cat = self.accounts()?.create_mail_category(request)?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::MAIL_CATEGORY,
+            cat.id.as_str(),
+            false,
+        );
+        self.emit_categories_catalog_changed(source);
+        Ok(cat)
+    }
+
+    pub fn update_mail_category(
+        &self,
+        request: &crate::mail::UpdateMailCategoryRequest,
+        source: MailChangeSource,
+    ) -> Result<crate::mail::MailCategoryDef, AppError> {
+        let cat = self.accounts()?.update_mail_category(request)?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::MAIL_CATEGORY,
+            cat.id.as_str(),
+            false,
+        );
+        self.emit_categories_catalog_changed(source);
+        Ok(cat)
+    }
+
+    pub fn delete_mail_category(&self, id: &str, source: MailChangeSource) -> Result<(), AppError> {
+        self.accounts()?.delete_mail_category(id)?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::MAIL_CATEGORY,
+            id,
+            true,
+        );
+        self.emit_categories_catalog_changed(source);
+        Ok(())
+    }
+
+    pub fn reorder_mail_categories(
+        &self,
+        category_ids: &[crate::mail::MailCategory],
+        source: MailChangeSource,
+    ) -> Result<Vec<crate::mail::MailCategoryDef>, AppError> {
+        let cats = self.accounts()?.reorder_mail_categories(category_ids)?;
+        for cat in &cats {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::MAIL_CATEGORY,
+                cat.id.as_str(),
+                false,
+            );
+        }
+        self.emit_categories_catalog_changed(source);
+        Ok(cats)
+    }
+
+    pub fn set_emails_category(
+        &self,
+        request: &crate::mail::SetEmailsCategoryRequest,
+        source: MailChangeSource,
+    ) -> Result<crate::mail::SetEmailsCategoryOutcome, AppError> {
+        let (outcome, effects) = self.accounts()?.set_emails_category(request)?;
+        self.emit_mail_state(effects, source, MailStateChangeKind::Categories, None);
+        Ok(outcome)
+    }
+
+    pub fn restore_emails_category(
+        &self,
+        request: &crate::mail::RestoreEmailsCategoryRequest,
+        source: MailChangeSource,
+    ) -> Result<(), AppError> {
+        let effects = self.accounts()?.restore_emails_category(request)?;
+        self.emit_mail_state(effects, source, MailStateChangeKind::Categories, None);
+        Ok(())
     }
 
     pub fn list_mail_rules(&self) -> Result<Vec<crate::mail::MailRule>, AppError> {
@@ -556,6 +673,13 @@ impl MailxCore {
         AppError,
     > {
         let changed = self.accounts()?.set_email_tags(request, partial)?;
+        for (account_id, message_id, deleted) in changed.e2ee_dirty {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::MESSAGE_TAG,
+                &format!("{account_id}\n{message_id}"),
+                deleted,
+            );
+        }
         self.emit_mail_state(changed.effects, source, MailStateChangeKind::Tags, None);
         Ok((changed.outcome, changed.restores))
     }
@@ -567,6 +691,18 @@ impl MailxCore {
                 email_ids: Vec::new(),
                 source,
                 kind: MailStateChangeKind::Tags,
+                changed_count: 1,
+                undo_token: None,
+            }));
+    }
+
+    fn emit_categories_catalog_changed(&self, source: MailChangeSource) {
+        self.events
+            .emit(&CoreEvent::MailStateChanged(MailStateChanged {
+                account_ids: Vec::new(),
+                email_ids: Vec::new(),
+                source,
+                kind: MailStateChangeKind::Categories,
                 changed_count: 1,
                 undo_token: None,
             }));

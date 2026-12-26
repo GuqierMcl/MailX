@@ -43,6 +43,7 @@ const READ_TOOLS: &[&str] = &[
     "mail_search",
     "mail_read",
     "mail_folders",
+    "categories_list",
     "tags_list",
     "mail_conversation",
     "mail_contacts",
@@ -58,6 +59,7 @@ const READ_TOOLS: &[&str] = &[
 const ORGANIZE_TOOLS: &[&str] = &[
     "mail_flags",
     "mail_archive",
+    "mail_set_aside",
     "mail_tags",
     "accounts_refresh_sync",
 ];

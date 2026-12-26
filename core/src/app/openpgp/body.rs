@@ -131,6 +131,15 @@ impl MailxCore {
         .map_err(|_| internal())?
     }
 
+    /// The decrypted message behind a prepared document. Takes the service lock.
+    pub(crate) fn openpgp_body_raw(
+        &self,
+        binding: &OpenPgpBodyBinding,
+    ) -> Result<Arc<Vec<u8>>, AppError> {
+        check(&*self.accounts()?, binding)?;
+        Ok(Arc::clone(&binding.entity))
+    }
+
     /// An inline image of the decrypted message, by Content-ID.
     pub async fn openpgp_body_part(
         &self,

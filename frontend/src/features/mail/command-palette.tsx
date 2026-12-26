@@ -5,6 +5,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import {
   Archive03Icon,
   AtSignIcon,
+  Bookmark02Icon,
   Calendar03Icon,
   Cancel01Icon,
   CircleArrowUp01Icon,
@@ -16,6 +17,7 @@ import {
   LanguagesIcon,
   Layers01Icon,
   Mail01Icon,
+  MailReply01Icon,
   News01Icon,
   Notification03Icon,
   PaintBoardIcon,
@@ -36,7 +38,7 @@ import {
   UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
 import { useQuery } from '@tanstack/react-query'
-import type { Account, EmailListQuery, EmailSummary, Folder, MailAddress, MailTag, ThemeMode } from '@/generated/accounts'
+import type { Account, EmailListQuery, EmailSummary, Folder, InboxView, MailAddress, MailCategory, MailCategoryDef, MailTag, ThemeMode } from '@/generated/accounts'
 import {
   Command,
   CommandDialog,
@@ -58,12 +60,14 @@ import { contactKeys, mailKeys } from '@/lib/query-client'
 import { AccountBar } from '@/features/accounts/account-mark'
 import { displayName, emailQuery, formatListTime } from './format'
 import { useContactDirectory, withContactName } from '@/features/contacts/contact-directory'
-import { folderLabel, totalSnoozedCount, type Mailbox } from './mailbox'
+import { folderLabel, totalSetAsideCount, totalSnoozedCount, type Mailbox } from './mailbox'
 import { resolveSidebarLayout, type SidebarItemId } from './sidebar-layout'
 import { pinnedFolderLabel } from './folder-tree'
 import { cn } from '@/lib/utils'
 import { DateSearchCalendar } from './date-search-calendar'
-import { dateSearchLabel, parseDateSearch, readSavedSearchScope, resolveDateSearch, writeSavedSearchScope, type DateSearchFilter, type MailSearchQuery, type SearchScopeMode } from './date-search'
+import { categoryDisplayName, categoryIconElement, defaultBuiltinCategories } from './category-utils'
+import { dateSearchLabel, parseCategorySearch, parseDateSearch, parseTagSearch, readSavedSearchScope, resolveDateSearch, writeSavedSearchScope, type DateSearchFilter, type MailSearchQuery, type SearchScopeMode } from './date-search'
+import { TagDot } from './tag-badge'
 import { parseHighlightTerms } from './search-highlight'
 import { HighlightText } from './search-highlight-text'
 
@@ -104,7 +108,8 @@ export type CommandPaletteProps = {
   /** Applies the search and selects the message once the list shows it. */
   onOpenEmail: (email: EmailSummary, search: MailSearchQuery) => void
   onSelectMailbox: (mailbox: Mailbox) => void
-  onOpenCategory?: (category: 'notifications' | 'newsletters') => void
+  onOpenCategory?: (category: MailCategory) => void
+  categories?: MailCategoryDef[]
   onOpenAccounts: () => void
   onAddAccount: () => void
   onOpenSettings: (target: SettingsTarget) => void
@@ -118,6 +123,16 @@ export type CommandPaletteProps = {
   onSnoozeCurrent?: () => void
   /** Cancels snooze on the currently open snoozed email. */
   onUnsnoozeCurrent?: () => void
+  /** Sets aside the currently open/selected inbox email. */
+  onSetAsideCurrent?: () => void
+  /** Returns the currently open set-aside email back to Inbox. */
+  onUnsetAsideCurrent?: () => void
+  /** Opens Watch-for-Reply picker for the currently open sent/own-sent email. */
+  onWatchReplyCurrent?: () => void
+  /** Cancels Watch-for-Reply on the currently open watched email. */
+  onUnwatchReplyCurrent?: () => void
+  /** Total active/due reminders across the current workspace scope. */
+  remindersTotal?: number
   /** Opens the currently open message as a brand-new draft ("Edit as New"). */
   onEditAsNewCurrent?: () => void
   /** "连接 AI": offered while the assistant is enabled but no model is configured yet. */
@@ -154,7 +169,7 @@ export function CommandPalette(props: CommandPaletteProps) {
 
 function PaletteBody({
   client, open, onOpenChange, scope, search, now, scopeQuery, sourceIdentity, allScope, allScopeQuery, allSourceIdentity, preferCurrentScope = false, preferredScope, onPreferredScopeChange, accounts, folders,
-  onApplySearch, onOpenEmail, onSelectMailbox, onOpenCategory, onOpenAccounts, onAddAccount, onOpenSettings, onCompose, onComposeTo, onComposeToGroup, onOpenContact, onAskAi, onSnoozeCurrent, onUnsnoozeCurrent, onEditAsNewCurrent, onConnectAi, translation, showBlocked = false, tags = [], profileCommands = [], syncAccounts = accounts,
+  onApplySearch, onOpenEmail, onSelectMailbox, onOpenCategory, categories, onOpenAccounts, onAddAccount, onOpenSettings, onCompose, onComposeTo, onComposeToGroup, onOpenContact, onAskAi, onSnoozeCurrent, onUnsnoozeCurrent, onSetAsideCurrent, onUnsetAsideCurrent, onWatchReplyCurrent, onUnwatchReplyCurrent, remindersTotal, onEditAsNewCurrent, onConnectAi, translation, showBlocked = false, tags = [], profileCommands = [], syncAccounts = accounts,
 }: CommandPaletteProps) {
   const { i18n } = useTranslation()
   const [text, setText] = useState('')
@@ -166,7 +181,7 @@ function PaletteBody({
   const appliedScope: SearchScopeMode = search.scope === 'all' ? 'all' : 'current'
   const [scopeMode, setScopeMode] = useState<SearchScopeMode>(() => {
     if (!canSwitchScope) return 'current'
-    if (search.text.trim() || search.date) return appliedScope
+    if (search.text.trim() || search.date || search.category || search.tagIds?.length) return appliedScope
     if (preferCurrentScope) return 'current'
     return preferredScope ?? readSavedSearchScope()
   })
@@ -179,28 +194,71 @@ function PaletteBody({
   const assistant = useAssistantUsable(client)
   const updateAppearance = useUpdateAppearance(client)
   const updateMailSettings = useUpdateMailSettings(client)
-  const inboxView = settings.data?.settings.mail.inboxView ?? 'focused'
-  const focusedInboxEnabled = inboxView === 'focused'
+  const inboxView: InboxView = settings.data?.settings.mail.inboxView ?? 'focused'
+  const effectiveCategories = useMemo(
+    () => (categories && categories.length > 0 ? categories : defaultBuiltinCategories()),
+    [categories],
+  )
+  const categoriesById = useMemo(
+    () => new Map(effectiveCategories.map((cat) => [cat.id, cat])),
+    [effectiveCategories],
+  )
+  const enabledCategories = useMemo(
+    () => effectiveCategories.filter((cat) => cat.enabled),
+    [effectiveCategories],
+  )
+  const tagsById = useMemo(
+    () => new Map(tags.map((tag) => [tag.id, tag])),
+    [tags],
+  )
   const theme = settings.data?.settings.appearance.theme
   const appearance = settings.data?.settings.appearance
   const weekStartsOn = appearance?.weekStartsOn ?? 'monday'
   const trimmed = text.trim()
-  const parsed = parseDateSearch(trimmed, now)
-  const primaryText = [draft.text, parsed ? parsed.text : trimmed].filter(Boolean).join(' ')
+  const parsedTag = parseTagSearch(trimmed, tags)
+  const textAfterTag = parsedTag ? parsedTag.text : trimmed
+  const parsedCategory = parseCategorySearch(textAfterTag, effectiveCategories)
+  const textAfterCategory = parsedCategory ? parsedCategory.text : textAfterTag
+  const parsed = parseDateSearch(textAfterCategory, now)
+  const primaryText = [draft.text, parsed ? parsed.text : textAfterCategory].filter(Boolean).join(' ')
+  const draftTagIds = draft.tagIds ?? []
+  const mergedTagIds = [...draftTagIds]
+  for (const tid of parsedTag?.tagIds ?? []) {
+    if (!mergedTagIds.includes(tid)) mergedTagIds.push(tid)
+  }
   const primary: MailSearchQuery = {
     text: primaryText,
     date: parsed?.date ?? draft.date,
+    category: parsedCategory?.category ?? draft.category ?? null,
+    tagIds: mergedTagIds.length > 0 ? mergedTagIds : undefined,
   }
   const mailHighlightTerms = useMemo(() => parseHighlightTerms(primaryText), [primaryText])
-  const literal = { text: [draft.text, trimmed].filter(Boolean).join(' '), date: draft.date }
-  const draftHasFilter = Boolean(draft.text.trim() || draft.date)
+  const literal: MailSearchQuery = {
+    text: [draft.text, trimmed].filter(Boolean).join(' '),
+    date: draft.date,
+    category: draft.category ?? null,
+    tagIds: draftTagIds.length > 0 ? draftTagIds : undefined,
+  }
+  const sameTagIds = (a?: readonly string[], b?: readonly string[]) => {
+    const left = a ?? []
+    const right = b ?? []
+    return left.length === right.length && left.every((id, idx) => id === right[idx])
+  }
+  const draftHasFilter = Boolean(draft.text.trim() || draft.date || draft.category || draftTagIds.length > 0)
   const draftChanged = draft.text !== search.text
     || draft.date !== search.date
+    || (draft.category ?? null) !== (search.category ?? null)
+    || !sameTagIds(draftTagIds, search.tagIds)
     || (draftHasFilter && scopeMode !== appliedScope)
   const label = (value: MailSearchQuery) =>
-    [value.date && dateSearchLabel(value.date, i18n.language), value.text].filter(Boolean).join(' · ')
+    [
+      value.category && categoryDisplayName(value.category, categoriesById),
+      ...(value.tagIds ?? []).map((id) => tagsById.get(id)?.name).filter(Boolean),
+      value.date && dateSearchLabel(value.date, i18n.language),
+      value.text,
+    ].filter(Boolean).join(' · ')
   const searchOptionLabel = (targetScope: string, value: MailSearchQuery) =>
-    value.date && !value.text
+    value.date && !value.text && !value.category && !(value.tagIds?.length)
       ? t('mail:searchDateInScope', { scope: targetScope, date: label(value) })
       : t('mail:searchTermInScope', { scope: targetScope, query: label(value) })
 
@@ -219,6 +277,8 @@ function PaletteBody({
     setPreviewOverride(null)
     const nextDraftChanged = draft.text !== search.text
       || draft.date !== search.date
+      || (draft.category ?? null) !== (search.category ?? null)
+      || !sameTagIds(draftTagIds, search.tagIds)
       || (draftHasFilter && nextMode !== appliedScope)
     if (!trimmed) {
       if (nextDraftChanged) setActiveItem('search:draft')
@@ -245,13 +305,16 @@ function PaletteBody({
     ...previewScope.query,
     archive: previewScope.query.archive ?? 'include',
     snooze: previewScope.query.snooze ?? 'include',
+    setAside: previewScope.query.setAside ?? 'include',
+    category: primary.category ?? previewScope.query.category ?? null,
+    ...(primary.tagIds?.length ? { tagIds: primary.tagIds } : {}),
     text: primary.text || null,
     ...resolveDateSearch(primary.date, now, weekStartsOn),
     limit: RESULT_LIMIT,
   })
   const previewEnabled = open && !calendarOpen && trimmed !== '' && trimmed === debounced && primary.text.length <= SEARCH_MAX_CHARS
   const results = useQuery({
-    queryKey: [...mailKeys.all, 'palette', previewScope.identity, previewScope.mode, query],
+    queryKey: mailKeys.palette(previewScope.identity, previewScope.mode, query),
     queryFn: () => client.listEmails(query),
     enabled: previewEnabled,
     placeholderData: (previous, prior) =>
@@ -270,10 +333,25 @@ function PaletteBody({
   }
   const applyDate = (date: DateSearchFilter) => {
     close()
-    onApplySearch({ text: draft.text, date, scope: activeScope.mode })
+    onApplySearch({ text: draft.text, date, category: draft.category ?? null, tagIds: draftTagIds.length > 0 ? draftTagIds : undefined, scope: activeScope.mode })
   }
-  const removeToken = (part: 'text' | 'date') => {
-    setDraft(part === 'date' ? { ...draft, date: null } : { ...draft, text: '' })
+  const applyCategoryFilter = (category: MailCategory) => {
+    close()
+    onApplySearch({ text: draft.text, date: draft.date, category, tagIds: draftTagIds.length > 0 ? draftTagIds : undefined, scope: activeScope.mode })
+  }
+  const applyTagFilter = (tagId: string) => {
+    const nextTagIds = draftTagIds.includes(tagId) ? draftTagIds : [...draftTagIds, tagId]
+    close()
+    onApplySearch({ text: draft.text, date: draft.date, category: draft.category ?? null, tagIds: nextTagIds, scope: activeScope.mode })
+  }
+  const removeToken = (part: 'text' | 'date' | 'category' | `tag:${string}`) => {
+    if (part === 'date') setDraft({ ...draft, date: null })
+    else if (part === 'category') setDraft({ ...draft, category: null })
+    else if (part.startsWith('tag:')) {
+      const targetId = part.slice(4)
+      const nextTagIds = draftTagIds.filter((id) => id !== targetId)
+      setDraft({ ...draft, tagIds: nextTagIds.length > 0 ? nextTagIds : undefined })
+    } else setDraft({ ...draft, text: '' })
     if (!trimmed) setActiveItem('search:draft')
     inputRef.current?.focus()
   }
@@ -288,7 +366,8 @@ function PaletteBody({
     .sort((left, right) => ((left.pinnedPosition ?? 0) - (right.pinnedPosition ?? 0)) || left.id.localeCompare(right.id))
   const orderedFolders = [...folders].sort((left, right) =>
     (accountPosition.get(left.accountId) ?? accounts.length) - (accountPosition.get(right.accountId) ?? accounts.length))
-  const snoozedTotal = totalSnoozedCount(folders)
+  const snoozedTotal = Math.max(totalSnoozedCount(folders), remindersTotal ?? 0)
+  const setAsideTotal = totalSetAsideCount(folders)
   // The same views, in the same order, as the top of the sidebar (hidden views remain jumpable at the end).
   const resolvedSidebar = resolveSidebarLayout(settings.data?.settings.layout.sidebar)
   const viewById: Record<SidebarItemId, [string, string, Entry['icon'], Mailbox]> = {
@@ -314,10 +393,16 @@ function PaletteBody({
   if (snoozedTotal > 0 && snoozedAnchor === null) {
     views.push(['snoozed', t('mail:allSnoozed'), Clock01Icon, { kind: 'snoozed', accountId: null }])
   }
+  if (setAsideTotal > 0 && snoozedAnchor === null) {
+    views.push(['setAside', t('mail:allSetAside'), Bookmark02Icon, { kind: 'setAside', accountId: null }])
+  }
   for (const id of resolvedSidebar.main) {
     views.push(viewById[id])
     if (snoozedTotal > 0 && id === snoozedAnchor) {
       views.push(['snoozed', t('mail:allSnoozed'), Clock01Icon, { kind: 'snoozed', accountId: null }])
+    }
+    if (setAsideTotal > 0 && id === snoozedAnchor) {
+      views.push(['setAside', t('mail:allSetAside'), Bookmark02Icon, { kind: 'setAside', accountId: null }])
     }
   }
   for (const id of resolvedSidebar.more) {
@@ -333,7 +418,13 @@ function PaletteBody({
     ...views.map(([id, title, icon, mailbox]): Entry => ({
       id: `jump:view:${id}`,
       title,
-      keywords: id === 'now' ? undefined : `全部${title} 所有${title} all${id === 'trash' ? ' deleted' : ''}`,
+      keywords: id === 'now'
+        ? undefined
+        : id === 'snoozed'
+          ? 'reminder reminders follow up watch snooze 提醒 跟进 延后 已延后 关注回复'
+          : id === 'setAside'
+            ? 'set aside park reference later 暂放 搁置 备查 稍后看'
+          : `全部${title} 所有${title} all${id === 'trash' ? ' deleted' : ''}`,
       icon,
       run: () => onSelectMailbox(mailbox),
     })),
@@ -368,22 +459,22 @@ function PaletteBody({
         run: () => onSelectMailbox({ kind: 'folder', folder }),
       }
     }),
-    ...(onOpenCategory ? [
-      {
-        id: 'jump:category:notifications',
-        title: t('mail:jumpCategoryNotifications'),
-        keywords: 'notifications inbox category 通知 收件箱 分类',
-        icon: Notification03Icon,
-        run: () => onOpenCategory('notifications'),
-      },
-      {
-        id: 'jump:category:newsletters',
-        title: t('mail:jumpCategoryNewsletters'),
-        keywords: 'newsletters subscriptions inbox category 订阅 周刊 收件箱 分类',
-        icon: News01Icon,
-        run: () => onOpenCategory('newsletters'),
-      },
-    ] : []),
+    ...(onOpenCategory ? enabledCategories.filter((cat) => cat.id !== 'personal').map((cat): Entry => ({
+      id: `jump:category:${cat.id}`,
+      title: cat.id === 'notifications'
+        ? t('mail:jumpCategoryNotifications')
+        : cat.id === 'newsletters'
+          ? t('mail:jumpCategoryNewsletters')
+          : t('mail:jumpCategoryCustom', { name: categoryDisplayName(cat) }),
+      keywords: `inbox category 分类 收件箱 ${cat.id} ${categoryDisplayName(cat)} ${cat.id === 'notifications' ? 'notifications 通知' : cat.id === 'newsletters' ? 'newsletters subscriptions 订阅 周刊' : ''}`,
+      color: cat.color,
+      icon: cat.id === 'notifications'
+        ? Notification03Icon
+        : cat.id === 'newsletters'
+          ? News01Icon
+          : categoryIconElement(cat.icon),
+      run: () => onOpenCategory(cat.id),
+    })) : []),
   ]
 
   const translationCommand: Entry[] = !translation ? [] : [translation.translationVisible
@@ -434,16 +525,24 @@ function PaletteBody({
     ...(!assistant.usable && (settings.data?.settings.assistant.enabled ?? true) && onConnectAi ? [{ id: 'cmd:connect-ai', title: t('mail:connectAi'), keywords: 'ai ask assistant chat connect setup 助手 连接 配置', icon: SparklesIcon, run: onConnectAi }] : []),
     ...(onSnoozeCurrent ? [{ id: 'cmd:snooze', title: t('mail:snoozeCommand'), keywords: 'snooze remind later 延后 稍后提醒', icon: Clock01Icon, run: onSnoozeCurrent }] : []),
     ...(onUnsnoozeCurrent ? [{ id: 'cmd:unsnooze', title: t('mail:unsnooze'), keywords: 'unsnooze cancel snooze 取消延后 移回收件箱', icon: Cancel01Icon, run: onUnsnoozeCurrent }] : []),
+    ...(onSetAsideCurrent ? [{ id: 'cmd:set-aside', title: t('mail:setAsideCommand'), keywords: 'set aside park reference later 暂放 搁置 备查', icon: Bookmark02Icon, run: onSetAsideCurrent }] : []),
+    ...(onUnsetAsideCurrent ? [{ id: 'cmd:unset-aside', title: t('mail:unsetAside'), keywords: 'unset aside return inbox 取消暂放 移回收件箱', icon: InboxIcon, run: onUnsetAsideCurrent }] : []),
+    ...(onWatchReplyCurrent ? [{ id: 'cmd:watch-reply', title: t('mail:watchReplyCommand'), keywords: 'watch reply follow up remind 关注回复 跟进 提醒', icon: MailReply01Icon, run: onWatchReplyCurrent }] : []),
+    ...(onUnwatchReplyCurrent ? [{ id: 'cmd:unwatch-reply', title: t('mail:watchReplyClear'), keywords: 'unwatch cancel watch reply 取消关注回复 结束关注', icon: Cancel01Icon, run: onUnwatchReplyCurrent }] : []),
     ...(onEditAsNewCurrent ? [{ id: 'cmd:edit-as-new', title: t('mail:editAsNew'), keywords: 'edit as new reuse resend copy 再次编辑 作为新邮件 复用 重新发送', icon: PencilEdit02Icon, run: onEditAsNewCurrent }] : []),
     ...translationCommand,
     ...(accounts.length > 0 ? [{ id: 'cmd:compose', title: t('mail:compose'), keywords: 'compose new mail 新邮件 撰写 发信', icon: PencilEdit02Icon, run: onCompose }] : []),
-    ...(accounts.length > 0 && settings.data ? [{
-      id: 'cmd:focused-inbox',
-      title: focusedInboxEnabled ? t('mail:switchToClassicInboxCommand') : t('mail:switchToFocusedInboxCommand'),
-      keywords: 'focused inbox simple classic category 聚焦 收件箱 简洁 经典 列表 分类',
-      icon: InboxIcon,
-      run: () => updateMailSettings.mutate({ inboxView: focusedInboxEnabled ? 'simple' : 'focused' }),
-    }] : []),
+    ...(accounts.length > 0 && settings.data ? ([
+      ['focused', t('mail:switchToFocusedInboxCommand'), 'focused inbox 聚焦 收件箱 列表 分类'],
+      ['split', t('mail:switchToSplitInboxCommand'), 'split inbox tabs category 分栏 收件箱 标签 分类'],
+      ['simple', t('mail:switchToClassicInboxCommand'), 'simple classic inbox 简洁 经典 收件箱 列表'],
+    ] as const).filter(([mode]) => mode !== inboxView).map(([mode, title, keywords]): Entry => ({
+      id: `cmd:inbox-view:${mode}`,
+      title,
+      keywords,
+      icon: mode === 'split' ? Layers01Icon : InboxIcon,
+      run: () => updateMailSettings.mutate({ inboxView: mode }),
+    })) : []),
     { id: 'cmd:settings', title: t('mail:openSettings'), keywords: 'settings 偏好', icon: Settings01Icon, run: () => onOpenSettings({ section: 'general' }) },
     ...updateCommand,
     { id: 'cmd:accounts', title: t('mail:manageAccounts'), keywords: 'account 账号 邮箱', icon: AtSignIcon, run: onOpenAccounts },
@@ -469,7 +568,7 @@ function PaletteBody({
       icon: SidebarLeftIcon,
       run: shell.toggleNav,
     }] : []),
-    ...(search.text || search.date ? [{ id: 'cmd:clear-search', title: t('mail:clearSearchTerm', { search: label(search) }), keywords: 'clear', icon: Cancel01Icon, run: () => onApplySearch({ text: '', date: null }) }] : []),
+    ...(search.text || search.date || search.category || search.tagIds?.length ? [{ id: 'cmd:clear-search', title: t('mail:clearSearchTerm', { search: label(search) }), keywords: 'clear', icon: Cancel01Icon, run: () => onApplySearch({ text: '', date: null, category: null }) }] : []),
   ]
 
   const shownJumps = jumps.filter((entry) => matches(trimmed, entry))
@@ -555,12 +654,28 @@ function PaletteBody({
         placeholder={t('mail:searchOrCommand', { scope: activeScope.label })}
         onKeyDown={(event) => {
           if (event.key !== 'Backspace' || text || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-          if (draft.text || draft.date) {
+          if (draft.text || draft.date || draftTagIds.length > 0 || draft.category) {
             event.preventDefault()
-            removeToken(draft.text ? 'text' : 'date')
+            if (draft.text) removeToken('text')
+            else if (draft.date) removeToken('date')
+            else if (draftTagIds.length > 0) removeToken(`tag:${draftTagIds[draftTagIds.length - 1]}`)
+            else removeToken('category')
           }
         }}
         tokens={<>
+          {draft.category && <SearchToken text={categoryDisplayName(draft.category, categoriesById)} onRemove={() => removeToken('category')} />}
+          {draftTagIds.map((tagId) => {
+            const tag = tagsById.get(tagId)
+            if (!tag) return null
+            return (
+              <SearchToken
+                key={tag.id}
+                text={tag.name}
+                leading={<TagDot color={tag.color} className="size-1.5" />}
+                onRemove={() => removeToken(`tag:${tag.id}`)}
+              />
+            )
+          })}
           {draft.date && <SearchToken text={dateSearchLabel(draft.date, i18n.language)} onEdit={() => setCalendarOpen(true)} onRemove={() => removeToken('date')} />}
           {draft.text && <SearchToken text={draft.text} onRemove={() => removeToken('text')} />}
         </>}
@@ -605,7 +720,7 @@ function PaletteBody({
       <CommandList>
         {exactSwitch && <CommandGroup>{entryItem(exactSwitch)}</CommandGroup>}
         {!trimmed && draftChanged && <CommandGroup heading={t('mail:search')}>
-          <CommandItem value="search:draft" onSelect={act(() => onApplySearch(draftHasFilter ? { ...draft, scope: activeScope.mode } : { text: '', date: null }))}>
+          <CommandItem value="search:draft" onSelect={act(() => onApplySearch(draftHasFilter ? { ...draft, scope: activeScope.mode } : { text: '', date: null, category: null }))}>
             <HugeiconsIcon icon={Search01Icon} strokeWidth={2} />
             {draftHasFilter ? t('mail:updateSearch') : t('mail:clearSearch')}
           </CommandItem>
@@ -616,7 +731,7 @@ function PaletteBody({
               <HugeiconsIcon icon={primary.date ? Calendar03Icon : Search01Icon} strokeWidth={2} />
               <span className="truncate">{searchOptionLabel(activeScope.label, primary)}</span>
             </CommandItem>
-            {parsed && <CommandItem value="search:literal" disabled={literal.text.length > SEARCH_MAX_CHARS} onSelect={act(() => onApplySearch({ ...literal, scope: activeScope.mode }))}>
+            {(parsed || parsedCategory || parsedTag) && <CommandItem value="search:literal" disabled={literal.text.length > SEARCH_MAX_CHARS} onSelect={act(() => onApplySearch({ ...literal, scope: activeScope.mode }))}>
               <HugeiconsIcon icon={Search01Icon} strokeWidth={2} />
               <span className="truncate">{t('mail:searchTermInScope', { scope: activeScope.label, query: label(literal) })}</span>
             </CommandItem>}
@@ -680,6 +795,20 @@ function PaletteBody({
               <HugeiconsIcon icon={Calendar03Icon} strokeWidth={2} />
               {t('mail:chooseSearchDate')}
             </CommandItem>
+          </CommandGroup>}{accounts.length > 0 && enabledCategories.length > 0 && <CommandGroup heading={t('mail:categoryFilterSuggestions')}>
+            {enabledCategories.map((cat) => (
+              <CommandItem key={cat.id} value={`filter:category:${cat.id}`} onSelect={() => applyCategoryFilter(cat.id)}>
+                <HugeiconsIcon icon={categoryIconElement(cat.icon)} strokeWidth={2} style={{ color: cat.color }} />
+                <span>{t('mail:filterByCategoryItem', { name: categoryDisplayName(cat) })}</span>
+              </CommandItem>
+            ))}
+          </CommandGroup>}{accounts.length > 0 && tags.some((tag) => !draftTagIds.includes(tag.id)) && <CommandGroup heading={t('mail:tagFilterSuggestions')}>
+            {tags.filter((tag) => !draftTagIds.includes(tag.id)).map((tag) => (
+              <CommandItem key={tag.id} value={`filter:tag:${tag.id}`} onSelect={() => applyTagFilter(tag.id)}>
+                <TagDot color={tag.color} />
+                <span>{t('mail:filterByTagItem', { name: tag.name })}</span>
+              </CommandItem>
+            ))}
           </CommandGroup>}{jumpGroup}</>}
         {nothingElse && <p role="status" className="px-3 pb-3 text-center text-xs text-muted-foreground">{t('mail:noMatches')}</p>}
       </CommandList>
@@ -687,12 +816,13 @@ function PaletteBody({
   )
 }
 
-function SearchToken({ text, onRemove, onEdit }: { text: string; onRemove: () => void; onEdit?: () => void }) {
+function SearchToken({ text, leading, onRemove, onEdit }: { text: string; leading?: React.ReactNode; onRemove: () => void; onEdit?: () => void }) {
   return (
     <span
       className="inline-flex min-w-0 max-w-[28%] items-center gap-1 rounded-full bg-muted px-2 py-1 text-xs"
       onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation() }}
     >
+      {leading}
       {onEdit
         ? <button type="button" className="truncate hover:underline" aria-label={t('mail:editSearchDate', { date: text })} onClick={onEdit}>{text}</button>
         : <span className="truncate">{text}</span>}

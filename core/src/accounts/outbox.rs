@@ -108,6 +108,7 @@ pub(crate) fn validate_scheduled_at(raw: &str, now: DateTime<Utc>) -> Result<Str
 fn canonical(
     request: &QueueSendRequest,
     scheduled_at: Option<DateTime<Utc>>,
+    watch_reply_until: Option<DateTime<Utc>>,
 ) -> Result<String, AppError> {
     let mut value = match scheduled_at {
         Some(at) => serde_json::json!({
@@ -122,6 +123,9 @@ fn canonical(
             "revision": request.expected_revision,
         }),
     };
+    if let Some(watch_at) = watch_reply_until {
+        value["watchReplyUntil"] = serde_json::json!(crate::send::clock::stamp(watch_at));
+    }
     // Only present when used, so earlier queue rows keep matching.
     if let Some(options) = request.openpgp.filter(OpenPgpSendOptions::any) {
         value["openpgp"] = serde_json::json!({
@@ -157,6 +161,7 @@ pub(crate) struct SendBuild {
     files: Vec<AttachmentFile>,
     blobs: BlobStore,
     scheduled_at: Option<DateTime<Utc>>,
+    watch_reply_until: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
     /// OpenPGP keys when the message is signed or encrypted.
     openpgp: Option<OpenPgpSendMaterial>,
@@ -302,6 +307,8 @@ impl AccountService {
         validate_uuid(&request.draft_id, "draftId")?;
         validate_uuid(&request.client_mutation_id, "clientMutationId")?;
         let scheduled_at = parse_scheduled_at(request.scheduled_at.as_deref())?;
+        let watch_reply_until = parse_scheduled_at(request.watch_reply_until.as_deref())
+            .map_err(|_| AppError::validation("watchReplyUntil"))?;
         let Some((item, saved)) = self
             .storage
             .outbox_by_mutation(&request.client_mutation_id)?
@@ -309,7 +316,7 @@ impl AccountService {
             return Ok(None);
         };
         require_account(allowed_accounts, &item.account_id)?;
-        if saved != canonical(request, scheduled_at)? {
+        if saved != canonical(request, scheduled_at, watch_reply_until)? {
             return Err(AppError::new(ErrorCode::IdempotencyConflict));
         }
         Ok(Some(item))
@@ -336,6 +343,8 @@ impl AccountService {
             return Err(AppError::validation("undoSendSeconds"));
         }
         let scheduled_at = parse_scheduled_at(request.scheduled_at.as_deref())?;
+        let watch_reply_until = parse_scheduled_at(request.watch_reply_until.as_deref())
+            .map_err(|_| AppError::validation("watchReplyUntil"))?;
         if let Some(item) = self.replay_send_scoped(request, allowed_accounts)? {
             return Ok(SendPlan::Replay(Box::new(item)));
         }
@@ -344,7 +353,13 @@ impl AccountService {
         {
             return Err(AppError::validation("scheduledAt"));
         }
-        let canonical = canonical(request, scheduled_at)?;
+        let watch_base = scheduled_at.unwrap_or(now);
+        if let Some(at) = watch_reply_until
+            && (at <= watch_base || at > watch_base + chrono::Duration::days(MAX_SCHEDULE_DAYS))
+        {
+            return Err(AppError::validation("watchReplyUntil"));
+        }
+        let canonical = canonical(request, scheduled_at, watch_reply_until)?;
         let draft = self.storage.get_draft(&request.draft_id)?;
         require_account(allowed_accounts, &draft.account_id)?;
         if draft.revision != request.expected_revision {
@@ -394,6 +409,7 @@ impl AccountService {
             files,
             blobs: self.storage.blobs.clone(),
             scheduled_at,
+            watch_reply_until,
             now,
             openpgp,
         })))
@@ -410,7 +426,9 @@ impl AccountService {
         frozen: Frozen,
         now: DateTime<Utc>,
     ) -> Result<(OutboxItem, Option<DraftChanged>), AppError> {
-        self.commit_send_scoped(request, undo_send_seconds, build, frozen, now, None)
+        let (item, locked, _) =
+            self.commit_send_scoped(request, undo_send_seconds, build, frozen, now, None)?;
+        Ok((item, locked))
     }
 
     pub(crate) fn commit_send_scoped(
@@ -421,11 +439,11 @@ impl AccountService {
         frozen: Frozen,
         now: DateTime<Utc>,
         allowed_accounts: Option<&[String]>,
-    ) -> Result<(OutboxItem, Option<DraftChanged>), AppError> {
+    ) -> Result<(OutboxItem, Option<DraftChanged>, bool), AppError> {
         // Two callers can freeze the same draft while the store is unlocked.
         // The second commit must return the first item, even after it was sent.
         if let Some(item) = self.replay_send_scoped(request, allowed_accounts)? {
-            return Ok((item, None));
+            return Ok((item, None, false));
         }
         let Frozen {
             built,
@@ -436,7 +454,7 @@ impl AccountService {
         } = frozen;
         let draft = &build.draft;
         let id = new_id();
-        let item = self.storage.insert_outbox(&NewOutbox {
+        let (item, resolved_reminder) = self.storage.insert_outbox(&NewOutbox {
             id: &id,
             draft_id: Some(&draft.id),
             account_id: &draft.account_id,
@@ -457,6 +475,7 @@ impl AccountService {
                 .scheduled_at
                 .unwrap_or_else(|| now + chrono::Duration::seconds(i64::from(undo_send_seconds))),
             scheduled_at: build.scheduled_at,
+            watch_reply_until: build.watch_reply_until,
             now,
         })?;
         let locked = DraftChanged {
@@ -464,7 +483,7 @@ impl AccountService {
             account_id: item.account_id.clone(),
             change: DraftChange::Locked,
         };
-        Ok((item, Some(locked)))
+        Ok((item, Some(locked), resolved_reminder))
     }
 
     pub(crate) fn outbox_read(&self, id: &str) -> Result<OutboxItem, AppError> {
@@ -995,6 +1014,7 @@ mod tests {
             expected_revision: draft.revision,
             client_mutation_id: id(),
             scheduled_at: None,
+            watch_reply_until: None,
             openpgp: None,
         }
     }

@@ -1,11 +1,13 @@
 import type { Account } from '@/generated/accounts'
 
-/** Prefill payload passed when launching rule creation from an existing message. */
+/** Prefill payload passed when launching rule creation from an existing message or tag. */
 export interface MailRulePrefill {
   accountId?: string | null
-  senderAddress: string
+  senderAddress?: string
   senderName?: string | null
   subjectSuggestion?: string | null
+  addTagIds?: string[]
+  nameSuggestion?: string | null
 }
 
 /** Strips common reply/forward prefixes to produce a clean subject keyword suggestion. */

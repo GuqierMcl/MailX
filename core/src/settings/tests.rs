@@ -823,7 +823,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "inherit" } },
                 "general": { "language": "system", "autoUpdate": true, "updateSource": "github", "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "showMenuBarUnreadCount": false, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
                 "network": { "route": { "kind": "system" } },
-                "mail": { "offlineWindow": "off", "autoCopyVerificationCodes": false, "markVerificationMailReadAfterCopy": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "syncInterval": "minute1", "detectActionItems": true, "quickReplyBar": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false, "subjectChangeThreading": "keep" },
+                "mail": { "offlineWindow": "off", "autoCopyVerificationCodes": false, "markVerificationMailReadAfterCopy": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "syncInterval": "minute1", "detectActionItems": true, "quickReplyBar": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false, "subjectChangeThreading": "keep", "resurfaceOverdueWatchInInbox": true },
                 "appearance": {
                     "theme": "system",
                     "appIcon": "dark",
@@ -840,15 +840,17 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "showOfflineMarker": true,
                     "previewLines": "one",
                     "mailboxLabel": "name",
-                    "conversationMode": "readerOnly",
+                    "tagIndicator": "dotAndName",
+                    "conversationMode": "listAndReader",
                     "threadOrder": "oldestFirst",
                     "threadExpand": "all",
                     "collapseLongThreads": true,
                     "groupByDate": true,
                     "weekStartsOn": "monday",
-                    "sidebarMotion": "full"
+                    "sidebarMotion": "full",
+                    "sidebarFolderStyle": "standard"
                 },
-                "security": { "remoteImages": "ask", "senderAvatars": false, "trustedImageSenders": [], "trustedImageDomains": [] },
+                "security": { "remoteImages": "ask", "senderAvatars": true, "trustedImageSenders": [], "trustedImageDomains": [] },
                 "layout": { "navWidth": 256, "navCollapsed": false, "listWidth": 420, "readerCollapsed": false, "readingMode": "split", "assistantWidth": 380, "contactsListWidth": 320, "contextInspectorOpen": false, "accountOrder": [], "sidebar": { "header": [], "main": [], "more": [], "hidden": [] } },
                 "notifications": {
                     "enabled": true,
@@ -860,12 +862,15 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "trayFlash": false,
                     "priorityOnly": false,
                     "scope": "all",
-                    "actions": ["star", "read", "archive"]
+                    "actions": ["star", "read", "archive"],
+                    "remindersEnabled": true,
+                    "remindersInAppBanner": true,
+                    "remindersTrayFlash": true
                 },
-                "badge": { "enabled": true, "excludedAccounts": [] },
+                "badge": { "enabled": true, "excludedAccounts": [], "includeReminders": true },
                 "now": { "arrangement": "auto", "order": [], "hidden": [] },
                 "profiles": { "profiles": [], "activeProfileId": null, "shortcutSlots": [] },
-                "compose": { "defaultAccountId": "", "undoSendSeconds": 0, "openMode": "window", "autoSaveContacts": false, "autoSaveContactsPromptDismissed": false, "collapseHeader": true },
+                "compose": { "defaultAccountId": "", "undoSendSeconds": 0, "openMode": "window", "autoSaveContacts": false, "autoSaveContactsPromptDismissed": false, "collapseHeader": true, "signatureDivider": true },
                 "mcp": { "enabled": false, "allowTrash": false },
                 "assistant": {
                     "enabled": true,
@@ -926,11 +931,12 @@ fn older_settings_default_to_ask_and_section_patches_preserve_other_settings() {
         store.get().unwrap().settings.security.remote_images,
         RemoteImagePolicy::Ask
     );
+    assert!(store.get().unwrap().settings.security.sender_avatars);
     store
         .patch(SettingsPatch {
             security: Some(SecuritySettings {
                 remote_images: RemoteImagePolicy::Automatic,
-                sender_avatars: true,
+                sender_avatars: false,
                 ..Default::default()
             }),
             ..Default::default()
@@ -954,6 +960,7 @@ fn older_settings_default_to_ask_and_section_patches_preserve_other_settings() {
         restored.settings.security.remote_images,
         RemoteImagePolicy::Automatic
     );
+    assert!(!restored.settings.security.sender_avatars);
     assert_eq!(restored.settings.appearance.interface_font_size, 18);
     assert_eq!(restored.settings.appearance.mail_font_size, 16);
 }
@@ -1100,12 +1107,20 @@ fn mail_body_css_uses_defaults_user_fonts_and_font_size() {
     assert!(default.contains("-webkit-font-smoothing:antialiased"));
     assert!(default.contains("-moz-osx-font-smoothing:grayscale"));
     assert!(default.contains("overflow-wrap:break-word"));
+    assert!(default.contains(".mailx-page{display:flow-root;"));
+    assert!(default.contains(".mailx-body{display:flow-root;"));
     assert!(!default.contains("anywhere"));
     assert!(default.contains(".mailx-blocked-pixel{display:none!important}"));
     assert!(default.contains(".mailx-blocked-spacer{"));
     assert!(default.contains(".mailx-blocked-image{"));
     assert!(default.contains(".mailx-blocked-image>.mailx-blocked-image__icon{"));
     assert!(default.contains(".mailx-blocked-image>.mailx-blocked-image__alt{"));
+    // The notice of an oversized image shares the look; its rules come later so
+    // that its longer text may wrap.
+    let shared = default.find(".mailx-blocked-image--tall>.mailx-blocked-image__alt");
+    let notice = default.find(".mailx-oversized-image>.mailx-blocked-image__alt{");
+    assert!(shared.is_some() && shared < notice, "{default}");
+    assert!(default.contains(".mailx-oversized-image[role=button]:focus-visible{outline:"));
 
     let custom = mail_body_css(&AppearanceSettings {
         mail_font: "LXGW WenKai, Georgia".into(),
@@ -1378,6 +1393,7 @@ fn badge_defaults_on_for_old_files_and_excluded_accounts_are_cleaned_or_rejected
             badge: Some(BadgeSettings {
                 enabled: false,
                 excluded_accounts: vec!["b".into(), " a ".into(), "b".into()],
+                ..BadgeSettings::default()
             }),
             ..SettingsPatch::default()
         })
@@ -1948,6 +1964,7 @@ fn compose_defaults_apply_to_old_files_and_patches_keep_other_sections() {
             auto_save_contacts: false,
             auto_save_contacts_prompt_dismissed: false,
             collapse_header: true,
+            signature_divider: true,
         }
     );
     fs::write(
@@ -1961,12 +1978,14 @@ fn compose_defaults_apply_to_old_files_and_patches_keep_other_sections() {
         ComposeSettings::default()
     );
     assert!(store.get().unwrap().settings.compose.collapse_header);
+    assert!(store.get().unwrap().settings.compose.signature_divider);
 
     let compose = ComposeSettings {
         default_account_id: "  account-1 ".into(),
         undo_send_seconds: 20,
         open_mode: ComposeOpenMode::Inline,
         collapse_header: false,
+        signature_divider: false,
         ..ComposeSettings::default()
     };
     let saved = store
@@ -1979,6 +1998,7 @@ fn compose_defaults_apply_to_old_files_and_patches_keep_other_sections() {
     assert_eq!(saved.settings.compose.undo_send_seconds, 20);
     assert_eq!(saved.settings.compose.open_mode, ComposeOpenMode::Inline);
     assert!(!saved.settings.compose.collapse_header);
+    assert!(!saved.settings.compose.signature_divider);
     assert_eq!(saved.settings.appearance.theme, ThemeMode::Dark);
 
     store
@@ -1995,10 +2015,12 @@ fn compose_defaults_apply_to_old_files_and_patches_keep_other_sections() {
     assert_eq!(reloaded.settings.compose.default_account_id, "account-1");
     assert_eq!(reloaded.settings.compose.open_mode, ComposeOpenMode::Inline);
     assert!(!reloaded.settings.compose.collapse_header);
+    assert!(!reloaded.settings.compose.signature_divider);
     let persisted: serde_json::Value =
         serde_json::from_str(&file_text(&directory, SETTINGS_FILE_NAME)).unwrap();
     assert_eq!(persisted["settings"]["compose"]["openMode"], "inline");
     assert_eq!(persisted["settings"]["compose"]["collapseHeader"], false);
+    assert_eq!(persisted["settings"]["compose"]["signatureDivider"], false);
 
     let floating = ComposeSettings {
         default_account_id: "account-1".into(),
@@ -2104,6 +2126,24 @@ fn hand_edited_non_boolean_collapse_header_falls_back_to_the_default() {
         .settings
         .compose;
     assert!(compose.collapse_header);
+    assert_eq!(compose.default_account_id, "keep-me");
+}
+
+#[test]
+fn hand_edited_non_boolean_signature_divider_falls_back_to_the_default() {
+    let directory = TempDir::new().unwrap();
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"compose":{"defaultAccountId":"keep-me","signatureDivider":"no"}}}"#,
+    )
+    .unwrap();
+    let compose = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap()
+        .settings
+        .compose;
+    assert!(compose.signature_divider);
     assert_eq!(compose.default_account_id, "keep-me");
 }
 
@@ -4326,6 +4366,7 @@ fn sidebar_settings_default_patch_merge_and_repair_per_field() {
                     main: vec!["unread".into(), "junk".into(), "starred".into()],
                     more: vec!["inbox".into(), "drafts".into()],
                     hidden: vec!["inbox".into(), "now".into(), "contacts".into()],
+                    ..SidebarSettings::default()
                 }),
                 ..Default::default()
             }),
@@ -4359,6 +4400,7 @@ fn sidebar_settings_default_patch_merge_and_repair_per_field() {
                 main: vec!["inbox".into()],
                 more: vec!["drafts".into()],
                 hidden: vec!["now".into()],
+                ..SidebarSettings::default()
             },
         ),
         (
@@ -4368,6 +4410,7 @@ fn sidebar_settings_default_patch_merge_and_repair_per_field() {
                 main: vec!["starred".into()],
                 more: vec!["trash".into()],
                 hidden: vec![],
+                ..SidebarSettings::default()
             },
         ),
         (
@@ -4639,7 +4682,7 @@ fn security_trusted_image_sources_normalize_sanitize_and_detect_restrictions() {
         "settings": {
             "security": {
                 "remoteImages": "ask",
-                "senderAvatars": true,
+                "senderAvatars": false,
                 "trustedImageSenders": ["Good@Example.com", "invalid"],
                 "trustedImageDomains": ["@Sub.Example.com", "127.0.0.1", "bad"]
             }
@@ -4655,7 +4698,7 @@ fn security_trusted_image_sources_normalize_sanitize_and_detect_restrictions() {
         .get()
         .unwrap();
     assert!(!loaded.recovered);
-    assert!(loaded.settings.security.sender_avatars);
+    assert!(!loaded.settings.security.sender_avatars);
     assert_eq!(
         loaded.settings.security.trusted_image_senders,
         vec!["good@example.com"]
@@ -4671,7 +4714,7 @@ fn security_trusted_image_sources_normalize_sanitize_and_detect_restrictions() {
         "settings": {
             "security": {
                 "remoteImages": "ask",
-                "senderAvatars": true,
+                "senderAvatars": "not-a-bool",
                 "trustedImageSenders": ["ok@example.com"],
                 "trustedImageDomains": "not-an-array"
             }
@@ -4693,6 +4736,27 @@ fn security_trusted_image_sources_normalize_sanitize_and_detect_restrictions() {
         vec!["ok@example.com"]
     );
     assert!(repaired.settings.security.trusted_image_domains.is_empty());
+
+    // Partial security section missing senderAvatars upgrades to default true.
+    let partial_security = serde_json::json!({
+        "version": 1,
+        "settings": {
+            "security": {
+                "remoteImages": "ask"
+            }
+        }
+    });
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        partial_security.to_string(),
+    )
+    .unwrap();
+    let partial_loaded = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!partial_loaded.recovered);
+    assert!(partial_loaded.settings.security.sender_avatars);
 }
 
 #[test]
@@ -5000,6 +5064,138 @@ fn sidebar_motion_defaults_persists_validates_and_sanitizes() {
 }
 
 #[test]
+fn sidebar_folder_style_defaults_persists_validates_and_sanitizes() {
+    let directory = TempDir::new().unwrap();
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark"}}}"#,
+    )
+    .unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let legacy = store.get().unwrap();
+    assert!(!legacy.recovered);
+    assert_eq!(
+        legacy.settings.appearance.sidebar_folder_style,
+        SidebarFolderStyle::Standard
+    );
+
+    for (style, wire) in [
+        (
+            SidebarFolderStyle::Compact,
+            "\"sidebarFolderStyle\": \"compact\"",
+        ),
+        (
+            SidebarFolderStyle::Standard,
+            "\"sidebarFolderStyle\": \"standard\"",
+        ),
+    ] {
+        let updated = store
+            .patch(SettingsPatch {
+                appearance: Some(AppearanceSettings {
+                    sidebar_folder_style: style,
+                    ..AppearanceSettings::default()
+                }),
+                ..SettingsPatch::default()
+            })
+            .unwrap();
+        assert_eq!(updated.settings.appearance.sidebar_folder_style, style);
+        assert!(file_text(&directory, SETTINGS_FILE_NAME).contains(wire));
+        assert_eq!(
+            SettingsStore::open(directory.path())
+                .unwrap()
+                .get()
+                .unwrap()
+                .settings
+                .appearance
+                .sidebar_folder_style,
+            style
+        );
+    }
+
+    let invalid_patch: SettingsPatch =
+        serde_json::from_str(r#"{"appearance":{"sidebarFolderStyle":"tree"}}"#).unwrap();
+    let err = store.patch(invalid_patch).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Validation);
+    assert_eq!(err.field.as_deref(), Some("appearance.sidebarFolderStyle"));
+
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark","sidebarFolderStyle":"tree"}}}"#,
+    )
+    .unwrap();
+    let sanitized = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!sanitized.recovered);
+    assert_eq!(sanitized.settings.appearance.theme, ThemeMode::Dark);
+    assert_eq!(
+        sanitized.settings.appearance.sidebar_folder_style,
+        SidebarFolderStyle::Standard
+    );
+}
+
+#[test]
+fn tag_indicator_defaults_persists_validates_and_sanitizes() {
+    let directory = TempDir::new().unwrap();
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark"}}}"#,
+    )
+    .unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let legacy = store.get().unwrap();
+    assert!(!legacy.recovered);
+    assert_eq!(
+        legacy.settings.appearance.tag_indicator,
+        TagIndicatorStyle::DotAndName
+    );
+
+    for (style, wire) in [
+        (TagIndicatorStyle::DotOnly, "\"tagIndicator\": \"dotOnly\""),
+        (TagIndicatorStyle::Hidden, "\"tagIndicator\": \"hidden\""),
+        (
+            TagIndicatorStyle::DotAndName,
+            "\"tagIndicator\": \"dotAndName\"",
+        ),
+    ] {
+        let updated = store
+            .patch(SettingsPatch {
+                appearance: Some(AppearanceSettings {
+                    tag_indicator: style,
+                    ..AppearanceSettings::default()
+                }),
+                ..SettingsPatch::default()
+            })
+            .unwrap();
+        assert_eq!(updated.settings.appearance.tag_indicator, style);
+        assert!(file_text(&directory, SETTINGS_FILE_NAME).contains(wire));
+    }
+
+    let invalid_patch: SettingsPatch =
+        serde_json::from_str(r#"{"appearance":{"tagIndicator":"pill"}}"#).unwrap();
+    let err = store.patch(invalid_patch).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Validation);
+    assert_eq!(err.field.as_deref(), Some("appearance.tagIndicator"));
+
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark","tagIndicator":"pill"}}}"#,
+    )
+    .unwrap();
+    let sanitized = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!sanitized.recovered);
+    assert_eq!(sanitized.settings.appearance.theme, ThemeMode::Dark);
+    assert_eq!(
+        sanitized.settings.appearance.tag_indicator,
+        TagIndicatorStyle::DotAndName
+    );
+}
+
+#[test]
 fn mail_sync_interval_defaults_persists_validates_and_repairs() {
     let directory = TempDir::new().unwrap();
     let store = SettingsStore::open(directory.path()).unwrap();
@@ -5113,4 +5309,47 @@ fn appearance_collapse_long_threads_persists_and_repairs_invalid_types() {
         ThreadExpand::UnreadAndLatest
     );
     assert!(sanitized.settings.appearance.collapse_long_threads);
+}
+
+#[test]
+fn appearance_conversation_mode_defaults_to_list_and_reader_and_recovers_invalid_values() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    assert_eq!(
+        store.get().unwrap().settings.appearance.conversation_mode,
+        ConversationMode::ListAndReader
+    );
+
+    // Omitting conversationMode in an existing settings.json falls back to ListAndReader.
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark"}}}"#,
+    )
+    .unwrap();
+    let omitted = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!omitted.recovered);
+    assert_eq!(
+        omitted.settings.appearance.conversation_mode,
+        ConversationMode::ListAndReader
+    );
+
+    // Hand-edited invalid conversationMode falls back to ListAndReader while preserving sibling fields.
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark","conversationMode":"invalidMode"}}}"#,
+    )
+    .unwrap();
+    let sanitized = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!sanitized.recovered);
+    assert_eq!(sanitized.settings.appearance.theme, ThemeMode::Dark);
+    assert_eq!(
+        sanitized.settings.appearance.conversation_mode,
+        ConversationMode::ListAndReader
+    );
 }

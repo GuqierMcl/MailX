@@ -15,4 +15,4 @@ pub(crate) use http::{GraphClient, GraphError};
 pub(crate) use send::send_mail;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

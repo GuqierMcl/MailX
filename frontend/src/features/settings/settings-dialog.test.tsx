@@ -31,7 +31,7 @@ describe('settings dialog', () => {
     expect(await screen.findByRole('option', { name: '自动加载' })).toBeInTheDocument()
     await userEvent.click(await screen.findByRole('option', { name: '永不加载' }))
     await waitFor(() => expect(select).toHaveTextContent('永不加载'))
-    expect(client.updateSettings).toHaveBeenCalledWith({ security: { remoteImages: 'never', senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] } })
+    expect(client.updateSettings).toHaveBeenCalledWith({ security: { remoteImages: 'never', senderAvatars: true, trustedImageSenders: [], trustedImageDomains: [] } })
   })
 
   it('shows what the assistant may do and the custom instructions on the AI page', async () => {
@@ -42,12 +42,12 @@ describe('settings dialog', () => {
     expect(within(dialog).getByRole('textbox', { name: '自定义指令' })).toBeInTheDocument()
   })
 
-  it('keeps sender avatar lookups off until the avatar switch is turned on', async () => {
+  it('enables sender avatar lookups by default and lets the user turn them off', async () => {
     const { client } = renderDialog(testClient(), { section: 'security' })
     const toggle = await screen.findByRole('switch', { name: '显示发件人头像' })
-    expect(toggle).not.toBeChecked()
+    expect(toggle).toBeChecked()
     await userEvent.click(toggle)
-    expect(client.updateSettings).toHaveBeenLastCalledWith({ security: { remoteImages: 'ask', senderAvatars: true, trustedImageSenders: [], trustedImageDomains: [] } })
+    expect(client.updateSettings).toHaveBeenLastCalledWith({ security: { remoteImages: 'ask', senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] } })
   })
 
   it('adds, validates, and removes trusted remote-image senders and domains on the security page', async () => {
@@ -66,7 +66,7 @@ describe('settings dialog', () => {
     await userEvent.type(input, 'Alice@Example.com')
     await userEvent.click(addButton)
     await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
-      security: { remoteImages: 'ask', senderAvatars: false, trustedImageSenders: ['alice@example.com'], trustedImageDomains: [] },
+      security: { remoteImages: 'ask', senderAvatars: true, trustedImageSenders: ['alice@example.com'], trustedImageDomains: [] },
     }))
     expect(await within(dialog).findByText('alice@example.com')).toBeInTheDocument()
 
@@ -74,18 +74,18 @@ describe('settings dialog', () => {
     await userEvent.type(input, '@News.Example.org')
     await userEvent.click(addButton)
     await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
-      security: { remoteImages: 'ask', senderAvatars: false, trustedImageSenders: ['alice@example.com'], trustedImageDomains: ['news.example.org'] },
+      security: { remoteImages: 'ask', senderAvatars: true, trustedImageSenders: ['alice@example.com'], trustedImageDomains: ['news.example.org'] },
     }))
     expect(await within(dialog).findByText('@news.example.org')).toBeInTheDocument()
 
     // Removing entries updates settings cleanly.
     await userEvent.click(within(dialog).getByRole('button', { name: '移除 @news.example.org' }))
     await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
-      security: { remoteImages: 'ask', senderAvatars: false, trustedImageSenders: ['alice@example.com'], trustedImageDomains: [] },
+      security: { remoteImages: 'ask', senderAvatars: true, trustedImageSenders: ['alice@example.com'], trustedImageDomains: [] },
     }))
     await userEvent.click(within(dialog).getByRole('button', { name: '移除 alice@example.com' }))
     await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
-      security: { remoteImages: 'ask', senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] },
+      security: { remoteImages: 'ask', senderAvatars: true, trustedImageSenders: [], trustedImageDomains: [] },
     }))
   })
 
@@ -107,10 +107,10 @@ describe('settings dialog', () => {
   it('shows a visible title and keeps navigation on narrow windows', () => {
     const { dialog } = renderDialog()
     expect(within(dialog).getByRole('heading', { name: '设置' })).toBeVisible()
-    for (const name of ['外观', '收信', '发信', '增强', '翻译', '规则', '标签', '本机存储', '离线存储', '隐私与安全', '关于']) expect(within(dialog).getByRole('button', { name })).toBeInTheDocument()
+    for (const name of ['外观', '收信', '发信', '增强', '翻译', '规则', '分类', '标签', '本机存储', '离线存储', '隐私与安全', '关于']) expect(within(dialog).getByRole('button', { name })).toBeInTheDocument()
     const mailGroup = within(dialog).getByTestId('settings-nav-group-mail')
     const mailNavLabels = within(mailGroup).getAllByRole('button').map((button) => button.textContent)
-    expect(mailNavLabels).toEqual(['收信', '发信', '增强', '翻译', '规则', '标签', '本机存储', '离线存储', '隐私与安全', '邮件加密'])
+    expect(mailNavLabels).toEqual(['收信', '发信', '增强', '翻译', '规则', '分类', '标签', '本机存储', '离线存储', '隐私与安全', '邮件加密'])
     // Signatures live on the Compose page, and About is the entry at the foot of the navigation.
     expect(within(dialog).queryByRole('button', { name: '签名' })).not.toBeInTheDocument()
     expect(within(dialog).queryByRole('button', { name: '安全性' })).not.toBeInTheDocument()
@@ -150,7 +150,7 @@ describe('settings dialog', () => {
     const group = await screen.findByRole('radiogroup', { name: '写信打开方式' })
     expect(within(group).getByRole('radio', { name: '新窗口' })).toBeChecked()
     await userEvent.click(within(group).getByRole('radio', { name: '阅读区内' }))
-    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'inline', autoSaveContacts: false, autoSaveContactsPromptDismissed: false, collapseHeader: true } }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'inline', autoSaveContacts: false, autoSaveContactsPromptDismissed: false, collapseHeader: true, signatureDivider: true } }))
   })
 
   it('places verification-code cleanup on the mail enhancements page in the mail group', async () => {
@@ -173,18 +173,18 @@ describe('settings dialog', () => {
     expect(sender).toHaveTextContent('自动')
     await userEvent.click(sender)
     await userEvent.click(await screen.findByRole('option', { name: /个人邮箱/ }))
-    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ compose: { defaultAccountId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', undoSendSeconds: 0, openMode: 'window', autoSaveContacts: false, autoSaveContactsPromptDismissed: false, collapseHeader: true } }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ compose: { defaultAccountId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', undoSendSeconds: 0, openMode: 'window', autoSaveContacts: false, autoSaveContactsPromptDismissed: false, collapseHeader: true, signatureDivider: true } }))
 
     await userEvent.click(sender)
     await userEvent.click(await screen.findByRole('option', { name: '自动' }))
-    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window', autoSaveContacts: false, autoSaveContactsPromptDismissed: false, collapseHeader: true } }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window', autoSaveContacts: false, autoSaveContactsPromptDismissed: false, collapseHeader: true, signatureDivider: true } }))
 
     const undo = within(dialog).getByRole('combobox', { name: '撤销发送' })
     expect(undo).toHaveTextContent('关闭（立即发送）')
     await userEvent.click(undo)
     for (const name of ['5 秒', '10 秒', '20 秒', '30 秒']) expect(await screen.findByRole('option', { name })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('option', { name: '20 秒' }))
-    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ compose: { defaultAccountId: '', undoSendSeconds: 20, openMode: 'window', autoSaveContacts: false, autoSaveContactsPromptDismissed: false, collapseHeader: true } }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({ compose: { defaultAccountId: '', undoSendSeconds: 20, openMode: 'window', autoSaveContacts: false, autoSaveContactsPromptDismissed: false, collapseHeader: true, signatureDivider: true } }))
     await waitFor(() => expect(undo).toHaveTextContent('20 秒'))
   })
 

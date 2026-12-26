@@ -13,6 +13,7 @@ use crate::state::DesktopState;
 
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 const DARK_512_PNG: &[u8] = include_bytes!("../icons/icon.png");
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 const LIGHT_512_PNG: &[u8] = include_bytes!("../icons/icon-light.png");
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 const DARK_256_PNG: &[u8] = include_bytes!("../icons/128x128@2x.png");
@@ -23,7 +24,7 @@ const DARK_32_PNG: &[u8] = include_bytes!("../icons/32x32.png");
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 const LIGHT_32_PNG: &[u8] = include_bytes!("../icons/32x32-light.png");
 #[cfg(target_os = "macos")]
-const DARK_ICNS: &[u8] = include_bytes!("../icons/icon.icns");
+const LIGHT_MACOS_PNG: &[u8] = include_bytes!("../icons/icon-light-macos.png");
 
 pub(crate) fn normalize(icon: AppIcon) -> AppIcon {
     match icon {
@@ -194,13 +195,14 @@ mod macos {
     use objc2_app_kit::{NSApplication, NSImage};
     use objc2_foundation::{MainThreadMarker, NSData};
 
-    use super::{DARK_ICNS, LIGHT_512_PNG, normalize};
+    use super::{LIGHT_MACOS_PNG, normalize};
 
     #[allow(unsafe_code)]
-    fn set_macos_dock_icon(mtm: MainThreadMarker, image: &NSImage) {
-        // SAFETY: Runs on the verified AppKit main thread with a valid retained NSImage.
+    fn set_macos_dock_icon(mtm: MainThreadMarker, image: Option<&NSImage>) {
+        // SAFETY: Runs on the verified AppKit main thread with either a valid
+        // retained NSImage or None (which restores the bundle's CFBundleIconFile).
         unsafe {
-            NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(image));
+            NSApplication::sharedApplication(mtm).setApplicationIconImage(image);
         }
     }
 
@@ -208,13 +210,18 @@ mod macos {
         let Some(mtm) = MainThreadMarker::new() else {
             return;
         };
-        let bytes = match normalize(icon) {
-            AppIcon::Light => LIGHT_512_PNG,
-            AppIcon::Dark | AppIcon::Invalid => DARK_ICNS,
-        };
-        let data = NSData::with_bytes(bytes);
-        if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
-            set_macos_dock_icon(mtm, &image);
+        match normalize(icon) {
+            AppIcon::Light => {
+                let data = NSData::with_bytes(LIGHT_MACOS_PNG);
+                if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
+                    set_macos_dock_icon(mtm, Some(&image));
+                }
+            }
+            AppIcon::Dark | AppIcon::Invalid => {
+                // Passing `None` restores the bundle's native `icon.icns` via
+                // IconServices instead of keeping a raw override NSImage.
+                set_macos_dock_icon(mtm, None);
+            }
         }
     }
 }
@@ -372,5 +379,13 @@ mod tests {
         assert_eq!((dark_32.width(), dark_32.height()), (32, 32));
         assert_eq!((light_32.width(), light_32.height()), (32, 32));
         assert_ne!(dark_32.rgba(), light_32.rgba());
+
+        #[cfg(target_os = "macos")]
+        {
+            let light_macos = tauri::image::Image::from_bytes(LIGHT_MACOS_PNG).unwrap();
+            assert_eq!((light_macos.width(), light_macos.height()), (1024, 1024));
+            // Top-left corner sits inside the 100px macOS HIG transparent margin.
+            assert_eq!(light_macos.rgba()[3], 0);
+        }
     }
 }

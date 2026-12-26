@@ -133,6 +133,32 @@ impl<'de> Deserialize<'de> for SidebarMotion {
     }
 }
 
+/// How nested folders are drawn in the navigation sidebar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SidebarFolderStyle {
+    /// Vertical guide lines, with the disclosure arrow at the end of the row.
+    #[default]
+    Standard,
+    /// No guide lines, tighter indentation, and the arrow before the folder icon.
+    Compact,
+    /// Retained until field validation or recovery runs.
+    #[doc(hidden)]
+    #[ts(skip)]
+    #[serde(skip_serializing)]
+    Invalid,
+}
+
+impl<'de> Deserialize<'de> for SidebarFolderStyle {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(value) if value == "standard" => Self::Standard,
+            serde_json::Value::String(value) if value == "compact" => Self::Compact,
+            _ => Self::Invalid,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum AttachmentDisplay {
@@ -202,6 +228,35 @@ pub enum MailboxLabel {
     Icon,
 }
 
+/// How user mail tags are drawn on message rows in mail lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum TagIndicatorStyle {
+    /// Tinted micro-pill with colored dot and tag name (+N overflow).
+    #[default]
+    DotAndName,
+    /// Compact row of colored dots only (full names on hover tooltip).
+    DotOnly,
+    /// Hidden in mail lists; shown only inside the reading pane.
+    Hidden,
+    /// Retained until field validation or recovery runs.
+    #[doc(hidden)]
+    #[ts(skip)]
+    #[serde(skip_serializing)]
+    Invalid,
+}
+
+impl<'de> Deserialize<'de> for TagIndicatorStyle {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(value) if value == "dotAndName" => Self::DotAndName,
+            serde_json::Value::String(value) if value == "dotOnly" => Self::DotOnly,
+            serde_json::Value::String(value) if value == "hidden" => Self::Hidden,
+            _ => Self::Invalid,
+        })
+    }
+}
+
 /// How message bodies follow the app's color mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -231,9 +286,9 @@ pub enum WeekStartsOn {
 #[serde(rename_all = "camelCase")]
 pub enum ConversationMode {
     /// Mail list shows individual messages; reader opens conversations by default.
-    #[default]
     ReaderOnly,
     /// Both the mail list and the reading pane collapse messages into conversations.
+    #[default]
     ListAndReader,
     /// Conversations disabled: mail list is flat and reader defaults to single-message view.
     Off,
@@ -376,6 +431,9 @@ pub struct AppearanceSettings {
     pub show_offline_marker: bool,
     pub preview_lines: PreviewLines,
     pub mailbox_label: MailboxLabel,
+    /// How user mail tags appear on message rows in mail lists.
+    #[serde(default)]
+    pub tag_indicator: TagIndicatorStyle,
     /// Where conversation grouping applies across the list and reading pane.
     #[serde(default)]
     #[ts(as = "Option<ConversationMode>", optional)]
@@ -390,6 +448,8 @@ pub struct AppearanceSettings {
     pub week_starts_on: WeekStartsOn,
     /// Interactive motion level for the sidebar and folded icon rail.
     pub sidebar_motion: SidebarMotion,
+    /// How nested folders are drawn in the sidebar.
+    pub sidebar_folder_style: SidebarFolderStyle,
 }
 
 impl Default for AppearanceSettings {
@@ -410,6 +470,7 @@ impl Default for AppearanceSettings {
             show_offline_marker: true,
             preview_lines: PreviewLines::default(),
             mailbox_label: MailboxLabel::default(),
+            tag_indicator: TagIndicatorStyle::default(),
             conversation_mode: ConversationMode::default(),
             thread_order: ThreadOrder::default(),
             thread_expand: ThreadExpand::default(),
@@ -417,6 +478,7 @@ impl Default for AppearanceSettings {
             group_by_date: true,
             week_starts_on: WeekStartsOn::default(),
             sidebar_motion: SidebarMotion::default(),
+            sidebar_folder_style: SidebarFolderStyle::default(),
         }
     }
 }
@@ -434,12 +496,13 @@ pub const MAX_TRUSTED_IMAGE_SENDERS: usize = 500;
 pub const MAX_TRUSTED_IMAGE_DOMAINS: usize = 500;
 const MAX_DOMAIN_CHARS: usize = 253;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SecuritySettings {
     pub remote_images: RemoteImagePolicy,
-    /// Look sender avatars up on Gravatar, which learns a hash of each sender
-    /// address. Off by default.
+    /// Look sender avatars up on Gravatar (which learns a hash of each sender
+    /// address) and DuckDuckGo / Google (which learn non-personal sender domains).
+    /// On by default; can be turned off in Privacy & Security settings.
     pub sender_avatars: bool,
     /// Lowercased exact sender addresses whose remote images load without asking
     /// when `remote_images` is `Ask`.
@@ -451,6 +514,17 @@ pub struct SecuritySettings {
     #[serde(default)]
     #[ts(as = "Option<Vec<String>>", optional)]
     pub trusted_image_domains: Vec<String>,
+}
+
+impl Default for SecuritySettings {
+    fn default() -> Self {
+        Self {
+            remote_images: RemoteImagePolicy::default(),
+            sender_avatars: true,
+            trusted_image_senders: Vec::new(),
+            trusted_image_domains: Vec::new(),
+        }
+    }
 }
 
 fn canonical_domain(raw: &str) -> Option<String> {
@@ -636,6 +710,10 @@ impl NotificationAction {
     pub const ALL: [Self; 4] = [Self::Star, Self::Read, Self::Archive, Self::Delete];
 }
 
+fn default_setting_true() -> bool {
+    true
+}
+
 fn default_notification_actions() -> Vec<NotificationAction> {
     NotificationAction::DEFAULT_ACTIONS.to_vec()
 }
@@ -705,6 +783,20 @@ pub struct NotificationSettings {
     #[serde(default = "default_notification_actions")]
     #[ts(as = "Option<Vec<NotificationAction>>", optional)]
     pub actions: Vec<NotificationAction>,
+    /// System/browser notifications when user-scheduled reminders (snooze,
+    /// watch-for-reply, etc.) become due. Independent of passive new-mail mutes
+    /// and foreground suppression.
+    #[serde(default = "default_setting_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub reminders_enabled: bool,
+    /// Persistent top-center in-app reminder banner when reminders become due.
+    #[serde(default = "default_setting_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub reminders_in_app_banner: bool,
+    /// Flash the Windows tray icon when reminders become due while MailX is not focused.
+    #[serde(default = "default_setting_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub reminders_tray_flash: bool,
 }
 
 impl Default for NotificationSettings {
@@ -720,6 +812,9 @@ impl Default for NotificationSettings {
             priority_only: false,
             scope: NotificationScope::default(),
             actions: default_notification_actions(),
+            reminders_enabled: true,
+            reminders_in_app_banner: true,
+            reminders_tray_flash: true,
         }
     }
 }
@@ -790,7 +885,14 @@ fn repair_notifications(value: &mut serde_json::Value) {
         return;
     };
     section.retain(|key, v| match key.as_str() {
-        "enabled" | "showPreview" | "whenFocused" | "trayFlash" | "priorityOnly" => v.is_boolean(),
+        "enabled"
+        | "showPreview"
+        | "whenFocused"
+        | "trayFlash"
+        | "priorityOnly"
+        | "remindersEnabled"
+        | "remindersInAppBanner"
+        | "remindersTrayFlash" => v.is_boolean(),
         "sound" => serde_json::from_value::<NotificationSound>(v.clone()).is_ok(),
         "scope" => serde_json::from_value::<NotificationScope>(v.clone()).is_ok(),
         "actions" => v.as_array().is_some_and(|a| {
@@ -838,6 +940,11 @@ pub struct BadgeSettings {
     pub enabled: bool,
     /// Accounts whose unread mail is left out of the number.
     pub excluded_accounts: Vec<String>,
+    /// Include unacknowledged due reminders (awakened read snoozes and overdue
+    /// watch-for-reply messages) in the app badge count.
+    #[serde(default = "default_setting_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub include_reminders: bool,
 }
 
 impl Default for BadgeSettings {
@@ -845,6 +952,7 @@ impl Default for BadgeSettings {
         Self {
             enabled: true,
             excluded_accounts: Vec::new(),
+            include_reminders: true,
         }
     }
 }
@@ -862,7 +970,7 @@ fn repair_badge(value: &mut serde_json::Value) {
         return;
     };
     section.retain(|key, v| match key.as_str() {
-        "enabled" => v.is_boolean(),
+        "enabled" | "includeReminders" => v.is_boolean(),
         "excludedAccounts" => v
             .as_array()
             .is_some_and(|a| a.iter().all(serde_json::Value::is_string)),
@@ -1646,6 +1754,10 @@ pub struct ComposeSettings {
     /// it off keeps the full header expanded while writing.
     #[ts(as = "Option<bool>", optional)]
     pub collapse_header: bool,
+    /// Automatically insert a short light-blue horizontal divider above visual
+    /// signatures when creating or switching a draft's signature. On by default.
+    #[ts(as = "Option<bool>", optional)]
+    pub signature_divider: bool,
 }
 
 impl Default for ComposeSettings {
@@ -1657,6 +1769,7 @@ impl Default for ComposeSettings {
             auto_save_contacts: false,
             auto_save_contacts_prompt_dismissed: false,
             collapse_header: true,
+            signature_divider: true,
         }
     }
 }
@@ -1995,6 +2108,7 @@ pub enum SwipeAction {
     Read,
     Archive,
     Snooze,
+    SetAside,
     Delete,
     Star,
     Summary,
@@ -2005,9 +2119,11 @@ pub enum SwipeAction {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum InboxView {
-    /// Fold Notifications and Newsletters into summary rows beneath main-list mail.
+    /// Fold secondary categories into summary rows beneath main-list mail.
     #[default]
     Focused,
+    /// Show a horizontal category tab bar at the top of Inbox for direct bucket switching.
+    Split,
     /// Show every inbox message in a single chronological list.
     Simple,
 }
@@ -2057,6 +2173,10 @@ pub struct MailSettings {
     /// Exclude folded non-main-list categories from Inbox folder unread counts and badge.
     #[ts(as = "Option<bool>", optional)]
     pub unread_counts_main_list_only: bool,
+    /// Resurface overdue Watch-for-Reply sent messages at the top of Inbox.
+    #[serde(default = "default_setting_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub resurface_overdue_watch_in_inbox: bool,
 }
 
 impl Default for MailSettings {
@@ -2077,6 +2197,7 @@ impl Default for MailSettings {
             inbox_view: InboxView::default(),
             subject_change_threading: SubjectChangeThreading::default(),
             unread_counts_main_list_only: false,
+            resurface_overdue_watch_in_inbox: true,
         }
     }
 }
@@ -2261,6 +2382,12 @@ impl AppSettings {
         if appearance.sidebar_motion == SidebarMotion::Invalid {
             return Err(AppError::validation("appearance.sidebarMotion"));
         }
+        if appearance.sidebar_folder_style == SidebarFolderStyle::Invalid {
+            return Err(AppError::validation("appearance.sidebarFolderStyle"));
+        }
+        if appearance.tag_indicator == TagIndicatorStyle::Invalid {
+            return Err(AppError::validation("appearance.tagIndicator"));
+        }
         if !(NAV_WIDTH_MIN..=NAV_WIDTH_MAX).contains(&self.layout.nav_width) {
             return Err(AppError::validation("layout.navWidth"));
         }
@@ -2379,6 +2506,7 @@ impl AppSettings {
             auto_save_contacts: self.compose.auto_save_contacts,
             auto_save_contacts_prompt_dismissed: self.compose.auto_save_contacts_prompt_dismissed,
             collapse_header: self.compose.collapse_header,
+            signature_divider: self.compose.signature_divider,
         };
         Self {
             network: self.network.sanitized(),
@@ -2485,6 +2613,14 @@ impl AppSettings {
                     SidebarMotion::Invalid => SidebarMotion::default(),
                     motion => motion,
                 },
+                sidebar_folder_style: match appearance.sidebar_folder_style {
+                    SidebarFolderStyle::Invalid => SidebarFolderStyle::default(),
+                    style => style,
+                },
+                tag_indicator: match appearance.tag_indicator {
+                    TagIndicatorStyle::Invalid => TagIndicatorStyle::default(),
+                    indicator => indicator,
+                },
                 ..appearance
             },
         }
@@ -2558,8 +2694,9 @@ const QUOTE_FOLD_CSS: &str = concat!(
     "details.mailx-quote[open]>summary{margin-bottom:12px}",
 );
 
-/// Passive, layout-preserving placeholders for locally blocked remote images
-/// (`render::bind_resources` / `bind_resources_with_prefix` / `bind_numbered_resources`).
+/// Layout-preserving placeholders for locally blocked remote images
+/// (`render::bind_resources` / `bind_resources_with_prefix` / `bind_numbered_resources`)
+/// and for embedded images that are too large to show.
 /// Uses translucent neutral surfaces so both light mode and `DARK_BODY_CSS`
 /// inversion remain subtle and readable.
 const BLOCKED_IMAGE_CSS: &str = concat!(
@@ -2589,6 +2726,15 @@ const BLOCKED_IMAGE_CSS: &str = concat!(
     "min-width:0!important;max-width:100%!important;overflow:hidden!important;text-overflow:ellipsis!important;overflow-wrap:break-word!important;",
     "color:inherit!important;font-size:12px!important;line-height:16px!important;text-decoration:none!important}",
     ".mailx-blocked-image--tall>.mailx-blocked-image__alt,.mailx-blocked-image--unsized>.mailx-blocked-image__alt{-webkit-line-clamp:2!important}",
+    // Embedded images too large to show (`BodySource::explain_oversized_images`)
+    // say why, so their text takes as many lines as there is room for, and may
+    // be a button that saves the file.
+    ".mailx-oversized-image>.mailx-blocked-image__alt{display:block!important;max-block-size:100%!important}",
+    ".mailx-oversized-image__save{display:inline-block!important;max-width:100%!important;color:inherit!important;font-size:12px!important;",
+    "line-height:16px!important;font-weight:500!important;text-decoration:underline!important;text-underline-offset:2px!important}",
+    ".mailx-oversized-image[role=button]{cursor:pointer!important}",
+    ".mailx-oversized-image[role=button]:hover{background-color:rgba(100,116,139,0.16)!important}",
+    ".mailx-oversized-image[role=button]:focus-visible{outline:2px solid #1a73e8!important;outline-offset:2px!important}",
 );
 
 /// Base style for the message document: only what the message itself does not
@@ -2629,7 +2775,7 @@ pub fn mail_body_css(appearance: &AppearanceSettings) -> String {
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "#2563eb".to_owned());
     format!(
-        "html{{background:white;color:black;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}}body{{margin:0;{font};font-size:{size}px;line-height:1.5}}.mailx-page{{box-sizing:border-box;min-height:100vh;padding:16px;overflow-wrap:break-word}}.mailx-body{{box-sizing:border-box;min-height:100vh;margin:-16px;padding:16px}}img{{max-width:100%;height:auto}}img.mailx-zoomable{{cursor:zoom-in}}.mailx-detected-action{{color:inherit;text-decoration:underline dashed 1.5px;text-decoration-color:{accent};text-underline-offset:3px;background-color:color-mix(in srgb,{accent} 7%,transparent);padding:0 2px;border-radius:3px;cursor:pointer}}.mailx-detected-action:hover,.mailx-detected-action:focus-visible{{text-decoration-style:solid;background-color:color-mix(in srgb,{accent} 15%,transparent);outline:none}}.mailx-tr{{display:block;margin:0.35em 0 0.2em}}.mailx-tr--quote{{border-left:2px solid color-mix(in srgb,{accent} 55%,transparent);padding-left:8px}}.mailx-tr--dashed{{text-decoration:underline dashed 1px;text-decoration-color:color-mix(in srgb,{accent} 45%,currentColor 15%);text-underline-offset:3px}}.mailx-tr--dashed a{{text-decoration:underline solid}}.mailx-tr--tint{{background-color:color-mix(in srgb,{accent} 7%,transparent);border-radius:4px;padding:3px 8px}}.mailx-tr--plain{{opacity:0.86}}{QUOTE_FOLD_CSS}{BLOCKED_IMAGE_CSS}"
+        "html{{background:white;color:black;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}}body{{margin:0;{font};font-size:{size}px;line-height:1.5}}.mailx-page{{display:flow-root;box-sizing:border-box;min-height:100vh;padding:16px;overflow-wrap:break-word}}.mailx-body{{display:flow-root;box-sizing:border-box;min-height:100vh;margin:-16px;padding:16px}}img{{max-width:100%;height:auto}}img.mailx-zoomable{{cursor:zoom-in}}.mailx-detected-action{{color:inherit;text-decoration:underline dashed 1.5px;text-decoration-color:{accent};text-underline-offset:3px;background-color:color-mix(in srgb,{accent} 7%,transparent);padding:0 2px;border-radius:3px;cursor:pointer}}.mailx-detected-action:hover,.mailx-detected-action:focus-visible{{text-decoration-style:solid;background-color:color-mix(in srgb,{accent} 15%,transparent);outline:none}}.mailx-tr{{display:block;margin:0.35em 0 0.2em}}.mailx-tr--quote{{border-left:2px solid color-mix(in srgb,{accent} 55%,transparent);padding-left:8px}}.mailx-tr--dashed{{text-decoration:underline dashed 1px;text-decoration-color:color-mix(in srgb,{accent} 45%,currentColor 15%);text-underline-offset:3px}}.mailx-tr--dashed a{{text-decoration:underline solid}}.mailx-tr--tint{{background-color:color-mix(in srgb,{accent} 7%,transparent);border-radius:4px;padding:3px 8px}}.mailx-tr--plain{{opacity:0.86}}{QUOTE_FOLD_CSS}{BLOCKED_IMAGE_CSS}"
     )
 }
 
@@ -3204,6 +3350,7 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                     "autoMarkAsRead",
                     "markReadOnArchiveOrDelete",
                     "unreadCountsMainListOnly",
+                    "resurfaceOverdueWatchInInbox",
                 ] {
                     if mail.get(key).is_some_and(|value| !value.is_boolean()) {
                         mail.remove(key);
@@ -3281,6 +3428,7 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                     "autoSaveContacts",
                     "autoSaveContactsPromptDismissed",
                     "collapseHeader",
+                    "signatureDivider",
                 ] {
                     if compose.get(key).is_some_and(|value| !value.is_boolean()) {
                         compose.remove(key);

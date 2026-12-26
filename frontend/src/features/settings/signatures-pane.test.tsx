@@ -137,4 +137,36 @@ describe('SignaturesSection reply defaults', () => {
     await userEvent.click(screen.getByRole('button', { name: '删除 简短回复' }))
     expect(await screen.findByText('已设为默认的账号将改为不使用签名，已保存的草稿不受影响。')).toBeInTheDocument()
   })
+
+  it('toggles the default signature divider setting and renders account selects full-width in a 2-column grid', async () => {
+    const account = exampleAccount({
+      displayName: '很长很长的工作邮箱名称',
+      emailAddress: 'very-long-account-address@subdomain.example.com',
+    })
+    const full = sig('sig-full', '完整签名', true)
+    const client = testClient([account])
+    client.listSignatures.mockResolvedValue({
+      signatures: [full],
+      accountDefaults: [],
+      replyDefault: { mode: 'followNew' },
+      accountReplyDefaults: [],
+    })
+
+    render(<SignaturesSection client={client} />)
+    const dividerSwitch = await screen.findByRole('switch', { name: '签名上方添加分隔线' })
+    expect(dividerSwitch).toBeChecked()
+
+    const newSelect = document.getElementById(`signature.default.${account.id}`)!
+    const replySelect = document.getElementById(`signature.replyDefault.${account.id}`)!
+    expect(newSelect.className).toContain('w-full')
+    expect(replySelect.className).toContain('w-full')
+    const grid = newSelect.parentElement?.parentElement
+    expect(grid?.className).toContain('grid-cols-1')
+    expect(grid?.className).toContain('@sm/field-group:grid-cols-2')
+
+    await userEvent.click(dividerSwitch)
+    await waitFor(() => expect(client.updateSettings).toHaveBeenCalledWith({
+      compose: expect.objectContaining({ signatureDivider: false }),
+    }))
+  })
 })

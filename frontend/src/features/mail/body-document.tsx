@@ -24,6 +24,7 @@ import type { DetectedActionItem, RemoteImagePolicy, RemoteImageStatus, Security
 import { clientFailure, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
 import { mockBackend } from '@/lib/dev-mock'
 import { useUpdateSecurityImmediate } from '@/features/settings/settings-queries'
+import { WebInstanceSecurityContext } from '@/features/web-auth/web-instance-security-context'
 import { bodyAutoSizeEnabled, bodyDocumentUrl, bodySandbox, bodyScriptsEnabled } from '@/lib/host'
 import { cn } from '@/lib/utils'
 import { MAIL_FONT_SIZE_DEFAULT } from '@/lib/appearance'
@@ -54,6 +55,7 @@ import {
   type BodyHydrateSlot,
   type BodyImageGalleryItem,
   type BodyImageOpenPayload,
+  type EmbeddedBodyImageSource,
 } from './body-height'
 import { bodyTokenKey, claimBodyToken, dropBodyToken, parkBodyToken } from './body-document-tokens'
 
@@ -376,8 +378,7 @@ function Reader({ client, emailId, generation, senderAddress, senderTrusted, sec
   </div>
 }
 
-/** The host binds this read-only session to either a saved draft revision or an email. */
-export function BodySession({ client, emailId, generation = '', allowImages = false, hasRemoteImages = false, sparseText = false, canGrantRemoteImages = false, onGrantRemoteImages, onLegacyRuntimeDetected, showing = true, dark, autoHeight = false, immediateSkeleton = false, draftRevision, openpgp = false, translation, bilingualStyle, title, onPrepareFailed, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto, onReload }: {
+type BodySessionProps = {
   client: MailxClient; emailId: string; allowImages?: boolean; hasRemoteImages?: boolean; sparseText?: boolean; canGrantRemoteImages?: boolean; onGrantRemoteImages?: () => void; onLegacyRuntimeDetected?: (version: string | null) => void; dark: boolean; autoHeight?: boolean; immediateSkeleton?: boolean; draftRevision?: number
   /** The decrypted HTML of an OpenPGP message, held in memory by the host; never remote images, translation or action items. */
   openpgp?: boolean
@@ -401,7 +402,25 @@ export function BodySession({ client, emailId, generation = '', allowImages = fa
   onFocus?: () => void
   onMailto?: (mailtoUrl: string) => void
   onReload: () => void
-}) {
+}
+
+/** The host binds this read-only session to either a saved draft revision or an email. */
+export function BodySession(props: BodySessionProps) {
+  // WebAuthGate provides the full session. Rotating it revokes even a loaded document's links.
+  const csrfToken = useContext(WebInstanceSecurityContext)?.csrfToken ?? undefined
+  const [session, setSession] = useState({ csrfToken, version: 0 })
+  if (session.csrfToken !== csrfToken) {
+    setSession({ csrfToken, version: session.version + 1 })
+  }
+  return <BodyFrame key={session.version} {...props} csrfToken={csrfToken} />
+}
+
+function BodyFrame({
+  client, emailId, csrfToken, generation = '', allowImages = false, hasRemoteImages = false, sparseText = false,
+  canGrantRemoteImages = false, onGrantRemoteImages, onLegacyRuntimeDetected, showing = true, dark,
+  autoHeight = false, immediateSkeleton = false, draftRevision, openpgp = false, translation, bilingualStyle, title,
+  onPrepareFailed, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto, onReload,
+}: BodySessionProps & { csrfToken?: string }) {
   useTranslation()
   const effectiveAutoHeight = autoHeight && bodyAutoSizeEnabled()
   const fallbackCapped = autoHeight && !effectiveAutoHeight
@@ -636,6 +655,16 @@ export function BodySession({ client, emailId, generation = '', allowImages = fa
     if (!token) return
     await saveBodyImageSource(item.raw.source, token)
   }, [saveBodyImageSource])
+  // The dialog opens only after the message was read, so a double click must
+  // not ask for a second one.
+  const savingOriginal = useRef(false)
+  const handleImageSave = useEffectEvent((source: EmbeddedBodyImageSource) => {
+    const token = currentToken.current
+    if (!active.current || !showing || document.visibilityState === 'hidden' || !token || savingOriginal.current) return
+    dismissContextMenu()
+    savingOriginal.current = true
+    void saveBodyImageSource(source, token).finally(() => { savingOriginal.current = false })
+  })
   const handleDismissMenu = useEffectEvent(() => {
     dismissContextMenu()
   })
@@ -714,7 +743,7 @@ export function BodySession({ client, emailId, generation = '', allowImages = fa
       : () => undefined
     // Coming back to a message soon reuses the document its last session
     // showed. A retry never does: the last attempt failed.
-    const reused = reuseKey !== null && attempt === 0 ? claimBodyToken(client, reuseKey) : null
+    const reused = reuseKey !== null && attempt === 0 ? claimBodyToken(client, reuseKey, csrfToken) : null
     if (reuseKey !== null && attempt > 0) dropBodyToken(client, reuseKey)
     const preparation = reused
       ? Promise.resolve({
@@ -731,6 +760,7 @@ export function BodySession({ client, emailId, generation = '', allowImages = fa
       if (!live) {
         if (reused && reuseKey !== null) {
           parkBodyToken(client, reuseKey, emailId, reused.token, reused.issuedAt, {
+            csrfToken,
             hydrateImages: reused.hydrateImages,
             legacyWebviewVersion: reused.legacyWebviewVersion,
           })
@@ -772,6 +802,7 @@ export function BodySession({ client, emailId, generation = '', allowImages = fa
       if (token) {
         if (reuseKey !== null && deliveredToken.current === token) {
           parkBodyToken(client, reuseKey, emailId, token, issuedAt.current, {
+            csrfToken,
             hydrateImages: hydrateModeRef.current,
             legacyWebviewVersion: legacyVersionRef.current,
           })
@@ -781,7 +812,7 @@ export function BodySession({ client, emailId, generation = '', allowImages = fa
       deliveredToken.current = null
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the failure callback is only read when preparing fails
-  }, [client, emailId, allowImages, draftRevision, openpgp, translation, reuseKey, attempt])
+  }, [client, emailId, allowImages, draftRevision, openpgp, translation, reuseKey, attempt, csrfToken])
 
   const reloadFrame = () => {
     loaded.current = false
@@ -828,6 +859,7 @@ export function BodySession({ client, emailId, generation = '', allowImages = fa
           onContextMenu: (payload) => { handleContextMenu(payload) },
           onDismissMenu: () => { handleDismissMenu() },
           onImageOpen: (payload) => { handleImageOpen(payload) },
+          onImageSave: (source) => { handleImageSave(source) },
           onHydrateSlots: (slots) => { handleHydrateSlots(slots) },
           onSubresourceError: (slot) => { handleSubresourceError(slot) },
         })
@@ -839,10 +871,11 @@ export function BodySession({ client, emailId, generation = '', allowImages = fa
       observer = new ResizeObserver((entries) => {
         const nextWidth = entries[0]?.contentRect.width ?? container.getBoundingClientRect().width
         if (Math.abs(nextWidth - lastWidth) > 1) {
+          const prevWidth = lastWidth
           lastWidth = nextWidth
           const wasLocked = guardRef.current.isLocked()
-          guardRef.current.noteWidthChange()
-          if (wasLocked) postBodyHeightProbe(iframeRef.current?.contentWindow)
+          guardRef.current.noteWidthChange(nextWidth, prevWidth)
+          if (wasLocked && !guardRef.current.isLocked()) postBodyHeightProbe(iframeRef.current?.contentWindow)
         }
       })
       observer.observe(container)

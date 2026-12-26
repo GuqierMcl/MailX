@@ -94,7 +94,7 @@ pub use overview::{
     MailOverviewQuery, NewMailOverview, OverviewActionItem, OverviewActivity, OverviewCode,
     OverviewContact, OverviewSender, OverviewSnoozes, RecentAttachment, TodayActivity,
 };
-pub use snooze::SnoozeOutcome;
+pub use snooze::{SetAsideOutcome, SnoozeOutcome};
 pub use translation::{
     TranslationCacheStats, TranslationInfo, TranslationKeyState, TranslationProxyPasswordState,
     TranslationStatus, TranslationTest,
@@ -149,6 +149,8 @@ pub struct MailxCore {
     ews_discovery: Arc<ews_discovery::DiscoveryRegistry>,
     archive_undo: Arc<Mutex<organize::ArchiveUndoRegistry>>,
     snooze_undo: Arc<Mutex<snooze::SnoozeUndoRegistry>>,
+    set_aside_undo: Arc<Mutex<snooze::SetAsideUndoRegistry>>,
+    watch_reply_undo: Arc<Mutex<snooze::WatchReplyUndoRegistry>>,
     snooze: Arc<snooze::SnoozeManager>,
     oauth_sessions: Arc<crate::accounts::oauth_sessions::SessionCoordinator>,
     translation: Arc<translation::Translations>,
@@ -331,7 +333,9 @@ impl MailxCore {
             crate::accounts::messages::spawn_category_backfill(&service, &runtime, &events);
         let retired_blob_pruner = crate::accounts::spawn_retired_blob_pruner(&service, &runtime);
         let bodies = Arc::new(
-            BodyManager::new(&service, runtime.clone(), diagnostics).with_events(events.clone()),
+            BodyManager::new(&service, runtime.clone(), diagnostics)
+                .with_readers(&readers)
+                .with_events(events.clone()),
         );
         let previews = Arc::new(PreviewManager::new(
             &service,
@@ -382,8 +386,14 @@ impl MailxCore {
         // account's sync once so the server's Sent copy replaces the local
         // one. Nothing is retried or reported when it does not help.
         let weak_sync = Arc::downgrade(&sync);
+        let weak_snooze = Arc::downgrade(&snooze);
         let handle = runtime.clone();
         outbox.on_accepted(move |account_id| {
+            // Wake the unified reminder scheduler so any accepted watch-for-reply
+            // email enters due-time tracking immediately.
+            if let Some(snooze) = weak_snooze.upgrade() {
+                snooze.wake();
+            }
             // Push any queued `\Answered` / `$Forwarded` flag changes right away
             // without waiting for the Sent-copy sync delay (safe no-op on POP3).
             if let Some(sync) = weak_sync.upgrade() {
@@ -538,6 +548,8 @@ impl MailxCore {
             ews_discovery: Arc::default(),
             archive_undo: Arc::default(),
             snooze_undo: Arc::default(),
+            set_aside_undo: Arc::default(),
+            watch_reply_undo: Arc::default(),
             snooze,
             oauth_sessions: Arc::default(),
             translation,
@@ -923,7 +935,7 @@ impl MailxCore {
     }
 
     pub fn accounts_list(&self) -> Result<Vec<Account>, AppError> {
-        self.accounts()?.list()
+        self.read_accounts()?.list()
     }
 
     pub(crate) fn account_identities(
@@ -1192,23 +1204,23 @@ impl MailxCore {
     }
 
     pub fn get_account(&self, id: &str) -> Result<Account, AppError> {
-        self.accounts()?.get(id)
+        self.read_accounts()?.get(id)
     }
 
     /// Accounts the user has sent from (not undone), the most recent first.
     pub(crate) fn recent_sender_accounts(&self) -> Result<Vec<String>, AppError> {
-        self.accounts()?.recent_sender_accounts()
+        self.read_accounts()?.recent_sender_accounts()
     }
 
     /// Checks durable account metadata without consulting the host's credentials.
     pub(crate) fn require_account_exists(&self, id: &str) -> Result<(), AppError> {
-        self.accounts()?.check_account(id)
+        self.read_accounts()?.check_account(id)
     }
 
     /// Whether the account's stored connection is a POP3 one, read through the
     /// same single resolution every other backend decision uses.
     fn is_pop3(&self, account_id: &str) -> bool {
-        self.accounts()
+        self.read_accounts()
             .ok()
             .and_then(|service| service.account_backend(account_id).ok())
             .is_some_and(|backend| backend == crate::accounts::backend::MailBackend::Pop3)
@@ -1433,6 +1445,34 @@ impl MailxCore {
         Ok(account)
     }
 
+    /// Sets or clears an account's custom icon (preset, emoji, or normalized upload).
+    pub fn set_account_icon(
+        &self,
+        request: crate::accounts::types::SetAccountIconRequest,
+    ) -> Result<Account, AppError> {
+        let account = {
+            let mut service = self.accounts()?;
+            service.set_icon(request)?
+        };
+        if account.connection.backend() != crate::accounts::backend::MailBackend::Local {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::ACCOUNT,
+                &account.id,
+                false,
+            );
+        }
+        Ok(account)
+    }
+
+    /// Returns the normalized custom uploaded icon for an account, if configured.
+    pub fn get_account_icon(
+        &self,
+        account_id: &str,
+    ) -> Result<Option<crate::accounts::types::AccountCustomIconData>, AppError> {
+        let service = self.accounts()?;
+        service.get_icon(account_id)
+    }
+
     pub fn mail_folders(&self, account_id: &str) -> Result<Vec<Folder>, AppError> {
         self.read_accounts()?
             .mail_folders_with_options(account_id, self.unread_counts_main_list_only())
@@ -1589,6 +1629,21 @@ impl MailxCore {
         limit: Option<u32>,
     ) -> Result<Vec<crate::CollectedContact>, AppError> {
         self.read_accounts()?.list_collected_contacts(query, limit)
+    }
+
+    pub fn list_collected_contacts_with_options(
+        &self,
+        query: Option<&str>,
+        limit: Option<u32>,
+        include_saved: bool,
+        sort: crate::CollectedContactSort,
+    ) -> Result<Vec<crate::CollectedContact>, AppError> {
+        self.read_accounts()?.list_collected_contacts_with_options(
+            query,
+            limit,
+            include_saved,
+            sort,
+        )
     }
 
     pub fn list_suppressed_suggestions(&self) -> Result<Vec<String>, AppError> {
@@ -1793,8 +1848,21 @@ impl MailxCore {
         address: &str,
         state: SenderRuleState,
     ) -> Result<SenderRuleState, AppError> {
-        let previous = self.accounts()?.set_sender_rule(address, state)?;
-        if previous != state {
+        self.set_sender_rule_with_options(address, state, false)
+    }
+
+    pub fn set_sender_rule_with_options(
+        &self,
+        address: &str,
+        state: SenderRuleState,
+        clear_message_overrides: bool,
+    ) -> Result<SenderRuleState, AppError> {
+        let previous = self.accounts()?.set_sender_rule_with_options(
+            address,
+            state.clone(),
+            clear_message_overrides,
+        )?;
+        if previous != state || clear_message_overrides {
             self.notify_e2ee_dirty(
                 crate::e2ee_sync::model::record_kinds::SENDER_RULE,
                 &address.trim().to_ascii_lowercase(),
@@ -1934,7 +2002,7 @@ impl MailxCore {
         self.bodies.prefetch_neighbors(email_id, on_cached);
     }
 
-    /// Opens an IMAP body connection ahead of a likely download, when this
+    /// Opens a body connection ahead of a likely download, when this
     /// message or one next to it still needs its body and the account has no
     /// usable connection yet. Returns at once; downloads nothing.
     pub fn warm_body_session(&self, email_id: String) {
@@ -2214,6 +2282,17 @@ impl MailxCore {
         self.create_draft_with_origin(request, default_account_id, DraftOrigin::User)
     }
 
+    fn signature_divider(&self) -> bool {
+        self.settings
+            .read()
+            .ok()
+            .and_then(|s| s.get().ok())
+            .map_or_else(
+                || crate::settings::ComposeSettings::default().signature_divider,
+                |snap| snap.settings.compose.signature_divider,
+            )
+    }
+
     /// Like [`Self::draft_create`], recording who created the draft. Only host
     /// code (such as the MCP tool layer) can choose the origin: requests carry
     /// none, so the IPC cannot claim `Mcp`.
@@ -2223,9 +2302,13 @@ impl MailxCore {
         default_account_id: &str,
         origin: DraftOrigin,
     ) -> Result<Draft, AppError> {
-        let draft = self
-            .accounts()?
-            .draft_create(request, default_account_id, origin)?;
+        let signature_divider = self.signature_divider();
+        let draft = self.accounts()?.draft_create_with_divider(
+            request,
+            default_account_id,
+            origin,
+            signature_divider,
+        )?;
         self.announce_draft(&draft, DraftChange::Created);
         Ok(draft)
     }
@@ -2363,12 +2446,14 @@ impl MailxCore {
             }
             _ => Vec::new(),
         };
+        let signature_divider = self.signature_divider();
         let (draft, truncated) = self.accounts()?.create_draft_from_source(
             &request,
             &crate::accounts::SourceMessage {
                 detail: &detail,
                 headers: &headers,
                 forwarded: &forwarded,
+                signature_divider,
             },
             crate::accounts::local_offset(),
             locale,
@@ -2528,7 +2613,10 @@ impl MailxCore {
         &self,
         request: crate::ApplyDraftSignatureRequest,
     ) -> Result<Draft, AppError> {
-        let draft = self.accounts()?.draft_apply_signature(request)?;
+        let signature_divider = self.signature_divider();
+        let draft = self
+            .accounts()?
+            .draft_apply_signature_with_divider(request, signature_divider)?;
         self.announce_draft(&draft, DraftChange::Updated);
         Ok(draft)
     }
@@ -2809,8 +2897,8 @@ impl MailxCore {
             now,
             allowed_accounts,
         )?;
-        let (item, locked) = match plan {
-            SendPlan::Replay(item) => (*item, None),
+        let (item, locked, resolved_reminder) = match plan {
+            SendPlan::Replay(item) => (*item, None, false),
             SendPlan::Build(build) => {
                 let frozen = build.freeze()?;
                 self.accounts()?.commit_send_scoped(
@@ -2831,6 +2919,22 @@ impl MailxCore {
                 .shared
                 .announce(vec![Changed::plain(item.clone(), Some(locked))]);
             self.outbox.wake(&item.account_id);
+            if request.watch_reply_until.is_some() || resolved_reminder {
+                self.snooze.wake();
+                self.events
+                    .emit(&CoreEvent::MailStateChanged(crate::MailStateChanged {
+                        account_ids: vec![item.account_id.clone()],
+                        email_ids: vec![format!("{}{}", crate::LOCAL_SENT_PREFIX, item.id)],
+                        source: crate::MailChangeSource::User,
+                        kind: if request.watch_reply_until.is_some() {
+                            crate::MailStateChangeKind::WatchReply
+                        } else {
+                            crate::MailStateChangeKind::ReminderDismissed
+                        },
+                        changed_count: 1,
+                        undo_token: None,
+                    }));
+            }
         }
         Ok(item)
     }
@@ -3445,6 +3549,105 @@ mod tests {
         assert_eq!(moved.display_name, "Renamed");
         assert!(!moved.use_provider_icon);
         assert_eq!(core.sync_states()[0].generation, generation + 1);
+    }
+
+    #[test]
+    fn account_custom_icon_supports_preset_emoji_upload_and_preserves_across_profile_updates() {
+        use base64::Engine as _;
+
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let directory = TempDir::new().unwrap();
+        let (core, _states) = open(&directory, &runtime);
+        let account = create(&core, closed_port());
+        assert_eq!(account.icon, None);
+        assert_eq!(core.get_account_icon(&account.id).unwrap(), None);
+
+        // 1. Preset icon
+        let with_preset = core
+            .set_account_icon(crate::SetAccountIconRequest {
+                account_id: account.id.clone(),
+                icon: Some(crate::AccountIconInput::Preset {
+                    id: "briefcase".into(),
+                }),
+            })
+            .unwrap();
+        assert_eq!(
+            with_preset.icon,
+            Some(crate::AccountIcon::Preset {
+                id: "briefcase".into()
+            })
+        );
+
+        // 2. Emoji icon
+        let with_emoji = core
+            .set_account_icon(crate::SetAccountIconRequest {
+                account_id: account.id.clone(),
+                icon: Some(crate::AccountIconInput::Emoji {
+                    value: "🚀".into()
+                }),
+            })
+            .unwrap();
+        assert_eq!(
+            with_emoji.icon,
+            Some(crate::AccountIcon::Emoji {
+                value: "🚀".into()
+            })
+        );
+
+        // 3. Uploaded raster PNG (normalized to 128x128 PNG in BlobStore)
+        let img = image::RgbaImage::from_pixel(160, 80, image::Rgba([22, 163, 74, 255]));
+        let mut raw_png = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(
+                &mut std::io::Cursor::new(&mut raw_png),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        let with_upload = core
+            .set_account_icon(crate::SetAccountIconRequest {
+                account_id: account.id.clone(),
+                icon: Some(crate::AccountIconInput::Upload {
+                    data_base64: base64::engine::general_purpose::STANDARD.encode(&raw_png),
+                }),
+            })
+            .unwrap();
+        let uploaded_hash = match &with_upload.icon {
+            Some(crate::AccountIcon::Custom { hash, mime_type }) => {
+                assert_eq!(mime_type, "image/png");
+                hash.clone()
+            }
+            other => panic!("expected custom icon, got {other:?}"),
+        };
+        let fetched = core.get_account_icon(&account.id).unwrap().unwrap();
+        assert_eq!(fetched.hash, uploaded_hash);
+        assert_eq!(fetched.mime_type, "image/png");
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(&fetched.data)
+            .unwrap();
+        let parsed = image::load_from_memory(&decoded).unwrap();
+        assert_eq!((parsed.width(), parsed.height()), (128, 128));
+
+        // 4. Profile update preserves the custom icon
+        let renamed = core
+            .update_account_profile(
+                serde_json::from_value(json!({
+                    "accountId": account.id,
+                    "profile": {"displayName": "Work", "color": "#16a34a", "useProviderIcon": true},
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(renamed.icon, with_upload.icon);
+
+        // 5. Clearing removes the custom icon and returns None from get_account_icon
+        let cleared = core
+            .set_account_icon(crate::SetAccountIconRequest {
+                account_id: account.id.clone(),
+                icon: None,
+            })
+            .unwrap();
+        assert_eq!(cleared.icon, None);
+        assert_eq!(core.get_account_icon(&account.id).unwrap(), None);
     }
 
     #[test]

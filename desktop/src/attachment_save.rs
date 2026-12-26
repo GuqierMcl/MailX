@@ -88,6 +88,44 @@ pub(crate) fn with_extension_if_missing(path: PathBuf, extension: &str) -> PathB
     }
 }
 
+/// The extension of a suggested file name, keeping `tar.gz`-style pairs whole.
+/// Text after a dot that is not a plain extension (`Invoice No. 12`) is none.
+fn suggested_extension(file_name: &str) -> Option<&str> {
+    let (stem, dotted) = split_stem_ext(file_name);
+    let extension = dotted.strip_prefix('.')?;
+    if extension.is_empty() || !extension.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let (_, inner) = split_stem_ext(stem);
+    if inner.eq_ignore_ascii_case(".tar") {
+        return Some(&file_name[stem.len() - inner.len() + 1..]);
+    }
+    Some(extension)
+}
+
+/// Where an attachment goes once the save dialog closes: the picked path, plus
+/// the suggested name's extension when the user typed a name without one. The
+/// dialog only asked about replacing the name as typed, so a completed name
+/// that is already taken gets a number instead of replacing that file.
+pub(crate) fn picked_destination(picked: PathBuf, suggested_name: &str) -> PathBuf {
+    let Some(extension) = suggested_extension(suggested_name) else {
+        return picked;
+    };
+    let completed = with_extension_if_missing(picked.clone(), extension);
+    if completed == picked {
+        return picked;
+    }
+    let Some(name) = completed.file_name().and_then(|name| name.to_str()) else {
+        return picked;
+    };
+    (0..=MAX_COLLISION_ATTEMPTS)
+        .map(|attempt| completed.with_file_name(candidate_name(name, attempt)))
+        .find(|candidate| {
+            fs::symlink_metadata(candidate).is_err_and(|error| error.kind() == ErrorKind::NotFound)
+        })
+        .unwrap_or(picked)
+}
+
 pub(crate) fn usable_directory(raw: Option<&str>) -> Option<PathBuf> {
     let text = raw?.trim();
     if text.is_empty() || text.contains('\0') {
@@ -568,6 +606,50 @@ mod tests {
         assert_eq!(named("测试邮件.EML", "eml"), "测试邮件.EML");
         assert_eq!(named("报告.backup", "eml"), "报告.backup");
         assert_eq!(named("报告.2026", "eml"), "报告.2026");
+    }
+
+    #[test]
+    fn a_renamed_attachment_keeps_its_original_extension() {
+        let directory = TempDir::new().unwrap();
+        let saved_as = |typed: &str, suggested: &str| {
+            picked_destination(directory.path().join(typed), suggested)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        };
+        assert_eq!(saved_as("合同", "报价单.pdf"), "合同.pdf");
+        assert_eq!(saved_as("合同", "报价单.PDF"), "合同.PDF");
+        assert_eq!(saved_as("备份", "logs.tar.gz"), "备份.tar.gz");
+        // A name the user gave an extension is left as typed.
+        assert_eq!(saved_as("报价单.pdf", "报价单.pdf"), "报价单.pdf");
+        assert_eq!(saved_as("合同.txt", "报价单.pdf"), "合同.txt");
+        // Nothing to add when the attachment has no real extension.
+        for suggested in [
+            "README",
+            ".env",
+            "Invoice No. 12",
+            "a.b/c",
+            "a.b\\c",
+            "end.",
+        ] {
+            assert_eq!(saved_as("合同", suggested), "合同", "{suggested}");
+        }
+    }
+
+    #[test]
+    fn a_completed_attachment_name_never_replaces_an_unconfirmed_file() {
+        let directory = TempDir::new().unwrap();
+        let existing = directory.path().join("合同.pdf");
+        fs::write(&existing, b"precious").unwrap();
+
+        let destination = picked_destination(directory.path().join("合同"), "报价单.pdf");
+        assert_eq!(destination, directory.path().join("合同 (1).pdf"));
+        write_atomically(&destination, b"new").unwrap();
+        assert_eq!(fs::read(&existing).unwrap(), b"precious");
+
+        // The dialog already confirmed replacing a name typed in full.
+        assert_eq!(picked_destination(existing.clone(), "报价单.pdf"), existing);
     }
 
     #[cfg(unix)]

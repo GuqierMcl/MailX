@@ -130,8 +130,15 @@ class MailxCoreBridgeModule : Module() {
 
     OnCreate {
       ModuleEventBridge.attach(this@MailxCoreBridgeModule)
-      runCatching {
-        ensurePlatformConfigured(requireAppContext())
+      val appCtx = runCatching { requireAppContext() }.getOrNull()
+      if (appCtx != null) {
+        runCatching {
+          ioExecutor.execute {
+            runCatching {
+              ensurePlatformConfigured(appCtx)
+            }
+          }
+        }
       }
     }
 
@@ -285,7 +292,7 @@ class MailxCoreBridgeModule : Module() {
     }
 
     View(MailxBodyView::class) {
-      Events("onLinkPress", "onBodyLoaded", "onBodyError")
+      Events("onLinkPress", "onBodyLoaded", "onBodyError", "onContentHeightChange")
 
       Prop("bodyUrl") { view: MailxBodyView, url: String? ->
         view.setBodyUrl(url)
@@ -297,6 +304,10 @@ class MailxCoreBridgeModule : Module() {
 
       Prop("bottomInset") { view: MailxBodyView, bottomInset: Double ->
         view.setBottomInset(bottomInset)
+      }
+
+      Prop("autoHeight") { view: MailxBodyView, autoHeight: Boolean ->
+        view.setAutoHeight(autoHeight)
       }
 
       OnViewDestroys { view: MailxBodyView ->

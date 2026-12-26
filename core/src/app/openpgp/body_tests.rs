@@ -2,12 +2,14 @@
 use pgp::types::Password;
 
 use super::decrypt_tests::Fixture;
-use crate::ErrorCode;
+use crate::mail::BodySource;
+use crate::mail::render::EmbeddedImage;
 use crate::openpgp::compose::{self, Protection, Recipients};
 use crate::openpgp::tests::armored_secret;
 use crate::openpgp::{
     self, DeleteOpenPgpKeyRequest, OpenPgpKeyAlgorithm, OpenPgpMessageResult, manage,
 };
+use crate::{ErrorCode, MailxCore, SupportedLocale};
 
 const PNG: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
@@ -32,6 +34,10 @@ fn html_message() -> Vec<u8> {
 /// One stored, encrypted and signed HTML message with its key imported, and
 /// the key's fingerprint.
 fn fixture() -> (Fixture, String) {
+    fixture_of(&html_message())
+}
+
+fn fixture_of(message: &[u8]) -> (Fixture, String) {
     let key = manage::generate(
         "Lin <lin@example.com>",
         OpenPgpKeyAlgorithm::Curve25519,
@@ -41,7 +47,7 @@ fn fixture() -> (Fixture, String) {
     .unwrap();
     let public = openpgp::clean(key.to_public_key()).unwrap();
     let raw = compose::protect(
-        &html_message(),
+        message,
         &Protection {
             signer: Some((&key, Password::empty())),
             encrypt: Some(Recipients {
@@ -117,6 +123,43 @@ fn decrypted_html_and_its_images_reach_the_isolated_reader() {
         .block_on(fx.core.openpgp_body_document(binding))
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::NotFound);
+}
+
+#[test]
+fn a_decrypted_picture_too_large_to_show_is_explained_and_can_be_saved() {
+    let picture = MailxCore::body_test_png(6000, 6100);
+    let (fx, _) = fixture_of(
+        &[
+            b"From: fixture@example.invalid\r\nTo: lin@example.com\r\n".as_slice(),
+            &MailxCore::body_test_picture(&picture),
+        ]
+        .concat(),
+    );
+    fx._runtime.block_on(async {
+        let binding = fx
+            .core
+            .prepare_openpgp_body(fx.ids[0].clone())
+            .await
+            .unwrap();
+        let source = BodySource::from(binding);
+        let html = source.document(&fx.core).await.unwrap();
+        let shown = source
+            .explain_oversized_images(&fx.core, html, SupportedLocale::En, true)
+            .await;
+        assert!(shown.contains("Picture below"), "{shown}");
+        assert!(
+            shown.contains("Image resolution is too high to preview"),
+            "{shown}"
+        );
+        let original = source
+            .oversized_image(
+                &fx.core,
+                EmbeddedImage::ContentId("picture@example.invalid".into()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(original.bytes, picture);
+    });
 }
 
 #[test]

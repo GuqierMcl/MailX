@@ -99,33 +99,66 @@ private final class MailxBodySchemeHandler: NSObject, WKURLSchemeHandler, @unche
   }
 }
 
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+  weak var target: MailxBodyView?
+
+  init(target: MailxBodyView) {
+    self.target = target
+  }
+
+  func userContentController(
+    _ userContentController: WKUserContentController,
+    didReceive message: WKScriptMessage
+  ) {
+    target?.handleScriptMessage(message)
+  }
+}
+
 internal final class MailxBodyView: ExpoView, WKNavigationDelegate {
+  private static let scriptMessageName = "mailxBody"
+
   let onLinkPress = EventDispatcher()
   let onBodyLoaded = EventDispatcher()
   let onBodyError = EventDispatcher()
+  let onContentHeightChange = EventDispatcher()
 
   private let schemeHandler = MailxBodySchemeHandler()
   private let webView: WKWebView
   private var currentBodyUrl: String?
   private var isDarkMode: Bool = false
+  private var isAutoHeight: Bool = false
+  private var isClamped: Bool = false
+  private var lastReportedHeight: CGFloat = 0
 
   required init(appContext: AppContext? = nil) {
     let config = WKWebViewConfiguration()
+    let contentController = WKUserContentController()
+    config.userContentController = contentController
     config.setURLSchemeHandler(schemeHandler, forURLScheme: "mailx-body")
-    config.defaultWebpagePreferences.allowsContentJavaScript = false
+    // Execution is strictly restricted to the single static host autosize script
+    // via CSP `script-src 'sha256-...'` (both HTTP response header and `<meta>`).
+    config.defaultWebpagePreferences.allowsContentJavaScript = true
     config.websiteDataStore = .nonPersistent()
 
     self.webView = WKWebView(frame: .zero, configuration: config)
     super.init(appContext: appContext)
 
+    contentController.add(
+      WeakScriptMessageHandler(target: self),
+      name: Self.scriptMessageName
+    )
     webView.navigationDelegate = self
     webView.isOpaque = false
-    webView.scrollView.isScrollEnabled = true
-    webView.scrollView.bounces = true
-    webView.scrollView.contentInsetAdjustmentBehavior = .automatic
     webView.allowsBackForwardNavigationGestures = false
+    updateScrollConfiguration()
     applyAppearance()
     addSubview(webView)
+  }
+
+  deinit {
+    webView.configuration.userContentController.removeScriptMessageHandler(
+      forName: Self.scriptMessageName
+    )
   }
 
   override func layoutSubviews() {
@@ -143,14 +176,102 @@ internal final class MailxBodyView: ExpoView, WKNavigationDelegate {
     webView.scrollView.indicatorStyle = isDarkMode ? .white : .default
   }
 
+  private func updateScrollConfiguration() {
+    if !isAutoHeight || isClamped {
+      webView.scrollView.isScrollEnabled = true
+      webView.scrollView.bounces = !isAutoHeight
+      webView.scrollView.alwaysBounceVertical = false
+      webView.scrollView.showsVerticalScrollIndicator = true
+      webView.scrollView.showsHorizontalScrollIndicator = !isAutoHeight
+      webView.scrollView.contentInsetAdjustmentBehavior = isAutoHeight ? .never : .automatic
+      return
+    }
+    webView.scrollView.contentInsetAdjustmentBehavior = .never
+    webView.scrollView.bounces = false
+    webView.scrollView.alwaysBounceVertical = false
+    webView.scrollView.alwaysBounceHorizontal = false
+    webView.scrollView.showsVerticalScrollIndicator = false
+    webView.scrollView.showsHorizontalScrollIndicator = false
+    webView.scrollView.isScrollEnabled = false
+    if webView.scrollView.contentOffset != .zero {
+      webView.scrollView.contentOffset = .zero
+    }
+  }
+
+  fileprivate func handleScriptMessage(_ message: WKScriptMessage) {
+    guard isAutoHeight,
+      message.name == Self.scriptMessageName,
+      message.frameInfo.isMainFrame,
+      currentBodyUrl != nil
+    else {
+      return
+    }
+    let frameScheme = message.frameInfo.request.url?.scheme ?? webView.url?.scheme
+    guard frameScheme == "mailx-body" else {
+      return
+    }
+    guard let dict = message.body as? [String: Any] else {
+      return
+    }
+    let rawHeight: Double
+    if let value = dict["height"] as? Double {
+      rawHeight = value
+    } else if let num = dict["height"] as? NSNumber {
+      rawHeight = num.doubleValue
+    } else {
+      return
+    }
+    guard rawHeight.isFinite, rawHeight > 0 else {
+      return
+    }
+    let rawViewWidth: Double
+    if let value = dict["viewWidth"] as? Double {
+      rawViewWidth = value
+    } else if let num = dict["viewWidth"] as? NSNumber {
+      rawViewWidth = num.doubleValue
+    } else {
+      rawViewWidth = 0
+    }
+    let clamped = (dict["clamped"] as? Bool) ?? false
+
+    let viewWidthPt = Double(bounds.width)
+    let adjustedHeight =
+      (rawViewWidth.isFinite && rawViewWidth > 0 && viewWidthPt > 0)
+      ? rawHeight * (viewWidthPt / rawViewWidth)
+      : rawHeight
+    let normalized = CGFloat(ceil(max(36.0, min(16000.0, adjustedHeight))))
+
+    let clampedChanged = clamped != isClamped
+    if clampedChanged {
+      isClamped = clamped
+      updateScrollConfiguration()
+    }
+    if clampedChanged || abs(normalized - lastReportedHeight) >= 1 {
+      lastReportedHeight = normalized
+      onContentHeightChange([
+        "height": Double(normalized),
+        "clamped": clamped,
+      ])
+    }
+  }
+
   func setDarkMode(_ dark: Bool) {
     guard dark != isDarkMode else { return }
     isDarkMode = dark
     applyAppearance()
   }
 
+  func setAutoHeight(_ enabled: Bool) {
+    guard enabled != isAutoHeight else { return }
+    isAutoHeight = enabled
+    if !enabled {
+      isClamped = false
+    }
+    updateScrollConfiguration()
+  }
+
   func setBottomInset(_ inset: Double) {
-    let value = CGFloat(max(0, inset))
+    let value = isAutoHeight ? 0 : CGFloat(max(0, inset))
     webView.scrollView.contentInset.bottom = value
     webView.scrollView.verticalScrollIndicatorInsets.bottom = value
   }
@@ -158,6 +279,9 @@ internal final class MailxBodyView: ExpoView, WKNavigationDelegate {
   func setBodyUrl(_ urlString: String?) {
     guard urlString != currentBodyUrl else { return }
     currentBodyUrl = urlString
+    lastReportedHeight = 0
+    isClamped = false
+    updateScrollConfiguration()
     guard let urlString, let url = URL(string: urlString) else {
       webView.loadHTMLString("", baseURL: nil)
       return

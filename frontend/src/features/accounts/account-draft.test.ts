@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { changeDraft, changeDraftServer, draftServer, draftToConnection, draftToRoute, initialDraft } from './account-draft'
 import { exampleAccount } from './test-fixtures'
-import { ALIYUN_PROVIDER, ALIYUN_QIYE_PROVIDER, FEISHU_PROVIDER, GMAIL_PROVIDER, ICLOUD_PROVIDER, LARK_PROVIDER, MAIL_139_PROVIDER, MAIL_189_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, QQ_PROVIDER, SINA_PROVIDER, YAHOO_PROVIDER, YANDEX_PROVIDER, type MailProvider } from './providers'
+import { ALIYUN_PROVIDER, ALIYUN_QIYE_PROVIDER, FEISHU_PROVIDER, GMAIL_PROVIDER, ICLOUD_PROVIDER, LARK_PROVIDER, LINUXDO_PROVIDER, MAIL_139_PROVIDER, MAIL_189_PROVIDER, NETEASE_126_PROVIDER, NETEASE_163_PROVIDER, NETEASE_YEAH_PROVIDER, QQ_PROVIDER, SINA_PROVIDER, YAHOO_PROVIDER, YANDEX_PROVIDER, type MailProvider } from './providers'
 import { MailxClientError } from '@/lib/mailx-client'
 
 describe('login username defaults', () => {
@@ -259,6 +259,27 @@ describe('139 provider identity and domain boundary', () => {
     draft.smtp.username = 'different-synthetic-login'
     expect(draftToConnection(draft, null, MAIL_139_PROVIDER)).toMatchObject({
       emailAddress: 'Synthetic@139.COM', imap: { username: 'synthetic-phone-login' }, smtp: { username: 'different-synthetic-login' },
+    })
+  })
+})
+
+describe('LINUX DO provider identity and domain boundary', () => {
+  it.each(['sub.linux.do', 'linux.do.evil', 'evillinux.do', 'linuxdo.org', 'example.com'])('rejects %s before submitting a credential', (domain) => {
+    const draft = initialDraft(null, LINUXDO_PROVIDER)
+    draft.emailAddress = `synthetic@${domain}`
+    draft.sharedPassword.value = 'synthetic-mailbox-password'
+    expect(() => draftToConnection(draft, null, LINUXDO_PROVIDER)).toThrow(MailxClientError)
+  })
+
+  it('defaults to mail.linux.do implicit TLS and preserves overridden login names', () => {
+    const draft = initialDraft(null, LINUXDO_PROVIDER)
+    draft.emailAddress = 'Synthetic@LINUX.DO'
+    draft.sharedPassword.value = 'synthetic-mailbox-password'
+    expect(draftToConnection(draft, null, LINUXDO_PROVIDER)).toMatchObject({
+      providerId: 'linuxdo', emailAddress: 'Synthetic@LINUX.DO',
+      imap: { host: 'mail.linux.do', port: 993, tls: 'implicit', username: 'Synthetic@LINUX.DO' },
+      smtp: { host: 'mail.linux.do', port: 465, tls: 'implicit', username: 'Synthetic@LINUX.DO' },
+      authentication: { kind: 'password', mode: 'shared', password: { action: 'replace', value: 'synthetic-mailbox-password' } },
     })
   })
 })

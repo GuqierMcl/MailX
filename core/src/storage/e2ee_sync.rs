@@ -58,6 +58,10 @@ pub(crate) struct SyncedAccountPayload {
     pub color: Option<String>,
     pub sender_name: Option<String>,
     pub use_provider_icon: bool,
+    #[serde(default)]
+    pub icon: Option<crate::accounts::types::AccountIcon>,
+    #[serde(default)]
+    pub icon_blob_size: Option<u64>,
     pub sync_window: Option<SyncWindow>,
     #[serde(default)]
     pub sync_interval: Option<crate::settings::SyncInterval>,
@@ -187,6 +191,15 @@ pub(crate) struct SyncedMailTagPayload {
     pub name: String,
     pub color: String,
     pub sort_order: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SyncedMessageTagPayload {
+    pub account_id: String,
+    pub message_id: String,
+    #[serde(default)]
+    pub tag_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -895,11 +908,13 @@ impl Storage {
                 continue;
             }
             let snap = self.load(&id)?;
-            let (reply_to, bcc_json): (Option<String>, String) = self.db.query_row(
-                "SELECT reply_to, bcc FROM accounts WHERE id = ?1",
-                [&id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
+            let (reply_to, bcc_json, icon_blob_size): (Option<String>, String, Option<i64>) =
+                self.db.query_row(
+                    "SELECT reply_to, bcc, icon_blob_size FROM accounts WHERE id = ?1",
+                    [&id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?;
+            let icon_blob_size = icon_blob_size.and_then(|s| u64::try_from(s).ok());
             let bcc: Vec<String> = serde_json::from_str(&bcc_json).unwrap_or_default();
             let oauth_binding = snap.profiles.iter().find_map(|p| p.oauth.clone());
             let shared_password = match &snap.account.authentication {
@@ -916,6 +931,8 @@ impl Storage {
                 color: snap.account.color.clone(),
                 sender_name: snap.account.sender_name.clone(),
                 use_provider_icon: snap.account.use_provider_icon,
+                icon: snap.account.icon.clone(),
+                icon_blob_size,
                 sync_window: snap.account.sync_window,
                 sync_interval: snap.account.sync_interval,
                 email_address: snap.account.email_address.clone(),
@@ -1301,6 +1318,52 @@ impl Storage {
         Ok(rows)
     }
 
+    pub(crate) fn export_synced_message_tags(
+        &self,
+    ) -> Result<Vec<SyncedMessageTagPayload>, AppError> {
+        let backends = self.account_backend_map()?;
+        let mut stmt = self.db.prepare(
+            "SELECT mt.account_id, substr(mt.archive_key, 3) AS message_id, mt.tag_id
+             FROM message_tags mt
+             WHERE mt.archive_key LIKE 'm:%'
+               AND length(mt.archive_key) > 2
+             ORDER BY mt.account_id ASC, message_id ASC, mt.tag_id ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut out: Vec<SyncedMessageTagPayload> = Vec::new();
+        for (account_id, message_id, tag_id) in rows {
+            if backends
+                .get(&account_id)
+                .is_none_or(|b| b.backend == MailBackend::Local)
+            {
+                continue;
+            }
+            if let Some(last) = out.last_mut()
+                && last.account_id == account_id
+                && last.message_id == message_id
+            {
+                if !last.tag_ids.contains(&tag_id) {
+                    last.tag_ids.push(tag_id);
+                }
+            } else {
+                out.push(SyncedMessageTagPayload {
+                    account_id,
+                    message_id,
+                    tag_ids: vec![tag_id],
+                });
+            }
+        }
+        Ok(out)
+    }
+
     pub(crate) fn export_synced_sender_rules(
         &self,
     ) -> Result<Vec<SyncedSenderRulePayload>, AppError> {
@@ -1412,6 +1475,8 @@ impl Storage {
                 payload.color.as_deref(),
                 payload.sender_name.as_deref(),
                 payload.use_provider_icon,
+                payload.icon.as_ref(),
+                payload.icon_blob_size,
                 sync_window,
                 sync_interval,
                 &payload.email_address,
@@ -2672,6 +2737,92 @@ impl Storage {
         Ok(())
     }
 
+    pub(crate) fn apply_synced_message_tag(
+        &mut self,
+        payload: &SyncedMessageTagPayload,
+        now: &str,
+    ) -> Result<(), AppError> {
+        let message_id = payload.message_id.trim();
+        if message_id.is_empty() {
+            return Ok(());
+        }
+        let backend = self.account_backend(&payload.account_id)?.backend;
+        if backend == MailBackend::Local {
+            return Ok(());
+        }
+        let Some(mailbox_source_id): Option<String> = self
+            .db
+            .query_row(
+                "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+                [&payload.account_id],
+                |r| r.get(0),
+            )
+            .optional()?
+        else {
+            return Err(AppError::new(ErrorCode::NotFound));
+        };
+
+        let archive_key = format!("m:{message_id}");
+        let mut valid_tag_ids = Vec::new();
+        let mut seen_tags = std::collections::HashSet::new();
+        for raw_tag_id in &payload.tag_ids {
+            if !seen_tags.insert(raw_tag_id.as_str()) {
+                continue;
+            }
+            let exists: bool = self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM mail_tags WHERE id = ?1)",
+                [raw_tag_id],
+                |r| r.get(0),
+            )?;
+            if exists {
+                valid_tag_ids.push(raw_tag_id.clone());
+                continue;
+            }
+            let tombstoned: bool = self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM e2ee_sync_records WHERE kind = 'mail_tag' AND record_id = ?1 AND deleted = 1)",
+                [raw_tag_id],
+                |r| r.get(0),
+            )?;
+            if !tombstoned {
+                // Defer to pending instead of silently narrowing the binding set,
+                // which would otherwise tick a new HLC and overwrite remote tags.
+                return Err(AppError::new(ErrorCode::NotFound));
+            }
+        }
+
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "DELETE FROM message_tags WHERE account_id = ?1 AND archive_key = ?2",
+            params![payload.account_id, archive_key],
+        )?;
+        for tag_id in &valid_tag_ids {
+            tx.execute(
+                "INSERT OR IGNORE INTO message_tags(account_id, mailbox_source_id, archive_key, tag_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![payload.account_id, mailbox_source_id, archive_key, tag_id, now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn delete_synced_message_tag(
+        &self,
+        account_id: &str,
+        message_id: &str,
+    ) -> Result<(), AppError> {
+        let trimmed = message_id.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        let archive_key = format!("m:{trimmed}");
+        self.db.execute(
+            "DELETE FROM message_tags WHERE account_id = ?1 AND archive_key = ?2",
+            params![account_id, archive_key],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn apply_synced_sender_rule(
         &self,
         payload: &SyncedSenderRulePayload,
@@ -2682,7 +2833,12 @@ impl Storage {
             return Err(AppError::validation("address"));
         }
         let mut show_in_main_list = payload.show_in_main_list;
-        if payload.is_blocked || payload.category_override == Some(MailCategory::Personal) {
+        if payload.is_blocked
+            || payload
+                .category_override
+                .as_ref()
+                .is_some_and(MailCategory::is_personal)
+        {
             show_in_main_list = false;
         }
         if !payload.is_priority
@@ -2707,7 +2863,10 @@ impl Storage {
                 addr,
                 i64::from(payload.is_priority),
                 i64::from(payload.is_blocked),
-                payload.category_override.map(MailCategory::as_db_str),
+                payload
+                    .category_override
+                    .as_ref()
+                    .map(MailCategory::as_db_str),
                 i64::from(show_in_main_list),
                 now
             ],

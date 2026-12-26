@@ -10,7 +10,7 @@ type AvatarSource = { client: MailxClient; enabled: boolean }
 
 const AvatarSourceContext = createContext<AvatarSource | null>(null)
 
-/** Lets every `SenderAvatar` below look up real avatars when the user opted in. */
+/** Lets every `SenderAvatar` below look up real avatars when sender avatars are enabled. */
 export function AvatarSourceProvider({ client, enabled, children }: AvatarSource & { children: ReactNode }) {
   return <AvatarSourceContext.Provider value={{ client, enabled }}>{children}</AvatarSourceContext.Provider>
 }

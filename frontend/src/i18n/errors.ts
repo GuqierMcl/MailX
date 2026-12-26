@@ -14,11 +14,32 @@ export function errorDetail(error: unknown, context?: ErrorContext): string | un
   const failure: unknown = error instanceof MailxClientError ? error.failure : error
   if (failure instanceof RandomSourceUnavailable) return t('common:randomUnavailable')
   if (failure && typeof failure === 'object' && 'code' in failure && typeof failure.code === 'string') {
+    if (failure.code === 'unauthenticated') return t('settings:webSessionExpired')
+    if (failure.code === 'csrf_invalid') return t('settings:webSessionChanged')
     if ('field' in failure && failure.field === 'clipboard.write') return t('common:copyFailed')
     const code = failure.code as keyof typeof messages
     const providerId = typeof context === 'object' ? context.providerId : undefined
     if ('field' in failure && failure.field === 'autostart') return t('settings:autostartSystemError')
     if ('field' in failure && failure.field === 'defaultMail') return t('settings:defaultMailSystemError')
+    if ('field' in failure && typeof failure.field === 'string') {
+      const storageFields: Record<string, string> = {
+        portableTempDir: 'errors:portableTempDir',
+        portableUnwritableDir: 'errors:portableUnwritableDir',
+        customStorageMissing: 'errors:customStorageMissing',
+        customStorageCorrupt: 'errors:customStorageCorrupt',
+        storageSameDirectory: 'errors:storageSameDirectory',
+        storageNestedDirectory: 'errors:storageNestedDirectory',
+        storageInsideAppDirectory: 'errors:storageInsideAppDirectory',
+        storageInsideTempDirectory: 'errors:storageInsideTempDirectory',
+        storageDirectoryNotEmpty: 'errors:storageDirectoryNotEmpty',
+        storageUnwritableDirectory: 'errors:storageUnwritableDirectory',
+        storageInsufficientSpace: 'errors:storageInsufficientSpace',
+        storageCloseComposers: 'errors:storageCloseComposers',
+        storageInvalidDatabase: 'errors:storageInvalidDatabase',
+      }
+      const mapped = storageFields[failure.field]
+      if (mapped) return t(mapped as never)
+    }
     if (code === 'validation' && 'field' in failure && typeof failure.field === 'string') {
       const field = failure.field
       if (field === 'ews.url') return t('accounts:ewsInvalidUrl')

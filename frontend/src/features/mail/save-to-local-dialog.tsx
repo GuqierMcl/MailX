@@ -13,6 +13,7 @@ import type { MailxClient } from '@/lib/mailx-client'
 import { buildFolderTree, type FolderNode } from './folder-tree'
 import { folderLabel } from './mailbox'
 import { LocalFolderDialog } from './local-folder-dialog'
+import { removeAsUser } from './own-removals'
 import { ROLE_ICONS } from './sidebar-shared'
 
 export type SaveToLocalRequest = { emailIds: string[] }
@@ -48,7 +49,8 @@ export function SaveToLocalDialog({ request, folders, client, onClose, onSaved, 
     setBusy(true)
     setError(null)
     try {
-      onSaved(await client.saveEmailsToLocal(request.emailIds, folder.id, deleteOriginal))
+      onSaved(await removeAsUser(client, ({ id }) => request.emailIds.includes(id),
+        () => client.saveEmailsToLocal(request.emailIds, folder.id, deleteOriginal), ({ deletion }) => deletion !== null))
     } catch (cause) {
       setError(cause)
     } finally {

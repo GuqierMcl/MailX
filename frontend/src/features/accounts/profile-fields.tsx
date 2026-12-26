@@ -8,10 +8,11 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { SettingsRow } from '@/features/settings/settings-layout'
-import type { SyncInterval, SyncWindow } from '@/generated/accounts'
+import type { AccountIcon, AccountIconInput, SyncInterval, SyncWindow } from '@/generated/accounts'
 import { cn } from '@/lib/utils'
 import { ACCOUNT_COLORS } from './account-color'
 import { AccountAvatar } from './account-avatar'
+import { AccountIconPicker } from './account-icon-picker'
 import { providerOf } from './providers'
 import type { ClientFailure } from '@/lib/mailx-client'
 import { errorText } from '@/i18n/errors'
@@ -19,11 +20,15 @@ import { errorText } from '@/i18n/errors'
 type ProfileFieldsProps = {
   /** `form` stacks full-width inputs (add wizard); `rows` aligns right-hand controls inside a settings card. */
   layout?: 'form' | 'rows'
+  accountId?: string
   displayName: string
   color: string | null
   providerId?: string | null
   useProviderIcon?: boolean
   onUseProviderIconChange?(value: boolean): void
+  icon?: AccountIcon | null
+  iconBusy?: boolean
+  onIconSelect?(next: AccountIconInput | null): Promise<void> | void
   nameError?: ClientFailure | null
   /** The name recipients see in `From`; empty sends with the bare address. */
   senderName: string
@@ -52,7 +57,7 @@ const SYNC_INTERVALS: SyncInterval[] = ['seconds30', 'minute1', 'minutes3', 'min
 const FOLLOW_GLOBAL = 'follow'
 
 /** Name and identification color: how the account looks in MailX, nothing more. */
-export function ProfileFields({ layout = 'form', displayName, color, providerId, useProviderIcon = true, onUseProviderIconChange, nameError, senderName, senderNameError, onSenderNameChange, onSenderNameCommit, onDisplayNameChange, onDisplayNameCommit, onColorChange, onColorPreview, syncWindow, globalSyncWindow, onSyncWindowChange, syncInterval, globalSyncInterval, onSyncIntervalChange, disabled }: ProfileFieldsProps) {
+export function ProfileFields({ layout = 'form', accountId, displayName, color, providerId, useProviderIcon = true, onUseProviderIconChange, icon, iconBusy = false, onIconSelect, nameError, senderName, senderNameError, onSenderNameChange, onSenderNameCommit, onDisplayNameChange, onDisplayNameCommit, onColorChange, onColorPreview, syncWindow, globalSyncWindow, onSyncWindowChange, syncInterval, globalSyncInterval, onSyncIntervalChange, disabled }: ProfileFieldsProps) {
   useTranslation()
   const customColor = color !== null && !ACCOUNT_COLORS.some((preset) => preset.value === color)
   const choices: { value: string | null; name: string }[] = [{ value: null, name: t('accounts:noColor') }, ...ACCOUNT_COLORS]
@@ -138,7 +143,24 @@ export function ProfileFields({ layout = 'form', displayName, color, providerId,
             {senderNameError && <FieldError id="senderName-error" className="w-full text-right">{errorText(senderNameError)}</FieldError>}
           </div>
         </SettingsRow>
-        {hasProviderLogo && onUseProviderIconChange && (
+        {onIconSelect && (
+          <SettingsRow label={t('accounts:accountIcon')} description={t('accounts:accountIconHint')}>
+            <div className="flex items-center gap-2">
+              <AccountAvatar
+                accountId={accountId}
+                displayName={displayName}
+                color={color}
+                providerId={providerId}
+                useProviderIcon={useProviderIcon}
+                icon={icon}
+                showColorRing={false}
+                className="size-7 text-xs"
+              />
+              <AccountIconPicker icon={icon} disabled={disabled} busy={iconBusy} onSelect={onIconSelect} />
+            </div>
+          </SettingsRow>
+        )}
+        {hasProviderLogo && onUseProviderIconChange && !icon && (
           <SettingsRow label={t('accounts:useProviderIcon')} description={t('accounts:useProviderIconHint')} htmlFor="useProviderIcon">
             <Switch id="useProviderIcon" checked={useProviderIcon} onCheckedChange={onUseProviderIconChange} disabled={disabled} />
           </SettingsRow>

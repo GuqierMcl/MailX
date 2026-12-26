@@ -353,12 +353,13 @@ pub(crate) async fn attachments_add_dropped(
     Ok(respond(result))
 }
 
-/// The draft after OS clipboard files were attached (if any regular files
-/// were present), and how many folders or non-regular entries were skipped.
+/// The draft after OS clipboard files were added, the images to insert into
+/// the body, and how many folders or non-regular entries were skipped.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ClipboardFilesAdded {
     draft: Option<Draft>,
+    inserted: Vec<InlineImage>,
     folders: u32,
 }
 
@@ -382,18 +383,22 @@ fn add_clipboard_paths(
     if files.is_empty() {
         return Ok(Some(ClipboardFilesAdded {
             draft: None,
+            inserted: Vec::new(),
             folders,
         }));
     }
-    let added = add_dropped(core, request, Placement::Attachment, &files)?;
+    // Copied image files go into the body like an image dropped on the text;
+    // everything else, including images the body refuses, stays an attachment.
+    let added = add_dropped(core, request, Placement::Inline, &files)?;
     Ok(Some(ClipboardFilesAdded {
         draft: Some(added.draft),
+        inserted: added.inserted,
         folders,
     }))
 }
 
-/// Reads copied local file paths directly from the OS clipboard and attaches
-/// all regular files (including image files) as regular attachments. `None`
+/// Reads copied local file paths directly from the OS clipboard, stores valid
+/// images as inline images, and attaches every other regular file. `None`
 /// means the OS clipboard holds no file list.
 #[tauri::command]
 pub(crate) async fn attachments_add_clipboard(
@@ -1048,7 +1053,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn clipboard_paths_attach_all_regular_files_including_images_and_skip_folders() {
+    async fn clipboard_paths_insert_images_inline_and_attach_other_files() {
         use base64::Engine as _;
         let directory = tempfile::TempDir::new().unwrap();
         let (core, _) = MailxCore::body_test_fixture(
@@ -1099,8 +1104,8 @@ mod tests {
         assert_eq!(unchanged.revision, draft.revision);
         assert!(unchanged.attachments.is_empty());
 
-        // Regular files + valid PNG image file + folder -> all regular files (including .png)
-        // are attached as non-inline attachments and folders are skipped & counted.
+        // A PDF, a valid PNG image and a folder: the image is stored for the
+        // body, the PDF stays a regular attachment, and the folder is skipped.
         let pdf = files.path().join("report.pdf");
         std::fs::write(&pdf, b"%PDF-1.4\nhello").unwrap();
         let png = files.path().join("dot.png");
@@ -1116,6 +1121,12 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(added.folders, 1);
+        let inserted: Vec<_> = added
+            .inserted
+            .iter()
+            .map(|image| (image.file_name.as_str(), image.content_id.is_empty()))
+            .collect();
+        assert_eq!(inserted, [("dot.png", false)]);
         let updated = added.draft.unwrap();
         let mut names: Vec<_> = updated
             .attachments
@@ -1125,7 +1136,7 @@ mod tests {
         names.sort();
         assert_eq!(
             names,
-            [("dot.png", false, true), ("report.pdf", false, true)]
+            [("dot.png", true, false), ("report.pdf", false, true)]
         );
 
         // Oversized file is rejected with AttachmentTooLarge.

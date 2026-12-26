@@ -7,8 +7,8 @@ use url::Url;
 
 use super::{css, images};
 
-const CID_SLOT: &str = "data-mailx-cid";
-const PART_SLOT: &str = "data-mailx-part";
+pub(super) const CID_SLOT: &str = "data-mailx-cid";
+pub(super) const PART_SLOT: &str = "data-mailx-part";
 const BG_CID_SLOT: &str = "data-mailx-bg-cid";
 const BG_PART_SLOT: &str = "data-mailx-bg-part";
 const BG_REMOTE_SLOT: &str = "data-mailx-bg-remote";

@@ -25,7 +25,7 @@ use crate::{
         credential::ProtocolCredential,
     },
     mail::FolderRole,
-    net::NetRoute,
+    net::{NetRoute, http::KeptConnection},
     secrets::{SecretValue, test_support::MemorySecrets},
     smtp::message::SmtpEnvelope,
     storage::{Flag, graph::UID_VALIDITY, messages::SyncTarget},
@@ -370,10 +370,15 @@ async fn delta_sync_handles_upserts_removed_410_reset_and_bounded_mime_streaming
         Err(GraphError::SyncStateInvalid)
     ));
 
-    let raw = client.fetch_mime("m-1", 4096).await.unwrap();
+    let raw = client
+        .fetch_mime("m-1", 4096, &mut KeptConnection::default())
+        .await
+        .unwrap();
     assert!(raw.ends_with(b"Body!"));
     assert!(matches!(
-        client.fetch_mime("m-big", 512).await,
+        client
+            .fetch_mime("m-big", 512, &mut KeptConnection::default())
+            .await,
         Err(GraphError::TooLarge)
     ));
 }
@@ -555,7 +560,7 @@ fn mock_graph_registration(base_url: &Url) -> ProviderRegistration {
     }
 }
 
-fn create_test_graph_account(
+pub(crate) fn create_test_graph_account(
     service: &mut AccountService,
     base_url: &Url,
 ) -> crate::accounts::types::Account {
@@ -768,7 +773,7 @@ async fn graph_storage_e2ee_sync_route_update_and_writeback_round_work_end_to_en
         is_flagged: false,
         flags: vec![],
         has_attachment: false,
-        detected_category: crate::mail::MailCategory::Personal,
+        detected_category: crate::mail::MailCategory::personal(),
         is_code_candidate: false,
         list_unsubscribe: None,
     };
@@ -1338,6 +1343,7 @@ async fn queued_mail_on_a_graph_account_is_sent_by_the_worker() {
                 expected_revision: draft.revision,
                 client_mutation_id: uuid::Uuid::new_v4().to_string(),
                 scheduled_at: None,
+                watch_reply_until: None,
                 openpgp: None,
             },
             0,

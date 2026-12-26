@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Add01Icon, MinusSignIcon, Tick02Icon } from '@hugeicons/core-free-icons'
@@ -15,7 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { Delayed } from '@/components/ui/delayed'
 import { Spinner } from '@/components/ui/spinner'
-import type { AppIcon, AppearanceSettings, ListDensity, MailboxLabel, MailTheme, PreviewLines, ReadingMode, ThemeMode, WeekStartsOn } from '@/generated/accounts'
+import type { AppIcon, AppearanceSettings, ListDensity, MailboxLabel, MailTheme, PreviewLines, ReadingMode, TagIndicatorStyle, ThemeMode, WeekStartsOn } from '@/generated/accounts'
 import {
   ACCENT_PRESETS,
   DEFAULT_MAIL_FONTS,
@@ -58,6 +58,11 @@ export function AppearancePane({ client, focusRequest }: { client: MailxClient; 
     { value: 'name', label: t('settings:mailboxLabelName') },
     { value: 'bar', label: t('settings:mailboxLabelBar') },
     { value: 'icon', label: t('settings:mailboxLabelIcon') },
+  ]
+  const TAG_INDICATOR_OPTIONS: { value: TagIndicatorStyle; label: string }[] = [
+    { value: 'dotAndName', label: t('settings:tagIndicatorDotAndName') },
+    { value: 'dotOnly', label: t('settings:tagIndicatorDotOnly') },
+    { value: 'hidden', label: t('settings:tagIndicatorHidden') },
   ]
   const MAIL_THEME_OPTIONS: { value: MailTheme; label: string }[] = [
     { value: 'follow', label: t('settings:mailThemeFollow') },
@@ -135,11 +140,13 @@ export function AppearancePane({ client, focusRequest }: { client: MailxClient; 
         sectionRef={sidebarSectionRef}
         sidebar={layout.sidebar}
         sidebarMotion={appearance.sidebarMotion}
+        folderStyle={appearance.sidebarFolderStyle}
         onChange={(sidebar) => updateLayout.mutate({ sidebar })}
         onMotionChange={(sidebarMotion) => change({ sidebarMotion })}
+        onFolderStyleChange={(sidebarFolderStyle) => change({ sidebarFolderStyle })}
         saveError={(
           <>
-            <SettingsSaveError update={update} fields={['sidebarMotion']} message={t('settings:saveFailed')} />
+            <SettingsSaveError update={update} fields={['sidebarMotion', 'sidebarFolderStyle']} message={t('settings:saveFailed')} />
             <SettingsSaveError update={updateLayout} fields={['sidebar']} message={t('settings:saveFailed')} />
           </>
         )}
@@ -153,6 +160,7 @@ export function AppearancePane({ client, focusRequest }: { client: MailxClient; 
           listDividers={appearance.listDividers}
           previewLines={appearance.previewLines}
           mailboxLabel={appearance.mailboxLabel}
+          tagIndicator={appearance.tagIndicator}
         />
         <SettingsRow label={t('settings:groupByDate')} htmlFor="appearance.groupByDate">
           <Switch id="appearance.groupByDate" checked={appearance.groupByDate}
@@ -198,7 +206,15 @@ export function AppearancePane({ client, focusRequest }: { client: MailxClient; 
             onChange={(mailboxLabel) => change({ mailboxLabel })}
           />
         </SettingsRow>
-        <SettingsSaveError update={update} fields={['groupByDate', 'weekStartsOn', 'listDensity', 'listDividers', 'previewLines', 'mailboxLabel']} message={t('settings:saveFailed')} />
+        <SettingsRow label={t('settings:tagIndicator')} description={t('settings:tagIndicatorDescription')}>
+          <SettingsSegmentedControl
+            ariaLabel={t('settings:tagIndicator')}
+            value={appearance.tagIndicator}
+            options={TAG_INDICATOR_OPTIONS}
+            onChange={(tagIndicator) => change({ tagIndicator })}
+          />
+        </SettingsRow>
+        <SettingsSaveError update={update} fields={['groupByDate', 'weekStartsOn', 'listDensity', 'listDividers', 'previewLines', 'mailboxLabel', 'tagIndicator']} message={t('settings:saveFailed')} />
         <SettingsSaveError update={updateLayout} fields={['readingMode']} message={t('settings:saveFailed')} />
       </SettingsGroup>
 
@@ -507,13 +523,14 @@ const PREVIEW_DENSITY: Record<ListDensity, { listGap: string; row: string; avata
   comfortable: { listGap: 'gap-2', row: 'py-2.5', avatar: 'size-7 text-[11px]', contentGap: 'gap-1', divider: 'mt-1' },
 }
 
-/** Live decorative preview reflecting list density, dividers, date grouping, mailbox badge, and root font size. */
-function MailListPreview({ groupByDate, listDensity, listDividers, previewLines, mailboxLabel }: {
+/** Live decorative preview reflecting list density, dividers, date grouping, mailbox badge, tag indicator, and root font size. */
+function MailListPreview({ groupByDate, listDensity, listDividers, previewLines, mailboxLabel, tagIndicator }: {
   groupByDate: boolean
   listDensity: ListDensity
   listDividers: boolean
   previewLines: PreviewLines
   mailboxLabel: MailboxLabel
+  tagIndicator: TagIndicatorStyle
 }) {
   useTranslation()
   const density = PREVIEW_DENSITY[listDensity]
@@ -530,6 +547,10 @@ function MailListPreview({ groupByDate, listDensity, listDividers, previewLines,
       time: groupByDate ? '14:20' : '11/30',
       subject: t('settings:previewSample1Subject'),
       snippet: t('settings:previewSample1Snippet'),
+      tags: [
+        { name: t('mail:tagStarterToReply'), color: '#d97706' },
+        { name: t('mail:tagStarterToDo'), color: '#2563eb' },
+      ],
     },
     {
       unread: false,
@@ -543,6 +564,7 @@ function MailListPreview({ groupByDate, listDensity, listDividers, previewLines,
       time: groupByDate ? '11:05' : '11/29',
       subject: t('settings:previewSample2Subject'),
       snippet: t('settings:previewSample2Snippet'),
+      tags: [{ name: t('mail:tagStarterFollowUp'), color: '#7c3aed' }],
     },
     {
       unread: false,
@@ -556,6 +578,7 @@ function MailListPreview({ groupByDate, listDensity, listDividers, previewLines,
       time: groupByDate ? '09:15' : '11/28',
       subject: t('settings:previewSample3Subject'),
       snippet: t('settings:previewSample3Snippet'),
+      tags: [] as Array<{ name: string; color: string }>,
     },
   ]
   return (
@@ -610,6 +633,29 @@ function MailListPreview({ groupByDate, listDensity, listDividers, previewLines,
                           : 'text-orange-600/75 dark:text-orange-400/75',
                       )}
                     />
+                  )}
+                  {tagIndicator === 'dotAndName' && row.tags.length > 0 && (
+                    <span className="inline-flex shrink-0 items-center gap-1 leading-none">
+                      <span
+                        style={{ '--tag-color': row.tags[0].color } as CSSProperties}
+                        className="mail-tag-pill inline-flex h-4 items-center gap-1 rounded-sm px-1.5 text-[10px] font-medium leading-none"
+                      >
+                        <span className="size-1.5 rounded-full" style={{ backgroundColor: row.tags[0].color }} />
+                        <span>{row.tags[0].name}</span>
+                      </span>
+                      {row.tags.length > 1 && (
+                        <span className="inline-flex h-4 items-center rounded-sm bg-foreground/6 px-1 text-[9px] font-medium text-muted-foreground tabular-nums leading-none">
+                          +{row.tags.length - 1}
+                        </span>
+                      )}
+                    </span>
+                  )}
+                  {tagIndicator === 'dotOnly' && row.tags.length > 0 && (
+                    <span className="inline-flex shrink-0 items-center gap-1 leading-none">
+                      {row.tags.map((tag, tagIdx) => (
+                        <span key={tagIdx} className="size-2 rounded-full" style={{ backgroundColor: tag.color }} />
+                      ))}
+                    </span>
                   )}
                   <p className="min-w-0 truncate">{row.subject}</p>
                 </div>

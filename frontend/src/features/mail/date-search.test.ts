@@ -1,7 +1,8 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DateSearchFilter } from './date-search'
-import { dateSearchLabel, localDateFromKey, localDayKey, parseDateSearch, resolveDateSearch } from './date-search'
+import { defaultBuiltinCategories } from './category-utils'
+import { dateSearchLabel, localDateFromKey, localDayKey, parseCategorySearch, parseDateSearch, parseTagSearch, resolveDateSearch } from './date-search'
 import { useLocalDate } from './use-local-date'
 
 const now = new Date(2026, 10, 29, 14)
@@ -185,5 +186,104 @@ describe('local date clock', () => {
     act(() => { window.dispatchEvent(new Event('focus')) })
     expect(localDayKey(result.current)).toBe('2027-01-05')
     unmount()
+  })
+})
+
+describe('category search syntax', () => {
+  const categories = [
+    ...defaultBuiltinCategories(),
+    {
+      id: 'cat-research',
+      isBuiltin: false,
+      name: '学术',
+      icon: 'academic' as const,
+      color: '#7c3aed',
+      sortOrder: 30,
+      enabled: true,
+      foldInFocused: true,
+      muteNotifications: false,
+      inboxUnreadCount: 0,
+      inboxTotalCount: 0,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    },
+  ]
+
+  it('extracts builtin and custom category tokens alongside keywords', () => {
+    expect(parseCategorySearch('category:notifications invoice', categories)).toEqual({
+      text: 'invoice',
+      category: 'notifications',
+    })
+    expect(parseCategorySearch('论文 分类:学术', categories)).toEqual({
+      text: '论文',
+      category: 'cat-research',
+    })
+    expect(parseCategorySearch('分类：订阅 周刊', categories)).toEqual({
+      text: '周刊',
+      category: 'newsletters',
+    })
+  })
+
+  it('ignores unknown or duplicate category tokens', () => {
+    expect(parseCategorySearch('category:unknown hello', categories)).toBeNull()
+    expect(parseCategorySearch('category:notifications 分类:学术', categories)).toBeNull()
+  })
+})
+
+describe('tag search syntax', () => {
+  const tags = [
+    {
+      id: 't-reply',
+      name: '待回复',
+      color: '#d97706',
+      sortOrder: 0,
+      unreadCount: 2,
+      totalCount: 5,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    },
+    {
+      id: 't-finance',
+      name: '财务',
+      color: '#2563eb',
+      sortOrder: 1,
+      unreadCount: 0,
+      totalCount: 3,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    },
+    {
+      id: 't-quarter',
+      name: '季度 汇报',
+      color: '#7c3aed',
+      sortOrder: 2,
+      unreadCount: 1,
+      totalCount: 1,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    },
+  ]
+
+  it('extracts single, multiple, Chinese-prefixed, and quoted tag tokens alongside keywords', () => {
+    expect(parseTagSearch('tag:待回复 发票', tags)).toEqual({
+      text: '发票',
+      tagIds: ['t-reply'],
+    })
+    expect(parseTagSearch('tag:待回复 标签:财务 合同', tags)).toEqual({
+      text: '合同',
+      tagIds: ['t-reply', 't-finance'],
+    })
+    expect(parseTagSearch('标签："季度 汇报" tag:财务', tags)).toEqual({
+      text: '',
+      tagIds: ['t-quarter', 't-finance'],
+    })
+  })
+
+  it('deduplicates repeated tag tokens and ignores unknown tags', () => {
+    expect(parseTagSearch('tag:待回复 标签：待回复', tags)).toEqual({
+      text: '',
+      tagIds: ['t-reply'],
+    })
+    expect(parseTagSearch('tag:不存在 发票', tags)).toBeNull()
   })
 })

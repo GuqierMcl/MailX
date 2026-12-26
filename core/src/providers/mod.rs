@@ -18,6 +18,7 @@ static GMAIL: gmail::GmailCompatibility = gmail::GmailCompatibility;
 pub fn help_url(provider_id: &str) -> Result<&'static str, AppError> {
     match provider_id {
         "qq" => Ok("https://help.mail.qq.com/detail/0/1087"),
+        "linuxdo" => Ok("https://webmail.linux.do/"),
         "139" => Ok("https://help.mail.10086.cn/statichtml/22/Content/1234606.html"),
         "189" => Ok("https://help.189.cn/client/client.html"),
         "icloud" => Ok("https://support.apple.com/en-us/102654"),

@@ -8,7 +8,6 @@ import {
   Copy01Icon,
   FlashIcon,
   InboxIcon,
-  News01Icon,
   Notification03Icon,
   PencilEdit02Icon,
   RefreshIcon,
@@ -59,8 +58,10 @@ import type { MailxClient } from '@/lib/mailx-client'
 import { reportFailureTo } from '@/lib/report-failure'
 import { cn } from '@/lib/utils'
 import { sanitizeDraftRecipient } from './mailto'
+import { categoryDisplayName, categoryIconElement } from './category-utils'
 import { GroupingModeSelect } from './contact-aggregation-dialog'
 import { SenderAvatar } from './sender-avatar'
+import { useMailCategories } from './use-mail-categories'
 
 export type AddressActions = {
   onComposeTo?: (recipient: MailAddress, intent?: OpenIntent, accountId?: string) => void
@@ -465,6 +466,7 @@ function AddressPopoverBody({
   })
   const [savingContact, setSavingContact] = useState(false)
   const settings = useSettings(client)
+  const { enabledCategories, categoriesById } = useMailCategories(client)
   const updateNotifications = useUpdateNotifications(client)
   const updateAssistant = useUpdateAssistant(client)
   const assistant = useAssistantUsable(client)
@@ -723,45 +725,30 @@ function AddressPopoverBody({
                   className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-muted/60 px-2 py-0.5 text-[11px] font-medium text-foreground/85 transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                 >
                   <HugeiconsIcon
-                    icon={
-                      categoryInfo.effective === 'notifications'
-                        ? Notification03Icon
-                        : categoryInfo.effective === 'newsletters'
-                          ? News01Icon
-                          : UserIcon
-                    }
+                    icon={categoryIconElement(categoriesById.get(categoryInfo.effective)?.icon)}
                     className="size-3 shrink-0"
+                    style={categoriesById.get(categoryInfo.effective)?.color ? { color: categoriesById.get(categoryInfo.effective)?.color } : undefined}
                     aria-hidden
                   />
-                  <span>
-                    {t(
-                      categoryInfo.effective === 'notifications'
-                        ? 'mail:categoryNotifications'
-                        : categoryInfo.effective === 'newsletters'
-                          ? 'mail:categoryNewsletters'
-                          : 'mail:categoryPersonal',
-                    )}
-                  </span>
+                  <span>{categoryDisplayName(categoryInfo.effective, categoriesById)}</span>
                   <HugeiconsIcon icon={ArrowDown01Icon} className="size-3 shrink-0 text-muted-foreground" aria-hidden />
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start" className="w-44">
-                  {(
-                    [
-                      ['personal', 'mail:categoryPersonal', UserIcon],
-                      ['notifications', 'mail:categoryNotifications', Notification03Icon],
-                      ['newsletters', 'mail:categoryNewsletters', News01Icon],
-                    ] as const
-                  ).map(([value, labelKey, icon]) => (
+                  {enabledCategories.map((cat) => (
                     <DropdownMenuItem
-                      key={value}
-                      onClick={() => actions?.onSetSenderCategory?.(address, value)}
+                      key={cat.id}
+                      onClick={() => actions?.onSetSenderCategory?.(address, cat.id)}
                       className="justify-between"
                     >
                       <span className="flex items-center gap-2">
-                        <HugeiconsIcon icon={icon} className="size-3.5" />
-                        <span>{t(labelKey)}</span>
+                        <HugeiconsIcon
+                          icon={categoryIconElement(cat.icon)}
+                          className="size-3.5"
+                          style={{ color: cat.color }}
+                        />
+                        <span>{categoryDisplayName(cat)}</span>
                       </span>
-                      {categoryInfo.effective === value && <HugeiconsIcon icon={Tick02Icon} className="size-3.5 text-primary" />}
+                      {categoryInfo.effective === cat.id && <HugeiconsIcon icon={Tick02Icon} className="size-3.5 text-primary" />}
                     </DropdownMenuItem>
                   ))}
                   {categoryInfo.override !== null && (

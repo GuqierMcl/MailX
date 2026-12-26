@@ -1,5 +1,6 @@
-import { useContext, useEffect, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { ErrorNotice } from '@/components/error-notice'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -7,8 +8,8 @@ import { Checkbox } from '@/components/ui/checkbox'
 import type { MailxClient } from '@/lib/mailx-client'
 import {
   fetchMcpOAuthAuthorizeContext,
+  getActiveCsrfToken,
   logoutWebSession,
-  notifyWebSessionExpired,
   resolveWebBrandName,
   submitMcpOAuthAuthorizeDecision,
   WebAuthApiError,
@@ -19,55 +20,64 @@ import { WebAuthControls } from './web-auth-controls'
 import { WebBrandMark } from './web-branding-chrome'
 import { WebInstanceSecurityContext } from './web-instance-security-context'
 
-export function McpOAuthConsentPage({
-  user,
-  onLoggedOut,
-  client,
-}: {
+interface ConsentProps {
   user: WebAuthUser
   onLoggedOut: () => void
   client?: MailxClient
+}
+
+export function McpOAuthConsentPage(props: ConsentProps) {
+  const csrfToken = useContext(WebInstanceSecurityContext)?.csrfToken ?? getActiveCsrfToken()
+  // A decision belongs to the session and request that supplied its consent details.
+  const search = window.location.search
+  return <ConsentForm key={JSON.stringify([csrfToken, search])} {...props} csrfToken={csrfToken} search={search} />
+}
+
+function isSessionError(error: unknown) {
+  return error instanceof WebAuthApiError && (error.code === 'unauthenticated' || error.code === 'csrf_invalid')
+}
+
+function ConsentForm({ user, onLoggedOut, client, csrfToken, search }: ConsentProps & {
+  csrfToken: string | null
+  search: string
 }) {
   const { t } = useTranslation('settings')
   const branding = useContext(WebInstanceSecurityContext)?.branding
   const brandName = resolveWebBrandName(branding)
   const [ctx, setCtx] = useState<McpOAuthAuthorizeContext | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<string | null>(null)
-  const [submitError, setSubmitError] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0)
+  const [loadError, setLoadError] = useState<Error | null>(null)
+  const [submitError, setSubmitError] = useState<Error | null>(null)
   const [enableMcp, setEnableMcp] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [switchingAccount, setSwitchingAccount] = useState(false)
+  const active = useRef(false)
 
   useEffect(() => {
     let cancelled = false
-    void fetchMcpOAuthAuthorizeContext(window.location.search)
+    active.current = true
+    void fetchMcpOAuthAuthorizeContext(search)
       .then((res) => {
         if (cancelled) return
         setCtx(res)
         setEnableMcp(!res.mcpEnabled)
       })
       .catch((err) => {
-        if (cancelled) return
-        if (err instanceof WebAuthApiError && err.code === 'unauthenticated') {
-          notifyWebSessionExpired()
-          return
-        }
-        setLoadError(err instanceof Error ? err.message : t('mcpActionFailed'))
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
+        if (!cancelled) setLoadError(err instanceof Error ? err : new Error())
       })
     return () => {
       cancelled = true
+      active.current = false
     }
-  }, [t])
+  }, [search, attempt])
+
+  const isCurrent = () => active.current && getActiveCsrfToken() === csrfToken && window.location.search === search
 
   const handleDecision = async (approve: boolean) => {
-    if (!ctx) return
+    if (!ctx || submitting || switchingAccount || !isCurrent()) return
     setSubmitting(true)
     setSubmitError(null)
-    const params = new URLSearchParams(window.location.search)
+    const params = new URLSearchParams(search)
     const responseType = params.get('response_type') || 'code'
     try {
       const res = await submitMcpOAuthAuthorizeDecision({
@@ -82,13 +92,10 @@ export function McpOAuthConsentPage({
         codeChallengeMethod: ctx.codeChallengeMethod,
         resource: ctx.resource,
       })
-      window.location.assign(res.redirectTo)
+      if (isCurrent()) window.location.assign(res.redirectTo)
     } catch (err) {
-      if (err instanceof WebAuthApiError && err.code === 'unauthenticated') {
-        notifyWebSessionExpired()
-        return
-      }
-      setSubmitError(err instanceof Error ? err.message : t('mcpActionFailed'))
+      if (!isCurrent()) return
+      setSubmitError(err instanceof Error ? err : new Error())
       setSubmitting(false)
     }
   }
@@ -133,17 +140,28 @@ export function McpOAuthConsentPage({
           )}
         </div>
 
-        {loading && (
+        {!ctx && !loadError && (
           <div className="py-6 text-center text-xs text-muted-foreground">
             {t('webMcpOAuthLoading')}
           </div>
         )}
 
-        {!loading && loadError && (
+        {isSessionError(loadError) && (
+          <ErrorNotice
+            message={t('webSessionChanged')}
+            actionLabel={t('retry')}
+            onAction={() => {
+              setLoadError(null)
+              setAttempt((value) => value + 1)
+            }}
+          />
+        )}
+
+        {loadError && !isSessionError(loadError) && (
           <div className="flex flex-col gap-4">
             <Alert variant="destructive">
               <AlertTitle>{t('webMcpOAuthInvalidTitle')}</AlertTitle>
-              <AlertDescription>{loadError}</AlertDescription>
+              <AlertDescription>{loadError.message || t('mcpActionFailed')}</AlertDescription>
             </Alert>
             <Button
               variant="outline"
@@ -156,7 +174,7 @@ export function McpOAuthConsentPage({
           </div>
         )}
 
-        {!loading && ctx && (
+        {ctx && (
           <>
             <div className="flex flex-col gap-3 rounded-lg border border-border/70 bg-muted/30 p-3.5 text-xs">
               <div className="flex items-start justify-between gap-2">
@@ -231,7 +249,9 @@ export function McpOAuthConsentPage({
 
             {submitError && (
               <Alert variant="destructive">
-                <AlertDescription>{submitError}</AlertDescription>
+                <AlertDescription>
+                  {isSessionError(submitError) ? t('webSessionChanged') : submitError.message || t('mcpActionFailed')}
+                </AlertDescription>
               </Alert>
             )}
 

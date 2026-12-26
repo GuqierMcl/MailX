@@ -191,8 +191,8 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
         </SettingsRow>
       )}
       {windows && (
-        <SettingsRow label={t('settings:notificationActions')} description={t('settings:notificationActionsHint')}>
-          <div className="flex flex-wrap items-center justify-end gap-3" role="group" aria-label={t('settings:notificationActions')}>
+        <SettingsRow label={t('settings:notificationActions')} description={t('settings:notificationActionsHint')} wideControl>
+          <div className="flex flex-wrap items-center gap-3 @lg/field-group:justify-end" role="group" aria-label={t('settings:notificationActions')}>
             {ALL_NOTIFICATION_ACTIONS.map((action) => {
               const id = `notifications.actions.${action}`
               return (
@@ -255,12 +255,58 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
       )}
       <SettingsSaveError update={update} fields={['enabled', 'showPreview', 'whenFocused', 'scope', 'priorityOnly', 'trayFlash', 'actions', 'sound']} />
     </SettingsGroup>
+    <SettingsGroup
+      title={t('settings:remindersAndFollowUps')}
+      description={t('settings:remindersAndFollowUpsDescription')}
+    >
+      <SettingsRow
+        label={t('settings:remindersSystemNotification')}
+        description={t('settings:remindersSystemNotificationHint')}
+        htmlFor="notifications.remindersEnabled"
+      >
+        <Switch
+          id="notifications.remindersEnabled"
+          checked={notifications.remindersEnabled !== false}
+          onCheckedChange={(remindersEnabled) => {
+            update.mutate({ remindersEnabled })
+            if (remindersEnabled && !systemNotification && browserPermission === 'default') {
+              void requestBrowserPermission()
+            }
+          }}
+        />
+      </SettingsRow>
+      <SettingsRow
+        label={t('settings:remindersInAppBanner')}
+        description={t('settings:remindersInAppBannerHint')}
+        htmlFor="notifications.remindersInAppBanner"
+      >
+        <Switch
+          id="notifications.remindersInAppBanner"
+          checked={notifications.remindersInAppBanner !== false}
+          onCheckedChange={(remindersInAppBanner) => update.mutate({ remindersInAppBanner })}
+        />
+      </SettingsRow>
+      {trayFlashAvailable && (
+        <SettingsRow
+          label={t('settings:remindersTrayFlash')}
+          description={t('settings:remindersTrayFlashHint')}
+          htmlFor="notifications.remindersTrayFlash"
+        >
+          <Switch
+            id="notifications.remindersTrayFlash"
+            checked={notifications.remindersTrayFlash !== false}
+            onCheckedChange={(remindersTrayFlash) => update.mutate({ remindersTrayFlash })}
+          />
+        </SettingsRow>
+      )}
+      <SettingsSaveError update={update} fields={['remindersEnabled', 'remindersInAppBanner', 'remindersTrayFlash']} />
+    </SettingsGroup>
     {orderedAccounts.length > 0 && (
       <SettingsGroup title={t('settings:byAccount')} description={t('settings:byAccountDescription')}>
         {orderedAccounts.map((account) => (
           <SettingsRow key={account.id} htmlFor={`notifications.account.${account.id}`}
             label={<AccountLabel account={account} />}
-            description={<span className="select-text">{account.emailAddress}</span>}>
+            description={<span title={account.emailAddress} className="block truncate select-text">{account.emailAddress}</span>}>
             <Switch id={`notifications.account.${account.id}`} checked={!muted.has(account.id)} disabled={off}
               onCheckedChange={(on) => setMuted(account.id, !on)} />
           </SettingsRow>
@@ -274,7 +320,7 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
 
 function AccountLabel({ account }: { account: Account }) {
   return <span className="flex min-w-0 items-center gap-2">
-    <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} className="size-[18px] text-[10px]" />
+    <AccountAvatar accountId={account.id} displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} icon={account.icon} className="size-5 text-[10px]" />
     <span className="truncate">{account.displayName}</span>
   </span>
 }
@@ -308,12 +354,24 @@ function BadgeSettingsGroups({ client, accounts, windows, webTabBadge = false }:
       >
         <Switch id="badge.enabled" checked={badge.enabled} onCheckedChange={(enabled) => update.mutate({ enabled })} />
       </SettingsRow>
-      <SettingsSaveError update={update} fields={['enabled']} />
+      <SettingsRow
+        label={t('settings:appBadgeIncludeReminders')}
+        description={t('settings:appBadgeIncludeRemindersHint')}
+        htmlFor="badge.includeReminders"
+      >
+        <Switch
+          id="badge.includeReminders"
+          checked={badge.includeReminders !== false}
+          disabled={!badge.enabled}
+          onCheckedChange={(includeReminders) => update.mutate({ includeReminders })}
+        />
+      </SettingsRow>
+      <SettingsSaveError update={update} fields={['enabled', 'includeReminders']} />
     </SettingsGroup>
     {accounts.length > 0 && (
       <SettingsGroup title={t('settings:appBadgeAccounts')} description={t('settings:appBadgeAccountsDescription')}>
         {accounts.map((account) => (
-          <SettingsRow key={account.id} htmlFor={`badge.account.${account.id}`} label={<AccountLabel account={account} />} description={<span className="select-text">{account.emailAddress}</span>}>
+          <SettingsRow key={account.id} htmlFor={`badge.account.${account.id}`} label={<AccountLabel account={account} />} description={<span title={account.emailAddress} className="block truncate select-text">{account.emailAddress}</span>}>
             <Switch id={`badge.account.${account.id}`} checked={!excluded.has(account.id)} disabled={!badge.enabled}
               onCheckedChange={(on) => setCounted(account.id, on)} />
           </SettingsRow>

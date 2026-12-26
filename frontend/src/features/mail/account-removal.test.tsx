@@ -116,7 +116,7 @@ describe('removed account query cleanup', () => {
     const listKey = mailKeys.emails('sources', emailQuery({ folderRole: 'inbox', limit: 100 }))
     cache.setQueryData(mailKeys.tree(), { accounts: rows, folders: rows.map((row) => folder(row.id)) })
     cache.setQueryData(listKey, { pages: [page(rows.map((row) => email(row.id)))], pageParams: [null] })
-    const paletteKey = [...mailKeys.all, 'palette', 'sources', 'search']
+    const paletteKey = [...mailKeys.paletteResults(), 'sources', 'search']
     cache.setQueryData(paletteKey, page(rows.map((row) => email(row.id))))
     cache.setQueryData([...mailKeys.email(email(account.id).id), bodyIdentity(account)], detail(account.id))
     const otherBody = [...mailKeys.email(email(other.id).id), bodyIdentity(other)]

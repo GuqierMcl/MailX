@@ -43,22 +43,36 @@ export interface AuthSessionResponse extends WebInstanceSecurity {
   setupRequired: boolean
   bodyOrigin: string
   csrfToken: string | null
+  expiresAt: number | null
   user: WebAuthUser | null
 }
 
-export interface PreparedLocalSetup {
+export interface PreparedTotp {
   prepareToken: string
-  email: string
-  displayName: string
   totpSecret: string
   otpauthUri: string
 }
 
-export interface LocalSetupResult {
-  session: AuthSessionResponse
-  totpSecret: string
-  otpauthUri: string
+export interface PreparedLocalSetup extends PreparedTotp {
+  email: string
+  displayName: string
+}
+
+interface LocalAdminCredentials {
+  email: string
+  displayName: string
+  password: string
+}
+
+export interface RecoveryCodesResult {
   recoveryCodes: string[]
+  recoveryCodesVersion?: string | null
+}
+
+export interface LocalSetupResult extends RecoveryCodesResult {
+  session: AuthSessionResponse
+  totpSecret: string | null
+  otpauthUri: string | null
 }
 
 export interface McpTokenSummary {
@@ -85,6 +99,7 @@ export interface McpTokensListResponse {
 export interface TotpStatusResponse {
   totpEnabled: boolean
   remainingRecoveryCodes: number
+  recoveryCodesVersion?: string | null
 }
 
 interface ApiEnvelope<T> {
@@ -108,9 +123,14 @@ export class WebAuthApiError extends Error {
   }
 }
 
+export type SessionCheck = 'refresh' | 'unauthenticated'
+
 let activeCsrfToken: string | null = null
 let activeBodyOrigin: string | null = null
 const unauthorizedListeners = new Set<() => void>()
+const refreshListeners = new Set<(reason: SessionCheck) => void>()
+let sessionWrites = 0
+let deferredCheck: SessionCheck | null = null
 
 export function getActiveCsrfToken(): string | null {
   return activeCsrfToken
@@ -137,9 +157,40 @@ export function applySessionMetadata(session: AuthSessionResponse | null): void 
   setActiveWebBodyOrigin(session?.bodyOrigin ?? null)
 }
 
+// A response can arrive after the server replaced the cookie but before the
+// response carrying its new CSRF token reaches the gate.
+export function deferSessionCheck(reason: SessionCheck = 'refresh'): boolean {
+  if (!sessionWrites) return false
+  if (deferredCheck !== 'unauthenticated') deferredCheck = reason
+  return true
+}
+
+export function handleWebSessionError(code: string, requestToken: string | null): boolean {
+  if (requestToken !== activeCsrfToken) return false
+  if (code === 'csrf_invalid') requestWebSessionRefresh()
+  if (code !== 'unauthenticated' || deferSessionCheck(code)) return false
+  // A different tab can replace the cookie before this tab learns its new
+  // token. Keep the stream alive until the gate confirms session loss.
+  if (requestToken && refreshListeners.size) {
+    requestWebSessionRefresh(code)
+    return false
+  }
+  notifyWebSessionExpired()
+  return true
+}
+
 export function notifyWebSessionExpired(): void {
-  activeCsrfToken = null
+  applySessionMetadata(null)
   unauthorizedListeners.forEach((fn) => fn())
+}
+
+function requestWebSessionRefresh(reason: SessionCheck = 'refresh'): void {
+  refreshListeners.forEach((fn) => fn(reason))
+}
+
+export function subscribeWebSessionRefresh(listener: (reason: SessionCheck) => void): () => void {
+  refreshListeners.add(listener)
+  return () => { refreshListeners.delete(listener) }
 }
 
 export function subscribeWebSessionExpired(listener: () => void): () => void {
@@ -150,6 +201,7 @@ export function subscribeWebSessionExpired(listener: () => void): () => void {
 }
 
 async function authRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const requestToken = activeCsrfToken
   const method = (init?.method ?? 'GET').toUpperCase()
   const headers = new Headers(init?.headers)
   if (!headers.has('Accept')) {
@@ -184,7 +236,10 @@ async function authRequest<T>(path: string, init?: RequestInit): Promise<T> {
   }
 
   if (!response.ok || !body || body.ok === false) {
-    const code = body?.error?.code ?? (response.status === 401 ? 'unauthenticated' : 'request_failed')
+    const code = body?.error?.code ?? 'request_failed'
+    if (requestToken && path !== '/api/v1/auth/session') {
+      handleWebSessionError(code, requestToken)
+    }
     const message = body?.error?.message ?? `HTTP ${response.status}`
     throw new WebAuthApiError(code, message)
   }
@@ -192,81 +247,103 @@ async function authRequest<T>(path: string, init?: RequestInit): Promise<T> {
   return body.data as T
 }
 
-export async function fetchAuthSession(): Promise<AuthSessionResponse> {
-  const session = await authRequest<AuthSessionResponse>('/api/v1/auth/session')
-  applySessionMetadata(session)
-  return session
+export function fetchAuthSession(signal?: AbortSignal): Promise<AuthSessionResponse> {
+  return authRequest<AuthSessionResponse>('/api/v1/auth/session', { cache: 'no-store', signal })
 }
 
-export async function prepareLocalAdminSetup(input: {
-  setupToken: string
-  email: string
-  displayName: string
-  password: string
-}): Promise<PreparedLocalSetup> {
-  return authRequest<PreparedLocalSetup>('/api/v1/auth/local/setup/prepare', {
+function authPost<T>(path: string, input: object): Promise<T> {
+  return authRequest<T>(`/api/v1/auth/${path}`, {
     method: 'POST',
     body: JSON.stringify(input),
   })
 }
 
-export async function completeLocalAdminSetup(input: {
+async function sessionPost<T extends AuthSessionResponse | { session: AuthSessionResponse }>(
+  path: string,
+  input: object,
+): Promise<T> {
+  const requestToken = activeCsrfToken
+  sessionWrites++
+  try {
+    const result = await authPost<T>(path, input)
+    // Publish the new token before releasing deferred requests or returning
+    // to React. Old responses must never invalidate this session.
+    applySessionMetadata('session' in result ? result.session : result)
+    deferredCheck = null
+    return result
+  } finally {
+    sessionWrites--
+    if (!sessionWrites && deferredCheck) {
+      const reason = deferredCheck
+      deferredCheck = null
+      if (reason === 'unauthenticated') handleWebSessionError(reason, requestToken)
+      else requestWebSessionRefresh()
+    }
+  }
+}
+
+export function prepareLocalAdminSetup(input: LocalAdminCredentials): Promise<PreparedLocalSetup> {
+  return authPost('local/setup/prepare', input)
+}
+
+export function completeLocalAdminSetup(input: {
   prepareToken: string
   totpCode: string
 }): Promise<LocalSetupResult> {
-  const result = await authRequest<LocalSetupResult>('/api/v1/auth/local/setup/complete', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  })
-  applySessionMetadata(result.session)
-  return result
+  return sessionPost('local/setup/complete', input)
 }
 
-export async function setupLocalAdmin(input: {
-  setupToken: string
-  email: string
-  displayName: string
-  password: string
-}): Promise<LocalSetupResult> {
-  const result = await authRequest<LocalSetupResult>('/api/v1/auth/local/setup', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  })
-  applySessionMetadata(result.session)
-  return result
+export function setupLocalAdmin(input: LocalAdminCredentials & { enableTotp: false }): Promise<LocalSetupResult> {
+  return sessionPost('local/setup', input)
 }
 
-export async function loginLocalAccount(input: {
+export function loginLocalAccount(input: {
   email: string
   password: string
+  rememberMe: boolean
   totpCode?: string
 }): Promise<AuthSessionResponse> {
-  const session = await authRequest<AuthSessionResponse>('/api/v1/auth/local/login', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  })
-  applySessionMetadata(session)
-  return session
+  return sessionPost('local/login', input)
 }
 
 export async function logoutWebSession(): Promise<void> {
-  await authRequest<{ loggedOut: boolean }>('/api/v1/auth/logout', {
-    method: 'POST',
-    body: '{}',
-  })
-  activeCsrfToken = null
+  await authPost('logout', {})
+  applySessionMetadata(null)
 }
 
-export async function fetchTotpStatus(): Promise<TotpStatusResponse> {
-  return authRequest<TotpStatusResponse>('/api/v1/auth/totp/status')
+export function fetchTotpStatus(signal?: AbortSignal): Promise<TotpStatusResponse> {
+  return authRequest<TotpStatusResponse>('/api/v1/auth/totp/status', { cache: 'no-store', signal })
 }
 
-export async function regenerateTotpRecoveryCodes(): Promise<string[]> {
-  const res = await authRequest<{ recoveryCodes: string[] }>(
-    '/api/v1/auth/totp/recovery-codes/regenerate',
-    { method: 'POST', body: '{}' },
-  )
-  return res.recoveryCodes
+export function prepareTotpEnable(input: { password: string }): Promise<PreparedTotp> {
+  return authPost('totp/enable/prepare', input)
+}
+
+export function completeTotpEnable(input: {
+  prepareToken: string
+  totpCode: string
+}): Promise<RecoveryCodesResult & { session: AuthSessionResponse }> {
+  return sessionPost('totp/enable/complete', input)
+}
+
+interface TotpCredentials {
+  password: string
+  totpCode: string
+}
+
+export function disableTotp(input: TotpCredentials): Promise<{ session: AuthSessionResponse }> {
+  return sessionPost('totp/disable', input)
+}
+
+export function regenerateTotpRecoveryCodes(input: TotpCredentials): Promise<RecoveryCodesResult> {
+  return authPost('totp/recovery-codes/regenerate', input)
+}
+
+export function revokeOtherSessions(input: {
+  password: string
+  totpCode?: string
+}): Promise<{ revokedCount: number }> {
+  return authPost('sessions/revoke-others', input)
 }
 
 export async function listMcpTokens(): Promise<McpTokensListResponse> {

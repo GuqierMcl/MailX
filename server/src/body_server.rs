@@ -33,14 +33,18 @@ use mailx_core::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::auth::AuthError;
 use crate::config::ServerConfig;
-use crate::tenant_manager::TenantManager;
+use crate::state::{AppState, RequestError};
+use crate::tenant_manager::UserRuntime;
 
 const MAX_DOCUMENTS_PER_USER: usize = 128;
 
 #[derive(Clone)]
 struct DocumentGrant {
     user_id: String,
+    session_hash: String,
+    session_expires_at: i64,
     token: String,
     binding: BodySource,
     expires_at: Instant,
@@ -49,6 +53,13 @@ struct DocumentGrant {
     translation: Option<(String, bool)>,
     actions: Arc<Mutex<Vec<DetectedActionItem>>>,
     delivered: Arc<AtomicBool>,
+}
+
+impl DocumentGrant {
+    fn is_active(&self) -> bool {
+        // A session has an absolute deadline even if the host sleeps during the token's lifetime.
+        Instant::now() < self.expires_at && chrono::Utc::now().timestamp() < self.session_expires_at
+    }
 }
 
 #[derive(Clone)]
@@ -106,6 +117,27 @@ pub struct DocumentActionsDto {
     pub items: Vec<DetectedActionItem>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct BodySession<'a> {
+    pub state: &'a AppState,
+    pub hash: &'a str,
+}
+
+impl BodySession<'_> {
+    async fn grant(
+        self,
+        register: impl FnOnce(&str, i64) -> Result<PreparedBody, AppError> + Send + 'static,
+    ) -> Result<PreparedBody, RequestError> {
+        let hash = self.hash.to_owned();
+        self.state
+            .run_auth(move |auth| auth.with_active_session(&hash, |expiry| register(&hash, expiry)))
+            .await
+            .map_err(RequestError::Auth)?
+            .ok_or(RequestError::Auth(AuthError::Unauthenticated))?
+            .map_err(RequestError::App)
+    }
+}
+
 /// Per-user store of active body document tokens and link confirmations.
 pub struct BodyTokenStore {
     user_id: String,
@@ -138,13 +170,38 @@ impl BodyTokenStore {
         self.resolve(email_id, token).is_ok()
     }
 
-    fn issue(
-        &self,
+    async fn issue(
+        self: &Arc<Self>,
+        session: BodySession<'_>,
         binding: BodySource,
         remote_images: bool,
         explicit_images: bool,
         translation: Option<(String, bool)>,
-    ) -> Result<String, AppError> {
+    ) -> Result<PreparedBody, RequestError> {
+        let store = Arc::clone(self);
+        session
+            .grant(move |hash, session_expires_at| {
+                store.register(
+                    hash,
+                    session_expires_at,
+                    binding,
+                    remote_images,
+                    explicit_images,
+                    translation,
+                )
+            })
+            .await
+    }
+
+    fn register(
+        &self,
+        session_hash: &str,
+        session_expires_at: i64,
+        binding: BodySource,
+        remote_images: bool,
+        explicit_images: bool,
+        translation: Option<(String, bool)>,
+    ) -> Result<PreparedBody, AppError> {
         let mut docs = self.documents.lock().map_err(|_| missing())?;
         let now = Instant::now();
         prune_body_tokens(
@@ -159,6 +216,8 @@ impl BodyTokenStore {
             token.clone(),
             DocumentGrant {
                 user_id: self.user_id.clone(),
+                session_hash: session_hash.to_owned(),
+                session_expires_at,
                 token: token.clone(),
                 binding,
                 expires_at: now + BODY_TOKEN_LIFETIME,
@@ -169,17 +228,20 @@ impl BodyTokenStore {
                 delivered: Arc::new(AtomicBool::new(false)),
             },
         );
-        Ok(token)
+        Ok(PreparedBody {
+            document_token: token,
+        })
     }
 
-    pub async fn prepare_email(
-        &self,
+    pub(crate) async fn prepare_email(
+        self: &Arc<Self>,
+        session: BodySession<'_>,
         core: &MailxCore,
         email_id: String,
         allow_remote: bool,
         explicit_remote: bool,
         translation: Option<(String, bool)>,
-    ) -> Result<PreparedBody, AppError> {
+    ) -> Result<PreparedBody, RequestError> {
         let sender_blocked = {
             let core = core.clone();
             let id_check = email_id.clone();
@@ -196,43 +258,40 @@ impl BodyTokenStore {
                 .await?
                 .is_none()
         {
-            return Err(missing());
+            return Err(missing().into());
         }
-        let token = self.issue(
+        self.issue(
+            session,
             BodySource::Email(links.binding),
             allow_remote,
             explicit_remote,
             translation,
-        )?;
-        Ok(PreparedBody {
-            document_token: token,
-        })
+        )
+        .await
     }
 
-    pub async fn prepare_draft(
-        &self,
+    pub(crate) async fn prepare_draft(
+        self: &Arc<Self>,
+        session: BodySession<'_>,
         core: &MailxCore,
         draft_id: String,
         expected_revision: u32,
-    ) -> Result<PreparedBody, AppError> {
+    ) -> Result<PreparedBody, RequestError> {
         let binding = core.prepare_draft_body(draft_id, expected_revision).await?;
-        let token = self.issue(BodySource::Draft(binding), false, false, None)?;
-        Ok(PreparedBody {
-            document_token: token,
-        })
+        self.issue(session, BodySource::Draft(binding), false, false, None)
+            .await
     }
 
     /// A decrypted OpenPGP message: no remote images, no translation.
-    pub async fn prepare_openpgp(
-        &self,
+    pub(crate) async fn prepare_openpgp(
+        self: &Arc<Self>,
+        session: BodySession<'_>,
         core: &MailxCore,
         email_id: String,
-    ) -> Result<PreparedBody, AppError> {
+    ) -> Result<PreparedBody, RequestError> {
         let binding = core.prepare_openpgp_body(email_id).await?;
-        let token = self.issue(BodySource::OpenPgp(binding), false, false, None)?;
-        Ok(PreparedBody {
-            document_token: token,
-        })
+        self.issue(session, BodySource::OpenPgp(binding), false, false, None)
+            .await
     }
 
     pub fn release(&self, email_id: &str, token: &str) -> Result<(), AppError> {
@@ -262,29 +321,29 @@ impl BodyTokenStore {
     }
 
     pub fn revoke_account(&self, account_id: &str) {
-        if let Ok(mut docs) = self.documents.lock() {
-            docs.retain(|_, doc| {
-                if doc.binding.account_id() != account_id {
-                    return true;
-                }
-                doc.binding.release_remote_images();
-                false
-            });
-        }
-        if let Ok(mut confs) = self.confirmations.lock() {
-            confs.retain(|_, c| c.document.binding.account_id() != account_id);
-        }
+        self.revoke_matching(|doc| doc.binding.account_id() == account_id);
+    }
+
+    pub(crate) fn revoke_sessions(&self, revoked: impl Fn(&str) -> bool) {
+        self.revoke_matching(|doc| revoked(&doc.session_hash));
     }
 
     pub fn revoke_all(&self) {
+        self.revoke_matching(|_| true);
+    }
+
+    fn revoke_matching(&self, revoked: impl Fn(&DocumentGrant) -> bool) {
         if let Ok(mut docs) = self.documents.lock() {
-            for doc in docs.values() {
-                doc.binding.release_remote_images();
-            }
-            docs.clear();
+            docs.retain(|_, doc| {
+                if revoked(doc) {
+                    doc.binding.release_remote_images();
+                    return false;
+                }
+                true
+            });
         }
         if let Ok(mut confs) = self.confirmations.lock() {
-            confs.clear();
+            confs.retain(|_, c| !revoked(&c.document));
         }
     }
 
@@ -360,34 +419,55 @@ impl BodyTokenStore {
         Ok(statuses)
     }
 
-    pub async fn retry_images(
-        &self,
+    pub(crate) async fn retry_images(
+        self: &Arc<Self>,
+        session: BodySession<'_>,
         core: &MailxCore,
+        email_id: String,
+        token: String,
+        policy: RemoteImagePolicy,
+    ) -> Result<PreparedBody, RequestError> {
+        let binding = async {
+            self.image_status(core, &email_id, &token, policy).await?;
+            let prev = self.resolve(&email_id, &token)?;
+            if prev.session_hash != session.hash {
+                return Err(missing());
+            }
+            core.body_retry_images(prev.binding.email()?).await
+        }
+        .await;
+        let store = Arc::clone(self);
+        // A concurrent sign-out can remove the original document during the
+        // async lookup. Resolve the session before reporting a missing token.
+        session
+            .grant(move |_, _| {
+                store.replace_for_retry(&email_id, &token, BodySource::Email(binding?))
+            })
+            .await
+    }
+
+    fn replace_for_retry(
+        &self,
         email_id: &str,
         token: &str,
-        policy: RemoteImagePolicy,
+        binding: BodySource,
     ) -> Result<PreparedBody, AppError> {
-        self.image_status(core, email_id, token, policy).await?;
-        let prev = self.resolve(email_id, token)?;
-        let binding = core.body_retry_images(prev.binding.email()?).await?;
         let next = Uuid::new_v4().hyphenated().to_string();
         {
             let mut docs = self.documents.lock().map_err(|_| missing())?;
             let current = docs
                 .get(token)
-                .filter(|d| {
-                    d.binding.email_id() == email_id
-                        && d.remote_images
-                        && Instant::now() < d.expires_at
-                })
+                .filter(|d| d.binding.email_id() == email_id && d.remote_images && d.is_active())
                 .cloned()
                 .ok_or_else(missing)?;
             docs.insert(
                 next.clone(),
                 DocumentGrant {
                     user_id: self.user_id.clone(),
+                    session_hash: current.session_hash.clone(),
+                    session_expires_at: current.session_expires_at,
                     token: next.clone(),
-                    binding: BodySource::Email(binding),
+                    binding,
                     expires_at: Instant::now() + BODY_TOKEN_LIFETIME,
                     remote_images: true,
                     explicit_images: current.explicit_images,
@@ -451,9 +531,7 @@ impl BodyTokenStore {
             .map_err(|_| missing())?
             .get(token)
             .filter(|d| {
-                d.user_id == self.user_id
-                    && d.binding.email_id() == email_id
-                    && Instant::now() < d.expires_at
+                d.user_id == self.user_id && d.binding.email_id() == email_id && d.is_active()
             })
             .cloned()
             .ok_or_else(missing)?;
@@ -472,7 +550,7 @@ impl BodyTokenStore {
         let request_id = Uuid::new_v4().hyphenated().to_string();
         let doc_token = document.token.clone();
         let mut confs = self.confirmations.lock().map_err(|_| missing())?;
-        confs.retain(|_, c| Instant::now() < c.document.expires_at);
+        confs.retain(|_, c| c.document.is_active());
         if confs.len() >= MAX_DOCUMENTS_PER_USER {
             confs.clear();
         }
@@ -599,6 +677,13 @@ impl BodyTokenStore {
             }
             html
         };
+
+        // Web documents run no script, so the notice explains without an action.
+        let html = document
+            .binding
+            .explain_oversized_images(core, html, locale, false)
+            .await;
+        self.resolve(email_id, token)?;
 
         let encoded_email =
             percent_encoding::utf8_percent_encode(email_id, percent_encoding::NON_ALPHANUMERIC)
@@ -886,7 +971,7 @@ pub struct BodyDocumentQuery {
 
 /// Mountable `/body/*` routes shared between the standalone body listener (dual-origin mode)
 /// and the main HTTP router (zero-config single-port opaque-sandbox mode).
-pub fn body_routes() -> Router<Arc<TenantManager>> {
+pub fn body_routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/body/{email_id}/{token}", get(handle_document))
         .route("/body/{email_id}/{token}/document", get(handle_document))
@@ -906,15 +991,15 @@ pub fn body_routes() -> Router<Arc<TenantManager>> {
         )
 }
 
-pub fn router(tenants: Arc<TenantManager>) -> Router {
+pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/healthz", get(body_healthz))
         .merge(body_routes())
-        .with_state(tenants)
+        .with_state(state)
 }
 
-async fn body_healthz(State(tenants): State<Arc<TenantManager>>, headers: HeaderMap) -> Response {
-    let csp = resolve_body_csp(&headers, tenants.config());
+async fn body_healthz(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let csp = resolve_body_csp(&headers, &state.config);
     sandbox_response_with_csp(
         StatusCode::OK,
         "application/json",
@@ -923,23 +1008,64 @@ async fn body_healthz(State(tenants): State<Arc<TenantManager>>, headers: Header
     )
 }
 
+fn body_not_found(csp: &str) -> Response {
+    sandbox_response_with_csp(
+        StatusCode::NOT_FOUND,
+        "text/plain; charset=utf-8",
+        Vec::new(),
+        csp,
+    )
+}
+
+// A CLI reset commits on another connection, outside the server's in-memory revocation path.
+// Check before starting work and again before returning content or emitting an event.
+async fn session_active(
+    state: &AppState,
+    runtime: &UserRuntime,
+    email_id: &str,
+    token: &str,
+) -> bool {
+    let Ok(grant) = runtime.body_store.resolve(email_id, token) else {
+        return false;
+    };
+    let hash = grant.session_hash;
+    let store = Arc::clone(&runtime.body_store);
+    state
+        .run_auth(move |auth| {
+            if !auth.session_is_active(&hash)? {
+                store.revoke_sessions(|owner| owner == hash);
+                return Ok(false);
+            }
+            Ok(true)
+        })
+        .await
+        .unwrap_or(false)
+}
+
+async fn authorized_runtime(
+    state: &AppState,
+    email_id: &str,
+    token: &str,
+) -> Option<Arc<UserRuntime>> {
+    let runtime = state.tenants.find_runtime_for_body_token(email_id, token)?;
+    if !session_active(state, &runtime, email_id, token).await {
+        return None;
+    }
+    runtime.touch();
+    Some(runtime)
+}
+
 async fn handle_document(
-    State(tenants): State<Arc<TenantManager>>,
+    State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath((email_id, token)): AxumPath<(String, String)>,
     Query(query): Query<BodyDocumentQuery>,
 ) -> Response {
-    let csp = resolve_body_csp(&headers, tenants.config());
-    let body_origin = tenants.config().body_origin.clone();
-    let Some(runtime) = tenants.find_runtime_for_body_token(&email_id, &token) else {
-        return sandbox_response_with_csp(
-            StatusCode::NOT_FOUND,
-            "text/plain; charset=utf-8",
-            Vec::new(),
-            &csp,
-        );
+    let csp = resolve_body_csp(&headers, &state.config);
+    let body_origin = state.config.body_origin.clone();
+    let Some(runtime) = authorized_runtime(&state, &email_id, &token).await else {
+        return body_not_found(&csp);
     };
-    runtime.touch();
     let (base_css, locale, detect_actions) = runtime
         .settings_snapshot()
         .map(|snap| {
@@ -962,16 +1088,11 @@ async fn handle_document(
         Some(raw) => match TranslationComparisonStyle::from_query(raw) {
             Some(style) => Some(style),
             None => {
-                return sandbox_response_with_csp(
-                    StatusCode::NOT_FOUND,
-                    "text/plain; charset=utf-8",
-                    Vec::new(),
-                    &csp,
-                );
+                return body_not_found(&csp);
             }
         },
     };
-    match runtime
+    if let Ok(resp) = runtime
         .body_store
         .serve_document(
             &runtime.core,
@@ -988,178 +1109,281 @@ async fn handle_document(
             },
         )
         .await
+        && session_active(&state, &runtime, &email_id, &token).await
     {
-        Ok(resp) => resp,
-        Err(_) => sandbox_response_with_csp(
-            StatusCode::NOT_FOUND,
-            "text/plain; charset=utf-8",
-            Vec::new(),
-            &csp,
-        ),
+        return resp;
     }
+    body_not_found(&csp)
 }
 
 async fn handle_part(
-    State(tenants): State<Arc<TenantManager>>,
+    State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath((email_id, token, cid)): AxumPath<(String, String, String)>,
 ) -> Response {
-    let csp = resolve_body_csp(&headers, tenants.config());
-    let Some(runtime) = tenants.find_runtime_for_body_token(&email_id, &token) else {
-        return sandbox_response_with_csp(
-            StatusCode::NOT_FOUND,
-            "text/plain; charset=utf-8",
-            Vec::new(),
-            &csp,
-        );
+    let csp = resolve_body_csp(&headers, &state.config);
+    let Some(runtime) = authorized_runtime(&state, &email_id, &token).await else {
+        return body_not_found(&csp);
     };
-    runtime.touch();
-    match runtime
+    if let Ok(resp) = runtime
         .body_store
         .serve_part(&runtime.core, &email_id, &token, &cid, &csp)
         .await
+        && session_active(&state, &runtime, &email_id, &token).await
     {
-        Ok(resp) => resp,
-        Err(_) => sandbox_response_with_csp(
-            StatusCode::NOT_FOUND,
-            "text/plain; charset=utf-8",
-            Vec::new(),
-            &csp,
-        ),
+        return resp;
     }
+    body_not_found(&csp)
 }
 
 async fn handle_part_index(
-    State(tenants): State<Arc<TenantManager>>,
+    State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath((email_id, token, index)): AxumPath<(String, String, usize)>,
 ) -> Response {
-    let csp = resolve_body_csp(&headers, tenants.config());
-    if let Some(runtime) = tenants.find_runtime_for_body_token(&email_id, &token) {
-        runtime.touch();
-        if let Ok(response) = runtime
-            .body_store
-            .serve_part_index(&runtime.core, &email_id, &token, index, &csp)
-            .await
-        {
-            return response;
-        }
+    let csp = resolve_body_csp(&headers, &state.config);
+    let Some(runtime) = authorized_runtime(&state, &email_id, &token).await else {
+        return body_not_found(&csp);
+    };
+    if let Ok(response) = runtime
+        .body_store
+        .serve_part_index(&runtime.core, &email_id, &token, index, &csp)
+        .await
+        && session_active(&state, &runtime, &email_id, &token).await
+    {
+        return response;
     }
-    sandbox_response_with_csp(
-        StatusCode::NOT_FOUND,
-        "text/plain; charset=utf-8",
-        Vec::new(),
-        &csp,
-    )
+    body_not_found(&csp)
 }
 
 async fn handle_remote(
-    State(tenants): State<Arc<TenantManager>>,
+    State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath((email_id, token, index)): AxumPath<(String, String, usize)>,
 ) -> Response {
-    let csp = resolve_body_csp(&headers, tenants.config());
-    let Some(runtime) = tenants.find_runtime_for_body_token(&email_id, &token) else {
-        return sandbox_response_with_csp(
-            StatusCode::NOT_FOUND,
-            "text/plain; charset=utf-8",
-            Vec::new(),
-            &csp,
-        );
+    let csp = resolve_body_csp(&headers, &state.config);
+    let Some(runtime) = authorized_runtime(&state, &email_id, &token).await else {
+        return body_not_found(&csp);
     };
-    runtime.touch();
     let policy = runtime
         .settings_snapshot()
         .map(|s| s.settings.security.remote_images)
         .unwrap_or(RemoteImagePolicy::Ask);
-    match runtime
+    if let Ok(resp) = runtime
         .body_store
         .serve_remote(&runtime.core, &email_id, &token, index, policy, &csp)
         .await
+        && session_active(&state, &runtime, &email_id, &token).await
     {
-        Ok(resp) => resp,
-        Err(_) => sandbox_response_with_csp(
-            StatusCode::NOT_FOUND,
-            "text/plain; charset=utf-8",
-            Vec::new(),
-            &csp,
-        ),
+        return resp;
     }
+    body_not_found(&csp)
 }
 
 async fn handle_link(
-    State(tenants): State<Arc<TenantManager>>,
+    State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath((email_id, token, index)): AxumPath<(String, String, usize)>,
 ) -> Response {
-    let csp = resolve_body_csp(&headers, tenants.config());
-    let Some(runtime) = tenants.find_runtime_for_body_token(&email_id, &token) else {
-        return sandbox_response_with_csp(
-            StatusCode::NOT_FOUND,
-            "text/plain; charset=utf-8",
-            Vec::new(),
-            &csp,
-        );
+    let csp = resolve_body_csp(&headers, &state.config);
+    let Some(runtime) = authorized_runtime(&state, &email_id, &token).await else {
+        return body_not_found(&csp);
     };
-    runtime.touch();
-    match runtime
+    if let Ok((resp, event)) = runtime
         .body_store
         .trigger_link(&runtime.core, &email_id, &token, index, &csp)
         .await
+        && session_active(&state, &runtime, &email_id, &token).await
     {
-        Ok((resp, event)) => {
-            if let Ok(value) = serde_json::to_value(event) {
-                runtime.emit_sse("mailx://link-request", value);
-            }
-            resp
+        if let Ok(value) = serde_json::to_value(event) {
+            runtime.emit_sse("mailx://link-request", value);
         }
-        Err(_) => sandbox_response_with_csp(
-            StatusCode::NOT_FOUND,
-            "text/plain; charset=utf-8",
-            Vec::new(),
-            &csp,
-        ),
+        return resp;
     }
+    body_not_found(&csp)
 }
 
 async fn handle_action(
-    State(tenants): State<Arc<TenantManager>>,
+    State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath((email_id, token, index)): AxumPath<(String, String, usize)>,
 ) -> Response {
-    let csp = resolve_body_csp(&headers, tenants.config());
-    let Some(runtime) = tenants.find_runtime_for_body_token(&email_id, &token) else {
-        return sandbox_response_with_csp(
-            StatusCode::NOT_FOUND,
-            "text/plain; charset=utf-8",
-            Vec::new(),
-            &csp,
-        );
+    let csp = resolve_body_csp(&headers, &state.config);
+    let Some(runtime) = authorized_runtime(&state, &email_id, &token).await else {
+        return body_not_found(&csp);
     };
-    runtime.touch();
-    match runtime
+    if let Ok((resp, event)) = runtime
         .body_store
         .trigger_action(&email_id, &token, index, &csp)
+        && session_active(&state, &runtime, &email_id, &token).await
     {
-        Ok((resp, event)) => {
-            if let Ok(value) = serde_json::to_value(event) {
-                runtime.emit_sse("mailx://action-item-request", value);
-            }
-            resp
+        if let Ok(value) = serde_json::to_value(event) {
+            runtime.emit_sse("mailx://action-item-request", value);
         }
-        Err(_) => sandbox_response_with_csp(
-            StatusCode::NOT_FOUND,
-            "text/plain; charset=utf-8",
-            Vec::new(),
-            &csp,
-        ),
+        return resp;
     }
+    body_not_found(&csp)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use http_body_util::BodyExt;
+
+    async fn body_session(dir: &std::path::Path) -> (Arc<AppState>, crate::auth::ValidatedSession) {
+        let config = ServerConfig::from_lookup(|key| match key {
+            "MAILX_DATA_DIR" => Some(dir.to_string_lossy().into_owned()),
+            "MAILX_MASTER_KEY" => Some("ab".repeat(32)),
+            _ => None,
+        })
+        .unwrap();
+        let state = AppState::new(config).unwrap();
+        let first = state
+            .run_auth(|auth| {
+                auth.login_or_provision_oidc("subject", "test@example.org", "Test", "user", None)
+            })
+            .await
+            .unwrap();
+        (state, first.validated())
+    }
+
+    #[tokio::test]
+    async fn revoking_one_session_preserves_another_sessions_document_and_confirmation() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, ids) = MailxCore::body_test_fixture(
+            dir.path(),
+            tokio::runtime::Handle::current(),
+            &[b"Content-Type: text/html\r\n\r\n<a href=\"https://sender.example/\">Link</a>"],
+        )
+        .unwrap();
+        let (state, first) = body_session(dir.path()).await;
+        let second = state
+            .run_auth(|auth| {
+                auth.login_or_provision_oidc("subject", "test@example.org", "Test", "user", None)
+            })
+            .await
+            .unwrap();
+        let runtime = state.tenants.get_or_open(&first.user.id).await.unwrap();
+        let store = &runtime.body_store;
+        let email = &ids[0];
+        let prepare = async |hash: &str| {
+            let session = BodySession {
+                state: &state,
+                hash,
+            };
+            let token = store
+                .prepare_email(session, &core, email.clone(), false, false, None)
+                .await
+                .unwrap()
+                .document_token;
+            let link = store
+                .request_link(&core, email.clone(), 0, token.clone())
+                .await
+                .unwrap();
+            (token, link.request_id)
+        };
+        let (current, current_link) = prepare(&first.session_hash).await;
+        let old_hash = second.validated().session_hash;
+        let (other, other_link) = prepare(&old_hash).await;
+        state
+            .run_login(Some(second.cookie_value), |auth, previous| {
+                auth.login_or_provision_oidc(
+                    "subject",
+                    "test@example.org",
+                    "Test",
+                    "user",
+                    previous,
+                )
+            })
+            .await
+            .unwrap();
+        let stale = BodySession {
+            state: &state,
+            hash: &old_hash,
+        };
+        assert!(matches!(
+            store
+                .prepare_email(stale, &core, email.clone(), false, false, None)
+                .await,
+            Err(RequestError::Auth(AuthError::Unauthenticated))
+        ));
+        assert!(matches!(
+            store
+                .retry_images(
+                    stale,
+                    &core,
+                    email.clone(),
+                    other.clone(),
+                    RemoteImagePolicy::Automatic
+                )
+                .await,
+            Err(RequestError::Auth(AuthError::Unauthenticated))
+        ));
+        assert!(!store.owns_token(email, &other));
+        assert!(
+            !store
+                .confirmations
+                .lock()
+                .unwrap()
+                .contains_key(&other_link)
+        );
+        assert!(store.owns_token(email, &current));
+        assert_eq!(
+            store
+                .confirm_link(&core, email.clone(), 0, current, current_link)
+                .await
+                .unwrap(),
+            "https://sender.example/"
+        );
+    }
+
+    #[tokio::test]
+    async fn document_and_image_retry_tokens_expire_with_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, ids) = MailxCore::body_test_fixture(
+            dir.path(),
+            tokio::runtime::Handle::current(),
+            &[b"Content-Type: text/html\r\n\r\n<p>Test</p>"],
+        )
+        .unwrap();
+        let (state, first) = body_session(dir.path()).await;
+        let store = Arc::new(BodyTokenStore::new(first.user.id));
+        let email = &ids[0];
+        let session = BodySession {
+            state: &state,
+            hash: &first.session_hash,
+        };
+        let original = store
+            .prepare_email(session, &core, email.clone(), true, false, None)
+            .await
+            .unwrap()
+            .document_token;
+        let grant = store.resolve(email, &original).unwrap();
+        assert_eq!(grant.session_expires_at, first.expires_at);
+        let retry = store
+            .replace_for_retry(email, &original, grant.binding.clone())
+            .unwrap()
+            .document_token;
+        assert_eq!(
+            store.resolve(email, &retry).unwrap().session_expires_at,
+            first.expires_at
+        );
+
+        // Reach the session deadline while the document's own timer is still valid.
+        store
+            .documents
+            .lock()
+            .unwrap()
+            .get_mut(&retry)
+            .unwrap()
+            .session_expires_at = chrono::Utc::now().timestamp();
+        assert!(!store.owns_token(email, &retry));
+        assert!(
+            store
+                .replace_for_retry(email, &retry, grant.binding)
+                .is_err()
+        );
+    }
 
     #[tokio::test]
     async fn document_binds_and_serves_a_relative_mime_image_by_part_index() {
@@ -1180,10 +1404,15 @@ mod tests {
             &[raw.as_bytes(), raw.as_bytes()],
         )
         .unwrap();
-        let store = BodyTokenStore::new(Uuid::new_v4().to_string());
+        let (state, first) = body_session(dir.path()).await;
+        let store = Arc::new(BodyTokenStore::new(first.user.id));
+        let session = BodySession {
+            state: &state,
+            hash: &first.session_hash,
+        };
         let email_id = &ids[0];
         let prepared = store
-            .prepare_email(&core, email_id.clone(), false, false, None)
+            .prepare_email(session, &core, email_id.clone(), false, false, None)
             .await
             .unwrap();
         let token = &prepared.document_token;
@@ -1246,6 +1475,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_embedded_picture_over_the_pixel_limit_is_explained_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let fine = MailxCore::body_test_picture(&MailxCore::body_test_png(6000, 6000));
+        let large = MailxCore::body_test_picture(&MailxCore::body_test_png(6000, 6100));
+        let (core, ids) = MailxCore::body_test_fixture(
+            dir.path(),
+            tokio::runtime::Handle::current(),
+            &[&fine, &large],
+        )
+        .unwrap();
+        let (state, first) = body_session(dir.path()).await;
+        let store = Arc::new(BodyTokenStore::new(first.user.id));
+        let session = BodySession {
+            state: &state,
+            hash: &first.session_hash,
+        };
+        let csp = sandbox_csp("https://mail.example");
+        let mut served = Vec::new();
+        for email_id in &ids {
+            let prepared = store
+                .prepare_email(session, &core, email_id.clone(), false, false, None)
+                .await
+                .unwrap();
+            let response = store
+                .serve_document(
+                    &core,
+                    ServeDocumentOptions {
+                        email_id,
+                        token: &prepared.document_token,
+                        dark: false,
+                        bilingual: None,
+                        base_css: "",
+                        locale: SupportedLocale::ZhCn,
+                        detect_action_items: false,
+                        body_origin: "",
+                        csp: &csp,
+                    },
+                )
+                .await
+                .unwrap();
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            served.push(String::from_utf8(bytes.to_vec()).unwrap());
+        }
+        let [fine, large] = served.try_into().unwrap();
+        assert!(fine.contains("/part/picture%40example%2Einvalid"), "{fine}");
+        assert!(!fine.contains("mailx-blocked-image"), "{fine}");
+
+        assert!(large.contains("Picture below"), "{large}");
+        assert!(large.contains("图片分辨率过高，无法直接预览"), "{large}");
+        assert!(!large.contains("<img"), "{large}");
+        // The page has no script and no Save As, so it must not offer one.
+        assert!(!large.contains("role=\"button\""), "{large}");
+        assert!(!large.contains("保存原图"), "{large}");
+    }
+
+    #[tokio::test]
     async fn a_failed_reload_of_a_served_token_is_not_reported_as_delivered() {
         let raw = b"Subject: Hello\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Hello</p>";
         let dir = tempfile::tempdir().unwrap();
@@ -1258,9 +1543,15 @@ mod tests {
         let email_id = &ids[0];
         core.body_test_translation(email_id, "en", false).unwrap();
 
-        let store = BodyTokenStore::new(Uuid::new_v4().to_string());
+        let (state, first) = body_session(dir.path()).await;
+        let store = Arc::new(BodyTokenStore::new(first.user.id));
+        let session = BodySession {
+            state: &state,
+            hash: &first.session_hash,
+        };
         let prepared = store
             .prepare_email(
+                session,
                 &core,
                 email_id.clone(),
                 false,

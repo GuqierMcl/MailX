@@ -138,7 +138,7 @@ MailX 自有 Logo 的唯一设计源文件为 `branding/logo.svg`。更新后执
 - **frontend**：React + TypeScript + Vite + shadcn（Mira preset）；账号业务界面由 shadcn 组件组成，缺少组件时按现有配置安装。MailxClient 隔离传输，Rust DTO 生成 TypeScript，表单状态与应用契约分别维护。
 - **mcp-server**：本地 IPC 监听、握手认证和 MCP 工具适配（含共享 `wire::to_tool` 转换），调用共享核心工具服务；由宿主授予动作和账号范围。
 - **mcp-bridge**：连接外部客户端 stdio 与运行中 MailX 的本地 IPC，随桌面包以 `mailx-mcp` 发布；不直接访问邮件数据库或凭证。
-- **server**：多用户自托管宿主（测试 / 未发布，Tier 2）。实例认证（本地密码加 TOTP、OIDC）、租户运行时与容量回收、主站 API / SSE、独立正文源、远程 MCP 与内置 OAuth；共享领域命令经 `host-rpc` 透传，复用 `core` 的邮件与工具能力。见 [`server/README.md`](../../server/README.md)。
+- **server**：个人自托管 Web 宿主（测试 / 未发布，Tier 2）。支持本地密码登录（可选 TOTP）、可选 OIDC 统一登录、主站 API / SSE、独立正文源、远程 MCP（内置 OAuth 与外部 OIDC）；共享领域命令经 `host-rpc` 透传，复用 `core` 的邮件与工具能力。当前代码仍存留过渡期多用户与租户运行时回收，计划在正式发布前移除多租户 `TenantManager` 并将 OIDC 收敛为单用户外部身份绑定、常驻唯一 `MailxCore`（不再扩展多用户或多租户管理能力）。见 [`server/README.md`](../../server/README.md)。
 - **mobile-ffi**：移动端 C-ABI 桥接（测试 / 未发布，Tier 2），经 `host-rpc` 复用共享领域命令。
 
 不预建空 trait、Repository 层或每种技术的独立 crate。需要多个实现、平台适配或故障注入时再引入明确接口。

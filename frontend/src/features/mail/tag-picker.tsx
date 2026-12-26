@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Add01Icon, MinusSignIcon, Tag01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import type { MailTag } from '@/generated/accounts'
+import { CustomColorSwatch } from '@/components/custom-color-swatch'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -186,7 +187,7 @@ export function TagPickerBody({
         <div className="flex flex-col gap-2 border-t border-border/50 pt-2">
           <div className="flex items-center justify-between gap-1 px-1">
             {TAG_COLORS.map((preset) => {
-              const selected = preset.value === createColor
+              const selected = preset.value === createColor.toLowerCase()
               return (
                 <button
                   key={preset.value}
@@ -205,6 +206,15 @@ export function TagPickerBody({
                 </button>
               )
             })}
+            <CustomColorSwatch
+              value={createColor.toLowerCase()}
+              checked={!TAG_COLORS.some((preset) => preset.value === createColor.toLowerCase())}
+              label={t('mail:tagCustomColorLabel')}
+              disabled={disabled}
+              className="relative flex size-4 items-center justify-center rounded-full outline-none ring-offset-1 ring-offset-popover focus-visible:ring-2 focus-visible:ring-ring"
+              onChange={(next) => setPickedColor(next.toLowerCase())}
+              onCommit={(next) => setPickedColor(next.toLowerCase())}
+            />
           </div>
           <button
             type="button"

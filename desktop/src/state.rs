@@ -11,11 +11,15 @@ use mailx_core::{
     Activity, AiService, AppError, Assistant, ErrorCode, Events, MailxCore, SettingsStore,
     secrets::SecretStore,
 };
+use tauri::Manager;
 
 struct Inner {
-    data_dir: Result<PathBuf, AppError>,
+    data_dir: Mutex<Result<PathBuf, AppError>>,
     secrets: Arc<dyn SecretStore>,
     events: Events,
+    storage: Mutex<Option<crate::storage_location::StorageLocationState>>,
+    app: Mutex<Option<tauri::AppHandle>>,
+    late_diagnostics: Mutex<Option<crate::LateDiagnostics>>,
     core: Mutex<Option<MailxCore>>,
     /// The latest word on how the window is being used. Window events can come
     /// before the core has opened, so it is kept here and handed over when it does.
@@ -49,9 +53,12 @@ impl DesktopState {
         events: Events,
     ) -> Self {
         Self(Arc::new(Inner {
-            data_dir,
+            data_dir: Mutex::new(data_dir),
             secrets,
             events,
+            storage: Mutex::new(None),
+            app: Mutex::new(None),
+            late_diagnostics: Mutex::new(None),
             core: Mutex::new(None),
             activity: Mutex::new(Activity::default()),
             settings: Mutex::new(None),
@@ -88,6 +95,62 @@ impl DesktopState {
         self.0.staged_backups.resolve(token)
     }
 
+    pub(crate) fn attach_startup_context(
+        &self,
+        app: tauri::AppHandle,
+        storage: crate::storage_location::StorageLocationState,
+        late_diagnostics: crate::LateDiagnostics,
+    ) {
+        if let Ok(mut slot) = self.0.app.lock() {
+            *slot = Some(app);
+        }
+        if let Ok(mut slot) = self.0.storage.lock() {
+            *slot = Some(storage);
+        }
+        if let Ok(mut slot) = self.0.late_diagnostics.lock() {
+            *slot = Some(late_diagnostics);
+        }
+    }
+
+    /// Drops held core/settings/AI/assistant handles so SQLite closes and
+    /// `mailx.lock` is released before `tauri::process::restart` exits.
+    pub(crate) fn shutdown(&self) {
+        let assistant = self.0.assistant.lock().ok().and_then(|mut s| s.take());
+        let ai = self.0.ai.lock().ok().and_then(|mut s| s.take());
+        let settings = self.0.settings.lock().ok().and_then(|mut s| s.take());
+        let opened = self
+            .0
+            .opened_attachments
+            .lock()
+            .ok()
+            .and_then(|mut s| s.take());
+        let core = self.0.core.lock().ok().and_then(|mut s| s.take());
+        drop(assistant);
+        drop(ai);
+        drop(settings);
+        drop(opened);
+        drop(core);
+    }
+
+    fn ensure_post_storage_services(&self, handle: &tauri::AppHandle, dir: &std::path::Path) {
+        if handle
+            .try_state::<crate::diagnostics::Diagnostics>()
+            .is_none()
+        {
+            let diagnostics = crate::diagnostics::Diagnostics::start(dir);
+            let sink = diagnostics.sink();
+            if let Some(late) = self.0.late_diagnostics.lock().ok().and_then(|s| s.clone())
+                && let Ok(mut slot) = late.lock()
+            {
+                *slot = Some(sink.clone());
+            }
+            sink(mailx_core::diagnostics::DiagnosticEvent::Startup);
+            crate::diagnostics::record_panics(sink);
+            handle.manage(diagnostics);
+        }
+        crate::updater::start_scheduler(handle);
+    }
+
     pub(crate) fn attachment_store(
         &self,
     ) -> Result<Arc<mailx_core::OpenedAttachmentStore>, AppError> {
@@ -99,12 +162,7 @@ impl DesktopState {
         if let Some(store) = slot.as_ref() {
             return Ok(store.clone());
         }
-        let root = self
-            .0
-            .data_dir
-            .as_ref()
-            .map_err(Clone::clone)?
-            .join(mailx_core::OPENED_ATTACHMENTS_DIR);
+        let root = self.data_dir()?.join(mailx_core::OPENED_ATTACHMENTS_DIR);
         let store = Arc::new(mailx_core::OpenedAttachmentStore::new(root));
         *slot = Some(store.clone());
         Ok(store)
@@ -127,7 +185,11 @@ impl DesktopState {
     }
 
     pub(crate) fn data_dir(&self) -> Result<PathBuf, AppError> {
-        self.0.data_dir.clone()
+        self.0
+            .data_dir
+            .lock()
+            .map_err(|_| AppError::new(ErrorCode::Internal))?
+            .clone()
     }
 
     /// The persisted `mcp.enabled` switch; false when settings cannot be read.
@@ -339,8 +401,8 @@ impl DesktopState {
         if let Some(service) = slot.as_ref() {
             return Ok(service.clone());
         }
-        let directory = self.0.data_dir.as_ref().map_err(Clone::clone)?;
-        let service = Arc::new(AiService::new(store, self.0.secrets.clone(), directory));
+        let directory = self.data_dir()?;
+        let service = Arc::new(AiService::new(store, self.0.secrets.clone(), &directory));
         *slot = Some(service.clone());
         Ok(service)
     }
@@ -379,9 +441,9 @@ impl DesktopState {
         if let Some(store) = slot.as_ref() {
             return Ok(store.clone());
         }
-        let directory = self.0.data_dir.as_ref().map_err(Clone::clone)?;
+        let directory = self.data_dir()?;
         let store = Arc::new(SettingsStore::open_with_locale(
-            directory,
+            &directory,
             crate::locale::system_locale(),
         )?);
         *slot = Some(store.clone());
@@ -410,13 +472,62 @@ impl DesktopState {
     }
 
     fn open_service(&self) -> Result<MailxCore, AppError> {
-        let path = self.0.data_dir.as_ref().map_err(Clone::clone)?;
+        let storage = self.0.storage.lock().ok().and_then(|s| s.clone());
+        let app = self.0.app.lock().ok().and_then(|a| a.clone());
+        if let Some(storage) = storage {
+            // On a Retry click after fixing an external drive or bootstrap file,
+            // re-resolve storage so a newly mounted path is picked up without restarting.
+            if !storage.has_pending_migration()
+                && self.data_dir().is_err()
+                && storage.can_reresolve_on_retry()
+                && let Some(handle) = app.as_ref()
+            {
+                let app_data_dir = handle
+                    .path()
+                    .app_data_dir()
+                    .map_err(|_| AppError::new(ErrorCode::StorageUnavailable));
+                let resolved = crate::storage_location::resolve_current(app_data_dir);
+                storage.apply_resolved(&resolved);
+                let next_dir = if resolved.pending_migration.is_some() {
+                    Err(AppError::new(ErrorCode::CoreNotReady))
+                } else {
+                    resolved.data_dir.clone()
+                };
+                if let Ok(mut slot) = self.0.data_dir.lock() {
+                    *slot = next_dir;
+                }
+                if resolved.pending_migration.is_none()
+                    && let Ok(ref dir) = resolved.data_dir
+                {
+                    self.ensure_post_storage_services(handle, dir);
+                }
+            }
+
+            match storage.execute_pending_migration_if_any(app.as_ref()) {
+                Ok(Some(migrated_dir)) => {
+                    if let Ok(mut slot) = self.0.data_dir.lock() {
+                        *slot = Ok(migrated_dir.clone());
+                    }
+                    if let Some(handle) = app.as_ref() {
+                        self.ensure_post_storage_services(handle, &migrated_dir);
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    if let Ok(mut slot) = self.0.data_dir.lock() {
+                        *slot = Err(err.clone());
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        let path = self.data_dir()?;
         let tauri::async_runtime::RuntimeHandle::Tokio(runtime) = tauri::async_runtime::handle();
         let on_progress = |progress: mailx_core::MigrationProgress| {
             self.record_migration_progress(progress);
         };
         MailxCore::open_with_progress(
-            path,
+            &path,
             self.0.secrets.clone(),
             runtime,
             self.0.events.clone(),
@@ -618,7 +729,7 @@ mod tests {
             Arc::new(MemorySecrets::default()),
             Arc::new(crate::DesktopEvents {
                 ui: Arc::new(|_: &mailx_core::CoreEvent| {}),
-                diagnostics: logs.sink(),
+                diagnostics: Arc::new(Mutex::new(Some(logs.sink()))),
             }),
         );
         state.start_initialization();
@@ -698,7 +809,7 @@ mod tests {
             Arc::new(MemorySecrets::default()),
             Arc::new(crate::DesktopEvents {
                 ui: Arc::new(|_: &mailx_core::CoreEvent| {}),
-                diagnostics: logs.sink(),
+                diagnostics: Arc::new(Mutex::new(Some(logs.sink()))),
             }),
         );
         open_and_wait_until_ready(&state);

@@ -29,6 +29,8 @@ export interface MailBodyDomEditorProps {
   onBodyChange: (html: string) => void;
   onFormatStateChange: (state: ActiveEditorFormats) => void;
   onFocusChange?: (focused: boolean) => void;
+  onContentHeightChange?: (height: number) => void;
+  onEditorReady?: () => void;
 }
 
 function allowedMailLink(value: string): boolean {
@@ -457,10 +459,14 @@ const MailBodyDomEditor = forwardRef<MailBodyEditorHandle, MailBodyDomEditorProp
       onBodyChange,
       onFormatStateChange,
       onFocusChange,
+      onContentHeightChange,
+      onEditorReady,
     },
     ref,
   ) {
     const suppressEmitRef = useRef(false);
+    const wrapRef = useRef<HTMLDivElement | null>(null);
+    const lastReportedHeightRef = useRef(0);
     const shouldFoldQuotes = draftKind === "reply" || draftKind === "replyAll";
     const expandLabelRef = useRef(expandQuoteLabel);
     expandLabelRef.current = expandQuoteLabel;
@@ -470,6 +476,10 @@ const MailBodyDomEditor = forwardRef<MailBodyEditorHandle, MailBodyDomEditorProp
     onFormatStateChangeRef.current = onFormatStateChange;
     const onFocusChangeRef = useRef(onFocusChange);
     onFocusChangeRef.current = onFocusChange;
+    const onContentHeightChangeRef = useRef(onContentHeightChange);
+    onContentHeightChangeRef.current = onContentHeightChange;
+    const onEditorReadyRef = useRef(onEditorReady);
+    onEditorReadyRef.current = onEditorReady;
 
     const extensions = useMemo(
       () => [
@@ -553,10 +563,46 @@ const MailBodyDomEditor = forwardRef<MailBodyEditorHandle, MailBodyDomEditorProp
     );
 
     useEffect(() => {
-      if (editor) {
-        emitFormatState(editor);
-      }
+      if (!editor) return;
+      emitFormatState(editor);
+      let cancelled = false;
+      const frame = requestAnimationFrame(() => {
+        if (!cancelled) {
+          onEditorReadyRef.current?.();
+        }
+      });
+      return () => {
+        cancelled = true;
+        cancelAnimationFrame(frame);
+      };
       // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [editor]);
+
+    useEffect(() => {
+      const el = wrapRef.current;
+      if (!el) return;
+
+      const reportHeight = () => {
+        const nextHeight = Math.ceil(
+          Math.max(el.offsetHeight, el.scrollHeight, 280),
+        );
+        if (Math.abs(nextHeight - lastReportedHeightRef.current) >= 2) {
+          lastReportedHeightRef.current = nextHeight;
+          onContentHeightChangeRef.current?.(nextHeight);
+        }
+      };
+
+      reportHeight();
+
+      if (typeof ResizeObserver === "undefined") {
+        return;
+      }
+
+      const observer = new ResizeObserver(() => {
+        reportHeight();
+      });
+      observer.observe(el);
+      return () => observer.disconnect();
     }, [editor]);
 
     useDOMImperativeHandle(
@@ -628,6 +674,9 @@ const MailBodyDomEditor = forwardRef<MailBodyEditorHandle, MailBodyDomEditorProp
             editor.commands.setContent(html || "<p></p>", {
               emitUpdate: false,
             });
+            editor.view.dispatch(
+              editor.state.tr.setMeta(quoteFoldKey, { reset: true }),
+            );
           } finally {
             suppressEmitRef.current = false;
           }
@@ -651,6 +700,8 @@ const MailBodyDomEditor = forwardRef<MailBodyEditorHandle, MailBodyDomEditorProp
         margin: 0;
         padding: 0;
         width: 100%;
+        min-width: 100%;
+        overflow-x: hidden;
         background: transparent;
         color: ${palette.text};
         font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Roboto", "Helvetica Neue", sans-serif;
@@ -661,16 +712,22 @@ const MailBodyDomEditor = forwardRef<MailBodyEditorHandle, MailBodyDomEditorProp
       }
       .mailx-editor-wrap {
         position: relative;
-        min-height: 240px;
-        padding: 12px 16px 32px 16px;
+        width: 100%;
+        min-height: 280px;
+        padding: 14px 16px 40px 16px;
         cursor: text;
       }
       .mailx-placeholder {
         position: absolute;
-        top: 12px;
+        top: 14px;
         left: 16px;
         right: 16px;
         color: ${palette.textSubtle};
+        font-size: 16px;
+        line-height: 1.55;
+        white-space: pre-wrap;
+        word-break: normal;
+        overflow-wrap: break-word;
         pointer-events: none;
         user-select: none;
       }
@@ -769,6 +826,7 @@ const MailBodyDomEditor = forwardRef<MailBodyEditorHandle, MailBodyDomEditorProp
 
     return (
       <div
+        ref={wrapRef}
         className="mailx-editor-wrap"
         onClick={(e) => {
           if (e.target === e.currentTarget && editor) {

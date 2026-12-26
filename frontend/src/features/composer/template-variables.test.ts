@@ -34,6 +34,15 @@ describe('template variables', () => {
     expect(made.getHTML()).toBe('<p>Hi 周一</p>')
   })
 
+  it('preserves text color marks when filling a colored variable chip', () => {
+    const made = editor('<p>Hi <span data-color="red"><span data-mailx-var="recipientName">收件人姓名</span></span></p>', { mode: 'draft', onActivate: () => undefined })
+    let pos = -1
+    made.state.doc.descendants((node, at) => { if (node.type.name === 'templateVariable') pos = at })
+    expect(pos).toBeGreaterThan(-1)
+    made.commands.fillTemplateVariable(pos, '张三')
+    expect(made.getHTML()).toBe('<p>Hi <span data-color="red">张三</span></p>')
+  })
+
   it('Tab walks to the next chip waiting in a draft and reports it', () => {
     const picked: (ActiveVariable | null)[] = []
     const made = editor('<p><span data-mailx-var="recipientName">a</span> and <span data-mailx-var="recipientEmail">b</span></p>', { mode: 'draft', onActivate: (active) => picked.push(active) })

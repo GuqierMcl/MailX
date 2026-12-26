@@ -15,16 +15,20 @@ use rusqlite::{OptionalExtension, params, params_from_iter, types::Value};
 use serde::Deserialize;
 
 use super::{
-    AWAKENED_MESSAGES_BY_HEADER, AWAKENED_MESSAGES_BY_ID, AWAKENED_SORT_AT, LOCAL_COPIES,
-    NOT_MOVING, SNOOZED_MESSAGES_BY_HEADER, SNOOZED_MESSAGES_BY_ID, SUMMARY_COLUMNS, SUMMARY_LEN,
-    VISIBLE_MESSAGES, archived_sql, blocked_sql, body_state, effective_category_sql,
-    in_main_list_sql, priority_sql, snoozed_sql, summary,
+    ACTIVE_WATCH_LOCAL_BY_HEADER, ACTIVE_WATCH_LOCAL_BY_ID, ACTIVE_WATCH_MESSAGES_BY_HEADER,
+    ACTIVE_WATCH_MESSAGES_BY_ID, ALL_OVERDUE_WATCH_MESSAGES_BY_HEADER,
+    ALL_OVERDUE_WATCH_MESSAGES_BY_ID, AWAKENED_MESSAGES_BY_HEADER, AWAKENED_MESSAGES_BY_ID,
+    AWAKENED_SORT_AT, LOCAL_COPIES, LOCAL_SUMMARY_COLUMNS, NOT_MOVING,
+    OVERDUE_WATCH_LOCAL_BY_HEADER, OVERDUE_WATCH_LOCAL_BY_ID, OVERDUE_WATCH_LOCAL_SORT_AT,
+    OVERDUE_WATCH_SORT_AT, SNOOZED_MESSAGES_BY_HEADER, SNOOZED_MESSAGES_BY_ID, SUMMARY_COLUMNS,
+    SUMMARY_LEN, VISIBLE_MESSAGES, archived_sql, blocked_sql, body_state, effective_category_sql,
+    in_main_list_sql, priority_sql, set_aside_sql, snoozed_sql, summary,
 };
 use crate::{
     AppError,
     mail::{
-        AttachmentSummary, BodyState, CategoryUnreadCounts, EmailSummary, EmailUnsubscribe,
-        MailAddress,
+        AttachmentSummary, BodyState, CategoryUnreadCounts, CategoryUnreadItem, EmailSummary,
+        EmailUnsubscribe, MailAddress, MailCategory,
         action_items::{ActionItemKind, ActionItemSource, ActionItemStatus, DetectedActionItem},
         calendar,
         filename::repair_folded_extension,
@@ -39,6 +43,8 @@ const INBOX: &str = concat!(
     archived_sql!(),
     " AND NOT ",
     snoozed_sql!(),
+    " AND NOT ",
+    set_aside_sql!(),
     " AND NOT ",
     blocked_sql!()
 );
@@ -68,12 +74,15 @@ const MAX_ICS_RAW_BYTES: i64 = 2 * 1024 * 1024;
 /// Most cached L2 action-item extraction rows scanned per overview call.
 const MAX_ACTION_EXTRACTION_ROWS: u32 = 20;
 
-/// Snooze summary behind the Now page's Schedule module.
+/// Snooze & watch-for-reply summary behind the Now page's Schedule module.
 pub(crate) struct SnoozeOverviewRows {
     pub awakened: Vec<EmailSummary>,
     pub due_today_count: u32,
     pub active_count: u32,
     pub next_due_at: Option<String>,
+    pub overdue_watches: Vec<EmailSummary>,
+    pub active_watch_count: u32,
+    pub next_watch_due_at: Option<String>,
 }
 
 /// One recipient of one message in the unified Sent view. `message` keys
@@ -385,38 +394,53 @@ impl Storage {
         Ok(items)
     }
 
-    /// Unread counts of folded non-main-list inbox messages in `notifications`
-    /// and `newsletters`.
+    /// Unread counts of folded non-main-list inbox messages across all enabled
+    /// folded categories, ordered by `mail_categories.sort_order`, plus legacy
+    /// `notifications` / `newsletters` counts.
     pub(crate) fn overview_category_unread(
         &self,
         scope: &OverviewScope<'_>,
         code_cutoff: &str,
-    ) -> Result<CategoryUnreadCounts, AppError> {
+    ) -> Result<(CategoryUnreadCounts, Vec<CategoryUnreadItem>), AppError> {
         let filter = OverviewScope::clause("m", 2);
         let mut counts = CategoryUnreadCounts::default();
+        let cat_expr = effective_category_sql!();
         let mut statement = self.db.prepare(&format!(
-            "SELECT {} AS cat, COUNT(*)
-             {VISIBLE_MESSAGES} AND {INBOX} AND m.is_read = 0
-             AND NOT {} {filter}
-             AND {} IN ('notifications', 'newsletters')
-             GROUP BY cat",
-            effective_category_sql!(),
+            "WITH unread_by_cat AS (
+                 SELECT {cat_expr} AS cat, COUNT(*) AS cnt
+                 {VISIBLE_MESSAGES} AND {INBOX} AND m.is_read = 0
+                 AND NOT {} {filter}
+                 GROUP BY cat
+             )
+             SELECT u.cat, u.cnt
+             FROM unread_by_cat u
+             JOIN mail_categories mc ON mc.id = u.cat AND mc.enabled = 1 AND mc.fold_in_focused = 1
+             ORDER BY mc.sort_order ASC, mc.created_at ASC, mc.id ASC",
             in_main_list_sql!(),
-            effective_category_sql!(),
         ))?;
         let rows = statement
             .query_map(params![code_cutoff, scope.json], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
             })?
             .collect::<Result<Vec<_>, _>>()?;
+        let mut items = Vec::with_capacity(rows.len());
         for (cat, count) in rows {
+            if count == 0 {
+                continue;
+            }
             match cat.as_str() {
                 "notifications" => counts.notifications = count,
                 "newsletters" => counts.newsletters = count,
                 _ => {}
             }
+            if let Some(parsed) = MailCategory::from_db_str(&cat) {
+                items.push(CategoryUnreadItem {
+                    category: parsed,
+                    unread: count,
+                });
+            }
         }
-        Ok(counts)
+        Ok((counts, items))
     }
 
     /// At most `limit` inbox messages received at or after `after`, newest
@@ -574,9 +598,10 @@ impl Storage {
         Ok(self.db.query_row(
             &format!(
                 "SELECT COUNT(*), COALESCE(SUM(m.is_read = 0), 0) {VISIBLE_MESSAGES} {filter} AND {RECEIVED}
-                 AND NOT {} AND NOT {} AND m.received_at >= ?1 AND m.received_at < ?2",
+                 AND NOT {} AND NOT {} AND NOT {} AND m.received_at >= ?1 AND m.received_at < ?2",
                 archived_sql!(),
-                snoozed_sql!()
+                snoozed_sql!(),
+                set_aside_sql!()
             ),
             params![from, to, scope.json],
             |row| Ok((row.get(0)?, row.get(1)?)),
@@ -892,17 +917,18 @@ impl Storage {
     ) -> Result<SnoozeOverviewRows, AppError> {
         let filter = OverviewScope::clause("m", 2);
         let archived = archived_sql!();
+        let set_aside = set_aside_sql!();
         let blocked = blocked_sql!();
         let sort_col = SUMMARY_LEN + 1;
         let mut stmt = self.db.prepare(&format!(
             "SELECT * FROM (
                  SELECT {SUMMARY_COLUMNS}, {AWAKENED_SORT_AT} AS awakened_sort
                  {AWAKENED_MESSAGES_BY_HEADER}
-                 AND s.reminder_dismissed = 0 AND {NOT_MOVING} AND NOT {archived} AND NOT {blocked} {filter}
+                 AND s.reminder_dismissed = 0 AND {NOT_MOVING} AND NOT {archived} AND NOT {set_aside} AND NOT {blocked} {filter}
                  UNION ALL
                  SELECT {SUMMARY_COLUMNS}, {AWAKENED_SORT_AT} AS awakened_sort
                  {AWAKENED_MESSAGES_BY_ID}
-                 AND s.reminder_dismissed = 0 AND {NOT_MOVING} AND NOT {archived} AND NOT {blocked} {filter}
+                 AND s.reminder_dismissed = 0 AND {NOT_MOVING} AND NOT {archived} AND NOT {set_aside} AND NOT {blocked} {filter}
              )
              ORDER BY {sort_col} DESC, 1 DESC
              LIMIT ?1"
@@ -914,6 +940,7 @@ impl Storage {
             .collect::<Result<Vec<_>, AppError>>()?;
         drop(stmt);
         self.attach_snoozes(&mut awakened)?;
+        self.attach_reply_watches(&mut awakened)?;
         self.attach_tags(&mut awakened)?;
 
         let filter = OverviewScope::clause("m", 2);
@@ -938,11 +965,73 @@ impl Storage {
                 params![today_end, scope.json],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )?;
+
+        let (overdue_watches, active_watch_count, next_watch_due_at) = if self
+            .has_any_reply_watches()?
+        {
+            let m_filter = OverviewScope::clause("m", 2);
+            let o_filter = OverviewScope::clause("o", 2);
+            let mut watch_stmt = self.db.prepare(&format!(
+                "SELECT * FROM (
+                         SELECT {SUMMARY_COLUMNS}, {OVERDUE_WATCH_SORT_AT} AS watch_sort
+                         {ALL_OVERDUE_WATCH_MESSAGES_BY_HEADER}
+                         AND {NOT_MOVING} {m_filter}
+                         UNION ALL
+                         SELECT {SUMMARY_COLUMNS}, {OVERDUE_WATCH_SORT_AT} AS watch_sort
+                         {ALL_OVERDUE_WATCH_MESSAGES_BY_ID}
+                         AND {NOT_MOVING} {m_filter}
+                         UNION ALL
+                         SELECT {LOCAL_SUMMARY_COLUMNS}, {OVERDUE_WATCH_LOCAL_SORT_AT} AS watch_sort
+                         {OVERDUE_WATCH_LOCAL_BY_HEADER}
+                         {o_filter}
+                         UNION ALL
+                         SELECT {LOCAL_SUMMARY_COLUMNS}, {OVERDUE_WATCH_LOCAL_SORT_AT} AS watch_sort
+                         {OVERDUE_WATCH_LOCAL_BY_ID}
+                         {o_filter}
+                     )
+                     ORDER BY {sort_col} DESC, 1 DESC
+                     LIMIT ?1"
+            ))?;
+            let mut overdue = watch_stmt
+                .query_map(params![limit, scope.json], summary)?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .into_iter()
+                .collect::<Result<Vec<_>, AppError>>()?;
+            drop(watch_stmt);
+            self.attach_reply_watches(&mut overdue)?;
+            self.attach_tags(&mut overdue)?;
+
+            let m_filter = OverviewScope::clause("m", 1);
+            let o_filter = OverviewScope::clause("o", 1);
+            let (w_active, w_next): (u32, Option<String>) = self.db.query_row(
+                    &format!(
+                        "WITH active AS (
+                             SELECT w.due_at {ACTIVE_WATCH_MESSAGES_BY_HEADER} AND {NOT_MOVING} {m_filter}
+                             UNION ALL
+                             SELECT w.due_at {ACTIVE_WATCH_MESSAGES_BY_ID} AND {NOT_MOVING} {m_filter}
+                             UNION ALL
+                             SELECT w.due_at {ACTIVE_WATCH_LOCAL_BY_HEADER} {o_filter}
+                             UNION ALL
+                             SELECT w.due_at {ACTIVE_WATCH_LOCAL_BY_ID} {o_filter}
+                         )
+                         SELECT COUNT(*), MIN(due_at) FROM active"
+                    ),
+                    params![scope.json],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+            (overdue, w_active, w_next)
+        } else {
+            (Vec::new(), 0, None)
+        };
+
         Ok(SnoozeOverviewRows {
             awakened,
             due_today_count,
             active_count,
             next_due_at,
+            overdue_watches,
+            active_watch_count,
+            next_watch_due_at,
         })
     }
 

@@ -6,12 +6,14 @@
 //! - HTTP(S) virtual origin prefix (Android `WebViewAssetLoader`):
 //!   `https://appassets.androidplatform.net/mailx-body/{token}/{route}/{id}[/{tail}]`
 //!
-//! Every served document carries a strict CSP with `script-src 'none'`.
+//! Every served document carries a strict CSP with `script-src 'sha256-...'`
+//! locking script execution exclusively to the static host measurement and
+//! width-fitting script (untrusted email scripts remain blocked).
 
 use std::collections::HashMap;
 use std::ffi::{CString, c_char};
 use std::ptr;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use mailx_core::mail::render::{self, ResourceBinding};
@@ -27,6 +29,42 @@ pub(crate) const DEFAULT_BODY_ORIGIN: &str = "mailx-body://localhost";
 const MAX_DOCUMENTS: usize = 64;
 
 const RESOURCE_CSP: &str = "default-src 'none'; form-action 'none'; base-uri 'none'";
+
+/// Mobile autosize stylesheet layered on top of `mail_body_css`.
+/// Overrides `min-height: 100vh` so content height is strictly intrinsic,
+/// avoids `table { max-width: 100% }` so nested fixed-width email tables keep
+/// their authored geometry before uniform scaling, and enables horizontal
+/// scrolling on `.mailx-page.mailx-wide` only when an ultra-wide table exceeds
+/// `MAX_SCALE_RATIO`.
+const MOBILE_AUTOSIZE_CSS: &str = concat!(
+    "html:root,html:root>body{height:auto!important;min-height:0!important;margin:0;padding:0;-webkit-text-size-adjust:100%}",
+    "body{word-wrap:break-word;overflow-wrap:break-word}",
+    ".mailx-page{display:flow-root!important;box-sizing:border-box;height:auto;min-height:0;padding:8px 14px 12px}",
+    ".mailx-body{display:flow-root;box-sizing:border-box;height:auto;min-height:0;margin:-8px -14px -12px;padding:8px 14px 12px}",
+    "pre,code{white-space:pre-wrap;word-break:break-word}",
+    "blockquote{margin:8px 0;padding-left:12px;border-left:3px solid #d1d5db;color:#4b5563}",
+    "a{color:#2563eb;text-decoration:underline}",
+    "html.mailx-autosize-active,html.mailx-autosize-active body{overflow:hidden}",
+    "html.mailx-autosize-active .mailx-page.mailx-wide{overflow-x:auto;overflow-y:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior-y:auto}",
+    "html.mailx-autosize-clamped,html.mailx-autosize-clamped body{overflow:auto}",
+);
+
+/// Static host-only height & proportional width-fit script placed in `<head>`
+/// before any untrusted HTML parses. Caches native prototype getters/methods
+/// up front to resist DOM clobbering, never reads or sends the document URL or
+/// token, scales fixed-width layouts (`<= 2.4x` available content width after
+/// subtracting `html`/`body` horizontal box chrome) symmetrically to fit phone
+/// cards cleanly without clipping, falls back to `.mailx-wide` horizontal touch
+/// scrolling above `2.4x` or if percentage-width content keeps widening on
+/// rescale, trims unscaled `body` flow height when transformed so no trailing
+/// white space appears, and reports only `(height, viewWidth, clamped)` to the
+/// zero-privilege native bridge.
+pub(crate) const MOBILE_AUTOSIZE_SCRIPT: &str = "(function(){var MAX=16000,MAX_SCALE_RATIO=2.4;var doc=document;var win=window;var bodyDesc=Object.getOwnPropertyDescriptor(Document.prototype,'body')||(typeof HTMLDocument!=='undefined'?Object.getOwnPropertyDescriptor(HTMLDocument.prototype,'body'):null);var docElDesc=Object.getOwnPropertyDescriptor(Document.prototype,'documentElement');var styleDesc=typeof HTMLElement!=='undefined'?Object.getOwnPropertyDescriptor(HTMLElement.prototype,'style'):null;var addEvt=EventTarget.prototype.addEventListener;var getRect=Element.prototype.getBoundingClientRect;var clsAdd=DOMTokenList.prototype.add;var clsRm=DOMTokenList.prototype.remove;var getCompStyle=win.getComputedStyle;var RO=win.ResizeObserver;var rAF=win.requestAnimationFrame;var iosHandler=win.webkit&&win.webkit.messageHandlers&&win.webkit.messageHandlers.mailxBody;var sendIos=iosHandler&&typeof iosHandler.postMessage==='function'?iosHandler.postMessage.bind(iosHandler):null;var andBridge=win.__mailxBody;var sendAndroid=andBridge&&typeof andBridge.reportHeight==='function'?andBridge.reportHeight.bind(andBridge):null;if((!sendIos&&!sendAndroid)||!bodyDesc||!bodyDesc.get||!docElDesc||!docElDesc.get)return;var lastH=-1,lastClamped=null,lastReportedW=-1,scheduled=false,lastViewW=-1,lastAvailW=-1,scaledNatW=0,scaleSteps=0,scaleBlocked=false;function getBody(){return bodyDesc.get.call(doc);}function getDocEl(){return docElDesc.get.call(doc);}function getStyle(el){return el&&(styleDesc&&styleDesc.get?styleDesc.get.call(el):el.style);}function sendHeight(height,viewW,clamped){try{if(sendIos)sendIos({height:height,viewWidth:viewW,clamped:clamped});else if(sendAndroid)sendAndroid(height,viewW,clamped);}catch(_){}}function boxChrome(el,baseW){if(!getCompStyle)return 0;var cs=getCompStyle.call(win,el);if(!cs)return 0;var v=function(k){var s=cs[k];if(typeof s!=='string')return 0;var n=parseFloat(s);if(!(n>0))return 0;return s.indexOf('%')>0?n*baseW/100:n;};return v('marginTop')+v('borderTopWidth')+v('paddingTop')+v('paddingBottom')+v('borderBottomWidth')+v('marginBottom');}function boxChromeX(el,baseW){if(!getCompStyle)return 0;var cs=getCompStyle.call(win,el);if(!cs)return 0;var v=function(k){var s=cs[k];if(typeof s!=='string')return 0;var n=parseFloat(s);if(!(n>0))return 0;return s.indexOf('%')>0?n*baseW/100:n;};return v('marginLeft')+v('borderLeftWidth')+v('paddingLeft')+v('paddingRight')+v('borderRightWidth')+v('marginRight');}function padRight(el){if(!getCompStyle||!el)return 0;var cs=getCompStyle.call(win,el);if(!cs)return 0;var n=parseFloat(cs.paddingRight);return n>0?n:0;}function clearScale(root){if(scaledNatW===0)return;scaledNatW=0;var st=getStyle(root);if(st){st.width='';st.transform='';st.transformOrigin='';}var bst=getStyle(getBody());if(bst)bst.height='';}function applyScale(root,natW,availW){var s=availW/natW;scaledNatW=natW;var st=getStyle(root);if(st){st.width=natW+'px';st.transformOrigin='0 0';st.transform='scale('+s+')';}}function applyOverflow(){var de=getDocEl();var cl=de&&de.classList;if(!cl)return;if(lastClamped){clsRm.call(cl,'mailx-autosize-active');clsAdd.call(cl,'mailx-autosize-clamped');}else{clsRm.call(cl,'mailx-autosize-clamped');clsAdd.call(cl,'mailx-autosize-active');}}function measure(force){scheduled=false;var b=getBody(),de=getDocEl();if(!b||!de)return;var root=b.firstElementChild;if(!root)return;var viewW=de.clientWidth||b.clientWidth||0;var availW=Math.max(0,viewW-boxChromeX(b,viewW)-boxChromeX(de,viewW));if(availW>0&&(viewW!==lastViewW||availW!==lastAvailW)){lastViewW=viewW;lastAvailW=availW;scaleSteps=0;scaleBlocked=false;clearScale(root);}else if(availW===0&&scaledNatW>0){lastViewW=viewW;lastAvailW=0;scaleSteps=0;scaleBlocked=false;clearScale(root);}var pr=padRight(root);var sw=root.scrollWidth||0;if(!scaleBlocked){if(scaledNatW>0){if(sw>scaledNatW+1){if(scaleSteps<3&&availW>0&&sw<=availW*MAX_SCALE_RATIO){scaleSteps++;applyScale(root,sw,availW);}else{scaleBlocked=true;clearScale(root);}}}else if(availW>0&&sw>availW+2){var targetW=sw+pr;if(targetW<=availW*MAX_SCALE_RATIO){scaleSteps=1;applyScale(root,targetW,availW);var sw2=root.scrollWidth||0;if(sw2>scaledNatW+1){if(sw2<=availW*MAX_SCALE_RATIO){scaleSteps=2;applyScale(root,sw2,availW);}else{scaleBlocked=true;clearScale(root);}}}}}var wide=scaledNatW===0&&(root.scrollWidth>root.clientWidth+1);if(root.classList){if(wide)clsAdd.call(root.classList,'mailx-wide');else clsRm.call(root.classList,'mailx-wide');}var rectH=getRect.call(root).height||0;var h=rectH;var bst=getStyle(b);if(scaledNatW>0){if(bst)bst.height=Math.ceil(rectH)+'px';}else{if(bst&&bst.height)bst.height='';var rootH=root.scrollHeight||0;var sbH=wide?Math.max(0,(root.offsetHeight||0)-(root.clientHeight||0)):0;h=Math.max(rectH,rootH+sbH);}h+=boxChrome(b,viewW)+boxChrome(de,viewW);if(scaledNatW===0&&de.scrollHeight>de.clientHeight)h=Math.max(h,de.scrollHeight);h=Math.ceil(h);var clamped=h>MAX;var reported=clamped?MAX:h;if(force||reported!==lastH||clamped!==lastClamped||viewW!==lastReportedW){lastH=reported;lastClamped=clamped;lastReportedW=viewW;applyOverflow();sendHeight(reported,viewW,clamped);}}function schedule(){if(scheduled)return;scheduled=true;if(typeof rAF==='function')rAF(function(){measure(false);});else setTimeout(function(){measure(false);},16);}function start(){var b=getBody(),de=getDocEl();if(!b||!de)return;var root=b.firstElementChild;if(!root)return;addEvt.call(win,'resize',schedule);if(typeof RO==='function')new RO(schedule).observe(root);addEvt.call(doc,'toggle',schedule,true);addEvt.call(doc,'load',schedule,true);addEvt.call(doc,'error',schedule,true);addEvt.call(win,'load',schedule);measure(true);if(typeof rAF==='function')rAF(function(){measure(false);});}if(doc.readyState==='loading')addEvt.call(doc,'DOMContentLoaded',start,{once:true});else start();})();";
+
+pub(crate) fn mobile_autosize_script_hash() -> &'static str {
+    static HASH: OnceLock<String> = OnceLock::new();
+    HASH.get_or_init(|| render::csp_sha256_hash(MOBILE_AUTOSIZE_SCRIPT))
+}
 
 #[repr(C)]
 pub struct MailxBodyResponse {
@@ -144,8 +182,9 @@ impl OriginMode {
             Self::CustomScheme => DEFAULT_BODY_ORIGIN,
             Self::HttpPrefix { origin, .. } => origin.as_str(),
         };
+        let script_hash = mobile_autosize_script_hash();
         format!(
-            "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: {img_origin}; font-src data:; form-action 'none'; base-uri 'none'"
+            "default-src 'none'; script-src {script_hash}; style-src 'unsafe-inline'; img-src data: {img_origin}; font-src data:; form-action 'none'; base-uri 'none'"
         )
     }
 
@@ -337,48 +376,11 @@ fn parse_route(raw_url: &str) -> Option<Route> {
     None
 }
 
-fn wrap_mobile_document(body_html: &str, base_css: &str, dark_mode: bool) -> String {
-    let mobile_css = r#"
-html, body {
-  margin: 0;
-  padding: 0;
-  background: #ffffff;
-  color: #111827;
-  -webkit-text-size-adjust: 100%;
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", Roboto, sans-serif;
-  font-size: 15px;
-  line-height: 1.55;
-}
-body {
-  padding: 14px 16px 36px 16px;
-  word-wrap: break-word;
-  overflow-wrap: break-word;
-}
-img {
-  max-width: 100%;
-  height: auto;
-}
-table {
-  max-width: 100%;
-}
-pre, code {
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-blockquote {
-  margin: 8px 0;
-  padding-left: 12px;
-  border-left: 3px solid #d1d5db;
-  color: #4b5563;
-}
-a {
-  color: #2563eb;
-  text-decoration: underline;
-}
-"#;
+fn wrap_mobile_document(body_html: &str, base_css: &str, dark_mode: bool, csp: &str) -> String {
     let dark_css = body_dark_css(dark_mode);
+    let escaped_csp = csp.replace('&', "&amp;").replace('"', "&quot;");
     format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes\"><style>{base_css}\n{mobile_css}\n{dark_css}</style></head><body>{body_html}</body></html>"
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"{escaped_csp}\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes\"><style>{base_css}{MOBILE_AUTOSIZE_CSS}{dark_css}</style><script>{MOBILE_AUTOSIZE_SCRIPT}</script></head><body><div class=\"mailx-page\">{body_html}</div></body></html>"
     )
 }
 
@@ -577,6 +579,21 @@ impl MobileBodyProtocol {
                     return MailxBodyResponse::not_found();
                 };
                 let snapshot = settings.get().ok();
+                let locale = snapshot
+                    .as_ref()
+                    .map(|snap| snap.effective_locale)
+                    .unwrap_or_default();
+                let body_html = if matches!(doc.binding, BodySource::Email(_)) {
+                    render::fold_quotes(&body_html, locale.quoted_text_label())
+                } else {
+                    body_html
+                };
+                // Mobile autosize script does not expose an image-save action yet.
+                let body_html = doc
+                    .binding
+                    .explain_oversized_images(core, body_html, locale, false)
+                    .await;
+                let body_html = render::prepare_autosize_html(&body_html);
                 let policy = snapshot
                     .as_ref()
                     .map(|snap| snap.settings.security.remote_images)
@@ -612,8 +629,8 @@ impl MobileBodyProtocol {
                     .as_ref()
                     .map(|snap| mailx_core::mail_body_css(&snap.settings.appearance))
                     .unwrap_or_else(|| mailx_core::mail_body_css(&Default::default()));
-                let full_html = wrap_mobile_document(&bound, &base_css, doc.dark_mode);
                 let csp = doc.origin_mode.document_csp();
+                let full_html = wrap_mobile_document(&bound, &base_css, doc.dark_mode, &csp);
                 MailxBodyResponse::from_parts(
                     200,
                     "text/html; charset=utf-8",

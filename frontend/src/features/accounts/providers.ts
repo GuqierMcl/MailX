@@ -6,6 +6,7 @@ import qqmailLogo from '@/assets/providers/qqmail.png'
 import netease163Logo from '@/assets/providers/netease-163.png'
 import netease126Logo from '@/assets/providers/netease-126.png'
 import neteaseYeahLogo from '@/assets/providers/netease-yeah.png'
+import linuxdoLogo from '@/assets/providers/linuxdo.svg'
 import mail139Logo from '@/assets/providers/mail-139.png'
 import mail189Logo from '@/assets/providers/mail-189.png'
 import sinaMailLogo from '@/assets/providers/sina-mail.png'
@@ -38,9 +39,9 @@ export type ProviderPreset = PresetServers & (
   | { domains: 'organization'; validateDomain?: never; serversByDomain?: never; fixedEndpoint?: boolean }
 )
 
-/** Guidance for a preset that signs in with a provider-issued client secret. */
+/** Guidance for a preset that signs in with a provider-issued client secret or mailbox password. */
 export type ProviderSetup = {
-  credentialKind: 'authorizationCode' | 'appPassword' | 'clientPassword'
+  credentialKind: 'password' | 'authorizationCode' | 'appPassword' | 'clientPassword'
   title: string
   description: string
   emailHint: string
@@ -213,6 +214,33 @@ function neteaseProvider(id: string, domain: '163.com' | '126.com' | 'yeah.net',
 export const NETEASE_163_PROVIDER = neteaseProvider('netease163', '163.com', netease163Logo)
 export const NETEASE_126_PROVIDER = neteaseProvider('netease126', '126.com', netease126Logo)
 export const NETEASE_YEAH_PROVIDER = neteaseProvider('neteaseYeah', 'yeah.net', neteaseYeahLogo)
+
+export const LINUXDO_PROVIDER: MailProvider = {
+  id: 'linuxdo',
+  get name() { return t('accounts:linuxdoProviderName') },
+  domain: 'linux.do',
+  get description() { return t('accounts:linuxdoProviderDescription') },
+  searchAliases: ['LINUX DO', 'LinuxDo', 'linux.do', 'L站', 'mail.linux.do', 'webmail.linux.do'],
+  logo: linuxdoLogo,
+  icon: Mail01Icon,
+  preset: {
+    domains: ['linux.do'],
+    imap: { host: 'mail.linux.do', port: 993, tls: 'implicit' },
+    smtp: { host: 'mail.linux.do', port: 465, tls: 'implicit' },
+  },
+  get setup(): ProviderSetup {
+    return {
+      credentialKind: 'password',
+      title: t('accounts:linuxdoSetupTitle'),
+      description: t('accounts:linuxdoSetupDescription'),
+      emailHint: t('accounts:linuxdoEmailHint'),
+      emailPlaceholder: 'you@linux.do',
+      emailRequired: t('accounts:providerEmailRequired', { domains: '@linux.do' }),
+      credentialHint: t('accounts:linuxdoPasswordHint'),
+      authenticationHelp: t('accounts:linuxdoAuthenticationHelp'),
+    }
+  },
+}
 
 export const MAIL_139_PROVIDER: MailProvider = {
   id: '139',
@@ -595,7 +623,8 @@ export const MICROSOFT_WORK_PROVIDER: MailProvider = {
 
 export const PROVIDERS: MailProvider[] = [
   GMAIL_PROVIDER, ICLOUD_PROVIDER, MICROSOFT_PERSONAL_PROVIDER, MICROSOFT_WORK_PROVIDER,
-  QQ_PROVIDER, NETEASE_163_PROVIDER, NETEASE_126_PROVIDER, NETEASE_YEAH_PROVIDER, MAIL_139_PROVIDER, MAIL_189_PROVIDER,
+  QQ_PROVIDER, NETEASE_163_PROVIDER, NETEASE_126_PROVIDER, NETEASE_YEAH_PROVIDER,
+  LINUXDO_PROVIDER, MAIL_139_PROVIDER, MAIL_189_PROVIDER,
   SINA_PROVIDER, FEISHU_PROVIDER, LARK_PROVIDER, ALIYUN_PROVIDER, ALIYUN_QIYE_PROVIDER,
   YAHOO_PROVIDER, YANDEX_PROVIDER,
   EXCHANGE_PROVIDER, POP3_PROVIDER, GENERIC_PROVIDER,

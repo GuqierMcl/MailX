@@ -104,6 +104,19 @@ export const MOBILE_PROVIDERS: readonly MobileMailProvider[] = [
     helpEn: "Enable IMAP/SMTP in Sina Mail web settings and sign in with your client authorization code.",
   },
   {
+    id: "linuxdo",
+    nameZh: "LINUX DO 邮箱",
+    nameEn: "LINUX DO Mail",
+    domainHint: "linux.do",
+    credentialKind: "password",
+    servers: {
+      imap: { host: "mail.linux.do", port: 993, tls: "implicit" },
+      smtp: { host: "mail.linux.do", port: 465, tls: "implicit" },
+    },
+    helpZh: "请填写完整的 @linux.do 邮箱地址，并使用邮箱密码（如已开启两步验证，请使用应用专用密码；非论坛主站密码）。",
+    helpEn: "Use your full @linux.do address and mailbox password (or an app-specific password if 2FA is enabled, not your forum login password).",
+  },
+  {
     id: "139",
     nameZh: "中国移动 139 邮箱",
     nameEn: "China Mobile 139",

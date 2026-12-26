@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
 import { render, screen, waitFor } from '@/test/render'
 import { createHttpClient } from '@/lib/http-client'
+import { errorText } from '@/i18n/errors'
 import {
   applySessionMetadata,
   getActiveCsrfToken,
@@ -37,6 +38,7 @@ describe('HttpMailxClient and WebAuthGate', () => {
 
   it('attaches X-CSRF-Token on mutating HTTP calls and triggers session expiration on 401', async () => {
     applySessionMetadata({
+      expiresAt: null,
       authenticated: true,
       authMode: 'both',
       oidcEnabled: true,
@@ -102,8 +104,41 @@ describe('HttpMailxClient and WebAuthGate', () => {
     const [, postInit] = fetchMock.mock.calls[1]!
     expect(new Headers(postInit?.headers).get('X-CSRF-Token')).toBe('csrf-test-123')
 
-    await expect(client.listAccounts()).rejects.toThrow()
+    await expect(client.listAccounts()).rejects.toMatchObject({ code: 'unauthenticated' })
     expect(getActiveCsrfToken()).toBeNull()
+  })
+
+  it.each(['json', 'binary'])('propagates session cancellation during a pending %s request', async (kind) => {
+    const controller = new AbortController()
+    const client = createHttpClient(controller.signal)
+    vi.stubGlobal('fetch', (_url: string, init: RequestInit) => new Promise<Response>((_, reject) => {
+      init.signal!.addEventListener('abort', () => reject(init.signal!.reason), { once: true })
+    }))
+    const pending = kind === 'json' ? client.listAccounts() : client.saveAttachmentArchive('email', ['file'])
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
+  it.each(['json', 'binary error', 'blob'])('preserves cancellation while reading the %s response', async (kind) => {
+    const controller = new AbortController()
+    const client = createHttpClient(controller.signal)
+    const cancel = async () => {
+      controller.abort()
+      throw new TypeError('Response stream was closed')
+    }
+    vi.stubGlobal('fetch', async () => ({ ok: kind !== 'binary error', json: cancel, blob: cancel }))
+    const pending = kind === 'json' ? client.listAccounts() : client.saveAttachmentArchive('email', ['file'])
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
+  it('keeps network failures distinct from localized session errors', async () => {
+    const client = createHttpClient()
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValueOnce(Response.json({ ok: false, error: { code: 'csrf_invalid' } }, { status: 403 }))
+      .mockResolvedValueOnce(Response.json({ ok: false, error: { code: 'unauthenticated' } }, { status: 401 })))
+    await expect(client.listAccounts()).rejects.toMatchObject({ failure: { code: 'transport' } })
+    expect(await client.saveAttachmentArchive('email', ['file']).catch(errorText)).toBe('登录状态已变化，请核对当前账号后重试。')
+    expect(await client.listAccounts().catch(errorText)).toBe('登录已过期，请重新登录。')
   })
 
   it('renders unified 2-step local admin setup flow with QR + live TOTP check + recovery codes and enters workbench', async () => {
@@ -180,7 +215,8 @@ describe('HttpMailxClient and WebAuthGate', () => {
     )
 
     expect(await screen.findByRole('button', { name: /OIDC/i })).toBeInTheDocument()
-    await userEvent.type(screen.getByPlaceholderText(/Setup Token/i), 'setup-secret-token')
+    expect(screen.getByText(/或创建本地管理员账号|or create a local administrator account/i)).toBeVisible()
+    expect(screen.queryByPlaceholderText(/Setup Token/i)).not.toBeInTheDocument()
     await userEvent.type(screen.getByPlaceholderText(/邮箱|Email/i), 'admin@example.com')
     await userEvent.type(screen.getByPlaceholderText(/密码|Password/i), 'StrongPass!123')
     await userEvent.click(screen.getByRole('button', { name: /下一步：绑定两步验证|Next: Set up 2FA/i }))
@@ -311,6 +347,7 @@ describe('HttpMailxClient and WebAuthGate', () => {
 
   it('creates, displays one-time secret for, lists, and revokes self-service MCP OAuth clients', async () => {
     applySessionMetadata({
+      expiresAt: null,
       authenticated: true,
       authMode: 'both',
       oidcEnabled: true,
@@ -460,6 +497,7 @@ describe('HttpMailxClient and WebAuthGate', () => {
 
   it('loads /oauth/authorize consent page, defaults auto-enable MCP, and handles approve, deny, and error states', async () => {
     applySessionMetadata({
+      expiresAt: null,
       authenticated: true,
       authMode: 'both',
       oidcEnabled: true,

@@ -1,6 +1,6 @@
 import { syncWindowTheme } from '@/features/window-chrome/window-host'
 import { os, type HostOs } from '@/lib/host'
-import type { AppIcon, AppearanceSettings, AttachmentPosition, ConversationMode, ListDensity, MailboxLabel, MailTheme, PreviewLines, SidebarMotion, ThemeMode, ThreadExpand, ThreadOrder, WeekStartsOn } from '@/generated/accounts'
+import type { AppIcon, AppearanceSettings, AttachmentPosition, ConversationMode, ListDensity, MailboxLabel, MailTheme, PreviewLines, SidebarFolderStyle, SidebarMotion, TagIndicatorStyle, ThemeMode, ThreadExpand, ThreadOrder, WeekStartsOn } from '@/generated/accounts'
 
 export const INTERFACE_FONT_SIZE_MIN = 14
 export const INTERFACE_FONT_SIZE_MAX = 20
@@ -26,13 +26,15 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   showOfflineMarker: true,
   previewLines: 'one',
   mailboxLabel: 'name',
-  conversationMode: 'readerOnly',
+  tagIndicator: 'dotAndName',
+  conversationMode: 'listAndReader',
   threadOrder: 'oldestFirst',
   threadExpand: 'all',
   collapseLongThreads: true,
   groupByDate: true,
   weekStartsOn: 'monday',
   sidebarMotion: 'full',
+  sidebarFolderStyle: 'standard',
 }
 
 /** Used only when the user leaves the interface font empty. Keep in sync with `index.css`. */
@@ -230,8 +232,10 @@ const CONVERSATION_MODES: readonly string[] = ['readerOnly', 'listAndReader', 'o
 const THREAD_ORDERS: readonly string[] = ['oldestFirst', 'newestFirst'] satisfies ThreadOrder[]
 const THREAD_EXPANDS: readonly string[] = ['all', 'unreadAndLatest'] satisfies ThreadExpand[]
 const PREVIEW_LINES: readonly string[] = ['none', 'one', 'two', 'three'] satisfies PreviewLines[]
+const TAG_INDICATORS: readonly string[] = ['dotAndName', 'dotOnly', 'hidden'] satisfies TagIndicatorStyle[]
 const WEEK_STARTS: readonly string[] = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'] satisfies WeekStartsOn[]
 const SIDEBAR_MOTIONS: readonly string[] = ['full', 'selection', 'off'] satisfies SidebarMotion[]
+const SIDEBAR_FOLDER_STYLES: readonly string[] = ['standard', 'compact'] satisfies SidebarFolderStyle[]
 
 function cachedFontSize(raw: unknown, min: number, max: number, fallback: number): number {
   return typeof raw === 'number' && Number.isInteger(raw) && raw >= min && raw <= max ? raw : fallback
@@ -269,6 +273,7 @@ export function cachedAppearance(): AppearanceSettings {
         showOfflineMarker: typeof cached.showOfflineMarker === 'boolean' ? cached.showOfflineMarker : DEFAULT_APPEARANCE.showOfflineMarker,
         previewLines: PREVIEW_LINES.includes(cached.previewLines as string) ? (cached.previewLines as PreviewLines) : 'one',
         mailboxLabel: MAILBOX_LABELS.includes(cached.mailboxLabel as string) ? (cached.mailboxLabel as MailboxLabel) : 'name',
+        tagIndicator: TAG_INDICATORS.includes(cached.tagIndicator as string) ? (cached.tagIndicator as TagIndicatorStyle) : DEFAULT_APPEARANCE.tagIndicator,
         conversationMode: CONVERSATION_MODES.includes(cached.conversationMode as string) ? (cached.conversationMode as ConversationMode) : DEFAULT_APPEARANCE.conversationMode,
         threadOrder: THREAD_ORDERS.includes(cached.threadOrder as string) ? (cached.threadOrder as ThreadOrder) : DEFAULT_APPEARANCE.threadOrder,
         threadExpand: THREAD_EXPANDS.includes(cached.threadExpand as string) ? (cached.threadExpand as ThreadExpand) : DEFAULT_APPEARANCE.threadExpand,
@@ -276,6 +281,7 @@ export function cachedAppearance(): AppearanceSettings {
         groupByDate: typeof cached.groupByDate === 'boolean' ? cached.groupByDate : DEFAULT_APPEARANCE.groupByDate,
         weekStartsOn: WEEK_STARTS.includes(cached.weekStartsOn as string) ? (cached.weekStartsOn as WeekStartsOn) : DEFAULT_APPEARANCE.weekStartsOn,
         sidebarMotion: SIDEBAR_MOTIONS.includes(cached.sidebarMotion as string) ? (cached.sidebarMotion as SidebarMotion) : DEFAULT_APPEARANCE.sidebarMotion,
+        sidebarFolderStyle: SIDEBAR_FOLDER_STYLES.includes(cached.sidebarFolderStyle as string) ? (cached.sidebarFolderStyle as SidebarFolderStyle) : DEFAULT_APPEARANCE.sidebarFolderStyle,
       }
     }
   } catch {

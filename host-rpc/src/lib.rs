@@ -10,6 +10,7 @@ pub mod accounts;
 pub mod action_items;
 pub mod ai;
 pub mod assistant;
+pub mod categories;
 pub mod compose_assist;
 pub mod contacts;
 pub mod drafts;
@@ -217,13 +218,15 @@ pub trait HostRpcContext: Send + Sync {
 
 /// Complete list of host-agnostic domain RPC commands handled by [`dispatch`].
 pub const SHARED_RPC_COMMANDS: &[&str] = &[
-    // accounts (12)
+    // accounts (14)
     "accounts_list",
     "accounts_get",
     "accounts_create",
     "accounts_remove",
     "accounts_update_connection",
     "accounts_update_profile",
+    "accounts_set_icon",
+    "accounts_get_icon",
     "accounts_update_route",
     "accounts_verify_connection",
     "accounts_cancel_verification",
@@ -275,17 +278,34 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "emails_archive_category",
     "emails_unarchive",
     "emails_undo_archive",
+    "emails_set_aside",
+    "emails_unset_aside",
+    "emails_undo_set_aside",
     "emails_snooze",
     "emails_unsnooze",
     "emails_undo_snooze",
     "emails_acknowledge_snooze",
+    "emails_watch_reply",
+    "emails_unwatch_reply",
+    "emails_undo_watch_reply",
+    "reminders_list",
+    "reminders_dismiss",
+    "reminders_snooze",
     "emails_set_reply_dismissed",
     "emails_set_flags",
     "emails_set_tags",
+    "emails_set_category",
+    "emails_restore_category",
     "emails_mark_scope_read",
     "emails_select",
     "avatars_get",
     "image_cache_clear",
+    // categories (5)
+    "categories_list",
+    "categories_create",
+    "categories_update",
+    "categories_delete",
+    "categories_reorder",
     // tags (5)
     "tags_list",
     "tags_create",
@@ -477,6 +497,7 @@ enum RpcDomain {
     Accounts,
     Folders,
     Emails,
+    Categories,
     Tags,
     Rules,
     Sync,
@@ -504,6 +525,8 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "accounts_remove"
         | "accounts_update_connection"
         | "accounts_update_profile"
+        | "accounts_set_icon"
+        | "accounts_get_icon"
         | "accounts_update_route"
         | "accounts_verify_connection"
         | "accounts_cancel_verification"
@@ -555,17 +578,31 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "emails_archive_category"
         | "emails_unarchive"
         | "emails_undo_archive"
+        | "emails_set_aside"
+        | "emails_unset_aside"
+        | "emails_undo_set_aside"
         | "emails_snooze"
         | "emails_unsnooze"
         | "emails_undo_snooze"
         | "emails_acknowledge_snooze"
+        | "emails_watch_reply"
+        | "emails_unwatch_reply"
+        | "emails_undo_watch_reply"
+        | "reminders_list"
+        | "reminders_dismiss"
+        | "reminders_snooze"
         | "emails_set_reply_dismissed"
         | "emails_set_flags"
         | "emails_set_tags"
+        | "emails_set_category"
+        | "emails_restore_category"
         | "emails_mark_scope_read"
         | "emails_select"
         | "avatars_get"
         | "image_cache_clear" => Some(RpcDomain::Emails),
+
+        "categories_list" | "categories_create" | "categories_update" | "categories_delete"
+        | "categories_reorder" => Some(RpcDomain::Categories),
 
         "tags_list" | "tags_create" | "tags_update" | "tags_delete" | "tags_reorder" => {
             Some(RpcDomain::Tags)
@@ -762,6 +799,7 @@ pub async fn dispatch<C: HostRpcContext>(
         RpcDomain::Accounts => accounts::dispatch(ctx, command, payload).await,
         RpcDomain::Folders => folders::dispatch(ctx, command, payload).await,
         RpcDomain::Emails => emails::dispatch(ctx, command, payload).await,
+        RpcDomain::Categories => categories::dispatch(ctx, command, payload).await,
         RpcDomain::Tags => tags::dispatch(ctx, command, payload).await,
         RpcDomain::Rules => rules::dispatch(ctx, command, payload).await,
         RpcDomain::Sync => sync::dispatch(ctx, command, payload).await,

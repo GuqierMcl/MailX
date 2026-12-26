@@ -1,5 +1,5 @@
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Clock01Icon, SentIcon } from '@hugeicons/core-free-icons'
+import { Clock01Icon, MailReply01Icon, SentIcon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
 import { reportFailureTo } from '@/lib/report-failure'
 import { formatScheduledTime } from '@/features/mail/format'
@@ -16,21 +16,25 @@ function safeFormatTime(iso: string | null | undefined): string | null {
 }
 
 export function ScheduleView({ env }: { env: NowRenderEnv }) {
-  const { data, language, minute, folders, accountsById, tagsById, mailboxLabel, weekStartsOn, client, mailActions, actions } = env
+  const { data, language, minute, folders, accountsById, tagsById, mailboxLabel, tagIndicator, weekStartsOn, client, mailActions, actions } = env
   const snoozes = data.snoozes
   const awakened = snoozes?.awakened ?? []
+  const overdueWatches = snoozes?.overdueWatches ?? []
+  const dueItems = [...awakened, ...overdueWatches]
   const activeCount = snoozes?.activeCount ?? 0
   const dueTodayCount = snoozes?.dueTodayCount ?? 0
   const nextDueLabel = safeFormatTime(snoozes?.nextDueAt)
+  const activeWatchCount = snoozes?.activeWatchCount ?? 0
+  const nextWatchDueLabel = safeFormatTime(snoozes?.nextWatchDueAt)
   const scheduled = data.scheduledOutbox ?? []
   const earliestScheduledLabel = safeFormatTime(scheduled[0]?.scheduledAt ?? scheduled[0]?.notBefore)
   const multiAccount = (accountsById?.size ?? 0) > 1
 
   return (
     <div data-slot="now-schedule" className="flex flex-col gap-1.5">
-      {awakened.length > 0 && (
+      {dueItems.length > 0 && (
         <ul data-slot="now-schedule-awakened" className="flex flex-col">
-          {awakened.map((email) => {
+          {dueItems.map((email) => {
             const owner = multiAccount ? accountsById?.get(email.accountId) : undefined
             const canSnooze = Boolean(mailActions?.snooze) && canSnoozeEmail(email, folders)
             return (
@@ -43,6 +47,7 @@ export function ScheduleView({ env }: { env: NowRenderEnv }) {
                   accountColor={owner?.color ?? null}
                   accountName={owner?.displayName}
                   mailboxLabel={mailboxLabel}
+                  tagIndicator={tagIndicator}
                   tagsById={tagsById}
                   weekStartsOn={weekStartsOn}
                   onReportFailure={reportFailureTo(client)}
@@ -62,7 +67,7 @@ export function ScheduleView({ env }: { env: NowRenderEnv }) {
           })}
         </ul>
       )}
-      {(activeCount > 0 || scheduled.length > 0) && (
+      {(activeCount > 0 || activeWatchCount > 0 || scheduled.length > 0) && (
         <ul className="flex flex-col rounded-2xl bg-muted/50 p-1.5">
           {activeCount > 0 && (
             <li>
@@ -80,6 +85,25 @@ export function ScheduleView({ env }: { env: NowRenderEnv }) {
                 {nextDueLabel && (
                   <span className="shrink-0 text-xs text-muted-foreground">
                     {t('now:scheduleNextAt', { time: nextDueLabel })}
+                  </span>
+                )}
+              </button>
+            </li>
+          )}
+          {activeWatchCount > 0 && (
+            <li>
+              <button
+                type="button"
+                onClick={() => actions.onSelectMailbox({ kind: 'snoozed', accountId: null })}
+                className={rowClass}
+              >
+                <HugeiconsIcon icon={MailReply01Icon} className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                <span className="min-w-0 flex-1 truncate">
+                  {t('now:scheduleWatchingCount', { count: activeWatchCount })}
+                </span>
+                {nextWatchDueLabel && (
+                  <span className="shrink-0 text-xs text-muted-foreground">
+                    {t('now:scheduleNextAt', { time: nextWatchDueLabel })}
                   </span>
                 )}
               </button>

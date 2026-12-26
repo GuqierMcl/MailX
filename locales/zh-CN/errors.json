@@ -118,5 +118,18 @@
   "openPgpDecryptFailed": "无法解密这封邮件，它可能已损坏或使用了不支持的格式。",
   "openPgpLookupFailed": "暂时无法在线查找公钥，请检查网络或代理设置。",
   "openPgpRecipientKeyMissing": "有收件人没有可用的公钥，无法加密发送。",
-  "openPgpSenderKeyMissing": "发件地址没有可用的个人密钥，无法签名或加密。"
+  "openPgpSenderKeyMissing": "发件地址没有可用的个人密钥，无法签名或加密。",
+  "portableTempDir": "请先将便携版压缩包完整解压到普通可写文件夹（如 D:\\MailX）后再运行，请勿直接在压缩包预览或系统临时目录中启动。",
+  "portableUnwritableDir": "当前便携版所在目录没有写入权限（例如系统受保护目录或只读介质），请将整个文件夹移动到普通可写位置后再运行。",
+  "customStorageMissing": "找不到之前设置的自定义数据存储目录（外置磁盘可能未连接，或文件夹已被移动/重命名）。为避免数据分裂，应用不会自动回退到默认目录。",
+  "customStorageCorrupt": "数据存储位置配置（storage-location.json）已损坏或指向无效路径。请重新选择数据目录，或恢复为系统默认位置。",
+  "storageSameDirectory": "所选文件夹与当前数据存储目录相同，请选择其他位置。",
+  "storageNestedDirectory": "目标目录不能嵌套在当前数据目录或默认数据目录之内，也不能包含它们。",
+  "storageInsideAppDirectory": "不能将数据目录设在 MailX 程序安装目录内，以免升级或卸载时丢失邮件数据。",
+  "storageInsideTempDirectory": "不能将数据目录设在系统临时文件夹内，系统随时可能清理其中的文件。",
+  "storageDirectoryNotEmpty": "目标文件夹已包含其他文件且不是 MailX 数据目录，请选择空白文件夹或其他路径。",
+  "storageUnwritableDirectory": "所选目录不可写或无法访问，请检查文件夹权限后重试。",
+  "storageInsufficientSpace": "目标磁盘剩余空间不足，无法完整复制现有邮件数据，请释放空间或更换其他磁盘。",
+  "storageCloseComposers": "请先保存并关闭所有独立写信窗口，再更改数据存储目录。",
+  "storageInvalidDatabase": "所选目录中的 mailx.sqlite3 不是有效的当前版本 MailX 数据库，或文件已损坏。请选择其他目录。"
 }

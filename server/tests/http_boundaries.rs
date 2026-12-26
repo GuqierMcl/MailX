@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use axum::Router;
 use axum::body::Body;
 use axum::response::Response;
+use chrono::Utc;
 use http::Request;
 use http::StatusCode;
 use http::header;
@@ -29,6 +30,16 @@ use uuid::Uuid;
 
 const PUBLIC_ORIGIN: &str = "http://127.0.0.1:8080";
 const BODY_ORIGIN: &str = "http://127.0.0.1:8081";
+const PASSWORD: &str = "correct horse battery";
+const SETUP: &str = "/api/v1/auth/local/setup";
+const SETUP_PREPARE: &str = "/api/v1/auth/local/setup/prepare";
+const SETUP_COMPLETE: &str = "/api/v1/auth/local/setup/complete";
+const LOGIN: &str = "/api/v1/auth/local/login";
+const ENABLE_PREPARE: &str = "/api/v1/auth/totp/enable/prepare";
+const ENABLE_COMPLETE: &str = "/api/v1/auth/totp/enable/complete";
+const DISABLE: &str = "/api/v1/auth/totp/disable";
+const REGENERATE: &str = "/api/v1/auth/totp/recovery-codes/regenerate";
+const REVOKE_OTHERS: &str = "/api/v1/auth/sessions/revoke-others";
 
 struct Harness {
     state: Arc<AppState>,
@@ -39,14 +50,19 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
+        Self::configured("local", true)
+    }
+
+    fn configured(mode: &str, separate_body: bool) -> Self {
         let data = tempfile::tempdir().expect("temp data dir");
         let data_dir = data.path().to_string_lossy().into_owned();
         let config = ServerConfig::from_lookup(|key| {
             let value = match key {
                 "MAILX_DATA_DIR" => data_dir.clone(),
+                "MAILX_AUTH_MODE" => mode.to_owned(),
                 "MAILX_MASTER_KEY" => "ab".repeat(32),
                 "MAILX_PUBLIC_ORIGIN" => PUBLIC_ORIGIN.to_owned(),
-                "MAILX_BODY_ORIGIN" => BODY_ORIGIN.to_owned(),
+                "MAILX_BODY_ORIGIN" if separate_body => BODY_ORIGIN.to_owned(),
                 _ => return None,
             };
             Some(value)
@@ -67,13 +83,6 @@ impl Harness {
             .oneshot(request)
             .await
             .expect("router answers")
-    }
-
-    async fn setup_token(&self) -> String {
-        std::fs::read_to_string(self.state.setup_token_path())
-            .expect("local setup token was written on first open")
-            .trim()
-            .to_owned()
     }
 
     fn with_updater(updater: Arc<mailx_server::updater::Updater>) -> Self {
@@ -111,6 +120,10 @@ impl Session {
     fn cookie_header(&self) -> String {
         format!("mailx_web_session={}", self.cookie)
     }
+
+    fn post(&self, path: &str, payload: Value) -> Request<Body> {
+        write("POST", path, self, Some(&self.csrf), payload)
+    }
 }
 
 async fn body_json(response: Response) -> Value {
@@ -124,16 +137,23 @@ async fn body_json(response: Response) -> Value {
         .unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&bytes) }))
 }
 
-fn cookie_from(response: &Response) -> String {
-    let raw = response
+fn session_cookie(response: &Response) -> &str {
+    response
         .headers()
-        .get(header::SET_COOKIE)
-        .expect("session cookie is set")
-        .to_str()
-        .expect("cookie is ascii");
-    let (pair, _) = raw.split_once(';').unwrap_or((raw, ""));
-    let (name, value) = pair.split_once('=').expect("cookie has a name and value");
-    assert_eq!(name, "mailx_web_session");
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|value| value.to_str().expect("cookie is ascii"))
+        .find(|raw| {
+            raw.starts_with("mailx_web_session=")
+                && raw.split(';').any(|attr| attr.trim() == "Path=/api")
+        })
+        .expect("session cookie is set for /api")
+}
+
+fn cookie_from(response: &Response) -> String {
+    let raw = session_cookie(response);
+    let (pair, _) = raw.split_once(';').expect("session cookie has attributes");
+    let (_, value) = pair.split_once('=').expect("cookie has a name and value");
     value.to_owned()
 }
 
@@ -166,42 +186,140 @@ fn write(
         .expect("request builds")
 }
 
+fn post_json(path: &str, payload: Value) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri(path)
+        .header(header::ORIGIN, PUBLIC_ORIGIN)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(payload.to_string()))
+        .expect("request builds")
+}
+
+fn login(mut options: Value) -> Request<Body> {
+    options["email"] = json!("admin@example.com");
+    options["password"] = json!(PASSWORD);
+    post_json(LOGIN, options)
+}
+
+impl Harness {
+    async fn auth_data(&self, request: Request<Body>) -> Value {
+        let response = self.send(request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        body_json(response).await["data"].take()
+    }
+
+    async fn issued_session(&self, request: Request<Body>) -> (Session, Value) {
+        let path = request.uri().path().to_owned();
+        let started = Utc::now().timestamp();
+        let response = self.send(request).await;
+        let finished = Utc::now().timestamp();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        let cookie = cookie_from(&response);
+        let max_age: i64 = session_cookie(&response)
+            .split(';')
+            .find_map(|attr| attr.trim().strip_prefix("Max-Age="))
+            .expect("session cookie has a lifetime")
+            .parse()
+            .expect("Max-Age is in seconds");
+        let data = body_json(response).await["data"].take();
+        let dto = if path == LOGIN {
+            &data
+        } else {
+            &data["session"]
+        };
+        let deadline = dto["expiresAt"].as_i64().expect("Unix expiry in seconds");
+        assert!(
+            max_age > 0 && (started..=finished).contains(&(deadline - max_age)),
+            "{path} returned Max-Age={max_age} for deadline {deadline} during {started}..={finished}"
+        );
+        assert_eq!(dto["authenticated"], true);
+        let session = Session {
+            cookie,
+            csrf: dto["csrfToken"].as_str().expect("CSRF token").to_owned(),
+            user_id: dto["user"]["id"].as_str().expect("user id").to_owned(),
+        };
+        let current = self
+            .auth_data(get("/api/v1/auth/session", Some(&session)))
+            .await;
+        assert!(
+            &current == dto,
+            "{path} cookie must resolve to the issued session"
+        );
+        (session, data)
+    }
+
+    async fn assert_auth_error(&self, request: Request<Body>, status: StatusCode, code: &str) {
+        let path = request.uri().path().to_owned();
+        let response = self.send(request).await;
+        assert_eq!(response.status(), status, "{path} should return {code}");
+        assert_eq!(error_code(&body_json(response).await), code, "{path}");
+    }
+
+    async fn assert_unauthorized(&self, request: Request<Body>, code: &str) {
+        self.assert_auth_error(request, StatusCode::UNAUTHORIZED, code)
+            .await;
+    }
+
+    async fn assert_signed_out(&self, session: Option<&Session>) {
+        let dto = self.auth_data(get("/api/v1/auth/session", session)).await;
+        assert_eq!(dto["authenticated"], false);
+        assert_eq!(dto.get("expiresAt"), Some(&Value::Null));
+    }
+
+    async fn assert_rotation(&self, previous: &Session, sibling: &Session, current: &Session) {
+        assert_eq!(current.user_id, previous.user_id);
+        assert!(current.cookie != previous.cookie);
+        assert!(!current.csrf.is_empty() && current.csrf != previous.csrf);
+        self.assert_signed_out(Some(previous)).await;
+        self.assert_signed_out(Some(sibling)).await;
+        let stale = write(
+            "POST",
+            REVOKE_OTHERS,
+            current,
+            Some(&previous.csrf),
+            json!({ "password": PASSWORD }),
+        );
+        self.assert_auth_error(stale, StatusCode::FORBIDDEN, "csrf_invalid")
+            .await;
+    }
+}
+
+async fn setup_local(harness: &Harness, enable_totp: Option<bool>) -> (Session, Value) {
+    let mut payload = json!({
+        "email": "admin@example.com",
+        "displayName": "Admin",
+        "password": PASSWORD,
+    });
+    if let Some(enabled) = enable_totp {
+        payload["enableTotp"] = json!(enabled);
+    }
+    harness.issued_session(post_json(SETUP, payload)).await
+}
+
 async fn setup_admin(harness: &Harness) -> Session {
-    let token = harness.setup_token().await;
-    let response = harness
-        .send(
-            Request::builder()
-                .method("POST")
-                .uri("/api/v1/auth/local/setup")
-                .header(header::ORIGIN, PUBLIC_ORIGIN)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    json!({
-                        "setupToken": token,
-                        "email": "admin@example.com",
-                        "displayName": "Admin",
-                        "password": "correct horse battery",
-                    })
-                    .to_string(),
-                ))
-                .expect("request builds"),
-        )
-        .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let cookie = cookie_from(&response);
-    let payload = body_json(response).await;
-    let csrf = payload["data"]["session"]["csrfToken"]
-        .as_str()
-        .expect("setup returns the session CSRF token")
-        .to_owned();
-    let user_id = payload["data"]["session"]["user"]["id"]
-        .as_str()
-        .expect("setup returns the new user")
-        .to_owned();
+    setup_local(harness, None).await.0
+}
+
+async fn oidc_session(harness: &Harness) -> Session {
+    let issued = harness
+        .state
+        .run_auth(|auth| {
+            let user_id = auth.resolve_or_provision_oidc_user(
+                "sub-other",
+                "other@example.com",
+                "Other",
+                "user",
+                false,
+            )?;
+            auth.issue_session(&user_id, "oidc")
+        })
+        .await
+        .expect("second tenant and session are provisioned");
     Session {
-        cookie,
-        csrf,
-        user_id,
+        cookie: issued.cookie_value,
+        csrf: issued.csrf_token,
+        user_id: issued.user.id,
     }
 }
 
@@ -209,6 +327,472 @@ fn error_code(payload: &Value) -> &str {
     payload["error"]["code"]
         .as_str()
         .unwrap_or_else(|| panic!("expected an error envelope, got {payload}"))
+}
+
+fn enrollment_code(data: &Value) -> String {
+    let secret = data["totpSecret"].as_str().expect("TOTP secret");
+    let uri = data["otpauthUri"].as_str().expect("enrollment URI");
+    assert!(uri.starts_with("otpauth://totp/"));
+    assert!(uri.contains(&format!("secret={secret}")));
+    mailx_server::auth::totp::compute_totp_at(secret, Utc::now().timestamp() as u64).unwrap()
+}
+
+fn recovery_codes(data: &Value) -> Vec<&str> {
+    let codes = data["recoveryCodes"].as_array().expect("recovery codes");
+    assert_eq!(codes.len(), 8);
+    codes
+        .iter()
+        .map(|code| code.as_str().expect("recovery code"))
+        .collect()
+}
+
+fn proof(code: &str) -> Value {
+    json!({ "password": PASSWORD, "totpCode": code })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn oidc_provisioning_closes_local_setup_including_pending_enrollments() {
+    let harness = Harness::configured("both", true);
+    let session = "/api/v1/auth/session";
+    assert_eq!(
+        harness.auth_data(get(session, None)).await["setupRequired"],
+        true
+    );
+    let credentials = json!({"email": "first@example.test", "password": PASSWORD});
+    let pending = harness
+        .auth_data(post_json(SETUP_PREPARE, credentials.clone()))
+        .await;
+    let other = oidc_session(&harness).await;
+    for user in [None, Some(&other)] {
+        assert_eq!(
+            harness.auth_data(get(session, user)).await["setupRequired"],
+            false
+        );
+    }
+    for (route, payload) in [
+        (SETUP_PREPARE, credentials.clone()),
+        (SETUP, credentials),
+        (
+            SETUP,
+            json!({"email": "first@example.test", "password": PASSWORD, "enableTotp": false}),
+        ),
+        (
+            SETUP_COMPLETE,
+            json!({"prepareToken": pending["prepareToken"], "totpCode": enrollment_code(&pending)}),
+        ),
+    ] {
+        harness
+            .assert_auth_error(
+                post_json(route, payload),
+                StatusCode::CONFLICT,
+                "setup_unavailable",
+            )
+            .await;
+    }
+    assert!(
+        !harness
+            .state
+            .run_auth(|auth| auth.has_local_admin())
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn full_setup_queue_preserves_the_first_pending_enrollment() {
+    let harness = Harness::new();
+    let request = || {
+        post_json(
+            SETUP_PREPARE,
+            json!({"email":"admin@example.test", "password": PASSWORD}),
+        )
+    };
+    let first = harness.auth_data(request()).await;
+    for _ in 1..16 {
+        harness.auth_data(request()).await;
+    }
+    harness
+        .assert_auth_error(request(), StatusCode::TOO_MANY_REQUESTS, "rate_limited")
+        .await;
+    let complete =
+        json!({"prepareToken": first["prepareToken"], "totpCode": enrollment_code(&first)});
+    let result = harness.auth_data(post_json(SETUP_COMPLETE, complete)).await;
+    assert_eq!(result["session"]["authenticated"], true);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn first_local_registration_closes_all_setup_routes() {
+    let harness = Harness::new();
+    let before = harness.auth_data(get("/api/v1/auth/session", None)).await;
+    assert_eq!(before["setupRequired"], true);
+    let credentials = json!({"email": "first@example.test", "password": PASSWORD});
+    let prepared = harness
+        .auth_data(post_json(SETUP_PREPARE, credentials.clone()))
+        .await;
+    let complete = json!({
+        "prepareToken": prepared["prepareToken"],
+        "totpCode": enrollment_code(&prepared),
+    });
+    let other = json!({"email": "second@example.test", "password": PASSWORD, "enableTotp": false});
+    let (first, second) = tokio::join!(
+        harness.send(post_json(SETUP_COMPLETE, complete.clone())),
+        harness.send(post_json(SETUP, other.clone())),
+    );
+    let (winner, loser) = if first.status() == StatusCode::OK {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert_eq!(winner.status(), StatusCode::OK);
+    assert_eq!(loser.status(), StatusCode::CONFLICT);
+    assert!(!loser.headers().contains_key(header::SET_COOKIE));
+    let data = body_json(winner).await;
+    assert_eq!(data["data"]["session"]["user"]["role"], "admin");
+    assert_eq!(data["data"]["session"]["authenticated"], true);
+    let after = harness.auth_data(get("/api/v1/auth/session", None)).await;
+    assert_eq!(after["setupRequired"], false);
+    for (route, payload) in [
+        (SETUP, other),
+        (SETUP_PREPARE, credentials),
+        (SETUP_COMPLETE, complete),
+    ] {
+        harness
+            .assert_auth_error(
+                post_json(route, payload),
+                StatusCode::CONFLICT,
+                "setup_unavailable",
+            )
+            .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_setup_can_skip_totp_and_login_lifetime_follows_remember_me() {
+    let harness = Harness::new();
+    harness.assert_signed_out(None).await;
+    let (admin, setup) = setup_local(&harness, Some(false)).await;
+    assert_eq!(setup.get("totpSecret"), Some(&Value::Null));
+    assert_eq!(setup.get("otpauthUri"), Some(&Value::Null));
+    assert_eq!(setup["recoveryCodes"], json!([]));
+    assert_eq!(setup["session"]["user"]["totpEnabled"], false);
+
+    let mut browsers = Vec::new();
+    for (options, lifetime) in [
+        (json!({}), 12 * 3600),
+        (json!({ "rememberMe": false }), 12 * 3600),
+        (json!({ "rememberMe": true }), 30 * 86_400),
+    ] {
+        let started = Utc::now().timestamp();
+        let (browser, dto) = harness.issued_session(login(options)).await;
+        let deadline = dto["expiresAt"].as_i64().unwrap();
+        assert!(
+            (started..=Utc::now().timestamp()).contains(&(deadline - lifetime)),
+            "expected {lifetime}s session, got deadline {deadline} for login started at {started}"
+        );
+        assert_eq!(dto["user"]["totpEnabled"], false);
+        browsers.push(browser);
+    }
+
+    let other = oidc_session(&harness).await;
+    harness
+        .assert_unauthorized(
+            admin.post(REVOKE_OTHERS, json!({ "password": "wrong passphrase" })),
+            "invalid_credentials",
+        )
+        .await;
+    let revoke = || admin.post(REVOKE_OTHERS, json!({ "password": PASSWORD }));
+    assert_eq!(harness.auth_data(revoke()).await["revokedCount"], 3);
+    for browser in &browsers {
+        harness.assert_signed_out(Some(browser)).await;
+    }
+    assert_eq!(harness.auth_data(revoke()).await["revokedCount"], 0);
+    let oidc = harness
+        .auth_data(get("/api/v1/auth/session", Some(&other)))
+        .await;
+    assert_eq!(oidc["user"]["id"], other.user_id);
+    assert_eq!(oidc["user"]["provider"], "oidc");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn totp_enrollment_is_session_bound_and_factor_changes_preserve_the_deadline() {
+    let harness = Harness::new();
+    let (other, _) = setup_local(&harness, Some(false)).await;
+    let (browser, original) = harness
+        .issued_session(login(json!({ "rememberMe": true })))
+        .await;
+    harness
+        .assert_unauthorized(
+            browser.post(ENABLE_PREPARE, json!({ "password": "wrong passphrase" })),
+            "invalid_credentials",
+        )
+        .await;
+    let prepared = harness
+        .auth_data(browser.post(ENABLE_PREPARE, json!({ "password": PASSWORD })))
+        .await;
+    let token = prepared["prepareToken"].as_str().expect("enrollment token");
+    assert!(!token.is_empty());
+    let complete = |code: &str| json!({ "prepareToken": token, "totpCode": code });
+    let code = enrollment_code(&prepared);
+    harness
+        .assert_auth_error(
+            other.post(ENABLE_COMPLETE, complete(&code)),
+            StatusCode::FORBIDDEN,
+            "invalid_prepare_token",
+        )
+        .await;
+    harness
+        .assert_unauthorized(
+            browser.post(ENABLE_COMPLETE, complete("invalid")),
+            "invalid_totp",
+        )
+        .await;
+
+    let (enabled, result) = harness
+        .issued_session(browser.post(ENABLE_COMPLETE, complete(&code)))
+        .await;
+    harness.assert_rotation(&browser, &other, &enabled).await;
+    assert_eq!(result["session"]["expiresAt"], original["expiresAt"]);
+    assert_eq!(result["session"]["user"]["totpEnabled"], true);
+    let codes = recovery_codes(&result);
+    harness
+        .assert_unauthorized(login(json!({ "totpCode": code })), "invalid_totp")
+        .await;
+
+    let (second, _) = harness
+        .issued_session(login(json!({ "totpCode": codes[0] })))
+        .await;
+    harness
+        .assert_unauthorized(enabled.post(DISABLE, proof(codes[0])), "invalid_totp")
+        .await;
+    harness
+        .assert_unauthorized(
+            enabled.post(
+                DISABLE,
+                json!({ "password": "wrong passphrase", "totpCode": codes[1] }),
+            ),
+            "invalid_credentials",
+        )
+        .await;
+    let (disabled, result) = harness
+        .issued_session(enabled.post(DISABLE, proof(codes[1])))
+        .await;
+    harness.assert_rotation(&enabled, &second, &disabled).await;
+    assert_eq!(result["session"]["expiresAt"], original["expiresAt"]);
+    assert_eq!(result["session"]["user"]["totpEnabled"], false);
+    let status = harness
+        .auth_data(get("/api/v1/auth/totp/status", Some(&disabled)))
+        .await;
+    assert_eq!(status["remainingRecoveryCodes"], 0);
+    assert_eq!(status["recoveryCodesVersion"], Value::Null);
+    harness
+        .assert_auth_error(
+            disabled.post(ENABLE_COMPLETE, complete(&code)),
+            StatusCode::FORBIDDEN,
+            "invalid_prepare_token",
+        )
+        .await;
+    let (_, signed_in) = harness.issued_session(login(json!({}))).await;
+    assert_eq!(signed_in["user"]["totpEnabled"], false);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn default_setup_requires_totp_and_regeneration_invalidates_the_previous_codes() {
+    let harness = Harness::new();
+    let (admin, setup) = setup_local(&harness, None).await;
+    assert_eq!(setup["session"]["user"]["totpEnabled"], true);
+    let original = recovery_codes(&setup);
+    let status = || harness.auth_data(get("/api/v1/auth/totp/status", Some(&admin)));
+    assert!(setup["recoveryCodesVersion"].is_string());
+    assert_eq!(
+        status().await["recoveryCodesVersion"],
+        setup["recoveryCodesVersion"]
+    );
+    harness
+        .assert_unauthorized(login(json!({})), "totp_required")
+        .await;
+    for path in [DISABLE, REGENERATE, REVOKE_OTHERS] {
+        let missing = admin.post(path, json!({ "password": PASSWORD }));
+        harness.assert_unauthorized(missing, "totp_required").await;
+    }
+
+    let wrong = json!({ "password": "wrong passphrase", "totpCode": original[0] });
+    harness
+        .assert_unauthorized(admin.post(REGENERATE, wrong), "invalid_credentials")
+        .await;
+    let result = harness
+        .auth_data(admin.post(REGENERATE, proof(original[0])))
+        .await;
+    let fresh = recovery_codes(&result);
+    assert_ne!(
+        result["recoveryCodesVersion"],
+        setup["recoveryCodesVersion"]
+    );
+    assert_eq!(
+        status().await["recoveryCodesVersion"],
+        result["recoveryCodesVersion"]
+    );
+    harness
+        .assert_unauthorized(login(json!({ "totpCode": original[1] })), "invalid_totp")
+        .await;
+
+    let code = enrollment_code(&setup);
+    let (other, _) = harness
+        .issued_session(login(json!({ "totpCode": code })))
+        .await;
+    harness
+        .assert_unauthorized(admin.post(REVOKE_OTHERS, proof(&code)), "invalid_totp")
+        .await;
+    let wrong = json!({ "password": "wrong passphrase", "totpCode": fresh[0] });
+    harness
+        .assert_unauthorized(admin.post(REVOKE_OTHERS, wrong), "invalid_credentials")
+        .await;
+    let revoked = harness
+        .auth_data(admin.post(REVOKE_OTHERS, proof(fresh[0])))
+        .await;
+    assert_eq!(revoked["revokedCount"], 1);
+    assert_eq!(
+        status().await["recoveryCodesVersion"],
+        result["recoveryCodesVersion"]
+    );
+    harness.assert_signed_out(Some(&other)).await;
+    harness
+        .assert_unauthorized(admin.post(REGENERATE, proof(fresh[0])), "invalid_totp")
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_security_actions_require_a_local_session_and_its_csrf_token() {
+    let harness = Harness::new();
+    let (local, setup) = setup_local(&harness, Some(true)).await;
+    let oidc = oidc_session(&harness).await;
+    let code = enrollment_code(&setup);
+    for (path, payload) in [
+        (ENABLE_PREPARE, json!({ "password": PASSWORD })),
+        (
+            ENABLE_COMPLETE,
+            json!({ "prepareToken": "pending", "totpCode": "123456" }),
+        ),
+        (DISABLE, proof(&code)),
+        (REGENERATE, proof(&code)),
+        (REVOKE_OTHERS, proof(&code)),
+    ] {
+        harness
+            .assert_unauthorized(post_json(path, payload.clone()), "unauthenticated")
+            .await;
+        for csrf in [None, Some(oidc.csrf.as_str())] {
+            let request = write("POST", path, &local, csrf, payload.clone());
+            harness
+                .assert_auth_error(request, StatusCode::FORBIDDEN, "csrf_invalid")
+                .await;
+        }
+        let mut foreign = local.post(path, payload.clone());
+        foreign
+            .headers_mut()
+            .insert(header::ORIGIN, BODY_ORIGIN.parse().unwrap());
+        harness
+            .assert_auth_error(foreign, StatusCode::FORBIDDEN, "csrf_invalid")
+            .await;
+        harness
+            .assert_auth_error(
+                oidc.post(path, payload),
+                StatusCode::FORBIDDEN,
+                "unsupported",
+            )
+            .await;
+    }
+
+    // Rejected requests must leave the valid factor available to its owner.
+    let result = harness
+        .auth_data(local.post(REGENERATE, proof(&code)))
+        .await;
+    assert!(recovery_codes(&result) != recovery_codes(&setup));
+    harness
+        .assert_unauthorized(login(json!({ "totpCode": code })), "invalid_totp")
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn idle_event_stream_ends_at_the_session_deadline() {
+    let harness = Harness::new();
+    let (admin, _) = setup_local(&harness, Some(false)).await;
+    let expiry = chrono::Utc::now().timestamp() + 2;
+    rusqlite::Connection::open(harness._data.path().join("auth/mailx-auth.sqlite3"))
+        .unwrap()
+        .execute("UPDATE sessions SET expires_at = ?1", [expiry])
+        .unwrap();
+    let mut events = harness
+        .send(get("/api/v1/events", Some(&admin)))
+        .await
+        .into_body();
+    let ready = events.frame().await.unwrap().unwrap().into_data().unwrap();
+    assert!(std::str::from_utf8(&ready).unwrap().contains("ready"));
+    let runtime = harness.state.tenants.get_if_open(&admin.user_id).unwrap();
+    let emit_after_expiry = async {
+        let delay = expiry * 1000 - chrono::Utc::now().timestamp_millis() + 10;
+        tokio::time::sleep(std::time::Duration::from_millis(delay.max(0) as u64)).await;
+        runtime.emit_sse("after-expiry", json!(null));
+    };
+    let (next, ()) = tokio::join!(events.frame(), emit_after_expiry);
+    assert!(next.is_none());
+    assert_eq!(runtime.active_sse_count(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn revoking_another_browser_ends_its_stream_before_queued_events() {
+    let harness = Harness::new();
+    let (admin, _) = setup_local(&harness, Some(false)).await;
+    let (other, _) = harness
+        .issued_session(login(json!({"rememberMe":true})))
+        .await;
+    let mut events = harness
+        .send(get("/api/v1/events", Some(&other)))
+        .await
+        .into_body();
+    let ready = events.frame().await.unwrap().unwrap().into_data().unwrap();
+    assert!(std::str::from_utf8(&ready).unwrap().contains("ready"));
+    let mut unpolled = harness
+        .send(get("/api/v1/events", Some(&other)))
+        .await
+        .into_body();
+    let runtime = harness.state.tenants.get_if_open(&admin.user_id).unwrap();
+    let result = harness
+        .auth_data(admin.post(REVOKE_OTHERS, json!({"password": PASSWORD})))
+        .await;
+    assert_eq!(result["revokedCount"], 1);
+    runtime.emit_sse("session-test", json!(null));
+    let next = tokio::time::timeout(std::time::Duration::from_secs(2), events.frame())
+        .await
+        .expect("revoked stream closes promptly");
+    assert!(next.is_none());
+    assert!(unpolled.frame().await.is_none(), "revoked before ready");
+    assert_eq!(runtime.active_sse_count(), 0);
+    harness.assert_signed_out(Some(&other)).await;
+}
+
+#[tokio::test]
+async fn local_auth_requires_readable_credentials_at_startup() {
+    let data = tempfile::tempdir().unwrap();
+    let auth_dir = data.path().join("auth");
+    std::fs::create_dir_all(&auth_dir).unwrap();
+    // SQLite can open the database and run SELECT 1, but the credential query fails.
+    rusqlite::Connection::open(auth_dir.join("mailx-auth.sqlite3"))
+        .unwrap()
+        .execute_batch("CREATE VIEW local_credentials AS SELECT * FROM missing_credentials")
+        .unwrap();
+
+    for auth_mode in ["local", "both"] {
+        let config = ServerConfig::from_lookup(|key| match key {
+            "MAILX_DATA_DIR" => Some(data.path().to_string_lossy().into_owned()),
+            "MAILX_MASTER_KEY" => Some("ab".repeat(32)),
+            "MAILX_AUTH_MODE" => Some(auth_mode.to_owned()),
+            _ => None,
+        })
+        .unwrap();
+        let error = AppState::new(config)
+            .err()
+            .expect("unreadable local credentials must prevent startup");
+        assert!(error.contains("check local admin"), "{auth_mode}: {error}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -337,27 +921,8 @@ async fn settings_and_runtimes_are_isolated_between_tenants() {
     assert_eq!(changed.status(), StatusCode::OK);
 
     // A second identity reaches the same instance through a different account.
-    let (other_id, issued) = harness
-        .state
-        .run_auth(|auth| {
-            let user_id = auth.resolve_or_provision_oidc_user(
-                "sub-other",
-                "other@example.com",
-                "Other",
-                "user",
-                false,
-            )?;
-            let session = auth.issue_session(&user_id, "oidc")?;
-            Ok((user_id, session))
-        })
-        .await
-        .expect("second tenant and session are provisioned");
-    assert_ne!(other_id, admin.user_id);
-    let other = Session {
-        cookie: issued.cookie_value,
-        csrf: issued.csrf_token,
-        user_id: other_id.clone(),
-    };
+    let other = oidc_session(&harness).await;
+    assert_ne!(other.user_id, admin.user_id);
 
     let mine = harness.send(get("/api/v1/settings", Some(&admin))).await;
     assert_eq!(body_json(mine).await["data"]["effectiveLocale"], "en");
@@ -377,7 +942,12 @@ async fn settings_and_runtimes_are_isolated_between_tenants() {
         .get_or_open(&admin.user_id)
         .await
         .unwrap();
-    let other_rt = harness.state.tenants.get_or_open(&other_id).await.unwrap();
+    let other_rt = harness
+        .state
+        .tenants
+        .get_or_open(&other.user_id)
+        .await
+        .unwrap();
     assert_ne!(admin_rt.user_dir, other_rt.user_dir);
     assert!(admin_rt.user_dir.join("mailx.sqlite3").is_file());
     assert!(other_rt.user_dir.join("mailx.sqlite3").is_file());
@@ -426,9 +996,82 @@ async fn remote_mcp_stays_unmounted_while_disabled() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_reset_invalidates_cached_body_grants_on_both_listeners() {
+    use mailx_core::MailxCore;
+
+    for separate_body in [false, true] {
+        let harness = Harness::configured("local", separate_body);
+        let (admin, _) = setup_local(&harness, Some(false)).await;
+        let config = &harness.state.config;
+        assert_eq!(config.separate_body_listener, separate_body);
+        let picture = MailxCore::body_test_picture(&MailxCore::body_test_png(2, 2));
+        let eml = config.data_dir.join("picture.eml");
+        std::fs::write(&eml, picture).unwrap();
+        let runtime = harness
+            .state
+            .tenants
+            .get_or_open(&admin.user_id)
+            .await
+            .unwrap();
+        let folder = runtime.core.create_local_folder("Pictures", None).unwrap();
+        runtime
+            .core
+            .import_local_messages(&folder.id, &[eml])
+            .unwrap();
+        let listed = harness
+            .auth_data(admin.post(
+                "/api/v1/rpc/emails_list",
+                json!({"query": {"folderId": folder.id}}),
+            ))
+            .await;
+        let id = listed["items"][0]["id"].as_str().unwrap();
+        let prepared = harness
+            .auth_data(admin.post(&format!("/api/v1/emails/{id}/body/prepare"), json!({})))
+            .await;
+        let token = prepared["documentToken"].as_str().unwrap();
+        let app = if separate_body {
+            mailx_server::body_server::router(Arc::clone(&harness.state))
+        } else {
+            harness.app.clone()
+        };
+        let document = format!("/body/{id}/{token}");
+        let part = format!("{document}/part/picture%40example.invalid");
+        for path in [&document, &part] {
+            let response = app.clone().oneshot(get(path, None)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+        }
+        let reset = std::process::Command::new(env!("CARGO_BIN_EXE_mailx-server"))
+            .args(["reset-local-admin", "--data-dir"])
+            .arg(&config.data_dir)
+            .args(["--email", "new@example.test"])
+            .env("MAILX_MASTER_KEY", "ab".repeat(32))
+            .output()
+            .unwrap();
+        assert!(reset.status.success());
+        // Exercise each entry point first, before the rejected grant is evicted.
+        let paths = if separate_body {
+            [part, document]
+        } else {
+            [document, part]
+        };
+        for path in paths {
+            let response = app.clone().oneshot(get(&path, None)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            assert!(
+                response
+                    .headers()
+                    .contains_key(header::CONTENT_SECURITY_POLICY)
+            );
+            assert!(!response.headers().contains_key(header::SET_COOKIE));
+        }
+        harness.assert_signed_out(Some(&admin)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn body_origin_keeps_its_isolation_headers_for_unknown_tokens() {
     let harness = Harness::new();
-    let body_app = mailx_server::body_server::router(Arc::clone(&harness.state.tenants));
+    let body_app = mailx_server::body_server::router(Arc::clone(&harness.state));
 
     let health = body_app
         .clone()
@@ -901,11 +1544,8 @@ async fn zero_config_single_port_auto_key_opaque_sandbox_two_step_setup_and_dyna
         "{csp}"
     );
 
-    // 2. Two-step anti-lockout admin setup: prepare validates token without deleting it.
-    let setup_token = std::fs::read_to_string(state.setup_token_path())
-        .expect("setup token exists")
-        .trim()
-        .to_owned();
+    // 2. The account is created only after the authenticator is verified.
+    assert!(!data.path().join("auth/local-setup.token").exists());
     let prepare_resp = app
         .clone()
         .oneshot(
@@ -917,7 +1557,6 @@ async fn zero_config_single_port_auto_key_opaque_sandbox_two_step_setup_and_dyna
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     json!({
-                        "setupToken": setup_token,
                         "email": "nas-admin@example.com",
                         "displayName": "NAS Admin",
                         "password": "StrongPassword!123",
@@ -929,10 +1568,7 @@ async fn zero_config_single_port_auto_key_opaque_sandbox_two_step_setup_and_dyna
         .await
         .unwrap();
     assert_eq!(prepare_resp.status(), StatusCode::OK);
-    assert!(
-        state.setup_token_path().is_file(),
-        "setup token must remain until TOTP is verified"
-    );
+    assert!(!state.run_auth(|auth| auth.has_local_admin()).await.unwrap());
     let prepare_json = body_json(prepare_resp).await;
     let prepare_token = prepare_json["data"]["prepareToken"]
         .as_str()
@@ -943,7 +1579,7 @@ async fn zero_config_single_port_auto_key_opaque_sandbox_two_step_setup_and_dyna
         .unwrap()
         .to_owned();
 
-    // Wrong 6-digit TOTP code is rejected and keeps setup token intact.
+    // An invalid code leaves setup open for another attempt.
     let wrong_totp = app
         .clone()
         .oneshot(
@@ -966,9 +1602,9 @@ async fn zero_config_single_port_auto_key_opaque_sandbox_two_step_setup_and_dyna
         .unwrap();
     assert_eq!(wrong_totp.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(error_code(&body_json(wrong_totp).await), "invalid_totp");
-    assert!(state.setup_token_path().is_file());
+    assert!(!state.run_auth(|auth| auth.has_local_admin()).await.unwrap());
 
-    // Valid live TOTP code completes setup, consumes setup token, and sets Path=/api cookie.
+    // A valid code completes setup and sets the Path=/api cookie.
     let valid_code = mailx_server::auth::totp::compute_totp_at(
         &totp_secret,
         chrono::Utc::now().timestamp().max(0) as u64,
@@ -1007,7 +1643,7 @@ async fn zero_config_single_port_auto_key_opaque_sandbox_two_step_setup_and_dyna
         !set_cookie.contains("Secure"),
         "LAN HTTP login omits Secure flag: {set_cookie}"
     );
-    assert!(!state.setup_token_path().exists());
+    assert!(state.run_auth(|auth| auth.has_local_admin()).await.unwrap());
 
     let cookie = cookie_from(&complete_resp);
     let complete_json = body_json(complete_resp).await;
@@ -1160,7 +1796,7 @@ async fn declarative_web_branding_serves_fingerprinted_custom_assets_manifest_an
     .unwrap();
     let state = AppState::new(cfg).unwrap();
     let app = mailx_server::api::router(Arc::clone(&state));
-    let body_app = mailx_server::body_server::router(Arc::clone(&state.tenants));
+    let body_app = mailx_server::body_server::router(Arc::clone(&state));
 
     let sess = body_json(
         app.clone()
@@ -1258,14 +1894,10 @@ async fn declarative_web_branding_serves_fingerprinted_custom_assets_manifest_an
             .starts_with("/custom/touch.png?v=")
     );
 
-    let tok = std::fs::read_to_string(state.setup_token_path())
-        .unwrap()
-        .trim()
-        .to_owned();
     let prep = body_json(app.oneshot(
         Request::builder().method("POST").uri("/api/v1/auth/local/setup/prepare")
             .header(header::ORIGIN, "https://mail.acme.test").header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(json!({"setupToken": tok, "email": "a@acme.test", "displayName": "A", "password": "StrongPassword!123"}).to_string())).unwrap(),
+            .body(Body::from(json!({"email": "a@acme.test", "displayName": "A", "password": "StrongPassword!123"}).to_string())).unwrap(),
     ).await.unwrap()).await;
     assert!(
         prep["data"]["otpauthUri"]

@@ -123,6 +123,80 @@ describe('writing help', () => {
     await waitFor(() => expect(body.querySelector('p')).toHaveTextContent('the meeting'))
   })
 
+  it('proofread preserves mixed inline colors, highlights, fonts, sizes, underlines and paragraph indents in one undoable step', async () => {
+    const { emit, body } = await setup({
+      bodyHtml: '<p data-indent="1">普通错别字 <span data-color="red"><mark data-highlight="yellow">重点teh提醒</mark></span> <span data-font="serif" data-size="18"><u>请确认</u></span></p><p>第二段普通内容</p>',
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'AI 写作' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '校对' }))
+    await screen.findByRole('region', { name: '校对' })
+    await emit(text('普通正确字 重点the提醒 请确认\n\n第二段普通内容'), done(), completed)
+    await waitFor(() => expect(within(cardRegion()).getByLabelText(/处修改/)).toBeInTheDocument())
+    fireEvent.click(within(cardRegion()).getByRole('button', { name: /采用/ }))
+    await waitFor(() => expect(body.textContent).toContain('重点the提醒'))
+    const firstParagraph = body.querySelectorAll('p')[0]
+    expect(firstParagraph).toHaveAttribute('data-indent', '1')
+    expect(firstParagraph).toHaveTextContent('普通正确字 重点the提醒 请确认')
+    expect(firstParagraph.querySelector('[data-color="red"]')).toHaveTextContent('重点the提醒')
+    expect(firstParagraph.querySelector('mark[data-highlight="yellow"]')).toHaveTextContent('重点the提醒')
+    expect(firstParagraph.querySelector('[data-font="serif"]')).toHaveTextContent('请确认')
+    expect(firstParagraph.querySelector('[data-size="18"]')).toHaveTextContent('请确认')
+    expect(firstParagraph.querySelector('u')).toHaveTextContent('请确认')
+    expect(body.querySelectorAll('p')[1]).toHaveTextContent('第二段普通内容')
+    expect(body.innerHTML).not.toContain('style=')
+
+    // Also verify first-line indent and single-step Undo directly via applyProofread.
+    const { Editor } = await import('@tiptap/core')
+    const { mailEditorOptions } = await import('../mail-body-editor-schema')
+    const { applyProofread } = await import('./compose-ai')
+    const direct = new Editor({
+      ...mailEditorOptions(),
+      content: '<p data-first-indent="1">普通teh <span data-color="red">红字错别</span></p>',
+    })
+    try {
+      expect(applyProofread(direct, { from: 0, to: direct.state.doc.content.size }, '普通the 红字正确')).toBe(true)
+      expect(direct.getHTML()).toBe('<p data-first-indent="1">普通the <span data-color="red">红字正确</span></p>')
+      expect(direct.commands.undo()).toBe(true)
+      expect(direct.getHTML()).toBe('<p data-first-indent="1">普通teh <span data-color="red">红字错别</span></p>')
+    } finally {
+      direct.destroy()
+    }
+  })
+
+  it('rewrite preserves uniform color on a colored selection in both preview and accepted body without coloring mixed drafts', async () => {
+    const { emit, body, handle } = await setup({
+      bodyHtml: '<p><span data-color="red">今年可能不行</span></p><p>保持原样</p>',
+    })
+    // Selecting only the uniformly red paragraph preserves red in preview and adopted content.
+    await act(async () => { handle.current?.setSelection({ from: 1, to: 7 }) })
+    fireEvent.click(screen.getByRole('button', { name: 'AI 写作' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '更正式' }))
+    await screen.findByRole('region', { name: '改写 · 更正式' })
+    await emit(text('今年恐怕不便'), done(), completed)
+    await waitFor(() => expect(cardRegion().querySelector('.mail-ai-preview [data-color="red"]')).toHaveTextContent('今年恐怕不便'))
+    expect(cardRegion().querySelector('.mail-ai-preview')?.innerHTML).not.toContain('style=')
+    fireEvent.click(within(cardRegion()).getByRole('button', { name: /采用/ }))
+    await waitFor(() => expect(body.querySelectorAll('p')[0].querySelector('[data-color="red"]')).toHaveTextContent('今年恐怕不便'))
+    expect(body.querySelectorAll('p')[1]).toHaveTextContent('保持原样')
+    expect(body.querySelectorAll('p')[1].querySelector('[data-color]')).toBeNull()
+    expect(body.innerHTML).not.toContain('style=')
+  })
+
+  it('rewrite on a mixed-color draft does not color uncolored paragraphs', async () => {
+    const { emit, body } = await setup({
+      bodyHtml: '<p><span data-color="red">红字段落</span></p><p>普通段落</p>',
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'AI 写作' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '润色' }))
+    await screen.findByRole('region', { name: '改写 · 润色' })
+    await emit(text('第一段润色\n\n第二段润色'), done(), completed)
+    await waitFor(() => expect(cardRegion().querySelector('.mail-ai-preview')).not.toBeNull())
+    expect(cardRegion().querySelector('.mail-ai-preview [data-color]')).toBeNull()
+    fireEvent.click(within(cardRegion()).getByRole('button', { name: /采用/ }))
+    await waitFor(() => expect(body.textContent).toContain('第二段润色'))
+    expect(body.querySelector('[data-color]')).toBeNull()
+  })
+
   it('never rewrites the quoted original of a reply', async () => {
     const { client, started, handle } = await setup({ bodyHtml: '<p></p><p>On Monday, Chen wrote:</p><blockquote><p>original text</p></blockquote>', kind: 'reply' })
     // A selection inside the quoted original (the "On Monday…" line and the quote): never sent.

@@ -19,6 +19,8 @@ type Options = {
   archivedView: boolean
   /** The snoozed view, where snoozing turns into "cancel snooze". */
   snoozedView?: boolean
+  /** The local Set aside view, where batch "Return to Inbox" is offered alongside Archive. */
+  setAsideView?: boolean
   /** The local Blocked Senders view: offers batch Unblock Senders and hides inapplicable Archive/Snooze. */
   blockedView?: boolean
   /** Shows the Restore to Inbox button in Trash / Junk views (else only shown when picked items can restore). */
@@ -45,6 +47,8 @@ type Options = {
   archiveMany: (items: SelectedEmail[], archive: boolean, applicable: (item: SelectedEmail) => boolean, settle: BatchSettle) => Promise<void>
   snoozeMany?: (items: SelectedEmail[], until: Date, applicable: (item: SelectedEmail) => boolean, settle: BatchSettle) => Promise<void>
   unsnoozeMany?: (items: SelectedEmail[], applicable: (item: SelectedEmail) => boolean, settle: BatchSettle) => Promise<void>
+  setAsideMany?: (items: SelectedEmail[], applicable: (item: SelectedEmail) => boolean, settle: BatchSettle) => Promise<void>
+  unsetAsideMany?: (items: SelectedEmail[], applicable: (item: SelectedEmail) => boolean, settle: BatchSettle) => Promise<void>
   weekStartsOn?: import('@/generated/accounts').WeekStartsOn
   flagMany: (items: SelectedEmail[], flag: 'read' | 'starred', wanted: boolean, settle: BatchSettle) => Promise<void>
   tags?: MailTag[]
@@ -66,6 +70,7 @@ export function useSelectionActions({
   folders,
   archivedView,
   snoozedView = false,
+  setAsideView = false,
   blockedView = false,
   showRestoreToInbox = false,
   activeTag = null,
@@ -81,6 +86,8 @@ export function useSelectionActions({
   archiveMany,
   snoozeMany,
   unsnoozeMany,
+  setAsideMany,
+  unsetAsideMany,
   weekStartsOn,
   flagMany,
   tags,
@@ -100,6 +107,11 @@ export function useSelectionActions({
     : snoozedView
       ? Boolean(item.snoozed) && !item.localOnly
       : canArchive(item, folders)
+  const canSetAsideItem = (item: SelectedEmail) => blockedView
+    ? false
+    : setAsideView
+      ? Boolean(item.setAside) && !item.localOnly
+      : !item.setAside && canArchive(item, folders)
 
   /** Starts an action unless one is running; `leave` says what drops out of the selection afterwards. */
   const run = (action: (settle: BatchSettle) => void, leave: (result: BatchResult) => void) => {
@@ -155,6 +167,10 @@ export function useSelectionActions({
     canSnoozeItem,
     onSnooze: !blockedView && snoozeMany ? (until) => run((settle) => void snoozeMany(selection.items, until, canSnoozeItem, settle), leaveDone) : undefined,
     onUnsnooze: !blockedView && unsnoozeMany ? () => run((settle) => void unsnoozeMany(selection.items, canSnoozeItem, settle), leaveDone) : undefined,
+    setAsideView,
+    canSetAsideItem,
+    onSetAside: !blockedView && !setAsideView && setAsideMany ? () => run((settle) => void setAsideMany(selection.items, canSetAsideItem, settle), leaveDone) : undefined,
+    onUnsetAside: !blockedView && setAsideView && unsetAsideMany ? () => run((settle) => void unsetAsideMany(selection.items, canSetAsideItem, settle), leaveDone) : undefined,
     weekStartsOn,
     onDelete: () => run((settle) => deleteMany(selection.items, settle), leaveDone),
     onMove: moveMany ? () => run((settle) => moveMany(selection.items, settle), leaveDone) : undefined,

@@ -17,11 +17,11 @@ export function clearRemovedAccount(queryClient: QueryClient, { accountId, draft
     ...data,
     pages: data.pages.map((page) => ({ ...page, items: page.items.filter((email) => email.accountId !== accountId) })),
   }))
-  queryClient.setQueriesData<EmailPage>({ queryKey: [...mailKeys.all, 'palette'] }, (page) => page && ({
+  queryClient.setQueriesData<EmailPage>({ queryKey: mailKeys.paletteResults() }, (page) => page && ({
     ...page, items: page.items.filter((email) => email.accountId !== accountId),
   }))
   queryClient.removeQueries({
-    queryKey: [...mailKeys.all, 'email'],
+    queryKey: mailKeys.emailDetails(),
     predicate: (query) => {
       const detail = query.state.data as EmailDetail | undefined
       // A pending detail has no data yet, but its suffix still names its account.

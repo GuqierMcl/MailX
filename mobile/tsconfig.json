@@ -19,6 +19,9 @@
       ],
       "@mailx/frontend-lib/*": [
         "../frontend/src/lib/*"
+      ],
+      "@mailx/branding-png/*": [
+        "../branding/png/*"
       ]
     }
   },
