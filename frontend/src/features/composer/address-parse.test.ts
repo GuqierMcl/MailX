@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatMailbox, formatMailboxList, isValidAddress, mergeRecipients, parseRecipient, parseRecipients, splitRecipients, toMailAddresses } from './address-parse'
+import { formatAddressList, formatMailbox, formatMailboxList, isValidAddress, mergeRecipients, parseRecipient, parseRecipients, splitRecipients, toMailAddresses } from './address-parse'
 
 describe('address validity (same rule as the core)', () => {
   it('accepts plain ASCII addresses and rejects what the core rejects', () => {
@@ -67,5 +67,20 @@ describe('copying mailboxes back into a recipient field', () => {
     const text = formatMailboxList(list)
     expect(text).toBe('plain@example.test, "Doe, Jo" <jo@example.test>, "He said \\"hi, bye\\"" <hb@example.test>, 张三 <zs@example.test>, "A <B>" <ab@example.test>')
     expect(parseRecipients(text)).toEqual(list.map((item) => ({ ...item, valid: true })))
+  })
+
+  it('formats bare addresses in first-seen order and ignores display names', () => {
+    const text = formatAddressList([
+      { name: 'Doe, Jo', address: ' jo@example.test ' },
+      { name: 'Duplicate', address: 'JO@example.test' },
+      { name: 'He said "hi"', address: 'hb@example.test' },
+      { name: null, address: '' },
+      { name: 'Another', address: 'jo@example.test' },
+    ])
+    expect(text).toBe('jo@example.test, hb@example.test')
+    expect(parseRecipients(text)).toEqual([
+      { name: null, address: 'jo@example.test', valid: true },
+      { name: null, address: 'hb@example.test', valid: true },
+    ])
   })
 })

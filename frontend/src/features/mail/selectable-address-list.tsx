@@ -6,7 +6,7 @@ import type { MailAddress } from '@/generated/accounts'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toast'
 import { useContactDirectory, withContactName } from '@/features/contacts/contact-directory'
-import { formatMailboxList } from '@/features/composer/address-parse'
+import { formatAddressList } from '@/features/composer/address-parse'
 import { t } from '@/i18n'
 import { writeClipboardText } from '@/lib/clipboard'
 import type { MailxClient } from '@/lib/mailx-client'
@@ -38,6 +38,10 @@ function sameSelection(a: ReadonlySet<number>, b: ReadonlySet<number>): boolean 
   if (a.size !== b.size) return false
   for (const index of a) if (!b.has(index)) return false
   return true
+}
+
+function addressListCount(text: string): number {
+  return text ? text.split(', ').length : 0
 }
 
 function isSelectionModifier(event: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean; altKey: boolean }): boolean {
@@ -80,8 +84,8 @@ function selectedAddressIndexes(row: HTMLElement | null, selection: Selection | 
  * The address text stays selectable as ordinary text and each chip keeps its
  * contact-card click and right-click menu. A mouse sweep from the row's blank
  * space, or Shift/Ctrl-click on a chip, also selects addresses for a clean
- * RFC 5322 copy; the native copy event is canonicalized when it touches these
- * chips, so copying a multi-line visual selection still pastes into Compose.
+ * bare-address copy; the native copy event is canonicalized when it touches
+ * these chips, so copying a multi-line visual selection still pastes into Compose.
  */
 export function SelectableAddressList({
   label,
@@ -112,6 +116,8 @@ export function SelectableAddressList({
   useEffect(() => {
     resolvedRef.current = resolvedAddresses
   }, [resolvedAddresses])
+  const allAddressesText = useMemo(() => formatAddressList(resolvedAddresses), [resolvedAddresses])
+  const allAddressesCount = addressListCount(allAddressesText)
 
   const [selected, setSelected] = useState<ReadonlySet<number>>(EMPTY_SELECTION)
   const selectedRef = useRef<ReadonlySet<number>>(EMPTY_SELECTION)
@@ -171,9 +177,11 @@ export function SelectableAddressList({
       .sort((a, b) => a - b)
       .map((index) => resolvedRef.current[index])
       .filter((address): address is MailAddress => Boolean(address))
-    if (items.length === 0) return
-    if (await writeClipboardText(formatMailboxList(items))) {
-      toast.success(t('mail:addressesCopied', { count: items.length }))
+    const text = formatAddressList(items)
+    const count = addressListCount(text)
+    if (count === 0) return
+    if (await writeClipboardText(text)) {
+      toast.success(t('mail:addressesCopied', { count }))
     } else {
       toast.error(t('mail:copyAddressesFailed'))
     }
@@ -209,10 +217,12 @@ export function SelectableAddressList({
         .sort((a, b) => a - b)
         .map((index) => resolvedRef.current[index])
         .filter((address): address is MailAddress => Boolean(address))
-      if (items.length === 0) return
+      const text = formatAddressList(items)
+      const count = addressListCount(text)
+      if (count === 0) return
       event.preventDefault()
-      event.clipboardData?.setData('text/plain', formatMailboxList(items))
-      toast.success(t('mail:addressesCopied', { count: items.length }))
+      event.clipboardData?.setData('text/plain', text)
+      toast.success(t('mail:addressesCopied', { count }))
     }
     document.addEventListener('copy', onCopy)
     return () => document.removeEventListener('copy', onCopy)
@@ -547,11 +557,11 @@ export function SelectableAddressList({
               variant="ghost"
               size="xs"
               className="text-muted-foreground hover:text-foreground"
-              aria-label={t('mail:copyAllAddressesLabel', { count: addresses.length, label })}
+              aria-label={t('mail:copyAllAddressesLabel', { count: allAddressesCount, label })}
               onClick={copyAll}
             >
               <HugeiconsIcon icon={Copy01Icon} className="size-3" aria-hidden="true" />
-              <span>{t('mail:copyAllAddresses', { count: addresses.length })}</span>
+              <span>{t('mail:copyAllAddresses', { count: allAddressesCount })}</span>
             </Button>
           </span>
           <div

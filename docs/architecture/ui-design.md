@@ -32,8 +32,8 @@
 - **表格分两类。** 可点击表头排序的数据表，表头用 `select-none`、单元格业务数据用 `select-text`；AI 回复等纯内容型 Markdown 表格整体视为内容，根节点加 `select-text`。
 - **拖选不能触发点击。** 可点击区域若允许选中内部数据，必须像对话卡片头部那样在点击处理里检查 `window.getSelection()`，拖选文字后不执行激活、收起或打开动作。
 - **只在真正的内容根节点放开。** 不要给整个应用或含导航、按钮的大容器加 `select-text`；按钮等控件自身的 `select-none` 继续保留，避免在内容区内点击按钮时出现选区。
-- **展开态地址行局部放开。** 收件人、抄送和回复给的展开详情继续用 `select-text`，地址芯片在原位使用非原生 `role="button"` 触发器并以局部内联 `user-select: text` 覆盖全局 `user-select: none` 与 `ContextMenuTrigger` 的 `select-none`，不改变其它按钮控件。拖选命中地址时，`copy` 事件按命中的完整地址重新输出 RFC 5322 逗号分隔文本，不直接采用浏览器可能拼出的姓名、换行或截断文字；拖选后的首次点击不得打开联系人卡片，普通单击与右键菜单保持原行为。折叠摘要保持原样；错误回退的 `PlainAddress` 仍是可选中文本，不依赖联系人卡片。
-- **收件人批量复制控件。** 展开的 To、Cc、Reply-To 行各提供「复制全部（N）」和选中后的「复制所选（N）」，支持从行内空白处框选、`Shift`/`Cmd/Ctrl` 单击、`Shift + 空格` 与 `Cmd/Ctrl + C`；`Esc`、点击行外或失焦取消，触控不启动框选。读屏通过 `role="group"`、地址的 `aria-pressed`、状态区的 `aria-live` 与带角色名称的复制按钮获取数量，复制使用共享的 `formatMailboxList` 与 `writeClipboardText`；折叠摘要只显示前 5 人，但复制与选择始终基于完整地址数组。
+- **展开态地址行局部放开。** 收件人、抄送和回复给的展开详情继续用 `select-text`，地址芯片在原位使用非原生 `role="button"` 触发器并以局部内联 `user-select: text` 覆盖全局 `user-select: none` 与 `ContextMenuTrigger` 的 `select-none`，不改变其它按钮控件。拖选命中地址时，`copy` 事件按命中的完整地址重新输出按原顺序去重后的裸邮箱逗号分隔文本，不直接采用浏览器可能拼出的姓名、换行或截断文字；拖选后的首次点击不得打开联系人卡片，普通单击与右键菜单保持原行为。折叠摘要保持原样；错误回退的 `PlainAddress` 仍是可选中文本，不依赖联系人卡片。
+- **收件人批量复制控件。** 展开的 To、Cc、Reply-To 行各提供「复制全部（N）」和选中后的「复制所选（N）」，支持从行内空白处框选、`Shift`/`Cmd/Ctrl` 单击、`Shift + 空格` 与 `Cmd/Ctrl + C`；`Esc`、点击行外或失焦取消，触控不启动框选。读屏通过 `role="group"`、地址的 `aria-pressed`、状态区的 `aria-live` 与带角色名称的复制按钮获取数量，复制使用只输出裸地址的 `formatAddressList` 与 `writeClipboardText`；折叠摘要只显示前 5 人，但复制与选择始终基于完整地址数组。
 
 ## 总体结构
 

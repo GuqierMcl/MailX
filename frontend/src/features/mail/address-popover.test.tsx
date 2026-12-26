@@ -767,19 +767,18 @@ function PasteHarness() {
   return (
     <>
       <RecipientField label="新邮件收件人" value={value} onChange={setValue} />
-      <output aria-label="pasted-recipients">
-        {value.map((item) => `${item.name ?? ''}|${item.address}`).join(', ')}
-      </output>
+      <output aria-label="pasted-recipients">{value.map((item) => item.address).join(', ')}</output>
+      <output aria-label="pasted-has-names">{String(value.some((item) => item.name !== null))}</output>
     </>
   )
 }
 
 describe('reader recipient batch copy', () => {
-  it('copies the full folded To/Cc lists with RFC 5322 quoting and pastes back into Compose', async () => {
+  it('copies the full folded To/Cc lists as bare addresses and pastes back into Compose', async () => {
     const user = userEvent.setup()
     const clipboard = setClipboard()
     const to: MailAddress[] = [
-      { name: 'Doe, Jo', address: 'jo@example.test' },
+      { name: 'Doe, "Jo"', address: 'jo@example.test' },
       { name: 'Person 2', address: 'p2@example.test' },
       { name: 'Person 3', address: 'p3@example.test' },
       { name: 'Person 4', address: 'p4@example.test' },
@@ -793,20 +792,20 @@ describe('reader recipient batch copy', () => {
     let view: ReturnType<typeof render> | null = null
     try {
       view = renderEmailDetail(makeDetail(makeSummary(), { to, cc, replyTo: [REPLY] }))
-      expect(screen.getByText('Doe, Jo，Person 2，Person 3，Person 4，Person 5 +3 人')).toBeInTheDocument()
+      expect(screen.getByText('Doe, "Jo"，Person 2，Person 3，Person 4，Person 5 +3 人')).toBeInTheDocument()
       await user.click(screen.getByRole('button', { name: '展开收件人详情' }))
 
-      const expectedTo = '"Doe, Jo" <jo@example.test>, Person 2 <p2@example.test>, Person 3 <p3@example.test>, Person 4 <p4@example.test>, Person 5 <p5@example.test>, Person 6 <p6@example.test>'
+      const expectedTo = 'jo@example.test, p2@example.test, p3@example.test, p4@example.test, p5@example.test, p6@example.test'
       await user.click(screen.getByRole('button', { name: '复制全部收件人邮箱地址（6 个）' }))
       await waitFor(() => expect(clipboard.writeText).toHaveBeenCalledWith(expectedTo))
       expect(await screen.findByText('已复制 6 个邮箱地址')).toBeInTheDocument()
 
       await user.click(screen.getByRole('button', { name: '复制全部抄送邮箱地址（2 个）' }))
-      await waitFor(() => expect(clipboard.writeText).toHaveBeenLastCalledWith('Carol <carol@example.test>, Dana <dana@example.test>'))
+      await waitFor(() => expect(clipboard.writeText).toHaveBeenLastCalledWith('carol@example.test, dana@example.test'))
       expect(await screen.findByText('已复制 2 个邮箱地址')).toBeInTheDocument()
 
       await user.click(screen.getByRole('button', { name: '复制全部回复给邮箱地址（1 个）' }))
-      await waitFor(() => expect(clipboard.writeText).toHaveBeenLastCalledWith('Reply Desk <reply@example.com>'))
+      await waitFor(() => expect(clipboard.writeText).toHaveBeenLastCalledWith('reply@example.com'))
       expect(await screen.findByText('已复制 1 个邮箱地址')).toBeInTheDocument()
 
       const personChip = screen.getByRole('button', { name: 'Person 2 <p2@example.test>' })
@@ -833,9 +832,34 @@ describe('reader recipient batch copy', () => {
       const input = screen.getByRole('combobox', { name: '新邮件收件人' })
       await user.click(input)
       await user.paste(expectedTo)
-      expect(screen.getByLabelText('pasted-recipients')).toHaveTextContent('Doe, Jo|jo@example.test, Person 2|p2@example.test, Person 3|p3@example.test, Person 4|p4@example.test, Person 5|p5@example.test, Person 6|p6@example.test')
+      expect(screen.getByLabelText('pasted-recipients')).toHaveTextContent(expectedTo)
+      expect(screen.getByLabelText('pasted-has-names')).toHaveTextContent('false')
     } finally {
       view?.unmount()
+      clipboard.restore()
+    }
+  })
+
+  it('deduplicates copied addresses case-insensitively and keeps first-seen order', async () => {
+    const user = userEvent.setup()
+    const clipboard = setClipboard()
+    try {
+      renderEmailDetail(makeDetail(makeSummary(), {
+        to: [
+          { name: 'Doe, Jo', address: 'jo@example.test' },
+          { name: 'Beta', address: 'beta@example.test' },
+          { name: 'Duplicate', address: ' JO@EXAMPLE.TEST ' },
+          { name: 'Gamma', address: 'gamma@example.test' },
+          { name: 'Beta again', address: 'BETA@example.test' },
+        ],
+        cc: [],
+        replyTo: [],
+      }))
+      await user.click(screen.getByRole('button', { name: '展开收件人详情' }))
+      await user.click(screen.getByRole('button', { name: '复制全部收件人邮箱地址（3 个）' }))
+      await waitFor(() => expect(clipboard.writeText).toHaveBeenCalledWith('jo@example.test, beta@example.test, gamma@example.test'))
+      expect(await screen.findByText('已复制 3 个邮箱地址')).toBeInTheDocument()
+    } finally {
       clipboard.restore()
     }
   })
@@ -863,7 +887,7 @@ describe('reader recipient batch copy', () => {
       expect(status).toHaveTextContent('已选 2 个地址')
 
       await user.click(within(row).getByRole('button', { name: '复制所选的 2 个收件人邮箱地址' }))
-      await waitFor(() => expect(clipboard.writeText).toHaveBeenCalledWith('Bob <bob@example.com>, Carol <carol@example.com>'))
+      await waitFor(() => expect(clipboard.writeText).toHaveBeenCalledWith('bob@example.com, carol@example.com'))
       expect(await screen.findByText('已复制 2 个邮箱地址')).toBeInTheDocument()
     } finally {
       clipboard.restore()
@@ -895,7 +919,7 @@ describe('reader recipient batch copy', () => {
       expect(status).toHaveTextContent('已选 2 个地址')
 
       fireEvent.keyDown(within(items[2]).getByRole('button'), { key: 'c', metaKey: true })
-      await waitFor(() => expect(clipboard.writeText).toHaveBeenCalledWith('Alice <alice@example.com>, Carol <carol@example.com>'))
+      await waitFor(() => expect(clipboard.writeText).toHaveBeenCalledWith('alice@example.com, carol@example.com'))
 
       fireEvent.keyDown(within(items[0]).getByRole('button'), { key: ' ', shiftKey: true })
       expect(items[0]).not.toHaveAttribute('data-selected')
@@ -944,7 +968,7 @@ describe('reader recipient batch copy', () => {
     const copyEvent = createEvent.copy(document)
     Object.defineProperty(copyEvent, 'clipboardData', { value: { setData } })
     fireEvent(document, copyEvent)
-    expect(setData).toHaveBeenCalledWith('text/plain', 'Alice <alice@example.com>, Bob <bob@example.com>')
+    expect(setData).toHaveBeenCalledWith('text/plain', 'alice@example.com, bob@example.com')
     selection.removeAllRanges()
   })
 
