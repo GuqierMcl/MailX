@@ -98,9 +98,15 @@ export function buildScopedEmailListQuery(args: {
   scope: MailboxScope;
   text?: string | null;
   unreadOnly?: boolean;
+  groupConversations?: boolean;
   limit?: number;
 }): Omit<EmailListQuery, "cursor"> {
-  const { scope, unreadOnly = false, limit = DEFAULT_SEARCH_PAGE_SIZE } = args;
+  const {
+    scope,
+    unreadOnly = false,
+    groupConversations = false,
+    limit = DEFAULT_SEARCH_PAGE_SIZE,
+  } = args;
   const trimmedText = args.text?.trim() ?? "";
   const hasSearch = trimmedText.length > 0;
 
@@ -117,6 +123,7 @@ export function buildScopedEmailListQuery(args: {
     hasAttachment: null,
     fromAddress: null,
     groupSenders: false,
+    ...(groupConversations && !hasSearch ? { groupConversations: true } : {}),
     receivedAfter: null,
     receivedBefore: null,
     limit,

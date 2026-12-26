@@ -2,7 +2,17 @@
 
 状态：**Accepted；第一阶段已在 iOS 与 Android 双端落地（未发布 / 测试中）**。此文定义 MailX 移动端（iOS 与 Android）的界面风格、双端自适应材质与单屏触控规范；与桌面端[界面设计语言](ui-design.md)共享品牌基因，新增或修改移动端界面时以此文为准。与实际代码冲突时以代码和测试为准，新的明确设计优先于本文，更新时同步修订。
 
-## 1. 双端材质规范：一套语义原语，两端原生质感
+## 1. 唯一主题事实源与双端材质规范
+
+移动端参照桌面端（`frontend/src/index.css` + `frontend/src/lib/appearance.ts`）的单一事实源架构，将所有语义令牌、明暗信号与原生宿主外观同步收口在 `mobile/src/theme/`（由 `mobile/src/theme/theme-architecture.test.ts` 自动化门禁守护）：
+
+- **唯一令牌入口（`mobile/src/theme/tokens.ts`）**：集中定义 `LIGHT_PALETTE`、`DARK_PALETTE`（涵盖画布/表面色阶、行按压态、卡片弱描边、状态图标色、验证码芯片、搜索高亮、弹窗遮罩 `scrim` 与顶部把手 `sheetGrabber`）以及账号色板、头像/附件语义色板。业务页面与组件**禁止手写裸 `#hex` / 静态 `rgba(...)` 颜色字面量或 `isDark ? rgba(...)` 三元色值分支**；修改主题色只需改 `tokens.ts` 一处，全局同步生效。
+- **唯一明暗信号与五端同步中枢（`mobile/src/theme/theme-context.tsx` + `theme-derivations.ts`）**：全应用仅 `MailxThemeProvider` 一处读取 `useColorScheme()` 并结合 `settings.appearance.theme` 算出唯一的 `colorScheme: "light" | "dark"`，同步驱动 5 个宿主层：
+  1. JS 语义调色板（`palette` / `colorScheme` / `mailBodyDark`）；
+  2. OS 原生窗口外观（`Appearance.setColorScheme("light" | "dark" | "unspecified")`，覆盖 `UIWindow`、`<GlassContainer>`、系统 `Alert`、键盘与滚动条）；
+  3. 原生路由与导航栏（通过 `expo-router` `<ThemeProvider value={navigationTheme}>` 与统一派生的 `stackScreenOptions` / `headerUserInterfaceStyle: colorScheme` 驱动所有 `UINavigationBar` 原生液态玻璃圆钮与无缝画布底色，业务二级页面**禁止各自零散覆写 `headerStyle`**）；
+  4. 状态栏与根窗口底色（`<StatusBar style={palette.statusBarStyle} />` 与 `SystemUI.setBackgroundColorAsync(palette.canvas)`）；
+  5. 液态玻璃原语层（`<GlassView>` 与 `<GlassContainer>` 统一消费 `colorScheme` 并以 `key={colorScheme}` 在主题切换时干净重建原生 `UIGlassEffect`，杜绝动态切深浅色残留浅色玻璃底）。
 
 移动端界面统一通过 `mobile/src/components/glass/GlassPrimitives.tsx` 提供的语义原语构建交互控件（`GlassButton`、`GlassInputCapsule`、`GlassPillGroup`、`GlassDockCapsule`、`GlassDockAction`、`GlassSurface`），业务页面**禁止手写裸 `<Pressable>` 拼装按钮外观**。双端视觉差异集中在原语层自动适配，保持业务代码纯净：
 

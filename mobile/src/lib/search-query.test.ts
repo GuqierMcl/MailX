@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  buildScopedEmailListQuery,
   buildSearchEmailQuery,
   defaultSearchScopeMode,
   isDraftsSearchScope,
@@ -127,5 +128,27 @@ describe("search-query helpers", () => {
     });
     expect(trashQ.folderRole).toBe("trash");
     expect(trashQ.excludeFolderRoles).toEqual([]);
+    expect(trashQ.groupConversations).toBeUndefined();
+  });
+
+  test("attaches groupConversations only when requested on non-search scoped queries", () => {
+    const grouped = buildScopedEmailListQuery({
+      scope: { kind: "unified", role: "inbox" },
+      groupConversations: true,
+    });
+    expect(grouped.groupConversations).toBe(true);
+
+    const ungrouped = buildScopedEmailListQuery({
+      scope: { kind: "unified", role: "inbox" },
+      groupConversations: false,
+    });
+    expect(ungrouped.groupConversations).toBeUndefined();
+
+    const searched = buildScopedEmailListQuery({
+      scope: { kind: "unified", role: "inbox" },
+      text: "release",
+      groupConversations: true,
+    });
+    expect(searched.groupConversations).toBeUndefined();
   });
 });

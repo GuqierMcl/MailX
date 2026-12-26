@@ -23,6 +23,7 @@ import {
 import { findMobileProvider } from "@/features/accounts/providers";
 import { formatMobileError } from "@/lib/errors";
 import { mobileClient } from "@/lib/mobile-client";
+import { resolveMobileAccountSyncDisplay } from "@/lib/sync-status";
 import { useMailxApp } from "@/state/app-context";
 import { useMailxTheme } from "@/theme/theme-context";
 
@@ -32,7 +33,7 @@ export default function AccountsScreen() {
   const { t } = useTranslation();
   const { palette } = useMailxTheme();
   const queryClient = useQueryClient();
-  const { accounts, syncStates, showToast } = useMailxApp();
+  const { accounts, syncStates, syncQuietNow, showToast } = useMailxApp();
 
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
 
@@ -140,6 +141,10 @@ export default function AccountsScreen() {
           accounts.map((account) => {
             const provider = findMobileProvider(account.providerId);
             const sync = syncStates[account.id];
+            const syncDisplay = resolveMobileAccountSyncDisplay(
+              sync,
+              syncQuietNow,
+            );
             const verifying = verifyingId === account.id;
             return (
               <View
@@ -165,7 +170,7 @@ export default function AccountsScreen() {
                         { backgroundColor: account.color || palette.primary },
                       ]}
                     >
-                      <Ionicons name="mail" size={16} color="#FFFFFF" />
+                      <Ionicons name="mail" size={16} color={palette.onBrand} />
                     </View>
                   )}
 
@@ -182,16 +187,28 @@ export default function AccountsScreen() {
                     >
                       {account.emailAddress}
                     </Text>
-                    {sync?.failure ? (
+                    {syncDisplay.kind === "stopped" ? (
                       <Text
                         style={[styles.errText, { color: palette.destructive }]}
                         numberOfLines={2}
                       >
-                        {t(`errors:${sync.failure.code}`, {
-                          defaultValue: sync.failure.message,
+                        {t(`errors:${syncDisplay.failure.code}`, {
+                          defaultValue: syncDisplay.failure.message,
                         })}
                       </Text>
-                    ) : sync?.phase === "syncing" ? (
+                    ) : syncDisplay.kind === "retrying" ? (
+                      <Text
+                        style={[styles.errText, { color: palette.warning }]}
+                        numberOfLines={2}
+                      >
+                        {t("accounts:syncRetrying", {
+                          reason: t(`errors:${syncDisplay.failure.code}`, {
+                            defaultValue: syncDisplay.failure.message,
+                          }),
+                          defaultValue: `Retrying: ${syncDisplay.failure.message}`,
+                        })}
+                      </Text>
+                    ) : syncDisplay.kind === "syncing" ? (
                       <Text
                         style={[styles.statusText, { color: palette.primary }]}
                       >

@@ -55,6 +55,10 @@ import {
 } from "@/lib/folder-tree";
 import { mobileClient } from "@/lib/mobile-client";
 import {
+  resolveMobileAccountSyncDisplay,
+  visibleSyncFailure,
+} from "@/lib/sync-status";
+import {
   useMailxApp,
   type MailboxScope,
   type UnifiedMailboxRole,
@@ -98,7 +102,7 @@ export function FolderDrawer({
   const { palette } = useMailxTheme();
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
-  const { accounts, syncStates, scope, setScope } = useMailxApp();
+  const { accounts, syncStates, syncQuietNow, scope, setScope } = useMailxApp();
 
   const [mounted, setMounted] = useState(visible);
   const [refreshingAccountId, setRefreshingAccountId] = useState<string | null>(
@@ -253,8 +257,10 @@ export function FolderDrawer({
   );
   const hasSyncFailure = useMemo(
     () =>
-      remoteAccounts.some((acc) => syncStates[acc.id]?.phase === "failed"),
-    [remoteAccounts, syncStates],
+      remoteAccounts.some((acc) =>
+        Boolean(visibleSyncFailure(syncStates[acc.id], syncQuietNow)),
+      ),
+    [remoteAccounts, syncStates, syncQuietNow],
   );
   const tags: MailTag[] = tagsQuery.data ?? [];
 
@@ -1131,11 +1137,11 @@ export function FolderDrawer({
 
   const renderRemoteAccountSection = (account: Account) => {
     const sync = syncStates[account.id];
+    const syncDisplay = resolveMobileAccountSyncDisplay(sync, syncQuietNow);
     const ownFolders = allFoldersByAccount.get(account.id) ?? [];
     const tree = partitionedByAccount.get(account.id)?.visible ?? [];
     const isSyncing =
-      sync?.phase === "syncing" || refreshingAccountId === account.id;
-    const isFailed = sync?.phase === "failed";
+      syncDisplay.kind === "syncing" || refreshingAccountId === account.id;
     const accountUnread = tree.reduce(
       (sum, node) => sum + node.unreadWithChildren,
       0,
@@ -1228,11 +1234,17 @@ export function FolderDrawer({
                 color={palette.primary}
                 style={styles.syncSpinnerScale}
               />
-            ) : isFailed ? (
+            ) : syncDisplay.kind === "stopped" ? (
               <Ionicons
                 name="alert-circle"
                 size={16}
                 color={palette.destructive}
+              />
+            ) : syncDisplay.kind === "retrying" ? (
+              <Ionicons
+                name="alert-circle"
+                size={16}
+                color={palette.warning}
               />
             ) : (
               <Ionicons
@@ -1246,7 +1258,9 @@ export function FolderDrawer({
 
         {ownFolders.length === 0 ? (
           <Text style={[styles.emptyFoldersHint, { color: palette.textSubtle }]}>
-            {sync?.phase === "failed" || sync?.phase === "idle"
+            {syncDisplay.kind === "stopped" ||
+            syncDisplay.kind === "retrying" ||
+            sync?.phase === "idle"
               ? t("mail:nav.noFolders", { defaultValue: "No folders" })
               : t("mail:nav.syncingFolders", {
                   defaultValue: "Syncing folders…",
@@ -1311,7 +1325,13 @@ export function FolderDrawer({
       onRequestClose={onClose}
     >
       <GestureHandlerRootView style={styles.modalRoot}>
-        <Animated.View style={[styles.scrim, scrimAnimatedStyle]}>
+        <Animated.View
+          style={[
+            styles.scrim,
+            { backgroundColor: palette.scrim },
+            scrimAnimatedStyle,
+          ]}
+        >
           <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
         </Animated.View>
 
@@ -1323,6 +1343,7 @@ export function FolderDrawer({
               {
                 width: DRAWER_WIDTH,
                 backgroundColor: palette.canvas,
+                shadowColor: palette.shadowColor,
                 paddingTop: insets.top + 10,
                 paddingBottom: Math.max(insets.bottom, 12) + 8,
               },
@@ -1692,7 +1713,6 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
     left: 0,
-    backgroundColor: "rgba(0, 0, 0, 0.36)",
   },
   drawer: {
     position: "absolute",
@@ -1700,7 +1720,6 @@ const styles = StyleSheet.create({
     bottom: 0,
     left: 0,
     paddingHorizontal: 12,
-    shadowColor: "#000000",
     shadowOpacity: 0.22,
     shadowRadius: 18,
     shadowOffset: { width: 4, height: 0 },

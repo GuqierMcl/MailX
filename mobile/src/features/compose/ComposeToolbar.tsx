@@ -556,7 +556,7 @@ export function ComposeToolbar({
         onRequestClose={() => setLinkModalOpen(false)}
       >
         <Pressable
-          style={styles.modalScrim}
+          style={[styles.modalScrim, { backgroundColor: palette.scrim }]}
           onPress={() => setLinkModalOpen(false)}
         >
           <Pressable
@@ -647,7 +647,12 @@ export function ComposeToolbar({
                     { backgroundColor: palette.primary },
                   ]}
                 >
-                  <Text style={styles.modalPrimaryText}>
+                  <Text
+                    style={[
+                      styles.modalPrimaryText,
+                      { color: palette.primaryText },
+                    ]}
+                  >
                     {t("compose:linkModal.apply", { defaultValue: "Apply" })}
                   </Text>
                 </Pressable>
@@ -743,7 +748,6 @@ const styles = StyleSheet.create({
   },
   modalScrim: {
     flex: 1,
-    backgroundColor: "rgba(0, 0, 0, 0.42)",
     justifyContent: "center",
     paddingHorizontal: 24,
   },
@@ -792,7 +796,6 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
   modalPrimaryText: {
-    color: "#ffffff",
     fontSize: 14,
     fontWeight: "600",
   },

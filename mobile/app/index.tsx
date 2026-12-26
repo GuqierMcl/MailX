@@ -27,6 +27,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 
 import type {
+  ConversationMode,
   DraftSummary,
   EmailSummary,
   Folder,
@@ -65,9 +66,14 @@ import {
 import { countsUnread } from "@/lib/folder-tree";
 import { formatMobileError } from "@/lib/errors";
 import {
+  collectSelectedMembers,
   getAccountInlineColors,
   getMailRowMetrics,
+  isRowSelected,
+  resolveRowMembers,
+  selectAllRowMemberIds,
   shouldShowRowDivider,
+  toggleRowSelectionIds,
 } from "@/lib/mail-card-helpers";
 import {
   generateUuidV4,
@@ -186,14 +192,23 @@ export default function InboxScreen() {
     [tagsQuery.data],
   );
 
+  const conversationMode: ConversationMode =
+    settings?.settings.appearance.conversationMode ?? "listAndReader";
+  const groupConversations = conversationMode === "listAndReader";
+
+  useEffect(() => {
+    setSelectedIds(new Set());
+  }, [scope, groupConversations]);
+
   const baseQuery = useMemo(
     () =>
       buildScopedEmailListQuery({
         scope,
         unreadOnly,
+        groupConversations,
         limit: PAGE_SIZE,
       }),
-    [scope, unreadOnly],
+    [scope, unreadOnly, groupConversations],
   );
 
   const isDraftsScope = scope.kind === "drafts";
@@ -596,12 +611,7 @@ export default function InboxScreen() {
   }, [attentionOutboxItems, busyActionId, invalidateMail, setScope, showToast, t]);
 
   const handleToggleSelection = useCallback((email: EmailSummary) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(email.id)) next.delete(email.id);
-      else next.add(email.id);
-      return next;
-    });
+    setSelectedIds((prev) => toggleRowSelectionIds(prev, email));
   }, []);
 
   const handleRowPress = useCallback(
@@ -672,27 +682,69 @@ export default function InboxScreen() {
 
   const handleSwipeAction = useCallback(
     async (email: EmailSummary, action: SupportedMobileSwipeAction) => {
+      const members = resolveRowMembers(email);
+      const serverMembers = members.filter((member) => !member.localOnly);
       try {
         switch (action) {
-          case "read":
-            await mobileClient.emailSetFlag(email.id, "read", !email.isRead);
+          case "read": {
+            if (serverMembers.length === 0) return;
+            const wanted = serverMembers.some((member) => !member.isRead);
+            if (serverMembers.length === 1) {
+              await mobileClient.emailSetFlag(
+                serverMembers[0].id,
+                "read",
+                wanted,
+              );
+            } else {
+              await mobileClient.emailsSetFlag(
+                serverMembers.map((member) => member.id),
+                "read",
+                wanted,
+              );
+            }
             invalidateMail();
             break;
-          case "star":
-            await mobileClient.emailSetFlag(
-              email.id,
-              "starred",
-              !email.isStarred,
-            );
+          }
+          case "star": {
+            if (serverMembers.length === 0) return;
+            const anyStarred = serverMembers.some((member) => member.isStarred);
+            if (anyStarred) {
+              const starredIds = serverMembers
+                .filter((member) => member.isStarred)
+                .map((member) => member.id);
+              if (starredIds.length === 1) {
+                await mobileClient.emailSetFlag(starredIds[0], "starred", false);
+              } else {
+                await mobileClient.emailsSetFlag(starredIds, "starred", false);
+              }
+            } else {
+              await mobileClient.emailSetFlag(
+                serverMembers[0].id,
+                "starred",
+                true,
+              );
+            }
             invalidateMail();
             break;
+          }
           case "archive": {
-            const outcome = email.archived
-              ? await mobileClient.emailUnarchive([email.id])
-              : await mobileClient.emailArchive([email.id]);
+            if (serverMembers.length === 0) return;
+            const serverIds = serverMembers.map((member) => member.id);
+            const unarchiving =
+              scope.kind === "archived" ||
+              serverMembers.every((member) => member.archived);
+            const outcome = unarchiving
+              ? await mobileClient.emailUnarchive(
+                  serverIds,
+                  serverIds.length > 1,
+                )
+              : await mobileClient.emailArchive(
+                  serverIds,
+                  serverIds.length > 1,
+                );
             invalidateMail();
             showToast(
-              email.archived
+              unarchiving
                 ? t("mail:movedToInbox", { defaultValue: "Moved to Inbox" })
                 : t("mail:archivedSuccess", { defaultValue: "Archived" }),
               outcome.undoToken
@@ -707,35 +759,47 @@ export default function InboxScreen() {
             break;
           }
           case "delete":
-            await executeDelete([email.id], false);
+            await executeDelete(
+              members.map((member) => member.id),
+              false,
+            );
             break;
         }
       } catch (error: unknown) {
         showToast(formatMobileError(error, t));
       }
     },
-    [executeDelete, invalidateMail, showToast, t],
+    [executeDelete, invalidateMail, scope.kind, showToast, t],
   );
 
-  const selectedEmails = useMemo(
-    () => emails.filter((e) => selectedIds.has(e.id)),
+  const selectedMembers = useMemo(
+    () => collectSelectedMembers(emails, selectedIds),
     [emails, selectedIds],
   );
 
   const selectedAccountId = useMemo(() => {
-    const uniqueAccounts = new Set(selectedEmails.map((e) => e.accountId));
-    return uniqueAccounts.size === 1 ? selectedEmails[0]?.accountId ?? null : null;
-  }, [selectedEmails]);
+    const uniqueAccounts = new Set(selectedMembers.map((m) => m.accountId));
+    return uniqueAccounts.size === 1
+      ? (selectedMembers[0]?.accountId ?? null)
+      : null;
+  }, [selectedMembers]);
 
   const handleBatchFlag = async (flag: "read" | "starred") => {
-    const ids = Array.from(selectedIds);
-    if (ids.length === 0) return;
+    const serverMembers = selectedMembers.filter((member) => !member.localOnly);
+    if (serverMembers.length === 0) {
+      setSelectedIds(new Set());
+      return;
+    }
     const wanted =
       flag === "read"
-        ? selectedEmails.some((e) => !e.isRead)
-        : selectedEmails.some((e) => !e.isStarred);
+        ? serverMembers.some((member) => !member.isRead)
+        : serverMembers.some((member) => !member.isStarred);
     try {
-      await mobileClient.emailsSetFlag(ids, flag, wanted);
+      await mobileClient.emailsSetFlag(
+        serverMembers.map((member) => member.id),
+        flag,
+        wanted,
+      );
       invalidateMail();
       setSelectedIds(new Set());
     } catch (error: unknown) {
@@ -744,8 +808,12 @@ export default function InboxScreen() {
   };
 
   const handleBatchArchive = async () => {
-    const ids = Array.from(selectedIds);
-    if (ids.length === 0) return;
+    const serverMembers = selectedMembers.filter((member) => !member.localOnly);
+    if (serverMembers.length === 0) {
+      setSelectedIds(new Set());
+      return;
+    }
+    const ids = serverMembers.map((member) => member.id);
     const isArchivedScope = scope.kind === "archived";
     try {
       const outcome = isArchivedScope
@@ -772,9 +840,13 @@ export default function InboxScreen() {
   };
 
   const handleBatchMove = async (target: Folder) => {
-    const ids = Array.from(selectedIds);
+    const serverMembers = selectedMembers.filter((member) => !member.localOnly);
     setMoveModalVisible(false);
-    if (ids.length === 0) return;
+    if (serverMembers.length === 0) {
+      setSelectedIds(new Set());
+      return;
+    }
+    const ids = serverMembers.map((member) => member.id);
     try {
       const moved = await mobileClient.emailMove(ids, target.id, true);
       invalidateMail();
@@ -1129,7 +1201,7 @@ export default function InboxScreen() {
               <GlassButton
                 compact
                 onPress={() =>
-                  setSelectedIds(new Set(emails.slice(0, 500).map((e) => e.id)))
+                  setSelectedIds(selectAllRowMemberIds(emails, 500))
                 }
                 label={t("mail:selectAll", { defaultValue: "All" })}
                 accessibilityLabel={t("mail:selectAll", { defaultValue: "All" })}
@@ -1489,9 +1561,7 @@ export default function InboxScreen() {
                 nextIsRow: idx < filteredDrafts.length - 1,
                 nextSelected: false,
               });
-              const draftPressedBg = palette.isDark
-                ? "rgba(255, 255, 255, 0.05)"
-                : "rgba(17, 24, 39, 0.045)";
+              const draftPressedBg = palette.rowPressBg;
 
               return (
                 <View key={draft.id}>
@@ -2050,14 +2120,14 @@ export default function InboxScreen() {
               );
             }
             const nextRow = rows[index + 1];
-            const isSelected = selectedIds.has(item.email.id);
+            const isSelected = isRowSelected(selectedIds, item.email);
             const showDividerAfter = shouldShowRowDivider({
               listDividers: showDividers,
               currentSelected: isSelected,
               nextIsRow: nextRow?.kind === "email",
               nextSelected:
                 nextRow?.kind === "email"
-                  ? selectedIds.has(nextRow.email.id)
+                  ? isRowSelected(selectedIds, nextRow.email)
                   : false,
             });
             return (
@@ -2167,9 +2237,13 @@ export default function InboxScreen() {
             ) : null}
             <GlassDockAction
               destructive
-              onPress={() =>
-                void executeDelete(Array.from(selectedIds), false)
-              }
+              onPress={() => {
+                const ids =
+                  selectedMembers.length > 0
+                    ? selectedMembers.map((member) => member.id)
+                    : Array.from(selectedIds);
+                void executeDelete(ids, false);
+              }}
               accessibilityLabel={t("mail:actions.delete", {
                 defaultValue: "Delete",
               })}

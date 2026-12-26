@@ -549,11 +549,7 @@ export default function SearchScreen() {
           <View
             style={[
               styles.grabber,
-              {
-                backgroundColor: palette.isDark
-                  ? "rgba(255, 255, 255, 0.22)"
-                  : "rgba(17, 24, 39, 0.14)",
-              },
+              { backgroundColor: palette.sheetGrabber },
             ]}
           />
         </View>
@@ -736,9 +732,7 @@ export default function SearchScreen() {
                     styles.recentMainTap,
                     {
                       backgroundColor: pressed
-                        ? palette.isDark
-                          ? "rgba(255, 255, 255, 0.05)"
-                          : "rgba(17, 24, 39, 0.045)"
+                        ? palette.rowPressBg
                         : "transparent",
                     },
                   ]}
@@ -865,9 +859,7 @@ export default function SearchScreen() {
                 nextIsRow: idx < filteredDrafts.length - 1,
                 nextSelected: false,
               });
-              const draftPressedBg = palette.isDark
-                ? "rgba(255, 255, 255, 0.05)"
-                : "rgba(17, 24, 39, 0.045)";
+              const draftPressedBg = palette.rowPressBg;
 
               return (
                 <View key={draft.id}>

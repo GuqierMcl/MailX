@@ -1,29 +1,14 @@
-export interface TintedAvatarColors {
-  bg: string;
-  fg: string;
-}
+import type { AvatarImage, AvatarKind } from "@mailx/generated/accounts";
 
-const LIGHT_AVATAR_PALETTE: readonly TintedAvatarColors[] = [
-  { bg: "#DBEAFE", fg: "#1D4ED8" }, // Blue
-  { bg: "#CCFBF1", fg: "#0F766E" }, // Teal
-  { bg: "#EDE9FE", fg: "#6D28D9" }, // Violet
-  { bg: "#FCE7F3", fg: "#BE185D" }, // Pink
-  { bg: "#FFEDD5", fg: "#C2410C" }, // Orange
-  { bg: "#E0F2FE", fg: "#0369A1" }, // Sky
-  { bg: "#E0E7FF", fg: "#4338CA" }, // Indigo
-  { bg: "#DCFCE7", fg: "#15803D" }, // Emerald
-];
+import {
+  DARK_ATTACHMENT_PALETTE,
+  DARK_AVATAR_PALETTE,
+  LIGHT_ATTACHMENT_PALETTE,
+  LIGHT_AVATAR_PALETTE,
+  type TintedColorPair,
+} from "@/theme/tokens";
 
-const DARK_AVATAR_PALETTE: readonly TintedAvatarColors[] = [
-  { bg: "#1E3A5F", fg: "#93C5FD" }, // Blue
-  { bg: "#134E4A", fg: "#5EEAD4" }, // Teal
-  { bg: "#3B2366", fg: "#C4B5FD" }, // Violet
-  { bg: "#501B3A", fg: "#F9A8D4" }, // Pink
-  { bg: "#532712", fg: "#FDBA74" }, // Orange
-  { bg: "#153E5C", fg: "#7DD3FC" }, // Sky
-  { bg: "#262B66", fg: "#A5B4FC" }, // Indigo
-  { bg: "#14432A", fg: "#86EFAC" }, // Emerald
-];
+export type TintedAvatarColors = TintedColorPair;
 
 /**
  * Deterministic low-saturation tinted avatar pair seeded strictly by
@@ -53,6 +38,83 @@ export function getAvatarInitial(label: string): string {
   if (!cleaned) return "?";
   const first = Array.from(cleaned)[0];
   return first ? first.toUpperCase() : "?";
+}
+
+/**
+ * Normalizes a sender/recipient email address for avatar lookup.
+ * Returns `null` for blank or malformed strings so unnecessary RPC calls are skipped.
+ */
+export function normalizeAvatarLookupAddress(
+  address: string | null | undefined,
+): string | null {
+  if (!address) return null;
+  const trimmed = address.trim().toLowerCase();
+  if (!trimmed || trimmed.length > 254 || /\s/.test(trimmed)) {
+    return null;
+  }
+  const atIndex = trimmed.indexOf("@");
+  if (atIndex <= 0 || atIndex !== trimmed.lastIndexOf("@")) {
+    return null;
+  }
+  const domain = trimmed.slice(atIndex + 1);
+  if (!domain || !domain.includes(".") || domain.startsWith(".") || domain.endsWith(".")) {
+    return null;
+  }
+  return trimmed;
+}
+
+export interface ResolvedAvatarUri {
+  uri: string;
+  kind: AvatarKind;
+}
+
+/** Builds a validated `data:` URI from an `AvatarImage` returned by `avatars_get`. */
+export function buildAvatarDataUri(
+  avatar: AvatarImage | null | undefined,
+): ResolvedAvatarUri | null {
+  if (!avatar) return null;
+  const mimeType = avatar.mimeType?.trim();
+  const data = avatar.data?.trim();
+  if (!mimeType || !data) return null;
+  return {
+    uri: `data:${mimeType};base64,${data}`,
+    kind: avatar.kind,
+  };
+}
+
+export type SenderAvatarDisplay =
+  | { mode: "selected" }
+  | { mode: "image"; uri: string; kind: AvatarKind }
+  | { mode: "fallback"; initial: string; colors: TintedColorPair };
+
+/**
+ * Reading-first display resolver for sender avatars:
+ * falls back cleanly to a deterministic tinted initial whenever avatars are
+ * disabled, absent, failed to fetch, or failed to decode (`failedUri`).
+ */
+export function resolveSenderAvatarDisplay(args: {
+  enabled: boolean;
+  selected?: boolean;
+  avatar: AvatarImage | null | undefined;
+  failedUri?: string | null;
+  label: string;
+  seed: string;
+  isDark: boolean;
+}): SenderAvatarDisplay {
+  if (args.selected) {
+    return { mode: "selected" };
+  }
+  if (args.enabled) {
+    const built = buildAvatarDataUri(args.avatar);
+    if (built && built.uri !== args.failedUri) {
+      return { mode: "image", uri: built.uri, kind: built.kind };
+    }
+  }
+  return {
+    mode: "fallback",
+    initial: getAvatarInitial(args.label),
+    colors: getTintedAvatarColors(args.seed, args.isDark),
+  };
 }
 
 /**
@@ -218,42 +280,29 @@ export function classifyAttachmentKind(
   return "document";
 }
 
+const ATTACHMENT_ICONS: Readonly<
+  Record<AttachmentSemanticKind, AttachmentIconName>
+> = {
+  image: "image-outline",
+  pdf: "document-text-outline",
+  spreadsheet: "grid-outline",
+  archive: "archive-outline",
+  audio: "musical-notes-outline",
+  video: "videocam-outline",
+  code: "code-slash-outline",
+  document: "document-outline",
+};
+
 export function getAttachmentVisuals(
   kind: AttachmentSemanticKind,
   isDark: boolean,
 ): AttachmentVisuals {
-  switch (kind) {
-    case "image":
-      return isDark
-        ? { iconName: "image-outline", bg: "#1E3A5F", fg: "#7DD3FC" }
-        : { iconName: "image-outline", bg: "#E0F2FE", fg: "#0369A1" };
-    case "pdf":
-      return isDark
-        ? { iconName: "document-text-outline", bg: "#4C1D24", fg: "#FCA5A5" }
-        : { iconName: "document-text-outline", bg: "#FEE2E2", fg: "#DC2626" };
-    case "spreadsheet":
-      return isDark
-        ? { iconName: "grid-outline", bg: "#14432A", fg: "#86EFAC" }
-        : { iconName: "grid-outline", bg: "#DCFCE7", fg: "#15803D" };
-    case "archive":
-      return isDark
-        ? { iconName: "archive-outline", bg: "#4A3214", fg: "#FCD34D" }
-        : { iconName: "archive-outline", bg: "#FEF3C7", fg: "#B45309" };
-    case "audio":
-      return isDark
-        ? { iconName: "musical-notes-outline", bg: "#3B2366", fg: "#C4B5FD" }
-        : { iconName: "musical-notes-outline", bg: "#EDE9FE", fg: "#6D28D9" };
-    case "video":
-      return isDark
-        ? { iconName: "videocam-outline", bg: "#501B3A", fg: "#F9A8D4" }
-        : { iconName: "videocam-outline", bg: "#FCE7F3", fg: "#BE185D" };
-    case "code":
-      return isDark
-        ? { iconName: "code-slash-outline", bg: "#134E4A", fg: "#5EEAD4" }
-        : { iconName: "code-slash-outline", bg: "#CCFBF1", fg: "#0F766E" };
-    case "document":
-      return isDark
-        ? { iconName: "document-outline", bg: "#262B66", fg: "#A5B4FC" }
-        : { iconName: "document-outline", bg: "#E0E7FF", fg: "#4338CA" };
-  }
+  const colors = isDark
+    ? DARK_ATTACHMENT_PALETTE[kind]
+    : LIGHT_ATTACHMENT_PALETTE[kind];
+  return {
+    iconName: ATTACHMENT_ICONS[kind],
+    bg: colors.bg,
+    fg: colors.fg,
+  };
 }

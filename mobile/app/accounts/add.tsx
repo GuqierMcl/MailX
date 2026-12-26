@@ -42,16 +42,12 @@ import { formatMobileError } from "@/lib/errors";
 import { generateUuidV4, mobileClient } from "@/lib/mobile-client";
 import { useMailxApp } from "@/state/app-context";
 import { useMailxTheme } from "@/theme/theme-context";
+import {
+  ACCOUNT_COLOR_PRESETS,
+  DEFAULT_ACCOUNT_COLOR,
+} from "@/theme/tokens";
 
-const ACCOUNT_COLORS = [
-  null,
-  "#2563EB",
-  "#0D9488",
-  "#7C3AED",
-  "#DB2777",
-  "#EA580C",
-  "#16A34A",
-];
+const ACCOUNT_COLORS = ACCOUNT_COLOR_PRESETS;
 
 export default function AddEditAccountScreen() {
   const { editId } = useLocalSearchParams<{ editId?: string }>();
@@ -73,7 +69,7 @@ export default function AddEditAccountScreen() {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const [color, setColor] = useState<string | null>("#2563EB");
+  const [color, setColor] = useState<string | null>(DEFAULT_ACCOUNT_COLOR);
 
   // Generic IMAP/SMTP server fields
   const [imapHost, setImapHost] = useState("");
@@ -96,7 +92,9 @@ export default function AddEditAccountScreen() {
   const [confirmPlaintextRisk, setConfirmPlaintextRisk] = useState(false);
 
   // Route / Proxy fields
-  const [routeKind, setRouteKind] = useState<"direct" | "custom">("direct");
+  const [routeKind, setRouteKind] = useState<"inherit" | "direct" | "custom">(
+    "inherit",
+  );
   const [proxyKind, setProxyKind] = useState<ProxyKind>("socks5");
   const [proxyHost, setProxyHost] = useState("");
   const [proxyPort, setProxyPort] = useState("1080");
@@ -145,6 +143,10 @@ export default function AddEditAccountScreen() {
           setProxyHost(acc.route.host);
           setProxyPort(String(acc.route.port));
           setProxyUser(acc.route.authentication?.username ?? "");
+        } else if (acc.route.kind === "direct") {
+          setRouteKind("direct");
+        } else {
+          setRouteKind("inherit");
         }
       })
       .catch((err: unknown) => {
@@ -228,7 +230,8 @@ export default function AddEditAccountScreen() {
       return null;
     }
 
-    let route: RouteInput = { kind: "direct" };
+    let route: RouteInput =
+      routeKind === "inherit" ? { kind: "inherit" } : { kind: "direct" };
     if (routeKind === "custom") {
       const pPort = Number.parseInt(proxyPort, 10);
       if (!proxyHost.trim() || !Number.isFinite(pPort)) {
@@ -239,14 +242,16 @@ export default function AddEditAccountScreen() {
         );
         return null;
       }
+      const preserveImageProxyDns =
+        existing?.route.kind === "custom" ? existing.route.imageProxyDns : false;
       route = {
         kind: "custom",
         proxyKind,
         host: proxyHost.trim(),
         port: pPort,
         dns: "proxy",
-        imageProxyDns: false,
-        confirmImageProxyDns: false,
+        imageProxyDns: preserveImageProxyDns,
+        confirmImageProxyDns: preserveImageProxyDns,
         authentication: proxyUser.trim()
           ? {
               username: proxyUser.trim(),
@@ -881,22 +886,43 @@ export default function AddEditAccountScreen() {
           {/* Account Proxy Routing */}
           <View style={[styles.card, { backgroundColor: palette.surface }]}>
             <Text style={[styles.cardTitle, { color: palette.text }]}>
-              {isZh ? "网络路由" : "Network route"}
+              {t("accounts:networkRouteLabel", {
+                defaultValue: "Network route",
+              })}
             </Text>
             <GlassPillGroup spacing={8}>
               <GlassButton
                 compact
+                active={routeKind === "inherit"}
+                onPress={() => setRouteKind("inherit")}
+                label={t("accounts:routeInherit", {
+                  defaultValue: "Default",
+                })}
+                accessibilityLabel={t("accounts:routeInherit", {
+                  defaultValue: "Default",
+                })}
+              />
+              <GlassButton
+                compact
                 active={routeKind === "direct"}
                 onPress={() => setRouteKind("direct")}
-                label={isZh ? "直连" : "Direct"}
-                accessibilityLabel="Direct route"
+                label={t("settings:mobile.routeDirect", {
+                  defaultValue: "Direct",
+                })}
+                accessibilityLabel={t("settings:mobile.routeDirect", {
+                  defaultValue: "Direct",
+                })}
               />
               <GlassButton
                 compact
                 active={routeKind === "custom"}
                 onPress={() => setRouteKind("custom")}
-                label={isZh ? "自定义代理" : "Custom proxy"}
-                accessibilityLabel="Custom proxy route"
+                label={t("settings:mobile.routeCustom", {
+                  defaultValue: "Custom proxy",
+                })}
+                accessibilityLabel={t("settings:mobile.routeCustom", {
+                  defaultValue: "Custom proxy",
+                })}
               />
             </GlassPillGroup>
 

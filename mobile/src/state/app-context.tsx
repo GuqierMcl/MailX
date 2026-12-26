@@ -27,6 +27,11 @@ import {
   type CoreEventPayload,
   type MobileHostStatus,
 } from "@/lib/mobile-client";
+import {
+  acceptsSyncState,
+  hasSyncRevisionAdvance,
+  nextSyncQuietWakeDelayMs,
+} from "@/lib/sync-status";
 import { MailxThemeProvider } from "@/theme/theme-context";
 
 export type UnifiedMailboxRole = "inbox" | "sent" | "junk" | "trash";
@@ -71,6 +76,7 @@ interface MailxAppContextValue {
   hostStatus: MobileHostStatus | null;
   accounts: Account[];
   syncStates: Record<string, AccountSyncState>;
+  syncQuietNow: number;
   settings: SettingsSnapshot | null;
   patchSettings: (patch: SettingsPatch) => Promise<SettingsSnapshot>;
   scope: MailboxScope;
@@ -97,8 +103,51 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
   const [syncStateMap, setSyncStateMap] = useState<
     Record<string, AccountSyncState>
   >({});
+  const [syncQuietNow, setSyncQuietNow] = useState(() => Date.now());
+  const syncSnapshotsRef = useRef<Record<string, AccountSyncState>>({});
+  const accountsByIdRef = useRef<Map<string, Account>>(new Map());
+  const removedAccountIdsRef = useRef<Set<string>>(new Set());
   const [undoToast, setUndoToast] = useState<UndoToastState | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const applySyncState = useCallback(
+    (state: AccountSyncState) => {
+      if (!state?.accountId || removedAccountIdsRef.current.has(state.accountId)) {
+        return;
+      }
+      const knownAccount = accountsByIdRef.current.get(state.accountId);
+      const expectedSource = knownAccount
+        ? knownAccount.mailboxSourceId
+        : undefined;
+      const previous = syncSnapshotsRef.current[state.accountId];
+      if (!acceptsSyncState(expectedSource, previous, state)) {
+        return;
+      }
+      const { foldersChanged, dataChanged } = hasSyncRevisionAdvance(
+        previous,
+        state,
+      );
+      const phaseSettled =
+        previous?.phase === "syncing" &&
+        (state.phase === "idle" || state.phase === "failed");
+
+      syncSnapshotsRef.current = {
+        ...syncSnapshotsRef.current,
+        [state.accountId]: state,
+      };
+      setSyncStateMap(syncSnapshotsRef.current);
+      if (state.failure) {
+        setSyncQuietNow(Date.now());
+      }
+      if (foldersChanged || phaseSettled) {
+        void queryClient.invalidateQueries({ queryKey: ["folders"] });
+      }
+      if (dataChanged || foldersChanged || phaseSettled) {
+        void queryClient.invalidateQueries({ queryKey: ["emails"] });
+      }
+    },
+    [queryClient],
+  );
 
   const dismissToast = useCallback((expectedId?: string) => {
     setUndoToast((prev) => {
@@ -140,6 +189,9 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
     let cancelled = false;
     setInitializing(true);
     setInitError(null);
+    syncSnapshotsRef.current = {};
+    removedAccountIdsRef.current.clear();
+    setSyncStateMap({});
 
     mobileClient
       .init()
@@ -163,11 +215,9 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
           .syncStates()
           .then((states) => {
             if (cancelled) return;
-            const map: Record<string, AccountSyncState> = {};
             for (const state of states) {
-              map[state.accountId] = state;
+              applySyncState(state);
             }
-            setSyncStateMap(map);
           })
           .catch(() => undefined);
       })
@@ -180,7 +230,7 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [initAttempt, t]);
+  }, [initAttempt, t, applySyncState, queryClient]);
 
   const ready = !initializing && !initError && hostStatus !== null;
 
@@ -199,6 +249,65 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
   const bootstrapped =
     !initializing &&
     (Boolean(initError) || (accountsQuery.isFetched && settingsQuery.isFetched));
+
+  // Keep account identity map in sync, prune stale mailboxSourceId entries,
+  // and idempotently hydrate snapshots when accounts are added or edited.
+  useEffect(() => {
+    const list = accountsQuery.data;
+    if (!list) return;
+    let cancelled = false;
+
+    const nextById = new Map<string, Account>();
+    for (const acc of list) {
+      nextById.set(acc.id, acc);
+      removedAccountIdsRef.current.delete(acc.id);
+    }
+    accountsByIdRef.current = nextById;
+
+    let pruned = false;
+    const nextSnapshots: Record<string, AccountSyncState> = {};
+    for (const [accountId, snapshot] of Object.entries(syncSnapshotsRef.current)) {
+      const account = nextById.get(accountId);
+      if (
+        removedAccountIdsRef.current.has(accountId) ||
+        (account && snapshot.mailboxSourceId !== account.mailboxSourceId)
+      ) {
+        pruned = true;
+        continue;
+      }
+      nextSnapshots[accountId] = snapshot;
+    }
+    if (pruned) {
+      syncSnapshotsRef.current = nextSnapshots;
+      setSyncStateMap(nextSnapshots);
+    }
+
+    if (ready && list.length > 0) {
+      void mobileClient
+        .syncStates()
+        .then((states) => {
+          if (cancelled) return;
+          for (const state of states) {
+            applySyncState(state);
+          }
+        })
+        .catch(() => undefined);
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, accountsQuery.data, applySyncState]);
+
+  // Single-shot wakeup timer when any transient failure is inside its quiet window
+  useEffect(() => {
+    const delay = nextSyncQuietWakeDelayMs(syncStateMap, syncQuietNow);
+    if (delay === null) return;
+    const timer = setTimeout(() => {
+      setSyncQuietNow(Date.now());
+    }, delay + 25);
+    return () => clearTimeout(timer);
+  }, [syncStateMap, syncQuietNow]);
 
   // Sync i18next with stored settings preference
   useEffect(() => {
@@ -234,14 +343,7 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
               .data ??
             (event as { state?: AccountSyncState }).state;
           if (state?.accountId) {
-            setSyncStateMap((prev) => ({
-              ...prev,
-              [state.accountId]: state,
-            }));
-            if (state.phase === "idle" || state.phase === "failed") {
-              void queryClient.invalidateQueries({ queryKey: ["emails"] });
-              void queryClient.invalidateQueries({ queryKey: ["folders"] });
-            }
+            applySyncState(state);
           }
           break;
         }
@@ -301,6 +403,21 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "accountRemoved": {
+          const removedPayload = event as {
+            data?: { accountId?: string };
+            accountId?: string;
+          };
+          const removedId =
+            removedPayload.data?.accountId ?? removedPayload.accountId;
+          if (removedId) {
+            removedAccountIdsRef.current.add(removedId);
+            if (removedId in syncSnapshotsRef.current) {
+              const nextSnapshots = { ...syncSnapshotsRef.current };
+              delete nextSnapshots[removedId];
+              syncSnapshotsRef.current = nextSnapshots;
+              setSyncStateMap(nextSnapshots);
+            }
+          }
           void queryClient.invalidateQueries({ queryKey: ["accounts"] });
           void queryClient.invalidateQueries({ queryKey: ["folders"] });
           void queryClient.invalidateQueries({ queryKey: ["tags"] });
@@ -315,7 +432,7 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
       }
     });
     return unsubscribe;
-  }, [ready, queryClient]);
+  }, [ready, queryClient, applySyncState]);
 
   const patchSettings = useCallback(
     async (patch: SettingsPatch) => {
@@ -340,6 +457,7 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
       hostStatus,
       accounts: accountsQuery.data ?? [],
       syncStates: syncStateMap,
+      syncQuietNow,
       settings: settingsQuery.data ?? null,
       patchSettings,
       scope,
@@ -357,6 +475,7 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
       hostStatus,
       accountsQuery.data,
       syncStateMap,
+      syncQuietNow,
       settingsQuery.data,
       patchSettings,
       scope,

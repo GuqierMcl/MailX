@@ -1,15 +1,27 @@
 import { describe, expect, test } from "bun:test";
 
-import type { MailTag } from "@mailx/generated/accounts";
+import type {
+  EmailSummary,
+  MailTag,
+  SelectedEmail,
+  ThreadGroup,
+} from "@mailx/generated/accounts";
 
 import {
+  collectSelectedMembers,
   formatSentRecipientsLabel,
   getAccountInlineColors,
   getMailRowMetrics,
   getTagPillColors,
+  isRowSelected,
   parseHexRgb,
+  resolveRowCounterpart,
+  resolveRowMembers,
   resolveRowTags,
+  resolveThreadParticipants,
+  selectAllRowMemberIds,
   shouldShowRowDivider,
+  toggleRowSelectionIds,
 } from "./mail-card-helpers";
 
 function makeTag(id: string, name: string, color: string): MailTag {
@@ -177,5 +189,173 @@ describe("mail-card-helpers", () => {
       primaryName: "",
       suffix: "",
     });
+  });
+
+  test("resolveRowCounterpart prefers recipient in Sent and thread counterpart in grouped inbox rows", () => {
+    const baseEmail = {
+      id: "e1",
+      accountId: "acc-1",
+      folderId: "fld-1",
+      subject: "Hello",
+      from: { name: "Me", address: "me@example.com" },
+      to: {
+        addresses: [{ name: "Carol", address: "carol@example.com" }],
+        total: 1,
+      },
+      preview: "",
+      receivedAt: "2026-12-25T10:00:00Z",
+      isRead: true,
+      isStarred: false,
+      hasAttachment: false,
+      bodyState: "ready",
+      previewState: "ready",
+      offlineState: "offlineReady",
+      pendingChanges: false,
+      localOnly: false,
+      archived: false,
+      matchSnippet: null,
+      senderGroup: null,
+      threadGroup: {
+        conversationId: "conv-1",
+        total: 2,
+        unread: 0,
+        participants: [],
+        participantCount: 2,
+        counterpart: { name: "Alice", address: "alice@example.com" },
+        members: [],
+      },
+    } as unknown as EmailSummary;
+
+    expect(resolveRowCounterpart(baseEmail, false)).toEqual({
+      label: "Alice",
+      seed: "alice@example.com",
+      address: "alice@example.com",
+    });
+    expect(resolveRowCounterpart(baseEmail, true)).toEqual({
+      label: "Carol",
+      seed: "carol@example.com",
+      address: "carol@example.com",
+    });
+  });
+
+  test("resolveThreadParticipants formats participant chain with self label and ellipsis", () => {
+    expect(resolveThreadParticipants(null, "我")).toBeNull();
+
+    const shortGroup: ThreadGroup = {
+      conversationId: "c1",
+      total: 3,
+      unread: 1,
+      participantCount: 2,
+      participants: [
+        { name: "Alice", address: "a@example.com", isSelf: false, hasUnread: false },
+        { name: "Self", address: "me@example.com", isSelf: true, hasUnread: true },
+      ],
+      members: [],
+    };
+    expect(resolveThreadParticipants(shortGroup, "我")).toEqual({
+      items: [
+        { key: "0:a@example.com", label: "Alice", hasUnread: false, insertEllipsisBefore: false },
+        { key: "1:self", label: "我", hasUnread: true, insertEllipsisBefore: false },
+      ],
+      trailingEllipsis: false,
+    });
+
+    const longGroup: ThreadGroup = {
+      conversationId: "c2",
+      total: 6,
+      unread: 1,
+      participantCount: 5,
+      participants: [
+        { name: "Alice", address: "a@example.com", isSelf: false, hasUnread: false },
+        { name: "Bob", address: "b@example.com", isSelf: false, hasUnread: false },
+        { name: "Carol", address: "c@example.com", isSelf: false, hasUnread: false },
+        { name: "Dave", address: "d@example.com", isSelf: false, hasUnread: true },
+      ],
+      members: [],
+    };
+    expect(resolveThreadParticipants(longGroup, "Me")).toEqual({
+      items: [
+        { key: "0:a@example.com", label: "Alice", hasUnread: false, insertEllipsisBefore: false },
+        { key: "1:c@example.com", label: "Carol", hasUnread: false, insertEllipsisBefore: true },
+        { key: "2:d@example.com", label: "Dave", hasUnread: true, insertEllipsisBefore: false },
+      ],
+      trailingEllipsis: false,
+    });
+  });
+
+  test("selection helpers expand, toggle, and collect threadGroup members accurately", () => {
+    const member1: SelectedEmail = {
+      id: "m1",
+      accountId: "acc-1",
+      folderId: "fld-1",
+      isRead: false,
+      isStarred: false,
+      archived: false,
+      localOnly: false,
+    };
+    const member2: SelectedEmail = {
+      id: "m2",
+      accountId: "acc-1",
+      folderId: "fld-1",
+      isRead: true,
+      isStarred: false,
+      archived: false,
+      localOnly: true,
+    };
+    const groupedRow = {
+      id: "m1",
+      accountId: "acc-1",
+      folderId: "fld-1",
+      subject: "PR",
+      from: { name: "Alice", address: "a@example.com" },
+      to: { addresses: [], total: 0 },
+      preview: "",
+      receivedAt: "2026-12-25T10:00:00Z",
+      isRead: false,
+      isStarred: false,
+      hasAttachment: false,
+      bodyState: "ready",
+      previewState: "ready",
+      offlineState: "offlineReady",
+      pendingChanges: false,
+      localOnly: false,
+      archived: false,
+      matchSnippet: null,
+      senderGroup: null,
+      threadGroup: {
+        conversationId: "c1",
+        total: 2,
+        unread: 1,
+        participantCount: 2,
+        participants: [],
+        members: [member1, member2],
+      },
+    } as unknown as EmailSummary;
+
+    const singleRow = {
+      ...groupedRow,
+      id: "s1",
+      threadGroup: undefined,
+    } as unknown as EmailSummary;
+
+    expect(resolveRowMembers(groupedRow)).toEqual([member1, member2]);
+    expect(resolveRowMembers(singleRow).map((m) => m.id)).toEqual(["s1"]);
+
+    const selected1 = toggleRowSelectionIds(new Set(), groupedRow);
+    expect(Array.from(selected1)).toEqual(["m1", "m2"]);
+    expect(isRowSelected(selected1, groupedRow)).toBe(true);
+    expect(isRowSelected(new Set(["m1"]), groupedRow)).toBe(false);
+
+    const deselected = toggleRowSelectionIds(selected1, groupedRow);
+    expect(deselected.size).toBe(0);
+
+    const all = selectAllRowMemberIds([groupedRow, singleRow], 2);
+    expect(Array.from(all)).toEqual(["m1", "m2"]);
+
+    const collected = collectSelectedMembers(
+      [groupedRow, singleRow],
+      new Set(["m1", "m2", "s1"]),
+    );
+    expect(collected.map((m) => m.id)).toEqual(["m1", "m2", "s1"]);
   });
 });

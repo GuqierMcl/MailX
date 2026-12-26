@@ -37,9 +37,7 @@ export function HighlightedText({
     ? trimLeadingToFirstHit(raw, previewLines)
     : raw;
   const hitStyle: TextStyle = {
-    backgroundColor: palette.isDark
-      ? "rgba(251, 191, 36, 0.28)"
-      : "rgba(252, 211, 77, 0.45)",
+    backgroundColor: palette.searchHighlightBg,
     color: palette.text,
   };
   return (
@@ -74,9 +72,7 @@ export function HighlightedSnippet({
     ? trimLeadingToFirstHit([...segments], previewLines)
     : segments;
   const hitStyle: TextStyle = {
-    backgroundColor: palette.isDark
-      ? "rgba(251, 191, 36, 0.28)"
-      : "rgba(252, 211, 77, 0.45)",
+    backgroundColor: palette.searchHighlightBg,
     color: palette.text,
   };
   return (

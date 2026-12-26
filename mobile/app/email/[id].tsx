@@ -41,6 +41,7 @@ import {
   ensureMobileCardExpanded,
   getDistinctCardSubject,
   initialMobileExpandedOrder,
+  MAX_MOBILE_EXPANDED_CARDS,
   neighborMessageAfterRemoval,
   orderThreadMessages,
   resolveInitialActiveMessageId,
@@ -142,7 +143,7 @@ export default function EmailReaderScreen() {
   const isMultiMessage = threadMessages.length > 1;
 
   const preferredConversationMode =
-    settings?.settings.appearance.conversationMode ?? "reader";
+    settings?.settings.appearance.conversationMode ?? "listAndReader";
   const defaultViewMode: ReaderViewMode =
     isMultiMessage && preferredConversationMode !== "off" ? "thread" : "single";
   const effectiveMode: ReaderViewMode = isMultiMessage
@@ -153,6 +154,8 @@ export default function EmailReaderScreen() {
     threadOrderOverride ??
     settings?.settings.appearance.threadOrder ??
     "oldestFirst";
+  const threadExpand =
+    settings?.settings.appearance.threadExpand ?? "unreadAndLatest";
   const collapseLongThreads =
     settings?.settings.appearance.collapseLongThreads ?? true;
 
@@ -165,13 +168,15 @@ export default function EmailReaderScreen() {
       threadMessages,
       initialId,
       true,
+      MAX_MOBILE_EXPANDED_CARDS,
+      threadExpand,
     );
     setExpandedOrder(initialExpanded);
     const expandedSet = new Set(initialExpanded);
     setActiveEmailId(
       resolveInitialActiveMessageId(threadMessages, expandedSet, initialId),
     );
-  }, [initialId, threadMessages]);
+  }, [initialId, threadMessages, threadExpand]);
 
   // Request previews for collapsed thread cards that still lack a preview
   useEffect(() => {
@@ -559,8 +564,6 @@ export default function EmailReaderScreen() {
       <Stack.Screen
         options={{
           title: "",
-          headerStyle: { backgroundColor: palette.canvas },
-          headerTintColor: palette.text,
           headerRight: () =>
             activeSummary ? (
               <View style={styles.headerRightActions}>

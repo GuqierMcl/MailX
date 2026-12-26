@@ -58,9 +58,28 @@ describe("conversation-state", () => {
     // Keeps newest 3 unread + anchor last
     expect(expanded).toEqual(["m3", "m4", "m5", "m6"]);
 
-    // All read -> only anchor expanded
+    // All read -> only anchor expanded under unreadAndLatest
     const readMsgs = [makeMsg("a", true), makeMsg("b", true), makeMsg("c", true)];
     expect(initialMobileExpandedOrder(readMsgs, "b", true)).toEqual(["b"]);
+
+    // threadExpand="all" expands all cards in a short thread (<= MAX_MOBILE_EXPANDED_CARDS)
+    // keeping anchor last so it is least-evictable
+    expect(
+      initialMobileExpandedOrder(readMsgs, "b", true, MAX_MOBILE_EXPANDED_CARDS, "all"),
+    ).toEqual(["a", "c", "b"]);
+
+    // threadExpand="all" on a long thread caps at MAX_MOBILE_EXPANDED_CARDS while preserving unread + anchor
+    const longMsgs = [
+      makeMsg("m1", true),
+      makeMsg("m2", false),
+      makeMsg("m3", true),
+      makeMsg("m4", true),
+      makeMsg("m5", true),
+      makeMsg("m6", true),
+    ];
+    expect(
+      initialMobileExpandedOrder(longMsgs, "m6", true, MAX_MOBILE_EXPANDED_CARDS, "all"),
+    ).toEqual(["m2", "m4", "m5", "m6"]);
   });
 
   test("toggleMobileExpandedCard collapses open card and evicts oldest beyond cap", () => {

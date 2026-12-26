@@ -30,6 +30,7 @@ import {
   HighlightedSnippet,
   HighlightedText,
 } from "@/features/mail/HighlightedText";
+import { SenderAvatar } from "@/features/mail/SenderAvatar";
 import type { ListVerificationCodesController } from "@/features/mail/useListVerificationCodes";
 import { VerificationCodeChip } from "@/features/mail/VerificationCodeChip";
 import {
@@ -47,7 +48,9 @@ import {
   getAccountInlineColors,
   getMailRowMetrics,
   getTagPillColors,
+  resolveRowCounterpart,
   resolveRowTags,
+  resolveThreadParticipants,
 } from "@/lib/mail-card-helpers";
 import type { HighlightTerm } from "@/lib/search-highlight";
 import { useMailxTheme } from "@/theme/theme-context";
@@ -138,10 +141,12 @@ export function MailRow({
   const swipeRef = useRef<SwipeableMethods | null>(null);
 
   const metrics = getMailRowMetrics(listDensity, previewLines);
-  const sentPrimary =
-    isSentFolder && email.to.addresses.length > 0
-      ? email.to.addresses[0]
-      : null;
+  const threadGroup = email.threadGroup ?? null;
+  const hasServerMember =
+    threadGroup && threadGroup.members.length > 0
+      ? threadGroup.members.some((member) => !member.localOnly)
+      : !email.localOnly;
+  const rowLocalOnly = !hasServerMember && email.localOnly;
   const sentParts = isSentFolder
     ? formatSentRecipientsLabel(email.to, {
         noRecipients: t("mail:draftsView.noRecipients", {
@@ -159,13 +164,19 @@ export function MailRow({
       })
     : null;
   const plainSender = senderLabel(email);
-  const avatarLabel = sentPrimary
-    ? sentPrimary.name?.trim() || sentPrimary.address || "(Unknown)"
-    : plainSender;
-  const avatarSeed = sentPrimary
-    ? sentPrimary.address || avatarLabel
-    : email.from?.address || avatarLabel;
-  const avatarColors = getTintedAvatarColors(avatarSeed, palette.isDark);
+  const {
+    label: avatarLabel,
+    seed: avatarSeed,
+    address: counterpartAddress,
+  } = resolveRowCounterpart(email, isSentFolder);
+  const threadParticipants = !isSentFolder
+    ? resolveThreadParticipants(
+        threadGroup,
+        t("mail:reader.me", { defaultValue: "Me" }),
+      )
+    : null;
+  const threadCount =
+    threadGroup && threadGroup.total > 1 ? threadGroup.total : null;
 
   const showSnoozedTime = Boolean(isSnoozedView && email.snoozedUntil);
   const timeText = showSnoozedTime
@@ -183,10 +194,15 @@ export function MailRow({
         },
       });
 
-  const isUnread = !email.isRead;
-  const showReplied = !email.localOnly && Boolean(email.isReplied);
+  const isUnread = threadGroup ? threadGroup.unread > 0 : !email.isRead;
+  const showReplied =
+    !rowLocalOnly && !(isSentFolder && threadGroup) && Boolean(email.isReplied);
   const showForwardedOnly =
-    !email.localOnly && !email.isReplied && Boolean(email.isForwarded);
+    !rowLocalOnly && !showReplied && Boolean(email.isForwarded);
+  const effectiveSwipeLeft =
+    rowLocalOnly && swipeLeftAction !== "delete" ? null : swipeLeftAction;
+  const effectiveSwipeRight =
+    rowLocalOnly && swipeRightAction !== "delete" ? null : swipeRightAction;
   const showPriority = Boolean(email.isPriority && !email.isBlocked);
   const showAccountName =
     showAccountIndicator && mailboxLabel === "name" && Boolean(account);
@@ -211,7 +227,7 @@ export function MailRow({
     : null;
 
   const canShowOtpChip =
-    !selectionMode && !email.localOnly && Boolean(verificationCodes);
+    !selectionMode && !rowLocalOnly && Boolean(verificationCodes);
 
   const showOfflineBadge =
     showOfflineMarker && email.offlineState === "offlineReady";
@@ -251,7 +267,7 @@ export function MailRow({
               height: badgeSize,
               borderRadius: badgeSize / 2,
               borderColor: ringColor,
-              backgroundColor: hasLogo ? "#FFFFFF" : badgeColors.bg,
+              backgroundColor: hasLogo ? palette.logoBadgeBg : badgeColors.bg,
             },
           ]}
         >
@@ -334,8 +350,11 @@ export function MailRow({
         ]}
       >
         <View style={styles.swipeActionInner}>
-          <Ionicons name={iconName} size={20} color="#FFFFFF" />
-          <Text style={styles.swipeActionLabel} numberOfLines={1}>
+          <Ionicons name={iconName} size={20} color={palette.onBrand} />
+          <Text
+            style={[styles.swipeActionLabel, { color: palette.onBrand }]}
+            numberOfLines={1}
+          >
             {label}
           </Text>
         </View>
@@ -351,9 +370,7 @@ export function MailRow({
     onSwipeAction(email, action);
   };
 
-  const pressedBg = palette.isDark
-    ? "rgba(255, 255, 255, 0.05)"
-    : "rgba(17, 24, 39, 0.045)";
+  const pressedBg = palette.rowPressBg;
 
   const rowBody = (
     <Pressable
@@ -417,30 +434,18 @@ export function MailRow({
           accessibilityLabel={sentParts ? sentParts.full : plainSender}
           style={({ pressed }) => [
             styles.avatar,
-            {
-              width: metrics.avatarSize,
-              height: metrics.avatarSize,
-              borderRadius: metrics.avatarSize / 2,
-              backgroundColor: selected ? palette.primary : avatarColors.bg,
-            },
             pressed ? styles.avatarPressed : undefined,
           ]}
         >
-          {selected ? (
-            <Ionicons name="checkmark" size={18} color="#FFFFFF" />
-          ) : (
-            <Text
-              style={[
-                styles.avatarText,
-                {
-                  color: avatarColors.fg,
-                  fontSize: listDensity === "compact" ? 13.5 : 15,
-                },
-              ]}
-            >
-              {getAvatarInitial(avatarLabel)}
-            </Text>
-          )}
+          <SenderAvatar
+            accountId={email.accountId}
+            address={counterpartAddress}
+            label={avatarLabel}
+            seed={avatarSeed}
+            size={metrics.avatarSize}
+            fontSize={listDensity === "compact" ? 13.5 : 15}
+            selected={selected}
+          />
         </Pressable>
         {renderAccountBadge()}
       </View>
@@ -468,6 +473,52 @@ export function MailRow({
                 ) : null}
                 {sentParts.suffix}
               </Text>
+            ) : threadParticipants ? (
+              <Text
+                style={[styles.sender, { color: palette.text }]}
+                numberOfLines={1}
+              >
+                {threadParticipants.items.map((participant, idx) => (
+                  <React.Fragment key={participant.key}>
+                    {idx > 0 ? (
+                      <Text
+                        style={[
+                          styles.senderRead,
+                          { color: palette.textMuted },
+                        ]}
+                      >
+                        {", "}
+                      </Text>
+                    ) : null}
+                    {participant.insertEllipsisBefore ? (
+                      <Text
+                        style={[
+                          styles.senderRead,
+                          { color: palette.textMuted },
+                        ]}
+                      >
+                        {"…, "}
+                      </Text>
+                    ) : null}
+                    <HighlightedText
+                      text={participant.label}
+                      terms={highlightTerms}
+                      style={
+                        participant.hasUnread
+                          ? styles.senderUnread
+                          : styles.senderRead
+                      }
+                    />
+                  </React.Fragment>
+                ))}
+                {threadParticipants.trailingEllipsis ? (
+                  <Text
+                    style={[styles.senderRead, { color: palette.textMuted }]}
+                  >
+                    {", …"}
+                  </Text>
+                ) : null}
+              </Text>
             ) : (
               <HighlightedText
                 text={plainSender}
@@ -480,6 +531,40 @@ export function MailRow({
                 numberOfLines={1}
               />
             )}
+
+            {threadCount !== null ? (
+              <View
+                accessibilityLabel={t("mail:threadCountBadge", {
+                  count: threadCount,
+                  defaultValue: `${threadCount} messages`,
+                })}
+                style={[
+                  styles.threadCountBadge,
+                  {
+                    backgroundColor:
+                      (threadGroup?.unread ?? 0) > 0
+                        ? palette.selectionBg
+                        : palette.subtlePillBg,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.threadCountText,
+                    {
+                      color:
+                        (threadGroup?.unread ?? 0) > 0
+                          ? palette.controlActiveText
+                          : palette.textMuted,
+                      fontWeight: (threadGroup?.unread ?? 0) > 0 ? "600" : "500",
+                    },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {threadCount}
+                </Text>
+              </View>
+            ) : null}
 
             {showAccountName && account && accountInlineColors ? (
               <View style={styles.accountInline}>
@@ -501,7 +586,7 @@ export function MailRow({
               </View>
             ) : null}
 
-            {email.localOnly ? (
+            {rowLocalOnly ? (
               <Ionicons
                 name="phone-portrait-outline"
                 size={12}
@@ -574,22 +659,14 @@ export function MailRow({
             <Ionicons
               name="return-up-back"
               size={13}
-              color={
-                palette.isDark
-                  ? "rgba(167, 139, 250, 0.85)"
-                  : "rgba(124, 58, 237, 0.80)"
-              }
+              color={palette.repliedIcon}
               style={styles.subjectPrefixIcon}
             />
           ) : showForwardedOnly ? (
             <Ionicons
               name="return-up-forward"
               size={13}
-              color={
-                palette.isDark
-                  ? "rgba(251, 146, 60, 0.85)"
-                  : "rgba(234, 88, 12, 0.80)"
-              }
+              color={palette.forwardedIcon}
               style={styles.subjectPrefixIcon}
             />
           ) : null}
@@ -598,11 +675,7 @@ export function MailRow({
             <Ionicons
               name="flash"
               size={12}
-              color={
-                palette.isDark
-                  ? "rgba(251, 191, 36, 0.85)"
-                  : "rgba(217, 119, 6, 0.85)"
-              }
+              color={palette.priorityIcon}
               style={styles.subjectPrefixIcon}
             />
           ) : null}
@@ -644,11 +717,7 @@ export function MailRow({
                 <View
                   style={[
                     styles.tagOverflowPill,
-                    {
-                      backgroundColor: palette.isDark
-                        ? "rgba(255, 255, 255, 0.08)"
-                        : "rgba(17, 24, 39, 0.06)",
-                    },
+                    { backgroundColor: palette.subtlePillBg },
                   ]}
                 >
                   <Text
@@ -764,7 +833,7 @@ export function MailRow({
     />
   ) : null;
 
-  if (selectionMode || (!swipeLeftAction && !swipeRightAction)) {
+  if (selectionMode || (!effectiveSwipeLeft && !effectiveSwipeRight)) {
     return (
       <View>
         {rowBody}
@@ -781,20 +850,20 @@ export function MailRow({
         leftThreshold={68}
         rightThreshold={68}
         renderLeftActions={
-          swipeRightAction
-            ? () => renderActionPane(swipeRightAction, "left")
+          effectiveSwipeRight
+            ? () => renderActionPane(effectiveSwipeRight, "left")
             : undefined
         }
         renderRightActions={
-          swipeLeftAction
-            ? () => renderActionPane(swipeLeftAction, "right")
+          effectiveSwipeLeft
+            ? () => renderActionPane(effectiveSwipeLeft, "right")
             : undefined
         }
         onSwipeableOpen={(direction) => {
-          if (direction === "right" && swipeRightAction) {
-            triggerSwipe(swipeRightAction);
-          } else if (direction === "left" && swipeLeftAction) {
-            triggerSwipe(swipeLeftAction);
+          if (direction === "right" && effectiveSwipeRight) {
+            triggerSwipe(effectiveSwipeRight);
+          } else if (direction === "left" && effectiveSwipeLeft) {
+            triggerSwipe(effectiveSwipeLeft);
           }
         }}
       >
@@ -893,6 +962,19 @@ const styles = StyleSheet.create({
   },
   senderRead: {
     fontWeight: "400",
+  },
+  threadCountBadge: {
+    borderRadius: 5,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  threadCountText: {
+    fontSize: 11,
+    lineHeight: 14,
+    fontVariant: ["tabular-nums"],
   },
   accountInline: {
     flexDirection: "row",
@@ -1029,7 +1111,6 @@ const styles = StyleSheet.create({
     gap: 3,
   },
   swipeActionLabel: {
-    color: "#FFFFFF",
     fontSize: 11,
     fontWeight: "600",
   },

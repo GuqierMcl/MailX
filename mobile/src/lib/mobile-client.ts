@@ -195,6 +195,7 @@ export const mobileClient = {
   mailConversation: coreRpc.getConversation,
   emailFetchBody: coreRpc.fetchBody,
   emailRequestPreviews: coreRpc.requestPreviews,
+  avatarGet: coreRpc.getAvatar,
 
   // Mobile-host-specific isolated body protocol & sandboxed attachment export
   emailPrepareBody: (args: {

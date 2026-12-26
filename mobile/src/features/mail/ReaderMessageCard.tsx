@@ -28,12 +28,11 @@ import {
 } from "@/components/AnimatedCollapsible";
 import { FailureBoundary } from "@/components/FailureBoundary";
 import { GlassButton } from "@/components/glass/GlassPrimitives";
+import { SenderAvatar } from "@/features/mail/SenderAvatar";
 import {
   classifyAttachmentKind,
   formatMiddleEllipsisFilename,
   getAttachmentVisuals,
-  getAvatarInitial,
-  getTintedAvatarColors,
 } from "@/lib/avatar";
 import {
   createMobileHeightGuard,
@@ -123,10 +122,6 @@ export function CollapsedMessageCard({
   const senderDisplay = isOwnSender
     ? t("mail:reader.me", { defaultValue: "Me" })
     : message.from.name?.trim() || message.from.address || "(Unknown)";
-  const avatarColors = getTintedAvatarColors(
-    message.from.address || senderDisplay,
-    palette.isDark,
-  );
   const group = classifyDateGroup(message.receivedAt, new Date(), "monday");
   const timeText = formatMobileMailTime({
     isoDate: message.receivedAt,
@@ -145,9 +140,7 @@ export function CollapsedMessageCard({
     message.preview?.trim() ||
     message.subject?.trim() ||
     t("mail:noSubject", { defaultValue: "(No subject)" });
-  const borderColor = palette.isDark
-    ? "rgba(255, 255, 255, 0.07)"
-    : "rgba(17, 24, 39, 0.06)";
+  const borderColor = palette.cardBorder;
 
   return (
     <Pressable
@@ -168,13 +161,14 @@ export function CollapsedMessageCard({
         pressed ? styles.cardPressed : undefined,
       ]}
     >
-      <View
-        style={[styles.collapsedAvatar, { backgroundColor: avatarColors.bg }]}
-      >
-        <Text style={[styles.collapsedAvatarText, { color: avatarColors.fg }]}>
-          {getAvatarInitial(message.from.name?.trim() || message.from.address)}
-        </Text>
-      </View>
+      <SenderAvatar
+        accountId={message.accountId}
+        address={message.from.address}
+        label={message.from.name?.trim() || message.from.address}
+        seed={message.from.address || senderDisplay}
+        size={34}
+        fontSize={14}
+      />
 
       <View style={styles.collapsedContent}>
         <View style={styles.collapsedTopRow}>
@@ -196,21 +190,13 @@ export function CollapsedMessageCard({
               <Ionicons
                 name="return-up-back"
                 size={12}
-                color={
-                  palette.isDark
-                    ? "rgba(167, 139, 250, 0.85)"
-                    : "rgba(124, 58, 237, 0.80)"
-                }
+                color={palette.repliedIcon}
               />
             ) : !message.localOnly && message.isForwarded ? (
               <Ionicons
                 name="return-up-forward"
                 size={12}
-                color={
-                  palette.isDark
-                    ? "rgba(251, 146, 60, 0.85)"
-                    : "rgba(234, 88, 12, 0.80)"
-                }
+                color={palette.forwardedIcon}
               />
             ) : null}
             {message.isStarred ? (
@@ -643,14 +629,6 @@ export function ExpandedMessageCard({
     isOwnSender && isThreadMode
       ? t("mail:reader.me", { defaultValue: "Me" })
       : liveSummary.from.name?.trim() || liveSummary.from.address;
-  const senderAvatarColors = useMemo(
-    () =>
-      getTintedAvatarColors(
-        liveSummary.from.address || senderDisplay,
-        palette.isDark,
-      ),
-    [liveSummary.from.address, senderDisplay, palette.isDark],
-  );
 
   const distinctReplyTo = useMemo(() => {
     if (!detail?.replyTo?.length) return [];
@@ -719,9 +697,7 @@ export function ExpandedMessageCard({
     if (liveSummary.isReplied && liveSummary.isForwarded) {
       return {
         icon: "return-up-back" as const,
-        color: palette.isDark
-          ? "rgba(167, 139, 250, 0.85)"
-          : "rgba(124, 58, 237, 0.80)",
+        color: palette.repliedIcon,
         text: t("mail:repliedAndForwardedNote", {
           defaultValue: "You replied and forwarded this message",
         }),
@@ -730,9 +706,7 @@ export function ExpandedMessageCard({
     if (liveSummary.isReplied) {
       return {
         icon: "return-up-back" as const,
-        color: palette.isDark
-          ? "rgba(167, 139, 250, 0.85)"
-          : "rgba(124, 58, 237, 0.80)",
+        color: palette.repliedIcon,
         text: t("mail:repliedNote", {
           defaultValue: "You replied to this message",
         }),
@@ -741,23 +715,25 @@ export function ExpandedMessageCard({
     if (liveSummary.isForwarded) {
       return {
         icon: "return-up-forward" as const,
-        color: palette.isDark
-          ? "rgba(251, 146, 60, 0.85)"
-          : "rgba(234, 88, 12, 0.80)",
+        color: palette.forwardedIcon,
         text: t("mail:forwardedNote", {
           defaultValue: "You forwarded this message",
         }),
       };
     }
     return null;
-  }, [isThreadMode, liveSummary, palette.isDark, t]);
+  }, [
+    isThreadMode,
+    liveSummary,
+    palette.forwardedIcon,
+    palette.repliedIcon,
+    t,
+  ]);
 
   const cardBorderColor =
     isThreadMode && showActiveHighlight && isActive
       ? palette.selectionBorder
-      : palette.isDark
-        ? "rgba(255, 255, 255, 0.08)"
-        : "rgba(17, 24, 39, 0.06)";
+      : palette.cardBorder;
   const cardBorderWidth =
     isThreadMode && showActiveHighlight && isActive
       ? 1.5
@@ -799,20 +775,14 @@ export function ExpandedMessageCard({
           pressed ? styles.cardPressed : undefined,
         ]}
       >
-        <View
-          style={[
-            styles.senderAvatar,
-            { backgroundColor: senderAvatarColors.bg },
-          ]}
-        >
-          <Text
-            style={[styles.senderAvatarText, { color: senderAvatarColors.fg }]}
-          >
-            {getAvatarInitial(
-              liveSummary.from.name?.trim() || liveSummary.from.address,
-            )}
-          </Text>
-        </View>
+        <SenderAvatar
+          accountId={liveSummary.accountId}
+          address={liveSummary.from.address}
+          label={liveSummary.from.name?.trim() || liveSummary.from.address}
+          seed={liveSummary.from.address || senderDisplay}
+          size={38}
+          fontSize={15}
+        />
 
         <View style={styles.senderMetaCol}>
           <View style={styles.metaTopRow}>
@@ -827,11 +797,7 @@ export function ExpandedMessageCard({
                 <Ionicons
                   name="flash"
                   size={12}
-                  color={
-                    palette.isDark
-                      ? "rgba(251, 191, 36, 0.85)"
-                      : "rgba(217, 119, 6, 0.85)"
-                  }
+                  color={palette.priorityIcon}
                 />
               ) : null}
               {liveSummary.localOnly ? (
@@ -848,11 +814,7 @@ export function ExpandedMessageCard({
                 <Ionicons
                   name="return-up-back"
                   size={12}
-                  color={
-                    palette.isDark
-                      ? "rgba(167, 139, 250, 0.85)"
-                      : "rgba(124, 58, 237, 0.80)"
-                  }
+                  color={palette.repliedIcon}
                 />
               ) : isThreadMode &&
                 !liveSummary.localOnly &&
@@ -860,11 +822,7 @@ export function ExpandedMessageCard({
                 <Ionicons
                   name="return-up-forward"
                   size={12}
-                  color={
-                    palette.isDark
-                      ? "rgba(251, 146, 60, 0.85)"
-                      : "rgba(234, 88, 12, 0.80)"
-                  }
+                  color={palette.forwardedIcon}
                 />
               ) : null}
               {liveSummary.isStarred ? (

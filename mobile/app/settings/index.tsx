@@ -242,7 +242,6 @@ export default function SettingsMenuScreen() {
       <Stack.Screen
         options={{
           title: t("settings:title", { defaultValue: "Settings" }),
-          headerStyle: { backgroundColor: palette.canvas },
         }}
       />
 

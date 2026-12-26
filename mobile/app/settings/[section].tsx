@@ -18,6 +18,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 
 import type {
+  ConversationMode,
   DefaultNetworkRoute,
   LanguagePreference,
   ListDensity,
@@ -31,6 +32,8 @@ import type {
   SwipeAction,
   SyncWindow,
   ThemeMode,
+  ThreadExpand,
+  ThreadOrder,
   WeekStartsOn,
 } from "@mailx/generated/accounts";
 
@@ -342,6 +345,7 @@ export default function SettingsSectionScreen() {
     setClearingCache(true);
     try {
       await mobileClient.clearImageCache();
+      queryClient.removeQueries({ queryKey: ["avatar"] });
       showToast(
         t("settings:mobile.imageCacheCleared", {
           defaultValue: "Remote image cache cleared",
@@ -422,7 +426,6 @@ export default function SettingsSectionScreen() {
         <Stack.Screen
           options={{
             title: sectionTitle,
-            headerStyle: { backgroundColor: palette.canvas },
           }}
         />
       </View>
@@ -449,7 +452,6 @@ export default function SettingsSectionScreen() {
       <Stack.Screen
         options={{
           title: sectionTitle,
-          headerStyle: { backgroundColor: palette.canvas },
         }}
       />
 
@@ -1179,6 +1181,183 @@ export default function SettingsSectionScreen() {
           <>
             <View style={[styles.card, { backgroundColor: palette.surface }]}>
               <Text style={[styles.sectionTitle, { color: palette.text }]}>
+                {t("settings:mobile.conversationCardTitle", {
+                  defaultValue: "Conversation view",
+                })}
+              </Text>
+
+              <Text style={[styles.subLabel, { color: palette.textMuted }]}>
+                {t("settings:mobile.conversationModeLabel", {
+                  defaultValue: "Grouping",
+                })}
+              </Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={styles.horizontalScroll}
+                contentContainerStyle={styles.horizontalScrollContent}
+              >
+                <GlassPillGroup spacing={8}>
+                  {(
+                    [
+                      {
+                        value: "listAndReader",
+                        label: t(
+                          "settings:mobile.conversationModeListAndReader",
+                          { defaultValue: "List & reader" },
+                        ),
+                      },
+                      {
+                        value: "readerOnly",
+                        label: t(
+                          "settings:mobile.conversationModeReaderOnly",
+                          { defaultValue: "Reader only" },
+                        ),
+                      },
+                      {
+                        value: "off",
+                        label: t("settings:mobile.conversationModeOff", {
+                          defaultValue: "Off",
+                        }),
+                      },
+                    ] as { value: ConversationMode; label: string }[]
+                  ).map((opt) => (
+                    <GlassButton
+                      key={opt.value}
+                      compact
+                      active={
+                        (current.appearance.conversationMode ??
+                          "listAndReader") === opt.value
+                      }
+                      onPress={() =>
+                        void update({
+                          appearance: {
+                            ...current.appearance,
+                            conversationMode: opt.value,
+                          },
+                        })
+                      }
+                      label={opt.label}
+                      accessibilityLabel={opt.label}
+                    />
+                  ))}
+                </GlassPillGroup>
+              </ScrollView>
+
+              {(current.appearance.conversationMode ?? "listAndReader") !==
+              "off" ? (
+                <>
+                  <Text style={[styles.subLabel, { color: palette.textMuted }]}>
+                    {t("settings:mobile.threadOrderLabel", {
+                      defaultValue: "Message order",
+                    })}
+                  </Text>
+                  <GlassPillGroup spacing={8}>
+                    {(
+                      [
+                        {
+                          value: "oldestFirst",
+                          label: t("settings:mobile.threadOrderOldestFirst", {
+                            defaultValue: "Oldest first",
+                          }),
+                        },
+                        {
+                          value: "newestFirst",
+                          label: t("settings:mobile.threadOrderNewestFirst", {
+                            defaultValue: "Newest first",
+                          }),
+                        },
+                      ] as { value: ThreadOrder; label: string }[]
+                    ).map((opt) => (
+                      <GlassButton
+                        key={opt.value}
+                        compact
+                        active={
+                          (current.appearance.threadOrder ?? "oldestFirst") ===
+                          opt.value
+                        }
+                        onPress={() =>
+                          void update({
+                            appearance: {
+                              ...current.appearance,
+                              threadOrder: opt.value,
+                            },
+                          })
+                        }
+                        label={opt.label}
+                        accessibilityLabel={opt.label}
+                      />
+                    ))}
+                  </GlassPillGroup>
+
+                  <Text style={[styles.subLabel, { color: palette.textMuted }]}>
+                    {t("settings:mobile.threadExpandLabel", {
+                      defaultValue: "Default expansion",
+                    })}
+                  </Text>
+                  <GlassPillGroup spacing={8}>
+                    {(
+                      [
+                        {
+                          value: "unreadAndLatest",
+                          label: t(
+                            "settings:mobile.threadExpandUnreadAndLatest",
+                            { defaultValue: "Unread & latest" },
+                          ),
+                        },
+                        {
+                          value: "all",
+                          label: t("settings:mobile.threadExpandAll", {
+                            defaultValue: "Expand all",
+                          }),
+                        },
+                      ] as { value: ThreadExpand; label: string }[]
+                    ).map((opt) => (
+                      <GlassButton
+                        key={opt.value}
+                        compact
+                        active={
+                          (current.appearance.threadExpand ??
+                            "unreadAndLatest") === opt.value
+                        }
+                        onPress={() =>
+                          void update({
+                            appearance: {
+                              ...current.appearance,
+                              threadExpand: opt.value,
+                            },
+                          })
+                        }
+                        label={opt.label}
+                        accessibilityLabel={opt.label}
+                      />
+                    ))}
+                  </GlassPillGroup>
+
+                  <View style={styles.switchRow}>
+                    <Text style={[styles.switchLabel, { color: palette.text }]}>
+                      {t("settings:mobile.collapseLongThreadsLabel", {
+                        defaultValue: "Collapse middle messages",
+                      })}
+                    </Text>
+                    <Switch
+                      value={current.appearance.collapseLongThreads ?? true}
+                      onValueChange={(collapseLongThreads) =>
+                        void update({
+                          appearance: {
+                            ...current.appearance,
+                            collapseLongThreads,
+                          },
+                        })
+                      }
+                    />
+                  </View>
+                </>
+              ) : null}
+            </View>
+
+            <View style={[styles.card, { backgroundColor: palette.surface }]}>
+              <Text style={[styles.sectionTitle, { color: palette.text }]}>
                 {t("settings:mobile.readingStateTitle", {
                   defaultValue: "Reading state",
                 })}
@@ -1622,6 +1801,35 @@ export default function SettingsSectionScreen() {
                   />
                 ))}
               </GlassPillGroup>
+
+              <View style={styles.switchRow}>
+                <View style={styles.switchTextCol}>
+                  <Text style={[styles.switchLabel, { color: palette.text }]}>
+                    {t("settings:mobile.senderAvatarsLabel", {
+                      defaultValue: "Show sender avatars",
+                    })}
+                  </Text>
+                  <Text
+                    style={[styles.switchHint, { color: palette.textMuted }]}
+                  >
+                    {t("settings:mobile.senderAvatarsHint", {
+                      defaultValue:
+                        "Online lookup is required. The lookup service can learn whose messages you receive.",
+                    })}
+                  </Text>
+                </View>
+                <Switch
+                  value={current.security.senderAvatars}
+                  onValueChange={(senderAvatars) =>
+                    void update({
+                      security: {
+                        ...current.security,
+                        senderAvatars,
+                      },
+                    })
+                  }
+                />
+              </View>
 
               <View style={styles.switchRow}>
                 <Text style={[styles.switchLabel, { color: palette.text }]}>

@@ -195,7 +195,13 @@ export function BottomSheetModal({
       onRequestClose={() => closeThen()}
     >
       <GestureHandlerRootView style={styles.root}>
-        <Animated.View style={[styles.scrim, scrimAnimatedStyle]}>
+        <Animated.View
+          style={[
+            styles.scrim,
+            { backgroundColor: palette.scrim },
+            scrimAnimatedStyle,
+          ]}
+        >
           <Pressable
             style={StyleSheet.absoluteFill}
             onPress={() => closeThen()}
@@ -210,6 +216,7 @@ export function BottomSheetModal({
               styles.sheetCard,
               {
                 backgroundColor: palette.surface,
+                shadowColor: palette.shadowColor,
                 paddingBottom: Math.max(insets.bottom, 16) + 8,
               },
               sheetAnimatedStyle,
@@ -221,7 +228,7 @@ export function BottomSheetModal({
                 <View
                   style={[
                     styles.grabber,
-                    { backgroundColor: palette.controlBorder },
+                    { backgroundColor: palette.sheetGrabber },
                   ]}
                 />
                 {title ? (
@@ -270,7 +277,6 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
     left: 0,
-    backgroundColor: "rgba(0, 0, 0, 0.38)",
   },
   sheetContainer: {
     flex: 1,
@@ -280,7 +286,6 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
     maxHeight: "68%",
-    shadowColor: "#000000",
     shadowOpacity: 0.16,
     shadowRadius: 16,
     shadowOffset: { width: 0, height: -4 },

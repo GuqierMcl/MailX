@@ -58,7 +58,7 @@ export function GlassSurface({
   borderRadius = 22,
   floating = true,
 }: GlassSurfaceProps) {
-  const { palette, isDark } = useMailxTheme();
+  const { palette, colorScheme, isDark } = useMailxTheme();
 
   if (!floating) {
     return (
@@ -82,10 +82,11 @@ export function GlassSurface({
   if (supportsNativeLiquidGlass()) {
     return (
       <GlassView
+        key={colorScheme}
         glassEffectStyle={glassEffectStyle}
         tintColor={tintColor}
         isInteractive={isInteractive}
-        colorScheme={isDark ? "dark" : "light"}
+        colorScheme={colorScheme}
         style={[{ borderRadius }, style]}
       >
         {children}
@@ -99,7 +100,7 @@ export function GlassSurface({
         style={[
           {
             borderRadius,
-            shadowColor: "#000000",
+            shadowColor: palette.shadowColor,
             shadowOpacity: isDark ? 0.26 : 0.08,
             shadowRadius: 12,
             shadowOffset: { width: 0, height: 4 },
@@ -108,7 +109,7 @@ export function GlassSurface({
       >
         <BlurView
           intensity={isDark ? 65 : 80}
-          tint={isDark ? "dark" : "light"}
+          tint={colorScheme}
           style={[
             {
               borderRadius,
@@ -176,14 +177,15 @@ export function GlassInputCapsule({
   isInteractive = true,
   style,
 }: GlassInputCapsuleProps) {
-  const { palette, isDark } = useMailxTheme();
+  const { palette, colorScheme } = useMailxTheme();
 
   if (supportsNativeLiquidGlass()) {
     return (
       <GlassView
+        key={colorScheme}
         glassEffectStyle="regular"
         isInteractive={isInteractive}
-        colorScheme={isDark ? "dark" : "light"}
+        colorScheme={colorScheme}
         style={[
           {
             height,
@@ -236,9 +238,12 @@ export function GlassPillGroup({
   floating?: boolean;
   style?: StyleProp<ViewStyle>;
 }) {
+  const { colorScheme } = useMailxTheme();
+
   if (supportsNativeLiquidGlass()) {
     return (
       <GlassContainer
+        key={colorScheme}
         spacing={spacing}
         style={[styles.groupRow, { gap: spacing }, style]}
       >
