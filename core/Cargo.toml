@@ -105,5 +105,10 @@ name = "body_fetch"
 harness = false
 required-features = ["test-support"]
 
+[[bench]]
+name = "body_open"
+harness = false
+required-features = ["test-support"]
+
 [lints]
 workspace = true

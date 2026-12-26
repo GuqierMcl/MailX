@@ -611,6 +611,52 @@ fn make_mixed_message(
         "<html><body><p>{}</p>{img_tags}<a href=\"https://example.test/doc/{uid}\">Doc</a></body></html>",
         text_body.replace("\r\n", "<br>")
     );
+    let inline_images = (0..inline_count)
+        .map(|_| InlineImage::png(TINY_PNG.to_vec()))
+        .collect::<Vec<_>>();
+    assemble_structured_message(
+        uid,
+        text_body,
+        html_body,
+        &inline_images,
+        attach_decoded_bytes,
+    )
+}
+
+/// One related image of a synthetic message, named `cid:img-{uid}-{index}@example.test`.
+struct InlineImage {
+    subtype: &'static str,
+    extension: &'static str,
+    bytes: Vec<u8>,
+}
+
+impl InlineImage {
+    fn png(bytes: Vec<u8>) -> Self {
+        Self {
+            subtype: "png",
+            extension: "png",
+            bytes,
+        }
+    }
+
+    fn jpeg(bytes: Vec<u8>) -> Self {
+        Self {
+            subtype: "jpeg",
+            extension: "jpg",
+            bytes,
+        }
+    }
+}
+
+/// Wraps the given text and HTML, related images and an optional PDF attachment
+/// into one MIME message with a matching BODYSTRUCTURE and section table.
+fn assemble_structured_message(
+    uid: u32,
+    text_body: String,
+    html_body: String,
+    inline_images: &[InlineImage],
+    attach_decoded_bytes: usize,
+) -> MockMessage {
     let b_mixed = format!("mix-b-{uid}");
     let b_rel = format!("rel-b-{uid}");
     let b_alt = format!("alt-b-{uid}");
@@ -664,24 +710,28 @@ fn make_mixed_message(
     raw.extend_from_slice(&p_html);
     raw.extend_from_slice(format!("\r\n--{b_alt}--\r\n").as_bytes());
 
-    let png_b64 = BASE64.encode(TINY_PNG);
     let mut inline_bs = Vec::new();
-    for idx in 0..inline_count {
+    for (idx, image) in inline_images.iter().enumerate() {
+        let InlineImage {
+            subtype, extension, ..
+        } = image;
+        let subtype_upper = subtype.to_ascii_uppercase();
+        let image_b64 = BASE64.encode(&image.bytes);
         let sec = if has_attachment {
             format!("1.{}", idx + 2)
         } else {
             format!("{}", idx + 2)
         };
-        sections.insert(sec, png_b64.as_bytes().to_vec());
+        sections.insert(sec, image_b64.as_bytes().to_vec());
         raw.extend_from_slice(
             format!(
-                "--{b_rel}\r\nContent-Type: image/png; name=\"inline-{idx}.png\"\r\nContent-Transfer-Encoding: base64\r\nContent-ID: <img-{uid}-{idx}@example.test>\r\nContent-Disposition: inline; filename=\"inline-{idx}.png\"\r\n\r\n{png_b64}\r\n"
+                "--{b_rel}\r\nContent-Type: image/{subtype}; name=\"inline-{idx}.{extension}\"\r\nContent-Transfer-Encoding: base64\r\nContent-ID: <img-{uid}-{idx}@example.test>\r\nContent-Disposition: inline; filename=\"inline-{idx}.{extension}\"\r\n\r\n{image_b64}\r\n"
             )
             .as_bytes(),
         );
         inline_bs.push(format!(
-            "(\"IMAGE\" \"PNG\" (\"NAME\" \"inline-{idx}.png\") \"<img-{uid}-{idx}@example.test>\" NIL \"BASE64\" {} NIL (\"INLINE\" (\"FILENAME\" \"inline-{idx}.png\")) NIL)",
-            png_b64.len()
+            "(\"IMAGE\" \"{subtype_upper}\" (\"NAME\" \"inline-{idx}.{extension}\") \"<img-{uid}-{idx}@example.test>\" NIL \"BASE64\" {} NIL (\"INLINE\" (\"FILENAME\" \"inline-{idx}.{extension}\")) NIL)",
+            image_b64.len()
         ));
     }
     raw.extend_from_slice(format!("--{b_rel}--\r\n").as_bytes());
@@ -769,6 +819,179 @@ pub fn build_corpus_mixed_attachments() -> Vec<MockMessage> {
         messages.push(msg);
     }
     messages
+}
+
+/// The kinds of mail a reader opens, for `benches/body_open.rs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReaderMailKind {
+    /// Short transactional notice, about 6 KB of HTML.
+    Notice,
+    /// Marketing newsletter: about 100 KB of nested tables with inline styles,
+    /// a style block, tracked links and blocked remote images.
+    Newsletter,
+    /// Long reply chain: twelve nested quotes, each with a dated reply header.
+    Thread,
+    /// Short text with six related photos of a few hundred KB each.
+    Photos,
+    /// Short text with a 3 MB PDF attachment.
+    Attachment,
+}
+
+impl ReaderMailKind {
+    pub const ALL: [Self; 5] = [
+        Self::Notice,
+        Self::Newsletter,
+        Self::Thread,
+        Self::Photos,
+        Self::Attachment,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Notice => "notice",
+            Self::Newsletter => "newsletter",
+            Self::Thread => "thread",
+            Self::Photos => "photos",
+            Self::Attachment => "attachment",
+        }
+    }
+
+    /// Kind of the message at `index` in [`BodyBenchFixture::top50_ids`].
+    pub fn of_top50(index: usize) -> Self {
+        // The ids are newest first, the corpus oldest first.
+        Self::ALL[(49 - index) / 10]
+    }
+
+    fn message(self, uid: u32) -> MockMessage {
+        match self {
+            Self::Notice => {
+                let html = notice_html(uid, 24);
+                assemble_structured_message(uid, plain_lines(uid, 24), html, &[], 0)
+            }
+            Self::Newsletter => {
+                let html = newsletter_html(uid, 40);
+                assemble_structured_message(uid, plain_lines(uid, 120), html, &[], 0)
+            }
+            Self::Thread => {
+                let html = thread_html(uid, 12);
+                assemble_structured_message(uid, plain_lines(uid, 600), html, &[], 0)
+            }
+            Self::Photos => {
+                let photos = (0..6)
+                    .map(|index| InlineImage::jpeg(noise_jpeg(uid * 16 + index)))
+                    .collect::<Vec<_>>();
+                let images = (0..photos.len())
+                    .map(|index| {
+                        format!(
+                            "<p>Photo {index} 现场照片</p><img src=\"cid:img-{uid}-{index}@example.test\" width=\"640\" alt=\"photo {index}\">"
+                        )
+                    })
+                    .collect::<String>();
+                let html = notice_html(uid, 8).replace("</body>", &format!("{images}</body>"));
+                assemble_structured_message(uid, plain_lines(uid, 8), html, &photos, 0)
+            }
+            Self::Attachment => {
+                let html = notice_html(uid, 24);
+                assemble_structured_message(uid, plain_lines(uid, 24), html, &[], 3 * 1024 * 1024)
+            }
+        }
+    }
+}
+
+/// Builds the reader corpus: ten messages of each [`ReaderMailKind`], in order.
+/// Sizes and markup follow common real mail; every word in it is synthetic.
+pub fn build_corpus_reader_kinds() -> Vec<MockMessage> {
+    (0..50u32)
+        .map(|index| ReaderMailKind::ALL[index as usize / 10].message(49_951 + index))
+        .collect()
+}
+
+fn plain_lines(uid: u32, lines: usize) -> String {
+    (0..lines)
+        .map(|line| format!("Line {line} of synthetic message {uid}: 邮件正文打开耗时测试。\r\n"))
+        .collect()
+}
+
+fn notice_html(uid: u32, paragraphs: usize) -> String {
+    let body = (0..paragraphs)
+        .map(|index| {
+            format!(
+                "<p style=\"margin:0 0 12px;font:14px/1.6 Arial,sans-serif;color:#333\">Notice {uid}-{index}: your synthetic request was processed. 您的合成请求已处理，详情见<a href=\"https://example.test/notice/{uid}/{index}\">这里</a>。</p>\r\n"
+            )
+        })
+        .collect::<String>();
+    format!("<html><head><title>Notice</title></head><body>{body}</body></html>")
+}
+
+fn newsletter_html(uid: u32, sections: usize) -> String {
+    let mut style = String::from("body{margin:0;background:#f4f4f4}img{border:0;display:block}");
+    for index in 0..60 {
+        style.push_str(&format!(
+            ".c{index}{{padding:{}px;color:#{:06x};font-size:{}px}}@media (max-width:600px){{.c{index}{{width:100%!important}}}}",
+            index % 24,
+            index * 4_211,
+            12 + index % 8
+        ));
+    }
+    let mut body = String::new();
+    for index in 0..sections {
+        body.push_str(&format!(
+            "<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"background-color:#ffffff;border-collapse:collapse\"><tr><td align=\"center\" class=\"c{class}\" style=\"padding:16px 24px\">\
+             <table width=\"600\" cellpadding=\"0\" cellspacing=\"0\" style=\"width:600px;max-width:100%\"><tr>\
+             <td width=\"200\" valign=\"top\" style=\"padding-right:16px\"><a href=\"https://example.test/click?m={uid}&amp;s={index}&amp;t=image\"><img src=\"https://images.example.test/{uid}/{index}.jpg\" width=\"200\" height=\"140\" alt=\"Item {index}\" style=\"width:200px;height:auto\"></a></td>\
+             <td valign=\"top\" style=\"font-family:Helvetica,Arial,sans-serif;font-size:15px;line-height:22px;color:#444444\"><h2 style=\"margin:0 0 8px;font-size:20px;line-height:26px;color:#111111\">Synthetic offer {index} 合成栏目</h2>\
+             <p style=\"margin:0 0 12px\">Available until 2026-12-{day:02} 18:00. A paragraph of filler that is about as long as the text block of an ordinary newsletter card, 以及一段差不多长度的中文说明文字，用来接近真实营销邮件的排版。</p>\
+             <table cellpadding=\"0\" cellspacing=\"0\"><tr><td style=\"background:#0a66c2;border-radius:4px;padding:10px 18px\"><a href=\"https://example.test/click?m={uid}&amp;s={index}&amp;t=button\" style=\"color:#ffffff;text-decoration:none;font-weight:bold\">View details</a></td></tr></table>\
+             </td></tr></table></td></tr></table>\r\n",
+            class = index % 60,
+            day = 1 + index % 28,
+        ));
+    }
+    format!("<html><head><style>{style}</style></head><body>{body}</body></html>")
+}
+
+fn thread_html(uid: u32, depth: usize) -> String {
+    let mut html = String::new();
+    for level in 0..depth {
+        if level > 0 {
+            html.push_str(&format!(
+                "<div class=\"gmail_quote\"><div dir=\"ltr\" class=\"gmail_attr\">On Mon, Dec {day}, 2026 at 10:{level:02} AM Person {level} &lt;person{level}@example.test&gt; wrote:<br></div><blockquote class=\"gmail_quote\" style=\"margin:0 0 0 .8ex;border-left:1px #ccc solid;padding-left:1ex\">",
+                day = 28 - level,
+            ));
+        }
+        for paragraph in 0..16 {
+            html.push_str(&format!(
+                "<div style=\"font-family:Calibri,sans-serif;font-size:11pt\"><span lang=\"EN-US\">Reply {uid}-{level}-{paragraph}: let us review the draft on December {day} at 3:30 PM, or 下周三下午两点开会讨论第 {paragraph} 项。 The remaining text is filler of ordinary length for one paragraph of a working thread.</span><br></div>\r\n",
+                day = 1 + (level * 16 + paragraph) % 28,
+            ));
+        }
+    }
+    for _ in 1..depth {
+        html.push_str("</blockquote></div>");
+    }
+    format!("<html><body><div dir=\"ltr\">{html}</div></body></html>")
+}
+
+/// A 1280x960 JPEG of coarse deterministic noise: valid, a few hundred KB, and
+/// different for every seed so no two messages share a blob.
+fn noise_jpeg(seed: u32) -> Vec<u8> {
+    const BLOCK: u32 = 4;
+    let pixels = image::RgbImage::from_fn(1280, 960, |x, y| {
+        let mut hash = (x / BLOCK)
+            .wrapping_mul(0x9E37_79B1)
+            .wrapping_add((y / BLOCK).wrapping_mul(0x85EB_CA77))
+            .wrapping_add(seed.wrapping_mul(0xC2B2_AE3D));
+        hash ^= hash >> 15;
+        hash = hash.wrapping_mul(0x2C1B_3C6D);
+        hash ^= hash >> 12;
+        let [red, green, blue, _] = hash.to_le_bytes();
+        image::Rgb([96 + red / 4, 96 + green / 4, 96 + blue / 4])
+    });
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 80)
+        .encode_image(&pixels)
+        .expect("encode synthetic jpeg");
+    bytes
 }
 
 pub struct BodyBenchFixture {
@@ -887,6 +1110,12 @@ impl BodyBenchFixture {
             top50_uids,
             _dir: dir,
         }
+    }
+
+    /// Closes parked body connections, so the next download connects again as
+    /// the first one after a start does.
+    pub fn drop_sessions(&self) {
+        self.core.body_manager().clear_sessions_for_bench();
     }
 
     /// Clears Top-50 cached bodies, removes their on-disk blobs, and refreshes
@@ -1198,5 +1427,34 @@ mod tests {
             (3.2..=3.8).contains(&mb),
             "expected ~3.49 MiB corpus, got {mb:.2} MiB ({total} bytes)"
         );
+    }
+
+    #[test]
+    fn reader_corpus_has_realistic_sizes_and_renders() {
+        let corpus = build_corpus_reader_kinds();
+        assert_eq!(corpus.len(), 50);
+        for (position, kind) in ReaderMailKind::ALL.into_iter().enumerate() {
+            let message = &corpus[position * 10];
+            // `top50_ids` lists the same messages newest first.
+            assert_eq!(ReaderMailKind::of_top50(49 - position * 10), kind);
+            let rendered = crate::mail::render::render(&message.raw, "bench").unwrap();
+            let html = rendered.sanitized_html.unwrap();
+            let inline = rendered.parts.iter().filter(|part| part.is_inline).count();
+            let (html_kb, raw_kb) = (html.len() / 1024, message.raw.len() / 1024);
+            let expected = match kind {
+                ReaderMailKind::Notice => (2..=16, 4..=32, 0),
+                ReaderMailKind::Newsletter => (60..=200, 60..=250, 0),
+                ReaderMailKind::Thread => (50..=200, 80..=300, 0),
+                ReaderMailKind::Photos => (1..=16, 1_000..=6_000, 6),
+                ReaderMailKind::Attachment => (2..=16, 3_500..=5_000, 0),
+            };
+            assert!(
+                expected.0.contains(&html_kb)
+                    && expected.1.contains(&raw_kb)
+                    && expected.2 == inline,
+                "{}: html {html_kb} KB, raw {raw_kb} KB, {inline} inline",
+                kind.label()
+            );
+        }
     }
 }
