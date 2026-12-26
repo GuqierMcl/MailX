@@ -1890,6 +1890,11 @@ swipeRight: SwipeAction,
  */
 autoMarkAsRead: boolean,
 /**
+ * Seconds to wait after opening an unread message before automatically marking
+ * it as read (`0`, `1`, `2`, `3`, or `5`), when `auto_mark_as_read` is enabled.
+ */
+autoMarkAsReadDelaySeconds?: number,
+/**
  * Automatically mark unread messages as read when archived locally or moved to Trash.
  */
 markReadOnArchiveOrDelete: boolean,

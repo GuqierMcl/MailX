@@ -78,9 +78,30 @@ export default function EmailReaderScreen() {
 
   const initializedThreadForRef = useRef<string | null>(null);
   const autoMarkedIdsRef = useRef<Set<string>>(new Set());
+  const autoMarkTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
+    new Map(),
+  );
   const requestedPreviewsRef = useRef<Set<string>>(new Set());
 
+  const clearAllAutoMarkTimers = useCallback(() => {
+    for (const timer of autoMarkTimersRef.current.values()) {
+      clearTimeout(timer);
+    }
+    autoMarkTimersRef.current.clear();
+  }, []);
+
+  const cancelAutoMarkTimer = useCallback((id: string, lock = false) => {
+    const pending = autoMarkTimersRef.current.get(id);
+    if (pending) {
+      clearTimeout(pending);
+      autoMarkTimersRef.current.delete(id);
+    }
+    if (lock) autoMarkedIdsRef.current.add(id);
+  }, []);
+
   useEffect(() => {
+    clearAllAutoMarkTimers();
+    autoMarkedIdsRef.current.clear();
     setActiveEmailId(initialId);
     setConversationSeedId(initialId);
     setViewModeOverride(null);
@@ -88,7 +109,7 @@ export default function EmailReaderScreen() {
     setExpandedOrder(initialId ? [initialId] : []);
     setShowAllMiddle(false);
     initializedThreadForRef.current = null;
-  }, [initialId]);
+  }, [clearAllAutoMarkTimers, initialId]);
 
   const entryDetailQuery = useQuery({
     queryKey: ["emailDetail", initialId],
@@ -231,27 +252,63 @@ export default function EmailReaderScreen() {
     [foldersById, t],
   );
 
+  const settingsLoaded = settings !== null;
   const autoMarkAsRead = settings?.settings.mail.autoMarkAsRead ?? true;
+  const rawAutoMarkDelay = settings?.settings.mail.autoMarkAsReadDelaySeconds ?? 0;
+  const autoMarkDelayMs = [0, 1, 2, 3, 5].includes(rawAutoMarkDelay)
+    ? rawAutoMarkDelay * 1000
+    : 0;
+  useEffect(() => {
+    return () => clearAllAutoMarkTimers();
+  }, [clearAllAutoMarkTimers]);
+
   const handleAutoMarkRead = useCallback(
     (summary: EmailSummary) => {
-      if (autoMarkedIdsRef.current.has(summary.id)) return;
-      autoMarkedIdsRef.current.add(summary.id);
-      if (!autoMarkAsRead || summary.isRead || summary.localOnly) return;
-      void mobileClient
-        .emailSetFlag(summary.id, "read", true)
-        .then(() => {
-          void queryClient.invalidateQueries({ queryKey: ["emails"] });
-          void queryClient.invalidateQueries({ queryKey: ["folders"] });
-          void queryClient.invalidateQueries({
-            queryKey: ["emailDetail", summary.id],
-          });
-          void queryClient.invalidateQueries({
-            queryKey: ["conversation", conversationSeedId],
-          });
-        })
-        .catch(() => undefined);
+      if (!settingsLoaded) return;
+      if (autoMarkedIdsRef.current.has(summary.id) || summary.localOnly) return;
+      if (!autoMarkAsRead || summary.isRead) {
+        autoMarkedIdsRef.current.add(summary.id);
+        return;
+      }
+      const run = () => {
+        autoMarkTimersRef.current.delete(summary.id);
+        autoMarkedIdsRef.current.add(summary.id);
+        void mobileClient
+          .emailSetFlag(summary.id, "read", true)
+          .then(() => {
+            void queryClient.invalidateQueries({ queryKey: ["emails"] });
+            void queryClient.invalidateQueries({ queryKey: ["folders"] });
+            void queryClient.invalidateQueries({
+              queryKey: ["emailDetail", summary.id],
+            });
+            void queryClient.invalidateQueries({
+              queryKey: ["conversation", conversationSeedId],
+            });
+          })
+          .catch(() => undefined);
+      };
+      if (autoMarkDelayMs <= 0) {
+        run();
+        return;
+      }
+      const existing = autoMarkTimersRef.current.get(summary.id);
+      if (existing) clearTimeout(existing);
+      const timer = setTimeout(run, autoMarkDelayMs);
+      autoMarkTimersRef.current.set(summary.id, timer);
+      return () => {
+        clearTimeout(timer);
+        if (autoMarkTimersRef.current.get(summary.id) === timer) {
+          autoMarkTimersRef.current.delete(summary.id);
+        }
+      };
     },
-    [autoMarkAsRead, conversationSeedId, queryClient],
+    [
+      autoMarkAsRead,
+      autoMarkDelayMs,
+      conversationSeedId,
+      queryClient,
+      settingsLoaded,
+    ],
   );
 
   const invalidateAll = useCallback(
@@ -273,6 +330,9 @@ export default function EmailReaderScreen() {
 
   const handleToggleFlag = async (flag: "read" | "starred") => {
     if (!activeSummary) return;
+    if (flag === "read") {
+      cancelAutoMarkTimer(activeSummary.id, true);
+    }
     try {
       const nextValue =
         flag === "read" ? !activeSummary.isRead : !activeSummary.isStarred;
@@ -285,6 +345,7 @@ export default function EmailReaderScreen() {
 
   const advanceOrBackAfterRemoval = useCallback(
     (removedId: string) => {
+      cancelAutoMarkTimer(removedId, true);
       if (effectiveMode === "thread" && threadMessages.length > 1) {
         const nextMsg = neighborMessageAfterRemoval(
           threadMessages,
@@ -317,6 +378,7 @@ export default function EmailReaderScreen() {
   const handleArchive = async () => {
     if (!activeSummary) return;
     const targetId = activeSummary.id;
+    cancelAutoMarkTimer(targetId, true);
     try {
       const outcome = activeSummary.archived
         ? await mobileClient.emailUnarchive([targetId])
@@ -344,6 +406,7 @@ export default function EmailReaderScreen() {
   const handleDelete = async (confirmedPermanent = false) => {
     if (!activeSummary) return;
     const targetId = activeSummary.id;
+    cancelAutoMarkTimer(targetId, true);
     try {
       const res = await mobileClient.emailDelete([targetId], {
         confirmedPermanent,
@@ -398,6 +461,7 @@ export default function EmailReaderScreen() {
     setMoveModalVisible(false);
     if (!activeSummary) return;
     const targetId = activeSummary.id;
+    cancelAutoMarkTimer(targetId, true);
     try {
       const moved = await mobileClient.emailMove([targetId], target.id);
       invalidateAll(targetId);

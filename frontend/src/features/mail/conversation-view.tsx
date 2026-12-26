@@ -159,6 +159,7 @@ export type ConversationViewProps = {
   onFlag: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
   onMarkRead: (email: EmailSummary) => void
   autoMarkAsRead?: boolean | null
+  autoMarkAsReadDelayMs?: number
   onRespond: (emailId: string, kind: RespondKind, intent?: OpenIntent) => void
   /** Whether the sender is one of the account's own addresses (sent-like "Edit as New"). */
   isOwnSender?: (email: EmailSummary) => boolean
@@ -229,6 +230,7 @@ export function ConversationView({
   onFlag,
   onMarkRead,
   autoMarkAsRead = true,
+  autoMarkAsReadDelayMs = 0,
   onRespond,
   isOwnSender,
   onDelete,
@@ -858,6 +860,7 @@ export function ConversationView({
                     onFlag={onFlag}
                     onMarkRead={onMarkRead}
                     autoMarkAsRead={autoMarkAsRead}
+                    autoMarkAsReadDelayMs={autoMarkAsReadDelayMs}
                     onRespond={(kind, intent) => onRespond(message.id, kind, intent)}
                     isOwnSender={isOwnSender}
                     onDelete={onDelete}
@@ -1049,6 +1052,7 @@ function ExpandedCard({
   onFlag,
   onMarkRead,
   autoMarkAsRead,
+  autoMarkAsReadDelayMs,
   onRespond,
   isOwnSender,
   onDelete,
@@ -1107,6 +1111,7 @@ function ExpandedCard({
   onFlag: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
   onMarkRead: (email: EmailSummary) => void
   autoMarkAsRead: boolean | null
+  autoMarkAsReadDelayMs: number
   onRespond: (kind: RespondKind, intent?: OpenIntent) => void
   isOwnSender?: (email: EmailSummary) => boolean
   onDelete?: (email: EmailSummary) => void
@@ -1263,6 +1268,14 @@ function ExpandedCard({
     onAskAiSelection,
   ])
 
+  const latestSummaryRef = useRef(summary)
+  const onMarkReadRef = useRef(onMarkRead)
+  useLayoutEffect(() => {
+    latestSummaryRef.current = summary
+    onMarkReadRef.current = onMarkRead
+  })
+  const hasDetail = Boolean(email)
+
   // Auto-mark unread expanded cards as read once loaded and visible in viewport.
   useEffect(() => {
     if (summary.isRead) {
@@ -1270,7 +1283,7 @@ function ExpandedCard({
       return
     }
     if (hidden || localOnly || !autoReadEligibleRef.current) return
-    if (!email || detailLoading || autoMarkAsRead === null) return
+    if (!hasDetail || detailLoading || autoMarkAsRead === null) return
     if (isActive) {
       // `useMarkOpenedAsRead` owns the decision for the active card; never
       // retroactively mark it read if focus later moves to another card.
@@ -1282,18 +1295,23 @@ function ExpandedCard({
       autoReadEligibleRef.current = false
       return
     }
-    if (typeof IntersectionObserver !== 'function') {
-      autoReadEligibleRef.current = false
-      onMarkRead(summary)
-      return
-    }
-    const timer = setTimeout(() => {
+    const markNow = () => {
       if (!autoReadEligibleRef.current) return
       autoReadEligibleRef.current = false
-      onMarkRead(summary)
-    }, 600)
+      const current = latestSummaryRef.current
+      if (!current.isRead) onMarkReadRef.current(current)
+    }
+    if (typeof IntersectionObserver !== 'function') {
+      if (autoMarkAsReadDelayMs <= 0) {
+        markNow()
+        return
+      }
+      const timer = setTimeout(markNow, autoMarkAsReadDelayMs)
+      return () => clearTimeout(timer)
+    }
+    const timer = setTimeout(markNow, Math.max(600, autoMarkAsReadDelayMs))
     return () => clearTimeout(timer)
-  }, [isActive, hidden, localOnly, summary, inViewport, email, detailLoading, autoMarkAsRead, onMarkRead])
+  }, [isActive, hidden, localOnly, summary.id, summary.isRead, summary.pendingChanges, inViewport, hasDetail, detailLoading, autoMarkAsRead, autoMarkAsReadDelayMs])
 
   const handleHeightChange = useCallback((nextHeight: number) => {
     const prev = lastHeightRef.current

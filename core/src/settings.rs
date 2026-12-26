@@ -2128,6 +2128,10 @@ pub enum InboxView {
     Simple,
 }
 
+/// Allowed delays (in seconds) before automatically marking an opened unread
+/// message as read when `MailSettings::auto_mark_as_read` is enabled.
+pub const AUTO_MARK_AS_READ_DELAY_SECONDS: [u32; 5] = [0, 1, 2, 3, 5];
+
 /// Optional mail-workflow enhancements, independent of notification delivery.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
@@ -2160,6 +2164,11 @@ pub struct MailSettings {
     pub swipe_right: SwipeAction,
     /// Automatically mark unread messages as read when opened in the reader.
     pub auto_mark_as_read: bool,
+    /// Seconds to wait after opening an unread message before automatically marking
+    /// it as read (`0`, `1`, `2`, `3`, or `5`), when `auto_mark_as_read` is enabled.
+    #[serde(default)]
+    #[ts(as = "Option<u32>", optional)]
+    pub auto_mark_as_read_delay_seconds: u32,
     /// Automatically mark unread messages as read when archived locally or moved to Trash.
     pub mark_read_on_archive_or_delete: bool,
     /// Inbox list presentation mode (`focused`, `simple`).
@@ -2193,6 +2202,7 @@ impl Default for MailSettings {
             swipe_left: SwipeAction::Archive,
             swipe_right: SwipeAction::Read,
             auto_mark_as_read: true,
+            auto_mark_as_read_delay_seconds: 0,
             mark_read_on_archive_or_delete: false,
             inbox_view: InboxView::default(),
             subject_change_threading: SubjectChangeThreading::default(),
@@ -2354,6 +2364,9 @@ impl AppSettings {
         }
         if self.mail.subject_change_threading == SubjectChangeThreading::Invalid {
             return Err(AppError::validation("mail.subjectChangeThreading"));
+        }
+        if !AUTO_MARK_AS_READ_DELAY_SECONDS.contains(&self.mail.auto_mark_as_read_delay_seconds) {
+            return Err(AppError::validation("mail.autoMarkAsReadDelaySeconds"));
         }
         let appearance = self.appearance;
         if !(INTERFACE_FONT_SIZE_MIN..=INTERFACE_FONT_SIZE_MAX)
@@ -2526,6 +2539,13 @@ impl AppSettings {
                 subject_change_threading: match self.mail.subject_change_threading {
                     SubjectChangeThreading::Invalid => SubjectChangeThreading::default(),
                     policy => policy,
+                },
+                auto_mark_as_read_delay_seconds: if AUTO_MARK_AS_READ_DELAY_SECONDS
+                    .contains(&self.mail.auto_mark_as_read_delay_seconds)
+                {
+                    self.mail.auto_mark_as_read_delay_seconds
+                } else {
+                    0
                 },
                 ..self.mail
             },
@@ -3355,6 +3375,12 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                     if mail.get(key).is_some_and(|value| !value.is_boolean()) {
                         mail.remove(key);
                     }
+                }
+                if mail
+                    .get("autoMarkAsReadDelaySeconds")
+                    .is_some_and(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()).is_none())
+                {
+                    mail.remove("autoMarkAsReadDelaySeconds");
                 }
                 let legacy_prefetch = mail
                     .get("prefetchInboxBodies")

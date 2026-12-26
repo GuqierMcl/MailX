@@ -1,6 +1,6 @@
 import { errorText } from '@/i18n/errors'
 import { t } from '@/i18n'
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import { toast } from '@/components/ui/toast'
 import type { ConversationPage, EmailDetail, EmailPage, EmailSummary, SelectedEmail } from '@/generated/accounts'
@@ -285,6 +285,12 @@ export function useMarkOpenedAsRead(
   const id = email?.id
   const unread = email ? !email.isRead : false
   const waiting = email?.pendingChanges ?? false
+  const latestEmailRef = useRef(email)
+  const onFlagRef = useRef(onFlag)
+  useLayoutEffect(() => {
+    latestEmailRef.current = email
+    onFlagRef.current = onFlag
+  })
   const decidedIdRef = useRef<string | undefined>(undefined)
   useEffect(() => {
     if (!id) {
@@ -300,10 +306,13 @@ export function useMarkOpenedAsRead(
     }
     const timer = setTimeout(() => {
       decidedIdRef.current = id
-      if (email) onFlag(email, 'read', true)
-    }, delayMs)
+      const current = latestEmailRef.current
+      if (current && current.id === id && !current.isRead) {
+        onFlagRef.current(current, 'read', true)
+      }
+    }, Math.max(0, delayMs))
     return () => clearTimeout(timer)
-    // Once per opened message: only identity, visibility and setting readiness decide.
+    // Intentionally omit `waiting` so starring during a delayed countdown does not cancel auto-read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, shown, enabled])
+  }, [id, shown, enabled, delayMs, unread])
 }

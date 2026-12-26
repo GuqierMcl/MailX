@@ -74,6 +74,7 @@ export type MailReaderPaneProps = {
   onActivateInThread: (message: EmailSummary) => void
   onMarkReadInThread: (message: EmailSummary) => void
   autoMarkAsRead?: boolean | null
+  autoMarkAsReadDelayMs?: number
   hidden?: boolean
   backButton?: Ref<HTMLButtonElement>
   onClose: () => void
@@ -165,6 +166,7 @@ export function MailReaderPane({
   onActivateInThread,
   onMarkReadInThread,
   autoMarkAsRead = true,
+  autoMarkAsReadDelayMs = 0,
   hidden = false,
   backButton,
   onClose,
@@ -425,6 +427,7 @@ export function MailReaderPane({
                 onFlag={onFlag}
                 onMarkRead={onMarkReadInThread}
                 autoMarkAsRead={autoMarkAsRead}
+                autoMarkAsReadDelayMs={autoMarkAsReadDelayMs}
                 onRespond={onRespond}
                 isOwnSender={isOwnSender}
                 onDelete={onDelete}
