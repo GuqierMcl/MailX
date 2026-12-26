@@ -41,6 +41,7 @@ const strings: Strings = {
       { q: 'Do I need an account?', a: 'No. Add a mailbox you already have and start.' },
       { q: 'Is my mail uploaded?', a: 'MailX has no mail server of its own. Only when you agree to and use AI or translation does the content involved go to the service you chose.' },
       { q: 'Do I have to use AI?', a: 'No. Without an AI provider, AI does nothing and everything else works as usual.' },
+      { q: 'How are Personal, Notifications and Newsletters sorted?', a: 'MailX sorts them on your computer from the sender address, subject and built-in message details, with no internet connection and no AI. Verification codes go to Notifications, clear newsletters go to Newsletters, automated notices such as bills and receipts go to Notifications, and everything else stays in Personal. If something is sorted wrong, right-click the message and choose Categorize as to change it.' },
       { q: 'How do updates work?', a: 'On macOS, Windows and the Linux AppImage, MailX updates inside the app. The deb and rpm versions tell you, and you install the new version by hand.' },
       { q: 'Is there a phone app?', a: 'Not yet, but it is planned. For now, MailX runs on macOS, Windows and Linux computers.' },
     ],
