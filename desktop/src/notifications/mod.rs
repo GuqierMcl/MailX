@@ -30,6 +30,8 @@ struct CodeNotification {
     sound: Option<&'static str>,
     kind: CodeNotificationKind,
     expires_in: std::time::Duration,
+    #[cfg(target_os = "macos")]
+    locale: SupportedLocale,
     #[cfg(windows)]
     mail_actions: Vec<(mailx_core::NotificationAction, String)>,
 }
@@ -46,14 +48,11 @@ enum CodeAction {
     Copy(String),
     Open(String),
     Undo(String),
-    #[cfg(windows)]
     Mail {
         token: String,
         action: mailx_core::NotificationAction,
     },
-    #[cfg(windows)]
     ReminderSnooze(String),
-    #[cfg(windows)]
     ReminderDismiss(String),
 }
 
@@ -150,6 +149,8 @@ pub(crate) struct Shown {
     pub outbox_id: Option<String>,
     /// Quick-action buttons for single new-mail notifications when previews are on.
     pub actions: Vec<NotificationAction>,
+    /// Whether `title` or `body` carries sender/subject preview content.
+    pub has_preview: bool,
     pub locale: SupportedLocale,
 }
 
@@ -194,6 +195,7 @@ pub(crate) fn plan_localized(
         account_id: mail.account_id,
         outbox_id: None,
         actions,
+        has_preview: settings.show_preview,
         locale,
     })
 }
@@ -236,6 +238,7 @@ pub(crate) fn plan_send_result_localized(
     } else {
         sounds_for(settings.sound)
     };
+    let has_preview = settings.show_preview && !body.is_empty();
     Some(Shown {
         title,
         body,
@@ -245,6 +248,7 @@ pub(crate) fn plan_send_result_localized(
         email_id: None,
         outbox_id: Some(change.outbox_id.clone()),
         actions: Vec::new(),
+        has_preview,
         locale,
     })
 }
@@ -278,6 +282,7 @@ pub(crate) fn plan_snooze_due_localized(
         email_id,
         outbox_id: None,
         actions: Vec::new(),
+        has_preview: settings.show_preview,
         locale,
     })
 }
@@ -294,6 +299,7 @@ pub(crate) struct ShownReminder {
     /// Present for single-item notifications with preview enabled, enabling native quick actions.
     pub reminder_id: Option<String>,
     pub reminder_kind: Option<ReminderKind>,
+    pub has_preview: bool,
     pub locale: SupportedLocale,
 }
 
@@ -329,6 +335,7 @@ pub(crate) fn plan_reminders_due_localized(
         email_id,
         reminder_id,
         reminder_kind,
+        has_preview: settings.show_preview,
         locale,
     })
 }
@@ -364,6 +371,51 @@ fn show_reminder(app: &AppHandle, shown: ShownReminder) {
         email_id: shown.email_id,
         outbox_id: None,
     };
+    #[cfg(target_os = "macos")]
+    if let (Some(reminder_id), Some(kind)) = (shown.reminder_id.as_deref(), shown.reminder_kind) {
+        let token = open_reminder_token(app, Some(target.clone()), reminder_id);
+        let app_valid = app.clone();
+        let token_valid = token.clone();
+        let still_valid: macos::ValidityCheck = Arc::new(move || {
+            lookup_open_target(&app_valid, &token_valid).is_some()
+                && app_valid
+                    .try_state::<crate::state::DesktopState>()
+                    .and_then(|state| state.notification_settings())
+                    .is_some_and(|(settings, _)| {
+                        settings.reminders_enabled && settings.show_preview
+                    })
+        });
+        let app_reject = app.clone();
+        let token_reject = token.clone();
+        let on_rejected: macos::RejectionCallback = Arc::new(move || {
+            remove_open_target(&app_reject, &token_reject);
+        });
+        match macos::try_show_reminder(
+            app,
+            shown.title.clone(),
+            shown.body.clone(),
+            shown.system_sound,
+            token.clone(),
+            kind,
+            shown.locale,
+            still_valid,
+            Some(on_rejected),
+        ) {
+            Some(true) => {
+                if let Some(sound) = shown.own_sound {
+                    sounds::play(sound);
+                }
+                return;
+            }
+            Some(false) => {
+                remove_open_target(app, &token);
+                return;
+            }
+            None => {
+                remove_open_target(app, &token);
+            }
+        }
+    }
     #[cfg(windows)]
     if let (Some(reminder_id), Some(kind)) = (shown.reminder_id.as_deref(), shown.reminder_kind) {
         let token = open_reminder_token(app, Some(target.clone()), reminder_id);
@@ -390,6 +442,7 @@ fn show_reminder(app: &AppHandle, shown: ShownReminder) {
             }
             return;
         }
+        remove_open_target(app, &token);
     }
     if present_with_actions(
         app,
@@ -399,7 +452,9 @@ fn show_reminder(app: &AppHandle, shown: ShownReminder) {
         Some(target),
         &[],
         shown.locale,
-        false,
+        DeliveryKind::Reminder {
+            has_preview: shown.has_preview,
+        },
     ) && let Some(sound) = shown.own_sound
     {
         sounds::play(sound);
@@ -425,9 +480,39 @@ pub(crate) fn snooze_due(app: &AppHandle, due: SnoozeDue, accounts: Arc<AccountN
 }
 
 pub(crate) fn setup(app: &AppHandle, accounts: Arc<AccountNotifications>) {
-    #[cfg(windows)]
+    #[cfg(any(target_os = "macos", windows))]
     app.manage(OpenTargets::default());
     codes::setup(app, accounts);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeliveryKind {
+    Mail { has_preview: bool },
+    Reminder { has_preview: bool },
+    Test { has_preview: bool },
+    Feedback,
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn delivery_allowed_by_settings(
+    kind: DeliveryKind,
+    account_id: Option<&str>,
+    settings: &NotificationSettings,
+) -> bool {
+    match kind {
+        DeliveryKind::Mail { has_preview } => {
+            settings.enabled
+                && (!has_preview || settings.show_preview)
+                && account_id.is_none_or(|id| !settings.muted_accounts.iter().any(|m| m == id))
+        }
+        DeliveryKind::Reminder { has_preview } => {
+            settings.reminders_enabled && (!has_preview || settings.show_preview)
+        }
+        DeliveryKind::Test { has_preview } => {
+            settings.enabled && (!has_preview || settings.show_preview)
+        }
+        DeliveryKind::Feedback => true,
+    }
 }
 
 pub(crate) fn show(app: &AppHandle, shown: Shown) {
@@ -444,7 +529,9 @@ pub(crate) fn show(app: &AppHandle, shown: Shown) {
         Some(target),
         &shown.actions,
         shown.locale,
-        false,
+        DeliveryKind::Mail {
+            has_preview: shown.has_preview,
+        },
     ) && let Some(sound) = shown.own_sound
     {
         sounds::play(sound);
@@ -472,7 +559,7 @@ fn present(
         target,
         &[],
         SupportedLocale::ZhCn,
-        false,
+        DeliveryKind::Feedback,
     )
 }
 
@@ -485,12 +572,63 @@ fn present_with_actions(
     target: Option<OpenRequest>,
     actions: &[NotificationAction],
     locale: SupportedLocale,
-    is_test: bool,
+    kind: DeliveryKind,
 ) -> bool {
-    #[cfg(not(windows))]
-    let _ = (actions, locale, is_test);
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = (actions, locale, kind);
+    #[cfg(any(target_os = "macos", windows))]
+    let is_test = matches!(kind, DeliveryKind::Test { .. });
     #[cfg(target_os = "macos")]
     {
+        let token = if is_test {
+            open_test_token(app)
+        } else {
+            open_token(app, target.clone())
+        };
+        let app_valid = app.clone();
+        let token_valid = token.clone();
+        let account_id = target.as_ref().map(|item| item.account_id.clone());
+        let still_valid: macos::ValidityCheck = Arc::new(move || {
+            let settings_ok = match kind {
+                DeliveryKind::Feedback => true,
+                _ => app_valid
+                    .try_state::<crate::state::DesktopState>()
+                    .and_then(|state| state.notification_settings())
+                    .is_some_and(|(settings, _)| {
+                        delivery_allowed_by_settings(kind, account_id.as_deref(), &settings)
+                    }),
+            };
+            if is_test {
+                settings_ok
+            } else {
+                settings_ok && lookup_open_target(&app_valid, &token_valid).is_some()
+            }
+        });
+        let app_reject = app.clone();
+        let token_reject = token.clone();
+        let on_rejected: macos::RejectionCallback = Arc::new(move || {
+            remove_open_target(&app_reject, &token_reject);
+        });
+        match macos::try_show_mail(
+            app,
+            title.clone(),
+            body.clone(),
+            system_sound,
+            token.clone(),
+            actions,
+            locale,
+            still_valid,
+            Some(on_rejected),
+        ) {
+            Some(true) => return true,
+            Some(false) => {
+                remove_open_target(app, &token);
+                return false;
+            }
+            None => {
+                remove_open_target(app, &token);
+            }
+        }
         let handle = app.clone();
         let opened = target.clone();
         if macos::show_plain(
@@ -541,10 +679,10 @@ fn present_with_actions(
     builder.show().is_ok()
 }
 
-/// What the ordinary Windows toasts of this launch open, by the opaque token
-/// their activation URI carries. Bounded; an evicted or unknown token still
+/// What the ordinary native notifications of this launch open, by the opaque
+/// token their activation carries. Bounded; an evicted or unknown token still
 /// brings the window forward.
-#[cfg(windows)]
+#[cfg(any(target_os = "macos", windows))]
 #[derive(Clone, Debug)]
 struct OpenTargetEntry {
     token: String,
@@ -553,28 +691,28 @@ struct OpenTargetEntry {
     is_test: bool,
 }
 
-#[cfg(windows)]
+#[cfg(any(target_os = "macos", windows))]
 #[derive(Default)]
 struct OpenTargets(Mutex<std::collections::VecDeque<OpenTargetEntry>>);
 
-#[cfg(windows)]
+#[cfg(any(target_os = "macos", windows))]
 const MAX_OPEN_TARGETS: usize = 256;
 
-#[cfg(windows)]
+#[cfg(any(target_os = "macos", windows))]
 fn insert_open_target(app: &AppHandle, target: Option<OpenRequest>, is_test: bool) -> String {
     let token = uuid::Uuid::new_v4().to_string();
     insert_open_target_with_token(app, &token, target, None, is_test);
     token
 }
 
-#[cfg(windows)]
+#[cfg(any(target_os = "macos", windows))]
 fn open_reminder_token(app: &AppHandle, target: Option<OpenRequest>, reminder_id: &str) -> String {
     let token = uuid::Uuid::new_v4().to_string();
     insert_open_target_with_token(app, &token, target, Some(reminder_id.to_owned()), false);
     token
 }
 
-#[cfg(windows)]
+#[cfg(any(target_os = "macos", windows))]
 fn insert_open_target_with_token(
     app: &AppHandle,
     token: &str,
@@ -597,17 +735,17 @@ fn insert_open_target_with_token(
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(target_os = "macos", windows))]
 fn open_token(app: &AppHandle, target: Option<OpenRequest>) -> String {
     insert_open_target(app, target, false)
 }
 
-#[cfg(windows)]
+#[cfg(any(target_os = "macos", windows))]
 fn open_test_token(app: &AppHandle) -> String {
     insert_open_target(app, None, true)
 }
 
-#[cfg(windows)]
+#[cfg(any(target_os = "macos", windows))]
 fn lookup_open_target(app: &AppHandle, token: &str) -> Option<OpenTargetEntry> {
     app.try_state::<OpenTargets>().and_then(|targets| {
         targets
@@ -620,7 +758,7 @@ fn lookup_open_target(app: &AppHandle, token: &str) -> Option<OpenTargetEntry> {
     })
 }
 
-#[cfg(windows)]
+#[cfg(any(target_os = "macos", windows))]
 fn remove_open_target(app: &AppHandle, token: &str) {
     if let Some(targets) = app.try_state::<OpenTargets>() {
         targets
@@ -631,35 +769,54 @@ fn remove_open_target(app: &AppHandle, token: &str) {
     }
 }
 
-/// A click on an ordinary notification body that came back with `token`.
-#[cfg(any(target_os = "macos", windows))]
-fn open_from_token(app: &AppHandle, token: &str) {
-    #[cfg(windows)]
-    let target = lookup_open_target(app, token).and_then(|entry| entry.target);
-    #[cfg(not(windows))]
-    let target = {
-        let _ = token;
-        None
-    };
-    open(app, target);
-}
-
-/// Forgets what notifications of a removed account would open.
-pub(crate) fn retire_open_targets(app: &AppHandle, account_id: &str) {
-    #[cfg(windows)]
+#[cfg(target_os = "macos")]
+fn remove_open_targets(app: &AppHandle, tokens: &[String]) {
+    if tokens.is_empty() {
+        return;
+    }
     if let Some(targets) = app.try_state::<OpenTargets>() {
         targets
             .0
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .retain(|entry| {
-                entry
-                    .target
-                    .as_ref()
-                    .is_none_or(|target| target.account_id != account_id)
-            });
+            .retain(|entry| !tokens.iter().any(|token| token == &entry.token));
     }
-    #[cfg(not(windows))]
+}
+
+/// A click on an ordinary notification body that came back with `token`.
+#[cfg(any(target_os = "macos", windows))]
+fn open_from_token(app: &AppHandle, token: &str) {
+    let target = lookup_open_target(app, token).and_then(|entry| entry.target);
+    open(app, target);
+}
+
+/// Forgets what notifications of a removed account would open.
+pub(crate) fn retire_open_targets(app: &AppHandle, account_id: &str) {
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        #[cfg(target_os = "macos")]
+        let mut retired = Vec::new();
+        if let Some(targets) = app.try_state::<OpenTargets>() {
+            targets
+                .0
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .retain(|entry| {
+                    let keep = entry
+                        .target
+                        .as_ref()
+                        .is_none_or(|target| target.account_id != account_id);
+                    #[cfg(target_os = "macos")]
+                    if !keep {
+                        retired.push(entry.token.clone());
+                    }
+                    keep
+                });
+        }
+        #[cfg(target_os = "macos")]
+        macos::remove_delivered(&retired);
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     let _ = (app, account_id);
 }
 
@@ -712,18 +869,38 @@ pub(crate) fn send_result(
     });
 }
 
+fn test_actions(settings: &NotificationSettings) -> Vec<NotificationAction> {
+    if settings.show_preview {
+        settings.normalized_actions()
+    } else {
+        Vec::new()
+    }
+}
+
 /// A sample notification under the current settings, ignoring whether the
 /// window is in front: the user is looking at the settings when asking.
 pub(crate) fn test(app: &AppHandle, settings: &NotificationSettings, locale: SupportedLocale) {
+    #[cfg(target_os = "macos")]
+    macos::refresh_auth_status_blocking(std::time::Duration::from_millis(500));
     let (system_sound, own_sound) = sounds_for(settings.sound);
     let (title, body) = if settings.show_preview {
         ("MailX".to_owned(), locale.test_notification())
     } else {
         ("MailX".to_owned(), locale.new_mail(1))
     };
-    let actions = settings.normalized_actions();
-    if present_with_actions(app, title, body, system_sound, None, &actions, locale, true)
-        && let Some(sound) = own_sound
+    let actions = test_actions(settings);
+    if present_with_actions(
+        app,
+        title,
+        body,
+        system_sound,
+        None,
+        &actions,
+        locale,
+        DeliveryKind::Test {
+            has_preview: settings.show_preview,
+        },
+    ) && let Some(sound) = own_sound
     {
         sounds::play(sound);
     }
@@ -1236,5 +1413,93 @@ mod tests {
                 .actions
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn test_notification_actions_follow_show_preview() {
+        let settings = NotificationSettings::default();
+        assert_eq!(
+            test_actions(&settings),
+            vec![
+                NotificationAction::Star,
+                NotificationAction::Read,
+                NotificationAction::Archive,
+            ]
+        );
+        let private = NotificationSettings {
+            show_preview: false,
+            ..settings
+        };
+        assert!(test_actions(&private).is_empty());
+    }
+
+    #[test]
+    fn deferred_delivery_policy_distinguishes_mail_reminders_test_and_feedback() {
+        let mut settings = NotificationSettings {
+            enabled: false,
+            reminders_enabled: true,
+            show_preview: true,
+            ..NotificationSettings::default()
+        };
+        // Passive mail and test require `enabled`, while due reminders and
+        // feedback notices remain allowed when `enabled` is off.
+        assert!(!delivery_allowed_by_settings(
+            DeliveryKind::Mail { has_preview: false },
+            Some("a1"),
+            &settings
+        ));
+        assert!(!delivery_allowed_by_settings(
+            DeliveryKind::Test { has_preview: false },
+            None,
+            &settings
+        ));
+        assert!(delivery_allowed_by_settings(
+            DeliveryKind::Reminder { has_preview: true },
+            Some("a1"),
+            &settings
+        ));
+        assert!(delivery_allowed_by_settings(
+            DeliveryKind::Feedback,
+            None,
+            &settings
+        ));
+
+        // Revoking `show_preview` blocks any preview-bearing notification even
+        // when it carries zero action buttons, while keeping private notices.
+        settings.enabled = true;
+        settings.show_preview = false;
+        assert!(!delivery_allowed_by_settings(
+            DeliveryKind::Mail { has_preview: true },
+            Some("a1"),
+            &settings
+        ));
+        assert!(delivery_allowed_by_settings(
+            DeliveryKind::Mail { has_preview: false },
+            Some("a1"),
+            &settings
+        ));
+        assert!(!delivery_allowed_by_settings(
+            DeliveryKind::Reminder { has_preview: true },
+            Some("a1"),
+            &settings
+        ));
+        assert!(delivery_allowed_by_settings(
+            DeliveryKind::Reminder { has_preview: false },
+            Some("a1"),
+            &settings
+        ));
+
+        // Muting an account revokes pending passive mail notices for that account.
+        settings.muted_accounts = vec!["a1".into()];
+        assert!(!delivery_allowed_by_settings(
+            DeliveryKind::Mail { has_preview: false },
+            Some("a1"),
+            &settings
+        ));
+        assert!(delivery_allowed_by_settings(
+            DeliveryKind::Mail { has_preview: false },
+            Some("a2"),
+            &settings
+        ));
     }
 }

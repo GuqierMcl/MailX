@@ -80,6 +80,9 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
   // Both read the host; a browser preview without one shows the Windows set, so the flash switch and the badge hint agree.
   const trayFlashAvailable = lifecycle ? lifecycle.snapshot?.trayFlashAvailable === true : true
   const windows = lifecycle ? lifecycle.snapshot?.platform === 'windows' : true
+  const quickActionsAvailable = lifecycle
+    ? (lifecycle.snapshot?.platform === 'windows' || lifecycle.snapshot?.platform === 'macos')
+    : true
   // The mail tree already holds the accounts and refreshes when they change.
   const accounts = useQuery({ queryKey: mailKeys.tree(), queryFn: () => loadMailTree(client), select: (tree) => tree.accounts })
   if (settings.isPending) return <Delayed><div className="flex justify-center p-10"><Spinner className="size-5" /></div></Delayed>
@@ -190,7 +193,7 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
             onCheckedChange={(trayFlash) => update.mutate({ trayFlash })} />
         </SettingsRow>
       )}
-      {windows && (
+      {quickActionsAvailable && (
         <SettingsRow label={t('settings:notificationActions')} description={t('settings:notificationActionsHint')} wideControl>
           <div className="flex flex-wrap items-center gap-3 @lg/field-group:justify-end" role="group" aria-label={t('settings:notificationActions')}>
             {ALL_NOTIFICATION_ACTIONS.map((action) => {

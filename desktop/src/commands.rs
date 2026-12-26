@@ -2737,13 +2737,21 @@ pub(crate) async fn notifications_test(
     let args =
         authorize(&window, "notifications_test").and_then(|_| parse::<EmptyArgs>(request.body()));
     Ok(respond(match args {
-        Ok(_) => state.settings(|store| store.get()).await.map(|snapshot| {
-            crate::notifications::test(
-                &app,
-                &snapshot.settings.notifications,
-                snapshot.effective_locale,
-            )
-        }),
+        Ok(_) => match state.settings(|store| store.get()).await {
+            Ok(snapshot) => {
+                let app = app.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    crate::notifications::test(
+                        &app,
+                        &snapshot.settings.notifications,
+                        snapshot.effective_locale,
+                    );
+                })
+                .await
+                .map_err(|_| mailx_core::AppError::new(mailx_core::ErrorCode::Internal))
+            }
+            Err(error) => Err(error),
+        },
         Err(error) => Err(error),
     }))
 }

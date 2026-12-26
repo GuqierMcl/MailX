@@ -36,6 +36,7 @@
     "active": true,
     "targets": ["app", "dmg", "nsis", "deb", "rpm", "appimage"],
     "macOS": {
+      "minimumSystemVersion": "11.0",
       "files": {
         "Resources/zh-Hans.lproj/InfoPlist.strings": "InfoPlist/zh-Hans.lproj/InfoPlist.strings",
         "Resources/zh-Hant.lproj/InfoPlist.strings": "InfoPlist/zh-Hant.lproj/InfoPlist.strings"

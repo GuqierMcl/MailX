@@ -51,10 +51,25 @@ keyring = { version = "3.6.3", features = ["apple-native"] }
 # Already pulled in by tauri-plugin-notification; used directly so a click on a
 # notification without buttons is reported.
 mac-notification-sys = "0.6"
-objc2 = "0.6"
+objc2 = { version = "0.6", features = ["exception"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSEvent", "NSImage", "NSWindow", "NSResponder", "NSWorkspace", "objc2-core-foundation", "block2"] }
 objc2-event-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "EKCalendar", "EKCalendarItem", "EKEvent", "EKEventStore", "EKObject", "EKReminder", "EKTypes"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSCalendar", "NSData", "NSDate", "NSError", "NSProcessInfo", "NSString", "NSURL", "NSUserDefaults"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSBundle", "NSCalendar", "NSData", "NSDate", "NSError", "NSProcessInfo", "NSSet", "NSString", "NSURL", "NSUserDefaults"] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "block2",
+  "UNError",
+  "UNNotification",
+  "UNNotificationAction",
+  "UNNotificationCategory",
+  "UNNotificationContent",
+  "UNNotificationRequest",
+  "UNNotificationResponse",
+  "UNNotificationSettings",
+  "UNNotificationSound",
+  "UNNotificationTrigger",
+  "UNUserNotificationCenter",
+] }
 security-framework = "3"
 
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -93,6 +108,6 @@ custom-protocol = ["tauri/custom-protocol"]
 portable = []
 
 [lints.rust]
-# Keep unsafe code local to reviewed native API boundaries: macOS EventKit
-# and the macOS / Windows trackpad observers.
+# Keep unsafe code local to reviewed native API boundaries: macOS EventKit,
+# macOS UserNotifications, and the macOS / Windows trackpad observers.
 unsafe_code = "deny"

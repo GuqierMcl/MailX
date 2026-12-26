@@ -244,9 +244,21 @@ pub(crate) fn retire(app: &AppHandle, account_id: &str) {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn has_live_undo_token(app: &AppHandle, token: &str) -> bool {
+    app.try_state::<VerificationCodes>().is_some_and(|state| {
+        state.undo.lock().ok().is_some_and(|entries| {
+            let now = Instant::now();
+            entries
+                .iter()
+                .any(|entry| entry.token == token && entry.expires > now)
+        })
+    })
+}
+
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) fn undo_native(app: &AppHandle, token: &str) -> Result<(), AppError> {
-    let state = app.state::<VerificationCodes>();
+    let state = app.try_state::<VerificationCodes>().ok_or_else(internal)?;
     let entry = state
         .undo
         .lock()
@@ -255,7 +267,10 @@ pub(crate) fn undo_native(app: &AppHandle, token: &str) -> Result<(), AppError> 
         .find(|entry| entry.token == token && entry.expires > Instant::now())
         .cloned()
         .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
-    let core = app.state::<DesktopState>().core()?;
+    let core = app
+        .try_state::<DesktopState>()
+        .ok_or_else(internal)?
+        .core()?;
     undo_entry(app, &core, &entry)
 }
 
