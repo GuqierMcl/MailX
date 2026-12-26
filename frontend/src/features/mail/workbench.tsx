@@ -1,6 +1,16 @@
 import { errorText } from '@/i18n/errors'
 import { t } from '@/i18n'
 import { Button } from '@/components/ui/button'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { reportFailureTo } from '@/lib/report-failure'
@@ -11,7 +21,7 @@ import { Accessibility } from '@dnd-kit/dom'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { File01Icon, Mail01Icon, MailUpload01Icon } from '@hugeicons/core-free-icons'
 import { hashKey, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { Account, AccountSyncState, ConversationPage, EmailListQuery, EmailSummary, Folder, FolderRole, MailAddress, MailCategory, MailProfile, OutboxItem, ReminderViewFilter, SidebarSettings } from '@/generated/accounts'
+import type { Account, AccountSyncState, ConversationPage, EmailListQuery, EmailSummary, Folder, FolderRole, MailAddress, MailCategory, MailCategoryDef, MailProfile, OutboxItem, ReminderViewFilter, SidebarSettings } from '@/generated/accounts'
 import { cn } from '@/lib/utils'
 import { toast } from '@/components/ui/toast'
 import { usePanelRef, type PanelImperativeHandle } from 'react-resizable-panels'
@@ -84,13 +94,17 @@ import { RemindersTitleButton } from '@/features/reminders/reminders-title-butto
 import { TagPickerDialog } from './tag-picker'
 import type { TagTarget } from './tag-utils'
 import { useMailTags } from './use-mail-tags'
+import { CategoryDialog, type CategoryDialogSubmitValues } from './category-dialog'
+import { extractSenderDomain, isPublicMailboxDomain, nextCategoryColor } from './category-utils'
+import type { SplitInboxTabValue } from './split-inbox-bar'
+import { useMailCategories } from './use-mail-categories'
 import { useItemSelection } from './use-item-selection'
-import { SELECTION_LIMIT, useListSelection } from './use-list-selection'
+import { rowMembers, SELECTION_LIMIT, useListSelection } from './use-list-selection'
 import { subjectMembers } from './subject-group'
 import { selectionAvailability, useSelectionActions } from './use-selection-actions'
 import { SelectionSummary } from './selection-summary'
 import { ShortcutHelpDialog } from './shortcut-help'
-import type { SingleKeyShortcutId } from './shortcuts'
+import { singleKeyBlocked, type SingleKeyShortcutId } from './shortcuts'
 import { useMailShortcuts } from './use-mail-shortcuts'
 import {
   createNavigationHistoryController,
@@ -165,7 +179,7 @@ import { AssistantCapsule, AssistantIsland, type AssistantView } from '@/feature
 import { useAssistantUsable } from '@/features/ai/use-assistant-usable'
 import { ASSISTANT_DEFAULT, CONTACTS_LIST_DEFAULT, clampAssistantWidth, clampContactsListWidth } from '@/features/shell/layout-defaults'
 
-const EMPTY_SEARCH: MailSearchQuery = { text: '', date: null }
+const EMPTY_SEARCH: MailSearchQuery = { text: '', date: null, category: null }
 const TREE_RELOAD_DELAY_MS = 250
 /** Same beat as `.nav-rail`'s fold (260ms, cubic-bezier(0.23, 1, 0.32, 1)), which the reader matches. */
 const READER_FOLD_MS = 260
@@ -335,7 +349,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     setPreferredSearchScope(mode)
   }, [])
   const queryText = search.text.trim()
-  const hasActiveSearch = Boolean(queryText || search.date)
+  const hasActiveSearch = Boolean(queryText || search.date || search.category)
   const now = useLocalDate()
   const [paletteOpen, setPaletteOpen] = useState(false)
   // Bumped by the palette's "问 AI": the Now page focuses its input when it changes.
@@ -375,7 +389,10 @@ export function Workbench({ client }: { client: MailxClient }) {
   const bodyDownloadQueue = useBodyDownloadQueue(client)
   const [contact, setContact] = useState<ContactView | null>(null)
   const contactOpenSeq = useRef(0)
-  const [categoryView, setCategoryView] = useState<'notifications' | 'newsletters' | null>(null)
+  const [categoryView, setCategoryView] = useState<MailCategory | null>(null)
+  const [splitCategoryTab, setSplitCategoryTab] = useState<SplitInboxTabValue>('personal')
+  const [categoryDialog, setCategoryDialog] = useState<{ mode: 'create' } | { mode: 'edit'; category: MailCategoryDef } | null>(null)
+  const [deleteCategoryTarget, setDeleteCategoryTarget] = useState<MailCategoryDef | null>(null)
   // Which way the list slides on a base <-> category <-> contact switch; null for any other change.
   const [slide, setSlide] = useState<'forward' | 'back' | null>(null)
   // Scroll offset of the base list and category sub-view for step-by-step restoration.
@@ -883,6 +900,31 @@ export function Workbench({ client }: { client: MailxClient }) {
   const tagView = activeMailbox.kind === 'tag'
   const activeTagId = activeMailbox.kind === 'tag' ? activeMailbox.tagId : null
   const selectedAccountId = mailboxAccountId(activeMailbox)
+  const mailCategories = useMailCategories(
+    client,
+    !settingsQuery.isPending && !treeLoading,
+    selectedAccountId
+      ? { accountId: selectedAccountId }
+      : profileAccountIds !== null
+        ? { accountIds: profileAccountIds }
+        : undefined,
+  )
+  const activeSplitCategoryTab: SplitInboxTabValue =
+    splitCategoryTab === 'all'
+    || mailCategories.isPending
+    || mailCategories.enabledCategories.some((cat) => cat.id === splitCategoryTab)
+      ? splitCategoryTab
+      : 'personal'
+  if (activeSplitCategoryTab !== splitCategoryTab) {
+    setSplitCategoryTab(activeSplitCategoryTab)
+  }
+  if (
+    categoryView !== null
+    && !mailCategories.isPending
+    && !mailCategories.enabledCategories.some((cat) => cat.id === categoryView)
+  ) {
+    setCategoryView(null)
+  }
   // Derive visibility, refresh targets and query scope from the same eligible folders.
   const serverFolders = useMemo(() => {
     if (!archivedView) return NO_FOLDERS
@@ -996,6 +1038,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const showingCategoryList = inboxView || subjectView ? categoryView : null
   const inboxViewSetting = settingsQuery.data?.settings.mail.inboxView ?? 'focused'
   const focusedInboxSetting = inboxViewSetting === 'focused'
+  const splitInboxSetting = inboxViewSetting === 'split'
   const prevFocusedInboxRef = useRef(focusedInboxSetting)
   useEffect(() => {
     if (prevFocusedInboxRef.current && !focusedInboxSetting) {
@@ -1027,6 +1070,8 @@ export function Workbench({ client }: { client: MailxClient }) {
   const globalPriorityFilter = effectiveFilter === 'priority'
   const listPriorityFilter = globalSearchActive ? globalPriorityFilter : underlyingPriorityFilter
   const focusedInboxActive = (inboxView || subjectView) && !showingCategoryList && focusedInboxSetting && !hasActiveSearch && !listPriorityFilter
+  const splitInboxActive = inboxView && !showingCategoryList && splitInboxSetting && !hasActiveSearch && !listPriorityFilter
+  const activeSearchCategory = search.category ?? null
   const contactViewAddresses = useMemo(() => {
     if (!contactView || contactView.senderName || contactView.subject) return null
     const lower = contactView.address.trim().toLowerCase()
@@ -1117,7 +1162,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     text: queryText || null,
     receivedAfter,
     receivedBefore,
-    category: showingCategoryList,
+    category: activeSearchCategory ?? showingCategoryList ?? (splitInboxActive ? (activeSplitCategoryTab === 'all' ? null : activeSplitCategoryTab) : null),
     focusedInbox: focusedInboxActive,
     // Grouped senders collapse into one row, in inbox views (including category sub-views) only.
     groupSenders: inboxView && !hasActiveSearch,
@@ -1128,7 +1173,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       exactSubject: contactView.subject,
     } : {}),
     limit: PAGE_SIZE,
-  }), [contactView, contactViewAddresses, blockedView, tagView, activeTagId, folderId, folderRole, archivedView, serverArchive, serverAccountIds, snoozedView, setAsideView, reminderFilter, unreadView, starredView, inboxView, showingCategoryList, focusedInboxActive, resurfaceOverdueWatchInInbox, selectedAccountId, effectiveFilter, underlyingPriorityFilter, queryText, hasActiveSearch, receivedAfter, receivedBefore, workspaceAccountIds, groupConversations])
+  }), [contactView, contactViewAddresses, blockedView, tagView, activeTagId, folderId, folderRole, archivedView, serverArchive, serverAccountIds, snoozedView, setAsideView, reminderFilter, unreadView, starredView, inboxView, showingCategoryList, focusedInboxActive, splitInboxActive, activeSplitCategoryTab, activeSearchCategory, resurfaceOverdueWatchInInbox, selectedAccountId, effectiveFilter, underlyingPriorityFilter, queryText, hasActiveSearch, receivedAfter, receivedBefore, workspaceAccountIds, groupConversations])
   const globalListQuery = useMemo(() => emailQuery({
     accountIds: profileAccountIds,
     archive: 'include',
@@ -1138,12 +1183,13 @@ export function Workbench({ client }: { client: MailxClient }) {
     excludeFolderRoles: STARRED_EXCLUDED_ROLES,
     unread: effectiveFilter === 'unread' ? true : null,
     ...(globalPriorityFilter ? { priority: true } : {}),
+    category: activeSearchCategory,
     text: queryText || null,
     receivedAfter,
     receivedBefore,
     groupSenders: false,
     limit: PAGE_SIZE,
-  }), [profileAccountIds, effectiveFilter, globalPriorityFilter, queryText, receivedAfter, receivedBefore])
+  }), [profileAccountIds, effectiveFilter, globalPriorityFilter, activeSearchCategory, queryText, receivedAfter, receivedBefore])
   const listQuery = globalSearchActive ? globalListQuery : underlyingListQuery
   const listKey = useMemo(() => mailKeys.emails(sourceIdentity, listQuery), [sourceIdentity, listQuery])
   // Mail opened from the Unread view stays listed, now read, until the view
@@ -2286,19 +2332,20 @@ export function Workbench({ client }: { client: MailxClient }) {
     }
   }
   const baseTitle = mailboxTitle(activeMailbox, mailTags.tags)
-  const categoryLabel = useCallback(
-    (category: 'notifications' | 'newsletters') =>
-      t(category === 'notifications' ? 'mail:categoryNotifications' : 'mail:categoryNewsletters'),
-    [],
-  )
-  const openCategoryView = useCallback((category: 'notifications' | 'newsletters') => {
+  const categoryLabel = mailCategories.categoryLabel
+  const openCategoryView = useCallback((category: MailCategory) => {
+    if (splitInboxSetting) {
+      setCategoryView(null)
+      setSplitCategoryTab(category)
+      return
+    }
     savedInboxScroll.current = liveScroll.current
     liveScroll.current = 0
     setRestoreScroll(0)
     setFilter((current) => current === 'priority' ? 'all' : current)
     setCategoryView(category)
     setSlide('forward')
-  }, [])
+  }, [splitInboxSetting])
   const leaveCategoryView = useCallback(() => {
     setRestoreScroll(savedInboxScroll.current)
     setCategoryView(null)
@@ -2684,13 +2731,173 @@ export function Workbench({ client }: { client: MailxClient }) {
     savedScroll.current = 0
     openContactView({ address: person.address.trim(), name: person.name?.trim() || null })
   }
-  const openCategoryFromNow = (category: 'notifications' | 'newsletters') => {
+  const categorizeEmails = useCallback(async (
+    emailIds: string[],
+    category: MailCategory | null,
+    senders: string[] = [],
+  ) => {
+    const uniqueIds = [...new Set(emailIds.filter(Boolean))]
+    if (uniqueIds.length === 0) return
+    let receipt
+    try {
+      receipt = await mailCategories.setEmailsCategory({ emailIds: uniqueIds, category })
+    } catch {
+      return
+    }
+    if (receipt.changedCount === 0) {
+      if (category === null && senders.length === uniqueIds.length) {
+        const normalizedSenders = [...new Set(senders.map((item) => item.trim().toLowerCase()).filter(Boolean))]
+        if (normalizedSenders.length === 1 && !isOwnAddress(normalizedSenders[0])) {
+          const sharedSender = normalizedSenders[0]
+          const prevOverride = categoryOverrideOf(sharedSender)
+          if (prevOverride !== null) {
+            const ok = await setCategoryOverride(sharedSender, null)
+            if (ok) {
+              toast.info(t('mail:categoryResetToast', { count: uniqueIds.length }), {
+                action: {
+                  label: t('mail:undo'),
+                  onClick: () => { void setCategoryOverride(sharedSender, prevOverride) },
+                },
+              })
+            }
+          }
+        }
+      }
+      return
+    }
+    const targetName = category ? mailCategories.categoryLabel(category) : ''
+    const title = category === null
+      ? t('mail:categoryResetToast', { count: receipt.changedCount })
+      : t('mail:categorizedToast', { count: receipt.changedCount, category: targetName })
+
+    const extraActions: { label: string; onClick: () => void }[] = []
+    if (category !== null && senders.length === uniqueIds.length) {
+      const normalizedSenders = [...new Set(senders.map((item) => item.trim().toLowerCase()).filter(Boolean))]
+      if (normalizedSenders.length === 1 && !isOwnAddress(normalizedSenders[0])) {
+        const sharedSender = normalizedSenders[0]
+        extraActions.push({
+          label: t('mail:categorizeApplyToSender'),
+          onClick: () => {
+            void setCategoryOverride(sharedSender, category, { clearMessageOverrides: true }).then((ok) => {
+              if (ok) {
+                toast.success(t('mail:categorizeAppliedToSender', { sender: sharedSender, category: targetName }))
+              }
+            })
+          },
+        })
+        const domain = extractSenderDomain(sharedSender)
+        const ownAccountDomains = new Set(
+          accounts
+            .filter((acct) => acct.authentication.kind !== 'local')
+            .map((acct) => extractSenderDomain(acct.emailAddress))
+            .filter((item): item is string => Boolean(item)),
+        )
+        const catDef = mailCategories.categoriesById.get(category)
+        if (domain && !isPublicMailboxDomain(domain) && !ownAccountDomains.has(domain) && category !== 'personal' && catDef) {
+          const domainToken = `@${domain}`
+          extraActions.push({
+            label: t('mail:categorizeApplyToDomain', { domain: domainToken }),
+            onClick: () => {
+              const existingRule = catDef.autoRule ?? { sendersAndDomains: [], subjectKeywords: [], accountIds: [] }
+              const hasDomain = existingRule.sendersAndDomains.some((entry) => entry.trim().toLowerCase() === domainToken)
+              const nextSenders = hasDomain
+                ? existingRule.sendersAndDomains
+                : [...existingRule.sendersAndDomains, domainToken]
+              void mailCategories.updateCategory({
+                id: catDef.id,
+                autoRule: {
+                  ...existingRule,
+                  sendersAndDomains: nextSenders,
+                },
+                applyToExisting: true,
+              }).then(() => {
+                toast.success(t('mail:categorizeAppliedToDomain', { domain: domainToken, category: targetName }))
+              }).catch(() => undefined)
+            },
+          })
+        }
+      }
+    }
+
+    toast.info(title, {
+      timeout: extraActions.length > 0 ? 7000 : 5000,
+      action: {
+        label: t('mail:undo'),
+        onClick: () => {
+          void mailCategories.restoreEmailsCategory({ entries: receipt.previousOverrides }).catch(() => undefined)
+        },
+      },
+      ...(extraActions.length > 0 ? { extraActions } : {}),
+    })
+  }, [accounts, categoryOverrideOf, isOwnAddress, mailCategories, setCategoryOverride])
+
+  const openCategoryFromNow = (category: MailCategory) => {
     showMailbox({ kind: 'unified', role: 'inbox' })
     setSearch(EMPTY_SEARCH)
     setFilter('all')
     savedInboxScroll.current = 0
-    setCategoryView(category)
+    if (inboxViewSetting === 'split') {
+      setCategoryView(null)
+      setSplitCategoryTab(category)
+    } else {
+      setCategoryView(category)
+    }
   }
+
+  const handleSplitCycleKey = useEffectEvent((event: KeyboardEvent) => {
+    if (!splitInboxActive || !singleKeys || selecting || menuBlocked || onboarding || inlineShown) return
+    if (event.repeat) return
+    if (event.key !== '[' && event.key !== ']') return
+    if (singleKeyBlocked(event)) return
+    const tabOrder: SplitInboxTabValue[] = [
+      ...mailCategories.enabledCategories.map((cat) => cat.id),
+      'all',
+    ]
+    if (tabOrder.length <= 1) return
+    event.preventDefault()
+    const currentIndex = Math.max(0, tabOrder.indexOf(activeSplitCategoryTab))
+    const delta = event.key === '[' ? -1 : 1
+    const nextIndex = (currentIndex + delta + tabOrder.length) % tabOrder.length
+    setSplitCategoryTab(tabOrder[nextIndex])
+  })
+  useLayoutEffect(() => {
+    if (!splitInboxActive) return
+    const onKeyDown = (event: KeyboardEvent) => handleSplitCycleKey(event)
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [splitInboxActive])
+
+  const handleCategoryDialogSubmit = useCallback(async (values: CategoryDialogSubmitValues) => {
+    if (!categoryDialog) return
+    if (categoryDialog.mode === 'create') {
+      const created = await mailCategories.createCategory({
+        name: values.name,
+        icon: values.icon,
+        color: values.color,
+        foldInFocused: values.foldInFocused,
+        muteNotifications: values.muteNotifications,
+        autoRule: values.autoRule ?? undefined,
+        applyToExisting: values.applyToExisting,
+      })
+      toast.success(t('mail:categoryCreated', { name: mailCategories.categoryLabel(created) }))
+      if (splitInboxSetting) setSplitCategoryTab(created.id)
+      setCategoryDialog(null)
+      return
+    }
+    const target = categoryDialog.category
+    const updated = await mailCategories.updateCategory({
+      id: target.id,
+      name: target.isBuiltin ? undefined : values.name,
+      icon: values.icon,
+      color: values.color,
+      foldInFocused: target.id === 'personal' ? false : values.foldInFocused,
+      muteNotifications: values.muteNotifications,
+      autoRule: target.id === 'personal' ? null : values.autoRule,
+      applyToExisting: values.applyToExisting,
+    })
+    toast.success(t('mail:categoryUpdated', { name: mailCategories.categoryLabel(updated) }))
+    setCategoryDialog(null)
+  }, [categoryDialog, mailCategories, splitInboxSetting])
 
   // Single-key shortcuts (see `shortcuts.ts`). Browsing moves the opened message
   // like a click on the next or previous row; group rows are not messages and are
@@ -3843,6 +4050,22 @@ export function Workbench({ client }: { client: MailxClient }) {
             void setFlags(toSelectedItems(outcome.items), 'starred', true, settleSelection ?? (() => {}))
             return
           }
+          if (outcome.kind === 'category') {
+            const senderById = new Map<string, string>()
+            if (!sourceData.email.threadGroup) {
+              senderById.set(sourceData.email.id, sourceData.email.from.address)
+            }
+            for (const row of emails) {
+              if (!row.threadGroup) senderById.set(row.id, row.from.address)
+            }
+            const senders = outcome.emailIds
+              .map((id) => senderById.get(id) ?? '')
+              .filter(Boolean)
+            void categorizeEmails(outcome.emailIds, outcome.category, senders)
+              .then(() => { if (sourceData.fromSelection) selection.exit() })
+              .catch(() => undefined)
+            return
+          }
           void toggleTagForIds(outcome.emailIds, outcome.tagId, true, outcome.emailIds.length > 1)
             .then(() => { if (sourceData.fromSelection) selection.exit() })
             .catch(() => undefined)
@@ -3897,7 +4120,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         ) : undefined}
       >
         <TitleBarActions side="center">
-          <MailSearch value={mailView ? search : EMPTY_SEARCH} scope={inactiveSearchScope} allScope={allMailSearchScope} onOpen={() => setPaletteOpen(true)} onClear={() => setSearch(EMPTY_SEARCH)} />
+          <MailSearch value={mailView ? search : EMPTY_SEARCH} scope={inactiveSearchScope} allScope={allMailSearchScope} categoriesById={mailCategories.categoriesById} onOpen={() => setPaletteOpen(true)} onClear={() => setSearch(EMPTY_SEARCH)} />
         </TitleBarActions>
         <FailureBoundary area="app" onFailure={reportFailureTo(client)}>
           <RemindersTitleButton
@@ -4001,6 +4224,7 @@ export function Workbench({ client }: { client: MailxClient }) {
           preferredScope={preferredSearchScope}
           onPreferredScopeChange={changePreferredSearchScope}
           showBlocked={senderRules.blockedCount > 0 || blockedView}
+          categories={mailCategories.categories}
           tags={mailTags.tags}
           sourceIdentity={underlyingSourceIdentity}
           accounts={navAccounts}
@@ -4258,6 +4482,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               } : undefined}
               categoryHeading={!globalSearchActive && showingCategoryList ? {
                 category: showingCategoryList,
+                categoryDef: mailCategories.categoriesById.get(showingCategoryList) ?? null,
                 title: categoryLabel(showingCategoryList),
                 backTitle: baseTitle,
                 unreadCount: emails.reduce((sum, item) => sum + (item.senderGroup ? item.senderGroup.unread : item.isRead ? 0 : 1), 0),
@@ -4284,7 +4509,40 @@ export function Workbench({ client }: { client: MailxClient }) {
                     if (folder?.role !== 'inbox') return
                     if (targetAccountId && current.accountId !== targetAccountId) return
                     if (profileAccountIds !== null && !profileAccountIds.includes(current.accountId)) return
-                    if (effectiveCategoryOf(current.from.address, current.category ?? 'personal') !== targetCategory) return
+                    if ((current.category ?? effectiveCategoryOf(current.from.address, 'personal')) !== targetCategory) return
+                    navigationHistory.pruneEmail(current.id)
+                    setOpened((openedNow) => openedNow?.id === current.id ? null : openedNow)
+                  })
+                },
+              } : undefined}
+              splitInbox={splitInboxActive ? {
+                categories: mailCategories.categories,
+                activeTab: activeSplitCategoryTab,
+                onSelectTab: setSplitCategoryTab,
+                onCreateCategory: () => setCategoryDialog({ mode: 'create' }),
+                onEditCategory: (cat) => setCategoryDialog({ mode: 'edit', category: cat }),
+                onDeleteCategory: (cat) => setDeleteCategoryTarget(cat),
+                onMarkCategoryRead: (category, unreadCount) => requestScopedMarkRead({
+                  scope: { kind: 'inboxCategory', category, accountId: selectedAccountId, focusedOnly: false },
+                  label: categoryLabel(category),
+                  unreadCount,
+                  countsKnown: true,
+                }),
+                onArchiveCategory: (category) => {
+                  const targetAccountId = selectedAccountId
+                  void archiveInboxCategory({
+                    category,
+                    accountId: targetAccountId ?? undefined,
+                    ...(profileAccountIds !== null ? { accountIds: profileAccountIds } : {}),
+                    focusedOnly: false,
+                  }).then((receipt) => {
+                    const current = openedSummaryRef.current
+                    if (!receipt || receipt.changedCount === 0 || !current) return
+                    const folder = folders.find((f) => f.id === current.folderId)
+                    if (folder?.role !== 'inbox') return
+                    if (targetAccountId && current.accountId !== targetAccountId) return
+                    if (profileAccountIds !== null && !profileAccountIds.includes(current.accountId)) return
+                    if ((current.category ?? effectiveCategoryOf(current.from.address, 'personal')) !== category) return
                     navigationHistory.pruneEmail(current.id)
                     setOpened((openedNow) => openedNow?.id === current.id ? null : openedNow)
                   })
@@ -4341,11 +4599,23 @@ export function Workbench({ client }: { client: MailxClient }) {
               onUnblockSender={(email) => { void senderRules.unblockSender(email.from.address) }}
               isBlocked={(email) => senderRules.isBlocked(email.from.address)}
               isOwnSender={(email) => senderRules.isOwnAddress(email.from.address)}
+              categories={mailCategories.categories}
+              categoriesById={mailCategories.categoriesById}
               getSenderCategory={(email) => ({
-                effective: effectiveCategoryOf(email.from.address, email.category ?? 'personal'),
+                effective: email.category ?? effectiveCategoryOf(email.from.address, 'personal'),
                 override: categoryOverrideOf(email.from.address),
               })}
-              onSetSenderCategory={(email, category) => { void setCategoryOverride(email.from.address, category) }}
+              onSetSenderCategory={(email, category) => {
+                const members = rowMembers(email).filter((item) => !item.localOnly)
+                const senders = !email.threadGroup || members.length <= 1 ? [email.from.address] : []
+                void categorizeEmails(
+                  members.map((item) => item.id),
+                  category,
+                  senders,
+                )
+              }}
+              onCreateCategory={() => setCategoryDialog({ mode: 'create' })}
+              onEditCategory={(cat) => setCategoryDialog({ mode: 'edit', category: cat })}
               onOpenCategory={openCategoryView}
               onMarkCategoryRead={(category, unreadCount) => requestScopedMarkRead({
                 scope: { kind: 'inboxCategory', category, accountId: selectedAccountId, focusedOnly: true },
@@ -4367,7 +4637,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                   if (folder?.role !== 'inbox') return
                   if (targetAccountId && current.accountId !== targetAccountId) return
                   if (profileAccountIds !== null && !profileAccountIds.includes(current.accountId)) return
-                  if (effectiveCategoryOf(current.from.address, current.category ?? 'personal') !== category) return
+                  if ((current.category ?? effectiveCategoryOf(current.from.address, 'personal')) !== category) return
                   if (senderRules.isPriority(current.from.address) || isShownInMainList(current.from.address)) return
                   navigationHistory.pruneEmail(current.id)
                   setOpened((openedNow) => openedNow?.id === current.id ? null : openedNow)
@@ -4416,6 +4686,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               filter={effectiveFilter}
               search={queryText}
               hasDateFilter={Boolean(search.date)}
+              hasCategoryFilter={Boolean(search.category)}
               onDateGroup={(kind) => setSearch((current) => ({ ...current, date: { kind } }))}
               indexedBodies={pages?.at(-1)?.coverage.indexedBodies ?? 0}
               searchScopeSwitch={mailView && hasActiveSearch ? (globalSearchActive ? {
@@ -4960,6 +5231,53 @@ export function Workbench({ client }: { client: MailxClient }) {
         onToggleTag={(tagId, attach) => toggleTagForIds(tagPickerIds ?? [], tagId, attach, (tagPickerIds?.length ?? 0) > 1)}
         onCreateAndApply={(name, color) => createAndApplyTagForIds(tagPickerIds ?? [], name, color, (tagPickerIds?.length ?? 0) > 1)}
       />
+      {categoryDialog && (
+        <CategoryDialog
+          key={categoryDialog.mode === 'edit' ? `edit:${categoryDialog.category.id}` : 'create'}
+          open
+          title={categoryDialog.mode === 'create' ? t('mail:categoryCreateTitle') : t('mail:categoryEditTitle')}
+          description={categoryDialog.mode === 'create' ? t('mail:categoryCreateDescription') : undefined}
+          editing={categoryDialog.mode === 'edit' ? categoryDialog.category : null}
+          initialColor={nextCategoryColor(mailCategories.categories)}
+          accounts={accounts}
+          submitLabel={categoryDialog.mode === 'create' ? t('mail:categoryCreateSubmit') : t('mail:categorySaveSubmit')}
+          onClose={() => setCategoryDialog(null)}
+          onSubmit={handleCategoryDialogSubmit}
+        />
+      )}
+      <AlertDialog
+        open={deleteCategoryTarget !== null}
+        onOpenChange={(open) => { if (!open) setDeleteCategoryTarget(null) }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t('mail:categoryDeleteTitle', {
+                name: deleteCategoryTarget ? mailCategories.categoryLabel(deleteCategoryTarget) : '',
+              })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t('mail:categoryDeleteHint')}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('mail:cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => {
+                if (!deleteCategoryTarget) return
+                const target = deleteCategoryTarget
+                setDeleteCategoryTarget(null)
+                void mailCategories.deleteCategory(target.id).then(() => {
+                  toast.success(t('mail:categoryDeleted', { name: mailCategories.categoryLabel(target) }))
+                }).catch(() => undefined)
+              }}
+            >
+              {t('mail:categoryDelete')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       {contactRules.scopePrompt && (
         <ContactAggregationDialog
           key={`${contactRules.scopePrompt.address}\t${contactRules.scopePrompt.senderName ?? ''}`}

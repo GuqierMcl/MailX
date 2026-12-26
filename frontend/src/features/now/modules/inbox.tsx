@@ -1,5 +1,6 @@
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Archive03Icon, MailOpen01Icon, News01Icon, Notification03Icon } from '@hugeicons/core-free-icons'
+import { Archive03Icon, MailOpen01Icon } from '@hugeicons/core-free-icons'
+import type { MailCategory } from '@/generated/accounts'
 import { t } from '@/i18n'
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { reportFailureTo } from '@/lib/report-failure'
@@ -7,16 +8,31 @@ import { cn } from '@/lib/utils'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { accountColorStyle } from '@/features/accounts/account-color'
 import { AccountBar } from '@/features/accounts/account-mark'
+import { categoryDisplayName, categoryIconElement } from '@/features/mail/category-utils'
 import { canArchive } from '@/features/mail/use-archive-email'
 import { canSnoozeEmail } from '@/features/mail/use-snooze-email'
 import { MailRowCard } from '../mail-row-card'
 import { StatButton, ViewAllUnread } from './inbox-view'
-import type { NowModule } from './types'
+import type { NowData, NowModule } from './types'
 
 /** Rows of unread inbox mail the page lists; more are a link away. */
 export const UNREAD_ROWS = 6
 /** This much new mail since the last visit puts the inbox ahead of "while you were away". */
 export const BUSY_NEW_MAIL = 20
+
+function activeCategoryPills(inbox: NowData['inbox']): { category: MailCategory; unread: number }[] {
+  if (inbox.categoryUnreads !== undefined) {
+    return inbox.categoryUnreads.filter((item) => item.unread > 0)
+  }
+  const items: { category: MailCategory; unread: number }[] = []
+  if ((inbox.categoryUnread?.notifications ?? 0) > 0) {
+    items.push({ category: 'notifications', unread: inbox.categoryUnread!.notifications })
+  }
+  if ((inbox.categoryUnread?.newsletters ?? 0) > 0) {
+    items.push({ category: 'newsletters', unread: inbox.categoryUnread!.newsletters })
+  }
+  return items
+}
 
 /** New, unread and starred mail, multi-account unread pills, and the newest unread messages with inline actions. */
 export const inboxModule: NowModule = {
@@ -26,13 +42,15 @@ export const inboxModule: NowModule = {
   fromOverview: true,
   title: () => t('now:inbox'),
   score: ({ data }) => (data.inbox.newMail >= BUSY_NEW_MAIL ? 295 : 260),
-  signature: ({ inbox }) => `${inbox.newMail}|${inbox.unread}|${inbox.starredUnread}|${inbox.priorityUnread ?? 0}|${inbox.categoryUnread?.notifications ?? 0}|${inbox.categoryUnread?.newsletters ?? 0}`,
-  hasContent: ({ inbox }) => inbox.newMail > 0 || inbox.unread > 0 || inbox.starredUnread > 0 || (inbox.priorityUnread ?? 0) > 0 || (inbox.categoryUnread?.notifications ?? 0) > 0 || (inbox.categoryUnread?.newsletters ?? 0) > 0 || inbox.rows.length > 0,
-  render: ({ data, language, minute, mode, sinceTime, folders, accountsById, tagsById, mailboxLabel, weekStartsOn, client, mailActions, actions }) => {
-    const { newMail, unread, starredUnread, priorityUnread = 0, categoryUnread, rows, accountUnread = [] } = data.inbox
+  signature: ({ inbox }) => {
+    const catSig = activeCategoryPills(inbox).map((item) => `${item.category}:${item.unread}`).join(',')
+    return `${inbox.newMail}|${inbox.unread}|${inbox.starredUnread}|${inbox.priorityUnread ?? 0}|${catSig}`
+  },
+  hasContent: ({ inbox }) => inbox.newMail > 0 || inbox.unread > 0 || inbox.starredUnread > 0 || (inbox.priorityUnread ?? 0) > 0 || activeCategoryPills(inbox).length > 0 || inbox.rows.length > 0,
+  render: ({ data, language, minute, mode, sinceTime, folders, accountsById, categoriesById, tagsById, mailboxLabel, weekStartsOn, client, mailActions, actions }) => {
+    const { newMail, unread, starredUnread, priorityUnread = 0, rows, accountUnread = [] } = data.inbox
     const activeAccounts = accountUnread.filter((item) => item.unread > 0)
-    const notifUnread = categoryUnread?.notifications ?? 0
-    const newsUnread = categoryUnread?.newsletters ?? 0
+    const categoryPills = activeCategoryPills(data.inbox)
     const multiAccount = (accountsById?.size ?? 0) > 1 || accountUnread.length > 1
     return (
       <>
@@ -48,76 +66,56 @@ export const inboxModule: NowModule = {
             />
           )}
           {starredUnread > 0 && <StatButton value={starredUnread} label={t('now:starredUnread')} mode={mode} onClick={() => actions.onSelectMailbox({ kind: 'starred' })} />}
-          {(notifUnread > 0 || newsUnread > 0) && (
+          {categoryPills.length > 0 && (
             <div data-slot="now-category-pills" className="flex flex-wrap items-center gap-1.5">
-              {notifUnread > 0 && (
-                <ContextMenu>
-                  <ContextMenuTrigger
-                    render={
-                      <button
-                        type="button"
-                        onClick={() => actions.onOpenCategory ? actions.onOpenCategory('notifications') : actions.onSelectMailbox({ kind: 'unified', role: 'inbox' })}
-                        aria-label={t('now:categoryUnreadLabel', { category: t('mail:categoryNotifications'), count: notifUnread })}
-                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-blue-500/10 px-2.5 py-1 text-xs text-blue-700 transition-colors hover:bg-blue-500/18 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none dark:bg-blue-400/12 dark:text-blue-300 dark:hover:bg-blue-400/20"
-                      >
-                        <HugeiconsIcon icon={Notification03Icon} className="size-3.5 shrink-0" aria-hidden />
-                        <span>{t('mail:categoryNotifications')}</span>
-                        <span className="font-semibold tabular-nums">{notifUnread}</span>
-                      </button>
-                    }
-                  />
-                  {(actions.onMarkCategoryRead || actions.onArchiveCategory) && (
-                    <ContextMenuContent>
-                      {actions.onMarkCategoryRead && (
-                        <ContextMenuItem onClick={() => actions.onMarkCategoryRead?.('notifications', notifUnread)}>
-                          <HugeiconsIcon icon={MailOpen01Icon} className="size-4" aria-hidden />
-                          {t('now:categoryMarkRead')}
-                        </ContextMenuItem>
-                      )}
-                      {actions.onArchiveCategory && (
-                        <ContextMenuItem onClick={() => actions.onArchiveCategory?.('notifications')}>
-                          <HugeiconsIcon icon={Archive03Icon} className="size-4" aria-hidden />
-                          {t('now:categoryArchiveAll')}
-                        </ContextMenuItem>
-                      )}
-                    </ContextMenuContent>
-                  )}
-                </ContextMenu>
-              )}
-              {newsUnread > 0 && (
-                <ContextMenu>
-                  <ContextMenuTrigger
-                    render={
-                      <button
-                        type="button"
-                        onClick={() => actions.onOpenCategory ? actions.onOpenCategory('newsletters') : actions.onSelectMailbox({ kind: 'unified', role: 'inbox' })}
-                        aria-label={t('now:categoryUnreadLabel', { category: t('mail:categoryNewsletters'), count: newsUnread })}
-                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-1 text-xs text-emerald-700 transition-colors hover:bg-emerald-500/18 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none dark:bg-emerald-400/12 dark:text-emerald-300 dark:hover:bg-emerald-400/20"
-                      >
-                        <HugeiconsIcon icon={News01Icon} className="size-3.5 shrink-0" aria-hidden />
-                        <span>{t('mail:categoryNewsletters')}</span>
-                        <span className="font-semibold tabular-nums">{newsUnread}</span>
-                      </button>
-                    }
-                  />
-                  {(actions.onMarkCategoryRead || actions.onArchiveCategory) && (
-                    <ContextMenuContent>
-                      {actions.onMarkCategoryRead && (
-                        <ContextMenuItem onClick={() => actions.onMarkCategoryRead?.('newsletters', newsUnread)}>
-                          <HugeiconsIcon icon={MailOpen01Icon} className="size-4" aria-hidden />
-                          {t('now:categoryMarkRead')}
-                        </ContextMenuItem>
-                      )}
-                      {actions.onArchiveCategory && (
-                        <ContextMenuItem onClick={() => actions.onArchiveCategory?.('newsletters')}>
-                          <HugeiconsIcon icon={Archive03Icon} className="size-4" aria-hidden />
-                          {t('now:categoryArchiveAll')}
-                        </ContextMenuItem>
-                      )}
-                    </ContextMenuContent>
-                  )}
-                </ContextMenu>
-              )}
+              {categoryPills.map(({ category, unread: count }) => {
+                const def = categoriesById?.get(category)
+                const label = categoryDisplayName(category, categoriesById)
+                const icon = categoryIconElement(
+                  def?.icon ?? (category === 'notifications' ? 'notification' : category === 'newsletters' ? 'news' : 'folder'),
+                )
+                const customColor = def?.color
+                return (
+                  <ContextMenu key={category}>
+                    <ContextMenuTrigger
+                      render={
+                        <button
+                          type="button"
+                          onClick={() => actions.onOpenCategory ? actions.onOpenCategory(category) : actions.onSelectMailbox({ kind: 'unified', role: 'inbox' })}
+                          aria-label={t('now:categoryUnreadLabel', { category: label, count })}
+                          style={customColor ? { backgroundColor: `${customColor}18`, color: customColor } : undefined}
+                          className={cn(
+                            'inline-flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-1 text-xs transition-colors hover:brightness-95 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none dark:hover:brightness-110',
+                            !customColor && (category === 'notifications'
+                              ? 'bg-blue-500/10 text-blue-700 hover:bg-blue-500/18 dark:bg-blue-400/12 dark:text-blue-300 dark:hover:bg-blue-400/20'
+                              : 'bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/18 dark:bg-emerald-400/12 dark:text-emerald-300 dark:hover:bg-emerald-400/20'),
+                          )}
+                        >
+                          <HugeiconsIcon icon={icon} className="size-3.5 shrink-0" aria-hidden />
+                          <span>{label}</span>
+                          <span className="font-semibold tabular-nums">{count}</span>
+                        </button>
+                      }
+                    />
+                    {(actions.onMarkCategoryRead || actions.onArchiveCategory) && (
+                      <ContextMenuContent>
+                        {actions.onMarkCategoryRead && (
+                          <ContextMenuItem onClick={() => actions.onMarkCategoryRead?.(category, count)}>
+                            <HugeiconsIcon icon={MailOpen01Icon} className="size-4" aria-hidden />
+                            {t('now:categoryMarkRead')}
+                          </ContextMenuItem>
+                        )}
+                        {actions.onArchiveCategory && (
+                          <ContextMenuItem onClick={() => actions.onArchiveCategory?.(category)}>
+                            <HugeiconsIcon icon={Archive03Icon} className="size-4" aria-hidden />
+                            {t('now:categoryArchiveAll')}
+                          </ContextMenuItem>
+                        )}
+                      </ContextMenuContent>
+                    )}
+                  </ContextMenu>
+                )
+              })}
             </div>
           )}
           {activeAccounts.length > 0 && (

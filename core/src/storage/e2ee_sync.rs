@@ -2692,7 +2692,12 @@ impl Storage {
             return Err(AppError::validation("address"));
         }
         let mut show_in_main_list = payload.show_in_main_list;
-        if payload.is_blocked || payload.category_override == Some(MailCategory::Personal) {
+        if payload.is_blocked
+            || payload
+                .category_override
+                .as_ref()
+                .is_some_and(MailCategory::is_personal)
+        {
             show_in_main_list = false;
         }
         if !payload.is_priority
@@ -2717,7 +2722,10 @@ impl Storage {
                 addr,
                 i64::from(payload.is_priority),
                 i64::from(payload.is_blocked),
-                payload.category_override.map(MailCategory::as_db_str),
+                payload
+                    .category_override
+                    .as_ref()
+                    .map(MailCategory::as_db_str),
                 i64::from(show_in_main_list),
                 now
             ],

@@ -40,10 +40,12 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toast'
+import { categoryDisplayName } from '@/features/mail/category-utils'
 import { formatListTime } from '@/features/mail/format'
 import { removeAsUser } from '@/features/mail/own-removals'
 import { TagDot } from '@/features/mail/tag-badge'
 import { nextTagColor } from '@/features/mail/tag-utils'
+import { useMailCategories } from '@/features/mail/use-mail-categories'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import type { MailxClient } from '@/lib/mailx-client'
@@ -422,6 +424,7 @@ export function MailRuleDialog({
 }) {
   useTranslation(['settings', 'mail'])
   const queryClient = useQueryClient()
+  const { categories, enabledCategories, categoriesById } = useMailCategories(client, open)
 
   const selectableAccounts = useMemo(
     () => accounts.filter((acct) => !isLocalContainerAccount(acct)),
@@ -701,11 +704,12 @@ export function MailRuleDialog({
         : acct.emailAddress,
     ])),
   }
-  const categoryItems: Record<CategoryChoice, string> = {
+  const categoryItems: Record<string, string> = {
     none: t('settings:mailRulesCategoryKeepAuto'),
-    personal: t('mail:categoryPersonal'),
-    notifications: t('mail:categoryNotifications'),
-    newsletters: t('mail:categoryNewsletters'),
+    ...Object.fromEntries(categories.map((cat) => [cat.id, categoryDisplayName(cat)])),
+    ...(setCategory !== 'none' && !categoriesById.has(setCategory)
+      ? { [setCategory]: categoryDisplayName(setCategory, categoriesById) }
+      : {}),
   }
   const dispositionItems: Record<DispositionMode, string> = {
     none: t('settings:mailRulesDispositionNone'),
@@ -1054,9 +1058,12 @@ export function MailRuleDialog({
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem value="none">{categoryItems.none}</SelectItem>
-                        <SelectItem value="personal">{categoryItems.personal}</SelectItem>
-                        <SelectItem value="notifications">{categoryItems.notifications}</SelectItem>
-                        <SelectItem value="newsletters">{categoryItems.newsletters}</SelectItem>
+                        {enabledCategories.map((cat) => (
+                          <SelectItem key={cat.id} value={cat.id}>{categoryDisplayName(cat)}</SelectItem>
+                        ))}
+                        {setCategory !== 'none' && !enabledCategories.some((cat) => cat.id === setCategory) && (
+                          <SelectItem value={setCategory}>{categoryDisplayName(setCategory, categoriesById)}</SelectItem>
+                        )}
                       </SelectContent>
                     </Select>
                   </div>

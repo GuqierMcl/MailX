@@ -179,6 +179,7 @@ async fn both_audiences_list_their_tools_with_schemas_and_limits() {
             "mail_flags",
             "mail_archive",
             "mail_set_aside",
+            "categories_list",
             "tags_list",
             "mail_tags",
             "accounts_refresh_sync",
@@ -269,6 +270,7 @@ async fn list_for_hides_tools_the_grant_cannot_use() {
             "draft_read",
             "signatures_list",
             "templates_list",
+            "categories_list",
             "tags_list",
             "mail_read_attachment",
             "show_in_app",
@@ -1633,6 +1635,7 @@ async fn tool_schemas_are_portable_and_still_resolve() {
             "accounts_list",
             "signatures_list",
             "templates_list",
+            "categories_list",
             "tags_list",
         ] {
             let tool = list
@@ -3401,6 +3404,82 @@ async fn tags_list_mail_tags_search_read_and_account_scope() {
         .call(&scoped, "mail_search", json!({ "tag": "财务" }))
         .unwrap();
     assert_eq!(after["emails"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn categories_list_and_mail_search_category_filter() {
+    let f = fx();
+    let other_account = f.add_account();
+    let scoped = with_grant(
+        mcp(),
+        Grant::new(
+            AccountScope::Only([f.account.clone()].into()),
+            Grant::mcp_default().actions.clone(),
+        ),
+    );
+    let out_of_scope = with_grant(
+        mcp(),
+        Grant::new(
+            AccountScope::Only([other_account].into()),
+            Grant::mcp_default().actions.clone(),
+        ),
+    );
+
+    let custom = f
+        .core
+        .create_mail_category(
+            &crate::mail::CreateMailCategoryRequest {
+                name: "学术".into(),
+                icon: crate::mail::CategoryIcon::Academic,
+                color: "#7c3aed".into(),
+                fold_in_focused: Some(true),
+                mute_notifications: Some(false),
+                auto_rule: None,
+                apply_to_existing: Some(false),
+            },
+            crate::events::MailChangeSource::User,
+        )
+        .unwrap();
+    f.core
+        .set_emails_category(
+            &crate::mail::SetEmailsCategoryRequest {
+                email_ids: vec![f.emails[0].clone()],
+                category: Some(custom.id.clone()),
+            },
+            crate::events::MailChangeSource::User,
+        )
+        .unwrap();
+
+    // categories_list returns built-in + custom categories with account-scoped counts.
+    let listed = f.call(&scoped, "categories_list", json!({})).unwrap();
+    let cats = listed["categories"].as_array().unwrap();
+    assert_eq!(cats.len(), 4);
+    let custom_entry = cats
+        .iter()
+        .find(|entry| entry["id"] == custom.id.0)
+        .unwrap();
+    assert_eq!(custom_entry["name"], "学术");
+    assert_eq!(custom_entry["inboxTotalCount"], 1);
+
+    // Out-of-scope account sees 0 count for the custom category.
+    let out_listed = f.call(&out_of_scope, "categories_list", json!({})).unwrap();
+    let out_custom = out_listed["categories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == custom.id.0)
+        .unwrap();
+    assert_eq!(out_custom["inboxTotalCount"], 0);
+
+    // mail_search filters by custom category id or display name.
+    for filter in [custom.id.0.as_str(), "学术"] {
+        let found = f
+            .call(&scoped, "mail_search", json!({ "category": filter }))
+            .unwrap();
+        let hits = found["emails"].as_array().unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["id"], f.emails[0]);
+    }
 }
 
 #[tokio::test]

@@ -1,40 +1,411 @@
-//! Offline mail category classification (`personal`, `notifications`, `newsletters`)
-//! and category summary contracts.
+//! Mail category contracts (built-in `personal`, `notifications`, `newsletters`
+//! plus user-defined custom categories), lightweight auto-classification rules,
+//! and offline header heuristic classification.
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-/// Logical inbox triage category assigned offline from mail headers.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub enum MailCategory {
-    #[default]
-    Personal,
-    Notifications,
-    Newsletters,
+/// Maximum total categories (built-ins + user-defined custom categories).
+pub const MAX_MAIL_CATEGORIES: usize = 32;
+
+/// Maximum UTF-8 character count of a custom category name after trimming.
+pub const MAX_CATEGORY_NAME_CHARS: usize = 48;
+
+/// Maximum UTF-8 character count of a category ID.
+pub const MAX_CATEGORY_ID_CHARS: usize = 64;
+
+/// Maximum number of messages updated in a single `emails_set_category` call.
+pub const MAX_CATEGORY_BATCH: usize = 500;
+
+/// Maximum senders/domains or subject keywords in one `CategoryAutoRule`.
+pub const MAX_CATEGORY_AUTO_RULE_ITEMS: usize = 50;
+
+/// Maximum account IDs scoped in one `CategoryAutoRule`.
+pub const MAX_CATEGORY_AUTO_RULE_ACCOUNTS: usize = 25;
+
+/// Maximum UTF-8 character count of a single auto-rule token.
+pub const MAX_CATEGORY_AUTO_RULE_ITEM_CHARS: usize = 128;
+
+/// Stable built-in category IDs.
+pub const PERSONAL_CATEGORY_ID: &str = "personal";
+pub const NOTIFICATIONS_CATEGORY_ID: &str = "notifications";
+pub const NEWSLETTERS_CATEGORY_ID: &str = "newsletters";
+
+/// Built-in and user-defined inbox category identifier (`"personal"`,
+/// `"notifications"`, `"newsletters"`, or canonical UUID v4 string for custom
+/// categories).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
+#[serde(transparent)]
+#[ts(type = "\"personal\" | \"notifications\" | \"newsletters\" | (string & {})")]
+pub struct MailCategory(pub String);
+
+impl Default for MailCategory {
+    fn default() -> Self {
+        Self::personal()
+    }
+}
+
+impl std::fmt::Display for MailCategory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl AsRef<str> for MailCategory {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for MailCategory {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+
+impl From<String> for MailCategory {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
 }
 
 impl MailCategory {
+    pub fn personal() -> Self {
+        Self(PERSONAL_CATEGORY_ID.to_owned())
+    }
+
+    pub fn notifications() -> Self {
+        Self(NOTIFICATIONS_CATEGORY_ID.to_owned())
+    }
+
+    pub fn newsletters() -> Self {
+        Self(NEWSLETTERS_CATEGORY_ID.to_owned())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn as_db_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn is_personal(&self) -> bool {
+        self.0 == PERSONAL_CATEGORY_ID
+    }
+
+    pub fn is_notifications(&self) -> bool {
+        self.0 == NOTIFICATIONS_CATEGORY_ID
+    }
+
+    pub fn is_newsletters(&self) -> bool {
+        self.0 == NEWSLETTERS_CATEGORY_ID
+    }
+
+    pub fn is_builtin(&self) -> bool {
+        matches!(
+            self.0.as_str(),
+            PERSONAL_CATEGORY_ID | NOTIFICATIONS_CATEGORY_ID | NEWSLETTERS_CATEGORY_ID
+        )
+    }
+
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        let trimmed = value.trim();
+        if trimmed.is_empty()
+            || trimmed.len() > MAX_CATEGORY_ID_CHARS
+            || trimmed.chars().any(char::is_control)
+        {
+            return None;
+        }
+        Some(Self(trimmed.to_owned()))
+    }
+}
+
+/// Curated semantic icon keys rendered by the frontend for mail categories.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum CategoryIcon {
+    #[default]
+    User,
+    Notification,
+    News,
+    Academic,
+    Briefcase,
+    Finance,
+    Calendar,
+    Code,
+    Shopping,
+    Travel,
+    Heart,
+    Shield,
+    Document,
+    Chat,
+    Megaphone,
+    Folder,
+}
+
+impl CategoryIcon {
     pub const fn as_db_str(self) -> &'static str {
         match self {
-            Self::Personal => "personal",
-            Self::Notifications => "notifications",
-            Self::Newsletters => "newsletters",
+            Self::User => "user",
+            Self::Notification => "notification",
+            Self::News => "news",
+            Self::Academic => "academic",
+            Self::Briefcase => "briefcase",
+            Self::Finance => "finance",
+            Self::Calendar => "calendar",
+            Self::Code => "code",
+            Self::Shopping => "shopping",
+            Self::Travel => "travel",
+            Self::Heart => "heart",
+            Self::Shield => "shield",
+            Self::Document => "document",
+            Self::Chat => "chat",
+            Self::Megaphone => "megaphone",
+            Self::Folder => "folder",
         }
     }
 
     pub fn from_db_str(value: &str) -> Option<Self> {
         match value {
-            "personal" => Some(Self::Personal),
-            "notifications" => Some(Self::Notifications),
-            "newsletters" => Some(Self::Newsletters),
+            "user" => Some(Self::User),
+            "notification" => Some(Self::Notification),
+            "news" => Some(Self::News),
+            "academic" => Some(Self::Academic),
+            "briefcase" => Some(Self::Briefcase),
+            "finance" => Some(Self::Finance),
+            "calendar" => Some(Self::Calendar),
+            "code" => Some(Self::Code),
+            "shopping" => Some(Self::Shopping),
+            "travel" => Some(Self::Travel),
+            "heart" => Some(Self::Heart),
+            "shield" => Some(Self::Shield),
+            "document" => Some(Self::Document),
+            "chat" => Some(Self::Chat),
+            "megaphone" => Some(Self::Megaphone),
+            "folder" => Some(Self::Folder),
             _ => None,
         }
     }
 }
 
+/// Lightweight deterministic auto-classification conditions attached to a category.
+///
+/// Semantics:
+/// - `account_ids` (when non-empty) scopes matching to those accounts.
+/// - Within the scope, if `senders_and_domains` and/or `subject_keywords` are
+///   non-empty, a message matches when ANY sender/domain OR ANY subject keyword
+///   matches.
+/// - If both `senders_and_domains` and `subject_keywords` are empty and
+///   `account_ids` is non-empty, all inbox messages of those accounts match.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CategoryAutoRule {
+    #[serde(default)]
+    pub senders_and_domains: Vec<String>,
+    #[serde(default)]
+    pub subject_keywords: Vec<String>,
+    #[serde(default)]
+    pub account_ids: Vec<String>,
+}
+
+impl CategoryAutoRule {
+    pub fn is_empty(&self) -> bool {
+        self.senders_and_domains.is_empty()
+            && self.subject_keywords.is_empty()
+            && self.account_ids.is_empty()
+    }
+
+    pub fn matches(&self, account_id: &str, from_address: &str, subject: &str) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        if !self.account_ids.is_empty() && !self.account_ids.iter().any(|id| id == account_id) {
+            return false;
+        }
+        if self.senders_and_domains.is_empty() && self.subject_keywords.is_empty() {
+            return !self.account_ids.is_empty();
+        }
+        let sender_lower = from_address.trim().to_ascii_lowercase();
+        let sender_domain = sender_lower.rsplit_once('@').map(|(_, d)| d).unwrap_or("");
+        for entry in &self.senders_and_domains {
+            let token = entry.trim().to_ascii_lowercase();
+            if token.is_empty() {
+                continue;
+            }
+            if let Some(domain_pat) = token.strip_prefix('@') {
+                if !domain_pat.is_empty()
+                    && (sender_domain == domain_pat
+                        || sender_domain
+                            .strip_suffix(domain_pat)
+                            .is_some_and(|prefix| prefix.ends_with('.')))
+                {
+                    return true;
+                }
+            } else if token.contains('@') {
+                if sender_lower == token {
+                    return true;
+                }
+            } else if !sender_domain.is_empty()
+                && (sender_domain == token
+                    || sender_domain
+                        .strip_suffix(token.as_str())
+                        .is_some_and(|prefix| prefix.ends_with('.')))
+            {
+                return true;
+            }
+        }
+        if !self.subject_keywords.is_empty() {
+            let subject_lower = subject.to_lowercase();
+            for kw in &self.subject_keywords {
+                let needle = kw.trim();
+                if !needle.is_empty() && subject_lower.contains(&needle.to_lowercase()) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+/// Full definition and live inbox counts for one built-in or user-defined mail category.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MailCategoryDef {
+    pub id: MailCategory,
+    pub is_builtin: bool,
+    /// Custom display name; empty string for built-in categories means use the localized default name.
+    pub name: String,
+    pub icon: CategoryIcon,
+    pub color: String,
+    #[ts(type = "number")]
+    pub sort_order: i32,
+    pub enabled: bool,
+    pub fold_in_focused: bool,
+    pub mute_notifications: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub auto_rule: Option<CategoryAutoRule>,
+    #[ts(type = "number")]
+    pub inbox_unread_count: u32,
+    #[ts(type = "number")]
+    pub inbox_total_count: u32,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListMailCategoriesRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub account_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub account_ids: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateMailCategoryRequest {
+    pub name: String,
+    pub icon: CategoryIcon,
+    pub color: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub fold_in_focused: Option<bool>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub mute_notifications: Option<bool>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub auto_rule: Option<CategoryAutoRule>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub apply_to_existing: Option<bool>,
+}
+
+fn present_auto_rule<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<CategoryAutoRule>>, D::Error> {
+    Option::<CategoryAutoRule>::deserialize(deserializer).map(Some)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateMailCategoryRequest {
+    pub id: MailCategory,
+    #[serde(default)]
+    #[ts(optional)]
+    pub name: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub icon: Option<CategoryIcon>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub color: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub fold_in_focused: Option<bool>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub mute_notifications: Option<bool>,
+    /// `None` leaves `auto_rule` unchanged; `Some(None)` clears it; `Some(Some(rule))` replaces it.
+    #[serde(
+        default,
+        deserialize_with = "present_auto_rule",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    pub auto_rule: Option<Option<CategoryAutoRule>>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub apply_to_existing: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReorderMailCategoriesRequest {
+    pub category_ids: Vec<MailCategory>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetEmailsCategoryRequest {
+    pub email_ids: Vec<String>,
+    /// `Some(id)` sets a per-message manual override; `None` clears the manual override (restore auto).
+    #[serde(default)]
+    pub category: Option<MailCategory>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviousEmailCategoryOverride {
+    pub email_id: String,
+    pub category: Option<MailCategory>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SetEmailsCategoryOutcome {
+    #[ts(type = "number")]
+    pub processed_count: u32,
+    #[ts(type = "number")]
+    pub changed_count: u32,
+    pub previous_overrides: Vec<PreviousEmailCategoryOverride>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RestoreEmailsCategoryRequest {
+    pub entries: Vec<PreviousEmailCategoryOverride>,
+}
+
 /// Folded inbox row representing unread/total counts and recent senders of one
-/// non-personal category (`notifications` or `newsletters`).
+/// folded category (`notifications`, `newsletters`, or any custom folded category).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CategoryGroup {
@@ -47,7 +418,7 @@ pub struct CategoryGroup {
     pub senders: Vec<String>,
 }
 
-/// Unread counts of folded inbox categories exposed for lightweight navigation summaries.
+/// Unread counts of legacy built-in folded inbox categories (`notifications` / `newsletters`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CategoryUnreadCounts {
@@ -55,6 +426,15 @@ pub struct CategoryUnreadCounts {
     pub notifications: u32,
     #[ts(type = "number")]
     pub newsletters: u32,
+}
+
+/// Dynamic unread count for one folded inbox category (built-in or custom).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoryUnreadItem {
+    pub category: MailCategory,
+    #[ts(type = "number")]
+    pub unread: u32,
 }
 
 /// Scope for archiving all visible inbox mail matching a category in one undoable batch.
@@ -338,7 +718,7 @@ pub(crate) fn classify_message(input: ClassificationInput<'_>) -> (MailCategory,
     if !has_newsletter_subject
         && crate::mail::verification_code::has_explicit_code_keyword(input.subject)
     {
-        return (MailCategory::Notifications, true);
+        return (MailCategory::notifications(), true);
     }
 
     let has_explicit_newsletter_signal = has_local_token(&local, NEWSLETTER_LOCAL_TOKENS)
@@ -363,7 +743,7 @@ pub(crate) fn classify_message(input: ClassificationInput<'_>) -> (MailCategory,
             || bulk_notification_subdomain)
     {
         let is_code_candidate = crate::mail::verification_code::is_candidate_subject(input.subject);
-        return (MailCategory::Notifications, is_code_candidate);
+        return (MailCategory::notifications(), is_code_candidate);
     }
 
     if has_explicit_newsletter_signal
@@ -371,10 +751,10 @@ pub(crate) fn classify_message(input: ClassificationInput<'_>) -> (MailCategory,
         || non_empty_header(input.list_id).is_some()
         || has_bulk_precedence(input.precedence)
     {
-        return (MailCategory::Newsletters, false);
+        return (MailCategory::newsletters(), false);
     }
 
-    (MailCategory::Personal, false)
+    (MailCategory::personal(), false)
 }
 
 /// Best-effort fallback category for a sender address when no cached message row exists yet.
@@ -402,7 +782,7 @@ mod tests {
                 subject,
                 ..Default::default()
             });
-            assert_eq!(category, MailCategory::Notifications, "{subject}");
+            assert_eq!(category, MailCategory::notifications(), "{subject}");
             assert!(is_code, "{subject}");
         }
     }
@@ -417,7 +797,7 @@ mod tests {
             list_unsubscribe: Some("<https://github.com/notifications/unsubscribe/...>"),
             ..Default::default()
         });
-        assert_eq!(github, MailCategory::Notifications);
+        assert_eq!(github, MailCategory::notifications());
         assert!(!code_github);
 
         for (from, auto_submitted, suppress) in [
@@ -434,28 +814,32 @@ mod tests {
                 auto_response_suppress: suppress,
                 ..Default::default()
             });
-            assert_eq!(cat, MailCategory::Notifications, "{from}");
+            assert_eq!(cat, MailCategory::notifications(), "{from}");
         }
     }
 
     #[test]
     fn bulk_sending_subdomains_classify_without_any_header_signal() {
-        // A dedicated bulk/notification sending host is an automated sender even
-        // when the local part, subject and headers carry no other signal.
         for (from, expected) in [
-            ("contact@message.example.com", MailCategory::Notifications),
-            ("service@notify.example.com", MailCategory::Notifications),
-            ("alerts@alerts.example.co.uk", MailCategory::Notifications),
-            ("hello@mailer.example.com", MailCategory::Notifications),
-            ("post@bounce.example.com", MailCategory::Notifications),
-            ("service@ebill.example.com.cn", MailCategory::Notifications),
-            ("service@e-bill.example.com", MailCategory::Notifications),
-            ("billing@statement.example.com", MailCategory::Notifications),
-            ("notice@bill.example.com", MailCategory::Notifications),
-            ("editor@news.example.com", MailCategory::Newsletters),
-            ("editor@marketing.example.com", MailCategory::Newsletters),
-            ("editor@edm.example.com", MailCategory::Newsletters),
-            ("noreply@news.example.com", MailCategory::Newsletters),
+            ("contact@message.example.com", MailCategory::notifications()),
+            ("service@notify.example.com", MailCategory::notifications()),
+            ("alerts@alerts.example.co.uk", MailCategory::notifications()),
+            ("hello@mailer.example.com", MailCategory::notifications()),
+            ("post@bounce.example.com", MailCategory::notifications()),
+            (
+                "service@ebill.example.com.cn",
+                MailCategory::notifications(),
+            ),
+            ("service@e-bill.example.com", MailCategory::notifications()),
+            (
+                "billing@statement.example.com",
+                MailCategory::notifications(),
+            ),
+            ("notice@bill.example.com", MailCategory::notifications()),
+            ("editor@news.example.com", MailCategory::newsletters()),
+            ("editor@marketing.example.com", MailCategory::newsletters()),
+            ("editor@edm.example.com", MailCategory::newsletters()),
+            ("noreply@news.example.com", MailCategory::newsletters()),
         ] {
             let (category, is_code) = classify_message(ClassificationInput {
                 from_address: from,
@@ -466,19 +850,13 @@ mod tests {
             assert!(!is_code, "{from}");
         }
 
-        // The mailbox domain itself, a label that only ends with a token and a
-        // plain mailbox domain all stay Personal.
         for from in [
             "alice@example.com",
             "alice@news.example",
             "alice@message.com",
             "partner@submessages.example.com",
             "alice@ebill.example",
-            // A high-ambiguity business subdomain is not a bulk sender.
             "alice@auto.company.com",
-            // Multi-part public suffixes: the registrable domain itself is not a
-            // subdomain, and employee subdomains of such a domain are not bulk
-            // sending hosts either.
             "alice@news.com.cn",
             "hr@auto.com.cn",
             "sales@billing.co.uk",
@@ -492,34 +870,29 @@ mod tests {
                 subject: "Monthly statement notice",
                 ..Default::default()
             });
-            assert_eq!(category, MailCategory::Personal, "{from}");
+            assert_eq!(category, MailCategory::personal(), "{from}");
         }
     }
 
     #[test]
     fn bulk_subdomains_keep_notifications_out_of_newsletters_and_honour_replies() {
-        // `news.com.cn` / `news.com.au` are registrable domains, not a `news`
-        // subdomain: these stay Notifications with their code candidate intact.
         for from in ["security@news.com.au", "alerts@news.com.cn"] {
             let (category, is_code) = classify_message(ClassificationInput {
                 from_address: from,
                 subject: "请登录",
                 ..Default::default()
             });
-            assert_eq!(category, MailCategory::Notifications, "{from}");
+            assert_eq!(category, MailCategory::notifications(), "{from}");
             assert!(is_code, "{from}");
         }
 
-        // `promos` is part of the newsletter vocabulary.
         let (category, _) = classify_message(ClassificationInput {
             from_address: "editor@promos.example.com",
             subject: "",
             ..Default::default()
         });
-        assert_eq!(category, MailCategory::Newsletters);
+        assert_eq!(category, MailCategory::newsletters());
 
-        // A reply from a bulk sending subdomain is a person answering, not a
-        // new broadcast: the subdomain alone no longer folds it away.
         for from in ["contact@message.example.com", "editor@news.example.com"] {
             let (reply, _) = classify_message(ClassificationInput {
                 from_address: from,
@@ -527,13 +900,13 @@ mod tests {
                 in_reply_to_present: true,
                 ..Default::default()
             });
-            assert_eq!(reply, MailCategory::Personal, "{from}");
+            assert_eq!(reply, MailCategory::personal(), "{from}");
             let (fresh, _) = classify_message(ClassificationInput {
                 from_address: from,
                 subject: "Monthly statement notice",
                 ..Default::default()
             });
-            assert_ne!(fresh, MailCategory::Personal, "{from}");
+            assert_ne!(fresh, MailCategory::personal(), "{from}");
         }
     }
 
@@ -565,7 +938,7 @@ mod tests {
             },
         ] {
             let (cat, is_code) = classify_message(input);
-            assert_eq!(cat, MailCategory::Newsletters, "{}", input.from_address);
+            assert_eq!(cat, MailCategory::newsletters(), "{}", input.from_address);
             assert!(!is_code);
         }
     }
@@ -579,7 +952,7 @@ mod tests {
             auto_submitted: Some("no"),
             ..Default::default()
         });
-        assert_eq!(plain, MailCategory::Personal);
+        assert_eq!(plain, MailCategory::personal());
 
         let (outlook_reply, _) = classify_message(ClassificationInput {
             from_address: "bob@corp.example",
@@ -588,9 +961,8 @@ mod tests {
             in_reply_to_present: true,
             ..Default::default()
         });
-        assert_eq!(outlook_reply, MailCategory::Personal);
+        assert_eq!(outlook_reply, MailCategory::personal());
 
-        // Plain human mail mentioning bare "verify" or "登录" stays Personal (not Notifications).
         for subject in ["Can you verify the Q3 numbers?", "登录页改版方案"] {
             let (cat, is_code) = classify_message(ClassificationInput {
                 from_address: "alice@company.com",
@@ -598,28 +970,50 @@ mod tests {
                 subject,
                 ..Default::default()
             });
-            assert_eq!(cat, MailCategory::Personal, "{subject}");
+            assert_eq!(cat, MailCategory::personal(), "{subject}");
             assert!(!is_code, "{subject}");
         }
 
-        // Newsletters mentioning login/OTP stay Newsletters.
         for subject in ["Weekly Digest: Passkey Login", "Weekly Digest: OTP Guide"] {
             let (cat, is_code) = classify_message(ClassificationInput {
                 from_address: "writer@substack.com",
                 subject,
                 ..Default::default()
             });
-            assert_eq!(cat, MailCategory::Newsletters, "{subject}");
+            assert_eq!(cat, MailCategory::newsletters(), "{subject}");
             assert!(!is_code, "{subject}");
         }
 
-        // Automated login-verification mail still classifies as Notifications + code candidate.
         let (auto_code_cat, auto_is_code) = classify_message(ClassificationInput {
             from_address: "noreply@github.com",
             subject: "Please verify your sign-in",
             ..Default::default()
         });
-        assert_eq!(auto_code_cat, MailCategory::Notifications);
+        assert_eq!(auto_code_cat, MailCategory::notifications());
         assert!(auto_is_code);
+    }
+
+    #[test]
+    fn category_auto_rule_matches_domains_senders_keywords_and_accounts() {
+        let rule = CategoryAutoRule {
+            senders_and_domains: vec!["@acm.org".into(), "chair@conf.example".into()],
+            subject_keywords: vec!["Call for Papers".into(), "论文投稿".into()],
+            account_ids: vec!["acc-1".into()],
+        };
+        assert!(rule.matches("acc-1", "dl@acm.org", "Receipt"));
+        assert!(rule.matches("acc-1", "news@dl.acm.org", "Digest"));
+        assert!(rule.matches("acc-1", "chair@conf.example", "Hello"));
+        assert!(rule.matches("acc-1", "random@uni.edu", "ICSE 2027 call for papers"));
+        assert!(rule.matches("acc-1", "random@uni.edu", "您的论文投稿已受理"));
+        assert!(!rule.matches("acc-2", "dl@acm.org", "Call for Papers"));
+        assert!(!rule.matches("acc-1", "fakeacm.org@evil.test", "Hello"));
+
+        let account_only = CategoryAutoRule {
+            senders_and_domains: vec![],
+            subject_keywords: vec![],
+            account_ids: vec!["acc-school".into()],
+        };
+        assert!(account_only.matches("acc-school", "anyone@anywhere.test", "Anything"));
+        assert!(!account_only.matches("acc-work", "anyone@anywhere.test", "Anything"));
     }
 }

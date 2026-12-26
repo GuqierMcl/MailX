@@ -163,6 +163,8 @@ pub struct SetSenderRuleArgs {
     pub category_override: Option<MailCategory>,
     #[serde(default)]
     pub show_in_main_list: bool,
+    #[serde(default)]
+    pub clear_message_overrides: bool,
 }
 
 pub(crate) async fn dispatch<C: HostRpcContext>(
@@ -500,8 +502,15 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
                     category_override: args.category_override,
                     show_in_main_list: args.show_in_main_list,
                 };
+                let clear_overrides = args.clear_message_overrides;
                 let result = ctx
-                    .run_core(move |core| core.set_sender_rule(&args.address, next_state))
+                    .run_core(move |core| {
+                        core.set_sender_rule_with_options(
+                            &args.address,
+                            next_state,
+                            clear_overrides,
+                        )
+                    })
                     .await?;
                 if let Some(address) = blocked_target {
                     ctx.on_sender_blocked(&address);

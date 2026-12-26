@@ -56,7 +56,7 @@ fn focused_inbox_folds_notifications_and_newsletters_with_counts_senders_and_pag
                 "Lunch tomorrow?",
                 "2026-10-18T12:00:00.000Z",
                 false,
-                MailCategory::Personal,
+                MailCategory::personal(),
                 false,
             ),
             rec(
@@ -66,7 +66,7 @@ fn focused_inbox_folds_notifications_and_newsletters_with_counts_senders_and_pag
                 "PR #101 merged",
                 "2026-10-18T11:30:00.000Z",
                 false,
-                MailCategory::Notifications,
+                MailCategory::notifications(),
                 false,
             ),
             rec(
@@ -76,7 +76,7 @@ fn focused_inbox_folds_notifications_and_newsletters_with_counts_senders_and_pag
                 "Issue updated",
                 "2026-10-18T11:00:00.000Z",
                 true,
-                MailCategory::Notifications,
+                MailCategory::notifications(),
                 false,
             ),
             rec(
@@ -86,7 +86,7 @@ fn focused_inbox_folds_notifications_and_newsletters_with_counts_senders_and_pag
                 "Receipt #42",
                 "2026-10-18T10:30:00.000Z",
                 false,
-                MailCategory::Notifications,
+                MailCategory::notifications(),
                 false,
             ),
             rec(
@@ -96,7 +96,7 @@ fn focused_inbox_folds_notifications_and_newsletters_with_counts_senders_and_pag
                 "Deploy succeeded",
                 "2026-10-18T10:00:00.000Z",
                 false,
-                MailCategory::Notifications,
+                MailCategory::notifications(),
                 false,
             ),
             rec(
@@ -106,7 +106,7 @@ fn focused_inbox_folds_notifications_and_newsletters_with_counts_senders_and_pag
                 "Design review",
                 "2026-10-18T09:30:00.000Z",
                 true,
-                MailCategory::Personal,
+                MailCategory::personal(),
                 false,
             ),
             rec(
@@ -116,7 +116,7 @@ fn focused_inbox_folds_notifications_and_newsletters_with_counts_senders_and_pag
                 "Issue #10",
                 "2026-10-18T09:00:00.000Z",
                 true,
-                MailCategory::Newsletters,
+                MailCategory::newsletters(),
                 false,
             ),
         ],
@@ -132,7 +132,7 @@ fn focused_inbox_folds_notifications_and_newsletters_with_counts_senders_and_pag
         .category_group
         .as_ref()
         .expect("notifications group");
-    assert_eq!(notif.category, MailCategory::Notifications);
+    assert_eq!(notif.category, MailCategory::notifications());
     assert_eq!(notif.total, 4);
     assert_eq!(notif.unread, 3);
     assert_eq!(notif.senders, vec!["GitHub", "Linear", "Stripe"]);
@@ -145,7 +145,7 @@ fn focused_inbox_folds_notifications_and_newsletters_with_counts_senders_and_pag
         .category_group
         .as_ref()
         .expect("newsletters group");
-    assert_eq!(news.category, MailCategory::Newsletters);
+    assert_eq!(news.category, MailCategory::newsletters());
     assert_eq!(news.total, 1);
     assert_eq!(news.unread, 0);
     assert_eq!(news.senders, vec!["Substack Weekly"]);
@@ -185,7 +185,7 @@ fn focused_inbox_folds_notifications_and_newsletters_with_counts_senders_and_pag
     assert_eq!(unread_page.items.len(), 2);
     assert_eq!(unread_page.items[0].from.address, "alice@example.test");
     let unread_notif = unread_page.items[1].category_group.as_ref().unwrap();
-    assert_eq!(unread_notif.category, MailCategory::Notifications);
+    assert_eq!(unread_notif.category, MailCategory::notifications());
     assert_eq!(unread_notif.total, 3);
     assert_eq!(unread_notif.unread, 3);
 
@@ -228,7 +228,7 @@ fn focused_inbox_passthrough_rules_never_double_count_and_respect_code_window() 
                 "Manual personal override",
                 &base_ts,
                 false,
-                MailCategory::Notifications,
+                MailCategory::notifications(),
                 false,
             ),
             // 2. Notifications sender with show_in_main_list = true
@@ -239,7 +239,7 @@ fn focused_inbox_passthrough_rules_never_double_count_and_respect_code_window() 
                 "Card charge",
                 &base_ts,
                 false,
-                MailCategory::Notifications,
+                MailCategory::notifications(),
                 false,
             ),
             // 3. Newsletters sender marked priority
@@ -250,7 +250,7 @@ fn focused_inbox_passthrough_rules_never_double_count_and_respect_code_window() 
                 "Weekly brief",
                 &older_ts,
                 false,
-                MailCategory::Newsletters,
+                MailCategory::newsletters(),
                 false,
             ),
             // 4. Awakened snooze reminder awaiting dismissal (Notifications)
@@ -261,7 +261,7 @@ fn focused_inbox_passthrough_rules_never_double_count_and_respect_code_window() 
                 "Ticket assigned",
                 &oldest_ts,
                 false,
-                MailCategory::Notifications,
+                MailCategory::notifications(),
                 false,
             ),
             // 5a. Fresh verification code candidate (< 15 min) -> main list
@@ -272,7 +272,7 @@ fn focused_inbox_passthrough_rules_never_double_count_and_respect_code_window() 
                 "Your verification code is 123456",
                 &fresh_code_ts,
                 false,
-                MailCategory::Notifications,
+                MailCategory::notifications(),
                 true,
             ),
             // 5b. Expired verification code candidate (> 15 min) -> folded into Notifications
@@ -283,7 +283,7 @@ fn focused_inbox_passthrough_rules_never_double_count_and_respect_code_window() 
                 "Your verification code is 654321",
                 &old_code_ts,
                 false,
-                MailCategory::Notifications,
+                MailCategory::notifications(),
                 true,
             ),
             // Regular folded newsletter
@@ -294,7 +294,7 @@ fn focused_inbox_passthrough_rules_never_double_count_and_respect_code_window() 
                 "Spring sale",
                 &oldest_ts,
                 false,
-                MailCategory::Newsletters,
+                MailCategory::newsletters(),
                 false,
             ),
         ],
@@ -306,7 +306,7 @@ fn focused_inbox_passthrough_rules_never_double_count_and_respect_code_window() 
             SenderRuleState {
                 is_priority: false,
                 is_blocked: false,
-                category_override: Some(MailCategory::Personal),
+                category_override: Some(MailCategory::personal()),
                 show_in_main_list: false,
             },
         )
@@ -364,7 +364,7 @@ fn focused_inbox_passthrough_rules_never_double_count_and_respect_code_window() 
         .find_map(|i| {
             i.category_group
                 .as_ref()
-                .filter(|g| g.category == MailCategory::Notifications)
+                .filter(|g| g.category == MailCategory::notifications())
         })
         .expect("notifications group");
     assert_eq!(notif.total, 1);
@@ -376,7 +376,7 @@ fn focused_inbox_passthrough_rules_never_double_count_and_respect_code_window() 
         .find_map(|i| {
             i.category_group
                 .as_ref()
-                .filter(|g| g.category == MailCategory::Newsletters)
+                .filter(|g| g.category == MailCategory::newsletters())
         })
         .expect("newsletters group");
     assert_eq!(news.total, 1);
@@ -388,13 +388,14 @@ fn focused_inbox_passthrough_rules_never_double_count_and_respect_code_window() 
         .service
         .overview_focused_unread(&Default::default(), &code_since, 6)
         .unwrap();
-    let category_unread = f
+    let (category_unread, category_unreads) = f
         .service
         .overview_category_unread(&Default::default(), &code_since)
         .unwrap();
     assert_eq!(focused_unread.len(), 5);
     assert_eq!(category_unread.notifications, 1);
     assert_eq!(category_unread.newsletters, 1);
+    assert_eq!(category_unreads.len(), 2);
 
     // mail_folders_with_options on a full AccountService excludes folded unread when main_list_only is true.
     f.db.execute(
@@ -435,7 +436,7 @@ fn category_subview_supports_contact_aggregation_and_sender_rule_persistence() {
                 "PR #1",
                 "2026-10-18T11:00:00.000Z",
                 false,
-                MailCategory::Notifications,
+                MailCategory::notifications(),
                 false,
             ),
             rec(
@@ -445,7 +446,7 @@ fn category_subview_supports_contact_aggregation_and_sender_rule_persistence() {
                 "PR #2",
                 "2026-10-18T10:00:00.000Z",
                 true,
-                MailCategory::Notifications,
+                MailCategory::notifications(),
                 false,
             ),
             rec(
@@ -455,7 +456,7 @@ fn category_subview_supports_contact_aggregation_and_sender_rule_persistence() {
                 "Issue #9",
                 "2026-10-18T09:00:00.000Z",
                 false,
-                MailCategory::Notifications,
+                MailCategory::notifications(),
                 false,
             ),
             rec(
@@ -465,7 +466,7 @@ fn category_subview_supports_contact_aggregation_and_sender_rule_persistence() {
                 "Digest",
                 "2026-10-18T08:00:00.000Z",
                 false,
-                MailCategory::Newsletters,
+                MailCategory::newsletters(),
                 false,
             ),
         ],
@@ -477,7 +478,7 @@ fn category_subview_supports_contact_aggregation_and_sender_rule_persistence() {
     let sub = f
         .service
         .list_emails(&EmailListQuery {
-            category: Some(MailCategory::Notifications),
+            category: Some(MailCategory::notifications()),
             group_senders: true,
             ..inbox_query()
         })
@@ -494,7 +495,7 @@ fn category_subview_supports_contact_aggregation_and_sender_rule_persistence() {
     let sel = f
         .service
         .select_emails(&EmailListQuery {
-            category: Some(MailCategory::Notifications),
+            category: Some(MailCategory::notifications()),
             ..inbox_query()
         })
         .unwrap();
@@ -508,7 +509,7 @@ fn category_subview_supports_contact_aggregation_and_sender_rule_persistence() {
             SenderRuleState {
                 is_priority: false,
                 is_blocked: false,
-                category_override: Some(MailCategory::Notifications),
+                category_override: Some(MailCategory::notifications()),
                 show_in_main_list: true,
             },
         )
@@ -523,7 +524,7 @@ fn category_subview_supports_contact_aggregation_and_sender_rule_persistence() {
         .unwrap();
     assert_eq!(
         rule_mid.category_override,
-        Some(MailCategory::Notifications)
+        Some(MailCategory::notifications())
     );
     assert!(rule_mid.show_in_main_list);
 
@@ -536,14 +537,14 @@ fn category_subview_supports_contact_aggregation_and_sender_rule_persistence() {
             SenderRuleState {
                 is_priority: false,
                 is_blocked: true,
-                category_override: Some(MailCategory::Notifications),
+                category_override: Some(MailCategory::notifications()),
                 show_in_main_list: true,
             },
         )
         .unwrap();
     assert_eq!(
         prev_before_block.category_override,
-        Some(MailCategory::Notifications)
+        Some(MailCategory::notifications())
     );
     assert!(prev_before_block.show_in_main_list);
 
@@ -556,7 +557,7 @@ fn category_subview_supports_contact_aggregation_and_sender_rule_persistence() {
     assert!(rule.is_blocked);
     assert!(!rule.is_priority);
     assert!(!rule.show_in_main_list);
-    assert_eq!(rule.detected_category, MailCategory::Newsletters);
+    assert_eq!(rule.detected_category, MailCategory::newsletters());
 }
 
 #[test]
@@ -572,7 +573,7 @@ fn category_backfill_reclassifies_bulk_sender_subdomains_once() {
                 "Monthly statement notice",
                 "2026-10-18T12:00:00.000Z",
                 false,
-                MailCategory::Personal,
+                MailCategory::personal(),
                 false,
             ),
             rec(
@@ -582,7 +583,7 @@ fn category_backfill_reclassifies_bulk_sender_subdomains_once() {
                 "第 3 期",
                 "2026-10-18T11:00:00.000Z",
                 false,
-                MailCategory::Personal,
+                MailCategory::personal(),
                 false,
             ),
             rec(
@@ -592,7 +593,7 @@ fn category_backfill_reclassifies_bulk_sender_subdomains_once() {
                 "Lunch tomorrow?",
                 "2026-10-18T10:00:00.000Z",
                 false,
-                MailCategory::Personal,
+                MailCategory::personal(),
                 false,
             ),
             rec(
@@ -602,7 +603,7 @@ fn category_backfill_reclassifies_bulk_sender_subdomains_once() {
                 "PR #101 merged",
                 "2026-10-18T09:00:00.000Z",
                 false,
-                MailCategory::Notifications,
+                MailCategory::notifications(),
                 false,
             ),
             rec(
@@ -612,7 +613,7 @@ fn category_backfill_reclassifies_bulk_sender_subdomains_once() {
                 "Weekly notes",
                 "2026-10-18T08:00:00.000Z",
                 true,
-                MailCategory::Newsletters,
+                MailCategory::newsletters(),
                 false,
             ),
         ],
@@ -672,7 +673,7 @@ fn category_backfill_pages_by_cursor_while_rows_change() {
                 "Monthly statement notice",
                 "2026-10-18T12:00:00.000Z",
                 false,
-                MailCategory::Personal,
+                MailCategory::personal(),
                 false,
             )
         })
@@ -713,7 +714,7 @@ fn category_backfill_pages_by_cursor_while_rows_change() {
             "A new statement",
             "2026-10-18T13:00:00.000Z",
             false,
-            MailCategory::Personal,
+            MailCategory::personal(),
             false,
         )],
     );
@@ -752,7 +753,7 @@ fn category_backfill_keeps_user_and_rule_overrides() {
                 "Statement",
                 "2026-10-18T12:00:00.000Z",
                 false,
-                MailCategory::Personal,
+                MailCategory::personal(),
                 false,
             ),
             rec(
@@ -762,7 +763,7 @@ fn category_backfill_keeps_user_and_rule_overrides() {
                 "Notice",
                 "2026-10-18T11:00:00.000Z",
                 false,
-                MailCategory::Personal,
+                MailCategory::personal(),
                 false,
             ),
         ],
@@ -771,7 +772,7 @@ fn category_backfill_keeps_user_and_rule_overrides() {
         .set_sender_rule(
             "contact@message.example.com",
             SenderRuleState {
-                category_override: Some(MailCategory::Personal),
+                category_override: Some(MailCategory::personal()),
                 ..Default::default()
             },
         )
@@ -811,11 +812,11 @@ fn category_backfill_keeps_user_and_rule_overrides() {
     };
     assert_eq!(
         category_of("contact@message.example.com"),
-        MailCategory::Personal
+        MailCategory::personal()
     );
     assert_eq!(
         category_of("quote@notify.example.com"),
-        MailCategory::Personal
+        MailCategory::personal()
     );
 }
 
@@ -835,7 +836,7 @@ async fn category_backfill_announces_actual_changes() {
                 "Monthly statement notice",
                 "2026-10-18T12:00:00.000Z",
                 false,
-                MailCategory::Personal,
+                MailCategory::personal(),
                 false,
             ),
             rec(
@@ -845,7 +846,7 @@ async fn category_backfill_announces_actual_changes() {
                 "Lunch tomorrow?",
                 "2026-10-18T11:00:00.000Z",
                 false,
-                MailCategory::Personal,
+                MailCategory::personal(),
                 false,
             ),
         ],
@@ -906,7 +907,7 @@ fn category_backfill_version_bump_restarts_a_finished_pass() {
             "Monthly statement notice",
             "2026-10-18T12:00:00.000Z",
             false,
-            MailCategory::Personal,
+            MailCategory::personal(),
             false,
         )],
     );
@@ -954,7 +955,7 @@ fn category_backfill_protects_replies_with_in_reply_to() {
             "Monthly statement notice",
             "2026-10-18T12:00:00.000Z",
             false,
-            MailCategory::Personal,
+            MailCategory::personal(),
             false,
         )
     };
@@ -1022,7 +1023,7 @@ async fn category_backfill_flushes_committed_events_before_error_exit() {
                 "Monthly statement notice",
                 "2026-10-18T12:00:00.000Z",
                 false,
-                MailCategory::Personal,
+                MailCategory::personal(),
                 false,
             )
         })
@@ -1098,4 +1099,379 @@ async fn category_backfill_flushes_committed_events_before_error_exit() {
         .unwrap();
     assert_eq!(cursor, "row-400");
     assert_eq!(done, 0);
+}
+
+#[test]
+fn custom_category_crud_precedence_folding_mute_and_safe_delete() {
+    use crate::mail::{
+        CategoryAutoRule, CategoryIcon, CreateMailCategoryRequest, RestoreEmailsCategoryRequest,
+        SetEmailsCategoryRequest, UpdateMailCategoryRequest,
+    };
+
+    let mut f = setup();
+    put(
+        &mut f,
+        &[
+            rec(
+                1,
+                Some("Prof"),
+                "prof@univ.edu",
+                "Paper review invitation",
+                "2026-10-18T12:00:00.000Z",
+                false,
+                MailCategory::personal(),
+                false,
+            ),
+            rec(
+                2,
+                Some("Billing"),
+                "billing@cloud.example",
+                "Monthly invoice #42",
+                "2026-10-18T11:00:00.000Z",
+                false,
+                MailCategory::notifications(),
+                false,
+            ),
+            rec(
+                3,
+                Some("Alice"),
+                "alice@example.com",
+                "Lunch plans",
+                "2026-10-18T10:00:00.000Z",
+                false,
+                MailCategory::personal(),
+                false,
+            ),
+        ],
+    );
+    let m1 = id_by_uid(&f, 1);
+    let m2 = id_by_uid(&f, 2);
+    let m3 = id_by_uid(&f, 3);
+
+    // 1. Create custom category with auto-rule & retroactive application.
+    let research = f
+        .service
+        .create_mail_category(&CreateMailCategoryRequest {
+            name: "学术".into(),
+            icon: CategoryIcon::Academic,
+            color: "#7c3aed".into(),
+            fold_in_focused: Some(true),
+            mute_notifications: Some(true),
+            auto_rule: Some(CategoryAutoRule {
+                senders_and_domains: vec!["@univ.edu".into()],
+                subject_keywords: vec![],
+                account_ids: vec![],
+            }),
+            apply_to_existing: Some(true),
+        })
+        .unwrap();
+    assert!(!research.is_builtin);
+    assert_eq!(research.inbox_unread_count, 1);
+    assert_eq!(research.inbox_total_count, 1);
+
+    // Duplicate name rejected with Conflict; invalid color & built-in deletion rejected.
+    assert!(
+        f.service
+            .create_mail_category(&CreateMailCategoryRequest {
+                name: " 学术 ".into(),
+                icon: CategoryIcon::Academic,
+                color: "#7c3aed".into(),
+                fold_in_focused: Some(true),
+                mute_notifications: Some(false),
+                auto_rule: None,
+                apply_to_existing: Some(false),
+            })
+            .is_err()
+    );
+    assert!(
+        f.service
+            .create_mail_category(&CreateMailCategoryRequest {
+                name: "BadColor".into(),
+                icon: CategoryIcon::Folder,
+                color: "not-a-color".into(),
+                fold_in_focused: Some(true),
+                mute_notifications: Some(false),
+                auto_rule: None,
+                apply_to_existing: Some(false),
+            })
+            .is_err()
+    );
+    assert!(f.service.delete_mail_category("personal").is_err());
+    assert!(f.service.delete_mail_category("notifications").is_err());
+
+    // Mute notification check follows effective category.
+    assert!(f.service.storage().is_message_category_muted(&m1));
+    assert!(!f.service.storage().is_message_category_muted(&m3));
+
+    // Dynamic Focused Inbox folds custom category with fold_in_focused = true.
+    let focused_page = f.service.list_emails(&focused_query()).unwrap();
+    assert!(
+        focused_page
+            .items
+            .iter()
+            .any(|row| row.category_group.as_ref().map(|g| &g.category) == Some(&research.id))
+    );
+
+    // Overview category_unreads includes the custom category alongside built-in notifications.
+    let (legacy_counts, dynamic_unreads) = f
+        .service
+        .storage()
+        .overview_category_unread(
+            &crate::storage::messages::OverviewScope::default(),
+            "2026-10-18T11:45:00.000Z",
+        )
+        .unwrap();
+    assert_eq!(legacy_counts.notifications, 1);
+    assert!(
+        dynamic_unreads
+            .iter()
+            .any(|item| item.category == research.id && item.unread == 1)
+    );
+
+    // Toggling fold_in_focused = false keeps the custom category directly in main list.
+    f.service
+        .update_mail_category(&UpdateMailCategoryRequest {
+            id: research.id.clone(),
+            name: None,
+            icon: None,
+            color: None,
+            enabled: None,
+            fold_in_focused: Some(false),
+            mute_notifications: None,
+            auto_rule: None,
+            apply_to_existing: Some(false),
+        })
+        .unwrap();
+    let unfolded_page = f.service.list_emails(&focused_query()).unwrap();
+    assert!(
+        unfolded_page
+            .items
+            .iter()
+            .any(|row| row.id == m1 && row.category_group.is_none())
+    );
+    assert!(
+        !unfolded_page
+            .items
+            .iter()
+            .any(|row| row.category_group.as_ref().map(|g| &g.category) == Some(&research.id))
+    );
+
+    // 2. Five-tier precedence: per-message override beats sender_rule, which beats auto-rule.
+    f.service
+        .set_sender_rule(
+            "prof@univ.edu",
+            SenderRuleState {
+                is_priority: false,
+                is_blocked: false,
+                category_override: Some(MailCategory::newsletters()),
+                show_in_main_list: false,
+            },
+        )
+        .unwrap();
+    let after_sender_rule = f
+        .service
+        .list_emails(&EmailListQuery {
+            category: Some(MailCategory::newsletters()),
+            ..inbox_query()
+        })
+        .unwrap();
+    assert!(after_sender_rule.items.iter().any(|item| item.id == m1));
+
+    // Manual per-message override wins over sender rule.
+    let (override_outcome, _) = f
+        .service
+        .set_emails_category(&SetEmailsCategoryRequest {
+            email_ids: vec![m1.clone()],
+            category: Some(research.id.clone()),
+        })
+        .unwrap();
+    assert_eq!(override_outcome.changed_count, 1);
+    assert_eq!(override_outcome.previous_overrides.len(), 1);
+    assert_eq!(override_outcome.previous_overrides[0].category, None);
+    let after_manual = f
+        .service
+        .list_emails(&EmailListQuery {
+            category: Some(research.id.clone()),
+            ..inbox_query()
+        })
+        .unwrap();
+    assert!(after_manual.items.iter().any(|item| item.id == m1));
+
+    // Undo restores previous per-message override (None -> back to sender rule newsletters).
+    f.service
+        .restore_emails_category(&RestoreEmailsCategoryRequest {
+            entries: override_outcome.previous_overrides,
+        })
+        .unwrap();
+    let after_undo = f
+        .service
+        .list_emails(&EmailListQuery {
+            category: Some(MailCategory::newsletters()),
+            ..inbox_query()
+        })
+        .unwrap();
+    assert!(after_undo.items.iter().any(|item| item.id == m1));
+
+    // Reorder keeps personal pinned first.
+    let reordered = f
+        .service
+        .reorder_mail_categories(&[
+            research.id.clone(),
+            MailCategory::newsletters(),
+            MailCategory::notifications(),
+        ])
+        .unwrap();
+    assert_eq!(reordered[0].id, MailCategory::personal());
+    assert_eq!(reordered[1].id, research.id);
+
+    // 3. Disabling a category falls back its messages to personal without deleting them.
+    f.service
+        .set_emails_category(&SetEmailsCategoryRequest {
+            email_ids: vec![m2.clone()],
+            category: Some(research.id.clone()),
+        })
+        .unwrap();
+    f.service
+        .update_mail_category(&UpdateMailCategoryRequest {
+            id: research.id.clone(),
+            name: None,
+            icon: None,
+            color: None,
+            enabled: Some(false),
+            fold_in_focused: None,
+            mute_notifications: None,
+            auto_rule: None,
+            apply_to_existing: Some(false),
+        })
+        .unwrap();
+    let disabled_check = f
+        .service
+        .list_emails(&EmailListQuery {
+            category: Some(MailCategory::notifications()),
+            ..inbox_query()
+        })
+        .unwrap();
+    // m2's manual override pointed to disabled custom category, so it falls through to detected_category ('notifications').
+    assert!(disabled_check.items.iter().any(|item| item.id == m2));
+
+    // 4. Deleting custom category cleans overrides safely and never deletes messages.
+    f.service.delete_mail_category(&research.id.0).unwrap();
+    let remaining = f.service.list_emails(&inbox_query()).unwrap();
+    assert_eq!(remaining.items.len(), 3);
+    let categories_after = f
+        .service
+        .list_mail_categories(&crate::mail::ListMailCategoriesRequest::default())
+        .unwrap();
+    assert_eq!(categories_after.len(), 3);
+}
+
+#[test]
+fn update_mail_category_json_null_clears_auto_rule_and_respects_sort_order() {
+    use crate::mail::{
+        CategoryAutoRule, CategoryIcon, CreateMailCategoryRequest, UpdateMailCategoryRequest,
+    };
+
+    let mut f = setup();
+    put(
+        &mut f,
+        &[rec(
+            1,
+            Some("Prof"),
+            "prof@univ.edu",
+            "Urgent conference review",
+            "2026-10-18T12:00:00.000Z",
+            false,
+            MailCategory::personal(),
+            false,
+        )],
+    );
+    let m1 = id_by_uid(&f, 1);
+
+    // Higher-ranked category A (matches @univ.edu) and lower-ranked category B (matches "conference").
+    let cat_a = f
+        .service
+        .create_mail_category(&CreateMailCategoryRequest {
+            name: "学术".into(),
+            icon: CategoryIcon::Academic,
+            color: "#7c3aed".into(),
+            fold_in_focused: Some(true),
+            mute_notifications: Some(false),
+            auto_rule: Some(CategoryAutoRule {
+                senders_and_domains: vec!["@univ.edu".into()],
+                subject_keywords: vec![],
+                account_ids: vec![],
+            }),
+            apply_to_existing: Some(true),
+        })
+        .unwrap();
+    let cat_b = f
+        .service
+        .create_mail_category(&CreateMailCategoryRequest {
+            name: "会议".into(),
+            icon: CategoryIcon::Calendar,
+            color: "#0891b2".into(),
+            fold_in_focused: Some(true),
+            mute_notifications: Some(false),
+            auto_rule: Some(CategoryAutoRule {
+                senders_and_domains: vec![],
+                subject_keywords: vec!["conference".into()],
+                account_ids: vec![],
+            }),
+            apply_to_existing: Some(true),
+        })
+        .unwrap();
+
+    // Even after creating/recomputing B (lower sort_order), higher-ranked A keeps m1.
+    let in_a = f
+        .service
+        .list_emails(&EmailListQuery {
+            category: Some(cat_a.id.clone()),
+            ..inbox_query()
+        })
+        .unwrap();
+    assert!(in_a.items.iter().any(|row| row.id == m1));
+
+    // Reordering B above A immediately flips m1 to B.
+    f.service
+        .reorder_mail_categories(&[cat_b.id.clone(), cat_a.id.clone()])
+        .unwrap();
+    let in_b = f
+        .service
+        .list_emails(&EmailListQuery {
+            category: Some(cat_b.id.clone()),
+            ..inbox_query()
+        })
+        .unwrap();
+    assert!(in_b.items.iter().any(|row| row.id == m1));
+
+    // Clearing B's autoRule via JSON `null` must deserialize as Some(None), clear the rule,
+    // and let m1 fall through to A automatically!
+    let clear_req: UpdateMailCategoryRequest = serde_json::from_value(serde_json::json!({
+        "id": cat_b.id.0,
+        "autoRule": null,
+        "applyToExisting": true
+    }))
+    .unwrap();
+    assert_eq!(clear_req.auto_rule, Some(None));
+    let updated_b = f.service.update_mail_category(&clear_req).unwrap();
+    assert!(updated_b.auto_rule.is_none());
+
+    let back_in_a = f
+        .service
+        .list_emails(&EmailListQuery {
+            category: Some(cat_a.id.clone()),
+            ..inbox_query()
+        })
+        .unwrap();
+    assert!(back_in_a.items.iter().any(|row| row.id == m1));
+
+    // Omitting autoRule in JSON deserializes as None (leaves existing auto_rule intact).
+    let keep_req: UpdateMailCategoryRequest = serde_json::from_value(serde_json::json!({
+        "id": cat_a.id.0,
+        "color": "#2563eb"
+    }))
+    .unwrap();
+    assert_eq!(keep_req.auto_rule, None);
+    let updated_a = f.service.update_mail_category(&keep_req).unwrap();
+    assert!(updated_a.auto_rule.is_some());
 }

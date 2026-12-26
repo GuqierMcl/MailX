@@ -6,12 +6,12 @@ export const UNDO_WINDOW_MS = 60_000
 /** Most email chips listed under one step. */
 export const CHIP_LIMIT = 5
 type CountedTool = 'mail_search' | 'mail_read' | 'mail_read_attachment' | 'mail_conversation' | 'mail_contacts' | 'mail_archive' | 'mail_set_aside' | 'mail_flags' | 'mail_tags'
-type PlainTool = 'accounts_list' | 'mail_folders' | 'tags_list' | 'draft_list' | 'draft_read' | 'outbox_read' | 'accounts_refresh_sync'
+type PlainTool = 'accounts_list' | 'mail_folders' | 'categories_list' | 'tags_list' | 'draft_list' | 'draft_read' | 'outbox_read' | 'accounts_refresh_sync'
   | 'draft_create' | 'draft_reply' | 'draft_update' | 'draft_delete' | 'draft_attachments'
   | 'outbox_send' | 'outbox_cancel' | 'show_in_app' | 'mail_save_attachment' | 'mail_help' | 'other'
 const COUNTED: ReadonlySet<string> = new Set<CountedTool>(['mail_search', 'mail_read', 'mail_read_attachment', 'mail_conversation', 'mail_contacts', 'mail_archive', 'mail_set_aside', 'mail_flags', 'mail_tags'])
 const PLAIN: ReadonlySet<string> = new Set<PlainTool>([
-  'accounts_list', 'mail_folders', 'tags_list', 'draft_list', 'draft_read', 'outbox_read', 'accounts_refresh_sync', 'draft_create', 'draft_reply',
+  'accounts_list', 'mail_folders', 'categories_list', 'tags_list', 'draft_list', 'draft_read', 'outbox_read', 'accounts_refresh_sync', 'draft_create', 'draft_reply',
   'draft_update', 'draft_delete', 'draft_attachments', 'outbox_send', 'outbox_cancel', 'show_in_app', 'mail_save_attachment', 'mail_help',
 ])
 

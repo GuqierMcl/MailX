@@ -1094,8 +1094,7 @@ fn arrival(message: &SequencedMessage) -> Option<NewMailMessage> {
         subject: message.header.subject.clone(),
         received_at: message.header.received_at.clone(),
         is_priority: false,
-        in_main_list: message.header.detected_category == crate::mail::MailCategory::Personal
-            || fresh_code,
+        in_main_list: message.header.detected_category.is_personal() || fresh_code,
     })
 }
 

@@ -379,6 +379,13 @@ frontend/src/features/startup/
 
 `0089_message_set_aside.sql` 做纯 $O(1)$ DDL 结构变更（不扫描或改动 `messages` 等大表），新建 STRICT 表 `message_set_aside(account_id, mailbox_source_id, archive_key, set_aside_at)`（主键 `(account_id, mailbox_source_id, archive_key)`，外键 `account_id REFERENCES accounts(id) ON DELETE CASCADE`）与索引 `message_set_aside_ordered(account_id, mailbox_source_id, set_aside_at DESC)`。键与 `message_archives` / `message_snoozes` 对齐，跨 `UIDVALIDITY` 重置保留，与本机归档和活跃延后互斥（互相切换时自动清理旧状态并在撤销时对称恢复）；不修改服务器文件夹或 `\Seen` 状态。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 自定义邮件分类与单封分类覆盖
+
+`0090_custom_mail_categories.sql` 做纯 $O(1)$ 结构变更与轻量配置表转换（完全不触碰或扫描 `messages` 大表）：
+- 新建 STRICT 表 `mail_categories(id, is_builtin, name, icon, color, sort_order, enabled, fold_in_focused, mute_notifications, auto_rule_json, created_at, updated_at)` 与顺序索引 `mail_categories_order`，并预置三个系统内置分类行（`personal`、`notifications`、`newsletters`），通过 `CHECK` 保障 `personal` 始终启用、不折叠且不静音。
+- 新建 STRICT `WITHOUT ROWID` 表 `message_category_overrides(account_id, mailbox_source_id, archive_key, category_id, updated_at)` 与 `message_assigned_categories(account_id, mailbox_source_id, archive_key, source, category_id, updated_at)`（`source IN ('rule', 'auto')`），主键键结构与 `message_tags` / `message_set_aside` 一致（跨 `UIDVALIDITY` 重置与文件夹移动保留），外键 `category_id REFERENCES mail_categories(id) ON DELETE CASCADE` 保证删除自定义分类时自动清理覆盖与自动归类记录且绝不删除邮件。
+- 原地重建轻量配置表 `sender_rules` 与 `mail_rules`（连同 `mail_rule_tags` 一并无损迁移并重建全部索引），将 `category_override` 与 `set_category` 的旧三枚举 `CHECK` 放宽为任意 1–64 字符非空分类 ID，使发件人规则与收信规则可直接指向自定义分类。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

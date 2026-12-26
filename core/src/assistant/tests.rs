@@ -1452,6 +1452,7 @@ async fn chat_advertises_explicit_properties_for_all_tools_including_parameterle
         "accounts_list",
         "signatures_list",
         "templates_list",
+        "categories_list",
         "tags_list",
     ] {
         let tool = tools

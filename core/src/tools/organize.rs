@@ -167,6 +167,30 @@ struct CreateFolderInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListCategoriesInput {}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CategorySummary {
+    pub id: String,
+    pub is_builtin: bool,
+    pub name: String,
+    pub icon: String,
+    pub color: String,
+    pub enabled: bool,
+    pub fold_in_focused: bool,
+    pub inbox_unread_count: u32,
+    pub inbox_total_count: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ListCategoriesOutput {
+    pub categories: Vec<CategorySummary>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ListTagsInput {}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -305,6 +329,19 @@ pub(super) fn register(tools: &mut Tools) {
     .requires(&[Action::MailMove])
     .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
     tools.register(create_folder, mail_folder_create);
+
+    let list_categories = ToolSpec::new::<ListCategoriesInput, ListCategoriesOutput>(
+        "categories_list",
+        "List mail categories",
+        "List all built-in and custom inbox categories on this device with id, name, icon, color, \
+         enabled, foldInFocused, inboxUnreadCount and inboxTotalCount. Pass a category id or name \
+         to mail_search category. Does not contact the server.",
+        Annotations::READ_ONLY,
+    )
+    .requires(&[Action::MailRead])
+    .visible_to(Audience::BuiltinAgent, AudiencePolicy::BUILTIN_AGENT)
+    .visible_to(Audience::Mcp, AudiencePolicy::DEFAULT);
+    tools.register(list_categories, categories_list);
 
     let list_tags = ToolSpec::new::<ListTagsInput, ListTagsOutput>(
         "tags_list",
@@ -568,6 +605,49 @@ fn mail_folder_create(
     )?;
     call.note_resource(&folder.id);
     Ok(FolderInfo::from(folder))
+}
+
+fn categories_list(
+    call: &ToolCall<'_>,
+    _input: ListCategoriesInput,
+) -> Result<ListCategoriesOutput, ToolError> {
+    let scoped_accounts: Option<Vec<String>> = match &call.ctx.grant.accounts {
+        super::context::AccountScope::All => None,
+        super::context::AccountScope::Only(ids) => Some(ids.to_vec()),
+    };
+    let categories = call
+        .core
+        .list_mail_categories(&crate::ListMailCategoriesRequest {
+            account_id: None,
+            account_ids: scoped_accounts,
+        })?
+        .into_iter()
+        .filter(|cat| cat.enabled)
+        .map(|cat| {
+            let name = if cat.is_builtin && cat.name.trim().is_empty() {
+                match cat.id.as_str() {
+                    "personal" => "Personal".to_owned(),
+                    "notifications" => "Notifications".to_owned(),
+                    "newsletters" => "Newsletters".to_owned(),
+                    _ => cat.name,
+                }
+            } else {
+                cat.name
+            };
+            CategorySummary {
+                id: cat.id.0,
+                is_builtin: cat.is_builtin,
+                name,
+                icon: cat.icon.as_db_str().to_owned(),
+                color: cat.color,
+                enabled: cat.enabled,
+                fold_in_focused: cat.fold_in_focused,
+                inbox_unread_count: cat.inbox_unread_count,
+                inbox_total_count: cat.inbox_total_count,
+            }
+        })
+        .collect();
+    Ok(ListCategoriesOutput { categories })
 }
 
 fn tags_list(call: &ToolCall<'_>, _input: ListTagsInput) -> Result<ListTagsOutput, ToolError> {

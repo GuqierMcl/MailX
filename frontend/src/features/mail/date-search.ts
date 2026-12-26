@@ -1,5 +1,6 @@
-import type { WeekStartsOn } from '@/generated/accounts'
+import type { MailCategory, MailCategoryDef, WeekStartsOn } from '@/generated/accounts'
 import { t } from '@/i18n'
+import { categoryDisplayName } from './category-utils'
 import { dateGroupBoundaries, localMidnight } from './date-groups'
 
 type RelativeKind = 'today' | 'yesterday' | 'thisWeek' | 'lastWeek' | 'earlier'
@@ -17,7 +18,7 @@ export type DateSearchFilter =
 
 export type SearchScopeMode = 'current' | 'all'
 
-export type MailSearchQuery = { text: string; date: DateSearchFilter | null; scope?: SearchScopeMode }
+export type MailSearchQuery = { text: string; date: DateSearchFilter | null; category?: MailCategory | null; scope?: SearchScopeMode }
 
 const SEARCH_SCOPE_KEY = 'mailx.search.scope'
 
@@ -216,4 +217,48 @@ export function parseDateSearch(input: string, now: Date): { text: string; date:
   const before = input.slice(0, match.index).trim()
   const after = input.slice(match.index + match[0].length).trim()
   return { text: [before, after].filter(Boolean).join(' '), date }
+}
+
+const categoryExpression = /(?:^|\s)(?:category:|分类[:：])([^\s]+)/gi
+
+/** Extract one `category:<name>` / `分类:<name>` token matching any defined category. */
+export function parseCategorySearch(
+  input: string,
+  categories: readonly MailCategoryDef[],
+): { text: string; category: MailCategory } | null {
+  const candidates = Array.from(input.matchAll(categoryExpression))
+  if (candidates.length !== 1) return null
+  const match = candidates[0]
+  const rawToken = match[1]?.trim().toLowerCase()
+  if (!rawToken) return null
+
+  const builtinAliases: Record<string, MailCategory> = {
+    personal: 'personal',
+    个人: 'personal',
+    notifications: 'notifications',
+    notification: 'notifications',
+    通知: 'notifications',
+    newsletters: 'newsletters',
+    newsletter: 'newsletters',
+    订阅: 'newsletters',
+    订阅邮件: 'newsletters',
+  }
+
+  let resolved: MailCategory | null = builtinAliases[rawToken] ?? null
+  if (!resolved) {
+    for (const cat of categories) {
+      if (
+        cat.id.toLowerCase() === rawToken
+        || cat.name.trim().toLowerCase() === rawToken
+        || categoryDisplayName(cat).trim().toLowerCase() === rawToken
+      ) {
+        resolved = cat.id
+        break
+      }
+    }
+  }
+  if (!resolved) return null
+  const before = input.slice(0, match.index).trim()
+  const after = input.slice((match.index ?? 0) + match[0].length).trim()
+  return { text: [before, after].filter(Boolean).join(' '), category: resolved }
 }

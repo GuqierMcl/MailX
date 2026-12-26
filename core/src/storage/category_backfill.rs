@@ -13,7 +13,6 @@ use rusqlite::params;
 
 use super::Storage;
 use crate::AppError;
-use crate::mail::MailCategory;
 use crate::mail::category::{ClassificationInput, classify_message};
 
 pub(crate) const BATCH: usize = 200;
@@ -117,7 +116,7 @@ impl Storage {
                 in_reply_to_present,
                 ..Default::default()
             });
-            if derived != MailCategory::Personal {
+            if !derived.is_personal() {
                 let changed = tx.execute(
                     "UPDATE messages SET detected_category = ?1
                      WHERE id = ?2 AND detected_category = 'personal'",

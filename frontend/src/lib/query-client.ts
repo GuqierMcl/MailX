@@ -101,6 +101,7 @@ export function markMailStaleAfterSync(queryClient: QueryClient) {
 export function rereadMailAfterSync(queryClient: QueryClient) {
   void queryClient.invalidateQueries({ queryKey: mailKeys.all, predicate: mailKindIs('reread') })
   void queryClient.invalidateQueries({ queryKey: tagKeys.all })
+  void queryClient.invalidateQueries({ queryKey: categoryKeys.all })
 }
 
 /** The assistant's saved conversations (the history panel); the core's `assistant-conversations` event refetches them. */
@@ -198,6 +199,13 @@ export const tagKeys = {
   list: () => [...tagKeys.all, 'list'] as const,
 }
 
+/** Built-in and user-defined inbox categories and live inbox counts. */
+export const categoryKeys = {
+  all: ['categories'] as const,
+  list: (scope?: { accountId?: string | null; accountIds?: readonly string[] | null }) =>
+    [...categoryKeys.all, 'list', scope?.accountId ?? null, scope?.accountIds ? [...scope.accountIds].sort().join(',') : null] as const,
+}
+
 /** Incoming mail automation rules; refreshed on edits, manual runs, and E2EE sync. */
 export const ruleKeys = {
   all: ['mail-rules'] as const,
@@ -235,6 +243,7 @@ export function invalidateSyncedCaches(queryClient: QueryClient) {
   void queryClient.invalidateQueries({ queryKey: identityKeys.all })
   void queryClient.invalidateQueries({ queryKey: templateKeys.all })
   void queryClient.invalidateQueries({ queryKey: tagKeys.all })
+  void queryClient.invalidateQueries({ queryKey: categoryKeys.all })
   void queryClient.invalidateQueries({ queryKey: ruleKeys.all })
   void queryClient.invalidateQueries({ queryKey: contactKeys.all })
   void queryClient.invalidateQueries({ queryKey: aiKeys.all })

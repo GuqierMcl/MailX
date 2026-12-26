@@ -919,7 +919,7 @@ async fn inbox_category_mark_read_and_archive_respect_focused_only_and_undo() {
     let marked_folded = f
         .core
         .mark_scope_read(crate::MarkReadScope::InboxCategory {
-            category: crate::MailCategory::Notifications,
+            category: crate::MailCategory::notifications(),
             account_id: None,
             focused_only: true,
         })
@@ -933,7 +933,7 @@ async fn inbox_category_mark_read_and_archive_respect_focused_only_and_undo() {
     let marked_all = f
         .core
         .mark_scope_read(crate::MarkReadScope::InboxCategory {
-            category: crate::MailCategory::Notifications,
+            category: crate::MailCategory::notifications(),
             account_id: None,
             focused_only: false,
         })
@@ -946,7 +946,7 @@ async fn inbox_category_mark_read_and_archive_respect_focused_only_and_undo() {
         .core
         .archive_inbox_category(
             crate::ArchiveInboxCategoryRequest {
-                category: crate::MailCategory::Notifications,
+                category: crate::MailCategory::notifications(),
                 account_id: None,
                 account_ids: None,
                 focused_only: true,
@@ -972,7 +972,7 @@ async fn inbox_category_mark_read_and_archive_respect_focused_only_and_undo() {
         .core
         .archive_inbox_category(
             crate::ArchiveInboxCategoryRequest {
-                category: crate::MailCategory::Notifications,
+                category: crate::MailCategory::notifications(),
                 account_id: None,
                 account_ids: None,
                 focused_only: false,
@@ -1065,7 +1065,7 @@ async fn profile_bulk_actions_preserve_mail_in_other_accounts() {
         f.core
             .archive_inbox_category(
                 crate::ArchiveInboxCategoryRequest {
-                    category: crate::MailCategory::Notifications,
+                    category: crate::MailCategory::notifications(),
                     account_id,
                     account_ids: Some(account_ids),
                     focused_only: false,

@@ -469,18 +469,37 @@ impl Storage {
     /// Sets or clears priority/block/category/main-list flags for an already normalized
     /// sender address, returning the state before the write. Clearing every rule
     /// removes the row.
+    #[cfg(test)]
     pub(crate) fn set_sender_rule(
         &mut self,
         address: &str,
+        state: SenderRuleState,
+    ) -> Result<SenderRuleState, AppError> {
+        self.set_sender_rule_with_options(address, state, false)
+    }
+
+    pub(crate) fn set_sender_rule_with_options(
+        &mut self,
+        address: &str,
         mut state: SenderRuleState,
+        clear_message_overrides: bool,
     ) -> Result<SenderRuleState, AppError> {
         if state.is_blocked {
             state.show_in_main_list = false;
         }
-        if state.category_override == Some(MailCategory::Personal) {
+        if state
+            .category_override
+            .as_ref()
+            .is_some_and(MailCategory::is_personal)
+        {
             state.show_in_main_list = false;
         }
         let tx = self.db.transaction()?;
+        if let Some(cat) = &state.category_override
+            && !super::categories::category_exists(&tx, cat)?
+        {
+            return Err(AppError::validation("categoryOverride"));
+        }
         let previous = tx
             .query_row(
                 "SELECT is_priority, is_blocked, category_override, show_in_main_list
@@ -525,11 +544,17 @@ impl Storage {
                     address,
                     i64::from(state.is_priority),
                     i64::from(state.is_blocked),
-                    state.category_override.map(MailCategory::as_db_str),
+                    state
+                        .category_override
+                        .as_ref()
+                        .map(MailCategory::as_db_str),
                     i64::from(state.show_in_main_list),
                     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
                 ],
             )?;
+        }
+        if clear_message_overrides {
+            super::categories::clear_manual_overrides_for_sender_in_tx(&tx, address)?;
         }
         tx.commit()?;
         Ok(previous)

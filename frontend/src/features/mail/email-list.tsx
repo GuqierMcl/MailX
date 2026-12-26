@@ -13,12 +13,10 @@ import {
   InboxIcon,
   MailOpen01Icon,
   MoreHorizontalIcon,
-  News01Icon,
-  Notification03Icon,
   Search01Icon,
   Settings01Icon,
 } from '@hugeicons/core-free-icons'
-import type { Account, EmailSummary, InboxView, ListDensity, MailboxLabel, MailTag, PreviewLines, ReminderViewFilter, WeekStartsOn } from '@/generated/accounts'
+import type { Account, EmailSummary, InboxView, ListDensity, MailboxLabel, MailCategory, MailCategoryDef, MailTag, PreviewLines, ReminderViewFilter, WeekStartsOn } from '@/generated/accounts'
 import { IconButton } from '@/components/icon-button'
 import { Button } from '@/components/ui/button'
 import {
@@ -44,7 +42,9 @@ import { effectiveInboxTime } from './snooze-presets'
 import { useMinuteClock } from '@/features/now/visit'
 import { resolveSwipeAction, useInboxSwipe, type InboxSwipe } from './inbox-swipe'
 import { EmailCard, type RowClick, type RowHoverController } from './email-card'
+import { categoryIconElement } from './category-utils'
 import { InboxViewCards } from './inbox-view-picker'
+import { SplitInboxBar, type SplitInboxBarProps } from './split-inbox-bar'
 import { useBodyWarmup } from './use-body-warmup'
 import type { MailDragData } from './folder-dnd'
 import { parseHighlightTerms, type HighlightTerm } from './search-highlight'
@@ -80,9 +80,10 @@ export type ContactHeading = {
   onBack: () => void
 }
 
-/** Shown in the header while drilled into a Focused Inbox category sub-view (Notifications / Newsletters). */
+/** Shown in the header while drilled into a Focused Inbox category sub-view. */
 export type CategoryHeading = {
-  category: 'notifications' | 'newsletters'
+  category: MailCategory
+  categoryDef?: MailCategoryDef | null
   title: string
   backTitle: string
   unreadCount: number
@@ -129,8 +130,11 @@ type EmailListProps = Pick<
   | 'onUnblockSender'
   | 'isBlocked'
   | 'isOwnSender'
+  | 'categories'
   | 'getSenderCategory'
   | 'onSetSenderCategory'
+  | 'onCreateCategory'
+  | 'onEditCategory'
   | 'onOpenCategory'
   | 'onMarkCategoryRead'
   | 'onArchiveCategory'
@@ -139,6 +143,9 @@ type EmailListProps = Pick<
   | 'onOpenTagPicker'
   | 'onCreateRule'
 > & {
+  categoriesById?: ReadonlyMap<string, MailCategoryDef>
+  /** Set when Split Inbox tabs are active below the Inbox header. */
+  splitInbox?: SplitInboxBarProps
   swipe?: InboxSwipe
   moving?: MoveMenu
   title: string
@@ -189,6 +196,7 @@ type EmailListProps = Pick<
   filter: ListFilter
   search: string
   hasDateFilter?: boolean
+  hasCategoryFilter?: boolean
   onDateGroup?: (group: SearchableDateGroup) => void
   /** Messages in scope whose body is in the local search index; shown as a hint while searching. */
   indexedBodies?: number
@@ -345,7 +353,7 @@ export function EmailList(props: EmailListProps) {
                         <span className="min-w-0 truncate" title={title}>{title}</span>
                         <HugeiconsIcon icon={ArrowDown01Icon} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                       </PopoverTrigger>
-                      <PopoverContent align="start" sideOffset={8} className="w-[344px] gap-3.5 rounded-2xl p-4 shadow-lg">
+                      <PopoverContent align="start" sideOffset={8} className="w-[412px] gap-3.5 rounded-2xl p-4 shadow-lg">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[13px] font-semibold text-foreground">
                             {t('mail:chooseInboxView')}
@@ -533,6 +541,9 @@ export function EmailList(props: EmailListProps) {
           </>
         )}
       </div>
+      {!selecting && props.splitInbox && (
+        <SplitInboxBar {...props.splitInbox} />
+      )}
       {!selecting && props.reminderFilter && (
         <Tabs
           className="shrink-0 px-3 pb-2"
@@ -577,7 +588,11 @@ function CategoryTitle({
   account?: (Pick<Account, 'displayName' | 'color'> & { emailAddress?: string }) | null
   accountName?: string
 }) {
-  const icon = heading.category === 'notifications' ? Notification03Icon : News01Icon
+  const icon = categoryIconElement(
+    heading.categoryDef?.icon
+      ?? (heading.category === 'notifications' ? 'notification' : heading.category === 'newsletters' ? 'news' : 'user'),
+  )
+  const color = heading.categoryDef?.color
   return (
     <div className="flex min-w-0 flex-1 items-center gap-1.5">
       <IconButton
@@ -592,11 +607,12 @@ function CategoryTitle({
           <HugeiconsIcon
             icon={icon}
             aria-hidden
+            style={color ? { color } : undefined}
             className={cn(
               'size-4 shrink-0',
-              heading.category === 'notifications'
+              !color && (heading.category === 'notifications'
                 ? 'text-blue-600 dark:text-blue-400'
-                : 'text-emerald-700 dark:text-emerald-400',
+                : 'text-emerald-700 dark:text-emerald-400'),
             )}
           />
           <h1 className="min-w-0 truncate text-base leading-tight font-semibold" title={heading.title}>{heading.title}</h1>
@@ -699,7 +715,7 @@ function useSelectionKeys(
   }, [enabled])
 }
 
-function EmailRows({ archiveSource, swipe, moving, contact, activeTag, tags, tagsById, onToggleTag, onOpenTagPicker, onCreateRule, initialScrollTop, scrollRestore, onScrollOffset, onViewContact, onAggregate, onRenameAggregation, onGroupMode, onSubjectAction, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, sentView = false, blockedView = false, snoozedView = false, reminderFilter, emails, accounts, loading, syncStatus, localFolderRole, emptyProfile, error, filter, search, hasDateFilter, onDateGroup, indexedBodies = 0, searchScopeSwitch, selectedId, listDensity = 'default', listDividers = false, showOfflineMarker = true, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, onWarmBody, onPrefetchEmail, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onSetAside, onUnsetAside, canSetAside, onWatchReply, onUnwatchReply, onOpenCustomWatchReply, canWatchReply, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, canDragEmails = false, selection, reveal, historyCoverage }: EmailListProps) {
+function EmailRows({ archiveSource, swipe, moving, contact, activeTag, categories, categoriesById, tags, tagsById, onToggleTag, onOpenTagPicker, onCreateRule, initialScrollTop, scrollRestore, onScrollOffset, onViewContact, onAggregate, onRenameAggregation, onGroupMode, onSubjectAction, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onCreateCategory, onEditCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, sentView = false, blockedView = false, snoozedView = false, reminderFilter, emails, accounts, loading, syncStatus, localFolderRole, emptyProfile, error, filter, search, hasDateFilter, hasCategoryFilter, onDateGroup, indexedBodies = 0, searchScopeSwitch, selectedId, listDensity = 'default', listDividers = false, showOfflineMarker = true, previewLines, mailboxLabel, groupByDate = true, weekStartsOn = 'monday', onRequestPreviews, onWarmBody, onPrefetchEmail, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onSetAside, onUnsetAside, canSetAside, onWatchReply, onUnwatchReply, onOpenCustomWatchReply, canWatchReply, onDelete, onRemoveLocal, canArchive, onRespond, onSelect, hasMore, loadingMore, refreshing, stale, loadMoreError, onLoadMore, canDragEmails = false, selection, reveal, historyCoverage }: EmailListProps) {
   useTranslation()
   const highlightTerms = useMemo(() => parseHighlightTerms(search), [search])
   const metrics = DENSITY_METRICS[listDensity]
@@ -739,7 +755,7 @@ function EmailRows({ archiveSource, swipe, moving, contact, activeTag, tags, tag
       : syncStatus.phase === 'waiting'
         ? t('mail:folderSyncQueued')
         : t('mail:headersWillAppear')
-  const searching = Boolean(search || hasDateFilter)
+  const searching = Boolean(search || hasDateFilter || hasCategoryFilter)
   const filtered = searching || filter === 'unread' || filter === 'priority' || Boolean(reminderFilter && reminderFilter.value !== 'all')
   // A local folder has no server to wait for; say what can actually be done there.
   const localEmpty = localFolderRole === 'trash'
@@ -802,7 +818,7 @@ function EmailRows({ archiveSource, swipe, moving, contact, activeTag, tags, tag
       verification={verification}
       viewingContact={contact ? { address: contact.address, senderName: contact.senderName ?? null, subject: contact.subject } : null} onViewContact={onViewContact} onAggregate={onAggregate} onRenameAggregation={onRenameAggregation} onGroupMode={onGroupMode} onSubjectAction={onSubjectAction} isAggregated={isAggregated}
       onSetPriority={onSetPriority} isPriority={isPriority} onBlockSender={onBlockSender} onUnblockSender={onUnblockSender} isBlocked={isBlocked} isOwnSender={isOwnSender}
-      getSenderCategory={getSenderCategory} onSetSenderCategory={onSetSenderCategory} onOpenCategory={onOpenCategory} onMarkCategoryRead={onMarkCategoryRead} onArchiveCategory={onArchiveCategory}
+      categories={categories} categoriesById={categoriesById} getSenderCategory={getSenderCategory} onSetSenderCategory={onSetSenderCategory} onCreateCategory={onCreateCategory} onEditCategory={onEditCategory} onOpenCategory={onOpenCategory} onMarkCategoryRead={onMarkCategoryRead} onArchiveCategory={onArchiveCategory}
       activeTagId={activeTag?.id ?? null} tags={tags} tagsById={tagsById} onToggleTag={onToggleTag} onOpenTagPicker={onOpenTagPicker} onCreateRule={onCreateRule}
       initialScrollTop={initialScrollTop} scrollRestore={scrollRestore} onScrollOffset={onScrollOffset} reveal={reveal}
       historyCoverage={historyCoverage}
@@ -930,8 +946,11 @@ type VirtualRowsProps = {
   | 'onUnblockSender'
   | 'isBlocked'
   | 'isOwnSender'
+  | 'categories'
   | 'getSenderCategory'
   | 'onSetSenderCategory'
+  | 'onCreateCategory'
+  | 'onEditCategory'
   | 'onOpenCategory'
   | 'onMarkCategoryRead'
   | 'onArchiveCategory'
@@ -941,10 +960,11 @@ type VirtualRowsProps = {
   | 'onCreateRule'
 > & {
   activeTagId?: string | null
+  categoriesById?: ReadonlyMap<string, MailCategoryDef>
   tagsById?: ReadonlyMap<string, MailTag>
 }
 
-function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, stale, selectedId, listDensity, listDividers, showOfflineMarker, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, onWarmBody, onPrefetchEmail, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onSetAside, onUnsetAside, canSetAside, onWatchReply, onUnwatchReply, onOpenCustomWatchReply, canWatchReply, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, searchScopeSwitch, highlightTerms, onSelect, onLoadMore, canDragEmails, selection, viewingContact, onViewContact, onAggregate, onRenameAggregation, onGroupMode, onSubjectAction, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, getSenderCategory, onSetSenderCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, activeTagId = null, tags, tagsById, onToggleTag, onOpenTagPicker, onCreateRule, initialScrollTop, scrollRestore, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
+function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, stale, selectedId, listDensity, listDividers, showOfflineMarker, previewLines, mailboxLabel, groupByDate, weekStartsOn, onRequestPreviews, onWarmBody, onPrefetchEmail, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onSetAside, onUnsetAside, canSetAside, onWatchReply, onUnwatchReply, onOpenCustomWatchReply, canWatchReply, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, searchScopeSwitch, highlightTerms, onSelect, onLoadMore, canDragEmails, selection, viewingContact, onViewContact, onAggregate, onRenameAggregation, onGroupMode, onSubjectAction, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, categories, categoriesById, getSenderCategory, onSetSenderCategory, onCreateCategory, onEditCategory, onOpenCategory, onMarkCategoryRead, onArchiveCategory, activeTagId = null, tags, tagsById, onToggleTag, onOpenTagPicker, onCreateRule, initialScrollTop, scrollRestore, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
   const { i18n } = useTranslation()
   const dates = useDateBoundaries(weekStartsOn)
   const boundaries = groupByDate ? dates : null
@@ -1203,7 +1223,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
   // with only that row. Inside, a click toggles and Shift picks the range.
   const clickRow = (email: EmailSummary, intent: RowClick) => {
     if (email.categoryGroup) {
-      if (!selection?.active && (email.categoryGroup.category === 'notifications' || email.categoryGroup.category === 'newsletters')) {
+      if (!selection?.active && email.categoryGroup.category !== 'personal') {
         onOpenCategory?.(email.categoryGroup.category)
       }
       return
@@ -1383,6 +1403,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
                   registerHover={registerHover}
                   onPointerHoverStart={onPointerHoverStart}
                   onPointerHoverEnd={onPointerHoverEnd}
+                  categoriesById={categoriesById}
                   tagsById={tagsById}
                   activeTagId={activeTagId}
                   highlightTerms={highlightTerms}
@@ -1438,8 +1459,11 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
             onUnblockSender={sentView || menu.email.categoryGroup ? undefined : onUnblockSender}
             isBlocked={isBlocked}
             isOwnSender={isOwnSender}
+            categories={categories}
             getSenderCategory={sentView || menu.email.categoryGroup ? undefined : getSenderCategory}
             onSetSenderCategory={sentView || menu.email.categoryGroup ? undefined : onSetSenderCategory}
+            onCreateCategory={sentView || menu.email.categoryGroup ? undefined : onCreateCategory}
+            onEditCategory={onEditCategory}
             onOpenCategory={onOpenCategory}
             onMarkCategoryRead={onMarkCategoryRead}
             onArchiveCategory={onArchiveCategory}

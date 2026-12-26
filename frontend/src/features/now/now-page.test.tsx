@@ -1177,6 +1177,45 @@ describe('Now page', () => {
       await waitFor(() => expect(client.archiveInboxCategory).toHaveBeenCalledWith({ category: 'notifications', focusedOnly: true }))
     })
 
+    it('renders dynamic custom category unread pills from categoryUnreads', async () => {
+      const onOpenCategory = vi.fn()
+      setup({
+        overview: {
+          ...empty,
+          focusedUnread: [email('f1', { subject: '普通来信' })],
+          categoryUnread: { notifications: 1, newsletters: 0 },
+          categoryUnreads: [
+            { category: 'notifications', unread: 1 },
+            { category: 'cat-research', unread: 4 },
+          ],
+        },
+        props: { folders: [inbox(6)], onOpenCategory },
+        configure: (c) => {
+          c.listMailCategories.mockResolvedValue([
+            {
+              id: 'personal', isBuiltin: true, name: '', icon: 'user', color: '#2563eb',
+              sortOrder: 0, enabled: true, foldInFocused: false, muteNotifications: false,
+              inboxUnreadCount: 1, inboxTotalCount: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+            },
+            {
+              id: 'notifications', isBuiltin: true, name: '', icon: 'notification', color: '#d97706',
+              sortOrder: 10, enabled: true, foldInFocused: true, muteNotifications: false,
+              inboxUnreadCount: 1, inboxTotalCount: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+            },
+            {
+              id: 'cat-research', isBuiltin: false, name: '学术', icon: 'academic', color: '#7c3aed',
+              sortOrder: 30, enabled: true, foldInFocused: true, muteNotifications: false,
+              inboxUnreadCount: 4, inboxTotalCount: 4, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+            },
+          ])
+        },
+      })
+      const section = await screen.findByRole('region', { name: '收件箱' })
+      const customPill = await within(section).findByRole('button', { name: '学术，4 封未读' })
+      await userEvent.click(customPill)
+      expect(onOpenCategory).toHaveBeenCalledWith('cat-research')
+    })
+
     it('supports direct save, risk-confirmed open, and graceful Web degradation on Recent attachments', async () => {
       localStorage.setItem('mailx.now.attachmentsOpen', '1')
       const mailWithFiles = email('att-mail', { subject: '季度报表', hasAttachment: true })

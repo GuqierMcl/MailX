@@ -164,17 +164,62 @@ pub(super) use blocked_sql;
 
 macro_rules! effective_category_sql {
     () => {
-        "COALESCE(m.rule_category, (SELECT sr.category_override FROM sender_rules sr WHERE sr.address = lower(m.from_address)), m.detected_category)"
+        $crate::storage::messages::effective_category_sql!("m")
     };
     ($m:literal) => {
         concat!(
             "COALESCE(",
+            "(SELECT mc.id FROM message_category_overrides mco ",
+            "JOIN mail_categories mc ON mc.id = mco.category_id AND mc.enabled = 1 ",
+            "WHERE mco.account_id = ",
             $m,
-            ".rule_category, (SELECT sr.category_override FROM sender_rules sr WHERE sr.address = lower(",
+            ".account_id AND mco.mailbox_source_id = ",
+            $m,
+            ".mailbox_source_id AND mco.archive_key = CASE WHEN COALESCE(",
+            $m,
+            ".message_id_header, '') <> '' THEN 'm:' || ",
+            $m,
+            ".message_id_header ELSE 'i:' || ",
+            $m,
+            ".id END), ",
+            "(SELECT mc.id FROM message_assigned_categories mac ",
+            "JOIN mail_categories mc ON mc.id = mac.category_id AND mc.enabled = 1 ",
+            "WHERE mac.account_id = ",
+            $m,
+            ".account_id AND mac.mailbox_source_id = ",
+            $m,
+            ".mailbox_source_id AND mac.archive_key = CASE WHEN COALESCE(",
+            $m,
+            ".message_id_header, '') <> '' THEN 'm:' || ",
+            $m,
+            ".message_id_header ELSE 'i:' || ",
+            $m,
+            ".id END AND mac.source = 'rule'), ",
+            "(SELECT mc.id FROM mail_categories mc WHERE mc.id = ",
+            $m,
+            ".rule_category AND mc.enabled = 1), ",
+            "(SELECT mc.id FROM sender_rules sr ",
+            "JOIN mail_categories mc ON mc.id = sr.category_override AND mc.enabled = 1 ",
+            "WHERE sr.address = lower(",
             $m,
             ".from_address)), ",
+            "(SELECT mc.id FROM message_assigned_categories mac ",
+            "JOIN mail_categories mc ON mc.id = mac.category_id AND mc.enabled = 1 ",
+            "WHERE mac.account_id = ",
             $m,
-            ".detected_category)"
+            ".account_id AND mac.mailbox_source_id = ",
+            $m,
+            ".mailbox_source_id AND mac.archive_key = CASE WHEN COALESCE(",
+            $m,
+            ".message_id_header, '') <> '' THEN 'm:' || ",
+            $m,
+            ".message_id_header ELSE 'i:' || ",
+            $m,
+            ".id END AND mac.source = 'auto'), ",
+            "(SELECT mc.id FROM mail_categories mc WHERE mc.id = ",
+            $m,
+            ".detected_category AND mc.enabled = 1), ",
+            "'personal')"
         )
     };
 }
@@ -182,22 +227,13 @@ pub(super) use effective_category_sql;
 
 macro_rules! in_main_list_sql {
     () => {
-        concat!(
-            "(COALESCE(m.rule_category, (SELECT sr.category_override FROM sender_rules sr WHERE sr.address = lower(m.from_address)), m.detected_category) = 'personal'",
-            " OR EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(m.from_address) AND (sr.is_priority = 1 OR sr.show_in_main_list = 1))",
-            " OR (m.is_code_candidate = 1 AND m.received_at >= ?)",
-            " OR (f.role = 'inbox' AND EXISTS (SELECT 1 FROM message_snoozes s WHERE s.account_id = m.account_id AND s.mailbox_source_id = m.mailbox_source_id AND s.archive_key = CASE WHEN COALESCE(m.message_id_header, '') <> '' THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END AND s.snoozed_until IS NULL AND s.awakened_at IS NOT NULL AND s.reminder_dismissed = 0)))"
-        )
+        $crate::storage::messages::in_main_list_sql!("m", "f")
     };
     ($m:literal, $f:literal) => {
         concat!(
-            "(COALESCE(",
-            $m,
-            ".rule_category, (SELECT sr.category_override FROM sender_rules sr WHERE sr.address = lower(",
-            $m,
-            ".from_address)), ",
-            $m,
-            ".detected_category) = 'personal'",
+            "(NOT EXISTS (SELECT 1 FROM mail_categories mc WHERE mc.id = ",
+            $crate::storage::messages::effective_category_sql!($m),
+            " AND mc.enabled = 1 AND mc.fold_in_focused = 1)",
             " OR EXISTS (SELECT 1 FROM sender_rules sr WHERE sr.address = lower(",
             $m,
             ".from_address) AND (sr.is_priority = 1 OR sr.show_in_main_list = 1))",
@@ -1234,14 +1270,20 @@ impl Storage {
             && query.received_after.is_none()
             && query.received_before.is_none()
             && terms.is_none()
-            && query.category.is_none_or(|c| c == MailCategory::Personal)
+            && query
+                .category
+                .as_ref()
+                .is_none_or(MailCategory::is_personal)
             && !matches!(blocked_scope, BlockedScope::Only)
             && self.has_overdue_reply_watches()?;
         let page_limit = i64::from(validated.limit) + 1;
         let include_local = scoped_folders.iter().any(|folder| folder.role == "sent")
             && query.unread != Some(true)
             && query.starred != Some(true)
-            && query.category.is_none_or(|c| c == MailCategory::Personal)
+            && query
+                .category
+                .as_ref()
+                .is_none_or(MailCategory::is_personal)
             && !matches!(query.archive, Some(ArchiveScope::Only))
             && !matches!(query.set_aside, Some(SetAsideScope::Only))
             && !matches!(blocked_scope, BlockedScope::Only);
@@ -1290,10 +1332,6 @@ impl Storage {
             values.extend(base_content.values.iter().cloned());
             cg_clauses.push(format!("NOT {}", in_main_list_sql!()));
             values.push(code_cutoff.clone().into());
-            cg_clauses.push(format!(
-                "{} IN ('notifications', 'newsletters')",
-                effective_category_sql!()
-            ));
             let unread_guard = if query.unread == Some(true) {
                 " AND r.unread > 0"
             } else {
@@ -2702,7 +2740,10 @@ impl Storage {
             && !matches!(query.archive, Some(ArchiveScope::Only))
             && !matches!(query.set_aside, Some(SetAsideScope::Only))
             && !matches!(blocked_scope, BlockedScope::Only)
-            && query.category.is_none_or(|c| c == MailCategory::Personal);
+            && query
+                .category
+                .as_ref()
+                .is_none_or(MailCategory::is_personal);
 
         let mut msg_extra_clauses = content.clauses.clone();
         let msg_extra_values = content.values.clone();
@@ -4532,16 +4573,16 @@ fn content_filters_aliased(
             addrs_json,
         );
     }
-    if let Some(category) = query.category {
+    if let Some(category) = &query.category {
         filter.add(
             &format!("{effective_category} = ?"),
             category.as_db_str().to_owned(),
         );
-        if category != MailCategory::Personal {
+        if !category.is_personal() {
             local.clauses.push("0 = 1".into());
         }
         if query.focused_inbox == Some(true)
-            && category != MailCategory::Personal
+            && !category.is_personal()
             && !scoped_folders.is_empty()
             && scoped_folders.iter().all(|folder| folder.role == "inbox")
         {

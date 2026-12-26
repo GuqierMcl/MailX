@@ -714,7 +714,41 @@ export type SenderRulesSnapshot = { rules: Array<SenderRule>,
  */
 ownAddresses: Array<string>, };
 
-export type MailCategory = "personal" | "notifications" | "newsletters";
+export type MailCategory = "personal" | "notifications" | "newsletters" | (string & {});
+
+export type CategoryIcon = "user" | "notification" | "news" | "academic" | "briefcase" | "finance" | "calendar" | "code" | "shopping" | "travel" | "heart" | "shield" | "document" | "chat" | "megaphone" | "folder";
+
+export type CategoryAutoRule = { sendersAndDomains: Array<string>, subjectKeywords: Array<string>, accountIds: Array<string>, };
+
+export type MailCategoryDef = { id: MailCategory, isBuiltin: boolean,
+/**
+ * Custom display name; empty string for built-in categories means use the localized default name.
+ */
+name: string, icon: CategoryIcon, color: string, sortOrder: number, enabled: boolean, foldInFocused: boolean, muteNotifications: boolean, autoRule?: CategoryAutoRule, inboxUnreadCount: number, inboxTotalCount: number, createdAt: string, updatedAt: string, };
+
+export type ListMailCategoriesRequest = { accountId?: string, accountIds?: Array<string> | null, };
+
+export type CreateMailCategoryRequest = { name: string, icon: CategoryIcon, color: string, foldInFocused?: boolean, muteNotifications?: boolean, autoRule?: CategoryAutoRule, applyToExisting?: boolean, };
+
+export type UpdateMailCategoryRequest = { id: MailCategory, name?: string, icon?: CategoryIcon, color?: string, enabled?: boolean, foldInFocused?: boolean, muteNotifications?: boolean,
+/**
+ * `None` leaves `auto_rule` unchanged; `Some(None)` clears it; `Some(Some(rule))` replaces it.
+ */
+autoRule?: CategoryAutoRule | null, applyToExisting?: boolean, };
+
+export type ReorderMailCategoriesRequest = { categoryIds: Array<MailCategory>, };
+
+export type SetEmailsCategoryRequest = { emailIds: Array<string>,
+/**
+ * `Some(id)` sets a per-message manual override; `None` clears the manual override (restore auto).
+ */
+category: MailCategory | null, };
+
+export type PreviousEmailCategoryOverride = { emailId: string, category: MailCategory | null, };
+
+export type SetEmailsCategoryOutcome = { processedCount: number, changedCount: number, previousOverrides: Array<PreviousEmailCategoryOverride>, };
+
+export type RestoreEmailsCategoryRequest = { entries: Array<PreviousEmailCategoryOverride>, };
 
 export type CategoryGroup = { category: MailCategory, total: number, unread: number,
 /**
@@ -723,6 +757,8 @@ export type CategoryGroup = { category: MailCategory, total: number, unread: num
 senders: Array<string>, };
 
 export type CategoryUnreadCounts = { notifications: number, newsletters: number, };
+
+export type CategoryUnreadItem = { category: MailCategory, unread: number, };
 
 export type ArchiveInboxCategoryRequest = { category: MailCategory, accountId?: string,
 /**
@@ -1170,6 +1206,10 @@ focusedUnread?: Array<EmailSummary>,
  * Unread counts of folded non-main-list inbox messages (`notifications`, `newsletters`).
  */
 categoryUnread?: CategoryUnreadCounts,
+/**
+ * Dynamic unread counts across all enabled folded inbox categories (built-in and custom).
+ */
+categoryUnreads?: Array<CategoryUnreadItem>,
 /**
  * Senders with at least three unread messages in the unified inbox
  * (locally archived mail left out), most unread first, then the most
@@ -1761,7 +1801,7 @@ httpStatus: number | null, };
 
 export type NetworkRouteTestResult = { ok: boolean, targetHost: string, targetPort: number, checkedSystemProxy: boolean, detectedSystemProxy: DetectedSystemProxy | null, steps: Array<NetworkTestStepResult>, };
 
-export type InboxView = "focused" | "simple";
+export type InboxView = "focused" | "split" | "simple";
 
 export type SubjectChangeThreading = "keep" | "split";
 
@@ -1892,7 +1932,7 @@ localOnlyStars: number, };
 
 export type MailChangeSource = "user" | "mcp" | "ai";
 
-export type MailStateChangeKind = "flags" | "archive" | "unarchive" | "undoArchive" | "setAside" | "unsetAside" | "undoSetAside" | "snooze" | "unsnooze" | "undoSnooze" | "snoozeAwakened" | "watchReply" | "unwatchReply" | "undoWatchReply" | "reminderDue" | "reminderDismissed" | "senderRule" | "tags";
+export type MailStateChangeKind = "flags" | "archive" | "unarchive" | "undoArchive" | "setAside" | "unsetAside" | "undoSetAside" | "snooze" | "unsnooze" | "undoSnooze" | "snoozeAwakened" | "watchReply" | "unwatchReply" | "undoWatchReply" | "reminderDue" | "reminderDismissed" | "senderRule" | "tags" | "categories";
 
 export type MailStateChanged = { accountIds: Array<string>, emailIds: Array<string>, source: MailChangeSource, kind: MailStateChangeKind, changedCount: number,
 /**

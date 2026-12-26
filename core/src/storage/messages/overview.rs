@@ -27,8 +27,8 @@ use super::{
 use crate::{
     AppError,
     mail::{
-        AttachmentSummary, BodyState, CategoryUnreadCounts, EmailSummary, EmailUnsubscribe,
-        MailAddress,
+        AttachmentSummary, BodyState, CategoryUnreadCounts, CategoryUnreadItem, EmailSummary,
+        EmailUnsubscribe, MailAddress, MailCategory,
         action_items::{ActionItemKind, ActionItemSource, ActionItemStatus, DetectedActionItem},
         calendar,
         filename::repair_folded_extension,
@@ -394,38 +394,53 @@ impl Storage {
         Ok(items)
     }
 
-    /// Unread counts of folded non-main-list inbox messages in `notifications`
-    /// and `newsletters`.
+    /// Unread counts of folded non-main-list inbox messages across all enabled
+    /// folded categories, ordered by `mail_categories.sort_order`, plus legacy
+    /// `notifications` / `newsletters` counts.
     pub(crate) fn overview_category_unread(
         &self,
         scope: &OverviewScope<'_>,
         code_cutoff: &str,
-    ) -> Result<CategoryUnreadCounts, AppError> {
+    ) -> Result<(CategoryUnreadCounts, Vec<CategoryUnreadItem>), AppError> {
         let filter = OverviewScope::clause("m", 2);
         let mut counts = CategoryUnreadCounts::default();
+        let cat_expr = effective_category_sql!();
         let mut statement = self.db.prepare(&format!(
-            "SELECT {} AS cat, COUNT(*)
-             {VISIBLE_MESSAGES} AND {INBOX} AND m.is_read = 0
-             AND NOT {} {filter}
-             AND {} IN ('notifications', 'newsletters')
-             GROUP BY cat",
-            effective_category_sql!(),
+            "WITH unread_by_cat AS (
+                 SELECT {cat_expr} AS cat, COUNT(*) AS cnt
+                 {VISIBLE_MESSAGES} AND {INBOX} AND m.is_read = 0
+                 AND NOT {} {filter}
+                 GROUP BY cat
+             )
+             SELECT u.cat, u.cnt
+             FROM unread_by_cat u
+             JOIN mail_categories mc ON mc.id = u.cat AND mc.enabled = 1 AND mc.fold_in_focused = 1
+             ORDER BY mc.sort_order ASC, mc.created_at ASC, mc.id ASC",
             in_main_list_sql!(),
-            effective_category_sql!(),
         ))?;
         let rows = statement
             .query_map(params![code_cutoff, scope.json], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
             })?
             .collect::<Result<Vec<_>, _>>()?;
+        let mut items = Vec::with_capacity(rows.len());
         for (cat, count) in rows {
+            if count == 0 {
+                continue;
+            }
             match cat.as_str() {
                 "notifications" => counts.notifications = count,
                 "newsletters" => counts.newsletters = count,
                 _ => {}
             }
+            if let Some(parsed) = MailCategory::from_db_str(&cat) {
+                items.push(CategoryUnreadItem {
+                    category: parsed,
+                    unread: count,
+                });
+            }
         }
-        Ok(counts)
+        Ok((counts, items))
     }
 
     /// At most `limit` inbox messages received at or after `after`, newest

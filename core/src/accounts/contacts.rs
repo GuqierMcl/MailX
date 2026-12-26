@@ -16,7 +16,7 @@ use crate::{
         signature_extract, vcard,
     },
     mail::{
-        ContactAggregation, ContactSenderPreview, ContactSuggestion, MailAddress, MailCategory,
+        ContactAggregation, ContactSenderPreview, ContactSuggestion, MailAddress,
         SavedContactAggregation, SenderRuleState, SenderRulesSnapshot,
     },
     storage::{
@@ -306,6 +306,15 @@ impl AccountService {
         address: &str,
         state: SenderRuleState,
     ) -> Result<SenderRuleState, AppError> {
+        self.set_sender_rule_with_options(address, state, false)
+    }
+
+    pub fn set_sender_rule_with_options(
+        &mut self,
+        address: &str,
+        state: SenderRuleState,
+        clear_message_overrides: bool,
+    ) -> Result<SenderRuleState, AppError> {
         if state.is_priority && state.is_blocked {
             return Err(AppError::validation("rule"));
         }
@@ -319,7 +328,8 @@ impl AccountService {
         {
             return Err(AppError::validation("address"));
         }
-        self.storage.set_sender_rule(&address, state)
+        self.storage
+            .set_sender_rule_with_options(&address, state, clear_message_overrides)
     }
 
     /// Filters blocked senders out of newly arrived inbox mail and tags
@@ -342,8 +352,11 @@ impl AccountService {
         let mut messages = Vec::with_capacity(arrivals.len());
         for mut message in arrivals {
             let key = message.from.address.trim().to_ascii_lowercase();
-            let rule = rules.get(&key).copied().unwrap_or_default();
+            let rule = rules.get(&key).cloned().unwrap_or_default();
             if rule.is_blocked {
+                continue;
+            }
+            if self.storage.is_message_category_muted(&message.email_id) {
                 continue;
             }
             let within_code_window = chrono::DateTime::parse_from_rfc3339(&message.received_at)
@@ -358,14 +371,21 @@ impl AccountService {
                     },
                 )
                 .1;
-            let effective_personal = match rule.category_override {
-                Some(MailCategory::Personal) => true,
-                Some(MailCategory::Notifications | MailCategory::Newsletters) => false,
+            let effective_personal = match rule.category_override.as_ref() {
+                Some(cat) if cat.is_personal() => true,
+                Some(_) => false,
                 None => message.in_main_list,
             };
             message.is_priority = rule.is_priority;
-            message.in_main_list =
-                rule.is_priority || rule.show_in_main_list || is_fresh_code || effective_personal;
+            message.in_main_list = self
+                .storage
+                .try_is_message_in_main_list(&message.email_id)
+                .unwrap_or(
+                    rule.is_priority
+                        || rule.show_in_main_list
+                        || is_fresh_code
+                        || effective_personal,
+                );
             messages.push(message);
         }
         if messages.is_empty() {

@@ -17,9 +17,11 @@ import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { toast } from '@/components/ui/toast'
 import { ContactAggregationDialog, GroupingModeSelect, RenameAggregationDialog } from '@/features/mail/contact-aggregation-dialog'
+import { categoryDisplayName } from '@/features/mail/category-utils'
 import { avatarHue, formatListTime, initials } from '@/features/mail/format'
 import { useContactDirectory } from '@/features/contacts/contact-directory'
 import { defaultRuleName, effectiveRuleName, ruleKey } from '@/features/mail/use-contact-aggregation'
+import { useMailCategories } from '@/features/mail/use-mail-categories'
 import { isExactSenderAddress, normalizeSenderAddress, useSenderRules } from '@/features/mail/use-sender-rules'
 import type { MailxClient } from '@/lib/mailx-client'
 import { contactKeys, mailKeys, ruleKeys } from '@/lib/query-client'
@@ -31,10 +33,11 @@ import { useSettings, useUpdateNotifications } from './settings-queries'
 export type ContactsTab = 'incoming' | 'priority' | 'categories' | 'grouped' | 'muted' | 'blocked'
 
 /** Mail automation rules and sender preferences: incoming rules, priority senders, category rules, grouped senders, muted notifications, and blocked senders. */
-export function ContactsPane({ client, initialTabRequest, onViewContact }: {
+export function ContactsPane({ client, initialTabRequest, onViewContact, onManageCategories }: {
   client: MailxClient
   initialTabRequest?: { tab: ContactsTab; nonce: number; ruleDraft?: MailRulePrefill }
   onViewContact?: (person: { address: string; senderName?: string | null; name: string | null }) => void
+  onManageCategories?: () => void
 }) {
   useTranslation()
   const queryClient = useQueryClient()
@@ -67,6 +70,7 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
     queryFn: () => client.listMailRules(),
   })
   const senderRules = useSenderRules(client)
+  const { categories, enabledCategories, categoriesById } = useMailCategories(client)
   const aggregations = useQuery({
     queryKey: contactKeys.aggregations(),
     queryFn: () => client.listContactAggregations(),
@@ -148,11 +152,13 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
   const priorityList = senderRules.priorityRules
   const categorizedList = senderRules.categorizedRules
   const blockedList = senderRules.blockedRules
-  const categoryLabels: Record<MailCategory, string> = {
-    personal: t('mail:categoryPersonal'),
-    notifications: t('mail:categoryNotifications'),
-    newsletters: t('mail:categoryNewsletters'),
-  }
+  const categoryLabels: Record<string, string> = Object.fromEntries(
+    categories.map((cat) => [cat.id, categoryDisplayName(cat)]),
+  )
+  const selectableCategoryIds = enabledCategories.map((cat) => cat.id)
+  const effectiveNewCategory: MailCategory = selectableCategoryIds.includes(newCategory)
+    ? newCategory
+    : (selectableCategoryIds[0] ?? 'personal')
   const mutedReady = !settings.isPending && !settings.isError && Boolean(settings.data)
   const mutedSenders = settings.data?.settings.notifications.mutedSenders ?? []
 
@@ -180,7 +186,7 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
     if (tab === 'priority') {
       ok = await senderRules.setPriority(normalized, true)
     } else if (tab === 'categories') {
-      ok = await senderRules.setCategoryOverride(normalized, newCategory)
+      ok = await senderRules.setCategoryOverride(normalized, effectiveNewCategory)
     } else if (tab === 'blocked') {
       ok = await senderRules.blockSender(normalized, { silentToast: true })
     } else if (tab === 'grouped') {
@@ -316,17 +322,17 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
             />
             {tab === 'categories' && (
               <Select
-                value={newCategory}
+                value={effectiveNewCategory}
                 items={categoryLabels}
                 disabled={busyAdding}
                 onValueChange={(value: MailCategory | null) => { if (value) setNewCategory(value) }}
               >
-                <SelectTrigger aria-label={t('settings:contactsCategorySelect')} className="w-28">
+                <SelectTrigger aria-label={t('settings:contactsCategorySelect')} className="w-32">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {(['notifications', 'newsletters', 'personal'] as const).map((cat) => (
-                    <SelectItem key={cat} value={cat}>{categoryLabels[cat]}</SelectItem>
+                  {enabledCategories.map((cat) => (
+                    <SelectItem key={cat.id} value={cat.id}>{categoryDisplayName(cat)}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
@@ -414,6 +420,13 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
             title={groupMeta.categories.title}
             description={categorizedList.length > 0 ? groupMeta.categories.description : undefined}
           >
+            {onManageCategories && (
+              <div className="mb-2 flex justify-end">
+                <Button type="button" variant="link" size="sm" className="h-auto px-0 text-xs" onClick={onManageCategories}>
+                  {t('settings:openCategoriesLink')}
+                </Button>
+              </div>
+            )}
             {senderRules.isLoading ? (
               <Delayed><div className="flex justify-center p-6"><Spinner className="size-5" /></div></Delayed>
             ) : senderRules.isError ? (
@@ -461,19 +474,25 @@ export function ContactsPane({ client, initialTabRequest, onViewContact }: {
                         )}
                         <Select
                           value={effective}
-                          items={categoryLabels}
+                          items={{
+                            ...categoryLabels,
+                            [effective]: categoryLabels[effective] ?? categoryDisplayName(effective, categoriesById),
+                          }}
                           disabled={senderRules.isPending}
                           onValueChange={(value: MailCategory | null) => {
                             if (value) void senderRules.setCategoryOverride(rule.address, value)
                           }}
                         >
-                          <SelectTrigger aria-label={t('settings:contactsCategoryRowLabel', { name: label })} className="h-8 w-24 text-xs">
+                          <SelectTrigger aria-label={t('settings:contactsCategoryRowLabel', { name: label })} className="h-8 w-28 text-xs">
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
-                            {(['personal', 'notifications', 'newsletters'] as const).map((cat) => (
-                              <SelectItem key={cat} value={cat}>{categoryLabels[cat]}</SelectItem>
+                            {enabledCategories.map((cat) => (
+                              <SelectItem key={cat.id} value={cat.id}>{categoryDisplayName(cat)}</SelectItem>
                             ))}
+                            {!selectableCategoryIds.includes(effective) && (
+                              <SelectItem value={effective}>{categoryDisplayName(effective, categoriesById)}</SelectItem>
+                            )}
                           </SelectContent>
                         </Select>
                         <Button

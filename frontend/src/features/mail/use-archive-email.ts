@@ -5,7 +5,7 @@ import { errorText } from '@/i18n/errors'
 import type { ArchiveInboxCategoryRequest, EmailSummary, Folder, SelectedEmail } from '@/generated/accounts'
 import { toast } from '@/components/ui/toast'
 import type { MailxClient } from '@/lib/mailx-client'
-import { mailKeys } from '@/lib/query-client'
+import { categoryKeys, mailKeys } from '@/lib/query-client'
 import type { BatchSettle } from './use-delete-email'
 import { SELECTION_LIMIT } from './use-list-selection'
 
@@ -23,6 +23,7 @@ function useArchiveChange(client: MailxClient) {
     // The inbox and archived unread numbers move together.
     void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
+    void queryClient.invalidateQueries({ queryKey: categoryKeys.all })
   }, [queryClient])
 
   const invalidateDetails = useCallback((emailIds: string[]) => {
@@ -139,6 +140,7 @@ export function useArchiveInboxCategory(client: MailxClient) {
     void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
+    void queryClient.invalidateQueries({ queryKey: categoryKeys.all })
   }, [queryClient])
 
   return useCallback(async (request: ArchiveInboxCategoryRequest) => {

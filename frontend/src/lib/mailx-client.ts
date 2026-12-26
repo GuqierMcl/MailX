@@ -96,7 +96,14 @@ import type {
   MarkScopeReadOutcome,
   ArchiveInboxCategoryRequest,
   ArchiveOutcome,
+  CreateMailCategoryRequest,
+  ListMailCategoriesRequest,
   MailCategory,
+  MailCategoryDef,
+  RestoreEmailsCategoryRequest,
+  SetEmailsCategoryOutcome,
+  SetEmailsCategoryRequest,
+  UpdateMailCategoryRequest,
   SetAsideOutcome,
   SnoozeOutcome,
   SnoozeDue,
@@ -578,6 +585,20 @@ export interface MailxClient {
   deleteMailTag(id: string): Promise<void>
   /** Reorders local mail tags by id. */
   reorderMailTags(tagIds: string[]): Promise<MailTag[]>
+  /** Lists all built-in and custom mail categories with scoped inbox unread/total counts. */
+  listMailCategories(request?: ListMailCategoriesRequest): Promise<MailCategoryDef[]>
+  /** Creates a user-defined mail category. */
+  createMailCategory(request: CreateMailCategoryRequest): Promise<MailCategoryDef>
+  /** Updates a built-in or user-defined mail category. */
+  updateMailCategory(request: UpdateMailCategoryRequest): Promise<MailCategoryDef>
+  /** Deletes a user-defined mail category without deleting any emails. */
+  deleteMailCategory(id: string): Promise<void>
+  /** Reorders mail categories (keeping `personal` first). */
+  reorderMailCategories(categoryIds: MailCategory[]): Promise<MailCategoryDef[]>
+  /** Sets or clears per-message manual category overrides for up to 500 emails. */
+  setEmailsCategory(request: SetEmailsCategoryRequest): Promise<SetEmailsCategoryOutcome>
+  /** Restores prior per-message manual category overrides returned by `setEmailsCategory`. */
+  restoreEmailsCategory(request: RestoreEmailsCategoryRequest): Promise<void>
   /** Lists incoming mail automation rules in execution priority order. */
   listMailRules(): Promise<MailRule[]>
   /** Creates or updates an incoming mail automation rule. */
@@ -669,7 +690,7 @@ export interface MailxClient {
     address: string,
     isPriority: boolean,
     isBlocked: boolean,
-    options?: { categoryOverride?: MailCategory | null; showInMainList?: boolean },
+    options?: { categoryOverride?: MailCategory | null; showInMainList?: boolean; clearMessageOverrides?: boolean },
   ): Promise<SenderRuleState>
   /** The senders whose mail collapses into one row in inbox lists, with their visible message counts. */
   listContactAggregations(): Promise<ContactAggregation[]>

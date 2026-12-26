@@ -642,8 +642,24 @@ pub(super) fn collect_local_records(
         }
     }
 
-    // 3. Organize (Mail tags & sender rules)
+    // 3. Organize (Mail categories, tags & sender rules)
     if categories.organize {
+        for mut cat in storage.export_synced_mail_categories()? {
+            if let Some(ref mut rule) = cat.auto_rule {
+                rule.account_ids = rule
+                    .account_ids
+                    .iter()
+                    .map(|acct| map_account_id(acct))
+                    .filter(|mapped| !remotely_tombstoned_accounts.contains(mapped))
+                    .collect();
+            }
+            let bytes = serde_json::to_vec(&cat).map_err(|_| AppError::new(ErrorCode::Internal))?;
+            plain_entries.push((
+                record_kinds::MAIL_CATEGORY.to_owned(),
+                cat.id.clone(),
+                bytes,
+            ));
+        }
         for tag in storage.export_synced_mail_tags()? {
             let bytes = serde_json::to_vec(&tag).map_err(|_| AppError::new(ErrorCode::Internal))?;
             plain_entries.push((record_kinds::MAIL_TAG.to_owned(), tag.id.clone(), bytes));
@@ -1279,11 +1295,12 @@ fn apply_remote_winners_inner(
             | record_kinds::SIGNATURE_REPLY_BINDING
             | record_kinds::TEMPLATE_BINDING
             | record_kinds::IDENTITY_DISMISSAL => 3,
-            record_kinds::MAIL_TAG | record_kinds::SENDER_RULE | record_kinds::CONTACT_GROUP => 4,
-            record_kinds::CONTACT | record_kinds::MAIL_RULE => 5,
-            k if k.starts_with("pref_") => 6,
-            k if record_kinds::is_secret(k) => 7,
-            _ => 8,
+            record_kinds::MAIL_CATEGORY | record_kinds::MAIL_TAG => 4,
+            record_kinds::SENDER_RULE | record_kinds::CONTACT_GROUP => 5,
+            record_kinds::CONTACT | record_kinds::MAIL_RULE => 6,
+            k if k.starts_with("pref_") => 7,
+            k if record_kinds::is_secret(k) => 8,
+            _ => 9,
         }
     }
     decrypted.sort_by_key(|(_, env, _)| topo_rank(&env.kind));
@@ -1641,6 +1658,32 @@ fn apply_remote_winners_inner(
                         }
                         Err(e) => return Err(e),
                     }
+                }
+            }
+            record_kinds::MAIL_CATEGORY => {
+                if env.deleted {
+                    service.storage_mut().delete_synced_mail_category(&env.id)?;
+                    report.applied_records += 1;
+                } else {
+                    let mut cat: crate::storage::categories::SyncedMailCategoryPayload =
+                        serde_json::from_slice(plain)
+                            .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                    if let Some(ref mut rule) = cat.auto_rule {
+                        rule.account_ids = rule
+                            .account_ids
+                            .iter()
+                            .map(|id| {
+                                account_id_remap
+                                    .get(id)
+                                    .cloned()
+                                    .unwrap_or_else(|| id.clone())
+                            })
+                            .collect();
+                    }
+                    service
+                        .storage_mut()
+                        .apply_synced_mail_category(&cat, &now)?;
+                    report.applied_records += 1;
                 }
             }
             record_kinds::MAIL_TAG => {
