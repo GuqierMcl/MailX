@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isValidAddress, mergeRecipients, parseRecipient, parseRecipients, splitRecipients, toMailAddresses } from './address-parse'
+import { formatMailbox, formatMailboxList, isValidAddress, mergeRecipients, parseRecipient, parseRecipients, splitRecipients, toMailAddresses } from './address-parse'
 
 describe('address validity (same rule as the core)', () => {
   it('accepts plain ASCII addresses and rejects what the core rejects', () => {
@@ -15,6 +15,9 @@ describe('recipient parsing', () => {
     expect(splitRecipients('a@x.com, b@y.com; "Doe, Jo" <jo@z.com>\nc@w.com').segments)
       .toEqual(['a@x.com', 'b@y.com', '"Doe, Jo" <jo@z.com>'])
     expect(splitRecipients('a@x.com, b@').trailing).toBe(' b@')
+    // An escaped quote inside a quoted name does not end the quotes early.
+    expect(splitRecipients('"He said \\"hi, bye\\"" <hb@example.test>, c@example.test'))
+      .toEqual({ segments: ['"He said \\"hi, bye\\"" <hb@example.test>'], trailing: ' c@example.test' })
   })
 
   it('reads names, quoted names, angle-only and bare addresses', () => {
@@ -39,5 +42,30 @@ describe('recipient parsing', () => {
     const merged = mergeRecipients(existing, [{ name: 'X', address: 'a@B.co', valid: true }, { name: null, address: 'bad', valid: false }])
     expect(merged.map((item) => item.address)).toEqual(['A@b.co', 'bad'])
     expect(toMailAddresses(merged)).toEqual([{ name: null, address: 'A@b.co' }])
+  })
+})
+
+describe('copying mailboxes back into a recipient field', () => {
+  it('keeps plain names bare and quotes RFC 5322 specials and escapes', () => {
+    expect(formatMailbox({ name: null, address: 'plain@example.test' })).toBe('plain@example.test')
+    expect(formatMailbox({ name: '张三', address: 'zs@example.test' })).toBe('张三 <zs@example.test>')
+    expect(formatMailbox({ name: 'Zhang San', address: 'zs@example.test' })).toBe('Zhang San <zs@example.test>')
+    expect(formatMailbox({ name: 'Doe, Jo', address: 'jo@example.test' })).toBe('"Doe, Jo" <jo@example.test>')
+    expect(formatMailbox({ name: 'A <B> (C)', address: 'c@example.test' })).toBe('"A <B> (C)" <c@example.test>')
+    expect(formatMailbox({ name: 'He said "hi"', address: 'h@example.test' })).toBe('"He said \\"hi\\"" <h@example.test>')
+    expect(formatMailbox({ name: 'back\\slash', address: 'b@example.test' })).toBe('"back\\\\slash" <b@example.test>')
+  })
+
+  it('joins with commas and parses back into the same chips', () => {
+    const list = [
+      { name: null, address: 'plain@example.test' },
+      { name: 'Doe, Jo', address: 'jo@example.test' },
+      { name: 'He said "hi, bye"', address: 'hb@example.test' },
+      { name: '张三', address: 'zs@example.test' },
+      { name: 'A <B>', address: 'ab@example.test' },
+    ]
+    const text = formatMailboxList(list)
+    expect(text).toBe('plain@example.test, "Doe, Jo" <jo@example.test>, "He said \\"hi, bye\\"" <hb@example.test>, 张三 <zs@example.test>, "A <B>" <ab@example.test>')
+    expect(parseRecipients(text)).toEqual(list.map((item) => ({ ...item, valid: true })))
   })
 })

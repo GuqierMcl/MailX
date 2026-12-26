@@ -406,6 +406,9 @@
     "moveToCc": "移到抄送",
     "moveToBcc": "移到密送",
     "copy": "复制地址",
+    "copySelected": "复制所选地址",
+    "copyFailed": "无法复制所选地址",
+    "selectionHint_other": "已选 {{count}} 个地址 · {{shortcut}} 复制 · Esc 取消",
     "removeShort": "移除",
     "groupSuggestion_other": "分组 · {{count}} 人"
   },
