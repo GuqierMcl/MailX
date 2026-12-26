@@ -67,21 +67,18 @@ pub(crate) fn save_main_window_state(app: &AppHandle) {
     }
 }
 
-/// Applies the portable WebView2 user-data directory when configured (Windows
-/// portable builds only; normal installed builds keep the OS local data path).
+/// Applies the portable WebView user-data directory when configured (compile-time
+/// portable builds only; normal installed builds return `None` and keep the OS default).
 pub(crate) fn apply_portable_webview_data_dir<'a, R: Runtime, M: Manager<R>>(
     app: &AppHandle<R>,
     builder: WebviewWindowBuilder<'a, R, M>,
 ) -> WebviewWindowBuilder<'a, R, M> {
-    #[cfg(windows)]
     if let Some(storage) = app.try_state::<crate::storage_location::StorageLocationState>()
         && let Some(webview_dir) = storage.webview_data_dir()
     {
         let _ = std::fs::create_dir_all(&webview_dir);
         return builder.data_directory(webview_dir);
     }
-    #[cfg(not(windows))]
-    let _ = app;
     builder
 }
 
