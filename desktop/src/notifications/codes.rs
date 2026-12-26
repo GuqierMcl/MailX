@@ -36,12 +36,12 @@ pub(crate) fn write_verification_code(
     write: impl FnOnce() -> Result<(), mailx_core::AppError>,
 ) -> Result<mailx_core::VerificationCodeCopyPolicy, mailx_core::AppError> {
     let state = app.state::<CodeState>();
-    let mut policy = state
+    let mut policy_guard = state
         .policy
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     apply_policy(
-        &mut policy,
+        &mut policy_guard,
         snapshot.revision,
         &snapshot.settings.notifications,
         snapshot.effective_locale,
@@ -51,7 +51,7 @@ pub(crate) fn write_verification_code(
             .mark_verification_mail_read_after_copy,
         snapshot.settings.mail.trash_verification_mail_after_copy,
     );
-    let policy = policy.as_ref().unwrap();
+    let policy = policy_guard.as_ref().unwrap();
     let copy_policy = mailx_core::VerificationCodeCopyPolicy {
         mark_read_after_copy: policy.mark_read_after_copy,
         trash_after_copy: policy.trash_after_copy,
@@ -78,6 +78,10 @@ pub(crate) fn write_verification_code(
         let _ = entry;
         write()?;
         actions.remove(token);
+        drop(actions);
+        drop(policy_guard);
+        #[cfg(target_os = "macos")]
+        super::macos::remove_delivered(&[token.to_owned()]);
         return Ok(copy_policy);
     }
     #[cfg(not(any(target_os = "macos", windows)))]
@@ -130,7 +134,27 @@ pub(crate) fn setup(app: &AppHandle, accounts: Arc<AccountNotifications>) {
             let accounts = accounts.clone();
             tauri::async_runtime::spawn_blocking(move || handle_action(&handle, &accounts, action));
         });
-        native::setup(app, handler).is_ok()
+        #[cfg(target_os = "macos")]
+        {
+            let live_app = app.clone();
+            let is_live_code_token: super::macos::TokenCheck = Arc::new(move |token| {
+                let in_codes = live_app.try_state::<CodeState>().is_some_and(|state| {
+                    state
+                        .actions
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .entries
+                        .iter()
+                        .any(|entry| entry.token == token)
+                });
+                in_codes || crate::verification_codes::has_live_undo_token(&live_app, token)
+            });
+            native::setup(app, handler, is_live_code_token).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            native::setup(app, handler).is_ok()
+        }
     };
     #[cfg(not(any(target_os = "macos", windows)))]
     let _ = accounts;
@@ -391,6 +415,8 @@ fn deliver(
                 sound: delivery.shown.system_sound,
                 kind: super::CodeNotificationKind::Copy,
                 expires_in: super::CODE_ACTION_TTL,
+                #[cfg(target_os = "macos")]
+                locale,
                 #[cfg(windows)]
                 mail_actions: delivery
                     .shown
@@ -400,7 +426,6 @@ fn deliver(
                     .map(|action| (action, locale.notification_action(action)))
                     .collect(),
             };
-            #[cfg(windows)]
             super::insert_open_target_with_token(
                 app,
                 &token,
@@ -412,13 +437,42 @@ fn deliver(
                 None,
                 false,
             );
-            if native::show(app, notice).is_ok() {
+            #[cfg(target_os = "macos")]
+            let shown_ok = {
+                let app_valid = app.clone();
+                let token_valid = token.clone();
+                let still_valid: super::macos::ValidityCheck = Arc::new(move || {
+                    app_valid.try_state::<CodeState>().is_some_and(|state| {
+                        state
+                            .actions
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .get(&token_valid, std::time::Instant::now())
+                            .is_some()
+                    })
+                });
+                let app_reject = app.clone();
+                let token_reject = token.clone();
+                let on_rejected: super::macos::RejectionCallback = Arc::new(move || {
+                    super::remove_open_target(&app_reject, &token_reject);
+                    if let Some(state) = app_reject.try_state::<CodeState>() {
+                        state
+                            .actions
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&token_reject);
+                    }
+                });
+                native::show(app, notice, still_valid, Some(on_rejected)).is_ok()
+            };
+            #[cfg(windows)]
+            let shown_ok = native::show(app, notice).is_ok();
+            if shown_ok {
                 if let Some(sound) = delivery.shown.own_sound {
                     super::sounds::play(sound);
                 }
                 return;
             }
-            #[cfg(windows)]
             super::remove_open_target(app, &token);
             state
                 .actions
@@ -453,16 +507,29 @@ pub(crate) fn settings_changed(app: &AppHandle, snapshot: &SettingsSnapshot) {
             snapshot.settings.mail.trash_verification_mail_after_copy,
         );
         #[cfg(any(target_os = "macos", windows))]
-        state
-            .actions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain_allowed(&policy.as_ref().unwrap().settings);
-        #[cfg(windows)]
-        if !policy.as_ref().unwrap().settings.enabled
-            || !policy.as_ref().unwrap().settings.show_preview
+        let (removed, clear_windows) = {
+            let settings = &policy.as_ref().unwrap().settings;
+            let clear = !settings.enabled || !settings.show_preview;
+            let removed = state
+                .actions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain_allowed(settings);
+            (removed, clear)
+        };
+        drop(policy);
+        #[cfg(target_os = "macos")]
         {
-            super::windows::clear(app);
+            let _ = clear_windows;
+            super::remove_open_targets(app, &removed);
+            super::macos::remove_delivered(&removed);
+        }
+        #[cfg(windows)]
+        {
+            let _ = removed;
+            if clear_windows {
+                super::windows::clear(app);
+            }
         }
     }
 }
@@ -470,12 +537,23 @@ pub(crate) fn settings_changed(app: &AppHandle, snapshot: &SettingsSnapshot) {
 pub(crate) fn retire_codes(app: &AppHandle, account_id: &str) {
     #[cfg(any(target_os = "macos", windows))]
     if let Some(state) = app.try_state::<CodeState>() {
+        #[cfg(target_os = "macos")]
+        let mut removed = Vec::new();
         state
             .actions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .entries
-            .retain(|entry| entry.account_id != account_id);
+            .retain(|entry| {
+                let keep = entry.account_id != account_id;
+                #[cfg(target_os = "macos")]
+                if !keep {
+                    removed.push(entry.token.clone());
+                }
+                keep
+            });
+        #[cfg(target_os = "macos")]
+        super::macos::remove_delivered(&removed);
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     let _ = (app, account_id);
@@ -487,11 +565,18 @@ pub(crate) fn revoke_sender_codes(app: &AppHandle, sender_address: &str) {
     #[cfg(any(target_os = "macos", windows))]
     if let Some(state) = app.try_state::<CodeState>() {
         let target = sender_address.trim();
-        state
+        let removed = state
             .actions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain_unblocked(target);
+        #[cfg(target_os = "macos")]
+        {
+            super::remove_open_targets(app, &removed);
+            super::macos::remove_delivered(&removed);
+        }
+        #[cfg(windows)]
+        let _ = removed;
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     let _ = (app, sender_address);
@@ -557,23 +642,35 @@ impl ActionStore {
     fn remove(&mut self, token: &str) {
         self.entries.retain(|entry| entry.token != token);
     }
-    fn retain_allowed(&mut self, settings: &NotificationSettings) {
+    fn retain_allowed(&mut self, settings: &NotificationSettings) -> Vec<String> {
+        let mut removed = Vec::new();
         self.entries.retain(|entry| {
-            copy_allowed(
+            let keep = copy_allowed(
                 settings,
                 &entry.account_id,
                 &entry.sender_address,
                 entry.is_priority,
-            )
+            );
+            if !keep {
+                removed.push(entry.token.clone());
+            }
+            keep
         });
+        removed
     }
-    fn retain_unblocked(&mut self, sender_address: &str) {
+    fn retain_unblocked(&mut self, sender_address: &str) -> Vec<String> {
+        let mut removed = Vec::new();
         self.entries.retain(|entry| {
-            !entry
+            let keep = !entry
                 .sender_address
                 .trim()
-                .eq_ignore_ascii_case(sender_address)
+                .eq_ignore_ascii_case(sender_address);
+            if !keep {
+                removed.push(entry.token.clone());
+            }
+            keep
         });
+        removed
     }
 }
 
@@ -607,7 +704,9 @@ fn handle_action(app: &AppHandle, accounts: &AccountNotifications, action: super
         super::CodeAction::Open(token) => (false, token),
         super::CodeAction::Undo(token) => {
             if crate::verification_codes::undo_native(app, &token).is_err()
-                && let Some((_, locale)) = app.state::<DesktopState>().notification_settings()
+                && let Some((_, locale)) = app
+                    .try_state::<DesktopState>()
+                    .and_then(|state| state.notification_settings())
             {
                 super::present(
                     app,
@@ -619,17 +718,14 @@ fn handle_action(app: &AppHandle, accounts: &AccountNotifications, action: super
             }
             return;
         }
-        #[cfg(windows)]
         super::CodeAction::Mail { token, action } => {
             handle_mail_action(app, accounts, &token, action);
             return;
         }
-        #[cfg(windows)]
         super::CodeAction::ReminderSnooze(token) => {
             handle_reminder_action(app, accounts, &token, true);
             return;
         }
-        #[cfg(windows)]
         super::CodeAction::ReminderDismiss(token) => {
             handle_reminder_action(app, accounts, &token, false);
             return;
@@ -677,6 +773,7 @@ fn handle_action(app: &AppHandle, accounts: &AccountNotifications, action: super
         }
         return;
     };
+    let mut copied_for_finish = None;
     accounts.deliver(
         &entry.account_id,
         || {
@@ -701,14 +798,8 @@ fn handle_action(app: &AppHandle, accounts: &AccountNotifications, action: super
                 .map(|outcome| (core, outcome))
             });
             match copied {
-                Ok((core, outcome)) => {
-                    crate::verification_codes::finish_copy(
-                        app,
-                        &core,
-                        outcome,
-                        true,
-                        snapshot.effective_locale,
-                    );
+                Ok(pair) => {
+                    copied_for_finish = Some(pair);
                 }
                 Err(_) => {
                     if desktop
@@ -728,9 +819,20 @@ fn handle_action(app: &AppHandle, accounts: &AccountNotifications, action: super
             }
         },
     );
+    // Run post-copy cleanup and Undo notification offer after releasing the
+    // account-retirement mutex so Undo confirmation never blocks retirement.
+    if let Some((core, outcome)) = copied_for_finish {
+        crate::verification_codes::finish_copy(
+            app,
+            &core,
+            outcome,
+            true,
+            snapshot.effective_locale,
+        );
+    }
 }
 
-#[cfg(windows)]
+#[cfg(any(target_os = "macos", windows))]
 fn handle_reminder_action(
     app: &AppHandle,
     accounts: &AccountNotifications,
@@ -764,6 +866,8 @@ fn handle_reminder_action(
             });
             if result.is_ok() {
                 super::remove_open_target(app, token);
+                #[cfg(target_os = "macos")]
+                super::macos::remove_delivered(&[token.to_owned()]);
                 crate::badge::refresh(app);
                 let still_due = desktop
                     .core()
@@ -778,7 +882,7 @@ fn handle_reminder_action(
     );
 }
 
-#[cfg(windows)]
+#[cfg(any(target_os = "macos", windows))]
 fn handle_mail_action(
     app: &AppHandle,
     accounts: &AccountNotifications,
@@ -882,6 +986,8 @@ fn handle_mail_action(
                     crate::tray::acknowledge_mail(app, &email_id);
                     if action == mailx_core::NotificationAction::Delete {
                         super::remove_open_target(app, token);
+                        #[cfg(target_os = "macos")]
+                        super::macos::remove_delivered(&[token.to_owned()]);
                         if let Some(state) = app.try_state::<CodeState>() {
                             state
                                 .actions
@@ -954,20 +1060,27 @@ pub(crate) fn show_code_undo(
         if expires_in.is_zero() || !app.state::<CodeState>().native_available {
             return Err(());
         }
-        native::show(
-            app,
-            super::CodeNotification {
-                title: locale.code_copied_and_trashed(),
-                body: locale.code_undo_hint(),
-                copy_label: locale.code_undo(),
-                token,
-                sound: None,
-                kind: super::CodeNotificationKind::Undo,
-                expires_in,
-                #[cfg(windows)]
-                mail_actions: Vec::new(),
-            },
-        )
+        let notice = super::CodeNotification {
+            title: locale.code_copied_and_trashed(),
+            body: locale.code_undo_hint(),
+            copy_label: locale.code_undo(),
+            token,
+            sound: None,
+            kind: super::CodeNotificationKind::Undo,
+            expires_in,
+            #[cfg(target_os = "macos")]
+            locale,
+            #[cfg(windows)]
+            mail_actions: Vec::new(),
+        };
+        #[cfg(target_os = "macos")]
+        {
+            native::show(app, notice, Arc::new(|| true), None)
+        }
+        #[cfg(windows)]
+        {
+            native::show(app, notice)
+        }
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {

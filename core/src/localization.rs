@@ -28,6 +28,15 @@ pub enum LanguagePreference {
 }
 
 impl SupportedLocale {
+    pub const ALL: [Self; 2] = [Self::ZhCn, Self::En];
+
+    pub fn as_tag(self) -> &'static str {
+        match self {
+            Self::ZhCn => "zh-CN",
+            Self::En => "en",
+        }
+    }
+
     /// Map a system language tag. Other languages and failures use English.
     pub fn from_system_tag(tag: Option<&str>) -> Self {
         let language = tag

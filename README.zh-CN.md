@@ -118,7 +118,7 @@ Gmail · iCloud 邮箱 · Outlook · Microsoft 365 · Exchange（自建服务器
 | Linux（x64） | `.AppImage`、`.deb` 或 `.rpm`（`linux-x64`） |
 | Linux（ARM64） | `.AppImage`、`.deb` 或 `.rpm`（`linux-arm64`） |
 
-Windows ARM64 与 Linux 安装包以各版本的发布文件为准。Linux x64 与 ARM64 安装包需 Ubuntu 22.04、Debian 12、Deepin 23、openKylin 2.0 或更新版本（`glibc 2.35+`）。
+Windows ARM64 与 Linux 安装包以各版本的发布文件为准。macOS 安装包需 macOS 11 或更新版本；Linux x64 与 ARM64 安装包需 Ubuntu 22.04、Debian 12、Deepin 23、openKylin 2.0 或更新版本（`glibc 2.35+`）。
 
 macOS 安装包已使用 Developer ID 签名并公证，下载后可以直接打开。Windows 与 Linux 安装包尚未做代码签名，系统可能拦截首次启动，各版本发布说明里的安装说明介绍了打开方法。macOS、Windows 和 AppImage 版本可以在应用内自动更新。这些构建尚未在每个平台上逐一验证。
 
