@@ -228,6 +228,35 @@ pub enum MailboxLabel {
     Icon,
 }
 
+/// How user mail tags are drawn on message rows in mail lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum TagIndicatorStyle {
+    /// Tinted micro-pill with colored dot and tag name (+N overflow).
+    #[default]
+    DotAndName,
+    /// Compact row of colored dots only (full names on hover tooltip).
+    DotOnly,
+    /// Hidden in mail lists; shown only inside the reading pane.
+    Hidden,
+    /// Retained until field validation or recovery runs.
+    #[doc(hidden)]
+    #[ts(skip)]
+    #[serde(skip_serializing)]
+    Invalid,
+}
+
+impl<'de> Deserialize<'de> for TagIndicatorStyle {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(value) if value == "dotAndName" => Self::DotAndName,
+            serde_json::Value::String(value) if value == "dotOnly" => Self::DotOnly,
+            serde_json::Value::String(value) if value == "hidden" => Self::Hidden,
+            _ => Self::Invalid,
+        })
+    }
+}
+
 /// How message bodies follow the app's color mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -402,6 +431,9 @@ pub struct AppearanceSettings {
     pub show_offline_marker: bool,
     pub preview_lines: PreviewLines,
     pub mailbox_label: MailboxLabel,
+    /// How user mail tags appear on message rows in mail lists.
+    #[serde(default)]
+    pub tag_indicator: TagIndicatorStyle,
     /// Where conversation grouping applies across the list and reading pane.
     #[serde(default)]
     #[ts(as = "Option<ConversationMode>", optional)]
@@ -438,6 +470,7 @@ impl Default for AppearanceSettings {
             show_offline_marker: true,
             preview_lines: PreviewLines::default(),
             mailbox_label: MailboxLabel::default(),
+            tag_indicator: TagIndicatorStyle::default(),
             conversation_mode: ConversationMode::default(),
             thread_order: ThreadOrder::default(),
             thread_expand: ThreadExpand::default(),
@@ -2352,6 +2385,9 @@ impl AppSettings {
         if appearance.sidebar_folder_style == SidebarFolderStyle::Invalid {
             return Err(AppError::validation("appearance.sidebarFolderStyle"));
         }
+        if appearance.tag_indicator == TagIndicatorStyle::Invalid {
+            return Err(AppError::validation("appearance.tagIndicator"));
+        }
         if !(NAV_WIDTH_MIN..=NAV_WIDTH_MAX).contains(&self.layout.nav_width) {
             return Err(AppError::validation("layout.navWidth"));
         }
@@ -2580,6 +2616,10 @@ impl AppSettings {
                 sidebar_folder_style: match appearance.sidebar_folder_style {
                     SidebarFolderStyle::Invalid => SidebarFolderStyle::default(),
                     style => style,
+                },
+                tag_indicator: match appearance.tag_indicator {
+                    TagIndicatorStyle::Invalid => TagIndicatorStyle::default(),
+                    indicator => indicator,
                 },
                 ..appearance
             },

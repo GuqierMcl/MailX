@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
-import type { Account, AwaitingReplyItem, CategoryUnreadCounts, CategoryUnreadItem, DraftSummary, EmailSummary, Folder, MailCategory, MailCategoryDef, MailTag, MailboxLabel, OutboxItem, OverviewActionItem, OverviewActivity, OverviewCode, OverviewSender, OverviewSnoozes, RecentAttachment, WeekStartsOn } from '@/generated/accounts'
+import type { Account, AwaitingReplyItem, CategoryUnreadCounts, CategoryUnreadItem, DraftSummary, EmailSummary, Folder, MailCategory, MailCategoryDef, MailTag, MailboxLabel, OutboxItem, OverviewActionItem, OverviewActivity, OverviewCode, OverviewSender, OverviewSnoozes, RecentAttachment, TagIndicatorStyle, WeekStartsOn } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import type { VerificationCodes, ReadyVerificationCode } from '@/features/mail/use-verification-codes'
 import type { Mailbox } from '@/features/mail/mailbox'
@@ -80,6 +80,7 @@ export type NowRenderEnv = {
   categoriesById?: ReadonlyMap<string, MailCategoryDef>
   tagsById?: ReadonlyMap<string, MailTag>
   mailboxLabel?: MailboxLabel
+  tagIndicator?: TagIndicatorStyle
   weekStartsOn?: WeekStartsOn
   client: MailxClient
   accountIds?: string[] | null

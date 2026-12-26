@@ -592,7 +592,7 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
-            {tags.length > 0 && (
+            {!sidebar?.hideTagsSection && tags.length > 0 && (
               <DropdownMenu>
                 <Tooltip>
                   <TooltipTrigger

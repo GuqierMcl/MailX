@@ -707,6 +707,7 @@ fn mail_search(
         category: resolved_category,
         focused_inbox: None,
         tag_id: resolved_tag_id,
+        tag_ids: Vec::new(),
         archive: archive_scope,
         snooze: snooze_scope,
         set_aside: set_aside_scope,

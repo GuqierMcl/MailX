@@ -796,6 +796,12 @@ fn validate_query(query: &EmailListQuery) -> Result<ValidatedEmailQuery, AppErro
     if let Some(tag_id) = &query.tag_id {
         validate_uuid(tag_id, "tagId")?;
     }
+    if query.tag_ids.len() > 20 {
+        return Err(AppError::validation("tagIds"));
+    }
+    for tag_id in &query.tag_ids {
+        validate_uuid(tag_id, "tagIds")?;
+    }
     if query.keep_ids.len() > MAX_KEEP_IDS {
         return Err(AppError::validation("keepIds"));
     }

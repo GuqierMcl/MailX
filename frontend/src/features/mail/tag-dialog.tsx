@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
+import { CustomColorSwatch } from '@/components/custom-color-swatch'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -41,6 +42,8 @@ export function TagDialog({
   const [color, setColor] = useState(initialColor)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const normalizedColor = color.toLowerCase()
+  const isCustomColor = !TAG_COLORS.some((preset) => preset.value === normalizedColor)
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault()
@@ -82,7 +85,7 @@ export function TagDialog({
             <span className="text-xs text-muted-foreground">{t('mail:tagColorLabel')}</span>
             <div className="flex flex-wrap items-center gap-2" role="radiogroup" aria-label={t('mail:tagColorLabel')}>
               {TAG_COLORS.map((preset) => {
-                const selected = preset.value === color.toLowerCase()
+                const selected = preset.value === normalizedColor
                 return (
                   <button
                     key={preset.value}
@@ -103,6 +106,16 @@ export function TagDialog({
                   </button>
                 )
               })}
+              <span className="h-4 w-px bg-border" aria-hidden="true" />
+              <CustomColorSwatch
+                value={normalizedColor}
+                checked={isCustomColor}
+                label={t('mail:tagCustomColorLabel')}
+                disabled={busy}
+                className="relative flex size-6 items-center justify-center rounded-full outline-none ring-offset-2 ring-offset-background transition-shadow focus-visible:ring-2 focus-visible:ring-ring"
+                onChange={(next) => setColor(next.toLowerCase())}
+                onCommit={(next) => setColor(next.toLowerCase())}
+              />
             </div>
           </div>
           <DialogFooter>

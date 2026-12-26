@@ -1291,5 +1291,14 @@
   "headersCopyMessageId": "复制 Message-ID",
   "headersMessageIdCopied": "已复制 Message-ID",
   "headersCopyFailed": "无法复制到剪贴板",
-  "headersRawTruncated": "原始邮件头超过大小上限，仅展示前段内容。"
+  "headersRawTruncated": "原始邮件头超过大小上限，仅展示前段内容。",
+  "sidebarSectionMoveUp": "上移分组",
+  "sidebarSectionMoveDown": "下移分组",
+  "sidebarHideTagsSection": "隐藏「标签」分组",
+  "tagCountUnreadTotal": "{{unread}} 封未读，共 {{total}} 封",
+  "tagCreateRule": "基于此标签创建收信规则…",
+  "tagCustomColor": "自定义颜色…",
+  "tagCustomColorLabel": "自定义标签颜色",
+  "tagFilterSuggestions": "按标签筛选",
+  "filterByTagItem": "标签：{{name}}"
 }

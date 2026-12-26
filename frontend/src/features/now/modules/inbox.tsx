@@ -47,7 +47,7 @@ export const inboxModule: NowModule = {
     return `${inbox.newMail}|${inbox.unread}|${inbox.starredUnread}|${inbox.priorityUnread ?? 0}|${catSig}`
   },
   hasContent: ({ inbox }) => inbox.newMail > 0 || inbox.unread > 0 || inbox.starredUnread > 0 || (inbox.priorityUnread ?? 0) > 0 || activeCategoryPills(inbox).length > 0 || inbox.rows.length > 0,
-  render: ({ data, language, minute, mode, sinceTime, folders, accountsById, categoriesById, tagsById, mailboxLabel, weekStartsOn, client, mailActions, actions }) => {
+  render: ({ data, language, minute, mode, sinceTime, folders, accountsById, categoriesById, tagsById, mailboxLabel, tagIndicator, weekStartsOn, client, mailActions, actions }) => {
     const { newMail, unread, starredUnread, priorityUnread = 0, rows, accountUnread = [] } = data.inbox
     const activeAccounts = accountUnread.filter((item) => item.unread > 0)
     const categoryPills = activeCategoryPills(data.inbox)
@@ -168,6 +168,7 @@ export const inboxModule: NowModule = {
                     accountColor={owner?.color}
                     accountName={owner?.displayName}
                     mailboxLabel={mailboxLabel}
+                    tagIndicator={tagIndicator}
                     tagsById={tagsById}
                     weekStartsOn={weekStartsOn}
                     onReportFailure={reportFailureTo(client)}

@@ -1820,6 +1820,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           if (query.starred != null && s.isStarred !== query.starred) return false
           if (query.priority != null && isPrioritySummary(s) !== query.priority) return false
           if (query.tagId != null && !emailTagSets.get(s.id)?.has(query.tagId)) return false
+          if (query.tagIds?.length && !query.tagIds.every((tid) => emailTagSets.get(s.id)?.has(tid))) return false
           const isDueSnooze = Boolean(s.snoozePending)
           const isUpcomingSnooze = Boolean(s.snoozedUntil)
           const isDueWatch = Boolean(s.watchReplyPending)
@@ -1864,6 +1865,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
             (query.priority == null || isPrioritySummary(email.summary) === query.priority) &&
             (query.category == null || effectiveCategoryOf(email.summary) === query.category) &&
             (query.tagId == null || Boolean(emailTagSets.get(email.summary.id)?.has(query.tagId))) &&
+            (!query.tagIds?.length || query.tagIds.every((tid) => Boolean(emailTagSets.get(email.summary.id)?.has(tid)))) &&
             (blockedScope === 'include' || (blockedScope === 'only' ? isBlockedSummary(email.summary) : !isBlockedSummary(email.summary))) &&
             (query.hasAttachment == null || email.summary.hasAttachment === query.hasAttachment) &&
             // A local Sent copy's sender is the account's own address.

@@ -2001,5 +2001,14 @@
   "sidebarReorderStarted": "已拿起{{item}}，当前位于{{zone}}第 {{position}} 位",
   "sidebarReorderMoved": "已将{{item}}移至{{zone}}第 {{position}} 位",
   "sidebarReorderFinished": "已将{{item}}放至{{zone}}第 {{position}} 位",
-  "sidebarReorderCanceled": "已取消移动{{item}}，留在{{zone}}第 {{position}} 位"
+  "sidebarReorderCanceled": "已取消移动{{item}}，留在{{zone}}第 {{position}} 位",
+  "tagIndicator": "邮件列表标签显示",
+  "tagIndicatorDescription": "控制标签在邮件列表中的展示样式；阅读区内始终显示完整标签。",
+  "tagIndicatorDotAndName": "圆点与名称",
+  "tagIndicatorDotOnly": "仅圆点",
+  "tagIndicatorHidden": "隐藏",
+  "sidebarShowTagsSection": "显示「标签」分组",
+  "sidebarShowTagsSectionHint": "在左侧边栏展示本地标签分组；关闭后仍可在设置或搜索中使用标签。",
+  "sidebarSectionsOrderLabel": "侧边栏分组顺序",
+  "sidebarSectionsOrderHint": "调整「已置顶」「标签」「邮箱」「本地文件夹」在侧边栏中的上下顺序。"
 }

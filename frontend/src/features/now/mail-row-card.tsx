@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Archive03Icon, FlashIcon, MailOpen01Icon, StarIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
-import type { Account, EmailSummary, MailTag, MailboxLabel, UiArea, WeekStartsOn } from '@/generated/accounts'
+import type { Account, EmailSummary, MailTag, MailboxLabel, TagIndicatorStyle, UiArea, WeekStartsOn } from '@/generated/accounts'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { IconButton } from '@/components/icon-button'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
@@ -78,7 +78,7 @@ function MailboxAvatar({
  * mail cards in the assistant's replies share it (`card` gives it the card fill). `isNew` adds the "new" tag; `unread` a dot before the time.
  * When `quickActions` is provided, hovering or focusing the row reveals inline star, mark-read, archive and snooze controls.
  */
-export function MailRowCard({ email, language, now, account, accountColor = null, accountName, mailboxLabel = 'bar', tagsById, weekStartsOn, onReportFailure, isNew = false, unread = false, card = false, quickActions, onOpen, label, className }: {
+export function MailRowCard({ email, language, now, account, accountColor = null, accountName, mailboxLabel = 'bar', tagIndicator = 'dotAndName', tagsById, weekStartsOn, onReportFailure, isNew = false, unread = false, card = false, quickActions, onOpen, label, className }: {
   email: EmailSummary
   language: string
   now: number
@@ -87,6 +87,7 @@ export function MailRowCard({ email, language, now, account, accountColor = null
   accountColor?: string | null
   accountName?: string
   mailboxLabel?: MailboxLabel
+  tagIndicator?: TagIndicatorStyle
   tagsById?: ReadonlyMap<string, MailTag>
   weekStartsOn?: WeekStartsOn
   onReportFailure?: (area: UiArea) => void
@@ -122,7 +123,7 @@ export function MailRowCard({ email, language, now, account, accountColor = null
         {email.isStarred && <HugeiconsIcon icon={StarIcon} aria-label={t('mail:starred')} fill="currentColor" className="size-3.5 shrink-0 text-amber-500" />}
         {tagsById && (email.tagIds?.length ?? 0) > 0 && (
           <FailureBoundary area="readingPane" onFailure={onReportFailure} resetKey={email.id}>
-            <EmailRowTags tagIds={email.tagIds} tagsById={tagsById} />
+            <EmailRowTags tagIds={email.tagIds} tagsById={tagsById} style={tagIndicator} />
           </FailureBoundary>
         )}
         <span className="min-w-0 truncate text-muted-foreground">{subject}</span>

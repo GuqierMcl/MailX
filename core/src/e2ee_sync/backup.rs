@@ -355,6 +355,12 @@ pub fn import_backup_bytes(
                 .iter()
                 .map(|t| t.name.trim().to_lowercase())
                 .collect();
+            let local_msg_tag_keys: std::collections::HashSet<(String, String)> = service
+                .storage()
+                .export_synced_message_tags()?
+                .into_iter()
+                .map(|b| (b.account_id, b.message_id))
+                .collect();
             let local_cat_ids: std::collections::HashSet<String> = service
                 .storage()
                 .export_synced_mail_categories()?
@@ -415,6 +421,7 @@ pub fn import_backup_bytes(
             let has_local_settings = settings.get().is_ok_and(|snap| snap.stored);
 
             let mut skipped_account_ids = std::collections::HashSet::new();
+            let mut portable_to_local_accounts = std::collections::HashMap::<String, String>::new();
             let mut filtered = Vec::new();
             for (k, env) in doc.records {
                 if env.deleted {
@@ -454,6 +461,7 @@ pub fn import_backup_bytes(
                             });
                         if let Some(local_id) = local_id {
                             skipped_account_ids.insert(env.id.clone());
+                            portable_to_local_accounts.insert(env.id.clone(), local_id.clone());
                             account_aliases.insert(local_id, env.id.clone());
                             true
                         } else {
@@ -498,6 +506,20 @@ pub fn import_backup_bytes(
                                     local_tag_names.contains(&t.name.trim().to_lowercase())
                                 })
                     }
+                    super::model::record_kinds::MESSAGE_TAG => plain
+                        .as_deref()
+                        .and_then(|p| {
+                            serde_json::from_slice::<
+                                crate::storage::e2ee_sync::SyncedMessageTagPayload,
+                            >(p)
+                            .ok()
+                        })
+                        .is_some_and(|b| {
+                            let local_acct = portable_to_local_accounts
+                                .get(&b.account_id)
+                                .unwrap_or(&b.account_id);
+                            local_msg_tag_keys.contains(&(local_acct.clone(), b.message_id))
+                        }),
                     super::model::record_kinds::SENDER_RULE => plain
                         .as_deref()
                         .and_then(|p| {

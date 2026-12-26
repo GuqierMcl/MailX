@@ -443,7 +443,7 @@ export function MailRuleDialog({
 
   const [name, setName] = useState<string>(() => (
     rule?.name
-      ?? (prefill ? (prefill.senderName?.trim() || prefill.senderAddress) : '')
+      ?? (prefill ? (prefill.nameSuggestion?.trim() || prefill.senderName?.trim() || prefill.senderAddress || '') : '')
   ))
   const [enabled, setEnabled] = useState<boolean>(() => rule?.enabled ?? true)
   const [accountId, setAccountId] = useState<string | null>(() => {
@@ -479,7 +479,7 @@ export function MailRuleDialog({
     }]
   })
 
-  const [selectedTagIds, setSelectedTagIds] = useState<string[]>(() => rule?.actions.tagIds ?? [])
+  const [selectedTagIds, setSelectedTagIds] = useState<string[]>(() => rule?.actions.tagIds ?? prefill?.addTagIds ?? [])
   const [skipInbox, setSkipInbox] = useState<boolean>(() => rule?.actions.skipInbox ?? false)
   const [disposition, setDisposition] = useState<DispositionMode>(() => initialDisposition)
   const [moveToFolderId, setMoveToFolderId] = useState<string | null>(() => rule?.actions.moveToFolderId ?? null)

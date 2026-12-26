@@ -28,6 +28,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
 import { Button } from '@/components/ui/button'
+import { Switch } from '@/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { SidebarFolderStyle, SidebarMotion, SidebarSettings } from '@/generated/accounts'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
@@ -39,13 +40,18 @@ import {
   equalSidebarLayouts,
   findSidebarItemZone,
   isDefaultSidebarLayout,
+  isDefaultSidebarSections,
   isSidebarItemId,
   moveSidebarItemByOffset,
   moveSidebarItemToZone,
+  moveSidebarSection,
   resolveSidebarLayout,
+  resolveSidebarSections,
+  setHideTagsSection,
   toSidebarSettings,
   type ResolvedSidebarLayout,
   type SidebarItemId,
+  type SidebarSectionId,
   type SidebarZone,
 } from '@/features/mail/sidebar-layout'
 import { SettingsGroup, SettingsRow, SettingsSegmentedControl } from './settings-layout'
@@ -81,6 +87,15 @@ function itemLabel(id: SidebarItemId): string {
     case 'archived': return t('mail:archive')
     case 'junk': return t('mail:junk')
     case 'trash': return t('mail:trash')
+  }
+}
+
+function sectionLabel(id: SidebarSectionId): string {
+  switch (id) {
+    case 'pinned': return t('mail:pinnedFoldersGroup')
+    case 'tags': return t('mail:tagsGroup')
+    case 'mailboxes': return t('mail:mailboxes')
+    case 'localFolders': return t('mail:localFolders')
   }
 }
 
@@ -201,6 +216,11 @@ export function SidebarCustomization({
     { value: 'standard', label: t('settings:sidebarFolderStyleStandard') },
     { value: 'compact', label: t('settings:sidebarFolderStyleCompact') },
   ]
+  const resolvedSections = useMemo(() => resolveSidebarSections(sidebar), [sidebar])
+  const showTagsSection = !sidebar.hideTagsSection
+  const canResetSidebar = !isDefaultSidebarLayout(resolved)
+    || !isDefaultSidebarSections(resolvedSections)
+    || Boolean(sidebar.hideTagsSection)
 
   return (
     <div ref={sectionRef} data-slot="sidebar-customization">
@@ -231,6 +251,59 @@ export function SidebarCustomization({
           />
         </SettingsRow>
         <SettingsRow
+          label={t('settings:sidebarShowTagsSection')}
+          description={t('settings:sidebarShowTagsSectionHint')}
+          htmlFor="sidebar.showTagsSection"
+        >
+          <Switch
+            id="sidebar.showTagsSection"
+            checked={showTagsSection}
+            onCheckedChange={(checked) => onChange(setHideTagsSection(sidebar, !checked))}
+          />
+        </SettingsRow>
+        <div className="flex flex-col gap-2 py-2.5">
+          <div className="flex flex-col gap-0.5">
+            <span className="text-sm font-medium">{t('settings:sidebarSectionsOrderLabel')}</span>
+            <span className="text-xs text-muted-foreground">{t('settings:sidebarSectionsOrderHint')}</span>
+          </div>
+          <ul aria-label={t('settings:sidebarSectionsOrderLabel')} className="flex flex-col gap-0.5">
+            {resolvedSections.map((secId, index) => {
+              const label = sectionLabel(secId)
+              return (
+                <li
+                  key={secId}
+                  data-sidebar-section={secId}
+                  className="flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-sm hover:bg-muted/40"
+                >
+                  <span className="truncate font-medium">{label}</span>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={t('settings:sidebarMoveUp', { item: label })}
+                      disabled={index === 0}
+                      onClick={() => onChange(moveSidebarSection(sidebar, secId, -1))}
+                    >
+                      <HugeiconsIcon icon={ArrowUp01Icon} />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={t('settings:sidebarMoveDown', { item: label })}
+                      disabled={index === resolvedSections.length - 1}
+                      onClick={() => onChange(moveSidebarSection(sidebar, secId, 1))}
+                    >
+                      <HugeiconsIcon icon={ArrowDown01Icon} />
+                    </Button>
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+        <SettingsRow
           label={t('settings:sidebarArrangementLabel')}
           description={t('settings:sidebarArrangementHint')}
         >
@@ -238,8 +311,13 @@ export function SidebarCustomization({
             type="button"
             variant="outline"
             size="sm"
-            disabled={isDefaultSidebarLayout(resolved)}
-            onClick={() => onChange(EMPTY_SIDEBAR_SETTINGS)}
+            disabled={!canResetSidebar}
+            onClick={() => onChange({
+              ...EMPTY_SIDEBAR_SETTINGS,
+              ...(sidebar.collapsedSections?.length ? { collapsedSections: sidebar.collapsedSections } : {}),
+              ...(sidebar.pinnedTagIds?.length ? { pinnedTagIds: sidebar.pinnedTagIds } : {}),
+              ...(sidebar.pinnedOrder?.length ? { pinnedOrder: sidebar.pinnedOrder } : {}),
+            })}
           >
             {t('settings:sidebarReset')}
           </Button>

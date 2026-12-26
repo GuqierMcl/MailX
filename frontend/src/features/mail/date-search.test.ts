@@ -2,7 +2,7 @@ import { act, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DateSearchFilter } from './date-search'
 import { defaultBuiltinCategories } from './category-utils'
-import { dateSearchLabel, localDateFromKey, localDayKey, parseCategorySearch, parseDateSearch, resolveDateSearch } from './date-search'
+import { dateSearchLabel, localDateFromKey, localDayKey, parseCategorySearch, parseDateSearch, parseTagSearch, resolveDateSearch } from './date-search'
 import { useLocalDate } from './use-local-date'
 
 const now = new Date(2026, 10, 29, 14)
@@ -227,5 +227,63 @@ describe('category search syntax', () => {
   it('ignores unknown or duplicate category tokens', () => {
     expect(parseCategorySearch('category:unknown hello', categories)).toBeNull()
     expect(parseCategorySearch('category:notifications 分类:学术', categories)).toBeNull()
+  })
+})
+
+describe('tag search syntax', () => {
+  const tags = [
+    {
+      id: 't-reply',
+      name: '待回复',
+      color: '#d97706',
+      sortOrder: 0,
+      unreadCount: 2,
+      totalCount: 5,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    },
+    {
+      id: 't-finance',
+      name: '财务',
+      color: '#2563eb',
+      sortOrder: 1,
+      unreadCount: 0,
+      totalCount: 3,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    },
+    {
+      id: 't-quarter',
+      name: '季度 汇报',
+      color: '#7c3aed',
+      sortOrder: 2,
+      unreadCount: 1,
+      totalCount: 1,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    },
+  ]
+
+  it('extracts single, multiple, Chinese-prefixed, and quoted tag tokens alongside keywords', () => {
+    expect(parseTagSearch('tag:待回复 发票', tags)).toEqual({
+      text: '发票',
+      tagIds: ['t-reply'],
+    })
+    expect(parseTagSearch('tag:待回复 标签:财务 合同', tags)).toEqual({
+      text: '合同',
+      tagIds: ['t-reply', 't-finance'],
+    })
+    expect(parseTagSearch('标签："季度 汇报" tag:财务', tags)).toEqual({
+      text: '',
+      tagIds: ['t-quarter', 't-finance'],
+    })
+  })
+
+  it('deduplicates repeated tag tokens and ignores unknown tags', () => {
+    expect(parseTagSearch('tag:待回复 标签：待回复', tags)).toEqual({
+      text: '',
+      tagIds: ['t-reply'],
+    })
+    expect(parseTagSearch('tag:不存在 发票', tags)).toBeNull()
   })
 })

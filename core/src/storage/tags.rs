@@ -92,6 +92,8 @@ pub(crate) struct TagMutation {
     pub outcome: SetEmailTagsOutcome,
     pub effects: ArchiveEffects,
     pub restores: Vec<TagRestoreEntry>,
+    /// Portable `(account_id, message_id, all_tags_removed)` entries for E2EE dirty tracking.
+    pub e2ee_dirty: Vec<(String, String, bool)>,
 }
 
 fn resolve_message_tag_key(
@@ -585,6 +587,7 @@ impl Storage {
             }
         }
 
+        let backend_map = self.account_backend_map()?;
         let tx = self.db.transaction()?;
         for tag_id in add_ids.iter().chain(remove_ids.iter()) {
             let exists: bool = tx.query_row(
@@ -604,6 +607,7 @@ impl Storage {
         let mut account_ids = BTreeSet::new();
         let mut changed_email_ids = Vec::new();
         let mut restores = Vec::new();
+        let mut e2ee_dirty = Vec::new();
 
         for email_id in unique_emails {
             let Some((account_id, source_id, archive_key)) =
@@ -640,6 +644,19 @@ impl Storage {
             }
             if !added_for_email.is_empty() || !removed_for_email.is_empty() {
                 changed_count += 1;
+                if let Some(msg_id) = archive_key.strip_prefix("m:")
+                    && !msg_id.is_empty()
+                    && backend_map.get(&account_id).map(|b| b.backend)
+                        != Some(crate::accounts::backend::MailBackend::Local)
+                {
+                    let remaining: i64 = tx
+                        .prepare_cached(
+                            "SELECT COUNT(*) FROM message_tags
+                         WHERE account_id = ?1 AND mailbox_source_id = ?2 AND archive_key = ?3",
+                        )?
+                        .query_row(params![account_id, source_id, archive_key], |r| r.get(0))?;
+                    e2ee_dirty.push((account_id.clone(), msg_id.to_owned(), remaining == 0));
+                }
                 account_ids.insert(account_id);
                 if changed_email_ids.len() < MAX_TAG_BATCH {
                     changed_email_ids.push(email_id.clone());
@@ -664,6 +681,7 @@ impl Storage {
                 changed_count,
             },
             restores,
+            e2ee_dirty,
         })
     }
 
@@ -1309,6 +1327,30 @@ mod tests {
         let listed_after = f.service.list_mail_tags().unwrap();
         assert_eq!(listed_after[0].unread_count, 0);
         assert_eq!(listed_after[0].total_count, 1);
+        // Multi-tag AND filter (`tag_ids`) returns only messages carrying EVERY requested tag.
+        f.service
+            .set_email_tags(
+                &SetEmailTagsRequest {
+                    email_ids: vec![id3.clone()],
+                    add_tag_ids: vec![tag_a.id.clone()],
+                    remove_tag_ids: vec![],
+                },
+                false,
+            )
+            .unwrap();
+        let both_tags = f
+            .service
+            .list_emails(&EmailListQuery {
+                tag_ids: vec![tag_a.id.clone(), tag_b.id.clone()],
+                archive: Some(ArchiveScope::Include),
+                snooze: Some(SnoozeScope::Include),
+                exclude_folder_roles: vec![FolderRole::Junk, FolderRole::Trash],
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(both_tags.items.len(), 1);
+        assert_eq!(both_tags.items[0].id, id1);
+
         let untagged_detail = f.service.get_email(&id3).unwrap();
         assert!(!untagged_detail.summary.is_read);
     }

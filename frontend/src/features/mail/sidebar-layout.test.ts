@@ -1,15 +1,23 @@
 import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_RESOLVED_SIDEBAR_LAYOUT,
+  DEFAULT_SIDEBAR_SECTIONS,
   canMoveSidebarItemByOffset,
   findSidebarItemZone,
   isDefaultSidebarLayout,
+  isSidebarSectionCollapsed,
   mailboxToSidebarItemId,
   moveSidebarItemByOffset,
   moveSidebarItemToZone,
+  moveSidebarSection,
   normalizeSidebarSettings,
   resolveSidebarLayout,
+  resolveSidebarSections,
+  setHideTagsSection,
+  setPinnedOrder,
+  setSidebarSectionCollapsed,
   toSidebarSettings,
+  togglePinnedTag,
 } from './sidebar-layout'
 
 describe('sidebar-layout', () => {
@@ -121,5 +129,40 @@ describe('sidebar-layout', () => {
     expect(mailboxToSidebarItemId({ kind: 'outbox' })).toBeNull()
     expect(mailboxToSidebarItemId({ kind: 'blocked' })).toBeNull()
     expect(mailboxToSidebarItemId({ kind: 'tag', tagId: 't1' })).toBeNull()
+  })
+
+  it('resolves, reorders, collapses lower sections, hides tags, and manages pinned tags/order', () => {
+    expect(resolveSidebarSections(undefined)).toEqual(DEFAULT_SIDEBAR_SECTIONS)
+
+    let settings = moveSidebarSection(undefined, 'tags', -1)
+    expect(resolveSidebarSections(settings)).toEqual(['tags', 'pinned', 'mailboxes', 'localFolders'])
+
+    settings = setSidebarSectionCollapsed(settings, 'tags', true)
+    expect(isSidebarSectionCollapsed(settings, 'tags')).toBe(true)
+    expect(isSidebarSectionCollapsed(settings, 'mailboxes')).toBe(false)
+
+    settings = setHideTagsSection(settings, true)
+    expect(settings.hideTagsSection).toBe(true)
+
+    const tagId = '00000000-0000-4000-8000-0000000000aa'
+    settings = togglePinnedTag(settings, tagId)
+    expect(settings.pinnedTagIds).toEqual([tagId])
+    expect(settings.pinnedOrder).toEqual([`tag:${tagId}`])
+
+    settings = setPinnedOrder(settings, ['folder:f1', `tag:${tagId}`])
+    expect(settings.pinnedOrder).toEqual(['folder:f1', `tag:${tagId}`])
+
+    // Profile-scoped reorder preserves pinned items from accounts outside the active profile.
+    const multiProfile = setPinnedOrder(
+      { ...settings, pinnedOrder: ['folder:f-other-profile', 'folder:f1', `tag:${tagId}`] },
+      [`tag:${tagId}`, 'folder:f1'],
+      [tagId],
+      new Set(['folder:f1', `tag:${tagId}`]),
+    )
+    expect(multiProfile.pinnedOrder).toEqual(['folder:f-other-profile', `tag:${tagId}`, 'folder:f1'])
+
+    settings = togglePinnedTag(settings, tagId)
+    expect(settings.pinnedTagIds).toBeUndefined()
+    expect(settings.pinnedOrder).toEqual(['folder:f1'])
   })
 })

@@ -1484,11 +1484,11 @@ impl Storage {
                 watch_clauses.push("m.account_id IN (SELECT value FROM json_each(?))".into());
                 watch_values.push(encode(account_ids)?.into());
             }
-            if let Some(tag_id) = &query.tag_id {
+            for tag_id in required_tag_ids(query) {
                 watch_clauses.push(
                     "EXISTS (SELECT 1 FROM message_tags mt WHERE mt.account_id = m.account_id AND mt.mailbox_source_id = m.mailbox_source_id AND mt.tag_id = ? AND mt.archive_key = CASE WHEN COALESCE(m.message_id_header, '') <> '' THEN 'm:' || m.message_id_header ELSE 'i:' || m.id END)".into(),
                 );
-                watch_values.push(tag_id.clone().into());
+                watch_values.push(tag_id.into());
             }
             if conv_sibling.is_some() {
                 watch_clauses.push(
@@ -1533,11 +1533,11 @@ impl Storage {
                 local_watch_clauses.push("o.account_id IN (SELECT value FROM json_each(?))".into());
                 local_watch_values.push(encode(account_ids)?.into());
             }
-            if let Some(tag_id) = &query.tag_id {
+            for tag_id in required_tag_ids(query) {
                 local_watch_clauses.push(
                     "EXISTS (SELECT 1 FROM message_tags mt WHERE mt.account_id = o.account_id AND mt.mailbox_source_id = a.mailbox_source_id AND mt.tag_id = ? AND mt.archive_key = CASE WHEN trim(o.message_id, '<>') <> '' THEN 'm:' || trim(o.message_id, '<>') ELSE 'o:' || o.id END)".into(),
                 );
-                local_watch_values.push(tag_id.clone().into());
+                local_watch_values.push(tag_id.into());
             }
             if conv_sibling.is_some() {
                 local_watch_clauses.push(
@@ -2115,13 +2115,17 @@ impl Storage {
             }
         }
 
-        if let Some(tag_id) = &query.tag_id {
+        let req_tags = required_tag_ids(query);
+        if !req_tags.is_empty() {
             let mut summaries: Vec<EmailSummary> =
                 collected.iter().map(|(_, _, item)| item.clone()).collect();
             self.attach_tags(&mut summaries)?;
             let mut keep = std::collections::HashSet::new();
             for item in summaries {
-                if item.tag_ids.iter().any(|t| t == tag_id) {
+                if req_tags
+                    .iter()
+                    .all(|req| item.tag_ids.iter().any(|t| t == req))
+                {
                     keep.insert(item.id);
                 }
             }
@@ -4329,11 +4333,25 @@ struct ScopedFolder {
 const MAX_PER_FOLDER_ARMS: usize = 128;
 const MAX_PER_FOLDER_PARAMS: usize = 16_000;
 
+fn required_tag_ids(query: &EmailListQuery) -> Vec<String> {
+    let mut ids = Vec::new();
+    if let Some(tag_id) = &query.tag_id {
+        ids.push(tag_id.clone());
+    }
+    for tag_id in &query.tag_ids {
+        if !ids.contains(tag_id) {
+            ids.push(tag_id.clone());
+        }
+    }
+    ids
+}
+
 fn per_folder_ok(query: &EmailListQuery, folders: usize, extra_values: usize) -> bool {
     query.text.is_none()
         && query.from_address.is_none()
         && query.correspondent_addresses.is_empty()
         && query.tag_id.is_none()
+        && query.tag_ids.is_empty()
         && folders <= MAX_PER_FOLDER_ARMS
         && folders * (extra_values + 2) <= MAX_PER_FOLDER_PARAMS
 }
@@ -4589,7 +4607,7 @@ fn content_filters_aliased(
             filter.add(&format!("NOT {in_main_list}"), code_cutoff.to_owned());
         }
     }
-    if let Some(tag_id) = &query.tag_id {
+    for tag_id in required_tag_ids(query) {
         filter.add(
             &format!(
                 "EXISTS (SELECT 1 FROM message_tags mt WHERE mt.account_id = {m}.account_id AND mt.mailbox_source_id = {m}.mailbox_source_id AND mt.archive_key = CASE WHEN COALESCE({m}.message_id_header, '') <> '' THEN 'm:' || {m}.message_id_header ELSE 'i:' || {m}.id END AND mt.tag_id = ?)"
@@ -4600,7 +4618,7 @@ fn content_filters_aliased(
             &format!(
                 "EXISTS (SELECT 1 FROM message_tags mt WHERE mt.account_id = {o}.account_id AND mt.mailbox_source_id = {a}.mailbox_source_id AND mt.archive_key = CASE WHEN trim({o}.message_id, '<>') <> '' THEN 'm:' || trim({o}.message_id, '<>') ELSE 'o:' || {o}.id END AND mt.tag_id = ?)"
             ),
-            tag_id.clone(),
+            tag_id,
         );
     }
     let terms = match &query.text {
