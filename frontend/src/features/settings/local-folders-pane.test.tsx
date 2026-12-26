@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { toast } from '@/components/ui/toast'
 import { testClient } from '@/features/accounts/test-fixtures'
 import type { Account, Folder } from '@/generated/accounts'
+import { removedByUser } from '@/features/mail/own-removals'
 import { LocalFoldersPane } from './local-folders-pane'
 
 vi.mock('@/components/ui/toast', () => ({ toast: { success: vi.fn(), info: vi.fn(), error: vi.fn(), close: vi.fn() } }))
@@ -101,6 +102,22 @@ describe('local folders settings', () => {
     await waitFor(() => expect(client.importLocalMessages).toHaveBeenCalledWith('local-1'))
     await userEvent.click(screen.getByRole('button', { name: '导出「资料」' }))
     await waitFor(() => expect(client.exportLocalFolder).toHaveBeenCalledWith('local-1'))
+  })
+
+  it('takes an import back as the user\'s own removal', async () => {
+    const { client } = setup([trash, archive])
+    client.importLocalMessages.mockResolvedValue({ batchId: 'batch', folderId: 'local-1', imported: 2, duplicates: 0, failed: 0 })
+    const known: boolean[] = []
+    client.undoLocalImport.mockImplementation(async () => {
+      known.push(removedByUser(client, { id: 'imported', folderId: 'local-1' }))
+      return 2
+    })
+    await userEvent.click(await screen.findByRole('button', { name: '导入到「资料」' }))
+    await waitFor(() => expect(toast.success).toHaveBeenCalled())
+    const { action } = vi.mocked(toast.success).mock.lastCall![1] as { action: { onClick: () => void } }
+    action.onClick()
+    await waitFor(() => expect(client.undoLocalImport).toHaveBeenCalledWith('batch'))
+    expect(known).toEqual([true])
   })
 
   it('says a skipped message is already in the local folders', async () => {

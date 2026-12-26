@@ -85,7 +85,7 @@ import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import { anchorContextMenuAt } from '@/lib/context-menu-anchor'
 import { cn } from '@/lib/utils'
-import { buildFolderTree, countedUnread, countsUnread, findFolderNode, folderMarkReadStats, folderPathLabel, folderSubtreeHasInbox, loadCollapsed, loadExpanded, partitionFolderTree, pinnedFolderLabel, saveCollapsed, saveExpanded, type FolderNode } from './folder-tree'
+import { buildFolderTree, countedUnread, countsUnread, findFolderNode, folderMarkReadStats, folderPathLabel, folderSubtreeHasInbox, folderWithDescendants, loadCollapsed, loadExpanded, partitionFolderTree, pinnedFolderLabel, saveCollapsed, saveExpanded, type FolderNode } from './folder-tree'
 import {
   dragExpandableAccountIds,
   MAIL_DRAG_TYPE,
@@ -107,6 +107,7 @@ import { visibleSyncFailure } from '@/features/accounts/sync-quiet'
 import { syncFailureHint, syncFailureHintText } from '@/features/accounts/sync-guidance'
 import { formatFullTime } from './format'
 import { useManualSync } from './use-manual-sync'
+import { removeAsUser } from './own-removals'
 import { openIntent } from '@/features/outbox/use-compose'
 import { AccountContextMenu } from './account-context-menu'
 import { FolderContextMenu, type MarkAllReadMenuAction } from './folder-context-menu'
@@ -1950,24 +1951,14 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
             isGmail={gmail}
             onClose={() => setDeletingFolder(null)}
             onConfirm={async (strategy) => {
-              let deletedIds: string[] = [deletingFolder.id]
-              if (deletingFolder.origin === 'local' && strategy === 'moveToTrash') {
-                await client.deleteLocalFolder(deletingFolder.id)
-                const subtree = new Set([deletingFolder.id])
-                for (let changed = true; changed;) {
-                  changed = false
-                  for (const row of folders) {
-                    if (row.parentId && subtree.has(row.parentId) && !subtree.has(row.id)) {
-                      subtree.add(row.id)
-                      changed = true
-                    }
-                  }
+              const subtree = folderWithDescendants(folders, deletingFolder.id)
+              const deletedIds = await removeAsUser(client, (email) => subtree.includes(email.folderId), async () => {
+                if (deletingFolder.origin === 'local' && strategy === 'moveToTrash') {
+                  await client.deleteLocalFolder(deletingFolder.id)
+                  return subtree
                 }
-                deletedIds = Array.from(subtree)
-              } else {
-                const outcome = await client.deleteFolder(deletingFolder.id, strategy)
-                deletedIds = outcome.deletedFolderIds
-              }
+                return (await client.deleteFolder(deletingFolder.id, strategy)).deletedFolderIds
+              })
               if (mailbox.kind === 'folder' && deletedIds.includes(mailbox.folder.id)) {
                 const fallbackInbox = folders.find((row) => row.accountId === deletingFolder.accountId
                   && row.role === 'inbox' && row.selectable && !deletedIds.includes(row.id))
@@ -1985,7 +1976,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
           folder={emptyingFolder}
           onClose={() => setEmptyingFolder(null)}
           onConfirm={async () => {
-            await client.emptyFolder(emptyingFolder.id)
+            await removeAsUser(client, (email) => email.folderId === emptyingFolder.id, () => client.emptyFolder(emptyingFolder.id))
             toast.success(t('mail:folderEmptied', { name: folderLabel(emptyingFolder) }))
             onFoldersChanged?.()
           }}

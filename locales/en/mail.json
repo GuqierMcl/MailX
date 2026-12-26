@@ -215,6 +215,8 @@
   "bodyCorrupt": "The message body saved on this device is missing or damaged and cannot be loaded.",
   "bodyParseFailed": "The message format could not be parsed. Try reloading it.",
   "messageMovedOrDeleted": "The message was moved or deleted, or the mailbox changed. Refresh the list and try again.",
+  "openMessageGone": "This message was updated or removed on the server",
+  "openMessageGoneHint": "If there is a newer version, you can open it from the message list.",
   "mailConnectionFailed": "Could not connect to the mailbox to load this message.",
   "mailAuthenticationFailed": "Couldn't sign in to your mailbox. Check account settings and try again.",
   "mailProviderPolicyFailed": "The mail provider's security policy blocked this download. Check security notices on its website, resolve them, then try again manually.",

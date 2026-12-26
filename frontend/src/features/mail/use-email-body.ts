@@ -81,6 +81,19 @@ export function bodyIdentity(account: Account, state?: AccountSyncState) {
  */
 export type OpenedEmail = Pick<EmailSummary, 'id' | 'accountId'>
 
+/**
+ * Reads a message for the reader's cache entry. A download that never reached the
+ * core leaves nothing there, so the core still calls the body `missing`. Taking that
+ * over a failure on screen would swap the error and its retry button for a loading
+ * placeholder, with nothing loading.
+ */
+async function readEmail(client: MailxClient, queryClient: QueryClient, key: readonly unknown[], id: string): Promise<EmailDetail> {
+  const email = await client.getEmail(id)
+  const shown = queryClient.getQueryData<EmailDetail>(key)
+  if (email.summary.bodyState !== 'missing' || shown?.summary.bodyState !== 'failed') return email
+  return { ...email, summary: { ...email.summary, bodyState: 'failed' }, bodyFailure: shown.bodyFailure }
+}
+
 export function useEmailBody(client: MailxClient, opened: OpenedEmail | null,
   accounts: Account[], states: Record<string, AccountSyncState>) {
   const queryClient = useQueryClient()
@@ -105,7 +118,7 @@ export function useEmailBody(client: MailxClient, opened: OpenedEmail | null,
   const [reloadVersion, setReloadVersion] = useState(0)
   const detail = useQuery({
     queryKey: key,
-    queryFn: () => client.getEmail(id),
+    queryFn: () => readEmail(client, queryClient, key, id),
     enabled: Boolean(id && identity),
   })
   const { mutate } = useMutation({
@@ -210,7 +223,8 @@ export function useEmailBody(client: MailxClient, opened: OpenedEmail | null,
 
   // The message is the single source for what the reader shows, flags included:
   // the core returns the same read, starred and waiting-change values the list
-  // gets. A change made elsewhere reaches it through `refreshOpened`.
+  // gets. A change made elsewhere reaches it when a sync has it read again
+  // (`MAIL_AFTER_SYNC`), and through the events for changes made in MailX.
   const email = detail.data ?? null
   return { detail, email, identity, pending, refetching, reloadVersion, download, refetch }
 }
@@ -227,10 +241,10 @@ export function usePrefetchEmail(client: MailxClient, accounts: Account[], state
   return useCallback((summary: OpenedEmail) => {
     const account = latest.current.accounts.find((item) => item.id === summary.accountId)
     if (!account) return
-    const identity = bodyIdentity(account, latest.current.states[account.id])
+    const key = [...mailKeys.email(summary.id), bodyIdentity(account, latest.current.states[account.id])]
     void queryClient.prefetchQuery({
-      queryKey: [...mailKeys.email(summary.id), identity],
-      queryFn: () => client.getEmail(summary.id),
+      queryKey: key,
+      queryFn: () => readEmail(client, queryClient, key, summary.id),
     })
   }, [client, queryClient])
 }
@@ -266,7 +280,7 @@ export function useConversationCardBody({
   const [reloadVersion, setReloadVersion] = useState(0)
   const detail = useQuery({
     queryKey: key,
-    queryFn: () => client.getEmail(message.id),
+    queryFn: () => readEmail(client, queryClient, key, message.id),
     enabled: Boolean(enabled && message.id && identity),
   })
 

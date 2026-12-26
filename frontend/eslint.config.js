@@ -43,6 +43,19 @@ export default defineConfig([
     },
   },
   {
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: ['src/lib/query-client.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'ArrayExpression > SpreadElement > MemberExpression[object.name="mailKeys"][property.name="all"]',
+          message: "Add a builder to mailKeys in '@/lib/query-client' instead, so MAIL_AFTER_SYNC says what a sync does to this data.",
+        },
+      ],
+    },
+  },
+  {
     files: ['src/components/ui/**/*.{ts,tsx}'],
     rules: {
       // shadcn components intentionally export their variant definitions beside the component.

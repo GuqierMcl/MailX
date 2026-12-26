@@ -220,7 +220,7 @@ export function useMoveEmail(client: MailxClient, folders: Folder[], onLeft: (em
   const refresh = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
-    void queryClient.invalidateQueries({ queryKey: [...mailKeys.all, 'email'] })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.emailDetails() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.reminders() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
   }, [queryClient])

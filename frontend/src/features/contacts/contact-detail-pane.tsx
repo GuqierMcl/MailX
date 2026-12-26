@@ -874,7 +874,7 @@ function CorrespondenceAndAttachmentsPanel({
   }), [accountIds, addresses])
 
   const correspondence = useQuery({
-    queryKey: [...mailKeys.all, 'contacts-correspondence', accountIds ?? 'all', contactKey, addresses],
+    queryKey: mailKeys.correspondence(accountIds, contactKey, addresses),
     queryFn: () => client.listEmails(query),
     enabled: mode === 'mail' && addresses.length > 0 && (accountIds === undefined || accountIds.length > 0),
   })

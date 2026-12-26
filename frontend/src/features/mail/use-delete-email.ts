@@ -6,6 +6,7 @@ import type { EmailSummary, Folder, SelectedEmail } from '@/generated/accounts'
 import { toast } from '@/components/ui/toast'
 import { MailxClientError, type MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
+import { forgetUserRemovals, removeAsUser } from './own-removals'
 import { SELECTION_LIMIT } from './use-list-selection'
 
 /**
@@ -61,12 +62,16 @@ export function useDeleteEmail(client: MailxClient, folders: Folder[], onHidden:
 
   useEffect(() => client.onDeletions(({ givenBack }) => {
     refresh()
-    if (givenBack > 0) toast.error(t('mail:deleteGivenBack', { count: givenBack }))
+    if (givenBack > 0) {
+      forgetUserRemovals(client)
+      toast.error(t('mail:deleteGivenBack', { count: givenBack }))
+    }
   }), [client, refresh])
 
   const undo = useCallback(async (batchId: string) => {
     try {
       await client.undoDelete(batchId)
+      forgetUserRemovals(client)
       refresh()
     } catch (error) {
       toast.error(t('mail:undoDeleteFailed'), { description: errorText(error) })
@@ -75,7 +80,7 @@ export function useDeleteEmail(client: MailxClient, folders: Folder[], onHidden:
 
   const run = useCallback(async (email: EmailSummary, confirmed: boolean, settle?: BatchSettle) => {
     try {
-      const deletion = await client.deleteEmails([email.id], confirmed)
+      const deletion = await removeAsUser(client, ({ id }) => id === email.id, () => client.deleteEmails([email.id], confirmed))
       latest.current.onHidden(email)
       refresh()
       toast.info(deletion.permanent ? t('mail:deletedForGood') : t('mail:movedToTrash'), {
@@ -117,7 +122,7 @@ export function useDeleteEmail(client: MailxClient, folders: Folder[], onHidden:
     let serverSkipped: string[] = []
     if (serverIds.length > 0) {
       try {
-        serverDeletion = await client.deleteEmails(serverIds, confirmed, true)
+        serverDeletion = await removeAsUser(client, ({ id }) => serverIds.includes(id), () => client.deleteEmails(serverIds, confirmed, true))
         const skipped = new Set(serverDeletion.skippedIds)
         serverDone = serverIds.filter((id) => !skipped.has(id))
         serverSkipped = serverDeletion.skippedIds
