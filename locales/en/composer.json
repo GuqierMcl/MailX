@@ -427,7 +427,7 @@
     "moveToCc": "Move to Cc",
     "moveToBcc": "Move to Bcc",
     "copy": "Copy address",
-    "copySelected": "Copy email addresses",
+    "copySelected": "Copy selected addresses",
     "copyFailed": "Could not copy the selected addresses",
     "selectionHint_one": "{{count}} address selected · Press {{shortcut}} to copy · Esc to cancel",
     "selectionHint_other": "{{count}} addresses selected · Press {{shortcut}} to copy · Esc to cancel",

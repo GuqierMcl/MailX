@@ -180,8 +180,8 @@ describe('marquee selection', () => {
     sweep([300, 12], [100, 12], area)
 
     expect(selectedIndexes()).toEqual([1, 2])
-    expect(screen.getByRole('button', { name: 'Beta' })).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByRole('button', { name: 'alpha@example.test' })).toHaveAttribute('aria-selected', 'false')
+    expect(screen.getByRole('button', { name: 'Beta' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'alpha@example.test' })).toHaveAttribute('aria-pressed', 'false')
     expect(hint()).toHaveTextContent(`已选 2 个地址 · ${MOD_KEY}+C 复制 · Esc 取消`)
     expect(marquee().style.display).toBe('none')
 
@@ -313,7 +313,7 @@ describe('selecting chips without blank space', () => {
     press(alpha, 40, 12, { shiftKey: true })
     release(40, 12, { shiftKey: true })
     fireEvent.click(alpha, { shiftKey: true })
-    expect(alpha).toHaveAttribute('aria-selected', 'true')
+    expect(alpha).toHaveAttribute('aria-pressed', 'true')
     expect(input).toHaveValue('')
 
     press(alpha, 40, 12)
@@ -325,27 +325,111 @@ describe('selecting chips without blank space', () => {
     expect(addresses()).toBe('alpha@example.test|beta@example.test|gamma@example.test')
   })
 
-  it('lets the keyboard select chips with Shift+Space and copy them, and Escape clears', async () => {
+  it('keeps a chip selected when a Shift+drag starts and releases over the same chip', () => {
+    render(<Harness initial={[ALPHA, BETA, GAMMA]} />)
+    layoutChips(3)
+    const alpha = screen.getByRole('button', { name: 'alpha@example.test' })
+
+    press(alpha, 10, 12, { shiftKey: true })
+    move(70, 12, { shiftKey: true })
+    release(70, 12, { shiftKey: true })
+    // Real browsers synthesize a click with shiftKey when pointerdown and pointerup share the same chip.
+    fireEvent.click(alpha, { shiftKey: true })
+    expect(selectedIndexes()).toEqual([0])
+    expect(alpha).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('toggles individual chips with Cmd/Ctrl+click without editing them', () => {
+    render(<Harness initial={[ALPHA, BETA, GAMMA]} />)
+    const alpha = screen.getByRole('button', { name: 'alpha@example.test' })
+    const gamma = screen.getByRole('button', { name: '伽马' })
+    const input = screen.getByRole('combobox', { name: '收件人' })
+
+    fireEvent.click(alpha, { metaKey: true })
+    fireEvent.click(gamma, { ctrlKey: true })
+    expect(selectedIndexes()).toEqual([0, 2])
+    expect(input).toHaveValue('')
+    expect(addresses()).toBe('alpha@example.test|beta@example.test|gamma@example.test')
+
+    fireEvent.click(alpha, { ctrlKey: true })
+    expect(selectedIndexes()).toEqual([2])
+  })
+
+  it('removes only the selected chips on Backspace or Delete instead of the unselected tail', () => {
+    render(<Harness initial={[ALPHA, BETA, GAMMA]} />)
+    const { area } = layoutChips(3)
+    const input = screen.getByRole('combobox', { name: '收件人' })
+
+    // Sweep ALPHA and BETA (leaving GAMMA unselected); focus lands on the empty input.
+    sweep([160, 12], [10, 12], area)
+    expect(selectedIndexes()).toEqual([0, 1])
+    expect(input).toHaveFocus()
+
+    fireEvent.keyDown(input, { key: 'Backspace' })
+    expect(addresses()).toBe('gamma@example.test')
+    expect(selectedIndexes()).toEqual([])
+    expect(hint()).toBeNull()
+
+    // Deleting via Delete while focus is on a chip removes the selected chip and focuses the input.
+    const gamma = screen.getByRole('button', { name: '伽马' })
+    gamma.focus()
+    fireEvent.keyDown(gamma, { key: ' ', code: 'Space', shiftKey: true })
+    expect(selectedIndexes()).toEqual([0])
+    fireEvent.keyDown(gamma, { key: 'Delete' })
+    expect(addresses()).toBe('')
+    expect(input).toHaveFocus()
+  })
+
+  it('clears the selection on outside pointerdown or moving focus outside the row', () => {
+    render(<Harness initial={[ALPHA, BETA]} />)
+    const input = screen.getByRole('combobox', { name: '收件人' })
+    const elsewhere = screen.getByRole('button', { name: 'elsewhere' })
+
+    input.focus()
+    fireEvent.keyDown(input, { key: 'a', metaKey: true })
+    expect(selectedIndexes()).toEqual([0, 1])
+    expect(hint()).not.toBeNull()
+
+    fireEvent.pointerDown(elsewhere, { ...mouse, button: 0, buttons: 1 })
+    expect(selectedIndexes()).toEqual([])
+    expect(hint()).toBeNull()
+
+    input.focus()
+    fireEvent.keyDown(input, { key: 'a', metaKey: true })
+    expect(selectedIndexes()).toEqual([0, 1])
+    fireEvent.blur(input, { relatedTarget: elsewhere })
+    expect(selectedIndexes()).toEqual([])
+    expect(hint()).toBeNull()
+  })
+
+  it('lets the keyboard select chips with Shift+Space and copy them, and Escape clears without leaking to window', async () => {
     const writeText = mockClipboard()
     render(<Harness initial={[ALPHA, BETA, GAMMA]} />)
     const beta = screen.getByRole('button', { name: 'Beta' })
     beta.focus()
 
     fireEvent.keyDown(beta, { key: ' ', code: 'Space', shiftKey: true })
-    expect(beta).toHaveAttribute('aria-selected', 'true')
+    expect(beta).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('combobox', { name: '收件人' })).toHaveValue('')
     expect(hint()).not.toBeNull()
 
     fireEvent.keyDown(beta, { key: 'c', metaKey: true })
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('Beta <beta@example.test>'))
 
-    fireEvent.keyDown(beta, { key: 'Escape' })
-    expect(beta).toHaveAttribute('aria-selected', 'false')
+    const windowEsc = vi.fn()
+    window.addEventListener('keydown', windowEsc)
+    try {
+      fireEvent.keyDown(beta, { key: 'Escape' })
+    } finally {
+      window.removeEventListener('keydown', windowEsc)
+    }
+    expect(beta).toHaveAttribute('aria-pressed', 'false')
     expect(hint()).toBeNull()
+    expect(windowEsc).not.toHaveBeenCalled()
 
     fireEvent.keyDown(beta, { key: ' ', code: 'Space', shiftKey: true })
     fireEvent.keyDown(beta, { key: ' ', code: 'Space', shiftKey: true })
-    expect(beta).toHaveAttribute('aria-selected', 'false')
+    expect(beta).toHaveAttribute('aria-pressed', 'false')
   })
 
   it('lets the input keep its own select-all when there is typed text', () => {
@@ -413,8 +497,8 @@ describe('copying a selection', () => {
     const menu = await screen.findByRole('menu')
     expect(hint()).not.toBeNull()
     expect(Array.from(menu.querySelectorAll('[role=menuitem]')).map((item) => item.textContent))
-      .toEqual(['复制邮箱地址', '移到抄送', '移到密送', '复制地址', '移除'])
-    await userEvent.click(screen.getByRole('menuitem', { name: '复制邮箱地址' }))
+      .toEqual(['复制所选地址', '移到抄送', '移到密送', '复制地址', '移除'])
+    await userEvent.click(screen.getByRole('menuitem', { name: '复制所选地址' }))
     expect(hint()).not.toBeNull()
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('alpha@example.test, Beta <beta@example.test>, 伽马 <gamma@example.test>'))
   })
@@ -487,8 +571,8 @@ describe('selection across rows', () => {
     fireEvent.keyDown(to, { key: 'a', metaKey: true })
     expect(selectedIn('收件人')).toEqual([0, 1])
     expect(selectedIn('抄送')).toEqual([])
-    expect(within(field('收件人')).getByRole('button', { name: 'Beta' })).toHaveAttribute('aria-selected', 'true')
-    expect(within(field('抄送')).getByRole('button', { name: '伽马' })).toHaveAttribute('aria-selected', 'false')
+    expect(within(field('收件人')).getByRole('button', { name: 'Beta' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(field('抄送')).getByRole('button', { name: '伽马' })).toHaveAttribute('aria-pressed', 'false')
 
     fireEvent.keyDown(to, { key: 'c', metaKey: true })
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('alpha@example.test, Beta <beta@example.test>'))

@@ -11,7 +11,7 @@ import { toast } from '@/components/ui/toast'
 import { anchorContextMenuAt } from '@/lib/context-menu-anchor'
 import { cn } from '@/lib/utils'
 import { writeClipboardText } from '@/lib/clipboard'
-import { MOD_KEY } from '@/features/mail/shortcuts'
+import { IS_MAC, MOD_KEY } from '@/features/mail/shortcuts'
 import { formatMailboxList, formatRecipient, isValidAddress, mergeRecipients, parseRecipients, splitRecipients, parseRecipient, type Recipient } from './address-parse'
 import { SuggestionList } from './recipient-suggestions'
 import { useContactSuggestions, type SuggestContacts } from './use-contact-suggestions'
@@ -74,6 +74,11 @@ const MARQUEE_THRESHOLD = 4
 /** A drag that ends over a chip must not also edit or toggle it. */
 const CLICK_GRACE_MS = 300
 
+/** Shift or the platform primary modifier (`⌘` on macOS, `Ctrl` elsewhere; `metaKey` also accepted on non-Mac) selects chips instead of moving or editing them. */
+function isRecipientSelectModifier(event: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean; altKey: boolean }): boolean {
+  return !event.altKey && (event.shiftKey || event.metaKey || (!IS_MAC && event.ctrlKey))
+}
+
 type ChipBox = { index: number; left: number; top: number; right: number; bottom: number }
 type AreaBox = { left: number; top: number; right: number; bottom: number }
 
@@ -82,7 +87,7 @@ type MarqueeGesture = {
   pointerId: number
   startX: number
   startY: number
-  /** Keep the chips selected before the sweep (Shift, or a drag that started on a selected chip) and add to them. */
+  /** Keep the chips selected before the sweep (Shift/Cmd/Ctrl, or a drag that started on a selected chip) and add to them. */
   additive: boolean
   base: ReadonlySet<number>
   /** What was selected before this gesture; restored when the pointer is cancelled. */
@@ -90,7 +95,6 @@ type MarqueeGesture = {
   chips: ChipBox[]
   area: AreaBox
   active: boolean
-  cancelled: boolean
   applied: ReadonlySet<number> | null
 }
 
@@ -116,8 +120,9 @@ function hasNativeTextSelection(input: HTMLInputElement | null): boolean {
  * suggestions (sending.md section 17.4) attach to that input.
  *
  * Chips can be selected together (rubber band from the row's blank space,
- * Shift+click, Shift+Space, Cmd/Ctrl+A) and copied as RFC 5322 address text
- * (Cmd/Ctrl+C, the chip menu). Esc or a click on blank space clears them.
+ * Shift/Cmd/Ctrl+click, Shift+Space, Cmd/Ctrl+A) and copied as RFC 5322 address text
+ * (Cmd/Ctrl+C, the chip menu) or removed with Backspace/Delete. Esc or clicking blank
+ * space / outside the row clears them.
  */
 export function RecipientField({ label, value, onChange, disabled, autoFocus, trailing, row, onMove, onFocusChange, fieldRef, suggest, exclude = NONE }: RecipientFieldProps) {
   useTranslation('composer')
@@ -146,6 +151,11 @@ export function RecipientField({ label, value, onChange, disabled, autoFocus, tr
   const gestureRef = useRef<MarqueeGesture | null>(null)
   const detachGesture = useRef<(() => void) | null>(null)
   const suppressClickUntil = useRef(0)
+  const openMenuChipRef = useRef<number | null>(null)
+  const onMenuOpenChange = useCallback((chipIndex: number, open: boolean) => {
+    if (open) openMenuChipRef.current = chipIndex
+    else if (openMenuChipRef.current === chipIndex) openMenuChipRef.current = null
+  }, [])
   const setChipAreaNode = useCallback((element: HTMLDivElement | null) => {
     chipAreaRef.current = element
     setChipArea(element)
@@ -164,8 +174,22 @@ export function RecipientField({ label, value, onChange, disabled, autoFocus, tr
   // Adding, removing, editing or moving recipients retires the selection.
   const listKey = value.map((item) => `${item.valid ? '1' : '0'}\u0000${item.name ?? ''}\u0000${item.address}`).join('\u0001')
   useEffect(() => {
+    openMenuChipRef.current = null
     if (selectedRef.current.size > 0) clearSelf()
   }, [listKey, clearSelf])
+
+  // Clicking outside this row (except its chip context menu) dismisses the selection.
+  useEffect(() => {
+    if (selected.size === 0) return
+    const onDocumentPointerDown = (native: PointerEvent) => {
+      const target = native.target instanceof Element ? native.target : null
+      if (!target || rowRef.current?.contains(target)) return
+      if (target.closest('[data-slot="context-menu-content"], [role="menu"]')) return
+      clearSelf()
+    }
+    document.addEventListener('pointerdown', onDocumentPointerDown, true)
+    return () => document.removeEventListener('pointerdown', onDocumentPointerDown, true)
+  }, [selected.size, clearSelf])
 
   useImperativeHandle(fieldRef, () => ({
     focus: () => inputRef.current?.focus(),
@@ -255,6 +279,9 @@ export function RecipientField({ label, value, onChange, disabled, autoFocus, tr
         if (!(event.metaKey || event.ctrlKey)) event.preventDefault()
         commitText()
       }
+    } else if ((event.key === 'Backspace' || event.key === 'Delete') && text === '' && selectedRef.current.size > 0 && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      event.preventDefault()
+      removeSelected()
     } else if (event.key === 'Backspace' && text === '' && value.length > 0) {
       event.preventDefault()
       onChange(value.slice(0, -1))
@@ -281,6 +308,15 @@ export function RecipientField({ label, value, onChange, disabled, autoFocus, tr
   const remove = useCallback((index: number) => {
     clearSelf()
     onChange(value.filter((_, position) => position !== index))
+  }, [clearSelf, onChange, value])
+
+  const removeSelected = useCallback((): boolean => {
+    const picked = selectedRef.current
+    if (picked.size === 0) return false
+    clearSelf()
+    onChange(value.filter((_, position) => !picked.has(position)))
+    inputRef.current?.focus()
+    return true
   }, [clearSelf, onChange, value])
 
   const moveChip = useCallback((index: number, to: RecipientRow) => {
@@ -312,7 +348,6 @@ export function RecipientField({ label, value, onChange, disabled, autoFocus, tr
   }, [pickSelected])
 
   const applyGesture = useCallback((gesture: MarqueeGesture, clientX: number, clientY: number) => {
-    if (gesture.cancelled) return
     const dx = clientX - gesture.startX
     const dy = clientY - gesture.startY
     if (!gesture.active) {
@@ -378,7 +413,6 @@ export function RecipientField({ label, value, onChange, disabled, autoFocus, tr
       chips,
       area: { left: box.left, top: box.top, right: box.right, bottom: box.bottom },
       active: false,
-      cancelled: false,
       applied: null,
     }
     gestureRef.current = gesture
@@ -392,7 +426,7 @@ export function RecipientField({ label, value, onChange, disabled, autoFocus, tr
       if (native.pointerId === gesture.pointerId) finishGesture('cancel')
     }
     const key = (native: globalThis.KeyboardEvent) => {
-      if (native.key !== 'Escape' || native.isComposing) return
+      if (native.key !== 'Escape' || native.isComposing || native.keyCode === 229) return
       native.preventDefault()
       native.stopPropagation()
       finishGesture('clear')
@@ -414,6 +448,7 @@ export function RecipientField({ label, value, onChange, disabled, autoFocus, tr
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (disabled || event.button !== 0 || !event.isPrimary || event.pointerType === 'touch') return
+    if (IS_MAC && event.ctrlKey && !event.metaKey) return
     const target = event.target as HTMLElement
     // Menus and other poppers are rendered inside this component tree but outside the row in the DOM.
     if (!rowRef.current?.contains(target)) return
@@ -421,9 +456,9 @@ export function RecipientField({ label, value, onChange, disabled, autoFocus, tr
     const chipElement = target.closest<HTMLElement>('[data-recipient-chip]')
     if (chipElement) {
       if (target.closest('[data-chip-remove]')) return
-      // A drag that starts on a selected chip (or with Shift) sweeps the selection; the chip's
+      // A drag that starts on a selected chip (or with Shift/Cmd/Ctrl) sweeps the selection; the chip's
       // own drag is disabled while selected, so one gesture never moves chips and selects at once.
-      if (event.shiftKey || selectedRef.current.has(Number(chipElement.dataset.index))) beginGesture(event, true)
+      if (isRecipientSelectModifier(event) || selectedRef.current.has(Number(chipElement.dataset.index))) beginGesture(event, true)
       return
     }
     if (target.closest('button, a, [role="button"], label')) return
@@ -434,17 +469,18 @@ export function RecipientField({ label, value, onChange, disabled, autoFocus, tr
     event.preventDefault()
     input?.focus()
     if (value.length === 0) return
-    if (event.shiftKey) beginGesture(event, true)
+    if (isRecipientSelectModifier(event)) beginGesture(event, true)
     else {
       setSelection(EMPTY_SELECTION)
       beginGesture(event, false)
     }
   }
 
-  // Capture: a chip's tooltip trigger consumes Escape on its own keydown when open, and the
-  // suggestion list closes first while the input has one; everything else reaches the row.
+  // Capture: a chip's focus-opened tooltip consumes Escape on its own bubble keydown, while
+  // the suggestion list still closes first when open on the input; stopping native propagation
+  // keeps Escape from leaking to window listeners (such as SendButton confirmation or a Dialog).
   const onFieldKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (disabled || event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (disabled || event.nativeEvent.isComposing || composing.current || event.keyCode === 229) return
     const target = event.target as Node
     if (!rowRef.current?.contains(target)) return
     const mod = (event.metaKey || event.ctrlKey) && !event.altKey
@@ -453,7 +489,16 @@ export function RecipientField({ label, value, onChange, disabled, autoFocus, tr
       if (selectedRef.current.size === 0) return
       event.preventDefault()
       event.stopPropagation()
+      event.nativeEvent.stopPropagation()
       clearSelf()
+      return
+    }
+    if (!mod && !event.altKey && (event.key === 'Backspace' || event.key === 'Delete')) {
+      if (selectedRef.current.size === 0) return
+      if (target === inputRef.current && inputRef.current && inputRef.current.value !== '') return
+      event.preventDefault()
+      event.stopPropagation()
+      removeSelected()
       return
     }
     if (!mod || event.shiftKey) return
@@ -494,13 +539,22 @@ export function RecipientField({ label, value, onChange, disabled, autoFocus, tr
       data-drop-target={isDropTarget || undefined}
       className="group/field flex items-start gap-2 rounded-lg px-2 py-1 transition-colors focus-within:bg-muted/50 hover:bg-muted/30 data-drop-target:bg-muted/60 motion-reduce:transition-none"
       onFocus={(event) => { if (focusLeaves(event)) onFocusChange?.(true) }}
-      onBlur={(event) => { if (focusLeaves(event)) onFocusChange?.(false) }}
+      onBlur={(event) => {
+        if (focusLeaves(event)) {
+          onFocusChange?.(false)
+          const next = event.relatedTarget instanceof Element ? event.relatedTarget : null
+          if (next && openMenuChipRef.current === null && !next.closest('[data-slot="context-menu-content"], [role="menu"]')) {
+            clearSelf()
+          }
+        }
+      }}
       onPointerDown={onPointerDown}
       onKeyDownCapture={onFieldKeyDown}
       onCopy={onCopy}
       onMouseDown={(event) => {
         // Clicking the empty part of the row (or of the chip area) focuses the input, not the chips.
-        if (event.target === event.currentTarget || (event.target as HTMLElement).dataset.slot === 'recipient-chips') {
+        const slot = (event.target as HTMLElement).dataset.slot
+        if (event.target === event.currentTarget || slot === 'recipient-chips' || slot === 'recipient-input-slot') {
           event.preventDefault()
           inputRef.current?.focus()
         }
@@ -525,42 +579,58 @@ export function RecipientField({ label, value, onChange, disabled, autoFocus, tr
             onMove={onMove ? moveChip : undefined}
             onToggleSelect={toggleSelection}
             onCopySelected={copySelection}
+            onMenuOpenChange={onMenuOpenChange}
           />
         ))}
         {/* Unfocused it takes only what is left of the last line, so full chips never leave an empty
-            line under them; focused it keeps room to type and wraps only when the line is truly full. */}
-        <input
-          id={id}
-          ref={inputRef}
-          value={text}
-          disabled={disabled}
-          autoFocus={autoFocus}
-          aria-invalid={invalidCount > 0 || undefined}
-          role="combobox"
-          aria-autocomplete="list"
-          aria-expanded={suggestions.open}
-          aria-controls={suggestions.open ? listId : undefined}
-          aria-activedescendant={suggestions.open ? optionId(suggestions.active) : undefined}
-          autoComplete="off"
-          autoCapitalize="off"
-          spellCheck={false}
-          onChange={(event) => onInput(event.target.value)}
-          onKeyDown={onKeyDown}
-          onPaste={onPaste}
-          onBlur={commitText}
-          onCompositionStart={() => { composing.current = true }}
-          onCompositionEnd={(event) => {
-            composing.current = false
-            suggestions.request(splitRecipients(event.currentTarget.value).trailing)
-          }}
-          className="h-6 w-0 min-w-0 flex-1 basis-0 bg-transparent text-sm focus:min-w-16 focus:basis-16 outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
-        />
-        {selectedCount > 0 && (
-          <span role="status" aria-live="polite" data-slot="recipient-selection-hint"
-            className="pointer-events-none ml-auto inline-flex h-6 shrink-0 items-center rounded-md bg-muted px-1.5 text-xs whitespace-nowrap text-muted-foreground">
-            {t('composer:recipient.selectionHint', { count: selectedCount, shortcut: `${MOD_KEY}+C` })}
-          </span>
-        )}
+            line under them; focused (or with a selection) it shares one non-wrapping trailing slot with
+            the hint so showing the hint never wraps onto a new line mid-drag. */}
+        <div
+          data-slot="recipient-input-slot"
+          className={cn(
+            'flex h-6 min-w-0 flex-1 basis-0 items-center gap-1 focus-within:min-w-16 focus-within:basis-16',
+            selectedCount > 0 && 'min-w-16 basis-16',
+          )}
+        >
+          <input
+            id={id}
+            ref={inputRef}
+            value={text}
+            disabled={disabled}
+            autoFocus={autoFocus}
+            aria-invalid={invalidCount > 0 || undefined}
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={suggestions.open}
+            aria-controls={suggestions.open ? listId : undefined}
+            aria-activedescendant={suggestions.open ? optionId(suggestions.active) : undefined}
+            autoComplete="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            onChange={(event) => onInput(event.target.value)}
+            onKeyDown={onKeyDown}
+            onPaste={onPaste}
+            onBlur={commitText}
+            onCompositionStart={() => { composing.current = true }}
+            onCompositionEnd={(event) => {
+              composing.current = false
+              suggestions.request(splitRecipients(event.currentTarget.value).trailing)
+            }}
+            className="h-6 w-0 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
+          />
+          {selectedCount > 0 && (
+            <span
+              role="status"
+              aria-live="polite"
+              data-slot="recipient-selection-hint"
+              className="pointer-events-none ml-auto inline-flex h-6 min-w-0 max-w-full shrink items-center rounded-md bg-muted px-1.5 text-xs text-muted-foreground"
+            >
+              <span className="truncate">
+                {t('composer:recipient.selectionHint', { count: selectedCount, shortcut: `${MOD_KEY}+C` })}
+              </span>
+            </span>
+          )}
+        </div>
       </div>
       {trailing && <div className="flex h-6 shrink-0 items-center gap-0.5">{trailing}</div>}
       {suggestions.open && (
@@ -586,16 +656,17 @@ type RecipientChipProps = {
   onMove?: (index: number, to: RecipientRow) => void
   onToggleSelect: (index: number) => void
   onCopySelected: () => void
+  onMenuOpenChange: (index: number, open: boolean) => void
 }
 
 /**
  * One address. Click edits it, the × removes it; a drag (pointer only, after a
  * few pixels so a click stays a click) moves it to another row, and the context
  * menu (right click, the menu key or Shift+F10) offers the same by keyboard.
- * Shift+click or Shift+Space selects it instead of editing; a selected chip
+ * Shift/Cmd/Ctrl+click or Shift+Space selects it instead of editing; a selected chip
  * drags the row's selection rather than moving itself.
  */
-const RecipientChip = memo(function RecipientChip({ item, index, row, disabled, selected, showCopySelected, suppressClickUntil, onEdit, onRemove, onMove, onToggleSelect, onCopySelected }: RecipientChipProps) {
+const RecipientChip = memo(function RecipientChip({ item, index, row, disabled, selected, showCopySelected, suppressClickUntil, onEdit, onRemove, onMove, onToggleSelect, onCopySelected, onMenuOpenChange }: RecipientChipProps) {
   const chip = useRef<HTMLSpanElement | null>(null)
   const draggedAt = useRef(0)
   const { ref, handleRef, isDragging } = useDraggable<RecipientDragData>({
@@ -610,7 +681,7 @@ const RecipientChip = memo(function RecipientChip({ item, index, row, disabled, 
   const targets = row && onMove ? (['to', 'cc', 'bcc'] as const).filter((target) => target !== row) : []
 
   return (
-    <ContextMenuPrimitive.Root disabled={disabled}>
+    <ContextMenuPrimitive.Root disabled={disabled} onOpenChange={(open) => onMenuOpenChange(index, open)}>
       <ContextMenuPrimitive.Trigger
         render={<span ref={(element: HTMLSpanElement | null) => { chip.current = element; ref(element) }} />}
         data-recipient-chip=""
@@ -634,13 +705,13 @@ const RecipientChip = memo(function RecipientChip({ item, index, row, disabled, 
                 ref={handleRef}
                 type="button"
                 disabled={disabled}
-                aria-selected={selected}
+                aria-pressed={selected}
                 onClick={(event) => {
-                  if (event.shiftKey) {
+                  if (Date.now() - draggedAt.current < CLICK_GRACE_MS || Date.now() < suppressClickUntil.current) return
+                  if (isRecipientSelectModifier(event)) {
                     onToggleSelect(index)
                     return
                   }
-                  if (Date.now() - draggedAt.current < CLICK_GRACE_MS || Date.now() < suppressClickUntil.current) return
                   onEdit(index)
                 }}
                 onKeyDown={(event) => {

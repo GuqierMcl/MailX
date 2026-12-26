@@ -1174,8 +1174,8 @@ describe('selecting recipients', () => {
     })
 
     expect(chips.map((chip) => chip.hasAttribute('data-selected'))).toEqual([false, true])
-    expect(within(to).getByRole('button', { name: 'li@example.org' })).toHaveAttribute('aria-selected', 'true')
-    expect(within(rowOf('抄送')).getByRole('button', { name: '王五' })).toHaveAttribute('aria-selected', 'false')
+    expect(within(to).getByRole('button', { name: 'li@example.org' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(rowOf('抄送')).getByRole('button', { name: '王五' })).toHaveAttribute('aria-pressed', 'false')
     expect(hint()).toHaveTextContent(`已选 1 个地址 · ${MOD_KEY}+C 复制 · Esc 取消`)
 
     const input = screen.getByRole('combobox', { name: '收件人' })
@@ -1196,8 +1196,8 @@ describe('selecting recipients', () => {
     input.focus()
     fireEvent.keyDown(input, { key: 'a', metaKey: true })
 
-    expect(within(rowOf('收件人')).getByRole('button', { name: '张三' })).toHaveAttribute('aria-selected', 'true')
-    expect(within(rowOf('抄送')).getByRole('button', { name: '王五' })).toHaveAttribute('aria-selected', 'false')
+    expect(within(rowOf('收件人')).getByRole('button', { name: '张三' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(rowOf('抄送')).getByRole('button', { name: '王五' })).toHaveAttribute('aria-pressed', 'false')
     fireEvent.keyDown(input, { key: 'c', metaKey: true })
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('张三 <zs@example.com>, li@example.org'))
   })
@@ -1207,7 +1207,7 @@ describe('selecting recipients', () => {
     await body()
     const alpha = within(headerRows()).getByRole('button', { name: '张三' })
     fireEvent.click(alpha, { shiftKey: true })
-    expect(alpha).toHaveAttribute('aria-selected', 'true')
+    expect(alpha).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('combobox', { name: '收件人' })).toHaveValue('')
 
     fireEvent.click(alpha)
@@ -1250,7 +1250,7 @@ describe('selecting recipients', () => {
     expect(client.updateDraft).not.toHaveBeenCalledWith(expect.objectContaining({ cc: expect.anything() }))
   })
 
-  it('Shift+drag on an unselected chip sweeps the selection and never starts a dnd chip drag', async () => {
+  it('Shift+drag and Cmd/Ctrl+drag on an unselected chip sweep the selection and never start a dnd chip drag', async () => {
     setup(draft({ to: [zhang, li] }))
     await body()
     const row = rowOf('收件人')
@@ -1268,6 +1268,20 @@ describe('selecting recipients', () => {
     expect(chips.map((chip) => chip.hasAttribute('data-selected'))).toEqual([true, true])
     expect(within(row).getByRole('button', { name: '张三' })).toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: '收件人' })).toHaveValue('')
+
+    fireEvent.keyDown(screen.getByRole('combobox', { name: '收件人' }), { key: 'Escape' })
+    expect(chips.some((chip) => chip.hasAttribute('data-selected'))).toBe(false)
+
+    act(() => {
+      dispatchPointer(zhangChip, 'pointerdown', 40, 12, { metaKey: true })
+      dispatchPointer(document, 'pointermove', 120, 12, { metaKey: true })
+    })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(chips.some((chip) => chip.hasAttribute('data-dragging'))).toBe(false)
+    act(() => { dispatchPointer(document, 'pointerup', 120, 12, { metaKey: true }) })
+
+    expect(chips.map((chip) => chip.hasAttribute('data-selected'))).toEqual([true, true])
+    expect(within(row).getByRole('button', { name: '张三' })).toBeInTheDocument()
   })
 })
 

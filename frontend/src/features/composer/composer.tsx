@@ -15,7 +15,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { MOD_KEY } from '@/features/mail/shortcuts'
+import { IS_MAC, MOD_KEY } from '@/features/mail/shortcuts'
 import { normalizeThreadSubject } from '@/features/mail/format'
 import {
   AlertDialog,
@@ -1239,10 +1239,10 @@ const dragActivation = (event: PointerEvent) => event.pointerType === 'touch'
   ? [new PointerActivationConstraints.Delay({ value: 250, tolerance: 5 })]
   : [new PointerActivationConstraints.Distance({ value: 4 })]
 
-// Shift on a recipient chip belongs to selecting several chips (RecipientField), never to a chip move.
+// Shift or Cmd/Ctrl on a recipient chip belongs to selecting several chips (RecipientField), never to a chip move.
 function preventChipDrag(event: PointerEvent, source: Draggable) {
   const data = source.data as RecipientDragData | SidebarContactDragData | undefined
-  return !!data && !('kind' in data) && event.shiftKey
+  return !!data && !('kind' in data) && !event.altKey && (event.shiftKey || event.metaKey || (!IS_MAC && event.ctrlKey))
 }
 
 function formatRecipientGroup(list: Recipient[]) {
