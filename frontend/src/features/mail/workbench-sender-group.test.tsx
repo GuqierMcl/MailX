@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { EmailDetail, EmailPage, EmailSummary, Folder } from '@/generated/accounts'
 import { exampleAccount, exampleFolderSyncState, exampleSyncState, testClient } from '@/features/accounts/test-fixtures'
 import { Toaster } from '@/components/ui/toast'
+import { expandAccount } from '@/test/sidebar'
 import { withTitleBar } from '@/test/title-bar'
 import { Workbench } from './workbench'
 
@@ -72,7 +73,7 @@ const lastQuery = (client: Awaited<ReturnType<typeof setup>>['client']) => clien
 afterEach(() => vi.restoreAllMocks())
 
 describe('grouped sender rows', () => {
-  it('collapses a grouped sender into one row with counts, only in inbox views', async () => {
+  it('collapses a grouped sender into one row with counts in Inbox but not Sent or Starred', async () => {
     const { client } = await setup()
     expect(lastQuery(client)).toMatchObject({ folderRole: 'inbox', groupSenders: true })
     const row = groupRow()
@@ -232,6 +233,73 @@ describe('grouped sender rows', () => {
 })
 
 describe('subject rows in a sender rule', () => {
+  it.each(['Order shipped', undefined])('keeps a subfolder group scoped on open and return (subject: %s)', async (subject) => {
+    const client = testClient([account])
+    const child = { ...folder('Orders', 'other'), parentId: inbox.id }
+    client.listFolders.mockResolvedValue([inbox, child])
+    const members = items.filter((item) => item.from === alice).map((item) => ({
+      ...item, folderId: child.id, subject: subject ?? item.subject,
+    }))
+    const crossFolderMail = email('cross', alice, { subject: 'Cross-folder mail' })
+    const summary = { ...members[0], senderGroup: { address: alice.address, subject, total: 3, unread: 2 } }
+    client.listEmails.mockImplementation(async (query) => {
+      if (query.correspondentAddresses?.includes(alice.address)) return page([crossFolderMail, ...members])
+      if (query.folderId !== child.id) return page([items[1]])
+      return page(query.groupSenders ? [summary] : members)
+    })
+    client.setFlags.mockResolvedValue({ results: [] })
+    render(withTitleBar(<Workbench client={client} />))
+    await expandAccount(account.displayName)
+    await userEvent.click(await screen.findByRole('button', { name: child.name }))
+    await waitFor(() => expect(groupRow()).toBeDefined())
+    expect(lastQuery(client)).toMatchObject({ folderId: child.id, groupSenders: true, focusedInbox: false })
+
+    // Right-clicking "查看此联系人的邮件" on a grouped subfolder row keeps cross-folder correspondence.
+    fireEvent.contextMenu(groupRow())
+    await userEvent.click(await screen.findByRole('menuitem', { name: '查看此联系人的邮件' }))
+    await screen.findByText('Cross-folder mail')
+    expect(lastQuery(client)).toMatchObject({
+      correspondentAddresses: [alice.address], folderId: null, groupSenders: false,
+    })
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(groupRow()).toBeDefined())
+
+    // Clicking the grouped row opens only this subfolder's matching messages.
+    await userEvent.click(groupRow())
+    await waitFor(() => expect(rows()).toHaveLength(3))
+    expect(screen.queryByText('Cross-folder mail')).not.toBeInTheDocument()
+    expect(lastQuery(client)).toMatchObject({
+      folderId: child.id, fromAddress: alice.address, groupSenders: false, focusedInbox: false,
+    })
+    if (subject) {
+      expect(lastQuery(client).exactSubject).toBe(subject)
+      client.selectEmails.mockResolvedValue({ items: members, truncated: false })
+      fireEvent.contextMenu(rows()[0])
+      expect(await screen.findByRole('menuitem', { name: '将此主题全部标为已读' })).toBeInTheDocument()
+      expect(screen.queryByRole('menuitem', { name: '归档此主题的邮件' })).not.toBeInTheDocument()
+      await userEvent.click(screen.getByRole('menuitem', { name: '将此主题全部标为已读' }))
+      await waitFor(() => expect(client.selectEmails).toHaveBeenCalledWith(expect.objectContaining({
+        folderId: child.id, fromAddress: alice.address, exactSubject: subject, groupSenders: false,
+      })))
+      await waitFor(() => expect(client.setFlags).toHaveBeenCalledWith(
+        members.filter((item) => !item.isRead).map((item) => item.id), 'read', true,
+      ))
+    }
+
+    // Inside a narrowed subfolder group, right-clicking a message still offers cross-folder contact view.
+    fireEvent.contextMenu(rows()[0])
+    await userEvent.click(await screen.findByRole('menuitem', { name: '查看此联系人的邮件' }))
+    await screen.findByText('Cross-folder mail')
+    await waitFor(() => expect(rows()).toHaveLength(4))
+
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(groupRow()).toBeDefined())
+    expect(groupRow().querySelector('[data-slot="bundle-count-pill"]')).toHaveTextContent('2 未读 / 3')
+    await userEvent.click(screen.getByRole('button', { name: '搜索邮件' }))
+    await userEvent.type(await screen.findByRole('combobox'), 'report')
+    await waitFor(() => expect(lastQuery(client)).toMatchObject({ folderId: child.id, text: 'report', groupSenders: false }))
+  })
+
   it('opens only the matching inbox subject and restores it with navigation history', async () => {
     const client = testClient([account])
     client.listFolders.mockResolvedValue([inbox, sent])

@@ -685,7 +685,7 @@
   "contactsRemovePriorityLabel": "取消优先发件人 {{name}}",
   "contactsGroupFailed": "无法聚合此发件人",
   "contactsGroupedTitle": "邮件聚合",
-  "contactsGroupedDescription": "这些联系人的邮件在收件箱里按发件人或主题聚合，点开可查看全部。在邮件上点右键即可添加。",
+  "contactsGroupedDescription": "收件箱和自定义文件夹各自按发件人或主题聚合这些联系人的邮件。在邮件上点右键即可添加。",
   "contactsEmptyTitle": "还没有聚合的联系人",
   "contactsLoadFailed": "无法读取聚合的联系人",
   "contactsMessageSummary_other": "{{count}} 封邮件 · 最近 {{date}}",

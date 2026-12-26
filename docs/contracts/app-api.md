@@ -798,7 +798,7 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 
 ### 联系人聚合（主窗口）
 
-用户可以把某个发件地址，或共用通知地址下的某一位发件人（`address + senderName`）“聚合”：之后在收件箱类视图中，匹配该规则的邮件默认折叠成一行，点击后打开对应范围的联系人视图（`fromAddress` / `fromSenderName` 查询）。规则保存在本机 `contact_aggregations` 表（迁移 0026、0066、0080），对所有账号生效，同一地址下“整地址聚合”与“单发件人子聚合”互斥（设置整地址聚合时自动合并取代该地址原有单发件人子规则，设置单发件人子规则时自动移除该地址的整地址规则）。MCP 搜索通过 `fromAddress` 复用精确发件人筛选，但不使用界面的发件人聚合显示；接口见 [MCP 契约](mcp.md)。
+用户可以把某个发件地址，或共用通知地址下的某一位发件人（`address + senderName`）“聚合”：之后在收件箱和自定义文件夹（`role: other`）中，匹配该规则的邮件默认折叠成一行。自定义文件夹内按当前 `folderId` 分组，点开发件人行或主题行时保留该文件夹和筛选条件，用 `fromAddress` 和可选的 `fromSenderName` 限定发件人。直接查看联系人的往来邮件仍可跨文件夹。规则保存在本机 `contact_aggregations` 表（迁移 0026、0066、0080），对所有账号生效，同一地址下“整地址聚合”与“单发件人子聚合”互斥（设置整地址聚合时自动合并取代该地址原有单发件人子规则，设置单发件人子规则时自动移除该地址的整地址规则）。MCP 搜索通过 `fromAddress` 复用精确发件人筛选，但不使用界面的发件人聚合显示；接口见 [MCP 契约](mcp.md)。
 
 - **折叠行。** `groupSenders: true` 且无 `text`、无 `fromAddress` 时，默认将匹配同一聚合规则的邮件折叠为一行，这一行就是通过本次查询全部条件的该规则最新一封邮件（`id`、主题、标记、`receivedAt`、预览均取自它），并带 `EmailSummary.senderGroup: SenderGroup | null`，`SenderGroup { address, senderName?, subject?, displayName?, customName?, total, unread }`（`address` 为规范化地址，`senderName` 仅在单发件人规则时存在，`displayName` 优先取 `customName`，其次取单发件人名或单发件人地址的最新发件人名，多发件人整地址规则未设自定义名时回退为 `address`；`total` / `unread` 为通过所有筛选条件的邮件数与其中未读数）。因此“未读”页只在组内有未读邮件时才显示折叠行，且行为其最新未读邮件。折叠行与普通行按 `(receivedAt DESC, id DESC)`（以其最新邮件为准）混排并共用同一游标，分页无重复、无遗漏，包括时间戳相同的情况。本机已发送副本从不折叠。
 - **主题模式。** 新规则默认 `groupBySubject: false`，更新时省略则保留旧值。开启后仅在该规则内按去首尾 ASCII 空格的主题逐字分组，区分大小写和回复前缀，不按收件地址分组。仅两封以上返回带 `senderGroup.subject` 的汇总行。单封、空白及不合法主题保持普通行。展开时使用相同的账号、文件夹及筛选范围，传入 `fromAddress`、规则的可选 `fromSenderName` 和 `exactSubject`，不再折叠。`exactSubject` 须与 `fromAddress` 同传，去除首尾 ASCII 空格后不得全为空白、含控制字符或超过 998 个 Unicode 标量。

@@ -98,7 +98,7 @@ export type EmailMenuCallbacks = {
   onMarkCategoryRead?: (category: MailCategory, unreadCount: number) => void
   onArchiveCategory?: (category: MailCategory) => void
   /** The sender whose contact view is on screen, if any; "view" is not offered for it again. */
-  viewingContact?: string | { address: string; senderName?: string | null; subject?: string | null } | null
+  viewingContact?: string | { address: string; senderName?: string | null; subject?: string | null; folderGroup?: boolean } | null
   /** Local tags catalog for right-click tagging submenu. */
   tags?: MailTag[]
   /** Attaches or removes one local tag on the message. */
@@ -162,7 +162,9 @@ export function emailMenuActions(email: EmailSummary, available: EmailMenuCallba
   const sameViewedContact = viewingAddr !== null
     && sender === viewingAddr
     && (viewingSenderName === null || viewingSenderName === emailSenderName)
-  if (hasContact && onViewContact && !sameViewedContact) {
+  const narrowedViewedContact = typeof viewingContact === 'object' && viewingContact !== null
+    && Boolean(viewingContact.subject || viewingContact.folderGroup)
+  if (hasContact && onViewContact && (!sameViewedContact || narrowedViewedContact)) {
     contact.push({ kind: 'viewContact', label: 'mail:viewContactMail', icon: UserSearch01Icon, run: () => onViewContact(email) })
   }
   if (hasContact && email.senderGroup && onRenameAggregation) {
@@ -171,7 +173,9 @@ export function emailMenuActions(email: EmailSummary, available: EmailMenuCallba
   const subject = email.senderGroup?.subject || (sameViewedContact && typeof viewingContact === 'object' && viewingContact?.subject)
   if (subject && available.onSubjectAction) {
     contact.push({ kind: 'subjectRead', label: 'mail:subjectGroupRead', icon: MailOpen01Icon, run: () => available.onSubjectAction?.(email, 'read') })
-    contact.push({ kind: 'subjectArchive', label: 'mail:subjectGroupArchive', icon: Archive03Icon, run: () => available.onSubjectAction?.(email, 'archive') })
+    if (hasServerMember && (canArchive?.(email) ?? true)) {
+      contact.push({ kind: 'subjectArchive', label: 'mail:subjectGroupArchive', icon: Archive03Icon, run: () => available.onSubjectAction?.(email, 'archive') })
+    }
   }
   if (hasContact && available.onGroupMode && (email.senderGroup || (sameViewedContact && isAggregated?.(email)))) {
     contact.push({ kind: 'groupMode', label: subject ? 'mail:switchToSenderGrouping' : 'mail:switchToSubjectGrouping', icon: UserMultiple02Icon, run: () => available.onGroupMode?.(email, !subject) })
