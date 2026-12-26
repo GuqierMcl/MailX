@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use super::Storage;
 use super::contacts::CandidateFilter;
-use super::messages::{OverviewScope, SyncTarget};
+use super::messages::{OverviewScope, QueryTablePresence, SyncTarget, sender_pinned_source};
 use crate::accounts::AccountService;
 use crate::accounts::types::CreateAccountRequest;
 use crate::mail::{
@@ -1180,4 +1180,241 @@ fn all_foreign_keys_to_messages_are_indexed_and_cascades_never_scan_large_tables
             "DELETE FROM {parent} must not full-scan large tables: {bad_scans:?}\nfull plan: {plan:#?}"
         );
     }
+}
+
+#[test]
+fn folder_scoped_sender_and_subject_drilldown_pins_sender_index_and_handles_moves() {
+    let mut f = setup();
+    let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+
+    // Add a custom folder (`role = other`) under the account, matching #779.
+    let mk_folder =
+        |remote: &str, parent: Option<&str>, name: &str, role: FolderRole| FolderRecord {
+            remote_name: remote.into(),
+            parent_remote_name: parent.map(str::to_owned),
+            name: name.into(),
+            delimiter: Some("/".into()),
+            role,
+            selectable: true,
+            attributes: Vec::new(),
+            status: None,
+        };
+    f.service
+        .store_folders(
+            &f.account_id,
+            &f.inbox_target.mailbox_source_id,
+            &[
+                mk_folder("INBOX", None, "Inbox", FolderRole::Inbox),
+                mk_folder("Archive", None, "Archive", FolderRole::Archive),
+                mk_folder("Sent", None, "Sent", FolderRole::Sent),
+                mk_folder("INBOX/Orders", Some("INBOX"), "Orders", FolderRole::Other),
+            ],
+        )
+        .unwrap();
+    let orders_id = f
+        .service
+        .mail_folders(&f.account_id)
+        .unwrap()
+        .into_iter()
+        .find(|folder| folder.name == "Orders")
+        .unwrap()
+        .id;
+    let orders_target = SyncTarget {
+        account_id: f.account_id.clone(),
+        mailbox_source_id: f.inbox_target.mailbox_source_id.clone(),
+        folder_id: orders_id.clone(),
+        uid_validity: 7,
+    };
+    f.service
+        .ensure_generation(&orders_target, "2026-01-01")
+        .unwrap()
+        .unwrap();
+
+    // 1. Verify `sender_pinned_source` keeps sender index pinning even with `folder_id: Some(...)`.
+    let folder_sender_query = EmailListQuery {
+        folder_id: Some(orders_id.clone()),
+        from_address: Some("alice@example.test".into()),
+        ..EmailListQuery::default()
+    };
+    let sender_src = sender_pinned_source(&folder_sender_query, false, false);
+    assert_eq!(sender_src, "FROM messages m INDEXED BY messages_by_sender");
+
+    let folder_scope_query = EmailListQuery {
+        folder_id: Some(orders_id.clone()),
+        from_address: Some("alice@example.test".into()),
+        from_sender_name: Some("Alice Bot".into()),
+        ..EmailListQuery::default()
+    };
+    let scope_src = sender_pinned_source(&folder_scope_query, false, false);
+    assert_eq!(
+        scope_src,
+        "FROM messages m INDEXED BY messages_by_sender_scope"
+    );
+
+    // 2. Verify un-ANALYZEd EQP hits `messages_by_sender` / `messages_by_sender_scope`
+    //    (not `messages_by_account` and no TEMP B-TREE) when `f.id = ?` and `f.account_id IN (?)`
+    //    are combined with `lower(m.from_address) = ?` and keyset cursor.
+    let presence = QueryTablePresence::load(&f.service.storage().db).unwrap();
+    let vis_sender = presence.visible_messages(sender_src);
+    let sender_plan = eqp(
+        &f.service.storage().db,
+        &format!(
+            "SELECT m.id {vis_sender}
+             AND f.account_id IN ('{acct}') AND f.id = '{orders_id}'
+             AND lower(m.from_address) = 'alice@example.test'
+             AND trim(m.subject) = 'Order shipped'
+             AND (m.received_at, m.id) < ('2026-12-26T00:00:00.000Z', 'm9')
+             ORDER BY m.received_at DESC, m.id DESC LIMIT 51",
+            acct = f.account_id
+        ),
+    );
+    assert!(
+        sender_plan.iter().any(|l| l.contains("messages_by_sender")),
+        "folder+sender drilldown must hit messages_by_sender: {sender_plan:?}"
+    );
+    assert!(
+        !sender_plan
+            .iter()
+            .any(|l| l.contains("messages_by_account") || l.contains("TEMP B-TREE")),
+        "folder+sender drilldown must not fall back to messages_by_account or temp B-tree: {sender_plan:?}"
+    );
+
+    let vis_scope = presence.visible_messages(scope_src);
+    let scope_plan = eqp(
+        &f.service.storage().db,
+        &format!(
+            "SELECT m.id {vis_scope}
+             AND f.account_id IN ('{acct}') AND f.id = '{orders_id}'
+             AND lower(m.from_address) = 'alice@example.test'
+             AND lower(trim(COALESCE(m.from_name, ''), ' ' || char(9, 10, 13))) = 'alice bot'
+             ORDER BY m.received_at DESC, m.id DESC LIMIT 51",
+            acct = f.account_id
+        ),
+    );
+    assert!(
+        scope_plan
+            .iter()
+            .any(|l| l.contains("messages_by_sender_scope")),
+        "folder+senderName drilldown must hit messages_by_sender_scope: {scope_plan:?}"
+    );
+    assert!(
+        !scope_plan
+            .iter()
+            .any(|l| l.contains("messages_by_account") || l.contains("TEMP B-TREE")),
+        "folder+senderName drilldown must not fall back to messages_by_account or temp B-tree: {scope_plan:?}"
+    );
+
+    // 3. End-to-end `list_emails` + `select_emails` with custom folder + sender + exactSubject
+    //    and pending `message_moves` both into and out of `Orders`.
+    let mut rec_stay = make_record(
+        101,
+        "alice@example.test",
+        "Order shipped",
+        "2026-12-26T01:00:00.000Z",
+    );
+    rec_stay.from_name = Some("Alice Bot".into());
+    let mut rec_other_subj = make_record(
+        102,
+        "alice@example.test",
+        "Invoice",
+        "2026-12-26T02:00:00.000Z",
+    );
+    rec_other_subj.from_name = Some("Alice Bot".into());
+    let mut rec_moving_out = make_record(
+        103,
+        "alice@example.test",
+        "Order shipped",
+        "2026-12-26T03:00:00.000Z",
+    );
+    rec_moving_out.from_name = Some("Alice Bot".into());
+    f.service
+        .store_message_batch(
+            &orders_target,
+            &[rec_stay, rec_other_subj, rec_moving_out],
+            103,
+        )
+        .unwrap();
+
+    let mut rec_inbox_stay = make_record(
+        201,
+        "alice@example.test",
+        "Order shipped",
+        "2026-12-26T04:00:00.000Z",
+    );
+    rec_inbox_stay.from_name = Some("Alice Bot".into());
+    let mut rec_moving_in = make_record(
+        202,
+        "alice@example.test",
+        "Order shipped",
+        "2026-12-26T05:00:00.000Z",
+    );
+    rec_moving_in.from_name = Some("Alice Bot".into());
+    f.service
+        .store_message_batch(&f.inbox_target, &[rec_inbox_stay, rec_moving_in], 202)
+        .unwrap();
+
+    let id_for = |uid: u32| -> String {
+        f.service
+            .storage()
+            .db
+            .query_row("SELECT id FROM messages WHERE uid = ?1", [uid], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    let stay_id = id_for(101);
+    let moving_out_id = id_for(103);
+    let moving_in_id = id_for(202);
+    for (msg_id, src_folder, uid, target) in [
+        (&moving_out_id, &orders_id, 103u32, &f.inbox_id),
+        (&moving_in_id, &f.inbox_id, 202u32, &orders_id),
+    ] {
+        f.service
+            .storage()
+            .db
+            .execute(
+                "INSERT INTO message_moves (
+                    message_id, batch_id, account_id, mailbox_source_id, folder_id,
+                    uid_validity, uid, target_folder_id, due_at, created_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, 7, ?6, ?7, ?8, ?8)",
+                params![
+                    msg_id,
+                    Uuid::new_v4().to_string(),
+                    f.account_id,
+                    f.inbox_target.mailbox_source_id,
+                    src_folder,
+                    uid,
+                    target,
+                    now
+                ],
+            )
+            .unwrap();
+    }
+
+    let query = EmailListQuery {
+        folder_id: Some(orders_id),
+        from_address: Some("alice@example.test".into()),
+        from_sender_name: Some("Alice Bot".into()),
+        exact_subject: Some("Order shipped".into()),
+        ..EmailListQuery::default()
+    };
+    let listed: Vec<String> = f
+        .service
+        .list_emails(&query)
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|item| item.id)
+        .collect();
+    assert_eq!(listed, vec![moving_in_id.clone(), stay_id.clone()]);
+
+    let selected: Vec<String> = f
+        .service
+        .select_emails(&query)
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|item| item.id)
+        .collect();
+    assert_eq!(selected, vec![moving_in_id, stay_id]);
 }
