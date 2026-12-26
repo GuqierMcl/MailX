@@ -15,6 +15,8 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::{Duration, timeout};
 
+mod graph;
+
 pub(crate) struct Fixture {
     pub(crate) _directory: TempDir,
     pub(crate) service: Arc<Mutex<AccountService>>,
@@ -46,6 +48,17 @@ pub(crate) fn seed(
     account: &Account,
     sizes: &[Option<u32>],
 ) -> (SyncTarget, Vec<String>) {
+    let target = seed_folder(service, account, sizes.len() as u32, 7);
+    let messages = seed_messages(service, &target, sizes);
+    (target, messages)
+}
+
+fn seed_folder(
+    service: &mut AccountService,
+    account: &Account,
+    count: u32,
+    uid_validity: u32,
+) -> SyncTarget {
     service
         .store_folders(
             &account.id,
@@ -59,10 +72,10 @@ pub(crate) fn seed(
                 selectable: true,
                 attributes: Vec::new(),
                 status: Some(FolderStatus {
-                    messages: sizes.len() as u32,
-                    unseen: sizes.len() as u32,
-                    uid_next: Some(sizes.len() as u32 + 1),
-                    uid_validity: Some(7),
+                    messages: count,
+                    unseen: count,
+                    uid_next: Some(count + 1),
+                    uid_validity: Some(uid_validity),
                     highest_modseq: None,
                 }),
             }],
@@ -76,10 +89,18 @@ pub(crate) fn seed(
     let target = SyncTarget {
         account_id: account.id.clone(),
         mailbox_source_id: account.mailbox_source_id.clone(),
-        folder_id: folder_id.clone(),
-        uid_validity: 7,
+        folder_id,
+        uid_validity,
     };
     service.ensure_generation(&target, "2026-09-19").unwrap();
+    target
+}
+
+fn seed_messages(
+    service: &mut AccountService,
+    target: &SyncTarget,
+    sizes: &[Option<u32>],
+) -> Vec<String> {
     let records: Vec<_> = sizes
         .iter()
         .enumerate()
@@ -109,16 +130,16 @@ pub(crate) fn seed(
         })
         .collect();
     service
-        .store_message_batch(&target, &records, records.len() as u32)
+        .store_message_batch(target, &records, records.len() as u32)
         .unwrap();
     let items = service
         .list_emails(&EmailListQuery {
-            folder_id: Some(folder_id),
+            folder_id: Some(target.folder_id.clone()),
             ..EmailListQuery::default()
         })
         .unwrap()
         .items;
-    let messages = (0..sizes.len())
+    (0..sizes.len())
         .map(|index| {
             items
                 .iter()
@@ -127,8 +148,7 @@ pub(crate) fn seed(
                 .id
                 .clone()
         })
-        .collect();
-    (target, messages)
+        .collect()
 }
 
 pub(crate) fn fixture(sizes: &[Option<u32>]) -> Fixture {

@@ -70,6 +70,22 @@ pub(crate) struct ProxyRoute {
     pub auth: Option<(String, SecretValue)>,
 }
 
+impl ProxyRoute {
+    /// The same proxy with the same sign-in.
+    fn same(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.host == other.host
+            && self.port == other.port
+            && match (&self.auth, &other.auth) {
+                (None, None) => true,
+                (Some((user, password)), Some((other_user, other_password))) => {
+                    user == other_user && password.expose_secret() == other_password.expose_secret()
+                }
+                _ => false,
+            }
+    }
+}
+
 /// How to reach a server. `Default` connects directly.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct NetRoute {

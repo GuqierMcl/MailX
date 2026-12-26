@@ -228,6 +228,10 @@ impl AccountService {
         }
         let credential =
             self.protocol_credential_with_graph(profile, account, Some(base_url_str))?;
+        // Benchmarks read from a loopback server once every check above passed.
+        #[cfg(feature = "test-support")]
+        let (base_url, credential) =
+            crate::bench_support::graph_server().unwrap_or((base_url, credential));
         let mut route = self.image_route(account_id)?;
         route.image_proxy_dns = false;
         Ok(Some(GraphPlan {

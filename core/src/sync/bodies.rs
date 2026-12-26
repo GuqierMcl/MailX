@@ -30,6 +30,7 @@ use crate::{
         BodyFailureCode, BodyState, EmailDetail, FolderRole,
         render::{self, MAX_MESSAGE_BYTES, SANITIZER_VERSION},
     },
+    net::http::{HttpConnection, KeptConnection},
     settings::OfflineWindow,
     storage::bodies::{BlobStore, BodyIdentity, CachedBody},
     sync::diagnostics::{account_alias, message_alias},
@@ -137,7 +138,8 @@ struct OfflineWorker {
 struct SessionTiming {
     /// A parked connection closes this long after its last download or warm-up,
     /// so opening the next message soon after reading one skips the new
-    /// connection, TLS handshake, login and EXAMINE.
+    /// connection, TLS handshake, login and EXAMINE. Graph connections follow
+    /// it too; the rest is about IMAP only.
     idle_ttl: Duration,
     /// A parked connection sends NOOP this often. That keeps servers and NAT or
     /// proxy tables from dropping it and finds a dead one before it is needed.
@@ -166,8 +168,10 @@ struct Flights {
     messages: HashMap<String, Flight>,
     accounts: HashMap<String, Arc<Semaphore>>,
     idle_sessions: HashMap<String, IdleBodySession>,
-    /// The one task per account that warms up a body connection or keeps the
-    /// parked one alive. Only the registered task may park a connection, so
+    /// The same for accounts that read bodies over Microsoft Graph.
+    idle_http: HashMap<String, IdleHttpConnection>,
+    /// The one task per account that warms up a body connection or looks after
+    /// the parked one. Only the registered task may park a connection, so
     /// removing its entry (restart, retire, shutdown) also stops a late park.
     session_tasks: HashMap<String, (Uuid, AbortHandle)>,
     timing: SessionTiming,
@@ -205,6 +209,14 @@ impl Flights {
         }
     }
 
+    /// Closes the account's parked connection and stops whatever task opens or
+    /// looks after one.
+    fn close_idle(&mut self, account_id: &str) {
+        self.idle_sessions.remove(account_id);
+        self.idle_http.remove(account_id);
+        self.stop_session_task(account_id);
+    }
+
     fn account_gate(&mut self, account_id: &str) -> Arc<Semaphore> {
         self.accounts
             .entry(account_id.to_owned())
@@ -237,6 +249,27 @@ impl IdleBodySession {
                 folder == &identity.remote_name && *validity == identity.uid_validity
             })
             && self.session.is_body_reusable()
+    }
+}
+
+/// A parked HTTPS connection to Microsoft Graph. It carries no sign-in of its
+/// own: every request brings its token.
+struct IdleHttpConnection {
+    mailbox_source_id: String,
+    account_revision: u32,
+    /// The last download or warm-up; the idle lifetime counts from here.
+    last_used: Instant,
+    connection: HttpConnection,
+}
+
+impl IdleHttpConnection {
+    fn new(identity: &BodyIdentity, connection: HttpConnection) -> Self {
+        Self {
+            mailbox_source_id: identity.mailbox_source_id.clone(),
+            account_revision: identity.account_revision,
+            last_used: Instant::now(),
+            connection,
+        }
     }
 }
 
@@ -546,6 +579,7 @@ impl BodyManager {
     pub(crate) fn clear_sessions_for_bench(&self) {
         if let Ok(mut flights) = self.shared.flights.lock() {
             flights.idle_sessions.clear();
+            flights.idle_http.clear();
             for (_, (_, abort)) in flights.session_tasks.drain() {
                 abort.abort();
             }
@@ -1355,8 +1389,7 @@ impl BodyManager {
         flights.offline_one_shot.remove(account_id);
         flights.offline_one_shot_failures.remove(account_id);
         flights.offline_quarantined.remove(account_id);
-        flights.idle_sessions.remove(account_id);
-        flights.stop_session_task(account_id);
+        flights.close_idle(account_id);
         flights.prefetch_skipped.remove(account_id);
         let ids: Vec<_> = flights
             .messages
@@ -1406,8 +1439,7 @@ impl BodyManager {
         flights.offline_one_shot.remove(account_id);
         flights.offline_one_shot_failures.remove(account_id);
         flights.offline_quarantined.remove(account_id);
-        flights.idle_sessions.remove(account_id);
-        flights.stop_session_task(account_id);
+        flights.close_idle(account_id);
         flights.prefetch_skipped.remove(account_id);
         flights.messages.retain(|_, flight| {
             if flight.token.identity.account_id != account_id {
@@ -1430,6 +1462,7 @@ impl BodyManager {
         if let Ok(mut flights) = self.shared.flights.lock() {
             flights.offline_window = OfflineWindow::Off;
             flights.idle_sessions.clear();
+            flights.idle_http.clear();
             flights.prefetch_skipped.clear();
             for (_, (_, abort)) in flights.prefetch_accounts.drain() {
                 abort.abort();
@@ -2207,11 +2240,17 @@ async fn run(
             } else {
                 MAX_BODY_FETCH_ATTEMPTS
             };
+            let mut kept = KeptConnection {
+                connection: take_idle_http(&shared, &token.identity),
+                ..KeptConnection::default()
+            };
             for attempt in 1..=attempts {
                 metrics.attempts = attempt;
-                let transfer_started = Instant::now();
-                result = super::graph::fetch_mime_bounded(&plan, &item, limit, timeouts).await;
-                metrics.transfer += transfer_started.elapsed();
+                let connected = kept.connect;
+                let started = Instant::now();
+                result = super::graph::fetch_mime_bounded(&plan, &item, limit, timeouts, &mut kept)
+                    .await;
+                metrics.transfer += started.elapsed().saturating_sub(kept.connect - connected);
                 if result.is_ok() || attempt == attempts || !result.as_ref().is_err_and(retryable) {
                     break;
                 }
@@ -2219,6 +2258,11 @@ async fn run(
                 if let Err(error) = store(&shared, &token, |_, _| Ok(())).await {
                     return FlightOutcome::Err(error);
                 }
+            }
+            metrics.connect = kept.connect;
+            metrics.session_reused = kept.reused;
+            if let Some(connection) = kept.connection {
+                park_http(&shared, &token, connection);
             }
             result.map(|raw| raw.map(complete_body))
         }
@@ -2712,6 +2756,62 @@ fn cache_idle_session(shared: &Arc<Shared>, token: &Token, mut idle: IdleBodySes
     }
 }
 
+/// Takes the account's parked Graph connection out for a download, which also
+/// ends the task that would have closed it.
+fn take_idle_http(shared: &Shared, identity: &BodyIdentity) -> Option<HttpConnection> {
+    let mut flights = shared.flights.lock().ok()?;
+    let ttl = flights.timing.idle_ttl;
+    let idle = flights.idle_http.remove(&identity.account_id)?;
+    flights.stop_session_task(&identity.account_id);
+    (idle.mailbox_source_id == identity.mailbox_source_id
+        && idle.account_revision == identity.account_revision
+        && idle.last_used.elapsed() < ttl)
+        .then_some(idle.connection)
+}
+
+fn park_http(shared: &Arc<Shared>, token: &Token, connection: HttpConnection) {
+    let Ok(mut flights) = shared.flights.lock() else {
+        return;
+    };
+    if flights
+        .messages
+        .get(&token.identity.message_id)
+        .is_none_or(|flight| flight.token.id != token.id)
+    {
+        return;
+    }
+    let account = token.identity.account_id.clone();
+    let task = Uuid::new_v4();
+    let job = tokio::spawn(close_idle_http(
+        Arc::downgrade(shared),
+        account.clone(),
+        task,
+        flights.timing.idle_ttl,
+    ));
+    flights.stop_session_task(&account);
+    flights
+        .session_tasks
+        .insert(account.clone(), (task, job.abort_handle()));
+    flights.idle_http.insert(
+        account,
+        IdleHttpConnection::new(&token.identity, connection),
+    );
+}
+
+/// Closes the account's parked Graph connection once its idle lifetime ends.
+/// HTTP has no NOOP to keep it alive or test it with; a download that finds it
+/// closed or silent opens a new one (`send_streaming_kept`).
+async fn close_idle_http(shared: Weak<Shared>, account: String, task: Uuid, ttl: Duration) {
+    tokio::time::sleep(ttl).await;
+    if let Some(shared) = shared.upgrade()
+        && let Ok(mut flights) = shared.flights.lock()
+        && flights.owns_session_task(&account, task)
+    {
+        flights.idle_http.remove(&account);
+        flights.release_session_task(&account, task);
+    }
+}
+
 /// Looks after the account's parked body connection until it expires, dies or
 /// is taken by a download. Every `keepalive` it sends NOOP while holding the
 /// account's download gate, so a download that arrives meanwhile waits for one
@@ -2811,11 +2911,11 @@ async fn keep_alive(shared: Weak<Shared>, account: String, task: Uuid) {
 }
 
 impl BodyManager {
-    /// Opens and parks an IMAP body connection ahead of a likely download: the
+    /// Opens and parks a body connection ahead of a likely download: the
     /// message itself still needs its body, or one next to it in its folder
     /// does. Returns at once and never downloads anything. Does nothing when the
     /// account already has a parked connection, a download or a warm-up, and
-    /// for accounts that do not read bodies over IMAP.
+    /// for accounts that read bodies over neither IMAP nor Microsoft Graph.
     pub(crate) fn warm_session(&self, email_id: String) {
         let shared = self.shared.clone();
         let runtime = self.runtime.clone();
@@ -2829,26 +2929,52 @@ fn begin_warm(shared: &Arc<Shared>, runtime: &Handle, id: &str) -> Outcome {
     let service = shared.service.upgrade().ok_or_else(internal)?;
     let service = crate::accounts::lock_service(&service);
     let identity = service.body_identity(id)?;
-    if service.account_backend(&identity.account_id)? != MailBackend::ImapSmtp {
+    let backend = service.account_backend(&identity.account_id)?;
+    if !matches!(backend, MailBackend::ImapSmtp | MailBackend::Graph) {
         return Ok(());
     }
     let account = identity.account_id.clone();
     let occupied = |flights: &Flights| {
         flights.session_tasks.contains_key(&account)
             || flights.idle_sessions.contains_key(&account)
+            || flights.idle_http.contains_key(&account)
             || flights
                 .messages
                 .values()
                 .any(|flight| !flight.cached && flight.token.identity.account_id == account)
     };
-    if occupied(&*shared.flights.lock().map_err(|_| internal())?) {
-        return Ok(());
+    {
+        let mut flights = shared.flights.lock().map_err(|_| internal())?;
+        // A connection the server has closed since must not keep a new one away.
+        if flights
+            .idle_http
+            .get(&account)
+            .is_some_and(|idle| idle.connection.is_closed())
+        {
+            flights.close_idle(&account);
+        }
+        if occupied(&flights) {
+            return Ok(());
+        }
     }
     if !service.body_can_fetch_remote(&identity)? && service.body_prefetch_neighbors(id)?.is_empty()
     {
         return Ok(());
     }
-    let Ok(plan) = service.sync_plan(&account) else {
+    enum WarmPlan {
+        Imap(crate::accounts::sync_plan::SyncPlan),
+        Graph(crate::accounts::sync_plan::GraphPlan),
+    }
+    let plan = if backend == MailBackend::Graph {
+        service
+            .graph_plan(&account)
+            .map(|plan| plan.map(WarmPlan::Graph))
+    } else {
+        service
+            .sync_plan(&account)
+            .map(|plan| Some(WarmPlan::Imap(plan)))
+    };
+    let Ok(Some(plan)) = plan else {
         return Ok(());
     };
     let mut flights = shared.flights.lock().map_err(|_| internal())?;
@@ -2857,7 +2983,11 @@ fn begin_warm(shared: &Arc<Shared>, runtime: &Handle, id: &str) -> Outcome {
     }
     let gate = flights.account_gate(&account);
     let task = Uuid::new_v4();
-    let job = runtime.spawn(warm(Arc::downgrade(shared), identity, plan, gate, task));
+    let shared = Arc::downgrade(shared);
+    let job = match plan {
+        WarmPlan::Imap(plan) => runtime.spawn(warm(shared, identity, plan, gate, task)),
+        WarmPlan::Graph(plan) => runtime.spawn(warm_http(shared, identity, plan, gate, task)),
+    };
     flights
         .session_tasks
         .insert(account, (task, job.abort_handle()));
@@ -2908,6 +3038,49 @@ async fn warm(
         }
     }
     keep_alive(shared, account, task).await;
+}
+
+/// [`warm`] for Microsoft Graph: opens the connection and sends nothing on it.
+async fn warm_http(
+    shared: Weak<Shared>,
+    identity: BodyIdentity,
+    plan: crate::accounts::sync_plan::GraphPlan,
+    gate: Arc<Semaphore>,
+    task: Uuid,
+) {
+    let account = identity.account_id.clone();
+    let opened = match gate.try_acquire_owned() {
+        Ok(permit) => tokio::time::timeout(
+            PREFETCH_CONNECT_TIMEOUT,
+            HttpConnection::open(&plan.base_url, &plan.route),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .map(|connection| (connection, permit)),
+        Err(_) => None,
+    };
+    let ttl = {
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        let Ok(mut flights) = shared.flights.lock() else {
+            return;
+        };
+        if !flights.owns_session_task(&account, task) {
+            return;
+        }
+        let Some((connection, _permit)) = opened else {
+            flights.release_session_task(&account, task);
+            return;
+        };
+        flights.idle_http.insert(
+            account.clone(),
+            IdleHttpConnection::new(&identity, connection),
+        );
+        flights.timing.idle_ttl
+    };
+    close_idle_http(shared, account, task, ttl).await;
 }
 
 async fn open_warm_session(
