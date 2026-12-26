@@ -235,6 +235,38 @@ describe('conversation reader', () => {
     expect(client.setFlag).not.toHaveBeenCalledWith('m3', 'read', true)
   })
 
+  it('respects autoMarkAsReadDelaySeconds for opened messages and expanded thread cards, cancelling if closed early', async () => {
+    const thread = threeMessages()
+    thread[0] = { ...thread[0], isRead: false }
+    const client = setup(thread, thread[2])
+    const snapshot = await client.getSettings()
+    await client.updateSettings({
+      mail: { ...snapshot.settings.mail, autoMarkAsRead: true, autoMarkAsReadDelaySeconds: 1 },
+    })
+
+    await open(client)
+    expect(await screen.findByText('正文 m3')).toBeInTheDocument()
+    expect(await screen.findByText('正文 m1')).toBeInTheDocument()
+
+    // Still unread well before the 1s delay elapses.
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(client.setFlag).not.toHaveBeenCalled()
+
+    // Closing the reader before the delay finishes cancels both the active and expanded card timers.
+    await userEvent.click(screen.getByRole('button', { name: '关闭邮件' }))
+    await new Promise((resolve) => setTimeout(resolve, 1100))
+    expect(client.setFlag).not.toHaveBeenCalled()
+
+    // Re-opening and staying past the 1s delay marks both unread cards as read.
+    const list = await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(within(list).getAllByRole('listitem')[0])
+    expect(await screen.findByText('正文 m3')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(client.setFlag).toHaveBeenCalledWith('m3', 'read', true)
+      expect(client.setFlag).toHaveBeenCalledWith('m1', 'read', true)
+    }, { timeout: 2500 })
+  })
+
   it('expands all cards up to 16 messages and folds long middle runs on threads over 16 messages', async () => {
     const sixteen = Array.from({ length: 16 }, (_, index) => email(`s${index + 1}`, index + 1))
     const { unmount } = render(<>{withTitleBar(<Workbench client={setup(sixteen, sixteen[15])} />)}<Toaster /></>)

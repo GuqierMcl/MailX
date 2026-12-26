@@ -429,7 +429,7 @@ export interface ExpandedMessageCardProps {
   onActivate: () => void;
   onCollapse?: () => void;
   onSwitchToThread?: () => void;
-  onAutoMarkRead: (summary: EmailSummary) => void;
+  onAutoMarkRead: (summary: EmailSummary) => (() => void) | void;
   onRespond: (emailId: string, mode: "reply" | "replyAll" | "forward") => void;
   onEmailTrashed?: (emailId: string) => void;
 }
@@ -503,8 +503,10 @@ export function ExpandedMessageCard({
   }, [prepared?.bodyUrl]);
 
   useEffect(() => {
-    onAutoMarkRead(liveSummary);
-  }, [liveSummary, onAutoMarkRead]);
+    return onAutoMarkRead(liveSummary);
+    // Re-run only when message identity/readability or the callback changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveSummary.id, liveSummary.isRead, liveSummary.localOnly, onAutoMarkRead]);
 
   // Fetch body if needed and prepare isolated document token for this card
   useEffect(() => {

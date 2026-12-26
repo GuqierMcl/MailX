@@ -823,7 +823,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "inherit" } },
                 "general": { "language": "system", "autoUpdate": true, "updateSource": "github", "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "showMenuBarUnreadCount": false, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
                 "network": { "route": { "kind": "system" } },
-                "mail": { "offlineWindow": "off", "autoCopyVerificationCodes": false, "markVerificationMailReadAfterCopy": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "syncInterval": "minute1", "detectActionItems": true, "quickReplyBar": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false, "subjectChangeThreading": "keep", "resurfaceOverdueWatchInInbox": true },
+                "mail": { "offlineWindow": "off", "autoCopyVerificationCodes": false, "markVerificationMailReadAfterCopy": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "syncInterval": "minute1", "detectActionItems": true, "quickReplyBar": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "autoMarkAsReadDelaySeconds": 0, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false, "subjectChangeThreading": "keep", "resurfaceOverdueWatchInInbox": true },
                 "appearance": {
                     "theme": "system",
                     "appIcon": "dark",
@@ -2806,6 +2806,77 @@ fn auto_mark_as_read_defaults_on_repairs_invalid_values_and_persists() {
             .settings
             .mail
             .auto_mark_as_read
+    );
+}
+
+#[test]
+fn auto_mark_as_read_delay_seconds_validates_and_repairs_invalid_values() {
+    assert_eq!(MailSettings::default().auto_mark_as_read_delay_seconds, 0);
+
+    for invalid in [
+        serde_json::json!({"autoMarkAsReadDelaySeconds": null, "autoCopyVerificationCodes": true}),
+        serde_json::json!({"autoMarkAsReadDelaySeconds": "2s", "autoCopyVerificationCodes": true}),
+        serde_json::json!({"autoMarkAsReadDelaySeconds": -1, "autoCopyVerificationCodes": true}),
+        serde_json::json!({"autoMarkAsReadDelaySeconds": false, "autoCopyVerificationCodes": true}),
+        serde_json::json!({"autoMarkAsReadDelaySeconds": 4, "autoCopyVerificationCodes": true}),
+        serde_json::json!({"autoMarkAsReadDelaySeconds": 99, "autoCopyVerificationCodes": true}),
+    ] {
+        let directory = TempDir::new().unwrap();
+        fs::write(
+            directory.path().join(SETTINGS_FILE_NAME),
+            serde_json::json!({"version": 1, "settings": {"mail": invalid}}).to_string(),
+        )
+        .unwrap();
+        let snapshot = SettingsStore::open(directory.path())
+            .unwrap()
+            .get()
+            .unwrap();
+        assert_eq!(snapshot.settings.mail.auto_mark_as_read_delay_seconds, 0);
+        assert!(snapshot.settings.mail.auto_copy_verification_codes);
+        assert!(!snapshot.recovered);
+    }
+
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    for seconds in AUTO_MARK_AS_READ_DELAY_SECONDS {
+        let updated = store
+            .patch(SettingsPatch {
+                mail: Some(MailSettings {
+                    auto_mark_as_read_delay_seconds: seconds,
+                    ..MailSettings::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            updated.settings.mail.auto_mark_as_read_delay_seconds,
+            seconds
+        );
+        assert_eq!(
+            SettingsStore::open(directory.path())
+                .unwrap()
+                .get()
+                .unwrap()
+                .settings
+                .mail
+                .auto_mark_as_read_delay_seconds,
+            seconds
+        );
+    }
+
+    let err = store
+        .patch(SettingsPatch {
+            mail: Some(MailSettings {
+                auto_mark_as_read_delay_seconds: 4,
+                ..MailSettings::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Validation);
+    assert_eq!(
+        err.field.as_deref(),
+        Some("mail.autoMarkAsReadDelaySeconds")
     );
 }
 

@@ -8,6 +8,7 @@ import { testClient } from '@/features/accounts/test-fixtures'
 import type { EmailPage, EmailSummary, FlagWriteBack } from '@/generated/accounts'
 import { MailxClientError } from '@/lib/mailx-client'
 import { createQueryClient, mailKeys } from '@/lib/query-client'
+import { normalizeAutoMarkAsReadDelay } from './mail-defaults'
 import { useMarkOpenedAsRead, useMessageFlags } from './use-message-flags'
 
 function email(overrides: Partial<EmailSummary> = {}): EmailSummary {
@@ -245,6 +246,63 @@ describe('opening a message marks it read', () => {
     second.rerender(<Harness summary={delayed} shown delayMs={40} enabled={false} onFlag={onDelayedFlag} />)
     await new Promise((resolve) => setTimeout(resolve, 70))
     expect(onDelayedFlag).not.toHaveBeenCalled()
+  })
+
+  it('normalizes missing or invalid auto-mark-as-read delays to 0 and keeps valid values', () => {
+    expect(normalizeAutoMarkAsReadDelay(undefined)).toBe(0)
+    expect(normalizeAutoMarkAsReadDelay(null)).toBe(0)
+    expect(normalizeAutoMarkAsReadDelay(Number.NaN)).toBe(0)
+    expect(normalizeAutoMarkAsReadDelay(-1)).toBe(0)
+    expect(normalizeAutoMarkAsReadDelay(4)).toBe(0)
+    expect(normalizeAutoMarkAsReadDelay(99)).toBe(0)
+    for (const valid of [0, 1, 2, 3, 5] as const) {
+      expect(normalizeAutoMarkAsReadDelay(valid)).toBe(valid)
+    }
+  })
+
+  it('cancels a pending delayed mark-as-read when switching away or closing before the delay elapses', async () => {
+    const onFlag = vi.fn()
+    const first = email({ id: 'first' })
+    const second = email({ id: 'second' })
+    const { rerender } = render(<Harness summary={first} shown delayMs={200} enabled onFlag={onFlag} />)
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(onFlag).not.toHaveBeenCalled()
+
+    // Switch to another unread message before the first timer fires.
+    rerender(<Harness summary={second} shown delayMs={200} enabled onFlag={onFlag} />)
+    await waitFor(() => expect(onFlag).toHaveBeenCalledTimes(1))
+    expect(onFlag).toHaveBeenCalledWith(second, 'read', true)
+    expect(onFlag).not.toHaveBeenCalledWith(first, 'read', true)
+
+    // Closing a third unread message before its delay expires leaves it unread.
+    const third = email({ id: 'third' })
+    rerender(<Harness summary={third} shown delayMs={200} enabled onFlag={onFlag} />)
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    rerender(<Harness summary={null} shown={false} delayMs={200} enabled onFlag={onFlag} />)
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    expect(onFlag).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancels the delayed timer on manual read toggle, while starring during the countdown still marks read', async () => {
+    const onFlag = vi.fn()
+    const unread = email({ id: 'manual', isRead: false })
+    const { rerender } = render(<Harness summary={unread} shown delayMs={200} enabled onFlag={onFlag} />)
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(onFlag).not.toHaveBeenCalled()
+
+    // User manually marks read and then marks unread again before the 200ms delay finishes.
+    rerender(<Harness summary={{ ...unread, isRead: true }} shown delayMs={200} enabled onFlag={onFlag} />)
+    rerender(<Harness summary={{ ...unread, isRead: false }} shown delayMs={200} enabled onFlag={onFlag} />)
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    expect(onFlag).not.toHaveBeenCalled()
+
+    // Starring a different unread message during its countdown (pendingChanges: true) does not suppress auto-read.
+    const starred = email({ id: 'starred', isRead: false })
+    rerender(<Harness summary={starred} shown delayMs={150} enabled onFlag={onFlag} />)
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    const starredUpdated = { ...starred, isStarred: true, pendingChanges: true }
+    rerender(<Harness summary={starredUpdated} shown delayMs={150} enabled onFlag={onFlag} />)
+    await waitFor(() => expect(onFlag).toHaveBeenCalledWith(starredUpdated, 'read', true))
   })
 })
 

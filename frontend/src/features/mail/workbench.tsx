@@ -76,6 +76,7 @@ import { UNCOUNTED_ROLES } from './folder-tree'
 import { folderLabel, mailboxAccountId, mailboxTitle, STARRED_EXCLUDED_ROLES, totalSetAsideCount, totalSnoozedCount, type Mailbox } from './mailbox'
 import { acceptsSyncState, folderSyncStatus } from './folder-sync-state'
 import { useEmailBody, usePrefetchEmail, type OpenedEmail } from './use-email-body'
+import { normalizeAutoMarkAsReadDelay } from './mail-defaults'
 import { useMarkOpenedAsRead, useMessageFlags } from './use-message-flags'
 import { MarkScopeReadDialog } from './mark-scope-read-dialog'
 import { useMarkScopeRead } from './use-mark-scope-read'
@@ -488,6 +489,9 @@ export function Workbench({ client }: { client: MailxClient }) {
   const autoMarkAsRead: boolean | null = settingsQuery.isPending
     ? null
     : (settingsQuery.data?.settings.mail.autoMarkAsRead ?? true)
+  const autoMarkAsReadDelayMs = normalizeAutoMarkAsReadDelay(
+    settingsQuery.data?.settings.mail.autoMarkAsReadDelaySeconds,
+  ) * 1000
   const listWidth = clampListWidth(settingsQuery.data?.settings.layout.listWidth ?? LIST_DEFAULT)
   const layoutReady = !settingsQuery.isPending
   const assistant = useAssistantUsable(client)
@@ -1444,10 +1448,11 @@ export function Workbench({ client }: { client: MailxClient }) {
   // moved past stays unread.
   useMarkOpenedAsRead(
     opened ? body.email?.summary : null,
-    // The reader shows the selection summary instead while picking messages.
-    Boolean(opened && body.email && !body.detail.isPending && !selecting && !inlineShown),
+    // The reader shows the selection summary instead while picking messages,
+    // and stays hidden when collapsed or outside mail views in split mode.
+    Boolean(mailView && !readerHidden && opened && body.email && !body.detail.isPending && !selecting && !inlineShown),
     (email, flag, wanted) => void setFlag(email, flag, wanted),
-    0,
+    autoMarkAsReadDelayMs,
     autoMarkAsRead,
   )
 
@@ -5060,6 +5065,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               onActivateInThread={activateInThread}
               onMarkReadInThread={markReadInThread}
               autoMarkAsRead={autoMarkAsRead}
+              autoMarkAsReadDelayMs={autoMarkAsReadDelayMs}
               hidden={readerHidden}
               backButton={singlePane ? backButton : undefined}
               onClose={closeReader}

@@ -17,6 +17,7 @@ import { supports } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
 import { InboxViewCards } from '@/features/mail/inbox-view-picker'
+import { AUTO_MARK_AS_READ_DELAY_SECONDS, normalizeAutoMarkAsReadDelay } from '@/features/mail/mail-defaults'
 import type { SettingsSection } from './settings-dialog'
 import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
 import {
@@ -31,6 +32,7 @@ import {
 const SYNC_INTERVALS: SyncInterval[] = ['seconds30', 'minute1', 'minutes3', 'minutes5', 'minutes15', 'manual']
 const SYNC_WINDOWS: SyncWindow[] = ['days30', 'days90', 'year1', 'all']
 const OFFLINE_WINDOWS: OfflineWindow[] = ['off', 'days7', 'days30', 'days90', 'year1', 'all']
+const AUTO_MARK_AS_READ_CHOICES = [...AUTO_MARK_AS_READ_DELAY_SECONDS.map(String), 'off'] as const
 
 function offlineExceedsSync(offline: OfflineWindow, sync: SyncWindow): boolean {
   if (offline === 'off') return false
@@ -107,6 +109,19 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
     )
   }
 
+  const autoMarkAsReadItems: Record<string, string> = {
+    '0': t('settings:autoMarkAsReadImmediate'),
+    ...Object.fromEntries(
+      AUTO_MARK_AS_READ_DELAY_SECONDS.filter((seconds) => seconds > 0).map((seconds) => [
+        String(seconds),
+        t('settings:autoMarkAsReadAfterSeconds', { count: seconds }),
+      ]),
+    ),
+    off: t('settings:autoMarkAsReadNever'),
+  }
+  const autoMarkAsReadValue = (settings.data.settings.mail.autoMarkAsRead ?? true)
+    ? String(normalizeAutoMarkAsReadDelay(settings.data.settings.mail.autoMarkAsReadDelaySeconds))
+    : 'off'
   const syncInterval: SyncInterval = settings.data.settings.mail.syncInterval ?? 'minute1'
   const syncIntervalItems: Record<SyncInterval, string> = Object.fromEntries(
     SYNC_INTERVALS.map((option) => [option, t(`settings:syncIntervalOption.${option}`)]),
@@ -286,12 +301,28 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
 
       <SettingsGroup title={t('settings:reading')}>
         <SettingsRow label={t('settings:autoMarkAsRead')} description={t('settings:autoMarkAsReadHint')} htmlFor="mail.autoMarkAsRead">
-          <Switch
-            id="mail.autoMarkAsRead"
-            checked={settings.data?.settings.mail.autoMarkAsRead ?? true}
+          <Select
+            value={autoMarkAsReadValue}
+            items={autoMarkAsReadItems}
             disabled={!settings.data}
-            onCheckedChange={(autoMarkAsRead) => updateMail.mutate({ autoMarkAsRead })}
-          />
+            onValueChange={(value: string | null) => {
+              if (!value) return
+              if (value === 'off') {
+                updateMail.mutate({ autoMarkAsRead: false })
+              } else {
+                updateMail.mutate({ autoMarkAsRead: true, autoMarkAsReadDelaySeconds: Number(value) })
+              }
+            }}
+          >
+            <SelectTrigger id="mail.autoMarkAsRead" aria-label={t('settings:autoMarkAsRead')} className="w-48">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {AUTO_MARK_AS_READ_CHOICES.map((value) => (
+                <SelectItem key={value} value={value}>{autoMarkAsReadItems[value]}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </SettingsRow>
         <SettingsRow label={t('settings:markReadOnArchiveOrDelete')} description={t('settings:markReadOnArchiveOrDeleteHint')} htmlFor="mail.markReadOnArchiveOrDelete">
           <Switch
@@ -354,7 +385,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             onCheckedChange={(next) => updateAppearance.mutate({ collapseLongThreads: next })}
           />
         </SettingsRow>
-        <SettingsSaveError update={updateMail} fields={['autoMarkAsRead', 'markReadOnArchiveOrDelete', 'subjectChangeThreading']} />
+        <SettingsSaveError update={updateMail} fields={['autoMarkAsRead', 'autoMarkAsReadDelaySeconds', 'markReadOnArchiveOrDelete', 'subjectChangeThreading']} />
         <SettingsSaveError update={updateAppearance} fields={['conversationMode', 'threadOrder', 'threadExpand', 'collapseLongThreads']} />
       </SettingsGroup>
 

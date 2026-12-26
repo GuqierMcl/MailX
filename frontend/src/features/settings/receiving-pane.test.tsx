@@ -85,32 +85,43 @@ describe('receiving settings', () => {
     expect(screen.getByRole('switch', { name: '显示离线标记' })).not.toBeChecked()
   })
 
-  it('defaults auto-mark-as-read on, mark-read-on-archive-or-delete off, and rolls back failed saves', async () => {
+  it('defaults auto-mark-as-read to immediately, persists delay or never, toggles mark-read-on-archive-or-delete, and rolls back failed saves', async () => {
     const { client, unmount } = show()
-    const autoRead = await screen.findByRole('switch', { name: '打开邮件时自动标为已读' })
+    const autoRead = await screen.findByRole('combobox', { name: '打开邮件时自动标为已读' })
     const markOnMove = screen.getByRole('switch', { name: '归档或删除时自动标为已读' })
-    await waitFor(() => expect(autoRead).not.toBeDisabled())
-    expect(autoRead).toBeChecked()
+    await waitFor(() => expect(autoRead).toBeEnabled())
+    expect(autoRead).toHaveTextContent('立即')
     expect(markOnMove).not.toBeChecked()
 
     await userEvent.click(autoRead)
-    await waitFor(() => expect(autoRead).not.toBeChecked())
-    expect(client.updateSettings).toHaveBeenLastCalledWith({ mail: { ...DEFAULT_MAIL_SETTINGS, autoMarkAsRead: false } })
+    await userEvent.click(await screen.findByRole('option', { name: '2 秒后' }))
+    await waitFor(() => expect(autoRead).toHaveTextContent('2 秒后'))
+    expect(client.updateSettings).toHaveBeenLastCalledWith({
+      mail: { ...DEFAULT_MAIL_SETTINGS, autoMarkAsRead: true, autoMarkAsReadDelaySeconds: 2 },
+    })
+
+    await userEvent.click(autoRead)
+    await userEvent.click(await screen.findByRole('option', { name: '从不（手动标记）' }))
+    await waitFor(() => expect(autoRead).toHaveTextContent('从不（手动标记）'))
+    expect(client.updateSettings).toHaveBeenLastCalledWith({
+      mail: { ...DEFAULT_MAIL_SETTINGS, autoMarkAsRead: false, autoMarkAsReadDelaySeconds: 2 },
+    })
 
     await userEvent.click(markOnMove)
     await waitFor(() => expect(markOnMove).toBeChecked())
     expect(client.updateSettings).toHaveBeenLastCalledWith({
-      mail: { ...DEFAULT_MAIL_SETTINGS, autoMarkAsRead: false, markReadOnArchiveOrDelete: true },
+      mail: { ...DEFAULT_MAIL_SETTINGS, autoMarkAsRead: false, autoMarkAsReadDelaySeconds: 2, markReadOnArchiveOrDelete: true },
     })
 
     client.updateSettings.mockRejectedValueOnce(new Error('save failed'))
     await userEvent.click(autoRead)
+    await userEvent.click(await screen.findByRole('option', { name: '3 秒后' }))
     expect(await screen.findByText('设置保存失败')).toBeInTheDocument()
-    expect(autoRead).not.toBeChecked()
+    expect(autoRead).toHaveTextContent('从不（手动标记）')
 
     unmount()
     show(client)
-    await waitFor(() => expect(screen.getByRole('switch', { name: '打开邮件时自动标为已读' })).not.toBeChecked())
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '打开邮件时自动标为已读' })).toHaveTextContent('从不（手动标记）'))
     expect(screen.getByRole('switch', { name: '归档或删除时自动标为已读' })).toBeChecked()
   })
 
