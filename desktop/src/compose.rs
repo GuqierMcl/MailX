@@ -42,6 +42,14 @@ const WINDOW_WIDTH: f64 = 760.0;
 const WINDOW_HEIGHT: f64 = 680.0;
 const MIN_WIDTH: f64 = 520.0;
 const MIN_HEIGHT: f64 = 420.0;
+/// Upper bound on persisted logical composer dimensions so a corrupt file
+/// cannot overflow physical pixel conversions.
+const MAX_REMEMBERED_LOGICAL_EXTENT: f64 = 16_384.0;
+/// Tolerance in logical pixels for ignoring initial OS layout / cross-monitor
+/// DPI events until the user actually resizes a composer window.
+const USER_RESIZE_EPSILON_LOGICAL: f64 = 2.0;
+const COMPOSER_WINDOW_STATE_FILE: &str = ".composer-window-state.json";
+const PORTABLE_COMPOSER_WINDOW_STATE_FILE: &str = "composer-window-state.json";
 /// Offset of each later composer from the centred position, in logical pixels.
 const CASCADE_STEP: f64 = 32.0;
 /// Composers cascade over this many positions, then start again.
@@ -49,6 +57,231 @@ const CASCADE_SLOTS: usize = 8;
 /// Space kept between the composer and the app window's edge when the app
 /// window is smaller than the preferred size, in logical pixels.
 const CENTER_MARGIN: f64 = 24.0;
+
+/// Last normal (non-minimized, non-maximized, non-fullscreen) logical size of
+/// an independent composer window, persisted per desktop device.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SavedComposerSize {
+    pub(crate) width: f64,
+    pub(crate) height: f64,
+}
+
+impl SavedComposerSize {
+    pub(crate) fn sanitize(width: f64, height: f64) -> Option<Self> {
+        if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
+            return None;
+        }
+        Some(Self {
+            width: width.clamp(MIN_WIDTH, MAX_REMEMBERED_LOGICAL_EXTENT),
+            height: height.clamp(MIN_HEIGHT, MAX_REMEMBERED_LOGICAL_EXTENT),
+        })
+    }
+}
+
+#[derive(Default)]
+struct ComposerSizeCache {
+    current: Option<SavedComposerSize>,
+    dirty: bool,
+}
+
+/// Remembers the last user-resized logical dimensions of independent composer
+/// windows so subsequent composer windows open at that size while keeping
+/// main-window centering and cascade positioning.
+#[derive(Default)]
+pub(crate) struct ComposerWindowState {
+    cache: Mutex<ComposerSizeCache>,
+    /// Serializes disk flushes across concurrent composer closes without
+    /// blocking `WindowEvent::Resized` updates on `cache`.
+    io_lock: Mutex<()>,
+}
+
+impl ComposerWindowState {
+    fn lock(&self) -> std::sync::MutexGuard<'_, ComposerSizeCache> {
+        self.cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn get(&self) -> Option<SavedComposerSize> {
+        self.lock().current
+    }
+
+    fn load(&self, size: Option<SavedComposerSize>) {
+        let mut cache = self.lock();
+        if cache.current.is_none() && !cache.dirty {
+            cache.current = size;
+        }
+    }
+
+    fn record(&self, size: SavedComposerSize) {
+        let mut cache = self.lock();
+        if cache.current != Some(size) {
+            cache.current = Some(size);
+            cache.dirty = true;
+        }
+    }
+
+    fn take_dirty(&self) -> Option<SavedComposerSize> {
+        let cache = self.lock();
+        if cache.dirty { cache.current } else { None }
+    }
+
+    fn mark_flushed(&self, written: SavedComposerSize) {
+        let mut cache = self.lock();
+        if cache.current == Some(written) {
+            cache.dirty = false;
+        }
+    }
+
+    fn flush_to_path(&self, path: &std::path::Path) {
+        let _io_guard = self
+            .io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while let Some(size) = self.take_dirty() {
+            if write_saved_composer_size(path, size).is_ok() {
+                self.mark_flushed(size);
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+/// Tracks whether the user actually resized a given composer window, ignoring
+/// initial OS creation / show layout events and cross-monitor DPI moves.
+struct ComposerResizeTracker {
+    initial_logical: (f64, f64),
+    user_resized: bool,
+}
+
+impl ComposerResizeTracker {
+    fn new(initial_logical: (f64, f64)) -> Self {
+        Self {
+            initial_logical,
+            user_resized: false,
+        }
+    }
+
+    fn record(
+        &mut self,
+        physical: (u32, u32),
+        scale: f64,
+        minimized: bool,
+        maximized: bool,
+        fullscreen: bool,
+    ) -> Option<SavedComposerSize> {
+        if physical.0 == 0
+            || physical.1 == 0
+            || !(scale.is_finite() && scale > 0.0)
+            || minimized
+            || maximized
+            || fullscreen
+        {
+            return None;
+        }
+        let logical_w = f64::from(physical.0) / scale;
+        let logical_h = f64::from(physical.1) / scale;
+        if !self.user_resized {
+            if (logical_w - self.initial_logical.0).abs() <= USER_RESIZE_EPSILON_LOGICAL
+                && (logical_h - self.initial_logical.1).abs() <= USER_RESIZE_EPSILON_LOGICAL
+            {
+                return None;
+            }
+            self.user_resized = true;
+        }
+        SavedComposerSize::sanitize(logical_w, logical_h)
+    }
+}
+
+fn composer_window_state_path(app: &AppHandle) -> Option<std::path::PathBuf> {
+    if crate::storage_location::PORTABLE_BUILD {
+        let storage = app.try_state::<crate::storage_location::StorageLocationState>()?;
+        let dir = storage.portable_window_state_dir()?;
+        Some(dir.join(PORTABLE_COMPOSER_WINDOW_STATE_FILE))
+    } else {
+        let dir = app.path().app_config_dir().ok()?;
+        Some(dir.join(COMPOSER_WINDOW_STATE_FILE))
+    }
+}
+
+fn read_saved_composer_size(file_path: &std::path::Path) -> Option<SavedComposerSize> {
+    let raw = std::fs::read(file_path).ok()?;
+    let parsed: SavedComposerSize = serde_json::from_slice(&raw).ok()?;
+    SavedComposerSize::sanitize(parsed.width, parsed.height)
+}
+
+fn write_saved_composer_size(
+    file_path: &std::path::Path,
+    size: SavedComposerSize,
+) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(&size).map_err(std::io::Error::other)?;
+    let Some(dir) = file_path.parent() else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "missing parent directory",
+        ));
+    };
+    std::fs::create_dir_all(dir)?;
+    let file_name = file_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(COMPOSER_WINDOW_STATE_FILE);
+    let tmp = dir.join(format!("{file_name}.{}.tmp", uuid::Uuid::new_v4()));
+    if let Err(err) = std::fs::write(&tmp, bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(rename_err) = std::fs::rename(&tmp, file_path) {
+        // Windows `rename` over an existing file fails with `AlreadyExists`;
+        // swap through a temporary `.bak` path so a failed replacement rolls
+        // back instead of deleting the previous state file.
+        #[cfg(windows)]
+        {
+            let backup = dir.join(format!("{file_name}.{}.bak", uuid::Uuid::new_v4()));
+            let moved_old = std::fs::rename(file_path, &backup).is_ok();
+            if std::fs::rename(&tmp, file_path).is_ok() {
+                if moved_old {
+                    let _ = std::fs::remove_file(&backup);
+                }
+                return Ok(());
+            }
+            if moved_old {
+                let _ = std::fs::rename(&backup, file_path);
+            }
+        }
+        let _ = std::fs::remove_file(&tmp);
+        return Err(rename_err);
+    }
+    Ok(())
+}
+
+/// Loads the persisted composer window size on startup without blocking or
+/// failing launch when the file is missing or corrupt.
+pub(crate) fn load_window_state(app: &AppHandle) {
+    let Some(state) = app.try_state::<ComposerWindowState>() else {
+        return;
+    };
+    let loaded = composer_window_state_path(app).and_then(|path| read_saved_composer_size(&path));
+    state.load(loaded);
+}
+
+/// Persists the latest resized composer dimensions if modified since last flush.
+pub(crate) fn flush_window_state(app: &AppHandle) {
+    let Some(state) = app.try_state::<ComposerWindowState>() else {
+        return;
+    };
+    let Some(path) = composer_window_state_path(app) else {
+        return;
+    };
+    state.flush_to_path(&path);
+}
+
+fn remembered_composer_size(app: &AppHandle) -> Option<SavedComposerSize> {
+    app.try_state::<ComposerWindowState>()
+        .and_then(|state| state.get())
+}
 
 /// Window acknowledgements and explicit quit attempts share one generation space.
 #[derive(Default)]
@@ -513,10 +746,11 @@ pub(crate) async fn composer_close(
 /// (`ScrollingTree::takePendingScrollUpdates`). The wait empties the refresh
 /// callbacks that were already queued before the page is destroyed.
 fn dismiss_composer(window: WebviewWindow) -> Result<(), AppError> {
+    let app = window.app_handle().clone();
+    flush_window_state(&app);
     window
         .hide()
         .map_err(|_| AppError::new(ErrorCode::Internal))?;
-    let app = window.app_handle().clone();
     #[cfg(target_os = "macos")]
     crate::tray::refresh(&app);
     let label = window.label().to_owned();
@@ -613,6 +847,57 @@ pub(crate) fn centered_size(
     )
 }
 
+/// Physical size of a new composer window.
+///
+/// When the user has never manually resized a composer window (`remembered` is
+/// `None`), uses the default `760x680` logical size shrunk with `CENTER_MARGIN`
+/// to fit inside the smaller of `app_size` and `work_area`. Once the user has
+/// saved a custom size (`remembered` is `Some`), preserves that size without
+/// shrinking it to `app_size` and clamps only to `work_area` and the window's
+/// minimum dimensions.
+pub(crate) fn composer_physical_size(
+    app_size: Option<(i32, i32)>,
+    work_area: Option<(i32, i32)>,
+    scale: f64,
+    remembered: Option<SavedComposerSize>,
+) -> (i32, i32) {
+    let min_phys = (
+        (MIN_WIDTH * scale).round() as i32,
+        (MIN_HEIGHT * scale).round() as i32,
+    );
+    match remembered {
+        None => {
+            let preferred = (
+                (WINDOW_WIDTH * scale).round() as i32,
+                (WINDOW_HEIGHT * scale).round() as i32,
+            );
+            let margin = (CENTER_MARGIN * scale).round() as i32;
+            let available = match (app_size, work_area) {
+                (Some(app), Some(work)) => Some((app.0.min(work.0), app.1.min(work.1))),
+                (Some(only), None) | (None, Some(only)) => Some(only),
+                (None, None) => None,
+            };
+            match available {
+                Some(avail) => centered_size(avail, preferred, min_phys, margin),
+                None => preferred,
+            }
+        }
+        Some(saved) => {
+            let want = (
+                (saved.width * scale).round() as i32,
+                (saved.height * scale).round() as i32,
+            );
+            match work_area {
+                Some(extent) => (
+                    want.0.min(extent.0).max(min_phys.0),
+                    want.1.min(extent.1).max(min_phys.1),
+                ),
+                None => (want.0.max(min_phys.0), want.1.max(min_phys.1)),
+            }
+        }
+    }
+}
+
 /// Page of a composer window; `fresh` marks a draft created for it.
 fn composer_url(draft_id: &uuid::Uuid, fresh: bool, scheduled_at: Option<&str>) -> String {
     let mut url = format!("index.html?composer={}", draft_id.hyphenated());
@@ -683,6 +968,7 @@ fn open_composer(
         crate::app_icon::apply_to_window(&window, current_icon);
     }
     window_chrome::watch_state(&window);
+    watch_composer_size(&window, placed.size);
     watch_close(&window);
     window.show()?;
     #[cfg(target_os = "macos")]
@@ -701,36 +987,60 @@ struct Placement {
     position: Option<(f64, f64)>,
 }
 
-/// Logical size and position for the next composer: the middle of the main
-/// window's actual outer rectangle, whatever size the app window has right
-/// now, shrunk to fit when the app window or monitor work area is smaller than
-/// the preferred size, and clamped inside the monitor's usable work area
-/// (excluding menu bars, Docks and taskbars). `position` is `None` when the
-/// main window cannot anchor it (hidden, minimised, or released to the
-/// background); the platform then centres the window on the screen. The user
-/// can still move or resize the window.
+/// Logical size and position for the next composer: uses the user's last
+/// resized logical size (clamped only to the monitor work area and minimum
+/// dimensions) or falls back to the default size shrunk to fit inside the main
+/// window and monitor work area. Position starts at the middle of the main
+/// window's outer rectangle, cascades per open composer, and stays inside the
+/// monitor's usable work area. `position` is `None` when the main window cannot
+/// anchor it (hidden, minimised, or released to the background); the platform
+/// then centres the window on the screen.
 fn placement(app: &AppHandle, slot: usize) -> Placement {
-    let fallback = Placement {
-        size: (WINDOW_WIDTH, WINDOW_HEIGHT),
-        position: None,
+    let remembered = remembered_composer_size(app);
+    let fallback = || {
+        // `position: None` lets the platform center the window on the primary
+        // monitor, so clamp against the primary monitor's work area first.
+        let monitor = app.primary_monitor().ok().flatten().or_else(|| {
+            app.get_webview_window(MAIN_WINDOW)
+                .and_then(|main| main.current_monitor().ok().flatten())
+        });
+        if let Some(monitor) = monitor {
+            let scale = monitor.scale_factor();
+            if scale.is_finite() && scale > 0.0 {
+                let area = monitor.work_area();
+                let extent = (
+                    i32::try_from(area.size.width).unwrap_or(i32::MAX),
+                    i32::try_from(area.size.height).unwrap_or(i32::MAX),
+                );
+                let size = composer_physical_size(None, Some(extent), scale, remembered);
+                return Placement {
+                    size: (f64::from(size.0) / scale, f64::from(size.1) / scale),
+                    position: None,
+                };
+            }
+        }
+        Placement {
+            size: remembered.map_or((WINDOW_WIDTH, WINDOW_HEIGHT), |s| (s.width, s.height)),
+            position: None,
+        }
     };
     let Some(main) = app.get_webview_window(MAIN_WINDOW) else {
-        return fallback;
+        return fallback();
     };
     if !should_center_on_main(
         main.is_visible().unwrap_or(false),
         main.is_minimized().unwrap_or(false),
     ) {
-        return fallback;
+        return fallback();
     }
     let Ok(scale) = main.scale_factor() else {
-        return fallback;
+        return fallback();
     };
     if !(scale.is_finite() && scale > 0.0) {
-        return fallback;
+        return fallback();
     }
     let (Ok(origin), Ok(outer)) = (main.outer_position(), main.outer_size()) else {
-        return fallback;
+        return fallback();
     };
     let app_size = (
         i32::try_from(outer.width).unwrap_or(i32::MAX),
@@ -746,22 +1056,7 @@ fn placement(app: &AppHandle, slot: usize) -> Placement {
             ),
         )
     });
-    let available = match work_area {
-        Some((_, extent)) => (app_size.0.min(extent.0), app_size.1.min(extent.1)),
-        None => app_size,
-    };
-    let size = centered_size(
-        available,
-        (
-            (WINDOW_WIDTH * scale).round() as i32,
-            (WINDOW_HEIGHT * scale).round() as i32,
-        ),
-        (
-            (MIN_WIDTH * scale).round() as i32,
-            (MIN_HEIGHT * scale).round() as i32,
-        ),
-        (CENTER_MARGIN * scale).round() as i32,
-    );
+    let size = composer_physical_size(Some(app_size), work_area.map(|(_, e)| e), scale, remembered);
     let step = (CASCADE_STEP * scale).round() as i32;
     let (x, y) = centered_position(
         ((origin.x, origin.y), app_size),
@@ -774,6 +1069,46 @@ fn placement(app: &AppHandle, slot: usize) -> Placement {
         size: (f64::from(size.0) / scale, f64::from(size.1) / scale),
         position: Some((f64::from(x) / scale, f64::from(y) / scale)),
     }
+}
+
+/// Records normal user-driven resizes of a composer window in memory; disk
+/// writes happen on composer close/destroy and app exit so drag-resizing stays
+/// lock-free of disk I/O.
+fn watch_composer_size(window: &WebviewWindow, initial_logical: (f64, f64)) {
+    let app = window.app_handle().clone();
+    let label = window.label().to_owned();
+    let tracker = Mutex::new(ComposerResizeTracker::new(initial_logical));
+    window.on_window_event(move |event| {
+        let WindowEvent::Resized(size) = event else {
+            return;
+        };
+        let Some(window) = app.get_webview_window(&label) else {
+            return;
+        };
+        let Ok(scale) = window.scale_factor() else {
+            return;
+        };
+        let minimized = window.is_minimized().unwrap_or(false);
+        let maximized = window.is_maximized().unwrap_or(false);
+        let fullscreen = window.is_fullscreen().unwrap_or(false);
+        let next = {
+            let mut guard = tracker
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.record(
+                (size.width, size.height),
+                scale,
+                minimized,
+                maximized,
+                fullscreen,
+            )
+        };
+        if let Some(saved) = next
+            && let Some(state) = app.try_state::<ComposerWindowState>()
+        {
+            state.record(saved);
+        }
+    });
 }
 
 /// Installs close handling on a window: composers hand the close to their
@@ -812,6 +1147,7 @@ pub(crate) fn watch_close(window: &WebviewWindow) {
             crate::lifecycle::finish_main_destroy(&app);
         }
         (WindowEvent::Destroyed, WindowKind::Composer(_)) => {
+            flush_window_state(&app);
             #[cfg(target_os = "macos")]
             crate::tray::refresh(&app);
             if let Some(dropped) = app.try_state::<crate::compose_files::DroppedFiles>() {
@@ -1214,5 +1550,173 @@ mod tests {
         assert!(!should_center_on_main(true, true));
         assert!(!should_center_on_main(false, false));
         assert!(!should_center_on_main(false, true));
+    }
+
+    #[test]
+    fn saved_composer_size_sanitizes_bounds_and_preserves_fractional_dpi_precision() {
+        assert_eq!(SavedComposerSize::sanitize(0.0, 680.0), None);
+        assert_eq!(SavedComposerSize::sanitize(760.0, -10.0), None);
+        assert_eq!(SavedComposerSize::sanitize(f64::NAN, 680.0), None);
+        assert_eq!(SavedComposerSize::sanitize(f64::INFINITY, 680.0), None);
+        // Below minimum is clamped up to MIN_WIDTH x MIN_HEIGHT.
+        assert_eq!(
+            SavedComposerSize::sanitize(300.0, 200.0),
+            Some(SavedComposerSize {
+                width: MIN_WIDTH,
+                height: MIN_HEIGHT,
+            })
+        );
+        // Above upper sanity bound is clamped down.
+        assert_eq!(
+            SavedComposerSize::sanitize(99_999.0, 99_999.0),
+            Some(SavedComposerSize {
+                width: MAX_REMEMBERED_LOGICAL_EXTENT,
+                height: MAX_REMEMBERED_LOGICAL_EXTENT,
+            })
+        );
+        // Fractional DPI (125% and 150%) round-trips to the exact physical pixel.
+        for scale in [1.25_f64, 1.5_f64] {
+            let physical = (1425_u32, 1001_u32);
+            let saved = SavedComposerSize::sanitize(
+                f64::from(physical.0) / scale,
+                f64::from(physical.1) / scale,
+            )
+            .unwrap();
+            assert_eq!((saved.width * scale).round() as u32, physical.0);
+            assert_eq!((saved.height * scale).round() as u32, physical.1);
+        }
+    }
+
+    #[test]
+    fn composer_resize_tracker_ignores_initial_dpi_moves_and_special_states() {
+        let mut tracker = ComposerResizeTracker::new((760.0, 680.0));
+        // Initial OS creation / show resize at scale 1.5 -> ignored.
+        assert_eq!(tracker.record((1140, 1020), 1.5, false, false, false), None);
+        // Dragging window across monitors (scale 1.5 -> 1.0) without resizing -> ignored.
+        assert_eq!(tracker.record((760, 680), 1.0, false, false, false), None);
+        // Minor 1-2px rounding jitter before user resizes -> ignored.
+        assert_eq!(tracker.record((762, 678), 1.0, false, false, false), None);
+        // Minimized, maximized, and fullscreen resizes are ignored (Scheme A).
+        assert_eq!(tracker.record((0, 0), 1.0, true, false, false), None);
+        assert_eq!(tracker.record((2560, 1392), 1.0, false, true, false), None);
+        assert_eq!(tracker.record((2560, 1440), 1.0, false, false, true), None);
+        // Actual user resize trips the latch and records logical size.
+        let resized = tracker.record((1500, 1260), 1.5, false, false, false);
+        assert_eq!(
+            resized,
+            Some(SavedComposerSize {
+                width: 1000.0,
+                height: 840.0,
+            })
+        );
+        // Subsequent maximize is still ignored.
+        assert_eq!(tracker.record((2560, 1392), 1.0, false, true, false), None);
+        // Once the latch is tripped, resizing back to the initial 760x680 IS recorded.
+        assert_eq!(
+            tracker.record((760, 680), 1.0, false, false, false),
+            Some(SavedComposerSize {
+                width: 760.0,
+                height: 680.0,
+            })
+        );
+    }
+
+    #[test]
+    fn composer_physical_size_respects_remembered_size_even_when_larger_than_main() {
+        // Without a remembered size, default 760x680 shrinks inside a small 900x600 main window.
+        assert_eq!(
+            composer_physical_size(Some((900, 600)), Some((1920, 1040)), 1.0, None),
+            (760, 552)
+        );
+        // With a remembered size larger than main (1180x800), it is NOT shrunk by main.
+        let remembered = SavedComposerSize {
+            width: 1050.0,
+            height: 860.0,
+        };
+        assert_eq!(
+            composer_physical_size(Some((1180, 800)), Some((2560, 1392)), 1.0, Some(remembered)),
+            (1050, 860)
+        );
+        // Remembered size larger than a smaller laptop work_area IS clamped to work_area.
+        assert_eq!(
+            composer_physical_size(Some((1180, 800)), Some((1280, 720)), 1.0, Some(remembered)),
+            (1050, 720)
+        );
+        // Hidden / background main window (app_size = None) still uses remembered size.
+        assert_eq!(
+            composer_physical_size(None, Some((1920, 1040)), 1.0, Some(remembered)),
+            (1050, 860)
+        );
+    }
+
+    #[test]
+    fn a_remembered_composer_larger_than_main_centers_and_stays_in_work_area() {
+        // Main window is 1180x800 at (300, 120); composer is 1300x900 on 2560x1392 work area.
+        let anchor = ((300, 120), (1180, 800));
+        let size = (1300, 900);
+        let work_area = Some(((0, 0), (2560, 1392)));
+        // Middle of anchor is (890, 520), so top-left is (890 - 650, 520 - 450) = (240, 70).
+        assert_eq!(centered_position(anchor, 32, 0, size, work_area), (240, 70));
+        assert_eq!(
+            centered_position(anchor, 32, 1, size, work_area),
+            (272, 102)
+        );
+        // Near top edge of work area: clamped so title bar never goes above work_area.top.
+        assert_eq!(
+            centered_position(((300, 20), (1180, 800)), 32, 0, size, work_area),
+            (240, 0)
+        );
+    }
+
+    #[test]
+    fn saved_composer_size_persists_atomically_and_recovers_from_corrupt_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(COMPOSER_WINDOW_STATE_FILE);
+        assert_eq!(read_saved_composer_size(&file), None);
+
+        let saved = SavedComposerSize {
+            width: 980.5,
+            height: 790.25,
+        };
+        write_saved_composer_size(&file, saved).unwrap();
+        assert_eq!(read_saved_composer_size(&file), Some(saved));
+
+        // Corrupt JSON recovers cleanly as None.
+        std::fs::write(&file, b"{not valid json").unwrap();
+        assert_eq!(read_saved_composer_size(&file), None);
+
+        // Out-of-range values on disk are sanitized on read.
+        std::fs::write(&file, br#"{"width": 100, "height": 50000}"#).unwrap();
+        assert_eq!(
+            read_saved_composer_size(&file),
+            Some(SavedComposerSize {
+                width: MIN_WIDTH,
+                height: MAX_REMEMBERED_LOGICAL_EXTENT,
+            })
+        );
+
+        // Repeated replacements overwrite cleanly and leave no leftover .tmp/.bak files.
+        let state = ComposerWindowState::default();
+        let first = SavedComposerSize {
+            width: 900.0,
+            height: 700.0,
+        };
+        let second = SavedComposerSize {
+            width: 1120.0,
+            height: 840.0,
+        };
+        state.record(first);
+        state.flush_to_path(&file);
+        assert_eq!(read_saved_composer_size(&file), Some(first));
+        state.record(second);
+        state.flush_to_path(&file);
+        assert_eq!(read_saved_composer_size(&file), Some(second));
+        assert_eq!(state.take_dirty(), None);
+        let entries: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0], COMPOSER_WINDOW_STATE_FILE);
     }
 }
