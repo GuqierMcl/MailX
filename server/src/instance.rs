@@ -1336,6 +1336,36 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn hot_journal_preflight_uses_a_private_copy_under_a_linked_temp_root() {
+        let dir = crate::test_support::instance_dir();
+        let root = dir.path().join("instance");
+        let source = MasterKeySource::External(Zeroizing::new([11; 32]));
+        let instance = Instance::open_at(&root, &source, OpenMode::Serve).unwrap();
+        let id = instance.auth.instance_id;
+        drop(instance);
+
+        let database = root.join("auth").join(DATABASE);
+        leave_hot_journal(&database);
+        let journal = database.with_file_name(JOURNAL);
+        let snapshot = || (fs::read(&database).unwrap(), fs::read(&journal).unwrap());
+        let before = snapshot();
+        let scratch = dir.path().join("scratch");
+        fs::create_dir(&scratch).unwrap();
+        let link = dir.path().join("tmp");
+        std::os::unix::fs::symlink(&scratch, &link).unwrap();
+
+        let inspect = |key| inspect_auth_copy(&database, &link, |conn| verify_instance(conn, key));
+        let error = inspect(&[12; 32]).unwrap_err();
+        assert!(error.contains("Master key mismatch"), "{error}");
+        assert!(snapshot() == before);
+        assert_eq!(fs::read_dir(&scratch).unwrap().count(), 0);
+        assert_eq!(inspect(&[11; 32]).unwrap().0, id);
+        assert!(snapshot() == before);
+        assert_eq!(fs::read_dir(scratch).unwrap().count(), 0);
+    }
+
     #[test]
     fn hot_journal_recovery_verifies_the_backup_before_writing_to_the_original() {
         let dir = crate::test_support::instance_dir();
