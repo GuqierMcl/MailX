@@ -147,7 +147,7 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
           )}
         </SettingsRow>
       )}
-      <SettingsRow label={t('settings:notifyMe')} htmlFor="notifications.enabled">
+      <SettingsRow label={t('settings:notifyMe')} htmlFor="notifications.enabled" anchor="notifications.enabled">
         <Switch
           id="notifications.enabled"
           checked={notifications.enabled}
@@ -159,18 +159,19 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
           }}
         />
       </SettingsRow>
-      <SettingsRow label={t('settings:showPreview')} description={t('settings:notificationPreviewHint')} htmlFor="notifications.showPreview">
+      <SettingsRow label={t('settings:showPreview')} description={t('settings:notificationPreviewHint')} htmlFor="notifications.showPreview" anchor="notifications.preview">
         <Switch id="notifications.showPreview" checked={notifications.showPreview} disabled={off}
           onCheckedChange={(showPreview) => update.mutate({ showPreview })} />
       </SettingsRow>
       <SettingsRow
         label={systemNotification ? t('settings:whenFocused') : t('settings:webWhenFocused')}
         htmlFor="notifications.whenFocused"
+        anchor="notifications.whenFocused"
       >
         <Switch id="notifications.whenFocused" checked={notifications.whenFocused} disabled={off}
           onCheckedChange={(whenFocused) => update.mutate({ whenFocused })} />
       </SettingsRow>
-      <SettingsRow label={t('settings:notificationScope')} description={t('settings:notificationScopeHint')} htmlFor="notifications.scope">
+      <SettingsRow label={t('settings:notificationScope')} description={t('settings:notificationScopeHint')} htmlFor="notifications.scope" anchor="notifications.scope">
         <Select
           value={effectiveScope}
           items={SCOPES}
@@ -191,13 +192,13 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
         </Select>
       </SettingsRow>
       {trayFlashAvailable && (
-        <SettingsRow label={t('settings:trayFlash')} description={t('settings:trayFlashHint')} htmlFor="notifications.trayFlash">
+        <SettingsRow label={t('settings:trayFlash')} description={t('settings:trayFlashHint')} htmlFor="notifications.trayFlash" anchor="notifications.trayFlash">
           <Switch id="notifications.trayFlash" checked={notifications.trayFlash} disabled={off}
             onCheckedChange={(trayFlash) => update.mutate({ trayFlash })} />
         </SettingsRow>
       )}
       {quickActionsAvailable && (
-        <SettingsRow label={t('settings:notificationActions')} description={t('settings:notificationActionsHint')} wideControl>
+        <SettingsRow label={t('settings:notificationActions')} description={t('settings:notificationActionsHint')} wideControl anchor="notifications.actions">
           <div className="flex flex-wrap items-center gap-3 @lg/field-group:justify-end" role="group" aria-label={t('settings:notificationActions')}>
             {ALL_NOTIFICATION_ACTIONS.map((action) => {
               const id = `notifications.actions.${action}`
@@ -217,7 +218,7 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
         </SettingsRow>
       )}
       {systemNotification && (
-        <SettingsRow label={t('settings:sound')} htmlFor="notifications.sound">
+        <SettingsRow label={t('settings:sound')} htmlFor="notifications.sound" anchor="notifications.sound">
           {OWN_SOUNDS.includes(notifications.sound) && (
             <Button variant="ghost" size="icon-sm" aria-label={t('settings:previewSound')} disabled={off}
               onClick={() => void client.previewSound(notifications.sound).catch(() => undefined)}>
@@ -240,6 +241,7 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
         <SettingsRow
           label={t('settings:testNotification')}
           description={systemNotification ? t('settings:testNotificationHint') : t('settings:webTestNotificationHint')}
+          anchor="notifications.test"
         >
           <TestNotification
             client={client}
@@ -253,6 +255,7 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
           description={notifications.mutedSenders.length > 0
             ? t('settings:mutedSendersCount', { count: notifications.mutedSenders.length })
             : t('settings:mutedSendersEmptyHint')}
+          anchor="notifications.mutedSenders"
         >
           <Button variant="outline" size="sm" aria-label={t('settings:manageMutedSendersAria')} onClick={onManageMutedSenders}>
             {t('settings:manageMutedSenders')}
@@ -269,6 +272,7 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
         label={t('settings:remindersSystemNotification')}
         description={t('settings:remindersSystemNotificationHint')}
         htmlFor="notifications.remindersEnabled"
+        anchor="notifications.remindersSystem"
       >
         <Switch
           id="notifications.remindersEnabled"
@@ -285,6 +289,7 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
         label={t('settings:remindersInAppBanner')}
         description={t('settings:remindersInAppBannerHint')}
         htmlFor="notifications.remindersInAppBanner"
+        anchor="notifications.remindersBanner"
       >
         <Switch
           id="notifications.remindersInAppBanner"
@@ -297,6 +302,7 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
           label={t('settings:remindersTrayFlash')}
           description={t('settings:remindersTrayFlashHint')}
           htmlFor="notifications.remindersTrayFlash"
+          anchor="notifications.remindersTrayFlash"
         >
           <Switch
             id="notifications.remindersTrayFlash"
@@ -308,7 +314,7 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
       <SettingsSaveError update={update} fields={['remindersEnabled', 'remindersInAppBanner', 'remindersTrayFlash']} />
     </SettingsGroup>
     {orderedAccounts.length > 0 && (
-      <SettingsGroup title={t('settings:byAccount')} description={t('settings:byAccountDescription')}>
+      <SettingsGroup title={t('settings:byAccount')} description={t('settings:byAccountDescription')} anchor="notifications.byAccount">
         {orderedAccounts.map((account) => (
           <SettingsRow key={account.id} htmlFor={`notifications.account.${account.id}`}
             label={<AccountLabel account={account} />}
@@ -348,6 +354,7 @@ function BadgeSettingsGroups({ client, accounts, windows, webTabBadge = false }:
   return <>
     <SettingsGroup title={webTabBadge ? t('settings:webTabBadge') : t('settings:appBadge')}>
       <SettingsRow
+        anchor="notifications.badgeShow"
         label={webTabBadge ? t('settings:webTabBadgeShow') : t('settings:appBadgeShow')}
         description={
           webTabBadge
@@ -364,6 +371,7 @@ function BadgeSettingsGroups({ client, accounts, windows, webTabBadge = false }:
         label={t('settings:appBadgeIncludeReminders')}
         description={t('settings:appBadgeIncludeRemindersHint')}
         htmlFor="badge.includeReminders"
+        anchor="notifications.badgeReminders"
       >
         <Switch
           id="badge.includeReminders"
@@ -375,7 +383,7 @@ function BadgeSettingsGroups({ client, accounts, windows, webTabBadge = false }:
       <SettingsSaveError update={update} fields={['enabled', 'includeReminders']} />
     </SettingsGroup>
     {accounts.length > 0 && (
-      <SettingsGroup title={t('settings:appBadgeAccounts')} description={t('settings:appBadgeAccountsDescription')}>
+      <SettingsGroup title={t('settings:appBadgeAccounts')} description={t('settings:appBadgeAccountsDescription')} anchor="notifications.badgeAccounts">
         {accounts.map((account) => (
           <SettingsRow key={account.id} htmlFor={`badge.account.${account.id}`} label={<AccountLabel account={account} />} description={<span title={account.emailAddress} className="block truncate select-text">{account.emailAddress}</span>}>
             <Switch id={`badge.account.${account.id}`} checked={!excluded.has(account.id)} disabled={!badge.enabled}

@@ -13,10 +13,10 @@ import { SETTINGS_CARD_CLASS, SettingsPage } from './settings-layout'
 import { useSettings } from './settings-queries'
 
 const PROJECT_LINKS = [
-  { key: 'github', url: 'https://github.com/GuqierMcl/MailX', icon: GithubIcon },
-  { key: 'bug', url: 'https://github.com/GuqierMcl/MailX/issues/new?template=bug_report.md', icon: Bug01Icon },
-  { key: 'feature', url: 'https://github.com/GuqierMcl/MailX/issues/new?template=feature_request.md', icon: BulbIcon },
-  { key: 'releases', url: 'https://github.com/GuqierMcl/MailX/releases', icon: News01Icon },
+  { key: 'github', anchor: 'about.github', url: 'https://github.com/GuqierMcl/MailX', icon: GithubIcon },
+  { key: 'bug', anchor: 'about.bug', url: 'https://github.com/GuqierMcl/MailX/issues/new?template=bug_report.md', icon: Bug01Icon },
+  { key: 'feature', anchor: 'about.feature', url: 'https://github.com/GuqierMcl/MailX/issues/new?template=feature_request.md', icon: BulbIcon },
+  { key: 'releases', anchor: 'about.releases', url: 'https://github.com/GuqierMcl/MailX/releases', icon: News01Icon },
 ] as const
 
 export function AboutPane({ client, onReplayOnboarding, onOpenDiagnostics }: {
@@ -41,7 +41,7 @@ export function AboutPane({ client, onReplayOnboarding, onOpenDiagnostics }: {
         {inAppUpdate && <InstalledReleaseNotesButton />}
       </div>
       {inAppUpdate ? (
-        <section aria-labelledby={`${id}-updates`} className="flex flex-col gap-2">
+        <section aria-labelledby={`${id}-updates`} data-settings-anchor="about.updates" className="flex flex-col gap-2">
           <h3 id={`${id}-updates`} className="px-1 text-xs font-medium text-muted-foreground">{t('aboutPage.updates')}</h3>
           <div className={`${SETTINGS_CARD_CLASS} px-4`}>
             <FieldGroup className="settings-group-body gap-0">
@@ -52,7 +52,7 @@ export function AboutPane({ client, onReplayOnboarding, onOpenDiagnostics }: {
           </div>
         </section>
       ) : (
-        <section aria-labelledby={`${id}-self-hosted`} className="flex flex-col gap-2">
+        <section aria-labelledby={`${id}-self-hosted`} data-settings-anchor="about.updates" className="flex flex-col gap-2">
           <h3 id={`${id}-self-hosted`} className="px-1 text-xs font-medium text-muted-foreground">{t('webSelfHostedAboutTitle')}</h3>
           <div className={`${SETTINGS_CARD_CLASS} px-4 py-3 text-xs leading-relaxed text-muted-foreground`}>
             {t('webSelfHostedAboutHint')}
@@ -77,6 +77,7 @@ export function AboutPane({ client, onReplayOnboarding, onOpenDiagnostics }: {
         <div className={`${SETTINGS_CARD_CLASS} px-2 py-1.5`}>
           <button
             type="button"
+            data-settings-anchor="about.diagnostics"
             onClick={onOpenDiagnostics}
             className="flex min-h-14 w-full items-center gap-3 rounded-lg px-2 py-2.5 text-left transition-colors hover:bg-muted/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           >
@@ -93,6 +94,7 @@ export function AboutPane({ client, onReplayOnboarding, onOpenDiagnostics }: {
         <div className={`${SETTINGS_CARD_CLASS} px-2 py-1.5`}>
           <button
             type="button"
+            data-settings-anchor="about.replayOnboarding"
             onClick={onReplayOnboarding}
             className="flex min-h-14 w-full items-center gap-3 rounded-lg px-2 py-2.5 text-left transition-colors hover:bg-muted/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           >
@@ -138,7 +140,7 @@ function ProjectLink({ client, link, externalId }: {
   }
 
   return (
-    <li>
+    <li data-settings-anchor={link.anchor}>
       <a href={link.url} target="_blank" rel="noopener noreferrer"
         onClick={openLink}
         onAuxClick={(event) => { if (event.button === 1) openLink(event) }}

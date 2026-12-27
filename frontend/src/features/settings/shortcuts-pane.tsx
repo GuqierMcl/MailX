@@ -15,7 +15,7 @@ export function ShortcutsPane({ client }: { client: MailxClient }) {
   const enabled = settings.data?.settings.general.singleKeyShortcuts ?? true
   return <SettingsPage>
     <SettingsGroup title={t('shortcutsSwitchGroup')}>
-      <SettingsRow label={t('singleKeyShortcuts')} description={t('singleKeyShortcutsHint')} htmlFor="general.singleKeyShortcuts">
+      <SettingsRow label={t('singleKeyShortcuts')} description={t('singleKeyShortcutsHint')} htmlFor="general.singleKeyShortcuts" anchor="shortcuts.singleKey">
         <Switch id="general.singleKeyShortcuts" checked={enabled}
           disabled={!settings.data}
           onCheckedChange={(singleKeyShortcuts) => update.mutate({ singleKeyShortcuts })} />
@@ -24,7 +24,7 @@ export function ShortcutsPane({ client }: { client: MailxClient }) {
         onAction={() => void settings.refetch()} actionDisabled={settings.isFetching} />}
       <SettingsSaveError update={update} />
     </SettingsGroup>
-    <SettingsGroup title={t('shortcutsList')} description={enabled ? undefined : t('singleKeyShortcutsOff')}>
+    <SettingsGroup title={t('shortcutsList')} description={enabled ? undefined : t('singleKeyShortcutsOff')} anchor="shortcuts.list">
       <ShortcutList singleKeyOff={!enabled} />
     </SettingsGroup>
   </SettingsPage>

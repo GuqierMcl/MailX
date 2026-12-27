@@ -18,7 +18,7 @@ export function MailEnhancementsPane({ client }: { client: MailxClient }) {
   const swipeOptions = Object.fromEntries(SWIPE_ACTIONS.map((action) => [action, t(`swipeOption.${action}`)]))
   return <SettingsPage>
     <SettingsGroup title={t('readerQuickReply')}>
-      <SettingsRow label={t('quickReplyBar')} description={t('quickReplyBarHint')} htmlFor="mail.quickReplyBar">
+      <SettingsRow label={t('quickReplyBar')} description={t('quickReplyBarHint')} htmlFor="mail.quickReplyBar" anchor="mailEnhancements.quickReply">
         <Switch id="mail.quickReplyBar" checked={settings.data?.settings.mail.quickReplyBar ?? true}
           disabled={!settings.data}
           onCheckedChange={(quickReplyBar) => update.mutate({ quickReplyBar })} />
@@ -27,7 +27,8 @@ export function MailEnhancementsPane({ client }: { client: MailxClient }) {
     </SettingsGroup>
     <SettingsGroup title={t('inboxSwipes')} description={t('inboxSwipesHint')}>
       {(['swipeLeft', 'swipeRight'] as const).map((direction) => (
-        <SettingsRow key={direction} label={t(direction)} htmlFor={`mail.${direction}`}>
+        <SettingsRow key={direction} label={t(direction)} htmlFor={`mail.${direction}`}
+          anchor={direction === 'swipeLeft' ? 'mailEnhancements.swipeLeft' : 'mailEnhancements.swipeRight'}>
           <Select value={settings.data?.settings.mail[direction] ?? DEFAULT_MAIL_SETTINGS[direction]}
             items={swipeOptions} disabled={!settings.data}
             onValueChange={(value) => { if (value) update.mutate({ [direction]: value }) }}>
@@ -45,6 +46,7 @@ export function MailEnhancementsPane({ client }: { client: MailxClient }) {
         label={t('resurfaceOverdueWatchInInbox')}
         description={t('resurfaceOverdueWatchInInboxHint')}
         htmlFor="mail.resurfaceOverdueWatchInInbox"
+        anchor="mailEnhancements.resurface"
       >
         <Switch
           id="mail.resurfaceOverdueWatchInInbox"
@@ -56,7 +58,7 @@ export function MailEnhancementsPane({ client }: { client: MailxClient }) {
       <SettingsSaveError update={update} fields={['resurfaceOverdueWatchInInbox']} />
     </SettingsGroup>
     <SettingsGroup title={t('actionItemsDetection')}>
-      <SettingsRow label={t('detectActionItems')} description={t('detectActionItemsHint')} htmlFor="mail.detectActionItems">
+      <SettingsRow label={t('detectActionItems')} description={t('detectActionItemsHint')} htmlFor="mail.detectActionItems" anchor="mailEnhancements.actionItems">
         <Switch id="mail.detectActionItems" checked={settings.data?.settings.mail.detectActionItems ?? true}
           disabled={!settings.data}
           onCheckedChange={(detectActionItems) => update.mutate({ detectActionItems })} />
@@ -64,17 +66,17 @@ export function MailEnhancementsPane({ client }: { client: MailxClient }) {
       <SettingsSaveError update={update} fields={['detectActionItems']} />
     </SettingsGroup>
     <SettingsGroup title={t('verificationCodes')}>
-      <SettingsRow label={t('autoCopyVerificationCodes')} description={t('autoCopyVerificationCodesHint')} htmlFor="mail.autoCopyVerificationCodes">
+      <SettingsRow label={t('autoCopyVerificationCodes')} description={t('autoCopyVerificationCodesHint')} htmlFor="mail.autoCopyVerificationCodes" anchor="mailEnhancements.verificationCodes">
         <Switch id="mail.autoCopyVerificationCodes" checked={settings.data?.settings.mail.autoCopyVerificationCodes ?? false}
           disabled={!settings.data}
           onCheckedChange={(autoCopyVerificationCodes) => update.mutate({ autoCopyVerificationCodes })} />
       </SettingsRow>
-      <SettingsRow label={t('markVerificationMailReadAfterCopy')} description={t('markVerificationMailReadAfterCopyHint')} htmlFor="mail.markVerificationMailReadAfterCopy">
+      <SettingsRow label={t('markVerificationMailReadAfterCopy')} description={t('markVerificationMailReadAfterCopyHint')} htmlFor="mail.markVerificationMailReadAfterCopy" anchor="mailEnhancements.markVerificationRead">
         <Switch id="mail.markVerificationMailReadAfterCopy" checked={settings.data?.settings.mail.markVerificationMailReadAfterCopy ?? false}
           disabled={!settings.data}
           onCheckedChange={(markVerificationMailReadAfterCopy) => update.mutate({ markVerificationMailReadAfterCopy })} />
       </SettingsRow>
-      <SettingsRow label={t('trashVerificationMailAfterCopy')} description={t('trashVerificationMailAfterCopyHint')} htmlFor="mail.trashVerificationMailAfterCopy">
+      <SettingsRow label={t('trashVerificationMailAfterCopy')} description={t('trashVerificationMailAfterCopyHint')} htmlFor="mail.trashVerificationMailAfterCopy" anchor="mailEnhancements.trashVerification">
         <Switch id="mail.trashVerificationMailAfterCopy" checked={settings.data?.settings.mail.trashVerificationMailAfterCopy ?? false}
           disabled={!settings.data}
           onCheckedChange={(trashVerificationMailAfterCopy) => update.mutate({ trashVerificationMailAfterCopy })} />

@@ -177,7 +177,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
   return (
     <SettingsPage>
       <SettingsGroup title={t('settings:focusedInboxGroup')}>
-        <div className="flex flex-col gap-3 py-3.5">
+        <div data-settings-anchor="receiving.inboxView" className="flex flex-col gap-3 py-3.5">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="flex flex-col gap-0.5">
               <p className="text-sm font-medium">{t('settings:focusedInbox')}</p>
@@ -203,7 +203,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             className="max-w-xl"
           />
         </div>
-        <SettingsRow label={t('settings:unreadCountsMainListOnly')} description={t('settings:unreadCountsMainListOnlyHint')} htmlFor="mail.unreadCountsMainListOnly">
+        <SettingsRow label={t('settings:unreadCountsMainListOnly')} description={t('settings:unreadCountsMainListOnlyHint')} htmlFor="mail.unreadCountsMainListOnly" anchor="receiving.unreadCountsMainListOnly">
           <Switch
             id="mail.unreadCountsMainListOnly"
             checked={settings.data?.settings.mail.unreadCountsMainListOnly ?? false}
@@ -222,7 +222,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
       </SettingsGroup>
 
       <SettingsGroup title={t('settings:syncAndOfflineGroup')}>
-        <SettingsRow label={t('settings:syncInterval')} description={t('settings:syncIntervalDescription')} htmlFor="mail.syncInterval">
+        <SettingsRow label={t('settings:syncInterval')} description={t('settings:syncIntervalDescription')} htmlFor="mail.syncInterval" anchor="receiving.syncInterval">
           <Select
             value={syncInterval}
             items={syncIntervalItems}
@@ -239,7 +239,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             </SelectContent>
           </Select>
         </SettingsRow>
-        <SettingsRow label={t('settings:syncWindow')} description={t('settings:syncWindowDescription')} htmlFor="mail.syncWindow">
+        <SettingsRow label={t('settings:syncWindow')} description={t('settings:syncWindowDescription')} htmlFor="mail.syncWindow" anchor="receiving.syncWindow">
           <Select
             value={syncWindow}
             items={syncWindowItems}
@@ -256,7 +256,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             </SelectContent>
           </Select>
         </SettingsRow>
-        <SettingsRow label={t('settings:offlineWindow')} description={t('settings:offlineWindowHint')} htmlFor="mail.offlineWindow">
+        <SettingsRow label={t('settings:offlineWindow')} description={t('settings:offlineWindowHint')} htmlFor="mail.offlineWindow" anchor="receiving.offlineWindow">
           <Select
             value={offlineWindow}
             items={offlineWindowItems}
@@ -293,7 +293,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             )}
           </div>
         )}
-        <SettingsRow label={t('settings:offlineMarker')} description={t('settings:offlineMarkerHint')} htmlFor="appearance.showOfflineMarker">
+        <SettingsRow label={t('settings:offlineMarker')} description={t('settings:offlineMarkerHint')} htmlFor="appearance.showOfflineMarker" anchor="receiving.offlineMarker">
           <Switch
             id="appearance.showOfflineMarker"
             checked={showOfflineMarker}
@@ -306,7 +306,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
       </SettingsGroup>
 
       <SettingsGroup title={t('settings:reading')}>
-        <SettingsRow label={t('settings:autoMarkAsRead')} description={t('settings:autoMarkAsReadHint')} htmlFor="mail.autoMarkAsRead">
+        <SettingsRow label={t('settings:autoMarkAsRead')} description={t('settings:autoMarkAsReadHint')} htmlFor="mail.autoMarkAsRead" anchor="receiving.autoMarkAsRead">
           <Select
             value={autoMarkAsReadValue}
             items={autoMarkAsReadItems}
@@ -330,7 +330,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             </SelectContent>
           </Select>
         </SettingsRow>
-        <SettingsRow label={t('settings:markReadOnArchiveOrDelete')} description={t('settings:markReadOnArchiveOrDeleteHint')} htmlFor="mail.markReadOnArchiveOrDelete">
+        <SettingsRow label={t('settings:markReadOnArchiveOrDelete')} description={t('settings:markReadOnArchiveOrDeleteHint')} htmlFor="mail.markReadOnArchiveOrDelete" anchor="receiving.markReadOnArchiveOrDelete">
           <Switch
             id="mail.markReadOnArchiveOrDelete"
             checked={settings.data?.settings.mail.markReadOnArchiveOrDelete ?? false}
@@ -338,7 +338,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             onCheckedChange={(markReadOnArchiveOrDelete) => updateMail.mutate({ markReadOnArchiveOrDelete })}
           />
         </SettingsRow>
-        <SettingsRow label={t('settings:conversationMode')} description={t('settings:conversationModeHint')}>
+        <SettingsRow label={t('settings:conversationMode')} description={t('settings:conversationModeHint')} anchor="receiving.conversationMode">
           <SettingsSegmentedControl
             ariaLabel={t('settings:conversationMode')}
             value={conversationMode}
@@ -351,7 +351,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             })}
           />
         </SettingsRow>
-        <SettingsRow label={t('settings:subjectChangeThreading')} description={t('settings:subjectChangeThreadingHint')} wideControl>
+        <SettingsRow label={t('settings:subjectChangeThreading')} description={t('settings:subjectChangeThreadingHint')} wideControl anchor="receiving.subjectChangeThreading">
           <SettingsSegmentedControl
             ariaLabel={t('settings:subjectChangeThreading')}
             value={subjectChangeThreading}
@@ -365,7 +365,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             })}
           />
         </SettingsRow>
-        <SettingsRow label={t('settings:conversationDeleteSent')} description={t('settings:conversationDeleteSentHint')} wideControl>
+        <SettingsRow label={t('settings:conversationDeleteSent')} description={t('settings:conversationDeleteSentHint')} wideControl anchor="receiving.conversationDeleteSent">
           <SettingsSegmentedControl
             ariaLabel={t('settings:conversationDeleteSent')}
             value={conversationDeleteSent}
@@ -374,7 +374,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             onChange={(next) => updateMail.mutate({ conversationDeleteSent: next })}
           />
         </SettingsRow>
-        <SettingsRow label={t('settings:threadOrder')} wideControl>
+        <SettingsRow label={t('settings:threadOrder')} wideControl anchor="receiving.threadOrder">
           <SettingsSegmentedControl
             ariaLabel={t('settings:threadOrder')}
             value={threadOrder}
@@ -383,7 +383,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             onChange={(next) => updateAppearance.mutate({ threadOrder: next })}
           />
         </SettingsRow>
-        <SettingsRow label={t('settings:threadExpand')} description={t('settings:threadExpandHint')}>
+        <SettingsRow label={t('settings:threadExpand')} description={t('settings:threadExpandHint')} anchor="receiving.threadExpand">
           <SettingsSegmentedControl
             ariaLabel={t('settings:threadExpand')}
             value={threadExpand}
@@ -392,7 +392,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             onChange={(next) => updateAppearance.mutate({ threadExpand: next })}
           />
         </SettingsRow>
-        <SettingsRow label={t('settings:collapseLongThreads')} description={t('settings:collapseLongThreadsHint')} htmlFor="appearance.collapseLongThreads">
+        <SettingsRow label={t('settings:collapseLongThreads')} description={t('settings:collapseLongThreadsHint')} htmlFor="appearance.collapseLongThreads" anchor="receiving.collapseLongThreads">
           <Switch
             id="appearance.collapseLongThreads"
             checked={collapseLongThreads}
@@ -405,7 +405,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
       </SettingsGroup>
 
       <SettingsGroup title={t('settings:attachmentsGroup')}>
-        <SettingsRow label={t('settings:attachmentPosition')}>
+        <SettingsRow label={t('settings:attachmentPosition')} anchor="receiving.attachmentPosition">
           <SettingsSegmentedControl
             ariaLabel={t('settings:attachmentPosition')}
             value={attachmentPosition}
@@ -414,7 +414,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             onChange={(next) => updateAppearance.mutate({ attachmentPosition: next })}
           />
         </SettingsRow>
-        <SettingsRow label={t('settings:attachmentDisplay')}>
+        <SettingsRow label={t('settings:attachmentDisplay')} anchor="receiving.attachmentDisplay">
           <SettingsSegmentedControl
             ariaLabel={t('settings:attachmentDisplay')}
             value={attachmentDisplay}
@@ -429,6 +429,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
           <>
             <SettingsRow
               label={t('settings:downloadDirectory')}
+              anchor="receiving.downloadDirectory"
               description={downloadDirectory
                 ? <span className="break-all select-text" title={downloadDirectory}>{downloadDirectory}</span>
                 : t('settings:downloadDirectoryUnset')}
@@ -448,6 +449,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
               label={t('settings:askDownloadLocation')}
               description={t('settings:askDownloadLocationHint')}
               htmlFor="general.askDownloadLocation"
+              anchor="receiving.askDownloadLocation"
             >
               <Switch
                 id="general.askDownloadLocation"

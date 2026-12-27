@@ -88,7 +88,7 @@ export function AutoUpdateRow({ client }: { client: MailxClient }) {
   const update = useUpdateGeneral(client)
   const general = settings.data?.settings.general
   return (
-    <SettingsRow label={t('updater:autoUpdate')} description={t(snapshot.canInstall ? 'updater:autoUpdateDescription' : 'updater:installUnavailable')} htmlFor="general.autoUpdate">
+    <SettingsRow label={t('updater:autoUpdate')} description={t(snapshot.canInstall ? 'updater:autoUpdateDescription' : 'updater:installUnavailable')} htmlFor="general.autoUpdate" anchor="about.autoUpdate">
       <Switch id="general.autoUpdate" checked={snapshot.canInstall && (general?.autoUpdate ?? true)}
         disabled={!snapshot.canInstall || !general || update.isPending}
         onCheckedChange={(checked: boolean) => update.mutate({ autoUpdate: checked })} />
@@ -109,7 +109,7 @@ export function UpdateSourceRow({ client }: { client: MailxClient }) {
   ]
   return (
     <>
-      <SettingsRow label={t('updater:source')} description={t('updater:sourceDescription')}>
+      <SettingsRow label={t('updater:source')} description={t('updater:sourceDescription')} anchor="about.updateSource">
         <SettingsSegmentedControl
           ariaLabel={t('updater:source')}
           value={source}

@@ -65,7 +65,7 @@ function ServiceGroup({ client, translation, update, onNavigate }: { client: Mai
   const description = provider === 'microsoftFree' ? t('settings:translationFreeMicrosoft')
     : provider === 'googleFree' ? t('settings:translationFreeGoogle') : t('settings:translationServiceDescription')
   return <SettingsGroup title={t('settings:translationService')}>
-    <SettingsRow label={t('settings:translationServiceLabel')} htmlFor="translation.provider" description={description}>
+    <SettingsRow label={t('settings:translationServiceLabel')} htmlFor="translation.provider" description={description} anchor="translation.provider">
       <Select value={provider ?? NONE} items={services}
         onValueChange={(value: string | null) => value && update.mutate({ provider: value === NONE ? null : value as TranslationProviderId })}>
         <SelectTrigger id="translation.provider" className="w-56"><SelectValue /></SelectTrigger>
@@ -117,7 +117,7 @@ function ModelRow({ client, ai, onNavigate }: { client: MailxClient; ai: AiState
   const follow = ai.defaultModel ? t('settings:translationModelFollow', { name: ai.defaultModel.name }) : t('settings:translationModelFollowBare')
   const chosen = ai.translationModel
   const connected = ai.connections.length > 0
-  return <SettingsRow label={t('settings:translationModel')} htmlFor="translation.model"
+  return <SettingsRow label={t('settings:translationModel')} htmlFor="translation.model" anchor="translation.model"
     description={resolved ? t('settings:translationModelDescription') : t('settings:translationModelNeedsSetup')}>
     <div className="flex flex-col items-end gap-1.5">
       <div className="flex items-center gap-2">
@@ -146,7 +146,7 @@ function KeyRow({ client, provider, configured }: { client: MailxClient; provide
   useTranslation()
   const queryClient = useQueryClient()
   const publish = (states: TranslationKeyState[]) => queryClient.setQueryData(translationKeys.keys(), states)
-  return <StoredSecretRow id="translation.key" label={t('settings:translationKey')} description={t('settings:translationKeyDescription')}
+  return <StoredSecretRow id="translation.key" label={t('settings:translationKey')} description={t('settings:translationKeyDescription')} anchor="translation.key"
     placeholder={t('settings:translationKeyPlaceholder')} configured={configured} trim
     onSave={(value) => client.setTranslationKey(provider, value).then(publish)} onRemove={() => client.removeTranslationKey(provider).then(publish)} />
 }
@@ -156,7 +156,7 @@ function RegionRow({ region, update }: { region: string; update: Update }) {
   const [value, setValue] = useState(region)
   const valid = REGION.test(value)
   const commit = () => { if (valid && value !== region) update.mutate({ microsoftRegion: value }) }
-  return <SettingsRow label={t('settings:translationRegion')} htmlFor="translation.region" description={t('settings:translationRegionDescription')}>
+  return <SettingsRow label={t('settings:translationRegion')} htmlFor="translation.region" description={t('settings:translationRegionDescription')} anchor="translation.region">
     <div className="flex flex-col items-end gap-1">
       <Input id="translation.region" className="w-48" value={value} placeholder="eastasia" autoComplete="off" spellCheck={false} aria-invalid={!valid || undefined}
         onChange={(event) => setValue(event.target.value)} onBlur={commit} />
@@ -177,7 +177,7 @@ function TestRow({ client, configured, keyless }: { client: MailxClient; configu
       (error: unknown) => setState({ kind: 'failed', reason: errorText(error) }),
     )
   }
-  return <SettingsRow label={t('settings:translationTest')} description={keyless ? t('settings:translationTestDescriptionFree') : t('settings:translationTestDescription')}>
+  return <SettingsRow label={t('settings:translationTest')} description={keyless ? t('settings:translationTestDescriptionFree') : t('settings:translationTestDescription')} anchor="translation.test">
     {state.kind === 'works' && <span role="status" className="max-w-56 truncate text-xs text-muted-foreground" title={state.sample}>{t('settings:translationTestWorks', { sample: state.sample })}</span>}
     {state.kind === 'failed' && <span role="alert" className="max-w-56 text-right text-xs text-destructive">{state.reason}</span>}
     <Button variant="outline" size="sm" disabled={!configured || state.kind === 'running'} onClick={run}>
@@ -195,7 +195,7 @@ function AdvancedGroup({ translation, defaultRoute, onNavigate }: {
   useTranslation()
   const summary = formatServiceRouteSummary(translation.route, defaultRoute)
   return <SettingsDisclosure title={t('settings:translationAdvanced')} summary={summary}>
-    <SettingsRow label={t('settings:translationNetwork')} description={summary}>
+    <SettingsRow label={t('settings:translationNetwork')} description={summary} anchor="translation.network">
       {onNavigate && (
         <Button variant="outline" size="sm" onClick={() => onNavigate('network')}>
           {t('settings:networkOpenInNetwork')}
@@ -226,16 +226,16 @@ function TranslateGroup({ translation, update }: { translation: TranslationSetti
     plain: 'opacity-85',
   }
   return <SettingsGroup title={t('settings:translationGroupTranslate')}>
-    <SettingsRow label={t('settings:translationTarget')} htmlFor="translation.target">
+    <SettingsRow label={t('settings:translationTarget')} htmlFor="translation.target" anchor="translation.target">
       <Select value={value} items={targets} onValueChange={(next: string | null) => next && update.mutate({ targetLanguage: next })}>
         <SelectTrigger id="translation.target" className="w-56"><SelectValue /></SelectTrigger>
         <SelectContent className="max-h-72">{Object.entries(targets).map(([code, label]) => <SelectItem key={code} value={code}>{label}</SelectItem>)}</SelectContent>
       </Select>
     </SettingsRow>
-    <SettingsRow label={t('settings:translationQuotes')} htmlFor="translation.quotes">
+    <SettingsRow label={t('settings:translationQuotes')} htmlFor="translation.quotes" anchor="translation.quotes">
       <Switch id="translation.quotes" checked={translation.includeQuotes} onCheckedChange={(includeQuotes) => update.mutate({ includeQuotes })} />
     </SettingsRow>
-    <SettingsRow label={t('settings:translationComparisonLayout')} description={t('settings:translationComparisonLayoutDescription')} htmlFor="translation.comparisonLayout">
+    <SettingsRow label={t('settings:translationComparisonLayout')} description={t('settings:translationComparisonLayoutDescription')} htmlFor="translation.comparisonLayout" anchor="translation.comparisonLayout">
       <Select
         value={translation.comparisonLayout}
         items={layouts}
@@ -249,7 +249,7 @@ function TranslateGroup({ translation, update }: { translation: TranslationSetti
         </SelectContent>
       </Select>
     </SettingsRow>
-    <SettingsRow label={t('settings:translationComparisonStyle')} description={t('settings:translationComparisonStyleDescription')} htmlFor="translation.comparisonStyle">
+    <SettingsRow label={t('settings:translationComparisonStyle')} description={t('settings:translationComparisonStyleDescription')} htmlFor="translation.comparisonStyle" anchor="translation.comparisonStyle">
       <Select
         value={translation.comparisonStyle}
         items={styles}
@@ -289,24 +289,24 @@ function ForeignGroup({ translation, update }: { translation: TranslationSetting
     update.mutate({ [list]: add ? [...mine, code] : mine, [other]: translation[other].filter((entry) => entry !== code) })
   }
   return <SettingsGroup title={t('settings:translationGroupForeign')}>
-    <SettingsRow label={t('settings:translationSuggest')} htmlFor="translation.suggest" description={t('settings:translationSuggestDescription')}>
+    <SettingsRow label={t('settings:translationSuggest')} htmlFor="translation.suggest" description={t('settings:translationSuggestDescription')} anchor="translation.suggest">
       <Switch id="translation.suggest" checked={translation.suggest} onCheckedChange={(suggest) => update.mutate({ suggest })} />
     </SettingsRow>
-    <LanguageList id="translation.never" label={t('settings:translationNever')} description={t('settings:translationNeverDescription')}
+    <LanguageList id="translation.never" label={t('settings:translationNever')} description={t('settings:translationNeverDescription')} anchor="translation.never"
       codes={neverSuggest} taken={alwaysTranslate} onChange={(code, add) => edit('neverSuggest', code, add)} />
-    <LanguageList id="translation.always" label={t('settings:translationAlways')} description={t('settings:translationAlwaysDescription')}
+    <LanguageList id="translation.always" label={t('settings:translationAlways')} description={t('settings:translationAlwaysDescription')} anchor="translation.always"
       codes={alwaysTranslate} taken={neverSuggest} onChange={(code, add) => edit('alwaysTranslate', code, add)} />
     <SettingsSaveError update={update} fields={['suggest', 'neverSuggest', 'alwaysTranslate']} />
   </SettingsGroup>
 }
 
-function LanguageList({ id, label, description, codes, taken, onChange }: {
-  id: string; label: string; description: string; codes: string[]; taken: string[]; onChange: (code: string, add: boolean) => void
+function LanguageList({ id, label, description, codes, taken, onChange, anchor }: {
+  id: string; label: string; description: string; codes: string[]; taken: string[]; onChange: (code: string, add: boolean) => void; anchor?: string
 }) {
   useTranslation()
   const choices = COMMON_LANGUAGES.filter((code) => !codes.includes(code) && !taken.includes(code))
   const items = Object.fromEntries(choices.map((code) => [code, languageName(code)]))
-  return <SettingsRow label={label} description={description}>
+  return <SettingsRow label={label} description={description} anchor={anchor}>
     <div className="flex max-w-72 flex-wrap items-center gap-1.5 @md/field-group:justify-end">
       {codes.map((code) => (
         <span key={code} className="inline-flex h-6 items-center gap-0.5 rounded-md bg-muted pl-2 text-xs">
@@ -343,7 +343,7 @@ function SavedGroup({ client }: { client: MailxClient }) {
   const megabytes = (stats.data?.bytes ?? 0) / (1024 * 1024)
   const summary = count === 0 ? t('settings:translationCacheEmpty')
     : t('settings:translationCacheCount', { count, size: megabytes < 0.05 ? t('settings:translationCacheTiny') : `${megabytes.toFixed(1)} MB` })
-  return <SettingsGroup title={t('settings:translationSaved')}>
+  return <SettingsGroup title={t('settings:translationSaved')} anchor="translation.saved">
     <SettingsRow label={stats.isSuccess ? summary : t('settings:translationSaved')} description={t('settings:translationSavedDescription')}>
       {failed && <span role="alert" className="text-xs text-destructive">{t('settings:translationCacheClearFailed')}</span>}
       <Button variant="outline" size="sm" disabled={clearing || count === 0} onClick={clear}>{t('settings:translationCacheClear')}</Button>

@@ -300,6 +300,33 @@ html[data-translucent].dark .app-canvas {
   padding-top: 0.875rem;
 }
 
+/* A setting located from search flashes once so the eye lands on the right row. */
+@keyframes settings-anchor-flash {
+  0% {
+    background-color: color-mix(in oklab, var(--primary) 16%, transparent);
+    box-shadow: 0 0 0 2px color-mix(in oklab, var(--primary) 45%, transparent);
+  }
+  65% {
+    background-color: color-mix(in oklab, var(--primary) 10%, transparent);
+    box-shadow: 0 0 0 2px color-mix(in oklab, var(--primary) 26%, transparent);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 2px transparent;
+  }
+}
+.settings-anchor-flash {
+  border-radius: 0.75rem;
+  animation: settings-anchor-flash 1.6s var(--ease-out-soft);
+}
+@media (prefers-reduced-motion: reduce) {
+  .settings-anchor-flash {
+    animation: none;
+    background-color: color-mix(in oklab, var(--primary) 10%, transparent);
+    box-shadow: 0 0 0 2px color-mix(in oklab, var(--primary) 30%, transparent);
+  }
+}
+
 /* The opened row stays distinct from hover, including while focus is in the
    reader. Outside the utility layer so hover/focus utilities cannot erase it. */
 .mail-selected {

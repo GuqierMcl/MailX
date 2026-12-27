@@ -1,15 +1,16 @@
 import { DEFAULT_MAIL_SETTINGS } from '@/features/mail/mail-defaults'
-import { render, screen, waitFor, within } from '@/test/render'
+import { act, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import { DEFAULT_APPEARANCE } from '@/lib/appearance'
-import { MailxClientError } from '@/lib/mailx-client'
+import { MailxClientError, type MailxClient } from '@/lib/mailx-client'
 import { SettingsDialog, type SettingsTarget } from './settings-dialog'
 import { DEFAULT_BADGE, DEFAULT_NOTIFICATIONS } from '@/features/notifications/defaults'
 import { DEFAULT_NOW } from '@/features/now/modules/defaults'
 import { DEFAULT_LAYOUT } from '@/features/shell/layout-defaults'
 import { UpdaterProvider } from '@/features/updater/updater-provider'
+import { i18n } from '@/i18n'
 
 function renderDialog(client = testClient(), target: SettingsTarget = { section: 'appearance' }) {
   const onClose = vi.fn()
@@ -20,6 +21,7 @@ function renderDialog(client = testClient(), target: SettingsTarget = { section:
 afterEach(() => {
   localStorage.clear()
   document.documentElement.classList.remove('dark')
+  void i18n.changeLanguage('zh-CN')
 })
 
 describe('settings dialog', () => {
@@ -450,5 +452,200 @@ describe('settings dialog', () => {
     await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
       mail: { ...DEFAULT_MAIL_SETTINGS, syncWindow: 'days90' },
     }))
+  })
+})
+
+describe('settings search', () => {
+  function renderSearch({ client = testClient(), target = { section: 'general' }, searchName = '搜索设置' }: {
+    client?: MailxClient
+    target?: SettingsTarget
+    searchName?: string
+  } = {}) {
+    const onClose = vi.fn()
+    render(<SettingsDialog client={client} target={target} onClose={onClose} />)
+    const dialog = screen.getByRole('dialog')
+    const input = within(dialog).getByRole('combobox', { name: searchName })
+    return { client, onClose, dialog, input }
+  }
+
+  it('sits above the settings navigation and matches titles, descriptions and categories in Chinese', async () => {
+    const { dialog, input } = renderSearch()
+    const appGroup = within(dialog).getByTestId('settings-nav-group-app')
+    expect(input.compareDocumentPosition(appGroup) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+    expect(input).toHaveAttribute('aria-expanded', 'false')
+    expect(input).not.toHaveAttribute('aria-controls')
+
+    await userEvent.type(input, '默认连接方式')
+    let options = within(dialog).getAllByRole('option')
+    expect(options.some((option) => option.textContent?.includes('默认连接方式') && option.textContent?.includes('应用 › 网络'))).toBe(true)
+
+    await userEvent.clear(input)
+    await userEvent.type(input, '显示语言')
+    options = within(dialog).getAllByRole('option')
+    expect(options.some((option) => option.textContent?.includes('语言') && option.textContent?.includes('应用 › 通用'))).toBe(true)
+
+    await userEvent.clear(input)
+    await userEvent.type(input, '网络')
+    options = within(dialog).getAllByRole('option')
+    expect(options.some((option) => option.textContent?.includes('应用 › 网络'))).toBe(true)
+
+    // The English wording stays searchable in the Chinese interface.
+    await userEvent.clear(input)
+    await userEvent.type(input, 'language')
+    options = within(dialog).getAllByRole('option')
+    expect(options.some((option) => option.textContent?.includes('语言'))).toBe(true)
+  })
+
+  it('matches English settings and cross-matches the Chinese wording', async () => {
+    await act(async () => { await i18n.changeLanguage('en') })
+    const { dialog, input } = renderSearch({ searchName: 'Search settings' })
+
+    await userEvent.type(input, 'language')
+    let options = within(dialog).getAllByRole('option')
+    expect(options.some((option) => option.textContent?.includes('Language') && option.textContent?.includes('App › General'))).toBe(true)
+
+    await userEvent.clear(input)
+    await userEvent.type(input, '语言')
+    options = within(dialog).getAllByRole('option')
+    expect(options.some((option) => option.textContent?.includes('Language'))).toBe(true)
+  })
+
+  it('matches Chinese setting names by Pinyin initials through the shared matcher', async () => {
+    const { dialog, input } = renderSearch()
+    await userEvent.type(input, 'djk')
+    const option = within(dialog).getAllByRole('option').find((item) => item.textContent?.includes('单键快捷键'))
+    expect(option).toBeDefined()
+    expect(option).toHaveTextContent('应用 › 快捷键')
+    expect(within(option!).getByText('单键快', { selector: 'mark' })).toBeInTheDocument()
+  })
+
+  it('moves through results with the arrow keys and opens the active one on Enter', async () => {
+    const { dialog, input } = renderSearch()
+    await userEvent.type(input, '快捷键')
+
+    const listbox = within(dialog).getByRole('listbox', { name: '设置搜索结果' })
+    const initialOptions = within(dialog).getAllByRole('option')
+    expect(initialOptions.length).toBeGreaterThanOrEqual(2)
+    expect(input).toHaveAttribute('aria-expanded', 'true')
+    expect(input).toHaveAttribute('aria-controls', listbox.id)
+    expect(input).toHaveAttribute('aria-activedescendant', initialOptions[0].id)
+    expect(initialOptions[0]).toHaveAttribute('aria-selected', 'true')
+    expect(within(dialog).getByTestId('settings-search-status')).toHaveTextContent(`找到 ${initialOptions.length} 项设置`)
+
+    await userEvent.keyboard('{ArrowDown}')
+    let options = within(dialog).getAllByRole('option')
+    expect(options[1]).toHaveAttribute('aria-selected', 'true')
+    expect(options[0]).toHaveAttribute('aria-selected', 'false')
+    expect(input).toHaveAttribute('aria-activedescendant', options[1].id)
+
+    await userEvent.keyboard('{ArrowUp}')
+    expect(input).toHaveAttribute('aria-activedescendant', within(dialog).getAllByRole('option')[0].id)
+
+    await userEvent.keyboard('{ArrowDown}')
+    options = within(dialog).getAllByRole('option')
+    expect(options[1]).toHaveAttribute('data-settings-search-option', 'shortcuts.list')
+    await userEvent.keyboard('{Enter}')
+
+    expect(within(dialog).getByRole('heading', { name: '快捷键' })).toBeInTheDocument()
+    expect(input).toHaveValue('')
+    expect(input).toHaveAttribute('aria-expanded', 'false')
+    expect(within(dialog).queryByRole('listbox')).not.toBeInTheDocument()
+    const target = await waitFor(() => {
+      const element = dialog.querySelector<HTMLElement>('[data-settings-anchor="shortcuts.list"]')
+      expect(element).not.toBeNull()
+      return element!
+    })
+    await waitFor(() => expect(target).toHaveClass('settings-anchor-flash'))
+  })
+
+  it('clears on Escape without closing the dialog, changing the section or losing navigation scroll', async () => {
+    const { dialog, input, onClose } = renderSearch({ target: { section: 'general' } })
+    const nav = within(dialog).getByRole('navigation', { name: '设置' })
+    Object.defineProperty(nav, 'scrollTop', { configurable: true, writable: true, value: 120 })
+
+    await userEvent.type(input, '语言')
+    expect(input).toHaveAttribute('aria-expanded', 'true')
+    expect(nav).toHaveAttribute('aria-hidden', 'true')
+    expect(nav).toHaveAttribute('inert')
+    expect(within(dialog).getByRole('heading', { name: '通用' })).toBeInTheDocument()
+
+    await userEvent.keyboard('{Escape}')
+    expect(input).toHaveValue('')
+    expect(input).toHaveAttribute('aria-expanded', 'false')
+    expect(within(dialog).queryByTestId('settings-search-panel')).not.toBeInTheDocument()
+    expect(nav).not.toHaveAttribute('aria-hidden')
+    expect(nav).not.toHaveAttribute('inert')
+    expect(nav.scrollTop).toBe(120)
+    expect(within(dialog).getByRole('navigation', { name: '设置' })).toBe(nav)
+    expect(within(dialog).getByRole('heading', { name: '通用' })).toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('shows an explicit empty state and restores the navigation from the clear button', async () => {
+    const { dialog, input } = renderSearch()
+    await userEvent.type(input, 'zzzzzz')
+
+    const empty = within(dialog).getByTestId('settings-search-empty')
+    expect(empty).toHaveTextContent('无匹配设置')
+    expect(within(dialog).queryByRole('listbox')).not.toBeInTheDocument()
+    expect(within(dialog).getByTestId('settings-search-status')).toHaveTextContent('无匹配设置')
+    expect(input).toHaveAttribute('aria-expanded', 'true')
+
+    await userEvent.click(within(dialog).getByRole('button', { name: '清空搜索' }))
+    expect(input).toHaveValue('')
+    expect(input).toHaveFocus()
+    expect(within(dialog).queryByTestId('settings-search-panel')).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('navigation', { name: '设置' })).toBeInTheDocument()
+  })
+
+  it('jumps to the matched setting, scrolls it into view and flashes it once', async () => {
+    const scrollIntoView = vi.spyOn(Element.prototype, 'scrollIntoView')
+    const { dialog, input } = renderSearch({ target: { section: 'general' } })
+    await userEvent.type(input, '邮件字号')
+    const option = within(dialog).getAllByRole('option').find((item) => item.textContent?.includes('邮件字号'))
+    expect(option).toBeDefined()
+    await userEvent.click(option!)
+
+    expect(within(dialog).getByRole('heading', { name: '外观' })).toBeInTheDocument()
+    expect(input).toHaveValue('')
+    const target = await waitFor(() => {
+      const element = dialog.querySelector<HTMLElement>('[data-settings-anchor="appearance.mailFontSize"]')
+      expect(element).not.toBeNull()
+      return element!
+    })
+    await waitFor(() => expect(target).toHaveClass('settings-anchor-flash'))
+    expect(scrollIntoView.mock.contexts).toContain(target)
+    await waitFor(() => expect(target).not.toHaveClass('settings-anchor-flash'), { timeout: 3000 })
+  })
+
+  it('switches to the matching tab when a result lives in a tabbed page', async () => {
+    const { dialog, input } = renderSearch({ target: { section: 'general' } })
+    await userEvent.type(input, '优先')
+    const option = await waitFor(() => {
+      const element = dialog.querySelector<HTMLElement>('[data-settings-search-option="contacts.priority"]')
+      expect(element).not.toBeNull()
+      return element!
+    })
+    await userEvent.click(option)
+
+    expect(within(dialog).getByRole('heading', { name: '规则' })).toBeInTheDocument()
+    await waitFor(() => expect(within(dialog).getByRole('tab', { name: /优先/ })).toHaveAttribute('aria-selected', 'true'))
+    const target = await waitFor(() => {
+      const element = dialog.querySelector<HTMLElement>('[data-settings-anchor="contacts.priority"]')
+      expect(element).not.toBeNull()
+      return element!
+    })
+    await waitFor(() => expect(target).toHaveClass('settings-anchor-flash'))
+  })
+
+  it('keeps results in a bounded overlay so the narrow strip cannot overflow or jump', async () => {
+    const { dialog, input } = renderSearch()
+    await userEvent.type(input, '设置')
+    const panel = within(dialog).getByTestId('settings-search-panel')
+    expect(panel).toHaveClass('absolute', 'top-full', 'overflow-y-auto', 'md:inset-0')
+    expect(panel.className).toContain('max-h-[min(60dvh,22rem,calc(100dvh-11rem))]')
+    expect(panel.previousElementSibling?.tagName).toBe('NAV')
+    expect(dialog).toHaveClass('overflow-hidden')
+    expect(dialog.querySelector('nav')).toBeInTheDocument()
   })
 })

@@ -109,7 +109,7 @@ export function AiPane({ client, assistantChat = false, onNavigate }: {
 
   return (
     <SettingsPage>
-      <SettingsGroup title={t('settings:aiProviders')}>
+      <SettingsGroup title={t('settings:aiProviders')} anchor="ai.providers">
         {ai.connections.length === 0 ? (
           <div className="flex flex-col items-start gap-3">
             <p className="text-sm text-muted-foreground">{t('settings:aiEmpty')}</p>
@@ -220,10 +220,12 @@ export function AiPane({ client, assistantChat = false, onNavigate }: {
       <SettingsDisclosure
         title={t('settings:aiAdvanced')}
         summary={formatServiceRouteSummary(ai.route, settings.data?.settings.network.route)}
+        anchor="ai.advanced"
       >
         <SettingsRow
           label={t('settings:translationNetwork')}
           description={formatServiceRouteSummary(ai.route, settings.data?.settings.network.route)}
+          anchor="ai.route"
         >
           {onNavigate && (
             <Button variant="outline" size="sm" onClick={() => onNavigate('network')}>
@@ -233,6 +235,7 @@ export function AiPane({ client, assistantChat = false, onNavigate }: {
         </SettingsRow>
         <SettingsRow
           label={t('settings:aiCatalogLabel')}
+          anchor="ai.catalog"
           description={catalog.data?.updatedAt
             ? t('settings:aiCatalogUpdated', { time: new Date(catalog.data.updatedAt).toLocaleString() })
             : t('settings:aiCatalogNotCached')}
@@ -325,7 +328,7 @@ function ModelsAndThinkingGroup({
     : t('settings:translationModelFollowBare')
 
   return (
-    <SettingsGroup title={t('settings:aiModelsAndThinking')}>
+    <SettingsGroup title={t('settings:aiModelsAndThinking')} anchor="ai.modelsThinking">
       <DefaultModelRow client={client} ai={ai} onPick={onPickDefault} onEditParams={openModelParams} />
 
       {connected && (
@@ -336,6 +339,7 @@ function ModelsAndThinkingGroup({
 
           <div className="flex flex-col gap-3">
           <ModuleModelThinkingRow
+            anchor="ai.assistantModel"
             id="assistant.model"
             thinkingId="thinking-assistant"
             label={t('settings:assistantModel')}
@@ -353,6 +357,7 @@ function ModelsAndThinkingGroup({
           />
 
           <ModuleModelThinkingRow
+            anchor="ai.summaryModel"
             id="assistant.summaryModel"
             thinkingId="thinking-summary"
             label={t('settings:summaryModel')}
@@ -370,6 +375,7 @@ function ModelsAndThinkingGroup({
           />
 
           <ModuleModelThinkingRow
+            anchor="ai.translationModel"
             id="ai.translationModel"
             thinkingId="thinking-translation"
             label={t('settings:aiTranslationModel')}
@@ -432,6 +438,7 @@ function DefaultModelRow({ client, ai, onPick, onEditParams }: {
     <SettingsRow
       label={t('settings:aiDefaultModel')}
       htmlFor="ai.model"
+      anchor="ai.defaultModel"
       description={none ? t('settings:aiModelNeedsProvider') : t('settings:aiDefaultModelDescription')}
       stack
     >
@@ -502,6 +509,7 @@ function DefaultModelRow({ client, ai, onPick, onEditParams }: {
 }
 
 function ModuleModelThinkingRow({
+  anchor,
   id,
   thinkingId,
   label,
@@ -517,6 +525,7 @@ function ModuleModelThinkingRow({
   onPick,
   onEditParams,
 }: {
+  anchor?: string
   id: string
   thinkingId: string
   label: string
@@ -543,7 +552,7 @@ function ModuleModelThinkingRow({
     onPick(model)
   }
   return (
-    <div className="flex flex-col gap-2 border-t border-border/50 pt-3 first:border-t-0 first:pt-0">
+    <div data-settings-anchor={anchor} className="flex flex-col gap-2 border-t border-border/50 pt-3 first:border-t-0 first:pt-0">
       <div className="min-w-0">
         <label htmlFor={id} className="block text-sm font-medium">{label}</label>
         <p className="text-xs text-muted-foreground">{description}</p>

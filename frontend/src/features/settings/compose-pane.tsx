@@ -58,7 +58,7 @@ export function ComposePane({ client }: { client: MailxClient }) {
   return <SettingsPage>
     <SettingsGroup title={t('settings:write')}>
       <SettingsRow label={t('settings:senderAccount')} htmlFor="compose.defaultAccount"
-        description={t('settings:senderAccountDescription')}>
+        description={t('settings:senderAccountDescription')} anchor="compose.senderAccount">
         <Select value={accountValue} items={accountItems}
           onValueChange={(value: string | null) => value && update.mutate({ defaultAccountId: value === AUTOMATIC ? '' : value })}>
           <SelectTrigger id="compose.defaultAccount" className="w-56"><SelectValue /></SelectTrigger>
@@ -68,7 +68,7 @@ export function ComposePane({ client }: { client: MailxClient }) {
         </Select>
       </SettingsRow>
       <SettingsRow label={t('settings:composeOpenMode')}
-        description={webHost ? t('settings:composeOpenModeDescriptionWeb') : t('settings:composeOpenModeDescription')}>
+        description={webHost ? t('settings:composeOpenModeDescriptionWeb') : t('settings:composeOpenModeDescription')} anchor="compose.openMode">
         <SettingsSegmentedControl
           ariaLabel={t('settings:composeOpenMode')}
           value={selectedMode}
@@ -77,7 +77,7 @@ export function ComposePane({ client }: { client: MailxClient }) {
         />
       </SettingsRow>
       <SettingsRow label={t('settings:composeCollapseHeader')} htmlFor="compose.collapseHeader"
-        description={t('settings:composeCollapseHeaderDescription')}>
+        description={t('settings:composeCollapseHeaderDescription')} anchor="compose.collapseHeader">
         <Switch id="compose.collapseHeader" checked={compose.collapseHeader ?? true}
           onCheckedChange={(collapseHeader) => update.mutate({ collapseHeader })} />
       </SettingsRow>
@@ -85,7 +85,7 @@ export function ComposePane({ client }: { client: MailxClient }) {
     </SettingsGroup>
     <SettingsGroup title={t('settings:send')}>
       <SettingsRow label={t('settings:undo')} htmlFor="compose.undoSend"
-        description={t('settings:undoDescription')}>
+        description={t('settings:undoDescription')} anchor="compose.undo">
         <Select value={String(compose.undoSendSeconds)} items={UNDO_CHOICES}
           onValueChange={(value: string | null) => value && update.mutate({ undoSendSeconds: Number(value) })}>
           <SelectTrigger id="compose.undoSend" className="w-40"><SelectValue /></SelectTrigger>
@@ -95,7 +95,7 @@ export function ComposePane({ client }: { client: MailxClient }) {
         </Select>
       </SettingsRow>
       <SettingsRow label={t('settings:composeAutoSaveContacts')} htmlFor="compose.autoSaveContacts"
-        description={t('settings:composeAutoSaveContactsDescription')}>
+        description={t('settings:composeAutoSaveContactsDescription')} anchor="compose.autoSaveContacts">
         <Switch id="compose.autoSaveContacts" checked={compose.autoSaveContacts ?? false}
           onCheckedChange={(autoSaveContacts) => update.mutate({ autoSaveContacts })} />
       </SettingsRow>

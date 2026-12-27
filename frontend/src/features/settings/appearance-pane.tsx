@@ -122,10 +122,10 @@ export function AppearancePane({ client, focusRequest }: { client: MailxClient; 
       <SettingsGroup title={t('settings:color')}>
         <ThemeChoice value={appearance.theme} onChange={(theme) => change({ theme })} />
         <AppIconChoice value={appearance.appIcon} onChange={(appIcon) => change({ appIcon })} />
-        <SettingsRow label={t('settings:accent')}>
+        <SettingsRow label={t('settings:accent')} anchor="appearance.accent">
           <AccentChoice value={appearance.accentColor} onChange={(accentColor) => change({ accentColor })} />
         </SettingsRow>
-        <SettingsRow label={t('settings:mailDarkMode')} description={t('settings:mailDarkModeDescription')}>
+        <SettingsRow label={t('settings:mailDarkMode')} description={t('settings:mailDarkModeDescription')} anchor="appearance.mailTheme">
           <SettingsSegmentedControl
             ariaLabel={t('settings:mailDarkMode')}
             value={appearance.mailTheme}
@@ -162,11 +162,11 @@ export function AppearancePane({ client, focusRequest }: { client: MailxClient; 
           mailboxLabel={appearance.mailboxLabel}
           tagIndicator={appearance.tagIndicator}
         />
-        <SettingsRow label={t('settings:groupByDate')} htmlFor="appearance.groupByDate">
+        <SettingsRow label={t('settings:groupByDate')} htmlFor="appearance.groupByDate" anchor="appearance.groupByDate">
           <Switch id="appearance.groupByDate" checked={appearance.groupByDate}
             onCheckedChange={(groupByDate) => change({ groupByDate })} />
         </SettingsRow>
-        <SettingsRow label={t('settings:weekStartsOn')} htmlFor="appearance.weekStartsOn">
+        <SettingsRow label={t('settings:weekStartsOn')} htmlFor="appearance.weekStartsOn" anchor="appearance.weekStartsOn">
           <Select value={appearance.weekStartsOn} items={WEEK_START_LABELS} disabled={!appearance.groupByDate}
             onValueChange={(weekStartsOn: WeekStartsOn | null) => { if (weekStartsOn) change({ weekStartsOn }) }}>
             <SelectTrigger id="appearance.weekStartsOn" className="w-32"><SelectValue /></SelectTrigger>
@@ -175,7 +175,7 @@ export function AppearancePane({ client, focusRequest }: { client: MailxClient; 
             </SelectContent>
           </Select>
         </SettingsRow>
-        <SettingsRow label={t('settings:listDensity')}>
+        <SettingsRow label={t('settings:listDensity')} anchor="appearance.listDensity">
           <SettingsSegmentedControl
             ariaLabel={t('settings:listDensity')}
             value={appearance.listDensity}
@@ -183,14 +183,14 @@ export function AppearancePane({ client, focusRequest }: { client: MailxClient; 
             onChange={(listDensity) => change({ listDensity })}
           />
         </SettingsRow>
-        <SettingsRow label={t('settings:listDividers')} htmlFor="appearance.listDividers">
+        <SettingsRow label={t('settings:listDividers')} htmlFor="appearance.listDividers" anchor="appearance.listDividers">
           <Switch
             id="appearance.listDividers"
             checked={appearance.listDividers}
             onCheckedChange={(listDividers) => change({ listDividers })}
           />
         </SettingsRow>
-        <SettingsRow label={t('settings:previewLines')}>
+        <SettingsRow label={t('settings:previewLines')} anchor="appearance.previewLines">
           <SettingsSegmentedControl
             ariaLabel={t('settings:previewLines')}
             value={appearance.previewLines}
@@ -198,7 +198,7 @@ export function AppearancePane({ client, focusRequest }: { client: MailxClient; 
             onChange={(previewLines) => change({ previewLines })}
           />
         </SettingsRow>
-        <SettingsRow label={t('settings:mailboxLabel')}>
+        <SettingsRow label={t('settings:mailboxLabel')} anchor="appearance.mailboxLabel">
           <SettingsSegmentedControl
             ariaLabel={t('settings:mailboxLabel')}
             value={appearance.mailboxLabel}
@@ -206,7 +206,7 @@ export function AppearancePane({ client, focusRequest }: { client: MailxClient; 
             onChange={(mailboxLabel) => change({ mailboxLabel })}
           />
         </SettingsRow>
-        <SettingsRow label={t('settings:tagIndicator')} description={t('settings:tagIndicatorDescription')}>
+        <SettingsRow label={t('settings:tagIndicator')} description={t('settings:tagIndicatorDescription')} anchor="appearance.tagIndicator">
           <SettingsSegmentedControl
             ariaLabel={t('settings:tagIndicator')}
             value={appearance.tagIndicator}
@@ -222,6 +222,7 @@ export function AppearancePane({ client, focusRequest }: { client: MailxClient; 
         <SettingsRow
           label={t('settings:interfaceFontSize')}
           description={t('settings:interfaceFontSizeDescription', { min: INTERFACE_FONT_SIZE_MIN, max: INTERFACE_FONT_SIZE_MAX })}
+          anchor="appearance.interfaceFontSize"
         >
           <FontSizeStepper
             label={t('settings:interfaceFontSize')}
@@ -235,6 +236,7 @@ export function AppearancePane({ client, focusRequest }: { client: MailxClient; 
         </SettingsRow>
         <FontPicker
           id="appearance.interfaceFont"
+          anchor="appearance.interfaceFont"
           label={t('settings:interfaceFont')}
           value={appearance.interfaceFont}
           defaults={defaultInterfaceFonts()}
@@ -251,6 +253,7 @@ export function AppearancePane({ client, focusRequest }: { client: MailxClient; 
         <SettingsRow
           label={t('settings:mailFontSize')}
           description={t('settings:mailFontSizeDescription', { min: MAIL_FONT_SIZE_MIN, max: MAIL_FONT_SIZE_MAX })}
+          anchor="appearance.mailFontSize"
         >
           <FontSizeStepper
             label={t('settings:mailFontSize')}
@@ -264,6 +267,7 @@ export function AppearancePane({ client, focusRequest }: { client: MailxClient; 
         </SettingsRow>
         <FontPicker
           id="appearance.mailFont"
+          anchor="appearance.mailFont"
           label={t('settings:mailFont')}
           value={appearance.mailFont}
           defaults={DEFAULT_MAIL_FONTS}
@@ -289,7 +293,7 @@ function AppIconChoice({ value, onChange }: { value: AppIcon; onChange: (icon: A
     { value: 'light', label: t('settings:appIconLight') },
   ]
   return (
-    <div role="group" aria-labelledby={labelId} aria-describedby={descId} className="flex flex-col gap-2.5">
+    <div role="group" aria-labelledby={labelId} aria-describedby={descId} data-settings-anchor="appearance.appIcon" className="flex flex-col gap-2.5">
       <div className="flex flex-col gap-0.5">
         <p id={labelId} className="text-sm font-medium">{t('settings:appIcon')}</p>
         <p id={descId} className="text-xs text-muted-foreground">
@@ -341,7 +345,7 @@ function ThemeChoice({ value, onChange }: { value: ThemeMode; onChange: (theme: 
     { value: 'dark', label: t('settings:dark') },
   ]
   return (
-    <div role="group" aria-labelledby={labelId} className="flex flex-col gap-2.5">
+    <div role="group" aria-labelledby={labelId} data-settings-anchor="appearance.theme" className="flex flex-col gap-2.5">
       <p id={labelId} className="text-sm font-medium">{t('settings:colorMode')}</p>
       <RadioGroup
         aria-label={t('settings:colorMode')}
@@ -442,7 +446,7 @@ function ReadingModeChoice({ value, onChange }: { value: ReadingMode; onChange: 
     { value: 'single', label: t('settings:readingModeSingle') },
   ]
   return (
-    <div role="group" aria-labelledby={labelId} className="flex flex-col gap-2.5">
+    <div role="group" aria-labelledby={labelId} data-settings-anchor="appearance.readingMode" className="flex flex-col gap-2.5">
       <p id={labelId} className="text-sm font-medium">{t('settings:readingMode')}</p>
       <RadioGroup
         aria-label={t('settings:readingMode')}

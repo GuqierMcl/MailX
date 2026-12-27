@@ -51,7 +51,7 @@ export function DefaultMailSettings({ client }: { client: MailxClient }) {
   const pending = makeDefault.isPending || status.isFetching
   const showWindowsGuide = openedSystemSettings && !isDefault && opensSystemSettings
   return <SettingsGroup title={t('defaultMailSection')}>
-    <SettingsRow label={t('defaultMail')} description={t('defaultMailHint')}>
+    <SettingsRow label={t('defaultMail')} description={t('defaultMailHint')} anchor="general.defaultMail">
       {isDefault ? (
         <span data-slot="default-mail-status" className="text-xs font-medium text-muted-foreground">
           {t('defaultMailCurrent')}

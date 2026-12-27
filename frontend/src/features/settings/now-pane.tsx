@@ -62,7 +62,7 @@ function AmbientGroup() {
   ]
   return (
     <SettingsGroup title={t('settings:nowAmbientGroup')}>
-      <SettingsRow label={t('settings:nowAmbient')} description={t('settings:nowAmbientDescription')}>
+      <SettingsRow label={t('settings:nowAmbient')} description={t('settings:nowAmbientDescription')} anchor="now.ambient">
         <RadioGroup aria-label={t('settings:nowAmbient')} value={mode} onValueChange={(next) => setMode(next as AmbientMode)}
           className="inline-flex rounded-lg bg-muted p-0.5">
           {options.map((option) => (
@@ -74,7 +74,7 @@ function AmbientGroup() {
         </RadioGroup>
       </SettingsRow>
       {mode !== 'off' && (
-        <div role="group" aria-labelledby={sceneLabelId} className="flex flex-col gap-2.5 border-t border-(--settings-divider)">
+        <div role="group" aria-labelledby={sceneLabelId} data-settings-anchor="now.ambientScene" className="flex flex-col gap-2.5 border-t border-(--settings-divider)">
           <div className="flex flex-col gap-0.5">
             <p id={sceneLabelId} className="text-sm font-medium">{t('settings:nowAmbientScene')}</p>
             <p className="text-xs text-muted-foreground">{t('settings:nowAmbientSceneDescription')}</p>
@@ -140,10 +140,10 @@ function NowGroup({ client, now }: { client: MailxClient; now: NowSettings }) {
 
   return (
     <SettingsGroup title={t('settings:nowGroup')}>
-      <SettingsRow label={t('settings:nowArrangement')} description={t('settings:nowArrangementDescription')}>
+      <SettingsRow label={t('settings:nowArrangement')} description={t('settings:nowArrangementDescription')} anchor="now.arrangement">
         <ArrangementChoice value={now.arrangement} onChange={(arrangement) => update.mutate({ arrangement })} />
       </SettingsRow>
-      <div role="group" aria-labelledby={nameId} className="flex flex-col gap-2 border-t border-(--settings-divider)">
+      <div role="group" aria-labelledby={nameId} data-settings-anchor="now.modules" className="flex flex-col gap-2 border-t border-(--settings-divider)">
         <p id={nameId} className="text-sm font-medium">{t('settings:nowModules')}</p>
         {fixed && <p className="text-xs text-muted-foreground">{t('settings:nowModuleOrderHint')}</p>}
         {fixed

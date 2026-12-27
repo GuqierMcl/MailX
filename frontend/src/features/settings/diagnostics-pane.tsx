@@ -118,7 +118,7 @@ export function DiagnosticsPane({ client }: { client: MailxClient }) {
 
   return (
     <SettingsPage>
-      <SettingsGroup title={t('diagnosticsPage.overviewTitle')} description={t('diagnosticsPage.overviewDescription')}>
+      <SettingsGroup title={t('diagnosticsPage.overviewTitle')} description={t('diagnosticsPage.overviewDescription')} anchor="diagnostics.overview">
         {overview.isPending && (
           <SettingsRow label={t('diagnosticsPage.statusLabel')}>
             <span role="status" className="text-sm text-muted-foreground">{t('diagnosticsPage.loading')}</span>
@@ -153,6 +153,7 @@ export function DiagnosticsPane({ client }: { client: MailxClient }) {
             <SettingsRow
               label={t('diagnosticsPage.exportLabel')}
               description={data.entryCount > 0 ? t('diagnosticsPage.exportDescription') : t('diagnosticsPage.exportEmptyHint')}
+              anchor="diagnostics.export"
             >
               <div className="flex shrink-0 items-center gap-2">
                 <Button
@@ -197,6 +198,7 @@ export function DiagnosticsPane({ client }: { client: MailxClient }) {
 
       {data && (
         <SettingsGroup
+          anchor="diagnostics.recent"
           title={t('diagnosticsPage.recentTitle')}
           description={data.errorCount > data.recentErrors.length
             ? t('diagnosticsPage.recentDescription', { count: data.recentErrors.length })
@@ -232,6 +234,7 @@ export function DiagnosticsPane({ client }: { client: MailxClient }) {
       <SettingsDisclosure
         title={t('diagnosticsPage.fieldsTitle')}
         summary={t('diagnosticsPage.fieldsSummary')}
+        anchor="diagnostics.fields"
       >
         <div className="flex flex-col gap-2 py-3">
           <p className="text-xs font-medium">{t('diagnosticsPage.includedTitle')}</p>

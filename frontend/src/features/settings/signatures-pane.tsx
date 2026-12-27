@@ -162,7 +162,7 @@ export function SignaturesSection({ client }: { client: MailxClient }) {
 
   return (
     <>
-      <SettingsGroup title={t('settings:signaturesList')}>
+      <SettingsGroup title={t('settings:signaturesList')} anchor="compose.signatures">
         {state.signatures.length === 0 ? (
           <div className="flex flex-col items-start gap-3">
             <p className="text-sm text-muted-foreground">{t('settings:signaturesEmpty')}</p>
@@ -228,7 +228,7 @@ export function SignaturesSection({ client }: { client: MailxClient }) {
 
       {state.signatures.length > 0 && (
         <SettingsGroup title={t('settings:signaturesGlobalDefaults')} description={t('settings:signaturesGlobalDefaultsDescription')}>
-          <SettingsRow htmlFor="signature.global.new" label={t('settings:signaturesNewMail')}>
+          <SettingsRow htmlFor="signature.global.new" label={t('settings:signaturesNewMail')} anchor="compose.signatures.newMail">
             <Select
               value={globalDefault?.id ?? NONE}
               items={globalNewItems}
@@ -251,7 +251,7 @@ export function SignaturesSection({ client }: { client: MailxClient }) {
               </SelectContent>
             </Select>
           </SettingsRow>
-          <SettingsRow htmlFor="signature.global.reply" label={t('settings:signaturesReplyForward')}>
+          <SettingsRow htmlFor="signature.global.reply" label={t('settings:signaturesReplyForward')} anchor="compose.signatures.replyForward">
             <Select
               value={globalReplySelectValue()}
               items={globalReplyItems}
@@ -283,6 +283,7 @@ export function SignaturesSection({ client }: { client: MailxClient }) {
             htmlFor="compose.signatureDivider"
             label={t('settings:signaturesDivider')}
             description={t('settings:signaturesDividerDescription')}
+            anchor="compose.signatures.divider"
           >
             <Switch
               id="compose.signatureDivider"

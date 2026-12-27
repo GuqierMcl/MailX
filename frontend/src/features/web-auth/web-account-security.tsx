@@ -725,7 +725,7 @@ export function WebAccountPane({ onNavigate }: { onNavigate?: (section: Settings
     <SettingsPage>
       <InsecureConnectionNotice />
 
-      <SettingsGroup title={t('webAccountIdentityGroup')}>
+      <SettingsGroup title={t('webAccountIdentityGroup')} anchor="webAccount.identity">
         <SettingsRow
           label={
             <span className="flex items-center gap-2">
@@ -744,8 +744,8 @@ export function WebAccountPane({ onNavigate }: { onNavigate?: (section: Settings
       <WebSessionDetails user={user} />
 
       {security && (
-        <SettingsGroup title={t('webInstanceSecurityTitle')}>
-          <SettingsRow label={t('webRemoteMcpCapability')}>
+        <SettingsGroup title={t('webInstanceSecurityTitle')} anchor="webAccount.security">
+          <SettingsRow label={t('webRemoteMcpCapability')} anchor="webAccount.remoteMcp">
             <div className="flex items-center gap-2">
               <span className="text-xs text-muted-foreground">{stateLabel(security.remoteMcpEnabled)}</span>
               {security.remoteMcpEnabled && onNavigate && (
@@ -755,11 +755,12 @@ export function WebAccountPane({ onNavigate }: { onNavigate?: (section: Settings
               )}
             </div>
           </SettingsRow>
-          <SettingsRow label={t('webMcpOAuthCapability')}>
+          <SettingsRow label={t('webMcpOAuthCapability')} anchor="webAccount.oauth">
             <span className="text-xs text-muted-foreground">{oauthModeLabel}</span>
           </SettingsRow>
           <SettingsRow
             label={t('webMcpDcrCapability')}
+            anchor="webAccount.dcr"
             description={
               security.mcpOAuthDcrAllowedHosts?.length
                 ? security.mcpOAuthDcrAllowedHosts.join(', ')
@@ -770,6 +771,7 @@ export function WebAccountPane({ onNavigate }: { onNavigate?: (section: Settings
           </SettingsRow>
           <SettingsRow
             label={t('webPrivateOutboundCapability')}
+            anchor="webAccount.privateOutbound"
             description={
               security.allowedPrivateHosts?.length
                 ? security.allowedPrivateHosts.join(', ')
@@ -778,7 +780,7 @@ export function WebAccountPane({ onNavigate }: { onNavigate?: (section: Settings
           >
             <span className="text-xs text-muted-foreground">{stateLabel(security.allowPrivateOutbound)}</span>
           </SettingsRow>
-          <SettingsRow label={t('webCustomProxiesCapability')}>
+          <SettingsRow label={t('webCustomProxiesCapability')} anchor="webAccount.customProxies">
             <span className="text-xs text-muted-foreground">{stateLabel(security.allowCustomProxies)}</span>
           </SettingsRow>
         </SettingsGroup>

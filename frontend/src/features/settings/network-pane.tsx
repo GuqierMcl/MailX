@@ -221,6 +221,7 @@ function DefaultRouteGroup({
         label={t('settings:networkModeLabel')}
         htmlFor="network.defaultMode"
         description={modeDescription}
+        anchor="network.mode"
       >
         <Select
           value={mode}
@@ -250,7 +251,7 @@ function DefaultRouteGroup({
       </SettingsRow>
       {mode === 'custom' && (
         <>
-          <SettingsRow label={t('settings:translationProxyType')} htmlFor="network.proxyKind">
+          <SettingsRow label={t('settings:translationProxyType')} htmlFor="network.proxyKind" anchor="network.proxyKind">
             <Select
               value={proxyKind}
               items={kinds}
@@ -272,7 +273,7 @@ function DefaultRouteGroup({
               </SelectContent>
             </Select>
           </SettingsRow>
-          <SettingsRow label={t('settings:translationProxyHost')} htmlFor="network.proxyHost">
+          <SettingsRow label={t('settings:translationProxyHost')} htmlFor="network.proxyHost" anchor="network.proxyHost">
             <Input
               id="network.proxyHost"
               className="w-56"
@@ -284,7 +285,7 @@ function DefaultRouteGroup({
               onBlur={() => commit({})}
             />
           </SettingsRow>
-          <SettingsRow label={t('settings:translationProxyPort')} htmlFor="network.proxyPort">
+          <SettingsRow label={t('settings:translationProxyPort')} htmlFor="network.proxyPort" anchor="network.proxyPort">
             <div className="flex flex-col items-end gap-1">
               <Input
                 id="network.proxyPort"
@@ -307,6 +308,7 @@ function DefaultRouteGroup({
             label={t('settings:translationProxyUser')}
             htmlFor="network.proxyUser"
             description={t('settings:translationProxyUserDescription')}
+            anchor="network.proxyUser"
           >
             <Input
               id="network.proxyUser"
@@ -339,6 +341,7 @@ function DefaultRouteGroup({
             label={t('settings:networkImageProxyLabel')}
             htmlFor="network.imageProxyDns"
             description={t('settings:networkImageProxyDesc')}
+            anchor="network.imageProxyDns"
           >
             <Switch
               id="network.imageProxyDns"
@@ -459,6 +462,7 @@ function FeaturesRouteGroup({
       <SettingsRow
         label={t('settings:networkAccountsLabel')}
         description={accountsSummary}
+        anchor="network.accountsRoute"
       >
         {onOpenAccounts && (
           <Button variant="outline" size="sm" onClick={onOpenAccounts}>
@@ -482,6 +486,7 @@ function FeaturesRouteGroup({
         <>
           <ProxyRows
             idPrefix="network.translation"
+            anchor="network.translationRoute"
             label={t('settings:networkTranslationLabel')}
             route={translation.route}
             networkDescription={t('settings:translationNetworkDescription')}
@@ -527,6 +532,7 @@ function FeaturesRouteGroup({
         <>
           <ProxyRows
             idPrefix="network.ai"
+            anchor="network.aiRoute"
             label={t('settings:networkAiLabel')}
             route={aiState.data.route}
             networkDescription={t('settings:aiNetworkDescription')}
@@ -578,6 +584,7 @@ function FeaturesRouteGroup({
       <SettingsRow
         label={t('settings:networkSyncBackupLabel')}
         description={syncRouteSummary}
+        anchor="network.syncBackupRoute"
       >
         {onNavigate && (
           <Button
@@ -635,6 +642,7 @@ function CrossDeviceSyncGroup({ client }: { client: MailxClient }) {
             : t('settings:networkCrossDeviceUnconfigured')
         }
         htmlFor="network.syncRoutes"
+        anchor="network.syncRoutes"
       >
         <Switch
           id="network.syncRoutes"
