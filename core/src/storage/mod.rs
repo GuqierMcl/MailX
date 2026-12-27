@@ -1458,6 +1458,15 @@ pub fn bound_database_name(binding: uuid::Uuid) -> String {
     format!("mailx-{binding}.sqlite3")
 }
 
+// SQLITE_OPEN_NOFOLLOW also checks parent directories, including /var on macOS.
+#[cfg(test)]
+fn bound_test_dir() -> tempfile::TempDir {
+    let parent = tempfile::env::temp_dir();
+    #[cfg(unix)]
+    let parent = parent.canonicalize().expect("resolve temporary directory");
+    tempfile::tempdir_in(parent).expect("create bound database directory")
+}
+
 fn open_profile_database(
     directory: &Path,
     binding: Option<uuid::Uuid>,

@@ -25,5 +25,7 @@ pub(crate) mod mcp_http;
 pub(crate) mod mcp_oauth_http;
 pub(crate) mod secret_store;
 pub mod state;
+#[cfg(test)]
+mod test_support;
 pub mod updater;
 pub mod web_branding;

@@ -16,6 +16,9 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 use uuid::Uuid;
 
+#[path = "../src/test_support.rs"]
+mod test_support;
+
 const TEST_ORIGIN: &str = "https://mail.example.test";
 const MAX_UPLOAD_BODY_BYTES: usize = 64 * 1024 * 1024;
 
@@ -32,7 +35,7 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
-        let data = tempfile::tempdir().expect("temp data dir");
+        let data = test_support::instance_dir();
         let dir = data.path().to_string_lossy().into_owned();
         let cfg = ServerConfig::from_lookup(move |k| match k {
             "MAILX_DATA_DIR" => Some(dir.clone()),
