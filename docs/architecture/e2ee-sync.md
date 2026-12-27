@@ -28,7 +28,7 @@
 | --- | --- | --- |
 | 密钥边界 | `dbx`：本机 `SecretStore` 密钥绝不出机；跨机用独立 Sync Passphrase + Argon2id + AEAD 信封（AAD 绑定上下文）；未开启凭据同步时强制脱敏 | **完整采用**，并升级为 `Passphrase → KEK → key_slots → DEK → Per-Record Key` 两级密钥，支持无痛改口令与未来扩展恢复密钥 |
 | 同步模型 | `motty`：共享目标文件 + **记录级 HLC（混合逻辑时钟）合并** + **90 天删除墓碑** + WebDAV `ETag`/`If-Match` 乐观锁（兼容弱 ETag 退回 WebDAV `If` 头、无 ETag 回退、跨主机 302 限制）；`dbx`：WebDAV 规范目录尾斜杠 `MKCOL`、支持 `.zip` 快照兼容严格 WebDAV | **完整采用记录级 HLC + 90 天墓碑 + 共享同步文档**（天然兼容 GitHub Gist / Gitee 且契合低频小体积 Layer 1）；仅将二进制资产（签名图、模板附件）在 WebDAV/S3 上拆分为内容寻址加密 Blob |
-| 恢复前兜底 | `motty`：导入或恢复前保留本地安全备份副本 | **采用**：导入 `.mailxbak` 或首次从远端全量合并前，在数据目录写入轻量本机配置快照 |
+| 恢复前兜底 | `motty`：导入或恢复前保留本地安全备份副本 | **采用**：导入 `.mailxbak` 或已有邮箱时首次接入同步库，尝试保存本机配置快照 |
 | 同步范围与本地项 | `motty`：窗口布局、标签页、字体、快捷键、路径与云凭据留在本机；`dbx`：凭据同步可选 | **采用**：提供 5 组显式分类开关；将凭据与非敏感配置拆成独立记录，避免关闭凭据开关的设备误删远端凭据 |
 | 恢复密钥 | `motty` / `dbx` 均未强绑独立 Recovery Key，单靠 Sync Passphrase | **已实现**：把 `DEK` 编码为 24 个英文单词的恢复密钥，忘记口令时用它重设口令；不新增密钥槽位，因此不改变同步文档格式 |
 
@@ -218,9 +218,9 @@ RPC 层面新增 `e2ee_sync_recovery_key`（查看）与 `e2ee_sync_reset_passph
    `accounts / connections / auth_profiles / routes` → `sender_identities / identity_smtp` → `signatures` / `templates` → `account_signatures` / `identity_signatures` / `signature_reply_default` / `account_reply_signatures` / `identity_reply_signatures` / `template_defaults` / `account_templates` / `identity_templates` → `mail_tags` → `sender_rules` → `settings.json` 偏好组。
    若因分类开关差异（例如关闭了“账号配置”但开启了“签名与模板”）导致某条绑定记录引用的父实体在本机不存在，该绑定记录保留在 `sync_pending_records` 中且不影响其他记录应用。
 2. **首次接入双已有设备去重**：
-   - 当远端已有 Vault 且本机也已有本地数据时，首次连接前先下载并解密远端元数据做**预检（Dry-Run Preview）**，向用户展示摘要（远端账号数/签名数/规则数）并检测潜在重复账号（按规范化 `email_address + protocol + host` 匹配但 `account.id` 不同）。
+   - 首次接入已有 Vault 时，若本机没有可同步的邮箱账号，解锁后直接按所选分类合并。若已有账号，下载并解密远端元数据做**预检（Dry-Run Preview）**，向用户展示摘要（远端账号数/签名数/规则数）并检测潜在重复账号（按规范化 `email_address + protocol + host` 匹配但 `account.id` 不同）。
    - 提供清晰选择：**智能合并（推荐，重复账号保留本机 UUID 或对齐远端 UUID 后统一绑定） / 以远端覆盖本机配置 / 以本机覆盖远端**。
-   - 执行首次合并或 `.mailxbak` 恢复前，自动在 `<data-dir>/sync-backups/before-merge-<timestamp>.mailxbak`（或等价本机加密配置快照）保留安全备份，最多滚动保留最近 3 份。
+   - 本机已有可同步的邮箱账号时，首次合并前会尝试保存本机加密配置快照。从远端恢复或导入 `.mailxbak` 前也会尝试保存快照。快照存放在 `<data-dir>/sync-backups/`，最多保留最近 3 份。
 3. **跨版本前向兼容**：
    - `formatVersion > SUPPORTED_FORMAT_VERSION`：立即 **fail-closed** 停止同步，提示“远端同步格式版本较新，请升级 MailX 后再试”，绝不覆盖远端文件。
    - 单条记录出现当前版本不认识的 `kind` 或高于本机支持的 `schemaVersion`：本机跳过应用，但在 `sync_passthrough_records` 表中原样保留其原始密文信封；本机推送合并文档时**原样带回**，避免旧版客户端顺手抹掉新版客户端新增的数据类型。
@@ -424,7 +424,7 @@ frontend/src/features/settings/
   sync-backup-pane.tsx  # 「设置 → 同步与备份」主面板
 ```
 
-> **多宿主门控**：核心同步/备份命令归口 `host-rpc` 与 `CoreRpcClient`。桌面端（Tier 1）完整开放；`server/`（多租户 Web 宿主）与浏览器预览模式通过 `frontend/src/lib/host/capabilities.ts` 按宿主策略门控，不写伪无操作桩（遵循 `bun run guardrails:check`）。
+> **多宿主门控**：核心同步/备份命令归口 `host-rpc` 与 `CoreRpcClient`。桌面端（Tier 1）完整开放；`server/`（自托管 Web 宿主）与浏览器预览模式通过 `frontend/src/lib/host/capabilities.ts` 按宿主策略门控，不写伪无操作桩（遵循 `bun run guardrails:check`）。
 
 ### 8.2 核心 RPC 命令草案（均不返回任何密钥明文）
 
@@ -433,7 +433,7 @@ frontend/src/features/settings/
 | `e2ee_sync_status` | 返回配置摘要（脱敏）、后端类型、分类开关、自动同步开关、当前状态（`unconfigured` / `locked` / `idle` / `debouncing` / `syncing` / `error`）、待推送变更数、上次同步时间、待处理事项（需重登 OAuth 数 / 需确认安全数 / Gist 跳过附件数） |
 | `e2ee_sync_save_config` | 保存同步后端、分类开关、自动同步开关、独立 `ServiceRoute` 与危险选项确认；凭据字段按写入型 `SecretValue` 进 `SecretStore` |
 | `e2ee_sync_test_connection` | 经指定同步路由探测远端连通性、鉴权状态、证书摘要（用于信任单张证书弹窗）与远端是否已存在 Vault |
-| `e2ee_sync_setup_or_unlock` | 输入 Sync Passphrase：若远端为空则初始化新 Vault；若远端已有 Vault 则先解包 DEK 并返回首次合并预检报告（重复账号、差异统计），确认后缓存 DEK 至 `SecretStore` 并应用 |
+| `e2ee_sync_setup_or_unlock` | 输入 Sync Passphrase：若远端为空则初始化新 Vault；首次接入已有 Vault 时解包 DEK，本机已有账号则返回预检报告并等待确认，空实例直接合并。应用时将 DEK 缓存在 `SecretStore` |
 | `e2ee_sync_change_passphrase` | 验证旧口令（或已解锁状态）后，用新口令重包装 `key_slots` 中的 `wrappedDek` 并推送更新 |
 | `e2ee_sync_recovery_key` | 用当前同步口令解锁后，返回 `DEK` 的恢复密钥（24 个单词）；不落盘、不缓存 |
 | `e2ee_sync_reset_passphrase` | 用恢复密钥还原 `DEK` 并通过文档 MAC 校验后，设新口令并重包装密钥槽；本机随即保持解锁 |

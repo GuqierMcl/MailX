@@ -5,32 +5,45 @@ sidebar:
   label: Self-hosting
 ---
 
-MailX Server hosts your personal MailX workspace in a browser on your own machine or NAS, keeping your mail and settings persistently available from any browser (use in-app **Spaces** to separate multiple mailboxes or roles). It includes server-persisted local folders with `.eml`/`.mbox` browser import (up to 100 files and 64 MiB per upload; keep reverse-proxy body limits at least `64m`) and streaming `.eml`/`.mbox` downloads. Run one instance on a machine or NAS with persistent local storage.
-
-MailX Server uses **one port (`8080`)** by default. On first startup it generates and saves a master key. Message bodies render in an isolated sandbox on the same port. You can also enable dual-origin isolation.
+MailX Server keeps your mail in sync on your own computer or NAS. Open the same workspace in multiple browsers, connect several mailboxes and use Spaces to separate personal and work mail. Use persistent local storage.
 
 ## Quick start (zero-config single port)
 
-**The first person to complete local registration becomes the administrator.** Web registration is available only when local sign-in is enabled and the instance has no users. Restrict access to the person deploying MailX until setup is complete. In mixed mode, the first OIDC sign-in also closes Web registration.
+**The first person to register owns the instance.** Restrict access to the deployer until setup is complete and start with an empty data directory. When moving from an older test installation, keep the original volume and matching master key and configure the new instance from scratch on a fresh volume. Check the [migration guide](/en/docs/self-hosting-migration/) for data held only on the old site before switching.
 
-Start MailX with Docker:
+Install Docker on the host or NAS. Check the release notes for an image that explicitly supports single-owner registration. If that feature has yet to ship, start from a source revision containing it.
+
+### Start with Compose
+
+For a prebuilt image, copy `compose.example.yaml` to a new deployment directory. Set `MAILX_IMAGE` in a `.env` file next to it to the verified image name with its tag or digest. For example, to use the local image below, write `MAILX_IMAGE=mailx-server:single-owner`. Run this command in the deployment directory.
 
 ```sh
-docker build -t mailx-server:local .
-docker run -d --name mailx -p 8080:8080 -v mailx-data:/data mailx-server:local
+docker compose -f compose.example.yaml up -d --no-build
 ```
 
-Or use `compose.example.yaml` from the repository root:
+To start from source, run the following command at the repository root. The first build downloads dependencies. Both options store data in `mailx-data/` next to the Compose file.
 
 ```sh
 docker compose -f compose.example.yaml up -d --build
 ```
 
-1. **Create the administrator account.** Open `http://<your-host>:8080` and enter your email address, an optional display name, and a password.
-2. **Set up two-factor authentication.** Two-factor authentication (TOTP) is selected by default. Scan the QR code with an authenticator app, enter the 6-digit code, and save the 8 single-use recovery codes. You can also clear the checkbox and enable it later in Account & Security.
-3. **Connect mailboxes or restore a backup.** MailX signs you in automatically after registration. Connect a mailbox or click **Restore from .mailxbak backup** below the mailbox form to import accounts, signatures, tags, and rules from MailX Desktop or another instance.
+### Start with Docker
 
-MailX Server is designed for a single personal owner: you can sign in with the local account or connect your own identity provider (OIDC, such as Authentik or Authelia) for personal single sign-on. Pre-release multi-user hosting options are **planned to be removed in a future update**, converging OIDC to a single-owner identity binding where every sign-in method accesses the same personal data (with a smooth migration path for existing single-user OIDC setups)—avoid deploying one instance for multiple users. By default the container stores a 32-byte master key at `/data/auth/master.key` (permissions `0600`). Back it up together with `/data`.
+You can also use Docker directly with a named volume called `mailx-data`. For this local image, first run `docker build -t mailx-server:single-owner .` at the repository root. If you have a prebuilt image, replace the last line with its full reference and skip the build.
+
+```sh
+docker run -d --name mailx --restart unless-stopped \
+  -p 8080:8080 -v mailx-data:/data \
+  mailx-server:single-owner
+```
+
+### Finish setup in the browser
+
+1. **Create the owner account.** Open `http://<your-host>:8080` and enter your email address, an optional display name, and a password.
+2. **Set up two-factor authentication.** Two-factor authentication (TOTP) is selected by default. Scan the QR code with an authenticator app, enter the 6-digit code, and save the 8 single-use recovery codes. You can also clear the checkbox and enable it later in Account & Security.
+3. **Connect mailboxes or restore a backup.** MailX signs you in automatically after registration. Add and authorize your mailboxes. If you already use encrypted sync, open **Settings → Sync & Backup** at the top right to retrieve mailbox settings from your existing vault first. For an offline backup, click **Restore from .mailxbak backup** below the mailbox form.
+
+Each instance has one owner. Sign in with your local password, add multiple mail accounts and switch between Spaces. By default the container stores a 32-byte master key at `/data/auth/master.key` (permissions `0600`). Back it up together with `/data`. The main port serves message bodies in an isolated sandbox by default. Manage access origins, proxies, network permissions, sign-in and remote MCP under **Settings → Server**. Changes persist across restarts.
 
 ### Sign-in and account security
 
@@ -40,14 +53,11 @@ Local sign-in lasts 12 hours unless you select **Stay signed in on this browser 
 
 If the workspace fails to start after you sign in, you can retry or sign out from the error page.
 
-Open **Settings → Account & Security** to see when your session expires. When the server allows local sign-in, you can also manage two-factor authentication and other browser sessions for your local account here.
+Open **Settings → Account & Security** to see when your session expires, change your local password, manage two-factor authentication, and sign out other browsers. These controls are available after signing in with either your local password or OIDC.
 
+- Select **Change local password**, enter your current password and type the new password twice. If two-factor authentication is on, enter a fresh code from your app or an unused recovery code. Changing your password signs out all other sessions. Your current session keeps its original expiry time.
 - To **enable two-factor authentication**, enter your current password, scan the new QR code, enter the code from your app, and save the 8 recovery codes. Turning two-factor authentication on or off signs you out of all other browsers and keeps the original expiry time in this browser.
 - To **disable two-factor authentication, regenerate recovery codes, or sign out other sessions**, enter your current password. If two-factor authentication is on, also enter a fresh code from your app or an unused recovery code. Regenerating codes invalidates the entire previous set immediately.
-
-Existing OIDC users can continue to sign in after the upgrade. To add a local administrator, run `reset-local-admin`. For single sign-on only, set `MAILX_AUTH_MODE=oidc`.
-
-Upgrade the server and Web assets together. If you already had MailX open, reload the page before creating the administrator account or regenerating recovery codes. Existing administrators can sign in as usual.
 
 ### Access over a local network
 
@@ -57,56 +67,76 @@ Some browsers restrict system notifications. You can still check the unread coun
 
 ### NAS bind mounts and `PUID` / `PGID`
 
-When binding a host directory on fnOS, Synology, Unraid, or another NAS, the container entrypoint automatically aligns `/data` ownership at startup and drops privileges with `gosu` to the requested UID/GID (default `10001:10001`), so manual `chown` is unnecessary:
+On an empty volume the entrypoint sets ownership of `/data` and drops privileges with `gosu`. For an existing mount, use the numeric UID and GID that already own the data. The default is `10001:10001`.
 
 ```sh
 docker run -d --name mailx \
   -p 8080:8080 \
   -e PUID=1000 -e PGID=1000 \
   -v /vol1/docker/mailx:/data \
-  mailx-server:local
+  mailx-server:single-owner
 ```
 
-If you start the container as a non-root user via `docker run --user <uid>:<gid>`, the entrypoint skips ownership changes and executes the server directly.
+If you start the container as a non-root user via `docker run --user <uid>:<gid>`, the entrypoint skips ownership changes and executes the server directly. Give that user read/write access to the data directory and read access to any external key.
 
 ## Environment variables
 
-Defaults work out of the box for most deployments. All variables below are optional; recreate the container after changing them.
+Recreate the container after changing deployment settings. Server options such as `MAILX_BIND` support a matching `_FILE` variable. The first line of the file takes precedence, with leading and trailing whitespace removed. Choose a single master key source. The entrypoint reads `PUID` and `PGID`. Compose reads `MAILX_IMAGE`.
 
 | Variable | Purpose and default |
 | --- | --- |
-| `PUID`, `PGID` | UID and GID used inside the container (default `10001`). Set to your NAS user's ID when using host bind mounts to align `/data` ownership automatically. |
-| `MAILX_BIND`, `MAILX_BODY_BIND` | Main server listens on `0.0.0.0:8080` by default. `MAILX_BODY_BIND` (default `0.0.0.0:8081`) is only opened when `MAILX_BODY_ORIGIN` is explicitly set for dual-origin hardening. |
-| `MAILX_PUBLIC_ORIGIN`, `MAILX_PUBLIC_ORIGINS` | Optional explicit public origin(s) (single or comma-separated, scheme + host + optional port). When unset, same-Host validation and cookie `Secure` flags adapt dynamically so LAN HTTP, Tailscale, and HTTPS reverse proxies (such as fnOS FN Connect) work together. |
-| `MAILX_BODY_ORIGIN` | Optional dedicated origin for isolated mail bodies (dual-origin hardening). When unset, bodies are served on the main port under `/body/*` inside an opaque `sandbox` without `allow-same-origin`. |
-| `MAILX_TRUSTED_PROXIES` | Comma-separated peer IPs or CIDRs trusted for `X-Forwarded-For` / `X-Forwarded-Proto`. Defaults to loopback. Use the narrowest range and overwrite incoming forwarding headers at the public proxy. |
-| `MAILX_DATA_DIR`, `MAILX_STATIC_DIR` | Persistent data and built frontend. The image uses `/data` and `/app/static`. |
-| `MAILX_MASTER_KEY_FILE` or `MAILX_MASTER_KEY` | Optional 32-byte key in hex, Base64, or Base64url. When unset, a key is auto-generated and saved to `/data/auth/master.key`. Mount a read-only secret outside `/data` if you want the key stored separately from data. |
-| `MAILX_AUTH_MODE` | `local`, `oidc` or `both`. Defaults to `local`, or `both` when OIDC is configured. `local` creates one local administrator account; multi-user provisioning under `oidc` / `both` is transitional and planned to converge to single-owner identity binding. |
-| `MAILX_OIDC_ISSUER`, `MAILX_OIDC_CLIENT_ID`, `MAILX_OIDC_CLIENT_SECRET_FILE` | HTTPS issuer, client ID and optional client secret file. `MAILX_OIDC_CLIENT_SECRET` also accepts the secret directly. |
-| `MAILX_OIDC_REDIRECT_URI`, `MAILX_OIDC_SCOPES` | Defaults to the main origin plus `/api/v1/auth/oidc/callback`, and `openid profile email`. |
-| `MAILX_OIDC_PROVIDER_NAME`, `MAILX_OIDC_ROLE_CLAIM`, `MAILX_OIDC_ALLOWED_SUBS` | Display name, optional role claim and comma-separated allowed subjects. An empty subject list admits identities from the configured issuer. |
-| `MAILX_MAX_ACTIVE_USERS`, `MAILX_IDLE_EVICT_SECS` | Active runtime limit and idle eviction threshold. Default to 64 and 1800 seconds. |
-| `MAILX_REMOTE_MCP_ENABLED`, `MAILX_MCP_OAUTH_MODE` | Default to `false` and `disabled` (`none` is equivalent). Remote MCP requires an explicit choice of `builtin` or `external_oidc`. |
-| `MAILX_MCP_OAUTH_SCOPES` | External OIDC resource scopes. Defaults to the configured OIDC scopes. |
-| `MAILX_MCP_OAUTH_DCR_ENABLED`, `MAILX_MCP_OAUTH_DCR_ALLOWED_HOSTS` | DCR is off by default. Enabling it requires remote MCP, built-in OAuth and a nonempty comma-separated list of exact callback hosts. |
-| `MAILX_ALLOWED_PRIVATE_HOSTS`, `MAILX_ALLOW_PRIVATE_OUTBOUND` | Exact hostnames or IPs allowed to reach private addresses, and a broad private-network opt-in. Default to an empty list and `false`. Link-local and known EC2 IPv6 metadata addresses remain blocked. |
-| `MAILX_ALLOW_CUSTOM_PROXIES` | Defaults to `false`. Enable it for trusted SOCKS5 or HTTP CONNECT proxies configured on the relevant account or service. A private proxy also needs a private host exception. |
-| `MAILX_UPDATE_CHECK` | On by default. Set to `off` or `false` to disable all outbound version checks (automatic and manual); the state stays `idle`. Checks only contact MailX's GitHub / CNB release addresses and never use account credentials or account proxies. |
+| `PUID`, `PGID` | Service UID and GID (default `10001`). Use a matching owner for existing bind mounts. |
+| `MAILX_BIND`, `MAILX_BODY_BIND` | The main listener defaults to `0.0.0.0:8080`. Setting either `MAILX_BODY_BIND` or `MAILX_BODY_ORIGIN` starts a separate body listener, by default on `0.0.0.0:8081`. |
+| `MAILX_BODY_ORIGIN` | The URL the browser uses to reach the separate body origin. Setting just the body listener defaults to `http://127.0.0.1:<body-port>`. Specify a reachable origin for access from another device. |
+| `MAILX_DATA_DIR`, `MAILX_STATIC_DIR` | Persistent data and built frontend. The image uses `/data` and `/app/static`. A blank data directory value or first line in its file prevents startup. |
+| `MAILX_MASTER_KEY_FILE` or `MAILX_MASTER_KEY` | Optional 32-byte key in hex, Base64, or Base64url. When both are absent, a key is auto-generated and saved to `/data/auth/master.key`. Mount a read-only secret outside `/data` if you want the key stored separately from data. |
 
-### Enable optional access
+### External master key and branding
 
-To expose remote MCP, set `MAILX_REMOTE_MCP_ENABLED=true` and choose the OAuth mode explicitly. Use `builtin` for MailX's own consent page, or configure an OIDC issuer and choose `external_oidc`. Then enable MCP for the user in Web Settings. Copy the endpoint from the MCP settings page.
+Choose the key source before starting with an empty volume. For an external key, put just the key in a file readable by the service user. Enable the read-only mount under `volumes` and `MAILX_MASTER_KEY_FILE` under `environment` in the Compose example. Supply the same key for every rebuild and restore. If the key is missing, the pairing fails or the data layout is invalid, check the mounts and backup.
 
-For dynamic registration, additionally set `MAILX_MCP_OAUTH_DCR_ENABLED=true` in built-in mode and set `MAILX_MCP_OAUTH_DCR_ALLOWED_HOSTS` to your clients' exact callback hostnames. Each callback must use HTTPS or loopback HTTP. The list uses exact host matching without wildcards or implicit subdomains.
+Set `MAILX_BRAND_NAME`, `MAILX_APP_TITLE` and `MAILX_APP_DESCRIPTION` for custom text. Merge this example into the `mailx` service in Compose, keeping the existing data mount.
 
-For private mail, identity or AI endpoints, set `MAILX_ALLOWED_PRIVATE_HOSTS` to just the trusted hosts. Use the broad setting only on an instance whose users you trust to reach its private network. Enable custom proxies separately. Web Account & Security and MCP Settings show the instance's current choices.
+```yaml
+volumes:
+  - ./mailx-data:/data
+  - ./brand:/brand:ro
+environment:
+  MAILX_CUSTOM_STATIC_DIR: /brand
+  MAILX_CUSTOM_ICON_URL: /custom/icon.png
+```
+
+Save the icon as `brand/icon.png`. The main site serves only explicitly configured images. Use `MAILX_CUSTOM_ICON_DARK_URL`, `MAILX_CUSTOM_APPLE_TOUCH_ICON_URL` and `MAILX_CUSTOM_OG_IMAGE_URL` for a dark icon, Apple touch icon and link preview. Each path starts with `/custom/` and each image can be up to 16 MiB.
+
+## Manage the server in your browser
+
+### Link an OIDC identity
+
+1. Sign in with your local password. Confirm an HTTPS primary origin under **Settings → Server → Access and reverse proxies**. Loopback addresses also support HTTP. For a private identity provider, allow the required hosts under **Network permissions** first.
+2. On the primary site, open **Settings → Server → OIDC sign-in**. Copy the callback URL and register it as a redirect URI with your provider. The application must support the authorization code flow with PKCE S256. A typical callback URL is `https://mail.example.com/api/v1/auth/oidc/callback`.
+3. Enter the issuer, client ID, display name and scopes (default `openid profile email`). Enter the client secret for a confidential client or leave it blank for a public client. Verify your local password and second factor if enabled, then sign in with your provider.
+4. Return to the same browser within five minutes. Check the issuer and subject before confirming. On your next visit to the primary site, use your local password or the provider button. Only the linked subject can sign in through that provider, even if another identity has the same email address.
+
+Sign in with your local password to change or unlink the identity. The current link stays active until you confirm the replacement. Changing or unlinking the identity signs out its OIDC sessions. You can always use your local password if the provider is unavailable.
+
+### Enable remote MCP
+
+1. Confirm the primary origin under **Settings → Server → Access and reverse proxies**. On the primary site, open **Settings → Server → Remote MCP**. Remote access starts off. Choose a mode and select **Save remote MCP** to apply it immediately.
+2. With **Built-in OAuth**, register clients manually in MCP settings. For dynamic client registration (DCR), enable it and enter each allowed callback hostname or IP address on its own line. Use HTTPS for callbacks. Loopback addresses also support HTTP. List each subdomain explicitly.
+3. For **External OIDC**, link your identity first. Ask your provider to issue `at+jwt` access tokens with the primary site's `/mcp` URL as the audience and `mcp:tools` in the scope. For opaque tokens, enable **Token introspection** and enter a separate client ID and secret. The provider must advertise an introspection endpoint and return an active Bearer token status, the linked issuer and subject, audience, expiry and scope.
+4. Open **Settings → MCP**, review the permissions and turn on **Allow MCP tools**. Moving messages to Trash requires separate permission. Both modes support personal access tokens (PATs). Copy a new token when it appears and store it securely. You can revoke it from the list at any time.
+
+Leaving built-in mode invalidates its OAuth grants. Removing a callback host or disabling DCR requires affected dynamic clients to register again. Changing the primary site or confirming or unlinking an OIDC identity turns off external mode. Reauthorize clients and establish new sessions when you enable it again.
+
+### Outbound network access
+
+Open **Settings → Server → Outbound network access** and enter one exact hostname or IP per line for private mail, identity or AI services. Broad private access and custom proxies default to off. For a private SOCKS5 or HTTP CONNECT proxy, allow its host, enable custom proxies and select the proxy for the relevant account or service. Saved changes apply to new connections. Existing connections use the new policy on reconnect. Remote message images retain their public-address checks.
 
 ### Update notice
 
 About 5 seconds after startup, the server checks whether a newer release than the running server version exists, then checks hourly while running. The check runs in the server process and only reads MailX's release manifest (GitHub first, falling back to the CNB mirror). It never uses account credentials or account proxies, the browser never contacts those addresses directly, and failures stay silent until the next round. When a newer version is found, the update icon in the Web title bar shows a notice; click it to read the release notes and open the GitHub release page in a new tab. Users can also check manually in **Settings → About**.
 
-The server only notifies; it never downloads or installs automatically. Upgrades are still done by the instance administrator by updating the container image or server binary. For offline deployments or when checks are not wanted, set `MAILX_UPDATE_CHECK=off` to disable all outbound checks (manual checks stay `idle` as well).
+Open **Settings → Server** to see the running version, startup status, body origin and whether the instance uses an external master key. Version checks are on by default. Turning them off cancels any check in progress and stops scheduled and manual checks immediately. The choice survives a restart. If another browser saves first, reload the settings before editing again. You can also open Server settings from the startup error page. To install a release, update the container image or server binary.
 
 ### Network compatibility
 
@@ -118,11 +148,17 @@ Where the proxy offers a SOCKS5 or HTTP CONNECT endpoint, configure it on the ac
 
 ### Single-origin reverse proxy (recommended for most setups)
 
-Forward a single HTTPS hostname to `127.0.0.1:8080`, preserve `Host`, `X-Forwarded-Proto`, and `X-Forwarded-For`, and disable proxy buffering for live event streams. Do not log `/body/` URLs containing temporary tokens or strip MailX's isolation headers.
+Forward HTTPS requests to `127.0.0.1:8080`. Preserve the browser's `Host` including any non-default port. Overwrite `X-Forwarded-Proto` and `X-Forwarded-For` with the actual protocol and client address. Disable buffering for live events, preserve MailX's isolation headers and exclude `/body/` URLs with temporary tokens from logs. Web imports accept up to 100 files and a total request size of 64 MiB. Leave room for multipart fields and allow the entire request through your proxy.
+
+1. Under **Settings → Server → Access and reverse proxies**, configure trusted proxies. MailX trusts loopback by default. With container networking, enter the proxy IP as seen by the server or the smallest necessary CIDR. If the proxy appears as `::ffff:172.18.0.1`, you can enter it as shown. MailX saves it as `172.18.0.1`.
+2. Automatic same-origin access is the default. To pin an address, enter a primary origin such as `https://mail.example.com` with just the scheme, hostname and optional port. To keep LAN access, list each additional origin on its own line.
+3. Save, open the confirmation link in a new tab and sign in with your local password and any enabled second factor. Confirm within five minutes or cancel on the original page. A timeout or server restart restores the last confirmed settings.
+
+Changing the primary origin ends pending OIDC sign-ins and revokes OAuth grants for the old resource. Update the provider's callback URL, verify sign-in again and reauthorize clients.
 
 #### Caddy
 
-```caddyfile
+```text
 mail.example.com {
     reverse_proxy 127.0.0.1:8080 {
         header_up X-Forwarded-For {http.request.remote.host}
@@ -138,12 +174,12 @@ server {
     server_name mail.example.com;
     ssl_certificate /etc/letsencrypt/live/mail.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/mail.example.com/privkey.pem;
-    client_max_body_size 64m;
+    client_max_body_size 70m;
 
     location / {
         proxy_pass http://127.0.0.1:8080;
         proxy_http_version 1.1;
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_buffering off;
@@ -154,9 +190,9 @@ server {
 
 ### Dual-origin hardening (optional)
 
-For public deployments that require strict cross-origin separation of email HTML, set both `MAILX_PUBLIC_ORIGIN=https://mail.example.com` and `MAILX_BODY_ORIGIN=https://mail-body.example.net`, publish port `8081` to your reverse proxy, and optionally mount an external `MAILX_MASTER_KEY_FILE` outside `/data`:
+To isolate message bodies on a separate domain, set `MAILX_BODY_ORIGIN=https://mail-body.example.net` and publish port `8081` to your reverse proxy. After startup, confirm `https://mail.example.com` as the primary origin in the browser. The primary and additional origins must differ from the body origin. Route the dedicated body hostname only to the body listener. Add the proxy address to the trusted proxies in Server settings and configure the proxy to overwrite `X-Forwarded-Proto`.
 
-```caddyfile
+```text
 mail.example.com {
     reverse_proxy 127.0.0.1:8080 {
         header_up X-Forwarded-For {http.request.remote.host}
@@ -173,24 +209,48 @@ mail-body.example.net {
 
 ## Back up and restore
 
-Run `/app/mailx-server reset-local-admin --data-dir /data --email <admin-email>` inside the container with the original data directory and its matching master key. Use `--email` to specify the email address for future sign-ins. For an existing local administrator, the command preserves the account's mail and settings, revokes all its Web sessions and re-enables two-factor authentication. Set up your authenticator with the new key and securely store the temporary password and new recovery codes printed by the command.
+### Recover owner access
 
-If the instance has no local administrator, the command creates a separate local account. If it finds several local administrators, it stops and asks you to check which account owns the data.
+Use a trusted terminal and the registered instance. For a running Compose service, replace the example address with the email you want to use for sign-in. If you started MailX with Docker directly, replace `docker compose -f compose.example.yaml exec mailx` with `docker exec mailx`.
 
-Before rolling back to a version that requires two-factor authentication, enable it for the local administrator in the current version and save the recovery codes.
+```sh
+docker compose -f compose.example.yaml exec mailx /app/entrypoint.sh reset-owner --email owner@example.com
+```
 
-Stop MailX before copying `/data` for a consistent snapshot of SQLite, attachments, credentials, and the auto-generated master key. Include `auth/mailx-auth.sqlite3`, `auth/master.key` (when not using an external key file), each `users/<UUID>/mailx.sqlite3`, its `vault.enc`, and all other files under `/data`. If you use an external `MAILX_MASTER_KEY_FILE`, back it up in a separate protected location. An online SQLite backup with `.backup` is consistent for one database, but it does not capture attachments or provide a whole-instance snapshot. Avoid copying an individual SQLite file while it is being written.
+The command uses the mounted data and matching key, revokes all Web sessions, resets the local password and enables two-factor authentication. Save the temporary password and recovery codes shown once. Add the new key to your authenticator. Sign in and replace the temporary password in **Settings → Account & Security → Change local password**.
+
+If damaged owner credentials prevent startup, stop the service and run `docker compose -f compose.example.yaml run --rm --no-deps mailx reset-owner --email owner@example.com` with the same configuration, mounts and image. Restart the service after recovery. If the mailbox migration history is damaged, restore a complete matching backup first.
+
+### Recover the workbench address
+
+If a confirmed domain expires or a proxy change blocks access, stop the service on the deployment host and back up the entire instance. The example uses loopback port 8080 on the browser device. For a remote server, forward a local port to MailX over SSH and substitute that local port below. Use the original Compose project, image and master key.
 
 ```sh
 docker compose -f compose.example.yaml stop mailx
-sudo tar -czf mailx-data-backup.tar.gz mailx-data
-sudo chmod 0600 mailx-data-backup.tar.gz
+docker compose -f compose.example.yaml run --rm --no-deps mailx recover-access --origin http://127.0.0.1:8080
 docker compose -f compose.example.yaml start mailx
 ```
 
-To restore, stop the target instance, extract the archive into an empty data directory, preserve tenant directory names, and restore the authentication database, master key, and tenant data together. On startup the entrypoint aligns directory ownership automatically. Verify sign-in, a known message and attachment, and a mailbox connection.
+The command accepts an HTTP loopback address, clears additional origins and trusted proxies, suspends OIDC sign-in, disables remote MCP and revokes built-in OAuth authorization codes and tokens. Restrict access to the port during recovery. Open the specified address, sign in locally and set your new primary site in **Settings → Server**. For an HTTPS reverse proxy, configure it to overwrite `X-Forwarded-Proto` and save its direct peer address as a trusted proxy together with the new primary site. Sign in at the new address and confirm the change. Verify OIDC again, enable remote MCP and reauthorize clients as needed.
 
-To migrate personal mail accounts, signatures, tags, and rules between MailX Desktop and a self-hosted instance, you can also export and restore an encrypted `.mailxbak` archive directly under **Sync & Backup** in Settings.
+### Back up and restore the entire instance
+
+Stop MailX before copying the entire `/data` volume. Preserve `auth/instance.lock`, `auth/instance.sqlite3`, `auth/master.key` for an automatically generated key, `mail/mailx-<uuid>.sqlite3`, `mail/vault.enc`, settings and attachments together. Here `<uuid>` is the instance ID. Keep the original filenames of the database and its journals. Restore the complete volume from a single backup. Back up any external master key separately. The service checks the layout and key pairing before opening the instance.
+
+With the default Compose directory, run the following commands in your deployment directory. Choose a fresh filename for each backup and check that you can read the archive before storing it securely.
+
+```sh
+docker compose -f compose.example.yaml stop mailx
+umask 077
+sudo tar -czf - mailx-data > mailx-data-backup.tar.gz
+docker compose -f compose.example.yaml start mailx
+```
+
+For a named Docker volume, stop the service with `docker stop mailx`, use a volume backup tool to archive all of `mailx-data` and restart with `docker start mailx`.
+
+For a same-version restore, stop the destination instance and extract the archive into a new empty directory. Check that the mount exposes `/data/auth` and `/data/mail` directly. Restore ownership for the configured UID and GID. Supply the matching external key if used. Start the service and verify sign-in, a known message and attachment, and the mailbox connection.
+
+To share mailbox settings, signatures and rules between MailX Desktop and a self-hosted instance, connect to the same encrypted vault under **Settings → Sync & Backup** or use an offline `.mailxbak` file. Older volumes use an incompatible layout. See the [migration guide](/en/docs/self-hosting-migration/).
 
 ## Build amd64 and arm64 images
 
