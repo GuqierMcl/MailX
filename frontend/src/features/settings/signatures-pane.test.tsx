@@ -1,7 +1,7 @@
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import { render, screen, waitFor } from '@/test/render'
-import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
+import { exampleAccount, examplePop3Account, testClient } from '@/features/accounts/test-fixtures'
 import type { SenderIdentity, Signature, SignaturesState } from '@/generated/accounts'
 import { resolveEffectiveSignatureId } from './signature-defaults'
 import { SignaturesSection } from './signatures-pane'
@@ -168,5 +168,31 @@ describe('SignaturesSection reply defaults', () => {
     await waitFor(() => expect(client.updateSettings).toHaveBeenCalledWith({
       compose: expect.objectContaining({ signatureDivider: false }),
     }))
+  })
+
+  it('excludes non-sendable accounts (local folders and receive-only POP3) from per-account defaults', async () => {
+    const sendable = exampleAccount({ displayName: '工作邮箱', emailAddress: 'work@example.com' })
+    const localOnly = {
+      ...exampleAccount({ id: 'local', displayName: 'Local Folders', emailAddress: '' }),
+      authentication: { kind: 'local' as const },
+    }
+    const receiveOnly = examplePop3Account({
+      id: 'pop-only',
+      displayName: '纯收信 POP3',
+      emailAddress: 'pop@example.com',
+      smtp: undefined,
+    })
+    const client = testClient([sendable, localOnly, receiveOnly])
+    client.listSignatures.mockResolvedValue({
+      signatures: [sig('sig-full', '完整签名', true)],
+      accountDefaults: [],
+      replyDefault: { mode: 'followNew' },
+      accountReplyDefaults: [],
+    })
+
+    render(<SignaturesSection client={client} />)
+    await screen.findByText('工作邮箱')
+    expect(screen.queryByText('Local Folders')).not.toBeInTheDocument()
+    expect(screen.queryByText('纯收信 POP3')).not.toBeInTheDocument()
   })
 })

@@ -321,6 +321,10 @@ fn is_known_body_fetch_stage(stage: &str) -> bool {
     matches!(stage, "plan" | "connect" | "fetch" | "render" | "store")
 }
 
+fn is_known_compose_stage(stage: &str) -> bool {
+    matches!(stage, "create_draft" | "create_draft_from" | "open_window")
+}
+
 /// Classifies one record. `None` means the event is informational; `Some(detail)`
 /// is an error with its fixed detail (code, area, surface, location), if any.
 fn error_detail(event: &str, record: &LogLineView<'_>) -> Option<Option<String>> {
@@ -376,6 +380,13 @@ fn error_detail(event: &str, record: &LogLineView<'_>) -> Option<Option<String>>
             match (record.failure, stage) {
                 (Some(failure), Some(stage)) => Some(format!("{failure} · {stage}")),
                 (failure, _) => owned(failure),
+            }
+        }
+        "compose_open_failure" => {
+            let stage = record.stage.filter(|value| is_known_compose_stage(value));
+            match (record.code, stage) {
+                (Some(code), Some(stage)) => Some(format!("{code} · {stage}")),
+                (code, _) => owned(code),
             }
         }
         "imap_deletion_failure" => {

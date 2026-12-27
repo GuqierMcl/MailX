@@ -2281,6 +2281,25 @@ impl MailxCore {
             )
     }
 
+    fn default_compose_account_id(&self) -> String {
+        self.settings
+            .read()
+            .ok()
+            .and_then(|s| s.get().ok())
+            .map(|snap| snap.settings.compose.default_account_id)
+            .unwrap_or_default()
+    }
+
+    fn record_compose_failure(
+        &self,
+        stage: crate::diagnostics::ComposeDiagnosticStage,
+        code: ErrorCode,
+    ) {
+        if let Some(sink) = self.events.diagnostics() {
+            sink(crate::diagnostics::DiagnosticEvent::ComposeOpenFailure { stage, code });
+        }
+    }
+
     /// Like [`Self::draft_create`], recording who created the draft. Only host
     /// code (such as the MCP tool layer) can choose the origin: requests carry
     /// none, so the IPC cannot claim `Mcp`.
@@ -2291,12 +2310,21 @@ impl MailxCore {
         origin: DraftOrigin,
     ) -> Result<Draft, AppError> {
         let signature_divider = self.signature_divider();
-        let draft = self.accounts()?.draft_create_with_divider(
+        let draft = match self.accounts()?.draft_create_with_divider(
             request,
             default_account_id,
             origin,
             signature_divider,
-        )?;
+        ) {
+            Ok(draft) => draft,
+            Err(error) => {
+                self.record_compose_failure(
+                    crate::diagnostics::ComposeDiagnosticStage::CreateDraft,
+                    error.code,
+                );
+                return Err(error);
+            }
+        };
         self.announce_draft(&draft, DraftChange::Created);
         Ok(draft)
     }
@@ -2350,7 +2378,55 @@ impl MailxCore {
         origin: DraftOrigin,
         intro_html: Option<&str>,
     ) -> Result<(Draft, bool), AppError> {
-        let mut source = self.accounts()?.draft_source(&request)?;
+        self.create_draft_from_reporting_scoped(request, locale, origin, intro_html, None, None)
+    }
+
+    /// Like [`Self::create_draft_from_reporting`], restricting fallback sender
+    /// resolution for non-sendable source accounts to `permitted_accounts` when
+    /// supplied (for scoped MCP / assistant grants).
+    pub(crate) fn create_draft_from_reporting_scoped(
+        &self,
+        request: CreateDraftFromRequest,
+        locale: crate::SupportedLocale,
+        origin: DraftOrigin,
+        intro_html: Option<&str>,
+        default_account_override: Option<&str>,
+        permitted_accounts: Option<&[String]>,
+    ) -> Result<(Draft, bool), AppError> {
+        let result = self.create_draft_from_reporting_inner(
+            request,
+            locale,
+            origin,
+            intro_html,
+            default_account_override,
+            permitted_accounts,
+        );
+        if let Err(ref error) = result
+            && error.code != ErrorCode::BodyNotCached
+        {
+            self.record_compose_failure(
+                crate::diagnostics::ComposeDiagnosticStage::CreateDraftFrom,
+                error.code,
+            );
+        }
+        result
+    }
+
+    fn create_draft_from_reporting_inner(
+        &self,
+        request: CreateDraftFromRequest,
+        locale: crate::SupportedLocale,
+        origin: DraftOrigin,
+        intro_html: Option<&str>,
+        default_account_override: Option<&str>,
+        permitted_accounts: Option<&[String]>,
+    ) -> Result<(Draft, bool), AppError> {
+        let default_account_id = default_account_override
+            .map(str::to_owned)
+            .unwrap_or_else(|| self.default_compose_account_id());
+        let mut source =
+            self.accounts()?
+                .draft_source(&request, &default_account_id, permitted_accounts)?;
         let mut deferred_attachments = false;
         // A forward and an edit-as-new draft carry the original's attachments
         // and inline images, which a partial body cache does not hold.
@@ -2372,28 +2448,35 @@ impl MailxCore {
             };
             if partial && !cannot_upgrade {
                 self.ensure_full_body_blocking(&request.email_id)?;
-                source = self.accounts()?.draft_source(&request)?;
+                source = self.accounts()?.draft_source(
+                    &request,
+                    &default_account_id,
+                    permitted_accounts,
+                )?;
             }
             // Above the bound a whole-message upgrade cannot succeed: forward
             // from the partial body and fetch its deferred attachments below.
             deferred_attachments = partial && cannot_upgrade;
         }
-        let (detail, account_address, message_id, raw, envelope_recipients) = match source {
-            crate::accounts::DraftSource::Existing(draft) => return Ok((*draft, false)),
-            crate::accounts::DraftSource::Fresh {
-                detail,
-                account_address,
-                message_id,
-                raw,
-                envelope_recipients,
-            } => (
-                *detail,
-                account_address,
-                message_id,
-                raw,
-                envelope_recipients,
-            ),
-        };
+        let (detail, send_account_id, account_address, message_id, raw, envelope_recipients) =
+            match source {
+                crate::accounts::DraftSource::Existing(draft) => return Ok((*draft, false)),
+                crate::accounts::DraftSource::Fresh {
+                    detail,
+                    send_account_id,
+                    account_address,
+                    message_id,
+                    raw,
+                    envelope_recipients,
+                } => (
+                    *detail,
+                    send_account_id,
+                    account_address,
+                    message_id,
+                    raw,
+                    envelope_recipients,
+                ),
+            };
         // The raw message is read and parsed without holding the store lock.
         let raw = match raw {
             Some((blobs, blob)) => blobs.read(&blob)?,
@@ -2442,6 +2525,7 @@ impl MailxCore {
                 headers: &headers,
                 forwarded: &forwarded,
                 signature_divider,
+                send_account_id: &send_account_id,
             },
             crate::accounts::local_offset(),
             locale,

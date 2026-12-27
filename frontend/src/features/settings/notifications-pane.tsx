@@ -107,7 +107,10 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
     const next = ALL_NOTIFICATION_ACTIONS.filter((item) => (item === action ? checked : selectedActions.has(item)))
     update.mutate({ actions: next })
   }
-  const orderedAccounts = sortAccountsForDisplay(accounts.data ?? [], settings.data.settings.layout.accountOrder)
+  const orderedAccounts = sortAccountsForDisplay(
+    (accounts.data ?? []).filter((account) => account.authentication.kind !== 'local'),
+    settings.data.settings.layout.accountOrder,
+  )
   const off = !notifications.enabled
   const muted = new Set(notifications.mutedAccounts)
   const setMuted = (accountId: string, mute: boolean) => {

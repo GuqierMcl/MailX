@@ -141,6 +141,7 @@
       "bodyFetchFailure": "Message body download failed",
       "unreadIndicatorFailed": "Unread badge update failed",
       "oauthSignInFailure": "Mailbox sign-in failed",
+      "composeOpenFailure": "Could not open composer",
       "closeWithoutUi": "Window closed before the interface started"
     }
   },

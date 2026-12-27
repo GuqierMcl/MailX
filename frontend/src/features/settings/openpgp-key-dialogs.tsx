@@ -312,7 +312,7 @@ export function LookupDialog({ client, open, accounts, onClose }: {
   const [accountId, setAccountId] = useState('')
   const [result, setResult] = useState<OpenPgpLookupResult | null>(null)
   const ids = { address: useId(), account: useId() }
-  const chosenAccount = accountId || accounts[0]?.id || ''
+  const chosenAccount = (accountId && accounts.some((account) => account.id === accountId) ? accountId : accounts[0]?.id) ?? ''
   const busy = lookup.isPending || importKeys.isPending
 
   const close = () => {

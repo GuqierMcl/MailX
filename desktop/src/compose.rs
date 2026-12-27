@@ -457,12 +457,29 @@ pub(crate) async fn open_checked_draft(
             }
             Ok(draft.subject)
         })
-        .await?;
+        .await
+        .inspect_err(|error| {
+            crate::diagnostics::record(
+                app,
+                mailx_core::diagnostics::DiagnosticEvent::ComposeOpenFailure {
+                    stage: mailx_core::diagnostics::ComposeDiagnosticStage::OpenWindow,
+                    code: error.code,
+                },
+            );
+        })?;
     if is_quitting(app) {
         return Err(AppError::new(ErrorCode::Conflict));
     }
-    open_composer(app, &id, fresh, &subject, scheduled_at)
-        .map_err(|_| AppError::new(ErrorCode::Internal))
+    open_composer(app, &id, fresh, &subject, scheduled_at).map_err(|_| {
+        crate::diagnostics::record(
+            app,
+            mailx_core::diagnostics::DiagnosticEvent::ComposeOpenFailure {
+                stage: mailx_core::diagnostics::ComposeDiagnosticStage::OpenWindow,
+                code: ErrorCode::Internal,
+            },
+        );
+        AppError::new(ErrorCode::Internal)
+    })
 }
 
 /// Closes the calling composer window. The frontend has already flushed the

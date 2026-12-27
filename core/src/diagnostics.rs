@@ -172,6 +172,15 @@ pub enum OAuthDiagnosticStage {
     ReauthorizeFinish,
 }
 
+/// Stage of creating a draft or opening a composer window where a failure occurred.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComposeDiagnosticStage {
+    CreateDraft,
+    CreateDraftFrom,
+    OpenWindow,
+}
+
 /// User-initiated remote folder management operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -409,6 +418,12 @@ pub enum DiagnosticEvent {
     LegacyWebViewRuntime {
         #[serde(skip_serializing_if = "Option::is_none")]
         major_version: Option<u32>,
+    },
+    /// Creating a draft or opening a composer window failed. Fixed stage and
+    /// error code only — never addresses, subjects, draft IDs or mail text.
+    ComposeOpenFailure {
+        stage: ComposeDiagnosticStage,
+        code: crate::ErrorCode,
     },
 }
 

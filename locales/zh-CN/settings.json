@@ -140,6 +140,7 @@
       "bodyFetchFailure": "邮件正文加载失败",
       "unreadIndicatorFailed": "未读角标更新失败",
       "oauthSignInFailure": "邮箱登录失败",
+      "composeOpenFailure": "无法打开写信",
       "closeWithoutUi": "界面未就绪即关闭"
     }
   },

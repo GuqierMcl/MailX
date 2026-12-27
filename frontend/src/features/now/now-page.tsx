@@ -313,10 +313,14 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
     && scheduledOutbox.length === 0
     && actionItems.length === 0 && awaitingReplies.length === 0
 
+  const remoteAccounts = useMemo(
+    () => accounts.filter((account) => account.authentication.kind !== 'local'),
+    [accounts],
+  )
   const defaultId = settings.data?.settings.compose.defaultAccountId
-  const greetingAccount = (profileDefaultSenderId ? accounts.find((account) => account.id === profileDefaultSenderId) : undefined)
-    ?? (defaultId ? accounts.find((account) => account.id === defaultId) : undefined)
-    ?? accounts[0]
+  const greetingAccount = (profileDefaultSenderId ? remoteAccounts.find((account) => account.id === profileDefaultSenderId) : undefined)
+    ?? (defaultId ? remoteAccounts.find((account) => account.id === defaultId) : undefined)
+    ?? remoteAccounts[0]
   const name = greetingAccount?.senderName?.trim() || null
   const greeting = name ? t(`now:greetingNamed.${segment}`, { name }) : t(`now:greeting.${segment}`)
   const date = new Intl.DateTimeFormat(language, { month: 'long', day: 'numeric', weekday: 'long' }).format(now)
@@ -415,7 +419,7 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
     mode,
     sinceTime,
     verification,
-    contactAccountId: accounts[0]?.id ?? '',
+    contactAccountId: remoteAccounts[0]?.id ?? '',
     accountsById,
     excludedAiAccounts,
     categoriesById,

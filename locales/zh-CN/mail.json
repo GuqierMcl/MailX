@@ -191,6 +191,8 @@
   "addressSelectionStatus_other": "已选 {{count}} 个地址",
   "invalidMailtoLink": "无法识别此邮件链接",
   "noSendableAccountForMailto": "请先添加一个可发信的邮箱账号，再打开此邮件链接",
+  "noAccountForCompose": "请先添加邮箱账号，再撰写邮件",
+  "noSendableAccountForCompose": "当前邮箱账号未开启发信（SMTP），请先在账号设置中启用发信或添加可发信账号",
   "addressCardLabel": "{{address}} 联系人卡片",
   "addressCardCompose": "撰写邮件",
   "addressCardSearchMail": "搜索相关邮件",

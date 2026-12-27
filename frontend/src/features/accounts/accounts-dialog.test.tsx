@@ -497,6 +497,17 @@ describe('accounts dialog', () => {
     expect(onAddAccount).toHaveBeenCalledOnce()
   })
 
+  it('hides the local container account and shows the empty state when no email accounts exist', async () => {
+    const localOnly: Account = {
+      ...exampleAccount({ id: 'local', displayName: 'Local Folders', emailAddress: '' }),
+      authentication: { kind: 'local' },
+    }
+    const { dialog, onAddAccount } = renderDialog([localOnly], {}, testClient([localOnly]))
+    expect(within(dialog).queryByText('Local Folders')).not.toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: '添加第一个账号' }))
+    expect(onAddAccount).toHaveBeenCalledOnce()
+  })
+
   it('confirms removal from the footer, and cancellation leaves the account intact', async () => {
     const { client, dialog } = renderDialog()
     const remove = await within(dialog).findByRole('button', { name: '移除账号' })

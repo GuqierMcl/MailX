@@ -127,14 +127,17 @@ function AccountsRow({ client, assistant, off, update }: { client: MailxClient; 
   }
   return <SettingsRow label={t('settings:assistantAccounts')} description={t('settings:assistantAccountsDescription')} stack>
     <div role="group" aria-label={t('settings:assistantAccounts')} className="flex w-full min-w-0 flex-col items-start gap-2">
-      {list.map((account) => (
-        <label key={account.id} className="flex max-w-full min-w-0 items-center gap-2 text-sm">
-          <Checkbox checked={!excluded.has(account.id)} disabled={off} aria-label={account.displayName}
-            onCheckedChange={(allowed) => toggle(account.id, allowed)} />
-          <AccountAvatar accountId={account.id} displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} icon={account.icon} className="size-5 shrink-0 text-[10px]" />
-          <span className="truncate">{account.displayName}</span>
-        </label>
-      ))}
+      {list.map((account) => {
+        const label = account.authentication.kind === 'local' ? t('mail:localFolders') : account.displayName
+        return (
+          <label key={account.id} className="flex max-w-full min-w-0 items-center gap-2 text-sm">
+            <Checkbox checked={!excluded.has(account.id)} disabled={off} aria-label={label}
+              onCheckedChange={(allowed) => toggle(account.id, allowed)} />
+            <AccountAvatar accountId={account.id} displayName={label} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} icon={account.icon} className="size-5 shrink-0 text-[10px]" />
+            <span className="truncate">{label}</span>
+          </label>
+        )
+      })}
     </div>
   </SettingsRow>
 }

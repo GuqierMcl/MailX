@@ -53,7 +53,8 @@ export function EncryptionPane({ client }: { client: MailxClient }) {
   const [extending, setExtending] = useState<OpenPgpKeyInfo | null>(null)
   const [revoking, setRevoking] = useState<OpenPgpKeyInfo | null>(null)
   const [backingUp, setBackingUp] = useState<OpenPgpKeyInfo | null>(null)
-  const accounts = useQuery({ queryKey: [...openPgpKeys.all, 'accounts'], queryFn: () => client.listAccounts(), enabled: lookingUp })
+  const accounts = useQuery({ queryKey: [...openPgpKeys.all, 'accounts'], queryFn: () => client.listAccounts() })
+  const remoteAccounts = (accounts.data ?? []).filter((account) => account.authentication.kind !== 'local')
 
   if (state.isPending) return <Delayed><div className="flex justify-center p-10"><Spinner className="size-5" /></div></Delayed>
   if (state.isError) return <SettingsLoadError error={state.error} onRetry={() => void state.refetch()} disabled={state.isFetching} />
@@ -150,7 +151,7 @@ export function EncryptionPane({ client }: { client: MailxClient }) {
               <HugeiconsIcon icon={FileImportIcon} strokeWidth={2} />
               {t('settings:openpgpImport')}
             </Button>
-            <Button variant="outline" size="sm" onClick={() => setLookingUp(true)}>
+            <Button variant="outline" size="sm" onClick={() => setLookingUp(true)} disabled={accounts.isSuccess && remoteAccounts.length === 0}>
               <HugeiconsIcon icon={Search01Icon} strokeWidth={2} />
               {t('settings:openpgpLookupOpen')}
             </Button>
@@ -179,7 +180,7 @@ export function EncryptionPane({ client }: { client: MailxClient }) {
           setGenerating(false)
           toast.success(t('settings:openpgpGenerated'))
         }} />
-      <LookupDialog client={client} open={lookingUp} accounts={accounts.data ?? []} onClose={() => setLookingUp(false)} />
+      <LookupDialog client={client} open={lookingUp} accounts={remoteAccounts} onClose={() => setLookingUp(false)} />
       <ExpiryDialog client={client} openPgpKey={extending} onClose={() => setExtending(null)} />
       <RevokeDialog client={client} openPgpKey={revoking} onClose={() => setRevoking(null)} />
       <BackupDialog client={client} openPgpKey={backingUp} onClose={() => setBackingUp(null)} />

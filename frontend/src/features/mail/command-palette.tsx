@@ -532,7 +532,7 @@ function PaletteBody({
     ...(onEditAsNewCurrent ? [{ id: 'cmd:edit-as-new', title: t('mail:editAsNew'), keywords: 'edit as new reuse resend copy 再次编辑 作为新邮件 复用 重新发送', icon: PencilEdit02Icon, run: onEditAsNewCurrent }] : []),
     ...translationCommand,
     ...(accounts.length > 0 ? [{ id: 'cmd:compose', title: t('mail:compose'), keywords: 'compose new mail 新邮件 撰写 发信', icon: PencilEdit02Icon, run: onCompose }] : []),
-    ...(accounts.length > 0 && settings.data ? ([
+    ...(syncAccounts.length > 0 && settings.data ? ([
       ['focused', t('mail:switchToFocusedInboxCommand'), 'focused inbox 聚焦 收件箱 列表 分类'],
       ['split', t('mail:switchToSplitInboxCommand'), 'split inbox tabs category 分栏 收件箱 标签 分类'],
       ['simple', t('mail:switchToClassicInboxCommand'), 'simple classic inbox 简洁 经典 收件箱 列表'],
@@ -554,7 +554,7 @@ function PaletteBody({
       icon: PaintBoardIcon,
       run: () => appearance && updateAppearance.mutate({ ...appearance, theme: mode }),
     })),
-    ...(accounts.length > 0 ? [{
+    ...(syncAccounts.length > 0 ? [{
       id: 'cmd:sync',
       title: t('mail:syncAllAccounts'),
       keywords: 'sync refresh 刷新',

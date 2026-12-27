@@ -122,3 +122,123 @@ describe('external mailto compose sender selection', () => {
     toastError.mockRestore()
   })
 })
+
+describe('compose and respond guards when no sendable account exists', () => {
+  const localOnly = {
+    ...exampleAccount({ id: 'local', displayName: 'Local Folders', emailAddress: '' }),
+    authentication: { kind: 'local' as const },
+  }
+
+  it('guides the user to add an email account when only local folders or no accounts exist', async () => {
+    const client = testClient()
+    const inline = makeInline()
+    const onChooseSender = vi.fn()
+    const toastError = vi.spyOn(toast, 'error')
+
+    const { result } = renderHook(
+      () => useComposeActions(client, [localOnly], null, { mode: 'inline', inline, onChooseSender }),
+      { wrapper: makeWrapper() },
+    )
+
+    await act(async () => {
+      await result.current.compose()
+      await result.current.respond('email-1', 'reply')
+    })
+
+    expect(onChooseSender).not.toHaveBeenCalled()
+    expect(client.createDraft).not.toHaveBeenCalled()
+    expect(client.createDraftFrom).not.toHaveBeenCalled()
+    expect(toastError).toHaveBeenNthCalledWith(1, '请先添加邮箱账号，再撰写邮件')
+    expect(toastError).toHaveBeenNthCalledWith(2, '请先添加邮箱账号，再撰写邮件')
+    toastError.mockRestore()
+  })
+
+  it('guides the user to enable SMTP when only a receive-only POP3 account exists', async () => {
+    const client = testClient()
+    const receiveOnly = examplePop3Account({
+      id: 'pop-1',
+      emailAddress: 'pop@example.com',
+      smtp: undefined,
+    })
+    const inline = makeInline()
+    const onChooseSender = vi.fn()
+    const toastError = vi.spyOn(toast, 'error')
+
+    const { result } = renderHook(
+      () => useComposeActions(client, [receiveOnly], null, { mode: 'inline', inline, onChooseSender }),
+      { wrapper: makeWrapper() },
+    )
+
+    await act(async () => {
+      await result.current.compose()
+      await result.current.respond('email-1', 'forward')
+    })
+
+    expect(onChooseSender).not.toHaveBeenCalled()
+    expect(client.createDraft).not.toHaveBeenCalled()
+    expect(client.createDraftFrom).not.toHaveBeenCalled()
+    expect(toastError).toHaveBeenNthCalledWith(
+      1,
+      '当前邮箱账号未开启发信（SMTP），请先在账号设置中启用发信或添加可发信账号',
+    )
+    expect(toastError).toHaveBeenNthCalledWith(
+      2,
+      '当前邮箱账号未开启发信（SMTP），请先在账号设置中启用发信或添加可发信账号',
+    )
+    toastError.mockRestore()
+  })
+
+  it('does not misclassify openComposer or deleted-account notFound errors as SMTP disabled', async () => {
+    const work = exampleAccount({ id: 'a1', emailAddress: 'work@example.com' })
+    const backup = exampleAccount({ id: 'a2', emailAddress: 'backup@example.com' })
+    const client = testClient([work, backup])
+    const inline = makeInline()
+    const toastError = vi.spyOn(toast, 'error')
+    const notFound = Object.assign(new Error('not found'), {
+      failure: { code: 'notFound', message: '', field: null },
+    })
+    client.createDraft.mockRejectedValueOnce(notFound)
+
+    const { result } = renderHook(
+      () => useComposeActions(client, [work, backup], work.id, { mode: 'window', inline }),
+      { wrapper: makeWrapper() },
+    )
+
+    // Explicit known accountId deleted mid-flight -> ordinary openFailed toast, not SMTP-off guidance.
+    await act(async () => {
+      await result.current.compose({ accountId: work.id })
+    })
+    expect(toastError).toHaveBeenLastCalledWith('无法打开写信窗口', { description: expect.any(String) })
+
+    // createDraft succeeds, openComposer fails with notFound -> ordinary openFailed toast.
+    client.createDraft.mockResolvedValueOnce({
+      id: 'draft-2',
+      accountId: work.id,
+      senderAddress: null,
+      kind: 'new',
+      sourceEmailId: null,
+      to: [],
+      cc: [],
+      bcc: [],
+      subject: '',
+      bodyHtml: '<p></p>',
+      bodyText: '',
+      inReplyTo: null,
+      references: null,
+      createdAt: '2026-12-27T10:00:00Z',
+      updatedAt: '2026-12-27T10:00:00Z',
+      revision: 1,
+      attachments: [],
+      origin: 'user',
+      templateId: null,
+      untouchedFingerprint: null,
+    })
+    client.openComposer.mockRejectedValueOnce(notFound)
+
+    await act(async () => {
+      await result.current.compose({ accountId: work.id })
+    })
+    expect(toastError).toHaveBeenLastCalledWith('无法打开写信窗口', { description: expect.any(String) })
+    toastError.mockRestore()
+  })
+})

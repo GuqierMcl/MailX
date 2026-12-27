@@ -1393,7 +1393,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     : selectedAccountId ?? (automaticSender && mailView ? opened?.accountId ?? null : null)
   const chooseSender = useCallback((intent?: OpenIntent) => setSenderChoice({ intent }), [])
   const compose = useComposeActions(client, accounts, composeAccountId, {
-    mode: openMode, inline, onChooseSender: activeProfile ? chooseSender : undefined,
+    mode: openMode, inline, onChooseSender: activeProfile ? chooseSender : undefined, accountsLoaded: accountsKnown,
   })
   useEffect(() => { composeActions.current = compose })
   const listHidden = singlePane && Boolean(opened || inlineShown)
@@ -3663,7 +3663,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             <div className="flex flex-col gap-1">
               {senderAccounts.map(senderButton)}
               {otherSenderAccounts.length > 0 && (
-                <details className="text-sm">
+                <details className="text-sm" open={senderAccounts.length === 0 || undefined}>
                   <summary className="cursor-pointer rounded-md px-3 py-2 text-muted-foreground">{t('profiles:otherAccounts')}</summary>
                   {otherSenderAccounts.map(senderButton)}
                 </details>
@@ -4127,7 +4127,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         leadingBrand={({ folded }) => <WebWorkbenchTitleBarBrand folded={folded} />}
         navActions={<>
           {switcher}
-          <RefreshAllButton accounts={accounts} syncStates={currentSyncStates} onRefresh={(accountId) => client.refreshSync(accountId)} menuBlocked={menuBlocked} />
+          <RefreshAllButton accounts={remoteAccounts} syncStates={currentSyncStates} onRefresh={(accountId) => client.refreshSync(accountId)} menuBlocked={menuBlocked} />
         </>}
         onNavChange={saveLayout}
         nav={<MailSidebar {...sidebarProps} loading={treeLoading} />}
@@ -4275,7 +4275,7 @@ export function Workbench({ client }: { client: MailxClient }) {
           tags={mailTags.tags}
           sourceIdentity={underlyingSourceIdentity}
           accounts={navAccounts}
-          syncAccounts={displayAccounts}
+          syncAccounts={remoteAccounts}
           folders={navFolders}
           profileCommands={settingsQuery.isSuccess ? [
             ...[...(showProfiles ? [{ id: null, name: t('profiles:allAccounts') }] : []), ...profiles].map(({ id, name }) => ({
