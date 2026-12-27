@@ -3586,3 +3586,73 @@ async fn mail_folder_create_enforces_grants_and_creates_nested_local_folders() {
         ToolErrorCode::InvalidInput
     );
 }
+
+#[tokio::test]
+async fn draft_reply_on_local_message_respects_account_scope_without_out_of_scope_writes() {
+    let f = fx();
+    // Convert the original email's account into a non-sendable Local Folders container.
+    f.db.execute(
+        "UPDATE accounts SET protocol_kind = 'local', email_address = '' WHERE id = ?1",
+        [&f.account],
+    )
+    .unwrap();
+    // Add an out-of-scope default sendable account (`other@example.com`) and an
+    // in-scope sendable account (`allowed@example.com`).
+    let out_of_scope = f.add_account();
+    let allowed = Uuid::new_v4().to_string();
+    f.db.execute(
+        "INSERT INTO accounts(id, revision, display_name, email_address, mailbox_source_id, created_at, updated_at)
+         VALUES (?1, 1, 'Allowed', 'allowed@example.com', ?2, '2031-01-01T00:00:00.000Z', '2031-01-01T00:00:00.000Z')",
+        params![allowed, Uuid::new_v4().to_string()],
+    )
+    .unwrap();
+    *f.default_account.lock().unwrap() = out_of_scope.clone();
+
+    let actions = [Action::MailRead, Action::DraftCreate];
+    // 1. Scoped to [local, allowed]: must pick `allowed` even though the host
+    //    default is `out_of_scope`, and never write any draft into `out_of_scope`.
+    let scoped_with_allowed = with_grant(
+        mcp(),
+        Grant::new(
+            AccountScope::Only(vec![f.account.clone(), allowed.clone()]),
+            actions,
+        ),
+    );
+    let reply = f
+        .call(
+            &scoped_with_allowed,
+            "draft_reply",
+            reply_input(&f, "reply", json!({})),
+        )
+        .unwrap();
+    assert_eq!(reply["accountId"], allowed);
+    assert_eq!(f.core.draft_list(Some(&out_of_scope)).unwrap().len(), 0);
+
+    // 2. Passing out-of-scope senderAddress returns InvalidInput (indistinguishable
+    //    from an unknown senderAddress) without writing any draft out of scope.
+    let err = f
+        .call(
+            &scoped_with_allowed,
+            "draft_reply",
+            reply_input(&f, "reply", json!({ "senderAddress": "other@example.com" })),
+        )
+        .unwrap_err();
+    assert_eq!(err.code, ToolErrorCode::InvalidInput);
+    assert_eq!(f.core.draft_list(Some(&out_of_scope)).unwrap().len(), 0);
+
+    // 3. Scoped to [local] only (no sendable account in scope): returns NotFound
+    //    without writing a draft into `out_of_scope` or `allowed`.
+    let scoped_local_only = with_grant(
+        mcp(),
+        Grant::new(AccountScope::Only(vec![f.account.clone()]), actions),
+    );
+    let err = f
+        .call(
+            &scoped_local_only,
+            "draft_reply",
+            reply_input(&f, "reply", json!({})),
+        )
+        .unwrap_err();
+    assert_eq!(err.code, ToolErrorCode::NotFound);
+    assert_eq!(f.core.draft_list(Some(&out_of_scope)).unwrap().len(), 0);
+}

@@ -86,7 +86,11 @@ export function AccountsDialog({ client, target, accounts, syncStates, onClose, 
   const settings = useSettings(client)
   const order = useUpdateLayout(client)
   const accountOrder = settings.data?.settings.layout.accountOrder
-  const orderedAccounts = useMemo(() => sortAccountsForDisplay(accounts, accountOrder ?? []), [accounts, accountOrder])
+  const remoteAccounts = useMemo(
+    () => accounts.filter((account) => account.authentication.kind !== 'local'),
+    [accounts],
+  )
+  const orderedAccounts = useMemo(() => sortAccountsForDisplay(remoteAccounts, accountOrder ?? []), [remoteAccounts, accountOrder])
 
   // Reset the view whenever the dialog is opened with a new target.
   const [openedFor, setOpenedFor] = useState<AccountsTarget | null>(null)

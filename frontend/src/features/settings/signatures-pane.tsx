@@ -18,6 +18,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { sortAccountsForDisplay } from '@/features/accounts/account-order'
+import { canSend } from '@/features/accounts/account-status'
 import { loadMailTree } from '@/features/mail/mail-tree'
 import type {
   AccountReplySignatureMode,
@@ -88,7 +89,7 @@ export function SignaturesSection({ client }: { client: MailxClient }) {
     globalReplyMode.mode === 'none' ||
     (globalReplyMode.mode === 'specific' && globalReplyMode.signatureId !== globalDefault?.id)
   const accountOrder = settings.data?.settings.layout.accountOrder ?? []
-  const sortedAccounts = sortAccountsForDisplay(accounts.data ?? [], accountOrder)
+  const sortedAccounts = sortAccountsForDisplay((accounts.data ?? []).filter(canSend), accountOrder)
   const overrideByAccount = new Map(state.accountDefaults.map((item) => [item.accountId, item.selection]))
   const replyOverrideByAccount = new Map(
     (state.accountReplyDefaults ?? []).map((item) => [item.accountId, item.selection]),

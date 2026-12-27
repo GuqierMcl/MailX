@@ -681,12 +681,26 @@ fn draft_reply(
     let template = template_selection(input.include_template, input.template_id)?;
     let sender_address = sender_input(input.sender_address)?;
     // Scope first: a missing and an out-of-scope message answer identically,
-    // and nothing is written before the check. The reply is sent from the
-    // original's own account, which this check has just put in scope.
+    // and nothing is written before the check. When the source belongs to a
+    // non-sendable container/account (such as local folders or receive-only
+    // POP3), fallback sender resolution is also restricted to the grant's
+    // permitted accounts so no draft is ever written out of scope.
     let original = call.core.get_email(&input.email_id)?;
     call.require_account(&original.summary.account_id)?;
     call.note_resource(&original.summary.account_id);
-    let (draft, quote_truncated) = call.core.create_draft_from_reporting(
+    let default = call.default_account_id();
+    let permitted: Option<Vec<String>> = match &call.ctx.grant.accounts {
+        AccountScope::All => None,
+        AccountScope::Only(_) => Some(
+            call.core
+                .account_identities()?
+                .into_iter()
+                .map(|account| account.id)
+                .filter(|id| call.ctx.grant.accounts.permits(id))
+                .collect(),
+        ),
+    };
+    let (draft, quote_truncated) = call.core.create_draft_from_reporting_scoped(
         CreateDraftFromRequest {
             sender_address,
             email_id: input.email_id,
@@ -701,6 +715,8 @@ fn draft_reply(
         call.locale(),
         origin_of(&call.ctx.principal),
         input.body_html.as_deref(),
+        Some(&default),
+        permitted.as_deref(),
     )?;
     call.require_account(&draft.account_id)?;
     call.note_resource(&draft.account_id);

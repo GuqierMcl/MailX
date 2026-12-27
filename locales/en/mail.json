@@ -192,6 +192,8 @@
   "addressSelectionStatus_other": "{{count}} addresses selected",
   "invalidMailtoLink": "Could not open this mail link",
   "noSendableAccountForMailto": "Add an account that can send email before opening this mail link",
+  "noAccountForCompose": "Add an email account before composing",
+  "noSendableAccountForCompose": "No account can send email yet. Enable SMTP in account settings or add an account that can send.",
   "addressCardLabel": "Contact card for {{address}}",
   "addressCardCompose": "Compose email",
   "addressCardSearchMail": "Search mail with this address",

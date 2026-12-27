@@ -19,6 +19,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Spinner } from '@/components/ui/spinner'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { sortAccountsForDisplay } from '@/features/accounts/account-order'
+import { canSend } from '@/features/accounts/account-status'
 import { loadMailTree } from '@/features/mail/mail-tree'
 import type { Account, AccountTemplateMode, DraftKind, MailAddress, SetAccountTemplateRequest, SetDefaultTemplateRequest, Template, TemplatesState } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
@@ -97,7 +98,7 @@ export function TemplatesSection({ client }: { client: MailxClient }) {
   }
 
   const state = templates.data
-  const sortedAccounts = sortAccountsForDisplay(accounts.data ?? [], settings.data?.settings.layout.accountOrder ?? [])
+  const sortedAccounts = sortAccountsForDisplay((accounts.data ?? []).filter(canSend), settings.data?.settings.layout.accountOrder ?? [])
   const defaultKinds = (id: string) => GLOBAL_TEMPLATE_KINDS.filter((kind) => state.defaults.some((item) => item.kind === kind && item.templateId === id))
   const removingInUse = removing !== null && (
     defaultKinds(removing.id).length > 0 ||

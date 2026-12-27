@@ -34,6 +34,7 @@ const ERROR_EVENT_KEYS = {
   body_fetch: 'bodyFetchFailure',
   unread_indicator_failed: 'unreadIndicatorFailed',
   oauth_sign_in_failure: 'oauthSignInFailure',
+  compose_open_failure: 'composeOpenFailure',
   close_without_ui: 'closeWithoutUi',
 } as const
 

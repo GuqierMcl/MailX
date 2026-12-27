@@ -32,6 +32,9 @@ pub(crate) struct SourceMessage<'a> {
     pub forwarded: &'a [ForwardedFile],
     /// Live `compose.signatureDivider` preference.
     pub signature_divider: bool,
+    /// Sendable account resolved before reading raw MIME so inline `Content-ID`s
+    /// and the stored draft belong to the same account.
+    pub send_account_id: &'a str,
 }
 
 /// What `create_draft_from` needs from the store before it touches any file.
@@ -40,6 +43,7 @@ pub(crate) enum DraftSource {
     Existing(Box<Draft>),
     Fresh {
         detail: Box<EmailDetail>,
+        send_account_id: String,
         account_address: String,
         message_id: Option<String>,
         raw: Option<(BlobStore, StoredBlob)>,
@@ -80,6 +84,19 @@ impl AccountService {
         }
     }
 
+    fn sendable_account_ids(&self, among: Option<&[String]>) -> Result<Vec<String>, AppError> {
+        let mut sendable = Vec::new();
+        for id in self.storage.account_ids()? {
+            if among.is_some_and(|allowed| !allowed.iter().any(|item| item == &id)) {
+                continue;
+            }
+            if self.storage.account_capabilities(&id)?.supports_send {
+                sendable.push(id);
+            }
+        }
+        Ok(sendable)
+    }
+
     /// An explicit account, else `default_account_id` if it names a sendable
     /// account, else the sendable account the user last sent from, else the
     /// first sendable account in `list` order (sending.md section 4).
@@ -88,16 +105,20 @@ impl AccountService {
         requested: Option<&str>,
         default_account_id: &str,
     ) -> Result<String, AppError> {
+        self.resolve_account_in(requested, default_account_id, None)
+    }
+
+    fn resolve_account_in(
+        &self,
+        requested: Option<&str>,
+        default_account_id: &str,
+        among: Option<&[String]>,
+    ) -> Result<String, AppError> {
         if let Some(id) = requested {
             self.check_account(id)?;
             return Ok(id.to_owned());
         }
-        let mut sendable = Vec::new();
-        for id in self.storage.account_ids()? {
-            if self.storage.account_capabilities(&id)?.supports_send {
-                sendable.push(id);
-            }
-        }
+        let sendable = self.sendable_account_ids(among)?;
         let default_account_id = default_account_id.trim();
         if Uuid::parse_str(default_account_id).is_ok()
             && sendable.iter().any(|id| id == default_account_id)
@@ -360,11 +381,44 @@ impl AccountService {
         Self::select_draft_sender(identities, None)
     }
 
+    /// Resolves which sendable account owns a draft created from a source
+    /// message. Sendable source accounts keep ownership; non-sendable sources
+    /// (local folders, receive-only POP3) fall back to a sendable account
+    /// within `among` (if scoped), returning `NotFound` when none exists.
+    fn resolve_source_send_account(
+        &self,
+        source_account_id: &str,
+        default_account_id: &str,
+        sender_address: Option<&str>,
+        among: Option<&[String]>,
+    ) -> Result<String, AppError> {
+        if self
+            .storage
+            .account_capabilities(source_account_id)?
+            .supports_send
+        {
+            if among.is_some_and(|allowed| !allowed.iter().any(|item| item == source_account_id)) {
+                return Err(AppError::new(ErrorCode::NotFound));
+            }
+            return Ok(source_account_id.to_owned());
+        }
+        let sendable = self.sendable_account_ids(among)?;
+        if sendable.is_empty() {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+        match sender_address {
+            Some(address) => self.account_of_address(address, Some(&sendable)),
+            None => self.resolve_account_in(None, default_account_id, Some(&sendable)),
+        }
+    }
+
     /// First half of `create_draft_from`: validate, replay, and gather what
     /// must be read from disk. Does no file I/O itself.
     pub(crate) fn draft_source(
         &self,
         request: &CreateDraftFromRequest,
+        default_account_id: &str,
+        among: Option<&[String]>,
     ) -> Result<DraftSource, AppError> {
         validate_uuid(&request.client_mutation_id, "clientMutationId")?;
         validate_email_id(&request.email_id)?;
@@ -379,7 +433,13 @@ impl AccountService {
         if detail.summary.body_state != BodyState::Ready || detail.body.is_none() {
             return Err(AppError::new(ErrorCode::BodyNotCached));
         }
-        let account_address = self.storage.account_address(&detail.summary.account_id)?;
+        let send_account_id = self.resolve_source_send_account(
+            &detail.summary.account_id,
+            default_account_id,
+            request.sender_address.as_deref(),
+            among,
+        )?;
+        let account_address = self.storage.account_address(&send_account_id)?;
         let identity = self.storage.body_identity(&request.email_id)?;
         let raw = self
             .storage
@@ -394,6 +454,7 @@ impl AccountService {
         Ok(DraftSource::Fresh {
             message_id: self.storage.message_id_header(&request.email_id)?,
             envelope_recipients,
+            send_account_id,
             account_address,
             detail: Box::new(detail),
             raw,
@@ -411,12 +472,27 @@ impl AccountService {
         origin: DraftOrigin,
         intro_html: Option<&str>,
     ) -> Result<(Draft, bool), AppError> {
+        let canonical = Self::from_canonical(request)?;
+        // The lock was released while the raw MIME was read: an identical
+        // request may have created the draft meanwhile. Check replay before
+        // validating the account again so committed mutations stay idempotent.
+        if let Some(draft) = self.replay(&request.client_mutation_id, &canonical)? {
+            return Ok((draft, false));
+        }
         let SourceMessage {
             detail,
             headers,
             forwarded,
             signature_divider,
+            send_account_id,
         } = source;
+        if !self
+            .storage
+            .account_capabilities(send_account_id)?
+            .supports_send
+        {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
         let source_signature_ids = self.storage.source_signature_ids()?;
         let text = detail
             .body
@@ -476,9 +552,7 @@ impl AccountService {
                 locale,
             )
         };
-        let identities = self
-            .storage
-            .identities_of_account(&detail.summary.account_id)?;
+        let identities = self.storage.identities_of_account(send_account_id)?;
         let sender = self.reply_sender(request, detail, headers, &identities)?;
         let own: Vec<String> = identities
             .into_iter()
@@ -511,7 +585,7 @@ impl AccountService {
         // signature: no default template or signature is added again.
         let no_default = edit_as_new.then_some(&crate::DraftTemplateSelection::None);
         let loaded_template = self.load_template_for_draft(
-            &detail.summary.account_id,
+            send_account_id,
             sender.as_deref(),
             request.kind,
             request.template.as_ref().or(no_default),
@@ -530,20 +604,20 @@ impl AccountService {
         content.cc = cc;
         content.bcc = bcc;
         let values = self.variable_values(
-            &detail.summary.account_id,
+            send_account_id,
             sender.as_deref(),
             &content.to,
             Some(&detail.summary),
         )?;
         let template = loaded_template
-            .map(|item| self.materialize_loaded_template(&detail.summary.account_id, item, &values))
+            .map(|item| self.materialize_loaded_template(send_account_id, item, &values))
             .transpose()?;
         if let Some(template) = &template {
             content.body_html = format!("{}{}", template.body_html, content.body_html);
         }
         let no_signature = edit_as_new.then_some(&crate::DraftSignatureSelection::None);
         let sig_images = match self.prepare_signature_for_draft(
-            &detail.summary.account_id,
+            send_account_id,
             sender.as_deref(),
             request.kind,
             request.signature.as_ref().or(no_signature),
@@ -571,12 +645,6 @@ impl AccountService {
                 template_recipients.len(),
             )
         });
-        let canonical = Self::from_canonical(request)?;
-        // The lock was released while the raw MIME was read: an identical
-        // request may have created the draft meanwhile.
-        if let Some(draft) = self.replay(&request.client_mutation_id, &canonical)? {
-            return Ok((draft, false));
-        }
         // The message may have been removed while the raw MIME was read.
         self.storage.get_email(&request.email_id)?;
         let id = new_id();
@@ -618,7 +686,7 @@ impl AccountService {
         let draft = self.storage.insert_draft_with(
             &NewDraft {
                 id: &id,
-                account_id: &detail.summary.account_id,
+                account_id: send_account_id,
                 sender_address: sender.as_deref(),
                 kind: request.kind,
                 origin,

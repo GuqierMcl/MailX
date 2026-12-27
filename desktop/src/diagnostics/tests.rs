@@ -646,6 +646,54 @@ fn folder_operation_failures_surface_only_allowlisted_operation_and_command() {
     );
 }
 
+#[test]
+fn compose_open_failures_record_allowlisted_stage_and_code() {
+    let profile = tempfile::tempdir().unwrap();
+    let logs = profile.path().join("logs");
+    fs::create_dir(&logs).unwrap();
+    let events = [
+        serde_json::json!({
+            "event": "compose_open_failure",
+            "timestamp": "2026-12-27T10:00:00.000Z",
+            "stage": "create_draft",
+            "code": "notFound"
+        }),
+        serde_json::json!({
+            "event": "compose_open_failure",
+            "timestamp": "2026-12-27T10:00:01.000Z",
+            "stage": "open_window",
+            "code": "internal"
+        }),
+        serde_json::json!({
+            "event": "compose_open_failure",
+            "timestamp": "2026-12-27T10:00:02.000Z",
+            "stage": "untrusted_stage",
+            "code": "validation"
+        }),
+    ];
+    let lines = events
+        .iter()
+        .map(|event| event.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(logs.join("diagnostics.jsonl"), format!("{lines}\n")).unwrap();
+
+    let summary = overview(profile.path()).unwrap();
+    assert_eq!(summary.error_count, 3);
+    assert_eq!(
+        summary.recent_errors[0].detail.as_deref(),
+        Some("validation")
+    );
+    assert_eq!(
+        summary.recent_errors[1].detail.as_deref(),
+        Some("internal · open_window")
+    );
+    assert_eq!(
+        summary.recent_errors[2].detail.as_deref(),
+        Some("notFound · create_draft")
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn reading_logs_rejects_a_symlinked_log_directory() {

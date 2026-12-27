@@ -63,6 +63,16 @@ export function flipComposeOpenMode(
   return effective === 'window' ? 'floating' : 'window'
 }
 
+function notifyNoSendableAccount(accounts: readonly Account[], externalSender: boolean) {
+  if (externalSender) {
+    toast.error(t('mail:noSendableAccountForMailto'))
+  } else if (!accounts.some((account) => account.authentication.kind !== 'local')) {
+    toast.error(t('mail:noAccountForCompose'))
+  } else {
+    toast.error(t('mail:noSendableAccountForCompose'))
+  }
+}
+
 /**
  * Creating drafts and opening them where the setting says (main window only):
  * a composer window, a floating in-app composer, or the inline composer in the
@@ -73,7 +83,12 @@ export function useComposeActions(
   client: MailxClient,
   accounts: Account[],
   contextAccountId: string | null,
-  { mode, inline, onChooseSender }: { mode: ComposeOpenMode; inline: InlineComposer; onChooseSender?: (intent?: OpenIntent) => void },
+  { mode, inline, onChooseSender, accountsLoaded = true }: {
+    mode: ComposeOpenMode
+    inline: InlineComposer
+    onChooseSender?: (intent?: OpenIntent) => void
+    accountsLoaded?: boolean
+  },
 ) {
   const queryClient = useQueryClient()
   const [busy, setBusy] = useState(false)
@@ -83,18 +98,14 @@ export function useComposeActions(
     return intent?.flip ? flipComposeOpenMode(mode, hasChrome) : resolveComposeOpenMode(mode, hasChrome)
   }, [mode])
 
-  const exclusive = useCallback(async (where: ComposeOpenMode, step: () => Promise<void>, externalSender = false) => {
+  const exclusive = useCallback(async (where: ComposeOpenMode, step: () => Promise<void>) => {
     if (busyRef.current) return
     busyRef.current = true
     setBusy(true)
     try {
       await step()
     } catch (cause) {
-      if (externalSender && clientFailureCode(cause) === 'notFound') {
-        toast.error(t('mail:noSendableAccountForMailto'))
-      } else {
-        toast.error(where === 'window' ? t('composer:toast.openFailed') : t('mail:inlineComposeOpenFailed'), { description: errorText(cause) })
-      }
+      toast.error(where === 'window' ? t('composer:toast.openFailed') : t('mail:inlineComposeOpenFailed'), { description: errorText(cause) })
     } finally {
       busyRef.current = false
       setBusy(false)
@@ -103,48 +114,30 @@ export function useComposeActions(
 
   // `fresh`: the draft is created for this composer, so closing it unsaved deletes it.
   // Inline / floating, the current draft is saved first; a failed save keeps it and opens nothing.
-  const run = useCallback((create: () => Promise<string>, intent?: OpenIntent) => {
+  const run = useCallback((create: () => Promise<string | null>, intent?: OpenIntent) => {
     const where = place(intent)
     return exclusive(where, async () => {
       if (where === 'inline' || where === 'floating') {
         if (!(await inline.leave())) return
-        inline.show(await create(), true, where)
+        const id = await create()
+        if (!id) return
+        inline.show(id, true, where)
       } else {
-        await client.openComposer(await create(), true)
+        const id = await create()
+        if (!id) return
+        await client.openComposer(id, true)
       }
       void queryClient.invalidateQueries({ queryKey: composeKeys.drafts() })
-    }, Boolean(intent?.externalSender))
+    })
   }, [client, exclusive, inline, place, queryClient])
 
-  const compose = useCallback((intent?: OpenIntent) => {
-    if (intent?.externalSender) {
-      if (!accounts.some(canSend)) {
-        toast.error(t('mail:noSendableAccountForMailto'))
-        return Promise.resolve()
-      }
-      return run(async () => {
-        const draft = await client.createDraft({
-          accountId: null,
-          to: intent.prefill?.to ?? [],
-          cc: intent.prefill?.cc ?? [],
-          bcc: intent.prefill?.bcc ?? [],
-          subject: intent.prefill?.subject ?? '',
-          bodyHtml: intent.prefill?.bodyHtml ?? '',
-          clientMutationId: randomUuid(),
-        })
-        return draft.id
-      }, intent)
-    }
-    // A receive-only mailbox (POP3 without SMTP, or the local container) cannot send.
-    const requested = intent?.accountId ?? contextAccountId
-    const known = requested && accounts.some((account) => account.id === requested && canSend(account)) ? requested : null
-    if (known === null && onChooseSender) {
-      onChooseSender(intent)
-      return Promise.resolve()
-    }
-    return run(async () => {
+  const createDraftGuarded = useCallback(async (
+    accountId: string | null,
+    intent?: OpenIntent,
+  ): Promise<string | null> => {
+    try {
       const draft = await client.createDraft({
-        accountId: known,
+        accountId,
         to: intent?.prefill?.to ?? [],
         cc: intent?.prefill?.cc ?? [],
         bcc: intent?.prefill?.bcc ?? [],
@@ -153,26 +146,58 @@ export function useComposeActions(
         clientMutationId: randomUuid(),
       })
       return draft.id
-    }, intent)
-  }, [accounts, client, contextAccountId, run, onChooseSender])
-
-  const respond = useCallback((emailId: string, kind: 'reply' | 'replyAll' | 'forward' | 'editAsNew', intent?: OpenIntent) => run(async () => {
-    const request = {
-      emailId,
-      // `new` on this endpoint means "edit the message as a brand-new mail".
-      kind: kind === 'editAsNew' ? 'new' as const : kind,
-      clientMutationId: randomUuid(),
-      ...(intent?.quotedText ? { quotedText: intent.quotedText } : {}),
-    }
-    try {
-      return (await client.createDraftFrom(request)).id
     } catch (cause) {
-      if (clientFailureCode(cause) !== 'bodyNotCached') throw cause
-      const fetched = await client.fetchBody(emailId)
-      if (fetched.summary.bodyState !== 'ready') throw cause
-      return (await client.createDraftFrom(request)).id
+      // Only treat `notFound` from `createDraft` as "no sendable account" when
+      // no explicit account was requested (or no sendable account is known).
+      if (clientFailureCode(cause) === 'notFound' && (accountId === null || !accounts.some(canSend))) {
+        notifyNoSendableAccount(accounts, Boolean(intent?.externalSender))
+        return null
+      }
+      throw cause
     }
-  }, intent), [client, run])
+  }, [accounts, client])
+
+  const compose = useCallback((intent?: OpenIntent) => {
+    if (accountsLoaded && !accounts.some(canSend)) {
+      notifyNoSendableAccount(accounts, Boolean(intent?.externalSender))
+      return Promise.resolve()
+    }
+    if (intent?.externalSender) {
+      return run(() => createDraftGuarded(null, intent), intent)
+    }
+    // A receive-only mailbox (POP3 without SMTP, or the local container) cannot send.
+    const requested = intent?.accountId ?? contextAccountId
+    const known = requested && accounts.some((account) => account.id === requested && canSend(account)) ? requested : null
+    if (known === null && onChooseSender) {
+      onChooseSender(intent)
+      return Promise.resolve()
+    }
+    return run(() => createDraftGuarded(known, intent), intent)
+  }, [accounts, accountsLoaded, contextAccountId, createDraftGuarded, onChooseSender, run])
+
+  const respond = useCallback((emailId: string, kind: 'reply' | 'replyAll' | 'forward' | 'editAsNew', intent?: OpenIntent) => {
+    if (accountsLoaded && !accounts.some(canSend)) {
+      notifyNoSendableAccount(accounts, false)
+      return Promise.resolve()
+    }
+    return run(async () => {
+      const request = {
+        emailId,
+        // `new` on this endpoint means "edit the message as a brand-new mail".
+        kind: kind === 'editAsNew' ? 'new' as const : kind,
+        clientMutationId: randomUuid(),
+        ...(intent?.quotedText ? { quotedText: intent.quotedText } : {}),
+      }
+      try {
+        return (await client.createDraftFrom(request)).id
+      } catch (cause) {
+        if (clientFailureCode(cause) !== 'bodyNotCached') throw cause
+        const fetched = await client.fetchBody(emailId)
+        if (fetched.summary.bodyState !== 'ready') throw cause
+        return (await client.createDraftFrom(request)).id
+      }
+    }, intent)
+  }, [accounts, accountsLoaded, client, run])
 
   // One draft is edited in one place: a draft open in the main window moves to its
   // window, and a draft that has a window is brought forward there instead of opening in-window.

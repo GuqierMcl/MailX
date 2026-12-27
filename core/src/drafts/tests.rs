@@ -4870,5 +4870,184 @@ async fn default_signature_divider_follows_compose_setting_and_dedups() {
     );
 }
 
+#[tokio::test]
+async fn non_sendable_only_accounts_fail_compose_with_not_found_and_diagnostics() {
+    use std::sync::{Arc, Mutex};
+
+    use crate::diagnostics::{ComposeDiagnosticStage, DiagnosticEvent, DiagnosticSink};
+    use crate::events::{CoreEvent, EventSink};
+
+    struct DiagSink(Arc<Mutex<Vec<DiagnosticEvent>>>);
+    impl EventSink for DiagSink {
+        fn emit(&self, _: &CoreEvent) {}
+        fn diagnostics(&self) -> Option<DiagnosticSink> {
+            let log = self.0.clone();
+            Some(Arc::new(move |event| log.lock().unwrap().push(event)))
+        }
+    }
+
+    let directory = TempDir::new().unwrap();
+    let diag_events = Arc::new(Mutex::new(Vec::new()));
+    let raw = plain("Local archived message");
+    let (core, emails) = MailxCore::body_test_fixture_with_events(
+        directory.path(),
+        tokio::runtime::Handle::current(),
+        &[raw.as_slice()],
+        Arc::new(DiagSink(diag_events.clone())),
+    )
+    .unwrap();
+    let db = Connection::open(directory.path().join("mailx.sqlite3")).unwrap();
+    let account: String = db
+        .query_row("SELECT id FROM accounts", [], |row| row.get(0))
+        .unwrap();
+
+    // Turn the sole account into a non-sendable local container (`email_address = ''`).
+    db.execute(
+        "UPDATE accounts SET protocol_kind = 'local', email_address = '' WHERE id = ?1",
+        [&account],
+    )
+    .unwrap();
+
+    let create_err = core
+        .draft_create(
+            CreateDraftRequest {
+                sender_address: None,
+                account_id: None,
+                to: vec![],
+                cc: vec![],
+                bcc: vec![],
+                subject: String::new(),
+                body_html: String::new(),
+                client_mutation_id: id(),
+                signature: None,
+                template: None,
+            },
+            NONE,
+        )
+        .unwrap_err();
+    assert_eq!(create_err.code, ErrorCode::NotFound);
+
+    let reply_err = core
+        .create_draft_from(CreateDraftFromRequest {
+            sender_address: None,
+            email_id: emails[0].clone(),
+            kind: DraftKind::Reply,
+            client_mutation_id: id(),
+            signature: None,
+            template: None,
+            quoted_text: None,
+        })
+        .unwrap_err();
+    assert_eq!(reply_err.code, ErrorCode::NotFound);
+
+    // Receive-only POP3 (no SMTP row in mail_connections) also returns NotFound.
+    db.execute(
+        "UPDATE accounts SET protocol_kind = 'pop3', email_address = 'pop@example.invalid' WHERE id = ?1",
+        [&account],
+    )
+    .unwrap();
+    let pop3_err = core
+        .create_draft_from(CreateDraftFromRequest {
+            sender_address: None,
+            email_id: emails[0].clone(),
+            kind: DraftKind::Forward,
+            client_mutation_id: id(),
+            signature: None,
+            template: None,
+            quoted_text: None,
+        })
+        .unwrap_err();
+    assert_eq!(pop3_err.code, ErrorCode::NotFound);
+
+    let recorded = diag_events.lock().unwrap().clone();
+    assert_eq!(
+        recorded,
+        vec![
+            DiagnosticEvent::ComposeOpenFailure {
+                stage: ComposeDiagnosticStage::CreateDraft,
+                code: ErrorCode::NotFound,
+            },
+            DiagnosticEvent::ComposeOpenFailure {
+                stage: ComposeDiagnosticStage::CreateDraftFrom,
+                code: ErrorCode::NotFound,
+            },
+            DiagnosticEvent::ComposeOpenFailure {
+                stage: ComposeDiagnosticStage::CreateDraftFrom,
+                code: ErrorCode::NotFound,
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn create_draft_from_local_folder_message_falls_back_to_sendable_account() {
+    use base64::Engine as _;
+
+    let png_b64 = base64::engine::general_purpose::STANDARD.encode(MailxCore::body_test_png(2, 2));
+    let raw = format!(
+        concat!(
+            "From: Alice <alice@sender.invalid>\r\n",
+            "Subject: Imported note\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: multipart/related; boundary=\"b1\"\r\n\r\n",
+            "--b1\r\n",
+            "Content-Type: text/html; charset=utf-8\r\n\r\n",
+            "<p>See <img src=\"cid:orig-pic@sender.invalid\"></p>\r\n",
+            "--b1\r\n",
+            "Content-Type: image/png; name=\"dot.png\"\r\n",
+            "Content-Transfer-Encoding: base64\r\n",
+            "Content-ID: <orig-pic@sender.invalid>\r\n",
+            "Content-Disposition: inline; filename=\"dot.png\"\r\n\r\n",
+            "{}\r\n",
+            "--b1--\r\n"
+        ),
+        png_b64
+    )
+    .into_bytes();
+    let f = fixture(&[raw]);
+    // Make the source message's account the non-sendable Local Folders container
+    // (empty email_address) and add a separate sendable account.
+    f.db.execute(
+        "UPDATE accounts SET protocol_kind = 'local', email_address = '' WHERE id = ?1",
+        [&f.account],
+    )
+    .unwrap();
+    let sendable = f.add_account("me@work.invalid", "2026-10-21T00:00:00.000Z");
+
+    let reply = f.derive(0, DraftKind::Reply).unwrap();
+    assert_eq!(reply.account_id, sendable);
+
+    let forward = f.derive(0, DraftKind::Forward).unwrap();
+    assert_eq!(forward.account_id, sendable);
+    assert_eq!(forward.attachments.len(), 1);
+    let cid = forward.attachments[0].content_id.as_deref().unwrap();
+    assert!(
+        cid.ends_with("@work.invalid"),
+        "expected forwarded inline cid under sendable account domain, got {cid}"
+    );
+
+    // Explicit sender_address pointing to a receive-only POP3 account must not
+    // resolve to that non-sendable account.
+    let receive_only = f.add_account("pop-only@work.invalid", "2026-10-22T00:00:00.000Z");
+    f.db.execute(
+        "UPDATE accounts SET protocol_kind = 'pop3' WHERE id = ?1",
+        [&receive_only],
+    )
+    .unwrap();
+    let err = f
+        .core
+        .create_draft_from(CreateDraftFromRequest {
+            sender_address: Some("pop-only@work.invalid".into()),
+            email_id: f.emails[0].clone(),
+            kind: DraftKind::Reply,
+            client_mutation_id: id(),
+            signature: None,
+            template: None,
+            quoted_text: None,
+        })
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::SenderUnavailable);
+}
+
 #[path = "variable_tests.rs"]
 mod variable_tests;
