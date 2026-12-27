@@ -988,6 +988,11 @@ pub struct ThreadGroup {
     pub counterpart: Option<MailAddress>,
     /// Visible messages of this conversation within the current list query's scope (newest first).
     pub members: Vec<SelectedEmail>,
+    /// Deduplicated Sent-folder or local-sent siblings of this conversation that
+    /// are outside the current list query's `members` (newest first).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<SelectedEmail>>", optional)]
+    pub sent_members: Vec<SelectedEmail>,
 }
 
 /// A sender whose messages are collapsed into one list row. Counts cover the

@@ -352,6 +352,35 @@ impl<'de> Deserialize<'de> for SubjectChangeThreading {
     }
 }
 
+/// How deleting a conversation outside Sent handles Sent messages in that thread.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ConversationDeleteSentPolicy {
+    /// Ask with an option to include Sent messages (default).
+    #[default]
+    Ask,
+    /// Only delete non-Sent messages and keep Sent messages untouched.
+    KeepSent,
+    /// Delete Sent messages in the conversation as well.
+    IncludeSent,
+    /// Retained until field validation or recovery runs.
+    #[doc(hidden)]
+    #[ts(skip)]
+    #[serde(skip_serializing)]
+    Invalid,
+}
+
+impl<'de> Deserialize<'de> for ConversationDeleteSentPolicy {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(value) if value == "ask" => Self::Ask,
+            serde_json::Value::String(value) if value == "keepSent" => Self::KeepSent,
+            serde_json::Value::String(value) if value == "includeSent" => Self::IncludeSent,
+            _ => Self::Invalid,
+        })
+    }
+}
+
 /// Which end of a conversation the newest message sits at.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -2179,6 +2208,10 @@ pub struct MailSettings {
     #[serde(default)]
     #[ts(as = "Option<SubjectChangeThreading>", optional)]
     pub subject_change_threading: SubjectChangeThreading,
+    /// How deleting a conversation outside Sent handles Sent messages in that thread.
+    #[serde(default)]
+    #[ts(as = "Option<ConversationDeleteSentPolicy>", optional)]
+    pub conversation_delete_sent: ConversationDeleteSentPolicy,
     /// Exclude folded non-main-list categories from Inbox folder unread counts and badge.
     #[ts(as = "Option<bool>", optional)]
     pub unread_counts_main_list_only: bool,
@@ -2206,6 +2239,7 @@ impl Default for MailSettings {
             mark_read_on_archive_or_delete: false,
             inbox_view: InboxView::default(),
             subject_change_threading: SubjectChangeThreading::default(),
+            conversation_delete_sent: ConversationDeleteSentPolicy::default(),
             unread_counts_main_list_only: false,
             resurface_overdue_watch_in_inbox: true,
         }
@@ -2364,6 +2398,9 @@ impl AppSettings {
         }
         if self.mail.subject_change_threading == SubjectChangeThreading::Invalid {
             return Err(AppError::validation("mail.subjectChangeThreading"));
+        }
+        if self.mail.conversation_delete_sent == ConversationDeleteSentPolicy::Invalid {
+            return Err(AppError::validation("mail.conversationDeleteSent"));
         }
         if !AUTO_MARK_AS_READ_DELAY_SECONDS.contains(&self.mail.auto_mark_as_read_delay_seconds) {
             return Err(AppError::validation("mail.autoMarkAsReadDelaySeconds"));
@@ -2538,6 +2575,12 @@ impl AppSettings {
                 },
                 subject_change_threading: match self.mail.subject_change_threading {
                     SubjectChangeThreading::Invalid => SubjectChangeThreading::default(),
+                    policy => policy,
+                },
+                conversation_delete_sent: match self.mail.conversation_delete_sent {
+                    ConversationDeleteSentPolicy::Invalid => {
+                        ConversationDeleteSentPolicy::default()
+                    }
                     policy => policy,
                 },
                 auto_mark_as_read_delay_seconds: if AUTO_MARK_AS_READ_DELAY_SECONDS
@@ -3435,6 +3478,14 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                     )
                 }) {
                     mail.remove("subjectChangeThreading");
+                }
+                if mail.get("conversationDeleteSent").is_some_and(|value| {
+                    matches!(
+                        serde_json::from_value::<ConversationDeleteSentPolicy>(value.clone()),
+                        Ok(ConversationDeleteSentPolicy::Invalid) | Err(_)
+                    )
+                }) {
+                    mail.remove("conversationDeleteSent");
                 }
                 if mail.get("syncInterval").is_some_and(|value| {
                     matches!(

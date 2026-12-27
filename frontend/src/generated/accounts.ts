@@ -617,7 +617,12 @@ counterpart?: MailAddress,
 /**
  * Visible messages of this conversation within the current list query's scope (newest first).
  */
-members: Array<SelectedEmail>, };
+members: Array<SelectedEmail>,
+/**
+ * Deduplicated Sent-folder or local-sent siblings of this conversation that
+ * are outside the current list query's `members` (newest first).
+ */
+sentMembers?: Array<SelectedEmail>, };
 
 export type ContactAggregation = {
 /**
@@ -1836,6 +1841,8 @@ export type InboxView = "focused" | "split" | "simple";
 
 export type SubjectChangeThreading = "keep" | "split";
 
+export type ConversationDeleteSentPolicy = "ask" | "keepSent" | "includeSent";
+
 export type OfflineWindow = "off" | "days7" | "days30" | "days90" | "year1" | "all";
 
 export type SyncInterval = "seconds30" | "minute1" | "minutes3" | "minutes5" | "minutes15" | "manual";
@@ -1906,6 +1913,10 @@ inboxView?: InboxView,
  * How conversation threading handles replies whose normalized base subject changed.
  */
 subjectChangeThreading?: SubjectChangeThreading,
+/**
+ * How deleting a conversation outside Sent handles Sent messages in that thread.
+ */
+conversationDeleteSent?: ConversationDeleteSentPolicy,
 /**
  * Exclude folded non-main-list categories from Inbox folder unread counts and badge.
  */

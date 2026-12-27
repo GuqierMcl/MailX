@@ -265,6 +265,7 @@ fn main() {
         NetworkRouteTestResult,
         InboxView,
         SubjectChangeThreading,
+        ConversationDeleteSentPolicy,
         OfflineWindow,
         SyncInterval,
         SwipeAction,

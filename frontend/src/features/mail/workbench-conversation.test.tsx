@@ -1036,8 +1036,10 @@ describe('conversation reader', () => {
     // Switch back to Conversation tab and trigger top-toolbar Delete conversation.
     await userEvent.click(screen.getByRole('tab', { name: '对话' }))
     await userEvent.click(toolbar.getByRole('button', { name: '删除对话' }))
+    const dialog = await screen.findByRole('alertdialog')
+    await userEvent.click(within(dialog).getByRole('button', { name: '删除' }))
 
-    // Only Inbox members m1 & m3 are deleted; Sent copy m2 is preserved, and the reader closes instead of stranding on m2.
+    // Only Inbox members m1 & m3 are deleted when "include Sent" stays unchecked; Sent copy m2 is preserved, and the reader closes instead of stranding on m2.
     await waitFor(() => expect(client.deleteEmails).toHaveBeenCalledWith(['m1', 'm3'], false, true))
     await waitFor(() => expect(screen.queryByRole('heading', { name: '需求评审' })).not.toBeInTheDocument())
     expect(screen.queryByText('正文 m2')).not.toBeInTheDocument()
@@ -1068,6 +1070,8 @@ describe('conversation reader', () => {
     const toolbar = within(screen.getByRole('toolbar', { name: '邮件操作' }))
     expect(toolbar.getByRole('button', { name: '归档对话' })).toBeEnabled()
     await userEvent.click(toolbar.getByRole('button', { name: '删除对话' }))
+    const dialog = await screen.findByRole('alertdialog')
+    await userEvent.click(within(dialog).getByRole('button', { name: '删除' }))
 
     await waitFor(() => expect(client.deleteEmails).toHaveBeenCalledWith(['m1'], false))
     await waitFor(() => expect(screen.queryByText('正文 m2')).not.toBeInTheDocument())
@@ -1337,6 +1341,8 @@ describe('conversation reader', () => {
     await screen.findByText('正文 m4')
     act(() => (document.activeElement as HTMLElement | null)?.blur())
     await userEvent.keyboard('{Delete}')
+    const deleteDialog = await screen.findByRole('alertdialog')
+    await userEvent.click(within(deleteDialog).getByRole('button', { name: '删除' }))
     await waitFor(() => expect(readerOnlyClient.deleteEmails).toHaveBeenCalledWith(['m1', 'm3', 'm4'], false, true))
     expect(await screen.findByRole('heading', { name: '另一段对话' })).toBeInTheDocument()
     view1.unmount()
@@ -1373,11 +1379,162 @@ describe('conversation reader', () => {
 
     const toolbar = within(screen.getByRole('toolbar', { name: '邮件操作' }))
     await userEvent.click(toolbar.getByRole('button', { name: '删除对话' }))
+    const partialDialog = await screen.findByRole('alertdialog')
+    await userEvent.click(within(partialDialog).getByRole('button', { name: '删除' }))
     await waitFor(() => expect(partialClient.deleteEmails).toHaveBeenCalledWith(['m1', 'm3', 'm4'], false, true))
     // Conversation remains open on surviving [m1, m2] instead of stranding on deleted m4.
     await waitFor(() => expect(screen.queryByText('正文 m3')).not.toBeInTheDocument())
     expect(screen.queryByText('正文 m4')).not.toBeInTheDocument()
     expect(screen.getByText('正文 m1')).toBeInTheDocument()
     expect(screen.getByText('正文 m2').closest('article')).toHaveAttribute('data-active', 'true')
+  })
+
+  it('skips the confirmation dialog for conversations without Sent replies, and prompts with optional Sent deletion and remember-choice when Sent replies exist', async () => {
+    const sent: Folder = { ...inbox, id: 'sent', name: 'Sent', role: 'sent' }
+    const trash: Folder = { ...inbox, id: 'trash', name: 'Trash', role: 'trash' }
+
+    // 1) Conversation without any Sent reply deletes immediately with zero dialog.
+    const noSentThread = [
+      email('n1', 8, { subject: '纯来信对话' }),
+      email('n2', 9, { subject: 'Re: 纯来信对话' }),
+    ]
+    const noSentClient = setup(noSentThread, noSentThread[1])
+    noSentClient.listFolders.mockResolvedValue([inbox, sent, trash])
+    noSentClient.deleteEmails.mockResolvedValue({
+      batchId: 'del-no-sent',
+      permanent: false,
+      undoUntil: new Date(Date.now() + 8_000).toISOString(),
+      skippedIds: [],
+    })
+    const viewNoSent = render(<>{withTitleBar(<Workbench client={noSentClient} />)}<Toaster /></>)
+    await userEvent.click(within(await screen.findByRole('list', { name: '邮件列表' })).getAllByRole('listitem')[0])
+    await screen.findByText('正文 n2')
+    await userEvent.click(within(screen.getByRole('toolbar', { name: '邮件操作' })).getByRole('button', { name: '删除对话' }))
+    await waitFor(() => expect(noSentClient.deleteEmails).toHaveBeenCalledWith(['n1', 'n2'], false, true))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    viewNoSent.unmount()
+
+    // 2) Collapsed 1-Inbox + 1-Sent list row (`sentMembers`) prompts, includes Sent when checked,
+    //    persists `includeSent` when "remember" is checked, and skips the dialog on the next conversation.
+    const m1 = email('m1', 8, { subject: '含已发送对话' })
+    const m2 = email('m2', 9, { from: mine, subject: 'Re: 含已发送对话', folderId: sent.id })
+    const row1: EmailSummary = {
+      ...m1,
+      threadGroup: {
+        conversationId: 'conv-with-sent-1',
+        total: 2,
+        unread: 0,
+        participants: [
+          { name: '王芳', address: 'wang@example.com', isSelf: false, hasUnread: false },
+          { name: '我自己', address: 'work@example.com', isSelf: true, hasUnread: false },
+        ],
+        participantCount: 2,
+        counterpart: { name: '王芳', address: 'wang@example.com' },
+        members: [
+          { id: 'm1', accountId: account.id, folderId: inbox.id, isRead: true, isStarred: false, archived: false, localOnly: false },
+        ],
+        sentMembers: [
+          { id: 'm2', accountId: account.id, folderId: sent.id, isRead: true, isStarred: false, archived: false, localOnly: false },
+        ],
+      },
+    }
+    const m3 = email('m3', 10, { subject: '第二段含已发送对话' })
+    const row2: EmailSummary = {
+      ...m3,
+      threadGroup: {
+        conversationId: 'conv-with-sent-2',
+        total: 2,
+        unread: 0,
+        participants: row1.threadGroup!.participants,
+        participantCount: 2,
+        counterpart: row1.threadGroup!.counterpart,
+        members: [
+          { id: 'm3', accountId: account.id, folderId: inbox.id, isRead: true, isStarred: false, archived: false, localOnly: false },
+        ],
+        sentMembers: [
+          { id: 'm4', accountId: account.id, folderId: sent.id, isRead: true, isStarred: false, archived: false, localOnly: false },
+        ],
+      },
+    }
+    const listClient = testClient([account])
+    listClient.listFolders.mockResolvedValue([inbox, sent, trash])
+    listClient.listSyncStates.mockResolvedValue([exampleSyncState({ folders: [exampleFolderSyncState('inbox')] })])
+    listClient.listEmails.mockResolvedValue(page([row1, row2]))
+    listClient.getEmail.mockImplementation(async (id) => detail(id === 'm3' ? m3 : m1))
+    listClient.getConversation.mockImplementation(async (id): Promise<ConversationPage> => ({
+      messages: id === 'm3' ? [m3, email('m4', 11, { from: mine, folderId: sent.id })] : [m1, m2],
+      possiblyIncomplete: false,
+    }))
+    listClient.deleteEmails.mockResolvedValue({
+      batchId: 'del-with-sent',
+      permanent: false,
+      undoUntil: new Date(Date.now() + 8_000).toISOString(),
+      skippedIds: [],
+    })
+
+    const viewList = render(<>{withTitleBar(<Workbench client={listClient} />)}<Toaster /></>)
+    const items = within(await screen.findByRole('list', { name: '邮件列表' })).getAllByRole('listitem')
+    await userEvent.hover(items[0]!)
+    await userEvent.click(await within(items[0]!).findByRole('button', { name: '删除' }))
+
+    const confirmDialog = await screen.findByRole('alertdialog')
+    expect(within(confirmDialog).getByText('删除这段对话？')).toBeInTheDocument()
+    await userEvent.click(within(confirmDialog).getByRole('checkbox', { name: '同时删除对话中的已发送邮件（1 封）' }))
+    await userEvent.click(within(confirmDialog).getByRole('checkbox', { name: /记住我的选择，不再提示/ }))
+    await userEvent.click(within(confirmDialog).getByRole('button', { name: '删除' }))
+
+    await waitFor(() => expect(listClient.deleteEmails).toHaveBeenCalledWith(['m1', 'm2'], false, true))
+    await waitFor(() => expect(listClient.updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+      mail: expect.objectContaining({ conversationDeleteSent: 'includeSent' }),
+    })))
+
+    // Next conversation row deletes Inbox + Sent directly without popping the dialog again.
+    await userEvent.hover(items[1]!)
+    await userEvent.click(await within(items[1]!).findByRole('button', { name: '删除' }))
+    await waitFor(() => expect(listClient.deleteEmails).toHaveBeenCalledWith(['m3', 'm4'], false, true))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    viewList.unmount()
+
+    // 3) Including a local-only sent copy shows the inline warning and completes in a single confirmation (no second dialog).
+    const localReply = email('local-sent:o1', 9, { from: mine, subject: 'Re: 本机已发送', folderId: sent.id, localOnly: true })
+    const inboxLocalSeed = email('l1', 8, { subject: '本机已发送' })
+    const localClient = setup([inboxLocalSeed, localReply], inboxLocalSeed)
+    localClient.listFolders.mockResolvedValue([inbox, sent, trash])
+    localClient.deleteEmails.mockResolvedValue({
+      batchId: 'del-local-mix',
+      permanent: false,
+      undoUntil: new Date(Date.now() + 8_000).toISOString(),
+      skippedIds: [],
+    })
+    localClient.removeLocalCopy.mockResolvedValue(undefined)
+
+    const viewLocal = render(<>{withTitleBar(<Workbench client={localClient} />)}<Toaster /></>)
+    await userEvent.click(within(await screen.findByRole('list', { name: '邮件列表' })).getAllByRole('listitem')[0])
+    await screen.findByText('正文 local-sent:o1')
+    await userEvent.click(within(screen.getByRole('toolbar', { name: '邮件操作' })).getByRole('button', { name: '删除对话' }))
+
+    const localDialog = await screen.findByRole('alertdialog')
+    await userEvent.click(within(localDialog).getByRole('checkbox', { name: '同时删除对话中的已发送邮件（1 封）' }))
+    expect(within(localDialog).getByText('包含 1 封本机已发送副本，将直接从本机移除且无法撤销。')).toBeInTheDocument()
+    await userEvent.click(within(localDialog).getByRole('button', { name: '删除' }))
+
+    await waitFor(() => expect(localClient.deleteEmails).toHaveBeenCalledWith(['l1'], false, true))
+    await waitFor(() => expect(localClient.removeLocalCopy).toHaveBeenCalledWith('local-sent:o1'))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    viewLocal.unmount()
+
+    // 4) Cancelling DeleteConversationDialog leaves the conversation untouched without calling deleteEmails.
+    const cancelClient = setup([inboxLocalSeed, m2], inboxLocalSeed)
+    cancelClient.listFolders.mockResolvedValue([inbox, sent, trash])
+    const viewCancel = render(<>{withTitleBar(<Workbench client={cancelClient} />)}<Toaster /></>)
+    await userEvent.click(within(await screen.findByRole('list', { name: '邮件列表' })).getAllByRole('listitem')[0])
+    await screen.findByText('正文 m2')
+    await userEvent.click(within(screen.getByRole('toolbar', { name: '邮件操作' })).getByRole('button', { name: '删除对话' }))
+    const cancelDialog = await screen.findByRole('alertdialog')
+    await userEvent.click(within(cancelDialog).getByRole('button', { name: '取消' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(cancelClient.deleteEmails).not.toHaveBeenCalled()
+    expect(screen.getByText('正文 m2')).toBeInTheDocument()
+    viewCancel.unmount()
   })
 })

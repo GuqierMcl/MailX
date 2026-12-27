@@ -78,7 +78,7 @@ export function useDeleteEmail(client: MailxClient, folders: Folder[], onHidden:
     }
   }, [client, refresh])
 
-  const run = useCallback(async (email: EmailSummary, confirmed: boolean, settle?: BatchSettle) => {
+  const run = useCallback(async (email: Pick<SelectedEmail, 'id' | 'accountId' | 'folderId'>, confirmed: boolean, settle?: BatchSettle) => {
     try {
       const deletion = await removeAsUser(client, ({ id }) => id === email.id, () => client.deleteEmails([email.id], confirmed))
       latest.current.onHidden(email)
@@ -99,7 +99,7 @@ export function useDeleteEmail(client: MailxClient, folders: Folder[], onHidden:
     }
   }, [client, refresh, undo])
 
-  const request = useCallback((email: EmailSummary, settle?: BatchSettle) => {
+  const request = useCallback((email: Pick<SelectedEmail, 'id' | 'accountId' | 'folderId'>, settle?: BatchSettle) => {
     if (deletesForGood(email, latest.current.folders)) setConfirming({ kind: 'one', email, settle })
     else void run(email, false, settle)
   }, [run])
@@ -195,6 +195,21 @@ export function useDeleteEmail(client: MailxClient, folders: Folder[], onHidden:
     else void runBatch(items, false, settle)
   }, [runBatch])
 
+  /**
+   * Executes a deletion already confirmed in a caller-owned dialog (such as
+   * {@link DeleteConversationDialog}), avoiding a duplicate confirmation modal.
+   */
+  const runConfirmed = useCallback((items: SelectedEmail[], settle: BatchSettle) => {
+    const isPermanent = permanentDeleteChecker(latest.current.folders)
+    if (items.length === 1 && !items[0]!.localOnly) {
+      const only = items[0]!
+      void run(only, isPermanent(only), settle)
+      return
+    }
+    const confirmedPermanent = items.slice(0, SELECTION_LIMIT).some((item) => !item.localOnly && isPermanent(item))
+    void runBatch(items, confirmedPermanent, settle)
+  }, [run, runBatch])
+
   /** Props for {@link DeleteForGoodDialog}, which asks before deleting for good. */
   const confirmation = {
     open: confirming !== null,
@@ -212,7 +227,7 @@ export function useDeleteEmail(client: MailxClient, folders: Folder[], onHidden:
       else if (pending) void runBatch(pending.items, true, pending.settle)
     },
   }
-  return { request, requestBatch, confirmation }
+  return { request, requestBatch, runConfirmed, confirmation }
 }
 
 /** What a batch action finished, and what stays selected for another try. */
@@ -220,5 +235,5 @@ export type BatchResult = { done: string[]; failed: string[] }
 export type BatchSettle = (result: BatchResult) => void
 
 type Confirming =
-  | { kind: 'one'; email: EmailSummary; settle?: BatchSettle }
+  | { kind: 'one'; email: Pick<SelectedEmail, 'id' | 'accountId' | 'folderId'>; settle?: BatchSettle }
   | { kind: 'batch'; items: SelectedEmail[]; permanent: number; settle: BatchSettle }
