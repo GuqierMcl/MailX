@@ -201,9 +201,9 @@ export function AddressChip({
   className?: string
   /** Let the address text participate in native selection instead of rendering a native button. */
   selectable?: boolean
-  /** Selected for a batch copy in the reading header; also exposed as aria-pressed. */
+  /** Selected for a batch copy in the reading header (visual highlight via data-selected). */
   selected?: boolean
-  /** Whether the reading row currently has selected address text. */
+  /** Whether this address chip is part of an active reading-header selection. */
   hasSelection?: boolean
   /** Copy selected reading-row addresses as bare comma-separated text. */
   onCopySelection?: () => void
@@ -317,7 +317,6 @@ export function AddressChip({
               nativeButton={!selectable}
               render={selectable ? <span /> : undefined}
               aria-label={title || trimmedAddress}
-              aria-pressed={selectable ? selected : undefined}
               title={title || undefined}
               data-selected={selectable && selected ? '' : undefined}
               style={selectable ? { userSelect: 'text', WebkitUserSelect: 'text' } : undefined}
@@ -1088,7 +1087,6 @@ export function AddressListRow({
   onOpen,
   resetKey,
   className,
-  layout = 'inline',
 }: {
   label: string
   addresses: MailAddress[]
@@ -1098,38 +1096,9 @@ export function AddressListRow({
   onOpen?: () => void
   resetKey?: string | null
   className?: string
-  /** `detail` renders a label/value pair for the expanded header's definition grid. */
-  layout?: 'inline' | 'detail'
 }) {
   const contactDirectory = useContactDirectory()
   if (addresses.length === 0) return null
-  if (layout === 'detail') {
-    return (
-      <>
-        <dt className="shrink-0 text-muted-foreground">{label}</dt>
-        <dd className={cn('min-w-0 text-foreground/85 select-text [overflow-wrap:anywhere]', className)}>
-          {addresses.map((address, index) => {
-            const resolved = withContactName(contactDirectory, address)
-            return (
-              <span key={`${address.address}:${index}`}>
-                <AddressBoundary client={client} address={resolved} resetKey={resetKey}>
-                  <AddressChip
-                    client={client}
-                    accountId={accountId}
-                    address={resolved}
-                    originalName={address.name}
-                    actions={actions}
-                    onOpen={onOpen}
-                  />
-                </AddressBoundary>
-                {index < addresses.length - 1 && <span aria-hidden>{t('mail:addressSeparator')}</span>}
-              </span>
-            )
-          })}
-        </dd>
-      </>
-    )
-  }
   return (
     <div className={cn('flex flex-wrap items-baseline gap-x-1 gap-y-0.5 text-xs text-muted-foreground', className)}>
       <span>{label}</span>

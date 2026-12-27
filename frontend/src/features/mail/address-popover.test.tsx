@@ -894,4 +894,117 @@ describe('reader recipient batch copy', () => {
       restoreClipboard()
     }
   })
+
+  it('attaches commas to each address item wrapper and omits aria-pressed on contact-card triggers', async () => {
+    const user = userEvent.setup()
+    renderEmailDetail(makeDetail(makeSummary(), { to: [ALICE, BOB, CAROL], cc: [], replyTo: [] }))
+    await user.click(screen.getByRole('button', { name: '展开收件人详情' }))
+
+    const row = screen.getByRole('group', { name: '收件人' })
+    const items = addressItems(row)
+    expect(items).toHaveLength(3)
+
+    // Each separator stays inside the same outer wrapper as its preceding address (never a standalone flex child).
+    const directSeparators = Array.from(row.children).filter((child) => child.textContent === '，')
+    expect(directSeparators).toHaveLength(0)
+    expect(items[0].parentElement?.textContent).toMatch(/，$/)
+    expect(items[1].parentElement?.textContent).toMatch(/，$/)
+    expect(items[2].parentElement?.textContent).not.toMatch(/，$/)
+
+    const aliceChip = within(row).getByRole('button', { name: 'Alice <alice@example.com>' })
+    expect(aliceChip).not.toHaveAttribute('aria-pressed')
+    selectAddressRange(items, 0, 1)
+    expect(aliceChip).not.toHaveAttribute('aria-pressed')
+  })
+
+  it('handles <dd> overshoot, cross-row To + Cc selection, and leaves non-address detail selection native', async () => {
+    const user = userEvent.setup()
+    const clipboard = setClipboard()
+    try {
+      renderEmailDetail(makeDetail(makeSummary(), {
+        to: [ALICE, BOB],
+        cc: [{ name: 'Duplicate Bob', address: 'BOB@EXAMPLE.COM' }, CAROL],
+        replyTo: [],
+      }))
+      await user.click(screen.getByRole('button', { name: '展开收件人详情' }))
+
+      const toRow = screen.getByRole('group', { name: '收件人' })
+      const ccRow = screen.getByRole('group', { name: '抄送' })
+      const toItems = addressItems(toRow)
+      const ccItems = addressItems(ccRow)
+
+      // Overshoot onto the enclosing <dd> container still selects and copies the row's addresses.
+      const toDd = toRow.parentElement!
+      const overshootRange = document.createRange()
+      overshootRange.setStartBefore(toDd)
+      overshootRange.setEndAfter(toDd)
+      const selection = window.getSelection()!
+      selection.removeAllRanges()
+      selection.addRange(overshootRange)
+      fireEvent(document, new Event('selectionchange'))
+      expect(toItems[0]).toHaveAttribute('data-selected')
+      expect(toItems[1]).toHaveAttribute('data-selected')
+      expect(dispatchNativeCopy()).toHaveBeenCalledWith('text/plain', 'alice@example.com, bob@example.com')
+
+      // Dragging across To + Cc highlights both rows, announces total once, and deduplicates across rows.
+      const crossRange = document.createRange()
+      crossRange.setStartBefore(toItems[1])
+      crossRange.setEndAfter(ccItems[1])
+      selection.removeAllRanges()
+      selection.addRange(crossRange)
+      fireEvent(document, new Event('selectionchange'))
+
+      expect(toItems[0]).not.toHaveAttribute('data-selected')
+      expect(toItems[1]).toHaveAttribute('data-selected')
+      expect(ccItems[0]).toHaveAttribute('data-selected')
+      expect(ccItems[1]).toHaveAttribute('data-selected')
+      expect(within(toRow).getByRole('status')).toHaveTextContent('已选 3 个地址')
+      expect(within(ccRow).getByRole('status')).toHaveTextContent('')
+      const crossCopySetData = dispatchNativeCopy()
+      expect(crossCopySetData).toHaveBeenCalledTimes(1)
+      expect(crossCopySetData).toHaveBeenCalledWith('text/plain', 'bob@example.com, carol@example.com')
+
+      // Right-clicking a selected chip in Cc also copies the combined To + Cc list.
+      const carolChip = screen.getByRole('button', { name: 'Carol <carol@example.com>' })
+      fireEvent.contextMenu(carolChip, { clientX: 20, clientY: 20 })
+      const menu = await screen.findByRole('menu', { name: 'carol@example.com 地址菜单' })
+      await user.click(within(menu).getByRole('menuitem', { name: '复制' }))
+      await waitFor(() => expect(clipboard.writeText).toHaveBeenCalledWith('bob@example.com, carol@example.com'))
+
+      // Selection crossing into a non-address detail field (location) leaves native copy untouched.
+      const locationDd = screen.getByText('位置').nextElementSibling as HTMLElement
+      const mixedRange = document.createRange()
+      mixedRange.setStartBefore(ccItems[0])
+      mixedRange.setEndAfter(locationDd)
+      selection.removeAllRanges()
+      selection.addRange(mixedRange)
+      fireEvent(document, new Event('selectionchange'))
+      expect(ccItems[0]).not.toHaveAttribute('data-selected')
+      expect(dispatchNativeCopy()).not.toHaveBeenCalled()
+    } finally {
+      clipboard.restore()
+    }
+  })
+
+  it('clears the old selection and hides batch Copy when right-clicking an unselected address', async () => {
+    const user = userEvent.setup()
+    renderEmailDetail(makeDetail(makeSummary(), { to: [ALICE, BOB, CAROL], cc: [], replyTo: [] }))
+    await user.click(screen.getByRole('button', { name: '展开收件人详情' }))
+
+    const row = screen.getByRole('group', { name: '收件人' })
+    const items = addressItems(row)
+    selectAddressRange(items, 0, 1)
+    expect(items[0]).toHaveAttribute('data-selected')
+    expect(items[1]).toHaveAttribute('data-selected')
+
+    const carolChip = screen.getByRole('button', { name: 'Carol <carol@example.com>' })
+    fireEvent.contextMenu(carolChip, { clientX: 20, clientY: 20 })
+    const menu = await screen.findByRole('menu', { name: 'carol@example.com 地址菜单' })
+    expect(within(menu).queryByRole('menuitem', { name: '复制' })).not.toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: '复制邮箱地址' })).toBeInTheDocument()
+    await waitFor(() => {
+      expect(items[0]).not.toHaveAttribute('data-selected')
+      expect(items[1]).not.toHaveAttribute('data-selected')
+    })
+  })
 })
