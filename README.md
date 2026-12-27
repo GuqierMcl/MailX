@@ -153,6 +153,8 @@ See [docs/development/README.md](docs/development/README.md) for the full list o
 
 ## Self-host MailX Server
 
+MailX Server is in pre-release testing.
+
 Run a personal workspace with one image, one data volume and port `8080`. Register the owner in your browser, connect multiple mailboxes and organize them with Spaces. You can enable two-factor authentication, link one OIDC identity and configure remote MCP while keeping local password sign-in. Choose an image that supports single-owner setup. See the [self-hosting guide](docs/guides/en/self-hosting.md) for image selection, Compose and backups. For an older test installation, start fresh on an empty volume and configure the new instance. You can reuse mailbox settings through Sync & Backup. Follow the [migration guide](docs/guides/en/self-hosting-migration.md) to preserve local mail.
 
 ## Privacy & Data

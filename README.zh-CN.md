@@ -153,6 +153,8 @@ bun run check                 # 运行版本、i18n、类型生成、类型、Li
 
 ## 自托管 MailX Server
 
+MailX Server 目前处于测试阶段，尚未正式发布。
+
 用一个镜像、一个数据卷和端口 `8080` 启动个人工作台。在浏览器创建唯一的主人账号，连接多个邮箱，通过空间区分工作和个人邮件。保留本地密码登录，可启用两步验证、绑定 OIDC 身份和配置远程 MCP。请选用包含单主人注册功能的镜像，版本选择、Compose 和备份见[自托管指南](docs/guides/zh-CN/self-hosting.md)。从旧版测试实例切换时，推荐用空卷重新部署并配置。可通过「同步与备份」取回邮箱配置，本地邮件请按[迁移指南](docs/guides/zh-CN/self-hosting-migration.md)另行保存。
 
 ## 隐私与数据
