@@ -16,17 +16,22 @@ import type {
   AccountSyncState,
   EmailPage,
   FolderRole,
+  OutboxChanged,
+  OutboxItem,
   SettingsPatch,
   SettingsSnapshot,
 } from "@mailx/generated/accounts";
 
 import { applyLanguagePreference } from "@/i18n";
+import { formatScheduledWakeTime } from "@/lib/date-groups";
 import { formatMobileError } from "@/lib/errors";
 import {
+  MailxApiError,
   mobileClient,
   type CoreEventPayload,
   type MobileHostStatus,
 } from "@/lib/mobile-client";
+import { classifyQueuedOutboxSend } from "@/lib/schedule-send-presets";
 import {
   acceptsSyncState,
   hasSyncRevisionAdvance,
@@ -68,6 +73,11 @@ export interface ShowToastOptions {
   durationMs?: number;
 }
 
+export interface AnnounceQueuedSendCallbacks {
+  onReopenDraft: (draftId: string) => void;
+  onOpenOutbox: () => void;
+}
+
 interface MailxAppContextValue {
   ready: boolean;
   bootstrapped: boolean;
@@ -86,12 +96,16 @@ interface MailxAppContextValue {
   undoToast: UndoToastState | null;
   showToast: (message: string, options?: ShowToastOptions) => void;
   dismissToast: (expectedId?: string) => void;
+  announceQueuedSend: (
+    item: OutboxItem,
+    callbacks: AnnounceQueuedSendCallbacks,
+  ) => void;
 }
 
 const MailxAppContext = createContext<MailxAppContextValue | null>(null);
 
 export function MailxAppProvider({ children }: { children: React.ReactNode }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
 
   const [initializing, setInitializing] = useState(true);
@@ -112,6 +126,30 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
   const removedAccountIdsRef = useRef<Set<string>>(new Set());
   const [undoToast, setUndoToast] = useState<UndoToastState | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const trackedSendRef = useRef<{
+    outboxId: string;
+    toastId: string;
+    countdownTimer: ReturnType<typeof setInterval> | null;
+    onOpenOutbox: () => void;
+  } | null>(null);
+
+  const clearTrackedSend = useCallback(() => {
+    const active = trackedSendRef.current;
+    if (active?.countdownTimer) {
+      clearInterval(active.countdownTimer);
+    }
+    trackedSendRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+      clearTrackedSend();
+    };
+  }, [clearTrackedSend]);
 
   const applySyncState = useCallback(
     (state: AccountSyncState) => {
@@ -158,22 +196,34 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
     [queryClient],
   );
 
-  const dismissToast = useCallback((expectedId?: string) => {
-    setUndoToast((prev) => {
-      if (!prev) return null;
-      if (expectedId && prev.id !== expectedId) {
-        return prev;
+  const dismissToast = useCallback(
+    (expectedId?: string) => {
+      if (
+        trackedSendRef.current &&
+        (!expectedId || trackedSendRef.current.toastId === expectedId)
+      ) {
+        if (trackedSendRef.current.countdownTimer) {
+          clearInterval(trackedSendRef.current.countdownTimer);
+          trackedSendRef.current.countdownTimer = null;
+        }
       }
-      if (toastTimerRef.current) {
-        clearTimeout(toastTimerRef.current);
-        toastTimerRef.current = null;
-      }
-      return null;
-    });
-  }, []);
+      setUndoToast((prev) => {
+        if (!prev) return null;
+        if (expectedId && prev.id !== expectedId) {
+          return prev;
+        }
+        if (toastTimerRef.current) {
+          clearTimeout(toastTimerRef.current);
+          toastTimerRef.current = null;
+        }
+        return null;
+      });
+    },
+    [],
+  );
 
-  const showToast = useCallback(
-    (message: string, options?: ShowToastOptions) => {
+  const showToastInternal = useCallback(
+    (message: string, options?: ShowToastOptions): string => {
       if (toastTimerRef.current) {
         clearTimeout(toastTimerRef.current);
       }
@@ -189,8 +239,142 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
         setUndoToast((prev) => (prev?.id === id ? null : prev));
         toastTimerRef.current = null;
       }, durationMs);
+      return id;
     },
     [],
+  );
+
+  const showToast = useCallback(
+    (message: string, options?: ShowToastOptions) => {
+      clearTrackedSend();
+      showToastInternal(message, options);
+    },
+    [clearTrackedSend, showToastInternal],
+  );
+
+  const announceQueuedSend = useCallback(
+    (item: OutboxItem, callbacks: AnnounceQueuedSendCallbacks) => {
+      clearTrackedSend();
+      const classified = classifyQueuedOutboxSend(item);
+      const locale = i18n.language || "zh-CN";
+
+      const handleCancelAndReopen = async () => {
+        clearTrackedSend();
+        try {
+          const cancelled = await mobileClient.outboxCancel(item.id);
+          void queryClient.invalidateQueries({ queryKey: ["outbox"] });
+          void queryClient.invalidateQueries({ queryKey: ["drafts"] });
+          if (cancelled.draftId) {
+            callbacks.onReopenDraft(cancelled.draftId);
+          } else {
+            showToastInternal(
+              t("compose:sendCancelled", { defaultValue: "Send canceled" }),
+            );
+          }
+        } catch (error: unknown) {
+          if (error instanceof MailxApiError && error.code === "alreadySending") {
+            showToastInternal(
+              t("compose:alreadySending", {
+                defaultValue: "Already sending — cannot undo",
+              }),
+            );
+          } else {
+            showToastInternal(formatMobileError(error, t));
+          }
+        }
+      };
+
+      if (classified.mode === "scheduled") {
+        const formatted = formatScheduledWakeTime(
+          classified.scheduledAt,
+          locale,
+          new Date(),
+        );
+        showToastInternal(
+          t("compose:schedule.scheduledToast", {
+            time: formatted,
+            defaultValue: `Scheduled for ${formatted}`,
+          }),
+          {
+            undoLabel: t("common:undo", { defaultValue: "Undo" }),
+            durationMs: 8000,
+            onUndo: handleCancelAndReopen,
+          },
+        );
+        return;
+      }
+
+      if (classified.mode === "undoCountdown") {
+        const toastId = showToastInternal(
+          t("compose:undoSendCountdown", {
+            seconds: classified.initialSeconds,
+            defaultValue: `Sending in ${classified.initialSeconds}s…`,
+          }),
+          {
+            undoLabel: t("common:undo", { defaultValue: "Undo" }),
+            durationMs: Math.min(classified.remainingMs + 4000, 35000),
+            onUndo: handleCancelAndReopen,
+          },
+        );
+
+        let lastShown = classified.initialSeconds;
+        const timer = setInterval(() => {
+          const remaining = Math.ceil((classified.sendAtMs - Date.now()) / 1000);
+          if (remaining <= 0) {
+            if (trackedSendRef.current?.toastId === toastId) {
+              if (trackedSendRef.current.countdownTimer) {
+                clearInterval(trackedSendRef.current.countdownTimer);
+                trackedSendRef.current.countdownTimer = null;
+              }
+            } else {
+              clearInterval(timer);
+            }
+            setUndoToast((prev) =>
+              prev?.id === toastId
+                ? {
+                    id: toastId,
+                    message: t("compose:sending", { defaultValue: "Sending…" }),
+                  }
+                : prev,
+            );
+            return;
+          }
+          if (remaining === lastShown) return;
+          lastShown = remaining;
+          setUndoToast((prev) =>
+            prev?.id === toastId
+              ? {
+                  ...prev,
+                  message: t("compose:undoSendCountdown", {
+                    seconds: remaining,
+                    defaultValue: `Sending in ${remaining}s…`,
+                  }),
+                }
+              : prev,
+          );
+        }, 250);
+
+        trackedSendRef.current = {
+          outboxId: item.id,
+          toastId,
+          countdownTimer: timer,
+          onOpenOutbox: callbacks.onOpenOutbox,
+        };
+        return;
+      }
+
+      const toastId = showToastInternal(
+        t("compose:sending", { defaultValue: "Sending…" }),
+        { durationMs: 8000 },
+      );
+      trackedSendRef.current = {
+        outboxId: item.id,
+        toastId,
+        countdownTimer: null,
+        onOpenOutbox: callbacks.onOpenOutbox,
+      };
+    },
+    [clearTrackedSend, i18n.language, queryClient, showToastInternal, t],
   );
 
   // Initialize native MailxCore once (idempotent across Fast Refresh)
@@ -413,6 +597,60 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
           void queryClient.invalidateQueries({ queryKey: ["drafts"] });
           void queryClient.invalidateQueries({ queryKey: ["emails"] });
           void queryClient.invalidateQueries({ queryKey: ["folders"] });
+          const outboxData = (event as { data?: OutboxChanged }).data;
+          const tracked = trackedSendRef.current;
+          if (outboxData && tracked && tracked.outboxId === outboxData.outboxId) {
+            if (outboxData.state === "sending") {
+              if (tracked.countdownTimer) {
+                clearInterval(tracked.countdownTimer);
+                tracked.countdownTimer = null;
+              }
+              setUndoToast((prev) =>
+                prev?.id === tracked.toastId
+                  ? {
+                      id: tracked.toastId,
+                      message: t("compose:sending", { defaultValue: "Sending…" }),
+                    }
+                  : prev,
+              );
+            } else if (outboxData.state === "accepted") {
+              clearTrackedSend();
+              showToastInternal(
+                t("compose:sentToast", { defaultValue: "Message sent" }),
+                { durationMs: 2600 },
+              );
+            } else if (outboxData.state === "failed") {
+              const openOutbox = tracked.onOpenOutbox;
+              clearTrackedSend();
+              showToastInternal(
+                t("compose:sendFailedToast", {
+                  defaultValue: "Send failed — check Outbox",
+                }),
+                {
+                  durationMs: 6500,
+                  undoLabel: t("mail:outboxView.view", { defaultValue: "View" }),
+                  onUndo: async () => {
+                    openOutbox();
+                  },
+                },
+              );
+            } else if (outboxData.state === "unknown") {
+              const openOutbox = tracked.onOpenOutbox;
+              clearTrackedSend();
+              showToastInternal(
+                t("compose:sendUnknownToast", {
+                  defaultValue: "Delivery needs confirmation",
+                }),
+                {
+                  durationMs: 6500,
+                  undoLabel: t("mail:outboxView.view", { defaultValue: "View" }),
+                  onUndo: async () => {
+                    openOutbox();
+                  },
+                },
+              );
+            }
+          }
           break;
         }
         case "accountRemoved": {
@@ -445,7 +683,7 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
       }
     });
     return unsubscribe;
-  }, [ready, queryClient, applySyncState]);
+  }, [ready, queryClient, applySyncState, clearTrackedSend, showToastInternal, t]);
 
   const patchSettings = useCallback(
     async (patch: SettingsPatch) => {
@@ -479,6 +717,7 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
       undoToast,
       showToast,
       dismissToast,
+      announceQueuedSend,
     }),
     [
       ready,
@@ -497,6 +736,7 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
       undoToast,
       showToast,
       dismissToast,
+      announceQueuedSend,
     ],
   );
 

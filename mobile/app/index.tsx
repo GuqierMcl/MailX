@@ -48,6 +48,7 @@ import {
   GlassPillGroup,
 } from "@/components/glass/GlassPrimitives";
 import { FolderDrawer } from "@/features/mail/FolderDrawer";
+import { MailFilterSheet } from "@/features/mail/MailFilterSheet";
 import { MailListSkeleton } from "@/features/mail/MailListSkeleton";
 import {
   MailRow,
@@ -65,6 +66,7 @@ import {
   buildGroupedMailRows,
   classifyDateGroup,
   formatMobileMailTime,
+  formatScheduledWakeTime,
   type DateGroupKey,
   type MailListRowItem,
 } from "@/lib/date-groups";
@@ -87,7 +89,12 @@ import {
 } from "@/lib/mobile-client";
 import {
   buildScopedEmailListQuery,
+  countActiveMailListFilters,
+  EMPTY_MAIL_LIST_FILTERS,
   resolveScopeDisplayTitle,
+  sanitizeMailListFiltersForScope,
+  toggleMailFilterTagId,
+  type MailListFilters,
 } from "@/lib/search-query";
 import { useMailxApp } from "@/state/app-context";
 import { useMailxTheme } from "@/theme/theme-context";
@@ -135,6 +142,10 @@ export default function InboxScreen() {
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [listFilters, setListFilters] = useState<MailListFilters>(
+    EMPTY_MAIL_LIST_FILTERS,
+  );
+  const [filterSheetVisible, setFilterSheetVisible] = useState(false);
 
   // Multi-select batch state
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -170,9 +181,11 @@ export default function InboxScreen() {
     [],
   );
 
-  // Clear selection when scope changes
+  // Clear selection and transient list filters when scope changes
   useEffect(() => {
     setSelectedIds(new Set());
+    setListFilters(EMPTY_MAIL_LIST_FILTERS);
+    setFilterSheetVisible(false);
   }, [scope]);
 
   // Android hardware / gesture back closes multi-select cleanly
@@ -213,18 +226,31 @@ export default function InboxScreen() {
     settings?.settings.appearance.conversationMode ?? "listAndReader";
   const groupConversations = conversationMode === "listAndReader";
 
+  const effectiveFilters = useMemo(
+    () => sanitizeMailListFiltersForScope(listFilters, scope),
+    [listFilters, scope],
+  );
+  const activeFilterCount = useMemo(
+    () => countActiveMailListFilters(effectiveFilters, scope),
+    [effectiveFilters, scope],
+  );
+
   useEffect(() => {
     setSelectedIds(new Set());
-  }, [scope, groupConversations]);
+  }, [scope, groupConversations, effectiveFilters]);
 
   const baseQuery = useMemo(
     () =>
       buildScopedEmailListQuery({
         scope,
+        unreadOnly: effectiveFilters.unreadOnly,
+        starredOnly: effectiveFilters.starredOnly,
+        hasAttachmentOnly: effectiveFilters.hasAttachmentOnly,
+        tagIds: effectiveFilters.tagIds,
         groupConversations,
         limit: PAGE_SIZE,
       }),
-    [scope, groupConversations],
+    [scope, effectiveFilters, groupConversations],
   );
 
   const isDraftsScope = scope.kind === "drafts";
@@ -1230,7 +1256,99 @@ export default function InboxScreen() {
     (actionableUnreadCount !== null
       ? actionableUnreadCount > 0
       : emails.some((e) => !e.isRead));
+  const showFilterButton =
+    accounts.length > 0 && !isDraftsScope && !isOutboxScope;
   const showSearchButton = accounts.length > 0 && !isOutboxScope;
+  const rightHeaderCount =
+    (showMarkAllRead ? 1 : 0) +
+    (showFilterButton ? 1 : 0) +
+    (showSearchButton ? 1 : 0);
+  const headerSideWidth = !selectionMode && rightHeaderCount >= 3 ? 118 : 86;
+
+  const filterButtonEl = showFilterButton ? (
+    <GlassButton
+      key="filter"
+      compact
+      variant="nav"
+      active={activeFilterCount > 0}
+      onPress={() => {
+        if (Platform.OS === "ios") {
+          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        }
+        setFilterSheetVisible(true);
+      }}
+      accessibilityLabel={
+        activeFilterCount > 0
+          ? t("mail:filterSheet.buttonActiveLabel", {
+              count: activeFilterCount,
+              defaultValue: `Filter (${activeFilterCount} active)`,
+            })
+          : t("mail:filterSheet.buttonLabel", { defaultValue: "Filter" })
+      }
+      icon={
+        <View style={styles.filterIconWrap}>
+          <Ionicons
+            name={activeFilterCount > 0 ? "filter" : "filter-outline"}
+            size={18}
+            color={
+              activeFilterCount > 0 ? palette.controlActiveText : palette.text
+            }
+          />
+          {activeFilterCount > 0 ? (
+            <View
+              style={[
+                styles.filterActiveDot,
+                { backgroundColor: palette.primary },
+              ]}
+            />
+          ) : null}
+        </View>
+      }
+    />
+  ) : null;
+
+  const markAllReadButtonEl = showMarkAllRead ? (
+    <GlassButton
+      key="mark-read"
+      compact
+      variant="nav"
+      onPress={() => void handleMarkScopeRead()}
+      accessibilityLabel={t("mail:actions.markAllRead", {
+        defaultValue: "Mark all read",
+      })}
+      icon={
+        <Ionicons
+          name="checkmark-done-outline"
+          size={18}
+          color={palette.text}
+        />
+      }
+    />
+  ) : null;
+
+  const searchButtonEl = showSearchButton ? (
+    <GlassButton
+      key="search"
+      compact
+      variant="nav"
+      onPress={() => {
+        if (Platform.OS === "ios") {
+          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        }
+        router.push("/search");
+      }}
+      accessibilityLabel={t("common:search", {
+        defaultValue: "Search",
+      })}
+      icon={<Ionicons name="search" size={19} color={palette.text} />}
+    />
+  ) : null;
+
+  const rightHeaderButtons = [
+    markAllReadButtonEl,
+    filterButtonEl,
+    searchButtonEl,
+  ].filter(Boolean);
 
   const showAccountIndicator =
     accounts.length > 1 && !scopeAccount;
@@ -1281,7 +1399,7 @@ export default function InboxScreen() {
           </View>
         ) : (
           <View style={styles.headerRow}>
-            <View style={styles.headerSideLeft}>
+            <View style={[styles.headerSideLeft, { width: headerSideWidth }]}>
               <GlassButton
                 compact
                 variant="nav"
@@ -1335,83 +1453,103 @@ export default function InboxScreen() {
               ) : null}
             </View>
 
-            <View style={styles.headerSideRight}>
-              {showMarkAllRead && showSearchButton ? (
-                <GlassPillGroup spacing={6}>
-                  <GlassButton
-                    compact
-                    variant="nav"
-                    onPress={() => void handleMarkScopeRead()}
-                    accessibilityLabel={t("mail:actions.markAllRead", {
-                      defaultValue: "Mark all read",
-                    })}
-                    icon={
-                      <Ionicons
-                        name="checkmark-done-outline"
-                        size={18}
-                        color={palette.text}
-                      />
-                    }
-                  />
-                  <GlassButton
-                    compact
-                    variant="nav"
-                    onPress={() => {
-                      if (Platform.OS === "ios") {
-                        void Haptics.impactAsync(
-                          Haptics.ImpactFeedbackStyle.Light,
-                        );
-                      }
-                      router.push("/search");
-                    }}
-                    accessibilityLabel={t("common:search", {
-                      defaultValue: "Search",
-                    })}
-                    icon={
-                      <Ionicons name="search" size={19} color={palette.text} />
-                    }
-                  />
+            <View style={[styles.headerSideRight, { width: headerSideWidth }]}>
+              {rightHeaderButtons.length >= 2 ? (
+                <GlassPillGroup spacing={5}>
+                  {rightHeaderButtons}
                 </GlassPillGroup>
-              ) : showSearchButton ? (
-                <GlassButton
-                  compact
-                  variant="nav"
-                  onPress={() => {
-                    if (Platform.OS === "ios") {
-                      void Haptics.impactAsync(
-                        Haptics.ImpactFeedbackStyle.Light,
-                      );
-                    }
-                    router.push("/search");
-                  }}
-                  accessibilityLabel={t("common:search", {
-                    defaultValue: "Search",
-                  })}
-                  icon={
-                    <Ionicons name="search" size={19} color={palette.text} />
-                  }
-                />
-              ) : showMarkAllRead ? (
-                <GlassButton
-                  compact
-                  variant="nav"
-                  onPress={() => void handleMarkScopeRead()}
-                  accessibilityLabel={t("mail:actions.markAllRead", {
-                    defaultValue: "Mark all read",
-                  })}
-                  icon={
-                    <Ionicons
-                      name="checkmark-done-outline"
-                      size={18}
-                      color={palette.text}
-                    />
-                  }
-                />
-              ) : null}
+              ) : (
+                rightHeaderButtons
+              )}
             </View>
           </View>
         )}
       </View>
+
+      {/* Conditional Active Filter Summary Strip (zero height when no filters active) */}
+      {showFilterButton && !selectionMode && activeFilterCount > 0 ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={styles.activeFilterStrip}
+          contentContainerStyle={styles.activeFilterStripContent}
+        >
+          <GlassPillGroup spacing={6}>
+            {effectiveFilters.unreadOnly ? (
+              <GlassButton
+                compact
+                active
+                onPress={() =>
+                  setListFilters((prev) => ({ ...prev, unreadOnly: false }))
+                }
+                label={t("mail:filters.unread", { defaultValue: "Unread" })}
+                accessibilityLabel={t("mail:filterSheet.unreadOnly", {
+                  defaultValue: "Unread only",
+                })}
+              />
+            ) : null}
+            {effectiveFilters.starredOnly ? (
+              <GlassButton
+                compact
+                active
+                onPress={() =>
+                  setListFilters((prev) => ({ ...prev, starredOnly: false }))
+                }
+                label={t("mail:nav.starred", { defaultValue: "Starred" })}
+                accessibilityLabel={t("mail:filterSheet.starredOnly", {
+                  defaultValue: "Starred only",
+                })}
+              />
+            ) : null}
+            {effectiveFilters.hasAttachmentOnly ? (
+              <GlassButton
+                compact
+                active
+                onPress={() =>
+                  setListFilters((prev) => ({
+                    ...prev,
+                    hasAttachmentOnly: false,
+                  }))
+                }
+                label={t("mail:searchView.hasAttachment", {
+                  defaultValue: "Has attachment",
+                })}
+                accessibilityLabel={t("mail:filterSheet.hasAttachmentOnly", {
+                  defaultValue: "Has attachments",
+                })}
+              />
+            ) : null}
+            {effectiveFilters.tagIds.map((tagId) => {
+              const tag = tagsById.get(tagId);
+              if (!tag) return null;
+              return (
+                <GlassButton
+                  key={tagId}
+                  compact
+                  active
+                  onPress={() =>
+                    setListFilters((prev) => ({
+                      ...prev,
+                      tagIds: toggleMailFilterTagId(prev.tagIds, tagId),
+                    }))
+                  }
+                  label={tag.name}
+                  accessibilityLabel={tag.name}
+                />
+              );
+            })}
+          </GlassPillGroup>
+          <GlassButton
+            compact
+            variant="ghost"
+            onPress={() => setListFilters(EMPTY_MAIL_LIST_FILTERS)}
+            label={t("common:clear", { defaultValue: "Clear" })}
+            accessibilityLabel={t("mail:filterSheet.clearFilters", {
+              defaultValue: "Clear filters",
+            })}
+          />
+        </ScrollView>
+      ) : null}
 
       {/* Failed / Unknown Outbox Top Attention Banner */}
       {accounts.length > 0 &&
@@ -1846,6 +1984,8 @@ export default function InboxScreen() {
             }
           >
             {visibleOutboxItems.map((item) => {
+              const isScheduled =
+                item.state === "queued" && Boolean(item.scheduledAt);
               const isCopyFailed =
                 item.state === "accepted" && item.copyStatus === "failed";
               const isCopyPending =
@@ -1876,9 +2016,22 @@ export default function InboxScreen() {
                           ? t("mail:outboxView.stateCopyPending", {
                               defaultValue: "Sent · Saving Copy",
                             })
-                          : t("mail:outboxView.stateQueued", {
-                              defaultValue: "Queued",
-                            });
+                          : isScheduled
+                            ? t("mail:outboxView.stateScheduled", {
+                                time: formatScheduledWakeTime(
+                                  item.scheduledAt!,
+                                  i18n.language || "zh-CN",
+                                  new Date(),
+                                ),
+                                defaultValue: `Scheduled · ${formatScheduledWakeTime(
+                                  item.scheduledAt!,
+                                  i18n.language || "zh-CN",
+                                  new Date(),
+                                )}`,
+                              })
+                            : t("mail:outboxView.stateQueued", {
+                                defaultValue: "Queued",
+                              });
               const recipientsText =
                 item.recipients.join(", ") ||
                 t("mail:draftsView.noRecipients", {
@@ -1905,7 +2058,9 @@ export default function InboxScreen() {
                         {
                           backgroundColor: isAttention
                             ? palette.controlDestructiveBg
-                            : palette.controlActiveBg,
+                            : isScheduled
+                              ? palette.warningBg
+                              : palette.controlActiveBg,
                         },
                       ]}
                     >
@@ -1915,7 +2070,9 @@ export default function InboxScreen() {
                           {
                             color: isAttention
                               ? palette.destructive
-                              : palette.controlActiveText,
+                              : isScheduled
+                                ? palette.snoozeOrange
+                                : palette.controlActiveText,
                           },
                         ]}
                       >
@@ -2128,21 +2285,39 @@ export default function InboxScreen() {
       ) : rows.length === 0 ? (
         <View style={[styles.centered, styles.errorPad]}>
           <Ionicons
-            name="file-tray-outline"
+            name={activeFilterCount > 0 ? "filter-outline" : "file-tray-outline"}
             size={44}
             color={palette.textSubtle}
           />
           <Text style={[styles.emptyTitle, { color: palette.text }]}>
-            {t("mail:emptyFolder", { defaultValue: "No messages here" })}
+            {activeFilterCount > 0
+              ? t("mail:filterSheet.emptyFilteredTitle", {
+                  defaultValue: "No messages match your filters",
+                })
+              : t("mail:emptyFolder", { defaultValue: "No messages here" })}
           </Text>
-          <GlassButton
-            compact
-            onPress={() => void refreshAll()}
-            label={t("common:refresh", { defaultValue: "Refresh" })}
-            accessibilityLabel={t("common:refresh", {
-              defaultValue: "Refresh",
-            })}
-          />
+          {activeFilterCount > 0 ? (
+            <GlassButton
+              compact
+              active
+              onPress={() => setListFilters(EMPTY_MAIL_LIST_FILTERS)}
+              label={t("mail:filterSheet.clearFilters", {
+                defaultValue: "Clear filters",
+              })}
+              accessibilityLabel={t("mail:filterSheet.clearFilters", {
+                defaultValue: "Clear filters",
+              })}
+            />
+          ) : (
+            <GlassButton
+              compact
+              onPress={() => void refreshAll()}
+              label={t("common:refresh", { defaultValue: "Refresh" })}
+              accessibilityLabel={t("common:refresh", {
+                defaultValue: "Refresh",
+              })}
+            />
+          )}
         </View>
       ) : (
         <FlashList
@@ -2374,6 +2549,16 @@ export default function InboxScreen() {
         onOpenSettings={() => router.push("/settings")}
         onCreateTag={() => setTagFormState({ mode: "create" })}
         onManageTag={(tag) => setManagedTag(tag)}
+      />
+
+      <MailFilterSheet
+        visible={filterSheetVisible}
+        onClose={() => setFilterSheetVisible(false)}
+        scope={scope}
+        filters={effectiveFilters}
+        tags={tagsQuery.data ?? []}
+        onChange={setListFilters}
+        onReset={() => setListFilters(EMPTY_MAIL_LIST_FILTERS)}
       />
 
       <MoveFolderModal
@@ -3016,6 +3201,31 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "flex-end",
+  },
+  filterIconWrap: {
+    width: 22,
+    height: 22,
+    alignItems: "center",
+    justifyContent: "center",
+    position: "relative",
+  },
+  filterActiveDot: {
+    position: "absolute",
+    top: 1,
+    right: 0,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  activeFilterStrip: {
+    flexGrow: 0,
+    flexShrink: 0,
+  },
+  activeFilterStripContent: {
+    paddingHorizontal: 14,
+    paddingBottom: 8,
+    gap: 6,
+    alignItems: "center",
   },
   titleBlock: {
     flex: 1,

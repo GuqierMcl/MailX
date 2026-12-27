@@ -341,6 +341,7 @@ export function GlassDockAction({
 
 export interface GlassButtonProps {
   onPress: () => void;
+  onLongPress?: () => void;
   accessibilityLabel: string;
   label?: string;
   icon?: React.ReactNode;
@@ -377,6 +378,7 @@ export interface GlassButtonProps {
 
 export function GlassButton({
   onPress,
+  onLongPress,
   accessibilityLabel,
   label,
   icon,
@@ -416,6 +418,14 @@ export function GlassButton({
     onPress();
   };
 
+  const handleLongPress = () => {
+    if (disabled || !onLongPress) return;
+    if (haptic && Platform.OS === "ios") {
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    }
+    onLongPress();
+  };
+
   const hitSlop = compact ? 6 : 4;
 
   // Native iOS 26+ UINavigationBar already supplies the outer Liquid Glass capsule
@@ -428,6 +438,7 @@ export function GlassButton({
     return (
       <Pressable
         onPress={handlePress}
+        onLongPress={onLongPress ? handleLongPress : undefined}
         disabled={disabled}
         hitSlop={hitSlop}
         accessibilityRole="button"
@@ -463,6 +474,7 @@ export function GlassButton({
     return (
       <Pressable
         onPress={handlePress}
+        onLongPress={onLongPress ? handleLongPress : undefined}
         disabled={disabled}
         hitSlop={hitSlop}
         accessibilityRole="button"
@@ -513,6 +525,7 @@ export function GlassButton({
     return (
       <Pressable
         onPress={handlePress}
+        onLongPress={onLongPress ? handleLongPress : undefined}
         disabled={disabled}
         hitSlop={hitSlop}
         accessibilityRole="button"
@@ -577,6 +590,7 @@ export function GlassButton({
     return (
       <Pressable
         onPress={handlePress}
+        onLongPress={onLongPress ? handleLongPress : undefined}
         disabled={disabled}
         hitSlop={hitSlop}
         accessibilityRole="button"
@@ -640,6 +654,7 @@ export function GlassButton({
   return (
     <Pressable
       onPress={handlePress}
+      onLongPress={onLongPress ? handleLongPress : undefined}
       disabled={disabled}
       hitSlop={hitSlop}
       accessibilityRole="button"

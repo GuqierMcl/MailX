@@ -49,6 +49,7 @@ import {
   RecipientField,
   type RecipientFieldHandle,
 } from "@/features/compose/RecipientField";
+import { ScheduleSendSheet } from "@/features/compose/ScheduleSendSheet";
 import {
   buildSenderOptions,
   canAccountSend,
@@ -68,6 +69,7 @@ import {
   mobileClient,
   type MobileAttachmentFileInput,
 } from "@/lib/mobile-client";
+import { validateScheduleSendDate } from "@/lib/schedule-send-presets";
 import { useMailxApp } from "@/state/app-context";
 import { useMailxTheme } from "@/theme/theme-context";
 
@@ -85,7 +87,8 @@ export default function ComposeScreen() {
   const { t } = useTranslation();
   const { palette, isDark } = useMailxTheme();
   const queryClient = useQueryClient();
-  const { accounts, settings, showToast } = useMailxApp();
+  const { accounts, settings, showToast, announceQueuedSend, setScope } =
+    useMailxApp();
 
   const rawParams = useLocalSearchParams<ComposeRouteParams>();
   const paramDraftId =
@@ -163,6 +166,7 @@ export default function ComposeScreen() {
   const [closing, setClosing] = useState(false);
   const [senderModalOpen, setSenderModalOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [scheduleSheetOpen, setScheduleSheetOpen] = useState(false);
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const [androidKeyboardHeight, setAndroidKeyboardHeight] = useState(0);
   const [iosKeyboardOffset, setIosKeyboardOffset] = useState(44);
@@ -950,12 +954,34 @@ export default function ComposeScreen() {
   );
 
   const executeQueueSend = useCallback(
-    async (finalRecipients: {
-      nextTo: MailAddress[];
-      nextCc: MailAddress[];
-      nextBcc: MailAddress[];
-    }) => {
+    async (
+      finalRecipients: {
+        nextTo: MailAddress[];
+        nextCc: MailAddress[];
+        nextBcc: MailAddress[];
+      },
+      scheduledAt?: string,
+    ) => {
       if (!stateRef.current.draftId || sending) return;
+      if (scheduledAt) {
+        const issue = validateScheduleSendDate(new Date(scheduledAt));
+        if (issue === "past") {
+          showToast(
+            t("compose:schedule.pastError", {
+              defaultValue: "Choose a time in the future",
+            }),
+          );
+          return;
+        }
+        if (issue === "tooFar") {
+          showToast(
+            t("compose:schedule.tooFarError", {
+              defaultValue: "Scheduled time cannot be more than a year ahead",
+            }),
+          );
+          return;
+        }
+      }
       setSending(true);
       Keyboard.dismiss();
 
@@ -971,6 +997,7 @@ export default function ComposeScreen() {
             draftId: stateRef.current.draftId!,
             expectedRevision: revisionRef.current,
             clientMutationId: generateUuidV4(),
+            ...(scheduledAt ? { scheduledAt } : {}),
           }),
         );
 
@@ -985,50 +1012,40 @@ export default function ComposeScreen() {
         void queryClient.invalidateQueries({ queryKey: ["emails"] });
         void queryClient.invalidateQueries({ queryKey: ["folders"] });
 
-        const notBeforeMs = Date.parse(queued.notBefore);
-        const undoRemainingMs = Number.isFinite(notBeforeMs)
-          ? notBeforeMs - Date.now()
-          : 0;
-
         router.back();
 
-        if (undoRemainingMs > 800) {
-          showToast(t("compose:sending", { defaultValue: "Sending…" }), {
-            undoLabel: t("common:undo", { defaultValue: "Undo" }),
-            durationMs: Math.min(undoRemainingMs, 30000),
-            onUndo: async () => {
-              try {
-                const cancelled = await mobileClient.outboxCancel(queued.id);
-                void queryClient.invalidateQueries({ queryKey: ["outbox"] });
-                void queryClient.invalidateQueries({ queryKey: ["drafts"] });
-                if (cancelled.draftId) {
-                  router.push({
-                    pathname: "/compose",
-                    params: { draftId: cancelled.draftId },
-                  });
-                }
-              } catch (error: unknown) {
-                showToast(formatMobileError(error, t));
-              }
-            },
-          });
-        } else {
-          showToast(
-            t("compose:queued", { defaultValue: "Queued for sending" }),
-          );
-        }
+        announceQueuedSend(queued, {
+          onReopenDraft: (reopenId) => {
+            router.push({
+              pathname: "/compose",
+              params: { draftId: reopenId },
+            });
+          },
+          onOpenOutbox: () => {
+            setScope({ kind: "outbox" });
+            router.replace("/");
+          },
+        });
       } catch (error: unknown) {
         showToast(formatMobileError(error, t));
       } finally {
         setSending(false);
       }
     },
-    [enqueueDraftOp, flushSave, queryClient, router, sending, showToast, t],
+    [
+      announceQueuedSend,
+      enqueueDraftOp,
+      flushSave,
+      queryClient,
+      router,
+      sending,
+      setScope,
+      showToast,
+      t,
+    ],
   );
 
-  const handleSend = useCallback(() => {
-    if (sending || closing || attaching || !stateRef.current.draftId) return;
-
+  const validateRecipientsForSend = useCallback(() => {
     const committed = commitAllPendingRecipients();
     const allRecipients = [
       ...committed.nextTo,
@@ -1042,7 +1059,7 @@ export default function ComposeScreen() {
         }),
       );
       toRef.current?.focus();
-      return;
+      return null;
     }
 
     const invalid = allRecipients.find(
@@ -1055,27 +1072,63 @@ export default function ComposeScreen() {
           defaultValue: `Invalid email address: ${invalid.address}`,
         }),
       );
-      return;
+      return null;
     }
 
-    const nonInlineCount = stateRef.current.attachments.filter(
-      (att) => !att.inline,
-    ).length;
-    const missingSubject = stateRef.current.subject.trim() === "";
-    const missingAttachment = mentionsAttachmentWithoutFiles(
-      stateRef.current.bodyHtml,
-      nonInlineCount,
-    );
+    return committed;
+  }, [commitAllPendingRecipients, showToast, t]);
 
-    const checkAttachmentAndSend = () => {
-      if (missingAttachment) {
+  const confirmSubjectAndAttachmentsThenSend = useCallback(
+    (
+      committed: {
+        nextTo: MailAddress[];
+        nextCc: MailAddress[];
+        nextBcc: MailAddress[];
+      },
+      scheduledAt?: string,
+    ) => {
+      const nonInlineCount = stateRef.current.attachments.filter(
+        (att) => !att.inline,
+      ).length;
+      const missingSubject = stateRef.current.subject.trim() === "";
+      const missingAttachment = mentionsAttachmentWithoutFiles(
+        stateRef.current.bodyHtml,
+        nonInlineCount,
+      );
+
+      const checkAttachmentAndSend = () => {
+        if (missingAttachment) {
+          Alert.alert(
+            t("compose:missingAttachmentTitle", {
+              defaultValue: "Forgot an attachment?",
+            }),
+            t("compose:missingAttachmentMessage", {
+              defaultValue:
+                "You mentioned an attachment, but no files are attached. Send anyway?",
+            }),
+            [
+              {
+                text: t("common:cancel", { defaultValue: "Cancel" }),
+                style: "cancel",
+              },
+              {
+                text: t("compose:sendAnyway", { defaultValue: "Send anyway" }),
+                onPress: () => void executeQueueSend(committed, scheduledAt),
+              },
+            ],
+          );
+          return;
+        }
+        void executeQueueSend(committed, scheduledAt);
+      };
+
+      if (missingSubject) {
         Alert.alert(
-          t("compose:missingAttachmentTitle", {
-            defaultValue: "Forgot an attachment?",
+          t("compose:emptySubjectTitle", {
+            defaultValue: "Send without a subject?",
           }),
-          t("compose:missingAttachmentMessage", {
-            defaultValue:
-              "You mentioned an attachment, but no files are attached. Send anyway?",
+          t("compose:emptySubjectMessage", {
+            defaultValue: "This message has no subject. Send anyway?",
           }),
           [
             {
@@ -1084,47 +1137,38 @@ export default function ComposeScreen() {
             },
             {
               text: t("compose:sendAnyway", { defaultValue: "Send anyway" }),
-              onPress: () => void executeQueueSend(committed),
+              onPress: checkAttachmentAndSend,
             },
           ],
         );
         return;
       }
-      void executeQueueSend(committed);
-    };
 
-    if (missingSubject) {
-      Alert.alert(
-        t("compose:emptySubjectTitle", {
-          defaultValue: "Send without a subject?",
-        }),
-        t("compose:emptySubjectMessage", {
-          defaultValue: "This message has no subject. Send anyway?",
-        }),
-        [
-          {
-            text: t("common:cancel", { defaultValue: "Cancel" }),
-            style: "cancel",
-          },
-          {
-            text: t("compose:sendAnyway", { defaultValue: "Send anyway" }),
-            onPress: checkAttachmentAndSend,
-          },
-        ],
-      );
-      return;
-    }
+      checkAttachmentAndSend();
+    },
+    [executeQueueSend, t],
+  );
 
-    checkAttachmentAndSend();
+  const handleSend = useCallback(() => {
+    if (sending || closing || attaching || !stateRef.current.draftId) return;
+    const committed = validateRecipientsForSend();
+    if (!committed) return;
+    confirmSubjectAndAttachmentsThenSend(committed);
   }, [
     attaching,
     closing,
-    commitAllPendingRecipients,
-    executeQueueSend,
+    confirmSubjectAndAttachmentsThenSend,
     sending,
-    showToast,
-    t,
+    validateRecipientsForSend,
   ]);
+
+  const handleOpenScheduleSend = useCallback(() => {
+    if (sending || closing || attaching || !stateRef.current.draftId) return;
+    const committed = validateRecipientsForSend();
+    if (!committed) return;
+    Keyboard.dismiss();
+    setScheduleSheetOpen(true);
+  }, [attaching, closing, sending, validateRecipientsForSend]);
 
   const nonInlineAttachments = useMemo(
     () => attachments.filter((att) => !att.inline),
@@ -1277,6 +1321,7 @@ export default function ComposeScreen() {
             variant="primary"
             disabled={!canSubmitSend}
             onPress={handleSend}
+            onLongPress={handleOpenScheduleSend}
             accessibilityLabel={t("compose:send", { defaultValue: "Send" })}
             icon={
               sending ? (
@@ -1685,6 +1730,30 @@ export default function ComposeScreen() {
         {({ closeThen }) => (
           <View style={styles.sheetList}>
             <Pressable
+              onPress={() => closeThen(() => handleOpenScheduleSend())}
+              style={({ pressed }) => [
+                styles.sheetRow,
+                pressed
+                  ? { backgroundColor: palette.surfaceMuted }
+                  : undefined,
+              ]}
+            >
+              <View style={styles.sheetActionLeft}>
+                <Ionicons
+                  name="time-outline"
+                  size={19}
+                  color={palette.primary}
+                />
+                <Text
+                  style={[styles.sheetRowPrimary, { color: palette.text }]}
+                >
+                  {t("compose:schedule.menuAction", {
+                    defaultValue: "Schedule send…",
+                  })}
+                </Text>
+              </View>
+            </Pressable>
+            <Pressable
               onPress={() => closeThen(() => void handleClose())}
               style={({ pressed }) => [
                 styles.sheetRow,
@@ -1736,6 +1805,18 @@ export default function ComposeScreen() {
           </View>
         )}
       </BottomSheetModal>
+
+      <ScheduleSendSheet
+        visible={scheduleSheetOpen}
+        onClose={() => setScheduleSheetOpen(false)}
+        weekStartsOn={settings?.settings.appearance.weekStartsOn ?? "monday"}
+        onPickDate={(date) => {
+          setScheduleSheetOpen(false);
+          const committed = validateRecipientsForSend();
+          if (!committed) return;
+          confirmSubjectAndAttachmentsThenSend(committed, date.toISOString());
+        }}
+      />
 
       {/* Sender / Alias Picker Modal */}
       <BottomSheetModal

@@ -4,6 +4,61 @@ import type { MailboxScope } from "@/state/app-context";
 
 export type SearchScopeMode = "all" | "current";
 
+export interface MailListFilters {
+  unreadOnly: boolean;
+  starredOnly: boolean;
+  hasAttachmentOnly: boolean;
+  tagIds: string[];
+}
+
+export const EMPTY_MAIL_LIST_FILTERS: MailListFilters = {
+  unreadOnly: false,
+  starredOnly: false,
+  hasAttachmentOnly: false,
+  tagIds: [],
+};
+
+export function sanitizeMailListFiltersForScope(
+  filters: MailListFilters,
+  scope: MailboxScope,
+): MailListFilters {
+  const excludedTagId = scope.kind === "tag" ? scope.tagId : null;
+  const dedupedTags: string[] = [];
+  for (const id of filters.tagIds) {
+    if (!id || id === excludedTagId || dedupedTags.includes(id)) continue;
+    dedupedTags.push(id);
+  }
+  return {
+    unreadOnly: scope.kind === "unread" ? false : filters.unreadOnly,
+    starredOnly: scope.kind === "starred" ? false : filters.starredOnly,
+    hasAttachmentOnly: filters.hasAttachmentOnly,
+    tagIds: dedupedTags,
+  };
+}
+
+export function countActiveMailListFilters(
+  filters: MailListFilters,
+  scope: MailboxScope,
+): number {
+  const s = sanitizeMailListFiltersForScope(filters, scope);
+  return (
+    (s.unreadOnly ? 1 : 0) +
+    (s.starredOnly ? 1 : 0) +
+    (s.hasAttachmentOnly ? 1 : 0) +
+    s.tagIds.length
+  );
+}
+
+export function toggleMailFilterTagId(
+  tagIds: readonly string[],
+  tagId: string,
+): string[] {
+  if (tagIds.includes(tagId)) {
+    return tagIds.filter((id) => id !== tagId);
+  }
+  return [...tagIds, tagId];
+}
+
 export const DEFAULT_SEARCH_PAGE_SIZE = 40;
 export const MAX_RECENT_SEARCHES = 10;
 export const MAX_RECENT_QUERY_LENGTH = 120;
@@ -101,17 +156,31 @@ export function buildScopedEmailListQuery(args: {
   scope: MailboxScope;
   text?: string | null;
   unreadOnly?: boolean;
+  starredOnly?: boolean;
+  hasAttachmentOnly?: boolean;
+  tagIds?: readonly string[];
   groupConversations?: boolean;
   limit?: number;
 }): Omit<EmailListQuery, "cursor"> {
   const {
     scope,
     unreadOnly = false,
+    starredOnly = false,
+    hasAttachmentOnly = false,
+    tagIds,
     groupConversations = false,
     limit = DEFAULT_SEARCH_PAGE_SIZE,
   } = args;
   const trimmedText = args.text?.trim() ?? "";
   const hasSearch = trimmedText.length > 0;
+  const excludedTagId = scope.kind === "tag" ? scope.tagId : null;
+  const extraTagIds: string[] = [];
+  if (tagIds) {
+    for (const id of tagIds) {
+      if (!id || id === excludedTagId || extraTagIds.includes(id)) continue;
+      extraTagIds.push(id);
+    }
+  }
 
   const q: Omit<EmailListQuery, "cursor"> = {
     accountIds: null,
@@ -122,8 +191,9 @@ export function buildScopedEmailListQuery(args: {
     text: hasSearch ? trimmedText : null,
     unread: unreadOnly ? true : null,
     keepIds: [],
-    starred: null,
-    hasAttachment: null,
+    starred: starredOnly ? true : null,
+    ...(extraTagIds.length > 0 ? { tagIds: extraTagIds } : {}),
+    hasAttachment: hasAttachmentOnly ? true : null,
     fromAddress: null,
     groupSenders: false,
     ...(groupConversations && !hasSearch ? { groupConversations: true } : {}),
