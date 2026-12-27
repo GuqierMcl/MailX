@@ -22,6 +22,7 @@ import type {
   MailTag,
   PreviewLines,
   SwipeAction,
+  TagIndicatorStyle,
 } from "@mailx/generated/accounts";
 
 import { FailureBoundary } from "@/components/FailureBoundary";
@@ -48,14 +49,22 @@ import {
   getAccountInlineColors,
   getMailRowMetrics,
   getTagPillColors,
+  parseHexRgb,
   resolveRowCounterpart,
-  resolveRowTags,
+  resolveRowTagDisplay,
   resolveThreadParticipants,
 } from "@/lib/mail-card-helpers";
 import type { HighlightTerm } from "@/lib/search-highlight";
 import { useMailxTheme } from "@/theme/theme-context";
+import { DEFAULT_TAG_COLOR_HEX } from "@/theme/tokens";
 
-export type SupportedMobileSwipeAction = "read" | "archive" | "star" | "delete";
+export type SupportedMobileSwipeAction =
+  | "read"
+  | "archive"
+  | "star"
+  | "snooze"
+  | "setAside"
+  | "delete";
 
 export function normalizeMobileSwipeAction(
   action: SwipeAction | undefined,
@@ -67,6 +76,8 @@ export function normalizeMobileSwipeAction(
     case "read":
     case "archive":
     case "star":
+    case "snooze":
+    case "setAside":
     case "delete":
       return action;
     default:
@@ -87,7 +98,9 @@ export interface MailRowProps {
   showOfflineMarker: boolean;
   isSentFolder?: boolean;
   isSnoozedView?: boolean;
+  isSetAsideView?: boolean;
   isArchivedView?: boolean;
+  tagIndicator?: TagIndicatorStyle;
   tagsById?: ReadonlyMap<string, MailTag>;
   activeTagId?: string | null;
   highlightTerms?: readonly HighlightTerm[];
@@ -122,7 +135,9 @@ export function MailRow({
   showOfflineMarker,
   isSentFolder = false,
   isSnoozedView = false,
+  isSetAsideView = false,
   isArchivedView = false,
+  tagIndicator = "dotAndName",
   tagsById,
   activeTagId = null,
   highlightTerms,
@@ -217,11 +232,13 @@ export function MailRow({
   const accountInlineColors = showAccountName
     ? getAccountInlineColors(account?.color, palette.isDark, palette.textSubtle)
     : null;
-  const { primary: primaryTag, overflow: tagOverflow } = resolveRowTags(
+  const tagDisplay = resolveRowTagDisplay(
     email.tagIds,
     tagsById,
     activeTagId,
+    tagIndicator,
   );
+  const primaryTag = tagDisplay.primary;
   const primaryTagColors = primaryTag
     ? getTagPillColors(primaryTag.color, palette.isDark)
     : null;
@@ -331,6 +348,18 @@ export function MailRow({
         label = email.isStarred
           ? t("mail:actions.unstar", { defaultValue: "Unstar" })
           : t("mail:actions.star", { defaultValue: "Star" });
+        break;
+      case "snooze":
+        bg = palette.snoozeOrange;
+        iconName = "time-outline";
+        label = t("mail:snooze.title", { defaultValue: "Snooze" });
+        break;
+      case "setAside":
+        bg = palette.setAsideViolet;
+        iconName = isSetAsideView ? "file-tray-outline" : "bookmark-outline";
+        label = isSetAsideView
+          ? t("mail:snooze.unsetAside", { defaultValue: "Inbox" })
+          : t("mail:snooze.setAside", { defaultValue: "Set aside" });
         break;
       case "delete":
         bg = palette.destructive;
@@ -689,7 +718,38 @@ export function MailRow({
             />
           ) : null}
 
-          {primaryTag && primaryTagColors ? (
+          {tagDisplay.mode === "dotOnly" && tagDisplay.dots.length > 0 ? (
+            <View style={styles.tagGroup}>
+              {tagDisplay.dots.map((tag) => {
+                const dotColor = parseHexRgb(tag.color)
+                  ? tag.color.trim()
+                  : DEFAULT_TAG_COLOR_HEX;
+                return (
+                  <View
+                    key={tag.id}
+                    style={[styles.tagDotOnly, { backgroundColor: dotColor }]}
+                  />
+                );
+              })}
+              {tagDisplay.overflow > 0 ? (
+                <View
+                  style={[
+                    styles.tagOverflowPill,
+                    { backgroundColor: palette.subtlePillBg },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.tagOverflowText,
+                      { color: palette.textSubtle },
+                    ]}
+                  >
+                    +{tagDisplay.overflow}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+          ) : primaryTag && primaryTagColors ? (
             <View style={styles.tagGroup}>
               <View
                 style={[
@@ -713,7 +773,7 @@ export function MailRow({
                   {primaryTag.name}
                 </Text>
               </View>
-              {tagOverflow > 0 ? (
+              {tagDisplay.overflow > 0 ? (
                 <View
                   style={[
                     styles.tagOverflowPill,
@@ -726,7 +786,7 @@ export function MailRow({
                       { color: palette.textSubtle },
                     ]}
                   >
-                    +{tagOverflow}
+                    +{tagDisplay.overflow}
                   </Text>
                 </View>
               ) : null}
@@ -1054,6 +1114,12 @@ const styles = StyleSheet.create({
     width: 5.5,
     height: 5.5,
     borderRadius: 3,
+    flexShrink: 0,
+  },
+  tagDotOnly: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
     flexShrink: 0,
   },
   tagPillText: {

@@ -31,6 +31,7 @@ import type {
   RemoteImagePolicy,
   SwipeAction,
   SyncWindow,
+  TagIndicatorStyle,
   ThemeMode,
   ThreadExpand,
   ThreadOrder,
@@ -61,6 +62,8 @@ const SWIPE_OPTIONS: SwipeAction[] = [
   "archive",
   "read",
   "star",
+  "snooze",
+  "setAside",
   "delete",
   "none",
 ];
@@ -179,6 +182,8 @@ export default function SettingsSectionScreen() {
         return t("settings:mobile.swipeRead", { defaultValue: "Read" });
       case "star":
         return t("settings:mobile.swipeStar", { defaultValue: "Star" });
+      case "snooze":
+        return t("settings:mobile.swipeSnooze", { defaultValue: "Snooze" });
       case "delete":
         return t("settings:mobile.swipeDelete", { defaultValue: "Delete" });
       case "setAside":
@@ -1088,6 +1093,55 @@ export default function SettingsSectionScreen() {
                         appearance: {
                           ...current.appearance,
                           mailboxLabel: opt.value,
+                        },
+                      })
+                    }
+                    label={opt.label}
+                    accessibilityLabel={opt.label}
+                  />
+                ))}
+              </GlassPillGroup>
+
+              <Text style={[styles.subLabel, { color: palette.textMuted }]}>
+                {t("settings:mobile.tagIndicatorLabel", {
+                  defaultValue: "Tags in mail list",
+                })}
+              </Text>
+              <GlassPillGroup spacing={8}>
+                {(
+                  [
+                    {
+                      value: "dotAndName",
+                      label: t("settings:mobile.tagDotAndName", {
+                        defaultValue: "Dot & name",
+                      }),
+                    },
+                    {
+                      value: "dotOnly",
+                      label: t("settings:mobile.tagDotOnly", {
+                        defaultValue: "Dots only",
+                      }),
+                    },
+                    {
+                      value: "hidden",
+                      label: t("settings:mobile.tagHidden", {
+                        defaultValue: "Hidden",
+                      }),
+                    },
+                  ] as { value: TagIndicatorStyle; label: string }[]
+                ).map((opt) => (
+                  <GlassButton
+                    key={opt.value}
+                    compact
+                    active={
+                      (current.appearance.tagIndicator ?? "dotAndName") ===
+                      opt.value
+                    }
+                    onPress={() =>
+                      void update({
+                        appearance: {
+                          ...current.appearance,
+                          tagIndicator: opt.value,
                         },
                       })
                     }

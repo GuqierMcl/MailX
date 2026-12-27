@@ -2,26 +2,35 @@ import { describe, expect, test } from "bun:test";
 
 import type {
   EmailSummary,
+  Folder,
   MailTag,
   SelectedEmail,
   ThreadGroup,
 } from "@mailx/generated/accounts";
 
 import {
+  buildTagToggleDiff,
+  canSnoozeOrSetAside,
   collectSelectedMembers,
+  computeTagCheckState,
   formatSentRecipientsLabel,
+  formatSidebarTagCounts,
   getAccountInlineColors,
   getMailRowMetrics,
   getTagPillColors,
   isRowSelected,
+  nextTagColor,
   parseHexRgb,
   resolveRowCounterpart,
   resolveRowMembers,
+  resolveRowTagDisplay,
   resolveRowTags,
   resolveThreadParticipants,
   selectAllRowMemberIds,
   shouldShowRowDivider,
   toggleRowSelectionIds,
+  totalSetAsideCount,
+  totalSetAsideUnreadCount,
 } from "./mail-card-helpers";
 
 function makeTag(id: string, name: string, color: string): MailTag {
@@ -357,5 +366,101 @@ describe("mail-card-helpers", () => {
       new Set(["m1", "m2", "s1"]),
     );
     expect(collected.map((m) => m.id)).toEqual(["m1", "m2", "s1"]);
+  });
+
+  test("PR #863 3-way tagIndicator, tri-state picker diff, dual-weight tag counts, and setAside helpers", () => {
+    const tags = [
+      makeTag("t1", "Work", "#2563eb"),
+      makeTag("t2", "VIP", "#0d9488"),
+      makeTag("t3", "Ops", "#16a34a"),
+      makeTag("t4", "Tax", "#d97706"),
+      makeTag("t5", "Later", "#ea580c"),
+    ];
+    const tagsById = new Map(tags.map((t) => [t.id, t]));
+    const ids = tags.map((t) => t.id);
+
+    expect(
+      resolveRowTagDisplay(ids, tagsById, null, "hidden"),
+    ).toEqual({ mode: "hidden", primary: null, dots: [], overflow: 0 });
+
+    const dotOnly = resolveRowTagDisplay(ids, tagsById, null, "dotOnly");
+    expect(dotOnly.dots.length).toBe(4);
+    expect(dotOnly.overflow).toBe(1);
+
+    const dotAndName = resolveRowTagDisplay(ids, tagsById, "t1", "dotAndName");
+    expect(dotAndName.primary?.id).toBe("t2");
+    expect(dotAndName.overflow).toBe(3);
+
+    expect(nextTagColor([makeTag("a", "A", "#2563eb")])).toBe("#0d9488");
+
+    const targets = [
+      { id: "e1", tagIds: ["t1", "t2"] },
+      { id: "e2", tagIds: ["t1"] },
+    ];
+    expect(computeTagCheckState("t1", targets)).toBe("checked");
+    expect(computeTagCheckState("t2", targets)).toBe("indeterminate");
+    expect(computeTagCheckState("t3", targets)).toBe("unchecked");
+    expect(buildTagToggleDiff("t1", targets)).toEqual({
+      addTagIds: [],
+      removeTagIds: ["t1"],
+    });
+    expect(buildTagToggleDiff("t2", targets)).toEqual({
+      addTagIds: ["t2"],
+      removeTagIds: [],
+    });
+
+    expect(formatSidebarTagCounts(0, 0)).toEqual({
+      unreadText: null,
+      totalText: null,
+    });
+    expect(formatSidebarTagCounts(0, 5)).toEqual({
+      unreadText: null,
+      totalText: "5",
+    });
+    expect(formatSidebarTagCounts(2, 5)).toEqual({
+      unreadText: "2",
+      totalText: "/ 5",
+    });
+
+    const inboxFolder = {
+      id: "f-inbox",
+      accountId: "acc-1",
+      role: "inbox",
+      selectable: true,
+      setAsideCount: 3,
+      setAsideUnreadCount: 1,
+    } as unknown as Folder;
+    const sentFolder = {
+      id: "f-sent",
+      accountId: "acc-1",
+      role: "sent",
+      selectable: true,
+      setAsideCount: 99,
+      setAsideUnreadCount: 99,
+    } as unknown as Folder;
+    expect(totalSetAsideCount([inboxFolder, sentFolder])).toBe(3);
+    expect(totalSetAsideUnreadCount([inboxFolder, sentFolder])).toBe(1);
+    const foldersById = new Map([
+      [inboxFolder.id, inboxFolder],
+      [sentFolder.id, sentFolder],
+    ]);
+    expect(
+      canSnoozeOrSetAside(
+        { folderId: "f-inbox", localOnly: false, snoozedUntil: undefined },
+        foldersById,
+      ),
+    ).toBe(true);
+    expect(
+      canSnoozeOrSetAside(
+        { folderId: "f-sent", localOnly: false, snoozedUntil: undefined },
+        foldersById,
+      ),
+    ).toBe(false);
+    expect(
+      canSnoozeOrSetAside(
+        { folderId: "f-inbox", localOnly: true, snoozedUntil: undefined },
+        foldersById,
+      ),
+    ).toBe(false);
   });
 });

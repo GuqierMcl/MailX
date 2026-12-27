@@ -79,6 +79,9 @@ export function resolveScopeDisplayTitle(
   if (scope.kind === "snoozed") {
     return t("mail:nav.snoozed", { defaultValue: "Snoozed" });
   }
+  if (scope.kind === "setAside") {
+    return t("mail:nav.setAside", { defaultValue: "Set aside" });
+  }
   if (scope.kind === "archived") {
     return t("mail:nav.archived", { defaultValue: "Archive" });
   }
@@ -134,12 +137,14 @@ export function buildScopedEmailListQuery(args: {
     if (hasSearch) {
       q.archive = "include";
       q.snooze = "include";
+      q.setAside = "include";
     }
   } else if (scope.kind === "unified") {
     q.folderRole = scope.role;
     if (hasSearch) {
       q.archive = "include";
       q.snooze = "include";
+      q.setAside = "include";
     }
   } else if (scope.kind === "unread") {
     q.accountIds = scope.accountId ? [scope.accountId] : null;
@@ -147,6 +152,7 @@ export function buildScopedEmailListQuery(args: {
     q.excludeFolderRoles = ["junk", "trash", "drafts", "sent"];
     q.archive = "exclude";
     q.snooze = "exclude";
+    q.setAside = "exclude";
     q.blocked = "exclude";
   } else if (scope.kind === "starred") {
     q.accountIds = scope.accountId ? [scope.accountId] : null;
@@ -154,10 +160,16 @@ export function buildScopedEmailListQuery(args: {
     q.excludeFolderRoles = ["trash", "junk"];
     q.archive = "include";
     q.snooze = "include";
+    q.setAside = "include";
   } else if (scope.kind === "snoozed") {
     q.folderRole = "inbox";
     q.accountIds = scope.accountId ? [scope.accountId] : null;
     q.snooze = "only";
+    q.archive = null;
+  } else if (scope.kind === "setAside") {
+    q.folderRole = "inbox";
+    q.accountIds = scope.accountId ? [scope.accountId] : null;
+    q.setAside = "only";
     q.archive = null;
   } else if (scope.kind === "archived") {
     q.archive = "only";
@@ -166,12 +178,14 @@ export function buildScopedEmailListQuery(args: {
     q.tagId = scope.tagId;
     q.archive = "include";
     q.snooze = "include";
+    q.setAside = "include";
     q.excludeFolderRoles = ["trash", "junk"];
   } else if (scope.kind === "folder") {
     q.accountIds = [scope.accountId];
     q.folderId = scope.folderId;
     if (hasSearch) {
       q.archive = "include";
+      q.setAside = "include";
     }
   }
 
@@ -185,6 +199,7 @@ export function buildSearchEmailQuery(args: {
   unreadOnly: boolean;
   starredOnly: boolean;
   hasAttachmentOnly: boolean;
+  tagIds?: readonly string[];
   limit?: number;
 }): Omit<EmailListQuery, "cursor"> {
   const {
@@ -193,9 +208,12 @@ export function buildSearchEmailQuery(args: {
     unreadOnly,
     starredOnly,
     hasAttachmentOnly,
+    tagIds,
     limit = DEFAULT_SEARCH_PAGE_SIZE,
   } = args;
   const trimmedText = args.text.trim();
+  const normalizedTagIds =
+    tagIds && tagIds.length > 0 ? Array.from(new Set(tagIds)) : [];
 
   if (
     scopeMode === "all" ||
@@ -209,10 +227,12 @@ export function buildSearchEmailQuery(args: {
       excludeFolderRoles: ["junk", "trash"],
       archive: "include",
       snooze: "include",
+      setAside: "include",
       text: trimmedText || null,
       unread: unreadOnly ? true : null,
       keepIds: [],
       starred: starredOnly ? true : null,
+      ...(normalizedTagIds.length > 0 ? { tagIds: normalizedTagIds } : {}),
       hasAttachment: hasAttachmentOnly ? true : null,
       fromAddress: null,
       groupSenders: false,
@@ -229,13 +249,14 @@ export function buildSearchEmailQuery(args: {
     limit,
   });
 
-  // Inside search, include archived & snoozed items when searching Inbox/Unified/Folder
+  // Inside search, include archived, snoozed & set-aside items when searching Inbox/Unified/Folder
   if (
     scope.kind === "unifiedInbox" ||
     scope.kind === "unified" ||
     scope.kind === "folder"
   ) {
     scoped.archive = "include";
+    scoped.setAside = "include";
     if (scope.kind !== "folder") {
       scoped.snooze = "include";
     }
@@ -243,6 +264,9 @@ export function buildSearchEmailQuery(args: {
   if (unreadOnly) scoped.unread = true;
   if (starredOnly) scoped.starred = true;
   if (hasAttachmentOnly) scoped.hasAttachment = true;
+  if (normalizedTagIds.length > 0) {
+    scoped.tagIds = normalizedTagIds;
+  }
 
   return scoped;
 }

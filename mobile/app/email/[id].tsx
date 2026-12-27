@@ -35,6 +35,8 @@ import {
   ExpandedMessageCard,
   ReaderTagChips,
 } from "@/features/mail/ReaderMessageCard";
+import { SnoozeSheet } from "@/features/mail/SnoozeSheet";
+import { TagPickerSheet } from "@/features/mail/TagPickerSheet";
 import { UndoToast } from "@/features/mail/UndoToast";
 import {
   buildMobileThreadStream,
@@ -51,6 +53,11 @@ import {
 import { formatMobileError } from "@/lib/errors";
 import { accountFolderLabel } from "@/lib/folder-tree";
 import { MailxApiError, mobileClient } from "@/lib/mobile-client";
+import {
+  rememberUserRemovedIds,
+  resolveReaderAfterSyncLoss,
+  wasRemovedByUser,
+} from "@/lib/own-removals";
 import { useMailxApp } from "@/state/app-context";
 import { useMailxTheme } from "@/theme/theme-context";
 
@@ -61,7 +68,7 @@ export default function EmailReaderScreen() {
   const insets = useSafeAreaInsets();
   const { t } = useTranslation();
   const { palette } = useMailxTheme();
-  const { accounts, settings, showToast } = useMailxApp();
+  const { accounts, settings, scope, syncDataEpoch, showToast } = useMailxApp();
   const queryClient = useQueryClient();
 
   const [activeEmailId, setActiveEmailId] = useState(initialId);
@@ -76,6 +83,8 @@ export default function EmailReaderScreen() {
   const [showAllMiddle, setShowAllMiddle] = useState(false);
   const [moreModalVisible, setMoreModalVisible] = useState(false);
   const [moveModalVisible, setMoveModalVisible] = useState(false);
+  const [snoozeSheetVisible, setSnoozeSheetVisible] = useState(false);
+  const [tagSheetVisible, setTagSheetVisible] = useState(false);
 
   const initializedThreadForRef = useRef<string | null>(null);
   const autoMarkedIdsRef = useRef<Set<string>>(new Set());
@@ -83,6 +92,10 @@ export default function EmailReaderScreen() {
     new Map(),
   );
   const requestedPreviewsRef = useRef<Set<string>>(new Set());
+  const ownRemovalsRef = useRef<Map<string, number>>(new Map());
+  const lastSyncEpochRef = useRef(syncDataEpoch);
+  const previousThreadRef = useRef<EmailSummary[]>([]);
+  const notifiedServerRemovalForRef = useRef<string | null>(null);
 
   const clearAllAutoMarkTimers = useCallback(() => {
     for (const timer of autoMarkTimersRef.current.values()) {
@@ -380,10 +393,102 @@ export default function EmailReaderScreen() {
     [conversationSeedId, effectiveMode, router, threadMessages, threadOrder],
   );
 
+  useEffect(() => {
+    if (threadMessages.length > 0) {
+      previousThreadRef.current = threadMessages;
+    }
+  }, [threadMessages]);
+
+  // PR #857 sync-loss guard: when sync settles and the active message was
+  // replaced or removed on the server (not by our own user action), switch to
+  // a surviving conversation neighbor or navigate back with a quiet explanation.
+  useEffect(() => {
+    if (syncDataEpoch === lastSyncEpochRef.current) return;
+    lastSyncEpochRef.current = syncDataEpoch;
+    if (!activeEmailId) return;
+
+    let cancelled = false;
+    void (async () => {
+      let activeMissing = false;
+      try {
+        await mobileClient.emailGet(activeEmailId);
+      } catch (error: unknown) {
+        if (error instanceof MailxApiError && error.code === "notFound") {
+          activeMissing = true;
+        }
+      }
+      if (cancelled || !activeMissing) return;
+
+      let latestMessages: EmailSummary[] = [];
+      try {
+        const conv = await mobileClient.mailConversation(conversationSeedId);
+        latestMessages = conv.messages;
+      } catch {
+        latestMessages = [];
+      }
+      if (cancelled) return;
+
+      const resolution = resolveReaderAfterSyncLoss({
+        activeId: activeEmailId,
+        activeMissing: true,
+        previousThreadMessages: previousThreadRef.current,
+        latestThreadMessages: latestMessages,
+        removedByUser: wasRemovedByUser(ownRemovalsRef.current, activeEmailId),
+        threadOrder,
+      });
+      if (resolution.action === "stay") return;
+
+      if (
+        resolution.notifyServerRemoved &&
+        notifiedServerRemovalForRef.current !== activeEmailId
+      ) {
+        notifiedServerRemovalForRef.current = activeEmailId;
+        showToast(
+          t("mail:reader.removedOnServer", {
+            defaultValue: "This message was updated or removed on the server",
+          }),
+        );
+      }
+      if (resolution.action === "switch") {
+        cancelAutoMarkTimer(activeEmailId, true);
+        if (activeEmailId === conversationSeedId) {
+          setConversationSeedId(resolution.nextId);
+        }
+        setActiveEmailId(resolution.nextId);
+        setExpandedOrder((prev) =>
+          ensureMobileCardExpanded(
+            prev.filter((id) => id !== activeEmailId),
+            resolution.nextId,
+          ),
+        );
+      } else {
+        cancelAutoMarkTimer(activeEmailId, true);
+        if (router.canGoBack()) {
+          router.back();
+        } else {
+          router.replace("/");
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    syncDataEpoch,
+    activeEmailId,
+    conversationSeedId,
+    cancelAutoMarkTimer,
+    router,
+    showToast,
+    t,
+  ]);
+
   const handleArchive = async () => {
     if (!activeSummary) return;
     const targetId = activeSummary.id;
     cancelAutoMarkTimer(targetId, true);
+    rememberUserRemovedIds(ownRemovalsRef.current, [targetId]);
     try {
       const outcome = activeSummary.archived
         ? await mobileClient.emailUnarchive([targetId])
@@ -412,6 +517,7 @@ export default function EmailReaderScreen() {
     if (!activeSummary) return;
     const targetId = activeSummary.id;
     cancelAutoMarkTimer(targetId, true);
+    rememberUserRemovedIds(ownRemovalsRef.current, [targetId]);
     try {
       const res = await mobileClient.emailDelete([targetId], {
         confirmedPermanent,
@@ -467,6 +573,7 @@ export default function EmailReaderScreen() {
     if (!activeSummary) return;
     const targetId = activeSummary.id;
     cancelAutoMarkTimer(targetId, true);
+    rememberUserRemovedIds(ownRemovalsRef.current, [targetId]);
     try {
       const moved = await mobileClient.emailMove([targetId], target.id);
       invalidateAll(targetId);
@@ -993,6 +1100,48 @@ export default function EmailReaderScreen() {
                 </Text>
               </Pressable>
 
+              {!activeSummary.localOnly ? (
+                <Pressable
+                  onPress={() => closeThen(() => setSnoozeSheetVisible(true))}
+                  style={({ pressed }) => [
+                    styles.moreRow,
+                    pressed
+                      ? { backgroundColor: palette.surfaceMuted }
+                      : undefined,
+                  ]}
+                >
+                  <Ionicons
+                    name="time-outline"
+                    size={20}
+                    color={palette.snoozeOrange}
+                  />
+                  <Text style={[styles.moreLabel, { color: palette.text }]}>
+                    {t("mail:actions.snoozeOrSetAside", {
+                      defaultValue: "Snooze / Set aside",
+                    })}
+                  </Text>
+                </Pressable>
+              ) : null}
+
+              <Pressable
+                onPress={() => closeThen(() => setTagSheetVisible(true))}
+                style={({ pressed }) => [
+                  styles.moreRow,
+                  pressed
+                    ? { backgroundColor: palette.surfaceMuted }
+                    : undefined,
+                ]}
+              >
+                <Ionicons
+                  name="pricetag-outline"
+                  size={20}
+                  color={palette.primary}
+                />
+                <Text style={[styles.moreLabel, { color: palette.text }]}>
+                  {t("mail:actions.tag", { defaultValue: "Tags" })}
+                </Text>
+              </Pressable>
+
               <Pressable
                 onPress={() =>
                   closeThen(() => void handleToggleFlag("starred"))
@@ -1084,6 +1233,185 @@ export default function EmailReaderScreen() {
         excludeFolderId={activeSummary?.folderId ?? null}
         onSelectFolder={(folder) => void handleMove(folder)}
         onClose={() => setMoveModalVisible(false)}
+      />
+
+      <SnoozeSheet
+        visible={snoozeSheetVisible}
+        onClose={() => setSnoozeSheetVisible(false)}
+        currentUntil={activeSummary?.snoozedUntil ?? null}
+        isSetAside={scope.kind === "setAside"}
+        weekStartsOn={settings?.settings.appearance.weekStartsOn ?? "monday"}
+        onPickDate={(date) => {
+          if (!activeSummary) return;
+          const targetId = activeSummary.id;
+          cancelAutoMarkTimer(targetId, true);
+          rememberUserRemovedIds(ownRemovalsRef.current, [targetId]);
+          void mobileClient
+            .emailSnooze([targetId], date.toISOString(), false)
+            .then((outcome) => {
+              invalidateAll(targetId);
+              if (outcome.changedCount > 0) {
+                showToast(
+                  t("mail:snooze.snoozedDone", { defaultValue: "Snoozed" }),
+                  outcome.undoToken
+                    ? {
+                        onUndo: async () => {
+                          await mobileClient.emailUndoSnooze(outcome.undoToken!);
+                          invalidateAll(targetId);
+                        },
+                      }
+                    : undefined,
+                );
+                advanceOrBackAfterRemoval(targetId);
+              } else {
+                showToast(
+                  t("mail:snooze.onlyInboxHint", {
+                    defaultValue:
+                      "Only messages in Inbox can be snoozed or set aside",
+                  }),
+                );
+              }
+            })
+            .catch((error: unknown) => showToast(formatMobileError(error, t)));
+        }}
+        onSetAside={() => {
+          if (!activeSummary) return;
+          const targetId = activeSummary.id;
+          cancelAutoMarkTimer(targetId, true);
+          rememberUserRemovedIds(ownRemovalsRef.current, [targetId]);
+          void mobileClient
+            .emailSetAside([targetId], false)
+            .then((outcome) => {
+              invalidateAll(targetId);
+              if (outcome.changedCount > 0) {
+                showToast(
+                  t("mail:snooze.setAsideDone", { defaultValue: "Set aside" }),
+                  outcome.undoToken
+                    ? {
+                        onUndo: async () => {
+                          await mobileClient.emailUndoSetAside(
+                            outcome.undoToken!,
+                          );
+                          invalidateAll(targetId);
+                        },
+                      }
+                    : undefined,
+                );
+                advanceOrBackAfterRemoval(targetId);
+              } else {
+                showToast(
+                  t("mail:snooze.onlyInboxHint", {
+                    defaultValue:
+                      "Only messages in Inbox can be snoozed or set aside",
+                  }),
+                );
+              }
+            })
+            .catch((error: unknown) => showToast(formatMobileError(error, t)));
+        }}
+        onUnsetAside={
+          scope.kind === "setAside"
+            ? () => {
+                if (!activeSummary) return;
+                const targetId = activeSummary.id;
+                cancelAutoMarkTimer(targetId, true);
+                rememberUserRemovedIds(ownRemovalsRef.current, [targetId]);
+                void mobileClient
+                  .emailUnsetAside([targetId], false)
+                  .then((outcome) => {
+                    invalidateAll(targetId);
+                    showToast(
+                      t("mail:snooze.unsetAsideDone", {
+                        defaultValue: "Returned to Inbox",
+                      }),
+                      outcome.undoToken
+                        ? {
+                            onUndo: async () => {
+                              await mobileClient.emailUndoSetAside(
+                                outcome.undoToken!,
+                              );
+                              invalidateAll(targetId);
+                            },
+                          }
+                        : undefined,
+                    );
+                    advanceOrBackAfterRemoval(targetId);
+                  })
+                  .catch((error: unknown) =>
+                    showToast(formatMobileError(error, t)),
+                  );
+              }
+            : undefined
+        }
+        onUnsnooze={
+          activeSummary?.snoozedUntil
+            ? () => {
+                const targetId = activeSummary.id;
+                cancelAutoMarkTimer(targetId, true);
+                rememberUserRemovedIds(ownRemovalsRef.current, [targetId]);
+                void mobileClient
+                  .emailUnsnooze([targetId], false)
+                  .then((outcome) => {
+                    invalidateAll(targetId);
+                    showToast(
+                      t("mail:snooze.unsnoozedDone", {
+                        defaultValue: "Snooze canceled",
+                      }),
+                      outcome.undoToken
+                        ? {
+                            onUndo: async () => {
+                              await mobileClient.emailUndoSnooze(
+                                outcome.undoToken!,
+                              );
+                              invalidateAll(targetId);
+                            },
+                          }
+                        : undefined,
+                    );
+                    advanceOrBackAfterRemoval(targetId);
+                  })
+                  .catch((error: unknown) =>
+                    showToast(formatMobileError(error, t)),
+                  );
+              }
+            : undefined
+        }
+      />
+
+      <TagPickerSheet
+        visible={tagSheetVisible}
+        onClose={() => setTagSheetVisible(false)}
+        tags={tagsQuery.data ?? []}
+        targets={
+          activeSummary
+            ? [{ id: activeSummary.id, tagIds: activeSummary.tagIds }]
+            : []
+        }
+        onApplyDiff={async (addTagIds, removeTagIds) => {
+          if (!activeSummary) return;
+          await mobileClient.emailSetTags(
+            {
+              emailIds: [activeSummary.id],
+              addTagIds,
+              removeTagIds,
+            },
+            false,
+          );
+          invalidateAll(activeSummary.id);
+        }}
+        onCreateAndApply={async (name, color) => {
+          if (!activeSummary) return;
+          const created = await mobileClient.tagCreate({ name, color });
+          await mobileClient.emailSetTags(
+            {
+              emailIds: [activeSummary.id],
+              addTagIds: [created.id],
+              removeTagIds: [],
+            },
+            false,
+          );
+          invalidateAll(activeSummary.id);
+        }}
       />
     </View>
   );

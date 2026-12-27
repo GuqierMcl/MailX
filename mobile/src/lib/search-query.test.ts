@@ -151,4 +151,30 @@ describe("search-query helpers", () => {
     });
     expect(searched.groupConversations).toBeUndefined();
   });
+
+  test("supports setAside scope, excludes setAside in unread, and passes tagIds in search", () => {
+    const setAsideQ = buildScopedEmailListQuery({
+      scope: { kind: "setAside", accountId: "acc-2" },
+    });
+    expect(setAsideQ.folderRole).toBe("inbox");
+    expect(setAsideQ.accountIds).toEqual(["acc-2"]);
+    expect(setAsideQ.setAside).toBe("only");
+
+    const unreadQ = buildScopedEmailListQuery({
+      scope: { kind: "unread" },
+    });
+    expect(unreadQ.setAside).toBe("exclude");
+
+    const multiTagSearch = buildSearchEmailQuery({
+      scope: { kind: "unified", role: "inbox" },
+      scopeMode: "all",
+      text: "",
+      unreadOnly: false,
+      starredOnly: false,
+      hasAttachmentOnly: false,
+      tagIds: ["t1", "t2", "t1"],
+    });
+    expect(multiTagSearch.tagIds).toEqual(["t1", "t2"]);
+    expect(multiTagSearch.setAside).toBe("include");
+  });
 });

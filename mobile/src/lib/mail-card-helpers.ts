@@ -1,10 +1,12 @@
 import type {
   EmailRecipients,
   EmailSummary,
+  Folder,
   ListDensity,
   MailTag,
   PreviewLines,
   SelectedEmail,
+  TagIndicatorStyle,
   ThreadGroup,
 } from "@mailx/generated/accounts";
 
@@ -13,10 +15,20 @@ import {
   DEFAULT_TAG_COLOR_HEX,
   DEFAULT_TAG_COLOR_RGB,
   LIGHT_PALETTE,
+  TAG_COLOR_PRESETS,
 } from "@/theme/tokens";
+
+export const MAX_ROW_TAG_DOTS = 4;
 
 export interface ResolvedRowTags {
   primary: MailTag | null;
+  overflow: number;
+}
+
+export interface ResolvedRowTagDisplay {
+  mode: TagIndicatorStyle;
+  primary: MailTag | null;
+  dots: MailTag[];
   overflow: number;
 }
 
@@ -45,6 +57,160 @@ export function resolveRowTags(
     primary: visible[0],
     overflow: visible.length - 1,
   };
+}
+
+/**
+ * Mirrors PR #863 3-way list tag indicator (`dotAndName` / `dotOnly` / `hidden`):
+ * - `hidden`: omitted from mail lists (still shown in reading pane)
+ * - `dotOnly`: up to 4 side-by-side colored dots + `+N`
+ * - `dotAndName`: 1 borderless light-tinted micro-pill + `+N`
+ */
+export function resolveRowTagDisplay(
+  tagIds: readonly string[] | undefined,
+  tagsById: ReadonlyMap<string, MailTag> | undefined,
+  activeTagId?: string | null,
+  style: TagIndicatorStyle = "dotAndName",
+): ResolvedRowTagDisplay {
+  if (
+    style === "hidden" ||
+    !tagIds ||
+    tagIds.length === 0 ||
+    !tagsById ||
+    tagsById.size === 0
+  ) {
+    return { mode: style, primary: null, dots: [], overflow: 0 };
+  }
+  const visible: MailTag[] = [];
+  for (const id of tagIds) {
+    if (activeTagId && id === activeTagId) continue;
+    const tag = tagsById.get(id);
+    if (tag) visible.push(tag);
+  }
+  if (visible.length === 0) {
+    return { mode: style, primary: null, dots: [], overflow: 0 };
+  }
+  if (style === "dotOnly") {
+    return {
+      mode: "dotOnly",
+      primary: null,
+      dots: visible.slice(0, MAX_ROW_TAG_DOTS),
+      overflow: Math.max(0, visible.length - MAX_ROW_TAG_DOTS),
+    };
+  }
+  return {
+    mode: "dotAndName",
+    primary: visible[0],
+    dots: [],
+    overflow: visible.length - 1,
+  };
+}
+
+export type TagCheckState = "checked" | "indeterminate" | "unchecked";
+
+export interface TagTargetLike {
+  id: string;
+  tagIds?: readonly string[];
+}
+
+/** Picks the first unused tag preset color, cycling once all presets are used. */
+export function nextTagColor(tags: readonly Pick<MailTag, "color">[]): string {
+  const used = new Set(tags.map((tag) => tag.color.trim().toLowerCase()));
+  for (const preset of TAG_COLOR_PRESETS) {
+    if (!used.has(preset)) return preset;
+  }
+  return TAG_COLOR_PRESETS[tags.length % TAG_COLOR_PRESETS.length];
+}
+
+export function computeTagCheckState(
+  tagId: string,
+  targets: readonly TagTargetLike[],
+): TagCheckState {
+  if (targets.length === 0) return "unchecked";
+  let hits = 0;
+  for (const target of targets) {
+    if (target.tagIds?.includes(tagId)) hits += 1;
+  }
+  if (hits === 0) return "unchecked";
+  if (hits === targets.length) return "checked";
+  return "indeterminate";
+}
+
+export function buildTagToggleDiff(
+  tagId: string,
+  targets: readonly TagTargetLike[],
+): { addTagIds: string[]; removeTagIds: string[] } {
+  const state = computeTagCheckState(tagId, targets);
+  if (state === "checked") {
+    return { addTagIds: [], removeTagIds: [tagId] };
+  }
+  return { addTagIds: [tagId], removeTagIds: [] };
+}
+
+export interface SidebarTagCountsDisplay {
+  unreadText: string | null;
+  totalText: string | null;
+}
+
+/**
+ * Mirrors PR #863 dual-weight sidebar tag counts:
+ * - unread > 0: emphasized unread + muted `/ total`
+ * - unread === 0 && total > 0: muted total only
+ * - total === 0: blank
+ */
+export function formatSidebarTagCounts(
+  unreadCount: number,
+  totalCount: number,
+): SidebarTagCountsDisplay {
+  if (totalCount <= 0) {
+    return { unreadText: null, totalText: null };
+  }
+  if (unreadCount > 0) {
+    return {
+      unreadText: String(unreadCount),
+      totalText: `/ ${totalCount}`,
+    };
+  }
+  return {
+    unreadText: null,
+    totalText: String(totalCount),
+  };
+}
+
+export function totalSetAsideCount(
+  folders: readonly Folder[],
+  accountId?: string | null,
+): number {
+  let total = 0;
+  for (const folder of folders) {
+    if (!folder.selectable || folder.role !== "inbox") continue;
+    if (accountId && folder.accountId !== accountId) continue;
+    total += folder.setAsideCount ?? 0;
+  }
+  return total;
+}
+
+export function totalSetAsideUnreadCount(
+  folders: readonly Folder[],
+  accountId?: string | null,
+): number {
+  let total = 0;
+  for (const folder of folders) {
+    if (!folder.selectable || folder.role !== "inbox") continue;
+    if (accountId && folder.accountId !== accountId) continue;
+    total += folder.setAsideUnreadCount ?? 0;
+  }
+  return total;
+}
+
+export function canSnoozeOrSetAside(
+  email: Pick<EmailSummary, "folderId" | "localOnly" | "snoozedUntil">,
+  foldersById: ReadonlyMap<string, Folder>,
+  isSetAsideView = false,
+): boolean {
+  if (email.localOnly) return false;
+  if (email.snoozedUntil || isSetAsideView) return true;
+  const folder = foldersById.get(email.folderId);
+  return folder?.role === "inbox";
 }
 
 export function parseHexRgb(

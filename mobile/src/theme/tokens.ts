@@ -68,6 +68,8 @@ export interface MailxPalette {
   /** Swipe / action semantic colors */
   archiveTeal: string;
   moveIndigo: string;
+  snoozeOrange: string;
+  setAsideViolet: string;
   destructive: string;
   destructiveBg: string;
   warning: string;
@@ -133,6 +135,8 @@ export const LIGHT_PALETTE: MailxPalette = {
   offlineGreen: "rgba(5, 150, 105, 0.72)",
   archiveTeal: "#0D9488",
   moveIndigo: "#4F46E5",
+  snoozeOrange: "#EA580C",
+  setAsideViolet: "#7C3AED",
   destructive: "#DC2626",
   destructiveBg: "rgba(220, 38, 38, 0.1)",
   warning: "#B45309",
@@ -190,6 +194,8 @@ export const DARK_PALETTE: MailxPalette = {
   offlineGreen: "rgba(52, 211, 153, 0.75)",
   archiveTeal: "#14B8A6",
   moveIndigo: "#818CF8",
+  snoozeOrange: "#F97316",
+  setAsideViolet: "#8B5CF6",
   destructive: "#F87171",
   destructiveBg: "rgba(248, 113, 113, 0.16)",
   warning: "#FBBF24",
@@ -219,6 +225,21 @@ export const DARK_PALETTE: MailxPalette = {
 
 export const DEFAULT_TAG_COLOR_HEX = "#2563eb";
 export const DEFAULT_TAG_COLOR_RGB = { r: 37, g: 99, b: 235 } as const;
+export const TAG_COLOR_PRESETS: readonly string[] = [
+  "#2563eb",
+  "#0d9488",
+  "#16a34a",
+  "#d97706",
+  "#ea580c",
+  "#dc2626",
+  "#db2777",
+  "#7c3aed",
+];
+export const TAG_STARTER_COLORS = {
+  toReply: "#d97706",
+  toDo: "#2563eb",
+  followUp: "#7c3aed",
+} as const;
 
 export const DEFAULT_ACCOUNT_COLOR = "#2563EB";
 export const ACCOUNT_COLOR_PRESETS: readonly (string | null)[] = [

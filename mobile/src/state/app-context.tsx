@@ -42,6 +42,7 @@ export type MailboxScope =
   | { kind: "unread"; accountId?: string }
   | { kind: "starred"; accountId?: string }
   | { kind: "snoozed"; accountId?: string }
+  | { kind: "setAside"; accountId?: string }
   | { kind: "archived"; accountId?: string }
   | { kind: "tag"; tagId: string; tagName: string; tagColor?: string }
   | { kind: "drafts"; accountId?: string }
@@ -77,6 +78,7 @@ interface MailxAppContextValue {
   accounts: Account[];
   syncStates: Record<string, AccountSyncState>;
   syncQuietNow: number;
+  syncDataEpoch: number;
   settings: SettingsSnapshot | null;
   patchSettings: (patch: SettingsPatch) => Promise<SettingsSnapshot>;
   scope: MailboxScope;
@@ -104,6 +106,7 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
     Record<string, AccountSyncState>
   >({});
   const [syncQuietNow, setSyncQuietNow] = useState(() => Date.now());
+  const [syncDataEpoch, setSyncDataEpoch] = useState(0);
   const syncSnapshotsRef = useRef<Record<string, AccountSyncState>>({});
   const accountsByIdRef = useRef<Map<string, Account>>(new Map());
   const removedAccountIdsRef = useRef<Set<string>>(new Set());
@@ -144,6 +147,12 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
       }
       if (dataChanged || foldersChanged || phaseSettled) {
         void queryClient.invalidateQueries({ queryKey: ["emails"] });
+        void queryClient.invalidateQueries({ queryKey: ["tags"] });
+      }
+      if (dataChanged || phaseSettled) {
+        void queryClient.invalidateQueries({ queryKey: ["emailDetail"] });
+        void queryClient.invalidateQueries({ queryKey: ["conversation"] });
+        setSyncDataEpoch((n) => n + 1);
       }
     },
     [queryClient],
@@ -382,6 +391,8 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "mailStateChanged":
+        case "snoozeDue":
+        case "remindersDue":
         case "newMail":
         case "deletions":
         case "moves":
@@ -389,6 +400,8 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
           void queryClient.invalidateQueries({ queryKey: ["emails"] });
           void queryClient.invalidateQueries({ queryKey: ["folders"] });
           void queryClient.invalidateQueries({ queryKey: ["tags"] });
+          void queryClient.invalidateQueries({ queryKey: ["emailDetail"] });
+          void queryClient.invalidateQueries({ queryKey: ["conversation"] });
           break;
         }
         case "draftChanged": {
@@ -458,6 +471,7 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
       accounts: accountsQuery.data ?? [],
       syncStates: syncStateMap,
       syncQuietNow,
+      syncDataEpoch,
       settings: settingsQuery.data ?? null,
       patchSettings,
       scope,
@@ -476,6 +490,7 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
       accountsQuery.data,
       syncStateMap,
       syncQuietNow,
+      syncDataEpoch,
       settingsQuery.data,
       patchSettings,
       scope,

@@ -33,11 +33,14 @@ import type {
   Folder,
   ListDensity,
   MailboxLabel,
+  MailTag,
   MarkReadScope,
   OutboxItem,
   PreviewLines,
+  TagIndicatorStyle,
 } from "@mailx/generated/accounts";
 
+import { BottomSheetModal } from "@/components/BottomSheetModal";
 import {
   GlassButton,
   GlassDockAction,
@@ -52,6 +55,8 @@ import {
   type SupportedMobileSwipeAction,
 } from "@/features/mail/MailRow";
 import { MoveFolderModal } from "@/features/mail/MoveFolderModal";
+import { SnoozeSheet } from "@/features/mail/SnoozeSheet";
+import { TagFormSheet, TagPickerSheet } from "@/features/mail/TagPickerSheet";
 import { UndoToast } from "@/features/mail/UndoToast";
 import { useListVerificationCodes } from "@/features/mail/useListVerificationCodes";
 import { getAvatarInitial, getTintedAvatarColors } from "@/lib/avatar";
@@ -121,6 +126,7 @@ export default function InboxScreen() {
     accounts,
     syncStates,
     settings,
+    patchSettings,
     scope,
     setScope,
     undoToast,
@@ -128,13 +134,29 @@ export default function InboxScreen() {
   } = useMailxApp();
 
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [unreadOnly, setUnreadOnly] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
   // Multi-select batch state
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const selectionMode = selectedIds.size > 0;
   const [moveModalVisible, setMoveModalVisible] = useState(false);
+  const [batchMoreVisible, setBatchMoreVisible] = useState(false);
+  const [snoozeRequest, setSnoozeRequest] = useState<{
+    ids: string[];
+    currentUntil: string | null;
+    isSetAside: boolean;
+    clearSelection?: boolean;
+  } | null>(null);
+  const [tagPickerRequest, setTagPickerRequest] = useState<{
+    ids: string[];
+    targets: { id: string; tagIds?: readonly string[] }[];
+    clearSelection?: boolean;
+  } | null>(null);
+  const [tagFormState, setTagFormState] = useState<{
+    mode: "create" | "edit";
+    tag?: MailTag;
+  } | null>(null);
+  const [managedTag, setManagedTag] = useState<MailTag | null>(null);
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
 
   const previewDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -148,14 +170,9 @@ export default function InboxScreen() {
     [],
   );
 
-  // Clear selection when scope/filter changes
+  // Clear selection when scope changes
   useEffect(() => {
     setSelectedIds(new Set());
-  }, [scope, unreadOnly]);
-
-  // Reset unread toggle when switching mailbox scope
-  useEffect(() => {
-    setUnreadOnly(false);
   }, [scope]);
 
   // Android hardware / gesture back closes multi-select cleanly
@@ -204,11 +221,10 @@ export default function InboxScreen() {
     () =>
       buildScopedEmailListQuery({
         scope,
-        unreadOnly,
         groupConversations,
         limit: PAGE_SIZE,
       }),
-    [scope, unreadOnly, groupConversations],
+    [scope, groupConversations],
   );
 
   const isDraftsScope = scope.kind === "drafts";
@@ -758,6 +774,67 @@ export default function InboxScreen() {
             );
             break;
           }
+          case "snooze": {
+            if (serverMembers.length === 0) return;
+            setSnoozeRequest({
+              ids: serverMembers.map((member) => member.id),
+              currentUntil: email.snoozedUntil ?? null,
+              isSetAside: scope.kind === "setAside",
+            });
+            break;
+          }
+          case "setAside": {
+            if (serverMembers.length === 0) return;
+            const serverIds = serverMembers.map((member) => member.id);
+            const unsetting = scope.kind === "setAside";
+            const outcome = unsetting
+              ? await mobileClient.emailUnsetAside(
+                  serverIds,
+                  serverIds.length > 1,
+                )
+              : await mobileClient.emailSetAside(
+                  serverIds,
+                  serverIds.length > 1,
+                );
+            invalidateMail();
+            if (outcome.changedCount > 0) {
+              showToast(
+                unsetting
+                  ? outcome.changedCount > 1
+                    ? t("mail:snooze.unsetAsideBatch", {
+                        count: outcome.changedCount,
+                        defaultValue: `Returned ${outcome.changedCount} messages to Inbox`,
+                      })
+                    : t("mail:snooze.unsetAsideDone", {
+                        defaultValue: "Returned to Inbox",
+                      })
+                  : outcome.changedCount > 1
+                    ? t("mail:snooze.setAsideBatch", {
+                        count: outcome.changedCount,
+                        defaultValue: `Set aside ${outcome.changedCount} messages`,
+                      })
+                    : t("mail:snooze.setAsideDone", {
+                        defaultValue: "Set aside",
+                      }),
+                outcome.undoToken
+                  ? {
+                      onUndo: async () => {
+                        await mobileClient.emailUndoSetAside(outcome.undoToken!);
+                        invalidateMail();
+                      },
+                    }
+                  : undefined,
+              );
+            } else {
+              showToast(
+                t("mail:snooze.onlyInboxHint", {
+                  defaultValue:
+                    "Only messages in Inbox can be snoozed or set aside",
+                }),
+              );
+            }
+            break;
+          }
           case "delete":
             await executeDelete(
               members.map((member) => member.id),
@@ -977,7 +1054,7 @@ export default function InboxScreen() {
     [accountsById, scopeAccountId],
   );
 
-  const { pillUnreadCount, actionableUnreadCount } = useMemo(() => {
+  const actionableUnreadCount = useMemo(() => {
     const allFolders = folderQueries.flatMap((q) => q.data ?? []);
     if (
       scope.kind === "unifiedInbox" ||
@@ -991,10 +1068,7 @@ export default function InboxScreen() {
           sum += f.unreadCount;
         }
       }
-      return {
-        pillUnreadCount: known ? sum : null,
-        actionableUnreadCount: known ? sum : null,
-      };
+      return known ? sum : null;
     }
     if (
       scope.kind === "unified" &&
@@ -1008,10 +1082,7 @@ export default function InboxScreen() {
           sum += f.unreadCount;
         }
       }
-      return {
-        pillUnreadCount: null,
-        actionableUnreadCount: known ? sum : null,
-      };
+      return known ? sum : null;
     }
     if (scope.kind === "unread") {
       let sum = 0;
@@ -1023,10 +1094,7 @@ export default function InboxScreen() {
           sum += f.unreadCount;
         }
       }
-      return {
-        pillUnreadCount: null,
-        actionableUnreadCount: known ? sum : null,
-      };
+      return known ? sum : null;
     }
     if (scope.kind === "archived") {
       let sum = 0;
@@ -1036,25 +1104,18 @@ export default function InboxScreen() {
         hasAny = true;
         sum += f.archivedUnreadCount;
       }
-      return {
-        pillUnreadCount: hasAny ? sum : null,
-        actionableUnreadCount: hasAny ? sum : null,
-      };
+      return hasAny ? sum : null;
     }
     if (scope.kind === "folder") {
       const folder = allFolders.find((f) => f.id === scope.folderId);
       if (!folder || !folder.countsKnown) {
-        return { pillUnreadCount: null, actionableUnreadCount: null };
+        return null;
       }
-      return {
-        pillUnreadCount: countsUnread(folder) ? folder.unreadCount : null,
-        actionableUnreadCount:
-          folder.role === "sent" || folder.role === "drafts"
-            ? 0
-            : folder.unreadCount,
-      };
+      return folder.role === "sent" || folder.role === "drafts"
+        ? 0
+        : folder.unreadCount;
     }
-    return { pillUnreadCount: null, actionableUnreadCount: null };
+    return null;
   }, [folderQueries, scope]);
 
   const openDrawerFromEdge = useCallback(() => {
@@ -1079,12 +1140,16 @@ export default function InboxScreen() {
 
   const activeTagId = scope.kind === "tag" ? scope.tagId : null;
   const isSnoozedView = scope.kind === "snoozed";
+  const isSetAsideView = scope.kind === "setAside";
   const isArchivedView = scope.kind === "archived";
+  const tagIndicator: TagIndicatorStyle =
+    settings?.settings.appearance.tagIndicator ?? "dotAndName";
   const listExtraData = useMemo(
     () => ({
       selectedIds,
       selectionMode,
       mailboxLabel,
+      tagIndicator,
       listDensity,
       previewLines,
       showDividers,
@@ -1098,6 +1163,7 @@ export default function InboxScreen() {
       selectedIds,
       selectionMode,
       mailboxLabel,
+      tagIndicator,
       listDensity,
       previewLines,
       showDividers,
@@ -1152,14 +1218,19 @@ export default function InboxScreen() {
   const supportsMarkAllRead =
     scope.kind !== "starred" &&
     scope.kind !== "snoozed" &&
+    scope.kind !== "setAside" &&
+    !isDraftsScope &&
+    !isOutboxScope &&
     !isSentFolder &&
     !(scope.kind === "folder" && scope.folderRole === "drafts");
 
   const showMarkAllRead =
+    accounts.length > 0 &&
     supportsMarkAllRead &&
     (actionableUnreadCount !== null
       ? actionableUnreadCount > 0
       : emails.some((e) => !e.isRead));
+  const showSearchButton = accounts.length > 0 && !isOutboxScope;
 
   const showAccountIndicator =
     accounts.length > 1 && !scopeAccount;
@@ -1265,7 +1336,43 @@ export default function InboxScreen() {
             </View>
 
             <View style={styles.headerSideRight}>
-              {accounts.length > 0 && !isOutboxScope ? (
+              {showMarkAllRead && showSearchButton ? (
+                <GlassPillGroup spacing={6}>
+                  <GlassButton
+                    compact
+                    variant="nav"
+                    onPress={() => void handleMarkScopeRead()}
+                    accessibilityLabel={t("mail:actions.markAllRead", {
+                      defaultValue: "Mark all read",
+                    })}
+                    icon={
+                      <Ionicons
+                        name="checkmark-done-outline"
+                        size={18}
+                        color={palette.text}
+                      />
+                    }
+                  />
+                  <GlassButton
+                    compact
+                    variant="nav"
+                    onPress={() => {
+                      if (Platform.OS === "ios") {
+                        void Haptics.impactAsync(
+                          Haptics.ImpactFeedbackStyle.Light,
+                        );
+                      }
+                      router.push("/search");
+                    }}
+                    accessibilityLabel={t("common:search", {
+                      defaultValue: "Search",
+                    })}
+                    icon={
+                      <Ionicons name="search" size={19} color={palette.text} />
+                    }
+                  />
+                </GlassPillGroup>
+              ) : showSearchButton ? (
                 <GlassButton
                   compact
                   variant="nav"
@@ -1284,69 +1391,26 @@ export default function InboxScreen() {
                     <Ionicons name="search" size={19} color={palette.text} />
                   }
                 />
+              ) : showMarkAllRead ? (
+                <GlassButton
+                  compact
+                  variant="nav"
+                  onPress={() => void handleMarkScopeRead()}
+                  accessibilityLabel={t("mail:actions.markAllRead", {
+                    defaultValue: "Mark all read",
+                  })}
+                  icon={
+                    <Ionicons
+                      name="checkmark-done-outline"
+                      size={18}
+                      color={palette.text}
+                    />
+                  }
+                />
               ) : null}
             </View>
           </View>
         )}
-
-        {/* Filter pills */}
-        {accounts.length > 0 &&
-        !selectionMode &&
-        !isDraftsScope &&
-        !isOutboxScope &&
-        (scope.kind !== "unread" || showMarkAllRead) ? (
-          <View style={styles.filterRow}>
-            {scope.kind !== "unread" ? (
-              <GlassPillGroup spacing={8}>
-                <GlassButton
-                  compact
-                  active={!unreadOnly}
-                  onPress={() => setUnreadOnly(false)}
-                  label={t("mail:filters.all", { defaultValue: "All" })}
-                  accessibilityLabel={t("mail:filters.all", {
-                    defaultValue: "All",
-                  })}
-                />
-                <GlassButton
-                  compact
-                  active={unreadOnly}
-                  onPress={() => setUnreadOnly(true)}
-                  label={
-                    pillUnreadCount !== null && pillUnreadCount > 0
-                      ? t("mail:filters.unreadWithCount", {
-                          count: pillUnreadCount,
-                          defaultValue: `Unread · ${pillUnreadCount}`,
-                        })
-                      : t("mail:filters.unread", { defaultValue: "Unread" })
-                  }
-                  accessibilityLabel={t("mail:filters.unread", {
-                    defaultValue: "Unread",
-                  })}
-                />
-              </GlassPillGroup>
-            ) : (
-              <View />
-            )}
-
-            {showMarkAllRead ? (
-              <GlassButton
-                compact
-                variant="nav"
-                onPress={() => void handleMarkScopeRead()}
-                accessibilityLabel={t("mail:actions.markAllRead", {
-                  defaultValue: "Mark all read",
-                })}
-                icon={
-                  <Ionicons
-                    name="checkmark-done-outline"
-                    size={18}
-                    color={palette.textMuted}
-                  />
-                }
-              />
-            ) : null}
-          </View>
-        ) : null}
       </View>
 
       {/* Failed / Unknown Outbox Top Attention Banner */}
@@ -2144,7 +2208,9 @@ export default function InboxScreen() {
                 showOfflineMarker={showOfflineMarker}
                 isSentFolder={isSentFolder}
                 isSnoozedView={isSnoozedView}
+                isSetAsideView={isSetAsideView}
                 isArchivedView={isArchivedView}
+                tagIndicator={tagIndicator}
                 tagsById={tagsById}
                 activeTagId={activeTagId}
                 verificationCodes={verificationCodes}
@@ -2220,21 +2286,6 @@ export default function InboxScreen() {
                 />
               }
             />
-            {selectedAccountId ? (
-              <GlassDockAction
-                onPress={() => setMoveModalVisible(true)}
-                accessibilityLabel={t("mail:actions.moveToFolder", {
-                  defaultValue: "Move",
-                })}
-                icon={
-                  <Ionicons
-                    name="folder-outline"
-                    size={20}
-                    color={palette.moveIndigo}
-                  />
-                }
-              />
-            ) : null}
             <GlassDockAction
               destructive
               onPress={() => {
@@ -2252,6 +2303,19 @@ export default function InboxScreen() {
                   name="trash-outline"
                   size={20}
                   color={palette.destructive}
+                />
+              }
+            />
+            <GlassDockAction
+              onPress={() => setBatchMoreVisible(true)}
+              accessibilityLabel={t("mail:actions.more", {
+                defaultValue: "More actions",
+              })}
+              icon={
+                <Ionicons
+                  name="ellipsis-horizontal"
+                  size={20}
+                  color={palette.text}
                 />
               }
             />
@@ -2308,6 +2372,8 @@ export default function InboxScreen() {
         onOpenAddAccount={() => router.push("/accounts/add")}
         onOpenAccounts={() => router.push("/accounts")}
         onOpenSettings={() => router.push("/settings")}
+        onCreateTag={() => setTagFormState({ mode: "create" })}
+        onManageTag={(tag) => setManagedTag(tag)}
       />
 
       <MoveFolderModal
@@ -2317,6 +2383,581 @@ export default function InboxScreen() {
         onSelectFolder={(folder) => void handleBatchMove(folder)}
         onClose={() => setMoveModalVisible(false)}
       />
+
+      {/* Multi-select More Actions Sheet */}
+      <BottomSheetModal
+        visible={batchMoreVisible}
+        onClose={() => setBatchMoreVisible(false)}
+        closeAccessibilityLabel={t("common:close", { defaultValue: "Close" })}
+        cardStyle={styles.sheetCard}
+      >
+        {({ closeThen }) => {
+          const serverMembers = selectedMembers.filter((m) => !m.localOnly);
+          return (
+            <View style={styles.sheetList}>
+              {serverMembers.length > 0 ? (
+                <Pressable
+                  onPress={() =>
+                    closeThen(() =>
+                      setSnoozeRequest({
+                        ids: serverMembers.map((m) => m.id),
+                        currentUntil:
+                          serverMembers.length === 1 && serverMembers[0].snoozed
+                            ? "active"
+                            : null,
+                        isSetAside: scope.kind === "setAside",
+                        clearSelection: true,
+                      }),
+                    )
+                  }
+                  style={({ pressed }) => [
+                    styles.sheetRow,
+                    pressed
+                      ? { backgroundColor: palette.surfaceMuted }
+                      : undefined,
+                  ]}
+                >
+                  <Ionicons
+                    name="time-outline"
+                    size={20}
+                    color={palette.snoozeOrange}
+                  />
+                  <Text style={[styles.sheetLabel, { color: palette.text }]}>
+                    {t("mail:actions.snoozeOrSetAside", {
+                      defaultValue: "Snooze / Set aside",
+                    })}
+                  </Text>
+                </Pressable>
+              ) : null}
+
+              {selectedMembers.length > 0 ? (
+                <Pressable
+                  onPress={() =>
+                    closeThen(() =>
+                      setTagPickerRequest({
+                        ids: selectedMembers.map((m) => m.id),
+                        targets: selectedMembers.map((m) => ({
+                          id: m.id,
+                          tagIds: m.tagIds,
+                        })),
+                        clearSelection: true,
+                      }),
+                    )
+                  }
+                  style={({ pressed }) => [
+                    styles.sheetRow,
+                    pressed
+                      ? { backgroundColor: palette.surfaceMuted }
+                      : undefined,
+                  ]}
+                >
+                  <Ionicons
+                    name="pricetag-outline"
+                    size={20}
+                    color={palette.primary}
+                  />
+                  <Text style={[styles.sheetLabel, { color: palette.text }]}>
+                    {t("mail:actions.tag", { defaultValue: "Tags" })}
+                  </Text>
+                </Pressable>
+              ) : null}
+
+              {selectedAccountId ? (
+                <Pressable
+                  onPress={() => closeThen(() => setMoveModalVisible(true))}
+                  style={({ pressed }) => [
+                    styles.sheetRow,
+                    pressed
+                      ? { backgroundColor: palette.surfaceMuted }
+                      : undefined,
+                  ]}
+                >
+                  <Ionicons
+                    name="folder-outline"
+                    size={20}
+                    color={palette.moveIndigo}
+                  />
+                  <Text style={[styles.sheetLabel, { color: palette.text }]}>
+                    {t("mail:actions.moveToFolder", {
+                      defaultValue: "Move to folder",
+                    })}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+          );
+        }}
+      </BottomSheetModal>
+
+      <SnoozeSheet
+        visible={Boolean(snoozeRequest)}
+        onClose={() => setSnoozeRequest(null)}
+        currentUntil={
+          snoozeRequest?.currentUntil && snoozeRequest.currentUntil !== "active"
+            ? snoozeRequest.currentUntil
+            : snoozeRequest?.currentUntil === "active"
+              ? new Date(Date.now() + 86_400_000).toISOString()
+              : null
+        }
+        isSetAside={Boolean(snoozeRequest?.isSetAside)}
+        weekStartsOn={settings?.settings.appearance.weekStartsOn ?? "monday"}
+        onPickDate={(date) => {
+          if (!snoozeRequest || snoozeRequest.ids.length === 0) return;
+          const { ids, clearSelection } = snoozeRequest;
+          void mobileClient
+            .emailSnooze(ids, date.toISOString(), ids.length > 1)
+            .then((outcome) => {
+              invalidateMail();
+              if (clearSelection) setSelectedIds(new Set());
+              if (outcome.changedCount > 0) {
+                showToast(
+                  outcome.changedCount > 1
+                    ? t("mail:snooze.snoozedBatch", {
+                        count: outcome.changedCount,
+                        defaultValue: `Snoozed ${outcome.changedCount} messages`,
+                      })
+                    : t("mail:snooze.snoozedDone", { defaultValue: "Snoozed" }),
+                  outcome.undoToken
+                    ? {
+                        onUndo: async () => {
+                          await mobileClient.emailUndoSnooze(outcome.undoToken!);
+                          invalidateMail();
+                        },
+                      }
+                    : undefined,
+                );
+              } else {
+                showToast(
+                  t("mail:snooze.onlyInboxHint", {
+                    defaultValue:
+                      "Only messages in Inbox can be snoozed or set aside",
+                  }),
+                );
+              }
+            })
+            .catch((error: unknown) => showToast(formatMobileError(error, t)));
+        }}
+        onSetAside={() => {
+          if (!snoozeRequest || snoozeRequest.ids.length === 0) return;
+          const { ids, clearSelection } = snoozeRequest;
+          void mobileClient
+            .emailSetAside(ids, ids.length > 1)
+            .then((outcome) => {
+              invalidateMail();
+              if (clearSelection) setSelectedIds(new Set());
+              if (outcome.changedCount > 0) {
+                showToast(
+                  outcome.changedCount > 1
+                    ? t("mail:snooze.setAsideBatch", {
+                        count: outcome.changedCount,
+                        defaultValue: `Set aside ${outcome.changedCount} messages`,
+                      })
+                    : t("mail:snooze.setAsideDone", {
+                        defaultValue: "Set aside",
+                      }),
+                  outcome.undoToken
+                    ? {
+                        onUndo: async () => {
+                          await mobileClient.emailUndoSetAside(
+                            outcome.undoToken!,
+                          );
+                          invalidateMail();
+                        },
+                      }
+                    : undefined,
+                );
+              } else {
+                showToast(
+                  t("mail:snooze.onlyInboxHint", {
+                    defaultValue:
+                      "Only messages in Inbox can be snoozed or set aside",
+                  }),
+                );
+              }
+            })
+            .catch((error: unknown) => showToast(formatMobileError(error, t)));
+        }}
+        onUnsetAside={
+          snoozeRequest?.isSetAside
+            ? () => {
+                const { ids, clearSelection } = snoozeRequest;
+                void mobileClient
+                  .emailUnsetAside(ids, ids.length > 1)
+                  .then((outcome) => {
+                    invalidateMail();
+                    if (clearSelection) setSelectedIds(new Set());
+                    showToast(
+                      outcome.changedCount > 1
+                        ? t("mail:snooze.unsetAsideBatch", {
+                            count: outcome.changedCount,
+                            defaultValue: `Returned ${outcome.changedCount} messages to Inbox`,
+                          })
+                        : t("mail:snooze.unsetAsideDone", {
+                            defaultValue: "Returned to Inbox",
+                          }),
+                      outcome.undoToken
+                        ? {
+                            onUndo: async () => {
+                              await mobileClient.emailUndoSetAside(
+                                outcome.undoToken!,
+                              );
+                              invalidateMail();
+                            },
+                          }
+                        : undefined,
+                    );
+                  })
+                  .catch((error: unknown) =>
+                    showToast(formatMobileError(error, t)),
+                  );
+              }
+            : undefined
+        }
+        onUnsnooze={
+          snoozeRequest?.currentUntil
+            ? () => {
+                const { ids, clearSelection } = snoozeRequest;
+                void mobileClient
+                  .emailUnsnooze(ids, ids.length > 1)
+                  .then((outcome) => {
+                    invalidateMail();
+                    if (clearSelection) setSelectedIds(new Set());
+                    showToast(
+                      t("mail:snooze.unsnoozedDone", {
+                        defaultValue: "Snooze canceled",
+                      }),
+                      outcome.undoToken
+                        ? {
+                            onUndo: async () => {
+                              await mobileClient.emailUndoSnooze(
+                                outcome.undoToken!,
+                              );
+                              invalidateMail();
+                            },
+                          }
+                        : undefined,
+                    );
+                  })
+                  .catch((error: unknown) =>
+                    showToast(formatMobileError(error, t)),
+                  );
+              }
+            : undefined
+        }
+      />
+
+      <TagPickerSheet
+        visible={Boolean(tagPickerRequest)}
+        onClose={() => setTagPickerRequest(null)}
+        tags={tagsQuery.data ?? []}
+        targets={tagPickerRequest?.targets ?? []}
+        onApplyDiff={async (addTagIds, removeTagIds) => {
+          if (!tagPickerRequest || tagPickerRequest.ids.length === 0) return;
+          await mobileClient.emailSetTags(
+            {
+              emailIds: tagPickerRequest.ids,
+              addTagIds,
+              removeTagIds,
+            },
+            tagPickerRequest.ids.length > 1,
+          );
+          // Update local picker targets optimistically while query invalidates
+          setTagPickerRequest((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  targets: prev.targets.map((target) => {
+                    const nextSet = new Set(target.tagIds ?? []);
+                    for (const id of addTagIds) nextSet.add(id);
+                    for (const id of removeTagIds) nextSet.delete(id);
+                    return { ...target, tagIds: Array.from(nextSet) };
+                  }),
+                }
+              : null,
+          );
+          invalidateMail();
+        }}
+        onCreateAndApply={async (name, color) => {
+          if (!tagPickerRequest || tagPickerRequest.ids.length === 0) return;
+          const created = await mobileClient.tagCreate({ name, color });
+          await mobileClient.emailSetTags(
+            {
+              emailIds: tagPickerRequest.ids,
+              addTagIds: [created.id],
+              removeTagIds: [],
+            },
+            tagPickerRequest.ids.length > 1,
+          );
+          setTagPickerRequest((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  targets: prev.targets.map((target) => ({
+                    ...target,
+                    tagIds: Array.from(
+                      new Set([...(target.tagIds ?? []), created.id]),
+                    ),
+                  })),
+                }
+              : null,
+          );
+          invalidateMail();
+        }}
+      />
+
+      <TagFormSheet
+        visible={Boolean(tagFormState)}
+        mode={tagFormState?.mode ?? "create"}
+        initialName={tagFormState?.tag?.name ?? ""}
+        initialColor={tagFormState?.tag?.color}
+        existingTags={tagsQuery.data ?? []}
+        onClose={() => setTagFormState(null)}
+        onSubmit={async ({ name, color }) => {
+          if (tagFormState?.mode === "edit" && tagFormState.tag) {
+            const updated = await mobileClient.tagUpdate({
+              id: tagFormState.tag.id,
+              name,
+              color,
+            });
+            invalidateMail();
+            if (scope.kind === "tag" && scope.tagId === updated.id) {
+              setScope({
+                kind: "tag",
+                tagId: updated.id,
+                tagName: updated.name,
+                tagColor: updated.color,
+              });
+            }
+            showToast(
+              t("mail:tags.updatedToast", { defaultValue: "Tag updated" }),
+            );
+          } else {
+            await mobileClient.tagCreate({ name, color });
+            invalidateMail();
+            showToast(
+              t("mail:tags.createdToast", { defaultValue: "Tag created" }),
+            );
+          }
+        }}
+      />
+
+      {/* Drawer Long-Press Tag Management Sheet */}
+      <BottomSheetModal
+        visible={Boolean(managedTag)}
+        onClose={() => setManagedTag(null)}
+        title={managedTag?.name}
+        closeAccessibilityLabel={t("common:close", { defaultValue: "Close" })}
+        cardStyle={styles.sheetCard}
+      >
+        {({ closeThen }) => {
+          if (!managedTag) return null;
+          const currentSidebar = settings?.settings.layout.sidebar;
+          const pinnedTagIds = currentSidebar?.pinnedTagIds ?? [];
+          const isPinned = pinnedTagIds.includes(managedTag.id);
+          return (
+            <View style={styles.sheetList}>
+              <Pressable
+                onPress={() =>
+                  closeThen(() => {
+                    const nextPinnedTagIds = isPinned
+                      ? pinnedTagIds.filter((id) => id !== managedTag.id)
+                      : [...pinnedTagIds, managedTag.id];
+                    const nextOrder = isPinned
+                      ? (currentSidebar?.pinnedOrder ?? []).filter(
+                          (tok) => tok !== `tag:${managedTag.id}`,
+                        )
+                      : [
+                          ...(currentSidebar?.pinnedOrder ?? []),
+                          `tag:${managedTag.id}`,
+                        ];
+                    void patchSettings({
+                      layout: {
+                        sidebar: {
+                          header: currentSidebar?.header ?? [],
+                          main: currentSidebar?.main ?? [],
+                          more: currentSidebar?.more ?? [],
+                          hidden: currentSidebar?.hidden ?? [],
+                          ...(currentSidebar?.sections
+                            ? { sections: currentSidebar.sections }
+                            : {}),
+                          ...(currentSidebar?.collapsedSections
+                            ? {
+                                collapsedSections:
+                                  currentSidebar.collapsedSections,
+                              }
+                            : {}),
+                          ...(currentSidebar?.hideTagsSection !== undefined
+                            ? {
+                                hideTagsSection: currentSidebar.hideTagsSection,
+                              }
+                            : {}),
+                          pinnedTagIds: nextPinnedTagIds,
+                          pinnedOrder: nextOrder,
+                        },
+                      },
+                    }).catch((error: unknown) =>
+                      showToast(formatMobileError(error, t)),
+                    );
+                  })
+                }
+                style={({ pressed }) => [
+                  styles.sheetRow,
+                  pressed
+                    ? { backgroundColor: palette.surfaceMuted }
+                    : undefined,
+                ]}
+              >
+                <Ionicons
+                  name={isPinned ? "pin" : "pin-outline"}
+                  size={20}
+                  color={palette.primary}
+                />
+                <Text style={[styles.sheetLabel, { color: palette.text }]}>
+                  {isPinned
+                    ? t("mail:tags.unpinTag", { defaultValue: "Unpin" })
+                    : t("mail:tags.pinTag", { defaultValue: "Pin to sidebar" })}
+                </Text>
+              </Pressable>
+
+              {managedTag.unreadCount > 0 ? (
+                <Pressable
+                  onPress={() =>
+                    closeThen(() => {
+                      void mobileClient
+                        .mailMarkScopeRead({
+                          kind: "tag",
+                          tagId: managedTag.id,
+                        })
+                        .then((res) => {
+                          invalidateMail();
+                          if (res.changedCount > 0) {
+                            showToast(
+                              t("mail:markedAllRead", {
+                                count: res.changedCount,
+                                defaultValue: `Marked ${res.changedCount} read`,
+                              }),
+                            );
+                          }
+                        })
+                        .catch((error: unknown) =>
+                          showToast(formatMobileError(error, t)),
+                        );
+                    })
+                  }
+                  style={({ pressed }) => [
+                    styles.sheetRow,
+                    pressed
+                      ? { backgroundColor: palette.surfaceMuted }
+                      : undefined,
+                  ]}
+                >
+                  <Ionicons
+                    name="checkmark-done-outline"
+                    size={20}
+                    color={palette.textMuted}
+                  />
+                  <Text style={[styles.sheetLabel, { color: palette.text }]}>
+                    {t("mail:tags.markTagRead", {
+                      defaultValue: "Mark all read",
+                    })}
+                  </Text>
+                </Pressable>
+              ) : null}
+
+              <Pressable
+                onPress={() =>
+                  closeThen(() =>
+                    setTagFormState({ mode: "edit", tag: managedTag }),
+                  )
+                }
+                style={({ pressed }) => [
+                  styles.sheetRow,
+                  pressed
+                    ? { backgroundColor: palette.surfaceMuted }
+                    : undefined,
+                ]}
+              >
+                <Ionicons
+                  name="create-outline"
+                  size={20}
+                  color={palette.textMuted}
+                />
+                <Text style={[styles.sheetLabel, { color: palette.text }]}>
+                  {t("mail:tags.editTag", { defaultValue: "Edit tag" })}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() =>
+                  closeThen(() => {
+                    const target = managedTag;
+                    Alert.alert(
+                      t("mail:tags.deleteTagConfirmTitle", {
+                        name: target.name,
+                        defaultValue: `Delete tag "${target.name}"?`,
+                      }),
+                      t("mail:tags.deleteTagConfirmMessage", {
+                        defaultValue:
+                          "This removes the tag from all messages without deleting any mail.",
+                      }),
+                      [
+                        {
+                          text: t("common:cancel", { defaultValue: "Cancel" }),
+                          style: "cancel",
+                        },
+                        {
+                          text: t("mail:actions.delete", {
+                            defaultValue: "Delete",
+                          }),
+                          style: "destructive",
+                          onPress: () => {
+                            void mobileClient
+                              .tagDelete(target.id)
+                              .then(() => {
+                                invalidateMail();
+                                if (
+                                  scope.kind === "tag" &&
+                                  scope.tagId === target.id
+                                ) {
+                                  setScope({ kind: "unified", role: "inbox" });
+                                }
+                                showToast(
+                                  t("mail:tags.deletedToast", {
+                                    defaultValue: "Tag deleted",
+                                  }),
+                                );
+                              })
+                              .catch((error: unknown) =>
+                                showToast(formatMobileError(error, t)),
+                              );
+                          },
+                        },
+                      ],
+                    );
+                  })
+                }
+                style={({ pressed }) => [
+                  styles.sheetRow,
+                  pressed
+                    ? { backgroundColor: palette.destructiveBg }
+                    : undefined,
+                ]}
+              >
+                <Ionicons
+                  name="trash-outline"
+                  size={20}
+                  color={palette.destructive}
+                />
+                <Text
+                  style={[styles.sheetLabel, { color: palette.destructive }]}
+                >
+                  {t("mail:tags.deleteTag", { defaultValue: "Delete tag" })}
+                </Text>
+              </Pressable>
+            </View>
+          );
+        }}
+      </BottomSheetModal>
     </View>
   );
 }
@@ -2365,13 +3006,13 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   headerSideLeft: {
-    minWidth: 44,
+    width: 86,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "flex-start",
   },
   headerSideRight: {
-    minWidth: 44,
+    width: 86,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "flex-end",
@@ -2421,10 +3062,25 @@ const styles = StyleSheet.create({
     fontSize: 17,
     fontWeight: "700",
   },
-  filterRow: {
+  sheetCard: {
+    paddingHorizontal: 14,
+  },
+  sheetList: {
+    gap: 2,
+    paddingBottom: 6,
+  },
+  sheetRow: {
+    minHeight: 48,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
+    gap: 12,
+  },
+  sheetLabel: {
+    fontSize: 15,
+    fontWeight: "500",
   },
   groupHeader: {
     paddingHorizontal: 22,

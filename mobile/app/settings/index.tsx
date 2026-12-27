@@ -108,6 +108,8 @@ export default function SettingsMenuScreen() {
         return t("settings:mobile.swipeRead", { defaultValue: "Read" });
       case "star":
         return t("settings:mobile.swipeStar", { defaultValue: "Star" });
+      case "snooze":
+        return t("settings:mobile.swipeSnooze", { defaultValue: "Snooze" });
       case "delete":
         return t("settings:mobile.swipeDelete", { defaultValue: "Delete" });
       case "setAside":
