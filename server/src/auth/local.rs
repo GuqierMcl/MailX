@@ -557,6 +557,42 @@ mod tests {
     }
 
     #[test]
+    fn login_limits_follow_the_client_across_addresses_and_clear_on_success() {
+        let dir = crate::test_support::instance_dir();
+        let (store, created) = password_only_owner(dir.path());
+        let session = created.validated();
+        let login = |email: &str, ip: &str| store.login_local(email, PASSWORD, None, ip, None);
+        for index in 0..RATE_LIMIT_IP_THRESHOLD {
+            let email = format!("other{index}@example.test");
+            assert!(matches!(
+                login(&email, "first"),
+                Err(AuthError::InvalidCredentials)
+            ));
+        }
+        assert!(matches!(
+            login(&session.owner.email, "first"),
+            Err(AuthError::RateLimited { .. })
+        ));
+        store
+            .prepare_enrollment(&session, &password_proof(), "first", "MailX")
+            .unwrap();
+        assert!(matches!(
+            login("other@example.test", "second"),
+            Err(AuthError::InvalidCredentials)
+        ));
+        login("  OWNER@example.test ", "second").unwrap();
+        let conn = store.lock_conn().unwrap();
+        let keys: Vec<String> = conn
+            .prepare("SELECT rate_key FROM login_rate_limits WHERE rate_key LIKE 'login_ip:%'")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(keys, ["login_ip:first"]);
+    }
+
+    #[test]
     fn login_and_reauthentication_limits_are_independent_for_the_same_ip_and_account() {
         let dir = crate::test_support::instance_dir();
         let (store, created) = password_only_owner(dir.path());
@@ -575,6 +611,7 @@ mod tests {
         for key in [
             format!("pair:{}|test", session.owner.email),
             format!("acct:{}", session.owner.email),
+            "login_ip:test".to_owned(),
         ] {
             block(key);
             reauth().unwrap();
