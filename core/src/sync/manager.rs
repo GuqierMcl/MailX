@@ -204,6 +204,22 @@ pub(super) struct WorkerToken {
 }
 
 impl WorkerToken {
+    #[cfg(test)]
+    pub(super) fn test_token(
+        account_id: String,
+        source: String,
+        backend: crate::accounts::backend::MailBackend,
+        revision: u32,
+    ) -> Self {
+        Self {
+            account_id,
+            source,
+            backend,
+            revision,
+            generation: 1,
+        }
+    }
+
     pub(super) fn is_ews(&self) -> bool {
         self.backend == crate::accounts::backend::MailBackend::Ews
     }
@@ -236,6 +252,56 @@ pub(super) struct Shared {
 }
 
 impl Shared {
+    #[cfg(test)]
+    pub(super) fn test_shared(service: &Arc<Mutex<AccountService>>, events: Events) -> Arc<Self> {
+        Arc::new(Self {
+            service: Arc::downgrade(service),
+            states: Mutex::new(HashMap::new()),
+            global_sync_window: Mutex::new(SyncWindow::Days30),
+            global_sync_interval: Mutex::new(SyncInterval::Minute1),
+            focused_folders: Mutex::new(HashMap::new()),
+            events,
+            offline_notifier: Mutex::new(None),
+            writer_wakers: Mutex::new(HashMap::new()),
+            pending_single_shot_auth: Mutex::new(HashMap::new()),
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_init_account(&self, account_id: &str, mailbox_source_id: &str) {
+        self.states.lock().unwrap().insert(
+            account_id.to_owned(),
+            AccountSyncState {
+                account_id: account_id.to_owned(),
+                mailbox_source_id: Some(mailbox_source_id.to_owned()),
+                generation: 1,
+                phase: SyncPhase::Syncing,
+                last_synced_at: None,
+                failure: None,
+                failure_since: None,
+                folder_revision: 0,
+                sequence: 0,
+                folders: Vec::new(),
+            },
+        );
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_folder_revision(&self, account_id: &str, folder_id: &str) -> u32 {
+        self.states
+            .lock()
+            .unwrap()
+            .get(account_id)
+            .and_then(|state| {
+                state
+                    .folders
+                    .iter()
+                    .find(|folder| folder.folder_id == folder_id)
+            })
+            .map(|folder| folder.data_revision)
+            .unwrap_or(0)
+    }
+
     /// Whether side connections (write-back, push watchers) must stay quiet
     /// for this account because it is stopped (`!will_retry`), cooling down on
     /// an `Authentication` retry, or awaiting single-shot manual auth confirmation.
@@ -2487,6 +2553,8 @@ async fn sync_once(
             shared,
             token,
             last_folder_refresh,
+            memory,
+            reconcile,
             fast_folder_ids,
             requested_folders,
         )
@@ -2497,6 +2565,8 @@ async fn sync_once(
             shared,
             token,
             last_folder_refresh,
+            memory,
+            reconcile,
             fast_folder_ids,
             requested_folders,
         )

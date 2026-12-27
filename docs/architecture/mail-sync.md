@@ -176,7 +176,7 @@ UID 只在文件夹及其 `UIDVALIDITY` 世代内有效，不能拿序号或邮�
 
 ## 已实现：可调历史同步范围与后台增量回填
 
-- 热同步（最近 30 天邮件，外加有界的窗口外星标与未读邮件）始终优先保持与服务器对账。在此之外，应用通过全局设置 `mail.syncWindow`（`days30`、`days90`、`year1`、`all`，默认 `days30`）与账号级可选覆盖 `Account.syncWindow`（`null` 表示跟随全局默认；调整走 `update_account_profile`，不重建连接、不重传凭证）控制历史覆盖深度。
+- 热同步（最近 30 天邮件，外加有界的窗口外星标与未读邮件）始终优先保持与服务器对账。Microsoft Graph 与 Exchange EWS 在热同步中也与 IMAP 对齐：对收件箱、归档与自定义目录在 `unread > 0` 时通过有界过滤查询（最多 500 封）补拉窗口外未读邮件，并在查询未达上限时以实测邮件数校准服务器虚高或含非邮件条目的 `unreadItemCount` / `UnreadCount`；对收件箱、归档、已发送与自定义目录额外补拉最多 500 封窗口外星标邮件（跳过垃圾邮件、废纸篓与草稿），并收敛本地已缓存的窗口外已读 / 取消星标状态。为避免轮询刷爆配额，每个目录在同步 Worker 内存中保留上次对账的 `(server_unread, server_total, effective_unseen)` 快照，计数未变、无 delta 变更且距上次完整对账不足 10 分钟（`FULL_RECONCILE_INTERVAL`）时直接复用校准计数、零额外过滤请求；窗口外补拉条目不触发新邮件通知与收信规则，目录存在待写回未读变更时不缓存预写回快照。在此之外，应用通过全局设置 `mail.syncWindow`（`days30`、`days90`、`year1`、`all`，默认 `days30`）与账号级可选覆盖 `Account.syncWindow`（`null` 表示跟随全局默认；调整走 `update_account_profile`，不重建连接、不重传凭证）控制历史覆盖深度。
 - 调大同步范围时，为该账号可选择的非 `junk` / `trash` 文件夹安排后台历史回填；调小范围时保留本机已同步的旧邮件与全文索引，仅停止继续向更早回填及自动对账。
 - 历史回填复用账号现有同步 Worker 在热同步轮次间隙分片执行（单次预算切片、每批 200 封），收到 IDLE 或手动同步唤醒时立即让路；不开启额外并发连接，不触发新邮件通知，也不置亮侧边栏账号的旋转同步动画。
 - IMAP 使用 `EXAMINE` 与 1 天边界重叠的 `UID SEARCH [SINCE <target>] BEFORE <upper+1d>`；Exchange（EWS）使用 `FindItem` 日期范围筛选、`TotalItemsInView` 总数估计与持久化的 `history_cursor_before` 降序游标推进（同时间戳继续翻页，直到该范围拉取完成并写入 `history_covered_since`）。

@@ -19,10 +19,10 @@ const WINDOW_DAYS: i64 = 30;
 const WINDOW_LIMIT: usize = 1_000;
 /// Cap on starred messages outside the ordinary date window pulled per folder,
 /// so a mailbox with thousands of historical stars stays bounded.
-const FLAGGED_WINDOW_LIMIT: usize = 500;
+pub(super) const FLAGGED_WINDOW_LIMIT: usize = 500;
 /// Cap on unread messages outside the ordinary window selection pulled per
 /// folder, so a mailbox with thousands of historical unread mails stays bounded.
-const UNSEEN_WINDOW_LIMIT: usize = 500;
+pub(super) const UNSEEN_WINDOW_LIMIT: usize = 500;
 const HEADER_BATCH_SIZE: usize = 200;
 const FLAGS_BATCH_SIZE: usize = 500;
 const FLAGS_RETRY_BATCH_SIZE: usize = 25;
@@ -32,7 +32,8 @@ const NEW_MAIL_MAX_AGE_HOURS: i64 = 24;
 /// How long a folder whose STATUS is unchanged may skip the full round. The
 /// periodic full round also catches changes STATUS cannot show, such as
 /// `\Flagged` being set or a message being replaced by another.
-const FULL_RECONCILE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+pub(super) const FULL_RECONCILE_INTERVAL: std::time::Duration =
+    std::time::Duration::from_secs(10 * 60);
 
 /// STATUS of a folder when it last completed a full round, kept in memory by
 /// the account worker. Starting a worker therefore always begins with full rounds.
@@ -43,9 +44,22 @@ pub(super) struct StatusSnapshot {
     reconciled_at: Instant,
 }
 
+/// Reconciled folder counts for Microsoft Graph and Exchange EWS, kept in memory
+/// by the account worker so quiet polling rounds reuse calibrated unread counts
+/// without repeating filtered queries until counts change or the periodic
+/// reconcile interval elapses.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct RemoteCountSnapshot {
+    pub server_unread: u32,
+    pub server_total: u32,
+    pub effective_unseen: u32,
+    pub reconciled_at: Instant,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct FolderMemory {
     statuses: HashMap<String, StatusSnapshot>,
+    remote_counts: HashMap<String, RemoteCountSnapshot>,
     /// Non-INBOX folders whose `EXAMINE` completed with `NO`/`BAD` in the
     /// current `LIST` cycle. Skipped on routine rounds until the next `LIST`
     /// refresh or explicit full reconcile (`reconcile.all`).
@@ -59,6 +73,7 @@ impl FolderMemory {
 
     pub(super) fn clear(&mut self) {
         self.statuses.clear();
+        self.remote_counts.clear();
         self.rejected_examine.clear();
     }
 
@@ -69,17 +84,32 @@ impl FolderMemory {
     pub(super) fn retain_targets(&mut self, targets: &[(String, String)]) {
         let keep: HashSet<&str> = targets.iter().map(|(id, _)| id.as_str()).collect();
         self.statuses.retain(|id, _| keep.contains(id.as_str()));
+        self.remote_counts
+            .retain(|id, _| keep.contains(id.as_str()));
         self.rejected_examine
             .retain(|id, _| keep.contains(id.as_str()));
     }
 
     pub(super) fn remove(&mut self, folder_id: &str) -> Option<StatusSnapshot> {
+        self.remote_counts.remove(folder_id);
         self.statuses.remove(folder_id)
     }
 
     pub(super) fn insert(&mut self, folder_id: String, snapshot: StatusSnapshot) {
         self.rejected_examine.remove(&folder_id);
         self.statuses.insert(folder_id, snapshot);
+    }
+
+    pub(super) fn take_remote_counts(&mut self, folder_id: &str) -> Option<RemoteCountSnapshot> {
+        self.remote_counts.remove(folder_id)
+    }
+
+    pub(super) fn insert_remote_counts(
+        &mut self,
+        folder_id: String,
+        snapshot: RemoteCountSnapshot,
+    ) {
+        self.remote_counts.insert(folder_id, snapshot);
     }
 
     pub(super) fn rejected_examine(&self, folder_id: &str) -> Option<&SyncFailure> {
@@ -93,11 +123,48 @@ impl FolderMemory {
 
 /// Only user-facing mail folders pull historical unread messages outside the
 /// ordinary window; spam, trash, drafts and sent never waste bandwidth on them.
-fn pulls_historical_unseen(role: FolderRole) -> bool {
+pub(super) fn pulls_historical_unseen(role: FolderRole) -> bool {
     matches!(
         role,
         FolderRole::Inbox | FolderRole::Archive | FolderRole::Other
     )
+}
+
+/// User-facing folders whose historical starred messages participate in the
+/// unified Starred view (excludes junk, trash, and drafts).
+pub(super) fn pulls_historical_flagged(role: FolderRole) -> bool {
+    matches!(
+        role,
+        FolderRole::Inbox | FolderRole::Archive | FolderRole::Sent | FolderRole::Other
+    )
+}
+
+/// Builds a canonical flag list for synthetic out-of-window flag convergence
+/// updates without dropping existing draft/reply/forward state.
+pub(super) fn synthesized_flags(
+    is_read: bool,
+    is_flagged: bool,
+    is_draft: bool,
+    is_replied: bool,
+    is_forwarded: bool,
+) -> Vec<String> {
+    let mut flags = Vec::new();
+    if is_read {
+        flags.push("\\Seen".into());
+    }
+    if is_flagged {
+        flags.push("\\Flagged".into());
+    }
+    if is_draft {
+        flags.push("\\Draft".into());
+    }
+    if is_replied {
+        flags.push("\\Answered".into());
+    }
+    if is_forwarded {
+        flags.push("$Forwarded".into());
+    }
+    flags
 }
 
 /// Unchanged UIDVALIDITY, UIDNEXT, MESSAGES, UNSEEN and HIGHESTMODSEQ mean no
@@ -891,6 +958,8 @@ mod tests {
             is_read,
             is_flagged,
             is_draft: false,
+            is_replied: false,
+            is_forwarded: false,
         }
     }
 

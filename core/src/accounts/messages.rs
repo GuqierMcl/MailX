@@ -819,6 +819,15 @@ impl AccountService {
         self.storage.folder_role(account_id, source, folder_id)
     }
 
+    pub(crate) fn folder_has_pending_unread_changes(
+        &self,
+        account_id: &str,
+        folder_id: &str,
+    ) -> Result<bool, AppError> {
+        self.storage
+            .folder_has_pending_unread_changes(account_id, folder_id)
+    }
+
     pub(crate) fn update_folder_counts(
         &mut self,
         account_id: &str,

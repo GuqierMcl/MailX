@@ -49,6 +49,19 @@ pub(crate) struct DeltaOutcome {
     pub delta_link: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GraphMessageFilter {
+    Unread,
+    Flagged,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FilteredMessages {
+    pub messages: Vec<GraphMessage>,
+    pub total_count: Option<u32>,
+    pub capped: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct HistoryPage {
     pub messages: Vec<GraphMessage>,
@@ -63,6 +76,8 @@ struct DeltaResponse {
     next_link: Option<String>,
     #[serde(rename = "@odata.deltaLink")]
     delta_link: Option<String>,
+    #[serde(rename = "@odata.count")]
+    odata_count: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -353,6 +368,116 @@ impl GraphClient {
             messages,
             next_link,
         })
+    }
+
+    /// Fetches up to `limit` messages matching `filter` in a folder (newest first
+    /// when supported). Falls back to a plain `$filter` without `$orderby`/`$count`
+    /// if page 1 returns `400 BadRequest` (`InefficientFilter`), and degrades
+    /// gracefully to `Ok(None)` if the server refuses the filter outright.
+    pub(crate) async fn fetch_filtered_messages(
+        &self,
+        folder_id: &str,
+        filter: GraphMessageFilter,
+        limit: usize,
+    ) -> Result<Option<FilteredMessages>, GraphError> {
+        const MAX_FILTERED_PAGES: usize = 20;
+        if limit == 0 {
+            return Ok(Some(FilteredMessages::default()));
+        }
+        let encoded = encode_path_segment(folder_id);
+        let top = limit.min(100).to_string();
+        let primary_url = {
+            let mut url = self.endpoint(&format!("/me/mailFolders/{encoded}/messages"))?;
+            let filter_expr = match filter {
+                GraphMessageFilter::Unread => {
+                    "receivedDateTime ge 1900-01-01T00:00:00Z and isRead eq false"
+                }
+                GraphMessageFilter::Flagged => {
+                    "receivedDateTime ge 1900-01-01T00:00:00Z and flag/flagStatus eq 'flagged'"
+                }
+            };
+            {
+                let mut pairs = url.query_pairs_mut();
+                pairs.append_pair("$select", HISTORY_SELECT);
+                pairs.append_pair("$filter", filter_expr);
+                pairs.append_pair("$orderby", "receivedDateTime desc");
+                pairs.append_pair("$top", &top);
+                pairs.append_pair("$count", "true");
+            }
+            url
+        };
+
+        let first_page: DeltaResponse = match self.get_json(&primary_url).await {
+            Ok(page) => page,
+            Err(GraphError::BadRequest) => {
+                let fallback_url = {
+                    let mut url = self.endpoint(&format!("/me/mailFolders/{encoded}/messages"))?;
+                    let filter_expr = match filter {
+                        GraphMessageFilter::Unread => "isRead eq false",
+                        GraphMessageFilter::Flagged => "flag/flagStatus eq 'flagged'",
+                    };
+                    {
+                        let mut pairs = url.query_pairs_mut();
+                        pairs.append_pair("$select", HISTORY_SELECT);
+                        pairs.append_pair("$filter", filter_expr);
+                        pairs.append_pair("$top", &top);
+                    }
+                    url
+                };
+                match self.get_json(&fallback_url).await {
+                    Ok(page) => page,
+                    Err(GraphError::BadRequest | GraphError::Forbidden) => return Ok(None),
+                    Err(err) => return Err(err),
+                }
+            }
+            Err(GraphError::Forbidden) => return Ok(None),
+            Err(err) => return Err(err),
+        };
+
+        let total_count = first_page
+            .odata_count
+            .and_then(|count| u32::try_from(count).ok());
+        let mut messages = Vec::new();
+        let mut seen = HashSet::new();
+        let mut capped = false;
+        let mut pages = 0usize;
+        let mut next_page = Some(first_page);
+
+        while let Some(page) = next_page.take() {
+            pages += 1;
+            for entry in page.value {
+                if entry.removed.is_some() {
+                    continue;
+                }
+                let msg = convert_entry(entry);
+                if !seen.insert(msg.id.clone()) {
+                    continue;
+                }
+                if messages.len() >= limit {
+                    capped = true;
+                    break;
+                }
+                messages.push(msg);
+            }
+            if capped {
+                break;
+            }
+            if let Some(link) = page.next_link {
+                if messages.len() >= limit || pages >= MAX_FILTERED_PAGES {
+                    capped = true;
+                    break;
+                }
+                let parsed = Url::parse(&link).map_err(|_| GraphError::Protocol)?;
+                self.verify_origin(&parsed)?;
+                next_page = Some(self.get_json(&parsed).await?);
+            }
+        }
+
+        Ok(Some(FilteredMessages {
+            messages,
+            total_count,
+            capped,
+        }))
     }
 }
 

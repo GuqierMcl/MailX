@@ -116,12 +116,20 @@ fn store_with(
         .ensure_generation(&f.target, "2026-10-17")
         .unwrap()
         .unwrap();
+    let hot_ids: HashSet<String> = items.iter().map(|item| item.id.clone()).collect();
     let snapshot = Snapshot {
         items: items.to_vec(),
+        hot_ids,
+        unseen_remote_ids: HashSet::new(),
+        unseen_complete: false,
+        flagged_remote_ids: HashSet::new(),
+        flagged_complete: false,
         capped,
         without_recipients,
     };
-    store_snapshot(&mut f.service, &f.target, &cursor, &snapshot, None, f.now).unwrap()
+    store_snapshot(&mut f.service, &f.target, &cursor, &snapshot, None, f.now)
+        .unwrap()
+        .0
 }
 
 pub(crate) fn emails(f: &Fixture) -> Vec<crate::mail::EmailSummary> {
@@ -567,4 +575,343 @@ async fn repeated_ews_items_with_advancing_cursors_stop_at_the_page_budget() {
         "exhausting the request budget cannot claim complete coverage"
     );
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn enumerate_filtered_skips_non_mail_items_and_degrades_on_server_rejection() {
+    let (stream, peer) = tokio::io::duplex(16 * 1024);
+    let server = tokio::spawn(async move {
+        let mut peer = tokio::io::BufReader::new(peer);
+        let req = soap_request(&mut peer).await;
+        assert!(req.contains("message:IsRead") && req.contains("Value=\"false\""));
+        soap_reply(
+            &mut peer,
+            "FindItem",
+            "<m:RootFolder IncludesLastItemInRange=\"true\"><t:Items><t:PostItem><t:ItemId Id=\"p1\"/></t:PostItem><t:CalendarItem><t:ItemId Id=\"c1\"/></t:CalendarItem></t:Items></m:RootFolder>",
+        )
+        .await;
+
+        let req = soap_request(&mut peer).await;
+        assert!(
+            req.contains("PropertyTag=\"0x1090\"")
+                && req.contains("Value=\"2\"")
+                && req.contains("Value=\"1\"")
+        );
+        use tokio::io::AsyncWriteExt;
+        let err_body = "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\"><s:Body><m:FindItemResponse><m:ResponseMessages><m:FindItemResponseMessage ResponseClass=\"Error\"><m:ResponseCode>ErrorUnsupportedPathForQuery</m:ResponseCode></m:FindItemResponseMessage></m:ResponseMessages></m:FindItemResponse></s:Body></s:Envelope>";
+        peer.get_mut()
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: {}\r\n\r\n{err_body}",
+                    err_body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+
+        let req = soap_request(&mut peer).await;
+        assert!(req.contains("message:IsRead"));
+        let busy_body = "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\"><s:Body><m:FindItemResponse><m:ResponseMessages><m:FindItemResponseMessage ResponseClass=\"Error\"><m:ResponseCode>ErrorServerBusy</m:ResponseCode></m:FindItemResponseMessage></m:ResponseMessages></m:FindItemResponse></s:Body></s:Envelope>";
+        peer.get_mut()
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: {}\r\n\r\n{busy_body}",
+                    busy_body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+    });
+    let mut client = EwsClient::test_stream(Box::new(stream)).await;
+    let (unread, capped) = enumerate_filtered(&mut client, "inbox", EwsItemFilter::Unread, 50)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(unread.is_empty());
+    assert!(!capped);
+
+    let flagged = enumerate_filtered(&mut client, "inbox", EwsItemFilter::Flagged, 50)
+        .await
+        .unwrap();
+    assert!(flagged.is_none());
+
+    // Transient server-busy errors must propagate rather than degrading to `Ok(None)`.
+    assert!(
+        enumerate_filtered(&mut client, "inbox", EwsItemFilter::Unread, 50)
+            .await
+            .is_err()
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn ews_sync_folder_calibrates_ghost_unread_reuses_memory_and_converges_historical_flags() {
+    use std::sync::Mutex;
+
+    let f = fixture_with_ews(Some("https://synthetic.invalid/EWS/Exchange.asmx"));
+    let account_id = f.target.account_id.clone();
+    let source = f.target.mailbox_source_id.clone();
+    let folder_id = f.target.folder_id.clone();
+    let revision = f.service.get(&account_id).unwrap().revision;
+    let service = Arc::new(Mutex::new(f.service));
+    let shared = Shared::test_shared(&service, Arc::new(|_: &crate::events::CoreEvent| {}));
+    shared.test_init_account(&account_id, &source);
+    let token = WorkerToken::test_token(
+        account_id.clone(),
+        source,
+        crate::accounts::backend::MailBackend::Ews,
+        revision,
+    );
+
+    let recent = (Utc::now() - Duration::hours(1)).to_rfc3339_opts(SecondsFormat::Secs, true);
+    let old = (Utc::now() - Duration::days(90)).to_rfc3339_opts(SecondsFormat::Secs, true);
+    let (stream, peer) = tokio::io::duplex(64 * 1024);
+    let server = tokio::spawn(async move {
+        let mut peer = tokio::io::BufReader::new(peer);
+        // Round 1: hot window (1 read mail), unread filter (only PostItem -> 0 mail), flagged filter (1 old star), GetItem recipients.
+        let r1_win = soap_request(&mut peer).await;
+        assert!(r1_win.contains("DateTimeReceived"));
+        soap_reply(
+            &mut peer,
+            "FindItem",
+            &format!(
+                "<m:RootFolder IncludesLastItemInRange=\"true\"><t:Items><t:Message><t:ItemId Id=\"m-win\" ChangeKey=\"k1\"/><t:Subject>Recent</t:Subject><t:DateTimeReceived>{recent}</t:DateTimeReceived><t:IsRead>true</t:IsRead></t:Message></t:Items></m:RootFolder>"
+            ),
+        )
+        .await;
+        let r1_unread = soap_request(&mut peer).await;
+        assert!(r1_unread.contains("message:IsRead"));
+        soap_reply(
+            &mut peer,
+            "FindItem",
+            "<m:RootFolder IncludesLastItemInRange=\"true\"><t:Items><t:PostItem><t:ItemId Id=\"ghost-post\"/></t:PostItem></t:Items></m:RootFolder>",
+        )
+        .await;
+        let r1_flag = soap_request(&mut peer).await;
+        assert!(r1_flag.contains("PropertyTag=\"0x1090\""));
+        soap_reply(
+            &mut peer,
+            "FindItem",
+            &format!(
+                "<m:RootFolder IncludesLastItemInRange=\"true\"><t:Items><t:Message><t:ItemId Id=\"m-old-star\" ChangeKey=\"ks1\"/><t:Subject>Old Star</t:Subject><t:DateTimeReceived>{old}</t:DateTimeReceived><t:IsRead>true</t:IsRead><t:Flag><t:FlagStatus>Flagged</t:FlagStatus></t:Flag></t:Message></t:Items></m:RootFolder>"
+            ),
+        )
+        .await;
+        let r1_rec = soap_request(&mut peer).await;
+        assert!(r1_rec.contains("GetItem"));
+        use tokio::io::AsyncWriteExt;
+        let rec_body = "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:m=\"http://schemas.microsoft.com/exchange/services/2006/messages\" xmlns:t=\"http://schemas.microsoft.com/exchange/services/2006/types\"><s:Body><m:GetItemResponse><m:ResponseMessages><m:GetItemResponseMessage ResponseClass=\"Success\"><m:ResponseCode>NoError</m:ResponseCode><m:Items><t:Message><t:ItemId Id=\"m-win\"/><t:ToRecipients><t:Mailbox><t:EmailAddress>to@example.invalid</t:EmailAddress></t:Mailbox></t:ToRecipients></t:Message></m:Items></m:GetItemResponseMessage><m:GetItemResponseMessage ResponseClass=\"Success\"><m:ResponseCode>NoError</m:ResponseCode><m:Items><t:Message><t:ItemId Id=\"m-old-star\"/><t:ToRecipients><t:Mailbox><t:EmailAddress>star-to@example.invalid</t:EmailAddress></t:Mailbox></t:ToRecipients></t:Message></m:Items></m:GetItemResponseMessage></m:ResponseMessages></m:GetItemResponse></s:Body></s:Envelope>";
+        peer.get_mut()
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: {}\r\n\r\n{rec_body}",
+                    rec_body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+
+        // Round 2: quiet round with same (5, 2) counts -> ONLY hot window FindItem, NO filtered queries!
+        let r2_win = soap_request(&mut peer).await;
+        assert!(r2_win.contains("DateTimeReceived"));
+        soap_reply(
+            &mut peer,
+            "FindItem",
+            &format!(
+                "<m:RootFolder IncludesLastItemInRange=\"true\"><t:Items><t:Message><t:ItemId Id=\"m-win\" ChangeKey=\"k1\"/><t:Subject>Recent</t:Subject><t:DateTimeReceived>{recent}</t:DateTimeReceived><t:IsRead>true</t:IsRead></t:Message></t:Items></m:RootFolder>"
+            ),
+        )
+        .await;
+
+        // Round 3: reconcile.inbox = true with UNCHANGED (5, 2) counts -> proves
+        // `reconcile.inbox` itself invalidates memory, re-runs unread + flagged queries,
+        // keeps calibrated unread_count == 0, and unstars m-old-star.
+        let r3_win = soap_request(&mut peer).await;
+        assert!(r3_win.contains("DateTimeReceived"));
+        soap_reply(
+            &mut peer,
+            "FindItem",
+            &format!(
+                "<m:RootFolder IncludesLastItemInRange=\"true\"><t:Items><t:Message><t:ItemId Id=\"m-win\" ChangeKey=\"k1\"/><t:Subject>Recent</t:Subject><t:DateTimeReceived>{recent}</t:DateTimeReceived><t:IsRead>true</t:IsRead></t:Message></t:Items></m:RootFolder>"
+            ),
+        )
+        .await;
+        let r3_unread = soap_request(&mut peer).await;
+        assert!(r3_unread.contains("message:IsRead"));
+        soap_reply(
+            &mut peer,
+            "FindItem",
+            "<m:RootFolder IncludesLastItemInRange=\"true\"><t:Items/></m:RootFolder>",
+        )
+        .await;
+        let r3_flag = soap_request(&mut peer).await;
+        assert!(r3_flag.contains("PropertyTag=\"0x1090\""));
+        soap_reply(
+            &mut peer,
+            "FindItem",
+            "<m:RootFolder IncludesLastItemInRange=\"true\"><t:Items/></m:RootFolder>",
+        )
+        .await;
+    });
+
+    let mut client = EwsClient::test_stream(Box::new(stream)).await;
+    let mut memory = FolderMemory::new();
+
+    // Round 1
+    let mut r1 = FolderRound::default();
+    sync_folder(
+        &shared,
+        &token,
+        &mut client,
+        &folder_id,
+        "remote-inbox",
+        Some((5, 2)),
+        &mut memory,
+        Reconcile::default(),
+        &mut r1,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        service.lock().unwrap().mail_folders(&account_id).unwrap()[0].unread_count,
+        0
+    );
+    let listed = service
+        .lock()
+        .unwrap()
+        .list_emails(
+            &serde_json::from_value::<EmailListQuery>(json!({ "folderId": folder_id })).unwrap(),
+        )
+        .unwrap()
+        .items;
+    let star = listed.iter().find(|m| m.subject == "Old Star").unwrap();
+    assert!(star.is_starred);
+    assert_eq!(star.to.addresses.len(), 1);
+    assert_eq!(star.to.addresses[0].address, "star-to@example.invalid");
+
+    // Round 2: quiet reuse
+    let mut r2 = FolderRound::default();
+    sync_folder(
+        &shared,
+        &token,
+        &mut client,
+        &folder_id,
+        "remote-inbox",
+        Some((5, 2)),
+        &mut memory,
+        Reconcile::default(),
+        &mut r2,
+    )
+    .await
+    .unwrap();
+    assert!(!r2.changed);
+    assert_eq!(
+        service.lock().unwrap().mail_folders(&account_id).unwrap()[0].unread_count,
+        0
+    );
+
+    // Round 3: push-triggered reconcile.inbox invalidates memory even with unchanged (5, 2) counts
+    let mut r3 = FolderRound::default();
+    sync_folder(
+        &shared,
+        &token,
+        &mut client,
+        &folder_id,
+        "remote-inbox",
+        Some((5, 2)),
+        &mut memory,
+        Reconcile {
+            all: false,
+            inbox: true,
+        },
+        &mut r3,
+    )
+    .await
+    .unwrap();
+    let listed = service
+        .lock()
+        .unwrap()
+        .list_emails(
+            &serde_json::from_value::<EmailListQuery>(json!({ "folderId": folder_id })).unwrap(),
+        )
+        .unwrap()
+        .items;
+    assert!(
+        !listed
+            .iter()
+            .find(|m| m.subject == "Old Star")
+            .unwrap()
+            .is_starred
+    );
+    server.await.unwrap();
+}
+
+#[test]
+fn ews_historical_supplement_does_not_fire_incoming_rules_or_new_mail() {
+    use crate::mail::{
+        MailRuleActions, MailRuleCondition, MailRuleMatchMode, MailRuleTextOp,
+        UpsertMailRuleRequest,
+    };
+
+    let mut f = fixture();
+    let initial = item("recent", f.now);
+    store(&mut f, &[initial], false);
+
+    f.service
+        .storage_mut()
+        .upsert_mail_rule(&UpsertMailRuleRequest {
+            id: None,
+            name: "Auto read sender".into(),
+            enabled: true,
+            account_id: Some(f.target.account_id.clone()),
+            match_mode: MailRuleMatchMode::All,
+            conditions: vec![MailRuleCondition::From {
+                op: MailRuleTextOp::Contains,
+                values: vec!["sender@example.invalid".into()],
+            }],
+            actions: MailRuleActions {
+                mark_read: true,
+                ..Default::default()
+            },
+            stop_processing: true,
+            keep_unresolved_folder: false,
+        })
+        .unwrap();
+
+    let cursor = f
+        .service
+        .ensure_generation(&f.target, "2026-10-17")
+        .unwrap()
+        .unwrap();
+    let old_unread = item("old-unread", f.now - Duration::days(60));
+    let snapshot = Snapshot {
+        items: vec![item("recent", f.now), old_unread],
+        hot_ids: HashSet::from(["recent".to_owned()]),
+        unseen_remote_ids: HashSet::from(["old-unread".to_owned()]),
+        unseen_complete: true,
+        flagged_remote_ids: HashSet::new(),
+        flagged_complete: true,
+        capped: false,
+        without_recipients: HashSet::from(["recent".to_owned()]),
+    };
+    let (round, waiting) = store_snapshot(
+        &mut f.service,
+        &f.target,
+        &cursor,
+        &snapshot,
+        Some((1, 2)),
+        f.now,
+    )
+    .unwrap();
+    assert!(!waiting);
+    assert!(round.arrivals.is_empty());
+    assert_eq!(round.rule_effects.affected.changed_count, 0);
+    let stored = emails(&f)
+        .into_iter()
+        .find(|m| m.subject == "Synthetic old-unread")
+        .unwrap();
+    assert!(!stored.is_read);
 }
