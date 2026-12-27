@@ -15,6 +15,7 @@ import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { ErrorNotice } from '@/components/error-notice'
 import { Spinner } from '@/components/ui/spinner'
+import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import { cn } from '@/lib/utils'
@@ -209,16 +210,14 @@ export function ImageLightbox<T extends LightboxImageItem>({
   const [overview, setOverview] = useState<{ key: string; metrics: OverviewMetrics } | null>(null)
   const [openCount, setOpenCount] = useState(open ? 1 : 0)
   const [navCount, setNavCount] = useState(0)
-  const [loaded, setLoaded] = useState<
-    | { key: string; kind: 'ready'; url: string }
-    | { key: string; kind: 'error'; message: string }
-    | null
-  >(null)
+  const [displayed, setDisplayed] = useState<{ openCount: number; key: string; label: string; url: string } | null>(null)
+  const [failure, setFailure] = useState<{ key: string; message: string } | null>(null)
 
   const stageRef = useRef<HTMLDivElement | null>(null)
   const stageListenersCleanupRef = useRef<(() => void) | null>(null)
   const frameRef = useRef<HTMLDivElement>(null)
   const imgRef = useRef<HTMLImageElement>(null)
+  const activeUrlRef = useRef<string | null>(null)
   const pointersRef = useRef(new Map<number, Point>())
   const pinchDistanceRef = useRef<number | null>(null)
   const dragRef = useRef<{ pointerId: number; x: number; y: number } | null>(null)
@@ -242,33 +241,71 @@ export function ImageLightbox<T extends LightboxImageItem>({
   const current = open ? items[clampedIndex] ?? null : null
   const currentId = current?.id ?? null
   const requestKey = open && currentId ? `${openCount}:${navCount}:${currentId}` : null
-  const state = requestKey && loaded?.key === requestKey ? loaded : { kind: 'loading' as const }
+  const activeDisplayed = open && displayed?.openCount === openCount ? displayed : null
+  const activeError = requestKey && failure?.key === requestKey ? failure : null
+  const isCurrentReady = Boolean(requestKey && activeDisplayed?.key === requestKey)
+  const isPendingNew = Boolean(requestKey && !isCurrentReady && !activeError)
+  const showDelayedSpinner = useDelayedFlag(isPendingNew, 120, 0)
+  const showSpinner = isPendingNew && (showDelayedSpinner || loadingPercent != null)
   const zoom = view.zoom
 
-  const loadCurrentBytes = useEffectEvent(() => {
-    if (!current) return Promise.reject(new Error('missing'))
-    return loadBytes(current)
+  const loadCurrentTarget = useEffectEvent(() => {
+    if (!current) return null
+    return {
+      openCount,
+      label: current.label,
+      promise: loadBytes(current),
+    }
   })
 
   useEffect(() => {
+    if (open) return
+    if (activeUrlRef.current) {
+      URL.revokeObjectURL(activeUrlRef.current)
+      activeUrlRef.current = null
+    }
+  }, [open])
+
+  useEffect(() => () => {
+    if (activeUrlRef.current) {
+      URL.revokeObjectURL(activeUrlRef.current)
+      activeUrlRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
     if (!requestKey) return
+    const target = loadCurrentTarget()
+    if (!target) return
     const pointers = pointersRef.current
     let active = true
-    let objectUrl: string | null = null
-    void loadCurrentBytes().then(
+    void target.promise.then(
       (bytes) => {
-        if (!active) return
-        objectUrl = URL.createObjectURL(new Blob([bytes]))
-        setLoaded({ key: requestKey, kind: 'ready', url: objectUrl })
+        const nextUrl = URL.createObjectURL(new Blob([bytes]))
+        if (!active) {
+          URL.revokeObjectURL(nextUrl)
+          return
+        }
+        const previousUrl = activeUrlRef.current
+        activeUrlRef.current = nextUrl
+        setFailure(null)
+        setDisplayed({ openCount: target.openCount, key: requestKey, label: target.label, url: nextUrl })
+        if (previousUrl && previousUrl !== nextUrl) {
+          URL.revokeObjectURL(previousUrl)
+        }
       },
       (cause: unknown) => {
         if (!active) return
-        setLoaded({ key: requestKey, kind: 'error', message: errorText(cause) })
+        if (activeUrlRef.current) {
+          URL.revokeObjectURL(activeUrlRef.current)
+          activeUrlRef.current = null
+        }
+        setDisplayed(null)
+        setFailure({ key: requestKey, message: errorText(cause) })
       },
     )
     return () => {
       active = false
-      if (objectUrl) URL.revokeObjectURL(objectUrl)
       pointers.clear()
       dragRef.current = null
       pinchDistanceRef.current = null
@@ -303,7 +340,7 @@ export function ImageLightbox<T extends LightboxImageItem>({
   }, [requestKey])
 
   useEffect(() => {
-    if (!open || state.kind !== 'ready') return
+    if (!open || !isCurrentReady) return
     const frame = frameRef.current
     const img = imgRef.current
     if (!frame || !img) return
@@ -313,7 +350,7 @@ export function ImageLightbox<T extends LightboxImageItem>({
     return () => {
       observer.disconnect()
     }
-  }, [open, state.kind, measureOverview])
+  }, [open, isCurrentReady, measureOverview])
 
   const clearPointers = useCallback(() => {
     pointersRef.current.clear()
@@ -613,7 +650,7 @@ export function ImageLightbox<T extends LightboxImageItem>({
   }
 
   const transformed = view.zoom !== 1 || view.x !== 0 || view.y !== 0
-  const activeMetrics = state.kind === 'ready' && overview?.key === requestKey ? overview.metrics : null
+  const activeMetrics = isCurrentReady && overview?.key === requestKey ? overview.metrics : null
   const canPan = activeMetrics ? canPanMetrics(activeMetrics, view.zoom) : view.zoom > 1
   const overviewView = activeMetrics ? overviewLayout(activeMetrics, view) : null
 
@@ -749,41 +786,51 @@ export function ImageLightbox<T extends LightboxImageItem>({
           )}
 
           <div ref={frameRef} className="absolute inset-6 flex items-center justify-center">
-            {state.kind === 'loading' ? (
+            {activeError ? (
+              <ErrorNotice layout="centered" message={t('mail:imageLoadFailed')} detail={activeError.message} />
+            ) : activeDisplayed ? (
+              <>
+                <img
+                  ref={imgRef}
+                  src={activeDisplayed.url}
+                  alt={activeDisplayed.label || t('mail:imagePreviewTitle')}
+                  draggable={false}
+                  onLoad={measureOverview}
+                  onError={() => {
+                    if (requestKey && activeDisplayed.key === requestKey) {
+                      setFailure({ key: requestKey, message: t('mail:unsupportedImageFormat') })
+                    }
+                  }}
+                  style={transformed
+                    ? { transform: `translate3d(${view.x}px, ${view.y}px, 0) scale(${view.zoom})` }
+                    : undefined}
+                  className={cn(
+                    'max-h-full max-w-full rounded-md object-contain shadow-sm select-none',
+                    canPan
+                      ? panning ? 'cursor-grabbing' : 'cursor-grab'
+                      : view.zoom > 1 ? 'cursor-zoom-out' : 'cursor-zoom-in',
+                  )}
+                />
+                {showSpinner && (
+                  <div role="status" aria-label={t('mail:loadingImage')} className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-background/25 backdrop-blur-[1px]">
+                    <Spinner className="size-6 text-muted-foreground" />
+                    {loadingPercent != null && (
+                      <span className="text-xs text-muted-foreground tabular-nums select-none">{loadingPercent}%</span>
+                    )}
+                  </div>
+                )}
+              </>
+            ) : showSpinner ? (
               <div role="status" aria-label={t('mail:loadingImage')} className="flex flex-col items-center justify-center gap-2">
                 <Spinner className="size-6 text-muted-foreground" />
                 {loadingPercent != null && (
                   <span className="text-xs text-muted-foreground tabular-nums select-none">{loadingPercent}%</span>
                 )}
               </div>
-            ) : state.kind === 'error' ? (
-              <ErrorNotice layout="centered" message={t('mail:imageLoadFailed')} detail={state.message} />
-            ) : (
-              <img
-                ref={imgRef}
-                src={state.url}
-                alt={current?.label || t('mail:imagePreviewTitle')}
-                draggable={false}
-                onLoad={measureOverview}
-                onError={() => {
-                  if (requestKey) {
-                    setLoaded({ key: requestKey, kind: 'error', message: t('mail:unsupportedImageFormat') })
-                  }
-                }}
-                style={transformed
-                  ? { transform: `translate3d(${view.x}px, ${view.y}px, 0) scale(${view.zoom})` }
-                  : undefined}
-                className={cn(
-                  'max-h-full max-w-full rounded-md object-contain shadow-sm select-none',
-                  canPan
-                    ? panning ? 'cursor-grabbing' : 'cursor-grab'
-                    : view.zoom > 1 ? 'cursor-zoom-out' : 'cursor-zoom-in',
-                )}
-              />
-            )}
+            ) : null}
           </div>
 
-          {state.kind === 'ready' && overviewView && (
+          {isCurrentReady && activeDisplayed && overviewView && (
             <button
               type="button"
               tabIndex={-1}
@@ -803,7 +850,7 @@ export function ImageLightbox<T extends LightboxImageItem>({
                 style={{ width: overviewView.width, height: overviewView.height }}
               >
                 <img
-                  src={state.url}
+                  src={activeDisplayed.url}
                   alt=""
                   aria-hidden="true"
                   draggable={false}

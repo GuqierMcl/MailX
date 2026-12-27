@@ -25,6 +25,7 @@ import type {
 } from '@/generated/accounts'
 import { ErrorNotice } from '@/components/error-notice'
 import { IconButton } from '@/components/icon-button'
+import { Delayed } from '@/components/ui/delayed'
 import { Spinner } from '@/components/ui/spinner'
 import { toast } from '@/components/ui/toast'
 import { ContactAvatar } from '@/features/contacts/contact-card-editor'
@@ -134,6 +135,7 @@ export function ContextInspector({
       focusAddress,
     }),
     enabled: Boolean(emailId),
+    placeholderData: emailId ? (previousData) => previousData : undefined,
   })
 
   const data = contextQuery.data
@@ -306,7 +308,7 @@ export function ContextInspector({
 
       <div className="min-h-0 flex-1 overflow-y-auto px-3 pt-1 pb-4">
         {contextQuery.isPending ? (
-          <div className="flex justify-center py-8"><Spinner className="size-4" /></div>
+          <Delayed><div className="flex justify-center py-8"><Spinner className="size-4" /></div></Delayed>
         ) : contextQuery.isError ? (
           <ErrorNotice
             message={t('mail:contextLoadFailed')}

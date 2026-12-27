@@ -1780,4 +1780,319 @@ describe('auto-height body document and feedback guard', () => {
       document.documentElement.classList.remove('dark')
     }
   })
+
+  it('holds the already-loaded original iframe visible while a new translation prepares, loads, and measures height', async () => {
+    const { client } = setup()
+    let resolveTranslatedPrepare!: (value: { documentToken: string }) => void
+    client.prepareBody.mockImplementation(async (_id, _images, language) => {
+      if (language) return new Promise((resolve) => { resolveTranslatedPrepare = resolve })
+      return { documentToken: 'orig-token' }
+    })
+
+    const { rerender } = render(<BodyDocument client={client} emailId="one" autoHeight />)
+    const original = await screen.findByTitle('邮件 HTML 正文') as HTMLIFrameElement
+    fireEvent.load(original)
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: original.contentWindow,
+        data: { type: 'mailx:body-height', height: 620, clamped: false },
+      }))
+    })
+    expect(original.style.height).toBe('620px')
+    expect(original.closest('div.absolute')).toBeNull()
+
+    // Translation becomes active while prepareBody for translation is still pending:
+    // original must stay visible & in-flow at 620px without collapsing to 140px.
+    rerender(
+      <BodyDocument
+        client={client}
+        emailId="one"
+        autoHeight
+        translated={{ target: 'zh-Hans', version: 1, showing: true, onFailed: vi.fn() }}
+      />,
+    )
+    expect(original.closest('div.absolute')).toBeNull()
+    expect(original.closest('[inert]')).toBeNull()
+
+    // Translation token resolves and iframe mounts off-screen; original STILL holds foreground until translated loads + measures.
+    await act(async () => { resolveTranslatedPrepare({ documentToken: 'tr-token' }) })
+    const translated = await screen.findByTitle('邮件 HTML 正文（译文）') as HTMLIFrameElement
+    expect(original.closest('div.absolute')).toBeNull()
+    expect(translated.closest('div.absolute')).not.toBeNull()
+
+    fireEvent.load(translated)
+    // Still waiting for first height measurement of translated frame.
+    expect(original.closest('div.absolute')).toBeNull()
+    expect(translated.closest('div.absolute')).not.toBeNull()
+
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: translated.contentWindow,
+        data: { type: 'mailx:body-height', height: 680, clamped: false },
+      }))
+    })
+    expect(translated.style.height).toBe('680px')
+    expect(translated.closest('div.absolute')).toBeNull()
+    expect(translated.closest('[inert]')).toBeNull()
+    expect(original.closest('div.absolute')).not.toBeNull()
+    expect(original.closest('[inert]')).not.toBeNull()
+  })
+
+  it('retains height without mask on bilingual toggle and double-buffers remote image grants until the new frame settles', async () => {
+    const { client } = setup()
+    const { rerender } = render(
+      <BodyDocument
+        client={client}
+        emailId="one"
+        autoHeight
+        hasRemoteImages
+        translated={{ target: 'zh-Hans', version: 1, showing: true, comparing: false, comparisonLayout: 'inline', comparisonStyle: 'quote', onFailed: vi.fn() }}
+      />,
+    )
+    const translated = await screen.findByTitle('邮件 HTML 正文（译文）') as HTMLIFrameElement
+    fireEvent.load(translated)
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: translated.contentWindow,
+        data: { type: 'mailx:body-height', height: 540, clamped: false },
+      }))
+    })
+    expect(translated.style.height).toBe('540px')
+    expect(within(translated.parentElement!).queryByTestId('body-autosize-mask')).not.toBeInTheDocument()
+
+    // Toggle inline bilingual comparison: must keep 540px (no 140px collapse) and never re-show autosize mask.
+    rerender(
+      <BodyDocument
+        client={client}
+        emailId="one"
+        autoHeight
+        hasRemoteImages
+        translated={{ target: 'zh-Hans', version: 1, showing: true, comparing: true, comparisonLayout: 'inline', comparisonStyle: 'quote', onFailed: vi.fn() }}
+      />,
+    )
+    expect(translated.getAttribute('src')).toContain('bilingual=quote')
+    expect(translated.style.height).toBe('540px')
+    expect(within(translated.parentElement!).queryByTestId('body-autosize-mask')).not.toBeInTheDocument()
+    fireEvent.load(translated)
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: translated.contentWindow,
+        data: { type: 'mailx:body-height', height: 890, clamped: false },
+      }))
+    })
+    expect(translated.style.height).toBe('890px')
+
+    // Grant remote images: keeps an untitled aria-hidden outgoing backdrop frame at 890px until the new token loads & measures.
+    await userEvent.click(screen.getByRole('button', { name: '加载图片' }))
+    const updatedTranslated = await screen.findByTitle('邮件 HTML 正文（译文）') as HTMLIFrameElement
+    expect(updatedTranslated.style.height).toBe('890px')
+    const parent = updatedTranslated.parentElement!
+    expect(within(parent).queryByTestId('body-autosize-mask')).not.toBeInTheDocument()
+    expect(parent.querySelectorAll('iframe')).toHaveLength(2)
+    const outgoing = parent.querySelector('iframe[aria-hidden="true"]')
+    expect(outgoing).not.toBeNull()
+    expect(outgoing).toHaveAttribute('inert')
+
+    // Even when mailx:body-height fires before load in the same tick, outgoing must clear cleanly.
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: updatedTranslated.contentWindow,
+        data: { type: 'mailx:body-height', height: 960, clamped: false },
+      }))
+      fireEvent.load(updatedTranslated)
+    })
+    expect(updatedTranslated.style.height).toBe('960px')
+    expect(parent.querySelectorAll('iframe')).toHaveLength(1)
+  })
+
+  it('resets translated readiness after translated session unmounts so a later translation holds original again', async () => {
+    const { client } = setup()
+    let pendingTranslateResolve: ((value: { documentToken: string }) => void) | null = null
+    let translateCount = 0
+    client.prepareBody.mockImplementation(async (_id, _images, language) => {
+      if (!language) return { documentToken: 'orig-token' }
+      translateCount += 1
+      if (translateCount === 1) return { documentToken: 'tr-1' }
+      return new Promise((resolve) => { pendingTranslateResolve = resolve })
+    })
+
+    const { rerender } = render(<BodyDocument client={client} emailId="one" autoHeight />)
+    const original = await screen.findByTitle('邮件 HTML 正文') as HTMLIFrameElement
+    fireEvent.load(original)
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: original.contentWindow,
+        data: { type: 'mailx:body-height', height: 500, clamped: false },
+      }))
+    })
+
+    // First translation loads and paints.
+    rerender(
+      <BodyDocument
+        client={client}
+        emailId="one"
+        autoHeight
+        translated={{ target: 'zh-Hans', version: 1, showing: true, onFailed: vi.fn() }}
+      />,
+    )
+    const tr1 = await screen.findByTitle('邮件 HTML 正文（译文）') as HTMLIFrameElement
+    fireEvent.load(tr1)
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: tr1.contentWindow,
+        data: { type: 'mailx:body-height', height: 520, clamped: false },
+      }))
+    })
+    expect(tr1.closest('div.absolute')).toBeNull()
+
+    // Translation clears (e.g. cancelled retranslate) -> translated BodySession unmounts.
+    rerender(<BodyDocument client={client} emailId="one" autoHeight translated={null} />)
+    expect(screen.queryByTitle('邮件 HTML 正文（译文）')).not.toBeInTheDocument()
+    expect(original.closest('div.absolute')).toBeNull()
+
+    // Second translation starts preparing: original must be held visible again until tr-2 settles.
+    rerender(
+      <BodyDocument
+        client={client}
+        emailId="one"
+        autoHeight
+        translated={{ target: 'zh-Hans', version: 2, showing: true, onFailed: vi.fn() }}
+      />,
+    )
+    expect(original.closest('div.absolute')).toBeNull()
+    expect(original.closest('[inert]')).toBeNull()
+
+    await act(async () => { pendingTranslateResolve?.({ documentToken: 'tr-2' }) })
+    const tr2 = await screen.findByTitle('邮件 HTML 正文（译文）') as HTMLIFrameElement
+    expect(original.closest('div.absolute')).toBeNull()
+    expect(tr2.closest('div.absolute')).not.toBeNull()
+
+    fireEvent.load(tr2)
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: tr2.contentWindow,
+        data: { type: 'mailx:body-height', height: 560, clamped: false },
+      }))
+    })
+    expect(tr2.closest('div.absolute')).toBeNull()
+    expect(original.closest('div.absolute')).not.toBeNull()
+  })
+
+  it('synchronizes forceLight white wrapper background with iframe onLoad instead of flashing before load', async () => {
+    document.documentElement.classList.add('dark')
+    try {
+      const { client } = setup()
+      const { rerender, container } = render(<BodyDocument client={client} emailId="one" forceLight={false} />)
+      const iframe = await frame()
+      expect(iframe.getAttribute('src')).toContain('scheme=dark')
+      expect(container.querySelector('.bg-white')).toBeNull()
+
+      rerender(<BodyDocument client={client} emailId="one" forceLight />)
+      await waitFor(() => expect(iframe.getAttribute('src')).not.toContain('scheme=dark'))
+      // Before the light document finishes loading, wrapper stays dark (no premature white flash).
+      expect(container.querySelector('.bg-white')).toBeNull()
+
+      fireEvent.load(iframe)
+      expect(container.querySelector('.bg-white')).not.toBeNull()
+    } finally {
+      document.documentElement.classList.remove('dark')
+    }
+  })
+
+  it('opens links and actions via mailx:body-link-click immediately before iframe onLoad settles (e.g. while remote images load)', async () => {
+    const { client } = setup()
+    const onMailto = vi.fn()
+    const onActionItemClick = vi.fn()
+    client.openContextLink
+      .mockResolvedValueOnce({ mailto: null })
+      .mockResolvedValueOnce({ mailto: 'mailto:support@example.com' })
+    client.listDocumentActions.mockResolvedValue({
+      documentToken: 'token-1',
+      items: [{
+        id: 'act-1',
+        kind: 'event',
+        source: 'rule',
+        status: 'pending',
+        title: 'Launch review',
+        startAt: '2026-12-28T10:00:00Z',
+        endAt: null,
+        allDay: false,
+        rrule: null,
+        cancelled: false,
+        location: null,
+        url: null,
+        notes: null,
+        matchedText: 'Tomorrow 10:00',
+      }],
+    })
+
+    render(
+      <BodyDocument
+        client={client}
+        emailId="one"
+        onMailto={onMailto}
+        onActionItemClick={onActionItemClick}
+      />,
+    )
+    const iframe = await screen.findByTitle('邮件 HTML 正文') as HTMLIFrameElement
+
+    // Notice fireEvent.load(iframe) has NOT been called yet (simulating slow remote images blocking onload).
+    // Forged origin or wrong source must still be ignored.
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://evil.example',
+        source: iframe.contentWindow,
+        data: { type: 'mailx:body-link-click', kind: 'link', index: 2 },
+      }))
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: window,
+        data: { type: 'mailx:body-link-click', kind: 'link', index: 2 },
+      }))
+    })
+    expect(client.openContextLink).not.toHaveBeenCalled()
+
+    // Valid opaque-origin link click opens immediately via openContextLink.
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: iframe.contentWindow,
+        data: { type: 'mailx:body-link-click', kind: 'link', index: 2 },
+      }))
+    })
+    await waitFor(() => expect(client.openContextLink).toHaveBeenCalledWith({
+      emailId: 'one',
+      index: 2,
+      documentToken: 'token-1',
+    }))
+
+    // mailto: link click forwards to onMailto.
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: iframe.contentWindow,
+        data: { type: 'mailx:body-link-click', kind: 'link', index: 3 },
+      }))
+    })
+    await waitFor(() => expect(onMailto).toHaveBeenCalledExactlyOnceWith('mailto:support@example.com'))
+
+    // /action/ click before onLoad lazily fetches listDocumentActions and triggers onActionItemClick.
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: iframe.contentWindow,
+        data: { type: 'mailx:body-link-click', kind: 'action', index: 0 },
+      }))
+    })
+    await waitFor(() => expect(client.listDocumentActions).toHaveBeenCalledWith('one', 'token-1'))
+    await waitFor(() => expect(onActionItemClick).toHaveBeenCalledWith(expect.objectContaining({ title: 'Launch review' })))
+  })
 })

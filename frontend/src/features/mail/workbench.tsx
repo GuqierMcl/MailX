@@ -5004,6 +5004,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                   key={selectedDraft}
                   client={client}
                   draftId={selectedDraft}
+                  fallbackSummary={visibleDrafts?.find((item) => item.id === selectedDraft) ?? null}
                   accounts={accounts}
                   onEdit={(id, intent) => void compose.openDraft(id, intent)}
                   onMailto={handleMailto}

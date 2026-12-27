@@ -85,7 +85,12 @@ export function useEmailTranslation(client: MailxClient, email: EmailDetail | nu
   const runs = useRef(0)
   /** Moves whenever a translation starts, ends or is stopped, so a status answer asked for earlier can be told apart. */
   const epoch = useRef(0)
+  /** Set while a retranslate has already cleared the cached DB row and is awaiting the replacement translation. */
+  const clearedForRetranslate = useRef<string | null>(null)
   useLayoutEffect(() => {
+    if (clearedForRetranslate.current && clearedForRetranslate.current !== id) {
+      clearedForRetranslate.current = null
+    }
     idRef.current = id
     latest.current = { settings, configured, aiBinding }
   })
@@ -115,20 +120,33 @@ export function useEmailTranslation(client: MailxClient, email: EmailDetail | nu
     client.translateEmail(forId, target).then((status) => {
       if (runs.current !== run) return
       epoch.current += 1
-      remember(forId, { mode: 'translation' })
+      if (clearedForRetranslate.current === forId) clearedForRetranslate.current = null
+      const base = stateRef.current.id === forId ? stateRef.current : fresh(forId, memory)
+      const nextShowing: Showing = base.showing === 'comparison' ? 'comparison' : 'translation'
+      remember(forId, { mode: nextShowing })
       patch(forId, (current) => ({
-        busy: false, status, showing: 'translation', viewed: true, generation: current.generation + 1,
+        busy: false, status, showing: current.showing === 'comparison' ? 'comparison' : 'translation', viewed: true, generation: current.generation + 1,
         override: target ? { target: status.targetLanguage, basis } : null,
       }))
     }, (failure: unknown) => {
       if (runs.current !== run) return
       epoch.current += 1
+      const wasCleared = clearedForRetranslate.current === forId
+      if (wasCleared) {
+        clearedForRetranslate.current = null
+        remember(forId, { mode: 'original' })
+      }
+      const clearedPatch = (current: State): Partial<State> => (
+        wasCleared
+          ? { status: current.status ? { ...current.status, translation: null } : null, showing: 'original' }
+          : {}
+      )
       const code = clientFailureCode(failure)
-      if (code === 'translationCancelled') patch(forId, { busy: false })
-      else if (code === 'translationConsentRequired') patch(forId, { busy: false, consent: { target } })
-      else patch(forId, { busy: false, error: { failure } })
+      if (code === 'translationCancelled') patch(forId, (current) => ({ busy: false, ...clearedPatch(current) }))
+      else if (code === 'translationConsentRequired') patch(forId, (current) => ({ busy: false, consent: { target }, ...clearedPatch(current) }))
+      else patch(forId, (current) => ({ busy: false, error: { failure }, ...clearedPatch(current) }))
     })
-  }, [client, patch, remember])
+  }, [client, memory, patch, remember])
 
   const translate = useCallback((target?: string) => {
     const forId = idRef.current
@@ -145,9 +163,17 @@ export function useEmailTranslation(client: MailxClient, email: EmailDetail | nu
     if (!forId) return
     runs.current += 1
     epoch.current += 1
-    patch(forId, { busy: false })
+    const wasCleared = clearedForRetranslate.current === forId
+    if (wasCleared) {
+      clearedForRetranslate.current = null
+      remember(forId, { mode: undefined })
+    }
+    patch(forId, (current) => ({
+      busy: false,
+      ...(wasCleared ? { status: current.status ? { ...current.status, translation: null } : null, showing: 'original' as const } : {}),
+    }))
     void client.cancelTranslation(forId).catch(() => undefined)
-  }, [client, patch])
+  }, [client, patch, remember])
 
   // Leaving a message that is still translating stops the work.
   useEffect(() => {
@@ -257,10 +283,19 @@ export function useEmailTranslation(client: MailxClient, email: EmailDetail | nu
     if (!forId) return
     const target = stateRef.current.override?.target ?? stateRef.current.status?.targetLanguage
     void client.clearTranslation(forId).catch(() => undefined).then(() => {
-      patch(forId, (current) => ({ status: current.status ? { ...current.status, translation: null } : null, showing: 'original' }))
-      translate(target)
+      if (idRef.current !== forId) return
+      const { settings: current, configured: ready, aiBinding: binding } = latest.current
+      if (!current?.provider || !ready || !hasConsent(current, binding)) {
+        patch(forId, (state) => ({ status: state.status ? { ...state.status, translation: null } : null, showing: 'original' }))
+        translate(target)
+        return
+      }
+      // Keep the currently visible translation on screen while the fresh
+      // translation runs so retranslating never flashes back to the original.
+      clearedForRetranslate.current = forId
+      begin(forId, target)
     })
-  }, [client, patch, translate])
+  }, [begin, client, patch, translate])
 
   const confirmConsent = useCallback(async () => {
     const forId = idRef.current

@@ -758,14 +758,21 @@ function EmailCardContent({
                       </FailureBoundary>
                     )
                   }
+                  const pgpKind = looksOpenPgp(email)
+                  const decryptingEmptyPgpContainer =
+                    pgpKind === 'encrypted'
+                    && openPgp.isPending
+                    && openPgp.fetchStatus === 'fetching'
+                    && !email.body?.hasHtml
+                    && !email.body?.text?.trim()
                   return (
                     <>
                       <div className="px-4 empty:hidden">
                         <FailureBoundary area="openPgp" onFailure={report} resetKey={summary.id}>
-                          <OpenPgpNotice query={openPgp} kind={looksOpenPgp(email)} sender={summary.from.address} />
+                          <OpenPgpNotice query={openPgp} kind={pgpKind} sender={summary.from.address} />
                         </FailureBoundary>
                       </div>
-                      {body}
+                      {!decryptingEmptyPgpContainer && body}
                     </>
                   )
                 })() : null}
