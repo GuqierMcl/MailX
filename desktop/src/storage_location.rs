@@ -735,8 +735,26 @@ impl StorageLocationState {
         (PORTABLE_BUILD && inner.data_dir_ready).then(|| inner.current_dir.clone())
     }
 
-    pub(crate) fn can_reresolve_on_retry(&self) -> bool {
-        self.lock().mode != StorageMode::EnvOverride
+    pub(crate) fn resolve_for_retry(
+        &self,
+        app_data_dir: Result<PathBuf, AppError>,
+    ) -> ResolvedStorage {
+        // The credential service was selected at startup. Retry the same override
+        // even if the environment has changed since then.
+        let original = {
+            let inner = self.lock();
+            (inner.mode == StorageMode::EnvOverride).then(|| inner.current_dir.clone())
+        };
+        if let Some(path) = original {
+            return resolve_storage(
+                PORTABLE_BUILD,
+                app_data_dir.as_deref(),
+                None,
+                &std::env::temp_dir(),
+                Some(path.as_os_str()),
+            );
+        }
+        resolve_current(app_data_dir)
     }
 
     pub(crate) fn apply_resolved(&self, resolved: &ResolvedStorage) {
@@ -1626,6 +1644,41 @@ mod tests {
         assert_eq!(chosen.data_dir.unwrap(), base);
         assert_eq!(chosen.secret_service, "MailX.mailx-smoke");
         assert_ne!(chosen.secret_service, SECRET_SERVICE);
+    }
+
+    #[test]
+    fn retry_rechecks_the_original_override_before_starting_profile_services() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("isolated");
+        fs::write(&path, []).unwrap();
+        let first = resolve_storage(
+            false,
+            Ok(root.path()),
+            None,
+            root.path(),
+            Some(path.as_os_str()),
+        );
+        assert_eq!(
+            first.data_dir.as_ref().unwrap_err().code,
+            ErrorCode::StorageUnavailable
+        );
+        let storage = StorageLocationState::new(&first);
+        let retry = || storage.resolve_for_retry(Ok(root.path().join("default")));
+        assert!(retry().data_dir.is_err());
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("vault.enc"), []).unwrap();
+        assert_eq!(
+            retry().data_dir.unwrap_err().code,
+            ErrorCode::StorageIncompatible
+        );
+        fs::remove_file(path.join("vault.enc")).unwrap();
+        let recovered = retry();
+        storage.apply_resolved(&recovered);
+        assert_eq!(recovered.mode, StorageMode::EnvOverride);
+        assert_eq!(recovered.secret_service, first.secret_service);
+        assert_eq!(recovered.data_dir.unwrap(), path);
+        assert!(storage.lock().data_dir_ready);
     }
 
     #[test]
