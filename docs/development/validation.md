@@ -213,6 +213,7 @@ Windows ARM64 安装包由 Release 工作流在 `windows-11-arm` 上原生构建
 
 自动回归覆盖的分层范围（测试文件存在不等于通过）：
 
+- `core/src/net/happy_eyeballs.rs`：双栈候选去重、地址族 1:1 交替编排与超量 AAAA 不饿死 IPv4、250ms 错峰并发竞速（IPv6 黑洞时约 250ms 自动切 IPv4 并取消滞留尝试、首选族快速连通时不额外建连、首跳立即失败无等待切换、错误归类保留 `ConnectionRefused` 优先于不可达），以及本机 `[::1]` → `127.0.0.1` 真实回环 TCP 回退。
 - `core/src/imap/mod.rs`：脚本化 IMAP 会话验证 STATUS → EXAMINE → UID SEARCH SINCE → UID FETCH，使用头部字面量；禁止 SELECT、STORE 与非 PEEK 正文读取；UID 集合压缩、BODYSTRUCTURE 附件判断，以及短 tag 的精确完成匹配。
 - `core/src/sync/headers.rs`：UTF-8 B / Q、GBK / GB2312 等 encoded-word、损坏字段兜底、地址组、收件日期优先级和 UTC 时间规范化；`mail-parser` 必须启用 `full_encoding`。
 - 全目录同步：完整 LIST → 目录解释 → SQLite → 目录调度链路，可选性来自 `\Noselect`；单目录 STATUS / EXAMINE / SEARCH / FETCH 拒绝、不完整 LIST、超时 / 断线后继续后续目录；非 `INBOX` 目录在 `EXAMINE` 阶段被服务器以完整 `NO` / `BAD` 拒绝时隔离为目录级 `folderUnavailable`、账号保持正常完成并在同 `LIST` 周期内冷却跳过（不递增目录修订号、不重复发命令），目录刷新或手动刷新后恢复探测，而 `INBOX` 被拒或无 `INBOX` 且全部目录被拒仍报账号部分失败；目录新增、删除、改名、变为不可选；同 UID 跨目录隔离；STATUS 计数未知与真实零值区分。STATUS 完整成功但目录名不可用时的 EXAMINE 兼容路径（如网易企业邮箱返回问号名称）不得把无法匹配的 STATUS 行当作目标目录数据。

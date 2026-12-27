@@ -317,7 +317,7 @@ async fn probe_direct(
             .resolve(target_host, target_port)
             .await
             .map_err(|error| classify_lookup_error(&error))?;
-        let stream = TcpStream::connect(addresses.as_slice())
+        let stream = super::happy_eyeballs::connect_addrs(&addresses)
             .await
             .map_err(|error| classify_tcp_error(&error))?;
         let config = tls_cfg.map_err(|_| StepFailure::new(NetworkTestFailureKind::TlsFailed))?;
@@ -422,7 +422,7 @@ async fn probe_via_proxy(
             .resolve(&proxy.host, proxy.port)
             .await
             .map_err(|error| classify_lookup_error(&error))?;
-        let mut stream = TcpStream::connect(proxy_addrs.as_slice())
+        let mut stream = super::happy_eyeballs::connect_addrs(&proxy_addrs)
             .await
             .map_err(|error| classify_tcp_error(&error))?;
         if proxy.kind == ProxyKind::Socks5 {
@@ -510,7 +510,7 @@ async fn probe_via_proxy(
                 let mut candidate = match initial_stream.take() {
                     Some(existing) => existing,
                     None => {
-                        let mut reconnected = TcpStream::connect(proxy_addrs.as_slice())
+                        let mut reconnected = super::happy_eyeballs::connect_addrs(&proxy_addrs)
                             .await
                             .map_err(|error| classify_tcp_error(&error))?;
                         if proxy.kind == ProxyKind::Socks5 {
