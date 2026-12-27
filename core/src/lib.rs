@@ -5,7 +5,7 @@
 //! flag writes, deletion, local archiving, drafts, attachments and the SMTP send queue.
 //! The transport-independent tool layer exposes authorized operations to local MCP;
 //! AI provider connections are configured here; no mail goes to a model yet. The
-//! self-hosted server host lives outside this crate and assembles one core per tenant.
+//! self-hosted server opens one core for the lifetime of the instance.
 
 pub mod accounts;
 pub mod ai;
@@ -59,7 +59,7 @@ pub use app::{
     BeginOAuthReauthorization, BodyBinding, BodyDocument, BodyLinks, CancelConnectionVerification,
     CancelDraftVerification, CleanupReport, CodeCandidate, ConfirmOAuthMailbox,
     ConnectionVerificationCode, ConnectionVerificationStage, ConnectionVerificationStatus,
-    CreateOAuthAccount, DECRYPTED_RETENTION_DAYS, DayActivity, DraftBodyBinding,
+    CoreOpenOptions, CreateOAuthAccount, DECRYPTED_RETENTION_DAYS, DayActivity, DraftBodyBinding,
     DraftConnectionVerification, EmailFlagResult, FlagBatchItem, FlagBatchItemOutcome,
     FlagBatchOutcome, FlagChange, LocalFolderExportPlan, MAX_IMPORT_FILES, MailOverview,
     MailOverviewQuery, MailxCore, MessageFlag, NetworkProxyPasswordState, NewMailOverview,
@@ -198,9 +198,12 @@ pub use settings::{
     TranslationProviderId, TranslationSettings, UpdateSource, WeekStartsOn, mail_body_css,
 };
 pub use startup::{StartupMigrationStatus, StartupStatus};
+pub use storage::verify_existing_schema;
 pub use storage::{
-    DataDirLock, MigrationProgress, available_disk_space, export_database_snapshot,
-    try_lock_data_dir, validate_candidate_database, verify_database_integrity,
+    DataDirLock, MigrationProgress, available_disk_space, bound_database_name,
+    export_database_snapshot, initialize_bound_database, try_lock_data_dir,
+    validate_candidate_database, validate_profile_directory, validate_profile_maintenance,
+    verify_database_binding, verify_database_integrity,
 };
 pub use sync::backfill::{AccountBackfillTask, BackfillControlAction, BackfillPhase};
 pub use sync::manager::{

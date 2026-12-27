@@ -40,13 +40,15 @@ pub(crate) mod image_cache;
 pub(crate) mod import_export;
 mod local;
 pub(crate) mod pop3;
+mod profile;
 pub(crate) use flag_changes::{
     BatchFlagOutcome, Flag, LocalChange, MAX_ATTEMPTS as MAX_FLAG_ATTEMPTS, PendingChange,
 };
+pub use profile::{validate_profile_directory, validate_profile_maintenance};
 pub(crate) mod messages;
 mod migrations;
-pub use migrations::MigrationProgress;
 pub(crate) use migrations::with_durable_synchronous_mut;
+pub use migrations::{MigrationProgress, verify_existing_schema};
 pub(crate) mod moves;
 pub(crate) mod offline;
 pub(crate) mod openpgp;
@@ -78,6 +80,7 @@ mod test_template;
 
 pub(crate) struct Storage {
     pub db: Connection,
+    database_binding: Option<uuid::Uuid>,
     pub(crate) blobs: bodies::BlobStore,
     pub(crate) diagnostics: crate::diagnostics::SharedDiagnosticSink,
     pub(crate) startup_diagnostics: Vec<crate::diagnostics::DiagnosticEvent>,
@@ -138,7 +141,7 @@ impl Storage {
     /// execute on independent WAL snapshots while a background sync transaction
     /// holds the single writer lock.
     pub(crate) fn open_read_only_sibling(&self, directory: &Path) -> Result<Self, AppError> {
-        let db = Connection::open(directory.join("mailx.sqlite3"))?;
+        let db = open_profile_database(directory, self.database_binding)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "foreign_keys", true)?;
         db.pragma_update(None, "query_only", true)?;
@@ -148,6 +151,7 @@ impl Storage {
         let _ = db.pragma_update(None, "mmap_size", 268_435_456i64);
         Ok(Self {
             db,
+            database_binding: self.database_binding,
             blobs: self.blobs.clone(),
             diagnostics: self.diagnostics.clone(),
             startup_diagnostics: Vec::new(),
@@ -160,37 +164,25 @@ impl Storage {
 
     #[cfg(test)]
     pub fn open(directory: &Path) -> Result<Self, AppError> {
-        Self::open_with(directory, None, None)
+        Self::open_with(directory, None, None, None)
     }
 
     pub(crate) fn open_with(
         directory: &Path,
+        database_binding: Option<uuid::Uuid>,
         diagnostics: Option<crate::diagnostics::DiagnosticSink>,
         on_migration_progress: Option<&dyn Fn(migrations::MigrationProgress)>,
     ) -> Result<Self, AppError> {
+        profile::check_layout(directory, database_binding)?;
         std::fs::create_dir_all(directory)
             .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(directory.join("mailx.lock"))
-            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
-        FileExt::try_lock_exclusive(&lock).map_err(|error| {
-            // Contention is EWOULDBLOCK on Unix but ERROR_LOCK_VIOLATION on
-            // Windows, which has no matching ErrorKind; compare the OS code.
-            let contended = error.raw_os_error().is_some()
-                && error.raw_os_error() == fs2::lock_contended_error().raw_os_error();
-            AppError::new(if contended {
-                ErrorCode::AlreadyOpen
-            } else {
-                ErrorCode::StorageUnavailable
-            })
-        })?;
+        let lock = lock_profile(directory)?.file;
+        profile::check_layout(directory, database_binding)?;
         #[cfg(any(test, feature = "test-support"))]
-        test_template::seed(directory);
-        let mut db = Connection::open(directory.join("mailx.sqlite3"))?;
+        if database_binding.is_none() {
+            test_template::seed(directory);
+        }
+        let mut db = open_profile_database(directory, database_binding)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "foreign_keys", true)?;
         db.pragma_update(None, "temp_store", "MEMORY")?;
@@ -206,6 +198,7 @@ impl Storage {
         shared_diagnostics.set(diagnostics);
         let mut storage = Self {
             db,
+            database_binding,
             blobs,
             diagnostics: shared_diagnostics,
             startup_diagnostics: Vec::new(),
@@ -1422,6 +1415,11 @@ impl DataDirLock {
 /// Acquires an exclusive lock on `<directory>/mailx.lock`.
 /// Returns `ErrorCode::AlreadyOpen` when another process holds the lock.
 pub fn try_lock_data_dir(directory: &Path) -> Result<DataDirLock, AppError> {
+    validate_profile_maintenance(directory)?;
+    lock_profile(directory)
+}
+
+fn lock_profile(directory: &Path) -> Result<DataDirLock, AppError> {
     let path = directory.join("mailx.lock");
     let file = OpenOptions::new()
         .create(true)
@@ -1452,6 +1450,83 @@ pub fn available_disk_space(path: &Path) -> Result<u64, AppError> {
         }
     }
     Err(AppError::new(ErrorCode::StorageUnavailable))
+}
+
+/// A host-bound profile has its own database and SQLite journal filenames.
+/// An incremental WAL can contain no pages that identify the original database.
+pub fn bound_database_name(binding: uuid::Uuid) -> String {
+    format!("mailx-{binding}.sqlite3")
+}
+
+fn open_profile_database(
+    directory: &Path,
+    binding: Option<uuid::Uuid>,
+) -> Result<Connection, AppError> {
+    use rusqlite::OpenFlags;
+    let Some(id) = binding else {
+        let db = Connection::open(directory.join("mailx.sqlite3"))?;
+        profile::require_unbound(&db)?;
+        return Ok(db);
+    };
+    let db = Connection::open_with_flags(
+        directory.join(bound_database_name(id)),
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    verify_database_binding(&db, id)?;
+    Ok(db)
+}
+
+/// Prepare a new host-bound database in a private, empty staging file. The
+/// host publishes this file only after both the schema and binding are durable.
+/// Normal profiles use the regular open path and have no host binding.
+pub fn initialize_bound_database(path: &Path, binding: uuid::Uuid) -> Result<(), AppError> {
+    use rusqlite::OpenFlags;
+    let metadata = std::fs::symlink_metadata(path)
+        .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+    if !metadata.is_file() || metadata.len() != 0 {
+        return Err(AppError::new(ErrorCode::StorageIncompatible));
+    }
+    // Exercise the normal verification and binding steps on the same empty
+    // schema used by Storage::open in parallel integration tests.
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(template) = test_template::template() {
+        std::fs::write(path, template).map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+    }
+    let mut db = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    db.pragma_update(None, "foreign_keys", true)?;
+    migrations::apply_with(&mut db, migrations::MIGRATIONS, None, None)?;
+    // Fold all schema changes into the single file before it is published.
+    db.pragma_update(None, "journal_mode", "DELETE")?;
+    db.pragma_update(None, "synchronous", "FULL")?;
+    let tx = db.transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE host_binding (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        binding BLOB NOT NULL CHECK (length(binding) = 16)
+    )",
+    )?;
+    tx.execute(
+        "INSERT INTO host_binding VALUES (1, ?1)",
+        [binding.as_bytes().as_slice()],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Verify the host binding in the caller's SQLite snapshot before opening the mailbox.
+pub fn verify_database_binding(db: &Connection, expected: uuid::Uuid) -> Result<(), AppError> {
+    let matched: bool = db.query_row(
+        "SELECT binding = ?1 FROM host_binding WHERE id = 1",
+        [expected.as_bytes().as_slice()],
+        |row| row.get(0),
+    )?;
+    if !matched {
+        return Err(AppError::new(ErrorCode::StorageIncompatible));
+    }
+    Ok(())
 }
 
 /// Exports a self-contained, WAL-folded SQLite snapshot from `<source_dir>/mailx.sqlite3`
@@ -1512,6 +1587,7 @@ pub fn validate_candidate_database(db_path: &Path) -> Result<(), AppError> {
     if !quick.eq_ignore_ascii_case("ok") {
         return Err(AppError::new(ErrorCode::StorageIncompatible));
     }
+    profile::require_unbound(&conn)?;
     migrations::verify_existing_schema(&conn)
 }
 

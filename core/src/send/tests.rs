@@ -1283,6 +1283,40 @@ async fn opening_the_core_purges_blank_drafts_only() {
     assert!(core.get_draft(&kept.id).is_ok());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn reopening_with_live_editors_preserves_blank_drafts_since_the_cutoff() {
+    let fx = fixture();
+    let account = fx.account("lin@example.com", 1);
+    let stale = fx.core.draft_create(blank_request(&account), "").unwrap();
+    let current = fx.core.draft_create(blank_request(&account), "").unwrap();
+    let written = fx.draft(&account);
+    store_connection(&fx)
+        .execute(
+            "UPDATE drafts SET updated_at = '2000-01-01T00:00:00.000Z' WHERE id IN (?1, ?2)",
+            [&stale.id, &written.id],
+        )
+        .unwrap();
+    drop(fx.core);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let core = MailxCore::open_with_options(
+        fx.dir.path(),
+        fx.secrets,
+        Handle::current(),
+        Arc::new(|_: &CoreEvent| {}),
+        crate::CoreOpenOptions {
+            retain_blank_drafts_since: Some(current.updated_at.parse().unwrap()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(core.get_draft(&current.id).is_ok());
+    assert!(core.get_draft(&written.id).is_ok());
+    assert_eq!(
+        core.get_draft(&stale.id).unwrap_err().code,
+        ErrorCode::NotFound
+    );
+}
+
 fn store_connection(fx: &Fx) -> rusqlite::Connection {
     let db = rusqlite::Connection::open(fx.dir.path().join("mailx.sqlite3")).unwrap();
     db.pragma_update(None, "foreign_keys", true).unwrap();
