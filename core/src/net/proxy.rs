@@ -19,10 +19,10 @@ pub(super) async fn connect(
     host: &str,
     port: u16,
 ) -> Result<BoxedStream, NetError> {
-    let stream = TcpStream::connect((proxy.host.trim_matches(['[', ']']), proxy.port))
+    let stream = super::OutboundPolicy::AllowAll
+        .connect_tcp(&proxy.host, proxy.port)
         .await
         .map_err(|error| NetError::Proxy(error.to_string()))?;
-    super::configure_keepalive(&stream);
     tunnel(stream, proxy, host, port).await
 }
 

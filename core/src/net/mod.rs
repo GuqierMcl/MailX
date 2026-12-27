@@ -17,6 +17,7 @@
 //! discovery, OAuth, images, translation, AI) never do.
 
 pub(crate) mod certificate;
+mod happy_eyeballs;
 pub(crate) mod http;
 pub(crate) mod images;
 #[cfg(test)]
@@ -301,22 +302,31 @@ impl OutboundPolicy {
     }
 
     async fn resolve(&self, host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
-        let addresses: Vec<_> = tokio::net::lookup_host((host.trim_matches(['[', ']']), port))
+        let resolved: Vec<_> = tokio::net::lookup_host((host.trim_matches(['[', ']']), port))
             .await?
+            .collect();
+        if resolved.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AddrNotAvailable,
+                "no socket addresses resolved",
+            ));
+        }
+        let allowed: Vec<_> = resolved
+            .into_iter()
             .filter(|addr| self.allows_address(host, addr.ip()))
             .collect();
-        if addresses.is_empty() {
+        if allowed.is_empty() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 "target address is blocked by outbound network policy",
             ));
         }
-        Ok(addresses)
+        Ok(happy_eyeballs::interleave_addrs(&allowed))
     }
 
     async fn connect_tcp(&self, host: &str, port: u16) -> std::io::Result<TcpStream> {
         let addresses = self.resolve(host, port).await?;
-        let stream = TcpStream::connect(addresses.as_slice()).await?;
+        let stream = happy_eyeballs::connect_addrs(&addresses).await?;
         configure_keepalive(&stream);
         Ok(stream)
     }
