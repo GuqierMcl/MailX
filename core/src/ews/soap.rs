@@ -4,7 +4,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Utc};
 use roxmltree::{Document, Node, ParsingOptions};
 
-use super::{EwsError, EwsFolder, EwsItem, EwsPage};
+use super::{EwsError, EwsFolder, EwsItem, EwsItemFilter, EwsPage};
 use crate::mail::MailAddress;
 use crate::smtp::message::SmtpEnvelope;
 
@@ -129,6 +129,41 @@ pub(super) fn items_range(
         ),
         (None, None) => String::new(),
     };
+    find_items_envelope(id, &restriction, offset, limit)
+}
+
+pub(super) fn items_filtered(
+    id: &str,
+    filter: EwsItemFilter,
+    offset: usize,
+    limit: usize,
+) -> String {
+    let restriction = match filter {
+        EwsItemFilter::Unread => concat!(
+            "<m:Restriction><t:IsEqualTo>",
+            "<t:FieldURI FieldURI=\"message:IsRead\"/>",
+            "<t:FieldURIOrConstant><t:Constant Value=\"false\"/></t:FieldURIOrConstant>",
+            "</t:IsEqualTo></m:Restriction>"
+        ),
+        // Match both PidTagFlagStatus=2 (Flagged) and 1 (Complete) to stay
+        // consistent with `parse_items`, which treats both as `is_flagged`.
+        EwsItemFilter::Flagged => concat!(
+            "<m:Restriction><t:Or>",
+            "<t:IsEqualTo>",
+            "<t:ExtendedFieldURI PropertyTag=\"0x1090\" PropertyType=\"Integer\"/>",
+            "<t:FieldURIOrConstant><t:Constant Value=\"2\"/></t:FieldURIOrConstant>",
+            "</t:IsEqualTo>",
+            "<t:IsEqualTo>",
+            "<t:ExtendedFieldURI PropertyTag=\"0x1090\" PropertyType=\"Integer\"/>",
+            "<t:FieldURIOrConstant><t:Constant Value=\"1\"/></t:FieldURIOrConstant>",
+            "</t:IsEqualTo>",
+            "</t:Or></m:Restriction>"
+        ),
+    };
+    find_items_envelope(id, restriction, offset, limit)
+}
+
+fn find_items_envelope(id: &str, restriction: &str, offset: usize, limit: usize) -> String {
     envelope(format!(
         concat!(
             "<m:FindItem Traversal=\"Shallow\"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape>",
@@ -519,6 +554,8 @@ fn server_error(code: &str) -> EwsError {
         | "ErrorInvalidExtendedProperty"
         | "ErrorInvalidPropertyRequest"
         | "ErrorInvalidPropertyForOperation"
+        | "ErrorUnsupportedPathForQuery"
+        | "ErrorInvalidRestriction"
         | "ErrorInvalidIdMalformed"
         | "ErrorMessageSizeExceeded"
         | "ErrorQuotaExceeded"

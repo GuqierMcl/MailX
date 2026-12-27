@@ -110,6 +110,12 @@ pub(crate) enum EwsError {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EwsItemFilter {
+    Unread,
+    Flagged,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EwsFolderRole {
     Inbox,
     Sent,
@@ -353,6 +359,26 @@ impl EwsClient {
             .post(
                 "FindItem",
                 soap::items_range(folder_id, since, before, offset, limit),
+            )
+            .await?;
+        soap::parse_items(&response, offset)
+    }
+
+    pub(crate) async fn items_filtered(
+        &mut self,
+        folder_id: &str,
+        filter: EwsItemFilter,
+        offset: usize,
+        limit: usize,
+    ) -> Result<EwsPage, EwsError> {
+        if !(1..=500).contains(&limit) || offset > 1_000_000 {
+            return Err(EwsError::Protocol);
+        }
+        let response = self
+            .http
+            .post(
+                "FindItem",
+                soap::items_filtered(folder_id, filter, offset, limit),
             )
             .await?;
         soap::parse_items(&response, offset)

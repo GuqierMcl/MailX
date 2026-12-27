@@ -11,8 +11,12 @@ use tokio::time::Instant;
 use super::{
     folders::FolderRecord,
     headers::MessageRecord,
-    manager::{self, Outcome, Shared, SyncError, WorkerToken, with_store},
-    messages::FolderRound,
+    manager::{self, Outcome, Reconcile, Shared, SyncError, WorkerToken, with_store},
+    messages::{
+        FLAGGED_WINDOW_LIMIT, FULL_RECONCILE_INTERVAL, FolderMemory, FolderRound,
+        RemoteCountSnapshot, UNSEEN_WINDOW_LIMIT, pulls_historical_flagged,
+        pulls_historical_unseen, synthesized_flags,
+    },
 };
 use crate::{
     AppError, ErrorCode,
@@ -20,7 +24,7 @@ use crate::{
         AccountService,
         sync_plan::{EwsPlan, PlanError},
     },
-    ews::{EwsClient, EwsError, EwsFolder, EwsFolderRole, EwsItem},
+    ews::{EwsClient, EwsError, EwsFolder, EwsFolderRole, EwsItem, EwsItemFilter},
     imap::ImapError,
     mail::FolderRole,
     storage::{
@@ -40,6 +44,8 @@ pub(super) async fn sync_once(
     shared: &Arc<Shared>,
     token: &WorkerToken,
     last_folder_refresh: &mut Option<Instant>,
+    memory: &mut FolderMemory,
+    reconcile: Reconcile,
     fast_folder_ids: Option<&HashSet<String>>,
     requested_folders: &HashSet<String>,
 ) -> Outcome {
@@ -47,6 +53,8 @@ pub(super) async fn sync_once(
         shared,
         token,
         last_folder_refresh,
+        memory,
+        reconcile,
         fast_folder_ids,
         requested_folders,
     )
@@ -61,9 +69,24 @@ async fn round(
     shared: &Arc<Shared>,
     token: &WorkerToken,
     last_folder_refresh: &mut Option<Instant>,
+    memory: &mut FolderMemory,
+    reconcile: Reconcile,
     fast_folder_ids: Option<&HashSet<String>>,
     requested_folders: &HashSet<String>,
 ) -> Result<Outcome, SyncError> {
+    if reconcile.all {
+        memory.clear();
+    } else if reconcile.inbox {
+        let account = token.account_id.clone();
+        let source = token.source.clone();
+        let inbox_ids = with_store(shared, token, move |service| {
+            service.inbox_folder_ids(&account, &source)
+        })
+        .await?;
+        for folder_id in inbox_ids {
+            memory.remove(&folder_id);
+        }
+    }
     let id = token.account_id.clone();
     let plan = with_store(shared, token, move |service| Ok(service.ews_plan(&id))).await?;
     let plan = match plan {
@@ -153,6 +176,7 @@ async fn round(
             }
         }
     }
+    memory.retain_targets(&all_targets);
     shared.reconcile_targets_with_preserved(token, &all_targets, &preserved, listed);
     let targets = fast_targets.unwrap_or(all_targets);
     let mut failure = None;
@@ -169,6 +193,8 @@ async fn round(
             &folder_id,
             &remote_name,
             counts.get(&remote_name).copied(),
+            memory,
+            reconcile,
             &mut round,
         )
         .await;
@@ -286,6 +312,7 @@ async fn list_and_store_folders(
     Ok((targets, preserved, listed, counts))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn sync_folder(
     shared: &Arc<Shared>,
     token: &WorkerToken,
@@ -293,8 +320,12 @@ async fn sync_folder(
     folder_id: &str,
     remote_name: &str,
     counts: Option<(u32, u32)>,
+    memory: &mut FolderMemory,
+    reconcile: Reconcile,
     round: &mut FolderRound,
 ) -> Result<(), SyncError> {
+    let started = Instant::now();
+    let mut previous = memory.take_remote_counts(folder_id);
     let target = SyncTarget {
         account_id: token.account_id.clone(),
         mailbox_source_id: token.source.clone(),
@@ -307,10 +338,15 @@ async fn sync_folder(
     let guard = target.clone();
     let account_id_for_window = token.account_id.clone();
     let today = now.date_naive();
-    let (cursor, scheduled) = with_store(shared, token, move |service| {
+    let (cursor, role, scheduled) = with_store(shared, token, move |service| {
         let Some(cursor) = service.ensure_generation(&guard, &initial_since)? else {
-            return Ok((None, false));
+            return Ok((None, None, false));
         };
+        let role = service.folder_role(
+            &guard.account_id,
+            &guard.mailbox_source_id,
+            &guard.folder_id,
+        )?;
         let mut scheduled = false;
         if cursor.created {
             let effective = service
@@ -322,10 +358,15 @@ async fn sync_folder(
                     service.schedule_account_backfill(&account_id_for_window, effective, today)?;
             }
         }
-        Ok((Some(cursor), scheduled))
+        Ok((Some(cursor), role, scheduled))
     })
     .await?;
-    let cursor = cursor.ok_or(SyncError::Stale)?;
+    let (Some(cursor), Some(role)) = (cursor, role) else {
+        return Err(SyncError::Stale);
+    };
+    if reconcile.inbox && role == FolderRole::Inbox {
+        previous = None;
+    }
     if scheduled {
         shared.emit_backfill_tasks();
     }
@@ -334,7 +375,105 @@ async fn sync_folder(
         .and_hms_opt(0, 0, 0)
         .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?
         .and_utc();
-    let (mut items, capped) = enumerate(client, remote_name, since).await?;
+    let (window_items, capped) = enumerate(client, remote_name, since).await?;
+
+    let can_reuse = match (previous, counts) {
+        (Some(prev), Some((server_unread, server_total))) => {
+            !cursor.created
+                && prev.server_unread == server_unread
+                && prev.server_total == server_total
+                && started.duration_since(prev.reconciled_at) < FULL_RECONCILE_INTERVAL
+        }
+        _ => false,
+    };
+
+    let mut unseen_items: Vec<EwsItem> = Vec::new();
+    let mut unseen_complete = false;
+    let mut flagged_items: Vec<EwsItem> = Vec::new();
+    let mut flagged_complete = false;
+
+    let (effective_counts, reconciled_at) = if can_reuse {
+        let prev = previous.expect("can_reuse requires previous snapshot");
+        let total = counts.map(|(_, total)| total).unwrap_or(prev.server_total);
+        (Some((prev.effective_unseen, total)), prev.reconciled_at)
+    } else {
+        let effective_counts = if let Some((server_unread, server_total)) = counts {
+            let window_has_unread = window_items.iter().any(|item| !item.is_read);
+            let effective_unseen = if pulls_historical_unseen(role) {
+                if (server_unread == 0 && !window_has_unread)
+                    || (server_total == 0 && window_items.is_empty())
+                {
+                    unseen_complete = true;
+                    0
+                } else {
+                    match enumerate_filtered(
+                        client,
+                        remote_name,
+                        EwsItemFilter::Unread,
+                        UNSEEN_WINDOW_LIMIT,
+                    )
+                    .await?
+                    {
+                        Some((found, false)) => {
+                            let exact = u32::try_from(found.len()).unwrap_or(server_unread);
+                            unseen_items = found;
+                            unseen_complete = true;
+                            exact
+                        }
+                        Some((found, true)) => {
+                            let fetched_len = u32::try_from(found.len()).unwrap_or(u32::MAX);
+                            unseen_items = found;
+                            unseen_complete = false;
+                            server_unread.max(fetched_len)
+                        }
+                        None => server_unread,
+                    }
+                }
+            } else {
+                server_unread
+            };
+
+            if pulls_historical_flagged(role) {
+                if server_total == 0 && window_items.is_empty() {
+                    flagged_complete = true;
+                } else if let Some((found, found_capped)) = enumerate_filtered(
+                    client,
+                    remote_name,
+                    EwsItemFilter::Flagged,
+                    FLAGGED_WINDOW_LIMIT,
+                )
+                .await?
+                {
+                    flagged_complete = !found_capped;
+                    flagged_items = found;
+                }
+            }
+            Some((effective_unseen, server_total))
+        } else {
+            None
+        };
+        (effective_counts, started)
+    };
+
+    let hot_ids: HashSet<String> = window_items.iter().map(|item| item.id.clone()).collect();
+    let unseen_remote_ids: HashSet<String> =
+        unseen_items.iter().map(|item| item.id.clone()).collect();
+    let flagged_remote_ids: HashSet<String> =
+        flagged_items.iter().map(|item| item.id.clone()).collect();
+
+    let mut items =
+        Vec::with_capacity(window_items.len() + unseen_items.len() + flagged_items.len());
+    let mut seen_ids = HashSet::new();
+    for item in window_items
+        .into_iter()
+        .chain(unseen_items)
+        .chain(flagged_items)
+    {
+        if seen_ids.insert(item.id.clone()) {
+            items.push(item);
+        }
+    }
+
     // Polling never rewrites the headers of a message already cached, so only
     // items without a present local copy need the extra recipient GetItem.
     // Read/flag state still comes from every FindItem summary.
@@ -361,17 +500,37 @@ async fn sync_folder(
         }
     }
     let guard = target.clone();
-    let stored = with_store(shared, token, move |service| {
+    let (stored, waiting_unread) = with_store(shared, token, move |service| {
         let snapshot = Snapshot {
             items,
+            hot_ids,
+            unseen_remote_ids,
+            unseen_complete,
+            flagged_remote_ids,
+            flagged_complete,
             capped,
             without_recipients: cached,
         };
-        store_snapshot(service, &guard, &cursor, &snapshot, counts, now)
+        store_snapshot(service, &guard, &cursor, &snapshot, effective_counts, now)
     })
     .await?;
     round.changed = stored.changed;
     round.arrivals = stored.arrivals;
+    round.rule_effects = stored.rule_effects;
+    if !waiting_unread
+        && let (Some((server_unread, server_total)), Some((effective_unseen, _))) =
+            (counts, effective_counts)
+    {
+        memory.insert_remote_counts(
+            folder_id.to_owned(),
+            RemoteCountSnapshot {
+                server_unread,
+                server_total,
+                effective_unseen,
+                reconciled_at,
+            },
+        );
+    }
     Ok(())
 }
 
@@ -417,9 +576,92 @@ async fn enumerate(
     }
 }
 
+async fn enumerate_filtered(
+    client: &mut EwsClient,
+    folder: &str,
+    filter: EwsItemFilter,
+    limit: usize,
+) -> Result<Option<(Vec<EwsItem>, bool)>, SyncError> {
+    if limit == 0 {
+        return Ok(Some((Vec::new(), false)));
+    }
+    let mut items = Vec::new();
+    let mut ids = HashSet::new();
+    let mut offset = 0;
+    let mut scanned = 0;
+    let mut pages = 0;
+    loop {
+        let page = match client
+            .items_filtered(folder, filter, offset, PAGE_SIZE)
+            .await
+        {
+            Ok(page) => page,
+            // Servers that reject a filter restriction on page 1 (e.g. extended
+            // property filter) degrade gracefully and continue syncing the
+            // ordinary window. Transient availability / folder-gone errors and
+            // errors on subsequent pages still propagate.
+            Err(EwsError::Server { code })
+                if offset == 0
+                    && matches!(
+                        code.as_str(),
+                        "ErrorUnsupportedPathForQuery"
+                            | "ErrorInvalidRestriction"
+                            | "ErrorInvalidExtendedProperty"
+                            | "ErrorInvalidPropertyRequest"
+                            | "ErrorInvalidPropertyForOperation"
+                            | "ErrorInvalidRequest"
+                            | "ErrorSchemaValidation"
+                            | "ErrorInvalidFolderTypeForOperation"
+                    ) =>
+            {
+                return Ok(None);
+            }
+            Err(err) => return Err(error(err).into()),
+        };
+        pages += 1;
+        if page.scanned == 0 && page.next_offset.is_some() {
+            return Err(
+                ImapError::Protocol("Exchange returned an empty nonterminal page".into()).into(),
+            );
+        }
+        scanned += page.scanned;
+        let mut overflowed = false;
+        for item in page.items {
+            if !ids.insert(item.id.clone()) {
+                continue;
+            }
+            if items.len() >= limit {
+                overflowed = true;
+                break;
+            }
+            items.push(item);
+        }
+        if overflowed {
+            return Ok(Some((items, true)));
+        }
+        let Some(next) = page.next_offset else {
+            return Ok(Some((items, false)));
+        };
+        if next <= offset {
+            return Err(ImapError::Protocol("Exchange paging did not advance".into()).into());
+        }
+        if items.len() >= limit || scanned >= WINDOW_LIMIT || pages >= MAX_PAGES {
+            return Ok(Some((items, true)));
+        }
+        offset = next;
+    }
+}
+
 /// One folder enumeration ready to commit.
 struct Snapshot {
     items: Vec<EwsItem>,
+    /// Remote item ids from the hot date window (eligible for incoming rules
+    /// and new-mail notifications; out-of-window supplements are excluded).
+    hot_ids: HashSet<String>,
+    unseen_remote_ids: HashSet<String>,
+    unseen_complete: bool,
+    flagged_remote_ids: HashSet<String>,
+    flagged_complete: bool,
     /// The newest-first listing hit its budget; it proves no disappearance.
     capped: bool,
     /// Items whose recipients were not loaded because they looked cached.
@@ -433,13 +675,20 @@ fn store_snapshot(
     snapshot: &Snapshot,
     counts: Option<(u32, u32)>,
     now: DateTime<Utc>,
-) -> Result<FolderRound, AppError> {
+) -> Result<(FolderRound, bool), AppError> {
     let Snapshot {
         items,
+        hot_ids,
+        unseen_remote_ids,
+        unseen_complete,
+        flagged_remote_ids,
+        flagged_complete,
         capped,
         without_recipients,
     } = snapshot;
     let capped = *capped;
+    let unseen_complete = *unseen_complete;
+    let flagged_complete = *flagged_complete;
     let mut round = FolderRound {
         changed: cursor.created,
         ..FolderRound::default()
@@ -467,6 +716,7 @@ fn store_snapshot(
         .ok_or_else(|| AppError::new(ErrorCode::Conflict))?;
     // Only a complete enumeration proves a remote item disappeared. The
     // capped newest page says nothing about cached messages beyond it.
+    let mut deleted_uids: HashSet<u32> = HashSet::new();
     if !capped {
         let remote: HashSet<_> = items.iter().map(|item| item.id.as_str()).collect();
         let mut deleted = Vec::new();
@@ -478,8 +728,15 @@ fn store_snapshot(
                 deleted.push(cached_item.uid);
             }
         }
+        deleted_uids.extend(deleted.iter().copied());
         round.changed |= checked(service.mark_deleted(target, &deleted)?)? > 0;
     }
+    let hot_assigned_uids: HashSet<u32> = items
+        .iter()
+        .zip(&assigned)
+        .filter(|(item, _)| hot_ids.contains(&item.id))
+        .map(|(_, mapped)| mapped.uid)
+        .collect();
     let new: Vec<_> = items
         .iter()
         .zip(&assigned)
@@ -489,11 +746,50 @@ fn store_snapshot(
         .filter(|(item, _)| !without_recipients.contains(&item.id))
         .map(|(item, assigned)| message_record(assigned.uid, item, now))
         .collect();
-    let flags: Vec<_> = items
+    let mut flags: Vec<(u32, Vec<String>)> = items
         .iter()
         .zip(&assigned)
         .map(|(item, assigned)| (assigned.uid, flags(item)))
         .collect();
+    if unseen_complete || flagged_complete {
+        let updated_uids: HashSet<u32> = flags.iter().map(|(uid, _)| *uid).collect();
+        for cached_item in &cached {
+            if deleted_uids.contains(&cached_item.uid) || updated_uids.contains(&cached_item.uid) {
+                continue;
+            }
+            let check_unseen = unseen_complete && !cached_item.is_read;
+            let check_flagged = flagged_complete && cached_item.is_flagged;
+            if !check_unseen && !check_flagged {
+                continue;
+            }
+            let Some(remote_item) = service.ews_item(target, cached_item.uid)? else {
+                continue;
+            };
+            let next_read = if check_unseen && !unseen_remote_ids.contains(&remote_item.item_id) {
+                true
+            } else {
+                cached_item.is_read
+            };
+            let next_flagged =
+                if check_flagged && !flagged_remote_ids.contains(&remote_item.item_id) {
+                    false
+                } else {
+                    cached_item.is_flagged
+                };
+            if (next_read, next_flagged) != (cached_item.is_read, cached_item.is_flagged) {
+                flags.push((
+                    cached_item.uid,
+                    synthesized_flags(
+                        next_read,
+                        next_flagged,
+                        cached_item.is_draft,
+                        cached_item.is_replied,
+                        cached_item.is_forwarded,
+                    ),
+                ));
+            }
+        }
+    }
     let highest = assigned
         .iter()
         .map(|item| item.uid)
@@ -539,7 +835,7 @@ fn store_snapshot(
     if !cursor.created && (cursor.backfill_done || previous_highest > 0) {
         let arrived: Vec<_> = new
             .iter()
-            .filter(|item| item.uid > previous_highest)
+            .filter(|item| item.uid > previous_highest && hot_assigned_uids.contains(&item.uid))
             .map(|item| item.uid)
             .collect();
         if !arrived.is_empty() {
@@ -561,7 +857,9 @@ fn store_snapshot(
             round.arrivals = arrivals;
         }
     }
-    Ok(round)
+    let waiting_unread =
+        service.folder_has_pending_unread_changes(&target.account_id, &target.folder_id)?;
+    Ok((round, waiting_unread))
 }
 
 pub(super) fn flags(item: &EwsItem) -> Vec<String> {

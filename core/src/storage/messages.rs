@@ -680,6 +680,8 @@ pub(crate) struct CachedMessage {
     pub is_read: bool,
     pub is_flagged: bool,
     pub is_draft: bool,
+    pub is_replied: bool,
+    pub is_forwarded: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -736,6 +738,42 @@ fn current_target(db: &Connection, target: &SyncTarget) -> Result<bool, AppError
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM folder_sync_cursors WHERE folder_id = ?1 AND uid_validity = ?2)",
         params![target.folder_id, target.uid_validity],
+        |row| row.get(0),
+    )?)
+}
+
+fn folder_waiting_unread_writeback(
+    db: &Connection,
+    account_id: &str,
+    folder_id: &str,
+) -> Result<bool, AppError> {
+    let overlapping = super::folders::account_uses_overlapping_label_folders(db, account_id)?;
+    let sibling_pending = if overlapping {
+        " OR EXISTS (
+             SELECT 1 FROM flag_changes c
+             JOIN messages sm ON sm.id = c.message_id
+             JOIN messages m ON m.account_id = sm.account_id
+                  AND m.mailbox_source_id = sm.mailbox_source_id
+                  AND m.message_id_header = sm.message_id_header
+             WHERE m.folder_id = ?1 AND c.flag = 'seen' AND c.state = 'pending'
+               AND c.attempts < ?2 AND m.remote_state = 'present'
+               AND sm.remote_state = 'present'
+               AND COALESCE(sm.message_id_header, '') <> ''
+         )"
+    } else {
+        ""
+    };
+    Ok(db.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM flag_changes c JOIN messages m ON m.id = c.message_id
+                           WHERE m.folder_id = ?1 AND c.flag = 'seen' AND c.state = 'pending'
+                             AND c.attempts < ?2 AND m.remote_state = 'present')
+                 OR EXISTS(SELECT 1 FROM message_deletions d JOIN messages m ON m.id = d.message_id
+                           WHERE d.folder_id = ?1 AND m.is_read = 0)
+                 OR EXISTS(SELECT 1 FROM message_moves v JOIN messages m ON m.id = v.message_id
+                           WHERE (v.folder_id = ?1 OR v.target_folder_id = ?1) AND m.is_read = 0){sibling_pending}"
+        ),
+        params![folder_id, crate::storage::MAX_FLAG_ATTEMPTS],
         |row| row.get(0),
     )?)
 }
@@ -930,6 +968,14 @@ impl Storage {
             .optional()?)
     }
 
+    pub(crate) fn folder_has_pending_unread_changes(
+        &self,
+        account_id: &str,
+        folder_id: &str,
+    ) -> Result<bool, AppError> {
+        folder_waiting_unread_writeback(&self.db, account_id, folder_id)
+    }
+
     pub(crate) fn update_folder_counts(
         &mut self,
         account_id: &str,
@@ -950,35 +996,7 @@ impl Storage {
         // A change that will never be sent does not count: one given up after
         // too many failures, or one on a message the server no longer has.
         // Holding the number for those would freeze it for good.
-        let overlapping = super::folders::account_uses_overlapping_label_folders(&tx, account_id)?;
-        let sibling_pending = if overlapping {
-            " OR EXISTS (
-                 SELECT 1 FROM flag_changes c
-                 JOIN messages sm ON sm.id = c.message_id
-                 JOIN messages m ON m.account_id = sm.account_id
-                      AND m.mailbox_source_id = sm.mailbox_source_id
-                      AND m.message_id_header = sm.message_id_header
-                 WHERE m.folder_id = ?1 AND c.flag = 'seen' AND c.state = 'pending'
-                   AND c.attempts < ?2 AND m.remote_state = 'present'
-                   AND sm.remote_state = 'present'
-                   AND COALESCE(sm.message_id_header, '') <> ''
-             )"
-        } else {
-            ""
-        };
-        let waiting: bool = tx.query_row(
-            &format!(
-                "SELECT EXISTS(SELECT 1 FROM flag_changes c JOIN messages m ON m.id = c.message_id
-                               WHERE m.folder_id = ?1 AND c.flag = 'seen' AND c.state = 'pending'
-                                 AND c.attempts < ?2 AND m.remote_state = 'present')
-                     OR EXISTS(SELECT 1 FROM message_deletions d JOIN messages m ON m.id = d.message_id
-                               WHERE d.folder_id = ?1 AND m.is_read = 0)
-                     OR EXISTS(SELECT 1 FROM message_moves v JOIN messages m ON m.id = v.message_id
-                               WHERE (v.folder_id = ?1 OR v.target_folder_id = ?1) AND m.is_read = 0){sibling_pending}"
-            ),
-            params![folder_id, crate::storage::MAX_FLAG_ATTEMPTS],
-            |row| row.get(0),
-        )?;
+        let waiting = folder_waiting_unread_writeback(&tx, account_id, folder_id)?;
         // An empty synced_at marks counts as unknown, so filling it in is a change too.
         let changed = tx.execute(
             "UPDATE folders SET unread_count = CASE WHEN ?5 AND synced_at <> '' THEN unread_count ELSE ?1 END,
@@ -1056,12 +1074,12 @@ impl Storage {
             return Ok(vec![]);
         }
         let mut statement = self.db.prepare(
-            "SELECT uid, received_at, is_read, is_flagged, flags FROM messages
+            "SELECT uid, received_at, is_read, is_flagged, is_replied, is_forwarded, flags FROM messages
              WHERE folder_id = ?1 AND uid_validity = ?2 AND remote_state = 'present' ORDER BY uid",
         )?;
         Ok(statement
             .query_map(params![target.folder_id, target.uid_validity], |row| {
-                let raw_flags: String = row.get(4)?;
+                let raw_flags: String = row.get(6)?;
                 let is_draft = serde_json::from_str::<Vec<String>>(&raw_flags)
                     .unwrap_or_default()
                     .iter()
@@ -1072,6 +1090,8 @@ impl Storage {
                     is_read: row.get(2)?,
                     is_flagged: row.get(3)?,
                     is_draft,
+                    is_replied: row.get(4)?,
+                    is_forwarded: row.get(5)?,
                 })
             })?
             .collect::<Result<_, _>>()?)

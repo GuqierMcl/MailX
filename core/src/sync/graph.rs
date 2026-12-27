@@ -11,8 +11,12 @@ use tokio::time::Instant;
 use super::{
     folders::FolderRecord,
     headers::MessageRecord,
-    manager::{self, Outcome, Shared, SyncError, WorkerToken, with_store},
-    messages::FolderRound,
+    manager::{self, Outcome, Reconcile, Shared, SyncError, WorkerToken, with_store},
+    messages::{
+        FLAGGED_WINDOW_LIMIT, FULL_RECONCILE_INTERVAL, FolderMemory, FolderRound,
+        RemoteCountSnapshot, UNSEEN_WINDOW_LIMIT, pulls_historical_flagged,
+        pulls_historical_unseen, synthesized_flags,
+    },
 };
 use crate::{
     AppError, ErrorCode,
@@ -20,9 +24,12 @@ use crate::{
         AccountService,
         sync_plan::{GraphPlan, PlanError},
     },
-    graph::{DeltaOutcome, GraphClient, GraphError, GraphFolder, GraphMessage, GraphRecipient},
+    graph::{
+        DeltaOutcome, GraphClient, GraphError, GraphFolder, GraphMessage, GraphMessageFilter,
+        GraphRecipient,
+    },
     imap::ImapError,
-    mail::MailAddress,
+    mail::{FolderRole, MailAddress},
     net::http::KeptConnection,
     storage::{
         graph::{GraphFolderCursor, GraphItemRecord, UID_VALIDITY},
@@ -39,6 +46,8 @@ pub(super) async fn sync_once(
     shared: &Arc<Shared>,
     token: &WorkerToken,
     last_folder_refresh: &mut Option<Instant>,
+    memory: &mut FolderMemory,
+    reconcile: Reconcile,
     fast_folder_ids: Option<&HashSet<String>>,
     requested_folders: &HashSet<String>,
 ) -> Outcome {
@@ -46,6 +55,8 @@ pub(super) async fn sync_once(
         shared,
         token,
         last_folder_refresh,
+        memory,
+        reconcile,
         fast_folder_ids,
         requested_folders,
     )
@@ -60,9 +71,24 @@ async fn round(
     shared: &Arc<Shared>,
     token: &WorkerToken,
     last_folder_refresh: &mut Option<Instant>,
+    memory: &mut FolderMemory,
+    reconcile: Reconcile,
     fast_folder_ids: Option<&HashSet<String>>,
     requested_folders: &HashSet<String>,
 ) -> Result<Outcome, SyncError> {
+    if reconcile.all {
+        memory.clear();
+    } else if reconcile.inbox {
+        let account = token.account_id.clone();
+        let source = token.source.clone();
+        let inbox_ids = with_store(shared, token, move |service| {
+            service.inbox_folder_ids(&account, &source)
+        })
+        .await?;
+        for folder_id in inbox_ids {
+            memory.remove(&folder_id);
+        }
+    }
     let id = token.account_id.clone();
     let plan = with_store(shared, token, move |service| Ok(service.graph_plan(&id))).await?;
     let plan = match plan {
@@ -153,6 +179,7 @@ async fn round(
             fast_targets = None;
         }
     }
+    memory.retain_targets(&all_targets);
     shared.reconcile_targets_with_preserved(token, &all_targets, &preserved, listed);
     let targets = fast_targets.unwrap_or(all_targets);
     let mut failure = None;
@@ -169,6 +196,8 @@ async fn round(
             &folder_id,
             &remote_name,
             counts.get(&remote_name).copied(),
+            memory,
+            reconcile,
             &mut round,
         )
         .await;
@@ -278,6 +307,15 @@ async fn list_and_store_folders(
     Ok((targets, preserved, listed, counts))
 }
 
+#[derive(Default)]
+struct Supplement {
+    unseen_items: Vec<GraphMessage>,
+    unseen_complete: bool,
+    flagged_items: Vec<GraphMessage>,
+    flagged_complete: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn sync_folder(
     shared: &Arc<Shared>,
     token: &WorkerToken,
@@ -285,8 +323,14 @@ async fn sync_folder(
     folder_id: &str,
     remote_name: &str,
     counts: Option<(u32, u32)>,
+    memory: &mut FolderMemory,
+    reconcile: Reconcile,
     round: &mut FolderRound,
 ) -> Result<(), SyncError> {
+    let started = Instant::now();
+    // Forgotten until this round completes, so any failure forces full
+    // reconciliation on the next round.
+    let mut previous = memory.take_remote_counts(folder_id);
     let target = SyncTarget {
         account_id: token.account_id.clone(),
         mailbox_source_id: token.source.clone(),
@@ -299,10 +343,15 @@ async fn sync_folder(
     let guard = target.clone();
     let account_id_for_window = token.account_id.clone();
     let today = now.date_naive();
-    let (cursor, graph_cursor, scheduled) = with_store(shared, token, move |service| {
+    let (cursor, role, graph_cursor, scheduled) = with_store(shared, token, move |service| {
         let Some(cursor) = service.ensure_generation(&guard, &initial_since)? else {
-            return Ok((None, None, false));
+            return Ok((None, None, None, false));
         };
+        let role = service.folder_role(
+            &guard.account_id,
+            &guard.mailbox_source_id,
+            &guard.folder_id,
+        )?;
         let mut scheduled = false;
         if cursor.created {
             let effective = service
@@ -315,10 +364,15 @@ async fn sync_folder(
             }
         }
         let graph_cursor = service.graph_folder_cursor(&guard)?;
-        Ok((Some(cursor), graph_cursor, scheduled))
+        Ok((Some(cursor), role, graph_cursor, scheduled))
     })
     .await?;
-    let cursor = cursor.ok_or(SyncError::Stale)?;
+    let (Some(cursor), Some(role)) = (cursor, role) else {
+        return Err(SyncError::Stale);
+    };
+    if reconcile.inbox && role == FolderRole::Inbox {
+        previous = None;
+    }
     if scheduled {
         shared.emit_backfill_tasks();
     }
@@ -361,6 +415,91 @@ async fn sync_folder(
         Err(err) => return Err(error(err).into()),
     };
 
+    let delta_had_changes = cursor.created
+        || reset_performed
+        || delta.next_link.is_some()
+        || !delta.upserted.is_empty()
+        || !delta.removed_ids.is_empty();
+    let can_reuse = match (previous, counts) {
+        (Some(prev), Some((server_unread, server_total))) => {
+            !delta_had_changes
+                && prev.server_unread == server_unread
+                && prev.server_total == server_total
+                && started.duration_since(prev.reconciled_at) < FULL_RECONCILE_INTERVAL
+        }
+        _ => false,
+    };
+
+    let mut supplement = Supplement::default();
+    let (effective_counts, reconciled_at) = if can_reuse {
+        let prev = previous.expect("can_reuse requires previous snapshot");
+        let total = counts.map(|(_, total)| total).unwrap_or(prev.server_total);
+        (Some((prev.effective_unseen, total)), prev.reconciled_at)
+    } else {
+        let effective_counts = if let Some((server_unread, server_total)) = counts {
+            let delta_has_unread = delta
+                .upserted
+                .iter()
+                .any(|item| item.is_read == Some(false));
+            let effective_unseen = if pulls_historical_unseen(role) {
+                if (server_unread == 0 && !delta_has_unread)
+                    || (server_total == 0 && delta.upserted.is_empty())
+                {
+                    supplement.unseen_complete = true;
+                    0
+                } else {
+                    match client
+                        .fetch_filtered_messages(
+                            remote_name,
+                            GraphMessageFilter::Unread,
+                            UNSEEN_WINDOW_LIMIT,
+                        )
+                        .await
+                        .map_err(error)?
+                    {
+                        Some(res) if !res.capped => {
+                            let exact = u32::try_from(res.messages.len()).unwrap_or(server_unread);
+                            supplement.unseen_items = res.messages;
+                            supplement.unseen_complete = true;
+                            exact
+                        }
+                        Some(res) => {
+                            let fetched_len = u32::try_from(res.messages.len()).unwrap_or(u32::MAX);
+                            let exact = res.total_count.unwrap_or(server_unread).max(fetched_len);
+                            supplement.unseen_items = res.messages;
+                            supplement.unseen_complete = false;
+                            exact
+                        }
+                        None => server_unread,
+                    }
+                }
+            } else {
+                server_unread
+            };
+
+            if pulls_historical_flagged(role) {
+                if server_total == 0 && delta.upserted.is_empty() {
+                    supplement.flagged_complete = true;
+                } else if let Some(res) = client
+                    .fetch_filtered_messages(
+                        remote_name,
+                        GraphMessageFilter::Flagged,
+                        FLAGGED_WINDOW_LIMIT,
+                    )
+                    .await
+                    .map_err(error)?
+                {
+                    supplement.flagged_complete = !res.capped;
+                    supplement.flagged_items = res.messages;
+                }
+            }
+            Some((effective_unseen, server_total))
+        } else {
+            None
+        };
+        (effective_counts, started)
+    };
+
     let full_window_reconcile = (resume_link.is_none() || reset_performed)
         && delta.delta_link.is_some()
         && delta.next_link.is_none();
@@ -376,21 +515,37 @@ async fn sync_folder(
             .or_else(|| Some(cursor.window_start.clone())),
     };
     let guard = target.clone();
-    let stored = with_store(shared, token, move |service| {
+    let (stored, waiting_unread) = with_store(shared, token, move |service| {
         store_delta(
             service,
             &guard,
             &cursor,
             &delta,
+            &supplement,
             &next_cursor,
             full_window_reconcile,
-            counts,
+            effective_counts,
             now,
         )
     })
     .await?;
     round.changed = stored.changed;
     round.arrivals = stored.arrivals;
+    round.rule_effects = stored.rule_effects;
+    if !waiting_unread
+        && let (Some((server_unread, server_total)), Some((effective_unseen, _))) =
+            (counts, effective_counts)
+    {
+        memory.insert_remote_counts(
+            folder_id.to_owned(),
+            RemoteCountSnapshot {
+                server_unread,
+                server_total,
+                effective_unseen,
+                reconciled_at,
+            },
+        );
+    }
     Ok(())
 }
 
@@ -400,11 +555,12 @@ fn store_delta(
     target: &SyncTarget,
     cursor: &FolderSyncCursor,
     delta: &DeltaOutcome,
+    supplement: &Supplement,
     next_cursor: &GraphFolderCursor,
     full_window_reconcile: bool,
     counts: Option<(u32, u32)>,
     now: DateTime<Utc>,
-) -> Result<FolderRound, AppError> {
+) -> Result<(FolderRound, bool), AppError> {
     let mut round = FolderRound {
         changed: cursor.created,
         ..FolderRound::default()
@@ -422,23 +578,67 @@ fn store_delta(
 
     let cached = service.cached_uids(target)?;
     let cached_ids: HashSet<_> = cached.iter().map(|item| item.uid).collect();
-    let cached_flags: HashMap<u32, (bool, bool, bool)> = cached
+    let cached_flags: HashMap<u32, (bool, bool, bool, bool, bool)> = cached
         .iter()
-        .map(|item| (item.uid, (item.is_read, item.is_flagged, item.is_draft)))
+        .map(|item| {
+            (
+                item.uid,
+                (
+                    item.is_read,
+                    item.is_flagged,
+                    item.is_draft,
+                    item.is_replied,
+                    item.is_forwarded,
+                ),
+            )
+        })
         .collect();
     let previous_highest =
         service.folder_seq_highest_uid(&target.folder_id, crate::mail::PROXY_GENERATION)?;
 
     // Process explicit `@removed` delta tombstones first.
+    let mut deleted_uids: HashSet<u32> = HashSet::new();
     if !delta.removed_ids.is_empty() {
         let removed_uids = service.graph_uids_for_remote_ids(target, &delta.removed_ids)?;
         if !removed_uids.is_empty() {
+            deleted_uids.extend(removed_uids.iter().copied());
             round.changed |= checked(service.mark_deleted(target, &removed_uids)?)? > 0;
         }
     }
 
-    let keys: Vec<_> = delta
-        .upserted
+    let removed_remote_ids: HashSet<&str> = delta.removed_ids.iter().map(String::as_str).collect();
+    let hot_ids: HashSet<&str> = delta.upserted.iter().map(|item| item.id.as_str()).collect();
+    let unseen_remote_ids: HashSet<&str> = supplement
+        .unseen_items
+        .iter()
+        .map(|item| item.id.as_str())
+        .collect();
+    let flagged_remote_ids: HashSet<&str> = supplement
+        .flagged_items
+        .iter()
+        .map(|item| item.id.as_str())
+        .collect();
+
+    let mut combined: Vec<&GraphMessage> = Vec::with_capacity(
+        delta.upserted.len() + supplement.unseen_items.len() + supplement.flagged_items.len(),
+    );
+    let mut seen_ids: HashSet<&str> = HashSet::new();
+    for item in &delta.upserted {
+        if seen_ids.insert(item.id.as_str()) {
+            combined.push(item);
+        }
+    }
+    for item in supplement
+        .unseen_items
+        .iter()
+        .chain(supplement.flagged_items.iter())
+    {
+        if !removed_remote_ids.contains(item.id.as_str()) && seen_ids.insert(item.id.as_str()) {
+            combined.push(item);
+        }
+    }
+
+    let keys: Vec<_> = combined
         .iter()
         .map(|item| (item.id.clone(), item.change_key.clone()))
         .collect();
@@ -449,10 +649,11 @@ fn store_delta(
     // If this round completed a full windowed enumeration (initial sync or post-410 reset),
     // reconcile any locally cached messages in the active window that disappeared remotely.
     if full_window_reconcile {
-        let remote: HashSet<_> = delta.upserted.iter().map(|item| item.id.as_str()).collect();
+        let remote: HashSet<_> = combined.iter().map(|item| item.id.as_str()).collect();
         let mut deleted = Vec::new();
         for cached_item in &cached {
             if cached_item.received_at.as_str() >= cursor.window_start.as_str()
+                && !deleted_uids.contains(&cached_item.uid)
                 && let Some(item) = service.graph_item(target, cached_item.uid)?
                 && !remote.contains(item.item_id.as_str())
             {
@@ -460,33 +661,106 @@ fn store_delta(
             }
         }
         if !deleted.is_empty() {
+            deleted_uids.extend(deleted.iter().copied());
             round.changed |= checked(service.mark_deleted(target, &deleted)?)? > 0;
         }
     }
 
-    let new_records: Vec<_> = delta
-        .upserted
+    let hot_assigned_uids: HashSet<u32> = combined
+        .iter()
+        .zip(&assigned)
+        .filter(|(item, _)| hot_ids.contains(item.id.as_str()))
+        .map(|(_, mapped)| mapped.uid)
+        .collect();
+
+    let new_records: Vec<_> = combined
         .iter()
         .zip(&assigned)
         .filter(|(_, assigned)| !cached_ids.contains(&assigned.uid))
         .map(|(item, assigned)| message_record(assigned.uid, item, now))
         .collect();
 
-    let flags_updates: Vec<_> = delta
-        .upserted
+    let mut flags_updates: Vec<(u32, Vec<String>)> = combined
         .iter()
         .zip(&assigned)
         .filter(|(item, _)| {
-            item.is_read.is_some() || item.is_flagged.is_some() || item.is_draft.is_some()
+            item.is_read.is_some()
+                || item.is_flagged.is_some()
+                || item.is_draft.is_some()
+                || supplement.unseen_complete
+                || supplement.flagged_complete
         })
         .map(|(item, assigned)| {
             let baseline = cached_flags
                 .get(&assigned.uid)
                 .copied()
-                .unwrap_or((false, false, false));
-            (assigned.uid, merged_flags(item, baseline))
+                .unwrap_or((false, false, false, false, false));
+            let is_read = item.is_read.unwrap_or_else(|| {
+                if supplement.unseen_complete {
+                    !unseen_remote_ids.contains(item.id.as_str())
+                } else {
+                    baseline.0
+                }
+            });
+            let is_flagged = item.is_flagged.unwrap_or_else(|| {
+                if supplement.flagged_complete {
+                    flagged_remote_ids.contains(item.id.as_str())
+                } else {
+                    baseline.1
+                }
+            });
+            let is_draft = item.is_draft.unwrap_or(baseline.2);
+            (
+                assigned.uid,
+                synthesized_flags(is_read, is_flagged, is_draft, baseline.3, baseline.4),
+            )
         })
         .collect();
+
+    // Converge locally cached out-of-window unread / starred messages that an
+    // authoritative uncapped supplement query no longer reports.
+    if supplement.unseen_complete || supplement.flagged_complete {
+        let updated_uids: HashSet<u32> = flags_updates.iter().map(|(uid, _)| *uid).collect();
+        for cached_item in &cached {
+            if deleted_uids.contains(&cached_item.uid) || updated_uids.contains(&cached_item.uid) {
+                continue;
+            }
+            let check_unseen = supplement.unseen_complete && !cached_item.is_read;
+            let check_flagged = supplement.flagged_complete && cached_item.is_flagged;
+            if !check_unseen && !check_flagged {
+                continue;
+            }
+            let Some(remote_item) = service.graph_item(target, cached_item.uid)? else {
+                continue;
+            };
+            let item_id = remote_item.item_id.as_str();
+            if removed_remote_ids.contains(item_id) {
+                continue;
+            }
+            let next_read = if check_unseen && !unseen_remote_ids.contains(item_id) {
+                true
+            } else {
+                cached_item.is_read
+            };
+            let next_flagged = if check_flagged && !flagged_remote_ids.contains(item_id) {
+                false
+            } else {
+                cached_item.is_flagged
+            };
+            if (next_read, next_flagged) != (cached_item.is_read, cached_item.is_flagged) {
+                flags_updates.push((
+                    cached_item.uid,
+                    synthesized_flags(
+                        next_read,
+                        next_flagged,
+                        cached_item.is_draft,
+                        cached_item.is_replied,
+                        cached_item.is_forwarded,
+                    ),
+                ));
+            }
+        }
+    }
 
     let highest = assigned
         .iter()
@@ -506,7 +780,7 @@ fn store_delta(
 
     // Populate list previews directly from Graph's `bodyPreview` without extra MIME fetches.
     let mut previews = HashMap::new();
-    for (item, mapped) in delta.upserted.iter().zip(&assigned) {
+    for (item, mapped) in combined.iter().zip(&assigned) {
         if !item.body_preview.trim().is_empty()
             && let Some(id) = service.graph_message_id(target, mapped.uid)?
         {
@@ -541,9 +815,11 @@ fn store_delta(
     )?)? > 0;
 
     if !cursor.created && cursor.backfill_done {
+        // Only hot-window delta additions can trigger incoming rules and new-mail
+        // notifications; out-of-window historical unread/flagged supplements must not.
         let arrived: Vec<_> = new_records
             .iter()
-            .filter(|item| item.uid > previous_highest)
+            .filter(|item| item.uid > previous_highest && hot_assigned_uids.contains(&item.uid))
             .map(|item| item.uid)
             .collect();
         if !arrived.is_empty() {
@@ -565,7 +841,9 @@ fn store_delta(
             round.arrivals = arrivals;
         }
     }
-    Ok(round)
+    let waiting_unread =
+        service.folder_has_pending_unread_changes(&target.account_id, &target.folder_id)?;
+    Ok((round, waiting_unread))
 }
 
 pub(super) fn flags(item: &GraphMessage) -> Vec<String> {
@@ -754,5 +1032,593 @@ pub(crate) async fn fetch_mime_bounded(
         Ok(raw) => Ok(Some(raw)),
         Err(GraphError::NotFound) => Ok(None),
         Err(failure) => Err(error(failure)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        events::{CoreEvent, NewMail},
+        graph::tests::{MockReply, create_test_graph_account, spawn_mock_graph},
+        mail::{
+            EmailListQuery, MailRuleActions, MailRuleCondition, MailRuleMatchMode, MailRuleTextOp,
+            UpsertMailRuleRequest,
+        },
+        secrets::test_support::MemorySecrets,
+        storage::Flag,
+    };
+    use serde_json::json;
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicU32, Ordering},
+    };
+    use tempfile::TempDir;
+
+    struct GraphFixture {
+        _dir: TempDir,
+        service: Arc<Mutex<AccountService>>,
+        shared: Arc<Shared>,
+        token: WorkerToken,
+        new_mail: Arc<Mutex<Vec<NewMail>>>,
+    }
+
+    fn build_fixture(base: &url::Url) -> GraphFixture {
+        let dir = TempDir::new().unwrap();
+        let mut service =
+            AccountService::open(dir.path(), Arc::new(MemorySecrets::default())).unwrap();
+        let account = create_test_graph_account(&mut service, base);
+        let service = Arc::new(Mutex::new(service));
+        let new_mail = Arc::new(Mutex::new(Vec::new()));
+        let arrived = new_mail.clone();
+        let shared = Shared::test_shared(
+            &service,
+            Arc::new(move |event: &CoreEvent| {
+                if let CoreEvent::NewMail(mail) = event {
+                    arrived.lock().unwrap().push(mail.clone());
+                }
+            }),
+        );
+        let token = WorkerToken::test_token(
+            account.id.clone(),
+            account.mailbox_source_id.clone(),
+            crate::accounts::backend::MailBackend::Graph,
+            account.revision,
+        );
+        shared.test_init_account(&account.id, &account.mailbox_source_id);
+        GraphFixture {
+            _dir: dir,
+            service,
+            shared,
+            token,
+            new_mail,
+        }
+    }
+
+    #[tokio::test]
+    async fn ghost_unread_reconciles_to_zero_and_quiet_round_reuses_memory_without_extra_requests()
+    {
+        let recent_iso =
+            (Utc::now() - Duration::hours(2)).to_rfc3339_opts(SecondsFormat::Secs, true);
+        let recent_ref = recent_iso.clone();
+        let (base, recorded) = spawn_mock_graph(move |req, base| match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/oauth/token") => MockReply::json(
+                200,
+                json!({
+                    "access_token": "test-graph-token",
+                    "token_type": "Bearer",
+                    "expires_in": 3600,
+                    "refresh_token": "test-refresh-token"
+                }),
+            ),
+            ("POST", "/v1.0/$batch") => MockReply::json(
+                200,
+                json!({
+                    "responses": [
+                        { "id": "inbox", "status": 200, "body": { "id": "f-inbox" } },
+                        { "id": "sentitems", "status": 200, "body": { "id": "f-sent" } },
+                        { "id": "junkemail", "status": 200, "body": { "id": "f-junk" } }
+                    ]
+                }),
+            ),
+            ("GET", p) if p.starts_with("/v1.0/me/mailFolders?") => MockReply::json(
+                200,
+                json!({
+                    "value": [
+                        { "id": "f-inbox", "displayName": "Inbox", "childFolderCount": 0, "unreadItemCount": 5, "totalItemCount": 1 },
+                        { "id": "f-sent", "displayName": "Sent Items", "childFolderCount": 0, "unreadItemCount": 0, "totalItemCount": 1 },
+                        { "id": "f-junk", "displayName": "Junk Email", "childFolderCount": 0, "unreadItemCount": 4, "totalItemCount": 4 }
+                    ]
+                }),
+            ),
+            ("GET", p) if p.starts_with("/v1.0/me/mailFolders/f-inbox?$select=") => MockReply::json(
+                200,
+                json!({ "unreadItemCount": 5, "totalItemCount": 1 }),
+            ),
+            ("GET", p) if p.starts_with("/v1.0/me/mailFolders/f-inbox/messages/delta?") && p.contains("dt-1") => {
+                MockReply::json(
+                    200,
+                    json!({
+                        "value": [],
+                        "@odata.deltaLink": format!("{base}/me/mailFolders/f-inbox/messages/delta?$deltatoken=dt-1")
+                    }),
+                )
+            }
+            ("GET", p) if p.starts_with("/v1.0/me/mailFolders/f-inbox/messages/delta?") => {
+                MockReply::json(
+                    200,
+                    json!({
+                        "value": [{
+                            "id": "m-read",
+                            "changeKey": "ck-1",
+                            "subject": "Already read",
+                            "receivedDateTime": recent_ref,
+                            "isRead": true,
+                            "flag": { "flagStatus": "notFlagged" }
+                        }],
+                        "@odata.deltaLink": format!("{base}/me/mailFolders/f-inbox/messages/delta?$deltatoken=dt-1")
+                    }),
+                )
+            }
+            ("GET", p) if p.starts_with("/v1.0/me/mailFolders/f-sent/messages/delta?")
+                || p.starts_with("/v1.0/me/mailFolders/f-junk/messages/delta?") =>
+            {
+                MockReply::json(
+                    200,
+                    json!({
+                        "value": [],
+                        "@odata.deltaLink": format!("{base}/me/mailFolders/other/messages/delta?$deltatoken=dt-other")
+                    }),
+                )
+            }
+            ("GET", p) if p.starts_with("/v1.0/me/mailFolders/f-inbox/messages?")
+                || p.starts_with("/v1.0/me/mailFolders/f-sent/messages?") =>
+            {
+                MockReply::json(200, json!({ "@odata.count": 0, "value": [] }))
+            }
+            _ => MockReply::empty(404),
+        })
+        .await;
+
+        let f = build_fixture(&base);
+        let mut last_refresh = None;
+        let mut memory = FolderMemory::new();
+        let outcome = sync_once(
+            &f.shared,
+            &f.token,
+            &mut last_refresh,
+            &mut memory,
+            Reconcile::default(),
+            None,
+            &HashSet::new(),
+        )
+        .await;
+        let kind = match &outcome {
+            Outcome::Synced => "Synced",
+            Outcome::Partial(f) => panic!("Partial({f:?}), log: {:?}", recorded.lock().unwrap()),
+            Outcome::Transient(f) => {
+                panic!("Transient({f:?}), log: {:?}", recorded.lock().unwrap())
+            }
+            Outcome::Blocked(f) => panic!("Blocked({f:?}), log: {:?}", recorded.lock().unwrap()),
+            Outcome::OAuthRejected => panic!("OAuthRejected"),
+            Outcome::Gone => panic!("Gone"),
+        };
+        assert_eq!(kind, "Synced");
+
+        let folders = f
+            .service
+            .lock()
+            .unwrap()
+            .mail_folders(&f.token.account_id)
+            .unwrap();
+        let inbox = folders
+            .iter()
+            .find(|folder| folder.role == FolderRole::Inbox)
+            .unwrap()
+            .clone();
+        let junk = folders
+            .iter()
+            .find(|folder| folder.role == FolderRole::Junk)
+            .unwrap()
+            .clone();
+        // Ghost unread 5 on Inbox reconciles to 0; Junk skips filtered reconciliation.
+        assert_eq!(inbox.unread_count, 0);
+        assert_eq!(junk.unread_count, 4);
+
+        {
+            let log = recorded.lock().unwrap();
+            assert!(!log.iter().any(|r| r.path.contains("/f-junk/messages?")));
+            assert!(!log.iter().any(|r| r.path.contains("/f-sent/messages?")
+                && (r.path.contains("isRead+eq+false") || r.path.contains("isRead%20eq%20false"))));
+        }
+
+        // Round 2: fast quiet round on Inbox with server still reporting ghost unread 5.
+        let rev_before = f
+            .shared
+            .test_folder_revision(&f.token.account_id, &inbox.id);
+        let count_before = recorded.lock().unwrap().len();
+        let fast = HashSet::from([inbox.id.clone()]);
+        let outcome = sync_once(
+            &f.shared,
+            &f.token,
+            &mut last_refresh,
+            &mut memory,
+            Reconcile::default(),
+            Some(&fast),
+            &HashSet::new(),
+        )
+        .await;
+        assert!(matches!(outcome, Outcome::Synced));
+        let rev_after = f
+            .shared
+            .test_folder_revision(&f.token.account_id, &inbox.id);
+        assert_eq!(rev_before, rev_after);
+        assert_eq!(
+            f.service
+                .lock()
+                .unwrap()
+                .mail_folders(&f.token.account_id)
+                .unwrap()
+                .into_iter()
+                .find(|folder| folder.id == inbox.id)
+                .unwrap()
+                .unread_count,
+            0
+        );
+        {
+            let log = recorded.lock().unwrap();
+            assert!(
+                !log[count_before..]
+                    .iter()
+                    .any(|r| r.path.contains("/f-inbox/messages?")),
+                "quiet round must reuse FolderMemory without extra filtered requests"
+            );
+        }
+
+        // Round 3: explicit `reconcile.inbox` forces a fresh filtered unread check.
+        let count_before = recorded.lock().unwrap().len();
+        let outcome = sync_once(
+            &f.shared,
+            &f.token,
+            &mut last_refresh,
+            &mut memory,
+            Reconcile {
+                all: false,
+                inbox: true,
+            },
+            Some(&fast),
+            &HashSet::new(),
+        )
+        .await;
+        assert!(matches!(outcome, Outcome::Synced));
+        assert!(
+            recorded.lock().unwrap()[count_before..]
+                .iter()
+                .any(|r| r.path.contains("/f-inbox/messages?")
+                    && (r.path.contains("isRead+eq+false")
+                        || r.path.contains("isRead%20eq%20false")))
+        );
+    }
+
+    #[tokio::test]
+    async fn out_of_window_unread_and_starred_pull_converge_without_rules_or_new_mail() {
+        let phase = Arc::new(AtomicU32::new(1));
+        let phase_ref = phase.clone();
+        let recent_iso =
+            (Utc::now() - Duration::hours(1)).to_rfc3339_opts(SecondsFormat::Secs, true);
+        let old_iso = (Utc::now() - Duration::days(90)).to_rfc3339_opts(SecondsFormat::Secs, true);
+
+        let (base, _) = spawn_mock_graph(move |req, base| {
+            let step = phase_ref.load(Ordering::SeqCst);
+            match (req.method.as_str(), req.path.as_str()) {
+                ("POST", "/oauth/token") => MockReply::json(
+                    200,
+                    json!({
+                        "access_token": "test-graph-token",
+                        "token_type": "Bearer",
+                        "expires_in": 3600,
+                        "refresh_token": "test-refresh-token"
+                    }),
+                ),
+                ("POST", "/v1.0/$batch") => MockReply::json(
+                    200,
+                    json!({
+                        "responses": [
+                            { "id": "inbox", "status": 200, "body": { "id": "f-inbox" } }
+                        ]
+                    }),
+                ),
+                ("GET", p) if p.starts_with("/v1.0/me/mailFolders?") => {
+                    let unread = if step == 2 { 1 } else { 0 };
+                    MockReply::json(
+                        200,
+                        json!({
+                            "value": [{
+                                "id": "f-inbox",
+                                "displayName": "Inbox",
+                                "childFolderCount": 0,
+                                "unreadItemCount": unread,
+                                "totalItemCount": 3
+                            }]
+                        }),
+                    )
+                }
+                ("GET", p) if p.starts_with("/v1.0/me/mailFolders/f-inbox?$select=") => {
+                    let unread = if step == 2 { 1 } else { 0 };
+                    MockReply::json(200, json!({ "unreadItemCount": unread, "totalItemCount": 3 }))
+                }
+                ("GET", p) if p.starts_with("/v1.0/me/mailFolders/f-inbox/messages/delta?") && p.contains("dt-init") => {
+                    MockReply::json(
+                        200,
+                        json!({
+                            "value": [],
+                            "@odata.deltaLink": format!("{base}/me/mailFolders/f-inbox/messages/delta?$deltatoken=dt-init")
+                        }),
+                    )
+                }
+                ("GET", p) if p.starts_with("/v1.0/me/mailFolders/f-inbox/messages/delta?") => {
+                    MockReply::json(
+                        200,
+                        json!({
+                            "value": [{
+                                "id": "m-recent",
+                                "changeKey": "ck-r1",
+                                "subject": "Recent read",
+                                "receivedDateTime": recent_iso,
+                                "isRead": true,
+                                "flag": { "flagStatus": "notFlagged" }
+                            }],
+                            "@odata.deltaLink": format!("{base}/me/mailFolders/f-inbox/messages/delta?$deltatoken=dt-init")
+                        }),
+                    )
+                }
+                ("GET", p) if p.starts_with("/v1.0/me/mailFolders/f-inbox/messages?")
+                    && (p.contains("isRead+eq+false") || p.contains("isRead%20eq%20false")) =>
+                {
+                    if step == 2 {
+                        MockReply::json(
+                            200,
+                            json!({
+                                "@odata.count": 1,
+                                "value": [{
+                                    "id": "m-old-unread",
+                                    "changeKey": "ck-u1",
+                                    "subject": "Old Unread",
+                                    "bodyPreview": "Historical preview text",
+                                    "from": { "emailAddress": { "address": "old-sender@example.com" } },
+                                    "receivedDateTime": old_iso,
+                                    "isRead": false,
+                                    "flag": { "flagStatus": "notFlagged" }
+                                }]
+                            }),
+                        )
+                    } else {
+                        MockReply::json(200, json!({ "@odata.count": 0, "value": [] }))
+                    }
+                }
+                ("GET", p) if p.starts_with("/v1.0/me/mailFolders/f-inbox/messages?") && p.contains("flagStatus") => {
+                    if step == 2 {
+                        MockReply::json(
+                            200,
+                            json!({
+                                "@odata.count": 1,
+                                "value": [{
+                                    "id": "m-old-star",
+                                    "changeKey": "ck-s1",
+                                    "subject": "Old Starred",
+                                    "bodyPreview": "Historical star preview",
+                                    "receivedDateTime": old_iso,
+                                    "isRead": true,
+                                    "flag": { "flagStatus": "flagged" }
+                                }]
+                            }),
+                        )
+                    } else {
+                        MockReply::json(200, json!({ "@odata.count": 0, "value": [] }))
+                    }
+                }
+                _ => MockReply::empty(404),
+            }
+        })
+        .await;
+
+        let f = build_fixture(&base);
+        let mut last_refresh = None;
+        let mut memory = FolderMemory::new();
+
+        // Round 1: initial sync establishes `backfill_done = true`.
+        let outcome = sync_once(
+            &f.shared,
+            &f.token,
+            &mut last_refresh,
+            &mut memory,
+            Reconcile::default(),
+            None,
+            &HashSet::new(),
+        )
+        .await;
+        assert!(matches!(outcome, Outcome::Synced));
+
+        let inbox_id = f
+            .service
+            .lock()
+            .unwrap()
+            .mail_folders(&f.token.account_id)
+            .unwrap()
+            .into_iter()
+            .find(|folder| folder.role == FolderRole::Inbox)
+            .unwrap()
+            .id;
+
+        // Add an incoming rule that would mark any newly arriving email from old-sender as read.
+        f.service
+            .lock()
+            .unwrap()
+            .storage_mut()
+            .upsert_mail_rule(&UpsertMailRuleRequest {
+                id: None,
+                name: "Auto read old sender".into(),
+                enabled: true,
+                account_id: Some(f.token.account_id.clone()),
+                match_mode: MailRuleMatchMode::All,
+                conditions: vec![MailRuleCondition::From {
+                    op: MailRuleTextOp::Contains,
+                    values: vec!["old-sender@example.com".into()],
+                }],
+                actions: MailRuleActions {
+                    mark_read: true,
+                    ..Default::default()
+                },
+                stop_processing: true,
+                keep_unresolved_folder: false,
+            })
+            .unwrap();
+
+        // Round 2: pull out-of-window unread + starred messages via supplement.
+        phase.store(2, Ordering::SeqCst);
+        let outcome = sync_once(
+            &f.shared,
+            &f.token,
+            &mut last_refresh,
+            &mut memory,
+            Reconcile {
+                all: true,
+                inbox: false,
+            },
+            None,
+            &HashSet::new(),
+        )
+        .await;
+        assert!(matches!(outcome, Outcome::Synced));
+        assert!(
+            f.new_mail.lock().unwrap().is_empty(),
+            "out-of-window historical unread must never emit NewMail notifications"
+        );
+
+        let listed = f
+            .service
+            .lock()
+            .unwrap()
+            .list_emails(
+                &serde_json::from_value::<EmailListQuery>(json!({ "folderId": inbox_id })).unwrap(),
+            )
+            .unwrap()
+            .items;
+        let old_unread = listed.iter().find(|m| m.subject == "Old Unread").unwrap();
+        let old_star = listed.iter().find(|m| m.subject == "Old Starred").unwrap();
+        assert!(
+            !old_unread.is_read,
+            "incoming rule must not run on historical supplement mail"
+        );
+        assert_eq!(old_unread.preview, "Historical preview text");
+        assert!(old_star.is_starred);
+        assert_eq!(
+            f.service
+                .lock()
+                .unwrap()
+                .mail_folders(&f.token.account_id)
+                .unwrap()[0]
+                .unread_count,
+            1
+        );
+
+        // Round 3: both old messages are read/unstarred remotely -> converge locally.
+        phase.store(3, Ordering::SeqCst);
+        let outcome = sync_once(
+            &f.shared,
+            &f.token,
+            &mut last_refresh,
+            &mut memory,
+            Reconcile {
+                all: true,
+                inbox: false,
+            },
+            None,
+            &HashSet::new(),
+        )
+        .await;
+        assert!(matches!(outcome, Outcome::Synced));
+        let listed = f
+            .service
+            .lock()
+            .unwrap()
+            .list_emails(
+                &serde_json::from_value::<EmailListQuery>(json!({ "folderId": inbox_id })).unwrap(),
+            )
+            .unwrap()
+            .items;
+        assert!(
+            listed
+                .iter()
+                .find(|m| m.subject == "Old Unread")
+                .unwrap()
+                .is_read
+        );
+        assert!(
+            !listed
+                .iter()
+                .find(|m| m.subject == "Old Starred")
+                .unwrap()
+                .is_starred
+        );
+        assert_eq!(
+            f.service
+                .lock()
+                .unwrap()
+                .mail_folders(&f.token.account_id)
+                .unwrap()[0]
+                .unread_count,
+            0
+        );
+
+        // Round 4: local pending "mark unread" writeback is preserved and prevents
+        // caching the pre-writeback server count in FolderMemory.
+        let recent_id = listed
+            .iter()
+            .find(|m| m.subject == "Recent read")
+            .unwrap()
+            .id
+            .clone();
+        f.service
+            .lock()
+            .unwrap()
+            .set_message_flag(&recent_id, Flag::Seen, false)
+            .unwrap();
+        let outcome = sync_once(
+            &f.shared,
+            &f.token,
+            &mut last_refresh,
+            &mut memory,
+            Reconcile {
+                all: true,
+                inbox: false,
+            },
+            None,
+            &HashSet::new(),
+        )
+        .await;
+        assert!(matches!(outcome, Outcome::Synced));
+        let recent = f
+            .service
+            .lock()
+            .unwrap()
+            .get_email(&recent_id)
+            .unwrap()
+            .summary;
+        assert!(!recent.is_read);
+        assert!(recent.pending_changes);
+        assert_eq!(
+            f.service
+                .lock()
+                .unwrap()
+                .mail_folders(&f.token.account_id)
+                .unwrap()[0]
+                .unread_count,
+            1
+        );
+        assert!(
+            memory.take_remote_counts(&inbox_id).is_none(),
+            "pending unread writeback must not poison FolderMemory with pre-writeback counts"
+        );
     }
 }

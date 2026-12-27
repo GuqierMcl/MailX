@@ -33,35 +33,35 @@ use crate::{
 };
 
 #[derive(Clone, Debug)]
-struct RecordedRequest {
-    method: String,
-    path: String,
-    headers: HashMap<String, String>,
-    body: Vec<u8>,
+pub(crate) struct RecordedRequest {
+    pub(crate) method: String,
+    pub(crate) path: String,
+    pub(crate) headers: HashMap<String, String>,
+    pub(crate) body: Vec<u8>,
 }
 
-struct MockReply {
+pub(crate) struct MockReply {
     status: u16,
     content_type: &'static str,
     body: Vec<u8>,
 }
 
 impl MockReply {
-    fn json(status: u16, value: Value) -> Self {
+    pub(crate) fn json(status: u16, value: Value) -> Self {
         Self {
             status,
             content_type: "application/json",
             body: serde_json::to_vec(&value).unwrap(),
         }
     }
-    fn empty(status: u16) -> Self {
+    pub(crate) fn empty(status: u16) -> Self {
         Self {
             status,
             content_type: "application/json",
             body: Vec::new(),
         }
     }
-    fn bytes(status: u16, content_type: &'static str, body: Vec<u8>) -> Self {
+    pub(crate) fn bytes(status: u16, content_type: &'static str, body: Vec<u8>) -> Self {
         Self {
             status,
             content_type,
@@ -118,7 +118,7 @@ async fn read_http_request(socket: &mut tokio::net::TcpStream) -> Option<Recorde
     })
 }
 
-async fn spawn_mock_graph<F>(handler: F) -> (Url, Arc<Mutex<Vec<RecordedRequest>>>)
+pub(crate) async fn spawn_mock_graph<F>(handler: F) -> (Url, Arc<Mutex<Vec<RecordedRequest>>>)
 where
     F: Fn(&RecordedRequest, &Url) -> MockReply + Send + Sync + 'static,
 {
@@ -1367,4 +1367,156 @@ async fn queued_mail_on_a_graph_account_is_sent_by_the_worker() {
             .iter()
             .any(|r| r.method == "POST" && r.path == "/v1.0/me/sendMail")
     );
+}
+
+#[tokio::test]
+async fn fetch_filtered_messages_paginates_deduplicates_detects_cap_and_verifies_origin() {
+    let (base, recorded) = spawn_mock_graph(|req, base| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", p) if p.starts_with("/v1.0/me/mailFolders/f-inbox/messages?") && !p.contains("page=2") => {
+            MockReply::json(
+                200,
+                json!({
+                    "@odata.count": 4,
+                    "value": [
+                        { "id": "m-1", "subject": "One", "isRead": false },
+                        { "id": "m-2", "subject": "Two", "isRead": false }
+                    ],
+                    "@odata.nextLink": format!("{base}/me/mailFolders/f-inbox/messages?page=2")
+                }),
+            )
+        }
+        ("GET", p) if p.contains("/f-inbox/messages?page=2") => MockReply::json(
+            200,
+            json!({
+                "value": [
+                    { "id": "m-2", "subject": "Two dup", "isRead": false },
+                    { "id": "m-3", "subject": "Three", "isRead": false }
+                ]
+            }),
+        ),
+        ("GET", p) if p.starts_with("/v1.0/me/mailFolders/f-capped/messages?") => MockReply::json(
+            200,
+            json!({
+                "@odata.count": 7,
+                "value": [
+                    { "id": "c-1", "subject": "One", "isRead": false },
+                    { "id": "c-2", "subject": "Two", "isRead": false }
+                ],
+                "@odata.nextLink": format!("{base}/me/mailFolders/f-capped/messages?page=2")
+            }),
+        ),
+        ("GET", p) if p.starts_with("/v1.0/me/mailFolders/f-evil/messages?") => MockReply::json(
+            200,
+            json!({
+                "value": [{ "id": "e-1", "subject": "One", "isRead": false }],
+                "@odata.nextLink": "https://evil.example.com/v1.0/me/mailFolders/f-evil/messages?page=2"
+            }),
+        ),
+        _ => MockReply::empty(404),
+    })
+    .await;
+
+    let client = GraphClient::from_plan(&test_plan(base));
+    let full = client
+        .fetch_filtered_messages("f-inbox", GraphMessageFilter::Unread, 10)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!full.capped);
+    assert_eq!(full.total_count, Some(4));
+    assert_eq!(
+        full.messages
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["m-1", "m-2", "m-3"]
+    );
+    // Primary query puts `receivedDateTime` before `isRead` to avoid Exchange `InefficientFilter`.
+    let first_path = recorded.lock().unwrap()[0].path.clone();
+    assert!(
+        first_path.contains("receivedDateTime+ge+1900-01-01T00%3A00%3A00Z+and+isRead+eq+false")
+            || first_path.contains(
+                "receivedDateTime%20ge%201900-01-01T00%3A00%3A00Z%20and%20isRead%20eq%20false"
+            ),
+        "unexpected primary filter path: {first_path}"
+    );
+    assert!(
+        first_path.contains("%24orderby=receivedDateTime+desc")
+            || first_path.contains("$orderby=receivedDateTime+desc")
+            || first_path.contains("orderby=receivedDateTime")
+    );
+    assert!(first_path.contains("count=true"));
+
+    let capped = client
+        .fetch_filtered_messages("f-capped", GraphMessageFilter::Unread, 2)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(capped.capped);
+    assert_eq!(capped.total_count, Some(7));
+    assert_eq!(capped.messages.len(), 2);
+
+    assert!(matches!(
+        client
+            .fetch_filtered_messages("f-evil", GraphMessageFilter::Unread, 10)
+            .await,
+        Err(GraphError::Protocol)
+    ));
+}
+
+#[tokio::test]
+async fn fetch_filtered_messages_falls_back_on_inefficient_filter_and_degrades_on_rejection() {
+    let (base, recorded) =
+        spawn_mock_graph(|req, _| match (req.method.as_str(), req.path.as_str()) {
+            ("GET", p)
+                if p.starts_with("/v1.0/me/mailFolders/f-fallback/messages?")
+                    && p.contains("orderby") =>
+            {
+                MockReply::json(
+                    400,
+                    json!({ "error": { "code": "InefficientFilter", "message": "Too complex" } }),
+                )
+            }
+            ("GET", p) if p.starts_with("/v1.0/me/mailFolders/f-fallback/messages?") => {
+                MockReply::json(
+                    200,
+                    json!({
+                        "value": [
+                            {
+                                "id": "m-star",
+                                "subject": "Starred fallback",
+                                "isRead": true,
+                                "flag": { "flagStatus": "flagged" }
+                            }
+                        ]
+                    }),
+                )
+            }
+            ("GET", p) if p.starts_with("/v1.0/me/mailFolders/f-refused/messages?") => {
+                MockReply::json(
+                    400,
+                    json!({ "error": { "code": "ErrorInvalidUrlQueryFilter" } }),
+                )
+            }
+            _ => MockReply::empty(404),
+        })
+        .await;
+
+    let client = GraphClient::from_plan(&test_plan(base));
+    let fallback = client
+        .fetch_filtered_messages("f-fallback", GraphMessageFilter::Flagged, 50)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!fallback.capped);
+    assert_eq!(fallback.messages.len(), 1);
+    assert_eq!(fallback.messages[0].id, "m-star");
+    assert_eq!(fallback.messages[0].is_flagged, Some(true));
+    assert_eq!(recorded.lock().unwrap().len(), 2);
+
+    let degraded = client
+        .fetch_filtered_messages("f-refused", GraphMessageFilter::Unread, 50)
+        .await
+        .unwrap();
+    assert!(degraded.is_none());
 }
