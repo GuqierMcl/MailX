@@ -1,6 +1,7 @@
-import { act, render, screen, waitFor, within } from '@/test/render'
+import { act, createEvent, fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { useState } from 'react'
 import { Toaster } from '@/components/ui/toast'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import {
@@ -10,6 +11,8 @@ import {
   testClient,
 } from '@/features/accounts/test-fixtures'
 import { DEFAULT_NOTIFICATIONS } from '@/features/notifications/defaults'
+import type { Recipient } from '@/features/composer/address-parse'
+import { RecipientField } from '@/features/composer/recipient-field'
 import { DEFAULT_ASSISTANT } from '@/features/settings/settings-queries'
 import type {
   AiState,
@@ -151,6 +154,7 @@ function page(items: EmailSummary[]): EmailPage {
 }
 
 afterEach(() => {
+  window.getSelection()?.removeAllRanges()
   vi.restoreAllMocks()
 })
 
@@ -678,5 +682,329 @@ describe('reader address chips and popovers', () => {
     await user.click(screen.getByRole('button', { name: 'Carol <carol@example.com>' }))
     card = await screen.findByRole('dialog', { name: 'carol@example.com 联系人卡片' })
     expect(within(card).queryByRole('switch', { name: '在主列表中显示' })).not.toBeInTheDocument()
+  })
+})
+
+function setClipboard(writeText = vi.fn().mockResolvedValue(undefined)) {
+  const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+  return {
+    writeText,
+    restore() {
+      if (original) Object.defineProperty(navigator, 'clipboard', original)
+      else Reflect.deleteProperty(navigator, 'clipboard')
+    },
+  }
+}
+
+function breakClipboard() {
+  const clipboard = setClipboard(vi.fn().mockRejectedValue(new Error('clipboard denied')))
+  const originalExecCommand = Object.getOwnPropertyDescriptor(document, 'execCommand')
+  Object.defineProperty(document, 'execCommand', { configurable: true, value: undefined })
+  return () => {
+    clipboard.restore()
+    if (originalExecCommand) Object.defineProperty(document, 'execCommand', originalExecCommand)
+    else Reflect.deleteProperty(document, 'execCommand')
+  }
+}
+
+function renderEmailDetail(detail: EmailDetail) {
+  const client = testClient([account])
+  return render(
+    <TooltipProvider>
+      <EmailView
+        client={client}
+        email={detail}
+        accounts={[account]}
+        folders={[inbox]}
+        loading={false}
+        error={null}
+        downloading={false}
+        onDownload={vi.fn()}
+        onFlag={vi.fn()}
+        onClose={vi.fn()}
+        onRespond={vi.fn()}
+      />
+      <Toaster />
+    </TooltipProvider>,
+  )
+}
+
+function addressItems(row: HTMLElement): HTMLElement[] {
+  return Array.from(row.querySelectorAll<HTMLElement>('[data-reader-address-index]'))
+}
+
+function selectAddressRange(items: HTMLElement[], from: number, to: number) {
+  const range = document.createRange()
+  range.setStartBefore(items[from])
+  range.setEndAfter(items[to])
+  const selection = window.getSelection()!
+  selection.removeAllRanges()
+  selection.addRange(range)
+  fireEvent(document, new Event('selectionchange'))
+  return selection
+}
+
+function dispatchNativeCopy() {
+  const setData = vi.fn()
+  const copyEvent = createEvent.copy(document)
+  Object.defineProperty(copyEvent, 'clipboardData', { value: { setData } })
+  fireEvent(document, copyEvent)
+  return setData
+}
+
+function PasteHarness() {
+  const [value, setValue] = useState<Recipient[]>([])
+  return (
+    <>
+      <RecipientField label="新邮件收件人" value={value} onChange={setValue} />
+      <output aria-label="pasted-recipients">{value.map((item) => item.address).join(', ')}</output>
+      <output aria-label="pasted-has-names">{String(value.some((item) => item.name !== null))}</output>
+    </>
+  )
+}
+
+describe('reader recipient batch copy', () => {
+  it('copies selected To and Cc addresses as bare comma-separated text and pastes back into Compose', async () => {
+    const user = userEvent.setup()
+    const to: MailAddress[] = [
+      { name: 'Doe, "Jo"', address: 'jo@example.test' },
+      { name: 'Person 2', address: 'p2@example.test' },
+      { name: 'Person 3', address: 'p3@example.test' },
+    ]
+    const cc: MailAddress[] = [
+      { name: 'Carol', address: 'carol@example.test' },
+      { name: 'Dana', address: 'dana@example.test' },
+    ]
+    let view: ReturnType<typeof render> | null = null
+    try {
+      view = renderEmailDetail(makeDetail(makeSummary(), { to, cc, replyTo: [] }))
+      await user.click(screen.getByRole('button', { name: '展开收件人详情' }))
+
+      expect(screen.queryByRole('button', { name: /复制全部|复制所选/ })).not.toBeInTheDocument()
+      expect(screen.queryByText(/已选 \d+ 个地址/)).not.toBeInTheDocument()
+      const toRow = screen.getByRole('group', { name: '收件人' })
+      const live = toRow.querySelector('[data-slot="reader-address-selection-live"]')
+      expect(live).toHaveClass('sr-only')
+      expect(live).toHaveAttribute('aria-live', 'polite')
+
+      const toItems = addressItems(toRow)
+      selectAddressRange(toItems, 0, 1)
+      expect(toItems[0]).toHaveAttribute('data-selected')
+      expect(toItems[1]).toHaveAttribute('data-selected')
+      expect(toItems[2]).not.toHaveAttribute('data-selected')
+      expect(within(toRow).getByRole('status')).toHaveTextContent('已选 2 个地址')
+      expect(within(toRow).getByRole('status')).toHaveClass('sr-only')
+      expect(screen.queryByRole('button', { name: /复制全部|复制所选/ })).not.toBeInTheDocument()
+      expect(dispatchNativeCopy()).toHaveBeenCalledWith('text/plain', 'jo@example.test, p2@example.test')
+
+      window.getSelection()?.removeAllRanges()
+      fireEvent(document, new Event('selectionchange'))
+      const ccRow = screen.getByRole('group', { name: '抄送' })
+      selectAddressRange(addressItems(ccRow), 0, 1)
+      expect(dispatchNativeCopy()).toHaveBeenCalledWith('text/plain', 'carol@example.test, dana@example.test')
+
+      const expectedTo = 'jo@example.test, p2@example.test'
+      view.unmount()
+      view = null
+      render(
+        <TooltipProvider>
+          <PasteHarness />
+        </TooltipProvider>,
+      )
+      const input = screen.getByRole('combobox', { name: '新邮件收件人' })
+      await user.click(input)
+      await user.paste(expectedTo)
+      expect(screen.getByLabelText('pasted-recipients')).toHaveTextContent(expectedTo)
+      expect(screen.getByLabelText('pasted-has-names')).toHaveTextContent('false')
+    } finally {
+      view?.unmount()
+    }
+  })
+
+  it('offers Copy for selected addresses while preserving single-address menu actions', async () => {
+    const user = userEvent.setup()
+    const clipboard = setClipboard()
+    try {
+      renderEmailDetail(makeDetail(makeSummary(), { to: [ALICE, BOB, CAROL], cc: [], replyTo: [] }))
+      await user.click(screen.getByRole('button', { name: '展开收件人详情' }))
+      const row = screen.getByRole('group', { name: '收件人' })
+      selectAddressRange(addressItems(row), 0, 1)
+
+      const bobChip = screen.getByRole('button', { name: 'Bob <bob@example.com>' })
+      fireEvent.click(bobChip)
+      expect(screen.queryByRole('dialog', { name: 'bob@example.com 联系人卡片' })).not.toBeInTheDocument()
+
+      fireEvent.contextMenu(bobChip, { clientX: 20, clientY: 20 })
+      const menu = await screen.findByRole('menu', { name: 'bob@example.com 地址菜单' })
+      const labels = Array.from(menu.querySelectorAll('[role=menuitem]')).map((item) => item.textContent)
+      expect(labels.slice(0, 3)).toEqual(['复制', '复制邮箱地址', '复制姓名与地址'])
+      await user.click(within(menu).getByRole('menuitem', { name: '复制' }))
+      await waitFor(() => expect(clipboard.writeText).toHaveBeenCalledWith('alice@example.com, bob@example.com'))
+    } finally {
+      clipboard.restore()
+    }
+  })
+
+  it('keeps ordinary clicks and unselected menus intact, and deduplicates selected addresses in order', async () => {
+    const user = userEvent.setup()
+    renderEmailDetail(makeDetail(makeSummary(), {
+      to: [
+        { name: 'Doe, Jo', address: 'jo@example.test' },
+        { name: 'Beta', address: 'beta@example.test' },
+        { name: 'Duplicate', address: ' JO@EXAMPLE.TEST ' },
+        { name: 'Gamma', address: 'gamma@example.test' },
+      ],
+      cc: [],
+      replyTo: [],
+    }))
+    await user.click(screen.getByRole('button', { name: '展开收件人详情' }))
+
+    const betaChip = screen.getByRole('button', { name: 'Beta <beta@example.test>' })
+    await user.click(betaChip)
+    expect(await screen.findByRole('dialog', { name: 'beta@example.test 联系人卡片' })).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'beta@example.test 联系人卡片' })).not.toBeInTheDocument())
+
+    fireEvent.contextMenu(betaChip, { clientX: 20, clientY: 20 })
+    const menu = await screen.findByRole('menu', { name: 'beta@example.test 地址菜单' })
+    expect(within(menu).queryByRole('menuitem', { name: '复制' })).not.toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: '复制邮箱地址' })).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('menu', { name: 'beta@example.test 地址菜单' })).not.toBeInTheDocument())
+
+    const row = screen.getByRole('group', { name: '收件人' })
+    selectAddressRange(addressItems(row), 0, 3)
+    expect(dispatchNativeCopy()).toHaveBeenCalledWith('text/plain', 'jo@example.test, beta@example.test, gamma@example.test')
+  })
+
+  it('shows the existing copy error when context-menu selected copy fails', async () => {
+    const user = userEvent.setup()
+    const restoreClipboard = breakClipboard()
+    try {
+      renderEmailDetail(makeDetail(makeSummary(), { to: [ALICE, BOB], cc: [], replyTo: [] }))
+      await user.click(screen.getByRole('button', { name: '展开收件人详情' }))
+      const row = screen.getByRole('group', { name: '收件人' })
+      selectAddressRange(addressItems(row), 0, 1)
+      fireEvent.contextMenu(screen.getByRole('button', { name: 'Bob <bob@example.com>' }), { clientX: 20, clientY: 20 })
+      const menu = await screen.findByRole('menu', { name: 'bob@example.com 地址菜单' })
+      await user.click(within(menu).getByRole('menuitem', { name: '复制' }))
+      await waitFor(() => expect(document.querySelector('[data-type="error"]')).toHaveTextContent('无法复制所选文本。'))
+    } finally {
+      restoreClipboard()
+    }
+  })
+
+  it('attaches commas to each address item wrapper and omits aria-pressed on contact-card triggers', async () => {
+    const user = userEvent.setup()
+    renderEmailDetail(makeDetail(makeSummary(), { to: [ALICE, BOB, CAROL], cc: [], replyTo: [] }))
+    await user.click(screen.getByRole('button', { name: '展开收件人详情' }))
+
+    const row = screen.getByRole('group', { name: '收件人' })
+    const items = addressItems(row)
+    expect(items).toHaveLength(3)
+
+    // Each separator stays inside the same outer wrapper as its preceding address (never a standalone flex child).
+    const directSeparators = Array.from(row.children).filter((child) => child.textContent === '，')
+    expect(directSeparators).toHaveLength(0)
+    expect(items[0].parentElement?.textContent).toMatch(/，$/)
+    expect(items[1].parentElement?.textContent).toMatch(/，$/)
+    expect(items[2].parentElement?.textContent).not.toMatch(/，$/)
+
+    const aliceChip = within(row).getByRole('button', { name: 'Alice <alice@example.com>' })
+    expect(aliceChip).not.toHaveAttribute('aria-pressed')
+    selectAddressRange(items, 0, 1)
+    expect(aliceChip).not.toHaveAttribute('aria-pressed')
+  })
+
+  it('handles <dd> overshoot, cross-row To + Cc selection, and leaves non-address detail selection native', async () => {
+    const user = userEvent.setup()
+    const clipboard = setClipboard()
+    try {
+      renderEmailDetail(makeDetail(makeSummary(), {
+        to: [ALICE, BOB],
+        cc: [{ name: 'Duplicate Bob', address: 'BOB@EXAMPLE.COM' }, CAROL],
+        replyTo: [],
+      }))
+      await user.click(screen.getByRole('button', { name: '展开收件人详情' }))
+
+      const toRow = screen.getByRole('group', { name: '收件人' })
+      const ccRow = screen.getByRole('group', { name: '抄送' })
+      const toItems = addressItems(toRow)
+      const ccItems = addressItems(ccRow)
+
+      // Overshoot onto the enclosing <dd> container still selects and copies the row's addresses.
+      const toDd = toRow.parentElement!
+      const overshootRange = document.createRange()
+      overshootRange.setStartBefore(toDd)
+      overshootRange.setEndAfter(toDd)
+      const selection = window.getSelection()!
+      selection.removeAllRanges()
+      selection.addRange(overshootRange)
+      fireEvent(document, new Event('selectionchange'))
+      expect(toItems[0]).toHaveAttribute('data-selected')
+      expect(toItems[1]).toHaveAttribute('data-selected')
+      expect(dispatchNativeCopy()).toHaveBeenCalledWith('text/plain', 'alice@example.com, bob@example.com')
+
+      // Dragging across To + Cc highlights both rows, announces total once, and deduplicates across rows.
+      const crossRange = document.createRange()
+      crossRange.setStartBefore(toItems[1])
+      crossRange.setEndAfter(ccItems[1])
+      selection.removeAllRanges()
+      selection.addRange(crossRange)
+      fireEvent(document, new Event('selectionchange'))
+
+      expect(toItems[0]).not.toHaveAttribute('data-selected')
+      expect(toItems[1]).toHaveAttribute('data-selected')
+      expect(ccItems[0]).toHaveAttribute('data-selected')
+      expect(ccItems[1]).toHaveAttribute('data-selected')
+      expect(within(toRow).getByRole('status')).toHaveTextContent('已选 3 个地址')
+      expect(within(ccRow).getByRole('status')).toHaveTextContent('')
+      const crossCopySetData = dispatchNativeCopy()
+      expect(crossCopySetData).toHaveBeenCalledTimes(1)
+      expect(crossCopySetData).toHaveBeenCalledWith('text/plain', 'bob@example.com, carol@example.com')
+
+      // Right-clicking a selected chip in Cc also copies the combined To + Cc list.
+      const carolChip = screen.getByRole('button', { name: 'Carol <carol@example.com>' })
+      fireEvent.contextMenu(carolChip, { clientX: 20, clientY: 20 })
+      const menu = await screen.findByRole('menu', { name: 'carol@example.com 地址菜单' })
+      await user.click(within(menu).getByRole('menuitem', { name: '复制' }))
+      await waitFor(() => expect(clipboard.writeText).toHaveBeenCalledWith('bob@example.com, carol@example.com'))
+
+      // Selection crossing into a non-address detail field (location) leaves native copy untouched.
+      const locationDd = screen.getByText('位置').nextElementSibling as HTMLElement
+      const mixedRange = document.createRange()
+      mixedRange.setStartBefore(ccItems[0])
+      mixedRange.setEndAfter(locationDd)
+      selection.removeAllRanges()
+      selection.addRange(mixedRange)
+      fireEvent(document, new Event('selectionchange'))
+      expect(ccItems[0]).not.toHaveAttribute('data-selected')
+      expect(dispatchNativeCopy()).not.toHaveBeenCalled()
+    } finally {
+      clipboard.restore()
+    }
+  })
+
+  it('clears the old selection and hides batch Copy when right-clicking an unselected address', async () => {
+    const user = userEvent.setup()
+    renderEmailDetail(makeDetail(makeSummary(), { to: [ALICE, BOB, CAROL], cc: [], replyTo: [] }))
+    await user.click(screen.getByRole('button', { name: '展开收件人详情' }))
+
+    const row = screen.getByRole('group', { name: '收件人' })
+    const items = addressItems(row)
+    selectAddressRange(items, 0, 1)
+    expect(items[0]).toHaveAttribute('data-selected')
+    expect(items[1]).toHaveAttribute('data-selected')
+
+    const carolChip = screen.getByRole('button', { name: 'Carol <carol@example.com>' })
+    fireEvent.contextMenu(carolChip, { clientX: 20, clientY: 20 })
+    const menu = await screen.findByRole('menu', { name: 'carol@example.com 地址菜单' })
+    expect(within(menu).queryByRole('menuitem', { name: '复制' })).not.toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: '复制邮箱地址' })).toBeInTheDocument()
+    await waitFor(() => {
+      expect(items[0]).not.toHaveAttribute('data-selected')
+      expect(items[1]).not.toHaveAttribute('data-selected')
+    })
   })
 })

@@ -124,3 +124,22 @@ export function formatMailbox(item: { name: string | null; address: string }): s
 export function formatMailboxList(items: readonly { name: string | null; address: string }[]): string {
   return items.map(formatMailbox).join(', ')
 }
+
+/**
+ * Comma-separated bare addresses for copying into a recipient field. Display
+ * names are ignored, empties are skipped, and duplicates are merged
+ * case-insensitively while keeping first-seen order.
+ */
+export function formatAddressList<T extends { address: string }>(items: readonly T[]): string {
+  const seen = new Set<string>()
+  const addresses: string[] = []
+  for (const item of items) {
+    const address = item.address.trim()
+    if (!address) continue
+    const key = address.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    addresses.push(address)
+  }
+  return addresses.join(', ')
+}

@@ -24,6 +24,15 @@ vi.mock('./address-popover', async (importOriginal) => {
     },
   }
 })
+vi.mock('./selectable-address-list', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./selectable-address-list')>()
+  return {
+    SelectableAddressList: (props: Parameters<typeof actual.SelectableAddressList>[0]) => {
+      if (addonFailure.addressList) throw new Error('address list bug')
+      return <actual.SelectableAddressList {...props} />
+    },
+  }
+})
 vi.mock('./action-items/action-items-bar', () => ({
   ActionItemsBar: () => { throw new Error('action items bug') },
   ActionItemsPromptBanner: () => null,

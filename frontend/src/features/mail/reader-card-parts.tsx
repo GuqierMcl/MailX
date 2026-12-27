@@ -15,6 +15,7 @@ import { t } from '@/i18n'
 import type { MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
 import { AddressBoundary, AddressChip, AddressListRow, type AddressActions } from './address-popover'
+import { SelectableAddressList } from './selectable-address-list'
 import { HeaderAttachmentButton, type SaveOneAttachment } from './attachment-list'
 import { PriorityMarkerSlot } from './blocked-sender-banner'
 import type { RespondKind } from './email-menu-actions'
@@ -386,8 +387,7 @@ export function MessageCardHeader({
         <div className="px-4 pb-2.5 pl-[58px]">
           <FailureBoundary area="readingPane" onFailure={report} resetKey={summary.id}>
             <dl className="grid grid-cols-[max-content_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1 text-xs text-muted-foreground">
-              <AddressListRow
-                layout="detail"
+              <SelectableAddressList
                 label={t('mail:toDetailLabel')}
                 addresses={email.to}
                 client={client}
@@ -396,8 +396,7 @@ export function MessageCardHeader({
                 onOpen={onActivate}
                 resetKey={summary.id}
               />
-              <AddressListRow
-                layout="detail"
+              <SelectableAddressList
                 label={t('mail:ccDetailLabel')}
                 addresses={email.cc}
                 client={client}
@@ -406,8 +405,7 @@ export function MessageCardHeader({
                 onOpen={onActivate}
                 resetKey={summary.id}
               />
-              <AddressListRow
-                layout="detail"
+              <SelectableAddressList
                 label={t('mail:replyToDetailLabel')}
                 addresses={replyToAddresses}
                 client={client}
