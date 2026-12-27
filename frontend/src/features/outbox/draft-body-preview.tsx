@@ -15,6 +15,6 @@ export function DraftBodyPreview({ client, draft, onRefresh, onMailto }: { clien
   const reload = () => { onRefresh(); setVersion((value) => value + 1) }
   return DevelopmentDraftBody
     ? <Suspense fallback={<BodySkeleton />}><DevelopmentDraftBody key={`${draft.id}:${draft.revision}:${dark}`} client={client} draft={draft} dark={dark} /></Suspense>
-    : <BodySession key={`${draft.id}:${draft.revision}:${dark}:${version}`} client={client} emailId={draft.id}
+    : <BodySession key={`${draft.id}:${version}`} client={client} emailId={draft.id}
       draftRevision={draft.revision} dark={dark} onMailto={onMailto} onReload={reload} />
 }

@@ -40,6 +40,7 @@ import { AccountBar } from '@/features/accounts/account-mark'
 import { ErrorNotice } from '@/components/error-notice'
 import { IconButton } from '@/components/icon-button'
 import { Button } from '@/components/ui/button'
+import { Delayed } from '@/components/ui/delayed'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -490,7 +491,6 @@ export function ContactDetailPane({
 
       {/* Upgraded Correspondence & Real Attachments Panel */}
       <CorrespondenceAndAttachmentsPanel
-        key={contact.id}
         client={client}
         accounts={accounts}
         accountIds={accountIds}
@@ -793,7 +793,6 @@ export function CollectedDetailPane({
       </section>
 
       <CorrespondenceAndAttachmentsPanel
-        key={`collected:${item.address}`}
         client={client}
         accounts={accounts}
         accountIds={accountIds}
@@ -831,6 +830,12 @@ function CorrespondenceAndAttachmentsPanel({
   const [previewIndex, setPreviewIndex] = useState<number | null>(null)
   const [pendingOpen, setPendingOpen] = useState<{ item: CorrespondentAttachment; prompt: PendingAttachmentOpen } | null>(null)
   const [revealTokens, setRevealTokens] = useState<Record<string, string>>({})
+  const [seenContactKey, setSeenContactKey] = useState(contactKey)
+  if (seenContactKey !== contactKey) {
+    setSeenContactKey(contactKey)
+    if (previewIndex !== null) setPreviewIndex(null)
+    if (pendingOpen !== null) setPendingOpen(null)
+  }
   const settings = useSettings(client)
   const directSave = Boolean(
     settings.data?.settings.general.downloadDirectory
@@ -847,7 +852,6 @@ function CorrespondenceAndAttachmentsPanel({
     () => new Set((accounts ?? []).map((a) => a.emailAddress.trim().toLowerCase())),
     [accounts],
   )
-  const addressSet = useMemo(() => new Set(addresses.map((a) => a.toLowerCase())), [addresses])
 
   const query = useMemo(() => emailQuery({
     accountIds: accountIds && accountIds.length > 0 ? accountIds : undefined,
@@ -860,10 +864,13 @@ function CorrespondenceAndAttachmentsPanel({
     limit: 20,
   }), [accountIds, addresses])
 
+  const hasQueryTarget = addresses.length > 0 && (accountIds === undefined || accountIds.length > 0)
+
   const correspondence = useQuery({
     queryKey: mailKeys.correspondence(accountIds, contactKey, addresses),
     queryFn: () => client.listEmails(query),
-    enabled: mode === 'mail' && addresses.length > 0 && (accountIds === undefined || accountIds.length > 0),
+    enabled: mode === 'mail' && hasQueryTarget,
+    placeholderData: mode === 'mail' && hasQueryTarget ? (previousData) => previousData : undefined,
   })
 
   const attachmentsQuery = useQuery({
@@ -873,8 +880,31 @@ function CorrespondenceAndAttachmentsPanel({
       accountIds: accountIds && accountIds.length > 0 ? accountIds : undefined,
       limit: 40,
     }),
-    enabled: mode === 'attachments' && addresses.length > 0 && (accountIds === undefined || accountIds.length > 0),
+    enabled: mode === 'attachments' && hasQueryTarget,
+    placeholderData: mode === 'attachments' && hasQueryTarget ? (previousData) => previousData : undefined,
   })
+
+  const addressesKey = addresses.map((a) => a.toLowerCase()).join('\0')
+  const [settledContext, setSettledContext] = useState<{
+    contactKey: string
+    addressesKey: string
+    addresses: string[]
+    person: { address: string; name: string | null }
+  }>({ contactKey, addressesKey, addresses, person })
+  if (!correspondence.isPlaceholderData && (
+    settledContext.contactKey !== contactKey
+    || settledContext.addressesKey !== addressesKey
+    || settledContext.person.address !== person.address
+    || settledContext.person.name !== person.name
+  )) {
+    setSettledContext({ contactKey, addressesKey, addresses, person })
+  }
+  const activeCorrespondenceAddresses = correspondence.isPlaceholderData ? settledContext.addresses : addresses
+  const activeCorrespondencePerson = correspondence.isPlaceholderData ? settledContext.person : person
+  const activeAddressSet = useMemo(
+    () => new Set(activeCorrespondenceAddresses.map((a) => a.toLowerCase())),
+    [activeCorrespondenceAddresses],
+  )
 
   const mailItems = correspondence.data?.items ?? []
   const attachmentItems = useMemo(() => attachmentsQuery.data?.items ?? [], [attachmentsQuery.data])
@@ -1001,8 +1031,8 @@ function CorrespondenceAndAttachmentsPanel({
         aria-labelledby={mode === 'mail' ? 'contacts-correspondence-tab-mail' : 'contacts-correspondence-tab-attachments'}
       >
         {mode === 'mail' ? (
-          correspondence.isPending ? (
-            <div className="flex justify-center p-4"><Spinner className="size-4" /></div>
+          hasQueryTarget && correspondence.isPending ? (
+            <Delayed><div className="flex justify-center p-4"><Spinner className="size-4" /></div></Delayed>
           ) : correspondence.isError ? (
             <ErrorNotice
               message={t('contacts:loadFailed')}
@@ -1016,13 +1046,13 @@ function CorrespondenceAndAttachmentsPanel({
             <ul className="flex flex-col gap-1">
               {mailItems.map((email) => {
                 const fromLower = email.from.address.trim().toLowerCase()
-                const isInbound = addressSet.has(fromLower) && !ownAddresses.has(fromLower)
+                const isInbound = activeAddressSet.has(fromLower) && !ownAddresses.has(fromLower)
                 const account = accountById.get(email.accountId)
                 return (
                   <li key={email.id}>
                     <button
                       type="button"
-                      onClick={() => onOpenEmail?.(email, person)}
+                      onClick={() => onOpenEmail?.(email, activeCorrespondencePerson)}
                       className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                     >
                       <span className="flex w-3 shrink-0 justify-center pt-1.5">
@@ -1061,8 +1091,8 @@ function CorrespondenceAndAttachmentsPanel({
               })}
             </ul>
           )
-        ) : attachmentsQuery.isPending ? (
-          <div className="flex justify-center p-4"><Spinner className="size-4" /></div>
+        ) : hasQueryTarget && attachmentsQuery.isPending ? (
+          <Delayed><div className="flex justify-center p-4"><Spinner className="size-4" /></div></Delayed>
         ) : attachmentsQuery.isError ? (
           <ErrorNotice
             message={t('contacts:loadFailed')}

@@ -40,6 +40,7 @@ import {
   FALLBACK_AUTO_HEIGHT,
   bodyHeightCacheKey,
   createHeightGuard,
+  dismissAllBodyMenus,
   dismissLegacyWebviewNotice,
   getCachedBodyHeight,
   isLegacyWebviewNoticeDismissed,
@@ -118,10 +119,11 @@ export function BodyDocument({ client, emailId, senderAddress = null, hasRemoteI
   const senderTrusted = !forceBlockRemoteImages && policy === 'ask' && isSenderTrustedForImages(senderAddress, securitySettings)
   const detect = settings.data?.settings.mail.detectActionItems ?? true
   const mailTypography = `${settings.data?.settings.appearance.mailFont ?? ''}:${settings.data?.settings.appearance.mailFontSize ?? MAIL_FONT_SIZE_DEFAULT}`
-  // Deliberately omit `forceLight` from `key` so toggling light/dark preview swaps
-  // only the document URL scheme without re-calling `prepareBody` or resetting scroll.
-  return <Reader key={`${emailId}:${version}:${reloadVersion}:${policy}:${dark}:${detect}:${mailTypography}`} client={client} emailId={emailId}
-    generation={`${version}:${reloadVersion}`}
+  // Keep `Reader` mounted across `policy`, `dark`, `forceLight`, `reloadVersion`,
+  // `detect`, and `mailTypography` updates so in-place transitions double-buffer
+  // instead of tearing down active iframes or resetting translation state.
+  return <Reader key={`${emailId}:${version}`} client={client} emailId={emailId}
+    generation={`${version}:${reloadVersion}:${detect}:${mailTypography}`}
     senderAddress={senderAddress} senderTrusted={senderTrusted} securitySettings={securitySettings}
     policy={policy} dark={dark} forceLight={forceLight}
     hasRemoteImages={hasRemoteImages} sparseText={sparseText} autoHeight={autoHeight} immediateSkeleton={immediateSkeleton} banner={banner} translated={translated}
@@ -167,17 +169,41 @@ function Reader({ client, emailId, generation, senderAddress, senderTrusted, sec
   const translationKey = translated ? `${translated.target}:${translated.version}` : null
   const [mountedKey, setMountedKey] = useState<string | null>(null)
   const [failedKey, setFailedKey] = useState<string | null>(null)
+  const [originalReady, setOriginalReady] = useState(false)
+  const [translatedReadyKey, setTranslatedReadyKey] = useState<string | null>(null)
+  const [translatedHasPainted, setTranslatedHasPainted] = useState(false)
   if (translated?.showing && mountedKey !== translationKey) setMountedKey(translationKey)
   const translationMounted = translated !== null && mountedKey === translationKey && failedKey !== translationKey
-  const showTranslated = translationMounted && translated.showing
+  const wantTranslated = translationMounted && translated.showing
+  const translatedVisuallyReady = translatedReadyKey === translationKey || translatedHasPainted
+  // Hold the already-painted original on screen while the first translated frame
+  // prepares, loads, and measures height, preventing a 140px blank/mask flash.
+  const holdingOriginal = wantTranslated && !translatedVisuallyReady && originalReady
+  const showTranslated = wantTranslated && !holdingOriginal
   const comparing = showTranslated && Boolean(translated.comparing)
   const comparisonLayout: TranslationComparisonLayout = translated?.comparisonLayout ?? 'inline'
   const comparisonStyle: TranslationComparisonStyle = translated?.comparisonStyle ?? 'quote'
   const stackCompare = autoHeight && comparing && comparisonLayout === 'stacked'
-  const inlineBilingualStyle: TranslationComparisonStyle | undefined = comparing && comparisonLayout === 'inline'
+  const inlineBilingualStyle: TranslationComparisonStyle | undefined = wantTranslated && Boolean(translated?.comparing) && comparisonLayout === 'inline'
     ? comparisonStyle
     : undefined
   const showOriginal = !showTranslated || stackCompare
+  const prevWantTranslatedRef = useRef(wantTranslated)
+  useLayoutEffect(() => {
+    if (prevWantTranslatedRef.current !== wantTranslated) {
+      prevWantTranslatedRef.current = wantTranslated
+      dismissAllBodyMenus()
+    }
+  }, [wantTranslated])
+  const handleTranslatedReadyChange = useCallback((ready: boolean) => {
+    if (ready && translationKey) {
+      setTranslatedReadyKey(translationKey)
+      setTranslatedHasPainted(true)
+    } else if (!ready) {
+      setTranslatedReadyKey(null)
+      setTranslatedHasPainted(false)
+    }
+  }, [translationKey])
   const documentStack = useRef<HTMLDivElement>(null)
   const measureStack = stackCompare && Boolean(onHeightChange)
   const wasComparing = useRef(false)
@@ -291,7 +317,11 @@ function Reader({ client, emailId, generation, senderAddress, senderTrusted, sec
   ) : null
 
   const effectiveDark = dark && !forceLight
-  const lightOverrideFrame = dark && forceLight
+  const [paintedDark, setPaintedDark] = useState(effectiveDark)
+  if (!originalReady && !translatedHasPainted && paintedDark !== effectiveDark) {
+    setPaintedDark(effectiveDark)
+  }
+  const lightOverrideFrame = dark && !paintedDark
   const originalClass = autoHeight
     ? cn('flex flex-col', !showOriginal ? 'pointer-events-none invisible absolute inset-x-0 top-0' : 'relative w-full')
     : cn('col-start-1 row-start-1 flex min-h-0 flex-col', showTranslated && 'invisible')
@@ -357,20 +387,24 @@ function Reader({ client, emailId, generation, senderAddress, senderTrusted, sec
           />
         )}
         {DevelopmentBody ? <Suspense fallback={<BodySkeleton />}><DevelopmentBody translated bilingualStyle={inlineBilingualStyle} autoHeight={autoHeight} onHeightChange={showTranslated && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} /></Suspense> :
-          <BodySession key={`${allowImages}:${translationKey}`} client={client} emailId={emailId} generation={generation} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText}
+          <BodySession client={client} emailId={emailId} generation={`${generation}:tr:${translated.version}`} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText}
             canGrantRemoteImages={policy === 'ask' && !senderTrusted && hasRemoteImages && !granted}
             onGrantRemoteImages={() => setGranted(true)}
             onLegacyRuntimeDetected={handleLegacyRuntimeDetected}
+            onReadyChange={handleTranslatedReadyChange}
+            onThemePainted={showTranslated ? setPaintedDark : undefined}
             dark={effectiveDark} autoHeight={autoHeight} showing={showTranslated} translation={translated.target} bilingualStyle={inlineBilingualStyle} title={t('mail:htmlBodyTranslated')} onActionItemClick={onActionItemClick} onHeightChange={showTranslated && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} onMailto={onMailto} onReload={onReload}
             onPrepareFailed={(failure) => { setFailedKey(translationKey); translated.onFailed(failure) }} />}
       </div>}
       <div className={originalClass} inert={!showOriginal}>
         <ImageDetailsSlot.Provider value={stackCompare ? null : headerSlot}>
           {DevelopmentBody ? <Suspense fallback={<BodySkeleton />}><DevelopmentBody autoHeight={autoHeight} onHeightChange={showOriginal && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} /></Suspense> :
-            <BodySession key={String(allowImages)} client={client} emailId={emailId} generation={generation} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText}
+            <BodySession client={client} emailId={emailId} generation={generation} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText}
               canGrantRemoteImages={policy === 'ask' && !senderTrusted && hasRemoteImages && !granted}
               onGrantRemoteImages={() => setGranted(true)}
               onLegacyRuntimeDetected={handleLegacyRuntimeDetected}
+              onReadyChange={setOriginalReady}
+              onThemePainted={showOriginal ? setPaintedDark : undefined}
               showing={showOriginal} dark={effectiveDark} autoHeight={autoHeight} immediateSkeleton={immediateSkeleton && !granted} onDocumentActions={onDocumentActions} onActionItemClick={onActionItemClick} onHeightChange={showOriginal && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} onMailto={onMailto} onReload={onReload} />}
         </ImageDetailsSlot.Provider>
       </div>
@@ -401,7 +435,18 @@ type BodySessionProps = {
   onHeightChange?: (height: number) => void
   onFocus?: () => void
   onMailto?: (mailtoUrl: string) => void
+  /** Reports whether this frame has a visually ready document (loaded, plus measured in auto-height mode). */
+  onReadyChange?: (ready: boolean) => void
+  /** Reports the dark/light scheme once the iframe actually loads it, keeping outer wrappers in sync. */
+  onThemePainted?: (dark: boolean) => void
   onReload: () => void
+}
+
+type OutgoingFrame = {
+  token: string
+  src: string
+  dark: boolean
+  height: number
 }
 
 /** The host binds this read-only session to either a saved draft revision or an email. */
@@ -419,12 +464,15 @@ function BodyFrame({
   client, emailId, csrfToken, generation = '', allowImages = false, hasRemoteImages = false, sparseText = false,
   canGrantRemoteImages = false, onGrantRemoteImages, onLegacyRuntimeDetected, showing = true, dark,
   autoHeight = false, immediateSkeleton = false, draftRevision, openpgp = false, translation, bilingualStyle, title,
-  onPrepareFailed, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto, onReload,
+  onPrepareFailed, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto, onReadyChange, onThemePainted, onReload,
 }: BodySessionProps & { csrfToken?: string }) {
   useTranslation()
   const effectiveAutoHeight = autoHeight && bodyAutoSizeEnabled()
   const fallbackCapped = autoHeight && !effectiveAutoHeight
   const [documentToken, setDocumentToken] = useState<string | null>(null)
+  const [outgoingFrame, setOutgoingFrame] = useState<OutgoingFrame | null>(null)
+  const [hasPainted, setHasPainted] = useState(false)
+  const [paintedDark, setPaintedDark] = useState(dark)
   const [error, setError] = useState<{ operation: 'prepare' | 'link' | 'images'; cause: ClientFailure } | null>(null)
   const [imageStatuses, setImageStatuses] = useState<RemoteImageStatus[]>([])
   const [imagesSettled, setImagesSettled] = useState(false)
@@ -453,6 +501,7 @@ function BodyFrame({
   const heightKey = bodyHeightCacheKey(emailId, translation, bilingualStyle)
   const [cachedInitialHeight] = useState<number | null>(() => (effectiveAutoHeight ? getCachedBodyHeight(client, heightKey) : null))
   const [measuredHeight, setMeasuredHeight] = useState<number | null>(cachedInitialHeight)
+  const [tokenMeasured, setTokenMeasured] = useState(() => cachedInitialHeight !== null)
   const [heightClamped, setHeightClamped] = useState(false)
   const [heightTimedOut, setHeightTimedOut] = useState(false)
   const [contextMenu, setContextMenu] = useState<ActiveBodyContextMenu | null>(null)
@@ -471,6 +520,9 @@ function BodyFrame({
     running: 0,
     sawRemote: false,
   })
+  if (!hasPainted && !frameReady && outgoingFrame === null && paintedDark !== dark) {
+    setPaintedDark(dark)
+  }
   const [prevShowing, setPrevShowing] = useState(showing)
   if (prevShowing !== showing) {
     setPrevShowing(showing)
@@ -481,10 +533,49 @@ function BodyFrame({
   if (prevBilingualStyle !== bilingualStyle) {
     setPrevBilingualStyle(bilingualStyle)
     setFrameReady(false)
-    setMeasuredHeight(effectiveAutoHeight ? getCachedBodyHeight(client, heightKey) : null)
+    const cached = effectiveAutoHeight ? getCachedBodyHeight(client, heightKey) : null
+    setTokenMeasured(cached !== null)
+    if (cached !== null) setMeasuredHeight(cached)
     setHeightClamped(false)
     setHeightTimedOut(false)
   }
+  const activeSrc = documentToken
+    ? bodyDocumentUrl(emailId, documentToken, { dark, autoSize: effectiveAutoHeight, bilingualStyle })
+    : ''
+  const autoHeightPx = measuredHeight ?? (heightTimedOut ? FALLBACK_AUTO_HEIGHT : 140)
+  const outgoingFrameRef = useRef<OutgoingFrame | null>(null)
+  const renderedFrameRef = useRef<{
+    token: string | null
+    src: string
+    dark: boolean
+    height: number
+    ready: boolean
+    heightKey: string
+    tokenMeasured: boolean
+    heightTimedOut: boolean
+  }>({
+    token: documentToken,
+    src: activeSrc,
+    dark: paintedDark,
+    height: autoHeightPx,
+    ready: frameReady,
+    heightKey,
+    tokenMeasured,
+    heightTimedOut,
+  })
+  useLayoutEffect(() => {
+    outgoingFrameRef.current = outgoingFrame
+    renderedFrameRef.current = {
+      token: documentToken,
+      src: activeSrc,
+      dark: paintedDark,
+      height: autoHeightPx,
+      ready: frameReady,
+      heightKey,
+      tokenMeasured,
+      heightTimedOut,
+    }
+  })
   useLayoutEffect(() => {
     // Switching light/dark scheme or bilingual comparison style on the same document
     // reloads the iframe URL without re-calling prepareBody; allow that reload without
@@ -603,6 +694,12 @@ function BodyFrame({
   })
   const handleMailto = useEffectEvent((mailtoUrl: string) => {
     onMailto?.(mailtoUrl)
+  })
+  const notifyReadyChange = useEffectEvent((ready: boolean) => {
+    onReadyChange?.(ready)
+  })
+  const notifyThemePainted = useEffectEvent((isDark: boolean) => {
+    onThemePainted?.(isDark)
   })
   const dismissContextMenu = useCallback(() => {
     menuSeq.current += 1
@@ -743,7 +840,13 @@ function BodyFrame({
       : () => undefined
     // Coming back to a message soon reuses the document its last session
     // showed. A retry never does: the last attempt failed.
-    const reused = reuseKey !== null && attempt === 0 ? claimBodyToken(client, reuseKey, csrfToken) : null
+    let reused = reuseKey !== null && attempt === 0 ? claimBodyToken(client, reuseKey, csrfToken) : null
+    if (reused && (reused.token === outgoingFrameRef.current?.token || reused.token === renderedFrameRef.current.token)) {
+      // The parked token is still mounted in the DOM (as the active or outgoing iframe);
+      // reusing its React key/src would keep the existing DOM node without firing onLoad.
+      release(reused.token)
+      reused = null
+    }
     if (reuseKey !== null && attempt > 0) dropBodyToken(client, reuseKey)
     const preparation = reused
       ? Promise.resolve({
@@ -768,6 +871,7 @@ function BodyFrame({
         return
       }
       retriedPrepare.current = false
+      if (attempt === 0) retriedFrame.current = false
       issuedAt.current = reused?.issuedAt ?? Date.now()
       // A reused document was served before; it stays reusable unless this reload fails.
       deliveredToken.current = reused ? reused.token : null
@@ -776,6 +880,29 @@ function BodyFrame({
       if (prepared.hydrateImages) {
         handleLegacyRuntime(prepared.legacyWebviewVersion ?? null)
       }
+      const prev = renderedFrameRef.current
+      if (prev.token && prev.token !== prepared.documentToken && prev.ready && prev.src) {
+        const nextOutgoing: OutgoingFrame = {
+          token: prev.token,
+          src: prev.src,
+          dark: prev.dark,
+          height: prev.height,
+        }
+        outgoingFrameRef.current = nextOutgoing
+        setOutgoingFrame(nextOutgoing)
+      }
+      const nextCached = effectiveAutoHeight ? getCachedBodyHeight(client, prev.heightKey) : null
+      loaded.current = false
+      setFrameReady(false)
+      setFrameFailed(false)
+      setError(null)
+      setImageStatuses([])
+      setImagesSettled(false)
+      setDocumentActionItems([])
+      setHeightClamped(false)
+      setHeightTimedOut(false)
+      setTokenMeasured(nextCached !== null)
+      if (nextCached !== null) setMeasuredHeight(nextCached)
       currentToken.current = prepared.documentToken
       setDocumentToken(prepared.documentToken)
     }).catch((failure: unknown) => {
@@ -788,6 +915,9 @@ function BodyFrame({
         return
       }
       const cause = clientFailure(failure)
+      outgoingFrameRef.current = null
+      setOutgoingFrame(null)
+      setDocumentToken(null)
       setError({ operation: 'prepare', cause })
       onPrepareFailed?.(cause)
     })
@@ -818,9 +948,13 @@ function BodyFrame({
     loaded.current = false
     retriedPrepare.current = false
     guardRef.current.reset()
+    outgoingFrameRef.current = null
+    setOutgoingFrame(null)
+    setHasPainted(false)
     setFrameReady(false)
     setFrameFailed(false)
     setMeasuredHeight(null)
+    setTokenMeasured(false)
     setHeightClamped(false)
     setHeightTimedOut(false)
     dismissContextMenu()
@@ -849,9 +983,16 @@ function BodyFrame({
                   return
                 }
                 const allowInternalScroll = clamped || verdict.locked
+                renderedFrameRef.current.tokenMeasured = true
                 setMeasuredHeight(verdict.height)
+                setTokenMeasured(true)
                 rememberBodyHeight(client, heightKey, verdict.height)
                 setHeightClamped(allowInternalScroll)
+                if (loaded.current) {
+                  setHasPainted(true)
+                  outgoingFrameRef.current = null
+                  setOutgoingFrame(null)
+                }
                 postBodyHeightAck(source, allowInternalScroll ? 'auto' : 'hidden')
               }
             : undefined,
@@ -901,10 +1042,33 @@ function BodyFrame({
   }, [visibleContextMenu, dismissContextMenu])
 
   useEffect(() => {
-    if (!effectiveAutoHeight || !frameReady || measuredHeight !== null || !documentToken) return
-    const timer = setTimeout(() => setHeightTimedOut(true), AUTOSIZE_TIMEOUT_MS)
+    if (!effectiveAutoHeight || !frameReady || tokenMeasured || heightTimedOut || !documentToken) return
+    const timer = setTimeout(() => {
+      renderedFrameRef.current.heightTimedOut = true
+      setHeightTimedOut(true)
+      setHasPainted(true)
+      outgoingFrameRef.current = null
+      setOutgoingFrame(null)
+    }, AUTOSIZE_TIMEOUT_MS)
     return () => clearTimeout(timer)
-  }, [effectiveAutoHeight, frameReady, measuredHeight, documentToken])
+  }, [effectiveAutoHeight, frameReady, tokenMeasured, heightTimedOut, documentToken])
+
+  const currentLoadSettled = Boolean(documentToken) && frameReady && (!effectiveAutoHeight || tokenMeasured || heightTimedOut)
+  if (currentLoadSettled && (!hasPainted || outgoingFrame !== null)) {
+    if (!hasPainted) setHasPainted(true)
+    if (outgoingFrame !== null) setOutgoingFrame(null)
+  }
+  const visuallyReady = currentLoadSettled || hasPainted || outgoingFrame !== null
+
+  useLayoutEffect(() => {
+    notifyReadyChange(visuallyReady)
+  }, [visuallyReady])
+  useLayoutEffect(() => () => {
+    notifyReadyChange(false)
+  }, [])
+  useLayoutEffect(() => {
+    if (showing && hasPainted) notifyThemePainted(paintedDark)
+  }, [showing, hasPainted, paintedDark])
 
   const settledHeight = effectiveAutoHeight
     ? measuredHeight ?? (heightTimedOut ? FALLBACK_AUTO_HEIGHT : null)
@@ -918,7 +1082,10 @@ function BodyFrame({
 
   const checkDelivery = (token: string) => {
     void client.bodyDelivered(emailId, token).catch(() => false).then((delivered) => {
-      if (currentToken.current === token) deliveredToken.current = delivered ? token : null
+      if (currentToken.current === token) {
+        deliveredToken.current = delivered ? token : null
+        if (delivered) retriedFrame.current = false
+      }
       if (delivered || !active.current || currentToken.current !== token) return
       if (retriedFrame.current) setFrameFailed(true)
       else { retriedFrame.current = true; reloadFrame() }
@@ -942,6 +1109,17 @@ function BodyFrame({
         void client.releaseBody(emailId, prepared.documentToken).catch(() => undefined)
         return
       }
+      const prev = renderedFrameRef.current
+      if (prev.token && prev.token !== prepared.documentToken && prev.ready && prev.src) {
+        const nextOutgoing: OutgoingFrame = {
+          token: prev.token,
+          src: prev.src,
+          dark: prev.dark,
+          height: prev.height,
+        }
+        outgoingFrameRef.current = nextOutgoing
+        setOutgoingFrame(nextOutgoing)
+      }
       currentToken.current = prepared.documentToken
       issuedAt.current = Date.now()
       hydrateModeRef.current = hydrateModeRef.current || Boolean(prepared.hydrateImages)
@@ -952,7 +1130,7 @@ function BodyFrame({
       loaded.current = false
       guardRef.current.reset()
       setFrameReady(false)
-      setMeasuredHeight(null)
+      setTokenMeasured(false)
       setHeightTimedOut(false)
       dismissContextMenu()
       setImageStatuses([])
@@ -996,8 +1174,9 @@ function BodyFrame({
   }, [client, emailId, documentToken, allowImages, hasRemoteImages, frameReady, showing, inspection])
 
   const autoHeightReady = measuredHeight !== null || heightTimedOut
-  const delayedAutoHeightSkeleton = useDelayedFlag(effectiveAutoHeight && !autoHeightReady, 180)
-  const showAutoHeightSkeleton = effectiveAutoHeight && !autoHeightReady && (immediateSkeleton || delayedAutoHeightSkeleton)
+  const showMask = effectiveAutoHeight && !autoHeightReady && !hasPainted && outgoingFrame === null
+  const delayedAutoHeightSkeleton = useDelayedFlag(showMask, 180)
+  const showAutoHeightSkeleton = showMask && (immediateSkeleton || delayedAutoHeightSkeleton)
 
   if (error?.operation === 'prepare') {
     return <ErrorNotice layout="centered" message={t('mail:bodyPreviewFailed')} detail={errorDetail(error.cause)}
@@ -1009,13 +1188,19 @@ function BodyFrame({
       actionLabel={t('mail:retry')} onAction={reloadFrame} />
   }
 
-  const surface = dark ? 'bg-[#171717]' : 'bg-white'
-  const autoHeightPx = measuredHeight ?? (heightTimedOut ? FALLBACK_AUTO_HEIGHT : 140)
+  const surface = paintedDark ? 'bg-[#171717]' : 'bg-white'
   const handleFrameLoad = () => {
     if (loaded.current) { active.current = false; onReload() }
     else {
       loaded.current = true
       setFrameReady(true)
+      setPaintedDark(dark)
+      if (showing) onThemePainted?.(dark)
+      if (!effectiveAutoHeight || renderedFrameRef.current.tokenMeasured || renderedFrameRef.current.heightTimedOut) {
+        setHasPainted(true)
+        outgoingFrameRef.current = null
+        setOutgoingFrame(null)
+      }
       if (effectiveAutoHeight) {
         // Re-probe on load in case the initial DOMContentLoaded message fired
         // before the parent listener attached.
@@ -1253,10 +1438,10 @@ function BodyFrame({
     ) : effectiveAutoHeight ? (
       <div
         ref={containerRef}
-        className={cn('relative w-full', !autoHeightReady && 'overflow-hidden')}
-        style={!autoHeightReady ? { height: `${autoHeightPx}px` } : undefined}
+        className={cn('relative w-full', showMask && 'overflow-hidden')}
+        style={showMask ? { height: `${autoHeightPx}px` } : outgoingFrame ? { minHeight: `${outgoingFrame.height}px` } : undefined}
       >
-        {!autoHeightReady && (
+        {showMask && (
           <div
             data-testid="body-autosize-mask"
             className={cn('pointer-events-none absolute inset-0 z-10 flex flex-col gap-2 overflow-hidden py-1', surface, sessionPad)}
@@ -1271,33 +1456,63 @@ function BodyFrame({
             )}
           </div>
         )}
-        <iframe
-          ref={iframeRef}
-          key={documentToken}
-          title={title ?? t('mail:htmlBody')}
-          sandbox="allow-scripts"
-          referrerPolicy="no-referrer"
-          scrolling={!heightClamped && !heightTimedOut ? 'no' : undefined}
-          src={bodyDocumentUrl(emailId, documentToken, { dark, autoSize: true, bilingualStyle })}
-          style={{ height: `${autoHeightPx}px` }}
-          className={cn('block w-full border-0', surface)}
-          onLoad={handleFrameLoad}
-        />
+        {(outgoingFrame && outgoingFrame.token !== documentToken
+          ? [
+              { ...outgoingFrame, outgoing: true as const },
+              { token: documentToken, src: activeSrc, dark: paintedDark, height: autoHeightPx, outgoing: false as const },
+            ]
+          : [{ token: documentToken, src: activeSrc, dark: paintedDark, height: autoHeightPx, outgoing: false as const }]
+        ).map((item) => (
+          <iframe
+            key={item.token}
+            ref={item.outgoing ? undefined : iframeRef}
+            title={item.outgoing ? undefined : (title ?? t('mail:htmlBody'))}
+            aria-hidden={item.outgoing ? 'true' : undefined}
+            tabIndex={item.outgoing ? -1 : undefined}
+            inert={item.outgoing || undefined}
+            sandbox="allow-scripts"
+            referrerPolicy="no-referrer"
+            scrolling={item.outgoing ? 'no' : (!heightClamped && !heightTimedOut ? 'no' : undefined)}
+            src={item.src}
+            style={{ height: `${item.height}px` }}
+            className={cn(
+              'block w-full border-0',
+              item.dark ? 'bg-[#171717]' : 'bg-white',
+              item.outgoing && 'pointer-events-none absolute inset-x-0 top-0 z-10',
+            )}
+            onLoad={item.outgoing ? undefined : handleFrameLoad}
+          />
+        ))}
       </div>
     ) : (
-      <iframe
-        ref={iframeRef}
-        key={documentToken}
-        title={title ?? t('mail:htmlBody')}
-        sandbox={bodySandbox()}
-        referrerPolicy="no-referrer"
-        src={bodyDocumentUrl(emailId, documentToken, { dark, autoSize: false, bilingualStyle })}
-        className={cn(
-          fallbackCapped ? 'block h-[min(65vh,520px)] w-full border-0' : 'min-h-0 w-full flex-1 border-0',
-          surface,
-        )}
-        onLoad={handleFrameLoad}
-      />
+      <div className={cn('relative flex min-h-0 w-full flex-col', fallbackCapped ? 'h-[min(65vh,520px)]' : 'flex-1')}>
+        {(outgoingFrame && outgoingFrame.token !== documentToken
+          ? [
+              { ...outgoingFrame, outgoing: true as const },
+              { token: documentToken, src: activeSrc, dark: paintedDark, height: autoHeightPx, outgoing: false as const },
+            ]
+          : [{ token: documentToken, src: activeSrc, dark: paintedDark, height: autoHeightPx, outgoing: false as const }]
+        ).map((item) => (
+          <iframe
+            key={item.token}
+            ref={item.outgoing ? undefined : iframeRef}
+            title={item.outgoing ? undefined : (title ?? t('mail:htmlBody'))}
+            aria-hidden={item.outgoing ? 'true' : undefined}
+            tabIndex={item.outgoing ? -1 : undefined}
+            inert={item.outgoing || undefined}
+            sandbox={bodySandbox()}
+            referrerPolicy="no-referrer"
+            src={item.src}
+            className={cn(
+              item.outgoing
+                ? 'pointer-events-none absolute inset-0 z-10 h-full w-full border-0'
+                : (fallbackCapped ? 'block h-full w-full border-0' : 'min-h-0 w-full flex-1 border-0'),
+              item.dark ? 'bg-[#171717]' : 'bg-white',
+            )}
+            onLoad={item.outgoing ? undefined : handleFrameLoad}
+          />
+        ))}
+      </div>
     )}
   </div>
 }
