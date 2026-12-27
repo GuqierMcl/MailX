@@ -6,11 +6,11 @@ import { useUpdater } from './updater-context'
 
 /** The MCP status icon, the update button and the theme toggle share the trailing slot, in that order. */
 export function UpdaterTitleBar({ client }: { client: MailxClient }) {
-  const { snapshot, openDialog } = useUpdater()
+  const { snapshot, openDialog, checksEnabled } = useUpdater()
   return (
     <>
       <McpTitleIcon client={client} />
-      <UpdateIndicator snapshot={snapshot} onOpen={openDialog} />
+      {checksEnabled && <UpdateIndicator snapshot={snapshot} onOpen={openDialog} />}
       <ThemeToggle client={client} />
     </>
   )

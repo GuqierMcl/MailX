@@ -487,7 +487,7 @@ function PaletteBody({
         run: () => translation.configured ? translation.translate() : onOpenSettings({ section: 'translation' }),
       }]
   const updateCommand: Entry[] = (() => {
-    if (!updater || updater.snapshot.phase === 'checking') return []
+    if (!updater?.checksEnabled || updater.snapshot.phase === 'checking') return []
     const version = updateVersion(updater.snapshot)
     const keywords = 'update upgrade check version release changelog 更新 检查更新 升级 版本 更新日志'
     if (updater.snapshot.phase === 'ready' && updater.snapshot.canInstall) {
@@ -552,7 +552,7 @@ function PaletteBody({
       title: t('mail:appearanceCommand', { theme: THEME_LABELS[mode] }),
       keywords: 'theme 主题 明暗 暗色 深色 浅色 dark light',
       icon: PaintBoardIcon,
-      run: () => appearance && updateAppearance.mutate({ ...appearance, theme: mode }),
+      run: () => appearance && updateAppearance.mutate({ theme: mode }),
     })),
     ...(syncAccounts.length > 0 ? [{
       id: 'cmd:sync',
