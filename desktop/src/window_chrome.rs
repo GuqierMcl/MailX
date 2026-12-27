@@ -93,8 +93,8 @@ fn refresh_undecorated_frame_window<R: Runtime>(window: &tauri::Window<R>) {
 pub(crate) fn window_state_plugin<R: Runtime>() -> TauriPlugin<R> {
     tauri_plugin_window_state::Builder::default()
         .with_state_flags(WINDOW_STATE_FLAGS)
-        // Composer windows are placed by the host each time (v0.1 does not
-        // remember their size or position).
+        // Composer windows remember their last resized logical size separately in
+        // `compose.rs` so they keep main-window centering and cascade placement.
         .with_filter(|label| label == MAIN_WINDOW)
         .build()
 }
@@ -496,6 +496,12 @@ fn create_main_window_attempt(
     Ok(window)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ClampedRestore {
+    inner_size: (u32, u32),
+    outer_position: Option<(i32, i32)>,
+}
+
 /// Clamps a restored non-maximized, non-fullscreen window whose inner size
 /// exceeds its monitor's usable work area (for example, a `.window-state.json`
 /// inflated by earlier undecorated-frame height growth on Windows).
@@ -509,7 +515,7 @@ fn clamp_oversized_restore(
     inner_size: (u32, u32),
     min_inner: (u32, u32),
     work_area: ((i32, i32), (u32, u32)),
-) -> Option<((u32, u32), Option<(i32, i32)>)> {
+) -> Option<ClampedRestore> {
     let ((wx, wy), (ww, wh)) = work_area;
     let (iw, ih) = inner_size;
     if ww == 0 || wh == 0 || iw == 0 || ih == 0 {
@@ -552,8 +558,11 @@ fn clamp_oversized_restore(
     } else {
         outer_pos.1
     };
-    let pos = ((new_x, new_y) != outer_pos).then_some((new_x, new_y));
-    Some(((new_iw, new_ih), pos))
+    let outer_position = ((new_x, new_y) != outer_pos).then_some((new_x, new_y));
+    Some(ClampedRestore {
+        inner_size: (new_iw, new_ih),
+        outer_position,
+    })
 }
 
 fn clamp_restored_main_window(window: &WebviewWindow, config: &tauri::utils::config::WindowConfig) {
@@ -588,7 +597,7 @@ fn clamp_restored_main_window(window: &WebviewWindow, config: &tauri::utils::con
             .min_height
             .map_or(0, |h| (h * scale).round().max(0.0) as u32),
     );
-    let Some(((new_w, new_h), new_pos)) = clamp_oversized_restore(
+    let Some(clamped) = clamp_oversized_restore(
         (outer_pos.x, outer_pos.y),
         (outer_size.width, outer_size.height),
         (inner_size.width, inner_size.height),
@@ -600,8 +609,11 @@ fn clamp_restored_main_window(window: &WebviewWindow, config: &tauri::utils::con
     ) else {
         return;
     };
-    let _ = window.set_size(tauri::PhysicalSize::new(new_w, new_h));
-    if let Some((x, y)) = new_pos {
+    let _ = window.set_size(tauri::PhysicalSize::new(
+        clamped.inner_size.0,
+        clamped.inner_size.1,
+    ));
+    if let Some((x, y)) = clamped.outer_position {
         let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
     }
     if crate::storage_location::PORTABLE_BUILD {
@@ -1161,7 +1173,10 @@ mod tests {
         // border_h = 9 (1609 - 1600). Clamps inner height to 1392 - 9 = 1383 and pulls y to 0.
         assert_eq!(
             clamp_oversized_restore((100, 200), (1196, 1609), (1180, 1600), min_inner, work_area),
-            Some(((1180, 1383), Some((100, 0))))
+            Some(ClampedRestore {
+                inner_size: (1180, 1383),
+                outer_position: Some((100, 0)),
+            })
         );
         // Work area with a top menu bar / taskbar at y = 48.
         let top_bar_area = ((0, 48), (2560, 1344));
@@ -1173,7 +1188,10 @@ mod tests {
                 min_inner,
                 top_bar_area
             ),
-            Some(((1180, 1335), Some((100, 48))))
+            Some(ClampedRestore {
+                inner_size: (1180, 1335),
+                outer_position: Some((100, 48)),
+            })
         );
         // Secondary monitor to the left (negative origin).
         let left_monitor = ((-1920, 0), (1920, 1040));
@@ -1185,7 +1203,10 @@ mod tests {
                 min_inner,
                 left_monitor
             ),
-            Some(((1180, 1031), Some((-1600, 0))))
+            Some(ClampedRestore {
+                inner_size: (1180, 1031),
+                outer_position: Some((-1600, 0)),
+            })
         );
     }
 
@@ -1201,7 +1222,10 @@ mod tests {
                 min_inner,
                 ((0, 0), (1920, 1040))
             ),
-            Some(((1904, 800), Some((0, 100))))
+            Some(ClampedRestore {
+                inner_size: (1904, 800),
+                outer_position: Some((0, 100)),
+            })
         );
         // Monitor smaller than min_inner never shrinks below min_inner.
         assert_eq!(
@@ -1212,7 +1236,10 @@ mod tests {
                 min_inner,
                 ((0, 0), (800, 500))
             ),
-            Some(((900, 600), Some((0, 0))))
+            Some(ClampedRestore {
+                inner_size: (900, 600),
+                outer_position: Some((0, 0)),
+            })
         );
         // Already at min_inner on a tiny monitor: no-op.
         assert_eq!(

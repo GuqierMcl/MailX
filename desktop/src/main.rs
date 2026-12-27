@@ -82,6 +82,7 @@ fn main() {
         .manage(auto_copy::AutoCopy::default())
         .manage(verification_codes::VerificationCodes::default())
         .manage(compose::InlineComposerDraft::default())
+        .manage(compose::ComposerWindowState::default())
         .manage(signatures::StagedSignaturePreviews::default())
         .manage(autostart::StartupIntent::default())
         .manage(mailto::MailtoQueue::from_startup_args(std::env::args()))
@@ -407,6 +408,7 @@ fn main() {
             action_items::cleanup_stale_ics_temp_files(app.handle());
             app.manage(app_icon::AppIconState::default());
             app.manage(compose::Lifecycle::default());
+            compose::load_window_state(app.handle());
             app.manage(compose_files::DroppedFiles::default());
             app.manage(lifecycle::LifecycleState::default());
             app.manage(tray::TrayState::default());
@@ -869,6 +871,7 @@ fn main() {
             // before an update installer or relaunch takes over.
             mcp::shutdown(_app);
             window_chrome::save_main_window_state(_app);
+            compose::flush_window_state(_app);
             // Explicitly tear down DesktopState (closing SQLite and releasing
             // `mailx.lock`) before `tauri::process::restart` calls `exit(0)`,
             // which bypasses Rust destructors on managed state.

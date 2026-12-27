@@ -7,7 +7,7 @@ Click **Compose** at the top of the sidebar — or click Reply, Reply all or For
 
 ## Where you write
 
-- **New window** (Desktop default): opens in a separate compose window, handy for side-by-side reference or multi-monitor setups.
+- **New window** (Desktop default): opens in a separate compose window, handy for side-by-side reference or multi-monitor setups, and remembers the window size you last resized it to.
 - **Floating** (Web default, also available on Desktop): opens a non-modal floating card at the bottom-right of the main window that you can drag, resize, minimize into a compact bar, or expand to a larger centered editor while continuing to browse and copy from other emails. On Desktop, you can also pop it out into a separate window in one click.
 - **Reading pane**: composes inline inside the right-hand reading pane.
 - Change your preference anytime under **Settings → Sending → Open composer in**. Hold `Shift` while clicking **Compose**, a reply button, or **Continue editing** to switch once (Desktop: New window ↔ Floating, Reading pane → New window; Web: Floating ↔ Reading pane).
