@@ -1,9 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook, waitFor } from '@/test/render'
+import { mockResync } from '@/test/resync'
 import { testClient } from '@/features/accounts/test-fixtures'
 import type { AssistantEvent, AssistantEventKind, RunKind, RunSnapshot } from '@/generated/accounts'
 import { MailxClientError } from '@/lib/mailx-client'
 import { useAssistantRun } from './use-assistant-run'
+
+vi.mock('@/lib/host', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/host')>()),
+  transport: 'http',
+}))
 
 const KIND: RunKind = { type: 'nowSummary', since: null, fresh: false }
 
@@ -16,16 +22,20 @@ const text = (seq: number, delta: string, runId = 'r1') => event(seq, { type: 't
 /** A client whose events the test sends by hand, the way the host would. */
 function setup(first: RunSnapshot = snapshot()) {
   const client = testClient()
+  const reconnect = mockResync(client)
   let send: (event: AssistantEvent) => void = () => undefined
   const unsubscribe = vi.fn()
   client.onAssistantEvent.mockImplementation((listener) => { send = listener; return unsubscribe })
   client.assistantStart.mockResolvedValue(first)
   const emit = (...events: AssistantEvent[]) => act(() => { for (const next of events) send(next) })
   const view = renderHook((props: { resume?: string } = {}) => useAssistantRun(client, props))
-  return { client, emit, unsubscribe, ...view }
+  return { client, emit, reconnect, unsubscribe, ...view }
 }
 
-afterEach(() => { vi.restoreAllMocks() })
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
 
 describe('useAssistantRun', () => {
   it('starts a run and follows its events in order', async () => {
@@ -146,6 +156,106 @@ describe('useAssistantRun', () => {
     expect(client.assistantSnapshot).toHaveBeenCalledTimes(1)
     await emit(text(6, '?'))
     await waitFor(() => expect(result.current.text).toBe('one two!?'))
+  })
+
+  it('recovers a missed final event on reconnect without another delta or another start', async () => {
+    const { client, result, reconnect } = setup()
+    client.assistantSnapshot.mockResolvedValue(snapshot({ seq: 5, state: 'completed', text: 'Complete', finishedReason: 'stop' }))
+    act(reconnect)
+    await act(async () => { await result.current.start(KIND) })
+    await act(async () => reconnect())
+    expect(result.current).toMatchObject({ active: false, text: 'Complete', state: 'completed', finishedReason: 'stop' })
+    act(reconnect)
+    expect(client.assistantSnapshot).toHaveBeenCalledExactlyOnceWith('r1')
+    expect(client.assistantStart).toHaveBeenCalledOnce()
+  })
+
+  it('replays a buffered completion when the reconnect snapshot temporarily fails', async () => {
+    const { client, result, emit, reconnect } = setup()
+    let fail!: (cause: Error) => void
+    client.assistantSnapshot.mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+    await act(async () => { await result.current.start(KIND) })
+    act(reconnect)
+    await emit(text(2, 'Answer'), text(2, 'Answer'), event(3, { type: 'state', state: 'completed' }))
+    await act(async () => fail(new Error('offline')))
+    expect(result.current).toMatchObject({ active: false, state: 'completed', text: 'Answer', error: null })
+    expect(client.assistantSnapshot).toHaveBeenCalledOnce()
+  })
+
+  it('retains events beyond a gap after a network failure until the missing delta arrives', async () => {
+    const { client, result, emit, reconnect } = setup()
+    client.assistantSnapshot.mockRejectedValue(new MailxClientError({ code: 'transport', message: 'offline', field: null }))
+    await act(async () => { await result.current.start(KIND) })
+    act(reconnect)
+    await emit(event(3, { type: 'state', state: 'completed' }))
+    expect(result.current.active).toBe(true)
+    await emit(text(2, 'Recovered'))
+    expect(result.current).toMatchObject({ state: 'completed', text: 'Recovered', error: null })
+  })
+
+  it('recovers a missed completion after a temporary snapshot error even if the stream stays quiet', async () => {
+    vi.useFakeTimers()
+    const { client, result, reconnect } = setup()
+    client.assistantSnapshot.mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(snapshot({ state: 'completed', seq: 3, text: 'Recovered' }))
+    await act(async () => { await result.current.start(KIND) })
+    await act(async () => reconnect())
+    expect(result.current.active).toBe(true)
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+    expect(result.current).toMatchObject({ state: 'completed', text: 'Recovered' })
+    expect(client.assistantSnapshot).toHaveBeenCalledTimes(2)
+    expect(client.assistantStart).toHaveBeenCalledOnce()
+  })
+
+  it('lets a new reconnect recover a remaining gap and retire the scheduled retry', async () => {
+    vi.useFakeTimers()
+    const { client, result, emit, reconnect } = setup()
+    client.assistantSnapshot.mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(snapshot({ seq: 2, text: 'Reply' }))
+    await act(async () => { await result.current.start(KIND) })
+    await act(async () => reconnect())
+    await emit(text(3, '!'), event(4, { type: 'state', state: 'completed' }))
+    await act(async () => reconnect())
+    expect(result.current).toMatchObject({ state: 'completed', text: 'Reply!' })
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+    expect(client.assistantSnapshot).toHaveBeenCalledTimes(2)
+  })
+
+  it('uses the compose snapshot when reconnecting before start answers', async () => {
+    const client = testClient()
+    const reconnect = mockResync(client)
+    let answer!: (value: RunSnapshot) => void
+    const api = {
+      start: () => new Promise<RunSnapshot>((resolve) => { answer = resolve }),
+      cancel: vi.fn(),
+      snapshot: vi.fn().mockResolvedValue(snapshot({ kind: 'composeAssist', seq: 4, state: 'completed', text: 'Edited' })),
+    }
+    const { result } = renderHook(() => useAssistantRun(client, { api }))
+    await act(async () => {
+      const starting = result.current.start({ type: 'composeAssist', draftId: 'draft', task: { type: 'proofread', text: 'Edit' } })
+      reconnect()
+      answer(snapshot({ kind: 'composeAssist' }))
+      await starting
+    })
+    expect(api.snapshot).toHaveBeenCalledExactlyOnceWith('r1')
+    expect(client.assistantSnapshot).not.toHaveBeenCalled()
+    expect(result.current).toMatchObject({ active: false, text: 'Edited' })
+  })
+
+  it('supersedes an older gap read and replays events received during reconnect only once', async () => {
+    const { client, result, emit, reconnect } = setup()
+    let old!: (value: RunSnapshot) => void
+    let latest!: (value: RunSnapshot) => void
+    client.assistantSnapshot.mockReturnValueOnce(new Promise((resolve) => { old = resolve }))
+      .mockReturnValueOnce(new Promise((resolve) => { latest = resolve }))
+    await act(async () => { await result.current.start(KIND) })
+    await emit(text(3, 'b'))
+    act(reconnect)
+    await emit(text(3, 'b'), text(4, 'c'), event(5, { type: 'state', state: 'completed' }))
+    await act(async () => latest(snapshot({ seq: 2, text: 'a' })))
+    await act(async () => old(snapshot({ seq: 3, text: 'ab' })))
+    expect(result.current).toMatchObject({ active: false, text: 'abc', state: 'completed' })
+    expect(client.assistantSnapshot).toHaveBeenCalledTimes(2)
   })
 
   it('picks a run up again after a remount from its snapshot, then follows its events', async () => {

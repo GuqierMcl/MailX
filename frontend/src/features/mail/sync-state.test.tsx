@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import type { AccountSyncState, Folder } from '@/generated/accounts'
 import { exampleAccount, exampleFolderSyncState, exampleSyncState, testClient } from '@/features/accounts/test-fixtures'
+import { mockResync } from '@/test/resync'
 import { Workbench } from './workbench'
 import { expandAccount } from '@/test/sidebar'
 
@@ -65,6 +66,25 @@ describe('folder sync in the workbench', () => {
     await userEvent.hover(action)
     expect(await screen.findByText('login rejected: Invalid credentials', {}, { timeout: 3000 })).toBeInTheDocument()
     expect(screen.getByText('修改账号设置或手动同步后会重新尝试。')).toBeInTheDocument()
+  })
+
+  it('accepts restarted counters and discards snapshots pending across a second reconnect', async () => {
+    const { client, emit } = desktopLike([], [{ ...failed, generation: 7, sequence: 80 }])
+    const reconnect = mockResync(client)
+    render(<Workbench client={client} />)
+    const failure = { name: /^同步失败：邮箱服务器拒绝了账号登录/ }
+    await screen.findByRole('button', failure)
+    let finishOld!: (states: AccountSyncState[]) => void
+    client.listSyncStates.mockReturnValueOnce(new Promise((resolve) => { finishOld = resolve }))
+      .mockResolvedValueOnce([exampleSyncState()])
+    act(reconnect)
+    await act(async () => reconnect())
+    expect(screen.queryByRole('button', failure)).toBeNull()
+
+    await act(async () => finishOld([{ ...failed, generation: 7, sequence: 81 }]))
+    expect(screen.queryByRole('button', failure)).toBeNull()
+    emit({ ...failed, sequence: 2 })
+    expect(await screen.findByRole('button', failure)).toBeVisible()
   })
 
   it('explains a provider policy refusal without implying that editing credentials alone will fix it', async () => {

@@ -1,6 +1,7 @@
 import { DEFAULT_MAIL_SETTINGS } from '@/features/mail/mail-defaults'
 import { toast } from '@/components/ui/toast'
 import { act, fireEvent, render, screen, waitFor, within } from '@/test/render'
+import { mockResync } from '@/test/resync'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { testClient } from '@/features/accounts/test-fixtures'
@@ -81,17 +82,7 @@ describe('Web session rotation', () => {
   afterEach(() => { vi.mocked(isTauri).mockReturnValue(true) })
 
   function webSession(csrfToken: string, body: React.ReactNode) {
-    const session = {
-      csrfToken,
-      remoteMcpEnabled: false,
-      mcpOAuthMode: 'disabled' as const,
-      mcpOAuthDcrEnabled: false,
-      mcpOAuthDcrAllowedHosts: [],
-      allowPrivateOutbound: false,
-      allowedPrivateHosts: [],
-      allowCustomProxies: false,
-    }
-    return <WebInstanceSecurityContext.Provider value={session}>{body}</WebInstanceSecurityContext.Provider>
+    return <WebInstanceSecurityContext.Provider value={{ csrfToken }}>{body}</WebInstanceSecurityContext.Provider>
   }
 
   async function loadWebBody() {
@@ -100,6 +91,39 @@ describe('Web session rotation', () => {
     await act(async () => { fireEvent.load(body) })
     return body
   }
+
+  it('rechecks the loaded grant for the same message and session, replacing only an expired frame', async () => {
+    const { client, emit } = setup()
+    const reconnect = mockResync(client)
+    render(webSession('same', <BodyDocument client={client} emailId="one" />))
+    const original = await loadWebBody()
+    await act(async () => reconnect())
+    expect(client.bodyDelivered).toHaveBeenCalledTimes(2)
+    expect(screen.getByTitle('邮件 HTML 正文')).toBe(original)
+    expect(client.prepareBody).toHaveBeenCalledOnce()
+    client.bodyDelivered.mockRejectedValueOnce(new Error('grant missing'))
+    await act(async () => reconnect())
+    expect(await loadWebBody()).toHaveAttribute('src', expect.stringContaining('/one/token-2/'))
+    expect(client.releaseBody).toHaveBeenCalledWith('one', 'token-1')
+    emit('token-1', 'stale')
+    emit('token-2', 'current')
+    expect(client.openLink).toHaveBeenCalledExactlyOnceWith({ emailId: 'one', index: 0, documentToken: 'token-2', requestId: 'current' })
+  })
+
+  it('ignores a stale delivery failure when the latest reconnect confirmed the token', async () => {
+    const { client } = setup()
+    const reconnect = mockResync(client)
+    render(webSession('same', <BodyDocument client={client} emailId="one" />))
+    const original = await loadWebBody()
+    let finish!: (value: boolean) => void
+    client.bodyDelivered.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+    act(reconnect)
+    await act(async () => reconnect())
+    await act(async () => finish(false))
+    expect(client.bodyDelivered).toHaveBeenCalledTimes(3)
+    expect(screen.getByTitle('邮件 HTML 正文')).toBe(original)
+    expect(client.prepareBody).toHaveBeenCalledOnce()
+  })
 
   it('replaces the loaded document and accepts links only from the new grant when CSRF rotates', async () => {
     const { client, emit } = setup()

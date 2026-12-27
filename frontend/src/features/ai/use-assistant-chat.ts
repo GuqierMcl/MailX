@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChatContext, PendingConfirmation } from '@/generated/accounts'
-import type { MailxClient } from '@/lib/mailx-client'
+import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
 import { joinTurns, savedMessages, turnChangedMail, type ChatMessage, type ChatTurn } from './chat-model'
 import { useAssistantRun, type AssistantRun } from './use-assistant-run'
 
@@ -75,14 +75,23 @@ function localTimeZone(): string | undefined {
  * conversation should live.
  */
 export function useAssistantChat(client: MailxClient): AssistantChat {
-  const run = useAssistantRun(client)
   const [history, setHistory] = useState<ChatMessage[]>([])
   const [open, setOpen] = useState(false)
   const [answers, setAnswers] = useState<Record<string, boolean>>({})
   const [undone, setUndone] = useState<ReadonlySet<string>>(() => new Set())
   const [noTools, setNoTools] = useState(false)
   const conversation = useRef<string | null>(null)
+  const savedConversation = useRef<string | null>(null)
   const [conversationId, setConversationId] = useState<string | null>(null)
+  // A gap may hide both the first save and a later deletion. A rejected start
+  // then identifies the missing conversation even if we never saw it in history.
+  const forget = useCallback((id: string) => {
+    if (id !== conversation.current) return
+    savedConversation.current = null
+    conversation.current = null
+    setConversationId(null)
+  }, [])
+  const run = useAssistantRun(client, { onMissingConversation: forget })
   const [viewKey, setViewKey] = useState(0)
   const opening = useRef(0)
   const lastMessage = useRef<string | null>(null)
@@ -111,13 +120,30 @@ export function useAssistantChat(client: MailxClient): AssistantChat {
   // The conversation on screen was deleted elsewhere (the history panel of another window,
   // Settings → clear all, an account removal): keep showing it, but the next message starts a
   // new conversation instead of continuing one the host no longer has.
-  useEffect(() => client.onAssistantConversationsChanged((change) => {
-    const gone = change.change === 'cleared' || (change.change === 'deleted' && change.conversationId === conversation.current)
-    if (gone && conversation.current) {
-      conversation.current = null
-      setConversationId(null)
+  useEffect(() => {
+    let version = 0
+    const stop = client.onAssistantConversationsChanged((change) => {
+      if (!conversation.current || (change.change !== 'cleared' && change.conversationId !== conversation.current)) return
+      version += 1
+      if (change.change === 'saved') savedConversation.current = conversation.current
+      else forget(conversation.current)
+    })
+    const stopResync = client.onResync(() => {
+      // History may be disabled, and a first turn may still be streaming.
+      // Only a previously stored conversation can be missing from history.
+      const id = conversation.current
+      if (!id || id !== savedConversation.current) return
+      const ticket = ++version
+      void client.assistantGetConversation(id).catch((cause) => {
+        if (ticket === version && clientFailureCode(cause) === 'notFound') forget(id)
+      })
+    })
+    return () => {
+      version += 1
+      stopResync()
+      stop()
     }
-  }), [client])
+  }, [client, forget])
 
   const begin = useCallback(async (message: string, context: ChatContext | null): Promise<SendResult> => {
     const timeZone = localTimeZone()
@@ -272,6 +298,7 @@ export function useAssistantChat(client: MailxClient): AssistantChat {
   const reset = useCallback(() => {
     latest.current.run.cancel()
     opening.current += 1
+    savedConversation.current = null
     conversation.current = null
     setConversationId(null)
     setViewKey((key) => key + 1)
@@ -300,6 +327,7 @@ export function useAssistantChat(client: MailxClient): AssistantChat {
     if (sending.current) return 'busy'
     // Leaving a conversation with a reply still being written stops that reply; nothing is asked.
     latest.current.run.cancel()
+    savedConversation.current = id
     conversation.current = id
     setConversationId(id)
     lastMessage.current = null

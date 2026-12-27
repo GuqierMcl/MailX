@@ -4,6 +4,7 @@ import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import type { Account, EmailListQuery, EmailPage, EmailSummary, Folder } from '@/generated/accounts'
 import { toast } from '@/components/ui/toast'
+import { instanceStorageKey } from '@/lib/instance-storage'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
 import { isGraphAccount } from '@/features/accounts/account-status'
@@ -43,9 +44,9 @@ const RECENT_KEY = 'mailx.move.recent'
 const RECENT_LIMIT = 3
 
 /** The last folders messages were moved to, newest first, per account. */
-export function loadRecentTargets(accountId: string): string[] {
+export function loadRecentTargets(accountId: string, storageKey = instanceStorageKey(RECENT_KEY)): string[] {
   try {
-    const value: unknown = JSON.parse(globalThis.localStorage?.getItem(RECENT_KEY) ?? '{}')
+    const value: unknown = JSON.parse(globalThis.localStorage?.getItem(storageKey) ?? '{}')
     const list = value && typeof value === 'object' ? (value as Record<string, unknown>)[accountId] : null
     return Array.isArray(list) ? list.filter((id): id is string => typeof id === 'string').slice(0, RECENT_LIMIT) : []
   } catch {
@@ -53,13 +54,13 @@ export function loadRecentTargets(accountId: string): string[] {
   }
 }
 
-function rememberTarget(accountId: string, folderId: string) {
+function rememberTarget(storageKey: string, accountId: string, folderId: string) {
   try {
-    const value: unknown = JSON.parse(globalThis.localStorage?.getItem(RECENT_KEY) ?? '{}')
+    const value: unknown = JSON.parse(globalThis.localStorage?.getItem(storageKey) ?? '{}')
     const all = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
-    const previous = loadRecentTargets(accountId).filter((id) => id !== folderId)
+    const previous = loadRecentTargets(accountId, storageKey).filter((id) => id !== folderId)
     all[accountId] = [folderId, ...previous].slice(0, RECENT_LIMIT)
-    globalThis.localStorage?.setItem(RECENT_KEY, JSON.stringify(all))
+    globalThis.localStorage?.setItem(storageKey, JSON.stringify(all))
   } catch { /* Optional memory. */ }
 }
 
@@ -213,6 +214,7 @@ function restoreSnapshotsIfCurrent(queryClient: QueryClient, snapshots: readonly
  */
 export function useMoveEmail(client: MailxClient, folders: Folder[], onLeft: (email: { id: string }) => void) {
   const queryClient = useQueryClient()
+  const recentKey = instanceStorageKey(RECENT_KEY)
   const [request, setRequest] = useState<MoveRequest | null>(null)
   const latest = useRef({ folders, onLeft })
   useEffect(() => { latest.current = { folders, onLeft } })
@@ -258,7 +260,7 @@ export function useMoveEmail(client: MailxClient, folders: Folder[], onLeft: (em
       const done = ids.filter((id) => !skipped.has(id))
       const failed = [...moved.skippedIds, ...local, ...left]
       if (done.length === 0) restoreSnapshotsIfCurrent(queryClient, snapshots)
-      rememberTarget(target.accountId, target.id)
+      rememberTarget(recentKey, target.accountId, target.id)
       for (const id of done) latest.current.onLeft({ id })
       refresh()
       const name = folderLabel(target)
@@ -291,7 +293,7 @@ export function useMoveEmail(client: MailxClient, folders: Folder[], onLeft: (em
       toast.error(t('mail:moveFailed'), { description: errorText(error) })
       settle?.({ done: [], failed: items.map((item) => item.id) })
     }
-  }, [client, queryClient, refresh, undo])
+  }, [client, queryClient, recentKey, refresh, undo])
 
   /** Restores Trash / Junk messages back to each message's own account inbox (supports cross-account batches). */
   const restoreToInbox = useCallback(async (
@@ -339,7 +341,7 @@ export function useMoveEmail(client: MailxClient, folders: Folder[], onLeft: (em
         if (moved.undoable && groupDone.length > 0) {
           undoableBatches.push({ batchId: moved.batchId, undoUntil: moved.undoUntil })
         }
-        if (groupDone.length > 0) rememberTarget(target.accountId, target.id)
+        if (groupDone.length > 0) rememberTarget(recentKey, target.accountId, target.id)
       } catch (error) {
         firstError ??= error
         failed.push(...ids)
@@ -371,7 +373,7 @@ export function useMoveEmail(client: MailxClient, folders: Folder[], onLeft: (em
         : { description })
     }
     settle?.({ done, failed })
-  }, [client, refresh, undo])
+  }, [client, recentKey, refresh, undo])
 
   /** Opens the folder picker for `items`; `settle` hears how it ended (cancel counts as nothing done). */
   const choose = useCallback((items: MoveItem[], settle?: BatchSettle) => {

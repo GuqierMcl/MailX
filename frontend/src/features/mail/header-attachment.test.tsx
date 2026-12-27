@@ -160,7 +160,8 @@ describe('HeaderAttachmentButton', () => {
 
     // Pressing Escape with the context menu open closes only the menu, keeping the popover open.
     fireEvent.contextMenu(within(popover).getByText('setup.exe'))
-    await screen.findByRole('menu', { name: '附件' })
+    const contextMenu = await screen.findByRole('menu', { name: '附件' })
+    await waitFor(() => expect(contextMenu).toHaveFocus())
     await userEvent.keyboard('{Escape}')
     await waitFor(() => expect(screen.queryByRole('menu', { name: '附件' })).not.toBeInTheDocument())
     expect(screen.getByRole('dialog', { name: '附件' })).toBeInTheDocument()
