@@ -2006,4 +2006,93 @@ describe('auto-height body document and feedback guard', () => {
       document.documentElement.classList.remove('dark')
     }
   })
+
+  it('opens links and actions via mailx:body-link-click immediately before iframe onLoad settles (e.g. while remote images load)', async () => {
+    const { client } = setup()
+    const onMailto = vi.fn()
+    const onActionItemClick = vi.fn()
+    client.openContextLink
+      .mockResolvedValueOnce({ mailto: null })
+      .mockResolvedValueOnce({ mailto: 'mailto:support@example.com' })
+    client.listDocumentActions.mockResolvedValue({
+      documentToken: 'token-1',
+      items: [{
+        id: 'act-1',
+        kind: 'event',
+        source: 'rule',
+        status: 'pending',
+        title: 'Launch review',
+        startAt: '2026-12-28T10:00:00Z',
+        endAt: null,
+        allDay: false,
+        rrule: null,
+        cancelled: false,
+        location: null,
+        url: null,
+        notes: null,
+        matchedText: 'Tomorrow 10:00',
+      }],
+    })
+
+    render(
+      <BodyDocument
+        client={client}
+        emailId="one"
+        onMailto={onMailto}
+        onActionItemClick={onActionItemClick}
+      />,
+    )
+    const iframe = await screen.findByTitle('邮件 HTML 正文') as HTMLIFrameElement
+
+    // Notice fireEvent.load(iframe) has NOT been called yet (simulating slow remote images blocking onload).
+    // Forged origin or wrong source must still be ignored.
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'https://evil.example',
+        source: iframe.contentWindow,
+        data: { type: 'mailx:body-link-click', kind: 'link', index: 2 },
+      }))
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: window,
+        data: { type: 'mailx:body-link-click', kind: 'link', index: 2 },
+      }))
+    })
+    expect(client.openContextLink).not.toHaveBeenCalled()
+
+    // Valid opaque-origin link click opens immediately via openContextLink.
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: iframe.contentWindow,
+        data: { type: 'mailx:body-link-click', kind: 'link', index: 2 },
+      }))
+    })
+    await waitFor(() => expect(client.openContextLink).toHaveBeenCalledWith({
+      emailId: 'one',
+      index: 2,
+      documentToken: 'token-1',
+    }))
+
+    // mailto: link click forwards to onMailto.
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: iframe.contentWindow,
+        data: { type: 'mailx:body-link-click', kind: 'link', index: 3 },
+      }))
+    })
+    await waitFor(() => expect(onMailto).toHaveBeenCalledExactlyOnceWith('mailto:support@example.com'))
+
+    // /action/ click before onLoad lazily fetches listDocumentActions and triggers onActionItemClick.
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: 'null',
+        source: iframe.contentWindow,
+        data: { type: 'mailx:body-link-click', kind: 'action', index: 0 },
+      }))
+    })
+    await waitFor(() => expect(client.listDocumentActions).toHaveBeenCalledWith('one', 'token-1'))
+    await waitFor(() => expect(onActionItemClick).toHaveBeenCalledWith(expect.objectContaining({ title: 'Launch review' })))
+  })
 })

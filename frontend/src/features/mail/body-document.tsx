@@ -52,6 +52,7 @@ import {
   registerBodyHeightListener,
   rememberBodyHeight,
   subscribeLegacyWebviewNotice,
+  type BodyContextMenuLink,
   type BodyContextMenuPayload,
   type BodyHydrateSlot,
   type BodyImageGalleryItem,
@@ -494,7 +495,10 @@ function BodyFrame({
   const deliveredToken = useRef<string | null>(null)
   const reuseKey = draftRevision === undefined && !openpgp ? bodyTokenKey(emailId, allowImages, translation, generation) : null
   const loaded = useRef(false)
+  const domReady = useRef(false)
   const active = useRef(false)
+  const showingRef = useRef(showing)
+  const linkRequestSeq = useRef(0)
   const containerRef = useRef<HTMLDivElement | null>(null)
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const guardRef = useRef(createHeightGuard())
@@ -533,6 +537,7 @@ function BodyFrame({
   if (prevBilingualStyle !== bilingualStyle) {
     setPrevBilingualStyle(bilingualStyle)
     setFrameReady(false)
+    setDocumentActionItems([])
     const cached = effectiveAutoHeight ? getCachedBodyHeight(client, heightKey) : null
     setTokenMeasured(cached !== null)
     if (cached !== null) setMeasuredHeight(cached)
@@ -564,6 +569,7 @@ function BodyFrame({
     heightTimedOut,
   })
   useLayoutEffect(() => {
+    showingRef.current = showing
     outgoingFrameRef.current = outgoingFrame
     renderedFrameRef.current = {
       token: documentToken,
@@ -581,6 +587,7 @@ function BodyFrame({
     // reloads the iframe URL without re-calling prepareBody; allow that reload without
     // triggering onReload(), and reset the height guard + hydration slots for fresh load.
     loaded.current = false
+    domReady.current = false
     guardRef.current.reset()
     loadGenRef.current += 1
     attemptedSlotsRef.current.clear()
@@ -719,6 +726,8 @@ function BodyFrame({
     setImageGallery({ items, initialIndex: Math.min(Math.max(initialIndex, 0), items.length - 1) })
   }, [client.bodyImagePreview, client.saveBodyImage, dismissContextMenu, showing])
   const handleImageOpen = useEffectEvent((payload: BodyImageOpenPayload) => {
+    if (!active.current || !showing || document.visibilityState === 'hidden' || !currentToken.current) return
+    domReady.current = true
     openLightboxForItems(payload.items, payload.activeIndex)
   })
   const loadBodyImageBytes = useCallback(async (item: LightboxImageItem & { raw: BodyImageGalleryItem }) => {
@@ -758,6 +767,7 @@ function BodyFrame({
   const handleImageSave = useEffectEvent((source: EmbeddedBodyImageSource) => {
     const token = currentToken.current
     if (!active.current || !showing || document.visibilityState === 'hidden' || !token || savingOriginal.current) return
+    domReady.current = true
     dismissContextMenu()
     savingOriginal.current = true
     void saveBodyImageSource(source, token).finally(() => { savingOriginal.current = false })
@@ -765,9 +775,50 @@ function BodyFrame({
   const handleDismissMenu = useEffectEvent(() => {
     dismissContextMenu()
   })
+  const handleLinkClick = useEffectEvent((link: BodyContextMenuLink) => {
+    const token = currentToken.current
+    if (!active.current || !showing || document.visibilityState === 'hidden' || !token) return
+    domReady.current = true
+    if (link.kind === 'link') {
+      if (!client.openContextLink) return
+      const seq = ++linkRequestSeq.current
+      const isCurrent = () => active.current && currentToken.current === token && linkRequestSeq.current === seq
+      void client.openContextLink({ emailId, index: link.index, documentToken: token }).then(
+        (outcome) => {
+          if (isCurrent()) {
+            setError((current) => current?.operation === 'link' ? null : current)
+            if (outcome?.mailto) handleMailto(outcome.mailto)
+          }
+        },
+        (failure: unknown) => {
+          if (isCurrent()) setError({ operation: 'link', cause: clientFailure(failure) })
+        },
+      )
+      return
+    }
+    if (draftRevision !== undefined || openpgp || !onActionItemClick) return
+    const existing = documentActionItems[link.index]
+    if (existing) {
+      handleActionClick(existing)
+      return
+    }
+    void client.listDocumentActions(emailId, token).then(
+      (listed) => {
+        if (!active.current || currentToken.current !== token) return
+        setDocumentActionItems(listed.items)
+        if (translation === undefined) onDocumentActions?.(listed.items)
+        const matched = listed.items[link.index]
+        if (matched && showingRef.current && document.visibilityState !== 'hidden') {
+          handleActionClick(matched)
+        }
+      },
+      () => undefined,
+    )
+  })
   const handleContextMenu = useEffectEvent((payload: BodyContextMenuPayload) => {
     const token = currentToken.current
     if (!active.current || !showing || document.visibilityState === 'hidden' || !token) return
+    domReady.current = true
     const rect = iframeRef.current?.getBoundingClientRect()
     const localX = rect && rect.width > 0 ? Math.min(Math.max(payload.x, 0), rect.width) : payload.x
     const localY = rect && rect.height > 0 ? Math.min(Math.max(payload.y, 0), rect.height) : payload.y
@@ -801,6 +852,23 @@ function BodyFrame({
         () => undefined,
       )
     }
+    if (
+      payload.link?.kind === 'action'
+      && documentActionItems.length === 0
+      && draftRevision === undefined
+      && !openpgp
+      && onActionItemClick
+    ) {
+      void client.listDocumentActions(emailId, token).then(
+        (listed) => {
+          if (active.current && currentToken.current === token) {
+            setDocumentActionItems(listed.items)
+            if (translation === undefined) onDocumentActions?.(listed.items)
+          }
+        },
+        () => undefined,
+      )
+    }
   })
   useEffect(() => {
     let live = true
@@ -808,15 +876,14 @@ function BodyFrame({
     const release = (value: string) => { void client.releaseBody(emailId, value).catch(() => undefined) }
     active.current = true
     const seen = new Set<string>()
-    let latestLinkRequest: string | null = null
     const stop = client.onLinkRequest((event) => {
-      if (!live || !active.current || !loaded.current || document.visibilityState === 'hidden' || event.emailId !== emailId ||
+      if (!live || !active.current || !domReady.current || !showingRef.current || document.visibilityState === 'hidden' || event.emailId !== emailId ||
         event.documentToken !== currentToken.current || !event.requestId || seen.has(event.requestId) ||
         !Number.isSafeInteger(event.index) || event.index < 0 || !/^(https?:|mailto:)/i.test(event.url)) return
       seen.add(event.requestId)
       const { emailId: id, index, documentToken, requestId } = event
-      latestLinkRequest = requestId
-      const isCurrent = () => live && active.current && currentToken.current === documentToken && latestLinkRequest === requestId
+      const seq = ++linkRequestSeq.current
+      const isCurrent = () => live && active.current && currentToken.current === documentToken && linkRequestSeq.current === seq
       void client.openLink({ emailId: id, index, documentToken, requestId }).then(
         (outcome) => {
           if (isCurrent()) {
@@ -832,7 +899,7 @@ function BodyFrame({
     const seenActions = new Set<string>()
     const stopAction = draftRevision === undefined && !openpgp
       ? client.onActionItemRequest((event) => {
-          if (!live || !active.current || !loaded.current || document.visibilityState === 'hidden' || event.emailId !== emailId ||
+          if (!live || !active.current || !domReady.current || !showingRef.current || document.visibilityState === 'hidden' || event.emailId !== emailId ||
             event.documentToken !== currentToken.current || !event.requestId || seenActions.has(event.requestId)) return
           seenActions.add(event.requestId)
           handleActionClick(event.item)
@@ -893,6 +960,7 @@ function BodyFrame({
       }
       const nextCached = effectiveAutoHeight ? getCachedBodyHeight(client, prev.heightKey) : null
       loaded.current = false
+      domReady.current = false
       setFrameReady(false)
       setFrameFailed(false)
       setError(null)
@@ -946,6 +1014,7 @@ function BodyFrame({
 
   const reloadFrame = () => {
     loaded.current = false
+    domReady.current = false
     retriedPrepare.current = false
     guardRef.current.reset()
     outgoingFrameRef.current = null
@@ -974,6 +1043,7 @@ function BodyFrame({
       ? registerBodyHeightListener(source, {
           onHeight: effectiveAutoHeight
             ? ({ height, clamped }) => {
+                domReady.current = true
                 const verdict = guardRef.current.accept(height)
                 if (!verdict.accept) {
                   if (guardRef.current.isLocked()) {
@@ -997,6 +1067,7 @@ function BodyFrame({
               }
             : undefined,
           onFocus: effectiveAutoHeight ? () => { handleFrameFocus() } : undefined,
+          onLinkClick: (link) => { handleLinkClick(link) },
           onContextMenu: (payload) => { handleContextMenu(payload) },
           onDismissMenu: () => { handleDismissMenu() },
           onImageOpen: (payload) => { handleImageOpen(payload) },
@@ -1128,11 +1199,13 @@ function BodyFrame({
         onLegacyRuntimeDetected?.(prepared.legacyWebviewVersion ?? null)
       }
       loaded.current = false
+      domReady.current = false
       guardRef.current.reset()
       setFrameReady(false)
       setTokenMeasured(false)
       setHeightTimedOut(false)
       dismissContextMenu()
+      setDocumentActionItems([])
       setImageStatuses([])
       setImagesSettled(false)
       setError(null)
@@ -1193,6 +1266,7 @@ function BodyFrame({
     if (loaded.current) { active.current = false; onReload() }
     else {
       loaded.current = true
+      domReady.current = true
       setFrameReady(true)
       setPaintedDark(dark)
       if (showing) onThemePainted?.(dark)
@@ -1251,15 +1325,17 @@ function BodyFrame({
     const target = visibleContextMenu
     dismissContextMenu()
     if (!target || target.link?.kind !== 'link' || !target.documentToken || !active.current || currentToken.current !== target.documentToken) return
+    const seq = ++linkRequestSeq.current
+    const isCurrent = () => active.current && currentToken.current === target.documentToken && linkRequestSeq.current === seq
     void client.openContextLink?.({ emailId, index: target.link.index, documentToken: target.documentToken }).then(
       (outcome) => {
-        if (active.current && currentToken.current === target.documentToken) {
+        if (isCurrent()) {
           setError((current) => current?.operation === 'link' ? null : current)
           if (outcome?.mailto) onMailto?.(outcome.mailto)
         }
       },
       (failure: unknown) => {
-        if (active.current && currentToken.current === target.documentToken) {
+        if (isCurrent()) {
           setError({ operation: 'link', cause: clientFailure(failure) })
         }
       },

@@ -27,6 +27,12 @@ function loadLinkMenuScript(): string {
   return JSON.parse(`"${match[1]}"`) as string
 }
 
+function loadAutosizeScript(): string {
+  const match = bodyProtocolRs.match(/pub\(crate\) const AUTOSIZE_SCRIPT: &str = "((?:[^"\\]|\\.)*)";/)
+  if (!match) throw new Error('AUTOSIZE_SCRIPT not found in desktop/src/body_protocol.rs')
+  return JSON.parse(`"${match[1]}"`) as string
+}
+
 afterEach(() => {
   throwMenu = false
   vi.restoreAllMocks()
@@ -317,17 +323,21 @@ describe('body link menu resilience and host script behavior', () => {
         target: '*',
       }])
 
-      // 2. Image wrapped in <a href> is ignored so the link click wins.
+      // 2. Image wrapped in <a href> posts mailx:body-link-click so the link click wins over the lightbox.
       const linkedClick = new win.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })
       doc.getElementById('linked-img')!.dispatchEvent(linkedClick)
-      expect(linkedClick.defaultPrevented).toBe(false)
-      expect(posted).toHaveLength(1)
+      expect(linkedClick.defaultPrevented).toBe(true)
+      expect(posted).toHaveLength(2)
+      expect(posted[1]).toEqual({
+        msg: { type: 'mailx:body-link-click', kind: 'link', index: 0 },
+        target: '*',
+      })
 
       // 3. 1x1 tracking pixel is ignored.
       const pixelClick = new win.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })
       doc.getElementById('pixel')!.dispatchEvent(pixelClick)
       expect(pixelClick.defaultPrevented).toBe(false)
-      expect(posted).toHaveLength(1)
+      expect(posted).toHaveLength(2)
 
       // 4. Serialized messages never leak documentToken or emailId.
       const serialized = JSON.stringify(posted)
@@ -383,13 +393,17 @@ describe('body link menu resilience and host script behavior', () => {
       expect(press('by-cid', ' ', { repeat: true })).toBe(true)
       expect(posted.splice(0)).toEqual([])
 
-      // Modified input, links and look-alikes keep their usual meaning.
+      // Modified input, links and look-alikes keep their usual meaning (links open via mailx:body-link-click, not image-save).
       expect(press('by-cid', 'Enter', { ctrlKey: true })).toBe(false)
       expect(press('fake', 'Enter')).toBe(false)
       click('by-cid', { ctrlKey: true })
       click('linked')
       click('fake')
-      expect(posted.splice(0)).toEqual([{ untouched: 'by-cid' }, { untouched: 'linked' }, { untouched: 'fake' }])
+      expect(posted.splice(0)).toEqual([
+        { untouched: 'by-cid' },
+        { type: 'mailx:body-link-click', kind: 'link', index: 0 },
+        { untouched: 'fake' },
+      ])
 
       const menu = (id: string) => {
         doc.getElementById(id)!.dispatchEvent(new win.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 9, clientY: 9 }))
@@ -689,6 +703,157 @@ describe('body link menu resilience and host script behavior', () => {
       expect(serialized).not.toContain('secret-tok')
       expect(serialized).not.toContain('secret-mail')
     } finally {
+      iframe.remove()
+    }
+  })
+
+  it('intercepts primary, Cmd/Ctrl, and middle clicks on bound /link/ and /action/ anchors without leaking tokens', () => {
+    const script = loadLinkMenuScript()
+    const posted: { msg: Record<string, unknown>; target: string }[] = []
+    const iframe = document.createElement('iframe')
+    document.body.appendChild(iframe)
+    try {
+      const win = iframe.contentWindow as (Window & typeof globalThis) | null
+      const doc = iframe.contentDocument
+      if (!win || !doc) throw new Error('iframe window/document unavailable')
+
+      Object.defineProperty(win, 'parent', {
+        configurable: true,
+        value: {
+          postMessage(msg: Record<string, unknown>, target: string) {
+            posted.push({ msg, target })
+          },
+        },
+      })
+
+      win.eval(script)
+      doc.body.innerHTML = `
+        <div class="mailx-page">
+          <a id="cta-btn" href="http://mailx-body.localhost/link/secret-mail/7?token=secret-tok" style="display:inline-block;padding:10px 20px">
+            <span id="cta-label">Verify account</span>
+          </a>
+          <a id="action-link" href="mailx-body://localhost/action/secret-mail/2?token=secret-tok">Tomorrow 10:00</a>
+          <a id="external-link" href="https://evil.example/link/secret-mail/0?token=secret-tok">External</a>
+        </div>
+      `
+
+      // 1. Primary click on nested text node inside a CTA button anchor prevents native navigation and posts mailx:body-link-click.
+      const labelText = doc.getElementById('cta-label')!.firstChild!
+      const primaryEv = new win.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })
+      labelText.dispatchEvent(primaryEv)
+      expect(primaryEv.defaultPrevented).toBe(true)
+
+      // 2. Cmd+Click and Ctrl+Click on bound link also post mailx:body-link-click instead of getting swallowed by sandbox.
+      const cmdEv = new win.MouseEvent('click', { bubbles: true, cancelable: true, button: 0, metaKey: true })
+      const ctrlEv = new win.MouseEvent('click', { bubbles: true, cancelable: true, button: 0, ctrlKey: true })
+      doc.getElementById('cta-btn')!.dispatchEvent(cmdEv)
+      doc.getElementById('cta-btn')!.dispatchEvent(ctrlEv)
+      expect(cmdEv.defaultPrevented).toBe(true)
+      expect(ctrlEv.defaultPrevented).toBe(true)
+
+      // 3. Middle-click (auxclick button 1) on /link/ posts mailx:body-link-click, while /action/ is ignored on middle-click.
+      const midLinkEv = new win.MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 })
+      const midActionEv = new win.MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 })
+      doc.getElementById('cta-label')!.dispatchEvent(midLinkEv)
+      doc.getElementById('action-link')!.dispatchEvent(midActionEv)
+      expect(midLinkEv.defaultPrevented).toBe(true)
+      expect(midActionEv.defaultPrevented).toBe(false)
+
+      // 4. Primary click on /action/ posts { kind: 'action', index: 2 }.
+      const actionEv = new win.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })
+      doc.getElementById('action-link')!.dispatchEvent(actionEv)
+      expect(actionEv.defaultPrevented).toBe(true)
+
+      // 5. Shift+Click, Alt+Click, and non-mailx-body links are not intercepted.
+      const shiftEv = new win.MouseEvent('click', { bubbles: true, cancelable: true, button: 0, shiftKey: true })
+      const altEv = new win.MouseEvent('click', { bubbles: true, cancelable: true, button: 0, altKey: true })
+      const extEv = new win.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })
+      doc.getElementById('cta-btn')!.dispatchEvent(shiftEv)
+      doc.getElementById('cta-btn')!.dispatchEvent(altEv)
+      doc.getElementById('external-link')!.dispatchEvent(extEv)
+      expect(shiftEv.defaultPrevented).toBe(false)
+      expect(altEv.defaultPrevented).toBe(false)
+      expect(extEv.defaultPrevented).toBe(false)
+
+      expect(posted).toEqual([
+        { msg: { type: 'mailx:body-link-click', kind: 'link', index: 7 }, target: '*' },
+        { msg: { type: 'mailx:body-link-click', kind: 'link', index: 7 }, target: '*' },
+        { msg: { type: 'mailx:body-link-click', kind: 'link', index: 7 }, target: '*' },
+        { msg: { type: 'mailx:body-link-click', kind: 'link', index: 7 }, target: '*' },
+        { msg: { type: 'mailx:body-link-click', kind: 'action', index: 2 }, target: '*' },
+      ])
+      const serialized = JSON.stringify(posted)
+      expect(serialized).not.toContain('secret-tok')
+      expect(serialized).not.toContain('secret-mail')
+    } finally {
+      iframe.remove()
+    }
+  })
+
+  it('defers mailx:body-focus across primary pointerdown so card activation does not shift link targets mid-click', () => {
+    vi.useFakeTimers()
+    const script = loadAutosizeScript()
+    const posted: Record<string, unknown>[] = []
+    const iframe = document.createElement('iframe')
+    document.body.appendChild(iframe)
+    try {
+      const win = iframe.contentWindow as (Window & typeof globalThis) | null
+      const doc = iframe.contentDocument
+      if (!win || !doc) throw new Error('iframe window/document unavailable')
+
+      Object.defineProperty(win, 'parent', {
+        configurable: true,
+        value: {
+          postMessage(msg: Record<string, unknown>) {
+            posted.push(msg)
+          },
+        },
+      })
+
+      doc.body.innerHTML = '<div class="mailx-page"><a id="btn" href="#">Button</a></div>'
+      win.eval(script)
+      const focusMessages = () => posted.filter((msg) => msg.type === 'mailx:body-focus')
+      expect(focusMessages()).toHaveLength(0)
+
+      // Primary pointerdown + synchronous window.focus during mousedown must NOT post focus before click completes.
+      doc.getElementById('btn')!.dispatchEvent(new win.MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+      win.dispatchEvent(new win.Event('focus'))
+      expect(focusMessages()).toHaveLength(0)
+
+      // pointerup schedules focus after the synchronous mouseup/click turn.
+      win.dispatchEvent(new win.MouseEvent('pointerup', { bubbles: true, button: 0 }))
+      expect(focusMessages()).toHaveLength(0)
+      vi.advanceTimersByTime(0)
+      expect(focusMessages()).toHaveLength(1)
+
+      // Middle-click pointerdown also defers focus until pointerup so auxclick targets do not shift.
+      doc.getElementById('btn')!.dispatchEvent(new win.MouseEvent('pointerdown', { bubbles: true, button: 1 }))
+      win.dispatchEvent(new win.Event('focus'))
+      expect(focusMessages()).toHaveLength(1)
+      win.dispatchEvent(new win.MouseEvent('pointerup', { bubbles: true, button: 1 }))
+      vi.advanceTimersByTime(0)
+      expect(focusMessages()).toHaveLength(2)
+
+      // pointercancel and window.blur clear pDown without posting mailx:body-focus (avoiding focus theft on drag/scroll).
+      doc.getElementById('btn')!.dispatchEvent(new win.MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+      doc.dispatchEvent(new win.Event('pointercancel'))
+      vi.advanceTimersByTime(0)
+      expect(focusMessages()).toHaveLength(2)
+
+      doc.getElementById('btn')!.dispatchEvent(new win.MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+      win.dispatchEvent(new win.Event('blur'))
+      vi.advanceTimersByTime(0)
+      expect(focusMessages()).toHaveLength(2)
+
+      // Side navigation buttons do not steal focus; keyboard focus and right-click pointerdown still post immediately.
+      doc.getElementById('btn')!.dispatchEvent(new win.MouseEvent('pointerdown', { bubbles: true, button: 3 }))
+      expect(focusMessages()).toHaveLength(2)
+      win.dispatchEvent(new win.Event('focus'))
+      expect(focusMessages()).toHaveLength(3)
+      doc.getElementById('btn')!.dispatchEvent(new win.MouseEvent('pointerdown', { bubbles: true, button: 2 }))
+      expect(focusMessages()).toHaveLength(4)
+    } finally {
+      vi.useRealTimers()
       iframe.remove()
     }
   })

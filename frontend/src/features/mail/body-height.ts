@@ -186,6 +186,7 @@ export type BodyHydrateSlot = {
 export type BodyFrameHandlers = {
   onHeight?: (payload: BodyHeightPayload) => void
   onFocus?: () => void
+  onLinkClick?: (payload: BodyContextMenuLink) => void
   onLinkMenu?: (payload: BodyLinkMenuPayload) => void
   onContextMenu?: (payload: BodyContextMenuPayload) => void
   onDismissMenu?: () => void
@@ -440,6 +441,13 @@ function onWindowMessage(event: MessageEvent) {
     for (const inputHandler of bodyInputHandlers) {
       inputHandler.onKey?.(payload)
     }
+    return
+  }
+  if (data.type === 'mailx:body-link-click') {
+    const link = parseContextMenuLink(data)
+    if (!link) return
+    dismissAllBodyMenus()
+    entry.onLinkClick?.(link)
     return
   }
   if (data.type === 'mailx:body-context-menu') {
