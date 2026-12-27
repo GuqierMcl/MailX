@@ -292,6 +292,41 @@ describe('translating', () => {
     expect(original().closest('[inert]')).toBeNull()
     expect(screen.getByRole('button', { name: '翻译' })).toHaveAttribute('aria-pressed', 'false')
   })
+
+  it('keeps the current translation visible while retranslating and falls back cleanly to original if cancelled', async () => {
+    const client = await setup()
+    produces(client, statusOf({ translation: translatedInfo({ subject: 'First translation' }) }))
+    await mount(client, mail('mail-1', { subject: 'Original subject' }))
+    await userEvent.click(within(await bar()).getByRole('button', { name: '翻译成简体中文' }))
+    const heading = screen.getByRole('heading', { level: 2 })
+    await waitFor(() => expect(heading).toHaveTextContent('First translation'))
+    await waitFor(() => expect(translatedFrame()).toBeInTheDocument())
+
+    // Start retranslate with a pending response: previous translation stays visible while translating.
+    const pendingSecond = deferred<TranslationStatus>()
+    client.translateEmail.mockReturnValueOnce(pendingSecond.promise)
+    await userEvent.click(screen.getByRole('button', { name: '翻译选项' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '重新翻译' }))
+    await waitFor(() => expect(screen.getByRole('status', { name: '邮件翻译' })).toHaveTextContent('正在翻译…'))
+    expect(heading).toHaveTextContent('First translation')
+    expect(translatedFrame()?.closest('[inert]')).toBeNull()
+
+    await act(async () => {
+      pendingSecond.resolve(statusOf({ translation: translatedInfo({ subject: 'Second translation' }) }))
+    })
+    await waitFor(() => expect(heading).toHaveTextContent('Second translation'))
+
+    // Cancelling a retranslate after clearTranslation returns cleanly to the original.
+    const pendingThird = deferred<TranslationStatus>()
+    client.translateEmail.mockReturnValueOnce(pendingThird.promise)
+    await userEvent.click(screen.getByRole('button', { name: '翻译选项' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '重新翻译' }))
+    const busyBar = await bar()
+    await waitFor(() => expect(busyBar).toHaveTextContent('正在翻译…'))
+    await userEvent.click(within(busyBar).getByRole('button', { name: '取消' }))
+    await waitFor(() => expect(heading).toHaveTextContent('Original subject'))
+    expect(original().closest('[inert]')).toBeNull()
+  })
 })
 
 describe('keyless services', () => {

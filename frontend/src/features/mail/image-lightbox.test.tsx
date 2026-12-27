@@ -372,4 +372,32 @@ describe('image lightbox zoom and pan', () => {
     fireEvent.pointerMove(remountedOverview, { pointerId: 1, clientX: 1128, clientY: 596 })
     expect(readTransform(second)).toEqual({ x: 0, y: 0, zoom: 2 })
   })
+
+  it('keeps the previous image visible without flashing a spinner while navigating to the next image, and revokes the old object URL once replaced', async () => {
+    let resolveSecond!: (buf: ArrayBuffer) => void
+    const loadBytes = vi.fn<((item: Item) => Promise<ArrayBuffer>)>()
+      .mockResolvedValueOnce(new Uint8Array([1, 2, 3]).buffer)
+      .mockImplementationOnce(() => new Promise<ArrayBuffer>((resolve) => { resolveSecond = resolve }))
+    render(
+      <ImageLightbox
+        open
+        onOpenChange={vi.fn()}
+        items={[{ id: 'img-1', label: 'first.png' }, { id: 'img-2', label: 'second.png' }]}
+        loadBytes={loadBytes}
+      />,
+    )
+    const first = await screen.findByRole('img', { name: 'first.png' })
+    expect(first).toHaveAttribute('src', 'blob:lightbox-1')
+
+    fireEvent.click(screen.getByRole('button', { name: '下一张图片' }))
+    // Previous image stays mounted with no immediate spinner flash while next image is loading quickly.
+    expect(screen.getByRole('img', { name: 'first.png' })).toBe(first)
+    expect(screen.queryByRole('status', { name: '正在加载图片' })).not.toBeInTheDocument()
+    expect(URL.revokeObjectURL).not.toHaveBeenCalledWith('blob:lightbox-1')
+
+    resolveSecond(new Uint8Array([4, 5, 6]).buffer)
+    const second = await screen.findByRole('img', { name: 'second.png' })
+    expect(second).toHaveAttribute('src', 'blob:lightbox-2')
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:lightbox-1')
+  })
 })

@@ -34,7 +34,7 @@ MailX 是本地优先、AI 原生邮件工作台。仓库包含 `core` Rust 库�
 - 文件使用 UTF-8 / LF；Rust 使用 Cargo，前端使用 Bun 工作区。根目录 `package.json` 维护命令与版本入口，`bun.lock` 是前端依赖锁文件。
 - MailX 自有品牌图形的唯一源稿为 `branding/logo.svg`；更新后运行 `bun run icons:generate` 和 `bun run icons:check`，不手工修改桌面、网页和品牌目录中的生成副本。这套生成流程仅适用于 MailX 自有品牌，资源位置和选用规则见 `branding/README.md`。
 - 邮箱服务商图标使用可验证的官方原件并本地打包，PNG 可直接使用，不要求转为 SVG。禁止描摹、重画、裁掉品牌元素、去背景、改色、变形或用 AI 生成近似 Logo；没有合适官方素材时使用通用图标配服务商名称。新增或替换时同步记录来源、尺寸、哈希，并验证小尺寸下的浅深主题显示；权威细则见[服务商图标维护规范](frontend/src/assets/providers/README.md)。
-- 前端界面遵循 `docs/architecture/ui-design.md`：标题栏与导航同属画布，邮件列表与阅读区合成一个岛；岛内不加分割线和卡片边框；外壳用 `frontend/src/features/shell/` 的自有组件，不直接依赖 shadcn Sidebar。
+- 前端界面遵循 `docs/architecture/ui-design.md`：标题栏与导航同属画布，邮件列表与阅读区合成一个岛；岛内不加分割线和卡片边框；外壳用 `frontend/src/features/shell/` 的自有组件，不直接依赖 shadcn Sidebar；新增或修改视图、正文隔离帧与本地查询时同步遵循[无闪烁过渡与加载防抖](docs/architecture/ui-design.md#无闪烁过渡与加载防抖)（正文变体采用就绪切屏与高度延续、详情切换用 `Summary` / `placeholderData` 兜底、本地快速读取避免 0ms 瞬时 `<Spinner />`）。
 - 移动端界面遵循 `docs/architecture/mobile-ui-design.md`：控件统一走 `mobile/src/components/glass/GlassPrimitives.tsx` 适配双端材质（iOS 原生液态玻璃、Android 禁用半透明阴影脏边的干净扁平控件），按钮遵循“纯图标或纯短文本二选一”（通用高频动作一律纯图标，淘汰冗余“图标 + 文字”胶囊）。
 - 新增或修改错误提示时遵循[错误提示规范](docs/architecture/ui-design.md#错误提示)。整个内容区无法显示时居中，局部操作失败时就近提示，优先复用 `ErrorNotice`。
 - 版本号只通过 `bun run version:bump` / `version:set` 修改，更新日志在发版 PR 中统一整理进 `CHANGELOG.md`；发版由推送 `v*` 标签触发 `.github/workflows/release.yml`，生成草稿 Release，内含应用内更新使用的 `latest.json`（macOS 已签名公证，Windows 代码签名尚未实现）。流程见 `docs/development/release.md`。

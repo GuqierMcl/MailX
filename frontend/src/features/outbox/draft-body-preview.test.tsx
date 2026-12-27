@@ -221,4 +221,53 @@ describe('saved draft rich body preview', () => {
       account.id,
     ))
   })
+
+  it('double-buffers draft revision updates without blanking and renders DraftDetail Frame 0 header from fallbackSummary', async () => {
+    const { client, saved } = setup()
+    const { rerender, unmount } = render(<DraftBodyPreview client={client} draft={saved.current} onRefresh={vi.fn()} />)
+    const firstFrame = await screen.findByTitle(bodyTitle)
+    fireEvent.load(firstFrame)
+
+    rerender(<DraftBodyPreview client={client} draft={{ ...saved.current, revision: 3 }} onRefresh={vi.fn()} />)
+    const secondFrame = await waitFor(() => {
+      const el = screen.getByTitle(bodyTitle)
+      expect(el).toHaveAttribute('src', 'mailx-body://localhost/document/draft-one?token=draft-token-2')
+      return el
+    })
+    // Previous loaded revision stays mounted as an untitled aria-hidden backdrop until revision 3 loads.
+    expect(secondFrame.parentElement!.querySelectorAll('iframe')).toHaveLength(2)
+    expect(secondFrame.parentElement!.querySelector('iframe[aria-hidden="true"]')).toBe(firstFrame)
+    fireEvent.load(secondFrame)
+    expect(secondFrame.parentElement!.querySelectorAll('iframe')).toHaveLength(1)
+    unmount()
+
+    // DraftDetail renders Frame 0 subject & recipients from fallbackSummary while getDraft is still pending.
+    let resolveDraft!: (draft: Draft) => void
+    client.getDraft.mockReturnValueOnce(new Promise<Draft>((resolve) => { resolveDraft = resolve }))
+    render(
+      <DraftDetail
+        client={client}
+        draftId="draft-one"
+        fallbackSummary={{
+          id: 'draft-one',
+          accountId: account.id,
+          senderAddress: null,
+          kind: 'new',
+          origin: 'user',
+          sourceEmailId: null,
+          to: [{ name: 'Lin', address: 'lin@example.com' }],
+          subject: 'Frame 0 draft subject',
+          preview: 'Preview line',
+          updatedAt: '2026-11-07T00:00:00Z',
+          revision: 2,
+        }}
+        accounts={[account]}
+        onEdit={vi.fn()}
+        onGone={vi.fn()}
+      />,
+    )
+    expect(screen.getByRole('heading', { level: 2, name: 'Frame 0 draft subject' })).toBeInTheDocument()
+    await act(async () => { resolveDraft(saved.current) })
+    expect(await screen.findByTitle(bodyTitle)).toBeInTheDocument()
+  })
 })

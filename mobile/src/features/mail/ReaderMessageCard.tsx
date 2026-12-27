@@ -476,6 +476,7 @@ export function ExpandedMessageCard({
     () => getCachedMobileBodyHeight(cacheKey) ?? 132,
   );
   const tokenRef = useRef<string | null>(null);
+  const preparedForIdRef = useRef<string | null>(null);
   const heightGuardRef = useRef(createMobileHeightGuard());
   const lastBodyWrapWidthRef = useRef<number | null>(null);
 
@@ -508,7 +509,22 @@ export function ExpandedMessageCard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveSummary.id, liveSummary.isRead, liveSummary.localOnly, onAutoMarkRead]);
 
-  // Fetch body if needed and prepare isolated document token for this card
+  // Release any active token when this card unmounts.
+  useEffect(
+    () => () => {
+      if (tokenRef.current) {
+        const old = tokenRef.current;
+        tokenRef.current = null;
+        preparedForIdRef.current = null;
+        void mobileClient.emailReleaseBody(old).catch(() => undefined);
+      }
+    },
+    [],
+  );
+
+  // Fetch body if needed and prepare isolated document token for this card.
+  // For in-place reloads on the same message (remote images or dark mode),
+  // keep the previous token alive until the replacement token is ready.
   useEffect(() => {
     let cancelled = false;
 
@@ -523,7 +539,14 @@ export function ExpandedMessageCard({
     const run = async () => {
       setBodyBusy(true);
       setBodyError(null);
-      releasePrevious();
+      if (
+        preparedForIdRef.current !== null &&
+        preparedForIdRef.current !== summary.id
+      ) {
+        preparedForIdRef.current = null;
+        setPrepared(null);
+        releasePrevious();
+      }
 
       try {
         let current = await mobileClient.emailGet(summary.id);
@@ -543,9 +566,14 @@ export function ExpandedMessageCard({
           void mobileClient.emailReleaseBody(prep.token).catch(() => undefined);
           return;
         }
+        const previousToken = tokenRef.current;
         tokenRef.current = prep.token;
+        preparedForIdRef.current = summary.id;
         setBodyError(null);
         setPrepared(prep);
+        if (previousToken && previousToken !== prep.token) {
+          void mobileClient.emailReleaseBody(previousToken).catch(() => undefined);
+        }
       } catch (error: unknown) {
         if (!cancelled) {
           setBodyError(formatMobileError(error, t));
@@ -561,7 +589,6 @@ export function ExpandedMessageCard({
 
     return () => {
       cancelled = true;
-      releasePrevious();
     };
   }, [summary.id, bodyRetryNonce, loadRemoteImages, mailBodyDark, queryClient, t]);
 

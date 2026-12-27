@@ -168,14 +168,29 @@ function DecryptedHtml({ client, emailId, text, forceLight }: { client: MailxCli
   const { visible, settings, dark } = useBodyEnvironment(client)
   const [version, setVersion] = useState(0)
   const [failed, setFailed] = useState(false)
+  const effectiveDark = dark && !forceLight
+  const [painted, setPainted] = useState(false)
+  const [paintedDark, setPaintedDark] = useState(effectiveDark)
+  if (!painted && paintedDark !== effectiveDark) setPaintedDark(effectiveDark)
   if (failed) return <DecryptedText client={client} emailId={emailId} text={text} />
   if (!visible) return null
   if (settings.isPending) return <BodySkeleton />
   // Sized to its content inside the reading card's single scroll, like other mail.
+  // Omit `dark` from `key` so theme / light-preview switches update in place without blanking.
   return (
-    <div className={cn('flex flex-col', dark && forceLight && 'mx-3 overflow-hidden rounded-lg bg-white')} data-testid="openpgp-decrypted-html">
-      <BodySession key={`${emailId}:${dark}:${version}`} client={client} emailId={emailId} openpgp dark={dark && !forceLight} autoHeight
-        onPrepareFailed={() => setFailed(true)} onReload={() => setVersion((value) => value + 1)} />
+    <div className={cn('flex flex-col', dark && !paintedDark && 'mx-3 overflow-hidden rounded-lg bg-white')} data-testid="openpgp-decrypted-html">
+      <BodySession
+        key={`${emailId}:${version}`}
+        client={client}
+        emailId={emailId}
+        openpgp
+        dark={effectiveDark}
+        autoHeight
+        onReadyChange={setPainted}
+        onThemePainted={setPaintedDark}
+        onPrepareFailed={() => setFailed(true)}
+        onReload={() => setVersion((value) => value + 1)}
+      />
     </div>
   )
 }

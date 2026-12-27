@@ -5,9 +5,10 @@ import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Cancel01Icon, Delete02Icon, File01Icon, MailUpload01Icon, PencilEdit02Icon, RefreshIcon, SentIcon } from '@hugeicons/core-free-icons'
-import type { Account, MailAddress, OutboxItem } from '@/generated/accounts'
+import type { Account, DraftSummary, MailAddress, OutboxItem } from '@/generated/accounts'
 import { ErrorNotice } from '@/components/error-notice'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Delayed } from '@/components/ui/delayed'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -25,6 +26,7 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { toast } from '@/components/ui/toast'
 import { randomUuid } from '@/lib/uuid'
 import { formatFullTime } from '@/features/mail/format'
+import { BodySkeleton } from '@/features/mail/body-document'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
 import { composeKeys } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
@@ -76,6 +78,8 @@ export function OutboxPlaceholder() {
 type DraftDetailProps = {
   client: MailxClient
   draftId: string
+  /** Cached summary from the draft list so Frame 0 renders subject & header without a blank flash. */
+  fallbackSummary?: DraftSummary | null
   accounts: Account[]
   /** `intent` carries a Shift-click (open the other way this once). */
   onEdit: (draftId: string, intent?: OpenIntent) => void
@@ -86,7 +90,7 @@ type DraftDetailProps = {
 }
 
 /** A saved draft: what it says so far, "继续编辑" (opens the composer) and 删除. */
-export function DraftDetail({ client, draftId, accounts, onEdit, onMailto, onGone }: DraftDetailProps) {
+export function DraftDetail({ client, draftId, fallbackSummary = null, accounts, onEdit, onMailto, onGone }: DraftDetailProps) {
   useTranslation('composer')
   const queryClient = useQueryClient()
   const [confirming, setConfirming] = useState(false)
@@ -118,38 +122,41 @@ export function DraftDetail({ client, draftId, accounts, onEdit, onMailto, onGon
       : <CenteredPane><Empty><EmptyHeader><EmptyTitle>{t('composer:draft.openFailed')}</EmptyTitle><EmptyDescription className="select-text">{errorText(draft.error)}</EmptyDescription></EmptyHeader></Empty></CenteredPane>
   }
   const data = draft.data
-  const account = accounts.find((row) => row.id === data?.accountId)
+  const headerSource = data ?? (fallbackSummary && fallbackSummary.id === draftId ? fallbackSummary : null)
+  const account = accounts.find((row) => row.id === headerSource?.accountId)
   return (
     <Frame scrollable={false} actions={(
       <>
-        <IconButton label={t('composer:action.continueEditing')} disabled={!data} onClick={(event) => onEdit(draftId, openIntent(event))}>
+        <IconButton label={t('composer:action.continueEditing')} disabled={!headerSource} onClick={(event) => onEdit(draftId, openIntent(event))}>
           <HugeiconsIcon icon={PencilEdit02Icon} />
         </IconButton>
-        <IconButton label={t('composer:action.delete')} disabled={!data} onClick={() => setConfirming(true)}>
+        <IconButton label={t('composer:action.delete')} disabled={!headerSource} onClick={() => setConfirming(true)}>
           <HugeiconsIcon icon={Delete02Icon} />
         </IconButton>
       </>
     )}>
-      {data && (
-        <article className="flex min-h-0 flex-1 animate-in flex-col overflow-hidden duration-150 fade-in-0">
+      {headerSource && (
+        <article className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <ScrollArea className="max-h-[35%] shrink-0">
             <header className="flex flex-col gap-4 p-4">
-              <h2 className={cn('text-lg font-semibold', data.subject && 'select-text')}>{data.subject || t('composer:list.noSubject')}</h2>
+              <h2 className={cn('text-lg font-semibold', headerSource.subject && 'select-text')}>{headerSource.subject || t('composer:list.noSubject')}</h2>
               <div className="grid gap-0.5 break-words text-xs text-muted-foreground select-text">
                 {account && <div>{t('composer:detail.from')}{account.senderName ? `${account.senderName} <${account.emailAddress}>` : account.emailAddress}</div>}
-                <div>{t('composer:detail.to')}{data.to.length ? addressText(data.to) : t('composer:detail.none')}</div>
-                {data.cc.length > 0 && <div>{t('composer:detail.cc')}{addressText(data.cc)}</div>}
-                {data.bcc.length > 0 && <div>{t('composer:detail.bcc')}{addressText(data.bcc)}</div>}
-                <div>{t('composer:detail.modified')}{formatFullTime(data.updatedAt)}</div>
+                <div>{t('composer:detail.to')}{headerSource.to.length ? addressText(headerSource.to) : t('composer:detail.none')}</div>
+                {data && data.cc.length > 0 && <div>{t('composer:detail.cc')}{addressText(data.cc)}</div>}
+                {data && data.bcc.length > 0 && <div>{t('composer:detail.bcc')}{addressText(data.bcc)}</div>}
+                <div>{t('composer:detail.modified')}{formatFullTime(headerSource.updatedAt)}</div>
               </div>
             </header>
           </ScrollArea>
           <div className="flex min-h-0 flex-1 flex-col p-4 text-sm">
-            {data.bodyText.trim() || /<img\b/i.test(data.bodyHtml)
+            {!data ? (
+              <Delayed><BodySkeleton immediate /></Delayed>
+            ) : data.bodyText.trim() || /<img\b/i.test(data.bodyHtml)
               ? <DraftBodyPreview client={client} draft={data} onRefresh={() => { void draft.refetch() }} onMailto={onMailto ? (url) => onMailto(url, data.accountId) : undefined} />
               : <p className="text-muted-foreground">{t('composer:detail.emptyBody')}</p>}
           </div>
-          <DraftAttachmentList attachments={data.attachments} />
+          {data && <DraftAttachmentList attachments={data.attachments} />}
         </article>
       )}
       <AlertDialog open={confirming} onOpenChange={setConfirming}>
@@ -366,7 +373,7 @@ export function OutboxDetail({ client, item, accounts, onEdit, onRetryCopy, onMa
         )}
       </>
     )}>
-      <article className="flex min-h-0 flex-1 animate-in flex-col overflow-hidden duration-150 fade-in-0">
+      <article className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <ScrollArea className={showBodyPreview ? 'max-h-[45%] shrink-0' : 'min-h-0 flex-1'}>
           {headerAndStatus}
         </ScrollArea>
