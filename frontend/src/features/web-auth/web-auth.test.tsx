@@ -8,20 +8,13 @@ import {
   getActiveCsrfToken,
   getActiveWebBodyOrigin,
 } from './auth-api'
-import { WebAccountButton, WebInstanceSecuritySummary, WebRemoteMcpOAuthClients } from './web-account-security'
+import { WebAccountPane, WebRemoteMcpOAuthClients } from './web-account-security'
+import { WebSessionContext, type WebSession } from './web-instance-security-context'
 import { McpOAuthConsentPage } from './mcp-oauth-consent-page'
 import { WebAuthGate } from './web-auth-gate'
 
-const instanceSecurity = {
-  remoteMcpEnabled: true,
-  mcpOAuthMode: 'builtin',
-  mcpOAuthDcrEnabled: true,
-  mcpOAuthDcrAllowedHosts: ['client.example.test'],
-  allowPrivateOutbound: false,
-  allowedPrivateHosts: ['imap.example.test'],
-  allowCustomProxies: false,
-} satisfies import('./auth-api').WebInstanceSecurity
-
+const instanceId = '11223344-5566-4788-9900-aabbccddeeff'
+const owner = { email: 'alice@example.com', displayName: 'Alice', totpEnabled: false }
 describe('HttpMailxClient and WebAuthGate', () => {
   afterEach(() => {
     applySessionMetadata(null)
@@ -30,31 +23,15 @@ describe('HttpMailxClient and WebAuthGate', () => {
     window.history.replaceState(null, '', '/')
   })
 
-  it('shows the configured callback and private hosts in the security summary', () => {
-    render(<WebInstanceSecuritySummary security={instanceSecurity} />)
-    expect(screen.getByText('client.example.test')).toBeVisible()
-    expect(screen.getByText('imap.example.test')).toBeVisible()
-  })
-
   it('attaches X-CSRF-Token on mutating HTTP calls and triggers session expiration on 401', async () => {
     applySessionMetadata({
       expiresAt: null,
       authenticated: true,
-      authMode: 'both',
       oidcEnabled: true,
-      localEnabled: true,
       setupRequired: false,
-      ...instanceSecurity,
       bodyOrigin: 'https://mail-body.example.com/',
       csrfToken: 'csrf-test-123',
-      user: {
-        id: 'u-1',
-        email: 'alice@example.com',
-        displayName: 'Alice',
-        role: 'member',
-        provider: 'oidc',
-        totpEnabled: false,
-      },
+      owner, instanceId, loginMethod: 'oidc',
     })
     expect(getActiveCsrfToken()).toBe('csrf-test-123')
     expect(getActiveWebBodyOrigin()).toBe('https://mail-body.example.com')
@@ -137,11 +114,11 @@ describe('HttpMailxClient and WebAuthGate', () => {
       .mockResolvedValueOnce(Response.json({ ok: false, error: { code: 'csrf_invalid' } }, { status: 403 }))
       .mockResolvedValueOnce(Response.json({ ok: false, error: { code: 'unauthenticated' } }, { status: 401 })))
     await expect(client.listAccounts()).rejects.toMatchObject({ failure: { code: 'transport' } })
-    expect(await client.saveAttachmentArchive('email', ['file']).catch(errorText)).toBe('登录状态已变化，请核对当前账号后重试。')
+    expect(await client.saveAttachmentArchive('email', ['file']).catch(errorText)).toBe('登录状态已变化，请重新确认后重试。')
     expect(await client.listAccounts().catch(errorText)).toBe('登录已过期，请重新登录。')
   })
 
-  it('renders unified 2-step local admin setup flow with QR + live TOTP check + recovery codes and enters workbench', async () => {
+  it('registers locally with TOTP and shows recovery codes before entering the workbench', async () => {
     const fetchMock = vi.fn<typeof fetch>()
     fetchMock.mockResolvedValueOnce(
       new Response(
@@ -149,14 +126,10 @@ describe('HttpMailxClient and WebAuthGate', () => {
           ok: true,
           data: {
             authenticated: false,
-            authMode: 'both',
-            oidcEnabled: true,
-            localEnabled: true,
+            oidcEnabled: false,
             setupRequired: true,
-            ...instanceSecurity,
-            bodyOrigin: '',
             csrfToken: null,
-            user: null,
+            owner: null, instanceId: null, loginMethod: null,
           },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -169,7 +142,7 @@ describe('HttpMailxClient and WebAuthGate', () => {
           data: {
             prepareToken: 'prep-tok-1',
             totpSecret: 'JBSWY3DPEHPK3PXP',
-            otpauthUri: 'otpauth://totp/MailX:admin@example.com?secret=JBSWY3DPEHPK3PXP&issuer=MailX',
+            otpauthUri: 'otpauth://totp/MailX:owner@example.com?secret=JBSWY3DPEHPK3PXP&issuer=MailX',
           },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -180,53 +153,49 @@ describe('HttpMailxClient and WebAuthGate', () => {
         JSON.stringify({
           ok: true,
           data: {
-            totpSecret: 'JBSWY3DPEHPK3PXP',
-            otpauthUri: 'otpauth://totp/MailX:admin@example.com?secret=JBSWY3DPEHPK3PXP&issuer=MailX',
             recoveryCodes: ['AAAA-1111', 'BBBB-2222'],
+            recoveryCodesVersion: 'setup',
             session: {
               authenticated: true,
-              authMode: 'both',
-              oidcEnabled: true,
-              localEnabled: true,
+              oidcEnabled: false,
               setupRequired: false,
-              ...instanceSecurity,
               bodyOrigin: '',
               csrfToken: 'csrf-after-setup',
-              user: {
-                id: 'admin-1',
-                email: 'admin@example.com',
-                displayName: 'Admin',
-                role: 'admin',
-                provider: 'local',
-                totpEnabled: true,
-              },
+              owner: { email: 'owner@example.com', displayName: 'Owner', totpEnabled: true },
+              instanceId,
+              loginMethod: 'local',
             },
           },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       ),
     )
+    fetchMock.mockResolvedValueOnce(Response.json({
+      ok: true, data: { totpEnabled: true, remainingRecoveryCodes: 2, recoveryCodesVersion: 'setup' },
+    }))
     vi.stubGlobal('fetch', fetchMock)
 
     render(
       <WebAuthGate>
-        {(user) => <div data-testid="authed-user">{user.email}</div>}
+        {(account) => <div data-testid="authed-owner">{account.email}</div>}
       </WebAuthGate>,
     )
 
-    expect(await screen.findByRole('button', { name: /OIDC/i })).toBeInTheDocument()
-    expect(screen.getByText(/或创建本地管理员账号|or create a local administrator account/i)).toBeVisible()
-    expect(screen.queryByPlaceholderText(/Setup Token/i)).not.toBeInTheDocument()
-    await userEvent.type(screen.getByPlaceholderText(/邮箱|Email/i), 'admin@example.com')
-    await userEvent.type(screen.getByPlaceholderText(/密码|Password/i), 'StrongPass!123')
+    const email = await screen.findByPlaceholderText(/邮箱|Email/i)
+    expect(screen.queryByRole('button', { name: /OIDC/i })).not.toBeInTheDocument()
+    await userEvent.type(email, 'owner@example.com')
+    await userEvent.type(screen.getByPlaceholderText(/显示名称|Display name/i), ' Owner ')
+    const passphrase = 'StrongPass!123'
+    await userEvent.type(screen.getByPlaceholderText(/密码|Password/i), passphrase)
     await userEvent.click(screen.getByRole('button', { name: /下一步：绑定两步验证|Next: Set up 2FA/i }))
 
     expect(await screen.findByText('JBSWY3DPEHPK3PXP')).toBeInTheDocument()
     expect(screen.getByTestId('totp-qr-code')).toBeInTheDocument()
     await userEvent.type(screen.getByPlaceholderText(/123456/), '654321')
-    await userEvent.click(screen.getByRole('button', { name: /验证并创建管理员|Verify & create admin/i }))
+    await userEvent.click(screen.getByRole('button', { name: /验证并创建主人账号|Verify & create owner account/i }))
 
     expect(await screen.findByText('AAAA-1111')).toBeInTheDocument()
+    expect(screen.queryByText('JBSWY3DPEHPK3PXP')).toBeNull()
     const continueBtn = screen.getByRole('button', { name: /继续：连接我的邮箱|Continue: Connect mailboxes/i })
     expect(continueBtn).toBeDisabled()
 
@@ -235,70 +204,40 @@ describe('HttpMailxClient and WebAuthGate', () => {
     await userEvent.click(continueBtn)
 
     await waitFor(() => {
-      expect(screen.getByTestId('authed-user')).toHaveTextContent('admin@example.com')
+      expect(screen.getByTestId('authed-owner')).toHaveTextContent('owner@example.com')
     })
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/v1/auth/local/setup/prepare',
-      expect.objectContaining({ method: 'POST' }),
+      expect.objectContaining({ method: 'POST', cache: 'no-store' }),
     )
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/v1/auth/local/setup/complete',
-      expect.objectContaining({ method: 'POST' }),
+      expect.objectContaining({ method: 'POST', cache: 'no-store' }),
     )
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({
+      email: 'owner@example.com', displayName: 'Owner', password: passphrase,
+    })
+    expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toEqual({
+      prepareToken: 'prep-tok-1', totpCode: '654321',
+    })
   })
 
-  it('displays configured oidcProviderName in WebAccountButton and falls back safely', async () => {
-    const fetchMock = vi.fn<typeof fetch>()
-    vi.stubGlobal('fetch', fetchMock)
-
-    const { rerender } = render(
-      <WebAccountButton
-        user={{
-          id: 'u-1',
-          email: 'alice@example.com',
-          displayName: 'Alice',
-          role: 'user',
-          provider: 'oidc',
-          totpEnabled: false,
-        }}
-        oidcProviderName="Acme SSO"
-        onLoggedOut={() => undefined}
-      />,
+  it('displays the OIDC provider or local login method in account settings', () => {
+    const session: WebSession = {
+      owner, instanceId, sessionGeneration: 1, loginMethod: 'oidc',
+      updateSession: vi.fn(), notifyOtherTabs: vi.fn(), onLoggedOut: vi.fn(),
+    }
+    const pane = (value: WebSession) => (
+      <WebSessionContext.Provider value={value}>
+        <WebAccountPane />
+      </WebSessionContext.Provider>
     )
-
-    await userEvent.click(screen.getByRole('button', { name: /Alice/ }))
-    expect(await screen.findByText('Acme SSO · user')).toBeInTheDocument()
-
-    rerender(
-      <WebAccountButton
-        user={{
-          id: 'u-2',
-          email: 'bob@example.com',
-          displayName: 'Bob',
-          role: 'user',
-          provider: 'oidc',
-          totpEnabled: false,
-        }}
-        onLoggedOut={() => undefined}
-      />,
-    )
-    expect(screen.getByText('OIDC · user')).toBeInTheDocument()
-
-    rerender(
-      <WebAccountButton
-        user={{
-          id: 'u-3',
-          email: 'admin@example.com',
-          displayName: 'Root',
-          role: 'admin',
-          provider: 'local',
-          totpEnabled: false,
-        }}
-        oidcProviderName="Acme SSO"
-        onLoggedOut={() => undefined}
-      />,
-    )
-    expect(screen.getByText('LOCAL · admin')).toBeInTheDocument()
+    const { rerender } = render(pane({ ...session, oidcProviderName: 'Acme SSO' }))
+    expect(screen.getByText('Acme SSO')).toBeInTheDocument()
+    rerender(pane(session))
+    expect(screen.getByText('OIDC')).toBeInTheDocument()
+    rerender(pane({ ...session, loginMethod: 'local', oidcProviderName: 'Acme SSO' }))
+    expect(screen.getByText('本地密码')).toBeInTheDocument()
   })
 
   it('preserves /oauth/authorize path and query in return_to when clicking OIDC sign-in', async () => {
@@ -316,14 +255,11 @@ describe('HttpMailxClient and WebAuthGate', () => {
           ok: true,
           data: {
             authenticated: false,
-            authMode: 'both',
             oidcEnabled: true,
             oidcProviderName: 'Acme SSO',
-            localEnabled: true,
             setupRequired: false,
-            user: null,
+            owner: null, instanceId: null, loginMethod: null,
             csrfToken: null,
-            bodyOrigin: null,
           },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -333,11 +269,12 @@ describe('HttpMailxClient and WebAuthGate', () => {
 
     render(
       <WebAuthGate>
-        {(user) => <div>{user.email}</div>}
+        {(account) => <div>{account.email}</div>}
       </WebAuthGate>,
     )
 
     const oidcBtn = await screen.findByRole('button', { name: /Acme SSO/i })
+    expect(assignMock).not.toHaveBeenCalled()
     await userEvent.click(oidcBtn)
 
     expect(assignMock).toHaveBeenCalledWith(
@@ -349,19 +286,9 @@ describe('HttpMailxClient and WebAuthGate', () => {
     applySessionMetadata({
       expiresAt: null,
       authenticated: true,
-      authMode: 'both',
       oidcEnabled: true,
-      localEnabled: true,
       setupRequired: false,
-      ...instanceSecurity,
-      user: {
-        id: 'u-1',
-        email: 'alice@example.com',
-        displayName: 'Alice',
-        role: 'user',
-        provider: 'oidc',
-        totpEnabled: false,
-      },
+      owner, instanceId, loginMethod: 'oidc',
       csrfToken: 'csrf-oauth-1',
       bodyOrigin: 'https://body.example.com',
     })
@@ -376,6 +303,13 @@ describe('HttpMailxClient and WebAuthGate', () => {
       createdAt: 1_700_000_000,
       lastUsedAt: 1_700_000_120,
       activeTokenCount: 2,
+    }
+    const pendingClient = {
+      ...dcrClient,
+      clientId: 'dcr_pending',
+      name: 'Pending Assistant',
+      lastUsedAt: null,
+      activeTokenCount: 0,
     }
     const manualClient = {
       clientId: 'mxoauth_manual_1',
@@ -401,7 +335,7 @@ describe('HttpMailxClient and WebAuthGate', () => {
               enabled: true,
               oauthMode: 'builtin',
               dcrEnabled: true,
-              clients: [dcrClient],
+              clients: [dcrClient, pendingClient],
             },
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -460,9 +394,11 @@ describe('HttpMailxClient and WebAuthGate', () => {
       )
     vi.stubGlobal('fetch', fetchMock)
 
-    render(<WebRemoteMcpOAuthClients />)
+    render(<WebRemoteMcpOAuthClients endpoint="https://mail.example.com/mcp" canIssue dcrEnabled />)
 
     expect(await screen.findByText('Cloud Assistant')).toBeInTheDocument()
+    expect(screen.getByText('Pending Assistant')).toBeVisible()
+    expect(screen.getAllByRole('button', { name: /Revoke|吊销/i })).toHaveLength(2)
     expect(screen.getByText('https://mail.example.com/mcp')).toBeInTheDocument()
 
     await userEvent.type(
@@ -495,23 +431,70 @@ describe('HttpMailxClient and WebAuthGate', () => {
     expect(screen.queryByText('mxocs_secret_once_999')).not.toBeInTheDocument()
   })
 
+  it.each(['dcr', 'manual'])('reloads stale MCP consent before allowing another %s approval', async (source) => {
+    applySessionMetadata({
+      authenticated: true, setupRequired: false, oidcEnabled: false, expiresAt: null,
+      owner, instanceId, loginMethod: 'local', csrfToken: 'test-session', bodyOrigin: 'https://body.example.test',
+    })
+    const assign = vi.fn()
+    const search = '?client_id=client-1&response_type=code&redirect_uri=https%3A%2F%2Fagent.example.test%2Fcb'
+    vi.stubGlobal('location', { ...window.location, pathname: '/oauth/authorize', search, assign })
+    const context = (consentRevision: string, mcpEnabled: boolean) => Response.json({
+      ok: true,
+      data: {
+        clientId: 'client-1', clientName: 'Test Agent', registrationSource: source,
+        redirectUri: 'https://agent.example.test/cb', redirectHost: 'agent.example.test',
+        scope: 'mcp:tools', scopes: ['mcp:tools'], resource: 'https://mail.example.test/mcp',
+        consentRevision, mcpEnabled,
+      },
+    })
+    const redirectTo = 'https://agent.example.test/cb?code=fresh'
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(context('first', true))
+      .mockResolvedValueOnce(Response.json({ ok: false, error: { code: 'revision_conflict' } }, { status: 409 }))
+      .mockResolvedValueOnce(source === 'manual'
+        ? Response.json({ ok: false, error: { code: 'validation' } }, { status: 400 })
+        : context('second', false))
+      .mockResolvedValueOnce(Response.json({ ok: true, data: { redirectTo } }))
+    vi.stubGlobal('fetch', fetchMock)
+    render(<McpOAuthConsentPage owner={owner} />)
+
+    const approve = { name: /Authorize|允许授权/i }
+    await userEvent.click(await screen.findByRole('button', approve))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/settings have changed|配置已被修改/i)
+    expect(screen.queryByRole('button', approve)).toBeNull()
+    expect(screen.queryByText('Test Agent')).toBeNull()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+
+    await userEvent.click(screen.getByRole('button', { name: /Reload|重新加载/i }))
+    if (source === 'manual') {
+      expect(await screen.findByText(/Unable to authorize MCP access|无法完成 MCP 授权/)).toBeVisible()
+      expect(screen.queryByRole('button', approve)).toBeNull()
+      expect(screen.getByRole('button', { name: /Back to MailX|返回 MailX/i })).toBeVisible()
+      expect(fetchMock).toHaveBeenCalledTimes(3)
+      expect(assign).not.toHaveBeenCalled()
+      return
+    }
+    const checkbox = await screen.findByRole('checkbox')
+    expect(checkbox).toBeChecked()
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(fetchMock.mock.calls[2][0]).toBe('/api/v1/mcp/oauth/authorize-context' + search)
+    expect(assign).not.toHaveBeenCalled()
+    await userEvent.click(checkbox)
+    await userEvent.click(screen.getByRole('button', approve))
+    expect(JSON.parse(String(fetchMock.mock.calls[3][1]?.body))).toMatchObject({
+      approve: true, consentRevision: 'second', enableMcp: false,
+    })
+    expect(assign).toHaveBeenCalledWith(redirectTo)
+  })
+
   it('loads /oauth/authorize consent page, defaults auto-enable MCP, and handles approve, deny, and error states', async () => {
     applySessionMetadata({
       expiresAt: null,
       authenticated: true,
-      authMode: 'both',
       oidcEnabled: true,
-      localEnabled: true,
       setupRequired: false,
-      ...instanceSecurity,
-      user: {
-        id: 'u-1',
-        email: 'alice@example.com',
-        displayName: 'Alice',
-        role: 'user',
-        provider: 'oidc',
-        totpEnabled: false,
-      },
+      owner, instanceId, loginMethod: 'oidc',
       csrfToken: 'csrf-consent-1',
       bodyOrigin: 'https://body.example.com',
     })
@@ -537,15 +520,14 @@ describe('HttpMailxClient and WebAuthGate', () => {
               registrationSource: 'dcr',
               redirectUri: 'https://assistant.example.com/cb',
               redirectHost: 'assistant.example.com',
-              scope: 'mailx:mcp',
-              scopes: ['mailx:mcp'],
+              scope: 'mcp:tools',
+              scopes: ['mcp:tools'],
               state: 'st-1',
               codeChallenge: 'cc-1',
               codeChallengeMethod: 'S256',
               resource: 'https://mail.example.com/mcp',
+              consentRevision: 'consent-1',
               mcpEnabled: false,
-              userEmail: 'alice@example.com',
-              userDisplayName: 'Alice',
             },
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -562,22 +544,14 @@ describe('HttpMailxClient and WebAuthGate', () => {
       )
     vi.stubGlobal('fetch', fetchMock)
 
-    const userProp = {
-      id: 'u-1',
-      email: 'alice@example.com',
-      displayName: 'Alice',
-      role: 'user' as const,
-      provider: 'oidc' as const,
-      totpEnabled: false,
-    }
-
     const { unmount } = render(
-      <McpOAuthConsentPage user={userProp} onLoggedOut={() => undefined} />,
+      <McpOAuthConsentPage owner={owner} />,
     )
 
     expect(await screen.findByText('Assistant Cloud')).toBeInTheDocument()
     expect(screen.getByText('assistant.example.com')).toBeInTheDocument()
-    const autoEnableCheckbox = screen.getByRole('checkbox')
+    expect(screen.getByText('Alice (alice@example.com)')).toBeVisible()
+    const autoEnableCheckbox = screen.getByRole('checkbox', { name: /同时开启 MCP 工具授权|Also allow MCP tools/ })
     expect(autoEnableCheckbox).toBeChecked()
 
     await userEvent.click(screen.getByRole('button', { name: /Authorize|允许授权/i }))
@@ -588,10 +562,15 @@ describe('HttpMailxClient and WebAuthGate', () => {
       )
     })
     const [, decisionInit] = fetchMock.mock.calls[1]!
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ cache: 'no-store', redirect: 'error' })
+    expect(decisionInit).toMatchObject({ cache: 'no-store', redirect: 'error' })
     expect(JSON.parse(String(decisionInit?.body))).toMatchObject({
+      consentRevision: 'consent-1',
       approve: true,
       enableMcp: true,
       clientId: 'dcr-1',
+      scope: 'mcp:tools',
+      resource: 'https://mail.example.com/mcp',
       responseType: 'code',
     })
 
@@ -610,15 +589,14 @@ describe('HttpMailxClient and WebAuthGate', () => {
               registrationSource: 'manual',
               redirectUri: 'https://assistant.example.com/cb',
               redirectHost: 'assistant.example.com',
-              scope: 'mailx:mcp',
-              scopes: ['mailx:mcp'],
+              scope: 'openid',
+              scopes: ['openid'],
               state: 'st-2',
               codeChallenge: null,
               codeChallengeMethod: null,
               resource: null,
-              mcpEnabled: true,
-              userEmail: 'alice@example.com',
-              userDisplayName: 'Alice',
+              consentRevision: 'consent-2',
+              mcpEnabled: false,
             },
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -645,11 +623,12 @@ describe('HttpMailxClient and WebAuthGate', () => {
     vi.stubGlobal('fetch', denyFetch)
 
     const { unmount: unmountDeny } = render(
-      <McpOAuthConsentPage user={userProp} onLoggedOut={() => undefined} />,
+      <McpOAuthConsentPage owner={owner} />,
     )
 
     expect(await screen.findByText('Assistant Cloud')).toBeInTheDocument()
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+    expect(screen.getByText('openid')).toBeVisible()
 
     await userEvent.click(screen.getByRole('button', { name: /Deny|拒绝/i }))
     await waitFor(() => {
@@ -659,8 +638,9 @@ describe('HttpMailxClient and WebAuthGate', () => {
     })
     unmountDeny()
 
-    render(<McpOAuthConsentPage user={userProp} onLoggedOut={() => undefined} />)
-    expect(await screen.findByText('Unknown client_id')).toBeInTheDocument()
+    render(<McpOAuthConsentPage owner={owner} />)
+    expect(await screen.findByText(/请确认内置 OAuth 已开启|Check that built-in OAuth is enabled/)).toBeVisible()
+    expect(screen.queryByText('Unknown client_id')).toBeNull()
     expect(screen.getByRole('button', { name: /Back to MailX|返回 MailX/i })).toBeInTheDocument()
   })
 })

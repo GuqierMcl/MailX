@@ -10,7 +10,7 @@ import { writeClipboardText } from '@/lib/clipboard'
 import { fetchTotpStatus, type PreparedTotp } from './auth-api'
 import { TotpQrCode } from './totp-qr-code'
 
-function CopyButton({ value, label }: { value: string; label: string }) {
+export function CopyButton({ value, label }: { value: string; label: string }) {
   const { t } = useTranslation(['settings', 'common'])
   const [copied, setCopied] = useState<boolean | null>(null)
   useEffect(() => {
