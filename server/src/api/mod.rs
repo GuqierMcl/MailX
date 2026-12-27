@@ -307,6 +307,17 @@ async fn check_site(
 ) -> Response {
     let path = request.uri().path();
     let headers = request.headers();
+    // An independent reset-owner process can suspend the active identity.
+    // Check before selecting the provider or advertising the MCP resource.
+    if (path == "/mcp"
+        || path.starts_with("/api/v1/auth/")
+        || path.starts_with("/api/v1/rpc/instance_")
+        || path.starts_with("/api/v1/rpc/mcp_")
+        || path.starts_with("/.well-known/oauth-protected-resource"))
+        && state.refresh_after_reset().await.is_err()
+    {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     let settings = state.settings();
     let access = &settings.values.access;
     let peer = request
@@ -712,8 +723,12 @@ async fn healthz() -> impl IntoResponse {
 }
 
 async fn readyz(State(state): State<Arc<AppState>>) -> Response {
+    let server = Arc::clone(&state);
     let status = state
-        .run_auth(|auth| auth.ready_check().map_err(AuthError::Internal))
+        .run_auth(move |auth| {
+            auth.refresh_after_reset(&server)?;
+            auth.ready_check().map_err(AuthError::Internal)
+        })
         .await
         .ok()
         .and_then(|_| state.lifecycle.readiness());

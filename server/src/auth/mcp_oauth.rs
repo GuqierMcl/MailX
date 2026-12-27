@@ -1691,6 +1691,47 @@ mod tests {
     }
 
     #[test]
+    fn owner_reset_preserves_personal_tokens_and_builtin_oauth_grants() {
+        let (_dir, store, session) = test_store_with_owner();
+        let pat = store.create_mcp_token(0, &session, "local", None).unwrap();
+        let uri = "https://app.example.test/callback";
+        let client = store
+            .create_mcp_oauth_client(0, &session, "application", &[uri.into()])
+            .unwrap();
+        let id = &client.client_id;
+        let code = store
+            .create_mcp_oauth_code(
+                &session,
+                id,
+                uri,
+                "mcp:tools offline_access",
+                None,
+                &consent(&store),
+            )
+            .unwrap();
+        let grant = store
+            .consume_mcp_oauth_code(&code, id, uri, None, RESOURCE)
+            .unwrap();
+        store.reset_owner("new@example.test", "MailX").unwrap();
+        assert!(store.settings().values.remote_mcp.builtin());
+        assert!(store.verify_mcp_token(&pat.token).unwrap().is_some());
+        assert!(matches!(
+            store
+                .verify_mcp_oauth_access_token(&grant.access_token, RESOURCE)
+                .unwrap(),
+            VerifyMcpOAuthTokenOutcome::Valid { .. }
+        ));
+        store
+            .exchange_mcp_oauth_refresh_token(
+                grant.refresh_token.as_deref().unwrap(),
+                id,
+                None,
+                RESOURCE,
+            )
+            .unwrap();
+    }
+
+    #[test]
     fn missing_owner_closes_every_mcp_credential_path() {
         let (_dir, store, session) = test_store_with_owner();
         let pat = store

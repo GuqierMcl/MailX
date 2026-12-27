@@ -893,6 +893,120 @@ async fn external_mcp_checks_access_tokens_independently_of_web_login() {
 }
 
 #[tokio::test]
+async fn online_owner_reset_suspends_oidc_and_external_mcp_until_reconfirmed() {
+    let _policy = POLICY.lock().await;
+    let provider = Provider::start().await;
+    let (harness, owner) = start_oidc_harness().await;
+    let config = provider.configuration(1, json!({"action":"replace","value":PASSWORD}));
+    let attempt = Attempt::start(&harness, owner.post(BEGIN, config)).await;
+    attempt.callback(&harness, Some(&owner), "secret").await;
+    let view = harness.auth_data(owner.post(GET_SETTINGS, json!({}))).await;
+    let confirm = json!({"revision":1, "id":view["pendingOidc"]["id"]});
+    harness.auth_data(owner.post(CONFIRM, confirm)).await;
+    let enable = |owner: &Session, revision| {
+        owner.post(
+            "/api/v1/rpc/instance_update_mcp",
+            json!({"revision": revision, "remoteMcp":{
+                "mode":"external_oidc", "introspectionClientId":"resource",
+                "introspectionSecret":{"action":"replace","value":PASSWORD}
+            }}),
+        )
+    };
+    harness.auth_data(enable(&owner, 2)).await;
+    harness
+        .auth_data(owner.post("/api/v1/rpc/mcp_set_enabled", json!({"enabled":true})))
+        .await;
+    let signed = sign(&provider.key, "at+jwt", &tool_claims(&provider.issuer));
+    let mut request = support::get("/mcp", None);
+    request.headers_mut().insert(
+        http::header::AUTHORIZATION,
+        format!("Bearer {signed}").parse().unwrap(),
+    );
+    let stream = harness.send(request).await;
+    assert_eq!(stream.status(), 200);
+    let body = axum::body::to_bytes(stream.into_body(), 4096);
+    tokio::pin!(body);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(30), &mut body)
+            .await
+            .is_err()
+    );
+    let login_path = "/api/v1/auth/oidc/login";
+    let _pending_login = Attempt::start(&harness, support::get(login_path, None)).await;
+    let pending = provider.configuration(3, json!({"action":"keep"}));
+    let _pending_bind = Attempt::start(&harness, owner.post(BEGIN, pending)).await;
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_mailx-server"))
+        .env_clear()
+        .env("MAILX_MASTER_KEY", "ab".repeat(32))
+        .env("TEMP", std::env::temp_dir())
+        .env("TMP", std::env::temp_dir())
+        .args(["reset-owner", "--data-dir"])
+        .arg(harness.data.path())
+        .args(["--email", "new@example.test"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let output = String::from_utf8(output.stdout).unwrap();
+    let temporary = output
+        .lines()
+        .find_map(|s| s.strip_prefix("Temporary Password: "))
+        .unwrap();
+    let mut codes = output.lines().filter_map(|s| s.trim().strip_prefix("- "));
+    let count: i64 = rusqlite::Connection::open(harness.data.path().join(AUTH_DB))
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM oidc_tx_states", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+    // With no new HTTP request, a live stream must notice the CLI write itself.
+    tokio::time::timeout(Duration::from_secs(14), body)
+        .await
+        .expect("external MCP stream stayed open after reset")
+        .unwrap();
+    assert_eq!(harness.send(support::get("/mcp", None)).await.status(), 404);
+    assert_eq!(
+        harness.send(support::get(login_path, None)).await.status(),
+        404
+    );
+    let anonymous = harness
+        .auth_data(support::get("/api/v1/auth/session", Some(&owner)))
+        .await;
+    assert_eq!(anonymous["authenticated"], false);
+    assert_eq!(anonymous["oidcEnabled"], false);
+    assert_eq!(harness.send(support::get(READYZ, None)).await.status(), 200);
+    let login = post_json(
+        LOGIN,
+        json!({"email":"new@example.test","password":temporary,"totpCode":codes.next().unwrap()}),
+    );
+    let (new_owner, _) = harness.issued_session(login).await;
+    assert_eq!(harness.send(enable(&new_owner, 3)).await.status(), 409);
+    let (data, config) = harness.stop().await;
+    let harness = Harness::open(data, config);
+    wait_for_ready(&harness.app).await;
+    let view = harness
+        .auth_data(new_owner.post(GET_SETTINGS, json!({})))
+        .await;
+    assert_eq!(view["oidc"]["verified"], false);
+    assert_eq!(view["oidc"]["clientSecretSet"], true);
+    assert_eq!(view["remoteMcp"], json!({"mode":"disabled"}));
+    assert!(view["pendingOidc"].is_null());
+    assert_eq!(view["revision"], 4);
+    let mut bind = provider.configuration(4, json!({"action":"keep"}));
+    bind["proof"] = json!({"password":temporary,"totpCode":codes.next().unwrap()});
+    let attempt = Attempt::start(&harness, new_owner.post(BEGIN, bind)).await;
+    attempt.callback(&harness, Some(&new_owner), "secret").await;
+    let view = harness
+        .auth_data(new_owner.post(GET_SETTINGS, json!({})))
+        .await;
+    let confirm = json!({"revision":4, "id":view["pendingOidc"]["id"]});
+    let bound = harness.auth_data(new_owner.post(CONFIRM, confirm)).await;
+    assert_eq!(bound["oidc"]["verified"], true);
+    assert_eq!(bound["remoteMcp"]["mode"], "disabled");
+    harness.auth_data(enable(&new_owner, 5)).await;
+    assert_eq!(harness.send(support::get("/mcp", None)).await.status(), 401);
+    assert!(harness.state.shutdown().await);
+}
+
+#[tokio::test]
 async fn web_callback_preserves_the_subject_and_checks_the_exact_issuer() {
     use http::header::LOCATION;
     let _policy = POLICY.lock().await;

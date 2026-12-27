@@ -108,6 +108,8 @@ cargo run -p mailx-server --locked -- serve
 
 `healthcheck` 按 `MAILX_BIND` 或 `MAILX_BIND_FILE` 访问主监听器的 `/api/v1/healthz`。通配地址使用对应 IPv4 或 IPv6 回环地址。`reset-owner` 仅对已注册且密钥匹配的实例重置主人凭据、TOTP 和恢复码，并撤销全部 Web 会话。请在本机保存一次性输出的临时密码、验证器密钥和 8 个恢复码，添加新的验证器条目后登录网页并修改密码。参数见 `mailx-server --help`。
 
+`reset-owner` 同时暂停 OIDC 绑定并清除进行中的登录与绑定事务。使用外部 OIDC 的远程 MCP 会关闭，内省凭据随之清除。重新验证绑定后，可在主站重新配置远程 MCP。请核查保留的个人访问令牌和内置 OAuth 授权，撤销不再需要的访问。
+
 ## 7. 新增能力落在哪里
 
 1. 业务规则与数据变化写在 `core/`，并提供宿主持有的应用服务入口。

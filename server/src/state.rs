@@ -129,6 +129,12 @@ impl AppState {
         self.auth.settings()
     }
 
+    pub(crate) async fn refresh_after_reset(self: &Arc<Self>) -> Result<(), AuthError> {
+        let state = Arc::clone(self);
+        self.run_auth(move |auth| auth.refresh_after_reset(&state))
+            .await
+    }
+
     pub fn public_origin(&self) -> String {
         self.settings().values.access.public_origin.clone()
     }

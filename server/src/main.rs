@@ -136,6 +136,12 @@ fn run_reset_owner(args: &[String]) -> ExitCode {
         Ok((temp_password, totp_secret, otpauth_uri, recovery_codes)) => {
             println!("Owner reset completed for {addr}.");
             println!("All previous web sessions have been revoked.");
+            println!(
+                "Sign in locally, change the temporary password and verify any OIDC binding again."
+            );
+            println!(
+                "External OIDC MCP is disabled. Review personal tokens and built-in OAuth grants."
+            );
             println!("Temporary Password: {temp_password}");
             println!("TOTP Secret (Base32): {totp_secret}");
             println!("TOTP URI: {otpauth_uri}");

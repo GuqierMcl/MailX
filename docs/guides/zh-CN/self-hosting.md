@@ -219,6 +219,8 @@ docker compose -f compose.example.yaml exec mailx /app/entrypoint.sh reset-owner
 
 命令使用当前数据目录和配套主密钥，撤销全部 Web 会话，重置本地密码并启用两步验证。保存一次性显示的临时密码和恢复码，用输出的密钥配置验证器。登录后在**设置 → 账户与安全 → 修改本地密码**中更换临时密码。
 
+重置会暂停 OIDC 绑定，取消进行中的 OIDC 登录和绑定。如果远程 MCP 使用外部 OIDC，重置还会关闭该入口并清除令牌内省凭据。在**设置 → 服务端**重新验证绑定后，按需重新配置并开启远程 MCP。个人访问令牌和内置 OAuth 授权会保留，请逐项核查并撤销不再需要的访问。
+
 如果服务因主人凭据损坏无法启动，先停止服务，再用相同的配置、挂载和镜像运行 `docker compose -f compose.example.yaml run --rm --no-deps mailx reset-owner --email owner@example.com`。成功后重新启动服务。若提示邮件库迁移记录损坏，请先恢复配套的完整备份。
 
 ### 恢复工作台访问地址

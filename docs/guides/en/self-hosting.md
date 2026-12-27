@@ -219,6 +219,8 @@ docker compose -f compose.example.yaml exec mailx /app/entrypoint.sh reset-owner
 
 The command uses the mounted data and matching key, revokes all Web sessions, resets the local password and enables two-factor authentication. Save the temporary password and recovery codes shown once. Add the new key to your authenticator. Sign in and replace the temporary password in **Settings → Account & Security → Change local password**.
 
+The reset suspends the OIDC binding and cancels pending OIDC sign-ins and binding requests. If remote MCP uses external OIDC, the reset also disables remote MCP and clears its token introspection credentials. Verify the binding again under **Settings → Server**, then reconfigure and enable remote MCP as needed. Personal access tokens and built-in OAuth grants are retained. Review them and revoke any access you no longer need.
+
 If damaged owner credentials prevent startup, stop the service and run `docker compose -f compose.example.yaml run --rm --no-deps mailx reset-owner --email owner@example.com` with the same configuration, mounts and image. Restart the service after recovery. If the mailbox migration history is damaged, restore a complete matching backup first.
 
 ### Recover the workbench address
