@@ -14,8 +14,7 @@ export function SettingsSync({ client }: { client: MailxClient }) {
   const { mutate: mutateGeneral } = useUpdateGeneral(client)
   useEffect(() => {
     const refresh = () => {
-      // Captured before the request: a focus refresh that lands after a logout
-      // must not write the previous user's settings into the cleared cache.
+      // Keep a delayed focus refresh tied to the session that started it.
       const epoch = settingsSession(queryClient)
       void ensureSettingsWatch(client, queryClient).then(() => client.getSettings())
         .then((snapshot) => acceptSettingsSnapshot(queryClient, snapshot, epoch)).catch(() => undefined)

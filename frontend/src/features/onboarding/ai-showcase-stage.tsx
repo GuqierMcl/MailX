@@ -18,7 +18,7 @@ const ROTATE_MS = 5200
  * calmly across three signature MailX AI scenarios, and pauses on hover/focus,
  * hidden tabs or reduced motion.
  */
-export function AiShowcaseStage() {
+export function AiShowcaseStage({ selfHosted }: { selfHosted: boolean }) {
   useTranslation()
   const [scene, setScene] = useState<SceneId>('now')
   const [pausedByPointer, setPausedByPointer] = useState(false)
@@ -41,7 +41,9 @@ export function AiShowcaseStage() {
           <AiMark className="size-5 shrink-0" />
           <h2 className="text-xl font-semibold tracking-tight text-balance">{t('onboarding:ai.title')}</h2>
         </div>
-        <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{t('onboarding:ai.subtitle')}</p>
+        <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
+          {t(selfHosted ? 'onboarding:web.aiSubtitle' : 'onboarding:ai.subtitle')}
+        </p>
       </div>
 
       {/* Single glowing AI focal frame */}
@@ -105,7 +107,7 @@ export function AiShowcaseStage() {
                   </div>
                   <div className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
                     <HugeiconsIcon icon={CheckmarkCircle02Icon} className="size-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                    <span>{t('onboarding:ai.showcase.now.toolDone')}</span>
+                <span>{t(selfHosted ? 'onboarding:web.toolDone' : 'onboarding:ai.showcase.now.toolDone')}</span>
                   </div>
                 </div>
               </>
@@ -158,7 +160,7 @@ export function AiShowcaseStage() {
       {/* Privacy assurance strip */}
       <div className="flex items-center gap-2 rounded-xl bg-muted/45 px-3.5 py-2.5 text-xs text-muted-foreground">
         <HugeiconsIcon icon={Shield01Icon} strokeWidth={1.9} className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-        <span>{t('onboarding:ai.privacy')}</span>
+        <span>{t(selfHosted ? 'onboarding:web.aiPrivacy' : 'onboarding:ai.privacy')}</span>
       </div>
     </div>
   )

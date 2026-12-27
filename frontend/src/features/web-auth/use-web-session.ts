@@ -4,6 +4,7 @@ import {
   deferSessionCheck,
   fetchAuthSession,
   getActiveCsrfToken,
+  SESSION_WRITE_TIMEOUT_MS,
   notifyWebSessionExpired,
   subscribeWebSessionExpired,
   subscribeWebSessionRefresh,
@@ -27,10 +28,13 @@ function openSessionChannel() {
 
 export function useWebSession(onSessionExpired?: () => void) {
   const [session, setSession] = useState<AuthSessionResponse | null>(null)
-  const [readFailed, setReadFailed] = useState(false)
+  const [sessionGeneration, setSessionGeneration] = useState(0)
+  const [readError, setReadError] = useState<'webRequestFailed' | 'webOriginDenied' | null>(null)
   const active = useRef<AuthSessionResponse | null>(null)
   const pending = useRef<AbortController | null>(null)
   const expiryTimer = useRef<number | null>(null)
+  const peerRotations = useRef(new Map<string, number>())
+  const peerCheck = useRef<SessionCheck>('refresh')
   const channel = useRef<BroadcastChannel | null>(null)
   const [setupCodes, setSetupCodes] = useState<RecoveryCodesResult | null>(null)
   const [recoveryCodesInvalidation, setRecoveryCodesInvalidation] = useState(0)
@@ -50,29 +54,38 @@ export function useWebSession(onSessionExpired?: () => void) {
     expiryTimer.current = null
   }, [])
 
-  const accept = useCallback((next: AuthSessionResponse) => {
+  const accept = useCallback((next: AuthSessionResponse | null) => {
     // Invalidate reads started before a login, logout or cookie rotation.
     cancelCheck()
-    const previous = active.current?.user
-    const sameUser = previous?.id === next.user?.id && previous?.provider === next.user?.provider
-    if (previous && (!next.authenticated || !sameUser)) {
-      onSessionExpired?.()
-    }
-    if ((previous && !sameUser) || !next.user?.totpEnabled) setSetupCodes(null)
+    // Local security actions can rotate both the cookie and the login method.
+    // Only leaving this instance invalidates its workbench and recovery codes.
+    const previous = active.current
+    if (previous?.csrfToken !== next?.csrfToken) setSessionGeneration((value) => value + 1)
+    const leftInstance = previous?.authenticated && (!next?.authenticated || previous.instanceId !== next.instanceId)
+    if (leftInstance) onSessionExpired?.()
+    if (leftInstance || !next?.owner?.totpEnabled) setSetupCodes(null)
     active.current = next
-    applySessionMetadata(next.authenticated ? next : null)
+    applySessionMetadata(next?.authenticated ? next : null)
     setSession(next)
-    setReadFailed(false)
+    setReadError(next ? null : 'webOriginDenied')
   }, [cancelCheck, onSessionExpired])
 
   const expire = useCallback(() => {
     const current = active.current
     if (!current?.authenticated) return
-    accept({ ...current, authenticated: false, csrfToken: null, user: null, expiresAt: null })
+    accept({
+      ...current, authenticated: false, csrfToken: null, expiresAt: null, bodyOrigin: undefined,
+      oidcEnabled: false, oidcProviderName: null,
+      owner: null, instanceId: null, loginMethod: null,
+    })
     notifyOtherTabs()
   }, [accept, notifyOtherTabs])
 
   const refresh = useCallback(async (reason: SessionCheck = 'refresh') => {
+    if (peerRotations.current.size) {
+      if (reason === 'unauthenticated') peerCheck.current = reason
+      return
+    }
     if (deferSessionCheck(reason)) return
     const token = getActiveCsrfToken()
     const isCurrent = () => token === getActiveCsrfToken()
@@ -99,30 +112,60 @@ export function useWebSession(onSessionExpired?: () => void) {
         next = await fetchAuthSession(controller.signal)
         if (controller.signal.aborted || !isCurrent()) return
       }
-      if (confirmingExpiry && !next.authenticated) notifyWebSessionExpired()
-      else accept(next)
+      // A revoked provider can be the very reason this session expired.
+      // Keep the sign-in methods returned by the anonymous session read.
+      if (confirmingExpiry && !next.authenticated) notifyOtherTabs()
+      accept(next)
     } catch (error) {
       if (controller.signal.aborted || !isCurrent()) return
+      // A session GET carries no CSRF token. Rejection here means the current
+      // origin lost access, even if the cookie is still valid elsewhere.
+      if (error instanceof WebAuthApiError && error.code === 'csrf_invalid') {
+        accept(null)
+        return
+      }
       if (expiryTimer.current !== null) notifyWebSessionExpired()
       else if (error instanceof WebAuthApiError && error.code === 'unauthenticated') expire()
-      if (!active.current) setReadFailed(true)
+      if (!active.current) setReadError('webRequestFailed')
     } finally {
       if (pending.current === controller) cancelCheck()
     }
-  }, [accept, cancelCheck, expire])
+  }, [accept, cancelCheck, expire, notifyOtherTabs])
 
   useEffect(() => {
     const connection = openSessionChannel()
     channel.current = connection
     const onFocus = () => void refresh()
+    const rotations = peerRotations.current
     if (connection) {
-      connection.onmessage = (event) => {
+      const finishRotation = (id: string) => {
+        window.clearTimeout(rotations.get(id))
+        rotations.delete(id)
+        if (rotations.size) return
+        const reason = peerCheck.current
+        peerCheck.current = 'refresh'
+        void refresh(reason)
+      }
+      connection.onmessage = ({ data }: MessageEvent<WebSessionMessage>) => {
+        // Each peer revokes the old session before receiving Set-Cookie. A
+        // failed concurrent write must not end a different tab's wait.
+        const event = typeof data === 'string' ? data : data?.event
+        const id = typeof data === 'string' ? undefined : data?.rotationId
+        if (event === 'rotation-started') {
+          if (id && !rotations.has(id) && active.current?.authenticated) {
+            if (expiryTimer.current !== null) peerCheck.current = 'unauthenticated'
+            cancelCheck()
+            rotations.set(id, window.setTimeout(() => finishRotation(id), SESSION_WRITE_TIMEOUT_MS))
+          }
+          return
+        }
         // A delayed notification may refer to a batch older than the one on screen.
-        if (event.data === 'recovery-codes-changed') {
+        if (event === 'recovery-codes-changed') {
           setSetupCodes((codes) => codes?.recoveryCodesVersion === undefined ? null : codes)
           setRecoveryCodesInvalidation((count) => count + 1)
         }
-        void refresh()
+        if (id) finishRotation(id)
+        else void refresh()
       }
     }
     const whenVisible = () => {
@@ -135,6 +178,9 @@ export function useWebSession(onSessionExpired?: () => void) {
     void refresh()
     return () => {
       cancelCheck()
+      rotations.forEach(timer => window.clearTimeout(timer))
+      rotations.clear()
+      peerCheck.current = 'refresh'
       stopExpired()
       stopRefresh()
       window.removeEventListener('focus', onFocus)
@@ -153,8 +199,9 @@ export function useWebSession(onSessionExpired?: () => void) {
     function checkDeadline() {
       const remaining = deadline - Date.now()
       if (remaining <= 0) {
-        void refresh()
-        // Retry if the server was unreachable or this device's clock runs ahead.
+        // Bound the wait for a current cookie even if the device is offline.
+        void refresh('unauthenticated')
+        // A server-confirmed session can outlive a fast client clock.
         timer = window.setTimeout(checkDeadline, 60_000)
       } else {
         timer = window.setTimeout(checkDeadline, Math.min(remaining, 2_147_483_647))
@@ -175,7 +222,7 @@ export function useWebSession(onSessionExpired?: () => void) {
   }
 
   return {
-    session, readFailed, refresh, updateSession, notifyOtherTabs, onLoggedOut,
+    session, sessionGeneration, readError, refresh, updateSession, notifyOtherTabs, onLoggedOut,
     setupCodes, setSetupCodes, recoveryCodesInvalidation,
   }
 }

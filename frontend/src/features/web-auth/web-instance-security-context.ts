@@ -1,20 +1,24 @@
 import { createContext } from 'react'
-import type { AuthSessionResponse, WebAuthUser, WebInstanceSecurity } from './auth-api'
+import type { AuthSessionResponse, WebLoginMethod, WebOwner } from './auth-api'
 
-type WebInstanceContextValue = WebInstanceSecurity & Partial<Pick<AuthSessionResponse, 'csrfToken' | 'localEnabled'>>
+type WebInstanceContextValue = Pick<AuthSessionResponse, 'branding' | 'csrfToken' | 'confirmationOnly'>
 
 export const WebInstanceSecurityContext = createContext<WebInstanceContextValue | null>(null)
 
-export type WebSessionMessage = 'refresh' | 'recovery-codes-changed'
+type SessionUpdate = 'refresh' | 'recovery-codes-changed'
+export type WebSessionMessage = SessionUpdate | { rotationId: string; event: 'rotation-started' | SessionUpdate }
 
-export interface WebUserSession {
-  user: WebAuthUser
+export interface WebSession {
+  owner: WebOwner
+  instanceId: string
+  sessionGeneration: number
+  loginMethod: WebLoginMethod
   expiresAt?: number | null
-  updateSession?: (session: AuthSessionResponse, message?: WebSessionMessage) => void
-  notifyOtherTabs?: (message?: WebSessionMessage) => void
+  updateSession: (session: AuthSessionResponse, message?: WebSessionMessage) => void
+  notifyOtherTabs: (message?: WebSessionMessage) => void
   recoveryCodesInvalidation?: number
   oidcProviderName?: string | null
   onLoggedOut: () => void
 }
 
-export const WebUserSessionContext = createContext<WebUserSession | null>(null)
+export const WebSessionContext = createContext<WebSession | null>(null)

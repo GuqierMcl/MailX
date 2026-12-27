@@ -33,13 +33,13 @@ export function ThemeToggle({ client }: { client: MailxClient }) {
         priority: 1,
         label,
         icon,
-        onSelect: () => update.mutate({ ...appearance, theme: next }),
+        onSelect: () => update.mutate({ theme: next }),
       }}
     >
       <Tooltip>
         <TooltipTrigger
           render={
-            <Button variant="ghost" size="icon-sm" aria-label={label} onClick={() => update.mutate({ ...appearance, theme: next })}>
+            <Button variant="ghost" size="icon-sm" aria-label={label} onClick={() => update.mutate({ theme: next })}>
               {icon}
             </Button>
           }

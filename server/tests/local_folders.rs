@@ -1,26 +1,31 @@
 //! End-to-end HTTP integration tests for web local folder import/export,
-//! streaming mbox export, tenant isolation, and upload boundary guards.
+//! streaming mbox export, instance isolation, and upload boundary guards.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
 use axum::response::Response;
 use http::{Method, Request, StatusCode, header};
 use mailx_core::MAX_IMPORT_FILES;
-use mailx_server::auth::{CreatedSession, SESSION_COOKIE_NAME};
 use mailx_server::config::ServerConfig;
 use mailx_server::state::AppState;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
+use uuid::Uuid;
 
 const TEST_ORIGIN: &str = "https://mail.example.test";
 const MAX_UPLOAD_BODY_BYTES: usize = 64 * 1024 * 1024;
 
+struct Session {
+    cookie: String,
+    csrf: String,
+    instance_id: Uuid,
+}
+
 struct Harness {
-    state: Arc<AppState>,
     app: Router,
     data: TempDir,
 }
@@ -32,25 +37,68 @@ impl Harness {
         let cfg = ServerConfig::from_lookup(move |k| match k {
             "MAILX_DATA_DIR" => Some(dir.clone()),
             "MAILX_MASTER_KEY" => Some("ab".repeat(32)),
-            "MAILX_PUBLIC_ORIGIN" => Some(TEST_ORIGIN.to_owned()),
-            "MAILX_AUTH_MODE" => Some("oidc".to_owned()),
-            "MAILX_OIDC_ISSUER" => Some("https://idp.example.test".to_owned()),
-            "MAILX_OIDC_CLIENT_ID" => Some("mailx-web".to_owned()),
             _ => None,
         })
         .expect("test configuration is valid");
         let state = AppState::new(cfg).expect("app state opens");
-        let app = mailx_server::api::router(Arc::clone(&state));
-        Self { state, app, data }
+        let app = mailx_server::api::router(state);
+        Self { app, data }
     }
 
-    async fn session_for(&self, sub: &str, email: &str) -> CreatedSession {
-        let sub = sub.to_owned();
-        let email = email.to_owned();
-        self.state
-            .run_auth(move |auth| auth.login_or_provision_oidc(&sub, &email, &email, "user", None))
-            .await
-            .expect("oidc user provisioned")
+    async fn register_owner(&self) -> Session {
+        let response = self
+            .send(request_json(
+                Method::POST,
+                "/api/v1/auth/local/setup",
+                None,
+                Some(json!({
+                    "email": "owner@example.test",
+                    "password": "correct horse battery",
+                })),
+            ))
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookie = response.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split_once(';')
+            .expect("session cookie has attributes")
+            .0
+            .to_owned();
+        let setup = body_json(response).await;
+        let session = &setup["data"]["session"];
+        assert_eq!(session["owner"]["email"], "owner@example.test");
+        assert_eq!(session["owner"]["totpEnabled"], false);
+        assert_eq!(session["loginMethod"], "local");
+        let instance_id = Uuid::parse_str(session["instanceId"].as_str().unwrap()).unwrap();
+        let csrf = session["csrfToken"]
+            .as_str()
+            .expect("setup returns the session CSRF token")
+            .to_owned();
+        self.wait_for_ready().await;
+        Session {
+            cookie,
+            csrf,
+            instance_id,
+        }
+    }
+
+    async fn wait_for_ready(&self) {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let response = self
+                    .send(request_json(Method::GET, "/api/v1/readyz", None, None))
+                    .await;
+                if response.status() == StatusCode::OK {
+                    assert_eq!(body_json(response).await["status"], "ready");
+                    return;
+                }
+                assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("registered mailbox becomes ready");
     }
 
     async fn send(&self, req: Request<Body>) -> Response {
@@ -61,20 +109,18 @@ impl Harness {
 fn request_json(
     method: Method,
     uri: &str,
-    session: Option<&CreatedSession>,
+    session: Option<&Session>,
     payload: Option<Value>,
 ) -> Request<Body> {
     let mut builder = Request::builder()
         .method(method)
         .uri(uri)
+        .header(header::HOST, "mail.example.test")
         .header(header::ORIGIN, TEST_ORIGIN);
-    if let Some(s) = session {
+    if let Some(session) = session {
         builder = builder
-            .header(
-                header::COOKIE,
-                format!("{SESSION_COOKIE_NAME}={}", s.cookie_value),
-            )
-            .header("x-csrf-token", &s.csrf_token);
+            .header(header::COOKIE, &session.cookie)
+            .header("x-csrf-token", &session.csrf);
     }
     let body = if let Some(val) = payload {
         builder = builder.header(header::CONTENT_TYPE, "application/json");
@@ -87,7 +133,7 @@ fn request_json(
 
 fn multipart_request(
     uri: &str,
-    session: Option<&CreatedSession>,
+    session: Option<&Session>,
     parts: &[(&str, &[u8])],
 ) -> Request<Body> {
     let boundary = "----mailx-test-boundary";
@@ -106,18 +152,16 @@ fn multipart_request(
     let mut builder = Request::builder()
         .method(Method::POST)
         .uri(uri)
+        .header(header::HOST, "mail.example.test")
         .header(header::ORIGIN, TEST_ORIGIN)
         .header(
             header::CONTENT_TYPE,
             format!("multipart/form-data; boundary={boundary}"),
         );
-    if let Some(s) = session {
+    if let Some(session) = session {
         builder = builder
-            .header(
-                header::COOKIE,
-                format!("{SESSION_COOKIE_NAME}={}", s.cookie_value),
-            )
-            .header("x-csrf-token", &s.csrf_token);
+            .header(header::COOKIE, &session.cookie)
+            .header("x-csrf-token", &session.csrf);
     }
     builder.body(Body::from(body)).unwrap()
 }
@@ -133,24 +177,19 @@ async fn body_json(resp: Response) -> Value {
     serde_json::from_slice(&body_bytes(resp).await).unwrap()
 }
 
-fn assert_no_leftover_import_temp_dirs(data_dir: &Path) {
-    let users_dir = data_dir.join("users");
-    if !users_dir.exists() {
-        return;
-    }
-    for user_entry in std::fs::read_dir(users_dir).unwrap() {
-        let user_entry = user_entry.unwrap();
-        for item in std::fs::read_dir(user_entry.path()).unwrap() {
-            let name = item.unwrap().file_name();
-            assert!(
-                !name.to_string_lossy().starts_with(".local-import-"),
-                "leftover import temp dir: {name:?}"
-            );
-        }
+fn assert_no_leftover_import_temp_dirs(data_dir: &Path, id: Uuid) {
+    let mail_dir = data_dir.join("mail");
+    assert!(mail_dir.join(mailx_core::bound_database_name(id)).is_file());
+    for item in std::fs::read_dir(mail_dir).expect("mail directory is readable") {
+        let name = item.unwrap().file_name();
+        assert!(
+            !name.to_string_lossy().starts_with(".local-import-"),
+            "leftover import temp dir: {name:?}"
+        );
     }
 }
 
-async fn create_local_folder(harness: &Harness, session: &CreatedSession, name: &str) -> String {
+async fn create_local_folder(harness: &Harness, session: &Session, name: &str) -> String {
     let created = body_json(
         harness
             .send(request_json(
@@ -203,15 +242,15 @@ async fn unauthenticated_local_folder_routes_are_rejected() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_folders_round_trip_sanitizes_paths_streams_export_and_cleans_temp_dirs() {
     let harness = Harness::new();
-    let user_a = harness.session_for("sub-a", "a@example.test").await;
-    let folder_id = create_local_folder(&harness, &user_a, "Local Archive").await;
+    let session = harness.register_owner().await;
+    let folder_id = create_local_folder(&harness, &session, "Local Archive").await;
 
     let renamed = body_json(
         harness
             .send(request_json(
                 Method::POST,
                 "/api/v1/rpc/folders_rename_local",
-                Some(&user_a),
+                Some(&session),
                 Some(json!({ "folderId": folder_id, "name": "Receipts" })),
             ))
             .await,
@@ -225,7 +264,7 @@ async fn local_folders_round_trip_sanitizes_paths_streams_export_and_cleans_temp
         .send(request_json(
             Method::GET,
             &format!("/api/v1/folders/{folder_id}/export"),
-            Some(&user_a),
+            Some(&session),
             None,
         ))
         .await;
@@ -237,7 +276,7 @@ async fn local_folders_round_trip_sanitizes_paths_streams_export_and_cleans_temp
     let import_resp = harness
         .send(multipart_request(
             &format!("/api/v1/folders/{folder_id}/import"),
-            Some(&user_a),
+            Some(&session),
             &[("../../evil/sample.eml", eml)],
         ))
         .await;
@@ -246,14 +285,14 @@ async fn local_folders_round_trip_sanitizes_paths_streams_export_and_cleans_temp
     assert_eq!(import_json["ok"], true, "{import_json}");
     assert_eq!(import_json["data"]["imported"], 1);
     let batch_id = import_json["data"]["batchId"].as_str().unwrap().to_owned();
-    assert_no_leftover_import_temp_dirs(harness.data.path());
+    assert_no_leftover_import_temp_dirs(harness.data.path(), session.instance_id);
 
     let listed = body_json(
         harness
             .send(request_json(
                 Method::POST,
                 "/api/v1/rpc/emails_list",
-                Some(&user_a),
+                Some(&session),
                 Some(json!({ "query": { "folderId": folder_id } })),
             ))
             .await,
@@ -269,7 +308,7 @@ async fn local_folders_round_trip_sanitizes_paths_streams_export_and_cleans_temp
         .send(request_json(
             Method::GET,
             &format!("/api/v1/emails/{email_id}/export"),
-            Some(&user_a),
+            Some(&session),
             None,
         ))
         .await;
@@ -294,7 +333,7 @@ async fn local_folders_round_trip_sanitizes_paths_streams_export_and_cleans_temp
         .send(request_json(
             Method::GET,
             &format!("/api/v1/folders/{folder_id}/export"),
-            Some(&user_a),
+            Some(&session),
             None,
         ))
         .await;
@@ -331,7 +370,7 @@ async fn local_folders_round_trip_sanitizes_paths_streams_export_and_cleans_temp
             .send(request_json(
                 Method::POST,
                 "/api/v1/rpc/local_import_undo",
-                Some(&user_a),
+                Some(&session),
                 Some(json!({ "batchId": batch_id })),
             ))
             .await,
@@ -345,7 +384,7 @@ async fn local_folders_round_trip_sanitizes_paths_streams_export_and_cleans_temp
             .send(request_json(
                 Method::POST,
                 "/api/v1/rpc/folders_delete_local",
-                Some(&user_a),
+                Some(&session),
                 Some(json!({ "folderId": folder_id })),
             ))
             .await,
@@ -357,8 +396,8 @@ async fn local_folders_round_trip_sanitizes_paths_streams_export_and_cleans_temp
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_folders_import_handles_mbox_uploads_and_streams_multiple_messages() {
     let harness = Harness::new();
-    let user = harness.session_for("sub-mbox", "mbox@example.test").await;
-    let folder_id = create_local_folder(&harness, &user, "Mbox Archive").await;
+    let owner = harness.register_owner().await;
+    let folder_id = create_local_folder(&harness, &owner, "Mbox Archive").await;
 
     let mbox = concat!(
         "From alpha@example.test Thu Jan  1 00:00:00 2026\r\n",
@@ -379,7 +418,7 @@ async fn local_folders_import_handles_mbox_uploads_and_streams_multiple_messages
     let resp = harness
         .send(multipart_request(
             &format!("/api/v1/folders/{folder_id}/import"),
-            Some(&user),
+            Some(&owner),
             &[("sub/nested/archive.mbox", mbox.as_bytes())],
         ))
         .await;
@@ -387,13 +426,13 @@ async fn local_folders_import_handles_mbox_uploads_and_streams_multiple_messages
     let payload = body_json(resp).await;
     assert_eq!(payload["ok"], true, "{payload}");
     assert_eq!(payload["data"]["imported"], 2);
-    assert_no_leftover_import_temp_dirs(harness.data.path());
+    assert_no_leftover_import_temp_dirs(harness.data.path(), owner.instance_id);
 
     let exported = harness
         .send(request_json(
             Method::GET,
             &format!("/api/v1/folders/{folder_id}/export"),
-            Some(&user),
+            Some(&owner),
             None,
         ))
         .await;
@@ -424,7 +463,7 @@ async fn local_folders_import_handles_mbox_uploads_and_streams_multiple_messages
             .send(request_json(
                 Method::POST,
                 "/api/v1/rpc/folders_export_mbox",
-                Some(&user),
+                Some(&owner),
                 Some(json!({ "folderId": folder_id })),
             ))
             .await,
@@ -439,7 +478,7 @@ async fn local_folders_import_handles_mbox_uploads_and_streams_multiple_messages
             .send(request_json(
                 Method::POST,
                 "/api/v1/rpc/folders_backup_to_local",
-                Some(&user),
+                Some(&owner),
                 Some(json!({ "folderId": folder_id })),
             ))
             .await,
@@ -454,7 +493,7 @@ async fn local_folders_import_handles_mbox_uploads_and_streams_multiple_messages
             .send(request_json(
                 Method::POST,
                 "/api/v1/rpc/folders_transfer_cancel",
-                Some(&user),
+                Some(&owner),
                 Some(json!({ "jobId": cancel_job })),
             ))
             .await,
@@ -464,18 +503,19 @@ async fn local_folders_import_handles_mbox_uploads_and_streams_multiple_messages
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn local_folders_isolate_tenants_with_not_found() {
-    let harness = Harness::new();
-    let user_a = harness.session_for("sub-iso-a", "iso-a@example.test").await;
-    let user_b = harness.session_for("sub-iso-b", "iso-b@example.test").await;
-
-    let folder_id = create_local_folder(&harness, &user_a, "Private Folder").await;
+async fn local_folders_and_messages_are_private_to_their_instance() {
+    let source = Harness::new();
+    let other = Harness::new();
+    let owner = source.register_owner().await;
+    let other_owner = other.register_owner().await;
+    assert_ne!(owner.instance_id, other_owner.instance_id);
+    let folder_id = create_local_folder(&source, &owner, "Private Folder").await;
     let eml = b"From: iso@example.test\r\nSubject: Private Msg\r\nMessage-ID: <iso-1@example.test>\r\n\r\nSecret body";
     let imported = body_json(
-        harness
+        source
             .send(multipart_request(
                 &format!("/api/v1/folders/{folder_id}/import"),
-                Some(&user_a),
+                Some(&owner),
                 &[("private.eml", eml)],
             ))
             .await,
@@ -484,11 +524,11 @@ async fn local_folders_isolate_tenants_with_not_found() {
     assert_eq!(imported["data"]["imported"], 1);
 
     let listed = body_json(
-        harness
+        source
             .send(request_json(
                 Method::POST,
                 "/api/v1/rpc/emails_list",
-                Some(&user_a),
+                Some(&owner),
                 Some(json!({ "query": { "folderId": folder_id } })),
             ))
             .await,
@@ -499,63 +539,72 @@ async fn local_folders_isolate_tenants_with_not_found() {
         .unwrap()
         .to_owned();
 
-    // Tenant B must receive 404 for both folder and email exports, plus failure on RPC mutations.
-    let b_export_folder = harness
+    // Both instances use the same owner email and have independent storage.
+    let export_folder = other
         .send(request_json(
             Method::GET,
             &format!("/api/v1/folders/{folder_id}/export"),
-            Some(&user_b),
+            Some(&other_owner),
             None,
         ))
         .await;
-    assert_eq!(b_export_folder.status(), StatusCode::NOT_FOUND);
-    let b_folder_json = body_json(b_export_folder).await;
-    assert_eq!(
-        b_folder_json["error"]["code"], "notFound",
-        "{b_folder_json}"
-    );
+    assert_eq!(export_folder.status(), StatusCode::NOT_FOUND);
+    let folder_error = body_json(export_folder).await;
+    assert_eq!(folder_error["error"]["code"], "notFound", "{folder_error}");
 
-    let b_export_email = harness
+    let export_email = other
         .send(request_json(
             Method::GET,
             &format!("/api/v1/emails/{email_id}/export"),
-            Some(&user_b),
+            Some(&other_owner),
             None,
         ))
         .await;
-    assert_eq!(b_export_email.status(), StatusCode::NOT_FOUND);
-    let b_email_json = body_json(b_export_email).await;
-    assert_eq!(b_email_json["error"]["code"], "notFound", "{b_email_json}");
+    assert_eq!(export_email.status(), StatusCode::NOT_FOUND);
+    let email_error = body_json(export_email).await;
+    assert_eq!(email_error["error"]["code"], "notFound", "{email_error}");
 
-    let b_import_folder = harness
+    let import = other
         .send(multipart_request(
             &format!("/api/v1/folders/{folder_id}/import"),
-            Some(&user_b),
+            Some(&other_owner),
             &[("intrude.eml", eml)],
         ))
         .await;
-    assert_eq!(b_import_folder.status(), StatusCode::NOT_FOUND);
-    assert_no_leftover_import_temp_dirs(harness.data.path());
+    assert_eq!(import.status(), StatusCode::NOT_FOUND);
+    assert_no_leftover_import_temp_dirs(other.data.path(), other_owner.instance_id);
 
-    let b_delete_folder = body_json(
-        harness
+    let delete = body_json(
+        other
             .send(request_json(
                 Method::POST,
                 "/api/v1/rpc/folders_delete_local",
-                Some(&user_b),
+                Some(&other_owner),
                 Some(json!({ "folderId": folder_id })),
             ))
             .await,
     )
     .await;
-    assert_eq!(b_delete_folder["ok"], false, "{b_delete_folder}");
+    assert_eq!(delete["ok"], false, "{delete}");
+    assert_eq!(delete["error"]["code"], "notFound", "{delete}");
+
+    let original = source
+        .send(request_json(
+            Method::GET,
+            &format!("/api/v1/emails/{email_id}/export"),
+            Some(&owner),
+            None,
+        ))
+        .await;
+    assert_eq!(original.status(), StatusCode::OK);
+    assert_eq!(body_bytes(original).await, eml);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_folders_import_rejects_too_many_files_and_cleans_temp_dirs() {
     let harness = Harness::new();
-    let user = harness.session_for("sub-limit", "limit@example.test").await;
-    let folder_id = create_local_folder(&harness, &user, "Limit Test").await;
+    let owner = harness.register_owner().await;
+    let folder_id = create_local_folder(&harness, &owner, "Limit Test").await;
 
     let names: Vec<String> = (0..=MAX_IMPORT_FILES)
         .map(|i| format!("msg-{i}.eml"))
@@ -566,43 +615,41 @@ async fn local_folders_import_rejects_too_many_files_and_cleans_temp_dirs() {
     let resp = harness
         .send(multipart_request(
             &format!("/api/v1/folders/{folder_id}/import"),
-            Some(&user),
+            Some(&owner),
             &parts,
         ))
         .await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     let json = body_json(resp).await;
     assert_eq!(json["error"]["code"], "validation", "{json}");
-    assert_no_leftover_import_temp_dirs(harness.data.path());
+    assert_no_leftover_import_temp_dirs(harness.data.path(), owner.instance_id);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_folders_import_rejects_oversized_upload_and_cleans_temp_dirs() {
     let harness = Harness::new();
-    let user = harness.session_for("sub-size", "size@example.test").await;
-    let folder_id = create_local_folder(&harness, &user, "Size Test").await;
+    let owner = harness.register_owner().await;
+    let folder_id = create_local_folder(&harness, &owner, "Size Test").await;
 
     let oversized = vec![b'a'; MAX_UPLOAD_BODY_BYTES + 1024];
     let resp = harness
         .send(multipart_request(
             &format!("/api/v1/folders/{folder_id}/import"),
-            Some(&user),
+            Some(&owner),
             &[("huge.eml", &oversized)],
         ))
         .await;
     assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
-    assert_no_leftover_import_temp_dirs(harness.data.path());
+    assert_no_leftover_import_temp_dirs(harness.data.path(), owner.instance_id);
 
     // Malformed multipart also cleans up its staging directory.
     let malformed = Request::builder()
         .method(Method::POST)
         .uri(format!("/api/v1/folders/{folder_id}/import"))
+        .header(header::HOST, "mail.example.test")
         .header(header::ORIGIN, TEST_ORIGIN)
-        .header(
-            header::COOKIE,
-            format!("{SESSION_COOKIE_NAME}={}", user.cookie_value),
-        )
-        .header("x-csrf-token", &user.csrf_token)
+        .header(header::COOKIE, &owner.cookie)
+        .header("x-csrf-token", &owner.csrf)
         .header(
             header::CONTENT_TYPE,
             "multipart/form-data; boundary=----broken-boundary",
@@ -611,5 +658,5 @@ async fn local_folders_import_rejects_oversized_upload_and_cleans_temp_dirs() {
         .unwrap();
     let malformed_resp = harness.send(malformed).await;
     assert_eq!(malformed_resp.status(), StatusCode::BAD_REQUEST);
-    assert_no_leftover_import_temp_dirs(harness.data.path());
+    assert_no_leftover_import_temp_dirs(harness.data.path(), owner.instance_id);
 }

@@ -152,7 +152,7 @@ import { canManageRemoteFolders, isGmailAccount } from './folder-capabilities'
 import { exportLocalFolder, importIntoLocalFolder } from './local-folder-actions'
 import { TagDot } from './tag-badge'
 import { nextTagColor, TAG_COLORS } from './tag-utils'
-import { WebSidebarUserMenu } from '@/features/web-auth/web-account-security'
+import { WebSidebarAccountMenu } from '@/features/web-auth/web-account-security'
 import { TagDialog } from './tag-dialog'
 
 /** What the right-click menu can do with a folder. */
@@ -2202,7 +2202,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
               <span>{t('mail:settings')}</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
-          <WebSidebarUserMenu
+          <WebSidebarAccountMenu
             variant="sidebar"
             onOpenWebAccount={onOpenWebAccount}
             onOpenMailAccounts={() => onOpenAccounts()}

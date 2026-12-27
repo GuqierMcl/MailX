@@ -1,4 +1,5 @@
 import type { Folder, FolderRole } from '@/generated/accounts'
+import { instanceStorageKey } from '@/lib/instance-storage'
 import { folderLabel } from './mailbox'
 
 export type FolderNode = {
@@ -203,22 +204,22 @@ function loadIds(key: string): Set<string> {
 const COLLAPSED_KEY = 'mailx.sidebar.collapsed'
 
 export function loadCollapsed(): Set<string> {
-  return loadIds(COLLAPSED_KEY)
+  return loadIds(instanceStorageKey(COLLAPSED_KEY))
 }
 
 export function saveCollapsed(collapsed: Set<string>) {
-  localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...collapsed]))
+  localStorage.setItem(instanceStorageKey(COLLAPSED_KEY), JSON.stringify([...collapsed]))
 }
 
 /** Remembers which accounts and top rows (收件箱's accounts, 更多, ...) the user opened; they start collapsed. */
 const EXPANDED_KEY = 'mailx.sidebar.expanded'
 
 export function loadExpanded(): Set<string> {
-  return loadIds(EXPANDED_KEY)
+  return loadIds(instanceStorageKey(EXPANDED_KEY))
 }
 
 export function saveExpanded(expanded: Set<string>) {
-  localStorage.setItem(EXPANDED_KEY, JSON.stringify([...expanded]))
+  localStorage.setItem(instanceStorageKey(EXPANDED_KEY), JSON.stringify([...expanded]))
 }
 
 /** A folder and everything below it, as deleting the folder takes them all. */

@@ -53,7 +53,7 @@ describe('Welcome Island onboarding', () => {
     client.listAccounts.mockReturnValueOnce(new Promise((resolve) => { resolveAccounts = resolve }))
     render(
       <UpdaterProvider client={client}>
-        {withTitleBar(<StartupGate client={client} />)}
+        {withTitleBar(<StartupGate client={client}><Workbench client={client} /></StartupGate>)}
       </UpdaterProvider>,
     )
 
