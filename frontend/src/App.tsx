@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { QueryClientProvider, useQueryClient } from '@tanstack/react-query'
+import { QueryClientProvider } from '@tanstack/react-query'
 import { AppearanceSync } from '@/features/settings/settings-queries'
 import { InstalledUpdateNotice } from '@/features/updater/installed-update-notice'
 import { UpdaterProvider } from '@/features/updater/updater-provider'
@@ -11,6 +11,8 @@ import { ErrorNotice } from '@/components/error-notice'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { reportFailureTo } from '@/lib/report-failure'
 import { StartupGate } from '@/features/startup/startup-gate'
+import { Workbench } from '@/features/mail/workbench'
+import { resetGaveUp } from '@/features/mail/preview-gave-up'
 import { ComposerApp } from '@/features/composer/composer-app'
 import { TitleBar, TitleBarSlotsProvider } from '@/features/window-chrome/title-bar'
 import {
@@ -78,18 +80,6 @@ const localWindow = localClient && createWindowClients(localClient)
 // window still never imports the engine. Composer displays any load failure.
 if (role.kind === 'composer') void preloadMailBodyEditor().catch(() => undefined)
 
-/**
- * The event stream can resume after a gap (server restart, proxy drop, lagged
- * broadcast). Anything cached may have been missed, so re-read it all.
- */
-function WebResyncInvalidation({ client }: { client: MailxClient }) {
-  const queryClient = useQueryClient()
-  useEffect(() => client.onResync(() => {
-    void queryClient.invalidateQueries()
-  }), [client, queryClient])
-  return null
-}
-
 function createWebSessionClients(generation = 0) {
   const controller = new AbortController()
   return { ...createWindowClients(createHttpClient(controller.signal)), controller, generation }
@@ -99,35 +89,34 @@ function WebApp() {
   const [clients, setClients] = useState(createWebSessionClients)
   const active = useRef(clients)
   const discardSessionState = useCallback(() => {
-    // Revoke the old client before the gate publishes another user's CSRF token.
+    // Revoke the old client before the gate publishes a new instance's CSRF token.
     // Late callbacks retain their own cache even if they write after clear().
     const { controller, queryClient, generation } = active.current
     controller.abort()
     queryClient.clear()
     resetSettingsCache(queryClient)
+    resetGaveUp()
     active.current = createWebSessionClients(generation + 1)
     setClients(active.current)
   }, [])
 
   const { client, queryClient } = clients
+  const authorizing = window.location.pathname === '/oauth/authorize'
   return (
     <>
       <Toaster />
       <WebAuthGate onSessionExpired={discardSessionState}>
-        {(user, onLoggedOut) => (
+        {(owner) => (
           <QueryClientProvider key={clients.generation} client={queryClient}>
-            {window.location.pathname === '/oauth/authorize' ? (
-              <>
-                <SettingsSync client={client} />
-                <AppearanceSync client={client} importLegacy={false} />
-                <McpOAuthConsentPage user={user} client={client} onLoggedOut={onLoggedOut} />
-              </>
-            ) : (
-              <>
-                <WebResyncInvalidation client={client} />
-                <AuthenticatedWorkbench {...clients} />
-              </>
-            )}
+            <StartupGate client={client} preloadMail={!authorizing}>
+              {authorizing ? (
+                <>
+                  <SettingsSync client={client} />
+                  <AppearanceSync client={client} importLegacy={false} />
+                  <McpOAuthConsentPage owner={owner} client={client} />
+                </>
+              ) : <AuthenticatedWorkbench {...clients} />}
+            </StartupGate>
           </QueryClientProvider>
         )}
       </WebAuthGate>
@@ -172,10 +161,18 @@ function AuthenticatedWorkbench({ client, lifecycle, windowHost, previewLifecycl
     void previewLifecycle.requestClose()
   }, [previewLifecycle])
 
+  const workbench = (
+    <>
+      <Workbench client={client} />
+      <PreferencesMenuActions />
+      <InstalledUpdateNotice client={client} host={windowHost} />
+    </>
+  )
+
   return (
     <AccountIconSourceProvider client={client}>
       <SettingsSync client={client} />
-      {/* Outside the startup gate: appearance applies even when the core failed to start. */}
+      {/* Desktop appearance and window controls stay available during local startup. */}
       <AppearanceSync client={client} />
       {transport === 'http' && <WebNotificationsSync client={client} />}
       <LifecycleProvider client={lifecycle}>
@@ -185,7 +182,7 @@ function AuthenticatedWorkbench({ client, lifecycle, windowHost, previewLifecycl
           <TooltipProvider>
             <div className="app-canvas flex h-svh flex-col overflow-hidden bg-sidebar text-foreground">
               <TitleBar host={windowHost} />
-              {/* Encloses the gate too: Settings → About reads the update state. */}
+              {/* Settings → About reads the update state. */}
               <UpdaterProvider client={client}>
                 <UpdaterTitleBar client={client} />
                 {/* The island's shadow extends upward onto the title-bar canvas. */}
@@ -197,10 +194,7 @@ function AuthenticatedWorkbench({ client, lifecycle, windowHost, previewLifecycl
                         actionLabel={t('common:reload')} onAction={() => window.location.reload()} />
                     </div>
                   )}>
-                    <StartupGate client={client}>
-                      <PreferencesMenuActions />
-                      <InstalledUpdateNotice client={client} host={windowHost} />
-                    </StartupGate>
+                    {transport === 'http' ? workbench : <StartupGate client={client}>{workbench}</StartupGate>}
                   </FailureBoundary>
                 </div>
               </UpdaterProvider>

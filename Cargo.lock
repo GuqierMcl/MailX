@@ -4295,11 +4295,13 @@ dependencies = [
  "subtle",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tokio-stream",
  "tower",
  "tower-http",
  "url",
  "uuid",
+ "winapi-util",
  "zeroize",
 ]
 
