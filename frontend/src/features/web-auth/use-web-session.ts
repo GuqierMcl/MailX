@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { initializeLanguage } from '@/i18n/locale'
+import { applyAppearance, cachedAppearance } from '@/lib/appearance'
+import { bootInstanceId } from '@/lib/instance-storage'
 import {
   applySessionMetadata,
   deferSessionCheck,
@@ -28,6 +31,7 @@ function openSessionChannel() {
 
 export function useWebSession(onSessionExpired?: () => void) {
   const [session, setSession] = useState<AuthSessionResponse | null>(null)
+  const [bootInstance] = useState(bootInstanceId)
   const [sessionGeneration, setSessionGeneration] = useState(0)
   const [readError, setReadError] = useState<'webRequestFailed' | 'webOriginDenied' | null>(null)
   const active = useRef<AuthSessionResponse | null>(null)
@@ -66,9 +70,13 @@ export function useWebSession(onSessionExpired?: () => void) {
     if (leftInstance || !next?.owner?.totpEnabled) setSetupCodes(null)
     active.current = next
     applySessionMetadata(next?.authenticated ? next : null)
+    if (leftInstance || (!previous && bootInstance && bootInstance !== next?.instanceId)) {
+      applyAppearance(cachedAppearance())
+      initializeLanguage()
+    }
     setSession(next)
     setReadError(next ? null : 'webOriginDenied')
-  }, [cancelCheck, onSessionExpired])
+  }, [bootInstance, cancelCheck, onSessionExpired])
 
   const expire = useCallback(() => {
     const current = active.current

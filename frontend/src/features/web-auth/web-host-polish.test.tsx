@@ -8,8 +8,9 @@ import { MailSidebar } from '@/features/mail/mail-sidebar'
 import { SettingsDialog } from '@/features/settings/settings-dialog'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { i18n } from '@/i18n'
-import { applyLanguage } from '@/i18n/locale'
+import { applyLanguage, cachedLanguage, initializeLanguage } from '@/i18n/locale'
 import { DEFAULT_APPEARANCE, applyAppearance, cachedAppearance } from '@/lib/appearance'
+import { bootInstanceId, instanceStorageKey, setStorageInstance } from '@/lib/instance-storage'
 import indexHtml from '../../../index.html?raw'
 import bootJs from '../../../public/boot.js?raw'
 import indexCss from '../../index.css?raw'
@@ -26,6 +27,7 @@ const owner = {
 }
 
 afterEach(() => {
+  setStorageInstance(null)
   localStorage.clear()
   sessionStorage.clear()
   document.documentElement.classList.remove('dark')
@@ -37,6 +39,55 @@ afterEach(() => {
 })
 
 describe('first-frame anti-flash boot and CSP invariants', () => {
+  const runBoot = new Function('window', 'document', 'localStorage', 'sessionStorage', bootJs)
+
+  it('uses the same tab hint before and during React startup without selecting other instance data', () => {
+    setStorageInstance(instanceId)
+    const hint = bootInstanceId()
+    expect(hint).toBe(instanceId)
+    setStorageInstance(null)
+    expect(bootInstanceId()).toBeUndefined()
+    sessionStorage.setItem('mailx.boot.instance', instanceId)
+    localStorage.setItem('mailx.appearance', JSON.stringify({ theme: 'light' }))
+    localStorage.setItem('mailx.language', JSON.stringify({ language: 'zh-CN', effectiveLocale: 'zh-CN' }))
+    localStorage.setItem(instanceStorageKey('mailx.appearance', instanceId), JSON.stringify({ theme: 'dark', appIcon: 'light' }))
+    localStorage.setItem(instanceStorageKey('mailx.language', instanceId), JSON.stringify({ language: 'en', effectiveLocale: 'en' }))
+    runBoot(window, document, localStorage, sessionStorage)
+    const check = () => {
+      expect(document.documentElement.classList.contains('dark')).toBe(true)
+      expect(document.documentElement.dataset.appIcon).toBe('light')
+      expect(document.documentElement.lang).toBe('en')
+    }
+    check()
+    applyAppearance(cachedAppearance(bootInstanceId()))
+    initializeLanguage(bootInstanceId())
+    check()
+    expect(instanceStorageKey('mailx.folders')).toBe('mailx.folders')
+    expect(cachedAppearance().theme).toBe('light')
+    expect(cachedLanguage().effectiveLocale).toBe('zh-CN')
+    runBoot({ __TAURI_INTERNALS__: {}, matchMedia: window.matchMedia }, document, localStorage, sessionStorage)
+    expect(document.documentElement.classList.contains('dark')).toBe(false)
+    expect(document.documentElement.lang).toBe('zh-CN')
+  })
+
+  it('falls back to general preferences when the instance cache is broken or storage is restricted', () => {
+    sessionStorage.setItem('mailx.boot.instance', instanceId)
+    localStorage.setItem(instanceStorageKey('mailx.appearance', instanceId), '{')
+    localStorage.setItem(instanceStorageKey('mailx.language', instanceId), '{}')
+    localStorage.setItem('mailx.appearance', JSON.stringify({ theme: 'dark' }))
+    localStorage.setItem('mailx.language', JSON.stringify({ language: 'en', effectiveLocale: 'en' }))
+    runBoot(window, document, localStorage, sessionStorage)
+    expect(document.documentElement.classList.contains('dark')).toBe(true)
+    expect(document.documentElement.lang).toBe('en')
+    expect(cachedAppearance(bootInstanceId()).theme).toBe('dark')
+    expect(cachedLanguage(bootInstanceId()).effectiveLocale).toBe('en')
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('restricted') })
+    expect(bootInstanceId()).toBeUndefined()
+    expect(cachedAppearance().theme).toBe('system')
+    expect(cachedLanguage().language).toBe('system')
+    runBoot(window, document, localStorage, sessionStorage)
+  })
+
   it('keeps index.html free of inline scripts/styles and aligns dark canvas with index.css', () => {
     expect(indexHtml).toContain('src="%BASE_URL%boot.js"')
     expect(indexHtml).toContain('name="color-scheme" content="light dark"')

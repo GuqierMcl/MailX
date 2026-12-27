@@ -4,6 +4,7 @@ import { testClient } from '@/features/accounts/test-fixtures'
 import { hasPendingWebPostSetupOnboarding } from '@/features/onboarding/onboarding-storage'
 import { StartupGate } from '@/features/startup/startup-gate'
 import { applyLanguage } from '@/i18n/locale'
+import { bootInstanceId } from '@/lib/instance-storage'
 import { createHttpClient } from '@/lib/http-client'
 import { applySessionMetadata, fetchTotpStatus, getActiveCsrfToken, type AuthSessionResponse } from './auth-api'
 import { McpOAuthConsentPage } from './mcp-oauth-consent-page'
@@ -38,6 +39,8 @@ function failure(code: string, status = 401) {
 }
 
 function mockServer(initial: AuthSessionResponse) {
+  // Signing out restores the login page's own language preference.
+  localStorage.setItem('mailx.language', JSON.stringify({ language: 'zh-CN', effectiveLocale: 'zh-CN' }))
   const channel = { onmessage: null as ((event: MessageEvent) => void) | null, postMessage: vi.fn(), close: vi.fn() }
   vi.stubGlobal('BroadcastChannel', class { constructor() { return channel } })
   const fetch = vi.fn<typeof window.fetch>().mockResolvedValueOnce(success(initial))
@@ -815,6 +818,19 @@ describe('MCP consent across session refreshes', () => {
 })
 
 describe('Session rechecks', () => {
+  it('restores login preferences when a reload discovers an expired instance', async () => {
+    mockServer(signedOut)
+    sessionStorage.setItem('mailx.boot.instance', instanceId)
+    applyLanguage('en')
+    document.documentElement.classList.add('dark')
+    localStorage.setItem('mailx.appearance', JSON.stringify({ theme: 'light' }))
+    render(<WebAuthGate>{() => null}</WebAuthGate>)
+    expect(await screen.findByRole('button', { name: '使用本地账号登录' })).toBeVisible()
+    expect(bootInstanceId()).toBeUndefined()
+    expect(document.documentElement.lang).toBe('zh-CN')
+    expect(document.documentElement.classList.contains('dark')).toBe(false)
+  })
+
   it.each([
     { state: 'initializing', revision: 1 },
     { state: 'failed', revision: 2, canRetry: true, error: { code: 'internal', message: '', field: null } },
@@ -1077,6 +1093,7 @@ describe('Session rechecks', () => {
     fetch.mockResolvedValueOnce(success({ ...bound, csrfToken: 'rotated' }))
     await act(async () => receive('refresh'))
     expect(getActiveCsrfToken()).toBe('rotated')
+    expect(bootInstanceId()).toBe(instanceId)
     expect(discard).not.toHaveBeenCalled()
     fetch.mockResolvedValueOnce(success({
       ...bound, loginMethod: 'oidc',
@@ -1094,6 +1111,7 @@ describe('Session rechecks', () => {
     expect(screen.getByRole('button', { name: /OIDC/ })).toBeVisible()
     expect(discard).toHaveBeenCalledOnce()
     expect(getActiveCsrfToken()).toBeNull()
+    expect(bootInstanceId()).toBeUndefined()
     unmount()
     expect(channel.close).toHaveBeenCalledOnce()
   })

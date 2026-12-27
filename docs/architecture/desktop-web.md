@@ -45,7 +45,7 @@
 
 偏好与账号数据分开：主题、字体这类与邮件数据无关的设置放 `settings.json`；需要引用账号或随账号删除的设置以后放 SQLite。
 
-前端在 React 渲染前用 localStorage 的 `mailx.appearance` 副本应用上次外观以避免闪烁，随后以核心返回值为准并刷新副本；该副本不是事实来源。首次读取到 `stored=false` 时导入旧版 `mailx.theme` 主题偏好并删除该键。外观通过 `<html>` 上的 CSSOM 自定义属性生效，符合 `style-src 'self'` 的 CSP。
+前端在 React 渲染前用 localStorage 的 `mailx.appearance` 副本应用上次外观以避免闪烁，随后以核心返回值为准并刷新副本。Web 在当前标签页的 `sessionStorage` 中记录已认证的 `mailx.boot.instance`，刷新时仅用它选择带 `.instance.<id>` 后缀的外观和语言缓存。会话确认后按实际实例选择业务缓存，退出时清除提示并恢复登录页偏好。首次读取到 `stored=false` 时导入旧版 `mailx.theme` 主题偏好并删除该键。外观通过 `<html>` 上的 CSSOM 自定义属性生效，符合 `style-src 'self'` 的 CSP。
 
 `general.language` 支持 `system | zh-CN | en`。没有设置文件时默认为 `system`；已有合法文件缺少语言字段时补 `zh-CN`，保留升级前语言；可解析文件中的非法语言回到 `system`，不丢弃其他有效设置。宿主启动时读取并缓存系统语言，中文标签含简繁体与地区变体均映射为 `zh-CN`，其他语言或读取失败使用 `en`；显式选择覆盖系统值，系统语言变化在重启后重新解析。核心只接收受支持语言，不依赖平台 API。此变更扩展现有设置文件，不迁移邮件数据库。
 

@@ -56,6 +56,7 @@ const startupFailure = {
 }
 
 async function mountWebApp() {
+  localStorage.setItem('mailx.language', JSON.stringify({ language: 'zh-CN', effectiveLocale: 'zh-CN' }))
   const fetch = vi.fn<typeof window.fetch>(async (url) => {
     if (url === '/api/v1/startup') return success({ state: 'ready', revision: 1 })
     if (url === '/api/v1/accounts') return success([])
