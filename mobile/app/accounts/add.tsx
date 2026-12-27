@@ -1,20 +1,18 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
-  Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
-  TextInput,
   View,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useQueryClient } from "@tanstack/react-query";
+import * as Haptics from "expo-haptics";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
@@ -30,12 +28,20 @@ import type {
 } from "@mailx/generated/accounts";
 
 import {
-  GlassButton,
-  GlassPillGroup,
-} from "@/components/glass/GlassPrimitives";
+  AnimatedChevron,
+  AnimatedCollapsible,
+} from "@/components/AnimatedCollapsible";
+import { GlassButton } from "@/components/glass/GlassPrimitives";
+import {
+  FormTextFieldRow,
+  ProviderLogoBadge,
+  SettingsGroup,
+  SettingsSegmentedRow,
+  SettingsSwitchRow,
+} from "@/components/settings/SettingsPrimitives";
 import {
   findMobileProvider,
-  MOBILE_PROVIDERS,
+  groupMobileProviders,
   type MobileMailProvider,
 } from "@/features/accounts/providers";
 import { formatMobileError } from "@/lib/errors";
@@ -61,7 +67,7 @@ export default function AddEditAccountScreen() {
 
   const [existing, setExisting] = useState<Account | null>(null);
   const [selectedProvider, setSelectedProvider] =
-    useState<MobileMailProvider | null>(editId ? null : null);
+    useState<MobileMailProvider | null>(null);
 
   // Common form fields
   const [displayName, setDisplayName] = useState("");
@@ -107,7 +113,10 @@ export default function AddEditAccountScreen() {
     useState<DraftConnectionVerification | null>(null);
   const verificationAbortRef = useRef<AbortController | null>(null);
   const [saving, setSaving] = useState(false);
+  const [removing, setRemoving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  const groupedProviders = useMemo(() => groupMobileProviders(), []);
 
   // Load existing account when editing
   useEffect(() => {
@@ -158,6 +167,9 @@ export default function AddEditAccountScreen() {
   }, [editId, t]);
 
   const chooseProvider = (provider: MobileMailProvider) => {
+    if (Platform.OS === "ios") {
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    }
     setSelectedProvider(provider);
     setVerificationReport(null);
     setFormError(null);
@@ -185,7 +197,40 @@ export default function AddEditAccountScreen() {
   };
 
   const isCustomServer = selectedProvider?.id === null;
-  const usesPlaintext = isCustomServer && (imapTls === "none" || smtpTls === "none");
+  const usesPlaintext =
+    isCustomServer && (imapTls === "none" || smtpTls === "none");
+
+  const credentialLabel = (() => {
+    if (!selectedProvider) {
+      return t("accounts:credPassword", { defaultValue: "Password" });
+    }
+    switch (selectedProvider.credentialKind) {
+      case "authorizationCode":
+        return t("accounts:credAuthCode", { defaultValue: "Auth code" });
+      case "appPassword":
+        return t("accounts:credAppPassword", { defaultValue: "App password" });
+      case "clientPassword":
+        return t("accounts:credClientPassword", {
+          defaultValue: "Client pass",
+        });
+      default:
+        return t("accounts:credPassword", { defaultValue: "Password" });
+    }
+  })();
+
+  const tlsOptions = useMemo(
+    () =>
+      [
+        { value: "implicit" as TlsMode, label: "SSL/TLS" },
+        { value: "startTls" as TlsMode, label: "STARTTLS" },
+        {
+          value: "none" as TlsMode,
+          label: t("accounts:tlsNone", { defaultValue: "None" }),
+          destructive: true,
+        },
+      ] as const,
+    [t],
+  );
 
   const buildConnectionInput = (): ConnectionInput | null => {
     const trimmedEmail = emailAddress.trim();
@@ -207,9 +252,10 @@ export default function AddEditAccountScreen() {
     }
     if (usesPlaintext && !confirmPlaintextRisk) {
       setFormError(
-        isZh
-          ? "已选择明文不加密传输，请先阅读警告并手动勾选确认风险。"
-          : "Plaintext connection selected. Please review the warning and confirm the risk.",
+        t("accounts:plaintextRequiredError", {
+          defaultValue:
+            "Plaintext selected. Review the warning and enable the risk confirmation toggle first.",
+        }),
       );
       return null;
     }
@@ -273,7 +319,9 @@ export default function AddEditAccountScreen() {
       imap: {
         host: imapHost.trim(),
         port: parsedImapPort,
-        tls: isCustomServer ? imapTls : (selectedProvider?.servers?.imap.tls ?? "implicit"),
+        tls: isCustomServer
+          ? imapTls
+          : (selectedProvider?.servers?.imap.tls ?? "implicit"),
         username: imapUser.trim() || trimmedEmail,
         ...(isCustomServer && imapTrustedCert
           ? { trustedCertificate: imapTrustedCert }
@@ -282,7 +330,9 @@ export default function AddEditAccountScreen() {
       smtp: {
         host: smtpHost.trim(),
         port: parsedSmtpPort,
-        tls: isCustomServer ? smtpTls : (selectedProvider?.servers?.smtp.tls ?? "implicit"),
+        tls: isCustomServer
+          ? smtpTls
+          : (selectedProvider?.servers?.smtp.tls ?? "implicit"),
         username: smtpUser.trim() || trimmedEmail,
         ...(isCustomServer && smtpTrustedCert
           ? { trustedCertificate: smtpTrustedCert }
@@ -335,15 +385,25 @@ export default function AddEditAccountScreen() {
     protocol: "imap" | "smtp",
     cert: CertificateDetails,
   ) => {
+    const proto = protocol.toUpperCase();
     Alert.alert(
-      isZh
-        ? `信任此 ${protocol.toUpperCase()} 证书？（高风险）`
-        : `Trust this ${protocol.toUpperCase()} certificate? (High risk)`,
-      `${isZh ? "仅对此账号的此端点生效。请核对证书指纹与主题：" : "Applies only to this endpoint of this account. Verify details:"}\n\nSubject: ${cert.subject}\nIssuer: ${cert.issuer}\nSHA-256: ${cert.sha256}`,
+      t("accounts:trustCertTitle", {
+        proto,
+        defaultValue: `Trust this ${proto} certificate? (High risk)`,
+      }),
+      `${t("accounts:trustCertBody", {
+        defaultValue:
+          "Applies only to this endpoint of this account. Verify certificate details:",
+      })}\n\nSubject: ${cert.subject}\nIssuer: ${cert.issuer}\nSHA-256: ${cert.sha256}`,
       [
-        { text: t("common:cancel", { defaultValue: "Cancel" }), style: "cancel" },
         {
-          text: isZh ? "确认信任此指纹" : "Trust exact fingerprint",
+          text: t("common:cancel", { defaultValue: "Cancel" }),
+          style: "cancel",
+        },
+        {
+          text: t("accounts:trustCertConfirm", {
+            defaultValue: "Trust exact fingerprint",
+          }),
           style: "destructive",
           onPress: () => {
             if (protocol === "imap") setImapTrustedCert(cert.sha256);
@@ -359,7 +419,8 @@ export default function AddEditAccountScreen() {
     const connection = buildConnectionInput();
     if (!connection) return;
 
-    const name = displayName.trim() || emailAddress.trim().split("@")[0] || "Mail";
+    const name =
+      displayName.trim() || emailAddress.trim().split("@")[0] || "Mail";
     setSaving(true);
     try {
       if (existing) {
@@ -406,6 +467,102 @@ export default function AddEditAccountScreen() {
     }
   };
 
+  const handleRemoveExisting = () => {
+    if (!existing || removing) return;
+    Alert.alert(
+      t("accounts:removeConfirmTitle", { defaultValue: "Remove account?" }),
+      t("accounts:removeConfirmBody", {
+        account: existing.emailAddress,
+        defaultValue: `Remove ${existing.emailAddress} and its local cache from this device? Mail on the server is not affected.`,
+      }),
+      [
+        {
+          text: t("common:cancel", { defaultValue: "Cancel" }),
+          style: "cancel",
+        },
+        {
+          text: t("common:delete", { defaultValue: "Remove" }),
+          style: "destructive",
+          onPress: () => {
+            setRemoving(true);
+            void mobileClient
+              .accountsRemove({
+                accountId: existing.id,
+                expectedRevision: existing.revision,
+                confirmAuthoritativeDestroy: false,
+              })
+              .then(async () => {
+                await queryClient.invalidateQueries({ queryKey: ["accounts"] });
+                await queryClient.invalidateQueries({ queryKey: ["folders"] });
+                await queryClient.invalidateQueries({ queryKey: ["emails"] });
+                showToast(
+                  t("accounts:removed", { defaultValue: "Account removed" }),
+                );
+                router.back();
+              })
+              .catch((err: unknown) => {
+                setFormError(formatMobileError(err, t));
+              })
+              .finally(() => setRemoving(false));
+          },
+        },
+      ],
+    );
+  };
+
+  const formatDomainBadge = (hint: string) => {
+    if (hint === "custom") {
+      return t("accounts:customDomainBadge", { defaultValue: "Manual" });
+    }
+    if (hint === "organization") {
+      return t("accounts:orgDomainBadge", { defaultValue: "Custom domain" });
+    }
+    return hint;
+  };
+
+  const renderProviderSection = (
+    title: string,
+    items: readonly MobileMailProvider[],
+  ) => (
+    <SettingsGroup title={title}>
+      {items.map((provider) => (
+        <Pressable
+          key={provider.id ?? "generic"}
+          onPress={() => chooseProvider(provider)}
+          accessibilityRole="button"
+          accessibilityLabel={isZh ? provider.nameZh : provider.nameEn}
+          style={({ pressed }) => [
+            styles.providerRow,
+            pressed ? { backgroundColor: palette.rowPressBg } : undefined,
+          ]}
+        >
+          <ProviderLogoBadge provider={provider} size={36} />
+          <Text
+            style={[styles.providerName, { color: palette.text }]}
+            numberOfLines={1}
+          >
+            {isZh ? provider.nameZh : provider.nameEn}
+          </Text>
+          <View style={styles.providerRight}>
+            <Text
+              style={[styles.providerDomain, { color: palette.textSubtle }]}
+              numberOfLines={1}
+            >
+              {formatDomainBadge(provider.domainHint)}
+            </Text>
+            <Ionicons
+              name="chevron-forward"
+              size={16}
+              color={palette.textSubtle}
+            />
+          </View>
+        </Pressable>
+      ))}
+    </SettingsGroup>
+  );
+
+  const canGoBackToPicker = Boolean(selectedProvider) && !existing && !editId;
+
   return (
     <KeyboardAvoidingView
       style={[styles.container, { backgroundColor: palette.canvas }]}
@@ -413,15 +570,16 @@ export default function AddEditAccountScreen() {
     >
       <Stack.Screen
         options={{
-          title: existing
-            ? t("accounts:editAccount", { defaultValue: "Edit account" })
-            : selectedProvider
-              ? isZh
-                ? selectedProvider.nameZh
-                : selectedProvider.nameEn
-              : t("accounts:addAccount", { defaultValue: "Add account" }),
+          title:
+            existing || editId
+              ? t("accounts:editAccount", { defaultValue: "Edit account" })
+              : selectedProvider
+                ? isZh
+                  ? selectedProvider.nameZh
+                  : selectedProvider.nameEn
+                : t("accounts:addAccount", { defaultValue: "Add account" }),
           headerLeft: () =>
-            selectedProvider && !existing ? (
+            canGoBackToPicker ? (
               <GlassButton
                 compact
                 variant="nav"
@@ -436,576 +594,589 @@ export default function AddEditAccountScreen() {
                   />
                 }
               />
-            ) : undefined,
+            ) : (
+              <GlassButton
+                compact
+                variant="nav"
+                inNativeHeader
+                onPress={() => router.back()}
+                accessibilityLabel={t("common:close", {
+                  defaultValue: "Close",
+                })}
+                icon={<Ionicons name="close" size={20} color={palette.text} />}
+              />
+            ),
         }}
       />
 
       {!selectedProvider ? (
         <ScrollView
           contentContainerStyle={[
-            styles.pickerContent,
+            styles.scrollContent,
             { paddingBottom: Math.max(insets.bottom, 16) + 28 },
           ]}
         >
-          <Text style={[styles.sectionHint, { color: palette.textMuted }]}>
-            {t("accounts:chooseProvider", {
-              defaultValue: "Choose your mail provider",
-            })}
-          </Text>
-          {MOBILE_PROVIDERS.map((provider) => (
-            <Pressable
-              key={provider.id ?? "generic"}
-              onPress={() => chooseProvider(provider)}
-              style={({ pressed }) => [
-                styles.providerRow,
-                {
-                  backgroundColor: pressed
-                    ? palette.surfaceMuted
-                    : palette.surface,
-                },
-              ]}
-            >
-              {provider.logo ? (
-                <Image
-                  source={provider.logo}
-                  style={[
-                    styles.providerLogo,
-                    provider.logoShape === "launcher"
-                      ? styles.launcherLogo
-                      : undefined,
-                  ]}
-                  resizeMode="contain"
-                />
-              ) : (
-                <View
-                  style={[
-                    styles.genericIcon,
-                    { backgroundColor: palette.controlActiveBg },
-                  ]}
-                >
-                  <Ionicons
-                    name="server-outline"
-                    size={18}
-                    color={palette.primary}
-                  />
-                </View>
-              )}
-              <View style={styles.providerInfo}>
-                <Text style={[styles.providerName, { color: palette.text }]}>
-                  {isZh ? provider.nameZh : provider.nameEn}
-                </Text>
-                <Text
-                  style={[styles.providerDomain, { color: palette.textSubtle }]}
-                >
-                  {provider.domainHint}
-                </Text>
-              </View>
-              <Ionicons
-                name="chevron-forward"
-                size={18}
-                color={palette.textSubtle}
-              />
-            </Pressable>
-          ))}
+          {renderProviderSection(
+            t("accounts:groupPopular", { defaultValue: "Popular Mailboxes" }),
+            groupedProviders.popular,
+          )}
+          {renderProviderSection(
+            t("accounts:groupEnterprise", {
+              defaultValue: "Global & Workspace",
+            }),
+            groupedProviders.enterprise,
+          )}
+          {renderProviderSection(
+            t("accounts:groupCustom", { defaultValue: "Custom Server" }),
+            groupedProviders.custom,
+          )}
         </ScrollView>
       ) : (
         <ScrollView
           contentContainerStyle={[
-            styles.formContent,
-            { paddingBottom: Math.max(insets.bottom, 16) + 28 },
+            styles.scrollContent,
+            { paddingBottom: Math.max(insets.bottom, 16) + 32 },
           ]}
           keyboardShouldPersistTaps="handled"
         >
+          {/* Provider Identity & Setup Guidance Card */}
           <View
-            style={[styles.helpBox, { backgroundColor: palette.surface }]}
+            style={[styles.providerHero, { backgroundColor: palette.surface }]}
           >
-            <Text style={[styles.helpText, { color: palette.textMuted }]}>
-              {isZh ? selectedProvider.helpZh : selectedProvider.helpEn}
-            </Text>
-          </View>
-
-          <View style={[styles.card, { backgroundColor: palette.surface }]}>
-            <Text style={[styles.fieldLabel, { color: palette.textMuted }]}>
-              {t("accounts:displayName", { defaultValue: "Account name" })}
-            </Text>
-            <TextInput
-              value={displayName}
-              onChangeText={setDisplayName}
-              placeholder={isZh ? "例如：工作邮箱" : "e.g. Work"}
-              placeholderTextColor={palette.textSubtle}
-              style={[
-                styles.input,
-                { color: palette.text, borderColor: palette.border },
-              ]}
-            />
-
-            <Text style={[styles.fieldLabel, { color: palette.textMuted }]}>
-              {t("accounts:emailAddress", { defaultValue: "Email address" })}
-            </Text>
-            <TextInput
-              value={emailAddress}
-              onChangeText={setEmailAddress}
-              placeholder={`you@${selectedProvider.domainHint === "custom" || selectedProvider.domainHint === "organization" ? "example.com" : selectedProvider.domainHint}`}
-              placeholderTextColor={palette.textSubtle}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="email-address"
-              style={[
-                styles.input,
-                { color: palette.text, borderColor: palette.border },
-              ]}
-            />
-
-            <Text style={[styles.fieldLabel, { color: palette.textMuted }]}>
-              {selectedProvider.credentialKind === "authorizationCode"
-                ? isZh
-                  ? "客户端授权码"
-                  : "Authorization code"
-                : selectedProvider.credentialKind === "appPassword"
-                  ? isZh
-                    ? "应用专用密码"
-                    : "App password"
-                  : selectedProvider.credentialKind === "clientPassword"
-                    ? isZh
-                      ? "客户端专用密码"
-                      : "Client-specific password"
-                    : isZh
-                      ? "密码"
-                      : "Password"}
-            </Text>
+            <View style={styles.providerHeroTop}>
+              <ProviderLogoBadge
+                provider={selectedProvider}
+                accountColor={color}
+                showColorDot
+                size={42}
+              />
+              <View style={styles.flex1}>
+                <Text
+                  style={[styles.providerHeroTitle, { color: palette.text }]}
+                  numberOfLines={1}
+                >
+                  {isZh ? selectedProvider.nameZh : selectedProvider.nameEn}
+                </Text>
+                <Text
+                  style={[
+                    styles.providerHeroSubtitle,
+                    { color: palette.textSubtle },
+                  ]}
+                  numberOfLines={1}
+                >
+                  IMAP · SMTP
+                </Text>
+              </View>
+            </View>
             <View
               style={[
-                styles.passwordRow,
-                { borderColor: palette.border },
+                styles.helpCallout,
+                { backgroundColor: palette.surfaceMuted },
               ]}
             >
-              <TextInput
-                value={password}
-                onChangeText={setPassword}
-                placeholder={
-                  existing
-                    ? isZh
-                      ? "留空以保留当前密码"
-                      : "Leave blank to keep existing"
-                    : "••••••••••••"
-                }
-                placeholderTextColor={palette.textSubtle}
-                secureTextEntry={!showPassword}
-                autoCapitalize="none"
-                autoCorrect={false}
-                spellCheck={false}
-                style={[styles.passwordInput, { color: palette.text }]}
+              <Ionicons
+                name="information-circle-outline"
+                size={17}
+                color={palette.primary}
+                style={styles.helpIcon}
               />
-              <Pressable
-                onPress={() => setShowPassword((prev) => !prev)}
-                hitSlop={8}
-                accessibilityRole="button"
-                accessibilityLabel={
-                  showPassword
-                    ? isZh
-                      ? "隐藏密码"
-                      : "Hide password"
-                    : isZh
-                      ? "显示密码"
-                      : "Show password"
-                }
-              >
-                <Ionicons
-                  name={showPassword ? "eye-off-outline" : "eye-outline"}
-                  size={20}
-                  color={palette.textMuted}
-                />
-              </Pressable>
-            </View>
-
-            <Text style={[styles.fieldLabel, { color: palette.textMuted }]}>
-              {isZh ? "账号标识色" : "Account color"}
-            </Text>
-            <View style={styles.colorRow}>
-              {ACCOUNT_COLORS.map((hex) => {
-                const active = color === hex;
-                return (
-                  <Pressable
-                    key={hex ?? "none"}
-                    onPress={() => setColor(hex)}
-                    style={[
-                      styles.colorSwatch,
-                      {
-                        backgroundColor: hex ?? palette.surfaceMuted,
-                        borderColor: active ? palette.text : palette.border,
-                        borderWidth: active ? 2.5 : 1,
-                      },
-                    ]}
-                  />
-                );
-              })}
+              <Text style={[styles.helpText, { color: palette.textMuted }]}>
+                {isZh ? selectedProvider.helpZh : selectedProvider.helpEn}
+              </Text>
             </View>
           </View>
 
-          {/* Server settings: always expanded for custom servers, collapsible for presets */}
-          {!isCustomServer ? (
-            <Pressable
-              onPress={() => setShowAdvanced((prev) => !prev)}
-              style={[styles.advancedToggle, { backgroundColor: palette.surface }]}
-            >
-              <Text style={[styles.cardTitle, { color: palette.text }]}>
-                {isZh ? "高级设置（自定义收发用户名 / 服务器）" : "Advanced settings (custom username / server)"}
-              </Text>
-              <Ionicons
-                name={showAdvanced ? "chevron-up" : "chevron-down"}
-                size={18}
-                color={palette.textMuted}
-              />
-            </Pressable>
-          ) : null}
+          {/* Account Credentials & Accent Color */}
+          <SettingsGroup
+            title={t("accounts:sectionCredentials", {
+              defaultValue: "Account & Credentials",
+            })}
+          >
+            <FormTextFieldRow
+              label={t("accounts:displayName", { defaultValue: "Name" })}
+              value={displayName}
+              onChangeText={setDisplayName}
+              placeholder={t("accounts:displayNamePlaceholder", {
+                defaultValue: "e.g. Work",
+              })}
+              autoCapitalize="words"
+            />
 
-          {isCustomServer || showAdvanced ? (
-            <View style={[styles.card, { backgroundColor: palette.surface }]}>
-              <Text style={[styles.cardTitle, { color: palette.text }]}>
-                IMAP
+            <FormTextFieldRow
+              label={t("accounts:emailAddress", { defaultValue: "Email" })}
+              value={emailAddress}
+              onChangeText={setEmailAddress}
+              placeholder={`you@${
+                selectedProvider.domainHint === "custom" ||
+                selectedProvider.domainHint === "organization"
+                  ? "example.com"
+                  : selectedProvider.domainHint
+              }`}
+              keyboardType="email-address"
+            />
+
+            <FormTextFieldRow
+              label={credentialLabel}
+              value={password}
+              onChangeText={setPassword}
+              placeholder={
+                existing
+                  ? t("accounts:passwordKeepPlaceholder", {
+                      defaultValue: "Leave blank to keep current",
+                    })
+                  : "••••••••••••"
+              }
+              secureTextEntry={!showPassword}
+              trailing={
+                <Pressable
+                  onPress={() => setShowPassword((prev) => !prev)}
+                  hitSlop={10}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    showPassword
+                      ? t("accounts:hidePassword", {
+                          defaultValue: "Hide password",
+                        })
+                      : t("accounts:showPassword", {
+                          defaultValue: "Show password",
+                        })
+                  }
+                >
+                  <Ionicons
+                    name={showPassword ? "eye-off-outline" : "eye-outline"}
+                    size={19}
+                    color={palette.textMuted}
+                  />
+                </Pressable>
+              }
+            />
+
+            <View style={styles.colorFieldRow}>
+              <Text
+                style={[styles.colorFieldLabel, { color: palette.textMuted }]}
+              >
+                {t("accounts:accountColor", { defaultValue: "Accent color" })}
               </Text>
-              <TextInput
-                value={imapHost}
-                onChangeText={setImapHost}
-                placeholder="imap.example.com"
-                placeholderTextColor={palette.textSubtle}
-                autoCapitalize="none"
-                autoCorrect={false}
-                style={[
-                  styles.input,
-                  { color: palette.text, borderColor: palette.border },
+              <View style={styles.colorSwatches}>
+                {ACCOUNT_COLORS.map((hex) => {
+                  const active = color === hex;
+                  return (
+                    <Pressable
+                      key={hex ?? "none"}
+                      onPress={() => {
+                        if (Platform.OS === "ios") {
+                          void Haptics.selectionAsync();
+                        }
+                        setColor(hex);
+                      }}
+                      hitSlop={4}
+                      accessibilityRole="radio"
+                      accessibilityState={{ checked: active }}
+                      style={[
+                        styles.colorSwatch,
+                        {
+                          backgroundColor: hex ?? palette.surfaceMuted,
+                          borderColor:
+                            hex === null
+                              ? active
+                                ? palette.primary
+                                : palette.border
+                              : "transparent",
+                          borderWidth: hex === null ? 1.5 : 0,
+                        },
+                      ]}
+                    >
+                      {active ? (
+                        <Ionicons
+                          name="checkmark"
+                          size={15}
+                          color={hex ? palette.onBrand : palette.text}
+                        />
+                      ) : null}
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+          </SettingsGroup>
+
+          {/* Server Settings: Collapsible for presets, Always Expanded for Custom Server */}
+          {!isCustomServer ? (
+            <SettingsGroup>
+              <Pressable
+                onPress={() => {
+                  if (Platform.OS === "ios") {
+                    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  }
+                  setShowAdvanced((prev) => !prev);
+                }}
+                accessibilityRole="button"
+                accessibilityState={{ expanded: showAdvanced }}
+                style={({ pressed }) => [
+                  styles.expandRow,
+                  pressed ? { backgroundColor: palette.rowPressBg } : undefined,
                 ]}
-              />
-              <View style={styles.inlineRow}>
-                <TextInput
+              >
+                <View style={styles.flex1}>
+                  <Text style={[styles.expandTitle, { color: palette.text }]}>
+                    {t("accounts:advancedServersTitle", {
+                      defaultValue: "Advanced server settings",
+                    })}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.expandSubtitle,
+                      { color: palette.textSubtle },
+                    ]}
+                  >
+                    {t("accounts:advancedServersSubtitle", {
+                      defaultValue: "Custom IMAP/SMTP username, host & port",
+                    })}
+                  </Text>
+                </View>
+                <AnimatedChevron
+                  open={showAdvanced}
+                  color={palette.textMuted}
+                  variant="down-up"
+                />
+              </Pressable>
+
+              <AnimatedCollapsible open={showAdvanced}>
+                <View style={styles.advancedBody}>
+                  <Text
+                    style={[styles.subGroupCap, { color: palette.textSubtle }]}
+                  >
+                    IMAP
+                  </Text>
+                  <FormTextFieldRow
+                    label={t("accounts:hostLabel", { defaultValue: "Host" })}
+                    value={imapHost}
+                    onChangeText={setImapHost}
+                    placeholder="imap.example.com"
+                  />
+                  <FormTextFieldRow
+                    label={t("accounts:portLabel", { defaultValue: "Port" })}
+                    value={imapPort}
+                    onChangeText={setImapPort}
+                    placeholder="993"
+                    keyboardType="number-pad"
+                  />
+                  <FormTextFieldRow
+                    label={t("accounts:usernameLabel", {
+                      defaultValue: "Username",
+                    })}
+                    value={imapUser}
+                    onChangeText={setImapUser}
+                    placeholder={t("accounts:usernameOptionalPlaceholder", {
+                      defaultValue: "Defaults to email address",
+                    })}
+                  />
+
+                  <Text
+                    style={[
+                      styles.subGroupCap,
+                      styles.subGroupCapSpaced,
+                      { color: palette.textSubtle },
+                    ]}
+                  >
+                    SMTP
+                  </Text>
+                  <FormTextFieldRow
+                    label={t("accounts:hostLabel", { defaultValue: "Host" })}
+                    value={smtpHost}
+                    onChangeText={setSmtpHost}
+                    placeholder="smtp.example.com"
+                  />
+                  <FormTextFieldRow
+                    label={t("accounts:portLabel", { defaultValue: "Port" })}
+                    value={smtpPort}
+                    onChangeText={setSmtpPort}
+                    placeholder="465"
+                    keyboardType="number-pad"
+                  />
+                  <FormTextFieldRow
+                    label={t("accounts:usernameLabel", {
+                      defaultValue: "Username",
+                    })}
+                    value={smtpUser}
+                    onChangeText={setSmtpUser}
+                    placeholder={t("accounts:usernameOptionalPlaceholder", {
+                      defaultValue: "Defaults to email address",
+                    })}
+                  />
+                </View>
+              </AnimatedCollapsible>
+            </SettingsGroup>
+          ) : (
+            <>
+              <SettingsGroup
+                title={t("accounts:imapSection", {
+                  defaultValue: "Incoming Server (IMAP)",
+                })}
+              >
+                <FormTextFieldRow
+                  label={t("accounts:hostLabel", { defaultValue: "Host" })}
+                  value={imapHost}
+                  onChangeText={setImapHost}
+                  placeholder="imap.example.com"
+                />
+                <FormTextFieldRow
+                  label={t("accounts:portLabel", { defaultValue: "Port" })}
                   value={imapPort}
                   onChangeText={setImapPort}
                   placeholder="993"
                   keyboardType="number-pad"
-                  placeholderTextColor={palette.textSubtle}
-                  style={[
-                    styles.input,
-                    styles.portInput,
-                    { color: palette.text, borderColor: palette.border },
-                  ]}
                 />
-                <TextInput
+                <FormTextFieldRow
+                  label={t("accounts:usernameLabel", {
+                    defaultValue: "Username",
+                  })}
                   value={imapUser}
                   onChangeText={setImapUser}
-                  placeholder={isZh ? "IMAP 用户名（默认同邮箱）" : "IMAP username (optional)"}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  placeholderTextColor={palette.textSubtle}
-                  style={[
-                    styles.input,
-                    styles.flex1,
-                    { color: palette.text, borderColor: palette.border },
-                  ]}
+                  placeholder={t("accounts:usernameOptionalPlaceholder", {
+                    defaultValue: "Defaults to email address",
+                  })}
                 />
-              </View>
-              {isCustomServer ? (
-                <GlassPillGroup spacing={6}>
-                  {(["implicit", "startTls", "none"] as TlsMode[]).map((mode) => (
-                    <GlassButton
-                      key={`imap-${mode}`}
-                      compact
-                      active={imapTls === mode}
-                      destructive={mode === "none" && imapTls === "none"}
-                      onPress={() => {
-                        setImapTls(mode);
-                        if (mode === "none") setConfirmPlaintextRisk(false);
-                      }}
-                      label={
-                        mode === "implicit"
-                          ? "SSL/TLS"
-                          : mode === "startTls"
-                            ? "STARTTLS"
-                            : isZh
-                              ? "不加密"
-                              : "None"
-                      }
-                      accessibilityLabel={`IMAP TLS ${mode}`}
-                    />
-                  ))}
-                </GlassPillGroup>
-              ) : null}
-              {imapTrustedCert ? (
-                <View
-                  style={[
-                    styles.riskBadge,
-                    { backgroundColor: palette.warningBg },
-                  ]}
-                >
-                  <Text
-                    style={[styles.riskText, { color: palette.warning }]}
-                    numberOfLines={2}
+                <SettingsSegmentedRow
+                  label={t("accounts:encryptionLabel", {
+                    defaultValue: "Encryption",
+                  })}
+                  value={imapTls}
+                  options={tlsOptions}
+                  onChange={(mode) => {
+                    setImapTls(mode);
+                    if (mode === "none") setConfirmPlaintextRisk(false);
+                  }}
+                />
+                {imapTrustedCert ? (
+                  <View
+                    style={[
+                      styles.riskBadge,
+                      { backgroundColor: palette.warningBg },
+                    ]}
                   >
-                    {isZh
-                      ? `已固定信任 IMAP 证书指纹：${imapTrustedCert.slice(0, 16)}…`
-                      : `Pinned IMAP certificate: ${imapTrustedCert.slice(0, 16)}…`}
-                  </Text>
-                  <Pressable onPress={() => setImapTrustedCert(undefined)}>
-                    <Text style={{ color: palette.destructive, fontWeight: "600" }}>
-                      {t("common:clear", { defaultValue: "Clear" })}
+                    <Text
+                      style={[styles.riskText, { color: palette.warning }]}
+                      numberOfLines={2}
+                    >
+                      {t("accounts:pinnedCertImap", {
+                        fp: imapTrustedCert.slice(0, 16),
+                        defaultValue: `Pinned IMAP certificate: ${imapTrustedCert.slice(0, 16)}…`,
+                      })}
                     </Text>
-                  </Pressable>
-                </View>
-              ) : null}
+                    <GlassButton
+                      compact
+                      variant="ghost"
+                      destructive
+                      onPress={() => setImapTrustedCert(undefined)}
+                      label={t("common:clear", { defaultValue: "Clear" })}
+                      accessibilityLabel={t("common:clear", {
+                        defaultValue: "Clear",
+                      })}
+                    />
+                  </View>
+                ) : null}
+              </SettingsGroup>
 
-              <Text
-                style={[styles.cardTitle, { color: palette.text, marginTop: 12 }]}
+              <SettingsGroup
+                title={t("accounts:smtpSection", {
+                  defaultValue: "Outgoing Server (SMTP)",
+                })}
               >
-                SMTP
-              </Text>
-              <TextInput
-                value={smtpHost}
-                onChangeText={setSmtpHost}
-                placeholder="smtp.example.com"
-                placeholderTextColor={palette.textSubtle}
-                autoCapitalize="none"
-                autoCorrect={false}
-                style={[
-                  styles.input,
-                  { color: palette.text, borderColor: palette.border },
-                ]}
-              />
-              <View style={styles.inlineRow}>
-                <TextInput
+                <FormTextFieldRow
+                  label={t("accounts:hostLabel", { defaultValue: "Host" })}
+                  value={smtpHost}
+                  onChangeText={setSmtpHost}
+                  placeholder="smtp.example.com"
+                />
+                <FormTextFieldRow
+                  label={t("accounts:portLabel", { defaultValue: "Port" })}
                   value={smtpPort}
                   onChangeText={setSmtpPort}
                   placeholder="465"
                   keyboardType="number-pad"
-                  placeholderTextColor={palette.textSubtle}
-                  style={[
-                    styles.input,
-                    styles.portInput,
-                    { color: palette.text, borderColor: palette.border },
-                  ]}
                 />
-                <TextInput
+                <FormTextFieldRow
+                  label={t("accounts:usernameLabel", {
+                    defaultValue: "Username",
+                  })}
                   value={smtpUser}
                   onChangeText={setSmtpUser}
-                  placeholder={isZh ? "用户名（默认同邮箱）" : "Username (optional)"}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  placeholderTextColor={palette.textSubtle}
-                  style={[
-                    styles.input,
-                    styles.flex1,
-                    { color: palette.text, borderColor: palette.border },
-                  ]}
+                  placeholder={t("accounts:usernameOptionalPlaceholder", {
+                    defaultValue: "Defaults to email address",
+                  })}
                 />
-              </View>
-              {isCustomServer ? (
-                <GlassPillGroup spacing={6}>
-                  {(["implicit", "startTls", "none"] as TlsMode[]).map((mode) => (
+                <SettingsSegmentedRow
+                  label={t("accounts:encryptionLabel", {
+                    defaultValue: "Encryption",
+                  })}
+                  value={smtpTls}
+                  options={tlsOptions}
+                  onChange={(mode) => {
+                    setSmtpTls(mode);
+                    if (mode === "none") setConfirmPlaintextRisk(false);
+                  }}
+                />
+                {smtpTrustedCert ? (
+                  <View
+                    style={[
+                      styles.riskBadge,
+                      { backgroundColor: palette.warningBg },
+                    ]}
+                  >
+                    <Text
+                      style={[styles.riskText, { color: palette.warning }]}
+                      numberOfLines={2}
+                    >
+                      {t("accounts:pinnedCertSmtp", {
+                        fp: smtpTrustedCert.slice(0, 16),
+                        defaultValue: `Pinned SMTP certificate: ${smtpTrustedCert.slice(0, 16)}…`,
+                      })}
+                    </Text>
                     <GlassButton
-                      key={`smtp-${mode}`}
                       compact
-                      active={smtpTls === mode}
-                      destructive={mode === "none" && smtpTls === "none"}
-                      onPress={() => {
-                        setSmtpTls(mode);
-                        if (mode === "none") setConfirmPlaintextRisk(false);
-                      }}
-                      label={
-                        mode === "implicit"
-                          ? "SSL/TLS"
-                          : mode === "startTls"
-                            ? "STARTTLS"
-                            : isZh
-                              ? "不加密"
-                              : "None"
-                      }
-                      accessibilityLabel={`SMTP TLS ${mode}`}
+                      variant="ghost"
+                      destructive
+                      onPress={() => setSmtpTrustedCert(undefined)}
+                      label={t("common:clear", { defaultValue: "Clear" })}
+                      accessibilityLabel={t("common:clear", {
+                        defaultValue: "Clear",
+                      })}
                     />
-                  ))}
-                </GlassPillGroup>
-              ) : null}
-              {smtpTrustedCert ? (
-                <View
-                  style={[
-                    styles.riskBadge,
-                    { backgroundColor: palette.warningBg },
-                  ]}
-                >
-                  <Text
-                    style={[styles.riskText, { color: palette.warning }]}
-                    numberOfLines={2}
-                  >
-                    {isZh
-                      ? `已固定信任 SMTP 证书指纹：${smtpTrustedCert.slice(0, 16)}…`
-                      : `Pinned SMTP certificate: ${smtpTrustedCert.slice(0, 16)}…`}
-                  </Text>
-                  <Pressable onPress={() => setSmtpTrustedCert(undefined)}>
-                    <Text style={{ color: palette.destructive, fontWeight: "600" }}>
-                      {t("common:clear", { defaultValue: "Clear" })}
-                    </Text>
-                  </Pressable>
-                </View>
-              ) : null}
+                  </View>
+                ) : null}
 
-              {/* Loud warning + explicit confirmation for plaintext custom servers */}
-              {usesPlaintext ? (
-                <View
-                  style={[
-                    styles.dangerBox,
-                    { backgroundColor: palette.destructiveBg },
-                  ]}
-                >
-                  <Text
-                    style={[styles.dangerTitle, { color: palette.destructive }]}
+                {usesPlaintext ? (
+                  <View
+                    style={[
+                      styles.dangerBox,
+                      { backgroundColor: palette.destructiveBg },
+                    ]}
                   >
-                    {isZh
-                      ? "危险选项：明文传输（不加密）"
-                      : "Dangerous: Unencrypted connection"}
-                  </Text>
-                  <Text
-                    style={[styles.dangerBody, { color: palette.text }]}
-                  >
-                    {isZh
-                      ? "密码与邮件内容将以明文在网络上传输，易被窃听或篡改。仅在完全可信的内网环境开启。"
-                      : "Your password and mail will travel in plaintext and can be intercepted. Only use on a trusted private network."}
-                  </Text>
-                  <View style={styles.switchRow}>
-                    <Text style={[styles.flex1, { color: palette.text, fontSize: 13 }]}>
-                      {isZh
-                        ? "我了解风险并确认此端点使用明文传输"
-                        : "I understand the risk and confirm plaintext"}
+                    <Text
+                      style={[
+                        styles.dangerTitle,
+                        { color: palette.destructive },
+                      ]}
+                    >
+                      {t("accounts:plaintextDangerTitle", {
+                        defaultValue: "Dangerous: Unencrypted connection",
+                      })}
                     </Text>
-                    <Switch
+                    <Text style={[styles.dangerBody, { color: palette.text }]}>
+                      {t("accounts:plaintextDangerBody", {
+                        defaultValue:
+                          "Passwords and mail travel in plaintext and can be intercepted. Only enable on a trusted private network.",
+                      })}
+                    </Text>
+                    <SettingsSwitchRow
+                      label={t("accounts:plaintextConfirmLabel", {
+                        defaultValue:
+                          "I understand the risk and confirm plaintext",
+                      })}
                       value={confirmPlaintextRisk}
                       onValueChange={setConfirmPlaintextRisk}
                     />
                   </View>
-                </View>
-              ) : null}
-            </View>
-          ) : null}
+                ) : null}
+              </SettingsGroup>
+            </>
+          )}
 
-          {/* Account Proxy Routing */}
-          <View style={[styles.card, { backgroundColor: palette.surface }]}>
-            <Text style={[styles.cardTitle, { color: palette.text }]}>
-              {t("accounts:networkRouteLabel", {
-                defaultValue: "Network route",
-              })}
-            </Text>
-            <GlassPillGroup spacing={8}>
-              <GlassButton
-                compact
-                active={routeKind === "inherit"}
-                onPress={() => setRouteKind("inherit")}
-                label={t("accounts:routeInherit", {
-                  defaultValue: "Default",
-                })}
-                accessibilityLabel={t("accounts:routeInherit", {
-                  defaultValue: "Default",
-                })}
-              />
-              <GlassButton
-                compact
-                active={routeKind === "direct"}
-                onPress={() => setRouteKind("direct")}
-                label={t("settings:mobile.routeDirect", {
-                  defaultValue: "Direct",
-                })}
-                accessibilityLabel={t("settings:mobile.routeDirect", {
-                  defaultValue: "Direct",
-                })}
-              />
-              <GlassButton
-                compact
-                active={routeKind === "custom"}
-                onPress={() => setRouteKind("custom")}
-                label={t("settings:mobile.routeCustom", {
-                  defaultValue: "Custom proxy",
-                })}
-                accessibilityLabel={t("settings:mobile.routeCustom", {
-                  defaultValue: "Custom proxy",
-                })}
-              />
-            </GlassPillGroup>
+          {/* Account Network Route */}
+          <SettingsGroup
+            title={t("accounts:networkRouteLabel", {
+              defaultValue: "Network route",
+            })}
+          >
+            <SettingsSegmentedRow
+              value={routeKind}
+              options={[
+                {
+                  value: "inherit",
+                  label: t("accounts:routeInherit", {
+                    defaultValue: "Default",
+                  }),
+                },
+                {
+                  value: "direct",
+                  label: t("settings:mobile.routeDirect", {
+                    defaultValue: "Direct",
+                  }),
+                },
+                {
+                  value: "custom",
+                  label: t("settings:mobile.routeCustom", {
+                    defaultValue: "Custom proxy",
+                  }),
+                },
+              ]}
+              onChange={setRouteKind}
+            />
 
-            {routeKind === "custom" ? (
-              <View style={styles.proxyFields}>
-                <GlassPillGroup spacing={8}>
-                  {(["socks5", "httpConnect"] as ProxyKind[]).map((kind) => (
-                    <GlassButton
-                      key={kind}
-                      compact
-                      active={proxyKind === kind}
-                      onPress={() => setProxyKind(kind)}
-                      label={kind === "socks5" ? "SOCKS5" : "HTTP CONNECT"}
-                      accessibilityLabel={kind}
-                    />
-                  ))}
-                </GlassPillGroup>
-                <View style={styles.inlineRow}>
-                  <TextInput
-                    value={proxyHost}
-                    onChangeText={setProxyHost}
-                    placeholder="127.0.0.1"
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    placeholderTextColor={palette.textSubtle}
-                    style={[
-                      styles.input,
-                      styles.flex1,
-                      { color: palette.text, borderColor: palette.border },
-                    ]}
-                  />
-                  <TextInput
-                    value={proxyPort}
-                    onChangeText={setProxyPort}
-                    placeholder="1080"
-                    keyboardType="number-pad"
-                    placeholderTextColor={palette.textSubtle}
-                    style={[
-                      styles.input,
-                      styles.portInput,
-                      { color: palette.text, borderColor: palette.border },
-                    ]}
-                  />
-                </View>
-                <View style={styles.inlineRow}>
-                  <TextInput
-                    value={proxyUser}
-                    onChangeText={setProxyUser}
-                    placeholder={isZh ? "代理用户名（可选）" : "Proxy user (optional)"}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    placeholderTextColor={palette.textSubtle}
-                    style={[
-                      styles.input,
-                      styles.flex1,
-                      { color: palette.text, borderColor: palette.border },
-                    ]}
-                  />
-                  <TextInput
-                    value={proxyPass}
-                    onChangeText={setProxyPass}
-                    placeholder={isZh ? "代理密码" : "Proxy pass"}
-                    secureTextEntry
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    placeholderTextColor={palette.textSubtle}
-                    style={[
-                      styles.input,
-                      styles.flex1,
-                      { color: palette.text, borderColor: palette.border },
-                    ]}
-                  />
-                </View>
+            <AnimatedCollapsible open={routeKind === "custom"}>
+              <View style={styles.proxySection}>
+                <SettingsSegmentedRow
+                  label={t("settings:mobile.proxyProtocol", {
+                    defaultValue: "Proxy protocol",
+                  })}
+                  value={proxyKind}
+                  options={[
+                    { value: "socks5", label: "SOCKS5" },
+                    { value: "httpConnect", label: "HTTP CONNECT" },
+                  ]}
+                  onChange={setProxyKind}
+                />
+                <FormTextFieldRow
+                  label={t("settings:mobile.proxyHost", {
+                    defaultValue: "Proxy host",
+                  })}
+                  value={proxyHost}
+                  onChangeText={setProxyHost}
+                  placeholder="127.0.0.1"
+                />
+                <FormTextFieldRow
+                  label={t("settings:mobile.proxyPort", {
+                    defaultValue: "Port",
+                  })}
+                  value={proxyPort}
+                  onChangeText={setProxyPort}
+                  placeholder="1080"
+                  keyboardType="number-pad"
+                />
+                <FormTextFieldRow
+                  label={t("accounts:usernameLabel", {
+                    defaultValue: "Username",
+                  })}
+                  value={proxyUser}
+                  onChangeText={setProxyUser}
+                  placeholder={t("settings:mobile.proxyUsername", {
+                    defaultValue: "Username (optional)",
+                  })}
+                />
+                <FormTextFieldRow
+                  label={t("accounts:credPassword", {
+                    defaultValue: "Password",
+                  })}
+                  value={proxyPass}
+                  onChangeText={setProxyPass}
+                  placeholder={t("settings:mobile.proxyPassword", {
+                    defaultValue: "Password (optional)",
+                  })}
+                  secureTextEntry
+                />
               </View>
-            ) : null}
-          </View>
+            </AnimatedCollapsible>
+          </SettingsGroup>
 
-          {/* Live verification diagnostic output */}
+          {/* Connection Diagnostics */}
           {verificationReport ? (
-            <View style={[styles.card, { backgroundColor: palette.surface }]}>
-              <Text style={[styles.cardTitle, { color: palette.text }]}>
-                {isZh ? "连接验证结果" : "Verification result"}
-              </Text>
+            <SettingsGroup
+              title={t("accounts:verificationResultTitle", {
+                defaultValue: "Connection diagnostics",
+              })}
+              cardPadding={12}
+            >
               {(["imap", "smtp"] as const).map((proto) => {
                 const entry = verificationReport[proto];
                 const ok = entry.status === "verified";
@@ -1013,19 +1184,19 @@ export default function AddEditAccountScreen() {
                   <View key={proto} style={styles.verifyRow}>
                     <Ionicons
                       name={ok ? "checkmark-circle" : "alert-circle"}
-                      size={18}
+                      size={19}
                       color={ok ? palette.offlineGreen : palette.destructive}
                     />
                     <View style={styles.flex1}>
-                      <Text style={{ color: palette.text, fontWeight: "600" }}>
-                        {proto.toUpperCase()}:{" "}
+                      <Text style={[styles.verifyTitle, { color: palette.text }]}>
+                        {proto.toUpperCase()} ·{" "}
                         {ok
-                          ? isZh
-                            ? "验证通过"
-                            : "Verified"
-                          : isZh
-                            ? "验证失败"
-                            : "Failed"}
+                          ? t("accounts:protoVerified", {
+                              defaultValue: "Verified",
+                            })
+                          : t("accounts:protoFailed", {
+                              defaultValue: "Connection or auth failed",
+                            })}
                         {entry.code ? ` (${entry.code})` : ""}
                       </Text>
                       {isCustomServer && entry.certificate ? (
@@ -1033,18 +1204,18 @@ export default function AddEditAccountScreen() {
                           onPress={() =>
                             confirmTrustCert(proto, entry.certificate!)
                           }
-                          style={{ marginTop: 6 }}
+                          style={styles.inspectCertBtn}
                         >
                           <Text
-                            style={{
-                              color: palette.warning,
-                              fontWeight: "600",
-                              fontSize: 13,
-                            }}
+                            style={[
+                              styles.inspectCertText,
+                              { color: palette.warning },
+                            ]}
                           >
-                            {isZh
-                              ? "查看并选择是否信任此自签/拒绝证书 →"
-                              : "Inspect refused certificate & trust pin →"}
+                            {t("accounts:inspectRefusedCert", {
+                              defaultValue:
+                                "Inspect refused certificate & trust pin →",
+                            })}
                           </Text>
                         </Pressable>
                       ) : null}
@@ -1052,59 +1223,128 @@ export default function AddEditAccountScreen() {
                   </View>
                 );
               })}
-            </View>
+            </SettingsGroup>
           ) : null}
 
           {formError ? (
-            <Text style={[styles.errorBanner, { color: palette.destructive }]}>
-              {formError}
-            </Text>
+            <View
+              style={[
+                styles.errorBox,
+                { backgroundColor: palette.destructiveBg },
+              ]}
+            >
+              <Ionicons
+                name="alert-circle-outline"
+                size={18}
+                color={palette.destructive}
+              />
+              <Text
+                selectable
+                style={[styles.errorText, { color: palette.destructive }]}
+              >
+                {formError}
+              </Text>
+            </View>
           ) : null}
 
-          {/* Action buttons */}
+          {/* Full-width Balanced Submit Bar */}
           <View style={styles.submitRow}>
-            <GlassPillGroup spacing={10}>
-              {verifying ? (
-                <GlassButton
-                  onPress={handleCancelVerification}
-                  label={t("common:cancel", { defaultValue: "Cancel" })}
-                  accessibilityLabel="Cancel verification"
-                  icon={
-                    <ActivityIndicator size="small" color={palette.primary} />
-                  }
-                />
-              ) : (
-                <GlassButton
-                  disabled={saving}
-                  onPress={() => void handleTestConnection()}
-                  label={t("accounts:testConnection", {
-                    defaultValue: "Test connection",
-                  })}
-                  accessibilityLabel="Test connection"
-                />
-              )}
-
+            {verifying ? (
               <GlassButton
-                variant="primary"
-                disabled={saving || verifying}
-                onPress={() => void handleSave()}
-                label={
-                  saving
-                    ? t("common:saving", { defaultValue: "Saving…" })
-                    : t("common:save", { defaultValue: "Save" })
-                }
-                accessibilityLabel="Save account"
+                onPress={handleCancelVerification}
+                label={t("common:cancel", { defaultValue: "Cancel" })}
+                accessibilityLabel={t("common:cancel", {
+                  defaultValue: "Cancel",
+                })}
                 icon={
-                  saving ? (
+                  <ActivityIndicator size="small" color={palette.primary} />
+                }
+                style={styles.submitSecondary}
+              />
+            ) : (
+              <GlassButton
+                disabled={saving || removing}
+                onPress={() => void handleTestConnection()}
+                label={t("accounts:testConnection", {
+                  defaultValue: "Verify",
+                })}
+                accessibilityLabel={t("accounts:testConnection", {
+                  defaultValue: "Verify",
+                })}
+                style={styles.submitSecondary}
+              />
+            )}
+
+            <GlassButton
+              variant="primary"
+              disabled={saving || verifying || removing}
+              onPress={() => void handleSave()}
+              label={
+                saving
+                  ? t("common:saving", { defaultValue: "Saving…" })
+                  : t("common:save", { defaultValue: "Save" })
+              }
+              accessibilityLabel={t("common:save", { defaultValue: "Save" })}
+              icon={
+                saving ? (
+                  <ActivityIndicator
+                    size="small"
+                    color={palette.primaryText}
+                  />
+                ) : undefined
+              }
+              style={styles.submitPrimary}
+            />
+          </View>
+
+          {/* Edit-mode Danger Zone */}
+          {existing ? (
+            <View style={styles.dangerSectionWrap}>
+              <SettingsGroup
+                title={t("accounts:dangerZoneSection", {
+                  defaultValue: "Danger zone",
+                })}
+              >
+                <Pressable
+                  disabled={removing || saving}
+                  onPress={handleRemoveExisting}
+                  accessibilityRole="button"
+                  accessibilityLabel={t("accounts:removeAccountAction", {
+                    defaultValue: "Remove account from device",
+                  })}
+                  style={({ pressed }) => [
+                    styles.dangerActionRow,
+                    pressed
+                      ? { backgroundColor: palette.destructiveBg }
+                      : undefined,
+                  ]}
+                >
+                  {removing ? (
                     <ActivityIndicator
                       size="small"
-                      color={palette.primaryText}
+                      color={palette.destructive}
                     />
-                  ) : undefined
-                }
-              />
-            </GlassPillGroup>
-          </View>
+                  ) : (
+                    <Ionicons
+                      name="trash-outline"
+                      size={19}
+                      color={palette.destructive}
+                    />
+                  )}
+                  <Text
+                    style={[
+                      styles.dangerActionText,
+                      { color: palette.destructive },
+                    ]}
+                  >
+                    {t("accounts:removeAccountAction", {
+                      defaultValue: "Remove account from device",
+                    })}
+                  </Text>
+                </Pressable>
+              </SettingsGroup>
+            </View>
+          ) : null}
         </ScrollView>
       )}
     </KeyboardAvoidingView>
@@ -1115,172 +1355,227 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
   },
-  pickerContent: {
-    padding: 16,
-    gap: 10,
-    paddingBottom: 40,
-  },
-  sectionHint: {
-    fontSize: 13,
-    fontWeight: "600",
-    marginBottom: 4,
-    paddingHorizontal: 4,
+  scrollContent: {
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    gap: 18,
   },
   providerRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 14,
-    borderRadius: 16,
-  },
-  providerLogo: {
-    width: 28,
-    height: 28,
-  },
-  launcherLogo: {
-    borderRadius: 6,
-  },
-  genericIcon: {
-    width: 28,
-    height: 28,
-    borderRadius: 8,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  providerInfo: {
-    flex: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    borderRadius: 12,
   },
   providerName: {
-    fontSize: 15,
-    fontWeight: "600",
+    flex: 1,
+    fontSize: 15.5,
+    fontWeight: "500",
+  },
+  providerRight: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    flexShrink: 1,
+    maxWidth: "42%",
   },
   providerDomain: {
-    fontSize: 12,
+    fontSize: 13,
+    flexShrink: 1,
   },
-  formContent: {
-    padding: 16,
-    gap: 14,
-    paddingBottom: 48,
-  },
-  helpBox: {
+  providerHero: {
+    borderRadius: 18,
     padding: 14,
-    borderRadius: 14,
+    gap: 12,
+  },
+  providerHeroTop: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  providerHeroTitle: {
+    fontSize: 16.5,
+    fontWeight: "700",
+  },
+  providerHeroSubtitle: {
+    fontSize: 12.5,
+    marginTop: 2,
+  },
+  helpCallout: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+  },
+  helpIcon: {
+    marginTop: 1,
+    flexShrink: 0,
   },
   helpText: {
+    flex: 1,
     fontSize: 13,
     lineHeight: 19,
   },
-  card: {
-    padding: 16,
-    borderRadius: 18,
-    gap: 10,
-  },
-  cardTitle: {
-    fontSize: 15,
-    fontWeight: "700",
-  },
-  fieldLabel: {
-    fontSize: 12,
-    fontWeight: "600",
-    marginTop: 2,
-  },
-  input: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 15,
-  },
-  passwordRow: {
+  colorFieldRow: {
     flexDirection: "row",
     alignItems: "center",
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 12,
-    paddingLeft: 12,
-    paddingRight: 10,
-  },
-  passwordInput: {
-    flex: 1,
+    paddingHorizontal: 12,
     paddingVertical: 10,
-    fontSize: 15,
+    gap: 10,
   },
-  advancedToggle: {
+  colorFieldLabel: {
+    width: 96,
+    fontSize: 14.5,
+    fontWeight: "500",
+    flexShrink: 0,
+  },
+  colorSwatches: {
+    flex: 1,
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 9,
+  },
+  colorSwatch: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  expandRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    borderRadius: 16,
-  },
-  inlineRow: {
-    flexDirection: "row",
-    gap: 8,
-  },
-  portInput: {
-    width: 84,
-  },
-  flex1: {
-    flex: 1,
-  },
-  colorRow: {
-    flexDirection: "row",
     gap: 10,
-    paddingVertical: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 12,
+    borderRadius: 12,
   },
-  colorSwatch: {
-    width: 26,
-    height: 26,
-    borderRadius: 13,
+  expandTitle: {
+    fontSize: 15.5,
+    fontWeight: "500",
   },
-  proxyFields: {
-    gap: 10,
-    marginTop: 6,
+  expandSubtitle: {
+    fontSize: 12.5,
+    marginTop: 2,
+  },
+  advancedBody: {
+    paddingTop: 4,
+    paddingBottom: 4,
+    gap: 2,
+  },
+  subGroupCap: {
+    fontSize: 12,
+    fontWeight: "700",
+    letterSpacing: 0.4,
+    paddingHorizontal: 12,
+    paddingTop: 6,
+    paddingBottom: 2,
+  },
+  subGroupCapSpaced: {
+    paddingTop: 12,
+  },
+  proxySection: {
+    paddingTop: 4,
+    gap: 2,
   },
   riskBadge: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     gap: 8,
-    padding: 10,
-    borderRadius: 10,
+    marginHorizontal: 10,
+    marginVertical: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 12,
   },
   riskText: {
     flex: 1,
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: "600",
   },
   dangerBox: {
+    marginHorizontal: 8,
+    marginVertical: 6,
     padding: 12,
-    borderRadius: 12,
-    gap: 8,
-    marginTop: 6,
+    borderRadius: 14,
+    gap: 6,
   },
   dangerTitle: {
-    fontSize: 13,
+    fontSize: 13.5,
     fontWeight: "700",
   },
   dangerBody: {
-    fontSize: 12,
-    lineHeight: 17,
-  },
-  switchRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
+    fontSize: 12.5,
+    lineHeight: 18,
   },
   verifyRow: {
     flexDirection: "row",
     alignItems: "flex-start",
     gap: 10,
+    paddingVertical: 4,
   },
-  errorBanner: {
+  verifyTitle: {
+    fontSize: 14,
+    fontWeight: "600",
+  },
+  inspectCertBtn: {
+    marginTop: 6,
+  },
+  inspectCertText: {
     fontSize: 13,
     fontWeight: "600",
-    paddingHorizontal: 4,
+  },
+  errorBox: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderRadius: 14,
+  },
+  errorText: {
+    flex: 1,
+    fontSize: 13.5,
+    lineHeight: 19,
+    fontWeight: "500",
   },
   submitRow: {
+    flexDirection: "row",
     alignItems: "center",
-    marginTop: 4,
+    gap: 10,
+    marginTop: 2,
+  },
+  submitSecondary: {
+    flex: 1,
+  },
+  submitPrimary: {
+    flex: 1.25,
+  },
+  dangerSectionWrap: {
+    marginTop: 8,
+  },
+  dangerActionRow: {
+    minHeight: 48,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    borderRadius: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+  },
+  dangerActionText: {
+    fontSize: 15.5,
+    fontWeight: "600",
+  },
+  flex1: {
+    flex: 1,
+    minWidth: 0,
   },
 });

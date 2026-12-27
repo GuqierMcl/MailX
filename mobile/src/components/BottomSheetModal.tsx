@@ -43,6 +43,7 @@ export interface BottomSheetModalProps {
   visible: boolean;
   onClose: () => void;
   title?: string;
+  subtitle?: string;
   closeAccessibilityLabel?: string;
   cardStyle?: StyleProp<ViewStyle>;
   children:
@@ -59,6 +60,7 @@ export function BottomSheetModal({
   visible,
   onClose,
   title,
+  subtitle,
   closeAccessibilityLabel = "Close",
   cardStyle,
   children,
@@ -233,9 +235,21 @@ export function BottomSheetModal({
                 />
                 {title ? (
                   <View style={styles.header}>
-                    <Text style={[styles.title, { color: palette.text }]}>
-                      {title}
-                    </Text>
+                    <View style={styles.headerTextCol}>
+                      <Text style={[styles.title, { color: palette.text }]}>
+                        {title}
+                      </Text>
+                      {subtitle ? (
+                        <Text
+                          style={[
+                            styles.subtitle,
+                            { color: palette.textMuted },
+                          ]}
+                        >
+                          {subtitle}
+                        </Text>
+                      ) : null}
+                    </View>
                     <Pressable
                       onPress={() => closeThen()}
                       hitSlop={10}
@@ -243,14 +257,16 @@ export function BottomSheetModal({
                       accessibilityLabel={closeAccessibilityLabel}
                       style={({ pressed }) => [
                         styles.closeBtn,
-                        pressed
-                          ? { backgroundColor: palette.controlBg }
-                          : undefined,
+                        {
+                          backgroundColor: pressed
+                            ? palette.controlBg
+                            : palette.surfaceMuted,
+                        },
                       ]}
                     >
                       <Ionicons
                         name="close"
-                        size={20}
+                        size={18}
                         color={palette.textMuted}
                       />
                     </Pressable>
@@ -301,14 +317,26 @@ const styles = StyleSheet.create({
   },
   header: {
     flexDirection: "row",
-    alignItems: "center",
+    alignItems: "flex-start",
     justifyContent: "space-between",
+    gap: 12,
     paddingHorizontal: 18,
-    paddingBottom: 10,
+    paddingBottom: 12,
+  },
+  headerTextCol: {
+    flex: 1,
+    minWidth: 0,
+    paddingTop: 2,
   },
   title: {
-    fontSize: 16,
+    fontSize: 17,
     fontWeight: "700",
+    letterSpacing: -0.2,
+  },
+  subtitle: {
+    fontSize: 13,
+    lineHeight: 18,
+    marginTop: 2,
   },
   closeBtn: {
     width: 30,
@@ -316,5 +344,6 @@ const styles = StyleSheet.create({
     borderRadius: 15,
     alignItems: "center",
     justifyContent: "center",
+    flexShrink: 0,
   },
 });

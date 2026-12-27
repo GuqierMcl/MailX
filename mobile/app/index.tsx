@@ -2037,6 +2037,13 @@ export default function InboxScreen() {
                 t("mail:draftsView.noRecipients", {
                   defaultValue: "(No recipients)",
                 });
+              const outboxAccount = accountsById.get(item.accountId);
+              const firstOutboxRecipient =
+                item.recipients[0] || outboxAccount?.emailAddress || item.id;
+              const outboxAvatarColors = getTintedAvatarColors(
+                firstOutboxRecipient,
+                palette.isDark,
+              );
 
               return (
                 <View
@@ -2046,88 +2053,137 @@ export default function InboxScreen() {
                     {
                       backgroundColor: palette.surfaceMuted,
                       borderColor: isAttention
-                        ? palette.destructive
-                        : palette.controlBorder,
+                        ? palette.controlDestructiveBorder
+                        : palette.cardBorder,
                     },
                   ]}
                 >
-                  <View style={styles.cardHeaderRow}>
+                  <View style={styles.outboxTopLine}>
                     <View
                       style={[
-                        styles.draftBadge,
-                        {
-                          backgroundColor: isAttention
-                            ? palette.controlDestructiveBg
-                            : isScheduled
-                              ? palette.warningBg
-                              : palette.controlActiveBg,
-                        },
+                        styles.outboxAvatar,
+                        { backgroundColor: outboxAvatarColors.bg },
                       ]}
                     >
                       <Text
                         style={[
-                          styles.draftBadgeText,
-                          {
-                            color: isAttention
-                              ? palette.destructive
-                              : isScheduled
-                                ? palette.snoozeOrange
-                                : palette.controlActiveText,
-                          },
+                          styles.outboxAvatarText,
+                          { color: outboxAvatarColors.fg },
                         ]}
                       >
-                        {stateLabel}
+                        {getAvatarInitial(firstOutboxRecipient)}
                       </Text>
                     </View>
-                    {item.state === "sending" || isCopyPending || isItemBusy ? (
-                      <ActivityIndicator size="small" color={palette.primary} />
-                    ) : null}
+
+                    <View style={styles.outboxMetaCol}>
+                      <View style={styles.cardHeaderRow}>
+                        <Text
+                          style={[
+                            styles.cardPrimaryText,
+                            { color: palette.text },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {recipientsText}
+                        </Text>
+                        <View
+                          style={[
+                            styles.draftBadge,
+                            {
+                              backgroundColor: isAttention
+                                ? palette.controlDestructiveBg
+                                : isScheduled
+                                  ? palette.warningBg
+                                  : palette.controlActiveBg,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.draftBadgeText,
+                              {
+                                color: isAttention
+                                  ? palette.destructive
+                                  : isScheduled
+                                    ? palette.snoozeOrange
+                                    : palette.controlActiveText,
+                              },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {stateLabel}
+                          </Text>
+                        </View>
+                        {item.state === "sending" ||
+                        isCopyPending ||
+                        isItemBusy ? (
+                          <ActivityIndicator
+                            size="small"
+                            color={palette.primary}
+                          />
+                        ) : null}
+                      </View>
+                      <Text
+                        style={[styles.cardSubject, { color: palette.textMuted }]}
+                        numberOfLines={1}
+                      >
+                        {item.subject.trim() ||
+                          t("mail:noSubject", { defaultValue: "(No subject)" })}
+                      </Text>
+                    </View>
                   </View>
 
-                  <Text
-                    style={[styles.cardPrimaryText, { color: palette.text }]}
-                    numberOfLines={1}
-                  >
-                    {recipientsText}
-                  </Text>
-                  <Text
-                    style={[styles.cardSubject, { color: palette.text }]}
-                    numberOfLines={1}
-                  >
-                    {item.subject.trim() ||
-                      t("mail:noSubject", { defaultValue: "(No subject)" })}
-                  </Text>
-
                   {item.error ? (
-                    <Text
+                    <View
                       style={[
-                        styles.outboxErrorDetail,
-                        { color: palette.destructive },
+                        styles.outboxErrorBox,
+                        { backgroundColor: palette.destructiveBg },
                       ]}
                     >
-                      {item.error.text || item.error.reason}
-                    </Text>
+                      <Text
+                        style={[
+                          styles.outboxErrorDetail,
+                          { color: palette.destructive },
+                        ]}
+                      >
+                        {item.error.text || item.error.reason}
+                      </Text>
+                    </View>
                   ) : isCopyFailed && item.copyError ? (
-                    <Text
+                    <View
                       style={[
-                        styles.outboxErrorDetail,
-                        { color: palette.destructive },
+                        styles.outboxErrorBox,
+                        { backgroundColor: palette.destructiveBg },
                       ]}
                     >
-                      {item.copyError}
-                    </Text>
+                      <Text
+                        style={[
+                          styles.outboxErrorDetail,
+                          { color: palette.destructive },
+                        ]}
+                      >
+                        {item.copyError}
+                      </Text>
+                    </View>
                   ) : item.state === "unknown" ? (
-                    <Text
+                    <View
                       style={[
-                        styles.outboxErrorDetail,
-                        { color: palette.destructive },
+                        styles.outboxErrorBox,
+                        { backgroundColor: palette.destructiveBg },
                       ]}
                     >
-                      {t("mail:outboxView.unknownHint", {
-                        defaultValue:
-                          "Connection dropped after submission. Check Sent before deciding.",
-                      })}
-                    </Text>
+                      <Text
+                        style={[
+                          styles.outboxErrorDetail,
+                          { color: palette.destructive },
+                        ]}
+                      >
+                        {t("mail:outboxView.unknownHint", {
+                          defaultValue:
+                            "Connection dropped after submission. Check Sent before deciding.",
+                        })}
+                      </Text>
+                    </View>
                   ) : null}
 
                   <GlassPillGroup spacing={8} style={styles.outboxCardActions}>
@@ -3434,11 +3490,33 @@ const styles = StyleSheet.create({
     borderRadius: 1,
   },
   cardRow: {
-    borderRadius: 14,
+    borderRadius: 16,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 14,
-    paddingVertical: 12,
-    gap: 5,
+    paddingVertical: 13,
+    gap: 8,
+  },
+  outboxTopLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 11,
+  },
+  outboxAvatar: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+  },
+  outboxAvatarText: {
+    fontSize: 14,
+    fontWeight: "600",
+  },
+  outboxMetaCol: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
   },
   cardHeaderRow: {
     flexDirection: "row",
@@ -3447,9 +3525,9 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   draftBadge: {
-    paddingHorizontal: 6,
-    paddingVertical: 1.5,
-    borderRadius: 5,
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    borderRadius: 7,
     flexShrink: 0,
   },
   draftBadgeText: {
@@ -3458,24 +3536,29 @@ const styles = StyleSheet.create({
   },
   cardPrimaryText: {
     flex: 1,
-    fontSize: 14,
-    fontWeight: "600",
-  },
-  cardSubject: {
     fontSize: 15,
     fontWeight: "600",
   },
+  cardSubject: {
+    fontSize: 13.5,
+    fontWeight: "400",
+  },
+  outboxErrorBox: {
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
   outboxErrorDetail: {
-    fontSize: 12,
+    fontSize: 12.5,
     lineHeight: 17,
-    marginTop: 2,
   },
   outboxCardActions: {
     flexDirection: "row",
     flexWrap: "wrap",
     alignItems: "center",
+    justifyContent: "flex-end",
     gap: 8,
-    marginTop: 6,
+    marginTop: 2,
   },
   composeFabWrap: {
     position: "absolute",

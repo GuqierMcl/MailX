@@ -1263,7 +1263,6 @@ export default function ComposeScreen() {
           styles.topBar,
           {
             paddingTop: topPad,
-            borderBottomColor: palette.listDivider,
             backgroundColor: palette.surface,
           },
         ]}
@@ -1825,53 +1824,90 @@ export default function ComposeScreen() {
         title={t("compose:chooseSender", { defaultValue: "Choose sender" })}
         closeAccessibilityLabel={t("common:close", { defaultValue: "Close" })}
       >
-        <ScrollView style={styles.sheetList}>
-          {senderOptions.map((option) => {
-            const selected = option.key === currentSenderOption?.key;
-            return (
-              <Pressable
-                key={option.key}
-                onPress={() => void handleSelectSender(option)}
-                style={[
-                  styles.sheetRow,
-                  selected
-                    ? { backgroundColor: palette.selectionBg }
-                    : undefined,
-                ]}
-              >
-                <View style={styles.sheetRowText}>
-                  <Text
-                    style={[
-                      styles.sheetRowPrimary,
-                      {
-                        color: selected ? palette.primary : palette.text,
-                      },
+        {({ closeThen }) => (
+          <ScrollView
+            style={styles.sheetList}
+            contentContainerStyle={styles.senderSheetContent}
+            showsVerticalScrollIndicator={false}
+          >
+            <View
+              style={[
+                styles.senderTray,
+                { backgroundColor: palette.surfaceMuted },
+              ]}
+            >
+              {senderOptions.map((option) => {
+                const selected = option.key === currentSenderOption?.key;
+                return (
+                  <Pressable
+                    key={option.key}
+                    onPress={() =>
+                      closeThen(() => void handleSelectSender(option))
+                    }
+                    accessibilityRole="radio"
+                    accessibilityState={{ checked: selected }}
+                    style={({ pressed }) => [
+                      styles.sheetRow,
+                      selected
+                        ? {
+                            backgroundColor: palette.isDark
+                              ? palette.selectionBg
+                              : palette.surface,
+                            borderColor: palette.controlActiveBorder,
+                          }
+                        : pressed
+                          ? { backgroundColor: palette.rowPressBg }
+                          : undefined,
                     ]}
-                    numberOfLines={1}
                   >
-                    {option.address}
-                  </Text>
-                  <Text
-                    style={[
-                      styles.sheetRowSecondary,
-                      { color: palette.textSubtle },
-                    ]}
-                    numberOfLines={1}
-                  >
-                    {option.accountName}
-                  </Text>
-                </View>
-                {selected ? (
-                  <Ionicons
-                    name="checkmark"
-                    size={18}
-                    color={palette.primary}
-                  />
-                ) : null}
-              </Pressable>
-            );
-          })}
-        </ScrollView>
+                    <View style={styles.sheetRowText}>
+                      <Text
+                        style={[
+                          styles.sheetRowPrimary,
+                          {
+                            color: palette.text,
+                            fontWeight: selected ? "600" : "500",
+                          },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {option.address}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.sheetRowSecondary,
+                          { color: palette.textSubtle },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {option.accountName}
+                      </Text>
+                    </View>
+                    <View
+                      style={[
+                        styles.senderRadioCircle,
+                        selected
+                          ? {
+                              backgroundColor: palette.primary,
+                              borderColor: palette.primary,
+                            }
+                          : { borderColor: palette.border },
+                      ]}
+                    >
+                      {selected ? (
+                        <Ionicons
+                          name="checkmark"
+                          size={14}
+                          color={palette.onBrand}
+                        />
+                      ) : null}
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </ScrollView>
+        )}
       </BottomSheetModal>
     </KeyboardAvoidingView>
     </View>
@@ -1901,7 +1937,6 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     paddingHorizontal: 14,
     paddingBottom: 10,
-    borderBottomWidth: StyleSheet.hairlineWidth,
     gap: 10,
   },
   titleBlock: {
@@ -2016,16 +2051,36 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   sheetList: {
-    paddingHorizontal: 12,
+    paddingHorizontal: 14,
+  },
+  senderSheetContent: {
+    paddingTop: 2,
+    paddingBottom: 6,
+  },
+  senderTray: {
+    borderRadius: 16,
+    padding: 6,
+    gap: 4,
   },
   sheetRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     paddingHorizontal: 12,
-    paddingVertical: 12,
+    paddingVertical: 11,
     borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "transparent",
     gap: 10,
+  },
+  senderRadioCircle: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 1.5,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
   },
   sheetRowText: {
     flex: 1,

@@ -8,6 +8,7 @@ import {
   countedUnread,
   countsUnread,
   findAncestorFolderIds,
+  flattenMoveDestinationFolders,
   partitionFolderTree,
   pinnedFolderLabel,
 } from "./folder-tree";
@@ -140,5 +141,27 @@ describe("accountFolderLabel, accountFolderIcon & findAncestorFolderIds", () => 
 
     expect(findAncestorFolderIds(folders, "c")).toEqual(["b", "a"]);
     expect(findAncestorFolderIds(folders, "cyc1")).toEqual(["cyc2"]);
+  });
+
+  test("flattenMoveDestinationFolders preserves depth, marks current folder, and descends non-selectable parents", () => {
+    const folders: Folder[] = [
+      makeFolder("inbox", "INBOX", "inbox"),
+      makeFolder("ns", "Labels", "other", { selectable: false }),
+      makeFolder("proj", "Projects", "other", { parentId: "ns" }),
+      makeFolder("proj-sub", "Q4", "other", { parentId: "proj" }),
+    ];
+
+    const flattened = flattenMoveDestinationFolders(folders, "inbox");
+    expect(
+      flattened.map((item) => ({
+        id: item.folder.id,
+        depth: item.depth,
+        isCurrent: item.isCurrent,
+      })),
+    ).toEqual([
+      { id: "inbox", depth: 0, isCurrent: true },
+      { id: "proj", depth: 0, isCurrent: false },
+      { id: "proj-sub", depth: 1, isCurrent: false },
+    ]);
   });
 });

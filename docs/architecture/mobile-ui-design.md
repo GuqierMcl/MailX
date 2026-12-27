@@ -59,16 +59,21 @@
 
 - **拇指热区与浮空操作舱**：高频阅读与批量整理动作下沉至屏幕底部单一连续悬浮胶囊（`GlassDockCapsule`，最多容纳 5 个纯图标按钮，其余低频动作收进最右侧 `···`）；收件箱左边缘（18dp）向右轻滑即可单手拉出 `FolderDrawer`；列表行支持左右滑动快捷操作并联动底部 5 秒 `UndoToast` 撤销条。
 - **独立底部滑出搜索页（`/search`）**：点击主界面右上角 `🔍` 后以 `slide_from_bottom` 推入独立搜索页（顶部提供轻量把手支持下拉关闭，右侧圆形 `✕` 按钮一键退回），释放键盘上方全部阅读视野；下方一行纯短文本筛选胶囊（`全部邮件` / 当前视图、`未读`、`星标`、`有附件`），空状态展示本机最近搜索词并支持单条移除与一键清空，命中结果复用高亮 `MailRow` 与验证码一键复制；点进结果推入 `/email/[id]` 后，原生右滑返回完整保留搜索现场与滚动位置。
-- **底部弹窗规范**：所有底部操作面板与选择器必须复用 `mobile/src/components/BottomSheetModal.tsx`（全屏暗色遮罩独立淡入 `fade` 与底部卡片上滑 `slide` 解耦，附顶部把手支持下拉关闭，并通过 `closeThen` 规避 iOS UIKit 双模态冲突），禁止直接使用原生 `<Modal transparent animationType="slide">` 导致暗色遮罩上边缘硬切入。
+- **底部弹窗规范**：所有底部操作面板、目标文件夹选择（`MoveFolderModal`）与单选选择器必须复用 `mobile/src/components/BottomSheetModal.tsx`（全屏暗色遮罩独立淡入 `fade` 与底部卡片上滑 `slide` 解耦，附顶部把手支持下拉关闭、圆形浅底关闭按钮与可选副标题，并通过 `closeThen` 规避 iOS UIKit 双模态冲突），禁止直接使用原生 `<Modal transparent animationType="slide">` 或早期全屏 `pageSheet` 导致视觉割裂与遮罩硬切入。
 - **折叠与展开动效**：抽屉分组、多账号子项与阅读页信头详情统一使用 `mobile/src/components/AnimatedCollapsible.tsx` 与 `AnimatedChevron`（UI 线程 180ms 展开 / 155ms 收起，展开完成后释放为 `height: auto`，并尊重系统“减少动态效果”偏好）。
 
-## 5. 设置页两级导航结构
+## 5. 设置与账号表单统一控件体系
 
-移动端设置对齐桌面端设置侧栏的分组心智，但采用原生两级导航栈（`/settings` → `/settings/[section]`），享受 iOS 边缘侧滑返回与 Android 返回手势，避免单页堆砌过多开关：
+移动端设置与邮箱账号管理统一采用 `mobile/src/components/settings/SettingsPrimitives.tsx` 提供的原生分组表单原语，配合原生两级导航栈（`/settings` → `/settings/[section]`、`/accounts` → `/accounts/add`）享受 iOS 边缘侧滑返回与 Android 返回手势，避免单页堆砌开关或玻璃胶囊泛滥：
 
 - **一级菜单页（`mobile/app/settings/index.tsx`）不直接渲染表单开关**，仅按分组卡片展示导航项（图标 + 名称 + 右侧轻量当前值摘要 + `>` 箭头，组内行间不画 `1px` 分割线）：
   1. 顶部独立卡片：**邮箱账号**（显示已接入账号数 → `/accounts`）；
   2. **应用**分组：通用、网络、外观；
   3. **邮件**分组：收信、发信、增强、隐私与安全；
-  4. 底部独立卡片：**关于**（显示版本号 → `/settings/about`）。
+  4. 底部独立卡片：**关于**（显示版本号 → `/settings/about`，二级页以居中 MailX 品牌徽标卡呈现版本与本地数据库信息）。
+- **二级设置页与账号表单原语规范**：
+  - **分组卡片（`SettingsGroup`）**：组标题与解释文案置于 `18pt` 圆角 `palette.surface` 卡片之外（安静次级灰），卡片内不塞满大段说明文字与贯穿分割线；
+  - **2–3 项短枚举（`SettingsSegmentedRow`）**：采用等宽凹槽分段控件（`surfaceMuted` 底槽 + `elevation: 0` 浮起选中滑块），替代卡片内零散的液态玻璃胶囊；
+  - **4 项及以上枚举或富选项（`SettingsValueRow` + `SettingsPickerSheet`）**：卡片内呈现「左标题 + 右当前值与 `chevron-expand`」单行，点击弹出带内嵌托盘（`surfaceMuted`）、语义图标徽章、可选副标题与实心圆对勾/空心单选环的底部单选抽屉，彻底消灭卡片内横向截断滚动条；
+  - **内联表单输入与账号列表（`FormTextFieldRow` + `ProviderLogoBadge`）**：淘汰早期 HTML 线框式输入框，采用固定左列标签 + 右侧无边框流畅输入；服务商 Logo 统一装入 `logoBadgeBg` 圆角方形衬底徽章（保存账号附加右下角标识色环点）；账号列表页点击整行直接进入该账号详情/编辑页，低频「验证连接」与高危「从本机移除此账号」统一收口在详情页底部。
 - **严格排除桌面专属与未落地入口**：不展示开机自启、默认邮件客户端、关窗/托盘、分屏布局、键盘快捷键、本地 MCP 服务、桌面自动更新等桌面专属项；移动端尚未落地的能力（通知、此刻与 AI、翻译、联系人、OpenPGP、端到端同步等）待功能实装后再按需开放菜单入口。
