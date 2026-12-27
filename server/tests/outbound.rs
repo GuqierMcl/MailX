@@ -632,6 +632,9 @@ impl Provider {
                             return (http::StatusCode::SERVICE_UNAVAILABLE, Json(Value::Null));
                         }
                         claims["active"] = json!(params["token"] != "inactive");
+                        if params["token"] == "ahead" {
+                            claims["nbf"] = json!(Utc::now().timestamp() + 30);
+                        }
                         claims["token_type"] = json!("Bearer");
                         (http::StatusCode::OK, Json(claims))
                     }
@@ -847,6 +850,7 @@ async fn external_mcp_checks_access_tokens_independently_of_web_login() {
     for (token, status) in [
         (signed.as_str(), 200),
         ("opaque", 200),
+        ("ahead", 200),
         ("ewAB.provider.ticket", 200),
         ("opaque.provider.ticket", 200),
         ("inactive", 401),
@@ -855,6 +859,10 @@ async fn external_mcp_checks_access_tokens_independently_of_web_login() {
     ] {
         assert_eq!(harness.send(list(token)).await.status(), status);
     }
+    let mut ahead = claims.clone();
+    ahead["iat"] = json!(Utc::now().timestamp() + 30);
+    let token = sign(&provider.key, "at+jwt", &ahead);
+    assert_eq!(harness.send(list(&token)).await.status(), 200);
     let identity = sign(&provider.key, "JWT", &claims);
     assert_eq!(harness.send(list(&identity)).await.status(), 401);
     // The introspection fixture accepts any other token. A damaged signed

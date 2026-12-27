@@ -179,3 +179,50 @@ pub(crate) fn is_jwt(bearer: &str) -> bool {
                 .is_ok_and(|object| object.get("alg").is_some())
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signed_and_introspected_access_tolerate_clock_skew_only_before_expiry() {
+        let now = 1_800_000_000;
+        for opaque in [false, true] {
+            let validate = |iat, nbf, exp| {
+                AccessClaims {
+                    iss: "issuer".into(),
+                    sub: "owner".into(),
+                    aud: JwtAudience::Single("resource".into()),
+                    exp,
+                    iat,
+                    nbf,
+                    scope: Some("mcp:tools".into()),
+                    token_use: None,
+                    token_type: Some("Bearer".into()),
+                    active: Some(true),
+                }
+                .validate("issuer", "owner", "resource", opaque, now)
+            };
+            let exp = now + 300;
+            for offset in [1, 59, 60] {
+                assert_eq!(
+                    validate(Some(now + offset), Some(now + offset), exp),
+                    Ok(exp)
+                );
+            }
+            for (issued, starts, ends) in [
+                (61, 0, 300),
+                (0, 61, 300),
+                (-1, -1, 0),
+                (1, 0, 1),
+                (0, 1, 1),
+            ] {
+                assert_eq!(
+                    validate(Some(now + issued), Some(now + starts), now + ends),
+                    Err(TokenError::Invalid)
+                );
+            }
+            assert_eq!(validate(None, None, exp).is_ok(), opaque);
+        }
+    }
+}
