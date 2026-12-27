@@ -674,6 +674,61 @@ fn list_emails_group_conversations_collapses_threads_and_scopes_members() {
     let member_ids: Vec<&str> = tg.members.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(member_ids, vec![local_id(&f, 3), local_id(&f, 1)]);
     assert!(!member_ids.contains(&local_id(&f, 2).as_str()));
+    let sent_member_ids: Vec<&str> = tg.sent_members.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(sent_member_ids, vec![local_id(&f, 2)]);
+    assert!(!tg.sent_members[0].local_only);
+
+    // Sent view already holds m2 inside `members`, so `sent_members` stays empty.
+    let sent_page = f
+        .service
+        .list_emails(&EmailListQuery {
+            folder_role: Some(FolderRole::Sent),
+            group_conversations: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(sent_page.items.len(), 1);
+    let sent_tg = sent_page.items[0]
+        .thread_group
+        .as_ref()
+        .expect("sent thread_group present");
+    assert_eq!(
+        sent_tg
+            .members
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        vec![local_id(&f, 2)]
+    );
+    assert!(sent_tg.sent_members.is_empty());
+
+    // Even when a Sent-view filter hides a sibling Sent reply, Sent view still leaves `sent_members` empty.
+    let mut m4_sent = mail(
+        4,
+        "Re: Plan",
+        "2026-10-04T00:00:00.000Z",
+        ME,
+        &["bob@example.test"],
+    );
+    m4_sent.in_reply_to = Some(mid(3));
+    m4_sent.references_header = Some(format!("{} {} {}", mid(1), mid(2), mid(3)));
+    m4_sent.is_flagged = true;
+    put_sent(&mut f, &[m4_sent]);
+    let filtered_sent_page = f
+        .service
+        .list_emails(&EmailListQuery {
+            folder_role: Some(FolderRole::Sent),
+            starred: Some(true),
+            group_conversations: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(filtered_sent_page.items.len(), 1);
+    let filtered_sent_tg = filtered_sent_page.items[0]
+        .thread_group
+        .as_ref()
+        .expect("filtered sent thread_group present");
+    assert!(filtered_sent_tg.sent_members.is_empty());
 
     // Without group_conversations: Inbox lists m3 and m1 separately without thread_group.
     let ungrouped = f
@@ -747,6 +802,27 @@ fn local_sent_reply_echoes_in_conversation_and_deduplicates_server_copy() {
     let ids: Vec<&str> = from_server.messages.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(ids, vec![local_id(&f, 1), local_sent_id.clone()]);
 
+    // Grouped Inbox list row for this 2-message (1 Inbox + 1 local-sent) thread carries
+    // local-sent:<outbox_id> in `sent_members` with `local_only: true`.
+    let inbox_local = f
+        .service
+        .list_emails(&EmailListQuery {
+            folder_role: Some(FolderRole::Inbox),
+            group_conversations: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(inbox_local.items.len(), 1);
+    let local_tg = inbox_local.items[0]
+        .thread_group
+        .as_ref()
+        .expect("thread_group present for 1 Inbox + 1 local-sent");
+    assert_eq!(local_tg.total, 2);
+    assert_eq!(local_tg.members.len(), 1);
+    assert_eq!(local_tg.sent_members.len(), 1);
+    assert_eq!(local_tg.sent_members[0].id, local_sent_id);
+    assert!(local_tg.sent_members[0].local_only);
+
     // Seed directly from local-sent:<outbox_id> also returns the full conversation.
     let from_local = f.service.mail_conversation(&local_sent_id).unwrap();
     let local_ids: Vec<&str> = from_local.messages.iter().map(|m| m.id.as_str()).collect();
@@ -766,6 +842,22 @@ fn local_sent_reply_echoes_in_conversation_and_deduplicates_server_copy() {
     let deduped = f.service.mail_conversation(&local_id(&f, 1)).unwrap();
     let deduped_ids: Vec<&str> = deduped.messages.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(deduped_ids, vec![local_id(&f, 1), local_id(&f, 2)]);
+
+    let inbox_deduped = f
+        .service
+        .list_emails(&EmailListQuery {
+            folder_role: Some(FolderRole::Inbox),
+            group_conversations: true,
+            ..Default::default()
+        })
+        .unwrap();
+    let deduped_tg = inbox_deduped.items[0]
+        .thread_group
+        .as_ref()
+        .expect("thread_group present after server Sent arrives");
+    assert_eq!(deduped_tg.sent_members.len(), 1);
+    assert_eq!(deduped_tg.sent_members[0].id, local_id(&f, 2));
+    assert!(!deduped_tg.sent_members[0].local_only);
 }
 
 #[test]

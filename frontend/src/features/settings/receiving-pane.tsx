@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
-import type { AttachmentDisplay, AttachmentPosition, ConversationMode, InboxView, OfflineWindow, SubjectChangeThreading, SyncInterval, SyncWindow, ThreadExpand, ThreadOrder } from '@/generated/accounts'
+import type { AttachmentDisplay, AttachmentPosition, ConversationDeleteSentPolicy, ConversationMode, InboxView, OfflineWindow, SubjectChangeThreading, SyncInterval, SyncWindow, ThreadExpand, ThreadOrder } from '@/generated/accounts'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Image01Icon, Pdf01Icon } from '@hugeicons/core-free-icons'
 import { ErrorNotice } from '@/components/error-notice'
@@ -143,6 +143,11 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
     { value: 'keep', label: t('settings:subjectChangeThreadingKeep') },
     { value: 'split', label: t('settings:subjectChangeThreadingSplit') },
   ]
+  const conversationDeleteSentOptions: { value: ConversationDeleteSentPolicy; label: string }[] = [
+    { value: 'ask', label: t('settings:conversationDeleteSentAsk') },
+    { value: 'keepSent', label: t('settings:conversationDeleteSentKeepSent') },
+    { value: 'includeSent', label: t('settings:conversationDeleteSentIncludeSent') },
+  ]
   const threadOrderOptions: { value: ThreadOrder; label: string }[] = [
     { value: 'oldestFirst', label: t('settings:threadOrderOldestFirst') },
     { value: 'newestFirst', label: t('settings:threadOrderNewestFirst') },
@@ -159,6 +164,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
   const conversationMode = settings.data?.settings.appearance.conversationMode ?? 'listAndReader'
   const conversationOff = conversationMode === 'off'
   const subjectChangeThreading = settings.data?.settings.mail.subjectChangeThreading ?? 'keep'
+  const conversationDeleteSent = settings.data?.settings.mail.conversationDeleteSent ?? 'ask'
   const threadOrder = settings.data?.settings.appearance.threadOrder ?? 'oldestFirst'
   const threadExpand = settings.data?.settings.appearance.threadExpand ?? 'all'
   const collapseLongThreads = settings.data?.settings.appearance.collapseLongThreads ?? true
@@ -359,6 +365,15 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             })}
           />
         </SettingsRow>
+        <SettingsRow label={t('settings:conversationDeleteSent')} description={t('settings:conversationDeleteSentHint')} wideControl>
+          <SettingsSegmentedControl
+            ariaLabel={t('settings:conversationDeleteSent')}
+            value={conversationDeleteSent}
+            options={conversationDeleteSentOptions}
+            disabled={!settings.data || conversationOff}
+            onChange={(next) => updateMail.mutate({ conversationDeleteSent: next })}
+          />
+        </SettingsRow>
         <SettingsRow label={t('settings:threadOrder')} wideControl>
           <SettingsSegmentedControl
             ariaLabel={t('settings:threadOrder')}
@@ -385,7 +400,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             onCheckedChange={(next) => updateAppearance.mutate({ collapseLongThreads: next })}
           />
         </SettingsRow>
-        <SettingsSaveError update={updateMail} fields={['autoMarkAsRead', 'autoMarkAsReadDelaySeconds', 'markReadOnArchiveOrDelete', 'subjectChangeThreading']} />
+        <SettingsSaveError update={updateMail} fields={['autoMarkAsRead', 'autoMarkAsReadDelaySeconds', 'markReadOnArchiveOrDelete', 'subjectChangeThreading', 'conversationDeleteSent']} />
         <SettingsSaveError update={updateAppearance} fields={['conversationMode', 'threadOrder', 'threadExpand', 'collapseLongThreads']} />
       </SettingsGroup>
 

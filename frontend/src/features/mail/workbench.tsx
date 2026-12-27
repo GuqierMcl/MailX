@@ -82,6 +82,7 @@ import { MarkScopeReadDialog } from './mark-scope-read-dialog'
 import { useMarkScopeRead } from './use-mark-scope-read'
 import { useEmailPreviews } from './use-email-previews'
 import { loadMailTree } from './mail-tree'
+import { DeleteConversationDialog, type DeleteConversationChoice } from './delete-conversation-dialog'
 import { DeleteForGoodDialog } from './delete-for-good-dialog'
 import { canArchive, useArchiveEmail, useArchiveEmails, useArchiveInboxCategory } from './use-archive-email'
 import { canSetAsideEmail, useSetAsideEmail } from './use-set-aside-email'
@@ -468,6 +469,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const tagIndicator = settingsQuery.data?.settings.appearance.tagIndicator ?? 'dotAndName'
   const [cachedConversationMode] = useState(() => cachedAppearance().conversationMode)
   const conversationMode = settingsQuery.data?.settings.appearance.conversationMode ?? cachedConversationMode
+  const conversationDeleteSent = settingsQuery.data?.settings.mail.conversationDeleteSent ?? 'ask'
   const defaultThreadMode: ThreadMode = conversationMode === 'off' ? 'single' : 'thread'
   const threadMode: ThreadMode = threadModeOverride && threadSession && threadModeOverride.sessionId === threadSession.sessionId
     ? threadModeOverride.mode
@@ -1887,27 +1889,97 @@ export function Workbench({ client }: { client: MailxClient }) {
     (email: Pick<EmailSummary, 'folderId' | 'localOnly'>) => Boolean(email.localOnly) || folderRoleOf(email) === 'sent',
     [folderRoleOf],
   )
+  const conversationDeletePromptSeq = useRef(0)
+  const [pendingConversationDelete, setPendingConversationDelete] = useState<{
+    promptKey: number
+    multipleConversations: boolean
+    primaryTargets: import('@/generated/accounts').SelectedEmail[]
+    sentTargets: import('@/generated/accounts').SelectedEmail[]
+    next: EmailSummary | null
+    nextWithSent: EmailSummary | null
+    cancelIds: string[]
+    preservedInScopeIds: string[]
+    externalSettle?: BatchSettle
+  } | null>(null)
+  const toSelectedEmail = useCallback((
+    item: EmailSummary | import('@/generated/accounts').SelectedEmail,
+  ): import('@/generated/accounts').SelectedEmail => {
+    if ('subject' in item) {
+      return {
+        id: item.id,
+        accountId: item.accountId,
+        folderId: item.folderId,
+        isRead: item.isRead,
+        isStarred: item.isStarred,
+        archived: item.archived,
+        localOnly: Boolean(item.localOnly),
+        ...(item.setAside ? { setAside: true } : {}),
+        ...(item.tagIds && item.tagIds.length > 0 ? { tagIds: item.tagIds } : {}),
+        ...(item.from?.address ? { senderAddress: item.from.address } : {}),
+      }
+    }
+    return item
+  }, [])
+  const dedupTargets = useCallback(<T extends { id: string }>(items: readonly T[]): T[] => {
+    const seen = new Set<string>()
+    const out: T[] = []
+    for (const item of items) {
+      if (seen.has(item.id)) continue
+      seen.add(item.id)
+      out.push(item)
+    }
+    return out
+  }, [])
   const resolveConversationTargets = useCallback((
     messages: readonly EmailSummary[],
     seedId?: string | null,
-  ): { targets: EmailSummary[]; isolatedFolder: boolean } => {
+  ): { targets: EmailSummary[]; sentSiblings: EmailSummary[]; isolatedFolder: boolean } => {
     // `mail_conversation` only ever includes Trash/Junk members when seeded from
     // Trash/Junk. Keep Trash/Junk triage strictly scoped to those members even
     // after a Split-view sidebar switch so live Inbox/Sent siblings are never touched.
     const trashMembers = messages.filter((message) => !message.localOnly && folderRoleOf(message) === 'trash')
-    if (trashMembers.length > 0) return { targets: trashMembers, isolatedFolder: true }
+    if (trashMembers.length > 0) return { targets: trashMembers, sentSiblings: [], isolatedFolder: true }
     const junkMembers = messages.filter((message) => !message.localOnly && folderRoleOf(message) === 'junk')
-    if (junkMembers.length > 0) return { targets: junkMembers, isolatedFolder: true }
-    if (trashView && !contactView) return { targets: [], isolatedFolder: true }
-    if (junkView && !contactView) return { targets: [], isolatedFolder: true }
+    if (junkMembers.length > 0) return { targets: junkMembers, sentSiblings: [], isolatedFolder: true }
+    if (trashView && !contactView) return { targets: [], sentSiblings: [], isolatedFolder: true }
+    if (junkView && !contactView) return { targets: [], sentSiblings: [], isolatedFolder: true }
     const entryMessage = seedId ? messages.find((message) => message.id === seedId) : undefined
     const seededFromSent = Boolean(entryMessage && isSentMember(entryMessage))
     if (sentView && !contactView && (!entryMessage || seededFromSent)) {
-      return { targets: messages.filter((message) => isSentMember(message)), isolatedFolder: false }
+      return { targets: messages.filter((message) => isSentMember(message)), sentSiblings: [], isolatedFolder: false }
     }
     const nonSent = messages.filter((message) => !isSentMember(message))
-    return { targets: nonSent.length > 0 ? nonSent : [...messages], isolatedFolder: false }
+    if (nonSent.length > 0) {
+      const sentSiblings = messages.filter((message) => isSentMember(message))
+      return { targets: nonSent, sentSiblings, isolatedFolder: false }
+    }
+    return { targets: [...messages], sentSiblings: [], isolatedFolder: false }
   }, [contactView, folderRoleOf, isSentMember, junkView, sentView, trashView])
+  const resolveRowConversationDelete = useCallback((
+    row: EmailSummary,
+  ): {
+    targets: import('@/generated/accounts').SelectedEmail[]
+    sentSiblings: import('@/generated/accounts').SelectedEmail[]
+  } => {
+    if (!row.threadGroup || row.threadGroup.members.length === 0) {
+      return { targets: [toSelectedEmail(row)], sentSiblings: [] }
+    }
+    if ((trashView || junkView || sentView) && !contactView) {
+      return { targets: row.threadGroup.members, sentSiblings: [] }
+    }
+    const combined = dedupTargets([
+      ...row.threadGroup.members,
+      ...(row.threadGroup.sentMembers ?? []),
+    ])
+    const nonSent = combined.filter((member) => !isSentMember(member))
+    if (nonSent.length > 0) {
+      return {
+        targets: nonSent,
+        sentSiblings: combined.filter((member) => isSentMember(member)),
+      }
+    }
+    return { targets: combined, sentSiblings: [] }
+  }, [contactView, dedupTargets, isSentMember, junkView, sentView, toSelectedEmail, trashView])
   const resolveConversationArchive = useCallback(<T extends Pick<EmailSummary, 'id' | 'accountId' | 'folderId' | 'localOnly' | 'archived'>>(
     messages: readonly T[],
   ): { targets: T[]; archiveWanted: boolean } | null => {
@@ -1941,27 +2013,218 @@ export function Workbench({ client }: { client: MailxClient }) {
       void archiveEmails([...targets], archiveWanted, (item) => canArchive(item, folders), settle)
     })
   }, [archiveEmail, archiveEmails, folders, runConversationExitAction])
-  const executeConversationDelete = useCallback((
-    targets: readonly EmailSummary[],
+  const dispatchSelectedDelete = useCallback((
+    targets: readonly import('@/generated/accounts').SelectedEmail[],
     next: EmailSummary | null,
+    confirmed: boolean,
+    externalSettle?: BatchSettle,
+    singleSummary?: EmailSummary,
   ) => {
-    if (targets.length === 0) return
-    if (targets.length === 1) {
-      const only = targets[0]!
-      runConversationExitAction([only], next, (settle) => {
-        if (only.localOnly) requestRemoveLocal(only, settle)
-        else deleteEmail.request(only, settle)
+    if (targets.length === 0) {
+      externalSettle?.({ done: [], failed: [] })
+      return
+    }
+    const forward = (exitSettle: BatchSettle): BatchSettle => (result) => {
+      exitSettle(result)
+      externalSettle?.(result)
+    }
+    if (confirmed) {
+      runConversationExitAction(targets, next, (exitSettle) => {
+        deleteEmail.runConfirmed([...targets], forward(exitSettle))
       })
       return
     }
-    runConversationExitAction(targets, next, (settle) => {
-      deleteEmail.requestBatch([...targets], settle)
+    if (targets.length === 1) {
+      const only = targets[0]!
+      runConversationExitAction([only], next, (exitSettle) => {
+        const settle = forward(exitSettle)
+        if (only.localOnly) {
+          if (singleSummary) requestRemoveLocal(singleSummary, settle)
+          else deleteEmail.requestBatch([only], settle)
+        } else {
+          deleteEmail.request(only, settle)
+        }
+      })
+      return
+    }
+    runConversationExitAction(targets, next, (exitSettle) => {
+      deleteEmail.requestBatch([...targets], forward(exitSettle))
     })
   }, [deleteEmail, requestRemoveLocal, runConversationExitAction])
+  const requestConversationDelete = useCallback((
+    primaryTargets: readonly (EmailSummary | import('@/generated/accounts').SelectedEmail)[],
+    sentTargets: readonly (EmailSummary | import('@/generated/accounts').SelectedEmail)[],
+    next: EmailSummary | null,
+    options?: {
+      nextWithSent?: EmailSummary | null
+      externalSettle?: BatchSettle
+      multipleConversations?: boolean
+      singleSummary?: EmailSummary
+      cancelIds?: string[]
+      preservedInScopeIds?: string[]
+    },
+  ) => {
+    const primary = dedupTargets(primaryTargets.map(toSelectedEmail))
+    const primaryIds = new Set(primary.map((item) => item.id))
+    const extraSent = dedupTargets(sentTargets.map(toSelectedEmail)).filter((item) => !primaryIds.has(item.id))
+    const preservedInScopeIds = options?.preservedInScopeIds ?? []
+    const settleKeepSent = (
+      externalSettle: BatchSettle | undefined,
+    ): BatchSettle | undefined => {
+      if (!externalSettle || preservedInScopeIds.length === 0) return externalSettle
+      return ({ done, failed }) => {
+        if (failed.length === 0) {
+          externalSettle({ done: [...done, ...preservedInScopeIds], failed: [] })
+        } else {
+          externalSettle({ done, failed })
+        }
+      }
+    }
+    if (primary.length === 0) {
+      options?.externalSettle?.({ done: [], failed: [] })
+      return
+    }
+    if (extraSent.length === 0 || conversationDeleteSent === 'keepSent') {
+      dispatchSelectedDelete(
+        primary,
+        next,
+        false,
+        settleKeepSent(options?.externalSettle),
+        options?.singleSummary,
+      )
+      return
+    }
+    if (conversationDeleteSent === 'includeSent') {
+      dispatchSelectedDelete(
+        dedupTargets([...primary, ...extraSent]),
+        options?.nextWithSent !== undefined ? options.nextWithSent : next,
+        false,
+        options?.externalSettle,
+      )
+      return
+    }
+    conversationDeletePromptSeq.current += 1
+    setPendingConversationDelete({
+      promptKey: conversationDeletePromptSeq.current,
+      multipleConversations: Boolean(options?.multipleConversations),
+      primaryTargets: primary,
+      sentTargets: extraSent,
+      next,
+      nextWithSent: options?.nextWithSent !== undefined ? options.nextWithSent : next,
+      cancelIds: options?.cancelIds ?? primary.map((item) => item.id),
+      preservedInScopeIds,
+      externalSettle: options?.externalSettle,
+    })
+  }, [conversationDeleteSent, dedupTargets, dispatchSelectedDelete, toSelectedEmail])
+  const handleConversationDeleteCancel = useCallback(() => {
+    const pending = pendingConversationDelete
+    if (!pending) return
+    setPendingConversationDelete(null)
+    pending.externalSettle?.({ done: [], failed: pending.cancelIds })
+  }, [pendingConversationDelete])
+  const handleConversationDeleteConfirm = useCallback((choice: DeleteConversationChoice) => {
+    const pending = pendingConversationDelete
+    if (!pending) return
+    setPendingConversationDelete(null)
+    if (choice.rememberChoice) {
+      updateMailSettings.mutate({
+        conversationDeleteSent: choice.includeSent ? 'includeSent' : 'keepSent',
+      })
+    }
+    const chosen = choice.includeSent
+      ? dedupTargets([...pending.primaryTargets, ...pending.sentTargets])
+      : pending.primaryTargets
+    const settle: BatchSettle | undefined = !choice.includeSent && pending.externalSettle && pending.preservedInScopeIds.length > 0
+      ? ({ done, failed }) => {
+          if (failed.length === 0) {
+            pending.externalSettle?.({ done: [...done, ...pending.preservedInScopeIds], failed: [] })
+          } else {
+            pending.externalSettle?.({ done, failed })
+          }
+        }
+      : pending.externalSettle
+    dispatchSelectedDelete(
+      chosen,
+      choice.includeSent ? pending.nextWithSent : pending.next,
+      true,
+      settle,
+    )
+  }, [dedupTargets, dispatchSelectedDelete, pendingConversationDelete, updateMailSettings])
+  const resolveBatchSentPartition = useCallback((
+    items: readonly import('@/generated/accounts').SelectedEmail[],
+  ) => {
+    if ((trashView || junkView || sentView) && !contactView) return null
+    const pickedIds = new Set(items.map((item) => item.id))
+    const matchedConversationIds = new Set<string>()
+    const matchedRowMemberIds = new Set<string>()
+    const inScopeSentIds = new Set<string>()
+    const extraSent: import('@/generated/accounts').SelectedEmail[] = []
+    for (const row of emails) {
+      const tg = row.threadGroup
+      if (!tg || tg.members.length === 0) continue
+      if (!tg.members.every((member) => pickedIds.has(member.id))) continue
+      const nonSentMembers = tg.members.filter((member) => !isSentMember(member))
+      if (nonSentMembers.length === 0) continue
+      const inScopeSent = tg.members.filter((member) => isSentMember(member))
+      const outOfScopeSent = tg.sentMembers ?? []
+      if (inScopeSent.length === 0 && outOfScopeSent.length === 0) continue
+      matchedConversationIds.add(tg.conversationId)
+      for (const member of tg.members) matchedRowMemberIds.add(member.id)
+      for (const sentMember of inScopeSent) {
+        inScopeSentIds.add(sentMember.id)
+        extraSent.push(sentMember)
+      }
+      for (const sentMember of outOfScopeSent) extraSent.push(sentMember)
+    }
+    const sentTargets = dedupTargets(extraSent)
+    if (sentTargets.length === 0) return null
+    const primaryTargets = items.filter((item) => !inScopeSentIds.has(item.id))
+    if (primaryTargets.length === 0) return null
+    const unmatchedItems = items.filter((item) => !matchedRowMemberIds.has(item.id)).length
+    return {
+      primaryTargets,
+      sentTargets,
+      multipleConversations: matchedConversationIds.size > 1 || (matchedConversationIds.size === 1 && unmatchedItems > 0),
+      cancelIds: items.map((item) => item.id),
+      preservedInScopeIds: [...inScopeSentIds],
+    }
+  }, [contactView, dedupTargets, emails, isSentMember, junkView, sentView, trashView])
+  const requestBatchDeleteWithSentPolicy = useCallback((
+    items: import('@/generated/accounts').SelectedEmail[],
+    settle: BatchSettle,
+  ) => {
+    if (items.length === 0) {
+      settle({ done: [], failed: [] })
+      return
+    }
+    const partition = resolveBatchSentPartition(items)
+    if (partition) {
+      requestConversationDelete(partition.primaryTargets, partition.sentTargets, null, {
+        externalSettle: settle,
+        multipleConversations: partition.multipleConversations,
+        cancelIds: partition.cancelIds,
+        preservedInScopeIds: partition.preservedInScopeIds,
+      })
+      return
+    }
+    deleteEmail.requestBatch(items, settle)
+  }, [deleteEmail, requestConversationDelete, resolveBatchSentPartition])
+  const executeConversationDelete = useCallback((
+    targets: readonly EmailSummary[],
+    next: EmailSummary | null,
+    sentSiblings: readonly EmailSummary[] = [],
+    nextWithSent?: EmailSummary | null,
+  ) => {
+    if (targets.length === 0) return
+    requestConversationDelete(targets, sentSiblings, next, {
+      nextWithSent,
+      singleSummary: targets.length === 1 ? targets[0] : undefined,
+    })
+  }, [requestConversationDelete])
   const isReaderThreadView = Boolean(threaded && threadPage && threadSession && opened && threadMode === 'thread')
   const toolbarConversation = useMemo(() => {
     if (!isReaderThreadView || !threadPage) return undefined
-    const { targets: deleteTargets, isolatedFolder } = resolveConversationTargets(threadPage.messages, threadSession?.entryId)
+    const { targets: deleteTargets, sentSiblings, isolatedFolder } = resolveConversationTargets(threadPage.messages, threadSession?.entryId)
     const archivePlan = resolveConversationArchive(deleteTargets)
     const moveTargetsList = deleteTargets.filter((message) => !message.localOnly)
     const restoreTargetsList = deleteTargets.filter((message) => !message.localOnly && canItemRestoreToInbox(message, folders, moveAbilityOf))
@@ -1996,7 +2259,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       labelAsConversation,
       archived: archivePlan ? !archivePlan.archiveWanted : false,
       allLocalOnly,
-      onDelete: deleteTargets.length > 0 ? () => executeConversationDelete(deleteTargets, null) : undefined,
+      onDelete: deleteTargets.length > 0 ? () => executeConversationDelete(deleteTargets, null, sentSiblings) : undefined,
       onRemoveLocal: allLocalOnly ? () => executeConversationDelete(deleteTargets, null) : undefined,
       onArchive: archivePlan
         ? () => executeConversationArchive(
@@ -2179,7 +2442,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     blockedView: pureBlockedView,
     showRestoreToInbox: inJunkOrTrash && !contactView && !globalSearchActive,
     activeTag: activeTagForSelection,
-    deleteMany: deleteEmail.requestBatch,
+    deleteMany: requestBatchDeleteWithSentPolicy,
     moveMany: moveEmail.choose,
     canMoveMany: canMoveItems,
     restoreMany: (items, settle) => {
@@ -3119,28 +3382,26 @@ export function Workbench({ client }: { client: MailxClient }) {
         return true
       case 'delete':
         if (threadShortcutActive) {
-          if (rowMembers && rowMembers.length > 1) {
-            const next = nextRowAfterTargets(at, new Set(rowMembers.map((item) => item.id)))
-            runConversationExitAction(rowMembers, next, (settle) => deleteEmail.requestBatch([...rowMembers], settle))
-            return true
-          }
-          if (rowMembers && rowMembers.length === 1) {
-            const onlyMember = rowMembers[0]!
-            const fullSummary = threadPage?.messages.find((message) => message.id === onlyMember.id)
-              ?? (currentRow?.id === onlyMember.id ? currentRow : summary.id === onlyMember.id ? summary : null)
-            const next = nextRowAfterTargets(at, new Set([onlyMember.id]))
-            if (fullSummary) {
-              executeConversationDelete([fullSummary], next)
-            } else {
-              runConversationExitAction([onlyMember], next, (settle) => deleteEmail.requestBatch([onlyMember], settle))
-            }
+          if (currentRow?.threadGroup && currentRow.threadGroup.members.length > 0) {
+            const { targets, sentSiblings } = resolveRowConversationDelete(currentRow)
+            if (targets.length === 0) return false
+            const next = nextRowAfterTargets(at, new Set(targets.map((item) => item.id)))
+            const onlyMember = targets.length === 1 ? targets[0]! : null
+            const fullSummary = onlyMember
+              ? (threadPage?.messages.find((message) => message.id === onlyMember.id)
+                ?? (currentRow.id === onlyMember.id ? currentRow : summary.id === onlyMember.id ? summary : undefined))
+              : undefined
+            requestConversationDelete(targets, sentSiblings, next, { singleSummary: fullSummary })
             return true
           }
           if (isReaderThreadView && threadPage) {
-            const { targets } = resolveConversationTargets(threadPage.messages, threadSession?.entryId)
+            const { targets, sentSiblings } = resolveConversationTargets(threadPage.messages, threadSession?.entryId)
             if (targets.length === 0) return false
             const next = nextRowAfterTargets(at, new Set(targets.map((item) => item.id)))
-            executeConversationDelete(targets, next)
+            const nextWithSent = sentSiblings.length > 0
+              ? nextRowAfterTargets(at, new Set([...targets, ...sentSiblings].map((item) => item.id)))
+              : next
+            executeConversationDelete(targets, next, sentSiblings, nextWithSent)
             return true
           }
         }
@@ -4025,6 +4286,13 @@ export function Workbench({ client }: { client: MailxClient }) {
             ...(item.tagIds ? { tagIds: [...item.tagIds] } : {}),
           }))
           if (outcome.kind === 'move') {
+            if (outcome.target.role === 'trash') {
+              const selected = toSelectedItems(outcome.items)
+              if (resolveBatchSentPartition(selected)) {
+                requestBatchDeleteWithSentPolicy(selected, settleSelection ?? (() => {}))
+                return
+              }
+            }
             void moveEmail.moveTo(outcome.items, outcome.target, settleSelection)
             return
           }
@@ -4065,7 +4333,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             return
           }
           if (outcome.kind === 'trashBatch') {
-            deleteEmail.requestBatch(toSelectedItems(outcome.items), settleSelection ?? (() => {}))
+            requestBatchDeleteWithSentPolicy(toSelectedItems(outcome.items), settleSelection ?? (() => {}))
             return
           }
           if (outcome.kind === 'archive' || outcome.kind === 'unarchive') {
@@ -4882,23 +5150,19 @@ export function Workbench({ client }: { client: MailxClient }) {
               }}
               canWatchReply={(email) => canWatchReplyEmail(email, folders, (item) => senderRules.isOwnAddress(item.from.address))}
               onDelete={(email) => {
-                if (email.threadGroup && email.threadGroup.members.length > 1) {
-                  runConversationExitAction(email.threadGroup.members, null, (settle) => {
-                    deleteEmail.requestBatch(email.threadGroup!.members, settle)
-                  })
-                } else if (email.threadGroup && email.threadGroup.members.length === 1 && email.threadGroup.members[0]!.id !== email.id) {
-                  runConversationExitAction(email.threadGroup.members, null, (settle) => {
-                    deleteEmail.requestBatch(email.threadGroup!.members, settle)
-                  })
+                if (email.threadGroup && email.threadGroup.members.length > 0) {
+                  const { targets, sentSiblings } = resolveRowConversationDelete(email)
+                  const singleSummary = targets.length === 1 && targets[0]!.id === email.id ? email : undefined
+                  requestConversationDelete(targets, sentSiblings, null, { singleSummary })
                 } else {
                   executeConversationDelete([email], null)
                 }
               }}
               onRemoveLocal={(email) => {
-                if (email.threadGroup && email.threadGroup.members.length > 1) {
-                  runConversationExitAction(email.threadGroup.members, null, (settle) => {
-                    deleteEmail.requestBatch(email.threadGroup!.members, settle)
-                  })
+                if (email.threadGroup && email.threadGroup.members.length > 0) {
+                  const { targets, sentSiblings } = resolveRowConversationDelete(email)
+                  const singleSummary = targets.length === 1 && targets[0]!.id === email.id ? email : undefined
+                  requestConversationDelete(targets, sentSiblings, null, { singleSummary })
                 } else {
                   executeConversationDelete([email], null)
                 }
@@ -5210,6 +5474,16 @@ export function Workbench({ client }: { client: MailxClient }) {
         }}
       />
       <DeleteForGoodDialog {...deleteEmail.confirmation} />
+      <DeleteConversationDialog
+        open={pendingConversationDelete !== null}
+        promptKey={pendingConversationDelete?.promptKey ?? 0}
+        multipleConversations={pendingConversationDelete?.multipleConversations}
+        primaryTargets={pendingConversationDelete?.primaryTargets ?? []}
+        sentTargets={pendingConversationDelete?.sentTargets ?? []}
+        folders={folders}
+        onCancel={handleConversationDeleteCancel}
+        onConfirm={handleConversationDeleteConfirm}
+      />
       <MoveToFolderDialog
         {...moveEmail.picker}
         folders={folders}

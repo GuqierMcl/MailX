@@ -2758,12 +2758,22 @@ impl Storage {
         let vis_conv =
             presence.visible_messages("FROM messages m INDEXED BY messages_by_conversation");
         let blocked_expr = presence.blocked_sql("m");
+        let shown_m = presence.shown_folder("m");
+        let sent_rank_sql = if presence.has_moves {
+            format!(
+                "CASE WHEN COALESCE((SELECT mf.role FROM folders mf WHERE mf.id = {shown_m}), '') = 'sent' THEN 1 ELSE 0 END"
+            )
+        } else {
+            "CASE WHEN COALESCE(f.role, '') = 'sent' THEN 1 ELSE 0 END".to_owned()
+        };
         let thread_msg_sql = format!(
             "SELECT m.id, m.from_name, m.from_address, m.received_at, m.is_read, m.has_attachment,
                     m.is_replied, m.is_forwarded,
                     NULLIF(trim(COALESCE(m.message_id_header, ''), ' <>'), ''),
-                    CASE WHEN COALESCE(f.role, '') = 'sent' THEN 1 ELSE 0 END,
-                    m.subject
+                    {sent_rank_sql},
+                    m.subject,
+                    {shown_m},
+                    m.is_flagged
              {vis_conv} AND m.account_id = ?1 AND m.conversation_id = ?2 AND m.conversation_id IS NOT NULL
                AND (COALESCE(f.role, '') NOT IN ('junk', 'trash') OR m.id = ?3)
                AND (NOT {blocked_expr} OR m.id = ?3 OR ?4 OR (?5 IS NOT NULL AND lower(m.from_address) = ?5))"
@@ -2775,7 +2785,9 @@ impl Storage {
                         o.accepted_at, 1, COALESCE(o.attachment_count, 0) > 0,
                         0, 0,
                         NULLIF(trim(COALESCE(o.message_id, ''), ' <>'), ''), 2,
-                        o.subject
+                        o.subject,
+                        f.id,
+                        0
                  {} AND o.account_id = ?1 AND o.conversation_id = ?2 AND o.conversation_id IS NOT NULL",
                 LOCAL_COPIES.replace("FROM outbox o", "FROM outbox o INDEXED BY outbox_by_conversation")
             )
@@ -2823,13 +2835,16 @@ impl Storage {
 
         struct ThreadMemberLite {
             id: String,
+            folder_id: String,
             from: MailAddress,
             received_at: String,
             is_read: bool,
+            is_starred: bool,
             has_attachment: bool,
             is_replied: bool,
             is_forwarded: bool,
             subject: String,
+            copy_rank: u8,
         }
 
         let mut thread_msg_stmt = self.db.prepare(&thread_msg_sql)?;
@@ -2877,22 +2892,26 @@ impl Storage {
                     seed_blocked_addr,
                 ],
                 |row| {
+                    let copy_rank: u8 = row.get(9)?;
                     Ok((
                         ThreadMemberLite {
                             id: row.get(0)?,
+                            folder_id: row.get(11)?,
                             from: MailAddress {
                                 name: row.get(1)?,
                                 address: row.get(2)?,
                             },
                             received_at: row.get(3)?,
                             is_read: row.get(4)?,
+                            is_starred: row.get(12)?,
                             has_attachment: row.get(5)?,
                             is_replied: row.get(6)?,
                             is_forwarded: row.get(7)?,
                             subject: row.get(10)?,
+                            copy_rank,
                         },
                         row.get::<_, Option<String>>(8)?,
-                        row.get::<_, u8>(9)?,
+                        copy_rank,
                     ))
                 },
             )? {
@@ -2900,22 +2919,26 @@ impl Storage {
             }
             if let Some(stmt) = thread_local_stmt.as_mut() {
                 for row in stmt.query_map(params![item.account_id, cid], |row| {
+                    let copy_rank: u8 = row.get(9)?;
                     Ok((
                         ThreadMemberLite {
                             id: row.get(0)?,
+                            folder_id: row.get(11)?,
                             from: MailAddress {
                                 name: row.get(1)?,
                                 address: row.get(2)?,
                             },
                             received_at: row.get(3)?,
                             is_read: row.get(4)?,
+                            is_starred: row.get(12)?,
                             has_attachment: row.get(5)?,
                             is_replied: row.get(6)?,
                             is_forwarded: row.get(7)?,
                             subject: row.get(10)?,
+                            copy_rank,
                         },
                         row.get::<_, Option<String>>(8)?,
-                        row.get::<_, u8>(9)?,
+                        copy_rank,
                     ))
                 })? {
                     raw_rows.push(row?);
@@ -3142,6 +3165,33 @@ impl Storage {
                         .any(|row| crate::identities::is_own(&own_addresses, &row.from.address));
                 item.is_forwarded = inc.is_forwarded || later.iter().any(|row| row.is_forwarded);
             }
+            let sent_members: Vec<SelectedEmail> = if seed_in_junk_or_trash || spec.scoped_to_sent {
+                Vec::new()
+            } else {
+                collapsed
+                    .iter()
+                    .rev()
+                    .filter(|row| {
+                        (row.copy_rank == 1 || row.copy_rank == 2)
+                            && !seen_member_ids.contains(&row.id)
+                    })
+                    .map(|row| SelectedEmail {
+                        id: row.id.clone(),
+                        account_id: item.account_id.clone(),
+                        folder_id: row.folder_id.clone(),
+                        is_read: row.is_read,
+                        is_starred: row.is_starred,
+                        archived: false,
+                        local_only: row.copy_rank == 2,
+                        set_aside: false,
+                        snoozed: None,
+                        watching_reply: None,
+                        tag_ids: Vec::new(),
+                        sender_address: (!row.from.address.trim().is_empty())
+                            .then(|| row.from.address.clone()),
+                    })
+                    .collect()
+            };
             item.thread_group = Some(ThreadGroup {
                 conversation_id: cid,
                 total,
@@ -3150,6 +3200,7 @@ impl Storage {
                 participant_count,
                 counterpart,
                 members,
+                sent_members,
             });
         }
         Ok(())
@@ -4889,6 +4940,7 @@ struct ConversationSiblingSpec {
     sm_del_guard: &'static str,
     so_clauses_sql: Option<String>,
     so_values: Vec<Value>,
+    scoped_to_sent: bool,
 }
 
 impl ConversationSiblingSpec {
@@ -4960,6 +5012,9 @@ impl ConversationSiblingSpec {
             },
             so_clauses_sql,
             so_values,
+            scoped_to_sent: query.folder_role == Some(FolderRole::Sent)
+                || (!scoped_folders.is_empty()
+                    && scoped_folders.iter().all(|folder| folder.role == "sent")),
         })
     }
 

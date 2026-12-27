@@ -823,7 +823,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "inherit" } },
                 "general": { "language": "system", "autoUpdate": true, "updateSource": "github", "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "showMenuBarUnreadCount": false, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
                 "network": { "route": { "kind": "system" } },
-                "mail": { "offlineWindow": "off", "autoCopyVerificationCodes": false, "markVerificationMailReadAfterCopy": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "syncInterval": "minute1", "detectActionItems": true, "quickReplyBar": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "autoMarkAsReadDelaySeconds": 0, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false, "subjectChangeThreading": "keep", "resurfaceOverdueWatchInInbox": true },
+                "mail": { "offlineWindow": "off", "autoCopyVerificationCodes": false, "markVerificationMailReadAfterCopy": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "syncInterval": "minute1", "detectActionItems": true, "quickReplyBar": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "autoMarkAsReadDelaySeconds": 0, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false, "subjectChangeThreading": "keep", "conversationDeleteSent": "ask", "resurfaceOverdueWatchInInbox": true },
                 "appearance": {
                     "theme": "system",
                     "appIcon": "dark",
@@ -915,6 +915,51 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
             "effectiveLocale": "en",
             "revision": 0
         })
+    );
+}
+
+#[test]
+fn conversation_delete_sent_policy_persists_validates_and_repairs() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    assert_eq!(
+        store.get().unwrap().settings.mail.conversation_delete_sent,
+        ConversationDeleteSentPolicy::Ask
+    );
+
+    for policy in [
+        ConversationDeleteSentPolicy::KeepSent,
+        ConversationDeleteSentPolicy::IncludeSent,
+        ConversationDeleteSentPolicy::Ask,
+    ] {
+        let mut mail = store.get().unwrap().settings.mail;
+        mail.conversation_delete_sent = policy;
+        let updated = store
+            .patch(SettingsPatch {
+                mail: Some(mail),
+                ..SettingsPatch::default()
+            })
+            .unwrap();
+        assert_eq!(updated.settings.mail.conversation_delete_sent, policy);
+    }
+
+    let invalid_patch: SettingsPatch =
+        serde_json::from_str(r#"{"mail":{"conversationDeleteSent":"alwaysDeleteEverything"}}"#)
+            .unwrap();
+    let err = store.patch(invalid_patch).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Validation);
+    assert_eq!(err.field.as_deref(), Some("mail.conversationDeleteSent"));
+
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"mail":{"conversationDeleteSent":"bogus"}}}"#,
+    )
+    .unwrap();
+    let reopened = SettingsStore::open(directory.path()).unwrap();
+    let snapshot = reopened.get().unwrap();
+    assert_eq!(
+        snapshot.settings.mail.conversation_delete_sent,
+        ConversationDeleteSentPolicy::Ask
     );
 }
 
