@@ -115,6 +115,11 @@ fn main() {
                 .open_js_links_on_click(false)
                 .build(),
         );
+    // Must run before `window_state_plugin` (and portable `window_state::restore`)
+    // so hidden undecorated Windows HWNDs recalculate their borderless client rect
+    // before any saved size is restored.
+    #[cfg(target_os = "windows")]
+    let builder = builder.plugin(window_chrome::undecorated_frame_plugin());
     let builder = if storage_location::PORTABLE_BUILD {
         builder
     } else {

@@ -37,6 +37,56 @@ pub(crate) const WINDOW_STATE_FLAGS: StateFlags = StateFlags::SIZE
     .union(StateFlags::MAXIMIZED)
     .union(StateFlags::FULLSCREEN);
 
+/// Windows: forces a borderless non-client recalculation (`SWP_FRAMECHANGED`) on
+/// newly created undecorated windows before `tauri-plugin-window-state` (or
+/// portable restore) runs `set_size`.
+///
+/// In `tao 0.37`, `CreateWindowExW` runs `SWP_FRAMECHANGED` inside `WM_NCCREATE`
+/// before `GWLP_USERDATA` is stored and delegates `WM_NCCALCSIZE(wParam = 0)` to
+/// `DefWindowProcW`, leaving a hidden undecorated HWND with a phantom native
+/// `WS_CAPTION` subtracted from `client_rect`. `tao::Window::set_inner_size`
+/// then adds `window_rect - client_rect` (which includes that phantom caption)
+/// onto the saved height, growing the window by one title bar on every restore.
+#[cfg(target_os = "windows")]
+pub(crate) fn undecorated_frame_plugin<R: Runtime>() -> TauriPlugin<R> {
+    tauri::plugin::Builder::new("undecorated-frame")
+        .on_window_ready(|window| {
+            if !window.is_decorated().unwrap_or(true) {
+                refresh_undecorated_frame_window(&window);
+            }
+        })
+        .build()
+}
+
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+fn refresh_undecorated_frame_window<R: Runtime>(window: &tauri::Window<R>) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+    };
+
+    let Ok(hwnd) = window.hwnd() else {
+        return;
+    };
+    let hwnd = HWND(hwnd.0);
+    // SAFETY: `hwnd` is a live window handle owned by Tauri on the UI thread;
+    // `SWP_FRAMECHANGED` with `SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE`
+    // synchronously recalculates `WM_NCCALCSIZE` without moving, resizing, showing,
+    // or activating the window.
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+    }
+}
+
 /// Remembers the main window's size, position and maximized / fullscreen state
 /// between launches. A saved position on a monitor that is gone is ignored by
 /// the plugin, which leaves placement to the operating system.
@@ -384,6 +434,7 @@ fn create_main_window_attempt(
     {
         crate::storage_location::window_state::restore(&window, &dir);
     }
+    clamp_restored_main_window(&window, &config);
     let current_icon = crate::app_icon::current(app);
     if current_icon == mailx_core::AppIcon::Light {
         crate::app_icon::apply_to_window(&window, current_icon);
@@ -443,6 +494,119 @@ fn create_main_window_attempt(
     }
     watch_page_load(app, visible, attempt, &boot);
     Ok(window)
+}
+
+/// Clamps a restored non-maximized, non-fullscreen window whose inner size
+/// exceeds its monitor's usable work area (for example, a `.window-state.json`
+/// inflated by earlier undecorated-frame height growth on Windows).
+///
+/// Compares `inner_size` (not `outer_size`) against `work_area` so Aero-snapped
+/// windows whose invisible resize borders extend a few pixels outside
+/// `work_area` while `inner_size` fits are left untouched (`None`).
+fn clamp_oversized_restore(
+    outer_pos: (i32, i32),
+    outer_size: (u32, u32),
+    inner_size: (u32, u32),
+    min_inner: (u32, u32),
+    work_area: ((i32, i32), (u32, u32)),
+) -> Option<((u32, u32), Option<(i32, i32)>)> {
+    let ((wx, wy), (ww, wh)) = work_area;
+    let (iw, ih) = inner_size;
+    if ww == 0 || wh == 0 || iw == 0 || ih == 0 {
+        return None;
+    }
+    let width_over = iw > ww;
+    let height_over = ih > wh;
+    if !width_over && !height_over {
+        return None;
+    }
+    let border_w = outer_size.0.saturating_sub(iw);
+    let border_h = outer_size.1.saturating_sub(ih);
+    let new_iw = if width_over {
+        iw.min(ww.saturating_sub(border_w).max(min_inner.0))
+    } else {
+        iw
+    };
+    let new_ih = if height_over {
+        ih.min(wh.saturating_sub(border_h).max(min_inner.1))
+    } else {
+        ih
+    };
+    if new_iw == iw && new_ih == ih {
+        return None;
+    }
+    let new_ow = i32::try_from(new_iw.saturating_add(border_w)).unwrap_or(i32::MAX);
+    let new_oh = i32::try_from(new_ih.saturating_add(border_h)).unwrap_or(i32::MAX);
+    let ww_i32 = i32::try_from(ww).unwrap_or(i32::MAX);
+    let wh_i32 = i32::try_from(wh).unwrap_or(i32::MAX);
+
+    let new_x = if width_over {
+        let max_x = wx.saturating_add(ww_i32.saturating_sub(new_ow)).max(wx);
+        outer_pos.0.min(max_x).max(wx)
+    } else {
+        outer_pos.0
+    };
+    let new_y = if height_over || outer_pos.1 < wy {
+        let max_y = wy.saturating_add(wh_i32.saturating_sub(new_oh)).max(wy);
+        outer_pos.1.min(max_y).max(wy)
+    } else {
+        outer_pos.1
+    };
+    let pos = ((new_x, new_y) != outer_pos).then_some((new_x, new_y));
+    Some(((new_iw, new_ih), pos))
+}
+
+fn clamp_restored_main_window(window: &WebviewWindow, config: &tauri::utils::config::WindowConfig) {
+    if window.is_maximized().unwrap_or(false)
+        || window.is_fullscreen().unwrap_or(false)
+        || window.is_minimized().unwrap_or(false)
+    {
+        return;
+    }
+    let Ok(Some(monitor)) = window.current_monitor() else {
+        return;
+    };
+    let Ok(scale) = window.scale_factor() else {
+        return;
+    };
+    if !(scale.is_finite() && scale > 0.0) {
+        return;
+    }
+    let (Ok(outer_pos), Ok(outer_size), Ok(inner_size)) = (
+        window.outer_position(),
+        window.outer_size(),
+        window.inner_size(),
+    ) else {
+        return;
+    };
+    let area = monitor.work_area();
+    let min_inner = (
+        config
+            .min_width
+            .map_or(0, |w| (w * scale).round().max(0.0) as u32),
+        config
+            .min_height
+            .map_or(0, |h| (h * scale).round().max(0.0) as u32),
+    );
+    let Some(((new_w, new_h), new_pos)) = clamp_oversized_restore(
+        (outer_pos.x, outer_pos.y),
+        (outer_size.width, outer_size.height),
+        (inner_size.width, inner_size.height),
+        min_inner,
+        (
+            (area.position.x, area.position.y),
+            (area.size.width, area.size.height),
+        ),
+    ) else {
+        return;
+    };
+    let _ = window.set_size(tauri::PhysicalSize::new(new_w, new_h));
+    if let Some((x, y)) = new_pos {
+        let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+    }
+    if crate::storage_location::PORTABLE_BUILD {
+        crate::storage_location::window_state::record(window);
+    }
 }
 
 /// Shows the main window once, unless it was already shown for this attempt or
@@ -959,5 +1123,107 @@ mod tests {
         focus_existing_main_window(app.handle());
         assert!(app.get_webview_window(MAIN_WINDOW).is_some());
         assert!(app.get_webview_window("other").is_some());
+    }
+
+    #[test]
+    fn normal_and_aero_snapped_windows_are_not_clamped_on_restore() {
+        let work_area = ((0, 0), (2560, 1392));
+        let min_inner = (900, 600);
+        // Normal window inside the monitor work area.
+        assert_eq!(
+            clamp_oversized_restore((120, 80), (1196, 809), (1180, 800), min_inner, work_area),
+            None
+        );
+        // Windows Aero-snapped half-screen window: invisible 8px resize shadow makes
+        // outer height (1400) exceed work_area height (1392), while inner height (1391) fits.
+        assert_eq!(
+            clamp_oversized_restore((-8, 0), (1296, 1400), (1280, 1391), min_inner, work_area),
+            None
+        );
+        // Zero / degenerate bounds are ignored.
+        assert_eq!(
+            clamp_oversized_restore(
+                (0, 0),
+                (1200, 900),
+                (1180, 800),
+                min_inner,
+                ((0, 0), (0, 0))
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn overgrown_height_is_clamped_to_work_area_and_pulled_above_taskbar() {
+        let work_area = ((0, 0), (2560, 1392));
+        let min_inner = (900, 600);
+        // Historical #872-inflated window: inner height 1600 exceeds work_area 1392,
+        // border_h = 9 (1609 - 1600). Clamps inner height to 1392 - 9 = 1383 and pulls y to 0.
+        assert_eq!(
+            clamp_oversized_restore((100, 200), (1196, 1609), (1180, 1600), min_inner, work_area),
+            Some(((1180, 1383), Some((100, 0))))
+        );
+        // Work area with a top menu bar / taskbar at y = 48.
+        let top_bar_area = ((0, 48), (2560, 1344));
+        assert_eq!(
+            clamp_oversized_restore(
+                (100, 10),
+                (1196, 1609),
+                (1180, 1600),
+                min_inner,
+                top_bar_area
+            ),
+            Some(((1180, 1335), Some((100, 48))))
+        );
+        // Secondary monitor to the left (negative origin).
+        let left_monitor = ((-1920, 0), (1920, 1040));
+        assert_eq!(
+            clamp_oversized_restore(
+                (-1600, 120),
+                (1196, 1209),
+                (1180, 1200),
+                min_inner,
+                left_monitor
+            ),
+            Some(((1180, 1031), Some((-1600, 0))))
+        );
+    }
+
+    #[test]
+    fn oversized_width_and_tiny_monitor_respect_minimum_size() {
+        let min_inner = (900, 600);
+        // Width exceeds work_area while height fits.
+        assert_eq!(
+            clamp_oversized_restore(
+                (200, 100),
+                (2216, 809),
+                (2200, 800),
+                min_inner,
+                ((0, 0), (1920, 1040))
+            ),
+            Some(((1904, 800), Some((0, 100))))
+        );
+        // Monitor smaller than min_inner never shrinks below min_inner.
+        assert_eq!(
+            clamp_oversized_restore(
+                (50, 50),
+                (1196, 1009),
+                (1180, 1000),
+                min_inner,
+                ((0, 0), (800, 500))
+            ),
+            Some(((900, 600), Some((0, 0))))
+        );
+        // Already at min_inner on a tiny monitor: no-op.
+        assert_eq!(
+            clamp_oversized_restore(
+                (0, 0),
+                (916, 609),
+                (900, 600),
+                min_inner,
+                ((0, 0), (800, 500))
+            ),
+            None
+        );
     }
 }
