@@ -249,7 +249,7 @@ pub(crate) fn resolve_storage(
         return match valid {
             Some(name) => ResolvedStorage {
                 mode: StorageMode::EnvOverride,
-                data_dir: Ok(data_dir.clone()),
+                data_dir: checked_profile(&data_dir),
                 display_dir: data_dir.clone(),
                 default_data_dir: data_dir,
                 bootstrap_path: None,
@@ -318,13 +318,18 @@ pub(crate) fn resolve_storage(
 
         // Guard B: Verify `<exe_dir>/data` is writable (reject Program Files, read-only media).
         if let Err(err) = probe_portable_data_dir(&data_dir) {
-            return ResolvedStorage {
-                mode: StorageMode::Portable,
-                data_dir: Err(field_error_with_message(
+            let error = if err.code == ErrorCode::StorageIncompatible {
+                err
+            } else {
+                field_error_with_message(
                     err.code,
                     "portableUnwritableDir",
                     exe_dir_clean.to_string_lossy().into_owned(),
-                )),
+                )
+            };
+            return ResolvedStorage {
+                mode: StorageMode::Portable,
+                data_dir: Err(error),
                 display_dir: data_dir.clone(),
                 default_data_dir: data_dir,
                 bootstrap_path: None,
@@ -393,13 +398,12 @@ pub(crate) fn resolve_storage(
         };
     }
 
-    // Zero-change fast path: when `storage-location.json` does not exist, return
-    // the exact default directory without touching disk.
+    // Check the selected profile before diagnostics can create its log directory.
     let bootstrap = match read_bootstrap(&bootstrap_path) {
         Ok(None) => {
             return ResolvedStorage {
                 mode: StorageMode::Default,
-                data_dir: Ok(default_data_dir.clone()),
+                data_dir: checked_profile(&default_data_dir),
                 display_dir: default_data_dir.clone(),
                 default_data_dir,
                 bootstrap_path: Some(bootstrap_path),
@@ -530,7 +534,7 @@ pub(crate) fn resolve_storage(
             }
             ResolvedStorage {
                 mode: StorageMode::Custom,
-                data_dir: Ok(custom.clone()),
+                data_dir: checked_profile(&custom),
                 display_dir: custom,
                 default_data_dir,
                 bootstrap_path: Some(bootstrap_path),
@@ -543,7 +547,7 @@ pub(crate) fn resolve_storage(
         }
         _ => ResolvedStorage {
             mode: StorageMode::Default,
-            data_dir: Ok(default_data_dir.clone()),
+            data_dir: checked_profile(&default_data_dir),
             display_dir: default_data_dir.clone(),
             default_data_dir,
             bootstrap_path: Some(bootstrap_path),
@@ -554,6 +558,11 @@ pub(crate) fn resolve_storage(
             corrupt_bootstrap: false,
         },
     }
+}
+
+fn checked_profile(dir: &Path) -> Result<PathBuf, AppError> {
+    mailx_core::validate_profile_directory(dir)?;
+    Ok(dir.to_owned())
 }
 
 fn read_bootstrap(path: &Path) -> Result<Option<BootstrapFile>, ()> {
@@ -574,6 +583,9 @@ fn read_bootstrap(path: &Path) -> Result<Option<BootstrapFile>, ()> {
 }
 
 pub(crate) fn write_bootstrap(path: &Path, file: &BootstrapFile) -> Result<(), AppError> {
+    if let Some(parent) = path.parent() {
+        mailx_core::validate_profile_maintenance(parent)?;
+    }
     if file.is_empty() {
         match fs::remove_file(path) {
             Ok(()) => return Ok(()),
@@ -775,6 +787,7 @@ impl StorageLocationState {
             )
         };
 
+        mailx_core::validate_profile_directory(Path::new(&plan.source_dir))?;
         // Do NOT clear `cancel_migration` before `run_startup_migration`: an
         // early Cancel click from `StartupLoadingScreen` may already have set it.
         let outcome =
@@ -857,7 +870,7 @@ impl StorageLocationState {
                     None
                 };
                 if let Some(ref bp) = bootstrap_path {
-                    let _ = write_bootstrap(
+                    write_bootstrap(
                         bp,
                         &BootstrapFile {
                             version: BOOTSTRAP_VERSION,
@@ -867,7 +880,7 @@ impl StorageLocationState {
                                 .map(|p| p.to_string_lossy().into_owned()),
                             pending_migration: None,
                         },
-                    );
+                    )?;
                 }
                 {
                     let mut inner = self.lock();
@@ -897,7 +910,9 @@ impl StorageLocationState {
                     None
                 };
                 if let Some(ref bp) = bootstrap_path {
-                    let _ = write_bootstrap(
+                    // A protected default directory can also own the pointer.
+                    // Surface a failed rollback instead of reporting it cleared.
+                    write_bootstrap(
                         bp,
                         &BootstrapFile {
                             version: BOOTSTRAP_VERSION,
@@ -907,7 +922,7 @@ impl StorageLocationState {
                                 .map(|p| p.to_string_lossy().into_owned()),
                             pending_migration: None,
                         },
-                    );
+                    )?;
                 }
                 let failure = err.clone();
                 let source_exists = source_dir.is_dir();
@@ -1026,8 +1041,10 @@ impl StorageLocationState {
                 }
             }
             ArmedTransition::SwitchToFreshEmpty { target_dir } => {
+                migration::validate_migration_target(&target_dir)?;
                 if target_dir.join(INCOMPLETE_MARKER).exists() {
                     cleanup_whitelisted_items(&target_dir, &default_dir, false)?;
+                    mailx_core::validate_profile_directory(&target_dir)?;
                 }
                 fs::create_dir_all(&target_dir).map_err(|_| {
                     field_error(ErrorCode::StorageUnavailable, "storageUnwritableDirectory")
@@ -1308,6 +1325,7 @@ pub(crate) async fn storage_apply_location(
         let recheck_current = current_dir.clone();
         let recheck_default = default_dir.clone();
         let validated = tauri::async_runtime::spawn_blocking(move || {
+            mailx_core::validate_profile_maintenance(&recheck_default)?;
             let exe_dir = current_exe_dir();
             let temp_dir = std::env::temp_dir();
             inspect_target_directory(
@@ -1410,7 +1428,14 @@ pub(crate) async fn storage_restore_default(
         }
 
         let transition = match args.mode {
-            RestoreDefaultMode::SwitchOnly => ArmedTransition::RestoreDefaultSwitchOnly,
+            RestoreDefaultMode::SwitchOnly => {
+                tauri::async_runtime::spawn_blocking(move || {
+                    mailx_core::validate_profile_directory(&default_dir)
+                })
+                .await
+                .map_err(|_| AppError::new(ErrorCode::Internal))??;
+                ArmedTransition::RestoreDefaultSwitchOnly
+            }
             RestoreDefaultMode::Migrate => {
                 if !core_ready {
                     return Err(AppError::new(ErrorCode::CoreNotReady));
@@ -1741,6 +1766,186 @@ mod tests {
             nested_res.data_dir.unwrap_err().field.as_deref(),
             Some("customStorageCorrupt")
         );
+    }
+
+    #[test]
+    fn migration_reports_when_its_bootstrap_directory_is_now_bound() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("other").join("MailX");
+        let target = root.path().join("MailX");
+        fs::create_dir_all(&source).unwrap();
+        let pointer = target.join(BOOTSTRAP_FILE_NAME);
+        write_bootstrap(
+            &pointer,
+            &BootstrapFile {
+                version: BOOTSTRAP_VERSION,
+                custom_data_dir: Some(source.to_string_lossy().into_owned()),
+                pending_cleanup_dir: None,
+                pending_migration: Some(PendingMigration {
+                    source_dir: source.to_string_lossy().into_owned(),
+                    target_dir: target.to_string_lossy().into_owned(),
+                    clean_target_first: false,
+                }),
+            },
+        )
+        .unwrap();
+        let previous = fs::read(&pointer).unwrap();
+        fs::write(target.join("vault.enc"), b"vault").unwrap();
+        let app = root.path().join("com.mailxapp.desktop");
+        let resolved = resolve_storage(false, Ok(&app), None, &root.path().join("Temp"), None);
+        let state = StorageLocationState::new(&resolved);
+        assert_eq!(
+            state
+                .execute_pending_migration_if_any(None)
+                .unwrap_err()
+                .code,
+            ErrorCode::StorageIncompatible
+        );
+        assert!(state.has_pending_migration());
+        assert_eq!(fs::read(&pointer).unwrap(), previous);
+    }
+
+    #[test]
+    fn migration_rejects_a_replaced_target_and_returns_to_the_source() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("MailX");
+        let target = root.path().join("other").join("MailX");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        create_valid_mailx_db(&source);
+        let file = BootstrapFile {
+            version: BOOTSTRAP_VERSION,
+            custom_data_dir: None,
+            pending_cleanup_dir: None,
+            pending_migration: Some(PendingMigration {
+                source_dir: source.to_string_lossy().into_owned(),
+                target_dir: target.to_string_lossy().into_owned(),
+                clean_target_first: true,
+            }),
+        };
+        let pointer = source.join(BOOTSTRAP_FILE_NAME);
+        write_bootstrap(&pointer, &file).unwrap();
+        let app = root.path().join("com.mailxapp.desktop");
+        let temp = root.path().join("temp");
+        let resolved = resolve_storage(false, Ok(&app), None, &temp, None);
+        let state = StorageLocationState::new(&resolved);
+        fs::write(target.join("vault.enc"), b"vault").unwrap();
+        assert_eq!(
+            state
+                .execute_pending_migration_if_any(None)
+                .unwrap()
+                .as_ref(),
+            Some(&source)
+        );
+        assert!(!state.has_pending_migration());
+        assert!(!pointer.exists());
+        assert!(write_bootstrap(&target.join(BOOTSTRAP_FILE_NAME), &file).is_err());
+        assert!(
+            inspect_target_directory(
+                target.parent().unwrap(),
+                &source,
+                &source,
+                None,
+                &temp,
+                false
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read_dir(target).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn bound_directories_are_rejected_before_diagnostics_and_portable_setup() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path();
+        let mail = base.join("MailX");
+        fs::create_dir(&mail).unwrap();
+        fs::write(mail.join("vault.enc"), b"registered separately").unwrap();
+        let app = base.join("com.mailxapp.desktop");
+        let temp = base.join("Temp");
+        for selected in [None, Some(mail.as_os_str())] {
+            let result = resolve_storage(false, Ok(&app), None, &temp, selected);
+            assert_eq!(
+                result.data_dir.unwrap_err().code,
+                ErrorCode::StorageIncompatible
+            );
+        }
+        assert!(
+            inspect_target_directory(&mail, &base.join("other"), &mail, None, &temp, false)
+                .is_err()
+        );
+        let portable = base.join(PORTABLE_DATA_DIR_NAME);
+        fs::rename(&mail, &portable).unwrap();
+        let exe = base.join("MailX.exe");
+        let result = resolve_storage(true, Ok(&app), Some(&exe), &temp, None);
+        let error = result.data_dir.unwrap_err();
+        assert_eq!(error.code, ErrorCode::StorageIncompatible);
+        assert!(error.field.is_none());
+        assert!(result.webview_data_dir.is_none());
+        assert_eq!(fs::read_dir(&portable).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn stale_default_files_allow_pointer_updates_and_cleanup_retries() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("MailX");
+        fs::create_dir(&dir).unwrap();
+        let pointer = dir.join(BOOTSTRAP_FILE_NAME);
+        let file = BootstrapFile {
+            version: BOOTSTRAP_VERSION,
+            custom_data_dir: Some(root.path().join("current").to_string_lossy().into_owned()),
+            pending_cleanup_dir: None,
+            pending_migration: None,
+        };
+        for name in [
+            "mailx.sqlite3",
+            "mailx.sqlite3-wal",
+            "mailx.sqlite3-journal",
+        ] {
+            let stale = dir.join(name);
+            fs::write(&stale, b"partial").unwrap();
+            write_bootstrap(&pointer, &file).unwrap();
+            assert_eq!(fs::read(&stale).unwrap(), b"partial");
+            cleanup_whitelisted_items(&dir, &dir, true).unwrap();
+            assert!(!stale.exists());
+            assert!(pointer.is_file());
+        }
+    }
+
+    #[test]
+    fn interrupted_snapshot_allows_retry_only_on_an_ordinary_target() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        let target = root.path().join("MailX");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&target).unwrap();
+        create_valid_mailx_db(&source);
+        let temp = root.path().join("temp");
+        let inspect = || inspect_target_directory(&target, &source, &source, None, &temp, true);
+        let db = target.join("mailx.sqlite3");
+        fs::write(&db, b"partial").unwrap();
+        assert!(inspect().is_err());
+        fs::write(target.join(INCOMPLETE_MARKER), b"migrating\n").unwrap();
+        let plan = PendingMigration {
+            source_dir: source.to_string_lossy().into_owned(),
+            target_dir: target.to_string_lossy().into_owned(),
+            clean_target_first: false,
+        };
+        let retry = || run_startup_migration(&plan, &source, &AtomicBool::new(false), |_| {});
+        let vault = target.join("vault.enc");
+        fs::write(&vault, []).unwrap();
+        assert!(inspect().is_err());
+        assert!(matches!(retry(), StartupMigrationOutcome::Failed(_)));
+        assert_eq!(fs::read(&db).unwrap(), b"partial");
+        fs::remove_file(vault).unwrap();
+        fs::write(target.join("mailx.sqlite3-journal"), []).unwrap();
+        fs::write(target.join("mailx.sqlite3-wal"), []).unwrap();
+        assert_eq!(
+            inspect().unwrap().action,
+            StorageTargetAction::MigrateToEmpty
+        );
+        assert!(matches!(retry(), StartupMigrationOutcome::Completed));
+        mailx_core::verify_database_integrity(&db).unwrap();
     }
 
     #[test]

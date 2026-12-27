@@ -505,6 +505,7 @@ impl DesktopState {
 
             match storage.execute_pending_migration_if_any(app.as_ref()) {
                 Ok(Some(migrated_dir)) => {
+                    mailx_core::validate_profile_directory(&migrated_dir)?;
                     if let Ok(mut slot) = self.0.data_dir.lock() {
                         *slot = Ok(migrated_dir.clone());
                     }
