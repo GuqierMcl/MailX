@@ -1,4 +1,5 @@
 import type { PreviewLines, SnippetSegment } from '@/generated/accounts'
+import type { MailSearchQuery } from './date-search'
 
 /** Same query limits as `core/src/storage/search_index.rs`. */
 const MAX_HIGHLIGHT_CHARS = 256
@@ -38,7 +39,21 @@ export const SEARCH_MARK_CLASS = 'rounded-[2px] bg-amber-300/45 text-foreground 
 /** One normalized search term as an array of single-code-point folded strings. */
 export type HighlightTerm = readonly string[]
 
+/** Field-targeted highlight terms so subject/sender/recipient/body hits do not bleed across slots. */
+export type SearchHighlightMap = {
+  sender: readonly HighlightTerm[]
+  recipient: readonly HighlightTerm[]
+  subject: readonly HighlightTerm[]
+  body: readonly HighlightTerm[]
+}
+
 const EMPTY_TERMS: readonly HighlightTerm[] = Object.freeze([])
+export const EMPTY_HIGHLIGHTS: SearchHighlightMap = Object.freeze({
+  sender: EMPTY_TERMS,
+  recipient: EMPTY_TERMS,
+  subject: EMPTY_TERMS,
+  body: EMPTY_TERMS,
+})
 
 /**
  * Folds a single Unicode code point 1-to-1:
@@ -125,6 +140,49 @@ export function parseHighlightTerms(query: string): readonly HighlightTerm[] {
   }
 
   return terms.length > 0 ? terms : EMPTY_TERMS
+}
+
+function mergeHighlightTerms(
+  base: readonly HighlightTerm[],
+  extra: readonly HighlightTerm[],
+): readonly HighlightTerm[] {
+  if (extra.length === 0) return base
+  if (base.length === 0) return extra
+  const seen = new Set(base.map((term) => term.join('\0')))
+  const merged: HighlightTerm[] = [...base]
+  for (const term of extra) {
+    const key = term.join('\0')
+    if (seen.has(key)) continue
+    seen.add(key)
+    merged.push(term)
+  }
+  return merged
+}
+
+/**
+ * Produces field-targeted highlight term lists from either a structured
+ * `MailSearchQuery` or a legacy plain search string. Each field is tokenized
+ * independently so an unclosed quote or length limit in `text` never corrupts
+ * or truncates field-specific highlights.
+ */
+export function parseMailSearchHighlights(
+  query?: MailSearchQuery | string | null,
+): SearchHighlightMap {
+  if (!query) return EMPTY_HIGHLIGHTS
+  if (typeof query === 'string') {
+    const terms = parseHighlightTerms(query)
+    if (terms.length === 0) return EMPTY_HIGHLIGHTS
+    return { sender: terms, recipient: terms, subject: terms, body: terms }
+  }
+  const general = parseHighlightTerms(query.text)
+  const sender = mergeHighlightTerms(general, parseHighlightTerms(query.from ?? ''))
+  const recipient = mergeHighlightTerms(general, parseHighlightTerms(query.to ?? ''))
+  const subject = mergeHighlightTerms(general, parseHighlightTerms(query.subject ?? ''))
+  const body = mergeHighlightTerms(general, parseHighlightTerms(query.body ?? ''))
+  if (sender.length === 0 && recipient.length === 0 && subject.length === 0 && body.length === 0) {
+    return EMPTY_HIGHLIGHTS
+  }
+  return { sender, recipient, subject, body }
 }
 
 /**

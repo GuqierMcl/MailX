@@ -331,3 +331,165 @@ fn starred_filter_excludes_local_sent_copies_but_false_includes_them() {
     };
     assert_eq!(listed(&f, &unstarred), vec![copy]);
 }
+
+#[test]
+fn structured_field_queries_disambiguate_sender_recipient_subject_body_and_attachments() {
+    let mut f = setup();
+    let mut m1 = record(1);
+    m1.from_name = Some("张三".into());
+    m1.from_address = "zhang@acme.test".into();
+    m1.to_addresses = vec![MailAddress {
+        name: Some("李四".into()),
+        address: "li@partner.test".into(),
+    }];
+    m1.cc_addresses = vec![MailAddress {
+        name: Some("Carol Ops".into()),
+        address: "carol@ops.test".into(),
+    }];
+    m1.subject = "年度合同审批".into();
+    m1.has_attachment = true;
+
+    let mut m2 = record(2);
+    m2.from_name = Some("李四".into());
+    m2.from_address = "li@partner.test".into();
+    m2.to_addresses = vec![MailAddress {
+        name: Some("张三".into()),
+        address: "zhang@acme.test".into(),
+    }];
+    m2.cc_addresses = Vec::new();
+    m2.subject = "普通会议纪要".into();
+    m2.has_attachment = false;
+
+    put(&mut f, &[m1, m2]);
+    let id1 = give_body(&f, 1, "正文包含项目预算与审批细节。");
+    let id2 = give_body(&f, 2, "正文顺带提了一句年度合同审批，但标题不是合同。");
+    f.db.execute(
+        "INSERT INTO message_parts(message_id, part_index, filename, mime_type, size, is_inline)
+         VALUES (?1, 1, '2026-报价单.pdf', 'application/pdf', 1200, 0)",
+        [&id1],
+    )
+    .unwrap();
+    refresh_message(&f.db, &id1).unwrap();
+
+    // from_query matches only sender (never To/Cc), including 2-char CJK short terms.
+    assert_eq!(
+        listed(
+            &f,
+            &EmailListQuery {
+                from_query: Some("张三".into()),
+                ..inbox_query()
+            }
+        ),
+        vec![id1.clone()]
+    );
+    assert_eq!(
+        listed(
+            &f,
+            &EmailListQuery {
+                from_query: Some("partner.test".into()),
+                ..inbox_query()
+            }
+        ),
+        vec![id2.clone()]
+    );
+
+    // to_query matches To and Cc without matching From or JSON keys ("address" / "name").
+    assert_eq!(
+        listed(
+            &f,
+            &EmailListQuery {
+                to_query: Some("carol@ops".into()),
+                ..inbox_query()
+            }
+        ),
+        vec![id1.clone()]
+    );
+    assert_eq!(
+        listed(
+            &f,
+            &EmailListQuery {
+                to_query: Some("李四".into()),
+                ..inbox_query()
+            }
+        ),
+        vec![id1.clone()]
+    );
+    assert!(
+        listed(
+            &f,
+            &EmailListQuery {
+                to_query: Some("address".into()),
+                ..inbox_query()
+            }
+        )
+        .is_empty()
+    );
+
+    // subject_query matches only subject (not body) and skips indexed_bodies count & snippets.
+    let subject_page = f
+        .service
+        .list_emails(&EmailListQuery {
+            subject_query: Some("合同".into()),
+            ..inbox_query()
+        })
+        .unwrap();
+    assert_eq!(subject_page.items.len(), 1);
+    assert_eq!(subject_page.items[0].id, id1);
+    assert!(subject_page.items[0].match_snippet.is_none());
+    assert_eq!(subject_page.coverage.indexed_bodies, 0);
+
+    // body_query matches body, counts indexed_bodies, and returns a body snippet.
+    let body_page = f
+        .service
+        .list_emails(&EmailListQuery {
+            body_query: Some("项目预算".into()),
+            ..inbox_query()
+        })
+        .unwrap();
+    assert_eq!(body_page.items.len(), 1);
+    assert_eq!(body_page.items[0].id, id1);
+    assert_eq!(body_page.coverage.indexed_bodies, 2);
+    assert!(body_page.items[0].match_snippet.is_some());
+
+    // attachment_query matches attachment filename only and emits attachment snippet.
+    let att_page = f
+        .service
+        .list_emails(&EmailListQuery {
+            attachment_query: Some("报价单".into()),
+            ..inbox_query()
+        })
+        .unwrap();
+    assert_eq!(att_page.items.len(), 1);
+    assert_eq!(att_page.items[0].id, id1);
+    assert_eq!(att_page.coverage.indexed_bodies, 0);
+    let att_snip = att_page.items[0].match_snippet.as_ref().unwrap();
+    let att_text: String = att_snip.iter().map(|s| s.text.as_str()).collect();
+    assert!(att_text.contains("2026-报价单.pdf"), "{att_text}");
+
+    // FTS special syntax characters inside field queries are treated strictly as literals.
+    assert!(
+        listed(
+            &f,
+            &EmailListQuery {
+                subject_query: Some("OR NEAR(\"foo\":*)".into()),
+                ..inbox_query()
+            }
+        )
+        .is_empty()
+    );
+
+    // Combined multi-field query with local Sent copy from_query & to_query.
+    let copy = local_copy(&f, 1, "2026-10-18T10:00:00.000Z", "Offer letter", 0);
+    assert_eq!(
+        listed(
+            &f,
+            &EmailListQuery {
+                from_query: Some("me@example".into()),
+                to_query: Some("a@example".into()),
+                subject_query: Some("Offer".into()),
+                ..sent_query(&f)
+            }
+        ),
+        vec![copy]
+    );
+}

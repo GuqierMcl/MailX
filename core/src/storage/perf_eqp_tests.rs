@@ -565,6 +565,104 @@ fn email_coverage_skips_indexed_bodies_without_search_and_counts_with_search() {
         })
         .unwrap();
     assert_eq!(search.coverage.indexed_bodies, 1);
+
+    // Pure header/attachment field queries skip `indexed_bodies`, while `body_query` counts it.
+    let subject_only = f
+        .service
+        .list_emails(&EmailListQuery {
+            folder_id: Some(f.inbox_id.clone()),
+            subject_query: Some("Invoice".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(subject_only.items.len(), 1);
+    assert_eq!(subject_only.coverage.indexed_bodies, 0);
+
+    let from_only = f
+        .service
+        .list_emails(&EmailListQuery {
+            folder_id: Some(f.inbox_id.clone()),
+            from_query: Some("alice".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(from_only.items.len(), 1);
+    assert_eq!(from_only.coverage.indexed_bodies, 0);
+
+    let body_only = f
+        .service
+        .list_emails(&EmailListQuery {
+            folder_id: Some(f.inbox_id.clone()),
+            body_query: Some("Invoice".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(body_only.coverage.indexed_bodies, 1);
+}
+
+#[test]
+fn field_search_query_plans_stay_indexed_without_analyze() {
+    let f = setup();
+    let db = &f.service.storage().db;
+
+    // 1. Long (>=3 char) field query narrows through FTS5 virtual table index without scanning messages.
+    let long_plan = eqp(
+        db,
+        "SELECT m.id FROM messages m
+         JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+         JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+         WHERE m.remote_state = 'present' AND f.selectable = 1 AND f.id = 'f1'
+           AND m.id IN (
+               SELECT d.email_id FROM search_fts
+               JOIN search_docs d ON d.rowid = search_fts.rowid
+               WHERE search_fts MATCH '(subject : \"invoice\") AND (people : \"alice\")'
+           )
+           AND (mailx_match_text(m.from_name, 'alice') OR mailx_match_text(m.from_address, 'alice'))
+         ORDER BY m.received_at DESC, m.id DESC LIMIT 50",
+    );
+    assert!(
+        long_plan.iter().any(|l| l.contains("search_fts")),
+        "long field search should probe search_fts: {long_plan:?}"
+    );
+    assert!(
+        !long_plan.iter().any(|l| l.contains("SCAN messages")),
+        "long field search must not full-scan messages: {long_plan:?}"
+    );
+
+    // 2. Short-only (<3 char) field query drives from `messages_by_folder` and probes `search_docs` + `search_fts` by key.
+    let short_plan = eqp(
+        db,
+        "SELECT m.id FROM messages m INDEXED BY messages_by_folder
+         JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+         JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+         WHERE m.remote_state = 'present' AND f.selectable = 1 AND m.folder_id = 'f1'
+           AND EXISTS (
+               SELECT 1 FROM search_docs d
+               JOIN search_fts ON search_fts.rowid = d.rowid
+               WHERE d.email_id = m.id AND search_fts.subject LIKE '%发票%' ESCAPE '\\'
+           )
+         ORDER BY m.received_at DESC, m.id DESC LIMIT 50",
+    );
+    assert!(
+        short_plan.iter().any(|l| l.contains("messages_by_folder")),
+        "short field search must drive from messages_by_folder: {short_plan:?}"
+    );
+    assert!(
+        short_plan
+            .iter()
+            .any(|l| l.contains("VIRTUAL TABLE INDEX 0:=")),
+        "short field search must probe search_fts by rowid (=), not full-scan: {short_plan:?}"
+    );
+    assert!(
+        !short_plan
+            .iter()
+            .any(|l| l.ends_with("VIRTUAL TABLE INDEX 0:")),
+        "short field search must not full-scan search_fts: {short_plan:?}"
+    );
+    assert!(
+        !short_plan.iter().any(|l| l.contains("TEMP B-TREE")),
+        "short field search must not sort via temp B-tree: {short_plan:?}"
+    );
 }
 
 #[test]

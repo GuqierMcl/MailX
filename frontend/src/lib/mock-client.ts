@@ -136,7 +136,7 @@ import { MailxClientError, type MailxClient } from '@/lib/mailx-client'
 import { mergeMockProfiles } from '@/lib/mock-profiles'
 import { createMockAssistant } from '@/lib/mock-assistant'
 import { createMockConversations } from '@/lib/mock-conversations'
-import { matchEmail, parseSearchTerms } from '@/lib/mock-search'
+import { matchEmailStructured, parseSearchTerms } from '@/lib/mock-search'
 import { isValidAddress } from '@/features/composer/address-parse'
 import { aliasCredentialIssue, isValidIdentityAddress, pickRecipientIdentity, resolveSenderIdentity, withoutSenderTag } from '@/lib/sender-identities'
 import { DEFAULT_BADGE, DEFAULT_NOTIFICATIONS } from '@/features/notifications/defaults'
@@ -1787,8 +1787,25 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   function matchingEmails(query: EmailListQuery) {
     const after = receivedBoundary(query.receivedAfter, 'receivedAfter')
     const before = receivedBoundary(query.receivedBefore, 'receivedBefore')
-    const terms = query.text?.trim() ? parseSearchTerms(query.text) : []
-    if (!terms) throw new MailxClientError({ code: 'validation', message: '搜索词过多或过长。', field: 'text' })
+    const parseField = (raw: string | null | undefined, field: string) => {
+      const parsed = raw?.trim() ? parseSearchTerms(raw) : []
+      if (!parsed) throw new MailxClientError({ code: 'validation', message: '搜索词过多或过长。', field })
+      return parsed
+    }
+    const searchPlan = {
+      any: parseField(query.text, 'text'),
+      from: parseField(query.fromQuery, 'fromQuery'),
+      to: parseField(query.toQuery, 'toQuery'),
+      subject: parseField(query.subjectQuery, 'subjectQuery'),
+      body: parseField(query.bodyQuery, 'bodyQuery'),
+      attachment: parseField(query.attachmentQuery, 'attachmentQuery'),
+    }
+    const totalSearchTerms = searchPlan.any.length + searchPlan.from.length + searchPlan.to.length
+      + searchPlan.subject.length + searchPlan.body.length + searchPlan.attachment.length
+    if (totalSearchTerms > 32) {
+      throw new MailxClientError({ code: 'validation', message: '搜索词过多或过长。', field: 'text' })
+    }
+    const hasSearchTerms = totalSearchTerms > 0
     const fromAddress = query.fromAddress == null ? null : senderAddress(query.fromAddress, 'fromAddress')
     const fromSenderName = normalizeSenderNameKey(query.fromSenderName, 'fromSenderName')?.key ?? null
     if (fromSenderName != null && fromAddress == null) {
@@ -1806,9 +1823,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     if (correspondentSet && (fromAddress != null || fromSenderName != null)) {
       throw new MailxClientError({ code: 'validation', message: '', field: 'correspondentAddresses' })
     }
-    const archiveScope = query.archive ?? (terms.length > 0 ? 'include' : 'exclude')
-    const snoozeScope = query.snooze ?? (terms.length > 0 ? 'include' : 'exclude')
-    const setAsideScope = query.setAside ?? (terms.length > 0 ? 'include' : 'exclude')
+    const archiveScope = query.archive ?? (hasSearchTerms ? 'include' : 'exclude')
+    const snoozeScope = query.snooze ?? (hasSearchTerms ? 'include' : 'exclude')
+    const setAsideScope = query.setAside ?? (hasSearchTerms ? 'include' : 'exclude')
     const scopedJunkOrTrash = query.folderRole === 'junk' || query.folderRole === 'trash'
       || Boolean(query.folderId && folders.some((folder) => folder.id === query.folderId && (folder.role === 'junk' || folder.role === 'trash')))
     const blockedScope = query.blocked ?? (scopedJunkOrTrash ? 'include' : 'exclude')
@@ -1819,6 +1836,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           if (query.unread != null && s.isRead === query.unread) return false
           if (query.starred != null && s.isStarred !== query.starred) return false
           if (query.priority != null && isPrioritySummary(s) !== query.priority) return false
+          if (query.hasAttachment != null && s.hasAttachment !== query.hasAttachment) return false
           if (query.tagId != null && !emailTagSets.get(s.id)?.has(query.tagId)) return false
           if (query.tagIds?.length && !query.tagIds.every((tid) => emailTagSets.get(s.id)?.has(tid))) return false
           const isDueSnooze = Boolean(s.snoozePending)
@@ -1842,7 +1860,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
             && query.unread !== true
             && query.starred !== true
             && query.priority !== true
-            && terms.length === 0
+            && !hasSearchTerms
             && fromAddress == null
             && !correspondentSet,
           )
@@ -1911,8 +1929,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     const matched = inScope
       .flatMap((email) => {
         const enriched = summaryWithRules(email.summary)
-        if (terms.length === 0) return [{ ...enriched, matchSnippet: null }]
-        const { matched, snippet } = matchEmail(email, terms)
+        if (!hasSearchTerms) return [{ ...enriched, matchSnippet: null }]
+        const { matched, snippet } = matchEmailStructured(email, searchPlan)
         return matched ? [{ ...enriched, matchSnippet: snippet }] : []
       })
       .sort(sortRows)
@@ -1920,7 +1938,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     const focused = Boolean(
       query.focusedInbox
       && query.category == null
-      && terms.length === 0
+      && !hasSearchTerms
+      && query.hasAttachment == null
       && after === null
       && before === null
       && (fromAddress == null || exactSubject != null)
@@ -1933,7 +1952,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     const mainRows = focused ? matched.filter((email) => isInMainListSummary(email, now)) : matched
     const foldedRows = focused ? matched.filter((email) => !isInMainListSummary(email, now)) : []
     // Never in a text search, single-sender view, Snoozed due-order view, Set aside view, or Blocked view.
-    const grouping = query.groupSenders && terms.length === 0 && fromAddress == null && snoozeScope !== 'only' && setAsideScope !== 'only' && blockedScope !== 'only'
+    const grouping = query.groupSenders && !hasSearchTerms && fromAddress == null && snoozeScope !== 'only' && setAsideScope !== 'only' && blockedScope !== 'only'
     const groupFor = (email: EmailSummary) => {
       if (!grouping) return null
       const rule = matchingContactRule(email)
@@ -2852,7 +2871,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         nextCursor: offset + limit < items.length ? String(offset + limit) : null,
         coverage: {
           headersComplete: true, bodiesComplete: false,
-          indexedBodies: inScope.filter((email) => email.summary.bodyState === 'ready').length,
+          indexedBodies: (query.text?.trim() || query.bodyQuery?.trim())
+            ? inScope.filter((email) => email.summary.bodyState === 'ready').length
+            : 0,
           syncedAfter: null, syncedBefore: null, windowCapped: false, historyReachedEnd: false,
         },
       }

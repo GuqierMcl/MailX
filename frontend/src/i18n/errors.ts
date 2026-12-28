@@ -53,7 +53,9 @@ export function errorDetail(error: unknown, context?: ErrorContext): string | un
         ? context.emailAddress : t('accounts:invalidEmail')
       if (field === 'proxyUsername') return t('accounts:proxyUsernameRequired')
       if (/Password$|^sharedPassword$/.test(field)) return t('accounts:passwordRequired')
-      if (field === 'text') return t('mail:searchTextInvalid')
+      if (field === 'text' || field === 'fromQuery' || field === 'toQuery' || field === 'subjectQuery' || field === 'bodyQuery' || field === 'attachmentQuery') {
+        return t('mail:searchTextInvalid')
+      }
       if (field === 'displayName') return t('accounts:accountNameRequired')
       if (field === 'template.name') return t('settings:templatesNameInvalid')
       if (field === 'template.subject') return t('settings:templatesSubjectInvalid')

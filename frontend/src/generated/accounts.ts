@@ -962,7 +962,27 @@ includeOverdueWatches?: boolean,
 /**
  * Unified "Reminders & Follow-ups" list filter (`all`, `due`, `snoozed`, `watching`).
  */
-reminderFilter?: ReminderViewFilter, text: string | null, unread: boolean | null,
+reminderFilter?: ReminderViewFilter, text: string | null,
+/**
+ * Sender display name or email substring/keyword search.
+ */
+fromQuery?: string | null,
+/**
+ * Recipient (`To` / `Cc`) display name or email substring/keyword search.
+ */
+toQuery?: string | null,
+/**
+ * Keyword search restricted to the message subject.
+ */
+subjectQuery?: string | null,
+/**
+ * Keyword search restricted to the cached body text / preview.
+ */
+bodyQuery?: string | null,
+/**
+ * Keyword search restricted to attachment filenames.
+ */
+attachmentQuery?: string | null, unread: boolean | null,
 /**
  * Messages that pass the `unread` filter whatever their read state, so
  * mail opened from an Unread view stays listed after it is read. Every

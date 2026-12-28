@@ -153,5 +153,76 @@ describe('search validation error', () => {
   it('names the limits instead of a generic error', () => {
     const error = new MailxClientError({ code: 'validation', message: 'x', field: 'text' })
     expect(errorText(error)).toBe('搜索内容过长或词太多：最多 16 个词、256 个字符。')
+    const fieldError = new MailxClientError({ code: 'validation', message: 'x', field: 'subjectQuery' })
+    expect(errorText(fieldError)).toBe('搜索内容过长或词太多：最多 16 个词、256 个字符。')
+  })
+})
+
+describe('field-targeted search highlighting and coverage hint', () => {
+  it('highlights only the targeted slot and hides indexed-body banner for header-only field search', () => {
+    render(
+      <EmailList
+        title="全部收件箱"
+        sentView={false}
+        emails={[email('target', {
+          from: { name: '合同部', address: 'contracts@example.com' },
+          subject: '年度合同确认',
+          preview: '正文中也提到合同二字',
+        })]}
+        accounts={null}
+        loading={false}
+        syncStatus={{ phase: 'idle', failure: null, windowCapped: false }}
+        hasMore={false}
+        loadingMore={false}
+        refreshing={false}
+        stale={false}
+        loadMoreError={null}
+        error={null}
+        filter="all"
+        search=""
+        searchQuery={{ text: '', date: null, subject: '合同' }}
+        indexedBodies={12}
+        selectedId={null}
+        previewLines="two"
+        onFilterChange={vi.fn()}
+        onSelect={vi.fn()}
+        onLoadMore={vi.fn()}
+      />,
+    )
+    const row = within(screen.getByRole('list', { name: '邮件列表' })).getByRole('listitem')
+    const marks = [...row.querySelectorAll('mark')]
+    // Only the subject occurrence is highlighted (not sender "合同部" and not preview "合同").
+    expect(marks).toHaveLength(1)
+    expect(marks[0]?.closest('[data-slot="email-subject-row"]')).not.toBeNull()
+    expect(screen.queryByText(/已在本地索引/)).not.toBeInTheDocument()
+  })
+
+  it('shows the indexed-body banner when searching body explicitly', () => {
+    render(
+      <EmailList
+        title="全部收件箱"
+        sentView={false}
+        emails={[email('body-hit', { subject: '普通标题', preview: '包含项目预算说明' })]}
+        accounts={null}
+        loading={false}
+        syncStatus={{ phase: 'idle', failure: null, windowCapped: false }}
+        hasMore={false}
+        loadingMore={false}
+        refreshing={false}
+        stale={false}
+        loadMoreError={null}
+        error={null}
+        filter="all"
+        search=""
+        searchQuery={{ text: '', date: null, body: '预算' }}
+        indexedBodies={9}
+        selectedId={null}
+        previewLines="two"
+        onFilterChange={vi.fn()}
+        onSelect={vi.fn()}
+        onLoadMore={vi.fn()}
+      />,
+    )
+    expect(screen.getByText('已在本地索引 9 封邮件的正文中搜索')).toBeInTheDocument()
   })
 })

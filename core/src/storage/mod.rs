@@ -1475,6 +1475,7 @@ fn open_profile_database(
     let Some(id) = binding else {
         let db = Connection::open(directory.join("mailx.sqlite3"))?;
         profile::require_unbound(&db)?;
+        search_index::register_functions(&db)?;
         return Ok(db);
     };
     let db = Connection::open_with_flags(
@@ -1482,6 +1483,7 @@ fn open_profile_database(
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     verify_database_binding(&db, id)?;
+    search_index::register_functions(&db)?;
     Ok(db)
 }
 

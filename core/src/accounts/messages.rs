@@ -1066,12 +1066,24 @@ fn validate_query(query: &EmailListQuery) -> Result<ValidatedEmailQuery, AppErro
         .as_deref()
         .map(|value| normalized_time(value, "receivedBefore"))
         .transpose()?;
-    query.text = query
-        .text
-        .as_deref()
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(str::to_owned);
+    for (slot, field) in [
+        (&mut query.text, "text"),
+        (&mut query.from_query, "fromQuery"),
+        (&mut query.to_query, "toQuery"),
+        (&mut query.subject_query, "subjectQuery"),
+        (&mut query.body_query, "bodyQuery"),
+        (&mut query.attachment_query, "attachmentQuery"),
+    ] {
+        *slot = slot
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+        if let Some(value) = slot.as_deref() {
+            crate::storage::search_index::parse_field_query(value, field)?;
+        }
+    }
+    let _ = crate::storage::search_index::SearchPlan::from_query(&query)?;
     query.from_address = query
         .from_address
         .as_deref()

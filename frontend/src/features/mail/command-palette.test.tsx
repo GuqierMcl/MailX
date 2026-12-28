@@ -382,4 +382,80 @@ describe('command palette', () => {
     await userEvent.click(option)
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   })
+
+  it('opens the visual advanced search panel from the title-bar filter button and submits structured filters', async () => {
+    const client = createMockClient()
+    const listSpy = vi.spyOn(client, 'listEmails')
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('list', { name: '邮件列表' })
+
+    await userEvent.click(screen.getByRole('button', { name: '高级搜索' }))
+    const form = await screen.findByRole('form', { name: '高级搜索' })
+
+    await userEvent.type(within(form).getByLabelText('发件人'), 'github')
+    await userEvent.type(within(form).getByLabelText('主题'), '路线图')
+    await userEvent.type(within(form).getByLabelText('附件名称'), 'pdf')
+    await userEvent.click(within(form).getByRole('button', { name: '包含附件' }))
+    await userEvent.click(within(form).getByRole('button', { name: '仅未读' }))
+    await userEvent.click(within(form).getByRole('button', { name: '搜索' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await waitFor(() => {
+      expect(listSpy).toHaveBeenCalledWith(expect.objectContaining({
+        fromQuery: 'github',
+        subjectQuery: '路线图',
+        attachmentQuery: 'pdf',
+        hasAttachment: true,
+        unread: true,
+      }))
+    })
+
+    // Title-bar search button collapses excess active filters into an overflow pill without clipping.
+    const searchBtn = screen.getByRole('button', { name: '搜索邮件' })
+    expect(searchBtn).toHaveTextContent('发件人: github')
+    expect(searchBtn).toHaveTextContent('+3 项筛选')
+
+    // Clear button resets all filters in one click.
+    await userEvent.click(screen.getByRole('button', { name: '清除搜索' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '搜索邮件' })).toHaveTextContent('在 收件箱 中搜索'))
+  })
+
+  it('parses bilingual inline operators with literal fallback and live trailing from: contact suggestions', async () => {
+    const client = createMockClient()
+    await client.upsertContact({
+      displayName: '林晓',
+      emails: [{ address: 'linxiao@example.com', label: '', isPrimary: true }],
+      company: 'Acme',
+      title: '',
+      phone: '',
+      notes: '',
+      isStarred: false,
+      groupIds: [],
+    })
+    const listSpy = vi.spyOn(client, 'listEmails')
+    const { input, palette } = await openPalette(client)
+
+    // Typing `发件人:林` offers live contact autocomplete that commits a token and keeps the palette open.
+    await userEvent.type(input, '发件人:林')
+    const contactOption = await within(palette).findByRole('option', { name: /发件人：林晓/ })
+    await userEvent.click(contactOption)
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(within(palette).getByText('发件人: linxiao@example.com')).toBeInTheDocument()
+
+    // Combining inline subject + attachment flag offers both structured and literal search options.
+    await userEvent.type(input, '主题:合同 有附件')
+    const structuredOption = await within(palette).findByRole('option', { name: /在 收件箱 中搜索.*主题: 合同 · 有附件/ })
+    expect(structuredOption).toBeInTheDocument()
+    expect(within(palette).getByRole('option', { name: /主题:合同 有附件/ })).toBeInTheDocument()
+    await userEvent.click(structuredOption)
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await waitFor(() => {
+      expect(listSpy).toHaveBeenCalledWith(expect.objectContaining({
+        fromQuery: 'linxiao@example.com',
+        subjectQuery: '合同',
+        hasAttachment: true,
+      }))
+    })
+  })
 })
