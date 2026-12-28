@@ -13,7 +13,8 @@ use std::time::{Duration, SystemTime};
 use mailx_core::secrets::SecretValue;
 use mailx_core::{
     Activity, AddAttachmentRequest, AiService, AppError, Assistant, Draft, E2eeMergeStrategy,
-    ErrorCode, MAX_BACKUP_FILE_BYTES, MailxCore, SettingsStore, VerificationCodeCopyOutcome,
+    ErrorCode, InlineImage, MAX_BACKUP_FILE_BYTES, MailxCore, SettingsStore,
+    VerificationCodeCopyOutcome,
 };
 use mailx_host_rpc::{BatchIdArgs, EmptyArgs, HostRpcContext, RpcScope, parse_args, to_json};
 use serde::{Deserialize, Serialize};
@@ -185,6 +186,27 @@ struct AddAttachmentFilesArgs {
     draft_id: String,
     expected_revision: u32,
     files: Vec<MobileAttachmentFile>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InlineImagesAdded {
+    draft: Draft,
+    inserted: Vec<InlineImage>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InlineImagePreviewArgs {
+    draft_id: String,
+    attachment_id: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InlineImagePreviewData {
+    data_uri: String,
+    media_type: String,
 }
 
 const MAX_ATTACHMENT_FILES: usize = 100;
@@ -485,6 +507,55 @@ fn read_sandboxed_backup_bytes(data_dir: &Path, raw_path: &str) -> Result<Vec<u8
     Ok(bytes)
 }
 
+fn encode_base64_standard(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn add_inline_image_files(
+    core: &MailxCore,
+    data_dir: &Path,
+    args: AddAttachmentFilesArgs,
+) -> Result<InlineImagesAdded, AppError> {
+    if args.files.is_empty() || args.files.len() > MAX_ATTACHMENT_FILES {
+        return Err(AppError::validation("files"));
+    }
+    let draft = core.get_draft(&args.draft_id)?;
+    let limit = core.attachment_policy(&draft.account_id)?.max_total_bytes;
+    let mut prepared = Vec::with_capacity(args.files.len());
+    let mut total_bytes: u64 = 0;
+    for file in &args.files {
+        let (file_name, bytes) = read_sandboxed_attachment_file(data_dir, file, limit)?;
+        total_bytes = total_bytes.saturating_add(bytes.len() as u64);
+        if total_bytes > limit {
+            return Err(AppError::new(ErrorCode::AttachmentTooLarge));
+        }
+        prepared.push((file_name, bytes));
+    }
+    let (draft, inserted) =
+        core.add_inline_images(&args.draft_id, args.expected_revision, prepared)?;
+    Ok(InlineImagesAdded { draft, inserted })
+}
+
 fn add_attachment_files(
     core: &MailxCore,
     data_dir: &Path,
@@ -636,12 +707,54 @@ pub(crate) fn dispatch(
             let args: AddAttachmentFilesArgs = parse_args(payload)?;
             let core = host.core.clone();
             let data_dir = host.data_dir.clone();
-            let updated = host.runtime.block_on(async move {
-                tokio::task::spawn_blocking(move || add_attachment_files(&core, &data_dir, args))
+            let updated = crate::block_on_tokio(&host.runtime, move || {
+                Box::pin(async move {
+                    tokio::task::spawn_blocking(move || {
+                        add_attachment_files(&core, &data_dir, args)
+                    })
                     .await
                     .map_err(|_| AppError::new(ErrorCode::Internal))?
-            })?;
+                })
+            })??;
             to_json(updated)
+        }
+        "inline_images_add_files" => {
+            let args: AddAttachmentFilesArgs = parse_args(payload)?;
+            let core = host.core.clone();
+            let data_dir = host.data_dir.clone();
+            let added = crate::block_on_tokio(&host.runtime, move || {
+                Box::pin(async move {
+                    tokio::task::spawn_blocking(move || {
+                        add_inline_image_files(&core, &data_dir, args)
+                    })
+                    .await
+                    .map_err(|_| AppError::new(ErrorCode::Internal))?
+                })
+            })??;
+            to_json(added)
+        }
+        "inline_image_preview_data_uri" => {
+            let args: InlineImagePreviewArgs = parse_args(payload)?;
+            let core = host.core.clone();
+            let preview = crate::block_on_tokio(&host.runtime, move || {
+                Box::pin(async move {
+                    tokio::task::spawn_blocking(move || {
+                        let (media_type, bytes) =
+                            core.inline_image_preview(&args.draft_id, &args.attachment_id)?;
+                        let data_uri = format!(
+                            "data:{media_type};base64,{}",
+                            encode_base64_standard(&bytes)
+                        );
+                        Ok::<_, AppError>(InlineImagePreviewData {
+                            data_uri,
+                            media_type,
+                        })
+                    })
+                    .await
+                    .map_err(|_| AppError::new(ErrorCode::Internal))?
+                })
+            })??;
+            to_json(preview)
         }
         "e2ee_backup_export_to_cache" => {
             let args: MobileBackupExportArgs = parse_args(payload)?;
@@ -744,7 +857,18 @@ pub(crate) fn dispatch(
 
 #[cfg(test)]
 mod tests {
-    use super::strip_windows_drive_uri_slash;
+    use super::{encode_base64_standard, strip_windows_drive_uri_slash};
+
+    #[test]
+    fn encode_base64_standard_matches_rfc4648_vectors() {
+        assert_eq!(encode_base64_standard(b""), "");
+        assert_eq!(encode_base64_standard(b"f"), "Zg==");
+        assert_eq!(encode_base64_standard(b"fo"), "Zm8=");
+        assert_eq!(encode_base64_standard(b"foo"), "Zm9v");
+        assert_eq!(encode_base64_standard(b"foob"), "Zm9vYg==");
+        assert_eq!(encode_base64_standard(b"fooba"), "Zm9vYmE=");
+        assert_eq!(encode_base64_standard(b"foobar"), "Zm9vYmFy");
+    }
 
     #[test]
     fn strip_windows_drive_uri_slash_handles_rfc8089_drive_paths() {

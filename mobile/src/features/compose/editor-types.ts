@@ -51,6 +51,8 @@ export interface MailBodyEditorHandle extends DOMImperativeFactory {
   unsetLink: () => void;
   clearFormatting: () => void;
   replaceHtml: (html: DomArg) => void;
+  upsertCidPreviews: (previewsJson: DomArg) => void;
+  insertInlineImages: (imagesJson: DomArg) => void;
   focusEditor: () => void;
   blurEditor: () => void;
 }

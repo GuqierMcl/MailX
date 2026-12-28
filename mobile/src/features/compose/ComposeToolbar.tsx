@@ -42,6 +42,8 @@ export interface ComposeToolbarProps {
   onManageSignatures?: () => void;
   onPickFile: () => void;
   onPickPhoto: () => void;
+  onInsertInlineImage?: () => void;
+  canInsertInlineImage?: boolean;
   onTakePhoto: () => void;
   onDismissKeyboard: () => void;
 }
@@ -67,6 +69,8 @@ export function ComposeToolbar({
   onManageSignatures,
   onPickFile,
   onPickPhoto,
+  onInsertInlineImage,
+  canInsertInlineImage = false,
   onTakePhoto,
   onDismissKeyboard,
 }: ComposeToolbarProps) {
@@ -76,6 +80,7 @@ export function ComposeToolbar({
 
   const [formatSheetOpen, setFormatSheetOpen] = useState(false);
   const [linkModalOpen, setLinkModalOpen] = useState(false);
+  const [photoSheetOpen, setPhotoSheetOpen] = useState(false);
   const [linkInput, setLinkInput] = useState("");
   const [linkError, setLinkError] = useState<string | null>(null);
 
@@ -539,10 +544,16 @@ export function ComposeToolbar({
 
           <Pressable
             disabled={attaching}
-            onPress={onPickPhoto}
+            onPress={() => {
+              if (canInsertInlineImage && onInsertInlineImage) {
+                setPhotoSheetOpen(true);
+              } else {
+                onPickPhoto();
+              }
+            }}
             style={[styles.toolBtn, attaching ? styles.disabledBtn : undefined]}
             accessibilityLabel={t("compose:attachPhoto", {
-              defaultValue: "Attach photo",
+              defaultValue: "Photo",
             })}
           >
             <Ionicons name="image-outline" size={20} color={palette.text} />
@@ -576,6 +587,87 @@ export function ComposeToolbar({
           ) : null}
         </View>
       </View>
+
+      {/* Photo Insert Mode Sheet: inline cid: vs regular attachment */}
+      <BottomSheetModal
+        visible={photoSheetOpen}
+        onClose={() => setPhotoSheetOpen(false)}
+        title={t("compose:photoPickerTitle", { defaultValue: "Add photo" })}
+        closeAccessibilityLabel={t("common:close", { defaultValue: "Close" })}
+      >
+        {({ closeThen }) => (
+          <View style={styles.photoSheetList}>
+            <Pressable
+              onPress={() => closeThen(() => onInsertInlineImage?.())}
+              style={({ pressed }) => [
+                styles.photoSheetRow,
+                {
+                  backgroundColor: pressed
+                    ? palette.rowPressBg
+                    : palette.surfaceMuted,
+                },
+              ]}
+            >
+              <Ionicons
+                name="image-outline"
+                size={20}
+                color={palette.primary}
+              />
+              <View style={styles.photoSheetTextCol}>
+                <Text style={[styles.photoSheetTitle, { color: palette.text }]}>
+                  {t("compose:insertInlineImage", {
+                    defaultValue: "Insert into message body",
+                  })}
+                </Text>
+                <Text
+                  style={[
+                    styles.photoSheetSubtitle,
+                    { color: palette.textSubtle },
+                  ]}
+                >
+                  {t("compose:insertInlineImageHint", {
+                    defaultValue: "Display directly inside the email text",
+                  })}
+                </Text>
+              </View>
+            </Pressable>
+            <Pressable
+              onPress={() => closeThen(() => onPickPhoto())}
+              style={({ pressed }) => [
+                styles.photoSheetRow,
+                {
+                  backgroundColor: pressed
+                    ? palette.rowPressBg
+                    : palette.surfaceMuted,
+                },
+              ]}
+            >
+              <Ionicons
+                name="attach-outline"
+                size={20}
+                color={palette.textMuted}
+              />
+              <View style={styles.photoSheetTextCol}>
+                <Text style={[styles.photoSheetTitle, { color: palette.text }]}>
+                  {t("compose:attachAsFile", {
+                    defaultValue: "Attach as file",
+                  })}
+                </Text>
+                <Text
+                  style={[
+                    styles.photoSheetSubtitle,
+                    { color: palette.textSubtle },
+                  ]}
+                >
+                  {t("compose:attachAsFileHint", {
+                    defaultValue: "Send as a downloadable attachment",
+                  })}
+                </Text>
+              </View>
+            </Pressable>
+          </View>
+        )}
+      </BottomSheetModal>
 
       {/* Link URL Sheet (unified BottomSheetModal) */}
       <BottomSheetModal
@@ -773,5 +865,29 @@ const styles = StyleSheet.create({
   },
   linkActionApply: {
     flex: 1.4,
+  },
+  photoSheetList: {
+    paddingHorizontal: 16,
+    paddingBottom: 12,
+    gap: 10,
+  },
+  photoSheetRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    borderRadius: 14,
+  },
+  photoSheetTextCol: {
+    flex: 1,
+    gap: 2,
+  },
+  photoSheetTitle: {
+    fontSize: 15,
+    fontWeight: "600",
+  },
+  photoSheetSubtitle: {
+    fontSize: 12.5,
   },
 });

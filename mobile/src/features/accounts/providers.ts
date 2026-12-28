@@ -2,6 +2,7 @@ import type { TlsMode } from "@mailx/generated/accounts";
 
 import alimailLogo from "@mailx/provider-assets/alimail.png";
 import feishuLogo from "@mailx/provider-assets/feishu.png";
+import gmailLogo from "@mailx/provider-assets/gmail.png";
 import icloudMailLogo from "@mailx/provider-assets/icloud-mail.png";
 import larkLogo from "@mailx/provider-assets/lark.png";
 import mail139Logo from "@mailx/provider-assets/mail-139.png";
@@ -154,6 +155,23 @@ export const MOBILE_PROVIDERS: readonly MobileMailProvider[] = [
     },
     helpZh: "请在 189 邮箱网页端开启 IMAP/SMTP，并在“设置 → 安全”生成客户端专用密码。",
     helpEn: "Enable IMAP/SMTP on the 189 Mail website, then generate a client-specific password under Settings → Security.",
+  },
+  {
+    id: "gmail",
+    category: "popular",
+    nameZh: "Gmail",
+    nameEn: "Gmail",
+    domainHint: "gmail.com",
+    credentialKind: "appPassword",
+    logo: gmailLogo,
+    servers: {
+      imap: { host: "imap.gmail.com", port: 993, tls: "implicit" },
+      smtp: { host: "smtp.gmail.com", port: 465, tls: "implicit" },
+    },
+    helpZh:
+      "请先为 Google 账号开启两步验证，并在 Google 账号“应用专用密码”页面生成 16 位专用密码（粘贴时去掉空格；亦支持允许 IMAP 的 Google Workspace 邮箱）。若发信端口 465 无法连接，可在下方“高级设置”将 SMTP 改为 587 与 STARTTLS。",
+    helpEn:
+      "Turn on 2-Step Verification on your Google Account, then generate a 16-character App Password (remove spaces when pasting; Google Workspace accounts with IMAP enabled are also supported). If SMTP port 465 is blocked, switch SMTP to port 587 with STARTTLS in Advanced settings.",
   },
   {
     id: "icloud",

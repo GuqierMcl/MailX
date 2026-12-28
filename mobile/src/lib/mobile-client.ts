@@ -10,6 +10,7 @@ import type {
   E2eeMergeStrategy,
   E2eeSyncChanged,
   ErrorCode,
+  InlineImage,
   OutboxChanged,
   VerificationCodeCopyOutcome,
 } from "@mailx/generated/accounts";
@@ -64,6 +65,16 @@ export interface MobileVerificationCodeCopy {
 export interface MobileAttachmentFileInput {
   path: string;
   fileName?: string | null;
+}
+
+export interface MobileInlineImagesAdded {
+  draft: Draft;
+  inserted: InlineImage[];
+}
+
+export interface MobileInlineImagePreview {
+  dataUri: string;
+  mediaType: string;
 }
 
 export type FlagChangeStatus = "unchanged" | "queued" | "localOnly";
@@ -294,6 +305,16 @@ export const mobileClient = {
     expectedRevision: number;
     files: MobileAttachmentFileInput[];
   }) => rpcCall<Draft>("attachments_add_files", args),
+  inlineImagesAddFiles: (args: {
+    draftId: string;
+    expectedRevision: number;
+    files: MobileAttachmentFileInput[];
+  }) => rpcCall<MobileInlineImagesAdded>("inline_images_add_files", args),
+  inlineImagePreviewDataUri: (draftId: string, attachmentId: string) =>
+    rpcCall<MobileInlineImagePreview>("inline_image_preview_data_uri", {
+      draftId,
+      attachmentId,
+    }),
   contactsSuggest: coreRpc.suggestContacts,
   contactsListCollected: coreRpc.listCollectedContacts,
   identitiesList: coreRpc.listIdentities,
