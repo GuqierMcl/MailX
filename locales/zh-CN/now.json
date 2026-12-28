@@ -116,7 +116,6 @@
   "statPriorityUnread": "优先未读",
   "starredUnread": "星标未读",
   "codes": "验证码",
-  "codeLabel": "验证码 {{code}}",
   "copyCode": "复制验证码 {{code}}",
   "attachments": "最近的附件",
   "attachment": "附件",
