@@ -61,6 +61,7 @@ mod oauth;
 mod openpgp;
 mod organize;
 mod overview;
+mod smime;
 mod snooze;
 mod translation;
 pub use oauth::{

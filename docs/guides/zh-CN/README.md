@@ -11,6 +11,8 @@
 
 本页说明桌面版的基本操作。已发布安装包以 [Releases](https://github.com/GuqierMcl/MailX/releases) 为准；验证方式见[验证指引](../../development/validation.md)，后续功能见[路线图](../../roadmap/README.md)。
 
+需要基于证书签名、加密和验签时，请参阅 [S/MIME 签名与加密](smime.md)。
+
 ## 应用菜单
 
 macOS 使用屏幕顶部的菜单栏。Windows 点击标题栏最小化按钮左侧的下箭头。两端都有 MailX、文件、编辑、显示、邮件、窗口和帮助七组命令。在主窗口或独立写信窗口中，按 macOS 的 **⌘,** 或 Windows 的 **Ctrl+,** 都能打开「MailX → 设置」。

@@ -315,6 +315,7 @@ fn outbox_send(call: &ToolCall<'_>, input: SendEmailInput) -> Result<OutboxInfo,
                 scheduled_at: input.scheduled_at,
                 watch_reply_until: None,
                 openpgp: None,
+                smime: None,
             };
             // A successful send deletes its draft. Look up the scoped mutation
             // first so a lost response cannot cause a second delivery attempt.

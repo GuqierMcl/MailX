@@ -65,6 +65,13 @@ const lockedPreview: OpenPgpImportPreview = {
 }
 
 describe('OpenPGP key manager', () => {
+  it('places the S/MIME certificate section after OpenPGP key management', async () => {
+    setup()
+    const openpgp = await screen.findByText('OpenPGP 密钥管理')
+    const smime = await screen.findByText('S/MIME 证书')
+    expect(openpgp.compareDocumentPosition(smime) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
   it('starts empty with a row per own address', async () => {
     setup()
     expect(await screen.findByText('还没有密钥。')).toBeInTheDocument()

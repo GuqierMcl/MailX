@@ -6,6 +6,8 @@ pub(crate) mod clock;
 mod openpgp_tests;
 mod schedule;
 #[cfg(test)]
+mod smime_tests;
+#[cfg(test)]
 mod tests;
 pub mod types;
 pub(crate) mod worker;

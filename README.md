@@ -43,7 +43,7 @@ English | [简体中文](README.zh-CN.md)
 ### Local-First & Safe Reading
 
 - **Local first** — Mail, drafts, and attachments live on your computer, with local full-text search and zero MailX accounts, cloud relays, or telemetry.
-- **Safe reading** — Message bodies render in an isolated sandbox that cannot reach the app, and remote images stay blocked until you allow them.
+- **Safe reading** — Message bodies render in an isolated sandbox that cannot reach the app, and remote images stay blocked until you allow them. [S/MIME signing, encryption and verification](docs/guides/en/smime.md) use locally imported X.509 certificates; decrypted content stays in memory.
 
 ## Screenshots
 
@@ -166,6 +166,7 @@ Run a personal workspace with one image, one data volume and port `8080`. Regist
 | Mail connections & updates | Your mail servers (including Microsoft identity `login.microsoftonline.com` and Microsoft Graph `graph.microsoft.com` over HTTPS for Outlook / Microsoft 365 browser sign-in, Google OAuth `accounts.google.com` / `oauth2.googleapis.com` over HTTPS when using your own Desktop OAuth client for Gmail on desktop, plus sync, send, on-demand reading including connecting ahead of time when you point at or read a message, and optional recent inbox prefetch on desktop and self-hosted web); GitHub (default) or CNB mirror (launch & hourly update checks, with automatic fallback when unreachable; plus a handshake-only check to GitHub when you run the manual connectivity test in Network or Sync & Backup settings); on a self-hosted server, the server process checks GitHub (default) or CNB for a newer version and only announces it (on by default; you can turn checks off in **Settings → Server**) | Application default and per-account / per-feature SOCKS5/HTTP proxy (no direct fallback); prefetch and auto-download can be disabled, the update source can be switched in About, and the owner can turn off server update checks in Settings |
 | Remote images & avatars | External image hosts; Gravatar (sender address hash) and DuckDuckGo / Google (non-personal sender domain icon) for sender avatars | Remote images ask first; avatar lookups are on by default and can be turned off in Settings |
 | OpenPGP key lookup | The address's own mail domain and keys.openpgp.org (the address looked up) | Only when you search; uses the chosen account's proxy |
+| S/MIME certificates & decrypted content | Local database and OS secret store only | No certificate lookup or cloud relay; decrypted mail is not saved, indexed, translated or sent to AI |
 | Translation | Your chosen translation service (subject & body text only) | Sent only after you agree; saved translations stay local |
 | End-to-end encrypted config sync & backup | Your chosen storage backend (WebDAV / S3 / GitHub Gist / Gitee / Gitea / GitLab / CNB) or local `.mailxbak` file | Off by default; encrypted on-device before upload; mail bodies, drafts, and OAuth tokens never sync; non-OAuth passwords & API keys are opt-in (off by default); optional desktop GitHub CLI (`gh`) reuse without storing tokens; dedicated proxy never falls back to direct |
 | AI assistant & summaries | Your configured model provider (or local Ollama) | Sent only after first-time consent; attachments & image contents are never sent |

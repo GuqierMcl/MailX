@@ -1,0 +1,12 @@
+[req]
+distinguished_name=dn
+prompt=no
+[dn]
+CN=MailX Test Recipient
+[v3_leaf]
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=emailProtection
+subjectAltName=email:li@example.org
+subjectKeyIdentifier=hash
+authorityKeyIdentifier=keyid,issuer

@@ -1559,6 +1559,7 @@ pub(crate) mod tests {
                     scheduled_at: None,
                     watch_reply_until: None,
                     openpgp: None,
+                    smime: None,
                 },
                 0,
                 now,

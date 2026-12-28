@@ -1569,7 +1569,13 @@ pub struct EmailDetail {
     /// `None` until `summary.body_state` is `ready`.
     pub body: Option<EmailBody>,
     pub body_failure: Option<BodyFailureCode>,
+    /// User-facing attachments only; CMS `smime.p7s`/`smime.p7m` protocol
+    /// parts are represented by `smime_protected` instead.
     pub attachments: Vec<AttachmentSummary>,
+    /// The MIME source carries an S/MIME signed or encrypted CMS part.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub smime_protected: bool,
     /// Validated `List-Unsubscribe` targets when the message provides one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

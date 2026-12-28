@@ -2584,6 +2584,7 @@ async fn locked_drafts_refuse_update_and_delete_and_show_locked() {
                 scheduled_at: None,
                 watch_reply_until: None,
                 openpgp: None,
+                smime: None,
             },
             30,
         )

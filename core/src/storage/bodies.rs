@@ -1526,7 +1526,10 @@ impl Storage {
             }
         }
         // The header-based guess becomes the real answer: any listed non-inline part.
-        let has_attachment = rendered.parts.iter().any(|part| !part.is_inline);
+        let has_attachment = rendered
+            .parts
+            .iter()
+            .any(|part| !part.is_inline && !crate::smime::is_protocol_mime(&part.mime_type));
         // A complete body in a kept-offline folder (or a one-shot offline
         // download) is pinned so automatic cache eviction will not remove it
         // and folder cache clearing can find it. `authoritative` is never changed.

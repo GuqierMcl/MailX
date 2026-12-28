@@ -1345,6 +1345,7 @@ async fn queued_mail_on_a_graph_account_is_sent_by_the_worker() {
                 scheduled_at: None,
                 watch_reply_until: None,
                 openpgp: None,
+                smime: None,
             },
             0,
         )

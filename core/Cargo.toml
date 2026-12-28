@@ -22,6 +22,33 @@ hex.workspace = true
 hkdf.workspace = true
 hmac.workspace = true
 oauth2 = { version = "5", default-features = false, features = ["timing-resistant-secret-traits"] }
+# RFC 5751 CMS signing/encryption and X.509/PKCS#12 parsing use the pure Rust
+# RustCrypto stack, matching the selection rule in docs/architecture/openpgp.md:
+# no native C toolchain, no vendored OpenSSL, no unsafe FFI crate. The whole
+# `der` 0.7 generation is pinned so the CMS, X.509 and PKCS#8 types interoperate.
+cms = { version = "0.2", features = ["builder", "std", "pem", "alloc"] }
+x509-cert = { version = "0.2", features = ["builder", "pem"] }
+x509-verify = { version = "0.4", features = ["std", "x509"] }
+pkcs8 = { version = "0.10", features = ["alloc", "encryption", "pkcs5", "pem"] }
+pkcs5 = { version = "0.7", features = ["alloc", "pbes2"] }
+pkcs12 = { version = "0.1", features = ["kdf"] }
+rsa = { version = "0.9", features = ["sha2"] }
+ecdsa = { version = "0.16", features = ["der", "digest", "signing", "verifying"] }
+p256 = { version = "0.13", features = ["ecdsa"] }
+p384 = { version = "0.13", features = ["ecdsa"] }
+aes = "0.8"
+cbc = "0.1"
+# Legacy PKCS#12 archives (Windows/Outlook/certutil/OpenSSL -legacy) still use
+# PBES1 with 3DES/RC2-CBC; `des`/`rc2` 0.9 and `cbc` 0.2 pair with `cipher` 0.5.
+cbc02 = { package = "cbc", version = "0.2", features = ["alloc"] }
+des = "0.9"
+rc2 = "0.9"
+der = { version = "0.7", features = ["alloc", "pem"] }
+spki = { version = "0.7", features = ["alloc"] }
+const-oid = "0.9"
+pem-rfc7468 = "0.7"
+signature = "2"
+rustls-native-certs = "0.8"
 percent-encoding.workspace = true
 subtle.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

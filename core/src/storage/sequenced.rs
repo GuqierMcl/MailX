@@ -178,7 +178,12 @@ impl Storage {
         let has_attachment = message
             .body
             .as_ref()
-            .map(|body| body.rendered.parts.iter().any(|part| !part.is_inline))
+            .map(|body| {
+                body.rendered
+                    .parts
+                    .iter()
+                    .any(|part| !part.is_inline && !crate::smime::is_protocol_mime(&part.mime_type))
+            })
             .unwrap_or(message.header.has_attachment);
 
         let uid = match existing {

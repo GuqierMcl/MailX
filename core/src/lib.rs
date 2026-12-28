@@ -34,6 +34,7 @@ mod providers;
 pub mod secrets;
 mod send;
 pub mod settings;
+pub mod smime;
 mod smtp;
 mod startup;
 mod storage;
@@ -206,6 +207,12 @@ pub use storage::{
     repair_profile_database, try_lock_data_dir, validate_candidate_database,
     validate_profile_directory, validate_profile_maintenance, verify_database_binding,
     verify_database_integrity,
+};
+pub use smime::{
+    ImportSmimeCertificateRequest, SmimeCertificate, SmimeCertificateInfo, SmimeCipher,
+    SmimeComposeStatus, SmimeCredentialFormat, SmimeDecryptedAttachment, SmimeDecryptedMessage,
+    SmimeDigest, SmimeFailure, SmimeKeySource, SmimeMessageResult, SmimeRecipientStatus,
+    SmimeSendMode, SmimeSendOptions, SmimeSignatureInfo, SmimeSignatureStatus,
 };
 pub use sync::backfill::{AccountBackfillTask, BackfillControlAction, BackfillPhase};
 pub use sync::manager::{
