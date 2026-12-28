@@ -243,6 +243,15 @@ async fn verify_bearer(
     Ok((sha256_hex(bearer), source, Some(expires)))
 }
 
+fn unavailable(code: &'static str, message: &'static str) -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({"ok": false, "error": {"code": code, "message": message}})),
+    )
+        .into_response()
+}
+
 fn denial(state: &AppState, error: TokenError) -> Response {
     match error {
         TokenError::Invalid => unauthorized_mcp(state, Some("invalid_token"), "Invalid, expired, or revoked MCP token"),
@@ -251,11 +260,7 @@ fn denial(state: &AppState, error: TokenError) -> Response {
             [(header::WWW_AUTHENTICATE, r#"Bearer error="insufficient_scope", scope="mcp:tools""#), (header::CACHE_CONTROL, "no-store")],
             Json(json!({"ok":false,"error":{"code":"insufficient_scope","message":"Requires mcp:tools"}}))
         ).into_response(),
-        TokenError::Unavailable => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(json!({"ok":false,"error":{"code":"unavailable","message":"Unable to verify the access token"}}))
-        ).into_response(),
+        TokenError::Unavailable => unavailable("unavailable", "Unable to verify the access token"),
     }
 }
 
@@ -310,9 +315,12 @@ pub(super) async fn authenticate_mcp(
     if !grant.valid(state) {
         return Err(denial(state, TokenError::Invalid));
     }
-    let runtime = state
-        .ready_runtime()
-        .ok_or_else(|| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
+    let runtime = state.ready_runtime().ok_or_else(|| {
+        unavailable(
+            "coreNotReady",
+            "MailX mail runtime is temporarily unavailable",
+        )
+    })?;
     if !runtime.mcp_enabled() {
         return Err((StatusCode::FORBIDDEN, Json(json!({"ok": false, "error": {"code": "mcpDisabled", "message":"MailX MCP tools are turned off"}}))).into_response());
     }

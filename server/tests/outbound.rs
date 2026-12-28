@@ -854,11 +854,14 @@ async fn external_mcp_checks_access_tokens_independently_of_web_login() {
         ("ewAB.provider.ticket", 200),
         ("opaque.provider.ticket", 200),
         ("inactive", 401),
-        ("offline", 503),
         ("mxoat_opaque", 401),
     ] {
         assert_eq!(harness.send(list(token)).await.status(), status);
     }
+    let offline = harness.send(list("offline")).await;
+    assert_eq!(offline.status(), http::StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(offline.headers()[http::header::CACHE_CONTROL], "no-store");
+    assert_eq!(body_json(offline).await["error"]["code"], "unavailable");
     let mut ahead = claims.clone();
     ahead["iat"] = json!(Utc::now().timestamp() + 30);
     let token = sign(&provider.key, "at+jwt", &ahead);

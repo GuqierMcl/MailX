@@ -128,6 +128,8 @@ Sign in with your local password to change or unlink the identity. The current l
 
 Leaving built-in mode invalidates its OAuth grants. Removing a callback host or disabling DCR requires affected dynamic clients to register again. Changing the primary site or confirming or unlinking an OIDC identity turns off external mode. Reauthorize clients and establish new sessions when you enable it again.
 
+If your client reports `coreNotReady`, wait for the workbench to start, then reconnect. If you still cannot connect, sign in on the web to check the startup status. If startup failed, retry from the error page. You can keep using your existing token as long as it is valid.
+
 ### Outbound network access
 
 Open **Settings → Server → Outbound network access** and enter one exact hostname or IP per line for private mail, identity or AI services. Broad private access and custom proxies default to off. For a private SOCKS5 or HTTP CONNECT proxy, allow its host, enable custom proxies and select the proxy for the relevant account or service. Saved changes apply to new connections. Existing connections use the new policy on reconnect. Remote message images retain their public-address checks.

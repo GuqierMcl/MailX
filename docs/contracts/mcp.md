@@ -173,7 +173,9 @@ stdio 的 stdout 只输出协议消息，诊断写 stderr 且脱敏。取消按�
 - 外部模式只接受绑定身份的访问令牌。JWT 必须使用 `at+jwt` 或 `application/at+jwt` 类型并通过发行方 JWKS 验签，检查 `iat`。不透明令牌使用独立客户端向发现的内省端点验证 `active: true` 和 `token_type: Bearer`。两者都必须精确匹配 `iss`、`sub`，`aud` 包含主站的 `/mcp`，`exp` 有效且 `scope` 包含 `mcp:tools`。`iat` 和 `nbf` 如存在，最多可领先服务器时间 60 秒，且须早于 `exp`。`exp` 必须严格晚于当前时间。Web ID Token 无工具权限。
 - `reset-owner` 暂停 OIDC 绑定。外部模式下，实例关闭远程 MCP、清除内省凭据并断开该入口的事件流。重新验证身份后需手动启用。个人访问令牌和内置 OAuth 授权独立保留，主人可按需撤销。
 
-资源发现地址为 `/.well-known/oauth-protected-resource/mcp`。凭据缺失或失效返回 401，工具或范围受限返回 403，身份服务暂时不可用返回 503。停用后传输、发现、授权及预检均返回 404。到期或本地撤销会终止相关事件流。不透明令牌在流存续期间从上次内省发起时起计时，每十秒复验，验证超时则断开。签名令牌离线验证，有效期内由发行方撤销时可通过关闭外部模式立即中止访问。
+资源发现地址为 `/.well-known/oauth-protected-resource/mcp`。凭据缺失或失效返回 401，工具或范围受限返回 403。停用后传输、发现、授权及预检均返回 404。到期或本地撤销会终止相关事件流。不透明令牌在流存续期间从上次内省发起时起计时，每十秒复验，验证超时则断开。签名令牌离线验证，有效期内由发行方撤销时可通过关闭外部模式立即中止访问。
+
+`/mcp` 的 GET、POST 和 DELETE 请求校验 Bearer 时，若身份服务暂时无法验证令牌，返回 HTTP 503，`error.code` 为 `unavailable`。凭据和授权范围校验通过后，若邮件核心正在启动、启动失败或正在关停，返回 HTTP 503 和 `{"ok":false,"error":{"code":"coreNotReady","message":"MailX mail runtime is temporarily unavailable"}}`。两种响应均带 `Cache-Control: no-store` 和远程 MCP 的跨域响应头。MCP 请求不会触发核心启动或重试。核心就绪后可用仍有效的凭据重新连接。
 
 ## 6. 分发
 
