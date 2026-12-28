@@ -117,6 +117,63 @@ pub(crate) fn save_main_window_state(app: &AppHandle) {
     }
 }
 
+fn main_window_state_file_path(app: &AppHandle) -> Option<std::path::PathBuf> {
+    if crate::storage_location::PORTABLE_BUILD {
+        let storage = app.try_state::<crate::storage_location::StorageLocationState>()?;
+        let dir = storage.portable_window_state_dir()?;
+        Some(crate::storage_location::window_state::state_file_path(&dir))
+    } else {
+        let dir = app.path().app_config_dir().ok()?;
+        Some(dir.join(tauri_plugin_window_state::DEFAULT_FILENAME))
+    }
+}
+
+/// Captures the raw persisted main window state bytes immediately after saving
+/// while the window is still visible. Used on `RunEvent::Exit` to overwrite
+/// `tauri-plugin-window-state`'s automatic exit save, which runs against the
+/// still-live hidden window before `app.run`'s exit handler executes.
+pub(crate) fn read_main_window_state_snapshot(app: &AppHandle) -> Option<Vec<u8>> {
+    let path = main_window_state_file_path(app)?;
+    std::fs::read(path).ok()
+}
+
+/// Restores the pre-hide main window state bytes atomically on `RunEvent::Exit`.
+pub(crate) fn restore_main_window_state_snapshot(app: &AppHandle, bytes: &[u8]) {
+    let Some(path) = main_window_state_file_path(app) else {
+        return;
+    };
+    let Some(dir) = path.parent() else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(dir);
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("window-state.json");
+    let tmp = dir.join(format!("{file_name}.{}.tmp", uuid::Uuid::new_v4()));
+    if std::fs::write(&tmp, bytes).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return;
+    }
+    if std::fs::rename(&tmp, &path).is_err() {
+        #[cfg(windows)]
+        {
+            let backup = dir.join(format!("{file_name}.{}.bak", uuid::Uuid::new_v4()));
+            let moved_old = std::fs::rename(&path, &backup).is_ok();
+            if std::fs::rename(&tmp, &path).is_ok() {
+                if moved_old {
+                    let _ = std::fs::remove_file(&backup);
+                }
+                return;
+            }
+            if moved_old {
+                let _ = std::fs::rename(&backup, &path);
+            }
+        }
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
 /// Applies the portable WebView user-data directory when configured (compile-time
 /// portable builds only; normal installed builds return `None` and keep the OS default).
 pub(crate) fn apply_portable_webview_data_dir<'a, R: Runtime, M: Manager<R>>(
@@ -627,7 +684,11 @@ fn clamp_restored_main_window(window: &WebviewWindow, config: &tauri::utils::con
 /// Shows the main window once, unless it was already shown for this attempt or
 /// the window is meant to stay hidden (a login launch the user has not opened).
 fn show_main_window(app: &AppHandle, boot: &PageBoot) {
-    if !boot.visible.load(Ordering::SeqCst) || boot.shown.swap(true, Ordering::SeqCst) {
+    if crate::compose::is_quitting(app)
+        || crate::compose::is_exiting(app)
+        || !boot.visible.load(Ordering::SeqCst)
+        || boot.shown.swap(true, Ordering::SeqCst)
+    {
         return;
     }
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
@@ -833,7 +894,11 @@ pub(crate) fn watch_state(window: &WebviewWindow) {
         if crate::storage_location::PORTABLE_BUILD && label == MAIN_WINDOW {
             match event {
                 WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
-                    if let Some(window) = app.get_webview_window(&label) {
+                    if !crate::compose::is_quitting(&app)
+                        && !crate::compose::is_exiting(&app)
+                        && let Some(window) = app.get_webview_window(&label)
+                        && window.is_visible().unwrap_or(false)
+                    {
                         crate::storage_location::window_state::record(&window);
                     }
                 }

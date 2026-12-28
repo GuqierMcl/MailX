@@ -105,13 +105,7 @@ fn main() {
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
         #[cfg(windows)]
         if notifications::is_action_launch(&args) {
-            if notifications::is_open_launch(&args) {
-                if compose::handle_reopen_during_quit(app, &[])
-                    == compose::ReopenOutcome::RelaunchArmed
-                {
-                    return;
-                }
-            } else if compose::is_exiting(app) {
+            if !notifications::is_open_launch(&args) && compose::is_exiting(app) {
                 return;
             }
             if notifications::handle_launch(app, &args) {
@@ -458,7 +452,8 @@ fn main() {
             attachment_storage::schedule(app.handle());
             notifications::on_click(app.handle());
             let login_launch = autostart::is_login_launch(std::env::args());
-            let cold_mailto_hide = mailto::can_start_hidden_for_mailto(std::env::args());
+            let cold_mailto_hide =
+                !has_pending_migration && mailto::can_start_hidden_for_mailto(std::env::args());
             if !login_launch || autostart::user_activated(app.handle()) {
                 if cold_mailto_hide {
                     app.state::<mailto::MailtoQueue>().mark_started_hidden();
@@ -897,7 +892,11 @@ fn main() {
             // Close the local MCP endpoint and remove its discovery file
             // before an update installer or relaunch takes over.
             mcp::shutdown(_app);
-            if !compose::saved_main_state_on_quit(_app) {
+            if compose::saved_main_state_on_quit(_app) {
+                if let Some(snapshot) = compose::take_saved_main_state_snapshot(_app) {
+                    window_chrome::restore_main_window_state_snapshot(_app, &snapshot);
+                }
+            } else {
                 window_chrome::save_main_window_state(_app);
             }
             compose::flush_window_state(_app);

@@ -298,6 +298,21 @@ describe('main window quit acknowledgement', () => {
     await waitFor(() => expect(client.confirmBackgroundRelease).toHaveBeenCalledWith(43))
   })
 
+  it('does not block or cancel an explicit quit for an in-flight or failing body download', async () => {
+    const { client, publish } = fixture({ closeRequestId: null })
+    let fail!: () => void
+    const download = vi.fn(() => new Promise<void>((_, reject) => { fail = () => reject(new Error('Download failed')) }))
+    render(<LifecycleProvider client={client}><MutationEditor mutationKey={['body-download']} save={download} /></LifecycleProvider>)
+    await waitFor(() => expect(client.getSnapshot).toHaveBeenCalled())
+    fireEvent.click(screen.getByRole('button', { name: 'Save preference' }))
+    await waitFor(() => expect(download).toHaveBeenCalledOnce())
+    publish({ quitting: true, quitRequestId: 44 })
+    await waitFor(() => expect(client.confirmQuit).toHaveBeenCalledWith(44))
+    await act(async () => fail())
+    expect(client.cancelQuit).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
   it('cancels a background release and reports failure when saving the inline draft fails', async () => {
     const { client, publish } = fixture({ closeRequestId: null })
     const save = vi.fn(async () => { throw new InlineDraftUnsaved() })

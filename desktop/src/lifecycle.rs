@@ -262,6 +262,9 @@ fn enter_background(app: &AppHandle) -> Result<(), AppError> {
     let window = app
         .get_webview_window(MAIN_WINDOW)
         .ok_or_else(|| AppError::new(ErrorCode::Internal))?;
+    if window.is_visible().unwrap_or(false) {
+        window_chrome::save_main_window_state(app);
+    }
     window
         .hide()
         .map_err(|_| AppError::new(ErrorCode::Internal))?;

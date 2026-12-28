@@ -29,12 +29,17 @@ async function runQuitSaves(client: QueryClient): Promise<void> {
   if (failure?.status === 'rejected') throw failure.reason
 }
 
+const isBodyDownload = (mutation: { options: { mutationKey?: readonly unknown[] } }) =>
+  mutation.options.mutationKey?.[0] === 'body-download'
+
 /** Waits for registered quit saves and pending main-window mutations, including layout saves started by this flush. */
 export function prepareMainWindowQuit(client: QueryClient, signal: AbortSignal, intent: 'quit' | 'background' = 'quit'): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) { reject(new DOMException('Quit cancelled', 'AbortError')); return }
     const cache = client.getMutationCache()
-    const observed = new Set(cache.getAll().filter((mutation) => mutation.state.status === 'pending'))
+    const shouldObserve = (mutation: { state: { status: string }; options: { mutationKey?: readonly unknown[] } }) =>
+      mutation.state.status === 'pending' && (intent === 'background' || !isBodyDownload(mutation))
+    const observed = new Set(cache.getAll().filter(shouldObserve))
     let flushed = false
     let settled = false
     let hasFailure = false
@@ -48,12 +53,12 @@ export function prepareMainWindowQuit(client: QueryClient, signal: AbortSignal, 
       else reject(error)
     }
     const inspect = () => {
-      for (const mutation of cache.getAll()) if (mutation.state.status === 'pending') observed.add(mutation)
+      for (const mutation of cache.getAll()) if (shouldObserve(mutation)) observed.add(mutation)
       for (const mutation of observed) {
         if (mutation.state.status === 'error') {
           // A finished body download can be retried from the reader. It has
-          // no unsaved edits to protect when releasing a hidden window.
-          if (intent !== 'background' || mutation.options.mutationKey?.[0] !== 'body-download') {
+          // no unsaved edits to protect when releasing a hidden window or quitting.
+          if (!isBodyDownload(mutation)) {
             if (!hasFailure) failure = mutation.state.error
             hasFailure = true
           }

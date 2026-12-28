@@ -216,6 +216,21 @@ impl Inner {
         true
     }
 
+    /// Returns `Some(relaunch_after_install)` when the exiting process is
+    /// authorized to install a prepared update, or `None` when it must not.
+    ///
+    /// `force_relaunch` (set when a user reopened MailX during an irreversible
+    /// ordinary quit) must never authorize installing an update whose
+    /// `install_on_quit` was disabled; it only requests relaunching when an
+    /// authorized install does run.
+    fn exit_install_plan(&self, force_relaunch: bool) -> Option<bool> {
+        let may_install = self.restart_after_install || self.install_on_quit;
+        if !self.state().may_restart() || !may_install {
+            return None;
+        }
+        Some(self.restart_after_install || force_relaunch)
+    }
+
     fn cancel_download(&mut self, pause: bool) {
         if !self.state().may_cancel() {
             return;
@@ -856,18 +871,16 @@ fn cancel_download(app: &AppHandle, state: &UpdaterState) {
     state.1.notify_one();
 }
 
-fn install_downloaded(state: &UpdaterState, relaunch: bool) -> bool {
-    let (update, package, cache) = {
+fn install_downloaded(state: &UpdaterState, force_relaunch: bool) -> Option<bool> {
+    let (update, package, cache, relaunch) = {
         let inner = state.lock();
-        if !inner.state().may_restart() || !(relaunch || inner.install_on_quit) {
-            return false;
-        }
+        let relaunch = inner.exit_install_plan(force_relaunch)?;
         let (Some(update), Some(package), Some(cache)) =
             (&inner.update, &inner.package, &inner.cache)
         else {
-            return false;
+            return None;
         };
-        (update.clone(), package.clone(), cache.clone())
+        (update.clone(), package.clone(), cache.clone(), relaunch)
     };
     // Windows may exit inside install and invoke cleanup callbacks. Do not hold
     // the updater lock across the plugin, and record the attempt beforehand.
@@ -875,12 +888,13 @@ fn install_downloaded(state: &UpdaterState, relaunch: bool) -> bool {
         .mark_install_attempt(&update.version, &release_details(&update))
         .is_err()
     {
-        return false;
+        return None;
     }
     update
         .restart_after_install(relaunch)
         .install(package.as_slice())
         .is_ok()
+        .then_some(relaunch)
 }
 
 pub(crate) fn is_restart_armed(app: &AppHandle) -> bool {
@@ -892,8 +906,7 @@ pub(crate) fn on_exit(app: &AppHandle, force_relaunch: bool, relaunch_env: Optio
     let Some(state) = app.try_state::<UpdaterState>() else {
         return;
     };
-    let restart = state.lock().restart_after_install || force_relaunch;
-    if can_install(app) && install_downloaded(&state, restart) && restart {
+    if can_install(app) && install_downloaded(&state, force_relaunch) == Some(true) {
         let default_env = app.env();
         tauri::process::restart(relaunch_env.unwrap_or(&default_env));
     }
@@ -1113,7 +1126,10 @@ pub(crate) async fn updater_restart(
                 if !updater.lock().arm_restart(generation) {
                     return Ok(respond(Err(AppError::validation("update changed"))));
                 }
-                crate::compose::request_quit(window.app_handle());
+                if !crate::compose::try_request_quit(window.app_handle()) {
+                    updater.lock().restart_after_install = false;
+                    return Ok(respond(Err(AppError::new(ErrorCode::Conflict))));
+                }
                 Ok(updater.report(window.app_handle()))
             }
         },

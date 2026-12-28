@@ -328,6 +328,34 @@ fn restart_preflight_cannot_arm_a_replaced_or_withdrawn_package() {
 }
 
 #[test]
+fn force_relaunch_does_not_install_when_quit_install_is_disabled() {
+    let mut disabled = ready(false);
+    assert!(disabled.apply_settings(2, false, UpdateSource::Github, Instant::now()));
+    assert!(!disabled.install_on_quit);
+    assert!(!disabled.restart_after_install);
+    assert_eq!(disabled.exit_install_plan(false), None);
+    assert_eq!(disabled.exit_install_plan(true), None);
+
+    // Explicitly arming restart still authorizes install + relaunch.
+    let generation = disabled.generation;
+    assert!(disabled.arm_restart(generation));
+    assert_eq!(disabled.exit_install_plan(false), Some(true));
+    assert_eq!(disabled.exit_install_plan(true), Some(true));
+
+    // When quit-install is enabled, force_relaunch promotes exit install to relaunch.
+    let enabled = ready(false);
+    assert!(enabled.install_on_quit);
+    assert!(!enabled.restart_after_install);
+    assert_eq!(enabled.exit_install_plan(false), Some(false));
+    assert_eq!(enabled.exit_install_plan(true), Some(true));
+
+    // Non-ready states never install on exit regardless of force_relaunch.
+    let not_ready = available();
+    assert_eq!(not_ready.exit_install_plan(false), None);
+    assert_eq!(not_ready.exit_install_plan(true), None);
+}
+
+#[test]
 fn schedule_in_inner_retries_failed_startup_once_and_resets_after_manual_success() {
     let start = Instant::now();
     let mut inner = Inner {
