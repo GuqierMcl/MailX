@@ -75,6 +75,15 @@ pub struct MailxBodyResponse {
     pub body_len: usize,
 }
 
+/// Transfers ownership of a freshly allocated `MailxBodyResponse` from a Tokio
+/// worker thread back to the FFI caller thread.
+pub(crate) struct SendBodyResponse(pub(crate) MailxBodyResponse);
+
+// SAFETY: Every pointer inside `MailxBodyResponse` is a uniquely owned heap
+// allocation (`CString::into_raw` or `Box<[u8]>` via `Box::into_raw`) with no
+// thread-local affinity, transferred exclusively to the caller.
+unsafe impl Send for SendBodyResponse {}
+
 impl MailxBodyResponse {
     pub(crate) fn from_parts(status: u16, mime: &str, csp: &str, bytes: Vec<u8>) -> Self {
         let mime_c = CString::new(mime)

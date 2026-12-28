@@ -390,11 +390,20 @@ pub extern "system" fn Java_com_mailxapp_mobile_bridge_MailxNativeBridge_nativeB
             |env| -> Result<JObjectArray<'caller, JObject<'caller>>, jni::errors::Error> {
                 let guard = BodyResponseGuard::new(match read_optional_jstring(env, &url)? {
                     Some(raw_url) => match clone_handles() {
-                        Ok(host) => host.runtime.block_on(host.body_protocol.fetch(
-                            &host.core,
-                            &host.settings,
-                            &raw_url,
-                        )),
+                        Ok(host) => {
+                            let body_protocol = host.body_protocol.clone();
+                            let core = host.core.clone();
+                            let settings = host.settings.clone();
+                            crate::block_on_tokio(&host.runtime, move || {
+                                Box::pin(async move {
+                                    crate::body_protocol::SendBodyResponse(
+                                        body_protocol.fetch(&core, &settings, &raw_url).await,
+                                    )
+                                })
+                            })
+                            .map(|wrapped| wrapped.0)
+                            .unwrap_or_else(|_| MailxBodyResponse::not_found())
+                        }
                         Err(_) => MailxBodyResponse::not_found(),
                     },
                     None => MailxBodyResponse::not_found(),

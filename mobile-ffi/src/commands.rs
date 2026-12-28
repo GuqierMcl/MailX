@@ -520,12 +520,12 @@ pub(crate) fn dispatch(
     if mailx_host_rpc::is_shared_command(command) {
         let runtime = host.runtime.clone();
         let ctx = MobileRpcContext { host };
-        return runtime.block_on(mailx_host_rpc::dispatch(
-            &ctx,
-            RpcScope::Main,
-            command,
-            payload,
-        ));
+        let command_owned = command.to_owned();
+        return crate::block_on_tokio(&runtime, move || {
+            Box::pin(async move {
+                mailx_host_rpc::dispatch(&ctx, RpcScope::Main, &command_owned, payload).await
+            })
+        })?;
     }
 
     match command {
@@ -567,14 +567,23 @@ pub(crate) fn dispatch(
         // Isolated mobile body protocol
         "emails_prepare_body" => {
             let args: PrepareBodyArgs = parse_args(payload)?;
-            let prepared = host.runtime.block_on(host.body_protocol.prepare(
-                &host.core,
-                &host.settings,
-                args.email_id,
-                args.load_remote_images,
-                args.origin_prefix.as_deref(),
-                args.dark_mode,
-            ))?;
+            let body_protocol = host.body_protocol.clone();
+            let core = host.core.clone();
+            let settings = host.settings.clone();
+            let prepared = crate::block_on_tokio(&host.runtime, move || {
+                Box::pin(async move {
+                    body_protocol
+                        .prepare(
+                            &core,
+                            &settings,
+                            args.email_id,
+                            args.load_remote_images,
+                            args.origin_prefix.as_deref(),
+                            args.dark_mode,
+                        )
+                        .await
+                })
+            })??;
             to_json(prepared)
         }
         "emails_release_body" => {
@@ -584,20 +593,26 @@ pub(crate) fn dispatch(
         }
         "emails_resolve_link" => {
             let args: ResolveLinkArgs = parse_args(payload)?;
-            let url = host.runtime.block_on(host.body_protocol.resolve_link(
-                &host.core,
-                &args.email_id,
-                &args.token,
-                args.index,
-            ))?;
+            let body_protocol = host.body_protocol.clone();
+            let core = host.core.clone();
+            let url = crate::block_on_tokio(&host.runtime, move || {
+                Box::pin(async move {
+                    body_protocol
+                        .resolve_link(&core, &args.email_id, &args.token, args.index)
+                        .await
+                })
+            })??;
             Ok(json!({ "url": url }))
         }
         "attachments_export_to_cache" => {
             let args: ExportAttachmentArgs = parse_args(payload)?;
-            let file = host.runtime.block_on(
-                host.core
-                    .attachment_content(args.email_id, args.attachment_id),
-            )?;
+            let core = host.core.clone();
+            let file = crate::block_on_tokio(&host.runtime, move || {
+                Box::pin(async move {
+                    core.attachment_content(args.email_id, args.attachment_id)
+                        .await
+                })
+            })??;
             to_json(export_attachment_to_cache(
                 &host.data_dir,
                 &file.info.file_name,

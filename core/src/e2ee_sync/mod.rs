@@ -1610,8 +1610,7 @@ impl CloudSyncManager {
                     svc.storage().reset_e2ee_vault_tracking()?;
                 }
 
-                self.push_initial_vault_locked(&dek, &vault_id, vec![slot])
-                    .await?;
+                Box::pin(self.push_initial_vault_locked(&dek, &vault_id, vec![slot])).await?;
 
                 self.secrets.set(
                     &dek_secret_key(&vault_id),
@@ -1722,7 +1721,7 @@ impl CloudSyncManager {
                 }
 
                 let strategy = req.confirm_merge.unwrap_or(E2eeMergeStrategy::Merge);
-                self.run_sync_internal_locked(true, strategy, !already_bound_same_vault)
+                Box::pin(self.run_sync_internal_locked(true, strategy, !already_bound_same_vault))
                     .await?;
                 let status = self.status()?;
                 Ok(E2eeSetupOrUnlockOutcome::Ready {
@@ -1949,8 +1948,7 @@ impl CloudSyncManager {
         // Joining for the first time adopts the remote records as the baseline,
         // exactly like `setup_or_unlock` does on an empty device.
         if !already_bound {
-            self.run_sync_internal_locked(true, E2eeMergeStrategy::Merge, true)
-                .await?;
+            Box::pin(self.run_sync_internal_locked(true, E2eeMergeStrategy::Merge, true)).await?;
         }
 
         let status = self.status()?;
@@ -2733,8 +2731,7 @@ impl CloudSyncManager {
         initial_join: bool,
     ) -> Result<(), AppError> {
         let _guard = self.sync_lock.lock().await;
-        self.run_sync_internal_locked(force_pull, strategy, initial_join)
-            .await
+        Box::pin(self.run_sync_internal_locked(force_pull, strategy, initial_join)).await
     }
 
     async fn run_sync_internal_locked(
@@ -2797,16 +2794,15 @@ impl CloudSyncManager {
             self.emit_status(st, 0, None);
         }
 
-        let result = self
-            .execute_sync_loop(
-                &*transport,
-                &dek,
-                &vault_id,
-                strategy,
-                initial_join,
-                epoch_start,
-            )
-            .await;
+        let result = Box::pin(self.execute_sync_loop(
+            &*transport,
+            &dek,
+            &vault_id,
+            strategy,
+            initial_join,
+            epoch_start,
+        ))
+        .await;
 
         let (applied_records, settings_revision, affected_accounts) = match &result {
             Ok(tuple) => (tuple.0, tuple.1, tuple.2.clone()),
