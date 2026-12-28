@@ -22,7 +22,7 @@ import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AccountBar, AccountTag } from '@/features/accounts/account-mark'
 import type { VerificationCodes } from './use-verification-codes'
 import { VerificationCodeChip, VerificationCodeChipSpacer } from './verification-code-chip'
-import type { HighlightTerm } from './search-highlight'
+import type { HighlightTerm, SearchHighlightMap } from './search-highlight'
 import { HighlightText, SnippetText } from './search-highlight-text'
 import { MAIL_DRAG_TYPE, type MailDragData } from './folder-dnd'
 
@@ -146,6 +146,7 @@ type EmailCardProps = {
   activeTagId?: string | null
   /** Pre-parsed search terms to highlight in-place on sender/recipient, subject, and preview. */
   highlightTerms?: readonly HighlightTerm[]
+  highlightMap?: SearchHighlightMap
   /** A click on the row; Cmd/Ctrl asks to toggle it, Shift to pick the range up to it. */
   /** Optional drag payload for dragging this email (or the active multi-selection) onto sidebar folders. */
   dragData?: MailDragData | null
@@ -155,7 +156,7 @@ type EmailCardProps = {
 export type RowClick = { toggle: boolean; range: boolean }
 
 /** A message row with its state slot and quick actions kept outside the main link. */
-export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', tagIndicator = 'dotAndName', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onUnsnooze, snoozedView = false, onDelete, onRemoveLocal, canArchive, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, tagsById, categoriesById, activeTagId = null, highlightTerms, dragData = null, onSelect }: EmailCardProps) {
+export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', tagIndicator = 'dotAndName', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onUnsnooze, snoozedView = false, onDelete, onRemoveLocal, canArchive, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, tagsById, categoriesById, activeTagId = null, highlightTerms, highlightMap, dragData = null, onSelect }: EmailCardProps) {
   useTranslation()
   const contactDirectory = useContactDirectory()
   const density = ROW_DENSITY[listDensity]
@@ -663,7 +664,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                   {categoryTitle
                     ? categoryTitle
                     : sentView
-                      ? <HighlightedRecipients to={email.to} terms={highlightTerms} />
+                      ? <HighlightedRecipients to={email.to} terms={highlightMap ? highlightMap.recipient : highlightTerms} />
                       : shownThreadParticipants && shownThreadParticipants.length > 0
                         ? (
                           <span data-slot="thread-participants">
@@ -683,7 +684,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                             )}
                           </span>
                         )
-                        : <HighlightText text={groupDisplayName ?? displayName(resolvedFrom)} terms={highlightTerms} />}
+                        : <HighlightText text={groupDisplayName ?? displayName(resolvedFrom)} terms={highlightMap ? highlightMap.sender : highlightTerms} />}
                 </span>
                 {isGroup && bundleCountText && (
                   <span
@@ -775,7 +776,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                       : categorySendersLine
                     : (email.subject || t('mail:noSubject'))
                   : email.subject
-                    ? <HighlightText text={email.subject} terms={highlightTerms} />
+                    ? <HighlightText text={email.subject} terms={highlightMap ? highlightMap.subject : highlightTerms} />
                     : t('mail:noSubject')}
               </span>
               {!categoryGroup && email.hasAttachment && (
@@ -826,7 +827,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 : email.matchSnippet && email.matchSnippet.length > 0
                   ? <SnippetText segments={email.matchSnippet} previewLines={previewLines} />
                   : (email.bodyState === 'ready' || email.previewState === 'ready')
-                    ? <HighlightText text={email.preview} terms={highlightTerms} previewLines={previewLines} />
+                    ? <HighlightText text={email.preview} terms={highlightMap ? highlightMap.body : highlightTerms} previewLines={previewLines} />
                     : previewText(email)}
             </p>
           )}

@@ -1610,7 +1610,7 @@ impl Storage {
             self.own_addresses(query.account_ids.as_deref())?
         };
         let code_cutoff = verification_code_cutoff();
-        let (base_content, local_content, terms, snooze_scope, blocked_scope) = content_filters(
+        let (base_content, local_content, plan, snooze_scope, blocked_scope) = content_filters(
             query,
             &scoped_folders,
             &code_cutoff,
@@ -1619,18 +1619,19 @@ impl Storage {
             &own_addresses,
             &presence,
         )?;
+        let searches_body = plan.as_ref().is_some_and(|p| p.searches_body());
         if let Some(reminder_filter) = query.reminder_filter {
-            return self.list_reminder_emails(validated, reminder_filter, terms);
+            return self.list_reminder_emails(validated, reminder_filter, plan);
         }
         if scoped_folders.is_empty() {
             return Ok(EmailPage {
                 items: Vec::new(),
                 next_cursor: None,
-                coverage: self.email_coverage(query, &scoped_folders, terms.is_some())?,
+                coverage: self.email_coverage(query, &scoped_folders, searches_body)?,
             });
         }
         if snooze_scope == SnoozeScope::Only {
-            return self.list_snoozed_emails(validated, base_content, terms, &presence);
+            return self.list_snoozed_emails(validated, base_content, plan, &presence);
         }
         let focused_main = is_focused_main(query, &scoped_folders, snooze_scope, blocked_scope);
         let in_main_sql = presence.cat.in_main_list_sql("m", "f");
@@ -1666,7 +1667,7 @@ impl Storage {
             && query.correspondent_addresses.is_empty()
             && query.received_after.is_none()
             && query.received_before.is_none()
-            && terms.is_none()
+            && plan.is_none()
             && query
                 .category
                 .as_ref()
@@ -1810,7 +1811,7 @@ impl Storage {
             ));
         }
 
-        let use_corr_cte = !query.correspondent_addresses.is_empty() && terms.is_none();
+        let use_corr_cte = !query.correspondent_addresses.is_empty() && plan.is_none();
         if use_corr_cte {
             let (corr_sql, corr_vals) = build_correspondent_matched_ids_sql(query, &own_addresses)?;
             ctes.push(format!("corr_ids AS MATERIALIZED ({corr_sql})"));
@@ -1825,7 +1826,7 @@ impl Storage {
 
         let req_tags = required_tag_ids(query);
         let tag_driven = !req_tags.is_empty()
-            && terms.is_none()
+            && plan.is_none()
             && query.from_address.is_none()
             && query.correspondent_addresses.is_empty()
             && !use_corr_cte;
@@ -1880,7 +1881,7 @@ impl Storage {
 
         let per_folder = per_folder_ok(
             query,
-            terms.as_ref(),
+            plan.as_ref(),
             scoped_folders.len(),
             msg_extra_values.len(),
         );
@@ -1942,7 +1943,7 @@ impl Storage {
             let scope = ScopeFilter::new(query)?;
             let mut all_clauses = scope.clauses;
             all_clauses.extend(msg_extra_clauses);
-            let source = sender_pinned_source(query, terms.is_some(), !req_tags.is_empty());
+            let source = sender_pinned_source(query, plan.is_some(), !req_tags.is_empty());
             let vis_plain = presence.visible_messages(source);
             arms.push(format!(
                 "SELECT {summary_cols}, NULL, NULL, NULL, NULL, NULL, NULL, NULL, m.received_at {vis_plain}{not_moving} AND {} ORDER BY m.received_at DESC, m.id DESC LIMIT ?",
@@ -2171,7 +2172,7 @@ impl Storage {
             return Ok(EmailPage {
                 items: Vec::new(),
                 next_cursor: None,
-                coverage: self.email_coverage(query, &scoped_folders, terms.is_some())?,
+                coverage: self.email_coverage(query, &scoped_folders, searches_body)?,
             });
         }
         let sql = if arms.len() == 1 {
@@ -2272,9 +2273,9 @@ impl Storage {
                 }
             }
         }
-        if let Some(terms) = &terms {
+        if let Some(plan) = &plan {
             let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
-            let mut snippets = self.search_snippets(terms, &ids)?;
+            let mut snippets = self.search_snippets(plan, &ids)?;
             for item in &mut items {
                 item.match_snippet = snippets.remove(&item.id);
             }
@@ -2282,7 +2283,7 @@ impl Storage {
         Ok(EmailPage {
             items,
             next_cursor,
-            coverage: self.email_coverage(query, &scoped_folders, terms.is_some())?,
+            coverage: self.email_coverage(query, &scoped_folders, searches_body)?,
         })
     }
 
@@ -2291,7 +2292,7 @@ impl Storage {
         &self,
         validated: &ValidatedEmailQuery,
         content: ScopeFilter,
-        terms: Option<super::search_index::SearchTerms>,
+        plan: Option<super::search_index::SearchPlan>,
         presence: &QueryTablePresence,
     ) -> Result<EmailPage, AppError> {
         let query = &validated.query;
@@ -2363,9 +2364,10 @@ impl Storage {
         self.attach_snoozes(&mut items)?;
         self.attach_reply_watches(&mut items)?;
         self.attach_tags(&mut items)?;
-        if let Some(terms) = &terms {
+        let searches_body = plan.as_ref().is_some_and(|p| p.searches_body());
+        if let Some(plan) = &plan {
             let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
-            let mut snippets = self.search_snippets(terms, &ids)?;
+            let mut snippets = self.search_snippets(plan, &ids)?;
             for item in &mut items {
                 item.match_snippet = snippets.remove(&item.id);
             }
@@ -2373,7 +2375,7 @@ impl Storage {
         Ok(EmailPage {
             items,
             next_cursor,
-            coverage: self.email_coverage(query, &self.scoped_folders(query)?, terms.is_some())?,
+            coverage: self.email_coverage(query, &self.scoped_folders(query)?, searches_body)?,
         })
     }
 
@@ -2443,11 +2445,11 @@ impl Storage {
         &self,
         validated: &ValidatedEmailQuery,
         filter: ReminderViewFilter,
-        terms: Option<super::search_index::SearchTerms>,
+        plan: Option<super::search_index::SearchPlan>,
     ) -> Result<EmailPage, AppError> {
         let query = &validated.query;
         let scoped_folders = self.scoped_folders(query)?;
-        let rows = self.collect_reminder_rows(query, filter)?;
+        let rows = self.collect_reminder_rows(query, filter, plan.as_ref())?;
         let total_after_cursor: Vec<(bool, String, EmailSummary)> =
             if let Some(cursor) = &validated.cursor {
                 let (cursor_due, cursor_ts) = match cursor.r.split_once(':') {
@@ -2489,9 +2491,10 @@ impl Storage {
         self.attach_snoozes(&mut items)?;
         self.attach_reply_watches(&mut items)?;
         self.attach_tags(&mut items)?;
-        if let Some(terms) = &terms {
+        let searches_body = plan.as_ref().is_some_and(|p| p.searches_body());
+        if let Some(plan) = &plan {
             let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
-            let mut snippets = self.search_snippets(terms, &ids)?;
+            let mut snippets = self.search_snippets(plan, &ids)?;
             for item in &mut items {
                 item.match_snippet = snippets.remove(&item.id);
             }
@@ -2499,7 +2502,7 @@ impl Storage {
         Ok(EmailPage {
             items,
             next_cursor,
-            coverage: self.email_coverage(query, &scoped_folders, terms.is_some())?,
+            coverage: self.email_coverage(query, &scoped_folders, searches_body)?,
         })
     }
 
@@ -2507,6 +2510,7 @@ impl Storage {
         &self,
         query: &EmailListQuery,
         filter: ReminderViewFilter,
+        plan: Option<&super::search_index::SearchPlan>,
     ) -> Result<Vec<(bool, String, EmailSummary)>, AppError> {
         if !self.has_any_snoozes()? && !self.has_any_reply_watches()? {
             return Ok(Vec::new());
@@ -2642,31 +2646,11 @@ impl Storage {
             }
             collected.retain(|(_, _, item)| keep.contains(&item.id));
         }
-        if let Some(raw_text) = query.text.as_deref() {
-            let search_terms: Vec<String> = raw_text
-                .split_whitespace()
-                .map(|part| part.to_lowercase())
-                .filter(|part| !part.is_empty())
-                .collect();
-            if !search_terms.is_empty() {
-                collected.retain(|(_, _, item)| {
-                    let haystack = format!(
-                        "{} {} {} {} {}",
-                        item.subject,
-                        item.from.name.as_deref().unwrap_or(""),
-                        item.from.address,
-                        item.preview,
-                        item.to
-                            .addresses
-                            .iter()
-                            .map(|a| format!("{} {}", a.name.as_deref().unwrap_or(""), a.address))
-                            .collect::<Vec<_>>()
-                            .join(" "),
-                    )
-                    .to_lowercase();
-                    search_terms.iter().all(|term| haystack.contains(term))
-                });
-            }
+        if let Some(has_attachment) = query.has_attachment {
+            collected.retain(|(_, _, item)| item.has_attachment == has_attachment);
+        }
+        if let Some(plan) = plan {
+            collected.retain(|(_, _, item)| plan.matches_summary(&self.db, item));
         }
 
         collected.sort_by(|a, b| {
@@ -3228,7 +3212,7 @@ impl Storage {
             self.own_addresses(query.account_ids.as_deref())?
         };
         let code_cutoff = verification_code_cutoff();
-        let (base_content, local_content, terms, snooze_scope, blocked_scope) = content_filters(
+        let (base_content, local_content, plan, snooze_scope, blocked_scope) = content_filters(
             query,
             &scoped_folders,
             &code_cutoff,
@@ -3238,7 +3222,7 @@ impl Storage {
             &presence,
         )?;
         if let Some(reminder_filter) = query.reminder_filter {
-            let rows = self.collect_reminder_rows(query, reminder_filter)?;
+            let rows = self.collect_reminder_rows(query, reminder_filter, plan.as_ref())?;
             let truncated = rows.len() > limit as usize;
             let mut page_items: Vec<EmailSummary> = rows
                 .into_iter()
@@ -3358,7 +3342,7 @@ impl Storage {
             selectable =
                 format!("({selectable} OR m.id IN (SELECT id FROM g WHERE grp_key IS NULL))");
         }
-        let use_corr_cte = !query.correspondent_addresses.is_empty() && terms.is_none();
+        let use_corr_cte = !query.correspondent_addresses.is_empty() && plan.is_none();
         if use_corr_cte {
             let (corr_sql, corr_vals) = build_correspondent_matched_ids_sql(query, &own_addresses)?;
             ctes.push(format!("corr_ids AS MATERIALIZED ({corr_sql})"));
@@ -3386,7 +3370,7 @@ impl Storage {
 
         let req_tags = required_tag_ids(query);
         let tag_driven = !req_tags.is_empty()
-            && terms.is_none()
+            && plan.is_none()
             && query.from_address.is_none()
             && query.correspondent_addresses.is_empty()
             && !use_corr_cte;
@@ -3423,7 +3407,7 @@ impl Storage {
         let mut arms: Vec<String> = Vec::new();
         let per_folder = per_folder_ok(
             query,
-            terms.as_ref(),
+            plan.as_ref(),
             scoped_folders.len(),
             msg_extra_values.len(),
         );
@@ -3485,7 +3469,7 @@ impl Storage {
             let scope = ScopeFilter::new(query)?;
             let mut all_clauses = scope.clauses;
             all_clauses.extend(msg_extra_clauses);
-            let source = sender_pinned_source(query, terms.is_some(), !req_tags.is_empty());
+            let source = sender_pinned_source(query, plan.is_some(), !req_tags.is_empty());
             let vis_plain = presence.visible_messages(source);
             arms.push(format!(
                 "SELECT {selected_cols} {vis_plain}{not_moving} AND {} ORDER BY m.received_at DESC, m.id DESC LIMIT ?",
@@ -4892,7 +4876,7 @@ fn recipients(row: &Row<'_>) -> rusqlite::Result<EmailRecipients> {
 /// single-sender view, Set aside view, or the Snoozed due-order view.
 fn grouping(query: &EmailListQuery) -> bool {
     query.group_senders
-        && query.text.is_none()
+        && !query.has_text_or_field_queries()
         && query.from_address.is_none()
         && query.correspondent_addresses.is_empty()
         && !matches!(query.snooze, Some(SnoozeScope::Only))
@@ -4919,7 +4903,7 @@ fn conversation_grouping(
     blocked_scope: BlockedScope,
 ) -> bool {
     query.group_conversations
-        && query.text.is_none()
+        && !query.has_text_or_field_queries()
         && query.from_address.is_none()
         && query.correspondent_addresses.is_empty()
         && snooze_scope != SnoozeScope::Only
@@ -5138,13 +5122,13 @@ pub(super) fn sender_pinned_source(
 
 fn per_folder_ok(
     query: &EmailListQuery,
-    terms: Option<&super::search_index::SearchTerms>,
+    plan: Option<&super::search_index::SearchPlan>,
     folders: usize,
     extra_values: usize,
 ) -> bool {
-    let text_ok = match terms {
+    let text_ok = match plan {
         None => true,
-        Some(t) => t.long.is_empty() && folders <= 8,
+        Some(p) => !p.has_server_long_terms() && folders <= 8,
     };
     text_ok
         && query.from_address.is_none()
@@ -5287,7 +5271,7 @@ fn content_filters(
     (
         ScopeFilter,
         ScopeFilter,
-        Option<super::search_index::SearchTerms>,
+        Option<super::search_index::SearchPlan>,
         SnoozeScope,
         BlockedScope,
     ),
@@ -5319,7 +5303,7 @@ fn content_filters_aliased(
     (
         ScopeFilter,
         ScopeFilter,
-        Option<super::search_index::SearchTerms>,
+        Option<super::search_index::SearchPlan>,
         SnoozeScope,
         BlockedScope,
     ),
@@ -5355,7 +5339,7 @@ fn content_filters_aliased_with_skips(
     (
         ScopeFilter,
         ScopeFilter,
-        Option<super::search_index::SearchTerms>,
+        Option<super::search_index::SearchPlan>,
         SnoozeScope,
         BlockedScope,
     ),
@@ -5526,12 +5510,9 @@ fn content_filters_aliased_with_skips(
             tag_id,
         );
     }
-    let terms = match &query.text {
-        Some(text) => super::search_index::parse_query(text)?,
-        None => None,
-    };
+    let plan = super::search_index::SearchPlan::from_query(query)?;
     // Local Sent copies are never archived.
-    match query.archive.unwrap_or(if terms.is_some() {
+    match query.archive.unwrap_or(if plan.is_some() {
         ArchiveScope::Include
     } else {
         ArchiveScope::Exclude
@@ -5554,7 +5535,7 @@ fn content_filters_aliased_with_skips(
     // Local Sent copies are never snoozed. `SnoozeScope::Only` is handled via
     // `SNOOZED_MESSAGES` directly so SQLite can drive the join from
     // `message_snoozes_due`.
-    let snooze_scope = query.snooze.unwrap_or(if terms.is_some() {
+    let snooze_scope = query.snooze.unwrap_or(if plan.is_some() {
         SnoozeScope::Include
     } else {
         SnoozeScope::Exclude
@@ -5571,7 +5552,7 @@ fn content_filters_aliased_with_skips(
         }
     }
     // Local Sent copies are never set aside.
-    match query.set_aside.unwrap_or(if terms.is_some() {
+    match query.set_aside.unwrap_or(if plan.is_some() {
         SetAsideScope::Include
     } else {
         SetAsideScope::Exclude
@@ -5591,24 +5572,9 @@ fn content_filters_aliased_with_skips(
             local.clauses.push("0 = 1".into());
         }
     }
-    if let Some(terms) = &terms {
-        if terms.long.is_empty() && !terms.short.is_empty() {
-            let (msg_clause, msg_vals) = terms.scoped_exists_clause(&format!("{m}.id"));
-            filter.clauses.push(msg_clause);
-            filter.values.extend(msg_vals);
-            let (local_clause, local_vals) =
-                terms.scoped_exists_clause(&format!("('local-sent:' || {o}.id)"));
-            local.clauses.push(local_clause);
-            local.values.extend(local_vals);
-        } else {
-            let (subquery, values) = terms.email_ids_subquery();
-            filter.clauses.push(format!("{m}.id IN ({subquery})"));
-            filter.values.extend(values.iter().cloned());
-            local
-                .clauses
-                .push(format!("('local-sent:' || {o}.id) IN ({subquery})"));
-            local.values.extend(values);
-        }
+    if let Some(plan) = &plan {
+        plan.apply_to_messages(m, &mut filter.clauses, &mut filter.values);
+        plan.apply_to_local(o, &mut local.clauses, &mut local.values);
     }
     if let Some(after) = &query.received_after {
         filter.add(&format!("{m}.received_at >= ?"), after.clone());
@@ -5626,26 +5592,26 @@ fn content_filters_aliased_with_skips(
         collapse_overlapping_label_copies(
             query,
             overlapping_accounts,
-            terms.as_ref(),
+            plan.as_ref(),
             has_deletions,
             m,
             f,
             &mut filter,
         )?;
     }
-    Ok((filter, local, terms, snooze_scope, blocked_scope))
+    Ok((filter, local, plan, snooze_scope, blocked_scope))
 }
 
 /// Picks one canonical folder per `(account_id, mailbox_source_id, message_id_header)`
 /// across overlapping-label folders before pagination, per-folder limits, and
 /// select-all. Mutable states (`is_read`, `is_flagged`, `archived`, `snoozed`)
 /// are deliberately excluded from winner selection so acting on the canonical
-/// copy never falls through to a stale sibling label copy; full-text `terms`
-/// are included so a body indexed on only one label copy still matches.
+/// copy never falls through to a stale sibling label copy; full-text `plan`
+/// is included so a body indexed on only one label copy still matches.
 fn collapse_overlapping_label_copies(
     query: &EmailListQuery,
     overlapping_accounts: &[String],
-    terms: Option<&super::search_index::SearchTerms>,
+    plan: Option<&super::search_index::SearchPlan>,
     has_deletions: bool,
     m_alias: &str,
     f_alias: &str,
@@ -5653,10 +5619,16 @@ fn collapse_overlapping_label_copies(
 ) -> Result<(), AppError> {
     let cf_scope = ScopeFilter::new_aliased(query, "cf")?;
     let account_marks = vec!["?"; overlapping_accounts.len()].join(",");
-    let (terms_clause, term_values) = match terms {
-        Some(terms) => {
-            let (subquery, values) = terms.email_ids_subquery();
-            (format!(" AND cm.id IN ({subquery})"), values)
+    let (terms_clause, term_values) = match plan {
+        Some(plan) => {
+            let mut clauses = Vec::new();
+            let mut values = Vec::new();
+            plan.apply_to_messages("cm", &mut clauses, &mut values);
+            if clauses.is_empty() {
+                (String::new(), Vec::new())
+            } else {
+                (format!(" AND {}", clauses.join(" AND ")), values)
+            }
         }
         None => (String::new(), Vec::new()),
     };
@@ -5716,7 +5688,8 @@ fn is_focused_main(
 ) -> bool {
     query.focused_inbox == Some(true)
         && query.category.is_none()
-        && query.text.is_none()
+        && !query.has_text_or_field_queries()
+        && query.has_attachment.is_none()
         && (query.from_address.is_none() || query.exact_subject.is_some())
         && query.correspondent_addresses.is_empty()
         && query.received_after.is_none()

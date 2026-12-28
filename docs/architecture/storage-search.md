@@ -125,13 +125,13 @@ Web 将主人凭据、会话、TOTP 恢复码、OIDC 绑定、实例设置和 MC
 
 ## 5. 邮件查询与本地全文搜索
 
-`emails_list` 查询**本地缓存中当前可见的邮件与本机已发送副本**，查询由 `AccountService` 校验后交给 Storage；账号与文件夹作用域在 SQL 中限定，不先跨账号搜索再在界面隐藏。当前支持 `accountIds`、`folderId` 或 `folderRole`、`unread`、`hasAttachment`、`text`、`receivedAfter` / `receivedBefore` 等筛选。统一收件箱使用 `folderRole=inbox`，详情用 `emails_get`；完整参数和错误见[应用 API](../contracts/app-api.md#2-当前邮件分页与查询)。
+`emails_list` 查询**本地缓存中当前可见的邮件与本机已发送副本**，查询由 `AccountService` 校验后交给 Storage；账号与文件夹作用域在 SQL 中限定，不先跨账号搜索再在界面隐藏。当前支持 `accountIds`、`folderId` 或 `folderRole`、`unread`、`starred`、`hasAttachment`、`text`（全字段）以及定向字段检索 `fromQuery`、`toQuery`、`subjectQuery`、`bodyQuery`、`attachmentQuery`、`receivedAfter` / `receivedBefore` 等筛选。统一收件箱使用 `folderRole=inbox`，详情用 `emails_get`；完整参数和错误见[应用 API](../contracts/app-api.md#2-当前邮件分页与查询)。
 
-`text` 走本地全文搜索（5.1）：检索主题、人员、预览、已缓存正文与附件名，用户文本不作为 SQL 或 FTS 表达式执行。时间范围左闭右开，RFC 3339 参数先转为 UTC 毫秒格式。查询默认每页 50 条，上限 200；前端请求 100 条，按 `(receivedAt DESC, id DESC)` 游标分页并防抖搜索，丢弃过期响应。
+`text` 与各定向字段查询均走本地全文搜索（5.1）：`text` 检索主题、人员、预览、已缓存正文与附件名，`fromQuery` / `toQuery` 经 FTS5 `people` 列预筛选后再在发件人 / 收件人（`To` + `Cc`）字段上精确消歧，`subjectQuery` / `bodyQuery` / `attachmentQuery` 直接定向检索对应 FTS5 列；用户文本一律不作为 SQL 或 FTS 表达式执行。时间范围左闭右开，RFC 3339 参数先转为 UTC 毫秒格式。查询默认每页 50 条，上限 200；前端请求 100 条，按 `(receivedAt DESC, id DESC)` 游标分页并防抖搜索，丢弃过期响应。
 
-已实现（发信设计第 9.3 节）：查询范围包含已发送角色文件夹时，在同一查询里 `UNION ALL` 合并 outbox 中尚未对上服务器的 `accepted` 行，排序时间取 `accepted_at`，ID 为 `local-sent:<outbox id>`，沿用同一游标；本机副本同样进入全文索引（正文取快照纯文本），文本搜索与服务器邮件一致。
+已实现（发信设计第 9.3 节）：查询范围包含已发送角色文件夹时，在同一查询里 `UNION ALL` 合并 outbox 中尚未对上服务器的 `accepted` 行，排序时间取 `accepted_at`，ID 为 `local-sent:<outbox id>`，沿用同一游标；本机副本同样进入全文索引（正文取快照纯文本），文本搜索与定向字段检索均与服务器邮件一致。
 
-返回 `coverage { headersComplete, windowCapped, bodiesComplete, indexedBodies, syncedAfter, syncedBefore }`（`indexedBodies` 见 5.1；仅在携带 `text` 搜索词时统计，普通列表浏览返回 `0`）：对账号 / 文件夹作用域内的全部当前可选文件夹，存在游标、`backfill_done=1` 且 `window_capped=0` 才认为头部窗口完整；无匹配文件夹或任一文件夹未同步时为 false。`syncedAfter` 为涉及游标中最晚的固定窗口起点（UTC 日期），无游标时为 null；`syncedBefore=null`，`bodiesComplete=false`。`windowCapped=true` 表示至少一个匹配目录的窗口超过本轮选取上限；coverage 不表达当前任务是否正在运行。
+返回 `coverage { headersComplete, windowCapped, bodiesComplete, indexedBodies, syncedAfter, syncedBefore }`（`indexedBodies` 见 5.1；仅在携带 `text` 或 `bodyQuery` 涉及正文检索时统计，普通列表浏览及纯信头/附件名字段搜索返回 `0`）：对账号 / 文件夹作用域内的全部当前可选文件夹，存在游标、`backfill_done=1` 且 `window_capped=0` 才认为头部窗口完整；无匹配文件夹或任一文件夹未同步时为 false。`syncedAfter` 为涉及游标中最晚的固定窗口起点（UTC 日期），无游标时为 null；`syncedBefore=null`，`bodiesComplete=false`。`windowCapped=true` 表示至少一个匹配目录的窗口超过本轮选取上限；coverage 不表达当前任务是否正在运行。
 
 完整性声明的是这些文件夹的**同步窗口**，不声明整箱历史已缓存；文本、未读、附件或时间过滤不缩小计算完整性的文件夹范围。即使查询请求窗口之前的时间，`headersComplete=true` 也不能证明那段历史完整，应结合 `syncedAfter` 理解结果。邮件摘要的 preview / bodyState 来自缓存列，`previewState` 区分摘要状态；`pendingChanges` 由是否存在 `pending` 标记写回记录派生，本机已发送副本为 false。详情返回缓存纯文本、HTML 存在标志、截断和远程图片计数，以及非内联附件元数据。
 
@@ -147,9 +147,9 @@ Web 将主人凭据、会话、TOTP 恢复码、OIDC 绑定、实例设置和 MC
 
 | 分批 | 内容 |
 | --- | --- |
-| 第一批（F0–F4） | 索引已有数据：头部、预览、已缓存正文、附件名、本机已发送副本；查询、短词退回、命中片段与覆盖说明 |
+| 第一批（F0–F4 + 结构化字段检索） | 索引已有数据：头部、预览、已缓存正文、附件名、本机已发送副本；全字段与定向字段（发件人、收件人、主题、正文、附件名）查询、短词作用域内回退、定向命中片段与覆盖说明 |
 | 第二批（规划） | 同步窗口内后台下载正文文本部分，只写入索引，让正文搜索覆盖最近的邮件 |
-| 不做 | 服务商端 `SEARCH`、相关度排序、`from:` 等字段语法、向量 / 语义搜索 |
+| 不做 | 服务商端 `SEARCH`、相关度排序、向量 / 语义搜索 |
 
 **索引结构**
 
@@ -165,15 +165,15 @@ Web 将主人凭据、会话、TOTP 恢复码、OIDC 绑定、实例设置和 MC
 
 **查询**
 
-- `text` 按 Unicode 空白拆成词，所有词都须命中（AND）；双引号括起来的部分作为一个整体匹配。最多 16 个词、总长 256 个字符，超出返回 `validation`。用户文本一律按字面量处理，不作为 FTS 查询语法执行。
-- 长度不少于 3 个字符的词用 FTS `MATCH`（每个词包成双引号字符串、内部引号加倍；F0 验证 `"`、`*`、`AND`、`NEAR(`、`-`、`:` 等都按字面量匹配）；少于 3 个字符的词（如"发票""会议"）退回对索引内容列（含正文）的参数化 LIKE 子串匹配。混合查询先用 `MATCH` 缩小范围，再在其结果上做 LIKE；只有短词时才全表扫描。
-- `snippet()` **只对当前页的结果计算**：先按游标取出一页 ID，再对这些 rowid 取片段（F0：在排序查询里直接算片段，5 万封时需 1.3–6 秒；分两步只增加 25–60 ms）。
-- 与现有作用域、未读、附件、时间筛选及 `(receivedAt DESC, id DESC)` 游标组合，仍按时间排序；本机已发送副本同样参与。
+- `text` 及各定向字段（`fromQuery`、`toQuery`、`subjectQuery`、`bodyQuery`、`attachmentQuery`）均按 Unicode 空白拆成词，所有词都须命中（AND）；双引号括起来的部分作为一个整体匹配。单字段最多 16 个词、总长 256 个字符，跨字段总词数上限 32，超出返回 `validation`。用户文本一律按字面量处理，不作为 FTS 查询语法执行。
+- 长度不少于 3 个字符的词用 FTS5 列过滤 `MATCH`（`subject : "..."`、`{preview body} : "..."`、`attachments : "..."`、`people : "..."`，每个词包成双引号字符串、内部引号加倍；`fromQuery` / `toQuery` 在 FTS `people` 预筛后再经确定性标量函数在 `from_name`/`from_address` 或 `to_addresses`/`cc_addresses` JSON 值上精确消歧，不误命中 JSON 键名）；少于 3 个字符的短词退回定向列匹配，纯短词查询改走作用域内关联 `EXISTS` 探测 `search_docs(email_id)` + `search_fts(rowid)`，避免扫描整张 FTS 表。
+- `snippet()` **只对当前页的结果计算**且严格按查询列定向提取：仅在涉及 `text` 或 `bodyQuery` 时从正文列提取、仅在涉及 `text` 或 `attachmentQuery` 时从附件名列提取，纯主题或收发件人搜索不生成正文片段。
+- 与现有作用域、未读、星标、附件、时间筛选及 `(receivedAt DESC, id DESC)` 游标组合，仍按时间排序；本机已发送副本同样参与。
 - 正文或附件名命中时，摘要带命中片段：由 `snippet()` 取得，以纯文本分段返回（普通段与命中段），前端渲染高亮，不返回 HTML。
 
 **覆盖说明**
 
-- `coverage` 新增作用域内已收进索引的正文数，界面在结果上方说明"N 封邮件的正文已收进索引"，不暗示整箱正文都被搜索过；`bodiesComplete` 仍为 false。
+- `coverage` 仅在涉及 `text` 或 `bodyQuery` 时统计作用域内已收进索引的正文数，界面在结果上方说明"N 封邮件的正文已收进索引"，不暗示整箱正文都被搜索过；`bodiesComplete` 仍为 false；纯信头/附件名字段搜索返回 `0` 且不显示正文索引提示。
 
 **分步（第一批）**
 

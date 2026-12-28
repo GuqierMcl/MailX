@@ -7,13 +7,14 @@
 //! when [`INDEX_VERSION`] changes, and [`Storage::search_index_backfill_step`]
 //! fills it for rows that predate it.
 
+use rusqlite::functions::FunctionFlags;
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value as Json;
 
 use super::Storage;
 use crate::error::AppError;
-use crate::mail::SnippetSegment;
+use crate::mail::{EmailListQuery, EmailSummary, SnippetSegment};
 
 /// Bump when tokenization, folding or the indexed columns change.
 pub(crate) const INDEX_VERSION: i64 = 1;
@@ -21,6 +22,7 @@ pub(crate) const INDEX_VERSION: i64 = 1;
 pub(crate) const BODY_LIMIT: usize = 64 * 1024;
 pub(crate) const BACKFILL_BATCH: usize = 300;
 pub(crate) const MAX_TERMS: usize = 16;
+pub(crate) const MAX_TOTAL_TERMS: usize = 32;
 pub(crate) const MAX_QUERY_CHARS: usize = 256;
 /// Private-use markers around `snippet()` hits; stripped from indexed text.
 const MARK_START: char = '\u{E000}';
@@ -71,13 +73,22 @@ pub(crate) struct SearchTerms {
 
 /// Splits on whitespace, treating double-quoted segments as one term.
 /// `Ok(None)` means the text is blank and behaves as no text filter.
+#[cfg(test)]
 pub(crate) fn parse_query(text: &str) -> Result<Option<SearchTerms>, AppError> {
+    parse_field_query(text, "text")
+}
+
+/// Same as [`parse_query`] but reports validation errors under `field`.
+pub(crate) fn parse_field_query(
+    text: &str,
+    field: &'static str,
+) -> Result<Option<SearchTerms>, AppError> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(None);
     }
     if text.chars().count() > MAX_QUERY_CHARS {
-        return Err(AppError::validation("text"));
+        return Err(AppError::validation(field));
     }
     let folded = index_text(text);
     let mut raw: Vec<String> = Vec::new();
@@ -105,7 +116,7 @@ pub(crate) fn parse_query(text: &str) -> Result<Option<SearchTerms>, AppError> {
         return Ok(None);
     }
     if raw.len() > MAX_TERMS {
-        return Err(AppError::validation("text"));
+        return Err(AppError::validation(field));
     }
     let mut terms = SearchTerms::default();
     for term in raw {
@@ -118,9 +129,14 @@ pub(crate) fn parse_query(text: &str) -> Result<Option<SearchTerms>, AppError> {
     Ok(Some(terms))
 }
 
+fn fts_quote(term: &str) -> String {
+    format!("\"{}\"", term.replace('"', "\"\""))
+}
+
+#[cfg(test)]
 fn match_expression(long: &[String]) -> String {
     long.iter()
-        .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
+        .map(|term| fts_quote(term))
         .collect::<Vec<_>>()
         .join(" AND ")
 }
@@ -139,9 +155,32 @@ fn like_pattern(term: &str) -> String {
 
 const LIKE_COLUMNS: [&str; 5] = ["subject", "people", "preview", "body", "attachments"];
 
+/// Structured local search plan combining general full-text and field-scoped terms.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SearchPlan {
+    pub any: Option<SearchTerms>,
+    pub from: Option<SearchTerms>,
+    pub to: Option<SearchTerms>,
+    pub subject: Option<SearchTerms>,
+    pub body: Option<SearchTerms>,
+    pub attachment: Option<SearchTerms>,
+}
+
 impl SearchTerms {
+    pub(crate) fn len(&self) -> usize {
+        self.long.len() + self.short.len()
+    }
+
+    pub(crate) fn all_terms(&self) -> impl Iterator<Item = &str> {
+        self.long
+            .iter()
+            .chain(self.short.iter())
+            .map(String::as_str)
+    }
+
     /// `SELECT email_id ...` subquery over the index: MATCH narrows first and
     /// each short term post-filters through LIKE over all five columns.
+    #[cfg(test)]
     pub(crate) fn email_ids_subquery(&self) -> (String, Vec<Value>) {
         let mut conditions = Vec::new();
         let mut values = Vec::new();
@@ -168,34 +207,418 @@ impl SearchTerms {
             values,
         )
     }
+}
 
-    /// Scoped `EXISTS` predicate for short-only queries (`long.is_empty()`), so
-    /// SQLite drives from the outer scoped `messages` rows and probes
-    /// `search_docs(email_id)` + `search_fts(rowid)` instead of scanning the
-    /// entire global FTS table.
-    pub(crate) fn scoped_exists_clause(&self, id_expr: &str) -> (String, Vec<Value>) {
-        debug_assert!(self.long.is_empty() && !self.short.is_empty());
-        let mut conditions = Vec::with_capacity(self.short.len());
-        let mut values = Vec::with_capacity(self.short.len() * LIKE_COLUMNS.len());
-        for term in &self.short {
-            let any = LIKE_COLUMNS
-                .iter()
-                .map(|column| format!("search_fts.{column} LIKE ? ESCAPE '\\'"))
-                .collect::<Vec<_>>()
-                .join(" OR ");
-            conditions.push(format!("({any})"));
-            for _ in LIKE_COLUMNS {
-                values.push(Value::from(like_pattern(term)));
+impl SearchPlan {
+    /// Parses and validates all text and field-scoped search queries from an
+    /// [`EmailListQuery`], returning `Ok(None)` when none are active.
+    pub(crate) fn from_query(query: &EmailListQuery) -> Result<Option<Self>, AppError> {
+        let mut plan = Self::default();
+        let mut total_terms = 0usize;
+        let mut parse_slot =
+            |raw: Option<&str>, field: &'static str| -> Result<Option<SearchTerms>, AppError> {
+                let Some(text) = raw else {
+                    return Ok(None);
+                };
+                let parsed = parse_field_query(text, field)?;
+                if let Some(terms) = &parsed {
+                    total_terms += terms.len();
+                    if total_terms > MAX_TOTAL_TERMS {
+                        return Err(AppError::validation(field));
+                    }
+                }
+                Ok(parsed)
+            };
+        plan.any = parse_slot(query.text.as_deref(), "text")?;
+        plan.from = parse_slot(query.from_query.as_deref(), "fromQuery")?;
+        plan.to = parse_slot(query.to_query.as_deref(), "toQuery")?;
+        plan.subject = parse_slot(query.subject_query.as_deref(), "subjectQuery")?;
+        plan.body = parse_slot(query.body_query.as_deref(), "bodyQuery")?;
+        plan.attachment = parse_slot(query.attachment_query.as_deref(), "attachmentQuery")?;
+        if plan.any.is_none()
+            && plan.from.is_none()
+            && plan.to.is_none()
+            && plan.subject.is_none()
+            && plan.body.is_none()
+            && plan.attachment.is_none()
+        {
+            Ok(None)
+        } else {
+            Ok(Some(plan))
+        }
+    }
+
+    /// True when the query searches body text (general `text` or explicit `body_query`),
+    /// which is the only case where `coverage.indexed_bodies` is meaningful.
+    pub(crate) fn searches_body(&self) -> bool {
+        self.any.is_some() || self.body.is_some()
+    }
+
+    /// True when server `messages` can narrow via an FTS5 trigram `MATCH` expression.
+    pub(crate) fn has_server_long_terms(&self) -> bool {
+        [
+            &self.any,
+            &self.from,
+            &self.to,
+            &self.subject,
+            &self.body,
+            &self.attachment,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|terms| !terms.long.is_empty())
+    }
+
+    fn collect_fts_clauses(&self, include_people: bool) -> (Vec<String>, Vec<String>, Vec<Value>) {
+        let mut long_atoms = Vec::new();
+        let mut short_clauses = Vec::new();
+        let mut short_values = Vec::new();
+
+        if let Some(terms) = &self.any {
+            for t in &terms.long {
+                long_atoms.push(fts_quote(t));
+            }
+            for t in &terms.short {
+                let any = LIKE_COLUMNS
+                    .iter()
+                    .map(|column| format!("search_fts.{column} LIKE ? ESCAPE '\\'"))
+                    .collect::<Vec<_>>()
+                    .join(" OR ");
+                short_clauses.push(format!("({any})"));
+                let pat = like_pattern(t);
+                for _ in LIKE_COLUMNS {
+                    short_values.push(Value::from(pat.clone()));
+                }
             }
         }
-        (
-            format!(
-                "EXISTS (SELECT 1 FROM search_docs d JOIN search_fts ON search_fts.rowid = d.rowid WHERE d.email_id = {id_expr} AND {})",
-                conditions.join(" AND ")
-            ),
-            values,
-        )
+        if let Some(terms) = &self.subject {
+            for t in &terms.long {
+                long_atoms.push(format!("(subject : {})", fts_quote(t)));
+            }
+            for t in &terms.short {
+                short_clauses.push("search_fts.subject LIKE ? ESCAPE '\\'".to_owned());
+                short_values.push(Value::from(like_pattern(t)));
+            }
+        }
+        if let Some(terms) = &self.body {
+            for t in &terms.long {
+                long_atoms.push(format!("({{preview body}} : {})", fts_quote(t)));
+            }
+            for t in &terms.short {
+                short_clauses.push(
+                    "(search_fts.preview LIKE ? ESCAPE '\\' OR search_fts.body LIKE ? ESCAPE '\\')"
+                        .to_owned(),
+                );
+                let pat = like_pattern(t);
+                short_values.push(Value::from(pat.clone()));
+                short_values.push(Value::from(pat));
+            }
+        }
+        if let Some(terms) = &self.attachment {
+            for t in &terms.long {
+                long_atoms.push(format!("(attachments : {})", fts_quote(t)));
+            }
+            for t in &terms.short {
+                short_clauses.push("search_fts.attachments LIKE ? ESCAPE '\\'".to_owned());
+                short_values.push(Value::from(like_pattern(t)));
+            }
+        }
+        if include_people {
+            for people_terms in [&self.from, &self.to].into_iter().flatten() {
+                for t in &people_terms.long {
+                    long_atoms.push(format!("(people : {})", fts_quote(t)));
+                }
+                for t in &people_terms.short {
+                    short_clauses.push("mailx_match_text(search_fts.people, ?)".to_owned());
+                    short_values.push(Value::from(fold_for_match(t)));
+                }
+            }
+        }
+        (long_atoms, short_clauses, short_values)
     }
+
+    /// Appends FTS5 + sender/recipient disambiguation clauses for server
+    /// `messages` aliased as `m_alias`. Uses FTS `IN (...)` when any trigram
+    /// (`>= 3` char) term exists, and scoped `EXISTS (...)` when only short
+    /// terms exist so SQLite drives from the outer scoped `messages` index.
+    pub(crate) fn apply_to_messages(
+        &self,
+        m_alias: &str,
+        clauses: &mut Vec<String>,
+        values: &mut Vec<Value>,
+    ) {
+        let (long_atoms, short_clauses, short_values) = self.collect_fts_clauses(true);
+        if !long_atoms.is_empty() {
+            let mut conds = Vec::with_capacity(1 + short_clauses.len());
+            conds.push("search_fts MATCH ?".to_owned());
+            conds.extend(short_clauses);
+            clauses.push(format!(
+                "{m_alias}.id IN (SELECT d.email_id FROM search_fts JOIN search_docs d ON d.rowid = search_fts.rowid WHERE {})",
+                conds.join(" AND ")
+            ));
+            values.push(Value::from(long_atoms.join(" AND ")));
+            values.extend(short_values);
+        } else {
+            // When there are no FTS5 trigram (`>= 3` char) terms, short `from`/`to`
+            // terms are already checked directly against `m.from_*` / `m.to_addresses`
+            // below, so omit redundant `search_fts.people` probes.
+            let (_, non_people_short, non_people_values) = self.collect_fts_clauses(false);
+            if !non_people_short.is_empty() {
+                clauses.push(format!(
+                    "EXISTS (SELECT 1 FROM search_docs d JOIN search_fts ON search_fts.rowid = d.rowid WHERE d.email_id = {m_alias}.id AND {})",
+                    non_people_short.join(" AND ")
+                ));
+                values.extend(non_people_values);
+            }
+        }
+
+        if let Some(from) = &self.from {
+            for t in from.all_terms() {
+                let needle = fold_for_match(t);
+                clauses.push(format!(
+                    "(mailx_match_text({m_alias}.from_name, ?) OR mailx_match_text({m_alias}.from_address, ?))"
+                ));
+                values.push(Value::from(needle.clone()));
+                values.push(Value::from(needle));
+            }
+        }
+        if let Some(to) = &self.to {
+            for t in to.all_terms() {
+                let needle = fold_for_match(t);
+                clauses.push(format!(
+                    "(mailx_match_addr_json({m_alias}.to_addresses, ?) OR mailx_match_addr_json({m_alias}.cc_addresses, ?))"
+                ));
+                values.push(Value::from(needle.clone()));
+                values.push(Value::from(needle));
+            }
+        }
+    }
+
+    /// Appends FTS5 + sender/recipient clauses for local Sent copies in `outbox`
+    /// aliased as `o_alias`. Evaluates `from` and `to` directly on `outbox`
+    /// envelope/preview JSON so existing un-reindexed rows match accurately.
+    pub(crate) fn apply_to_local(
+        &self,
+        o_alias: &str,
+        clauses: &mut Vec<String>,
+        values: &mut Vec<Value>,
+    ) {
+        let (long_atoms, short_clauses, short_values) = self.collect_fts_clauses(false);
+        if !long_atoms.is_empty() {
+            let mut conds = Vec::with_capacity(1 + short_clauses.len());
+            conds.push("search_fts MATCH ?".to_owned());
+            conds.extend(short_clauses);
+            clauses.push(format!(
+                "('local-sent:' || {o_alias}.id) IN (SELECT d.email_id FROM search_fts JOIN search_docs d ON d.rowid = search_fts.rowid WHERE {})",
+                conds.join(" AND ")
+            ));
+            values.push(Value::from(long_atoms.join(" AND ")));
+            values.extend(short_values);
+        } else if !short_clauses.is_empty() {
+            clauses.push(format!(
+                "EXISTS (SELECT 1 FROM search_docs d JOIN search_fts ON search_fts.rowid = d.rowid WHERE d.email_id = ('local-sent:' || {o_alias}.id) AND {})",
+                short_clauses.join(" AND ")
+            ));
+            values.extend(short_values);
+        }
+
+        if let Some(from) = &self.from {
+            for t in from.all_terms() {
+                let needle = fold_for_match(t);
+                clauses.push(format!(
+                    "(mailx_match_text(json_extract({o_alias}.envelope, '$.fromName'), ?) OR mailx_match_text(json_extract({o_alias}.envelope, '$.from'), ?))"
+                ));
+                values.push(Value::from(needle.clone()));
+                values.push(Value::from(needle));
+            }
+        }
+        if let Some(to) = &self.to {
+            for t in to.all_terms() {
+                clauses.push(format!(
+                    "mailx_match_outbox_recipients({o_alias}.envelope, {o_alias}.recipients_preview, ?)"
+                ));
+                values.push(Value::from(fold_for_match(t)));
+            }
+        }
+    }
+
+    /// In-memory filter used by the small reminder view (`list_reminder_emails`).
+    pub(crate) fn matches_summary(&self, db: &Connection, item: &EmailSummary) -> bool {
+        let mut clauses = Vec::new();
+        let mut values = Vec::new();
+        if item.local_only {
+            let Some(outbox_id) = item.id.strip_prefix(LOCAL_PREFIX) else {
+                return false;
+            };
+            self.apply_to_local("o", &mut clauses, &mut values);
+            let where_sql = if clauses.is_empty() {
+                String::new()
+            } else {
+                format!(" AND {}", clauses.join(" AND "))
+            };
+            let mut params_vec = Vec::with_capacity(1 + values.len());
+            params_vec.push(Value::from(outbox_id.to_owned()));
+            params_vec.extend(values);
+            let sql = format!("SELECT EXISTS(SELECT 1 FROM outbox o WHERE o.id = ?{where_sql})");
+            db.prepare(&sql)
+                .and_then(|mut stmt| {
+                    stmt.query_row(rusqlite::params_from_iter(params_vec), |r| r.get(0))
+                })
+                .unwrap_or(false)
+        } else {
+            self.apply_to_messages("m", &mut clauses, &mut values);
+            let where_sql = if clauses.is_empty() {
+                String::new()
+            } else {
+                format!(" AND {}", clauses.join(" AND "))
+            };
+            let mut params_vec = Vec::with_capacity(1 + values.len());
+            params_vec.push(Value::from(item.id.clone()));
+            params_vec.extend(values);
+            let sql = format!("SELECT EXISTS(SELECT 1 FROM messages m WHERE m.id = ?{where_sql})");
+            db.prepare(&sql)
+                .and_then(|mut stmt| {
+                    stmt.query_row(rusqlite::params_from_iter(params_vec), |r| r.get(0))
+                })
+                .unwrap_or(false)
+        }
+    }
+}
+
+fn strip_latin_diacritic(c: char) -> char {
+    match c {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => 'a',
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
+        'ď' | 'đ' => 'd',
+        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
+        'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
+        'ĥ' | 'ħ' => 'h',
+        'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => 'i',
+        'ĵ' => 'j',
+        'ķ' => 'k',
+        'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => 'l',
+        'ñ' | 'ń' | 'ņ' | 'ň' => 'n',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => 'o',
+        'ŕ' | 'ŗ' | 'ř' => 'r',
+        'ś' | 'ŝ' | 'ş' | 'š' => 's',
+        'ţ' | 'ť' | 'ŧ' => 't',
+        'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => 'u',
+        'ŵ' => 'w',
+        'ý' | 'ÿ' | 'ŷ' => 'y',
+        'ź' | 'ż' | 'ž' => 'z',
+        other => other,
+    }
+}
+
+fn fold_for_match(text: &str) -> String {
+    text.chars()
+        .filter(|c| !('\u{0300}'..='\u{036F}').contains(c))
+        .map(|c| strip_latin_diacritic(fold_char(c)))
+        .collect()
+}
+
+fn text_matches_folded(haystack: &str, needle_folded: &str) -> bool {
+    if needle_folded.is_empty() {
+        return true;
+    }
+    fold_for_match(haystack).contains(needle_folded)
+}
+
+fn addr_json_matches_folded(json_text: &str, needle_folded: &str) -> bool {
+    if needle_folded.is_empty() {
+        return true;
+    }
+    let Ok(Json::Array(items)) = serde_json::from_str::<Json>(json_text) else {
+        return false;
+    };
+    for item in items {
+        match item {
+            Json::Object(map) => {
+                for key in ["name", "address"] {
+                    if let Some(value) = map.get(key).and_then(Json::as_str)
+                        && text_matches_folded(value, needle_folded)
+                    {
+                        return true;
+                    }
+                }
+            }
+            Json::String(value) => {
+                if text_matches_folded(&value, needle_folded) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn outbox_recipients_match_folded(
+    envelope_json: Option<&str>,
+    preview_json: Option<&str>,
+    needle_folded: &str,
+) -> bool {
+    if needle_folded.is_empty() {
+        return true;
+    }
+    if let Some(preview) = preview_json
+        && addr_json_matches_folded(preview, needle_folded)
+    {
+        return true;
+    }
+    let Some(envelope) = envelope_json else {
+        return false;
+    };
+    let Ok(Json::Object(map)) = serde_json::from_str::<Json>(envelope) else {
+        return false;
+    };
+    let Some(Json::Array(recipients)) = map.get("recipients") else {
+        return false;
+    };
+    let explicit_limit = map
+        .get("explicitRecipientCount")
+        .and_then(Json::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(recipients.len());
+    for item in recipients.iter().take(explicit_limit) {
+        if let Some(value) = item.as_str()
+            && text_matches_folded(value, needle_folded)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Registers deterministic text and address-JSON matching helpers on a SQLite
+/// connection for sender/recipient field disambiguation.
+pub(crate) fn register_functions(db: &Connection) -> rusqlite::Result<()> {
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    db.create_scalar_function("mailx_match_text", 2, flags, |ctx| {
+        let haystack: Option<String> = ctx.get(0)?;
+        let needle: String = ctx.get(1)?;
+        Ok(haystack
+            .as_deref()
+            .is_some_and(|text| text_matches_folded(text, &needle)))
+    })?;
+    db.create_scalar_function("mailx_match_addr_json", 2, flags, |ctx| {
+        let json_text: Option<String> = ctx.get(0)?;
+        let needle: String = ctx.get(1)?;
+        Ok(json_text
+            .as_deref()
+            .is_some_and(|raw| addr_json_matches_folded(raw, &needle)))
+    })?;
+    db.create_scalar_function("mailx_match_outbox_recipients", 3, flags, |ctx| {
+        let envelope: Option<String> = ctx.get(0)?;
+        let preview: Option<String> = ctx.get(1)?;
+        let needle: String = ctx.get(2)?;
+        Ok(outbox_recipients_match_folded(
+            envelope.as_deref(),
+            preview.as_deref(),
+            &needle,
+        ))
+    })?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------- documents
@@ -403,7 +826,7 @@ pub(crate) fn refresh_local(db: &Connection, outbox_id: &str) -> rusqlite::Resul
     let email_id = format!("{LOCAL_PREFIX}{outbox_id}");
     let row = db
         .prepare_cached(
-            "SELECT subject, recipients_preview, preview FROM outbox
+            "SELECT subject, recipients_preview, preview, envelope FROM outbox
              WHERE id = ?1 AND state = 'accepted' AND server_copy_message_id IS NULL
                AND deleted_locally_at IS NULL AND snapshot_released_at IS NULL
                AND snapshot_hash IS NOT NULL",
@@ -413,19 +836,31 @@ pub(crate) fn refresh_local(db: &Connection, outbox_id: &str) -> rusqlite::Resul
                 row.get::<_, Option<String>>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
             ))
         })
         .optional()?;
-    let Some((subject, recipients, preview)) = row else {
+    let Some((subject, recipients, preview, envelope)) = row else {
         return remove_email(db, &email_id);
     };
+    let mut people: Vec<String> = Vec::new();
+    if let Some(Json::Object(map)) = envelope.and_then(|raw| serde_json::from_str(&raw).ok()) {
+        for key in ["fromName", "from"] {
+            if let Some(value) = map.get(key).and_then(Json::as_str)
+                && !value.is_empty()
+            {
+                people.push(value.to_owned());
+            }
+        }
+    }
     let recipients: Vec<String> = serde_json::from_str(&recipients).unwrap_or_default();
+    people.extend(recipients);
     write_doc(
         db,
         &email_id,
         &Doc {
             subject: subject.unwrap_or_default(),
-            people: recipients.join(" "),
+            people: people.join(" "),
             preview: preview.unwrap_or_default(),
             ..Doc::default()
         },
@@ -582,17 +1017,51 @@ impl Storage {
         })
     }
 
-    /// Snippets for one page of results. Only hits inside the body or the
-    /// attachment names produce a snippet; subject and people hits do not.
+    /// Snippets for one page of results. Only hits inside the body (for general
+    /// `text` or `body_query`) or attachment names (for general `text` or
+    /// `attachment_query`) produce a snippet; pure subject/sender/recipient
+    /// searches emit none.
     pub(crate) fn search_snippets(
         &self,
-        terms: &SearchTerms,
+        plan: &SearchPlan,
         ids: &[String],
     ) -> Result<std::collections::HashMap<String, Vec<SnippetSegment>>, AppError> {
         let mut result = std::collections::HashMap::new();
         if ids.is_empty() {
             return Ok(result);
         }
+        let body_long: Vec<String> = plan
+            .any
+            .iter()
+            .chain(plan.body.iter())
+            .flat_map(|t| t.long.iter().cloned())
+            .collect();
+        let body_short: Vec<String> = plan
+            .any
+            .iter()
+            .chain(plan.body.iter())
+            .flat_map(|t| t.short.iter().cloned())
+            .collect();
+        let att_long: Vec<String> = plan
+            .any
+            .iter()
+            .chain(plan.attachment.iter())
+            .flat_map(|t| t.long.iter().cloned())
+            .collect();
+        let att_short: Vec<String> = plan
+            .any
+            .iter()
+            .chain(plan.attachment.iter())
+            .flat_map(|t| t.short.iter().cloned())
+            .collect();
+        if body_long.is_empty()
+            && body_short.is_empty()
+            && att_long.is_empty()
+            && att_short.is_empty()
+        {
+            return Ok(result);
+        }
+
         let marks = vec!["?"; ids.len()].join(",");
         let mut statement = self.db.prepare(&format!(
             "SELECT d.email_id, d.rowid FROM search_docs d WHERE d.email_id IN ({marks})"
@@ -613,38 +1082,59 @@ impl Storage {
         let by_rowid: std::collections::HashMap<i64, &String> =
             rowids.iter().map(|(id, rowid)| (*rowid, id)).collect();
         let (start, end) = (MARK_START.to_string(), MARK_END.to_string());
-        if !terms.long.is_empty() {
+
+        if !body_long.is_empty() {
+            let expr = body_long
+                .iter()
+                .map(|t| format!("(body : {})", fts_quote(t)))
+                .collect::<Vec<_>>()
+                .join(" OR ");
             let mut statement = self.db.prepare(&format!(
-                "SELECT rowid, snippet(search_fts, 3, ?2, ?3, '…', {SNIPPET_TOKENS}),
-                        snippet(search_fts, 4, ?2, ?3, '…', {SNIPPET_TOKENS})
+                "SELECT rowid, snippet(search_fts, 3, ?2, ?3, '…', {SNIPPET_TOKENS})
                  FROM search_fts WHERE search_fts MATCH ?1 AND rowid IN ({list})"
             ))?;
-            let rows =
-                statement.query_map(params![match_expression(&terms.long), start, end], |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                    ))
-                })?;
+            let rows = statement.query_map(params![expr, start, end], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?;
             for row in rows {
-                let (rowid, body, attachments) = row?;
-                let hit = [body, attachments]
-                    .into_iter()
-                    .find(|snippet| snippet.contains(MARK_START));
-                if let (Some(snippet), Some(id)) = (hit, by_rowid.get(&rowid)) {
-                    let segments = mark_extra_terms(split_snippet(&snippet), &terms.short);
+                let (rowid, body) = row?;
+                if body.contains(MARK_START)
+                    && let Some(id) = by_rowid.get(&rowid)
+                {
+                    let segments = mark_extra_terms(split_snippet(&body), &body_short);
                     result.insert((*id).clone(), segments);
                 }
             }
         }
-        if !terms.short.is_empty() {
-            let all_terms: Vec<String> = terms
-                .long
+        if !att_long.is_empty() {
+            let expr = att_long
                 .iter()
-                .chain(terms.short.iter())
-                .cloned()
-                .collect();
+                .map(|t| format!("(attachments : {})", fts_quote(t)))
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            let mut statement = self.db.prepare(&format!(
+                "SELECT rowid, snippet(search_fts, 4, ?2, ?3, '…', {SNIPPET_TOKENS})
+                 FROM search_fts WHERE search_fts MATCH ?1 AND rowid IN ({list})"
+            ))?;
+            let rows = statement.query_map(params![expr, start, end], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (rowid, attachments) = row?;
+                if attachments.contains(MARK_START)
+                    && let Some(id) = by_rowid.get(&rowid)
+                    && !result.contains_key(*id)
+                {
+                    let segments = mark_extra_terms(split_snippet(&attachments), &att_short);
+                    result.insert((*id).clone(), segments);
+                }
+            }
+        }
+        if !body_short.is_empty() || !att_short.is_empty() {
+            let all_body_terms: Vec<String> =
+                body_long.iter().chain(body_short.iter()).cloned().collect();
+            let all_att_terms: Vec<String> =
+                att_long.iter().chain(att_short.iter()).cloned().collect();
             let mut statement = self.db.prepare(&format!(
                 "SELECT rowid, body, attachments FROM search_fts WHERE rowid IN ({list})"
             ))?;
@@ -663,9 +1153,14 @@ impl Storage {
                 if result.contains_key(*id) {
                     continue;
                 }
-                let found = [body, attachments]
-                    .iter()
-                    .find_map(|text| short_snippet(text, &terms.short, &all_terms));
+                let found = (!body_short.is_empty())
+                    .then(|| short_snippet(&body, &body_short, &all_body_terms))
+                    .flatten()
+                    .or_else(|| {
+                        (!att_short.is_empty())
+                            .then(|| short_snippet(&attachments, &att_short, &all_att_terms))
+                            .flatten()
+                    });
                 if let Some(segments) = found {
                     result.insert((*id).clone(), segments);
                 }

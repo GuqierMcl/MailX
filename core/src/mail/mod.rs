@@ -1361,6 +1361,26 @@ pub struct EmailListQuery {
     #[ts(optional)]
     pub reminder_filter: Option<ReminderViewFilter>,
     pub text: Option<String>,
+    /// Sender display name or email substring/keyword search.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub from_query: Option<String>,
+    /// Recipient (`To` / `Cc`) display name or email substring/keyword search.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub to_query: Option<String>,
+    /// Keyword search restricted to the message subject.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub subject_query: Option<String>,
+    /// Keyword search restricted to the cached body text / preview.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub body_query: Option<String>,
+    /// Keyword search restricted to attachment filenames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub attachment_query: Option<String>,
     pub unread: Option<bool>,
     /// Messages that pass the `unread` filter whatever their read state, so
     /// mail opened from an Unread view stays listed after it is read. Every
@@ -1423,6 +1443,23 @@ pub struct EmailListQuery {
     #[ts(type = "number | null")]
     pub limit: Option<u32>,
     pub cursor: Option<String>,
+}
+
+impl EmailListQuery {
+    /// Returns true when any full-text or field-scoped search text is present.
+    pub fn has_text_or_field_queries(&self) -> bool {
+        [
+            self.text.as_deref(),
+            self.from_query.as_deref(),
+            self.to_query.as_deref(),
+            self.subject_query.as_deref(),
+            self.body_query.as_deref(),
+            self.attachment_query.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|value| !value.trim().is_empty())
+    }
 }
 
 /// How much of the queried range is cached locally, so empty or short results

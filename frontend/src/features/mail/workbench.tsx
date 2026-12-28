@@ -37,6 +37,7 @@ import { escapeBelongsToSomethingElse } from './use-close-on-escape'
 import { CommandPalette } from './command-palette'
 import { MailSearch } from './mail-search'
 import { localDateFromKey, readSavedSearchScope, resolveDateSearch, writeSavedSearchScope, type MailSearchQuery, type SearchScopeMode } from './date-search'
+import { buildFieldQueryParams, hasActiveMailSearch } from './search-operators'
 import { useLocalDate } from './use-local-date'
 import { neighborAfterRemoval, type SavedThreadUiState, type ThreadMode } from './conversation-state'
 import { useBodyDownloadQueue } from './body-download-queue'
@@ -353,6 +354,11 @@ export function Workbench({ client }: { client: MailxClient }) {
   const queryText = search.text.trim()
   const now = useLocalDate()
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [paletteInitialView, setPaletteInitialView] = useState<'default' | 'advanced'>('default')
+  const openPalette = useCallback((mode: 'default' | 'advanced' = 'default') => {
+    setPaletteInitialView(mode)
+    setPaletteOpen(true)
+  }, [])
   // Bumped by the palette's "问 AI": the Now page focuses its input when it changes.
   const [askToken, setAskToken] = useState(0)
   // The assistant's island beside the mail (ai-chat-ui.md 5.1); not kept across launches.
@@ -909,7 +915,11 @@ export function Workbench({ client }: { client: MailxClient }) {
     if (prevLen === nextLen && (prevLen === 0 || search.tagIds === activeSearchTagIds)) return search
     return { ...search, tagIds: activeSearchTagIds }
   }, [activeSearchTagIds, search])
-  const hasActiveSearch = Boolean(queryText || search.date || search.category || activeSearchTagIds?.length)
+  const hasActiveSearch = hasActiveMailSearch(effectiveSearch)
+  const searchFieldParams = useMemo(() => buildFieldQueryParams(effectiveSearch), [effectiveSearch])
+  const searchHasAttachment = effectiveSearch.hasAttachment ? true : null
+  const searchUnread = Boolean(effectiveSearch.unread)
+  const searchStarred = Boolean(effectiveSearch.starred)
   const reminders = useReminders(client, profileAccountIds)
   const rawSelectedAccountId = mailboxAccountId(mailbox)
   const excludedMailbox = profileAccountIds !== null && rawSelectedAccountId !== null && (
@@ -1156,9 +1166,12 @@ export function Workbench({ client }: { client: MailxClient }) {
           setAside: 'include',
           blocked: 'include',
           excludeFolderRoles: CONTACT_EXCLUDED_ROLES,
-          unread: effectiveFilter === 'unread' ? true : null,
+          unread: effectiveFilter === 'unread' || searchUnread ? true : null,
+          starred: searchStarred ? true : null,
+          hasAttachment: searchHasAttachment,
           ...(underlyingPriorityFilter ? { priority: true } : {}),
           text: queryText || null,
+          ...searchFieldParams,
           receivedAfter,
           receivedBefore,
           limit: PAGE_SIZE,
@@ -1171,9 +1184,12 @@ export function Workbench({ client }: { client: MailxClient }) {
           setAside: 'include',
           blocked: 'include',
           excludeFolderRoles: CONTACT_EXCLUDED_ROLES,
-          unread: effectiveFilter === 'unread' ? true : null,
+          unread: effectiveFilter === 'unread' || searchUnread ? true : null,
+          starred: searchStarred ? true : null,
+          hasAttachment: searchHasAttachment,
           ...(underlyingPriorityFilter ? { priority: true } : {}),
           text: queryText || null,
+          ...searchFieldParams,
           receivedAfter,
           receivedBefore,
           limit: PAGE_SIZE,
@@ -1185,8 +1201,11 @@ export function Workbench({ client }: { client: MailxClient }) {
     setAside: 'include',
     blocked: 'only',
     excludeFolderRoles: STARRED_EXCLUDED_ROLES,
-    unread: effectiveFilter === 'unread' ? true : null,
+    unread: effectiveFilter === 'unread' || searchUnread ? true : null,
+    starred: searchStarred ? true : null,
+    hasAttachment: searchHasAttachment,
     text: queryText || null,
+    ...searchFieldParams,
     receivedAfter,
     receivedBefore,
     groupSenders: false,
@@ -1199,8 +1218,11 @@ export function Workbench({ client }: { client: MailxClient }) {
     snooze: 'include',
     setAside: 'include',
     excludeFolderRoles: STARRED_EXCLUDED_ROLES,
-    unread: effectiveFilter === 'unread' ? true : null,
+    unread: effectiveFilter === 'unread' || searchUnread ? true : null,
+    starred: searchStarred ? true : null,
+    hasAttachment: searchHasAttachment,
     text: queryText || null,
+    ...searchFieldParams,
     receivedAfter,
     receivedBefore,
     groupSenders: false,
@@ -1220,10 +1242,12 @@ export function Workbench({ client }: { client: MailxClient }) {
       ...(inboxView && !showingCategoryList && !hasActiveSearch && effectiveFilter === 'all' && resurfaceOverdueWatchInInbox ? { includeOverdueWatches: true } : {}),
       excludeFolderRoles: starredView ? STARRED_EXCLUDED_ROLES : [],
     }),
-    starred: starredView ? true : null,
-    unread: unreadView || effectiveFilter === 'unread' ? true : null,
+    starred: starredView || searchStarred ? true : null,
+    unread: unreadView || effectiveFilter === 'unread' || searchUnread ? true : null,
+    hasAttachment: searchHasAttachment,
     ...(underlyingPriorityFilter ? { priority: true } : {}),
     text: queryText || null,
+    ...searchFieldParams,
     ...(activeSearchTagIds ? { tagIds: activeSearchTagIds } : {}),
     receivedAfter,
     receivedBefore,
@@ -1237,7 +1261,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       exactSubject: contactView.subject,
     } : {}),
     limit: PAGE_SIZE,
-  }), [contactView, contactViewAddresses, blockedView, tagView, activeTagId, activeSearchTagIds, folderId, folderRole, archivedView, serverArchive, serverAccountIds, snoozedView, setAsideView, reminderFilter, unreadView, starredView, inboxView, groupSenders, showingCategoryList, focusedInboxActive, splitInboxScopeActive, activeSplitCategoryTab, activeSearchCategory, resurfaceOverdueWatchInInbox, selectedAccountId, effectiveFilter, underlyingPriorityFilter, queryText, hasActiveSearch, receivedAfter, receivedBefore, workspaceAccountIds, groupConversations])
+  }), [contactView, contactViewAddresses, blockedView, tagView, activeTagId, activeSearchTagIds, folderId, folderRole, archivedView, serverArchive, serverAccountIds, snoozedView, setAsideView, reminderFilter, unreadView, starredView, inboxView, groupSenders, showingCategoryList, focusedInboxActive, splitInboxScopeActive, activeSplitCategoryTab, activeSearchCategory, resurfaceOverdueWatchInInbox, selectedAccountId, effectiveFilter, underlyingPriorityFilter, queryText, searchFieldParams, searchHasAttachment, searchUnread, searchStarred, hasActiveSearch, receivedAfter, receivedBefore, workspaceAccountIds, groupConversations])
   const globalListQuery = useMemo(() => emailQuery({
     accountIds: profileAccountIds,
     archive: 'include',
@@ -1245,16 +1269,19 @@ export function Workbench({ client }: { client: MailxClient }) {
     setAside: 'include',
     blocked: 'exclude',
     excludeFolderRoles: STARRED_EXCLUDED_ROLES,
-    unread: effectiveFilter === 'unread' ? true : null,
+    unread: effectiveFilter === 'unread' || searchUnread ? true : null,
+    starred: searchStarred ? true : null,
+    hasAttachment: searchHasAttachment,
     ...(globalPriorityFilter ? { priority: true } : {}),
     category: activeSearchCategory,
     ...(activeSearchTagIds ? { tagIds: activeSearchTagIds } : {}),
     text: queryText || null,
+    ...searchFieldParams,
     receivedAfter,
     receivedBefore,
     groupSenders: false,
     limit: PAGE_SIZE,
-  }), [profileAccountIds, effectiveFilter, globalPriorityFilter, activeSearchCategory, activeSearchTagIds, queryText, receivedAfter, receivedBefore])
+  }), [profileAccountIds, effectiveFilter, globalPriorityFilter, activeSearchCategory, activeSearchTagIds, queryText, searchFieldParams, searchHasAttachment, searchUnread, searchStarred, receivedAfter, receivedBefore])
   const listQuery = globalSearchActive ? globalListQuery : underlyingListQuery
   const listKey = useMemo(() => mailKeys.emails(sourceIdentity, listQuery), [sourceIdentity, listQuery])
   // Mail opened from the Unread view stays listed, now read, until the view
@@ -3709,7 +3736,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   useAppMenuCommands({
     accounts: { run: () => setAccountsTarget({}), enabled: !menuBlocked },
     compose: { run: () => composeNew(), enabled: !menuBlocked && accounts.length > 0 },
-    search: { run: () => setPaletteOpen(true), enabled: !menuBlocked && accounts.length > 0 },
+    search: { run: () => openPalette('default'), enabled: !menuBlocked && accounts.length > 0 },
     selectAll: { run: runMenuSelectAll, enabled: !menuBlocked && selectableListVisible && (!mailView || !selectionActions.busy) },
     toggleReader: {
       run: () => setReaderCollapsed(!readerCollapsed),
@@ -4482,7 +4509,16 @@ export function Workbench({ client }: { client: MailxClient }) {
         ) : undefined}
       >
         <TitleBarActions side="center">
-          <MailSearch value={mailView ? effectiveSearch : EMPTY_SEARCH} scope={inactiveSearchScope} allScope={allMailSearchScope} categoriesById={mailCategories.categoriesById} tagsById={mailTags.tagsById} onOpen={() => setPaletteOpen(true)} onClear={() => setSearch(EMPTY_SEARCH)} />
+          <MailSearch
+            value={mailView ? effectiveSearch : EMPTY_SEARCH}
+            scope={inactiveSearchScope}
+            allScope={allMailSearchScope}
+            categoriesById={mailCategories.categoriesById}
+            tagsById={mailTags.tagsById}
+            onOpen={() => openPalette('default')}
+            onOpenAdvanced={() => openPalette(navAccounts.length > 0 ? 'advanced' : 'default')}
+            onClear={() => setSearch(EMPTY_SEARCH)}
+          />
         </TitleBarActions>
         <FailureBoundary area="app" onFailure={reportFailureTo(client)}>
           <RemindersTitleButton
@@ -4550,7 +4586,11 @@ export function Workbench({ client }: { client: MailxClient }) {
         <CommandPalette
           client={client}
           open={paletteOpen}
-          onOpenChange={setPaletteOpen}
+          onOpenChange={(nextOpen) => {
+            setPaletteOpen(nextOpen)
+            if (!nextOpen) setPaletteInitialView('default')
+          }}
+          initialView={paletteInitialView}
           scope={currentSearchScope}
           search={mailView ? effectiveSearch : EMPTY_SEARCH}
           now={now}
@@ -4565,10 +4605,10 @@ export function Workbench({ client }: { client: MailxClient }) {
             ...(underlyingListQuery.blocked ? { blocked: underlyingListQuery.blocked } : {}),
             ...(underlyingListQuery.priority !== undefined ? { priority: underlyingListQuery.priority } : {}),
             ...(underlyingListQuery.tagId ? { tagId: underlyingListQuery.tagId } : {}),
-            starred: underlyingListQuery.starred,
+            starred: starredView ? true : null,
             excludeFolderRoles: underlyingListQuery.excludeFolderRoles,
             fromAddress: underlyingListQuery.fromAddress,
-            unread: underlyingListQuery.unread,
+            unread: unreadView || effectiveFilter === 'unread' ? true : null,
           } : { folderRole: 'inbox', accountIds: profileAccountIds, unread: filter === 'unread' ? true : null }}
           allScope={allMailSearchScope}
           allScopeQuery={{
@@ -5049,6 +5089,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               error={listLoadError}
               filter={effectiveFilter}
               search={queryText}
+              searchQuery={effectiveSearch}
               hasDateFilter={Boolean(search.date)}
               hasCategoryFilter={Boolean(search.category || activeSearchTagIds?.length)}
               onDateGroup={(kind) => setSearch((current) => ({ ...current, date: { kind } }))}

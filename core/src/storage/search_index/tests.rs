@@ -378,6 +378,13 @@ fn consistency_check_reports_missing_and_orphan_rows() {
     assert_eq!(store.search_index_consistency().unwrap().orphans, 1);
 }
 
+fn plan_any(text: &str) -> SearchPlan {
+    SearchPlan {
+        any: parse_query(text).unwrap(),
+        ..SearchPlan::default()
+    }
+}
+
 #[test]
 fn snippets_split_on_markers_and_skip_header_only_hits() {
     let (_directory, mut store) = open();
@@ -394,7 +401,7 @@ fn snippets_split_on_markers_and_skip_header_only_hits() {
     );
     commit_body(&mut store, "m2", "plain body", None);
     let ids = vec!["m1".to_owned(), "m2".to_owned()];
-    let long = parse_query("needle").unwrap().unwrap();
+    let long = plan_any("needle");
     let snippets = store.search_snippets(&long, &ids).unwrap();
     let segments = &snippets["m1"];
     assert!(
@@ -409,7 +416,7 @@ fn snippets_split_on_markers_and_skip_header_only_hits() {
     );
     assert!(!snippets.contains_key("m2"));
     // Short terms are located in Rust, around the first occurrence.
-    let short = parse_query("pl").unwrap().unwrap();
+    let short = plan_any("pl");
     let snippets = store.search_snippets(&short, &ids).unwrap();
     let segments = &snippets["m2"];
     assert_eq!(
@@ -417,7 +424,7 @@ fn snippets_split_on_markers_and_skip_header_only_hits() {
         "plain body"
     );
     assert!(segments.iter().any(|s| s.hit && s.text == "pl"));
-    let chinese = parse_query("发票").unwrap().unwrap();
+    let chinese = plan_any("发票");
     commit_body(
         &mut store,
         "m2",
@@ -456,7 +463,7 @@ fn snippets_mark_repeated_short_terms_and_mixed_long_plus_short_terms() {
     let ids = vec!["m1".to_owned(), "m2".to_owned()];
 
     // Multiple short terms & repeated hits inside the same window are all marked.
-    let multi_short = parse_query("发票 报销").unwrap().unwrap();
+    let multi_short = plan_any("发票 报销");
     let segments = &store.search_snippets(&multi_short, &ids).unwrap()["m1"];
     let hits: Vec<&str> = segments
         .iter()
@@ -466,7 +473,7 @@ fn snippets_mark_repeated_short_terms_and_mixed_long_plus_short_terms() {
     assert_eq!(hits, vec!["报销", "发票", "发票"]);
 
     // Mixed long + short query marks both FTS5 long hits and 1-2 char short hits.
-    let mixed = parse_query("project 发票").unwrap().unwrap();
+    let mixed = plan_any("project 发票");
     let segments = &store.search_snippets(&mixed, &ids).unwrap()["m2"];
     let hits: Vec<&str> = segments
         .iter()
@@ -493,7 +500,7 @@ fn snippets_mark_repeated_short_terms_and_mixed_long_plus_short_terms() {
     // Long term hitting only subject falls back cleanly to short_snippet on body, including full-width ASCII.
     add_message(&store.db, "m4", 4, "Quarterly Roadmap");
     commit_body(&mut store, "m4", "请确认 Ｑ４ 进度与 Q4 交付。", None);
-    let subject_long_body_short = parse_query("roadmap q4").unwrap().unwrap();
+    let subject_long_body_short = plan_any("roadmap q4");
     let fallback = &store
         .search_snippets(&subject_long_body_short, &["m4".to_owned()])
         .unwrap()["m4"];
@@ -503,6 +510,48 @@ fn snippets_mark_repeated_short_terms_and_mixed_long_plus_short_terms() {
         .map(|s| s.text.as_str())
         .collect();
     assert_eq!(fallback_hits, vec!["Q4", "Q4"]);
+}
+
+#[test]
+fn field_targeted_snippets_avoid_cross_column_pollution() {
+    let (_directory, mut store) = open();
+    add_message(&store.db, "m1", 1, "Contract Summary");
+    commit_body(
+        &mut store,
+        "m1",
+        "Body discusses quarterly budget and contract terms.",
+        Some("budget-2026-quote.pdf"),
+    );
+    let ids = vec!["m1".to_owned()];
+
+    // Pure subject/from/to search produces no body/attachment snippet.
+    let subject_only = SearchPlan {
+        subject: parse_query("contract").unwrap(),
+        ..SearchPlan::default()
+    };
+    assert!(
+        store
+            .search_snippets(&subject_only, &ids)
+            .unwrap()
+            .is_empty()
+    );
+
+    // Attachment-only search extracts only the attachment filename, not the body.
+    let att_only = SearchPlan {
+        attachment: parse_query("budget").unwrap(),
+        ..SearchPlan::default()
+    };
+    let att_snip = &store.search_snippets(&att_only, &ids).unwrap()["m1"];
+    let att_text: String = att_snip.iter().map(|s| s.text.as_str()).collect();
+    assert!(att_text.contains("budget-2026-quote.pdf"), "{att_text}");
+    assert!(!att_text.contains("Body discusses"), "{att_text}");
+
+    // Body-only search extracts only the body, never an attachment-only term.
+    let body_only = SearchPlan {
+        body: parse_query("quote").unwrap(),
+        ..SearchPlan::default()
+    };
+    assert!(store.search_snippets(&body_only, &ids).unwrap().is_empty());
 }
 
 const LOCAL_FIXTURE: &str = "

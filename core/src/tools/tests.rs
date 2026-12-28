@@ -623,6 +623,57 @@ async fn search_lists_mail_with_cursor_and_filters() {
             .call(&ctx, "mail_search", json!({ "hasAttachment": true }))
             .unwrap();
         assert!(attachments["emails"].as_array().unwrap().is_empty());
+
+        // Structured programmatic search fields (`from`, `to`, `subject`, `body`, `attachment`).
+        let first_subject = emails[0]["subject"].as_str().unwrap().to_owned();
+        let first_from = emails[0]["from"]["address"].as_str().unwrap().to_owned();
+        let by_subject = f
+            .call(&ctx, "mail_search", json!({ "subject": first_subject }))
+            .unwrap();
+        assert!(
+            by_subject["emails"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["id"] == emails[0]["id"])
+        );
+        let by_from = f
+            .call(&ctx, "mail_search", json!({ "from": first_from }))
+            .unwrap();
+        assert!(!by_from["emails"].as_array().unwrap().is_empty());
+        if let Some(first_to) = emails[0]["to"]["addresses"]
+            .as_array()
+            .and_then(|arr| arr.first())
+            .and_then(|addr| addr["address"].as_str())
+        {
+            let by_to = f
+                .call(&ctx, "mail_search", json!({ "to": first_to }))
+                .unwrap();
+            assert!(!by_to["emails"].as_array().unwrap().is_empty());
+        }
+        let by_body = f
+            .call(&ctx, "mail_search", json!({ "body": "hello world" }))
+            .unwrap();
+        assert_eq!(by_body["emails"].as_array().unwrap().len(), 1);
+        assert_eq!(by_body["emails"][0]["id"], f.emails[0]);
+        let by_attachment_miss = f
+            .call(&ctx, "mail_search", json!({ "attachment": "invoice.pdf" }))
+            .unwrap();
+        assert!(by_attachment_miss["emails"].as_array().unwrap().is_empty());
+
+        // Validation maps core field names back to tool input names (`from`, `subject`).
+        let too_many_terms = (0..17)
+            .map(|n| format!("t{n}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let err_from = f
+            .call(&ctx, "mail_search", json!({ "from": too_many_terms }))
+            .unwrap_err();
+        assert_eq!(err_from.field.as_deref(), Some("from"));
+        let err_subject = f
+            .call(&ctx, "mail_search", json!({ "subject": "x".repeat(257) }))
+            .unwrap_err();
+        assert_eq!(err_subject.field.as_deref(), Some("subject"));
     }
 }
 

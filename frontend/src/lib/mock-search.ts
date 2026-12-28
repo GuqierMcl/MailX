@@ -83,32 +83,77 @@ function snippetAround(text: string, centerTerms: string[], markTerms: string[])
   return segments
 }
 
+export type StructuredSearchTerms = {
+  any: string[]
+  from: string[]
+  to: string[]
+  subject: string[]
+  body: string[]
+  attachment: string[]
+}
+
+export function matchEmailStructured(
+  email: EmailDetail,
+  plan: StructuredSearchTerms,
+): { matched: boolean; snippet: SnippetSegment[] | null } {
+  const { summary } = email
+  const fromFields = [summary.from.name ?? '', summary.from.address].map(foldSearchText)
+  const toFields = [...email.to, ...email.cc, ...summary.to.addresses]
+    .flatMap((person) => [person.name ?? '', person.address])
+    .map(foldSearchText)
+  const subjectFolded = foldSearchText(summary.subject)
+  const previewFolded = foldSearchText(summary.preview)
+  const body = (email.body?.text ?? '').replace(/\s+/g, ' ')
+  const bodyFolded = foldSearchText(body)
+  const attachmentNames = email.attachments.map((attachment) => attachment.filename)
+  const attachmentFolded = attachmentNames.map(foldSearchText)
+
+  if (!plan.from.every((term) => fromFields.some((f) => f.includes(term)))) return { matched: false, snippet: null }
+  if (!plan.to.every((term) => toFields.some((f) => f.includes(term)))) return { matched: false, snippet: null }
+  if (!plan.subject.every((term) => subjectFolded.includes(term))) return { matched: false, snippet: null }
+  if (!plan.body.every((term) => previewFolded.includes(term) || bodyFolded.includes(term))) return { matched: false, snippet: null }
+  if (!plan.attachment.every((term) => attachmentFolded.some((f) => f.includes(term)))) return { matched: false, snippet: null }
+
+  const headerFields = [subjectFolded, previewFolded, ...fromFields, ...toFields]
+  const deepFields = [bodyFolded, ...attachmentFolded]
+  if (!plan.any.every((term) => headerFields.some((f) => f.includes(term)) || deepFields.some((f) => f.includes(term)))) {
+    return { matched: false, snippet: null }
+  }
+
+  const bodyTerms = [...plan.any, ...plan.body]
+  const attTerms = [...plan.any, ...plan.attachment]
+  if (bodyTerms.length === 0 && attTerms.length === 0) {
+    return { matched: true, snippet: null }
+  }
+
+  if (plan.body.length > 0 && body) {
+    const bodySnippet = snippetAround(body, plan.body, bodyTerms)
+    if (bodySnippet) return { matched: true, snippet: bodySnippet }
+  }
+  if (plan.attachment.length > 0) {
+    for (const name of attachmentNames) {
+      const attSnippet = snippetAround(name, plan.attachment, attTerms)
+      if (attSnippet) return { matched: true, snippet: attSnippet }
+    }
+  }
+  if (plan.any.length > 0) {
+    const missing = plan.any.filter((term) => !headerFields.some((f) => f.includes(term)))
+    if (missing.length > 0) {
+      const bodySnippet = snippetAround(body, missing, bodyTerms)
+      if (bodySnippet) return { matched: true, snippet: bodySnippet }
+      for (const name of attachmentNames) {
+        const attachmentSnippet = snippetAround(name, missing, attTerms)
+        if (attachmentSnippet) return { matched: true, snippet: attachmentSnippet }
+      }
+    }
+  }
+  return { matched: true, snippet: null }
+}
+
 /**
  * Whether the message matches every term, and the snippet when a term is only found in
  * the body or the attachment names (a hit visible in the row's own fields needs none).
  */
 export function matchEmail(email: EmailDetail, terms: string[]): { matched: boolean; snippet: SnippetSegment[] | null } {
-  const { summary } = email
-  // Fold each field before joining with '\n' so phrases never match across field boundaries.
-  const headerFields = [
-    summary.subject,
-    summary.preview,
-    summary.from.name ?? '',
-    summary.from.address,
-    ...[...email.to, ...email.cc].flatMap((person) => [person.name ?? '', person.address]),
-  ].map(foldSearchText)
-  const body = (email.body?.text ?? '').replace(/\s+/g, ' ')
-  const attachmentNames = email.attachments.map((attachment) => attachment.filename)
-  const deepFields = [body, ...attachmentNames].map(foldSearchText)
-  const matched = terms.every((term) => headerFields.some((f) => f.includes(term)) || deepFields.some((f) => f.includes(term)))
-  if (!matched) return { matched, snippet: null }
-  const missing = terms.filter((term) => !headerFields.some((f) => f.includes(term)))
-  if (missing.length === 0) return { matched, snippet: null }
-  const bodySnippet = snippetAround(body, missing, terms)
-  if (bodySnippet) return { matched, snippet: bodySnippet }
-  for (const name of attachmentNames) {
-    const attachmentSnippet = snippetAround(name, missing, terms)
-    if (attachmentSnippet) return { matched, snippet: attachmentSnippet }
-  }
-  return { matched, snippet: null }
+  return matchEmailStructured(email, { any: terms, from: [], to: [], subject: [], body: [], attachment: [] })
 }

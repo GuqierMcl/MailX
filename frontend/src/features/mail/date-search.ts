@@ -18,7 +18,21 @@ export type DateSearchFilter =
 
 export type SearchScopeMode = 'current' | 'all'
 
-export type MailSearchQuery = { text: string; date: DateSearchFilter | null; category?: MailCategory | null; tagIds?: string[]; scope?: SearchScopeMode }
+export type MailSearchQuery = {
+  text: string
+  date: DateSearchFilter | null
+  category?: MailCategory | null
+  tagIds?: string[]
+  scope?: SearchScopeMode
+  from?: string
+  to?: string
+  subject?: string
+  body?: string
+  attachment?: string
+  hasAttachment?: boolean
+  unread?: boolean
+  starred?: boolean
+}
 
 const SEARCH_SCOPE_KEY = 'mailx.search.scope'
 
