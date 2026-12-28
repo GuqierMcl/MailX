@@ -221,6 +221,12 @@ export const mobileClient = {
       attachmentId,
     }),
 
+  draftAttachmentExportToCache: (draftId: string, attachmentId: string) =>
+    rpcCall<ExportedAttachment>("draft_attachments_export_to_cache", {
+      draftId,
+      attachmentId,
+    }),
+
   // Shared triage, organize & verification code status
   emailSetFlag: coreRpc.setFlag,
   emailsSetFlag: coreRpc.setFlags,
@@ -283,8 +289,13 @@ export const mobileClient = {
     files: MobileAttachmentFileInput[];
   }) => rpcCall<Draft>("attachments_add_files", args),
   contactsSuggest: coreRpc.suggestContacts,
+  contactsListCollected: coreRpc.listCollectedContacts,
   identitiesList: coreRpc.listIdentities,
   signaturesList: coreRpc.listSignatures,
+  signatureSave: coreRpc.saveSignature,
+  signatureDelete: coreRpc.deleteSignature,
+  signatureSetDefault: coreRpc.setDefaultSignature,
+  signatureSetAccountDefault: coreRpc.setAccountDefaultSignature,
   draftApplySignature: coreRpc.applyDraftSignature,
   outboxQueueSend: coreRpc.queueSend,
   outboxList: coreRpc.listOutbox,

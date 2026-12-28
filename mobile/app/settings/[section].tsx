@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   Image,
   KeyboardAvoidingView,
   Platform,
@@ -20,8 +21,10 @@ import { useTranslation } from "react-i18next";
 import markBlack from "@mailx/branding-png/mark-black-512.png";
 import markWhite from "@mailx/branding-png/mark-white-512.png";
 import type {
+  AccountSignatureMode,
   ConversationMode,
   DefaultNetworkRoute,
+  GlobalReplySignatureMode,
   LanguagePreference,
   ListDensity,
   MailboxLabel,
@@ -31,6 +34,8 @@ import type {
   PreviewLines,
   ProxyKind,
   RemoteImagePolicy,
+  Signature,
+  SignatureEditorMode,
   SwipeAction,
   SyncWindow,
   TagIndicatorStyle,
@@ -41,6 +46,7 @@ import type {
 } from "@mailx/generated/accounts";
 
 import { AnimatedCollapsible } from "@/components/AnimatedCollapsible";
+import { BottomSheetModal } from "@/components/BottomSheetModal";
 import { GlassButton } from "@/components/glass/GlassPrimitives";
 import {
   FormTextFieldRow,
@@ -61,7 +67,13 @@ import {
   parseTrustedImageInput,
   type MobileSettingsSection,
 } from "@/features/settings/settings-helpers";
-import { canAccountSend } from "@/lib/compose-helpers";
+import {
+  canAccountSend,
+  formatSignatureSingleLinePreview,
+  htmlToEditablePlainText,
+  plainTextToHtml,
+  signatureNeedsSourceMode,
+} from "@/lib/compose-helpers";
 import { formatBytes } from "@/lib/date-groups";
 import { formatMobileError } from "@/lib/errors";
 import { mobileClient } from "@/lib/mobile-client";
@@ -89,6 +101,9 @@ const OFFLINE_WINDOWS: OfflineWindow[] = [
 ];
 const UNDO_SECONDS_OPTIONS = [0, 5, 10, 20, 30] as const;
 
+const SIG_NONE_VALUE = "__none__";
+const SIG_FOLLOW_VALUE = "__follow__";
+
 type ActivePicker =
   | null
   | "previewLines"
@@ -97,7 +112,9 @@ type ActivePicker =
   | "defaultSender"
   | "undoSend"
   | "swipeLeft"
-  | "swipeRight";
+  | "swipeRight"
+  | "sigGlobalNew"
+  | "sigGlobalReply";
 
 const PROJECT_LINKS = [
   {
@@ -133,6 +150,20 @@ export default function SettingsSectionScreen() {
   const current = settings?.settings;
 
   const [activePicker, setActivePicker] = useState<ActivePicker>(null);
+  const [sigAccountPickerId, setSigAccountPickerId] = useState<string | null>(
+    null,
+  );
+  const [sigEditorVisible, setSigEditorVisible] = useState(false);
+  const [editingSignature, setEditingSignature] = useState<Signature | null>(
+    null,
+  );
+  const [sigName, setSigName] = useState("");
+  const [sigMode, setSigMode] = useState<SignatureEditorMode>("visual");
+  const [sigContent, setSigContent] = useState("");
+  const [sigSetDefault, setSigSetDefault] = useState(false);
+  const [sigSaving, setSigSaving] = useState(false);
+  const [sigDeleting, setSigDeleting] = useState(false);
+  const [sigError, setSigError] = useState<string | null>(null);
 
   // Network form state
   const storedRoute = current?.network.route;
@@ -182,6 +213,12 @@ export default function SettingsSectionScreen() {
     queryKey: ["networkProxyPassword"],
     queryFn: () => mobileClient.networkProxyPassword(),
     enabled: section === "network",
+  });
+
+  const signaturesQuery = useQuery({
+    queryKey: ["signatures"],
+    queryFn: () => mobileClient.signaturesList(),
+    enabled: section === "compose",
   });
 
   const sectionTitle = t(`settings:mobile.sections.${section}`, {
@@ -488,6 +525,397 @@ export default function SettingsSectionScreen() {
     () => accounts.filter(canAccountSend),
     [accounts],
   );
+
+  const signaturesState = signaturesQuery.data;
+  const signaturesList = signaturesState?.signatures ?? [];
+  const globalDefaultSignature = useMemo(
+    () => signaturesList.find((sig) => sig.isDefault) ?? null,
+    [signaturesList],
+  );
+  const globalReplyMode: GlobalReplySignatureMode = signaturesState
+    ?.replyDefault ?? { mode: "followNew" };
+
+  const openNewSignatureEditor = () => {
+    setEditingSignature(null);
+    setSigName("");
+    setSigMode("visual");
+    setSigContent("");
+    setSigSetDefault(signaturesList.length === 0);
+    setSigError(null);
+    setSigEditorVisible(true);
+  };
+
+  const openEditSignatureEditor = (sig: Signature) => {
+    const needsSource = signatureNeedsSourceMode(sig);
+    setEditingSignature(sig);
+    setSigName(sig.name);
+    setSigMode(needsSource ? "source" : "visual");
+    setSigContent(
+      needsSource ? sig.bodyHtml : htmlToEditablePlainText(sig.bodyHtml),
+    );
+    setSigSetDefault(sig.isDefault);
+    setSigError(null);
+    setSigEditorVisible(true);
+  };
+
+  const handleSwitchSigEditorMode = (nextMode: SignatureEditorMode) => {
+    if (nextMode === sigMode) return;
+    if (nextMode === "source") {
+      setSigContent(plainTextToHtml(sigContent));
+      setSigMode("source");
+      return;
+    }
+    const hasRisk =
+      editingSignature !== null && signatureNeedsSourceMode(editingSignature);
+    if (hasRisk || /<[a-z]/i.test(sigContent)) {
+      Alert.alert(
+        t("settings:mobile.signaturesSwitchVisualTitle", {
+          defaultValue: "Switch to plain text?",
+        }),
+        t("settings:mobile.signaturesSwitchVisualBody", {
+          defaultValue:
+            "Converting HTML source to plain text will drop tables, custom styles, and inline images.",
+        }),
+        [
+          {
+            text: t("common:cancel", { defaultValue: "Cancel" }),
+            style: "cancel",
+          },
+          {
+            text: t("settings:mobile.signaturesSwitchVisualConfirm", {
+              defaultValue: "Convert",
+            }),
+            style: "destructive",
+            onPress: () => {
+              setSigContent(htmlToEditablePlainText(sigContent));
+              setSigMode("visual");
+            },
+          },
+        ],
+      );
+      return;
+    }
+    setSigContent(htmlToEditablePlainText(sigContent));
+    setSigMode("visual");
+  };
+
+  const handleSaveSignature = async () => {
+    if (sigSaving) return;
+    const trimmedName = sigName.trim();
+    if (!trimmedName) {
+      setSigError(
+        t("settings:mobile.signaturesNameRequired", {
+          defaultValue: "Please enter a signature name.",
+        }),
+      );
+      return;
+    }
+    setSigError(null);
+    setSigSaving(true);
+    try {
+      const bodyHtml =
+        sigMode === "source" ? sigContent : plainTextToHtml(sigContent);
+      let nextState = await mobileClient.signatureSave({
+        id: editingSignature?.id ?? null,
+        name: trimmedName,
+        bodyHtml,
+        editorMode: sigMode,
+        stagedImages: [],
+      });
+      const savedSig = editingSignature
+        ? nextState.signatures.find((s) => s.id === editingSignature.id)
+        : nextState.signatures.find(
+            (s) =>
+              s.name === trimmedName &&
+              !signaturesList.some((prev) => prev.id === s.id),
+          ) ?? nextState.signatures[nextState.signatures.length - 1];
+      if (savedSig) {
+        const wasDefault = editingSignature?.isDefault ?? false;
+        if (sigSetDefault && !savedSig.isDefault) {
+          nextState = await mobileClient.signatureSetDefault({
+            signatureId: savedSig.id,
+          });
+        } else if (!sigSetDefault && wasDefault) {
+          nextState = await mobileClient.signatureSetDefault({
+            signatureId: null,
+          });
+        }
+      }
+      queryClient.setQueryData(["signatures"], nextState);
+      setSigEditorVisible(false);
+      showToast(
+        t("settings:mobile.signaturesSaved", {
+          defaultValue: "Signature saved",
+        }),
+      );
+    } catch (error: unknown) {
+      setSigError(formatMobileError(error, t));
+    } finally {
+      setSigSaving(false);
+    }
+  };
+
+  const handleDeleteSignature = () => {
+    if (!editingSignature || sigDeleting) return;
+    const target = editingSignature;
+    const inUse =
+      target.isDefault ||
+      (globalReplyMode.mode === "specific" &&
+        globalReplyMode.signatureId === target.id) ||
+      (signaturesState?.accountDefaults ?? []).some(
+        (item) =>
+          item.selection.mode === "specific" &&
+          item.selection.signatureId === target.id,
+      );
+    Alert.alert(
+      t("settings:mobile.signaturesDeleteConfirmTitle", {
+        name: target.name,
+        defaultValue: `Delete "${target.name}"?`,
+      }),
+      inUse
+        ? t("settings:mobile.signaturesDeleteInUseBody", {
+            defaultValue:
+              "This signature is currently set as a default. Deleting it will clear those default bindings.",
+          })
+        : t("settings:mobile.signaturesDeleteBody", {
+            defaultValue: "This signature will be permanently removed.",
+          }),
+      [
+        {
+          text: t("common:cancel", { defaultValue: "Cancel" }),
+          style: "cancel",
+        },
+        {
+          text: t("common:delete", { defaultValue: "Delete" }),
+          style: "destructive",
+          onPress: () => {
+            setSigDeleting(true);
+            void mobileClient
+              .signatureDelete(target.id)
+              .then((nextState) => {
+                queryClient.setQueryData(["signatures"], nextState);
+                setSigEditorVisible(false);
+                showToast(
+                  t("settings:mobile.signaturesDeleted", {
+                    defaultValue: "Signature deleted",
+                  }),
+                );
+              })
+              .catch((error: unknown) => {
+                setSigError(formatMobileError(error, t));
+              })
+              .finally(() => setSigDeleting(false));
+          },
+        },
+      ],
+    );
+  };
+
+  const handleSetGlobalNewSignature = async (value: string) => {
+    try {
+      const nextState = await mobileClient.signatureSetDefault({
+        signatureId: value === SIG_NONE_VALUE ? null : value,
+      });
+      queryClient.setQueryData(["signatures"], nextState);
+    } catch (error: unknown) {
+      showToast(formatMobileError(error, t));
+    }
+  };
+
+  const handleSetGlobalReplySignature = async (value: string) => {
+    try {
+      const replySelection: GlobalReplySignatureMode =
+        value === SIG_FOLLOW_VALUE
+          ? { mode: "followNew" }
+          : value === SIG_NONE_VALUE
+            ? { mode: "none" }
+            : { mode: "specific", signatureId: value };
+      const nextState = await mobileClient.signatureSetDefault({
+        signatureId: null,
+        replySelection,
+      });
+      queryClient.setQueryData(["signatures"], nextState);
+    } catch (error: unknown) {
+      showToast(formatMobileError(error, t));
+    }
+  };
+
+  const handleSetAccountSignature = async (
+    accountId: string,
+    value: string,
+  ) => {
+    try {
+      const selection: AccountSignatureMode =
+        value === SIG_FOLLOW_VALUE
+          ? { mode: "followDefault" }
+          : value === SIG_NONE_VALUE
+            ? { mode: "none" }
+            : { mode: "specific", signatureId: value };
+      const nextState = await mobileClient.signatureSetAccountDefault({
+        accountId,
+        selection,
+      });
+      queryClient.setQueryData(["signatures"], nextState);
+    } catch (error: unknown) {
+      showToast(formatMobileError(error, t));
+    }
+  };
+
+  const sigGlobalNewValue = globalDefaultSignature?.id ?? SIG_NONE_VALUE;
+  const sigGlobalNewLabel = globalDefaultSignature
+    ? globalDefaultSignature.name
+    : t("settings:mobile.signaturesNone", { defaultValue: "None" });
+
+  const sigGlobalReplyValue =
+    globalReplyMode.mode === "followNew"
+      ? SIG_FOLLOW_VALUE
+      : globalReplyMode.mode === "none"
+        ? SIG_NONE_VALUE
+        : signaturesList.some((s) => s.id === globalReplyMode.signatureId)
+          ? globalReplyMode.signatureId
+          : SIG_FOLLOW_VALUE;
+
+  const sigGlobalReplyLabel = (() => {
+    if (sigGlobalReplyValue === SIG_FOLLOW_VALUE) {
+      return t("settings:mobile.signaturesFollowNew", {
+        defaultValue: "Same as new mail",
+      });
+    }
+    if (sigGlobalReplyValue === SIG_NONE_VALUE) {
+      return t("settings:mobile.signaturesNone", { defaultValue: "None" });
+    }
+    return (
+      signaturesList.find((s) => s.id === sigGlobalReplyValue)?.name ??
+      t("settings:mobile.signaturesFollowNew", {
+        defaultValue: "Same as new mail",
+      })
+    );
+  })();
+
+  const accountOverrideMap = useMemo(
+    () =>
+      new Map(
+        (signaturesState?.accountDefaults ?? []).map((item) => [
+          item.accountId,
+          item.selection,
+        ]),
+      ),
+    [signaturesState?.accountDefaults],
+  );
+
+  const accountSigValueFor = (accountId: string): string => {
+    const sel = accountOverrideMap.get(accountId);
+    if (!sel || sel.mode === "followDefault") return SIG_FOLLOW_VALUE;
+    if (sel.mode === "none") return SIG_NONE_VALUE;
+    return signaturesList.some((s) => s.id === sel.signatureId)
+      ? sel.signatureId
+      : SIG_FOLLOW_VALUE;
+  };
+
+  const accountSigLabelFor = (accountId: string): string => {
+    const val = accountSigValueFor(accountId);
+    if (val === SIG_FOLLOW_VALUE) {
+      return t("settings:mobile.signaturesFollowGlobal", {
+        defaultValue: "Follow default",
+      });
+    }
+    if (val === SIG_NONE_VALUE) {
+      return t("settings:mobile.signaturesNone", { defaultValue: "None" });
+    }
+    return (
+      signaturesList.find((s) => s.id === val)?.name ??
+      t("settings:mobile.signaturesFollowGlobal", {
+        defaultValue: "Follow default",
+      })
+    );
+  };
+
+  const sigGlobalNewOptions: SettingsPickerOption<string>[] = [
+    {
+      value: SIG_NONE_VALUE,
+      label: t("settings:mobile.signaturesNone", { defaultValue: "None" }),
+      icon: "remove-circle-outline",
+      iconColor: palette.textSubtle,
+    },
+    ...signaturesList.map((sig) => ({
+      value: sig.id,
+      label: sig.name,
+      description: formatSignatureSingleLinePreview(
+        sig,
+        t("settings:mobile.signaturesImageOnly", {
+          defaultValue: "[Image signature]",
+        }),
+      ),
+      icon: "create-outline" as const,
+      iconColor: palette.primary,
+    })),
+  ];
+
+  const sigGlobalReplyOptions: SettingsPickerOption<string>[] = [
+    {
+      value: SIG_FOLLOW_VALUE,
+      label: t("settings:mobile.signaturesFollowNew", {
+        defaultValue: "Same as new mail",
+      }),
+      description: globalDefaultSignature
+        ? globalDefaultSignature.name
+        : t("settings:mobile.signaturesNone", { defaultValue: "None" }),
+      icon: "sparkles-outline",
+      iconColor: palette.primary,
+    },
+    {
+      value: SIG_NONE_VALUE,
+      label: t("settings:mobile.signaturesNone", { defaultValue: "None" }),
+      icon: "remove-circle-outline",
+      iconColor: palette.textSubtle,
+    },
+    ...signaturesList.map((sig) => ({
+      value: sig.id,
+      label: sig.name,
+      description: formatSignatureSingleLinePreview(
+        sig,
+        t("settings:mobile.signaturesImageOnly", {
+          defaultValue: "[Image signature]",
+        }),
+      ),
+      icon: "create-outline" as const,
+      iconColor: palette.primary,
+    })),
+  ];
+
+  const sigAccountOptions: SettingsPickerOption<string>[] = [
+    {
+      value: SIG_FOLLOW_VALUE,
+      label: t("settings:mobile.signaturesFollowGlobal", {
+        defaultValue: "Follow default",
+      }),
+      description: sigGlobalNewLabel,
+      icon: "sparkles-outline",
+      iconColor: palette.primary,
+    },
+    {
+      value: SIG_NONE_VALUE,
+      label: t("settings:mobile.signaturesNone", { defaultValue: "None" }),
+      icon: "remove-circle-outline",
+      iconColor: palette.textSubtle,
+    },
+    ...signaturesList.map((sig) => ({
+      value: sig.id,
+      label: sig.name,
+      description: formatSignatureSingleLinePreview(
+        sig,
+        t("settings:mobile.signaturesImageOnly", {
+          defaultValue: "[Image signature]",
+        }),
+      ),
+      icon: "create-outline" as const,
+      iconColor: palette.primary,
+    })),
+  ];
+
+  const activeSigAccount = sigAccountPickerId
+    ? sendableAccounts.find((a) => a.id === sigAccountPickerId) ?? null
+    : null;
 
   if (!current) {
     return (
@@ -1430,6 +1858,212 @@ export default function SettingsSectionScreen() {
                 onPress={() => setActivePicker("undoSend")}
               />
             </SettingsGroup>
+
+            {/* Email Signatures */}
+            <SettingsGroup
+              title={t("settings:mobile.signaturesTitle", {
+                defaultValue: "Email signatures",
+              })}
+              footer={
+                signaturesList.length === 0
+                  ? t("settings:mobile.signaturesEmptyHint", {
+                      defaultValue:
+                        "Create reusable signatures to append automatically when composing or replying.",
+                    })
+                  : undefined
+              }
+            >
+              {signaturesQuery.isPending ? (
+                <View style={styles.sigLoadingRow}>
+                  <ActivityIndicator size="small" color={palette.primary} />
+                </View>
+              ) : (
+                <>
+                  {signaturesList.map((sig) => {
+                    const preview = formatSignatureSingleLinePreview(
+                      sig,
+                      t("settings:mobile.signaturesImageOnly", {
+                        defaultValue: "[Image signature]",
+                      }),
+                    );
+                    const isReplyDefault =
+                      globalReplyMode.mode === "specific" &&
+                      globalReplyMode.signatureId === sig.id &&
+                      !sig.isDefault;
+                    return (
+                      <Pressable
+                        key={sig.id}
+                        onPress={() => openEditSignatureEditor(sig)}
+                        accessibilityRole="button"
+                        accessibilityLabel={sig.name}
+                        style={({ pressed }) => [
+                          styles.sigRow,
+                          pressed
+                            ? { backgroundColor: palette.rowPressBg }
+                            : undefined,
+                        ]}
+                      >
+                        <View style={styles.flex1}>
+                          <View style={styles.sigTitleRow}>
+                            <Text
+                              style={[styles.sigName, { color: palette.text }]}
+                              numberOfLines={1}
+                            >
+                              {sig.name}
+                            </Text>
+                            {sig.isDefault ? (
+                              <View
+                                style={[
+                                  styles.sigBadge,
+                                  { backgroundColor: palette.controlActiveBg },
+                                ]}
+                              >
+                                <Text
+                                  style={[
+                                    styles.sigBadgeText,
+                                    { color: palette.controlActiveText },
+                                  ]}
+                                >
+                                  {t("settings:mobile.signaturesDefaultBadge", {
+                                    defaultValue: "Default",
+                                  })}
+                                </Text>
+                              </View>
+                            ) : isReplyDefault ? (
+                              <View
+                                style={[
+                                  styles.sigBadge,
+                                  { backgroundColor: palette.surfaceMuted },
+                                ]}
+                              >
+                                <Text
+                                  style={[
+                                    styles.sigBadgeText,
+                                    { color: palette.textMuted },
+                                  ]}
+                                >
+                                  {t(
+                                    "settings:mobile.signaturesReplyDefaultBadge",
+                                    { defaultValue: "Reply" },
+                                  )}
+                                </Text>
+                              </View>
+                            ) : null}
+                          </View>
+                          {preview ? (
+                            <Text
+                              style={[
+                                styles.sigPreview,
+                                { color: palette.textSubtle },
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {preview}
+                            </Text>
+                          ) : null}
+                        </View>
+                        <Ionicons
+                          name="chevron-forward"
+                          size={16}
+                          color={palette.textSubtle}
+                        />
+                      </Pressable>
+                    );
+                  })}
+
+                  <Pressable
+                    onPress={openNewSignatureEditor}
+                    accessibilityRole="button"
+                    accessibilityLabel={t("settings:mobile.signaturesAdd", {
+                      defaultValue: "New signature",
+                    })}
+                    style={({ pressed }) => [
+                      styles.sigAddRow,
+                      pressed
+                        ? { backgroundColor: palette.rowPressBg }
+                        : undefined,
+                    ]}
+                  >
+                    <Ionicons
+                      name="add-circle-outline"
+                      size={19}
+                      color={palette.primary}
+                    />
+                    <Text
+                      style={[styles.sigAddText, { color: palette.primary }]}
+                    >
+                      {t("settings:mobile.signaturesAdd", {
+                        defaultValue: "New signature",
+                      })}
+                    </Text>
+                  </Pressable>
+                </>
+              )}
+            </SettingsGroup>
+
+            {signaturesList.length > 0 ? (
+              <SettingsGroup
+                title={t("settings:mobile.signaturesDefaultsTitle", {
+                  defaultValue: "Default signature rules",
+                })}
+              >
+                <SettingsValueRow
+                  icon="mail-outline"
+                  iconColor={palette.primary}
+                  label={t("settings:mobile.signaturesNewMail", {
+                    defaultValue: "New messages",
+                  })}
+                  valueLabel={sigGlobalNewLabel}
+                  onPress={() => setActivePicker("sigGlobalNew")}
+                />
+                <SettingsValueRow
+                  icon="arrow-undo-outline"
+                  iconColor={palette.primary}
+                  label={t("settings:mobile.signaturesReplyForward", {
+                    defaultValue: "Replies & forwards",
+                  })}
+                  valueLabel={sigGlobalReplyLabel}
+                  onPress={() => setActivePicker("sigGlobalReply")}
+                />
+                <SettingsSwitchRow
+                  label={t("settings:mobile.signaturesDivider", {
+                    defaultValue: "Insert “-- ” divider before signature",
+                  })}
+                  value={current.compose.signatureDivider ?? true}
+                  onValueChange={(signatureDivider) =>
+                    void update({
+                      compose: { ...current.compose, signatureDivider },
+                    })
+                  }
+                />
+              </SettingsGroup>
+            ) : null}
+
+            {signaturesList.length > 0 && sendableAccounts.length > 1 ? (
+              <SettingsGroup
+                title={t("settings:mobile.signaturesPerAccountTitle", {
+                  defaultValue: "Per-account signatures",
+                })}
+              >
+                {sendableAccounts.map((acc) => (
+                  <SettingsValueRow
+                    key={acc.id}
+                    leading={
+                      <ProviderLogoBadge
+                        provider={findMobileProvider(acc.providerId)}
+                        accountColor={acc.color}
+                        showColorDot
+                        size={30}
+                      />
+                    }
+                    label={acc.displayName}
+                    subtitle={acc.emailAddress}
+                    valueLabel={accountSigLabelFor(acc.id)}
+                    onPress={() => setSigAccountPickerId(acc.id)}
+                  />
+                ))}
+              </SettingsGroup>
+            ) : null}
           </>
         ) : null}
 
@@ -2024,6 +2658,243 @@ export default function SettingsSectionScreen() {
           void update({ mail: { ...current.mail, swipeRight } })
         }
       />
+
+      <SettingsPickerSheet<string>
+        visible={activePicker === "sigGlobalNew"}
+        onClose={() => setActivePicker(null)}
+        title={t("settings:mobile.signaturesNewMail", {
+          defaultValue: "New messages",
+        })}
+        value={sigGlobalNewValue}
+        options={sigGlobalNewOptions}
+        closeAccessibilityLabel={closeLabel}
+        onSelect={(next) => void handleSetGlobalNewSignature(next)}
+      />
+
+      <SettingsPickerSheet<string>
+        visible={activePicker === "sigGlobalReply"}
+        onClose={() => setActivePicker(null)}
+        title={t("settings:mobile.signaturesReplyForward", {
+          defaultValue: "Replies & forwards",
+        })}
+        value={sigGlobalReplyValue}
+        options={sigGlobalReplyOptions}
+        closeAccessibilityLabel={closeLabel}
+        onSelect={(next) => void handleSetGlobalReplySignature(next)}
+      />
+
+      <SettingsPickerSheet<string>
+        visible={activeSigAccount !== null}
+        onClose={() => setSigAccountPickerId(null)}
+        title={
+          activeSigAccount?.displayName ??
+          t("settings:mobile.signaturesPerAccountTitle", {
+            defaultValue: "Account signature",
+          })
+        }
+        subtitle={activeSigAccount?.emailAddress}
+        value={
+          activeSigAccount
+            ? accountSigValueFor(activeSigAccount.id)
+            : SIG_FOLLOW_VALUE
+        }
+        options={sigAccountOptions}
+        closeAccessibilityLabel={closeLabel}
+        onSelect={(next) => {
+          if (activeSigAccount) {
+            void handleSetAccountSignature(activeSigAccount.id, next);
+          }
+        }}
+      />
+
+      {/* Signature Create / Edit Sheet */}
+      <BottomSheetModal
+        visible={sigEditorVisible}
+        onClose={() => {
+          if (!sigSaving && !sigDeleting) setSigEditorVisible(false);
+        }}
+        title={
+          editingSignature
+            ? t("settings:mobile.signaturesEditTitle", {
+                defaultValue: "Edit signature",
+              })
+            : t("settings:mobile.signaturesNewTitle", {
+                defaultValue: "New signature",
+              })
+        }
+        closeAccessibilityLabel={closeLabel}
+      >
+        {() => (
+          <KeyboardAvoidingView
+            behavior={Platform.OS === "ios" ? "padding" : undefined}
+          >
+            <ScrollView
+              contentContainerStyle={styles.sigSheetContent}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+            >
+              <View style={styles.sigFieldBlock}>
+                <Text
+                  style={[styles.sigFieldLabel, { color: palette.textMuted }]}
+                >
+                  {t("settings:mobile.signaturesNameLabel", {
+                    defaultValue: "Name",
+                  })}
+                </Text>
+                <View
+                  style={[
+                    styles.sigInputWrap,
+                    { backgroundColor: palette.surfaceMuted },
+                  ]}
+                >
+                  <TextInput
+                    value={sigName}
+                    onChangeText={(val) => {
+                      setSigName(val);
+                      if (sigError) setSigError(null);
+                    }}
+                    placeholder={t("settings:mobile.signaturesNamePlaceholder", {
+                      defaultValue: "e.g. Work, Personal",
+                    })}
+                    placeholderTextColor={palette.textSubtle}
+                    maxLength={120}
+                    style={[styles.sigNameInput, { color: palette.text }]}
+                  />
+                </View>
+              </View>
+
+              <View style={styles.sigFieldBlock}>
+                <SettingsSegmentedRow<SignatureEditorMode>
+                  label={t("settings:mobile.signaturesBodyLabel", {
+                    defaultValue: "Content",
+                  })}
+                  value={sigMode}
+                  options={[
+                    {
+                      value: "visual",
+                      label: t("settings:mobile.signaturesModeText", {
+                        defaultValue: "Plain text",
+                      }),
+                    },
+                    {
+                      value: "source",
+                      label: t("settings:mobile.signaturesModeHtml", {
+                        defaultValue: "HTML source",
+                      }),
+                    },
+                  ]}
+                  onChange={handleSwitchSigEditorMode}
+                />
+                {sigMode === "source" ? (
+                  <Text
+                    style={[styles.sigModeHint, { color: palette.textSubtle }]}
+                  >
+                    {t("settings:mobile.signaturesSourceHint", {
+                      defaultValue:
+                        "Editing raw HTML preserves custom styles, links, and inline images.",
+                    })}
+                  </Text>
+                ) : null}
+                <View
+                  style={[
+                    styles.sigTextareaWrap,
+                    { backgroundColor: palette.surfaceMuted },
+                  ]}
+                >
+                  <TextInput
+                    value={sigContent}
+                    onChangeText={(val) => {
+                      setSigContent(val);
+                      if (sigError) setSigError(null);
+                    }}
+                    placeholder={
+                      sigMode === "source"
+                        ? "<p>Best regards,<br>Your Name</p>"
+                        : t("settings:mobile.signaturesBodyPlaceholder", {
+                            defaultValue: "Best regards,\nYour Name",
+                          })
+                    }
+                    placeholderTextColor={palette.textSubtle}
+                    multiline
+                    textAlignVertical="top"
+                    autoCapitalize={sigMode === "source" ? "none" : "sentences"}
+                    autoCorrect={sigMode !== "source"}
+                    style={[
+                      styles.sigTextarea,
+                      sigMode === "source" ? styles.sigMonoText : undefined,
+                      { color: palette.text },
+                    ]}
+                  />
+                </View>
+              </View>
+
+              <View
+                style={[
+                  styles.sigDefaultCard,
+                  { backgroundColor: palette.surfaceMuted },
+                ]}
+              >
+                <SettingsSwitchRow
+                  label={t("settings:mobile.signaturesSetAsDefault", {
+                    defaultValue: "Default for new messages",
+                  })}
+                  value={sigSetDefault}
+                  onValueChange={setSigSetDefault}
+                />
+              </View>
+
+              {sigError ? (
+                <View
+                  style={[
+                    styles.noticeBox,
+                    { backgroundColor: palette.destructiveBg },
+                  ]}
+                >
+                  <Ionicons
+                    name="alert-circle"
+                    size={17}
+                    color={palette.destructive}
+                  />
+                  <Text
+                    style={[styles.errorText, { color: palette.destructive }]}
+                  >
+                    {sigError}
+                  </Text>
+                </View>
+              ) : null}
+
+              <View style={styles.sigSheetActions}>
+                {editingSignature ? (
+                  <GlassButton
+                    destructive
+                    disabled={sigSaving || sigDeleting}
+                    onPress={handleDeleteSignature}
+                    label={t("common:delete", { defaultValue: "Delete" })}
+                    accessibilityLabel={t("common:delete", {
+                      defaultValue: "Delete",
+                    })}
+                    style={styles.sigDeleteBtn}
+                  />
+                ) : null}
+                <GlassButton
+                  variant="primary"
+                  disabled={sigSaving || sigDeleting}
+                  onPress={() => void handleSaveSignature()}
+                  label={
+                    sigSaving
+                      ? t("common:saving", { defaultValue: "Saving…" })
+                      : t("common:save", { defaultValue: "Save" })
+                  }
+                  accessibilityLabel={t("common:save", {
+                    defaultValue: "Save",
+                  })}
+                  style={styles.sigSaveBtn}
+                />
+              </View>
+            </ScrollView>
+          </KeyboardAvoidingView>
+        )}
+      </BottomSheetModal>
     </KeyboardAvoidingView>
   );
 }
@@ -2243,5 +3114,114 @@ const styles = StyleSheet.create({
   flex1: {
     flex: 1,
     minWidth: 0,
+  },
+  sigLoadingRow: {
+    paddingVertical: 18,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  sigRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    borderRadius: 12,
+  },
+  sigTitleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  sigName: {
+    fontSize: 15.5,
+    fontWeight: "600",
+    flexShrink: 1,
+  },
+  sigBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  sigBadgeText: {
+    fontSize: 11,
+    fontWeight: "600",
+  },
+  sigPreview: {
+    fontSize: 12.5,
+    marginTop: 2,
+  },
+  sigAddRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 12,
+    borderRadius: 12,
+  },
+  sigAddText: {
+    fontSize: 15,
+    fontWeight: "600",
+  },
+  sigSheetContent: {
+    paddingHorizontal: 16,
+    paddingBottom: 14,
+    gap: 14,
+  },
+  sigFieldBlock: {
+    gap: 6,
+  },
+  sigFieldLabel: {
+    fontSize: 13,
+    fontWeight: "600",
+    paddingHorizontal: 4,
+  },
+  sigInputWrap: {
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    height: 44,
+    justifyContent: "center",
+  },
+  sigNameInput: {
+    fontSize: 15.5,
+    paddingVertical: 0,
+  },
+  sigModeHint: {
+    fontSize: 12,
+    lineHeight: 17,
+    paddingHorizontal: 4,
+  },
+  sigTextareaWrap: {
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  sigTextarea: {
+    minHeight: 120,
+    maxHeight: 220,
+    fontSize: 15,
+    lineHeight: 21,
+    paddingVertical: 0,
+  },
+  sigMonoText: {
+    fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace",
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  sigDefaultCard: {
+    borderRadius: 14,
+    padding: 4,
+  },
+  sigSheetActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingTop: 4,
+  },
+  sigDeleteBtn: {
+    flex: 1,
+  },
+  sigSaveBtn: {
+    flex: 1.4,
   },
 });

@@ -71,6 +71,7 @@ export default function AddEditAccountScreen() {
 
   // Common form fields
   const [displayName, setDisplayName] = useState("");
+  const [senderName, setSenderName] = useState("");
   const [emailAddress, setEmailAddress] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -129,6 +130,7 @@ export default function AddEditAccountScreen() {
         setExisting(acc);
         setSelectedProvider(findMobileProvider(acc.providerId));
         setDisplayName(acc.displayName);
+        setSenderName(acc.senderName ?? "");
         setEmailAddress(acc.emailAddress);
         setColor(acc.color ?? null);
         if ("imap" in acc && "smtp" in acc) {
@@ -177,6 +179,7 @@ export default function AddEditAccountScreen() {
     setSmtpTrustedCert(undefined);
     setConfirmPlaintextRisk(false);
     setShowAdvanced(provider.id === null);
+    setSenderName("");
     setImapUser("");
     setSmtpUser("");
     if (provider.servers) {
@@ -421,6 +424,7 @@ export default function AddEditAccountScreen() {
 
     const name =
       displayName.trim() || emailAddress.trim().split("@")[0] || "Mail";
+    const trimmedSenderName = senderName.trim() || null;
     setSaving(true);
     try {
       if (existing) {
@@ -429,7 +433,7 @@ export default function AddEditAccountScreen() {
           profile: {
             displayName: name,
             color,
-            senderName: existing.senderName ?? null,
+            senderName: trimmedSenderName,
             useProviderIcon: true,
             syncWindow: existing.syncWindow ?? null,
             syncInterval: existing.syncInterval ?? null,
@@ -447,7 +451,7 @@ export default function AddEditAccountScreen() {
           config: {
             displayName: name,
             color,
-            senderName: null,
+            senderName: trimmedSenderName,
             useProviderIcon: true,
             syncWindow: null,
             syncInterval: null,
@@ -457,6 +461,7 @@ export default function AddEditAccountScreen() {
         showToast(t("accounts:added", { defaultValue: "Account added" }));
       }
       await queryClient.invalidateQueries({ queryKey: ["accounts"] });
+      await queryClient.invalidateQueries({ queryKey: ["identities"] });
       await queryClient.invalidateQueries({ queryKey: ["folders"] });
       await queryClient.invalidateQueries({ queryKey: ["emails"] });
       router.back();
@@ -698,6 +703,16 @@ export default function AddEditAccountScreen() {
               onChangeText={setDisplayName}
               placeholder={t("accounts:displayNamePlaceholder", {
                 defaultValue: "e.g. Work",
+              })}
+              autoCapitalize="words"
+            />
+
+            <FormTextFieldRow
+              label={t("accounts:senderName", { defaultValue: "Sender name" })}
+              value={senderName}
+              onChangeText={setSenderName}
+              placeholder={t("accounts:senderNamePlaceholder", {
+                defaultValue: "Name shown to recipients (optional)",
               })}
               autoCapitalize="words"
             />

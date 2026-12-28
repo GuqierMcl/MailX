@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
-  Modal,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -14,6 +15,8 @@ import { useTranslation } from "react-i18next";
 
 import type { Signature } from "@mailx/generated/accounts";
 
+import { BottomSheetModal } from "@/components/BottomSheetModal";
+import { GlassButton } from "@/components/glass/GlassPrimitives";
 import { allowedMailLinkUrl } from "@/lib/compose-helpers";
 import { useMailxTheme } from "@/theme/theme-context";
 
@@ -37,8 +40,10 @@ export interface ComposeToolbarProps {
   onUnsetLink: () => void;
   onClearFormatting: () => void;
   onSelectSignature: (signatureId: string | null) => void;
+  onManageSignatures?: () => void;
   onPickFile: () => void;
   onPickPhoto: () => void;
+  onTakePhoto: () => void;
   onDismissKeyboard: () => void;
 }
 
@@ -60,8 +65,10 @@ export function ComposeToolbar({
   onUnsetLink,
   onClearFormatting,
   onSelectSignature,
+  onManageSignatures,
   onPickFile,
   onPickPhoto,
+  onTakePhoto,
   onDismissKeyboard,
 }: ComposeToolbarProps) {
   const { palette } = useMailxTheme();
@@ -112,12 +119,12 @@ export function ComposeToolbar({
           style={[
             styles.secondaryPanel,
             {
-              backgroundColor: palette.canvas,
+              backgroundColor: palette.surface,
               borderBottomColor: palette.listDivider,
             },
           ]}
         >
-          {/* Heading level row */}
+          {/* Heading level & inline formatting row */}
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -145,10 +152,7 @@ export function ComposeToolbar({
                     {
                       backgroundColor: active
                         ? palette.controlActiveBg
-                        : palette.surface,
-                      borderColor: active
-                        ? palette.controlActiveBorder
-                        : palette.border,
+                        : palette.surfaceMuted,
                     },
                   ]}
                 >
@@ -164,7 +168,9 @@ export function ComposeToolbar({
               );
             })}
 
-            <View style={[styles.divider, { backgroundColor: palette.border }]} />
+            <View
+              style={[styles.divider, { backgroundColor: palette.listDivider }]}
+            />
 
             <Pressable
               onPress={onToggleItalic}
@@ -173,10 +179,7 @@ export function ComposeToolbar({
                 {
                   backgroundColor: formats.italic
                     ? palette.controlActiveBg
-                    : palette.surface,
-                  borderColor: formats.italic
-                    ? palette.controlActiveBorder
-                    : palette.border,
+                    : palette.surfaceMuted,
                 },
               ]}
               accessibilityLabel={t("compose:format.italic", {
@@ -187,7 +190,11 @@ export function ComposeToolbar({
                 style={[
                   styles.panelChipText,
                   styles.italicText,
-                  { color: formats.italic ? palette.controlActiveText : palette.text },
+                  {
+                    color: formats.italic
+                      ? palette.controlActiveText
+                      : palette.text,
+                  },
                 ]}
               >
                 I
@@ -201,10 +208,7 @@ export function ComposeToolbar({
                 {
                   backgroundColor: formats.underline
                     ? palette.controlActiveBg
-                    : palette.surface,
-                  borderColor: formats.underline
-                    ? palette.controlActiveBorder
-                    : palette.border,
+                    : palette.surfaceMuted,
                 },
               ]}
               accessibilityLabel={t("compose:format.underline", {
@@ -215,7 +219,11 @@ export function ComposeToolbar({
                 style={[
                   styles.panelChipText,
                   styles.underlineText,
-                  { color: formats.underline ? palette.controlActiveText : palette.text },
+                  {
+                    color: formats.underline
+                      ? palette.controlActiveText
+                      : palette.text,
+                  },
                 ]}
               >
                 U
@@ -229,10 +237,7 @@ export function ComposeToolbar({
                 {
                   backgroundColor: formats.strike
                     ? palette.controlActiveBg
-                    : palette.surface,
-                  borderColor: formats.strike
-                    ? palette.controlActiveBorder
-                    : palette.border,
+                    : palette.surfaceMuted,
                 },
               ]}
               accessibilityLabel={t("compose:format.strike", {
@@ -243,7 +248,11 @@ export function ComposeToolbar({
                 style={[
                   styles.panelChipText,
                   styles.strikeText,
-                  { color: formats.strike ? palette.controlActiveText : palette.text },
+                  {
+                    color: formats.strike
+                      ? palette.controlActiveText
+                      : palette.text,
+                  },
                 ]}
               >
                 S
@@ -257,10 +266,7 @@ export function ComposeToolbar({
                 {
                   backgroundColor: formats.orderedList
                     ? palette.controlActiveBg
-                    : palette.surface,
-                  borderColor: formats.orderedList
-                    ? palette.controlActiveBorder
-                    : palette.border,
+                    : palette.surfaceMuted,
                 },
               ]}
               accessibilityLabel={t("compose:format.orderedList", {
@@ -288,10 +294,7 @@ export function ComposeToolbar({
                 {
                   backgroundColor: formats.blockquote
                     ? palette.controlActiveBg
-                    : palette.surface,
-                  borderColor: formats.blockquote
-                    ? palette.controlActiveBorder
-                    : palette.border,
+                    : palette.surfaceMuted,
                 },
               ]}
               accessibilityLabel={t("compose:format.blockquote", {
@@ -302,7 +305,9 @@ export function ComposeToolbar({
                 style={[
                   styles.panelChipText,
                   {
-                    color: formats.blockquote ? palette.controlActiveText : palette.text,
+                    color: formats.blockquote
+                      ? palette.controlActiveText
+                      : palette.text,
                   },
                 ]}
               >
@@ -315,8 +320,7 @@ export function ComposeToolbar({
               style={[
                 styles.panelChip,
                 {
-                  backgroundColor: palette.surface,
-                  borderColor: palette.border,
+                  backgroundColor: palette.surfaceMuted,
                 },
               ]}
               accessibilityLabel={t("compose:format.clear", {
@@ -331,79 +335,94 @@ export function ComposeToolbar({
             </Pressable>
           </ScrollView>
 
-          {/* Lightweight signature switcher (when saved signatures exist or active signature can be cleared) */}
-          {signatures.length > 0 || currentSignatureId ? (
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              keyboardShouldPersistTaps="handled"
-              contentContainerStyle={[styles.panelRow, styles.sigRow]}
+          {/* Signature switcher + quick link to signature settings */}
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={[styles.panelRow, styles.sigRow]}
+          >
+            <Text style={[styles.sigLabel, { color: palette.textSubtle }]}>
+              {t("compose:signature.label", { defaultValue: "Signature" })}
+            </Text>
+            <Pressable
+              onPress={() => onSelectSignature(null)}
+              style={[
+                styles.panelChip,
+                {
+                  backgroundColor:
+                    currentSignatureId === null
+                      ? palette.controlActiveBg
+                      : palette.surfaceMuted,
+                },
+              ]}
             >
-              <Text style={[styles.sigLabel, { color: palette.textSubtle }]}>
-                {t("compose:signature.label", { defaultValue: "Signature" })}:
-              </Text>
-              <Pressable
-                onPress={() => onSelectSignature(null)}
+              <Text
                 style={[
-                  styles.panelChip,
+                  styles.panelChipText,
                   {
-                    backgroundColor:
+                    color:
                       currentSignatureId === null
-                        ? palette.controlActiveBg
-                        : palette.surface,
-                    borderColor:
-                      currentSignatureId === null
-                        ? palette.controlActiveBorder
-                        : palette.border,
+                        ? palette.controlActiveText
+                        : palette.textMuted,
                   },
                 ]}
               >
-                <Text
+                {t("compose:signature.none", { defaultValue: "No signature" })}
+              </Text>
+            </Pressable>
+            {signatures.map((sig) => {
+              const active = currentSignatureId === sig.id;
+              return (
+                <Pressable
+                  key={sig.id}
+                  onPress={() => onSelectSignature(sig.id)}
                   style={[
-                    styles.panelChipText,
+                    styles.panelChip,
                     {
-                      color:
-                        currentSignatureId === null
-                          ? palette.controlActiveText
-                          : palette.textMuted,
+                      backgroundColor: active
+                        ? palette.controlActiveBg
+                        : palette.surfaceMuted,
                     },
                   ]}
                 >
-                  {t("compose:signature.none", { defaultValue: "No signature" })}
-                </Text>
-              </Pressable>
-              {signatures.map((sig) => {
-                const active = currentSignatureId === sig.id;
-                return (
-                  <Pressable
-                    key={sig.id}
-                    onPress={() => onSelectSignature(sig.id)}
+                  <Text
                     style={[
-                      styles.panelChip,
+                      styles.panelChipText,
                       {
-                        backgroundColor: active
-                          ? palette.controlActiveBg
-                          : palette.surface,
-                        borderColor: active
-                          ? palette.controlActiveBorder
-                          : palette.border,
+                        color: active ? palette.controlActiveText : palette.text,
                       },
                     ]}
+                    numberOfLines={1}
                   >
-                    <Text
-                      style={[
-                        styles.panelChipText,
-                        { color: active ? palette.controlActiveText : palette.text },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {sig.name}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
-          ) : null}
+                    {sig.name}
+                  </Text>
+                </Pressable>
+              );
+            })}
+            {onManageSignatures ? (
+              <Pressable
+                onPress={() => {
+                  setFormatSheetOpen(false);
+                  onManageSignatures();
+                }}
+                style={[
+                  styles.panelChip,
+                  { backgroundColor: palette.surfaceMuted },
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel={t("compose:signature.manage", {
+                  defaultValue: "Manage…",
+                })}
+              >
+                <Text
+                  style={[styles.panelChipText, { color: palette.primary }]}
+                >
+                  {t("compose:signature.manage", { defaultValue: "Manage…" })}
+                </Text>
+              </Pressable>
+            ) : null}
+          </ScrollView>
         </View>
       ) : null}
 
@@ -530,6 +549,17 @@ export function ComposeToolbar({
             <Ionicons name="image-outline" size={20} color={palette.text} />
           </Pressable>
 
+          <Pressable
+            disabled={attaching}
+            onPress={onTakePhoto}
+            style={[styles.toolBtn, attaching ? styles.disabledBtn : undefined]}
+            accessibilityLabel={t("compose:attachCamera", {
+              defaultValue: "Take photo",
+            })}
+          >
+            <Ionicons name="camera-outline" size={20} color={palette.text} />
+          </Pressable>
+
           {keyboardVisible ? (
             <Pressable
               onPress={onDismissKeyboard}
@@ -548,119 +578,91 @@ export function ComposeToolbar({
         </View>
       </View>
 
-      {/* Compact Link URL Modal */}
-      <Modal
+      {/* Link URL Sheet (unified BottomSheetModal) */}
+      <BottomSheetModal
         visible={linkModalOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setLinkModalOpen(false)}
+        onClose={() => setLinkModalOpen(false)}
+        title={t("compose:linkModal.title", { defaultValue: "Insert Link" })}
+        closeAccessibilityLabel={t("common:close", { defaultValue: "Close" })}
       >
-        <Pressable
-          style={[styles.modalScrim, { backgroundColor: palette.scrim }]}
-          onPress={() => setLinkModalOpen(false)}
-        >
-          <Pressable
-            style={[
-              styles.modalCard,
-              {
-                backgroundColor: palette.surface,
-                borderColor: palette.border,
-              },
-            ]}
-            onPress={() => undefined}
+        {() => (
+          <KeyboardAvoidingView
+            behavior={Platform.OS === "ios" ? "padding" : undefined}
           >
-            <Text style={[styles.modalTitle, { color: palette.text }]}>
-              {t("compose:linkModal.title", { defaultValue: "Insert Link" })}
-            </Text>
-            <TextInput
-              value={linkInput}
-              onChangeText={(text) => {
-                setLinkInput(text);
-                if (linkError) setLinkError(null);
-              }}
-              placeholder={t("compose:linkModal.placeholder", {
-                defaultValue: "https://example.com or mailto:user@example.com",
-              })}
-              placeholderTextColor={palette.textSubtle}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="url"
-              autoFocus
-              returnKeyType="done"
-              onSubmitEditing={handleSaveLink}
-              style={[
-                styles.linkInput,
-                {
-                  color: palette.text,
-                  backgroundColor: palette.surfaceMuted,
-                  borderColor: linkError ? palette.destructive : palette.border,
-                },
-              ]}
-            />
-            {linkError ? (
-              <Text style={[styles.linkError, { color: palette.destructive }]}>
-                {linkError}
-              </Text>
-            ) : null}
-
-            <View style={styles.modalActions}>
-              {formats.link ? (
-                <Pressable
-                  onPress={() => {
-                    onUnsetLink();
-                    setLinkModalOpen(false);
+            <View style={styles.linkSheetBody}>
+              <View
+                style={[
+                  styles.linkInputWrap,
+                  {
+                    backgroundColor: palette.surfaceMuted,
+                    borderColor: linkError
+                      ? palette.destructive
+                      : "transparent",
+                    borderWidth: linkError ? 1 : 0,
+                  },
+                ]}
+              >
+                <TextInput
+                  value={linkInput}
+                  onChangeText={(text) => {
+                    setLinkInput(text);
+                    if (linkError) setLinkError(null);
                   }}
-                  style={styles.modalActionBtn}
+                  placeholder={t("compose:linkModal.placeholder", {
+                    defaultValue:
+                      "https://example.com or mailto:user@example.com",
+                  })}
+                  placeholderTextColor={palette.textSubtle}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  keyboardType="url"
+                  autoFocus
+                  returnKeyType="done"
+                  onSubmitEditing={handleSaveLink}
+                  style={[styles.linkInput, { color: palette.text }]}
+                />
+              </View>
+              {linkError ? (
+                <Text
+                  style={[styles.linkError, { color: palette.destructive }]}
                 >
-                  <Text
-                    style={[
-                      styles.modalActionText,
-                      { color: palette.destructive },
-                    ]}
-                  >
-                    {t("compose:linkModal.remove", {
+                  {linkError}
+                </Text>
+              ) : null}
+
+              <View style={styles.linkSheetActions}>
+                {formats.link ? (
+                  <GlassButton
+                    destructive
+                    onPress={() => {
+                      onUnsetLink();
+                      setLinkModalOpen(false);
+                    }}
+                    label={t("compose:linkModal.remove", {
                       defaultValue: "Remove link",
                     })}
-                  </Text>
-                </Pressable>
-              ) : (
-                <View />
-              )}
-              <View style={styles.modalRightActions}>
-                <Pressable
-                  onPress={() => setLinkModalOpen(false)}
-                  style={styles.modalActionBtn}
-                >
-                  <Text
-                    style={[
-                      styles.modalActionText,
-                      { color: palette.textMuted },
-                    ]}
-                  >
-                    {t("common:cancel", { defaultValue: "Cancel" })}
-                  </Text>
-                </Pressable>
-                <Pressable
+                    accessibilityLabel={t("compose:linkModal.remove", {
+                      defaultValue: "Remove link",
+                    })}
+                    style={styles.linkActionRemove}
+                  />
+                ) : null}
+                <GlassButton
+                  variant="primary"
                   onPress={handleSaveLink}
-                  style={[
-                    styles.modalPrimaryBtn,
-                    { backgroundColor: palette.primary },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.modalPrimaryText,
-                      { color: palette.primaryText },
-                    ]}
-                  >
-                    {t("compose:linkModal.apply", { defaultValue: "Apply" })}
-                  </Text>
-                </Pressable>
+                  label={t("compose:linkModal.apply", {
+                    defaultValue: "Apply",
+                  })}
+                  accessibilityLabel={t("compose:linkModal.apply", {
+                    defaultValue: "Apply",
+                  })}
+                  style={styles.linkActionApply}
+                />
               </View>
             </View>
-          </Pressable>
-        </Pressable>
-      </Modal>
+          </KeyboardAvoidingView>
+        )}
+      </BottomSheetModal>
     </View>
   );
 }
@@ -688,13 +690,13 @@ const styles = StyleSheet.create({
     marginRight: 2,
   },
   panelChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
     borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
     minWidth: 34,
     alignItems: "center",
     justifyContent: "center",
+    elevation: 0,
   },
   panelChipText: {
     fontSize: 13,
@@ -746,57 +748,35 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: "800",
   },
-  modalScrim: {
-    flex: 1,
-    justifyContent: "center",
-    paddingHorizontal: 24,
-  },
-  modalCard: {
-    borderRadius: 16,
-    borderWidth: StyleSheet.hairlineWidth,
-    padding: 16,
+  linkSheetBody: {
+    paddingHorizontal: 16,
+    paddingBottom: 12,
     gap: 12,
   },
-  modalTitle: {
-    fontSize: 16,
-    fontWeight: "700",
+  linkInputWrap: {
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    height: 44,
+    justifyContent: "center",
   },
   linkInput: {
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
     fontSize: 15,
+    paddingVertical: 0,
   },
   linkError: {
-    fontSize: 12,
+    fontSize: 12.5,
+    paddingHorizontal: 4,
   },
-  modalActions: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    marginTop: 4,
-  },
-  modalRightActions: {
+  linkSheetActions: {
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
+    paddingTop: 2,
   },
-  modalActionBtn: {
-    paddingHorizontal: 8,
-    paddingVertical: 8,
+  linkActionRemove: {
+    flex: 1,
   },
-  modalActionText: {
-    fontSize: 14,
-    fontWeight: "600",
-  },
-  modalPrimaryBtn: {
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 10,
-  },
-  modalPrimaryText: {
-    fontSize: 14,
-    fontWeight: "600",
+  linkActionApply: {
+    flex: 1.4,
   },
 });

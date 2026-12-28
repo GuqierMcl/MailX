@@ -136,6 +136,13 @@ struct ExportAttachmentArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ExportDraftAttachmentArgs {
+    draft_id: String,
+    attachment_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct MobileAttachmentFile {
     path: String,
     #[serde(default)]
@@ -465,6 +472,18 @@ pub(crate) fn dispatch(
                 &file.info.file_name,
                 file.info.mime_type,
                 &file.bytes,
+            )?)
+        }
+        "draft_attachments_export_to_cache" => {
+            let args: ExportDraftAttachmentArgs = parse_args(payload)?;
+            let (summary, bytes) = host
+                .core
+                .draft_attachment_content(&args.draft_id, &args.attachment_id)?;
+            to_json(export_attachment_to_cache(
+                &host.data_dir,
+                &summary.file_name,
+                summary.media_type,
+                &bytes,
             )?)
         }
         "attachments_add_files" => {

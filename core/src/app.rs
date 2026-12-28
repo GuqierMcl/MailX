@@ -2805,6 +2805,16 @@ impl MailxCore {
             .inline_image_preview(draft_id, attachment_id)
     }
 
+    /// Summary metadata and raw bytes of a non-inline draft attachment for host preview.
+    pub fn draft_attachment_content(
+        &self,
+        draft_id: &str,
+        attachment_id: &str,
+    ) -> Result<(crate::DraftAttachmentSummary, Vec<u8>), AppError> {
+        self.read_accounts()?
+            .draft_attachment_content(draft_id, attachment_id)
+    }
+
     pub fn remove_attachment(&self, request: RemoveAttachmentRequest) -> Result<Draft, AppError> {
         let draft = self.accounts()?.remove_attachment(request)?;
         self.announce_draft(&draft, DraftChange::Updated);

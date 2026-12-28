@@ -1409,6 +1409,25 @@ mod tests {
         assert_eq!(attachments[0]["fileName"], "季度 报告.txt");
         let attachment_id = attachments[0]["id"].as_str().unwrap().to_owned();
 
+        // 1.5) Export draft attachment to sandboxed cache for pre-send preview.
+        let exported = call_invoke(
+            "draft_attachments_export_to_cache",
+            Some(json!({
+                "draftId": draft_id,
+                "attachmentId": attachment_id,
+            })),
+        );
+        assert_eq!(
+            exported["ok"], true,
+            "draft_attachments_export_to_cache failed: {exported}"
+        );
+        let exported_path = exported["data"]["path"].as_str().unwrap();
+        assert_eq!(exported["data"]["fileName"], "季度 报告.txt");
+        assert_eq!(
+            fs::read(exported_path).unwrap(),
+            b"hello mobile compose attachment"
+        );
+
         // 2) Reject internal data_dir files such as mailx.sqlite3.
         let db_path = data_dir.join("mailx.sqlite3");
         let blocked_db = call_invoke(
