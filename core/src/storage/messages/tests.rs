@@ -2841,35 +2841,84 @@ fn selection_stops_at_five_hundred_and_says_so() {
     assert_eq!(exact.items.len(), 501);
 }
 
-// The coverage count drives from `search_docs`, so its partial index is what
-// keeps a large mailbox from scanning header-only index rows. If this plan ever
-// changes, the index in migration 55 has stopped earning its write cost.
 #[test]
-fn coverage_count_reads_the_body_partial_index() {
+fn folder_search_coverage_counts_visible_indexed_bodies_even_on_a_miss() {
     let mut f = setup();
-    let records: Vec<MessageRecord> = (1..=20).map(record).collect();
-    put(&mut f, &records);
-    f.db.execute("UPDATE search_docs SET has_body = 1", [])
-        .unwrap();
-    let query = EmailListQuery {
-        folder_role: Some(FolderRole::Inbox),
+    put(&mut f, &[record(1), record(2), record(3), record(4)]);
+    put_sent(&mut f, &[record(5)]);
+    f.db.execute_batch(
+        "UPDATE search_docs SET has_body = 1 WHERE email_id IN (SELECT id FROM messages WHERE uid <> 3);
+         UPDATE messages SET remote_state = 'stale' WHERE uid = 4;",
+    ).unwrap();
+    let mut query = EmailListQuery {
+        text: Some("absentterm".into()),
         ..Default::default()
     };
-    // EXPLAIN never reads the values; the placeholder count must still match.
-    let planned = indexed_bodies_sql(&ScopeFilter::new(&query).unwrap()).replace('?', "NULL");
-    let mut stmt =
-        f.db.prepare(&format!("EXPLAIN QUERY PLAN {planned}"))
-            .unwrap();
-    let plan: Vec<String> = stmt
-        .query_map([], |row| row.get::<_, String>(3))
-        .unwrap()
-        .collect::<Result<_, _>>()
+    let count = |f: &Fixture, query: &EmailListQuery| {
+        let page = f.service.list_emails(query).unwrap();
+        assert!(page.items.is_empty());
+        page.coverage.indexed_bodies
+    };
+    assert_eq!(count(&f, &query), 3);
+    query.folder_id = Some(f.target.folder_id.clone());
+    assert_eq!(count(&f, &query), 2);
+    // Structured filters only need coverage when the search inspects bodies.
+    query.attachment_query = query.text.take();
+    assert_eq!(count(&f, &query), 0);
+    query.body_query = query.attachment_query.take();
+    assert_eq!(count(&f, &query), 2);
+    query.subject_query = Some("Subject 1".into());
+    assert_eq!(count(&f, &query), 2);
+    query.account_ids = Some(vec![Uuid::new_v4().to_string()]);
+    assert_eq!(count(&f, &query), 0);
+    query.account_ids = Some(vec![f.account.id.clone()]);
+    let first = message_id(&f, 1);
+    let deletion = f
+        .service
+        .schedule_deletion(
+            &[first],
+            true,
+            chrono::Utc::now(),
+            chrono::Duration::seconds(5),
+        )
         .unwrap();
-    assert!(
-        plan.iter()
-            .any(|line| line.contains("search_docs_with_body")),
-        "coverage count no longer uses the partial index: {plan:?}"
-    );
+    assert_eq!(count(&f, &query), 1);
+    f.service.cancel_deletion(&deletion.batch_id).unwrap();
+    assert_eq!(count(&f, &query), 2);
+    f.db.execute("UPDATE accounts SET mailbox_source_id = 'new-source'", [])
+        .unwrap();
+    assert_eq!(count(&f, &query), 0);
+}
+
+#[test]
+fn paged_summaries_follow_partial_body_updates() {
+    let mut f = setup();
+    let cached = cache_body_for_query(&mut f);
+    let mut newer = record(8);
+    newer.received_at = "2026-10-19T09:00:00.000Z".into();
+    put(&mut f, &[newer]);
+    let mut query = EmailListQuery {
+        limit: Some(1),
+        ..inbox_query()
+    };
+    let first = f.service.list_emails(&query).unwrap();
+    assert_eq!(first.items[0].body_state, BodyState::Missing);
+    query.cursor = Some(first.next_cursor.unwrap());
+    for (partial, expected) in [
+        (false, OfflineState::OfflineReady),
+        (true, OfflineState::HeadersOnly),
+        (false, OfflineState::OfflineReady),
+    ] {
+        f.db.execute(
+            "UPDATE message_bodies SET is_partial = ?1 WHERE message_id = ?2",
+            params![partial, cached],
+        )
+        .unwrap();
+        let page = f.service.list_emails(&query).unwrap();
+        assert_eq!(page.items[0].id, cached);
+        assert_eq!(page.items[0].offline_state, expected);
+        assert!(page.next_cursor.is_none());
+    }
 }
 
 #[test]

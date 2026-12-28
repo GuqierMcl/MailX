@@ -39,6 +39,7 @@ const RPC_STATUS: &str = "/api/v1/rpc/app_get_startup_status";
 const RPC_RETRY: &str = "/api/v1/rpc/app_retry_startup";
 const GET_SETTINGS: &str = "/api/v1/rpc/instance_get_settings";
 const SAVE_SETTINGS: &str = "/api/v1/rpc/instance_update_settings";
+const MCP_TOKENS: &str = "/api/v1/auth/mcp-tokens";
 
 fn mail_database(root: &Path, id: Uuid) -> PathBuf {
     root.join("mail").join(mailx_core::bound_database_name(id))
@@ -1214,6 +1215,11 @@ async fn readiness_tracks_auth_tables_while_the_mailbox_is_running() {
 async fn register_with_blocked_mailbox() -> (Harness, Session, Value) {
     let harness = Harness::new();
     let (owner, setup, _) = setup_with_totp(&harness).await;
+    let harness = reopen_with_blocked_mailbox(harness, &owner).await;
+    (harness, owner, setup)
+}
+
+async fn reopen_with_blocked_mailbox(harness: Harness, owner: &Session) -> Harness {
     let (data, config) = harness.stop().await;
     // Model a crash after the registration commit but before the first open.
     let database = mail_database(data.path(), owner.instance_id);
@@ -1224,9 +1230,19 @@ async fn register_with_blocked_mailbox() -> (Harness, Session, Value) {
         .execute("UPDATE instance SET setup_state = 'registered'", [])
         .unwrap();
     let harness = Harness::open(data, config);
-    harness.wait_for_mailbox_failure(&owner).await;
+    harness.wait_for_mailbox_failure(owner).await;
     std::fs::remove_dir(database).unwrap();
-    (harness, owner, setup)
+    harness
+}
+
+fn block_mailbox_retry(harness: &Harness, owner: &Session) -> rusqlite::Connection {
+    // Hold Core's WAL setup until the test has observed the opening state.
+    let database = mail_database(harness.data.path(), owner.instance_id);
+    std::fs::File::create_new(&database).unwrap();
+    mailx_core::initialize_bound_database(&database, owner.instance_id).unwrap();
+    let lock = rusqlite::Connection::open(&database).unwrap();
+    lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    lock
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1265,12 +1281,7 @@ async fn mailbox_failure_preserves_owner_access_and_concurrent_retries_share_one
     assert_eq!(browser.instance_id, owner.instance_id);
     assert_eq!(harness.assert_startup_snapshot(&browser).await, failed);
 
-    // Block Core's WAL setup until both entry points observe the same opening.
-    let database = mail_database(harness.data.path(), browser.instance_id);
-    std::fs::File::create_new(&database).unwrap();
-    mailx_core::initialize_bound_database(&database, browser.instance_id).unwrap();
-    let lock = rusqlite::Connection::open(&database).unwrap();
-    lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let lock = block_mailbox_retry(&harness, &browser);
     let (rest, rpc) = tokio::join!(
         harness.auth_data(browser.post(RETRY, json!({}))),
         harness.auth_data(browser.post(RPC_RETRY, json!({}))),
@@ -1595,6 +1606,104 @@ async fn unlinking_oidc_revokes_only_external_browser_documents() {
     assert!(harness.state.shutdown().await);
 }
 
+fn with_bearer(mut request: Request<Body>, token: &str) -> Request<Body> {
+    request.headers_mut().insert(
+        header::AUTHORIZATION,
+        format!("Bearer {token}").parse().unwrap(),
+    );
+    request
+}
+
+fn mcp_rpc(token: &str, method: &str) -> Request<Body> {
+    with_bearer(
+        post_json(
+            "/mcp",
+            json!({ "jsonrpc": "2.0", "id": 1, "method": method }),
+        ),
+        token,
+    )
+}
+
+async fn assert_mcp_core_not_ready(harness: &Harness, pat: &str) {
+    let before = harness.state.startup_status();
+    let mut delete = get("/mcp", None);
+    *delete.method_mut() = http::Method::DELETE;
+    for request in [
+        with_bearer(get("/mcp", None), pat),
+        mcp_rpc(pat, "initialize"),
+        with_bearer(delete, pat),
+    ] {
+        let response = harness.send(request).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let headers = response.headers();
+        assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        assert_eq!(headers[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+        assert!(!headers.contains_key(header::WWW_AUTHENTICATE));
+        assert!(!headers.contains_key("mcp-session-id"));
+        assert_eq!(
+            body_json(response).await,
+            json!({"ok": false, "error": {
+                "code": "coreNotReady",
+                "message": "MailX mail runtime is temporarily unavailable"
+            }})
+        );
+    }
+    harness
+        .assert_unauthorized(mcp_rpc("mxmcp_invalid", "initialize"), "unauthenticated")
+        .await;
+    assert_eq!(harness.state.startup_status(), before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_observes_mailbox_failure_retry_and_shutdown_without_restarting_it() {
+    let harness = Harness::configured_with(&[], seed_builtin_mcp);
+    let owner = setup_owner(&harness).await;
+    let created = harness
+        .auth_data(owner.post(MCP_TOKENS, json!({ "name": "recovery" })))
+        .await;
+    let pat = created["token"].as_str().unwrap();
+    let harness = reopen_with_blocked_mailbox(harness, &owner).await;
+    assert_mcp_core_not_ready(&harness, pat).await;
+
+    let lock = block_mailbox_retry(&harness, &owner);
+    let opening = harness.auth_data(owner.post(RETRY, json!({}))).await;
+    assert_eq!(opening["state"], "initializing");
+    assert_mcp_core_not_ready(&harness, pat).await;
+    drop(lock);
+    wait_for_ready(&harness.app).await;
+
+    harness
+        .assert_auth_error(
+            mcp_rpc(pat, "initialize"),
+            StatusCode::FORBIDDEN,
+            "mcpDisabled",
+        )
+        .await;
+    harness
+        .auth_data(owner.post("/api/v1/rpc/mcp_set_enabled", json!({ "enabled": true })))
+        .await;
+    let response = harness.send(mcp_rpc(pat, "initialize")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut list = mcp_rpc(pat, "tools/list");
+    list.headers_mut().insert(
+        "mcp-session-id",
+        response.headers()["mcp-session-id"].clone(),
+    );
+    let response = harness.send(list).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        !body_json(response).await["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    harness.state.begin_shutdown();
+    assert_mcp_core_not_ready(&harness, pat).await;
+    assert!(harness.state.shutdown().await);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mcp_routes_and_preflights_follow_the_current_settings() {
     let harness = Harness::with_oidc_provider();
@@ -1868,24 +1977,13 @@ async fn web_oidc_binding_does_not_grant_tool_access_and_owner_pat_is_revocable(
         .auth_data(owner.post("/api/v1/rpc/mcp_set_enabled", json!({ "enabled": true })))
         .await;
     assert_eq!(status["state"], "running");
-    let list_tools = |bearer: &str| {
-        let mut request = post_json(
-            "/mcp",
-            json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
-        );
-        request.headers_mut().insert(
-            header::AUTHORIZATION,
-            format!("Bearer {bearer}").parse().unwrap(),
-        );
-        request
-    };
+    let list_tools = |bearer: &str| mcp_rpc(bearer, "tools/list");
     harness
         .assert_unauthorized(list_tools("external-token"), "unauthenticated")
         .await;
 
-    let tokens = "/api/v1/auth/mcp-tokens";
     let created = harness
-        .auth_data(owner.post(tokens, json!({ "name": "local owner" })))
+        .auth_data(owner.post(MCP_TOKENS, json!({ "name": "local owner" })))
         .await;
     let pat = created["token"].as_str().expect("new PAT");
     let response = harness.send(list_tools(pat)).await;
@@ -1897,12 +1995,10 @@ async fn web_oidc_binding_does_not_grant_tool_access_and_owner_pat_is_revocable(
             .expect("tool catalog")
             .is_empty()
     );
-    let mut request = get("/mcp", None);
-    request.headers_mut().insert(
-        header::AUTHORIZATION,
-        format!("Bearer {pat}").parse().unwrap(),
-    );
-    let mut stream = harness.send(request).await.into_body();
+    let mut stream = harness
+        .send(with_bearer(get("/mcp", None), pat))
+        .await
+        .into_body();
     assert!(
         tokio::time::timeout(Duration::from_millis(25), stream.frame())
             .await
@@ -1911,7 +2007,7 @@ async fn web_oidc_binding_does_not_grant_tool_access_and_owner_pat_is_revocable(
     let id = created["item"]["id"].as_str().expect("PAT id");
     let revoke = write(
         "DELETE",
-        &format!("{tokens}/{id}"),
+        &format!("{MCP_TOKENS}/{id}"),
         &owner,
         Some(&owner.csrf),
         json!({}),

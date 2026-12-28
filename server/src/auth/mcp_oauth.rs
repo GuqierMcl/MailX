@@ -1391,6 +1391,29 @@ mod tests {
         (dir, store, session)
     }
 
+    fn replay_audit_count(store: &AuthStore) -> i64 {
+        store
+            .lock_conn()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM audit_log WHERE action = 'mcp_oauth_refresh_replay_revoked'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    fn assert_one_family_revocation(
+        mut events: tokio::sync::broadcast::Receiver<Revocation>,
+        family_id: &str,
+    ) {
+        assert!(matches!(events.try_recv(), Ok(Revocation::Family(id)) if id == family_id));
+        assert!(matches!(
+            events.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+    }
+
     #[test]
     fn redirect_uri_validation_and_dcr_allowlist_enforce_boundaries() {
         assert_eq!(
@@ -1595,10 +1618,15 @@ mod tests {
                 OAuthTokenError::InvalidGrant
             );
         }
-        assert!(matches!(
-            store.verify_mcp_oauth_access_token(&rotated.access_token, RESOURCE).unwrap(),
-            VerifyMcpOAuthTokenOutcome::Valid { scope, .. } if scope == "offline_access"
-        ));
+        let VerifyMcpOAuthTokenOutcome::Valid {
+            scope, family_id, ..
+        } = store
+            .verify_mcp_oauth_access_token(&rotated.access_token, RESOURCE)
+            .unwrap()
+        else {
+            panic!("the rotated grant must still be valid");
+        };
+        assert_eq!(scope, "offline_access");
         let next_refresh = rotated.refresh_token.as_deref().unwrap();
         assert_eq!(
             store
@@ -1639,19 +1667,30 @@ mod tests {
             tx.commit().unwrap();
             issued.access_token
         };
-        for token in [
-            refresh,
-            refresh,
-            next_refresh,
-            descendant.refresh_token.as_deref().unwrap(),
-        ] {
+        let assert_rejected = |token: &str| {
             assert_eq!(
                 store
                     .exchange_mcp_oauth_refresh_token(token, &reg.client_id, None, RESOURCE)
                     .unwrap_err(),
                 OAuthTokenError::InvalidGrant
             );
+        };
+        let events = store.subscribe_mcp_revocations();
+        let before = consent(&store);
+        assert_eq!(replay_audit_count(&store), 0);
+        assert_rejected(refresh);
+        let revoked = consent(&store);
+        assert_ne!(revoked.revision, before.revision);
+        assert_eq!(replay_audit_count(&store), 1);
+        for token in [
+            refresh,
+            next_refresh,
+            descendant.refresh_token.as_deref().unwrap(),
+        ] {
+            assert_rejected(token);
         }
+        assert_eq!(consent(&store).revision, revoked.revision);
+        assert_one_family_revocation(events, &family_id);
         for token in [
             &issued.access_token,
             &rotated.access_token,
@@ -1678,16 +1717,7 @@ mod tests {
             .revoke_mcp_oauth_token(&separate, &reg.client_id)
             .unwrap();
         assert!(store.list_mcp_oauth_clients().unwrap().is_empty());
-        let replay_events: i64 = store
-            .lock_conn()
-            .unwrap()
-            .query_row(
-                "SELECT COUNT(*) FROM audit_log WHERE action = 'mcp_oauth_refresh_replay_revoked'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(replay_events, 1);
+        assert_eq!(replay_audit_count(&store), 1);
     }
 
     #[test]
@@ -1953,7 +1983,16 @@ mod tests {
     }
 
     #[test]
+    fn revoking_an_unused_refresh_token_rejects_retries_without_recording_replay() {
+        assert_explicit_revocation(|grant| grant.refresh_token.as_deref().unwrap());
+    }
+
+    #[test]
     fn revoking_an_access_token_also_revokes_its_refresh_token() {
+        assert_explicit_revocation(|grant| &grant.access_token);
+    }
+
+    fn assert_explicit_revocation(token_to_revoke: fn(&IssuedOAuthTokenResponse) -> &str) {
         let (_dir, store, session) = test_store_with_owner();
         let reg = store
             .register_dcr_oauth_client(
@@ -1965,50 +2004,74 @@ mod tests {
             .unwrap();
         let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
         let challenge = pkce_s256_challenge(verifier);
-        let code = store
-            .create_mcp_oauth_code(
-                &session,
-                &reg.client_id,
-                &reg.redirect_uris[0],
-                "mcp:tools offline_access",
-                Some(&challenge),
-                &consent(&store),
-            )
-            .unwrap();
-        let issued = store
-            .consume_mcp_oauth_code(
-                &code,
-                &reg.client_id,
-                &reg.redirect_uris[0],
-                Some(verifier),
-                RESOURCE,
-            )
-            .unwrap();
-        let refresh_token = issued.refresh_token.clone().unwrap();
-
-        // RFC 7009: revoking the access token revokes the whole grant.
+        let id = &reg.client_id;
+        let uri = &reg.redirect_uris[0];
+        let issue = || {
+            let code = store
+                .create_mcp_oauth_code(
+                    &session,
+                    id,
+                    uri,
+                    "mcp:tools offline_access",
+                    Some(&challenge),
+                    &consent(&store),
+                )
+                .unwrap();
+            store
+                .consume_mcp_oauth_code(&code, id, uri, Some(verifier), RESOURCE)
+                .unwrap()
+        };
+        let grant = issue();
+        let separate = issue();
+        let refresh = grant.refresh_token.as_deref().unwrap();
+        let VerifyMcpOAuthTokenOutcome::Valid { family_id, .. } = store
+            .verify_mcp_oauth_access_token(&grant.access_token, RESOURCE)
+            .unwrap()
+        else {
+            panic!("the new grant must be valid");
+        };
+        let events = store.subscribe_mcp_revocations();
         let before = consent(&store);
-        store
-            .revoke_mcp_oauth_token(&issued.access_token, &reg.client_id)
-            .unwrap();
-        let after = consent(&store);
-        assert_ne!(before.revision, after.revision);
-        store
-            .revoke_mcp_oauth_token(&issued.access_token, &reg.client_id)
-            .unwrap();
-        assert_eq!(after.revision, consent(&store).revision);
+        let token = token_to_revoke(&grant);
+        store.revoke_mcp_oauth_token(token, id).unwrap();
+        let revoked = consent(&store);
+        assert_ne!(revoked.revision, before.revision);
         assert_eq!(
             store
-                .verify_mcp_oauth_access_token(&issued.access_token, RESOURCE)
+                .verify_mcp_oauth_access_token(&grant.access_token, RESOURCE)
                 .unwrap(),
             VerifyMcpOAuthTokenOutcome::Invalid
         );
-        assert_eq!(
+        for _ in 0..3 {
+            assert_eq!(
+                store
+                    .exchange_mcp_oauth_refresh_token(refresh, id, None, RESOURCE)
+                    .unwrap_err(),
+                OAuthTokenError::InvalidGrant
+            );
+        }
+        // Repeating the explicit revocation is also idempotent.
+        store.revoke_mcp_oauth_token(token, id).unwrap();
+        assert_eq!(replay_audit_count(&store), 0);
+        assert_eq!(consent(&store).revision, revoked.revision);
+        assert_one_family_revocation(events, &family_id);
+
+        // Another authorization of the same client is a separate grant.
+        assert!(matches!(
             store
-                .exchange_mcp_oauth_refresh_token(&refresh_token, &reg.client_id, None, RESOURCE)
-                .unwrap_err(),
-            OAuthTokenError::InvalidGrant
-        );
+                .verify_mcp_oauth_access_token(&separate.access_token, RESOURCE)
+                .unwrap(),
+            VerifyMcpOAuthTokenOutcome::Valid { .. }
+        ));
+        let narrowed = store
+            .exchange_mcp_oauth_refresh_token(
+                separate.refresh_token.as_deref().unwrap(),
+                id,
+                Some("mcp:tools"),
+                RESOURCE,
+            )
+            .unwrap();
+        assert!(narrowed.refresh_token.is_none());
     }
 
     #[test]
