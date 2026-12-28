@@ -74,6 +74,7 @@ export default function AddEditAccountScreen() {
   const [senderName, setSenderName] = useState("");
   const [emailAddress, setEmailAddress] = useState("");
   const [password, setPassword] = useState("");
+  const [smtpPassword, setSmtpPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [color, setColor] = useState<string | null>(DEFAULT_ACCOUNT_COLOR);
@@ -144,8 +145,15 @@ export default function AddEditAccountScreen() {
           setSmtpTls(acc.smtp.tls);
           setSmtpUser(acc.smtp.username);
           setSmtpTrustedCert(acc.smtp.trustedCertificate);
+          const trustConfirmed =
+            acc.authentication.kind === "password" &&
+            acc.authentication.imap.trust === "trusted" &&
+            acc.authentication.smtp.trust === "trusted";
           if (acc.imap.tls === "none" || acc.smtp.tls === "none") {
-            setConfirmPlaintextRisk(true);
+            setConfirmPlaintextRisk(trustConfirmed);
+            if (!trustConfirmed) {
+              setShowAdvanced(true);
+            }
           }
         }
         if (acc.route.kind === "custom") {
@@ -199,9 +207,67 @@ export default function AddEditAccountScreen() {
     }
   };
 
-  const isCustomServer = selectedProvider?.id === null;
+  const isProtectedProtocolAccount = Boolean(
+    existing &&
+      ("backend" in existing || existing.authentication.kind === "oauth2"),
+  );
+  const existingSeparateAuth =
+    existing?.authentication.kind === "password" &&
+    existing.authentication.mode === "separate";
+  const existingImapNeedsPassword =
+    existing?.authentication.kind === "password" &&
+    (!existing.authentication.imap.passwordConfigured ||
+      existing.authentication.imap.trust === "needsConfirmation");
+  const existingSmtpNeedsPassword =
+    existing?.authentication.kind === "password" &&
+    (!existing.authentication.smtp.passwordConfigured ||
+      existing.authentication.smtp.trust === "needsConfirmation");
+  const existingProxyNeedsPassword =
+    existing?.route.kind === "custom" &&
+    Boolean(
+      existing.route.authentication &&
+        (!existing.route.authentication.passwordConfigured ||
+          existing.route.authentication.trust === "needsConfirmation"),
+    );
+  const existingMissingPassword =
+    existing?.authentication.kind === "password" &&
+    (!existing.authentication.imap.passwordConfigured ||
+      !existing.authentication.smtp.passwordConfigured ||
+      (existing.route.kind === "custom" &&
+        Boolean(
+          existing.route.authentication &&
+            !existing.route.authentication.passwordConfigured,
+        )));
+  const existingNeedsSecurityConfirm =
+    existing?.authentication.kind === "password" &&
+    (existing.authentication.imap.trust === "needsConfirmation" ||
+      existing.authentication.smtp.trust === "needsConfirmation" ||
+      (existing.route.kind === "custom" &&
+        existing.route.authentication?.trust === "needsConfirmation"));
+  const effectiveProviderId = existing
+    ? existing.providerId
+    : (selectedProvider?.id ?? null);
+  const isCustomServer = effectiveProviderId === null;
   const usesPlaintext =
     isCustomServer && (imapTls === "none" || smtpTls === "none");
+  const heroProtocolSubtitle = (() => {
+    if (existing && "backend" in existing) {
+      switch (existing.backend) {
+        case "ews":
+          return "Exchange (EWS)";
+        case "pop3":
+          return "POP3 · SMTP";
+        case "graph":
+          return "Microsoft Graph";
+        case "local":
+          return "Local";
+      }
+    }
+    if (existing?.authentication.kind === "oauth2") {
+      return "OAuth · IMAP · SMTP";
+    }
+    return "IMAP · SMTP";
+  })();
 
   const credentialLabel = (() => {
     if (!selectedProvider) {
@@ -245,10 +311,21 @@ export default function AddEditAccountScreen() {
       );
       return null;
     }
-    if (!existing && !password.trim()) {
+    const needPrimaryPassword = existingSeparateAuth
+      ? existingImapNeedsPassword
+      : !existing || existingImapNeedsPassword || existingSmtpNeedsPassword;
+    if (needPrimaryPassword && !password.trim()) {
       setFormError(
         t("accounts:passwordRequired", {
           defaultValue: "Please enter your password or authorization code.",
+        }),
+      );
+      return null;
+    }
+    if (existingSeparateAuth && existingSmtpNeedsPassword && !smtpPassword.trim()) {
+      setFormError(
+        t("accounts:smtpPasswordRequired", {
+          defaultValue: "Please enter the separate SMTP password.",
         }),
       );
       return null;
@@ -291,6 +368,14 @@ export default function AddEditAccountScreen() {
         );
         return null;
       }
+      if (proxyUser.trim() && existingProxyNeedsPassword && !proxyPass) {
+        setFormError(
+          t("accounts:proxyPasswordRequired", {
+            defaultValue: "Please re-enter the proxy password to confirm it on this device.",
+          }),
+        );
+        return null;
+      }
       const preserveImageProxyDns =
         existing?.route.kind === "custom" ? existing.route.imageProxyDns : false;
       route = {
@@ -300,7 +385,9 @@ export default function AddEditAccountScreen() {
         port: pPort,
         dns: "proxy",
         imageProxyDns: preserveImageProxyDns,
-        confirmImageProxyDns: preserveImageProxyDns,
+        // Core preserves imageProxyDns automatically when the proxy endpoint is unchanged,
+        // and requires explicit user re-confirmation if the proxy endpoint changes.
+        confirmImageProxyDns: false,
         authentication: proxyUser.trim()
           ? {
               username: proxyUser.trim(),
@@ -315,16 +402,20 @@ export default function AddEditAccountScreen() {
     const secretUpdate = password.trim()
       ? ({ action: "replace", value: password } as const)
       : ({ action: "keep" } as const);
+    const smtpSecretUpdate = smtpPassword.trim()
+      ? ({ action: "replace", value: smtpPassword } as const)
+      : ({ action: "keep" } as const);
 
     return {
       emailAddress: trimmedEmail,
-      providerId: selectedProvider?.id ?? null,
+      providerId: effectiveProviderId,
       imap: {
         host: imapHost.trim(),
         port: parsedImapPort,
         tls: isCustomServer
           ? imapTls
-          : (selectedProvider?.servers?.imap.tls ?? "implicit"),
+          : (selectedProvider?.servers?.imap.tls ??
+              (existing && "imap" in existing ? existing.imap.tls : "implicit")),
         username: imapUser.trim() || trimmedEmail,
         ...(isCustomServer && imapTrustedCert
           ? { trustedCertificate: imapTrustedCert }
@@ -335,17 +426,27 @@ export default function AddEditAccountScreen() {
         port: parsedSmtpPort,
         tls: isCustomServer
           ? smtpTls
-          : (selectedProvider?.servers?.smtp.tls ?? "implicit"),
+          : (selectedProvider?.servers?.smtp.tls ??
+              (existing && "smtp" in existing && existing.smtp
+                ? existing.smtp.tls
+                : "implicit")),
         username: smtpUser.trim() || trimmedEmail,
         ...(isCustomServer && smtpTrustedCert
           ? { trustedCertificate: smtpTrustedCert }
           : {}),
       },
-      authentication: {
-        kind: "password",
-        mode: "shared",
-        password: secretUpdate,
-      },
+      authentication: existingSeparateAuth
+        ? {
+            kind: "password",
+            mode: "separate",
+            imapPassword: secretUpdate,
+            smtpPassword: smtpSecretUpdate,
+          }
+        : {
+            kind: "password",
+            mode: "shared",
+            password: secretUpdate,
+          },
       route,
     };
   };
@@ -419,12 +520,41 @@ export default function AddEditAccountScreen() {
 
   const handleSave = async () => {
     setFormError(null);
-    const connection = buildConnectionInput();
-    if (!connection) return;
-
     const name =
       displayName.trim() || emailAddress.trim().split("@")[0] || "Mail";
     const trimmedSenderName = senderName.trim() || null;
+
+    if (existing && isProtectedProtocolAccount) {
+      setSaving(true);
+      try {
+        await mobileClient.accountsUpdateProfile({
+          accountId: existing.id,
+          profile: {
+            displayName: name,
+            color,
+            senderName: trimmedSenderName,
+            useProviderIcon: existing.useProviderIcon,
+            syncWindow: existing.syncWindow ?? null,
+            syncInterval: existing.syncInterval ?? null,
+          },
+        });
+        showToast(t("accounts:saved", { defaultValue: "Account updated" }));
+        await queryClient.invalidateQueries({ queryKey: ["accounts"] });
+        await queryClient.invalidateQueries({ queryKey: ["identities"] });
+        await queryClient.invalidateQueries({ queryKey: ["folders"] });
+        await queryClient.invalidateQueries({ queryKey: ["emails"] });
+        router.back();
+      } catch (error: unknown) {
+        setFormError(formatMobileError(error, t));
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+
+    const connection = buildConnectionInput();
+    if (!connection) return;
+
     setSaving(true);
     try {
       if (existing) {
@@ -434,7 +564,7 @@ export default function AddEditAccountScreen() {
             displayName: name,
             color,
             senderName: trimmedSenderName,
-            useProviderIcon: true,
+            useProviderIcon: existing.useProviderIcon,
             syncWindow: existing.syncWindow ?? null,
             syncInterval: existing.syncInterval ?? null,
           },
@@ -669,24 +799,65 @@ export default function AddEditAccountScreen() {
                   ]}
                   numberOfLines={1}
                 >
-                  IMAP · SMTP
+                  {heroProtocolSubtitle}
                 </Text>
               </View>
             </View>
             <View
               style={[
                 styles.helpCallout,
-                { backgroundColor: palette.surfaceMuted },
+                {
+                  backgroundColor:
+                    isProtectedProtocolAccount ||
+                    existingMissingPassword ||
+                    existingNeedsSecurityConfirm
+                      ? palette.destructiveBg
+                      : palette.surfaceMuted,
+                },
               ]}
             >
               <Ionicons
-                name="information-circle-outline"
+                name={
+                  isProtectedProtocolAccount ||
+                  existingMissingPassword ||
+                  existingNeedsSecurityConfirm
+                    ? "warning-outline"
+                    : "information-circle-outline"
+                }
                 size={17}
-                color={palette.primary}
+                color={
+                  isProtectedProtocolAccount ||
+                  existingMissingPassword ||
+                  existingNeedsSecurityConfirm
+                    ? palette.warning
+                    : palette.primary
+                }
                 style={styles.helpIcon}
               />
               <Text style={[styles.helpText, { color: palette.textMuted }]}>
-                {isZh ? selectedProvider.helpZh : selectedProvider.helpEn}
+                {existing?.authentication.kind === "oauth2"
+                  ? t("accounts:syncedOauthMobileHint", {
+                      defaultValue:
+                        "This OAuth account was synced from another device. OAuth tokens are never synced across devices, and mobile OAuth sign-in is not yet supported. You can edit its display profile or remove it from this device.",
+                    })
+                  : isProtectedProtocolAccount
+                    ? t("accounts:syncedDesktopProtocolHint", {
+                        defaultValue:
+                          "This account uses a desktop-configured protocol (EWS / POP3 / Local). Protocol connection settings are preserved read-only on mobile; you can edit its profile or remove it.",
+                      })
+                    : existingNeedsSecurityConfirm
+                      ? t("accounts:syncedPlaintextConfirmHint", {
+                          defaultValue:
+                            "This synced account requires security confirmation (plaintext transport or updated endpoint). Review the warning below, confirm the toggle if applicable, and re-enter the affected password(s) before saving.",
+                        })
+                      : existingMissingPassword
+                        ? t("accounts:syncedMissingPasswordHint", {
+                            defaultValue:
+                              "This account was imported without its password. Enter your password or authorization code below to start syncing.",
+                          })
+                        : isZh
+                          ? selectedProvider.helpZh
+                          : selectedProvider.helpEn}
               </Text>
             </View>
           </View>
@@ -717,54 +888,85 @@ export default function AddEditAccountScreen() {
               autoCapitalize="words"
             />
 
-            <FormTextFieldRow
-              label={t("accounts:emailAddress", { defaultValue: "Email" })}
-              value={emailAddress}
-              onChangeText={setEmailAddress}
-              placeholder={`you@${
-                selectedProvider.domainHint === "custom" ||
-                selectedProvider.domainHint === "organization"
-                  ? "example.com"
-                  : selectedProvider.domainHint
-              }`}
-              keyboardType="email-address"
-            />
+            {!isProtectedProtocolAccount ? (
+              <>
+                <FormTextFieldRow
+                  label={t("accounts:emailAddress", { defaultValue: "Email" })}
+                  value={emailAddress}
+                  onChangeText={setEmailAddress}
+                  placeholder={`you@${
+                    selectedProvider.domainHint === "custom" ||
+                    selectedProvider.domainHint === "organization"
+                      ? "example.com"
+                      : selectedProvider.domainHint
+                  }`}
+                  keyboardType="email-address"
+                />
 
-            <FormTextFieldRow
-              label={credentialLabel}
-              value={password}
-              onChangeText={setPassword}
-              placeholder={
-                existing
-                  ? t("accounts:passwordKeepPlaceholder", {
-                      defaultValue: "Leave blank to keep current",
-                    })
-                  : "••••••••••••"
-              }
-              secureTextEntry={!showPassword}
-              trailing={
-                <Pressable
-                  onPress={() => setShowPassword((prev) => !prev)}
-                  hitSlop={10}
-                  accessibilityRole="button"
-                  accessibilityLabel={
-                    showPassword
-                      ? t("accounts:hidePassword", {
-                          defaultValue: "Hide password",
+                <FormTextFieldRow
+                  label={
+                    existingSeparateAuth
+                      ? t("accounts:imapPasswordLabel", {
+                          defaultValue: "IMAP pass",
                         })
-                      : t("accounts:showPassword", {
-                          defaultValue: "Show password",
-                        })
+                      : credentialLabel
                   }
-                >
-                  <Ionicons
-                    name={showPassword ? "eye-off-outline" : "eye-outline"}
-                    size={19}
-                    color={palette.textMuted}
+                  value={password}
+                  onChangeText={setPassword}
+                  placeholder={
+                    existing &&
+                    (existingSeparateAuth
+                      ? !existingImapNeedsPassword
+                      : !existingImapNeedsPassword && !existingSmtpNeedsPassword)
+                      ? t("accounts:passwordKeepPlaceholder", {
+                          defaultValue: "Leave blank to keep current",
+                        })
+                      : "••••••••••••"
+                  }
+                  secureTextEntry={!showPassword}
+                  trailing={
+                    <Pressable
+                      onPress={() => setShowPassword((prev) => !prev)}
+                      hitSlop={10}
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        showPassword
+                          ? t("accounts:hidePassword", {
+                              defaultValue: "Hide password",
+                            })
+                          : t("accounts:showPassword", {
+                              defaultValue: "Show password",
+                            })
+                      }
+                    >
+                      <Ionicons
+                        name={showPassword ? "eye-off-outline" : "eye-outline"}
+                        size={19}
+                        color={palette.textMuted}
+                      />
+                    </Pressable>
+                  }
+                />
+
+                {existingSeparateAuth ? (
+                  <FormTextFieldRow
+                    label={t("accounts:smtpPasswordLabel", {
+                      defaultValue: "SMTP pass",
+                    })}
+                    value={smtpPassword}
+                    onChangeText={setSmtpPassword}
+                    placeholder={
+                      existing && !existingSmtpNeedsPassword
+                        ? t("accounts:passwordKeepPlaceholder", {
+                            defaultValue: "Leave blank to keep current",
+                          })
+                        : "••••••••••••"
+                    }
+                    secureTextEntry={!showPassword}
                   />
-                </Pressable>
-              }
-            />
+                ) : null}
+              </>
+            ) : null}
 
             <View style={styles.colorFieldRow}>
               <Text
@@ -816,7 +1018,9 @@ export default function AddEditAccountScreen() {
           </SettingsGroup>
 
           {/* Server Settings: Collapsible for presets, Always Expanded for Custom Server */}
-          {!isCustomServer ? (
+          {!isProtectedProtocolAccount ? (
+            <>
+              {!isCustomServer ? (
             <SettingsGroup>
               <Pressable
                 onPress={() => {
@@ -1175,14 +1379,25 @@ export default function AddEditAccountScreen() {
                   })}
                   value={proxyPass}
                   onChangeText={setProxyPass}
-                  placeholder={t("settings:mobile.proxyPassword", {
-                    defaultValue: "Password (optional)",
-                  })}
+                  placeholder={
+                    existingProxyNeedsPassword
+                      ? "••••••••••••"
+                      : existing?.route.kind === "custom" &&
+                          existing.route.authentication?.passwordConfigured
+                        ? t("accounts:passwordKeepPlaceholder", {
+                            defaultValue: "Leave blank to keep current",
+                          })
+                        : t("settings:mobile.proxyPassword", {
+                            defaultValue: "Password (optional)",
+                          })
+                  }
                   secureTextEntry
                 />
               </View>
             </AnimatedCollapsible>
           </SettingsGroup>
+            </>
+          ) : null}
 
           {/* Connection Diagnostics */}
           {verificationReport ? (
@@ -1264,31 +1479,33 @@ export default function AddEditAccountScreen() {
 
           {/* Full-width Balanced Submit Bar */}
           <View style={styles.submitRow}>
-            {verifying ? (
-              <GlassButton
-                onPress={handleCancelVerification}
-                label={t("common:cancel", { defaultValue: "Cancel" })}
-                accessibilityLabel={t("common:cancel", {
-                  defaultValue: "Cancel",
-                })}
-                icon={
-                  <ActivityIndicator size="small" color={palette.primary} />
-                }
-                style={styles.submitSecondary}
-              />
-            ) : (
-              <GlassButton
-                disabled={saving || removing}
-                onPress={() => void handleTestConnection()}
-                label={t("accounts:testConnection", {
-                  defaultValue: "Verify",
-                })}
-                accessibilityLabel={t("accounts:testConnection", {
-                  defaultValue: "Verify",
-                })}
-                style={styles.submitSecondary}
-              />
-            )}
+            {!isProtectedProtocolAccount ? (
+              verifying ? (
+                <GlassButton
+                  onPress={handleCancelVerification}
+                  label={t("common:cancel", { defaultValue: "Cancel" })}
+                  accessibilityLabel={t("common:cancel", {
+                    defaultValue: "Cancel",
+                  })}
+                  icon={
+                    <ActivityIndicator size="small" color={palette.primary} />
+                  }
+                  style={styles.submitSecondary}
+                />
+              ) : (
+                <GlassButton
+                  disabled={saving || removing}
+                  onPress={() => void handleTestConnection()}
+                  label={t("accounts:testConnection", {
+                    defaultValue: "Verify",
+                  })}
+                  accessibilityLabel={t("accounts:testConnection", {
+                    defaultValue: "Verify",
+                  })}
+                  style={styles.submitSecondary}
+                />
+              )
+            ) : null}
 
             <GlassButton
               variant="primary"

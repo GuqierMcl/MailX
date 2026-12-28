@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Keyboard,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -42,6 +45,7 @@ export interface BottomSheetRenderHelpers {
 export interface BottomSheetModalProps {
   visible: boolean;
   onClose: () => void;
+  dismissible?: boolean;
   title?: string;
   subtitle?: string;
   closeAccessibilityLabel?: string;
@@ -59,6 +63,7 @@ export interface BottomSheetModalProps {
 export function BottomSheetModal({
   visible,
   onClose,
+  dismissible = true,
   title,
   subtitle,
   closeAccessibilityLabel = "Close",
@@ -69,10 +74,30 @@ export function BottomSheetModal({
   const insets = useSafeAreaInsets();
 
   const [mounted, setMounted] = useState(visible);
+  const [androidKeyboardInset, setAndroidKeyboardInset] = useState(0);
   const closingRef = useRef(false);
+  const dismissibleRef = useRef(dismissible);
+  dismissibleRef.current = dismissible;
   const pendingAfterCloseRef = useRef<(() => void) | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+
+  useEffect(() => {
+    if (Platform.OS !== "android" || !mounted) {
+      setAndroidKeyboardInset(0);
+      return;
+    }
+    const showSub = Keyboard.addListener("keyboardDidShow", (event) => {
+      setAndroidKeyboardInset(event.endCoordinates?.height ?? 0);
+    });
+    const hideSub = Keyboard.addListener("keyboardDidHide", () => {
+      setAndroidKeyboardInset(0);
+    });
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, [mounted]);
 
   const backdropOpacity = useSharedValue(0);
   const translateY = useSharedValue(SHEET_OFFSET);
@@ -146,9 +171,15 @@ export function BottomSheetModal({
     }
   }, [visible, mounted, backdropOpacity, translateY, closeThen]);
 
+  const requestUserDismiss = useCallback(() => {
+    if (!dismissibleRef.current) return;
+    closeThen();
+  }, [closeThen]);
+
   const panGesture = useMemo(
     () =>
       Gesture.Pan()
+        .enabled(dismissible)
         .activeOffsetY([6, 999])
         .failOffsetX([-24, 24])
         .onUpdate((event) => {
@@ -158,7 +189,7 @@ export function BottomSheetModal({
         })
         .onEnd((event) => {
           if (event.translationY > 88 || event.velocityY > 550) {
-            runOnJS(closeThen)();
+            runOnJS(requestUserDismiss)();
           } else {
             translateY.value = withTiming(0, {
               duration: 180,
@@ -170,7 +201,7 @@ export function BottomSheetModal({
             });
           }
         }),
-    [backdropOpacity, closeThen, translateY],
+    [backdropOpacity, dismissible, requestUserDismiss, translateY],
   );
 
   const scrimAnimatedStyle = useAnimatedStyle(() => ({
@@ -194,7 +225,7 @@ export function BottomSheetModal({
       transparent
       statusBarTranslucent
       animationType="none"
-      onRequestClose={() => closeThen()}
+      onRequestClose={requestUserDismiss}
     >
       <GestureHandlerRootView style={styles.root}>
         <Animated.View
@@ -206,13 +237,23 @@ export function BottomSheetModal({
         >
           <Pressable
             style={StyleSheet.absoluteFill}
-            onPress={() => closeThen()}
+            onPress={requestUserDismiss}
+            disabled={!dismissible}
             accessibilityRole="button"
             accessibilityLabel={closeAccessibilityLabel}
           />
         </Animated.View>
 
-        <View pointerEvents="box-none" style={styles.sheetContainer}>
+        <KeyboardAvoidingView
+          pointerEvents="box-none"
+          style={[
+            styles.sheetContainer,
+            Platform.OS === "android" && androidKeyboardInset > 0
+              ? { paddingBottom: androidKeyboardInset }
+              : undefined,
+          ]}
+          behavior={Platform.OS === "ios" ? "padding" : undefined}
+        >
           <Animated.View
             style={[
               styles.sheetCard,
@@ -251,7 +292,8 @@ export function BottomSheetModal({
                       ) : null}
                     </View>
                     <Pressable
-                      onPress={() => closeThen()}
+                      onPress={requestUserDismiss}
+                      disabled={!dismissible}
                       hitSlop={10}
                       accessibilityRole="button"
                       accessibilityLabel={closeAccessibilityLabel}
@@ -261,6 +303,7 @@ export function BottomSheetModal({
                           backgroundColor: pressed
                             ? palette.controlBg
                             : palette.surfaceMuted,
+                          opacity: dismissible ? 1 : 0.45,
                         },
                       ]}
                     >
@@ -277,7 +320,7 @@ export function BottomSheetModal({
 
             {typeof children === "function" ? children(helpers) : children}
           </Animated.View>
-        </View>
+        </KeyboardAvoidingView>
       </GestureHandlerRootView>
     </Modal>
   );

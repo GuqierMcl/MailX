@@ -20,6 +20,7 @@ import {
   SettingsGroup,
 } from "@/components/settings/SettingsPrimitives";
 import { findMobileProvider } from "@/features/accounts/providers";
+import { classifyAccountAttention } from "@/lib/e2ee-sync-helpers";
 import { resolveMobileAccountSyncDisplay } from "@/lib/sync-status";
 import { useMailxApp } from "@/state/app-context";
 import { useMailxTheme } from "@/theme/theme-context";
@@ -105,6 +106,37 @@ export default function AccountsScreen() {
                 sync,
                 syncQuietNow,
               );
+              const attention = classifyAccountAttention(account);
+              const attentionStatus =
+                attention.kind === "missingPassword"
+                  ? {
+                      text: t("accounts:statusMissingPassword", {
+                        defaultValue: "Password needed",
+                      }),
+                      color: palette.warning,
+                    }
+                  : attention.kind === "needsSecurityConfirm"
+                    ? {
+                        text: t("accounts:statusNeedsSecurityConfirm", {
+                          defaultValue: "Security confirmation needed",
+                        }),
+                        color: palette.warning,
+                      }
+                    : attention.kind === "oauthReauth"
+                      ? {
+                          text: t("accounts:statusOauthReauth", {
+                            defaultValue: "Sign-in required",
+                          }),
+                          color: palette.warning,
+                        }
+                      : attention.kind === "desktopProtocol"
+                        ? {
+                            text: t("accounts:statusDesktopProtocol", {
+                              defaultValue: "Desktop protocol (read-only)",
+                            }),
+                            color: palette.textSubtle,
+                          }
+                        : null;
 
               return (
                 <Pressable
@@ -136,12 +168,31 @@ export default function AccountsScreen() {
                   />
 
                   <View style={styles.info}>
-                    <Text
-                      style={[styles.name, { color: palette.text }]}
-                      numberOfLines={1}
-                    >
-                      {account.displayName}
-                    </Text>
+                    <View style={styles.nameRow}>
+                      <Text
+                        style={[styles.name, { color: palette.text }]}
+                        numberOfLines={1}
+                      >
+                        {account.displayName}
+                      </Text>
+                      {attention.protocolBadge ? (
+                        <View
+                          style={[
+                            styles.protocolBadge,
+                            { backgroundColor: palette.surfaceMuted },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.protocolBadgeText,
+                              { color: palette.textMuted },
+                            ]}
+                          >
+                            {attention.protocolBadge}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
                     <Text
                       style={[styles.email, { color: palette.textMuted }]}
                       numberOfLines={1}
@@ -150,69 +201,97 @@ export default function AccountsScreen() {
                     </Text>
 
                     <View style={styles.statusRow}>
-                      {syncDisplay.kind === "syncing" ? (
-                        <ActivityIndicator
-                          size="small"
-                          color={palette.primary}
-                          style={styles.syncSpinner}
-                        />
+                      {attentionStatus ? (
+                        <>
+                          <View
+                            style={[
+                              styles.statusDot,
+                              { backgroundColor: attentionStatus.color },
+                            ]}
+                          />
+                          <Text
+                            style={[
+                              styles.statusText,
+                              { color: attentionStatus.color },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {attentionStatus.text}
+                          </Text>
+                        </>
                       ) : (
-                        <View
-                          style={[
-                            styles.statusDot,
-                            {
-                              backgroundColor:
-                                syncDisplay.kind === "stopped"
-                                  ? palette.destructive
-                                  : syncDisplay.kind === "retrying"
-                                    ? palette.warning
-                                    : palette.offlineGreen,
-                            },
-                          ]}
-                        />
-                      )}
+                        <>
+                          {syncDisplay.kind === "syncing" ? (
+                            <ActivityIndicator
+                              size="small"
+                              color={palette.primary}
+                              style={styles.syncSpinner}
+                            />
+                          ) : (
+                            <View
+                              style={[
+                                styles.statusDot,
+                                {
+                                  backgroundColor:
+                                    syncDisplay.kind === "stopped"
+                                      ? palette.destructive
+                                      : syncDisplay.kind === "retrying"
+                                        ? palette.warning
+                                        : palette.offlineGreen,
+                                },
+                              ]}
+                            />
+                          )}
 
-                      {syncDisplay.kind === "stopped" ? (
-                        <Text
-                          style={[
-                            styles.statusText,
-                            { color: palette.destructive },
-                          ]}
-                          numberOfLines={1}
-                        >
-                          {t(`errors:${syncDisplay.failure.code}`, {
-                            defaultValue: syncDisplay.failure.message,
-                          })}
-                        </Text>
-                      ) : syncDisplay.kind === "retrying" ? (
-                        <Text
-                          style={[styles.statusText, { color: palette.warning }]}
-                          numberOfLines={1}
-                        >
-                          {t("accounts:syncRetrying", {
-                            reason: t(`errors:${syncDisplay.failure.code}`, {
-                              defaultValue: syncDisplay.failure.message,
-                            }),
-                            defaultValue: `Retrying: ${syncDisplay.failure.message}`,
-                          })}
-                        </Text>
-                      ) : syncDisplay.kind === "syncing" ? (
-                        <Text
-                          style={[styles.statusText, { color: palette.primary }]}
-                          numberOfLines={1}
-                        >
-                          {t("mail:syncing", { defaultValue: "Syncing…" })}
-                        </Text>
-                      ) : (
-                        <Text
-                          style={[
-                            styles.statusText,
-                            { color: palette.textSubtle },
-                          ]}
-                          numberOfLines={1}
-                        >
-                          {t("accounts:connected", { defaultValue: "Connected" })}
-                        </Text>
+                          {syncDisplay.kind === "stopped" ? (
+                            <Text
+                              style={[
+                                styles.statusText,
+                                { color: palette.destructive },
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {t(`errors:${syncDisplay.failure.code}`, {
+                                defaultValue: syncDisplay.failure.message,
+                              })}
+                            </Text>
+                          ) : syncDisplay.kind === "retrying" ? (
+                            <Text
+                              style={[
+                                styles.statusText,
+                                { color: palette.warning },
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {t("accounts:syncRetrying", {
+                                reason: t(`errors:${syncDisplay.failure.code}`, {
+                                  defaultValue: syncDisplay.failure.message,
+                                }),
+                                defaultValue: `Retrying: ${syncDisplay.failure.message}`,
+                              })}
+                            </Text>
+                          ) : syncDisplay.kind === "syncing" ? (
+                            <Text
+                              style={[
+                                styles.statusText,
+                                { color: palette.primary },
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {t("mail:syncing", { defaultValue: "Syncing…" })}
+                            </Text>
+                          ) : (
+                            <Text
+                              style={[
+                                styles.statusText,
+                                { color: palette.textSubtle },
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {t("accounts:connected", { defaultValue: "Connected" })}
+                            </Text>
+                          )}
+                        </>
                       )}
                     </View>
                   </View>
@@ -281,9 +360,25 @@ const styles = StyleSheet.create({
     minWidth: 0,
     gap: 2,
   },
+  nameRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
   name: {
     fontSize: 16,
     fontWeight: "600",
+    flexShrink: 1,
+  },
+  protocolBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 6,
+  },
+  protocolBadgeText: {
+    fontSize: 10.5,
+    fontWeight: "700",
+    letterSpacing: 0.2,
   },
   email: {
     fontSize: 13.5,

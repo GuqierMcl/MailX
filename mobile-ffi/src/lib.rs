@@ -91,6 +91,7 @@ struct MobileHost {
     assistant: Arc<Mutex<Option<Assistant>>>,
     events: Events,
     body_protocol: Arc<MobileBodyProtocol>,
+    bg_e2ee_flush: Arc<Mutex<Option<tokio::task::AbortHandle>>>,
     // Declared before `runtime` so `MailxCore`'s `Closing::drop` runs while the
     // Tokio runtime is still alive to abort and await background workers.
     core: MailxCore,
@@ -99,6 +100,11 @@ struct MobileHost {
 
 impl Drop for MobileHost {
     fn drop(&mut self) {
+        if let Ok(mut guard) = self.bg_e2ee_flush.lock()
+            && let Some(handle) = guard.take()
+        {
+            handle.abort();
+        }
         self.body_protocol.release_all();
     }
 }
@@ -112,6 +118,7 @@ pub(crate) struct HostHandles {
     pub(crate) assistant: Arc<Mutex<Option<Assistant>>>,
     pub(crate) events: Events,
     pub(crate) body_protocol: Arc<MobileBodyProtocol>,
+    pub(crate) bg_e2ee_flush: Arc<Mutex<Option<tokio::task::AbortHandle>>>,
     pub(crate) core: MailxCore,
     pub(crate) runtime: Handle,
 }
@@ -147,6 +154,7 @@ impl MobileHost {
             assistant: self.assistant.clone(),
             events: self.events.clone(),
             body_protocol: self.body_protocol.clone(),
+            bg_e2ee_flush: self.bg_e2ee_flush.clone(),
             core: self.core.clone(),
             runtime: self.runtime.handle().clone(),
         }
@@ -285,8 +293,17 @@ pub(crate) fn init_inner(data_dir: &str) -> Result<MobileHostStatus, AppError> {
         return build_host_status(&existing.data_dir, &existing.settings, &existing.core);
     }
 
-    // Drop any previous instance before opening the new directory lock.
-    *guard = None;
+    // Drop any previous instance cleanly before opening the new directory lock.
+    if let Some(previous) = guard.take() {
+        if let Ok(mut flush_slot) = previous.bg_e2ee_flush.lock()
+            && let Some(handle) = flush_slot.take()
+        {
+            handle.abort();
+        }
+        commands::prune_backup_exports_in_cache(&previous.data_dir);
+        drop(previous);
+    }
+    commands::prune_backup_exports_in_cache(&canonical_dir);
 
     let settings = Arc::new(SettingsStore::open(&canonical_dir)?);
     let runtime = RuntimeBuilder::new_multi_thread()
@@ -323,6 +340,7 @@ pub(crate) fn init_inner(data_dir: &str) -> Result<MobileHostStatus, AppError> {
         assistant: Arc::new(Mutex::new(None)),
         events,
         body_protocol: Arc::new(MobileBodyProtocol::default()),
+        bg_e2ee_flush: Arc::new(Mutex::new(None)),
         core,
         runtime,
     };
@@ -331,10 +349,28 @@ pub(crate) fn init_inner(data_dir: &str) -> Result<MobileHostStatus, AppError> {
 }
 
 pub(crate) fn shutdown_inner() -> bool {
-    let mut guard = host_slot()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard.take().is_some()
+    let taken = {
+        let mut guard = host_slot()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.take()
+    };
+    if let Some(host) = taken {
+        if let Ok(mut flush_slot) = host.bg_e2ee_flush.lock()
+            && let Some(handle) = flush_slot.take()
+        {
+            handle.abort();
+        }
+        host.runtime.block_on(
+            host.core
+                .flush_e2ee_sync_on_exit(std::time::Duration::from_secs(3)),
+        );
+        commands::prune_backup_exports_in_cache(&host.data_dir);
+        drop(host);
+        true
+    } else {
+        false
+    }
 }
 
 pub(crate) fn invoke_inner(
@@ -1499,6 +1535,109 @@ mod tests {
         );
         assert_eq!(removed["ok"], true, "attachments_remove failed: {removed}");
         assert_eq!(removed["data"]["attachments"].as_array().unwrap().len(), 0);
+
+        let _ = take_json(mailx_shutdown());
+    }
+
+    #[test]
+    fn e2ee_backup_export_preview_and_import_round_trip_sandboxed() {
+        let _lock = test_lock();
+        let _ = take_json(mailx_shutdown());
+        install_test_secrets();
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        assert_eq!(call_init(&data_dir)["ok"], true);
+
+        // Create a local mail tag so the backup carries verifiable synced content.
+        let created_tag = call_invoke(
+            "tags_create",
+            Some(json!({
+                "request": {
+                    "name": "VIP Backup",
+                    "color": "#2563eb"
+                }
+            })),
+        );
+        assert_eq!(created_tag["ok"], true, "tags_create failed: {created_tag}");
+        let tag_id = created_tag["data"]["id"].as_str().unwrap().to_owned();
+
+        // 1) Export encrypted .mailxbak to sandboxed attachment-cache.
+        let exported = call_invoke(
+            "e2ee_backup_export_to_cache",
+            Some(json!({
+                "passphrase": "correct horse battery staple",
+                "includeSecrets": false
+            })),
+        );
+        assert_eq!(
+            exported["ok"], true,
+            "e2ee_backup_export_to_cache failed: {exported}"
+        );
+        let backup_path = exported["data"]["path"].as_str().unwrap().to_owned();
+        assert!(backup_path.ends_with(".mailxbak"));
+        assert!(backup_path.contains("attachment-cache"));
+
+        // 2) Wrong passphrase fails closed with syncPassphraseInvalid.
+        let bad_preview = call_invoke(
+            "e2ee_backup_preview_file",
+            Some(json!({
+                "path": backup_path,
+                "passphrase": "wrong passphrase"
+            })),
+        );
+        assert_eq!(bad_preview["ok"], false);
+        assert_eq!(bad_preview["error"]["code"], "syncPassphraseInvalid");
+
+        // 3) Reject internal SQLite file outside allowed cache dir.
+        let db_path = data_dir.join("mailx.sqlite3");
+        let blocked_db = call_invoke(
+            "e2ee_backup_preview_file",
+            Some(json!({
+                "path": db_path.to_string_lossy(),
+                "passphrase": "correct horse battery staple"
+            })),
+        );
+        assert_eq!(blocked_db["ok"], false);
+        assert_eq!(blocked_db["error"]["code"], "validation");
+
+        // 4) Correct passphrase previews remoteTagCount >= 1.
+        let preview = call_invoke(
+            "e2ee_backup_preview_file",
+            Some(json!({
+                "path": backup_path,
+                "passphrase": "correct horse battery staple"
+            })),
+        );
+        assert_eq!(
+            preview["ok"], true,
+            "e2ee_backup_preview_file failed: {preview}"
+        );
+        assert!(preview["data"]["remoteTagCount"].as_u64().unwrap() >= 1);
+
+        // 5) Delete tag locally and restore via e2ee_backup_import_file (preferRemote).
+        let del = call_invoke("tags_delete", Some(json!({ "id": tag_id })));
+        assert_eq!(del["ok"], true);
+        let imported = call_invoke(
+            "e2ee_backup_import_file",
+            Some(json!({
+                "path": backup_path,
+                "passphrase": "correct horse battery staple",
+                "strategy": "preferRemote"
+            })),
+        );
+        assert_eq!(
+            imported["ok"], true,
+            "e2ee_backup_import_file failed: {imported}"
+        );
+        assert!(imported["data"]["appliedRecords"].as_u64().unwrap() >= 1);
+        let tags_after = call_invoke("tags_list", None);
+        assert_eq!(tags_after["ok"], true);
+        let restored = tags_after["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "VIP Backup");
+        assert!(restored, "expected VIP Backup tag to be restored");
 
         let _ = take_json(mailx_shutdown());
     }

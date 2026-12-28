@@ -105,6 +105,7 @@ pub fn is_official_provider_url(kind: E2eeBackendKind, raw_url: &str) -> bool {
         return false;
     };
     let host = host.to_ascii_lowercase();
+    let host = host.trim_end_matches('.');
     let matches_domain = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
     match kind {
         E2eeBackendKind::GithubGist => matches_domain("github.com"),
@@ -1028,5 +1029,38 @@ pub mod record_kinds {
             PREF_NETWORK => categories.network_routes,
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{E2eeBackendKind, is_official_provider_url};
+
+    #[test]
+    fn official_provider_url_handles_trailing_dots_and_subdomains() {
+        assert!(is_official_provider_url(
+            E2eeBackendKind::GithubGist,
+            "http://api.github.com."
+        ));
+        assert!(is_official_provider_url(
+            E2eeBackendKind::Gitlab,
+            "https://GITLAB.COM.:443/"
+        ));
+        assert!(is_official_provider_url(
+            E2eeBackendKind::Gitee,
+            "http://gitee.com.."
+        ));
+        assert!(is_official_provider_url(
+            E2eeBackendKind::Cnb,
+            "https://api.cnb.cool."
+        ));
+        assert!(!is_official_provider_url(
+            E2eeBackendKind::Gitlab,
+            "https://gitlab.example.com."
+        ));
+        assert!(!is_official_provider_url(
+            E2eeBackendKind::Webdav,
+            "https://github.com"
+        ));
     }
 }

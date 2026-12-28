@@ -12,6 +12,7 @@ describe("settings-helpers", () => {
     expect(isMobileSettingsSection("general")).toBe(true);
     expect(isMobileSettingsSection("network")).toBe(true);
     expect(isMobileSettingsSection("appearance")).toBe(true);
+    expect(isMobileSettingsSection("syncBackup")).toBe(true);
     expect(isMobileSettingsSection("receiving")).toBe(true);
     expect(isMobileSettingsSection("compose")).toBe(true);
     expect(isMobileSettingsSection("enhancements")).toBe(true);

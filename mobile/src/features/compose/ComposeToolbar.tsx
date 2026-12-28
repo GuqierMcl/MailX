@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from "react";
 import {
-  KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
@@ -586,10 +585,7 @@ export function ComposeToolbar({
         closeAccessibilityLabel={t("common:close", { defaultValue: "Close" })}
       >
         {() => (
-          <KeyboardAvoidingView
-            behavior={Platform.OS === "ios" ? "padding" : undefined}
-          >
-            <View style={styles.linkSheetBody}>
+          <View style={styles.linkSheetBody}>
               <View
                 style={[
                   styles.linkInputWrap,
@@ -659,8 +655,7 @@ export function ComposeToolbar({
                   style={styles.linkActionApply}
                 />
               </View>
-            </View>
-          </KeyboardAvoidingView>
+          </View>
         )}
       </BottomSheetModal>
     </View>

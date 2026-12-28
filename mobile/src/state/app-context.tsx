@@ -14,6 +14,7 @@ import { useTranslation } from "react-i18next";
 import type {
   Account,
   AccountSyncState,
+  E2eeSyncChanged,
   EmailPage,
   FolderRole,
   OutboxChanged,
@@ -676,6 +677,37 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
           void queryClient.invalidateQueries({ queryKey: ["drafts"] });
           void queryClient.invalidateQueries({ queryKey: ["outbox"] });
           setScope({ kind: "unified", role: "inbox" });
+          break;
+        }
+        case "e2eeSync": {
+          const e2eeData = (event as { data?: E2eeSyncChanged }).data;
+          if (e2eeData?.status) {
+            queryClient.setQueryData(["e2eeSync"], e2eeData.status);
+          } else {
+            void queryClient.invalidateQueries({ queryKey: ["e2eeSync"] });
+          }
+          const appliedCount = e2eeData?.appliedRecords ?? 0;
+          if (
+            appliedCount > 0 ||
+            typeof e2eeData?.settingsRevision === "number"
+          ) {
+            void queryClient.invalidateQueries({ queryKey: ["accounts"] });
+            void queryClient.invalidateQueries({ queryKey: ["folders"] });
+            void queryClient.invalidateQueries({ queryKey: ["emails"] });
+            void queryClient.invalidateQueries({ queryKey: ["tags"] });
+            void queryClient.invalidateQueries({ queryKey: ["signatures"] });
+            void queryClient.invalidateQueries({ queryKey: ["identities"] });
+            void queryClient.invalidateQueries({ queryKey: ["settings"] });
+            void queryClient.invalidateQueries({ queryKey: ["emailDetail"] });
+            void queryClient.invalidateQueries({ queryKey: ["conversation"] });
+            void queryClient.invalidateQueries({
+              queryKey: ["networkProxyPassword"],
+            });
+            if (appliedCount > 0) {
+              void queryClient.invalidateQueries({ queryKey: ["drafts"] });
+              void queryClient.invalidateQueries({ queryKey: ["outbox"] });
+            }
+          }
           break;
         }
         default:

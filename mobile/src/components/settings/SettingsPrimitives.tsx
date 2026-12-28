@@ -186,12 +186,14 @@ export interface SettingsValueRowProps {
   icon?: SettingsIoniconName;
   iconColor?: string;
   leading?: React.ReactNode;
+  trailingIcon?: "expand" | "forward";
+  disabled?: boolean;
   onPress: () => void;
 }
 
 /**
  * Interactive settings row for 4+ options or rich choices; opens a
- * `SettingsPickerSheet` on tap.
+ * `SettingsPickerSheet` on tap, or a secondary action sheet when `trailingIcon="forward"`.
  */
 export function SettingsValueRow({
   label,
@@ -200,12 +202,15 @@ export function SettingsValueRow({
   icon,
   iconColor,
   leading,
+  trailingIcon = "expand",
+  disabled = false,
   onPress,
 }: SettingsValueRowProps) {
   const { palette } = useMailxTheme();
 
   return (
     <Pressable
+      disabled={disabled}
       onPress={() => {
         if (Platform.OS === "ios") {
           void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -213,10 +218,12 @@ export function SettingsValueRow({
         onPress();
       }}
       accessibilityRole="button"
-      accessibilityLabel={`${label}, ${valueLabel}`}
+      accessibilityState={{ disabled }}
+      accessibilityLabel={valueLabel ? `${label}, ${valueLabel}` : label}
       style={({ pressed }) => [
         styles.valueRow,
         pressed ? { backgroundColor: palette.rowPressBg } : undefined,
+        disabled ? { opacity: 0.5 } : undefined,
       ]}
     >
       <View style={styles.valueRowLeft}>
@@ -254,14 +261,16 @@ export function SettingsValueRow({
         </View>
       </View>
       <View style={styles.valueRowRight}>
-        <Text
-          style={[styles.valueLabel, { color: palette.textMuted }]}
-          numberOfLines={1}
-        >
-          {valueLabel}
-        </Text>
+        {valueLabel ? (
+          <Text
+            style={[styles.valueLabel, { color: palette.textMuted }]}
+            numberOfLines={1}
+          >
+            {valueLabel}
+          </Text>
+        ) : null}
         <Ionicons
-          name="chevron-expand"
+          name={trailingIcon === "forward" ? "chevron-forward" : "chevron-expand"}
           size={15}
           color={palette.textSubtle}
         />
@@ -274,6 +283,7 @@ export interface SettingsSwitchRowProps {
   label: string;
   subtitle?: string;
   value: boolean;
+  disabled?: boolean;
   onValueChange: (next: boolean) => void;
 }
 
@@ -281,12 +291,13 @@ export function SettingsSwitchRow({
   label,
   subtitle,
   value,
+  disabled = false,
   onValueChange,
 }: SettingsSwitchRowProps) {
   const { palette } = useMailxTheme();
 
   return (
-    <View style={styles.switchRow}>
+    <View style={[styles.switchRow, disabled ? { opacity: 0.55 } : undefined]}>
       <View style={styles.switchTextCol}>
         <Text style={[styles.rowLabel, { color: palette.text }]}>{label}</Text>
         {subtitle ? (
@@ -297,6 +308,7 @@ export function SettingsSwitchRow({
       </View>
       <Switch
         value={value}
+        disabled={disabled}
         onValueChange={onValueChange}
         trackColor={{ false: palette.controlBg, true: palette.primary }}
       />

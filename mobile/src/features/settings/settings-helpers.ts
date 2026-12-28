@@ -4,6 +4,7 @@ export const MOBILE_SETTINGS_SECTIONS = [
   "general",
   "network",
   "appearance",
+  "syncBackup",
   "receiving",
   "compose",
   "enhancements",

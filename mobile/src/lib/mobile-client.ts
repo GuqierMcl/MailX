@@ -5,6 +5,10 @@ import type {
   AppError,
   Draft,
   DraftChanged,
+  E2eeBackupImportOutcome,
+  E2eeMergePreview,
+  E2eeMergeStrategy,
+  E2eeSyncChanged,
   ErrorCode,
   OutboxChanged,
   VerificationCodeCopyOutcome,
@@ -16,6 +20,7 @@ import {
 
 import {
   beginBackgroundDrain,
+  copySensitiveToClipboard,
   copyToClipboard,
   initCore,
   invokeRaw,
@@ -95,6 +100,7 @@ export type CoreEventPayload =
   | { type: "sentCopies"; data?: { accountId: string } }
   | { type: "deletions"; data?: { accountId: string } }
   | { type: "moves"; data?: { accountId: string } }
+  | { type: "e2eeSync"; data?: E2eeSyncChanged }
   | { type: string; data?: unknown; [key: string]: unknown };
 
 export type BridgeEventEnvelope = {
@@ -317,8 +323,42 @@ export const mobileClient = {
   removeNetworkProxyPassword: coreRpc.removeNetworkProxyPassword,
   testNetworkRoute: coreRpc.testNetworkRoute,
 
+  // Shared end-to-end encrypted configuration sync
+  e2eeSyncStatus: coreRpc.e2eeSyncStatus,
+  e2eeSyncSaveConfig: coreRpc.e2eeSyncSaveConfig,
+  e2eeSyncTestConnection: coreRpc.e2eeSyncTestConnection,
+  e2eeSyncSetupOrUnlock: coreRpc.e2eeSyncSetupOrUnlock,
+  e2eeSyncRunNow: coreRpc.e2eeSyncRunNow,
+  e2eeSyncRestoreFromRemote: coreRpc.e2eeSyncRestoreFromRemote,
+  e2eeSyncLock: coreRpc.e2eeSyncLock,
+  e2eeSyncDisconnect: coreRpc.e2eeSyncDisconnect,
+  e2eeSyncChangePassphrase: coreRpc.e2eeSyncChangePassphrase,
+  e2eeSyncRecoveryKey: coreRpc.e2eeSyncRecoveryKey,
+  e2eeSyncResetPassphrase: coreRpc.e2eeSyncResetPassphrase,
+  e2eeSyncClearRemoteSecrets: coreRpc.e2eeSyncClearRemoteSecrets,
+
+  // Mobile-host-specific sandboxed `.mailxbak` backup export / preview / import
+  e2eeBackupExportToCache: (args: {
+    passphrase: string;
+    includeSecrets: boolean;
+  }) => rpcCall<ExportedAttachment>("e2ee_backup_export_to_cache", args),
+
+  e2eeBackupPreviewFile: (args: {
+    path: string;
+    passphrase?: string;
+    recoveryKey?: string;
+  }) => rpcCall<E2eeMergePreview>("e2ee_backup_preview_file", args),
+
+  e2eeBackupImportFile: (args: {
+    path: string;
+    passphrase?: string;
+    recoveryKey?: string;
+    strategy: E2eeMergeStrategy;
+  }) => rpcCall<E2eeBackupImportOutcome>("e2ee_backup_import_file", args),
+
   // Native platform helpers
   copyToClipboard,
+  copySensitiveToClipboard,
   openExternalUrl,
   previewFile,
   shareFile,

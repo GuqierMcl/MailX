@@ -52,6 +52,7 @@ interface MailxCoreBridgeNativeModule {
   shutdownCore(): Promise<string>;
   invoke(command: string, payloadJson: string): Promise<string>;
   copyToClipboard(text: string): void;
+  copySensitiveToClipboard?(text: string): void;
   openExternalUrl(url: string): Promise<boolean>;
   previewFile(path: string): Promise<boolean>;
   shareFile(path: string): Promise<boolean>;
@@ -85,6 +86,14 @@ export async function invokeRaw(
 
 export function copyToClipboard(text: string): void {
   nativeModule.copyToClipboard(text);
+}
+
+export function copySensitiveToClipboard(text: string): void {
+  if (typeof nativeModule.copySensitiveToClipboard === "function") {
+    nativeModule.copySensitiveToClipboard(text);
+  } else {
+    nativeModule.copyToClipboard(text);
+  }
 }
 
 export async function openExternalUrl(url: string): Promise<boolean> {

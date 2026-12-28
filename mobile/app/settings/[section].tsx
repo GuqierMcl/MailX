@@ -67,6 +67,7 @@ import {
   parseTrustedImageInput,
   type MobileSettingsSection,
 } from "@/features/settings/settings-helpers";
+import { SyncBackupSection } from "@/features/settings/SyncBackupSection";
 import {
   canAccountSend,
   formatSignatureSingleLinePreview,
@@ -1732,6 +1733,8 @@ export default function SettingsSectionScreen() {
           </>
         ) : null}
 
+        {section === "syncBackup" ? <SyncBackupSection /> : null}
+
         {section === "receiving" ? (
           <>
             <SettingsGroup
@@ -2710,8 +2713,9 @@ export default function SettingsSectionScreen() {
       {/* Signature Create / Edit Sheet */}
       <BottomSheetModal
         visible={sigEditorVisible}
+        dismissible={!sigSaving && !sigDeleting}
         onClose={() => {
-          if (!sigSaving && !sigDeleting) setSigEditorVisible(false);
+          setSigEditorVisible(false);
         }}
         title={
           editingSignature
@@ -2725,14 +2729,11 @@ export default function SettingsSectionScreen() {
         closeAccessibilityLabel={closeLabel}
       >
         {() => (
-          <KeyboardAvoidingView
-            behavior={Platform.OS === "ios" ? "padding" : undefined}
+          <ScrollView
+            contentContainerStyle={styles.sigSheetContent}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
           >
-            <ScrollView
-              contentContainerStyle={styles.sigSheetContent}
-              keyboardShouldPersistTaps="handled"
-              showsVerticalScrollIndicator={false}
-            >
               <View style={styles.sigFieldBlock}>
                 <Text
                   style={[styles.sigFieldLabel, { color: palette.textMuted }]}
@@ -2891,8 +2892,7 @@ export default function SettingsSectionScreen() {
                   style={styles.sigSaveBtn}
                 />
               </View>
-            </ScrollView>
-          </KeyboardAvoidingView>
+          </ScrollView>
         )}
       </BottomSheetModal>
     </KeyboardAvoidingView>

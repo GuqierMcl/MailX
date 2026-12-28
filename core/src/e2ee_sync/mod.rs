@@ -338,7 +338,7 @@ impl CloudSyncManager {
         }
     }
 
-    pub(crate) async fn flush_on_exit(&self, budget: Duration) {
+    pub async fn flush_on_exit(&self, budget: Duration) {
         let should_flush = {
             let Some(service) = self.service.upgrade() else {
                 return;
