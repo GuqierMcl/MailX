@@ -162,6 +162,14 @@ macro_rules! blocked_sql {
 }
 pub(super) use blocked_sql;
 
+// Only ready bodies can change OfflineState based on the partial marker. A
+// mailbox-wide probe for is_partial = 1 would scan every fully cached body.
+macro_rules! partial_body_sql {
+    () => {
+        "CASE WHEN m.body_state = 'ready' THEN EXISTS (SELECT 1 FROM message_bodies b WHERE b.message_id = m.id AND b.is_partial = 1) ELSE 0 END"
+    };
+}
+
 macro_rules! effective_category_sql {
     () => {
         $crate::storage::messages::effective_category_sql!("m")
@@ -440,7 +448,6 @@ pub(super) struct QueryTablePresence {
     pub(super) has_set_aside: bool,
     pub(super) has_priority_senders: bool,
     pub(super) has_blocked_senders: bool,
-    pub(super) has_partial_bodies: bool,
     pub(super) cat: CategoryQueryPlan,
 }
 
@@ -455,8 +462,7 @@ impl QueryTablePresence {
             has_set_aside,
             has_priority_senders,
             has_blocked_senders,
-            has_partial_bodies,
-        ): (bool, bool, bool, bool, bool, bool, bool, bool, bool) = conn
+        ): (bool, bool, bool, bool, bool, bool, bool, bool) = conn
             .prepare_cached(
                 "SELECT
                    EXISTS(SELECT 1 FROM message_deletions),
@@ -466,8 +472,7 @@ impl QueryTablePresence {
                    EXISTS(SELECT 1 FROM message_snoozes WHERE snoozed_until IS NOT NULL),
                    EXISTS(SELECT 1 FROM message_set_aside),
                    EXISTS(SELECT 1 FROM sender_rules WHERE is_priority = 1),
-                   EXISTS(SELECT 1 FROM sender_rules WHERE is_blocked = 1),
-                   EXISTS(SELECT 1 FROM message_bodies WHERE is_partial = 1)",
+                   EXISTS(SELECT 1 FROM sender_rules WHERE is_blocked = 1)",
             )?
             .query_row([], |row| {
                 Ok((
@@ -479,7 +484,6 @@ impl QueryTablePresence {
                     row.get(5)?,
                     row.get(6)?,
                     row.get(7)?,
-                    row.get(8)?,
                 ))
             })?;
         let cat = CategoryQueryPlan::load(conn)?;
@@ -492,7 +496,6 @@ impl QueryTablePresence {
             has_set_aside,
             has_priority_senders,
             has_blocked_senders,
-            has_partial_bodies,
             cat,
         })
     }
@@ -586,11 +589,7 @@ impl QueryTablePresence {
         let priority = self.priority_sql("m");
         let blocked = self.blocked_sql("m");
         let cat = self.cat.effective_category_sql("m");
-        let partial = if self.has_partial_bodies {
-            "EXISTS (SELECT 1 FROM message_bodies b WHERE b.message_id = m.id AND b.is_partial = 1)"
-        } else {
-            "0"
-        };
+        let partial = partial_body_sql!();
         format!(
             "m.id, m.account_id, {shown}, m.subject, m.from_name, m.from_address, m.received_at, m.is_read, m.is_flagged, m.has_attachment, m.preview, m.body_state, {pending_flags}, m.preview_state, m.to_addresses, json_array_length(m.to_addresses), 0, {archived}, {moving}, m.body_failure, m.sync_link_state, {priority}, {blocked}, {cat}, {partial}, m.is_replied, m.is_forwarded, m.preview_version, a.protocol_kind"
         )
@@ -3620,13 +3619,11 @@ impl Storage {
             }
         }
         let history_reached_end = total > 0 && total == reached_end_count;
-        let indexed_bodies: i64 = if include_indexed_bodies {
-            let indexed_filter = ScopeFilter::new(query)?;
-            self.db.query_row(
-                &indexed_bodies_sql(&indexed_filter),
-                params_from_iter(indexed_filter.values),
-                |row| row.get(0),
-            )?
+        let indexed_bodies: i64 = if include_indexed_bodies && !scoped.is_empty() {
+            let (sql, values) = indexed_bodies_query(query)?;
+            self.db
+                .prepare_cached(&sql)?
+                .query_row(params_from_iter(values), |row| row.get(0))?
         } else {
             0
         };
@@ -4516,7 +4513,9 @@ const SUMMARY_COLUMNS: &str = concat!(
     blocked_sql!(),
     ", ",
     effective_category_sql!(),
-    ", EXISTS (SELECT 1 FROM message_bodies b WHERE b.message_id = m.id AND b.is_partial = 1), m.is_replied, m.is_forwarded, m.preview_version, a.protocol_kind"
+    ", ",
+    partial_body_sql!(),
+    ", m.is_replied, m.is_forwarded, m.preview_version, a.protocol_kind"
 );
 pub(super) const SUMMARY_LEN: usize = 29;
 /// Same 29 columns for a local Sent copy; `to` is the stored recipient preview
@@ -5139,21 +5138,34 @@ fn per_folder_ok(
         && folders * (extra_values + 2) <= MAX_PER_FOLDER_PARAMS
 }
 
-/// How much of the scoped mail already has its body indexed. Written as a join
-/// from `search_docs` so the partial `search_docs_with_body` index can answer it
-/// without touching header-only index rows.
-fn indexed_bodies_sql(filter: &ScopeFilter) -> String {
-    format!(
-        "SELECT COUNT(*) FROM search_docs s
+/// For a specific folder, look up present messages in folder order and probe
+/// the partial body index by ID. A broad search can have many header-only
+/// folders, so keep its ability to start from the smaller set of indexed bodies.
+pub(super) fn indexed_bodies_query(
+    query: &EmailListQuery,
+) -> Result<(String, Vec<Value>), AppError> {
+    let filter = ScopeFilter::new(query)?;
+    let source = if query.folder_id.is_some() {
+        "folders f
+         JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+         CROSS JOIN messages m INDEXED BY messages_by_folder ON m.folder_id = f.id
+              AND m.account_id = f.account_id AND m.mailbox_source_id = f.mailbox_source_id
+         CROSS JOIN search_docs s INDEXED BY search_docs_with_body ON s.email_id = m.id"
+    } else {
+        "search_docs s
          JOIN messages m ON m.id = s.email_id
          JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
          JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
-              AND f.mailbox_source_id = m.mailbox_source_id
-         WHERE s.has_body = 1 AND m.remote_state = 'present' AND f.selectable = 1
+              AND f.mailbox_source_id = m.mailbox_source_id"
+    };
+    let sql = format!(
+        "SELECT COUNT(*) FROM {source}
+         WHERE s.has_body = 1 AND m.remote_state = 'present'
            AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
            AND {}",
         filter.sql()
-    )
+    );
+    Ok((sql, filter.values))
 }
 
 #[derive(Clone, Copy)]

@@ -15,7 +15,9 @@ use uuid::Uuid;
 
 use super::Storage;
 use super::contacts::CandidateFilter;
-use super::messages::{OverviewScope, QueryTablePresence, SyncTarget, sender_pinned_source};
+use super::messages::{
+    OverviewScope, QueryTablePresence, SyncTarget, indexed_bodies_query, sender_pinned_source,
+};
 use crate::accounts::AccountService;
 use crate::accounts::types::CreateAccountRequest;
 use crate::mail::{
@@ -525,6 +527,70 @@ fn folder_counts_main_list_only_handles_pending_moves_accurately() {
         .unread_count;
     assert_eq!(inbox_main, 1);
     assert_eq!(arch_main, 2);
+}
+
+#[test]
+fn summary_and_search_coverage_use_keyed_body_lookups_without_analyze() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Storage::open(dir.path()).unwrap();
+    let db = &storage.db;
+    let presence = QueryTablePresence::load(db).unwrap();
+    let columns = presence.summary_columns();
+    let visible = presence.visible_messages("FROM messages m INDEXED BY messages_by_folder");
+    let page = eqp(
+        db,
+        &format!(
+            "SELECT {columns} {visible} AND m.folder_id = 'inbox'
+         ORDER BY m.received_at DESC, m.id DESC LIMIT 51"
+        ),
+    );
+    assert!(
+        page.iter()
+            .any(|line| line.contains("SEARCH b ") && line.contains("message_id=?")),
+        "{page:?}"
+    );
+    assert!(
+        !page
+            .iter()
+            .any(|line| line.contains("SCAN b ") || line.contains("TEMP B-TREE")),
+        "{page:?}"
+    );
+
+    let coverage = |query| {
+        let (sql, _) = indexed_bodies_query(&query).unwrap();
+        eqp(db, &sql.replace('?', "NULL"))
+    };
+    let folder = coverage(EmailListQuery {
+        folder_id: Some("inbox".into()),
+        ..Default::default()
+    });
+    assert!(
+        folder
+            .iter()
+            .any(|line| line.contains("SEARCH m ") && line.contains("messages_by_folder")),
+        "{folder:?}"
+    );
+    assert!(
+        folder
+            .iter()
+            .any(|line| line.contains("SEARCH s ") && line.contains("search_docs_with_body")),
+        "{folder:?}"
+    );
+    assert!(
+        !folder.iter().any(|line| line.contains("TEMP B-TREE")),
+        "{folder:?}"
+    );
+
+    let unified = coverage(EmailListQuery {
+        folder_role: Some(FolderRole::Inbox),
+        ..Default::default()
+    });
+    assert!(
+        unified
+            .iter()
+            .any(|line| line.contains("search_docs_with_body")),
+        "{unified:?}"
+    );
 }
 
 #[test]
