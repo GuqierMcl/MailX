@@ -425,11 +425,14 @@ describe('Now page', () => {
       statuses: { c1: ready('482914', 'rec-1') },
     })
     const section = await screen.findByRole('region', { name: '验证码' })
-    expect(await within(section).findByText('验证码 482914')).toBeInTheDocument()
-    await userEvent.click(within(section).getByRole('button', { name: '复制验证码 482914' }))
+    const row = within(section).getByRole('listitem')
+    const codeButton = await within(row).findByRole('button', { name: '复制验证码 482914' })
+    expect(codeButton).toHaveTextContent(/^482914$/)
+    expect(within(row).getAllByRole('button')).toHaveLength(2)
+    await userEvent.click(codeButton)
     expect(client.copyVerificationCode).toHaveBeenCalledWith('c1', 'rec-1')
     expect(await screen.findByText('验证码已复制')).toBeInTheDocument()
-    expect(within(section).getByRole('button', { name: '已复制' })).toBeInTheDocument()
+    expect(within(section).getByRole('button', { name: '已复制' })).toHaveAttribute('data-copied', '')
     expect(writeText).not.toHaveBeenCalled()
     await userEvent.click(within(section).getByRole('button', { name: '银行' }))
     expect(onOpenEmail).toHaveBeenCalledWith({ id: 'c1', accountId: account.id })
@@ -454,9 +457,9 @@ describe('Now page', () => {
       statuses: { c1: { state: 'notFound', code: null, recognitionId: null }, c2: { state: 'ambiguous', code: null, recognitionId: null }, c3: ready('333333') },
     })
     const section = await screen.findByRole('region', { name: '验证码' })
-    await waitFor(() => expect(within(section).queryByText('验证码 111111')).not.toBeInTheDocument())
-    await waitFor(() => expect(within(section).queryByText('验证码 222222')).not.toBeInTheDocument())
-    expect(within(section).getByText('验证码 333333')).toBeInTheDocument()
+    await waitFor(() => expect(within(section).queryByText('111111')).not.toBeInTheDocument())
+    await waitFor(() => expect(within(section).queryByText('222222')).not.toBeInTheDocument())
+    expect(within(section).getByRole('button', { name: '复制验证码 333333' })).toHaveTextContent(/^333333$/)
   })
 
   it('shows a code only once it can be copied', async () => {
@@ -474,8 +477,8 @@ describe('Now page', () => {
     await act(async () => finish({ emailId: 'c1', ...ready('482913') }))
     const section = await screen.findByRole('region', { name: '验证码' })
     expect(within(section).getByRole('button', { name: '复制验证码 482913' })).toBeEnabled()
-    expect(within(section).queryByText('验证码 555123')).not.toBeInTheDocument()
-    expect(within(section).queryByText('验证码 777888')).not.toBeInTheDocument()
+    expect(within(section).queryByText('555123')).not.toBeInTheDocument()
+    expect(within(section).queryByText('777888')).not.toBeInTheDocument()
     expect(client.copyVerificationCode).not.toHaveBeenCalled()
   })
 
@@ -491,7 +494,7 @@ describe('Now page', () => {
         statuses: { n1: ready('706152', 'rec-n1') },
       })
       const section = await screen.findByRole('region', { name: '验证码' })
-      expect(await within(section).findByText('验证码 706152')).toBeInTheDocument()
+      expect(await within(section).findByRole('button', { name: '复制验证码 706152' })).toHaveTextContent(/^706152$/)
       expect(within(section).getByRole('button', { name: '云服务' })).toBeInTheDocument()
       expect(requested).toHaveBeenCalledWith([{ emailId: 'n1', bodyState: 'missing' }])
       expect(client.getVerificationCode).toHaveBeenCalledWith('n1', true)
@@ -518,10 +521,10 @@ describe('Now page', () => {
         statuses: { c1: ready('482913'), n1: ready('706152'), n2: ready('999999') },
       })
       const section = await screen.findByRole('region', { name: '验证码' })
-      await within(section).findByText('验证码 706152')
-      const codes = within(section).getAllByText(/^验证码 \d+$/).map((node) => node.textContent)
-      expect(codes).toEqual(['验证码 706152', '验证码 482913'])
-      expect(within(section).queryByText('验证码 999999')).not.toBeInTheDocument()
+      await within(section).findByRole('button', { name: '复制验证码 706152' })
+      const codes = within(section).getAllByRole('button', { name: /^复制验证码 \d+$/ }).map((node) => node.textContent)
+      expect(codes).toEqual(['706152', '482913'])
+      expect(within(section).queryByText('999999')).not.toBeInTheDocument()
     })
   })
 

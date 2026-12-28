@@ -123,7 +123,6 @@
   "statPriorityUnread": "Priority unread",
   "starredUnread": "Unread starred",
   "codes": "Verification codes",
-  "codeLabel": "Code {{code}}",
   "copyCode": "Copy code {{code}}",
   "attachments": "Recent attachments",
   "attachment": "Attachment",
