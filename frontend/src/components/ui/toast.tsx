@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect } from "react"
+import { useEffect, useLayoutEffect, useRef, type RefObject } from "react"
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 
@@ -164,20 +164,54 @@ const toast = {
 const ICONS = { info: InformationCircleIcon, success: CheckmarkCircle02Icon, error: Alert02Icon }
 const ICON_COLOR = { info: "text-muted-foreground", success: "text-emerald-600 dark:text-emerald-400", error: "text-destructive" }
 
-function ToastList() {
+function ToastList({ viewportRef }: { viewportRef: RefObject<HTMLDivElement | null> }) {
   useTranslation()
   const { toasts } = ToastPrimitive.useToastManager()
-  return toasts.map((item) => {
+  const waitingForRow = useRef(false)
+
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current
+    if (!viewport) return
+    const active = viewport.ownerDocument.activeElement
+    const visible = toasts.slice(0, MAX_VISIBLE)
+    if (waitingForRow.current && active === viewport) {
+      if (visible.some((item) => item.transitionStatus === "ending")) return
+      waitingForRow.current = false
+      visible.at(-1)?.ref?.current?.focus({ preventScroll: true })
+      return
+    }
+
+    // Base UI tries to focus the queued row while it is still hidden. Hold
+    // keyboard focus on the viewport only if the outgoing row still owns it.
+    waitingForRow.current = toasts.length > MAX_VISIBLE && !!active?.matches(":focus-visible") &&
+      visible.some((item) => item.transitionStatus === "ending" && item.ref?.current?.contains(active))
+    if (waitingForRow.current) viewport.focus({ preventScroll: true })
+  }, [toasts, viewportRef])
+
+  useEffect(() => {
+    // Removing or hiding the target can skip mouseleave and blur.
+    const viewport = viewportRef.current
+    if (!viewport || !viewportPaused) return
+    const active = viewport.ownerDocument.activeElement
+    viewportFocused = viewport.contains(active) && !active?.closest("[hidden]")
+    viewportHovered = viewport.querySelector('[data-slot="toast"]:not([hidden]):hover') !== null
+    syncViewportPause()
+  }, [toasts, viewportRef])
+
+  // Keep overflow mounted for Undo and expiry. Base UI promotes the next item
+  // immediately, but an exiting toast still takes up a row until it unmounts.
+  return toasts.map((item, index) => {
     const kind = (item.type && item.type in ICONS ? item.type : "info") as Kind
     return (
       <ToastPrimitive.Root
         key={item.id}
         toast={item}
+        hidden={item.limited || index >= MAX_VISIBLE}
         data-slot="toast"
         className={cn(
-          "pointer-events-auto flex w-80 max-w-[calc(100vw-2rem)] items-start gap-3 rounded-lg bg-popover p-3 text-popover-foreground shadow-lg ring-1 ring-foreground/10 outline-none",
+          "pointer-events-auto flex w-80 max-w-[calc(100vw-2rem)] items-start gap-3 rounded-lg bg-popover p-3 text-popover-foreground shadow-lg ring-1 ring-foreground/10 outline-none focus-visible:ring-2 focus-visible:ring-ring",
           instantCloseIds.has(item.id) ? "transition-none" : "transition-all duration-200",
-          "data-starting-style:translate-y-2 data-starting-style:opacity-0 data-ending-style:translate-x-4 data-ending-style:opacity-0 data-limited:opacity-0",
+          "data-starting-style:translate-y-2 data-starting-style:opacity-0 data-ending-style:translate-x-4 data-ending-style:opacity-0",
         )}
       >
         <HugeiconsIcon icon={ICONS[kind]} className={cn("mt-0.5 size-4 shrink-0", ICON_COLOR[kind])} />
@@ -223,6 +257,7 @@ function ToastList() {
 /** Mount once, near the app root. */
 function Toaster() {
   const { t } = useTranslation('common')
+  const viewportRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     const handleBlur = () => {
@@ -266,6 +301,7 @@ function Toaster() {
     <ToastPrimitive.Provider toastManager={toastManager} limit={MAX_VISIBLE}>
       <ToastPrimitive.Portal>
         <ToastPrimitive.Viewport
+          ref={viewportRef}
           data-slot="toast-viewport"
           aria-label={t('notifications')}
           onMouseEnter={() => {
@@ -288,7 +324,7 @@ function Toaster() {
           }}
           className={cn("pointer-events-none fixed z-[100] flex flex-col gap-2", VIEWPORT_POSITION)}
         >
-          <ToastList />
+          <ToastList viewportRef={viewportRef} />
         </ToastPrimitive.Viewport>
       </ToastPrimitive.Portal>
     </ToastPrimitive.Provider>

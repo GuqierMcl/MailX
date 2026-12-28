@@ -50,6 +50,106 @@ describe('toast wall-clock expiry', () => {
     expect(screen.queryByText('已移到“已删除”')).not.toBeInTheDocument()
   })
 
+  it('keeps a burst within four rows through dismissal and preserves the next Undo action', async () => {
+    render(<Toaster />)
+    const undo = vi.fn()
+    act(() => {
+      for (let batch = 1; batch <= 11; batch++) {
+        toast.info(`Archived batch ${batch}`, { action: { label: 'Undo', onClick: () => undo(batch) } })
+      }
+    })
+
+    expect(screen.getAllByRole('dialog')).toHaveLength(4)
+    expect(screen.getByText('Archived batch 8')).toBeVisible()
+    expect(screen.getByText('Archived batch 7')).not.toBeVisible()
+    fireEvent.click(screen.getAllByText('×')[0])
+    // The exiting row still occupies a slot until its animation finishes.
+    expect(screen.getAllByRole('dialog')).toHaveLength(4)
+    await flushToastRemoval()
+    expect(screen.queryByText('Archived batch 11')).not.toBeInTheDocument()
+    expect(screen.getByText('Archived batch 7')).toBeVisible()
+    expect(screen.getByText('Archived batch 6')).not.toBeVisible()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Undo' })[3])
+    expect(undo).toHaveBeenCalledExactlyOnceWith(7)
+  })
+
+  it('resumes the remaining timeout when a hovered, focused close button disappears without leave or blur', async () => {
+    render(<Toaster />)
+    act(() => {
+      toast.info('Remaining')
+      toast.info('Dismiss me')
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+    const close = screen.getAllByText('×')[0]
+    fireEvent.mouseEnter(close)
+    fireEvent.focusIn(close)
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000) })
+    expect(screen.getByText('Remaining')).toBeVisible()
+    fireEvent.click(close)
+    await flushToastRemoval()
+    expect(screen.queryByText('Dismiss me')).not.toBeInTheDocument()
+    await act(async () => { await vi.advanceTimersByTimeAsync(2900) })
+    expect(screen.getByText('Remaining')).toBeVisible()
+    await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+    expect(screen.queryByText('Remaining')).not.toBeInTheDocument()
+  })
+
+  it('keeps expiry paused when keyboard focus moves to the next toast', async () => {
+    render(<Toaster />)
+    act(() => {
+      toast.info('Focused')
+      toast.info('Dismiss me')
+    })
+    const close = screen.getAllByText('×')[0]
+    act(() => { close.focus() })
+    fireEvent.click(close)
+    await flushToastRemoval()
+    const next = screen.getByRole('dialog', { name: 'Focused' })
+    expect(next).toHaveFocus()
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000) })
+    expect(next).toHaveFocus()
+    act(() => { next.blur() })
+    await act(async () => { await vi.advanceTimersByTimeAsync(5050) })
+    expect(screen.queryByText('Focused')).not.toBeInTheDocument()
+  })
+
+  it('hands keyboard focus to the queued toast once the fourth row finishes exiting', async () => {
+    render(<Toaster />)
+    act(() => {
+      for (let batch = 1; batch <= 5; batch++) toast.info(`Batch ${batch}`)
+    })
+    const fourth = screen.getByRole('dialog', { name: 'Batch 2' })
+    act(() => { fourth.focus() })
+    fireEvent.keyDown(fourth, { key: 'Escape' })
+    expect(screen.getByLabelText('通知')).toHaveFocus()
+    expect(screen.getByText('Batch 1')).not.toBeVisible()
+    await flushToastRemoval()
+
+    const promoted = screen.getByRole('dialog', { name: 'Batch 1' })
+    expect(promoted).toHaveFocus()
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000) })
+    expect(promoted).toHaveFocus()
+    act(() => { promoted.blur() })
+    await act(async () => { await vi.advanceTimersByTimeAsync(5050) })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('does not take focus back if the user leaves during the fourth row exit', async () => {
+    render(<><button>Outside</button><Toaster /></>)
+    act(() => {
+      for (let batch = 1; batch <= 5; batch++) toast.info(`Batch ${batch}`)
+    })
+    const close = screen.getAllByText('×')[3]
+    act(() => { close.focus() })
+    fireEvent.keyDown(close, { key: 'Escape' })
+    expect(screen.getByLabelText('通知')).toHaveFocus()
+    const outside = screen.getByRole('button', { name: 'Outside' })
+    act(() => { outside.focus() })
+    await flushToastRemoval()
+    expect(screen.getByText('Batch 1')).toBeVisible()
+    expect(outside).toHaveFocus()
+  })
+
   it('dismisses stacked delete-undo toasts even after window blur and minimize to tray', async () => {
     render(<Toaster />)
     act(() => {
