@@ -11,7 +11,7 @@ use super::{AccountNotifications, Shown, plan_localized, show, window_in_front};
 use crate::state::DesktopState;
 
 const MAX_CODE_NOTICES: usize = 5;
-const PREPARATION_TIMEOUT: Duration = Duration::from_secs(5);
+const PREPARATION_TIMEOUT: Duration = Duration::from_secs(8);
 
 struct CodeState {
     batches: Arc<tokio::sync::Semaphore>,

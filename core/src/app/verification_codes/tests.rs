@@ -998,3 +998,251 @@ async fn negative_and_ambiguous_results_are_shared_without_exposing_candidates()
     assert!(!format!("{ready:?}").contains(ready.recognition_id.as_deref().unwrap()));
     assert!(serde_json::to_string(&ready).unwrap().contains("482913"));
 }
+
+#[tokio::test]
+async fn notification_and_auto_copy_tolerate_small_future_clock_skew_but_reject_far_future() {
+    let f = fixture(true);
+    let skewed = (Utc::now() + chrono::Duration::seconds(45)).to_rfc3339();
+    f.db.execute("UPDATE messages SET received_at = ?1", [&skewed])
+        .unwrap();
+    let code = f
+        .core
+        .notification_verification_code(f.id.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(code.code, "482913");
+    let status = f.core.cached_verification_code_status(&f.id).unwrap();
+    let outcome = f
+        .core
+        .copy_new_verification_code(&f.id, status.recognition_id.as_deref().unwrap(), |c| {
+            assert_eq!(c, "482913");
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(outcome.email_id, f.id);
+
+    let far_future = (Utc::now() + chrono::Duration::minutes(5)).to_rfc3339();
+    f.db.execute("UPDATE messages SET received_at = ?1", [&far_future])
+        .unwrap();
+    assert!(
+        f.core
+            .notification_verification_code(f.id.clone())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        f.core
+            .copy_new_verification_code(&f.id, status.recognition_id.as_deref().unwrap(), |_| {
+                panic!("far future message must not be copied")
+            })
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn prepare_inbox_arrivals_delivers_category_and_rule_muted_mail_without_notifying_and_excludes_blocked()
+ {
+    let f = fixture(true);
+    let now_str = Utc::now().to_rfc3339();
+    let (muted_id, rule_muted_id, blocked_id) = {
+        let mut service = f.core.accounts().unwrap();
+        let account = service.get(&f.account).unwrap();
+        let (_, ids) = seed(&mut service, &account, &[Some(64), Some(64), Some(64)]);
+        (ids[0].clone(), ids[1].clone(), ids[2].clone())
+    };
+    f.db.execute(
+        "UPDATE messages SET subject = 'Your verification code', from_address = 'auth@example.test', received_at = ?1, detected_category = 'notifications' WHERE id = ?2",
+        rusqlite::params![&now_str, &muted_id],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE messages SET subject = 'Login code', from_address = 'login@example.test', received_at = ?1, detected_category = 'personal' WHERE id = ?2",
+        rusqlite::params![&now_str, &rule_muted_id],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE messages SET subject = 'Security code', from_address = 'blocked@example.test', received_at = ?1, detected_category = 'personal' WHERE id = ?2",
+        rusqlite::params![&now_str, &blocked_id],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE mail_categories SET mute_notifications = 1 WHERE id = 'notifications'",
+        [],
+    )
+    .unwrap();
+    {
+        let mut service = f.core.accounts().unwrap();
+        service
+            .set_sender_rule(
+                "blocked@example.test",
+                crate::SenderRuleState {
+                    is_blocked: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+
+    let arrivals = vec![
+        crate::events::NewMailMessage {
+            email_id: muted_id.clone(),
+            from: crate::MailAddress {
+                name: None,
+                address: "auth@example.test".into(),
+            },
+            subject: "Your verification code".into(),
+            received_at: now_str.clone(),
+            is_priority: false,
+            in_main_list: false,
+        },
+        crate::events::NewMailMessage {
+            email_id: rule_muted_id.clone(),
+            from: crate::MailAddress {
+                name: None,
+                address: "login@example.test".into(),
+            },
+            subject: "Login code".into(),
+            received_at: now_str.clone(),
+            is_priority: false,
+            in_main_list: true,
+        },
+        crate::events::NewMailMessage {
+            email_id: blocked_id.clone(),
+            from: crate::MailAddress {
+                name: None,
+                address: "blocked@example.test".into(),
+            },
+            subject: "Security code".into(),
+            received_at: now_str,
+            is_priority: false,
+            in_main_list: true,
+        },
+    ];
+    let suppressed = std::collections::HashSet::from([rule_muted_id.clone()]);
+    let service = f.core.accounts().unwrap();
+    let (inbox_mail, notification_mail) = service
+        .prepare_inbox_arrivals(&f.account, "Test".into(), arrivals, &suppressed)
+        .unwrap();
+    assert!(notification_mail.is_none());
+    let inbox_mail = inbox_mail.expect("non-blocked muted arrivals must reach inbox automation");
+    let ids: Vec<&str> = inbox_mail
+        .messages
+        .iter()
+        .map(|m| m.email_id.as_str())
+        .collect();
+    assert_eq!(ids, vec![muted_id.as_str(), rule_muted_id.as_str()]);
+}
+
+#[tokio::test]
+async fn archived_and_moving_inbox_mail_is_excluded_from_auto_copy_and_inbox_arrivals() {
+    let f = fixture(false);
+    let now_str = Utc::now().to_rfc3339();
+    let (archived_id, moving_id, folder_id, source_id) = {
+        let mut service = f.core.accounts().unwrap();
+        let account = service.get(&f.account).unwrap();
+        let (target, ids) = seed(
+            &mut service,
+            &account,
+            &[Some(RAW.len() as u32), Some(RAW.len() as u32)],
+        );
+        (
+            ids[0].clone(),
+            ids[1].clone(),
+            target.folder_id,
+            account.mailbox_source_id,
+        )
+    };
+    add_trash(&f);
+    for id in [&archived_id, &moving_id] {
+        f.db.execute(
+            "UPDATE messages SET subject = 'Your verification code', from_address = 'auth@example.test', received_at = ?1 WHERE id = ?2",
+            rusqlite::params![&now_str, id],
+        )
+        .unwrap();
+        let (identity, blobs) = {
+            let service = f.core.accounts().unwrap();
+            (service.body_identity(id).unwrap(), service.body_blobs())
+        };
+        let blob = blobs.put(RAW).unwrap();
+        let rendered = render::render(RAW, id).unwrap();
+        let mut service = f.core.accounts().unwrap();
+        assert!(service.body_begin(&identity).unwrap());
+        assert!(service.body_commit(&identity, &blob, &rendered).unwrap());
+    }
+    // Simulate incoming rule `skip_inbox` (local archive) on `archived_id`.
+    let archive_key: String = f
+        .db
+        .query_row(
+            "SELECT CASE WHEN COALESCE(message_id_header, '') <> '' THEN 'm:' || message_id_header ELSE 'i:' || id END FROM messages WHERE id = ?1",
+            [&archived_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    f.db.execute(
+        "INSERT INTO message_archives (account_id, mailbox_source_id, archive_key, archived_at) VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params![&f.account, &source_id, &archive_key, &now_str],
+    )
+    .unwrap();
+    // Simulate incoming rule `MoveToFolder` (queued move) on `moving_id`.
+    let target_folder_id = {
+        let service = f.core.accounts().unwrap();
+        service
+            .mail_folders(&f.account)
+            .unwrap()
+            .into_iter()
+            .find(|folder| folder.role == crate::mail::FolderRole::Trash)
+            .unwrap()
+            .id
+    };
+    f.db.execute(
+        "INSERT INTO message_moves (message_id, batch_id, account_id, mailbox_source_id, folder_id, uid_validity, uid, target_folder_id, due_at, created_at)
+         VALUES (?1, 'move-batch-1', ?2, ?3, ?4, 7, 2, ?5, ?6, ?6)",
+        rusqlite::params![&moving_id, &f.account, &source_id, &folder_id, &target_folder_id, &now_str],
+    )
+    .unwrap();
+
+    // Neither archived nor moving mail is eligible for notification_verification_code.
+    assert!(
+        f.core
+            .notification_verification_code(archived_id.clone())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        f.core
+            .notification_verification_code(moving_id.clone())
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Neither archived nor moving mail passes prepare_inbox_arrivals.
+    let arrivals = vec![archived_id, moving_id]
+        .into_iter()
+        .map(|email_id| crate::events::NewMailMessage {
+            email_id,
+            from: crate::MailAddress {
+                name: None,
+                address: "auth@example.test".into(),
+            },
+            subject: "Your verification code".into(),
+            received_at: now_str.clone(),
+            is_priority: false,
+            in_main_list: true,
+        })
+        .collect();
+    let service = f.core.accounts().unwrap();
+    let (inbox_mail, notification_mail) = service
+        .prepare_inbox_arrivals(
+            &f.account,
+            "Test".into(),
+            arrivals,
+            &std::collections::HashSet::new(),
+        )
+        .unwrap();
+    assert!(inbox_mail.is_none());
+    assert!(notification_mail.is_none());
+}

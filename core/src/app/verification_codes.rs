@@ -25,8 +25,9 @@ use crate::{
     storage::bodies::{BlobStore, BodyIdentity, StoredBlob},
 };
 
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(4);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_AGE: chrono::Duration = chrono::Duration::minutes(10);
+const MAX_FUTURE_SKEW: chrono::Duration = chrono::Duration::minutes(2);
 const CACHE_CAPACITY: usize = 512;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
@@ -734,7 +735,7 @@ fn eligible(
         return Ok(None);
     };
     let age = Utc::now().signed_duration_since(received);
-    if age < chrono::Duration::zero() || age > MAX_AGE {
+    if age < -MAX_FUTURE_SKEW || age > MAX_AGE {
         return Ok(None);
     }
     Ok(Some(service.body_identity(email_id)?))

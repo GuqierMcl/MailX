@@ -334,14 +334,43 @@ impl AccountService {
 
     /// Filters blocked senders out of newly arrived inbox mail and tags
     /// priority senders before `CoreEvent::NewMail` leaves the core.
+    #[allow(dead_code)]
     pub(crate) fn prepare_new_mail(
         &self,
         account_id: &str,
         account_name: String,
         arrivals: Vec<crate::events::NewMailMessage>,
     ) -> Result<Option<crate::events::NewMail>, AppError> {
+        let (_, notify) = self.prepare_inbox_arrivals(
+            account_id,
+            account_name,
+            arrivals,
+            &std::collections::HashSet::new(),
+        )?;
+        Ok(notify)
+    }
+
+    /// Prepares newly arrived unread inbox mail into two streams:
+    /// 1. `inbox_mail`: all non-blocked unread visible inbox arrivals (used by
+    ///    notification-independent host automation such as verification-code
+    ///    auto-copy).
+    /// 2. `notification_mail`: the notification-eligible subset after applying
+    ///    incoming-rule notification mutes and per-category `mute_notifications`.
+    pub(crate) fn prepare_inbox_arrivals(
+        &self,
+        account_id: &str,
+        account_name: String,
+        arrivals: Vec<crate::events::NewMailMessage>,
+        suppressed_notification_ids: &std::collections::HashSet<String>,
+    ) -> Result<
+        (
+            Option<crate::events::NewMail>,
+            Option<crate::events::NewMail>,
+        ),
+        AppError,
+    > {
         if arrivals.is_empty() {
-            return Ok(None);
+            return Ok((None, None));
         }
         let addresses: Vec<String> = arrivals
             .iter()
@@ -349,14 +378,18 @@ impl AccountService {
             .collect();
         let rules = self.storage.sender_rules_for_addresses(&addresses)?;
         let code_cutoff = chrono::Utc::now() - chrono::Duration::minutes(15);
-        let mut messages = Vec::with_capacity(arrivals.len());
+        let mut inbox_messages = Vec::with_capacity(arrivals.len());
         for mut message in arrivals {
             let key = message.from.address.trim().to_ascii_lowercase();
             let rule = rules.get(&key).cloned().unwrap_or_default();
             if rule.is_blocked {
                 continue;
             }
-            if self.storage.is_message_category_muted(&message.email_id) {
+            if self
+                .storage
+                .notification_header(&message.email_id)?
+                .is_none_or(|(_, _, is_read)| is_read)
+            {
                 continue;
             }
             let within_code_window = chrono::DateTime::parse_from_rfc3339(&message.received_at)
@@ -386,17 +419,31 @@ impl AccountService {
                         || is_fresh_code
                         || effective_personal,
                 );
-            messages.push(message);
+            inbox_messages.push(message);
         }
-        if messages.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(crate::events::NewMail {
-            account_id: account_id.to_owned(),
-            account_name,
-            count: u32::try_from(messages.len()).unwrap_or(u32::MAX),
-            messages,
-        }))
+        let unmuted_ids: Vec<String> = inbox_messages
+            .iter()
+            .filter(|m| !suppressed_notification_ids.contains(&m.email_id))
+            .map(|m| m.email_id.clone())
+            .collect();
+        let category_muted = self.storage.muted_category_message_ids(&unmuted_ids);
+        let notification_messages: Vec<crate::events::NewMailMessage> = inbox_messages
+            .iter()
+            .filter(|m| {
+                !suppressed_notification_ids.contains(&m.email_id)
+                    && !category_muted.contains(&m.email_id)
+            })
+            .cloned()
+            .collect();
+        let build = |messages: Vec<crate::events::NewMailMessage>| {
+            (!messages.is_empty()).then(|| crate::events::NewMail {
+                account_id: account_id.to_owned(),
+                account_name: account_name.clone(),
+                count: u32::try_from(messages.len()).unwrap_or(u32::MAX),
+                messages,
+            })
+        };
+        Ok((build(inbox_messages), build(notification_messages)))
     }
 
     #[allow(dead_code)]

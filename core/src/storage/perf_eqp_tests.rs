@@ -1516,3 +1516,25 @@ fn folder_scoped_sender_and_subject_drilldown_pins_sender_index_and_handles_move
         .collect();
     assert_eq!(selected, vec![moving_in_id, stay_id]);
 }
+
+#[test]
+fn notification_header_uses_primary_keys_only_without_analyze() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let storage = Storage::open(dir.path()).expect("open storage");
+    let sql = format!(
+        "SELECT m.subject, m.received_at, m.is_read {} AND m.id = 'msg-1' AND f.role = 'inbox' AND {} AND NOT {} AND NOT ({})",
+        super::messages::VISIBLE_MESSAGES,
+        super::messages::NOT_MOVING,
+        super::messages::archived_sql!(),
+        super::messages::blocked_sql!()
+    );
+    let plan = eqp(&storage.db, &sql);
+    assert!(
+        !plan.iter().any(|line| line.contains("SCAN ")),
+        "notification_header must not full-scan any table: {plan:?}"
+    );
+    assert!(
+        !plan.iter().any(|line| line.contains("TEMP B-TREE")),
+        "notification_header must not build a temp B-tree: {plan:?}"
+    );
+}

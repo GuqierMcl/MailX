@@ -1022,6 +1022,42 @@ impl Storage {
             .unwrap_or(false)
     }
 
+    /// Batch version of `is_message_category_muted` that loads `CategoryQueryPlan`
+    /// and prepares the statement once for the entire slice.
+    pub(crate) fn muted_category_message_ids(
+        &self,
+        message_ids: &[String],
+    ) -> std::collections::HashSet<String> {
+        let mut muted = std::collections::HashSet::new();
+        if message_ids.is_empty() {
+            return muted;
+        }
+        let Ok(plan) = super::messages::CategoryQueryPlan::load(&self.db) else {
+            return muted;
+        };
+        let cat_expr = plan.effective_category_sql("m");
+        let sql = format!(
+            "SELECT EXISTS (
+                 SELECT 1 FROM mail_categories mc
+                 WHERE mc.id = ({cat_expr}) AND mc.enabled = 1 AND mc.mute_notifications = 1
+             )
+             FROM messages m
+             WHERE m.id = ?1"
+        );
+        let Ok(mut stmt) = self.db.prepare_cached(&sql) else {
+            return muted;
+        };
+        for id in message_ids {
+            if stmt
+                .query_row([id.as_str()], |row| row.get::<_, bool>(0))
+                .unwrap_or(false)
+            {
+                muted.insert(id.clone());
+            }
+        }
+        muted
+    }
+
     /// Exports custom categories and non-default built-in categories for E2EE sync & backup.
     pub(crate) fn export_synced_mail_categories(
         &self,

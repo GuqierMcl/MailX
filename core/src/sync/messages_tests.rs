@@ -300,7 +300,11 @@ async fn run_with(
     let changed = round.changed;
     fixture
         .shared
-        .announce(&fixture.token, round.arrivals)
+        .announce(
+            &fixture.token,
+            round.arrivals,
+            round.rule_effects.suppress_notification_ids,
+        )
         .await;
     if success {
         session.logout().await.unwrap();

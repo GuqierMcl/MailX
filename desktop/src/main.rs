@@ -57,12 +57,19 @@ pub(crate) type LateDiagnostics = Arc<Mutex<Option<mailx_core::diagnostics::Diag
 
 struct DesktopEvents {
     ui: mailx_core::Events,
+    handle: Option<tauri::AppHandle>,
     diagnostics: LateDiagnostics,
 }
 
 impl mailx_core::EventSink for DesktopEvents {
     fn emit(&self, event: &mailx_core::CoreEvent) {
         self.ui.emit(event);
+    }
+
+    fn on_inbox_arrivals(&self, mail: &mailx_core::NewMail) {
+        if let Some(handle) = &self.handle {
+            auto_copy::new_mail(handle, mail);
+        }
     }
 
     fn diagnostics(&self) -> Option<mailx_core::diagnostics::DiagnosticSink> {
@@ -286,7 +293,6 @@ fn main() {
                     }
                     mailx_core::CoreEvent::NewMail(mail) => {
                         badge::refresh(&handle);
-                        auto_copy::new_mail(&handle, mail);
                         tray::new_mail(&handle, mail);
                         notifications::new_mail(
                             &handle,
@@ -400,6 +406,7 @@ fn main() {
             }
             let events: mailx_core::Events = Arc::new(DesktopEvents {
                 ui: events,
+                handle: Some(app.handle().clone()),
                 diagnostics: late_diagnostics.clone(),
             });
             let state = state::DesktopState::new(data_dir, secrets, events);

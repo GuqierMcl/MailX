@@ -109,15 +109,29 @@ pub(crate) fn write_clipboard_image(
 
 impl VerificationCodes {
     fn write(&self, code: &str) -> Result<(), AppError> {
-        let mut clipboard = self.clipboard.lock().map_err(|_| internal())?;
-        if clipboard.is_none() {
-            *clipboard = Some(arboard::Clipboard::new().map_err(|_| internal())?);
+        const MAX_ATTEMPTS: usize = 3;
+        const RETRY_DELAY: Duration = Duration::from_millis(15);
+
+        for attempt in 0..MAX_ATTEMPTS {
+            {
+                let mut clipboard = self.clipboard.lock().map_err(|_| internal())?;
+                if clipboard.is_none()
+                    && let Ok(instance) = arboard::Clipboard::new()
+                {
+                    *clipboard = Some(instance);
+                }
+                if let Some(instance) = clipboard.as_mut() {
+                    if instance.set_text(code.to_owned()).is_ok() {
+                        return Ok(());
+                    }
+                    *clipboard = None;
+                }
+            }
+            if attempt + 1 < MAX_ATTEMPTS {
+                std::thread::sleep(RETRY_DELAY);
+            }
         }
-        clipboard
-            .as_mut()
-            .ok_or_else(internal)?
-            .set_text(code.to_owned())
-            .map_err(|_| internal())
+        Err(internal())
     }
 
     fn write_image(&self, width: u32, height: u32, rgba: &[u8]) -> Result<(), AppError> {
@@ -125,15 +139,19 @@ impl VerificationCodes {
         if clipboard.is_none() {
             *clipboard = Some(arboard::Clipboard::new().map_err(|_| internal())?);
         }
-        clipboard
+        let result = clipboard
             .as_mut()
             .ok_or_else(internal)?
             .set_image(arboard::ImageData {
                 width: width as usize,
                 height: height as usize,
                 bytes: std::borrow::Cow::Borrowed(rgba),
-            })
-            .map_err(|_| internal())
+            });
+        if result.is_err() {
+            *clipboard = None;
+            return Err(internal());
+        }
+        Ok(())
     }
 }
 

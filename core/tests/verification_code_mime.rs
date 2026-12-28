@@ -3,7 +3,7 @@
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use mailx_core::mail::verification_code::{
-    Detection, DetectionError, MAX_EML_BYTES, MAX_TEXT_BYTES, detect_eml,
+    Detection, DetectionError, MAX_EML_BYTES, MAX_HTML_BYTES, MAX_TEXT_BYTES, detect_eml,
 };
 
 fn found(raw: &[u8], expected: &str) {
@@ -104,7 +104,7 @@ fn removing_hidden_content_never_builds_a_code_from_separate_fragments() {
 }
 
 #[test]
-fn prefers_nonempty_plain_alternative_and_falls_back_from_empty_plain() {
+fn prefers_nonempty_plain_alternative_and_falls_back_from_empty_or_stub_plain() {
     let make = |plain: &str| {
         format!(
             "Subject: Sign in\r\nContent-Type: multipart/alternative; boundary=alt\r\n\r\n\
@@ -115,6 +115,37 @@ fn prefers_nonempty_plain_alternative_and_falls_back_from_empty_plain() {
     };
     found(make("Verification code: 482913").as_bytes(), "482913");
     found(make(" \r\n").as_bytes(), "762951");
+    found(
+        make("Please view this message in an HTML-compatible email client.").as_bytes(),
+        "762951",
+    );
+}
+
+#[test]
+fn handles_large_styled_html_and_multi_cell_table_codes() {
+    let style_padding = "/* css */ .cls { color: #111; }\n".repeat(2500);
+    assert!(style_padding.len() > MAX_TEXT_BYTES);
+    let styled_html = format!(
+        "<style>{style_padding}</style><p>Your verification code is:</p><p><strong>482913</strong></p>"
+    );
+    found(&html(&styled_html), "482913");
+
+    let table_html = "<p>您的验证码：</p><table><tr><td>4</td><td>8</td><td>2</td><td>9</td><td>1</td><td>3</td></tr></table>";
+    found(&html(table_html), "482913");
+}
+
+#[test]
+fn plain_reply_with_stripped_quote_does_not_resurrect_code_from_html() {
+    let raw = "Subject: Sign in\r\nContent-Type: multipart/alternative; boundary=alt\r\n\r\n\
+        --alt\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n\
+        Thanks, that worked.\r\n> Verification code: 762951\r\n\
+        --alt\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+        <p>Thanks, that worked.</p><div>Verification code: 762951</div>\r\n--alt--\r\n";
+    assert_eq!(detect_eml(raw.as_bytes()), Ok(Detection::NotFound));
+
+    let outlook_html =
+        "<p>Thanks!</p><div id='divRplyFwdMsg'><p>Verification code: 762951</p></div>";
+    assert_eq!(detect_eml(&html(outlook_html)), Ok(Detection::NotFound));
 }
 
 #[test]
@@ -149,12 +180,20 @@ fn rejects_oversize_raw_and_decoded_content_without_prefix_detection() {
         detect_eml(&plain("Sign in", &text)),
         Err(DetectionError::InputTooLarge)
     ));
-    let oversized_html = format!(
+    let oversized_html_visible = format!(
         "Subject: Verification code: 482913\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>{}</p>",
-        "x".repeat(MAX_TEXT_BYTES)
+        "x".repeat(MAX_TEXT_BYTES + 1)
     );
     assert!(matches!(
-        detect_eml(oversized_html.as_bytes()),
+        detect_eml(oversized_html_visible.as_bytes()),
+        Err(DetectionError::InputTooLarge)
+    ));
+    let oversized_html_markup = format!(
+        "Subject: Verification code: 482913\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<style>{}</style><p>Verification code: 482913</p>",
+        "a".repeat(MAX_HTML_BYTES + 1)
+    );
+    assert!(matches!(
+        detect_eml(oversized_html_markup.as_bytes()),
         Err(DetectionError::InputTooLarge)
     ));
 }

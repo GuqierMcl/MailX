@@ -4,16 +4,23 @@ use html5ever::QualName;
 use mail_parser::{Message, MimeHeaders, PartType};
 use scraper::{Html, Node, node::Element};
 
-use super::{Detection, DetectionError, MAX_SUBJECT_BYTES, MAX_TEXT_BYTES, detect};
+use super::{
+    Detection, DetectionError, MAX_SUBJECT_BYTES, MAX_TEXT_BYTES, detect,
+    has_reply_or_quote_markers,
+};
 use crate::mail::render;
 
 /// Raw input budget, before MIME parsing and transfer/charset decoding.
 pub const MAX_EML_BYTES: usize = 1024 * 1024;
+/// Raw HTML markup budget before stripping tags/styles; extracted visible text
+/// is still bounded by [`MAX_TEXT_BYTES`].
+pub const MAX_HTML_BYTES: usize = 512 * 1024;
 
 /// Detect a code in a complete local RFC 5322 message. Attachments and nested
 /// messages are excluded. Real text/plain parts take precedence over HTML,
-/// matching the reader's text source; an empty plain alternative falls back to
-/// HTML. This is not a parser for partial IMAP previews.
+/// matching the reader's text source; empty or code-less stub plain
+/// alternatives fall back to HTML. This is not a parser for partial IMAP
+/// previews.
 ///
 /// HTML handling removes common quote containers and explicit inline hiding,
 /// then uses the reader's sanitizer and text conversion. It does not compute
@@ -45,14 +52,21 @@ pub fn detect_eml(raw: &[u8]) -> Result<Detection, DetectionError> {
     let html = body(&message, true)?;
     // A text/plain part that carries an HTML document is markup, not readable
     // text; the reader ignores it too. Judge candidates from the HTML part.
-    let text = if !plain.trim().is_empty() && !render::is_html_document(&plain) {
-        plain
-    } else if !html.is_empty() {
-        visible_text(&html)
-    } else {
-        String::new()
-    };
-    detect(subject, &text)
+    let has_usable_plain = !plain.trim().is_empty() && !render::is_html_document(&plain);
+    if has_usable_plain {
+        let plain_result = detect(subject, &plain)?;
+        if !matches!(plain_result, Detection::NotFound)
+            || html.is_empty()
+            || has_reply_or_quote_markers(subject, &plain)
+        {
+            return Ok(plain_result);
+        }
+        return detect(subject, &visible_text(&html));
+    }
+    if !html.is_empty() {
+        return detect(subject, &visible_text(&html));
+    }
+    detect(subject, "")
 }
 
 fn body(message: &Message<'_>, html: bool) -> Result<String, DetectionError> {
@@ -61,6 +75,7 @@ fn body(message: &Message<'_>, html: bool) -> Result<String, DetectionError> {
     } else {
         &message.text_body
     };
+    let budget = if html { MAX_HTML_BYTES } else { MAX_TEXT_BYTES };
     let mut text = String::new();
     for id in ids {
         let part = message
@@ -81,7 +96,7 @@ fn body(message: &Message<'_>, html: bool) -> Result<String, DetectionError> {
             _ => continue,
         };
         let separator = usize::from(!text.is_empty());
-        if value.len() > MAX_TEXT_BYTES.saturating_sub(text.len() + separator) {
+        if value.len() > budget.saturating_sub(text.len() + separator) {
             return Err(DetectionError::InputTooLarge);
         }
         if separator > 0 {
@@ -141,14 +156,18 @@ fn excluded(element: &Element) -> bool {
         "tutanota_quote",
         "zmail_extra",
         "mailx-quote",
+        "divrplyfwdmsg",
+        "moz-cite-prefix",
+        "moz-forward-container",
+        "outlookmessageheader",
     ];
     if element.attr("class").is_some_and(|value| {
         value
             .split_ascii_whitespace()
-            .any(|class| QUOTES.contains(&class))
+            .any(|class| QUOTES.iter().any(|q| class.eq_ignore_ascii_case(q)))
     }) || element
         .attr("id")
-        .is_some_and(|value| QUOTES.contains(&value))
+        .is_some_and(|value| QUOTES.iter().any(|q| value.eq_ignore_ascii_case(q)))
     {
         return true;
     }

@@ -1,5 +1,5 @@
 use super::*;
-use mailx_core::{AppSettings, MailAddress, NewMailMessage, SupportedLocale};
+use mailx_core::{AppSettings, MailAddress, NewMailMessage, NotificationScope, SupportedLocale};
 
 fn snapshot(revision: u64, enabled: bool) -> SettingsSnapshot {
     let mut settings = AppSettings::default();
@@ -17,12 +17,8 @@ fn snapshot(revision: u64, enabled: bool) -> SettingsSnapshot {
 
 fn message(id: &str, seconds: i64) -> Message {
     Message {
-        account_id: "account".into(),
         email_id: id.into(),
-        sender_address: "sender@example.test".into(),
         received_at: DateTime::from_timestamp(seconds, 0).unwrap(),
-        is_priority: false,
-        in_main_list: true,
     }
 }
 
@@ -239,7 +235,7 @@ fn candidate_selection_is_recent_sorted_bounded_and_ignores_ordinary_mail() {
                 received_at: match i {
                     0 => "invalid".into(),
                     1 => DateTime::from_timestamp(1000, 0).unwrap().to_rfc3339(),
-                    2 => DateTime::from_timestamp(2001, 0).unwrap().to_rfc3339(),
+                    2 => DateTime::from_timestamp(2300, 0).unwrap().to_rfc3339(),
                     _ => DateTime::from_timestamp(1900 + i, 0).unwrap().to_rfc3339(),
                 },
                 is_priority: false,
@@ -327,37 +323,67 @@ fn opt_out_waits_for_an_admitted_write_and_rejects_later_ones() {
 }
 
 #[test]
-fn priority_only_filters_non_priority_candidates_and_admissions() {
-    let priority_message = |id: &str, seconds: i64| Message {
-        is_priority: true,
-        ..message(id, seconds)
+fn candidate_selection_tolerates_small_future_clock_skew_and_rejects_far_future() {
+    let now = DateTime::from_timestamp(2000, 0).unwrap();
+    let mail = NewMail {
+        account_id: "account".into(),
+        account_name: "Test".into(),
+        count: 2,
+        messages: vec![
+            NewMailMessage {
+                email_id: "skewed".into(),
+                from: MailAddress {
+                    name: None,
+                    address: "auth@example.test".into(),
+                },
+                subject: "Your verification code".into(),
+                received_at: DateTime::from_timestamp(2045, 0).unwrap().to_rfc3339(),
+                is_priority: false,
+                in_main_list: false,
+            },
+            NewMailMessage {
+                email_id: "far-future".into(),
+                from: MailAddress {
+                    name: None,
+                    address: "auth@example.test".into(),
+                },
+                subject: "Your verification code".into(),
+                received_at: DateTime::from_timestamp(2300, 0).unwrap().to_rfc3339(),
+                is_priority: false,
+                in_main_list: true,
+            },
+        ],
     };
+    let selected = candidates(&mail, now);
+    assert_eq!(
+        selected
+            .iter()
+            .map(|m| m.email_id.as_str())
+            .collect::<Vec<_>>(),
+        ["skewed"]
+    );
+}
+
+#[test]
+fn notification_scope_and_mutes_never_suppress_or_revoke_auto_copy() {
     let mut policy = Policy::default();
     policy.apply(&snapshot(1, true));
     let initial_epoch = policy.epoch;
 
-    let mut priority_snap = snapshot(2, true);
-    priority_snap.settings.notifications.priority_only = true;
-    policy.apply(&priority_snap);
-    assert!(policy.epoch > initial_epoch);
-    assert!(
-        policy
-            .admit(initial_epoch, &priority_message("stale", 1), deadline())
-            .is_err()
-    );
+    assert!(policy.enqueue(vec![message("pending-code", 10)]));
 
-    assert!(!policy.enqueue(vec![message("ordinary", 2)]));
-    assert!(policy.pending.is_none());
-    assert!(
-        policy
-            .admit(policy.epoch, &message("ordinary", 2), deadline())
-            .is_err()
-    );
+    let mut priority_and_muted = snapshot(2, true);
+    priority_and_muted.settings.notifications.enabled = false;
+    priority_and_muted.settings.notifications.priority_only = true;
+    priority_and_muted.settings.notifications.scope = NotificationScope::PriorityOnly;
+    priority_and_muted.settings.notifications.muted_accounts = vec!["acc-1".into()];
+    priority_and_muted.settings.notifications.muted_senders = vec!["codes@example.test".into()];
+    policy.apply(&priority_and_muted);
 
-    assert!(policy.enqueue(vec![message("ordinary", 2), priority_message("vip", 3)]));
+    assert_eq!(policy.epoch, initial_epoch);
     let batch = policy.next_batch().unwrap();
     assert_eq!(batch.messages.len(), 1);
-    assert_eq!(batch.messages[0].email_id, "vip");
+    assert_eq!(batch.messages[0].email_id, "pending-code");
     assert!(
         write(
             &mut policy,
@@ -368,64 +394,20 @@ fn priority_only_filters_non_priority_candidates_and_admissions() {
         )
         .is_ok()
     );
+    assert!(policy.next_batch().is_none());
 
-    policy.apply(&snapshot(3, true));
+    let mut main_list_only = snapshot(3, true);
+    main_list_only.settings.notifications.scope = NotificationScope::MainList;
+    policy.apply(&main_list_only);
+    assert_eq!(policy.epoch, initial_epoch);
+    assert!(policy.enqueue(vec![message("after-scope-change", 20)]));
     assert!(
         policy
-            .admit(policy.epoch, &message("ordinary-after", 4), deadline())
+            .admit(
+                initial_epoch,
+                &message("after-scope-change", 20),
+                deadline()
+            )
             .is_ok()
     );
-}
-
-#[test]
-fn muted_accounts_muted_senders_and_main_list_scope_filter_candidates_and_in_flight_admissions() {
-    let mut policy = Policy::default();
-    policy.apply(&snapshot(1, true));
-    let epoch = policy.epoch;
-
-    let acc1_msg = Message {
-        account_id: "acc-1".into(),
-        sender_address: "alerts@example.test".into(),
-        ..message("m-1", 10)
-    };
-    let acc2_msg = Message {
-        account_id: "acc-2".into(),
-        sender_address: "codes@example.test".into(),
-        ..message("m-2", 11)
-    };
-    let folded_msg = Message {
-        account_id: "acc-2".into(),
-        sender_address: "folded@example.test".into(),
-        in_main_list: false,
-        ..message("m-3", 12)
-    };
-
-    // Enqueue both accounts, then mute acc-1 before worker pulls pending batch.
-    assert!(policy.enqueue(vec![acc1_msg.clone(), acc2_msg.clone()]));
-    let mut muted_acc_snap = snapshot(2, true);
-    muted_acc_snap.settings.notifications.muted_accounts = vec!["acc-1".into()];
-    policy.apply(&muted_acc_snap);
-
-    // acc-1 was pruned from pending and rejected at both enqueue and admit; acc-2 survives.
-    let pending = policy.next_batch().unwrap();
-    assert_eq!(pending.messages.len(), 1);
-    assert_eq!(pending.messages[0].email_id, "m-2");
-    assert!(!policy.enqueue(vec![acc1_msg.clone()]));
-    assert!(policy.admit(epoch, &acc1_msg, deadline()).is_err());
-    assert!(policy.admit(epoch, &acc2_msg, deadline()).is_ok());
-
-    // Muted sender (case-insensitive) is rejected at enqueue and admit.
-    let mut muted_sender_snap = snapshot(3, true);
-    muted_sender_snap.settings.notifications.muted_senders = vec!["CODES@Example.Test".into()];
-    policy.apply(&muted_sender_snap);
-    assert!(!policy.enqueue(vec![acc2_msg.clone()]));
-    assert!(policy.admit(epoch, &acc2_msg, deadline()).is_err());
-
-    // MainList scope filters folded messages while allowing main-list ones.
-    let mut main_list_snap = snapshot(4, true);
-    main_list_snap.settings.notifications.scope = NotificationScope::MainList;
-    policy.apply(&main_list_snap);
-    assert!(!policy.enqueue(vec![folded_msg.clone()]));
-    assert!(policy.admit(policy.epoch, &folded_msg, deadline()).is_err());
-    assert!(policy.admit(policy.epoch, &acc1_msg, deadline()).is_ok());
 }

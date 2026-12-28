@@ -178,6 +178,13 @@ pub struct SentCopiesChanged {
 pub trait EventSink: Send + Sync {
     fn emit(&self, event: &CoreEvent);
 
+    /// Newly arrived non-blocked unread inbox mail, before category or
+    /// incoming-rule notification mutes. Hosts that run opt-in new-mail
+    /// automation independent of notification delivery (such as desktop
+    /// verification-code auto-copy) override this; `CoreEvent::NewMail`
+    /// remains strictly notification-filtered.
+    fn on_inbox_arrivals(&self, _mail: &NewMail) {}
+
     /// Optional host diagnostics, kept separate from UI event payloads.
     fn diagnostics(&self) -> Option<crate::diagnostics::DiagnosticSink> {
         None

@@ -634,15 +634,7 @@ pub(super) async fn sync_folder(
                 let arrivals = if rows.is_some() && !committed_new_uids.is_empty() {
                     rule_effects =
                         service.apply_incoming_rules_to_uids(&guard, &committed_new_uids, now);
-                    let mut arrivals = service.new_arrivals(&guard, &committed_new_uids, &since)?;
-                    if !rule_effects.suppress_notification_ids.is_empty() {
-                        arrivals.retain(|item| {
-                            !rule_effects
-                                .suppress_notification_ids
-                                .contains(&item.email_id)
-                        });
-                    }
-                    arrivals
+                    service.new_arrivals(&guard, &committed_new_uids, &since)?
                 } else {
                     Vec::new()
                 };
@@ -650,6 +642,12 @@ pub(super) async fn sync_folder(
             })
             .await?;
         written(stored_rows, changed)?;
+        if !batch_rule_effects.suppress_notification_ids.is_empty() {
+            round
+                .rule_effects
+                .suppress_notification_ids
+                .extend(batch_rule_effects.suppress_notification_ids.iter().cloned());
+        }
         shared.emit_rule_effects(&batch_rule_effects);
         persisted_highest_uid = persisted_highest_uid.max(safe_highest);
         if !batch_arrivals.is_empty() {
