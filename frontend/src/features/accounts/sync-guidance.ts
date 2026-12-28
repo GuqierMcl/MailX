@@ -11,6 +11,8 @@ export type SyncFailureHint = {
     | 'accounts:syncGuidanceOAuthMailPortSystem'
     | 'accounts:syncGuidanceSystem'
     | 'accounts:syncGuidanceCertificate'
+    | 'accounts:syncGuidanceCertificateTemporal'
+    | 'accounts:syncGuidanceCertificateSerious'
   target: string
   proxy?: string
 }
@@ -89,6 +91,16 @@ export function syncFailureHint(
   const endpoint = accountPrimaryEndpoint(account)
   if (!endpoint) return null
   if (failure.code === 'certificate') {
+    if (failure.certificateProblem === 'expired' || failure.certificateProblem === 'notYetValid') {
+      return { key: 'accounts:syncGuidanceCertificateTemporal', target: endpoint.target }
+    }
+    if (
+      failure.certificateProblem === 'revoked'
+      || failure.certificateProblem === 'badSignature'
+      || failure.certificateProblem === 'wrongPurpose'
+    ) {
+      return { key: 'accounts:syncGuidanceCertificateSerious', target: endpoint.target }
+    }
     return { key: 'accounts:syncGuidanceCertificate', target: endpoint.target }
   }
   if (!isRouteFailure(failure.code)) return null

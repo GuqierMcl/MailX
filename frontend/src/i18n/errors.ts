@@ -69,6 +69,18 @@ export function errorDetail(error: unknown, context?: ErrorContext): string | un
     if (context === 'account' && code === 'notFound') return t('errors:accountNotFound')
     if (providerId === 'gmail' && code === 'oauthMailboxRefused') return t('errors:oauthGmailMailboxRefused')
     if (providerId === 'gmail' && code === 'oauthInvalidResponse') return t('errors:oauthGmailInvalidResponse')
+    if (code === 'certificate' && 'certificateProblem' in failure && typeof failure.certificateProblem === 'string') {
+      if (failure.certificateProblem === 'expired') return t('errors:certificateExpired')
+      if (failure.certificateProblem === 'notYetValid') return t('errors:certificateNotYetValid')
+      if (failure.certificateProblem === 'nameMismatch') return t('errors:certificateNameMismatch')
+      if (
+        failure.certificateProblem === 'revoked'
+        || failure.certificateProblem === 'badSignature'
+        || failure.certificateProblem === 'wrongPurpose'
+      ) {
+        return t('errors:certificateSerious')
+      }
+    }
     // Only controlled catalog entries can be shown, never raw IPC/OS error text.
     if (code !== 'internal' && Object.prototype.hasOwnProperty.call(messages, code)) return t(`errors:${code}`)
   }

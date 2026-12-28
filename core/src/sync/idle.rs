@@ -247,6 +247,7 @@ fn disables(error: &ImapError) -> bool {
             | ImapError::Authentication(_)
             | ImapError::SignInRequired
             | ImapError::Unsupported(_)
+            | ImapError::Net(crate::net::NetError::Certificate(_))
     )
 }
 

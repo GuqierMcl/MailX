@@ -335,7 +335,31 @@ function LoadedAccount({ client, account, sync, profiles, edits, holdEdits, drop
   }
   const issues = accountIssues(account, sync)
   const problem = credentialProblem(account)
-  const passed = verificationReport(verification.state) !== null && !verificationFailed(verification.state)
+  const report = verificationReport(verification.state)
+  const passed = report !== null && !verificationFailed(verification.state)
+  const canTrustCertificate = client.available && !removing && account.authentication.kind !== 'oauth2'
+  const trustCertificate = canTrustCertificate
+    ? async (protocol: import('./connection-trust').MailProtocol, sha256: string) => {
+        const saved = await trustSavedCertificate(client, account, protocol, sha256)
+        replace(saved)
+        onSaved()
+      }
+    : undefined
+  const headerRefusedCertificate = (() => {
+    if (!report || !trustCertificate) return null
+    if ('ews' in account && report.ews?.certificate) {
+      let host = ''
+      try { host = new URL(account.ews.url).hostname } catch { /* invalid URL falls back to empty host */ }
+      return { host, details: report.ews.certificate, onTrust: (sha256: string) => trustCertificate('ews', sha256) }
+    }
+    if ('pop3' in account && report.imap.certificate) {
+      return { host: account.pop3.host, details: report.imap.certificate, onTrust: (sha256: string) => trustCertificate('pop3', sha256) }
+    }
+    if ('imap' in account && report.imap.certificate) {
+      return { host: account.imap.host, details: report.imap.certificate, onTrust: (sha256: string) => trustCertificate('imap', sha256) }
+    }
+    return null
+  })()
 
   const needsConnectionFix = Boolean(issues.needsTrust || (issues.stopped && !issues.stoppedForSignIn))
 
@@ -350,6 +374,7 @@ function LoadedAccount({ client, account, sync, profiles, edits, holdEdits, drop
         defaultNetworkRoute={defaultNetworkRoute}
         disabled={removing}
         checking={verification.checking}
+        refusedCertificate={headerRefusedCertificate}
         onCheckConnection={isRemoteAccount ? checkConnection : undefined}
         onOpenRouteSettings={isRemoteAccount ? openRouteSettings : undefined}
       />
@@ -404,11 +429,7 @@ function LoadedAccount({ client, account, sync, profiles, edits, holdEdits, drop
         </SettingsGroup>
       </div>
       <ConnectionDetails account={account} defaultNetworkRoute={defaultNetworkRoute} verification={verification.state} open={detailsOpen ?? verificationFailed(verification.state)} onOpenChange={setDetailsOpen}
-        onTrustCertificate={client.available && !removing && account.authentication.kind !== 'oauth2' ? async (protocol, sha256) => {
-          const saved = await trustSavedCertificate(client, account, protocol, sha256)
-          replace(saved)
-          onSaved()
-        } : undefined} />
+        onTrustCertificate={trustCertificate} />
       {'pop3' in account && (
         <Pop3PolicyFields client={client} account={account} disabled={removing || !client.available}
           onSaved={(saved) => {

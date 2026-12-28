@@ -528,6 +528,20 @@ impl MailxCore {
                 (imap, smtp, None, None)
             }
         };
+        let incoming_verified = match (&ews, &graph) {
+            (Some(report), _) | (_, Some(report)) => {
+                report.status == ConnectionVerificationStatus::Verified
+            }
+            (None, None) => imap.status == ConnectionVerificationStatus::Verified,
+        };
+        if incoming_verified {
+            let sync = self.sync.clone();
+            let account_id = request.account_id.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                sync.recover_after_verified(&account_id);
+            })
+            .await;
+        }
         Ok(AccountConnectionVerification {
             account_id: request.account_id,
             revision,

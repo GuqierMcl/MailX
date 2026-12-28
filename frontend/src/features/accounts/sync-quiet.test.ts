@@ -32,6 +32,23 @@ describe('quiet retryable failures', () => {
     expect(visibleSyncFailure(old, NOW)).toEqual(retryingAuth)
   })
 
+  it('hides a young retrying certificate failure while showing a stopped one at once', () => {
+    const retryingCert = {
+      code: 'certificate' as const,
+      message: '',
+      detail: null,
+      certificateProblem: 'expired' as const,
+      willRetry: true,
+    }
+    const young = exampleSyncState({ phase: 'failed', failure: retryingCert, failureSince: ago(5_000) })
+    expect(visibleSyncFailure(young, NOW)).toBeNull()
+    const old = exampleSyncState({ phase: 'failed', failure: retryingCert, failureSince: ago(QUIET_FOR_MS) })
+    expect(visibleSyncFailure(old, NOW)).toEqual(retryingCert)
+    const stoppedCert = { ...retryingCert, willRetry: false }
+    const stopped = exampleSyncState({ phase: 'failed', failure: stoppedCert, failureSince: ago(1_000) })
+    expect(visibleSyncFailure(stopped, NOW)).toEqual(stoppedCert)
+  })
+
   it('hides a young network failure and shows an old one', () => {
     const young = exampleSyncState({ phase: 'failed', failure: network, failureSince: ago(5_000) })
     expect(visibleSyncFailure(young, NOW)).toBeNull()

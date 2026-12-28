@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { Account, AccountSyncState, DefaultNetworkRoute } from '@/generated/accounts'
+import type { Account, AccountSyncState, CertificateDetails, DefaultNetworkRoute } from '@/generated/accounts'
 import { Button } from '@/components/ui/button'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
@@ -11,6 +11,7 @@ import { SETTINGS_CARD_CLASS } from '@/features/settings/settings-layout'
 import { AccountAvatar } from './account-avatar'
 import { AccountBar } from './account-mark'
 import type { accountIssues } from './account-status'
+import { CertificateAction } from './connection-security'
 import { ProviderAuthHelp } from './provider-auth-help'
 import { ProviderBadge } from './provider-badge'
 import { isRouteFailure, isVerifiableFailure, syncFailureHint, syncFailureHintText } from './sync-guidance'
@@ -19,7 +20,7 @@ import { isRouteFailure, isVerifiableFailure, syncFailureHint, syncFailureHintTe
 export type ProfilePreview = { displayName: string; color: string | null; useProviderIcon: boolean }
 
 /** Who the account is and whether it is syncing. The repair actions live in the page's footer. */
-export function AccountHeader({ client, account, profile, sync, issues, defaultNetworkRoute, disabled = false, checking, onCheckConnection, onOpenRouteSettings }: {
+export function AccountHeader({ client, account, profile, sync, issues, defaultNetworkRoute, disabled = false, checking, refusedCertificate, onCheckConnection, onOpenRouteSettings }: {
   client: MailxClient
   account: Account
   profile: ProfilePreview
@@ -28,6 +29,7 @@ export function AccountHeader({ client, account, profile, sync, issues, defaultN
   defaultNetworkRoute?: DefaultNetworkRoute
   disabled?: boolean
   checking?: boolean
+  refusedCertificate?: { host: string; details: CertificateDetails; onTrust: (sha256: string) => Promise<void> } | null
   onCheckConnection?: () => void
   onOpenRouteSettings?: () => void
 }) {
@@ -40,13 +42,17 @@ export function AccountHeader({ client, account, profile, sync, issues, defaultN
   const renderDiagnosticActions = (code: NonNullable<AccountSyncState['failure']>['code']) => {
     const canCheck = isVerifiableFailure(code) && Boolean(onCheckConnection)
     const canRoute = isRouteFailure(code) && Boolean(onOpenRouteSettings)
-    if (!canCheck && !canRoute) return null
+    const canViewCertificate = code === 'certificate' && Boolean(refusedCertificate)
+    if (!canCheck && !canRoute && !canViewCertificate) return null
     return (
-      <div className="mt-1 flex flex-wrap gap-2">
+      <div className="mt-1 flex flex-wrap items-center gap-2">
         {canCheck && onCheckConnection && (
           <Button variant="outline" size="sm" className="h-7" disabled={disabled || !client.available || checking} onClick={onCheckConnection}>
             {t(checking ? 'accounts:verifyingConnection' : 'accounts:checkConnection')}
           </Button>
+        )}
+        {canViewCertificate && refusedCertificate && (
+          <CertificateAction host={refusedCertificate.host} details={refusedCertificate.details} onTrust={refusedCertificate.onTrust} className="mt-0" />
         )}
         {canRoute && onOpenRouteSettings && (
           <Button variant="ghost" size="sm" className="h-7" disabled={disabled} onClick={onOpenRouteSettings}>

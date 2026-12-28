@@ -9,6 +9,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { ErrorNotice } from '@/components/error-notice'
+import { cn } from '@/lib/utils'
 import { fullFingerprint } from './connection-trust'
 
 
@@ -98,6 +99,9 @@ export function CertificateDialog({ host, details, open, onOpenChange, onTrust, 
             {!severe && details.problem === 'nameMismatch' && details.names.length > 0 && !details.selfSigned && (
               <p>{t('accounts:certificateNameMismatchHostedHint')}</p>
             )}
+            {!severe && (details.problem === 'expired' || details.problem === 'notYetValid') && (
+              <p>{t('accounts:certificateTemporalRetryHint')}</p>
+            )}
             <p>{t(severe ? 'accounts:certificateSeriousHint' : 'accounts:certificateTrustHint')}</p>
           </AlertDialogDescription>
         </AlertDialogHeader>
@@ -124,11 +128,12 @@ export function CertificateDialog({ host, details, open, onOpenChange, onTrust, 
 }
 
 /** A "view certificate" button and its dialog, for one refused endpoint. */
-export function CertificateAction({ host, details, onTrust }: {
+export function CertificateAction({ host, details, onTrust, className }: {
   host: string
   details: CertificateDetails
   /** Resolves once trusted; rejects to keep the dialog open with a notice. */
   onTrust(sha256: string): Promise<void> | void
+  className?: string
 }) {
   useTranslation()
   const [open, setOpen] = useState(false)
@@ -149,7 +154,7 @@ export function CertificateAction({ host, details, onTrust }: {
     }
   }
   return <>
-    <Button variant="link" size="sm" className="h-auto w-fit px-0 text-xs" onClick={() => { setFailed(false); setOpened((count) => count + 1); setOpen(true) }}>
+    <Button variant="outline" size="sm" className={cn('mt-1 h-7 w-fit text-xs', className)} onClick={() => { setFailed(false); setOpened((count) => count + 1); setOpen(true) }}>
       {t('accounts:viewCertificate')}
     </Button>
     <CertificateDialog key={opened} host={host} details={details} open={open} onOpenChange={setOpen} onTrust={() => void trust()} busy={busy} failed={failed} />
