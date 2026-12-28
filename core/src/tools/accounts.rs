@@ -252,6 +252,7 @@ mod tests {
                 code,
                 message: "server said secret".into(),
                 detail: Some("imap.example.com".into()),
+                certificate_problem: None,
                 will_retry: true,
             }),
         }

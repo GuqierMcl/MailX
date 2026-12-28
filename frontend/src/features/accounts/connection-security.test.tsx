@@ -141,6 +141,21 @@ describe('a refused server certificate', () => {
     }
   })
 
+  it('advises retrying later instead of trusting an expired certificate on public mail providers', async () => {
+    const client = testClient()
+    vi.mocked(client.verifyDraftConnection).mockResolvedValueOnce({
+      verificationId,
+      imap: { status: 'failed', stage: 'tls', code: 'certificate', certificate: { ...certificate, problem: 'expired' } },
+      smtp: verified,
+    })
+    await openGenericForm(client)
+    await userEvent.click(screen.getByRole('button', { name: '测试登录' }))
+    await userEvent.click(await screen.findByRole('button', { name: '查看证书' }))
+    const dialog = await screen.findByRole('alertdialog', { name: '服务器证书无法验证' })
+    expect(within(dialog).getByText('这张证书已过期。')).toBeInTheDocument()
+    expect(within(dialog).getByText(/正在轮换更新证书/)).toBeInTheDocument()
+  })
+
   it('stops being trusted when the server address, port or security changes', () => {
     const draft = changeDraftServer(initialDraft(null), 'imap', 'trustedCertificate', sha256)
     expect(draft.imap.trustedCertificate).toBe(sha256)

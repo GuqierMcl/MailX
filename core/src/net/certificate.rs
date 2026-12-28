@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{CertificateError, DigitallySignedStruct, SignatureScheme};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use ts_rs::TS;
 
@@ -60,7 +60,7 @@ impl fmt::Debug for CertificatePin {
 }
 
 /// Why the operating system refused the certificate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum CertificateProblem {
     /// The certificate does not name the server address that was dialled.
@@ -77,6 +77,17 @@ pub enum CertificateProblem {
     /// system cannot honour. Trusting it needs the strongest warning.
     WrongPurpose,
     Other,
+}
+
+impl CertificateProblem {
+    /// Problems that indicate tampering or a withdrawn/misused certificate
+    /// rather than a transient rotation or captive portal.
+    pub const fn is_serious(self) -> bool {
+        matches!(
+            self,
+            Self::Revoked | Self::BadSignature | Self::WrongPurpose
+        )
+    }
 }
 
 /// The certificate a server presented and why it was refused. Every text

@@ -152,6 +152,22 @@ describe('provider-neutral sync failure guidance', () => {
       key: 'accounts:syncGuidanceCertificate',
       target: 'imap.mail.me.com:993',
     })
+    expect(syncFailureHint({ ...failure('certificate'), certificateProblem: 'expired' }, passwordImapAccount)).toEqual({
+      key: 'accounts:syncGuidanceCertificateTemporal',
+      target: 'imap.mail.me.com:993',
+    })
+    expect(syncFailureHint({ ...failure('certificate'), certificateProblem: 'notYetValid' }, passwordImapAccount)).toEqual({
+      key: 'accounts:syncGuidanceCertificateTemporal',
+      target: 'imap.mail.me.com:993',
+    })
+    expect(syncFailureHint({ ...failure('certificate'), certificateProblem: 'revoked' }, passwordImapAccount)).toEqual({
+      key: 'accounts:syncGuidanceCertificateSerious',
+      target: 'imap.mail.me.com:993',
+    })
+    expect(syncFailureHint({ ...failure('certificate'), certificateProblem: 'untrustedIssuer' }, passwordImapAccount)).toEqual({
+      key: 'accounts:syncGuidanceCertificate',
+      target: 'imap.mail.me.com:993',
+    })
     expect(isRouteFailure('proxy')).toBe(true)
     expect(isRouteFailure('certificate')).toBe(false)
     expect(isVerifiableFailure('certificate')).toBe(true)

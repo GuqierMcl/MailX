@@ -1352,6 +1352,10 @@ export type SyncFailure = { code: SyncFailureCode, message: string,
  */
 detail: string | null,
 /**
+ * Fixed classification when `code == SyncFailureCode::Certificate`.
+ */
+certificateProblem?: CertificateProblem,
+/**
  * Whether the worker will try again on its own.
  */
 willRetry: boolean, };

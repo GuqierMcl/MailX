@@ -437,6 +437,61 @@ describe('accounts dialog', () => {
     view.unmount()
   })
 
+  it('shows expired-certificate guidance and exposes View certificate directly in the header after checking connection', async () => {
+    const account = exampleAccount()
+    const sha256 = 'ef'.repeat(32)
+    const sync = exampleSyncState({
+      phase: 'failed',
+      failure: { code: 'certificate', message: '', detail: null, certificateProblem: 'expired', willRetry: false },
+      failureSince: FAILING_SINCE,
+    })
+    const client = testClient([account])
+    client.verifyAccountConnection.mockImplementation(async (accountId, revision) => ({
+      accountId, revision,
+      imap: {
+        status: 'failed', stage: 'tls', code: 'certificate',
+        certificate: { problem: 'expired', subject: 'CN=imap.example.com', issuer: 'CN=Example CA', names: ['imap.example.com'], notBefore: '', notAfter: '', selfSigned: false, sha256 },
+      },
+      smtp: { status: 'verified', stage: 'complete', code: null },
+    }))
+    const { dialog, view } = renderDialog([account], {}, client, { [account.id]: sync })
+    expect(await within(dialog).findByText('邮件服务器的证书已过期。')).toBeInTheDocument()
+    expect(within(dialog).getByText(/正在轮换更新证书/)).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: '检查连接' }))
+    const header = dialog.querySelector('header')!
+    await userEvent.click(await within(header).findByRole('button', { name: '查看证书' }))
+    const certDialog = await screen.findByRole('alertdialog', { name: '服务器证书无法验证' })
+    expect(within(certDialog).getByText('这张证书已过期。')).toBeInTheDocument()
+    view.unmount()
+  })
+
+  it('does not surface an SMTP certificate inside the incoming sync failure header', async () => {
+    const account = exampleAccount()
+    const sha256 = 'ef'.repeat(32)
+    const sync = exampleSyncState({
+      phase: 'failed',
+      failure: { code: 'certificate', message: '', detail: null, certificateProblem: 'expired', willRetry: false },
+      failureSince: FAILING_SINCE,
+    })
+    const client = testClient([account])
+    client.verifyAccountConnection.mockImplementation(async (accountId, revision) => ({
+      accountId, revision,
+      imap: { status: 'verified', stage: 'complete', code: null },
+      smtp: {
+        status: 'failed', stage: 'tls', code: 'certificate',
+        certificate: { problem: 'untrustedIssuer', subject: 'CN=smtp.example.com', issuer: 'CN=smtp.example.com', names: ['smtp.example.com'], notBefore: '', notAfter: '', selfSigned: true, sha256 },
+      },
+    }))
+    const { dialog, view } = renderDialog([account], {}, client, { [account.id]: sync })
+    await userEvent.click(await within(dialog).findByRole('button', { name: '检查连接' }))
+    await waitFor(() => expect(client.verifyAccountConnection).toHaveBeenCalledOnce())
+    const header = dialog.querySelector('header')!
+    expect(within(header).queryByRole('button', { name: '查看证书' })).not.toBeInTheDocument()
+    // Outgoing SMTP certificate remains available under ConnectionDetails.
+    expect(await within(dialog).findByRole('button', { name: '查看证书' })).toBeInTheDocument()
+    view.unmount()
+  })
+
   it('lists each account with its address and marks the ones that have a problem', async () => {
     const failing = (willRetry: boolean) => exampleSyncState({ accountId: second.id, phase: 'failed', failure: { code: 'network', message: '', detail: null, willRetry }, failureSince: FAILING_SINCE })
     const { dialog, view } = renderDialog([exampleAccount(), second], {}, testClient([exampleAccount(), second]), { [second.id]: failing(true) })

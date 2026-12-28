@@ -29,6 +29,7 @@ use crate::error::{AppError, ErrorCode};
 use crate::events::{CoreEvent, Events, NewMailMessage};
 use crate::imap::{self, ImapError, Session};
 use crate::net::NetError;
+use crate::net::certificate::CertificateProblem;
 use crate::settings::{SyncInterval, SyncWindow};
 
 const FOLDER_REFRESH_INTERVAL: Duration = Duration::from_secs(10 * 60);
@@ -46,6 +47,18 @@ pub(super) const MAX_OAUTH_REJECTION_RETRIES: u32 = 8;
 pub(super) const MAX_AUTH_REJECTION_RETRIES: u32 = 2;
 const AUTH_RETRY_DELAYS: [Duration; MAX_AUTH_REJECTION_RETRIES as usize] =
     [Duration::from_secs(30), Duration::from_secs(120)];
+/// Bounded automatic retry rounds when a previously-synced account encounters
+/// a non-serious certificate rejection (for example a rolling certificate
+/// rotation across load-balanced nodes, clock skew, or a captive portal). TLS
+/// aborts before sending credentials, so retrying carries no credential or
+/// lockout risk.
+pub(super) const MAX_CERT_REJECTION_RETRIES: u32 = 4;
+const CERT_RETRY_DELAYS: [Duration; MAX_CERT_REJECTION_RETRIES as usize] = [
+    Duration::from_secs(15),
+    Duration::from_secs(60),
+    Duration::from_secs(180),
+    Duration::from_secs(300),
+];
 /// Retry delay after consecutive transient failures: exponential from 1s,
 /// capped at 5 minutes, with jitter so accounts do not retry in lockstep
 /// (docs/architecture/mail-sync.md §2).
@@ -85,8 +98,10 @@ pub enum SyncFailureCode {
     Network,
     Proxy,
     Tls,
-    /// The system refused the server certificate. Not retried until the
-    /// account changes (for example, the user trusts the certificate).
+    /// The system refused the server certificate. Previously-synced accounts
+    /// retry a few times for non-serious rejections (such as a rolling renewal
+    /// or captive portal) before stopping; users can retry via refresh or
+    /// connection check without editing settings.
     Certificate,
     Timeout,
     /// The server lacks something required, such as STARTTLS.
@@ -105,6 +120,10 @@ pub struct SyncFailure {
     pub message: String,
     /// Sanitized protocol or network reason, for display only.
     pub detail: Option<String>,
+    /// Fixed classification when `code == SyncFailureCode::Certificate`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub certificate_problem: Option<CertificateProblem>,
     /// Whether the worker will try again on its own.
     pub will_retry: bool,
 }
@@ -304,7 +323,8 @@ impl Shared {
 
     /// Whether side connections (write-back, push watchers) must stay quiet
     /// for this account because it is stopped (`!will_retry`), cooling down on
-    /// an `Authentication` retry, or awaiting single-shot manual auth confirmation.
+    /// an `Authentication` or `Certificate` retry, or awaiting single-shot
+    /// manual recovery confirmation.
     pub(super) fn blocks_side_connections(&self, account_id: &str) -> bool {
         if self
             .pending_single_shot_auth
@@ -318,7 +338,11 @@ impl Shared {
                 .get(account_id)
                 .and_then(|state| state.failure.as_ref())
                 .is_some_and(|failure| {
-                    !failure.will_retry || failure.code == SyncFailureCode::Authentication
+                    !failure.will_retry
+                        || matches!(
+                            failure.code,
+                            SyncFailureCode::Authentication | SyncFailureCode::Certificate
+                        )
                 })
         })
     }
@@ -699,6 +723,10 @@ impl SyncWake {
 
     pub(super) fn take_reset_backoff(&self) -> bool {
         self.reset_backoff.swap(false, Ordering::AcqRel)
+    }
+
+    pub(super) fn has_reset_backoff(&self) -> bool {
+        self.reset_backoff.load(Ordering::Acquire)
     }
 
     pub(super) fn request_folder(&self, folder_id: &str) -> bool {
@@ -1110,13 +1138,13 @@ impl SyncManager {
 
     /// Starts the next round of an account's worker now instead of after its
     /// wait or backoff. A recognized provider policy, a stopped
-    /// `authentication` failure, or a stopped `signInRequired` failure whose
-    /// OAuth grant still has a usable refresh token is explicitly retried by
-    /// starting a fresh generation, including flag write-back. Stopped
-    /// `authentication` restarts run in single-shot mode (without an upfront
-    /// push watcher) so one manual click performs at most one login attempt.
-    /// Other stopped setup/credential failures still require a connection
-    /// settings or sign-in change.
+    /// `authentication` or `certificate` failure, or a stopped `signInRequired`
+    /// failure whose OAuth grant still has a usable refresh token is explicitly
+    /// retried by starting a fresh generation, including flag write-back.
+    /// Stopped `authentication` and `certificate` restarts run in single-shot
+    /// mode (without an upfront push watcher) so one manual click performs at
+    /// most one probe attempt. Other stopped setup/credential failures still
+    /// require a connection settings or sign-in change.
     pub(crate) fn refresh(&self, account_id: &str) -> bool {
         let stopped_code = self.shared.states.lock().ok().and_then(|states| {
             states
@@ -1136,7 +1164,7 @@ impl SyncManager {
                 self.restart_inner(account_id, false, true);
                 return true;
             }
-            Some(SyncFailureCode::Authentication) => {
+            Some(SyncFailureCode::Authentication | SyncFailureCode::Certificate) => {
                 self.restart_inner(account_id, true, true);
                 return true;
             }
@@ -1174,6 +1202,7 @@ impl SyncManager {
                         failure.code,
                         SyncFailureCode::ProviderPolicy
                             | SyncFailureCode::Authentication
+                            | SyncFailureCode::Certificate
                             | SyncFailureCode::SignInRequired
                             | SyncFailureCode::CredentialMissing
                             | SyncFailureCode::CredentialUntrusted
@@ -1201,6 +1230,40 @@ impl SyncManager {
             true
         } else {
             false
+        }
+    }
+
+    /// Resumes sync after an explicit user connection verification succeeded
+    /// for the account's incoming server. Only acts when the account is
+    /// already tracked by `SyncManager` and currently stopped or backing off
+    /// on a recoverable failure (such as a certificate rotation that has now
+    /// completed), so read-only verification never starts sync on untracked
+    /// accounts.
+    pub(crate) fn recover_after_verified(&self, account_id: &str) -> bool {
+        let failure_state = self.shared.states.lock().ok().and_then(|states| {
+            states
+                .get(account_id)
+                .and_then(|state| state.failure.as_ref())
+                .map(|failure| (failure.code, failure.will_retry))
+        });
+        match failure_state {
+            Some((
+                SyncFailureCode::Certificate
+                | SyncFailureCode::Authentication
+                | SyncFailureCode::ProviderPolicy
+                | SyncFailureCode::SignInRequired,
+                false,
+            )) => self.refresh(account_id),
+            Some((
+                SyncFailureCode::Certificate
+                | SyncFailureCode::Tls
+                | SyncFailureCode::Network
+                | SyncFailureCode::Proxy
+                | SyncFailureCode::Timeout
+                | SyncFailureCode::Authentication,
+                true,
+            )) => self.refresh(account_id),
+            _ => false,
         }
     }
 
@@ -1403,6 +1466,27 @@ impl SyncManager {
                     .collect()
             })
             .unwrap_or_default();
+        let cert_recovery_ids: Vec<String> = self
+            .shared
+            .states
+            .lock()
+            .map(|states| {
+                states
+                    .iter()
+                    .filter(|(account_id, state)| {
+                        !running_ids.contains(account_id.as_str())
+                            && state.failure.as_ref().is_some_and(|failure| {
+                                !failure.will_retry
+                                    && failure.code == SyncFailureCode::Certificate
+                                    && failure
+                                        .certificate_problem
+                                        .is_some_and(|problem| !problem.is_serious())
+                            })
+                    })
+                    .map(|(account_id, _)| account_id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
         let wake_candidates: Vec<(String, Arc<SyncWake>)> = self
             .wakers
             .lock()
@@ -1417,6 +1501,15 @@ impl SyncManager {
         for (account_id, wake) in wake_candidates {
             if !self.shared.effective_sync_interval(&account_id).is_manual() {
                 wake.notify_network_online();
+            }
+        }
+        // A network change (such as completing a captive-portal Wi-Fi sign-in
+        // or switching networks) can clear a transient certificate rejection.
+        // Probe once in single-shot mode without touching manual-sync accounts
+        // or serious certificate errors (revoked / bad signature / wrong purpose).
+        for account_id in cert_recovery_ids {
+            if !self.shared.effective_sync_interval(&account_id).is_manual() {
+                self.probe_stopped_certificate_online(&account_id);
             }
         }
     }
@@ -1453,6 +1546,20 @@ impl SyncManager {
     }
 
     fn restart_inner(&self, account_id: &str, single_shot_auth: bool, manual_wake: bool) {
+        self.restart_with_guard(account_id, single_shot_auth, manual_wake, false);
+    }
+
+    fn probe_stopped_certificate_online(&self, account_id: &str) {
+        self.restart_with_guard(account_id, true, false, true);
+    }
+
+    fn restart_with_guard(
+        &self,
+        account_id: &str,
+        single_shot_auth: bool,
+        manual_wake: bool,
+        only_if_stopped_non_serious_cert: bool,
+    ) {
         let Ok(retired) = self.retired.lock() else {
             return;
         };
@@ -1462,6 +1569,29 @@ impl SyncManager {
         let Ok(mut workers) = self.workers.lock() else {
             return;
         };
+        if only_if_stopped_non_serious_cert {
+            if workers
+                .get(account_id)
+                .is_some_and(|worker| !worker.is_finished())
+            {
+                return;
+            }
+            let still_stopped_cert = self.shared.states.lock().is_ok_and(|states| {
+                states
+                    .get(account_id)
+                    .and_then(|state| state.failure.as_ref())
+                    .is_some_and(|failure| {
+                        !failure.will_retry
+                            && failure.code == SyncFailureCode::Certificate
+                            && failure
+                                .certificate_problem
+                                .is_some_and(|problem| !problem.is_serious())
+                    })
+            });
+            if !still_stopped_cert {
+                return;
+            }
+        }
         if let Some(worker) = workers.remove(account_id) {
             worker.abort();
         }
@@ -1885,6 +2015,31 @@ fn resolve_auth_rejection(
     }
 }
 
+fn resolve_certificate_rejection(
+    outcome: Outcome,
+    ever_synced: bool,
+    single_shot: bool,
+    cert_rejections: &mut u32,
+) -> (Outcome, Option<Duration>) {
+    match outcome {
+        Outcome::Blocked(mut failure)
+            if failure.code == SyncFailureCode::Certificate
+                && !single_shot
+                && ever_synced
+                && failure
+                    .certificate_problem
+                    .is_some_and(|problem| !problem.is_serious())
+                && (*cert_rejections as usize) < CERT_RETRY_DELAYS.len() =>
+        {
+            let delay = CERT_RETRY_DELAYS[*cert_rejections as usize];
+            *cert_rejections = cert_rejections.saturating_add(1);
+            failure.will_retry = true;
+            (Outcome::Transient(failure), Some(delay))
+        }
+        other => (other, None),
+    }
+}
+
 struct WorkerHooks {
     live: Option<LiveWorkerHooks>,
 }
@@ -2030,6 +2185,10 @@ enum Pause {
     /// Conservative cooldown between bounded `Authentication` retries: never
     /// shortened by window focus or automatic background wakes.
     AuthBackoff(Duration),
+    /// Bounded cooldown between `Certificate` retries: not shortened by window
+    /// focus or routine wakes, but wakes immediately on manual refresh or
+    /// network-online recovery.
+    CertBackoff(Duration),
 }
 
 /// Folder and listing revisions summed: moves whenever a round changed anything
@@ -2099,6 +2258,7 @@ async fn run_with_options(
     let mut failures = 0u32;
     let mut oauth_rejections = 0u32;
     let mut auth_rejections = 0u32;
+    let mut cert_rejections = 0u32;
     let mut ever_synced = matches!(
         auth_policy,
         AuthRetryPolicy::Bounded {
@@ -2237,11 +2397,17 @@ async fn run_with_options(
             .await,
             &mut oauth_rejections,
         );
-        let (outcome, auth_delay) = resolve_auth_rejection(
+        let (after_auth, auth_delay) = resolve_auth_rejection(
             raw_outcome,
             ever_synced,
             single_shot_auth,
             &mut auth_rejections,
+        );
+        let (outcome, cert_delay) = resolve_certificate_rejection(
+            after_auth,
+            ever_synced,
+            single_shot_auth,
+            &mut cert_rejections,
         );
         // Notify only after a round that could have stored new headers, so a
         // failing account's retry cadence cannot bypass offline backoff.
@@ -2262,10 +2428,12 @@ async fn run_with_options(
         }
         let pause = match outcome {
             Outcome::Synced => {
-                let recovered_from_auth = auth_rejections > 0 || single_shot_auth;
+                let recovered_from_auth =
+                    auth_rejections > 0 || cert_rejections > 0 || single_shot_auth;
                 failures = 0;
                 oauth_rejections = 0;
                 auth_rejections = 0;
+                cert_rejections = 0;
                 ever_synced = true;
                 single_shot_auth = false;
                 if is_full_sweep {
@@ -2295,10 +2463,12 @@ async fn run_with_options(
                 Pause::Cadence
             }
             Outcome::Partial(failure) => {
-                let recovered_from_auth = auth_rejections > 0 || single_shot_auth;
+                let recovered_from_auth =
+                    auth_rejections > 0 || cert_rejections > 0 || single_shot_auth;
                 failures = 0;
                 oauth_rejections = 0;
                 auth_rejections = 0;
+                cert_rejections = 0;
                 ever_synced = true;
                 single_shot_auth = false;
                 if is_full_sweep {
@@ -2326,6 +2496,8 @@ async fn run_with_options(
                 });
                 if let Some(wait) = auth_delay {
                     Pause::AuthBackoff(wait)
+                } else if let Some(wait) = cert_delay {
+                    Pause::CertBackoff(wait)
                 } else {
                     let wait = backoff(failures);
                     failures = failures.saturating_add(1);
@@ -2421,9 +2593,17 @@ async fn wait_for_next_round(
         // (unless the user explicitly chose Manual mode, in which case only an
         // explicit refresh or manual action retries).
         let is_auth_backoff = matches!(pause, Pause::AuthBackoff(_));
+        let is_cert_backoff = matches!(pause, Pause::CertBackoff(_));
+        let is_bounded_backoff = is_auth_backoff || is_cert_backoff;
         let wait = match pause {
-            Pause::Backoff(_) | Pause::AuthBackoff(_) if interval.is_manual() => None,
-            Pause::Backoff(wait) | Pause::AuthBackoff(wait) => Some(*wait),
+            Pause::Backoff(_) | Pause::AuthBackoff(_) | Pause::CertBackoff(_)
+                if interval.is_manual() =>
+            {
+                None
+            }
+            Pause::Backoff(wait) | Pause::AuthBackoff(wait) | Pause::CertBackoff(wait) => {
+                Some(*wait)
+            }
             Pause::Cadence => cadence.wait_for(current, interval, idle_live),
         };
         tokio::select! {
@@ -2435,6 +2615,9 @@ async fn wait_for_next_round(
             } => return true,
             () = wake.notified() => {
                 if is_auth_backoff && !wake.take_manual_refresh() {
+                    continue;
+                }
+                if is_cert_backoff && !wake.take_manual_refresh() && !wake.has_reset_backoff() {
                     continue;
                 }
                 cadence.reset();
@@ -2454,7 +2637,7 @@ async fn wait_for_next_round(
                 if changed.is_err() {
                     return false;
                 }
-                if !is_auth_backoff
+                if !is_bounded_backoff
                     && current != Activity::Active
                     && *activity.borrow() == Activity::Active
                     && !shared.effective_sync_interval(account_id).is_manual()
@@ -2951,8 +3134,10 @@ pub(super) fn classify(error: ImapError) -> Outcome {
         ImapError::Net(NetError::Tls(_)) => {
             Outcome::Transient(failure(SyncFailureCode::Tls, detail, true))
         }
-        ImapError::Net(NetError::Certificate(_)) => {
-            Outcome::Blocked(failure(SyncFailureCode::Certificate, None, false))
+        ImapError::Net(NetError::Certificate(details)) => {
+            let mut sync_failure = failure(SyncFailureCode::Certificate, None, false);
+            sync_failure.certificate_problem = Some(details.problem);
+            Outcome::Blocked(sync_failure)
         }
         ImapError::Net(NetError::Connect(_)) => {
             Outcome::Transient(failure(SyncFailureCode::Network, detail, true))
@@ -2998,6 +3183,7 @@ pub(crate) fn failure(
         code,
         message: message.into(),
         detail,
+        certificate_problem: None,
         will_retry,
     }
 }
@@ -3813,6 +3999,354 @@ mod tests {
             new_wake.notified().now_or_never().is_none(),
             "seeded manual refresh must not leave an unconsumed Notify permit"
         );
+        manager.shutdown();
+    }
+
+    #[test]
+    fn certificate_classification_preserves_problem_and_bounded_retries_skip_serious_errors() {
+        let cert_outcome = |problem: CertificateProblem| {
+            classify(ImapError::Net(NetError::Certificate(Box::new(
+                crate::net::CertificateDetails {
+                    problem,
+                    subject: "CN=imap.example.com".into(),
+                    issuer: "CN=Example CA".into(),
+                    names: vec!["imap.example.com".into()],
+                    not_before: String::new(),
+                    not_after: String::new(),
+                    self_signed: false,
+                    sha256: "ab".repeat(32),
+                },
+            ))))
+        };
+
+        // 1. classify preserves `certificate_problem` and strips peer names from detail.
+        let Outcome::Blocked(expired) = cert_outcome(CertificateProblem::Expired) else {
+            panic!("expected Blocked");
+        };
+        assert_eq!(expired.code, SyncFailureCode::Certificate);
+        assert_eq!(
+            expired.certificate_problem,
+            Some(CertificateProblem::Expired)
+        );
+        assert!(expired.detail.is_none());
+        assert!(!expired.will_retry);
+
+        // 2. Never-synced account stops immediately even on Expired.
+        let mut retries = 0;
+        let (outcome, delay) = resolve_certificate_rejection(
+            cert_outcome(CertificateProblem::Expired),
+            false,
+            false,
+            &mut retries,
+        );
+        assert_eq!(retries, 0);
+        assert!(delay.is_none());
+        assert!(matches!(
+            outcome,
+            Outcome::Blocked(SyncFailure {
+                code: SyncFailureCode::Certificate,
+                certificate_problem: Some(CertificateProblem::Expired),
+                will_retry: false,
+                ..
+            })
+        ));
+
+        // 3. Single-shot manual retry stops immediately.
+        let mut retries = 0;
+        let (outcome, delay) = resolve_certificate_rejection(
+            cert_outcome(CertificateProblem::Expired),
+            true,
+            true,
+            &mut retries,
+        );
+        assert_eq!(retries, 0);
+        assert!(delay.is_none());
+        assert!(matches!(outcome, Outcome::Blocked(_)));
+
+        // 4. Serious and unclassified certificate problems never auto-retry even when previously synced.
+        for serious in [
+            CertificateProblem::Revoked,
+            CertificateProblem::BadSignature,
+            CertificateProblem::WrongPurpose,
+        ] {
+            let mut retries = 0;
+            let (outcome, delay) =
+                resolve_certificate_rejection(cert_outcome(serious), true, false, &mut retries);
+            assert_eq!(retries, 0);
+            assert!(delay.is_none());
+            assert!(matches!(
+                outcome,
+                Outcome::Blocked(SyncFailure {
+                    code: SyncFailureCode::Certificate,
+                    certificate_problem: Some(p),
+                    will_retry: false,
+                    ..
+                }) if p == serious
+            ));
+        }
+        let mut retries = 0;
+        let (unclassified, delay) = resolve_certificate_rejection(
+            Outcome::Blocked(failure(SyncFailureCode::Certificate, None, false)),
+            true,
+            false,
+            &mut retries,
+        );
+        assert_eq!(retries, 0);
+        assert!(delay.is_none());
+        assert!(matches!(unclassified, Outcome::Blocked(_)));
+
+        // 5. Previously-synced account retries non-serious certificate problems with
+        //    CERT_RETRY_DELAYS, then escalates to Blocked.
+        let mut retries = 0;
+        for expected_delay in CERT_RETRY_DELAYS {
+            let (outcome, delay) = resolve_certificate_rejection(
+                cert_outcome(CertificateProblem::Expired),
+                true,
+                false,
+                &mut retries,
+            );
+            assert_eq!(delay, Some(expected_delay));
+            assert!(matches!(
+                outcome,
+                Outcome::Transient(SyncFailure {
+                    code: SyncFailureCode::Certificate,
+                    certificate_problem: Some(CertificateProblem::Expired),
+                    will_retry: true,
+                    ..
+                })
+            ));
+        }
+        assert_eq!(retries, MAX_CERT_REJECTION_RETRIES);
+        let (escalated, delay) = resolve_certificate_rejection(
+            cert_outcome(CertificateProblem::Expired),
+            true,
+            false,
+            &mut retries,
+        );
+        assert!(delay.is_none());
+        assert!(matches!(
+            escalated,
+            Outcome::Blocked(SyncFailure {
+                code: SyncFailureCode::Certificate,
+                certificate_problem: Some(CertificateProblem::Expired),
+                will_retry: false,
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stopped_certificate_recovers_on_refresh_verified_and_non_serious_online_event() {
+        let directory = TempDir::new().unwrap();
+        let mut service =
+            AccountService::open(directory.path(), Arc::new(MemorySecrets::default())).unwrap();
+        let account = service
+            .create(
+                serde_json::from_value(json!({
+                    "requestId": uuid::Uuid::new_v4().to_string(),
+                    "config": config(json!({"kind": "direct"}))
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let service = Arc::new(Mutex::new(service));
+        let manager = SyncManager::new(
+            service.clone(),
+            Handle::current(),
+            Arc::new(|_: &CoreEvent| {}),
+        );
+
+        async fn park_stopped_cert(
+            manager: &SyncManager,
+            account_id: &str,
+            problem: CertificateProblem,
+        ) -> u32 {
+            manager.restart(account_id);
+            let old_gen = manager.states().pop().unwrap().generation;
+            let worker = manager.workers.lock().unwrap().remove(account_id);
+            if let Some(worker) = worker {
+                worker.abort();
+                let _ = worker.await;
+            }
+            let watcher = manager.watchers.lock().unwrap().remove(account_id);
+            if let Some(watcher) = watcher {
+                let _ = manager.stop_watcher(watcher);
+            }
+            {
+                let mut states = manager.shared.states.lock().unwrap();
+                let state = states.get_mut(account_id).unwrap();
+                state.phase = SyncPhase::Failed;
+                let mut cert_failure = failure(SyncFailureCode::Certificate, None, false);
+                cert_failure.certificate_problem = Some(problem);
+                state.failure = Some(cert_failure);
+            }
+            old_gen
+        }
+
+        // 1. Agent refresh never restarts a stopped Certificate worker.
+        let gen1 = park_stopped_cert(&manager, &account.id, CertificateProblem::Expired).await;
+        assert!(!manager.refresh_for_agent(&account.id));
+        assert_eq!(manager.states().pop().unwrap().generation, gen1);
+
+        // 2. Manual user refresh restarts into a new single-shot generation.
+        assert!(manager.refresh(&account.id));
+        let after_refresh = manager.states().pop().unwrap();
+        assert!(after_refresh.generation > gen1);
+        assert_eq!(after_refresh.phase, SyncPhase::Syncing);
+        assert!(after_refresh.failure.is_none());
+
+        // 3. Connection verification success resumes a stopped Certificate worker.
+        let gen2 = park_stopped_cert(&manager, &account.id, CertificateProblem::Expired).await;
+        assert!(manager.recover_after_verified(&account.id));
+        let after_verified = manager.states().pop().unwrap();
+        assert!(after_verified.generation > gen2);
+        assert_eq!(after_verified.phase, SyncPhase::Syncing);
+        assert!(after_verified.failure.is_none());
+
+        // 4. Network-online probes a stopped non-serious Certificate worker once,
+        //    but leaves serious certificate errors stopped.
+        let gen3 = park_stopped_cert(&manager, &account.id, CertificateProblem::Revoked).await;
+        manager.notify_network_online();
+        assert_eq!(
+            manager.states().pop().unwrap().generation,
+            gen3,
+            "serious certificate problems must not auto-probe on network-online"
+        );
+
+        tokio::time::advance(Duration::from_secs(4)).await;
+        let gen4 = park_stopped_cert(&manager, &account.id, CertificateProblem::Expired).await;
+        manager.notify_network_online();
+        let after_online = manager.states().pop().unwrap();
+        assert!(
+            after_online.generation > gen4,
+            "non-serious certificate failure should probe once when network returns"
+        );
+        assert!(
+            !manager.watchers.lock().unwrap().contains_key(&account.id),
+            "network-online certificate recovery runs in single-shot mode without upfront watcher"
+        );
+
+        // 5. Manual-sync accounts stopped on Certificate must not auto-probe on network-online.
+        {
+            let mut svc = service.lock().unwrap();
+            let current = svc.get(&account.id).unwrap();
+            svc.update_profile(crate::accounts::types::UpdateProfileRequest {
+                account_id: account.id.clone(),
+                profile: crate::accounts::types::AccountProfileInput {
+                    display_name: current.display_name,
+                    color: current.color,
+                    sender_name: current.sender_name,
+                    use_provider_icon: current.use_provider_icon,
+                    sync_window: current.sync_window,
+                    sync_interval: Some(SyncInterval::Manual),
+                },
+            })
+            .unwrap();
+        }
+        manager.on_account_sync_interval_changed(&account.id);
+        tokio::time::advance(Duration::from_secs(4)).await;
+        let gen5 = park_stopped_cert(&manager, &account.id, CertificateProblem::Expired).await;
+        manager.notify_network_online();
+        assert_eq!(
+            manager.states().pop().unwrap().generation,
+            gen5,
+            "manual-sync account must not auto-probe on network-online"
+        );
+
+        // 6. Side connections (write-back) stay blocked during bounded Certificate retry.
+        {
+            let mut states = manager.shared.states.lock().unwrap();
+            let state = states.get_mut(&account.id).unwrap();
+            let mut retrying_cert = failure(SyncFailureCode::Certificate, None, true);
+            retrying_cert.certificate_problem = Some(CertificateProblem::Expired);
+            state.failure = Some(retrying_cert);
+        }
+        assert!(manager.shared.blocks_side_connections(&account.id));
+
+        manager.shutdown();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cert_backoff_ignores_focus_and_routine_wakes_but_wakes_on_network_online_and_manual_refresh()
+     {
+        let directory = TempDir::new().unwrap();
+        let mut service =
+            AccountService::open(directory.path(), Arc::new(MemorySecrets::default())).unwrap();
+        let account = service
+            .create(
+                serde_json::from_value(json!({
+                    "requestId": uuid::Uuid::new_v4().to_string(),
+                    "config": config(json!({"kind": "direct"}))
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let service = Arc::new(Mutex::new(service));
+        let manager = SyncManager::new(
+            service.clone(),
+            Handle::current(),
+            Arc::new(|_: &CoreEvent| {}),
+        );
+
+        // 1. Focus and routine wakes do not shorten CertBackoff, while network-online wakes immediately.
+        let wake = Arc::new(SyncWake::default());
+        let (activity_tx, mut activity_rx) = tokio::sync::watch::channel(Activity::Background);
+        let mut health_rx = IdleHealth::watch_closed();
+        let (_config_tx, mut config_rx) = tokio::sync::watch::channel(0u64);
+        let shared = manager.shared.clone();
+        let account_id = account.id.clone();
+        let wake_task = wake.clone();
+        let waiter = tokio::spawn(async move {
+            let mut cadence = Cadence;
+            wait_for_next_round(
+                &Pause::CertBackoff(Duration::from_secs(60)),
+                &mut cadence,
+                &shared,
+                &account_id,
+                &wake_task,
+                &mut activity_rx,
+                &mut health_rx,
+                &mut config_rx,
+            )
+            .await
+        });
+        tokio::task::yield_now().await;
+
+        activity_tx.send(Activity::Active).unwrap();
+        wake.notify();
+        tokio::time::advance(Duration::from_secs(10)).await;
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished());
+
+        wake.notify_network_online();
+        assert!(waiter.await.unwrap());
+
+        // 2. Manual refresh also wakes CertBackoff immediately.
+        let wake = Arc::new(SyncWake::default());
+        let (_activity_tx2, mut activity_rx) = tokio::sync::watch::channel(Activity::Background);
+        let mut health_rx = IdleHealth::watch_closed();
+        let (_config_tx2, mut config_rx) = tokio::sync::watch::channel(0u64);
+        let shared = manager.shared.clone();
+        let account_id = account.id.clone();
+        let wake_task = wake.clone();
+        let waiter = tokio::spawn(async move {
+            let mut cadence = Cadence;
+            wait_for_next_round(
+                &Pause::CertBackoff(Duration::from_secs(60)),
+                &mut cadence,
+                &shared,
+                &account_id,
+                &wake_task,
+                &mut activity_rx,
+                &mut health_rx,
+                &mut config_rx,
+            )
+            .await
+        });
+        tokio::task::yield_now().await;
+        wake.notify_manual_refresh();
+        assert!(waiter.await.unwrap());
+
         manager.shutdown();
     }
 
