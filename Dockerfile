@@ -5,7 +5,7 @@ WORKDIR /build
 COPY package.json bun.lock ./
 COPY frontend/package.json ./frontend/package.json
 COPY website/package.json ./website/package.json
-RUN bun install --frozen-lockfile
+RUN bun install --frozen-lockfile --network-concurrency=6
 COPY frontend ./frontend
 COPY locales ./locales
 COPY scripts ./scripts

@@ -5,7 +5,8 @@
 //! result in a short transaction. The route and credentials are those of the
 //! moment the attempt starts; the snapshot only fixes the content.
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, TryLockError, Weak};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -47,7 +48,10 @@ pub(crate) struct Shared {
     service: Weak<Mutex<AccountService>>,
     events: Events,
     pub(crate) config: SendConfig,
-    gate: Arc<Mutex<SendGate>>,
+    paused: AtomicBool,
+    /// Covers admission through the database commit and active send registration.
+    gate: Mutex<()>,
+    active: Arc<AtomicUsize>,
     /// Called with the account id when an SMTP server accepts a message.
     on_accepted: OnceLock<AcceptedHook>,
     /// Called once (`attempts == 1`) after the undo-send window closes for
@@ -61,45 +65,34 @@ pub(crate) struct Shared {
 type AcceptedHook = Box<dyn Fn(&str) + Send + Sync>;
 type CommittedHook = Box<dyn Fn(&str) + Send + Sync>;
 
-/// Claims and shutdown share this lock, so a send is either already active or
-/// remains queued when shutdown begins. The guard lives through result storage.
-#[derive(Default)]
-struct SendGate {
-    paused: bool,
-    active: usize,
-}
-
-struct ActiveSend(Arc<Mutex<SendGate>>);
+/// The async sender can finish while another account holds the claim lock.
+struct ActiveSend(Arc<AtomicUsize>);
 
 impl Drop for ActiveSend {
     fn drop(&mut self) {
-        let mut gate = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        gate.active -= 1;
+        self.0.fetch_sub(1, Ordering::Release);
     }
 }
 
 impl Shared {
-    /// Runs a queue claim atomically with the shutdown gate. A successful claim
-    /// owns its guard until protocol work and durable result recording finish.
     fn paused(&self) -> bool {
-        self.gate
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .paused
+        self.paused.load(Ordering::Acquire)
     }
 
+    /// Check the pause under the gate, even if the worker passed its earlier
+    /// check before waiting for storage. The guard lives through result storage.
     fn claim<T>(
         &self,
         take: impl FnOnce() -> Result<(T, bool), AppError>,
     ) -> Result<Option<(T, Option<ActiveSend>)>, AppError> {
-        let mut gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
-        if gate.paused {
+        let _gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
+        if self.paused() {
             return Ok(None);
         }
         let (value, sending) = take()?;
         let active = if sending {
-            gate.active += 1;
-            Some(ActiveSend(self.gate.clone()))
+            self.active.fetch_add(1, Ordering::Relaxed);
+            Some(ActiveSend(self.active.clone()))
         } else {
             None
         };
@@ -164,7 +157,9 @@ impl OutboxManager {
                 service: Arc::downgrade(service),
                 events,
                 config,
-                gate: Arc::default(),
+                paused: AtomicBool::new(false),
+                gate: Mutex::new(()),
+                active: Arc::default(),
                 on_accepted: OnceLock::new(),
                 on_committed: OnceLock::new(),
                 non_ui_outbox_ids: Mutex::new(HashSet::new()),
@@ -198,28 +193,21 @@ impl OutboxManager {
 
     /// Stops new claims while an existing SMTP transaction and its result commit finish.
     pub(crate) fn begin_shutdown(&self) {
-        self.shared
-            .gate
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .paused = true;
+        self.shared.paused.store(true, Ordering::Release);
     }
 
     pub(crate) fn shutdown_idle(&self) -> bool {
-        self.shared
-            .gate
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .active
-            == 0
+        // An admitted claim may not have registered its active send yet.
+        let _gate = match self.shared.gate.try_lock() {
+            Ok(gate) => gate,
+            Err(TryLockError::WouldBlock) => return false,
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+        };
+        self.shared.active.load(Ordering::Acquire) == 0
     }
 
     pub(crate) fn cancel_shutdown(&self) {
-        self.shared
-            .gate
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .paused = false;
+        self.shared.paused.store(false, Ordering::Release);
         if let Ok(workers) = self.workers.lock() {
             for worker in workers.values() {
                 worker.wake();
@@ -847,6 +835,8 @@ mod removal_tests {
             Arc::new(|_: &CoreEvent| {}),
             SendConfig::default(),
         ));
+        let (_, existing) = manager.shared.claim(|| Ok(((), true))).unwrap().unwrap();
+        let existing = existing.expect("first account has an active delivery");
         let (entered, entered_rx) = std::sync::mpsc::channel();
         let (release, release_rx) = std::sync::mpsc::channel();
         let shared = manager.shared.clone();
@@ -854,7 +844,7 @@ mod removal_tests {
             shared
                 .claim(|| {
                     entered.send(()).unwrap();
-                    release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+                    release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
                     Ok(((), true))
                 })
                 .unwrap()
@@ -862,16 +852,43 @@ mod removal_tests {
                 .1
         });
         entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        // A second account is still in its transaction when the first account
+        // finishes sending. Its guard must be releasable on the async worker.
+        let (stopped, stopped_rx) = std::sync::mpsc::channel();
+        let (finished, finished_rx) = std::sync::mpsc::channel();
         let stopping = manager.clone();
         let stopper = std::thread::spawn(move || {
             stopping.begin_shutdown();
-            stopping.shutdown_idle()
+            stopped
+                .send((stopping.shared.paused(), stopping.shutdown_idle()))
+                .unwrap();
+            drop(existing);
+            finished.send(stopping.shutdown_idle()).unwrap();
+            assert!(
+                stopping
+                    .shared
+                    .claim(|| -> Result<((), bool), AppError> {
+                        panic!("a delayed claim entered storage after shutdown")
+                    })
+                    .unwrap()
+                    .is_none()
+            );
         });
+        let observed = stopped_rx.recv_timeout(Duration::from_secs(2));
+        let idle_after_drop = finished_rx.recv_timeout(Duration::from_secs(2));
         release.send(()).unwrap();
         let active = claimant.join().unwrap();
-        assert!(!stopper.join().unwrap());
+        stopper.join().unwrap();
+        assert_eq!(
+            observed.expect("shutdown waited for the claim lock"),
+            (true, false)
+        );
+        assert!(!idle_after_drop.expect("releasing an active send waited for another claim"));
+        assert!(!manager.shutdown_idle());
         drop(active);
         assert!(manager.shutdown_idle());
+        manager.cancel_shutdown();
+        assert!(manager.shared.claim(|| Ok(((), true))).unwrap().is_some());
     }
 
     #[tokio::test]

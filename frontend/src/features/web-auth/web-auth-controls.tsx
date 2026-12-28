@@ -14,7 +14,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { t } from '@/i18n'
 import { applyLanguage, type SupportedLocale } from '@/i18n/locale'
-import { applyAppearance, cacheAppearance, cachedAppearance } from '@/lib/appearance'
+import { appearanceCacheKey, applyAppearance, cacheAppearance, cachedAppearance } from '@/lib/appearance'
 import type { MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
 import { recordPreauthLanguage, recordPreauthTheme } from './preauth-preferences'
@@ -44,7 +44,7 @@ export function WebAuthControls({
 
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
-      if (event.key === 'mailx.appearance') {
+      if (event.key === appearanceCacheKey()) {
         setTheme(cachedAppearance().theme)
       }
     }
@@ -130,7 +130,7 @@ export function WebAuthControls({
             <HugeiconsIcon icon={LanguagesIcon} strokeWidth={1.9} className="size-3.5" aria-hidden="true" />
             <span>{i18n.language.startsWith('zh') ? '中文' : 'EN'}</span>
           </PopoverTrigger>
-          <PopoverContent align="end" className="w-36 p-1">
+          <PopoverContent align="end" className="w-36 p-1" data-web-auth-languages>
             {(['zh-CN', 'en'] as const).map((code) => {
               const active = i18n.language === code
               return (

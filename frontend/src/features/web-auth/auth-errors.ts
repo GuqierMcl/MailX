@@ -1,10 +1,18 @@
 import { WebAuthApiError } from './auth-api'
 
-export type AuthErrorKey = ReturnType<typeof authErrorKey> | ReturnType<typeof authRedirectErrorKey> | 'webSetupUnavailable'
+export type AuthErrorKey = ReturnType<typeof authErrorKey> | ReturnType<typeof authRedirectErrorKey>
+  | 'webSetupUnavailable' | 'webPasswordLength' | 'webPasswordMismatch'
+
+export function localPasswordError(password: string, confirmation = password) {
+  const bytes = new TextEncoder().encode(password).length
+  if (bytes < 8 || bytes > 256) return 'webPasswordLength'
+  if (password !== confirmation) return 'webPasswordMismatch'
+  return null
+}
 
 export function authRedirectErrorKey(code: string) {
-  if (code === 'account_disabled') return 'webAccountDisabled'
   if (code === 'access_denied') return 'webAuthAccessDenied'
+  if (code === 'oidc_unavailable') return 'webOidc.unavailable'
   return 'webAuthFailed'
 }
 
@@ -15,7 +23,6 @@ export function authErrorKey(error: unknown, step: 'login' | 'security' | 'enrol
     case 'invalid_totp': return step === 'enrollment' ? 'webSetupInvalidTotp' : 'webInvalidCode'
     case 'totp_required': return 'webCodeRequired'
     case 'invalid_prepare_token': return 'webEnrollmentExpired'
-    case 'account_disabled': return 'webAccountDisabled'
     case 'validation': return 'webValidationFailed'
     case 'rate_limited': return 'webRateLimited'
     case 'unauthenticated': return 'webSessionExpired'

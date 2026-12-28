@@ -479,14 +479,13 @@ impl DesktopState {
             // re-resolve storage so a newly mounted path is picked up without restarting.
             if !storage.has_pending_migration()
                 && self.data_dir().is_err()
-                && storage.can_reresolve_on_retry()
                 && let Some(handle) = app.as_ref()
             {
                 let app_data_dir = handle
                     .path()
                     .app_data_dir()
                     .map_err(|_| AppError::new(ErrorCode::StorageUnavailable));
-                let resolved = crate::storage_location::resolve_current(app_data_dir);
+                let resolved = storage.resolve_for_retry(app_data_dir);
                 storage.apply_resolved(&resolved);
                 let next_dir = if resolved.pending_migration.is_some() {
                     Err(AppError::new(ErrorCode::CoreNotReady))
@@ -505,6 +504,7 @@ impl DesktopState {
 
             match storage.execute_pending_migration_if_any(app.as_ref()) {
                 Ok(Some(migrated_dir)) => {
+                    mailx_core::validate_profile_directory(&migrated_dir)?;
                     if let Ok(mut slot) = self.0.data_dir.lock() {
                         *slot = Ok(migrated_dir.clone());
                     }

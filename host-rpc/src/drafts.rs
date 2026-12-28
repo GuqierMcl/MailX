@@ -16,6 +16,19 @@ pub struct DraftListArgs {
     pub account_id: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DeleteDraftArgs {
+    id: String,
+    #[serde(default, deserialize_with = "revision_if_present")]
+    expected_revision: Option<u32>,
+}
+
+// Only an omitted revision requests an unconditional list deletion.
+fn revision_if_present<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<u32>, D::Error> {
+    u32::deserialize(de).map(Some)
+}
+
 pub(crate) async fn dispatch<C: HostRpcContext>(
     ctx: &C,
     scope: RpcScope,
@@ -87,10 +100,13 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
         ),
         "drafts_delete" => Some(
             async {
-                let args: IdArgs = parse_args(payload)?;
+                let args: DeleteDraftArgs = parse_args(payload)?;
                 scope.check_draft("drafts_delete", &args.id)?;
-                ctx.run_core(move |core| core.draft_delete(&args.id))
-                    .await?;
+                ctx.run_core(move |core| match args.expected_revision {
+                    Some(revision) => core.delete_draft_at_revision(&args.id, revision),
+                    None => core.draft_delete(&args.id),
+                })
+                .await?;
                 Ok(Value::Null)
             }
             .await,

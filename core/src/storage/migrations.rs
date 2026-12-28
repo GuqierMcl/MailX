@@ -999,7 +999,7 @@ fn verify_history(
 /// Verifies that an already-opened read-only SQLite connection is a non-empty,
 /// schema-compatible MailX database (`1 <= user_version <= latest`) with valid
 /// migration history and required tables.
-pub(crate) fn verify_existing_schema(db: &Connection) -> Result<(), AppError> {
+pub fn verify_existing_schema(db: &Connection) -> Result<(), AppError> {
     validate_manifest(MIGRATIONS)?;
     let user_version: u32 = db
         .pragma_query_value(None, "user_version", |row| row.get(0))

@@ -13,6 +13,7 @@ import { toast } from '@/components/ui/toast'
 import { cn } from '@/lib/utils'
 import { errorDetail } from '@/i18n/errors'
 import { latestSettingsSnapshot } from '@/lib/settings-cache'
+import { instanceStorageKey } from '@/lib/instance-storage'
 import type { MailxClient } from '@/lib/mailx-client'
 import { e2eeSyncKeys, mailKeys } from '@/lib/query-client'
 import { reportFailureTo } from '@/lib/report-failure'
@@ -122,7 +123,7 @@ export type NowPageProps = {
 export const NOW_AI_PROMPT_DISMISSED_KEY = 'mailx.now.aiPromptDismissed'
 
 function readAiPromptDismissed(): boolean {
-  try { return localStorage.getItem(NOW_AI_PROMPT_DISMISSED_KEY) === '1' } catch { return false }
+  try { return localStorage.getItem(instanceStorageKey(NOW_AI_PROMPT_DISMISSED_KEY)) === '1' } catch { return false }
 }
 
 export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, folders, syncStates, draftCount, drafts, outbox, onSelectMailbox, onOpenUnread, onOpenPriority, onOpenCategory, onOpenContact, onOpenAccount, onOpenEmail, onReplyEmail, onOpenDraft, onOpenSettings, onMailto, onConnectAi, focusInputToken, openConversation = false, verification }: NowPageProps) {
@@ -142,7 +143,7 @@ export function NowPage({ client, accounts, accountIds, profileDefaultSenderId, 
   const [aiPromptDismissed, setAiPromptDismissed] = useState(readAiPromptDismissed)
   const dismissAiPrompt = () => {
     setAiPromptDismissed(true)
-    try { localStorage.setItem(NOW_AI_PROMPT_DISMISSED_KEY, '1') } catch { /* ignore storage errors */ }
+    try { localStorage.setItem(instanceStorageKey(NOW_AI_PROMPT_DISMISSED_KEY), '1') } catch { /* ignore storage errors */ }
   }
   const showAiPrompt = Boolean(onConnectAi && assistantEnabled && !assistant.usable && !aiPromptDismissed)
   const chatOn = chat !== null && assistant.usable

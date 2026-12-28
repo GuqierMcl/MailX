@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@/test/render'
+import { fireEvent, render, screen } from '@/test/render'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import { FloatingComposer } from '@/features/outbox/floating-composer'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { WebInstanceSecurityContext } from '@/features/web-auth/web-instance-security-context'
+import { WebAuthGate } from '@/features/web-auth/web-auth-gate'
+import { applySessionMetadata } from '@/features/web-auth/auth-api'
 import { UpdaterProvider } from '@/features/updater/updater-provider'
 import { AboutPane } from './about-pane'
 import { ComposePane } from './compose-pane'
@@ -19,6 +20,7 @@ vi.mock('@/lib/host', async (importOriginal) => ({
 const originalNotification = Object.getOwnPropertyDescriptor(window, 'Notification')
 
 afterEach(() => {
+  applySessionMetadata(null)
   vi.unstubAllGlobals()
   if (originalNotification) Object.defineProperty(window, 'Notification', originalNotification)
   else Reflect.deleteProperty(window, 'Notification')
@@ -70,22 +72,15 @@ describe('Web host-scoped settings panes', () => {
     expect(screen.queryByLabelText('提示音')).not.toBeInTheDocument()
     notifView.unmount()
 
-    render(
-      <WebInstanceSecurityContext.Provider
-        value={{
-          remoteMcpEnabled: false,
-          mcpOAuthMode: 'disabled',
-          mcpOAuthDcrEnabled: false,
-          mcpOAuthDcrAllowedHosts: [],
-          allowPrivateOutbound: false,
-          allowedPrivateHosts: [],
-          allowCustomProxies: false,
-        }}
-      >
-        <NetworkPane client={client} />
-      </WebInstanceSecurityContext.Provider>,
-    )
-    expect(await screen.findByText(/当前实例未开启自定义出站代理/)).toBeInTheDocument()
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ ok: true, data: {
+      authenticated: true, csrfToken: 'current', instanceId: 'instance', loginMethod: 'local', bodyOrigin: '',
+      owner: { email: 'owner@example.test', displayName: 'Owner', totpEnabled: false },
+    } })).mockResolvedValueOnce(Response.json({ ok: true, data: { allowCustomProxies: false } })))
+    const onNavigate = vi.fn()
+    render(<WebAuthGate>{() => <NetworkPane client={client} onNavigate={onNavigate} />}</WebAuthGate>)
+    expect(await screen.findByText(/此实例已关闭自定义出站代理/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '服务端设置' }))
+    expect(onNavigate).toHaveBeenCalledWith('server')
     expect(screen.getByText('跟随服务端宿主机的默认出站网络环境。')).toBeInTheDocument()
   })
 

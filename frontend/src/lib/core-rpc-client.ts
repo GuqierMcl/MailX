@@ -748,7 +748,8 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport, createVe
     listDrafts: (accountId: string | null = null) => call<DraftSummary[]>('drafts_list', { accountId }),
     getDraft: (id: string) => call<Draft>('drafts_get', { id }),
     updateDraft: (request: UpdateDraftRequest) => call<Draft>('drafts_update', { request }),
-    deleteDraft: (id: string) => call<void>('drafts_delete', { id }),
+    deleteDraft: (id: string, expectedRevision?: number) =>
+      call<void>('drafts_delete', expectedRevision === undefined ? { id } : { id, expectedRevision }),
     removeAttachment: (request: RemoveAttachmentRequest) => call<Draft>('attachments_remove', { request }),
     attachmentPolicy: (accountId: string) => call<AttachmentPolicy>('attachments_policy', { accountId }),
     onDrafts: (listener: (change: DraftChanged) => void) =>

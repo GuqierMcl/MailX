@@ -12,7 +12,7 @@ import { cn } from '@/lib/utils'
  * Reactive left-pane stage for Act 2 ("Connect mail"). Morphs smoothly as the
  * user progresses through provider pick -> credentials/OAuth -> naming & color.
  */
-export function AccountStagePreview({ preview }: { preview: AddAccountPreviewState }) {
+export function AccountStagePreview({ preview, selfHosted }: { preview: AddAccountPreviewState; selfHosted: boolean }) {
   useTranslation()
 
   if (preview.step === 'profile') {
@@ -126,8 +126,12 @@ export function AccountStagePreview({ preview }: { preview: AddAccountPreviewSta
           <HugeiconsIcon icon={InboxIcon} className="size-3.5" aria-hidden="true" />
           <span>{t('onboarding:account.preview.method.eyebrow')}</span>
         </p>
-        <h2 className="mt-1.5 text-xl font-semibold tracking-tight text-balance">{t('onboarding:account.preview.method.title')}</h2>
-        <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">{t('onboarding:account.preview.method.description')}</p>
+        <h2 className="mt-1.5 text-xl font-semibold tracking-tight text-balance">
+          {t(selfHosted ? 'onboarding:web.accountTitle' : 'onboarding:account.preview.method.title')}
+        </h2>
+        <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
+          {t(selfHosted ? 'onboarding:web.accountDescription' : 'onboarding:account.preview.method.description')}
+        </p>
       </div>
 
       {/* Miniature unified inbox preview */}

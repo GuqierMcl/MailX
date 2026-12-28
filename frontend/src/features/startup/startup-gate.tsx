@@ -1,7 +1,7 @@
 import { errorText } from '@/i18n/errors'
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { ErrorNotice } from '@/components/error-notice'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -12,8 +12,10 @@ import type { StartupMigrationStatus, StartupStatus } from '@/generated/startup'
 import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import { appLogoUrl, cachedAppearance } from '@/lib/appearance'
 import { supports } from '@/lib/host'
+import { subscribeWebStartupInterruption } from '@/lib/http-client'
 import {
   clientFailure,
+  clientFailureCode,
   type ClientFailure,
   type MailxClient,
   type StorageLocationSnapshot,
@@ -23,8 +25,12 @@ import {
 import { mailKeys } from '@/lib/query-client'
 import { formatSize } from '@/features/mail/format'
 import { loadMailTree } from '@/features/mail/mail-tree'
-import { Workbench } from '@/features/mail/workbench'
-import { WebSignOutButton } from '@/features/web-auth/web-account-security'
+import { useInstanceSettingsSync } from '@/features/settings/instance-settings'
+import { isAccessConfirmation } from '@/features/web-auth/access-confirmation'
+import { dismissOidcReturn, oidcBindingReturn } from '@/features/web-auth/oidc-binding'
+import { WebInstanceSecurityContext, WebSessionContext } from '@/features/web-auth/web-instance-security-context'
+import { WebServerPane } from '@/features/settings/web-server-pane'
+import { WebStartupScreen } from './web-startup-screen'
 
 const POLL_INTERVAL_MS = 500
 
@@ -34,61 +40,68 @@ function isActiveStorageMigration(progress: StorageMigrationProgress | null | un
   return Boolean(progress && (progress.phase === 'copying' || progress.phase === 'verifying' || progress.phase === 'switching'))
 }
 
-export function StartupGate({ client, children }: { client: MailxClient; children?: React.ReactNode }) {
+export function StartupGate({ client, children, preloadMail = true }: {
+  client: MailxClient
+  children: React.ReactNode
+  preloadMail?: boolean
+}) {
+  const web = useContext(WebSessionContext) !== null
   const queryClient = useQueryClient()
   const [status, setStatus] = useState<StartupStatus | null>(null)
   const [primedClient, setPrimedClient] = useState<MailxClient | null>(null)
   const [queryFailure, setQueryFailure] = useState<QueryFailure | null>(null)
   const [retrying, setRetrying] = useState(false)
+  const restricted = useContext(WebInstanceSecurityContext)?.confirmationOnly
+  const [confirmAccess, setConfirmAccess] = useState(() => web && (restricted || isAccessConfirmation()))
+  const [showServerSettings, setShowServerSettings] = useState(() => web && !confirmAccess && !!oidcBindingReturn())
+  useInstanceSettingsSync(showServerSettings ? status : undefined)
   const [storageMigration, setStorageMigration] = useState<StorageMigrationProgress | null>(null)
   const [cancellingMigration, setCancellingMigration] = useState(false)
-  const treePrimed = primedClient === client
+  const treePrimed = !preloadMail || primedClient === client
   const revisionRef = useRef(-1)
   const generationRef = useRef(0)
-  const requestSerialRef = useRef(0)
   const inFlightRef = useRef(false)
-  const mountedRef = useRef(false)
 
-  const acceptStatus = useCallback((next: StartupStatus) => {
-    if (next.revision < revisionRef.current) return false
-    revisionRef.current = next.revision
-    setStatus(next)
-    setQueryFailure(null)
-    return true
-  }, [])
-
-  const queryStatus = useCallback(async () => {
-    if (!client.available || !mountedRef.current || inFlightRef.current) return
+  // Serialize reads and retries. A Web tab can outlive the process that issued
+  // the previous revision, so a fresh HTTP snapshot can restart the counter.
+  const queryStatus = useCallback(async (retry = false) => {
+    if (!client.available || inFlightRef.current) return
     const generation = generationRef.current
-    const serial = ++requestSerialRef.current
     inFlightRef.current = true
     try {
-      const next = await client.getStartupStatus()
-      if (generationRef.current !== generation || !mountedRef.current) return
-      acceptStatus(next)
-    } catch (cause) {
-      if (generationRef.current === generation && mountedRef.current) {
-        setQueryFailure(clientFailure(cause))
+      let next: StartupStatus | undefined
+      if (retry) {
+        try {
+          next = await client.retryStartup()
+        } catch {
+          // A lost response can follow a successful retry. Check the snapshot once.
+          if (generationRef.current !== generation) return
+        }
       }
+      next ??= await client.getStartupStatus()
+      if (generationRef.current !== generation) return
+      if (!web && next.revision < revisionRef.current) return
+      revisionRef.current = next.revision
+      setStatus(next)
+      setQueryFailure(null)
+    } catch (cause) {
+      if (generationRef.current === generation) setQueryFailure(clientFailure(cause))
     } finally {
-      if (generationRef.current === generation && requestSerialRef.current === serial) {
+      if (generationRef.current === generation) {
         inFlightRef.current = false
+        if (retry) setRetrying(false)
       }
     }
-  }, [acceptStatus, client])
+  }, [client, web])
 
   useEffect(() => {
-    if (!client.available) return
-    mountedRef.current = true
-    generationRef.current += 1
+    if (confirmAccess || !client.available) return
     void queryStatus()
     return () => {
-      mountedRef.current = false
       generationRef.current += 1
-      requestSerialRef.current += 1
       inFlightRef.current = false
     }
-  }, [client, queryStatus])
+  }, [client, confirmAccess, queryStatus])
 
   useEffect(() => {
     if (!client.available || queryFailure || status?.state !== 'initializing') return
@@ -96,9 +109,28 @@ export function StartupGate({ client, children }: { client: MailxClient; childre
     return () => window.clearTimeout(timer)
   }, [client.available, queryFailure, queryStatus, status])
 
+  useEffect(() => {
+    if (!web || !treePrimed || status?.state !== 'ready') return
+    return subscribeWebStartupInterruption(client, setStatus)
+  }, [client, status?.state, treePrimed, web])
+
+  // Another tab may have retried, or the operator may have restarted the server.
+  useEffect(() => {
+    if (!web || (!queryFailure && status?.state !== 'failed')) return
+    const refresh = () => {
+      if (document.visibilityState === 'visible') void queryStatus()
+    }
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [web, queryFailure, queryStatus, status?.state])
+
   // Subscribe to startup storage-migration progress only while initializing on desktop.
   useEffect(() => {
-    if (!client.available || !supports('storageLocation') || status?.state !== 'initializing') {
+    if (web || !client.available || !supports('storageLocation') || status?.state !== 'initializing') {
       return
     }
     let active = true
@@ -121,37 +153,31 @@ export function StartupGate({ client, children }: { client: MailxClient; childre
       active = false
       unlisten()
     }
-  }, [client, status?.state])
+  }, [client, status?.state, web])
 
   useEffect(() => {
-    if (!client.available || status?.state !== 'ready' || treePrimed) return
+    if (showServerSettings || !client.available || queryFailure || status?.state !== 'ready' || treePrimed) return
     let cancelled = false
-    void queryClient
-      .fetchQuery({ queryKey: mailKeys.tree(), queryFn: () => loadMailTree(client) })
-      .catch(() => undefined)
-      .finally(() => {
-        if (!cancelled) setPrimedClient(client)
-      })
+    let recheck: number | undefined
+    const primeMail = async () => {
+      try {
+        await queryClient.fetchQuery({ queryKey: mailKeys.tree(), queryFn: () => loadMailTree(client) })
+      } catch (cause) {
+        // The server can restart between the ready snapshot and the first mail request.
+        // Leave ordinary mailbox errors to the workbench's own recovery UI.
+        if (!cancelled && web && clientFailureCode(cause) === 'coreNotReady') {
+          recheck = window.setTimeout(() => { void queryStatus() }, POLL_INTERVAL_MS)
+          return
+        }
+      }
+      if (!cancelled) setPrimedClient(client)
+    }
+    void primeMail()
     return () => {
       cancelled = true
+      window.clearTimeout(recheck)
     }
-  }, [client, queryClient, status?.state, treePrimed])
-
-  const retryStartup = useCallback(async () => {
-    if (retrying || status?.state !== 'failed' || !status.canRetry) return
-    setRetrying(true)
-    setQueryFailure(null)
-    try {
-      const next = await client.retryStartup()
-      acceptStatus(next)
-    } catch {
-      // A lost retry response does not prove that a retry failed. Read the
-      // authoritative snapshot before offering another retry.
-      await queryStatus()
-    } finally {
-      setRetrying(false)
-    }
-  }, [acceptStatus, client, queryStatus, retrying, status])
+  }, [client, queryClient, queryFailure, queryStatus, showServerSettings, status, treePrimed, web])
 
   const cancelMigration = useCallback(async () => {
     if (cancellingMigration) return
@@ -163,16 +189,62 @@ export function StartupGate({ client, children }: { client: MailxClient; childre
     }
   }, [cancellingMigration, client])
 
+  const handleAction = () => {
+    if (inFlightRef.current) return
+    const retry = !queryFailure && status?.state === 'failed' && status.canRetry
+    if (retry) setRetrying(true)
+    void queryStatus(retry)
+  }
+
+  const ready = status?.state === 'ready' && treePrimed && !queryFailure
+  if (web) {
+    if (confirmAccess) return (
+      <main className="app-canvas h-svh overflow-y-auto bg-(--settings-canvas) text-foreground">
+        <div className="mx-auto max-w-2xl px-6 py-8">
+          <WebServerPane onEnter={() => setConfirmAccess(false)} />
+        </div>
+      </main>
+    )
+    // The editor owns unsaved fields and its pending save. Only the session
+    // boundary may discard a mounted workbench and its query cache.
+    const mounted = primedClient === client
+    // A successful retry from another tab must not discard an open settings form.
+    const showWorkbench = ready && !showServerSettings
+    if (!preloadMail && showWorkbench) return children
+    return (
+      <>
+        {mounted && (
+          <div className="contents" inert={!showWorkbench} aria-hidden={!showWorkbench || undefined}>
+            {children}
+          </div>
+        )}
+        {!showWorkbench && (
+          <WebStartupScreen
+            overlay={mounted}
+            showSettings={showServerSettings}
+            setShowSettings={(open) => {
+              if (!open) dismissOidcReturn()
+              setShowServerSettings(open)
+            }}
+            status={status}
+            queryFailed={queryFailure !== null}
+            retrying={retrying}
+            onAction={handleAction}
+          />
+        )}
+      </>
+    )
+  }
+  if (ready) return children
   if (!client.available) return <UnavailableScreen />
-  if (queryFailure) return <TransportFailureScreen failure={queryFailure} onRetry={() => { void queryStatus() }} />
-  if (status?.state === 'ready' && treePrimed) return <><Workbench client={client} />{children}</>
+  if (queryFailure) return <TransportFailureScreen failure={queryFailure} onRetry={handleAction} />
   if (status?.state === 'failed') {
     return (
       <StartupFailureScreen
         client={client}
         status={status}
         retrying={retrying}
-        onRetry={() => { void retryStartup() }}
+        onRetry={handleAction}
       />
     )
   }
@@ -191,9 +263,6 @@ function StartupShell({ children }: { children: React.ReactNode }) {
     <div className="h-full overflow-auto">
       <Card className="flex min-h-full w-full max-w-none flex-col items-center justify-center rounded-none border-0 bg-transparent p-6 pb-16 shadow-none [&>*]:w-full [&>*]:max-w-md">
         {children}
-        <div className="flex justify-center empty:hidden">
-          <WebSignOutButton />
-        </div>
       </Card>
     </div>
   )

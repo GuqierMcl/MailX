@@ -20,24 +20,22 @@ import { Island } from '@/features/shell/island'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import { cn } from '@/lib/utils'
 import {
-  completeLocalAdminSetup,
-  prepareLocalAdminSetup,
+  completeLocalOwnerSetup,
+  prepareLocalOwnerSetup,
   resolveWebBrandName,
-  setupLocalAdmin,
+  setupLocalOwner,
   WebAuthApiError,
   type LocalSetupResult,
-  type PreparedLocalSetup,
+  type PreparedTotp,
   type RecoveryCodesResult,
   type WebBrandingMetadata,
 } from './auth-api'
 import { RecoveryCodes, TotpEnrollment } from './totp-enrollment'
-import { authErrorKey, type AuthErrorKey } from './auth-errors'
+import { authErrorKey, localPasswordError, type AuthErrorKey } from './auth-errors'
 import { WebAuthControls } from './web-auth-controls'
 import { WebBrandMark } from './web-branding-chrome'
 
 export function WebServerSetupStage({
-  oidcEnabled,
-  oidcProviderName,
   branding,
   initialError,
   setupCodes,
@@ -47,8 +45,6 @@ export function WebServerSetupStage({
   onCreated,
   onSaved,
 }: {
-  oidcEnabled: boolean
-  oidcProviderName: string
   branding?: WebBrandingMetadata | null
   initialError?: AuthErrorKey | null
   setupCodes: RecoveryCodesResult | null
@@ -67,12 +63,12 @@ export function WebServerSetupStage({
   const onboardingScene = resolveOnboardingScene(ambientScene)
   const reducedMotion = usePrefersReducedMotion()
 
-  const [enableTotp, setEnableTotp] = useState(true)
+  const [withTotp, setWithTotp] = useState(true)
   const [email, setEmail] = useState('')
   const [displayName, setDisplayName] = useState('')
   const [password, setPassword] = useState('')
   const [totpCode, setTotpCode] = useState('')
-  const [prepared, setPrepared] = useState<PreparedLocalSetup | null>(null)
+  const [prepared, setPrepared] = useState<PreparedTotp | null>(null)
   const phase = setupCodes ? 'recoveryCodes' : prepared ? 'verifyTotp' : 'credentials'
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<AuthErrorKey | null>(initialError ?? null)
@@ -91,19 +87,25 @@ export function WebServerSetupStage({
   const handlePrepare = async (ev: FormEvent) => {
     ev.preventDefault()
     if (submitting) return
+    const validation = localPasswordError(password)
+    if (validation) {
+      setError(validation)
+      return
+    }
     setSubmitting(true)
     setError(null)
     try {
       const credentials = {
         email: email.trim(),
-        displayName: displayName.trim(),
+        displayName: displayName.trim() || undefined,
         password,
       }
-      if (enableTotp) {
-        setPrepared(await prepareLocalAdminSetup(credentials))
+      if (withTotp) {
+        setPrepared(await prepareLocalOwnerSetup(credentials))
       } else {
-        onCreated(await setupLocalAdmin({ ...credentials, enableTotp: false }))
+        onCreated(await setupLocalOwner(credentials))
       }
+      setPassword('')
     } catch (err) {
       handleSetupError(err)
     } finally {
@@ -117,11 +119,10 @@ export function WebServerSetupStage({
     setSubmitting(true)
     setError(null)
     try {
-      const result = await completeLocalAdminSetup({
+      const result = await completeLocalOwnerSetup({
         prepareToken: prepared.prepareToken,
         totpCode: totpCode.trim(),
       })
-      setPassword('')
       setTotpCode('')
       setPrepared(null)
       onCreated(result)
@@ -134,7 +135,7 @@ export function WebServerSetupStage({
   }
 
   const steps = [
-    { key: 'admin', label: t('settings:webSetupStepAdmin'), active: true },
+    { key: 'owner', label: t('settings:webSetupStepOwner'), active: true },
     { key: 'account', label: t('onboarding:steps.account'), active: false },
     { key: 'ai', label: t('onboarding:steps.ai'), active: false },
   ]
@@ -221,85 +222,61 @@ export function WebServerSetupStage({
               {error && <ErrorNotice message={t(error)} />}
 
               {phase === 'credentials' && (
-                <>
-                  {oidcEnabled && (
-                    <>
-                      <Button
-                        type="button"
-                        className="w-full"
-                        onClick={() => {
-                          const currentPath = window.location.pathname + window.location.search
-                          const loginUrl =
-                            currentPath && currentPath !== '/'
-                              ? `/api/v1/auth/oidc/login?return_to=${encodeURIComponent(currentPath)}`
-                              : '/api/v1/auth/oidc/login'
-                          window.location.assign(loginUrl)
-                        }}
-                      >
-                        {t('settings:webSignInOidc', { provider: oidcProviderName })}
-                      </Button>
-                      <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                        <div className="h-px flex-1 bg-border" />
-                        <span>{t('settings:webOrCreateAdmin')}</span>
-                        <div className="h-px flex-1 bg-border" />
-                      </div>
-                    </>
+                <form className="flex flex-col gap-3" onSubmit={(ev) => void handlePrepare(ev)}>
+                  <Input
+                    required
+                    type="email"
+                    disabled={submitting}
+                    aria-label={t('settings:webEmailPlaceholder')}
+                    placeholder={t('settings:webEmailPlaceholder')}
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    autoComplete="username"
+                  />
+                  <Input
+                    disabled={submitting}
+                    aria-label={t('settings:webDisplayNamePlaceholder')}
+                    placeholder={t('settings:webDisplayNamePlaceholder')}
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    autoComplete="name"
+                  />
+                  <Input
+                    required
+                    type="password"
+                    aria-describedby={error === 'webPasswordLength' ? undefined : 'setup-password-length'}
+                    disabled={submitting}
+                    aria-label={t('settings:webPasswordPlaceholder')}
+                    placeholder={t('settings:webPasswordPlaceholder')}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    autoComplete="new-password"
+                  />
+                  {error !== 'webPasswordLength' && (
+                    <p id="setup-password-length" className="text-xs text-muted-foreground">{t('settings:webPasswordLength')}</p>
                   )}
-
-                  <form className="flex flex-col gap-3" onSubmit={(ev) => void handlePrepare(ev)}>
-                    <Input
-                      required
-                      type="email"
-                      disabled={submitting}
-                      aria-label={t('settings:webEmailPlaceholder')}
-                      placeholder={t('settings:webEmailPlaceholder')}
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      autoComplete="username"
-                    />
-                    <Input
-                      disabled={submitting}
-                      aria-label={t('settings:webDisplayNamePlaceholder')}
-                      placeholder={t('settings:webDisplayNamePlaceholder')}
-                      value={displayName}
-                      onChange={(e) => setDisplayName(e.target.value)}
-                      autoComplete="name"
-                    />
-                    <Input
-                      required
-                      type="password"
-                      minLength={8}
-                      disabled={submitting}
-                      aria-label={t('settings:webPasswordPlaceholder')}
-                      placeholder={t('settings:webPasswordPlaceholder')}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      autoComplete="new-password"
-                    />
-                    <label className="flex cursor-pointer items-center gap-2 text-xs select-none">
-                      <Checkbox checked={enableTotp} disabled={submitting} onCheckedChange={setEnableTotp} />
-                      {t('settings:webSetupEnableTotp')}
-                    </label>
-                    {!enableTotp && (
-                      <p role="alert" className="text-xs leading-relaxed text-destructive">
-                        {t('settings:webSetupSkipWarning')}
-                      </p>
-                    )}
-                    <Button
-                      type="submit"
-                      variant={oidcEnabled ? 'outline' : 'default'}
-                      disabled={submitting}
-                      className="mt-1 gap-1.5"
-                    >
-                      <span>
-                        {submitting
-                          ? t('settings:mcpAgentWorking')
-                          : t(enableTotp ? 'settings:webSetupNextTotp' : 'settings:webSetupSubmit')}
-                      </span>
-                      {!submitting && <HugeiconsIcon icon={ArrowRight01Icon} className="size-4" aria-hidden="true" />}
-                    </Button>
-                  </form>
-                </>
+                  <label className="flex cursor-pointer items-center gap-2 text-xs select-none">
+                    <Checkbox checked={withTotp} disabled={submitting} onCheckedChange={setWithTotp} />
+                    {t('settings:webSetupEnableTotp')}
+                  </label>
+                  {!withTotp && (
+                    <p role="alert" className="text-xs leading-relaxed text-destructive">
+                      {t('settings:webSetupSkipWarning')}
+                    </p>
+                  )}
+                  <Button
+                    type="submit"
+                    disabled={submitting}
+                    className="mt-1 gap-1.5"
+                  >
+                    <span>
+                      {submitting
+                        ? t('settings:mcpAgentWorking')
+                        : t(withTotp ? 'settings:webSetupNextTotp' : 'settings:webSetupSubmit')}
+                    </span>
+                    {!submitting && <HugeiconsIcon icon={ArrowRight01Icon} className="size-4" aria-hidden="true" />}
+                  </Button>
+                </form>
               )}
 
               {phase === 'verifyTotp' && prepared && (

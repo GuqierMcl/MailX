@@ -1,6 +1,7 @@
 {
   "action": {
     "retry": "Retry",
+    "reload": "Reload",
     "cancel": "Cancel",
     "delete": "Delete",
     "discard": "Discard",
@@ -19,6 +20,7 @@
     "missingImages_other": "{{count}} images are missing and will not be sent",
     "conflict": "This draft changed elsewhere. The latest version has been loaded.",
     "conflictDescription": "Your unsaved changes were not applied.",
+    "conflictKept": "The server has a newer version of this draft. Your edits are still on this page. Copy what you need before reloading.",
     "locked": "This message is queued for sending and can no longer be edited.",
     "conflictBeforeSend": "This draft changed elsewhere. Review the latest version before sending.",
     "attachmentMentioned": "You mentioned an attachment but haven’t added one",
@@ -48,6 +50,11 @@
     "lockedDescription": "This message is queued and can no longer be edited. Undo sending or check its progress in the main window’s Outbox.",
     "queued": "Queued for sending",
     "discardTitle": "Discard this draft?",
+    "reloadTitle": "Reload the latest draft?",
+    "reloadDescription": "After loading, the draft from the server will replace your unsaved edits on this page. Copy anything you want to keep first.",
+    "reloadFailed": "The draft could not be replaced. Your edits are still on this page.",
+    "updateUnverified": "The connection was interrupted. We couldn't confirm whether the draft was updated. Review it before sending.",
+    "deleteFromServer": "This will permanently delete the draft from the server for all devices.",
     "deleteDescription": "The draft will be permanently deleted from this computer."
   },
   "validation": {

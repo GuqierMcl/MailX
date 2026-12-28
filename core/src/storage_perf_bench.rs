@@ -1004,7 +1004,7 @@ pub fn run_storage_perf_suite(handle: &Handle) -> Vec<PerfRow> {
     // 10d. Cold Storage::open_with (startup recover_bodies + sent reconciliation)
     drop(core);
     rows.push(measure("10d. Storage::open_with (startup)", 3, || {
-        let storage = Storage::open_with(dir.path(), None, None).expect("reopen storage");
+        let storage = Storage::open_with(dir.path(), None, None, None).expect("reopen storage");
         drop(storage);
         (1usize, "reopened".into())
     }));

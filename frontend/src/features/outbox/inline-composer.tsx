@@ -48,7 +48,7 @@ export function InlineComposerPane({ client, accounts, inline, onAskAi }: {
                 <HugeiconsIcon icon={SquareArrowUpRightIcon} />
               </IconButton>
             )}
-            <IconButton label={t('mail:inlineComposeClose')} onClick={() => void inline.leave()}>
+            <IconButton label={t('mail:inlineComposeClose')} onClick={() => void inline.leave('close')}>
               <HugeiconsIcon icon={Cancel01Icon} />
             </IconButton>
           </>

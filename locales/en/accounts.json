@@ -140,6 +140,7 @@
   "emailAddressDescription": "The address used to send and receive email.",
   "authentication": "Authentication credentials",
   "authenticationDescription": "Passwords, authorization codes, and app passwords are kept securely in the system credential store.",
+  "webAuthenticationDescription": "Your server encrypts stored passwords, authorization codes and app passwords.",
   "authenticationMode": "Incoming and outgoing authentication",
   "authenticationChanged": "Authentication changed. Re-enter credentials to confirm their scope for incoming and outgoing servers.",
   "sharedPasswordLabel": "Incoming and outgoing password",

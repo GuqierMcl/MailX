@@ -1,19 +1,20 @@
 import { useContext, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { ErrorNotice } from '@/components/error-notice'
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toast'
 import { writeClipboardText } from '@/lib/clipboard'
 import { mcpClientGroups, mcpStatusText } from '@/features/mcp/mcp-status-text'
 import { useMcpStatus } from '@/features/mcp/use-mcp-status'
-import { WebInstanceSecuritySummary, WebRemoteMcpOAuthClients, WebRemoteMcpTokens } from '@/features/web-auth/web-account-security'
-import { WebInstanceSecurityContext } from '@/features/web-auth/web-instance-security-context'
+import { WebRemoteMcpOAuthClients, WebRemoteMcpTokens } from '@/features/web-auth/web-account-security'
+import { WebSessionContext } from '@/features/web-auth/web-instance-security-context'
 import { supports } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { settingsKeys } from '@/lib/query-client'
@@ -23,12 +24,18 @@ import { SettingsGroup, SettingsPage, SettingsRow } from './settings-layout'
 import { useSettings } from './settings-queries'
 import { McpAgentSetup } from './mcp-agent-setup'
 import { McpFeedback } from './mcp-feedback'
+import { useInstanceSettings } from './instance-settings'
 
-export function McpPane({ client }: { client: MailxClient }) {
+export function McpPane({ client, onNavigate }: { client: MailxClient; onNavigate?: (section: 'server') => void }) {
   const { t } = useTranslation('settings')
   const queryClient = useQueryClient()
-  const security = useContext(WebInstanceSecurityContext)
-  const remoteDisabled = !supports('nativeMcpAgentSetup') && security?.remoteMcpEnabled !== true
+  const web = useContext(WebSessionContext) !== null
+  const instance = useInstanceSettings()
+  const security = instance.data
+  const remote = security?.remoteMcp
+  const primary = web && security?.access.publicOrigin === window.location.origin
+  const nativeSetup = !web && supports('nativeMcpAgentSetup')
+  const toolsUnavailable = !nativeSetup && !web
   const settings = useSettings(client)
   const status = useMcpStatus(client)
   const enabled = settings.data?.settings.mcp.enabled ?? false
@@ -41,7 +48,7 @@ export function McpPane({ client }: { client: MailxClient }) {
   const config = useQuery({
     queryKey: ['mcp', 'clientConfig'],
     queryFn: () => client.getMcpClientConfig(),
-    enabled: supports('nativeMcpAgentSetup'),
+    enabled: nativeSetup,
     retry: false,
     staleTime: Infinity,
   })
@@ -95,33 +102,52 @@ export function McpPane({ client }: { client: MailxClient }) {
         <span className="block">{t(settings.isError ? 'readFailed' : errorAction === 'trash' ? 'mcpAllowTrashToggleFailed' : 'mcpToggleFailed')}</span>
         {errorText(settings.error ?? error)}
       </McpFeedback>}
-      {security && <WebInstanceSecuritySummary security={security} />}
-      {remoteDisabled && <p data-settings-notice="" className="text-sm text-muted-foreground">
+      {web && instance.isError && (
+        <ErrorNotice message={t('webServer.readFailed')} actionLabel={t('retry')}
+          onAction={() => void instance.refetch()} actionDisabled={instance.isFetching} />
+      )}
+      {web && remote && (
+        <SettingsRow label={t('webRemoteMcpCapability')}
+          description={t(`webMcp.${remote.mode}`)}>
+          {onNavigate && <Button size="sm" variant="outline" onClick={() => onNavigate('server')}>{t('webServer.open')}</Button>}
+        </SettingsRow>
+      )}
+      {web && remote?.mode === 'disabled' && <p data-settings-notice="" className="text-sm text-muted-foreground">
         {t('webRemoteMcpDisabledHint')}
       </p>}
-      <SettingsRow label={t('mcpEnable')} htmlFor="mcp.enabled">
-        <Switch id="mcp.enabled" checked={enabled} disabled={remoteDisabled || !settings.data || pending}
+      <SettingsRow label={t(web ? 'webMcp.tools' : 'mcpEnable')} htmlFor="mcp.enabled">
+        <Switch id="mcp.enabled" checked={enabled} disabled={toolsUnavailable || !settings.data || pending}
           onCheckedChange={(next) => { if (next) setConfirming(true); else void apply(false) }} />
       </SettingsRow>
       <SettingsRow label={t('mcpAllowTrash')} description={t('mcpAllowTrashHint')} htmlFor="mcp.allowTrash">
-        <Switch id="mcp.allowTrash" checked={allowTrash} disabled={(remoteDisabled && !allowTrash) || (!enabled && !allowTrash) || !settings.data || pending}
+        <Switch id="mcp.allowTrash" checked={allowTrash} disabled={((toolsUnavailable || !enabled) && !allowTrash) || !settings.data || pending}
           onCheckedChange={(next) => { if (next) setConfirmingTrash(true); else void applyAllowTrash(false) }} />
       </SettingsRow>
       {allowTrash && <p data-settings-notice="" role="note" className="text-xs text-amber-700 dark:text-amber-400">
         {t(enabled ? 'mcpAllowTrashEnabledNotice' : 'mcpAllowTrashIdleNotice')}
       </p>}
       <SettingsRow label={t('mcpStatus')}>
-        <span role="status" aria-label={t('mcpStatus')} className="text-sm text-muted-foreground">{mcpStatusText(status, enabled)}</span>
+        <span role="status" aria-label={t('mcpStatus')} className="text-sm text-muted-foreground">
+          {web && remote?.mode === 'disabled' ? t('mcpStatusOff') : mcpStatusText(status, enabled)}
+        </span>
       </SettingsRow>
       {clients.length > 0 && <ul data-settings-notice="" aria-label={t('mcpClientsConnected')} className="space-y-0.5 text-xs text-muted-foreground">
         {clients.map((name) => <li key={name}>{name}</li>)}
       </ul>}
       {clients.length > 0 && <p data-settings-notice="" className="text-xs text-muted-foreground">{t('mcpClientLabelsHint')}</p>}
     </SettingsGroup>
-    {!supports('nativeMcpAgentSetup') ? (
-      security?.remoteMcpEnabled && <div className="flex flex-col gap-3">
-        {security.mcpOAuthMode === 'builtin' && <WebRemoteMcpOAuthClients />}
-        <WebRemoteMcpTokens />
+    {!nativeSetup ? (
+      security && remote && <div key={security.access.publicOrigin} className="flex min-w-0 flex-col gap-3">
+        {remote.mode !== 'disabled' && !primary && <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span>{t('webMcp.needPrimary')}</span>
+          <a href={security.access.publicOrigin + '/'} target="_blank" rel="noopener noreferrer" className={buttonVariants({ variant: 'outline', size: 'sm' })}>
+            {t('webOidc.goPrimary')}
+          </a>
+        </div>}
+        {remote.mode === 'builtin' && <WebRemoteMcpOAuthClients key={remote.dcrAllowedHosts?.join(',')}
+          endpoint={security.access.publicOrigin + '/mcp'} dcrEnabled={remote.dcrAllowedHosts !== null} canIssue={primary} />}
+        <WebRemoteMcpTokens key={remote.mode} endpoint={remote.mode === 'disabled' ? null : security.access.publicOrigin + '/mcp'}
+          canIssue={primary && remote.mode !== 'disabled'} />
       </div>
     ) : (
       <>
@@ -153,11 +179,11 @@ export function McpPane({ client }: { client: MailxClient }) {
     <AlertDialog open={confirming} onOpenChange={setConfirming}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>{t('mcpConfirmTitle')}</AlertDialogTitle>
+          <AlertDialogTitle>{t(web ? 'webMcp.confirmTools' : 'mcpConfirmTitle')}</AlertDialogTitle>
           <AlertDialogDescription render={<div />} className="space-y-2">
             <p>{t('mcpConfirmAccess')}</p>
-            <p>{t('mcpConfirmLimits')}</p>
-            <p>{t('mcpConfirmLocal')}</p>
+            <p>{t(web ? 'webMcp.toolLimits' : 'mcpConfirmLimits')}</p>
+            {!web && <p>{t('mcpConfirmLocal')}</p>}
             <p>{t('mcpConfirmOff')}</p>
           </AlertDialogDescription>
         </AlertDialogHeader>
@@ -172,7 +198,7 @@ export function McpPane({ client }: { client: MailxClient }) {
         <AlertDialogHeader>
           <AlertDialogTitle>{t('mcpAllowTrashConfirmTitle')}</AlertDialogTitle>
           <AlertDialogDescription render={<div />} className="space-y-2">
-            <p>{t('mcpAllowTrashConfirmScope')}</p>
+            <p>{t(web ? 'webMcp.trashScope' : 'mcpAllowTrashConfirmScope')}</p>
             <p>{t('mcpAllowTrashConfirmLimits')}</p>
             <p>{t('mcpAllowTrashConfirmOff')}</p>
           </AlertDialogDescription>

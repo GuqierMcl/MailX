@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { instanceStorageKey } from '@/lib/instance-storage'
 import { localDay } from '../greeting'
 
 /** Modules hidden for today: id to the day and the content signature they were hidden at. */
@@ -10,7 +11,7 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/
 
 function read(): string | null {
   try {
-    return globalThis.localStorage?.getItem(SNOOZED_KEY) ?? null
+    return globalThis.localStorage?.getItem(instanceStorageKey(SNOOZED_KEY)) ?? null
   } catch {
     return null
   }
@@ -18,8 +19,9 @@ function read(): string | null {
 
 function write(value: Snoozed) {
   try {
-    if (Object.keys(value).length === 0) globalThis.localStorage?.removeItem(SNOOZED_KEY)
-    else globalThis.localStorage?.setItem(SNOOZED_KEY, JSON.stringify(value))
+    const storageKey = instanceStorageKey(SNOOZED_KEY)
+    if (Object.keys(value).length === 0) globalThis.localStorage?.removeItem(storageKey)
+    else globalThis.localStorage?.setItem(storageKey, JSON.stringify(value))
   } catch {
     // Private storage or a full quota: the module just comes back next time.
   }
@@ -73,7 +75,7 @@ export function useSnoozed() {
   const [snoozed, setSnoozed] = useState<Snoozed>(() => readSnoozed())
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
-      if (event.key === null || event.key === SNOOZED_KEY) setSnoozed(readSnoozed())
+      if (event.key === null || event.key === instanceStorageKey(SNOOZED_KEY)) setSnoozed(readSnoozed())
     }
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)

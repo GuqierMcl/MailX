@@ -3,14 +3,16 @@ import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { ArrowRight01Icon, ArrowUpRight01Icon, Bug01Icon, BulbIcon, GithubIcon, News01Icon, SunriseIcon } from '@hugeicons/core-free-icons'
 import { Button } from '@/components/ui/button'
+import { ErrorNotice } from '@/components/error-notice'
 import { FieldGroup } from '@/components/ui/field'
 import { AutoUpdateRow, InstalledReleaseNotesButton, UpdateSourceRow, UpdateStatusRow } from '@/features/updater/about-updates'
 import { appLogoUrl, cachedAppearance } from '@/lib/appearance'
-import { supports } from '@/lib/host'
+import { supports, transport } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { writeClipboardText } from '@/lib/clipboard'
 import { SETTINGS_CARD_CLASS, SettingsPage } from './settings-layout'
 import { useSettings } from './settings-queries'
+import { useInstanceSettings } from './instance-settings'
 
 const PROJECT_LINKS = [
   { key: 'github', url: 'https://github.com/GuqierMcl/MailX', icon: GithubIcon },
@@ -18,6 +20,21 @@ const PROJECT_LINKS = [
   { key: 'feature', url: 'https://github.com/GuqierMcl/MailX/issues/new?template=feature_request.md', icon: BulbIcon },
   { key: 'releases', url: 'https://github.com/GuqierMcl/MailX/releases', icon: News01Icon },
 ] as const
+
+function WebUpdateStatus({ client }: { client: MailxClient }) {
+  const { t } = useTranslation(['settings', 'common'])
+  const instance = useInstanceSettings()
+  if (instance.isError) return (
+    <ErrorNotice message={t('webServer.readFailed')} actionLabel={t('retry')}
+      onAction={() => void instance.refetch()} actionDisabled={instance.isFetching} />
+  )
+  if (instance.data?.updateCheckEnabled) return <UpdateStatusRow client={client} />
+  return (
+    <p role="status" className="text-sm text-muted-foreground">
+      {t(instance.isPending ? 'common:loading' : 'webServer.disabled')}
+    </p>
+  )
+}
 
 export function AboutPane({ client, onReplayOnboarding, onOpenDiagnostics }: {
   client: MailxClient
@@ -59,7 +76,7 @@ export function AboutPane({ client, onReplayOnboarding, onOpenDiagnostics }: {
           </div>
           <div className={`${SETTINGS_CARD_CLASS} px-4`}>
             <FieldGroup className="settings-group-body gap-0">
-              <UpdateStatusRow client={client} />
+              {transport === 'http' ? <WebUpdateStatus client={client} /> : <UpdateStatusRow client={client} />}
             </FieldGroup>
           </div>
         </section>

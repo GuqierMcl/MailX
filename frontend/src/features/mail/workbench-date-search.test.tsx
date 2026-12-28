@@ -23,13 +23,13 @@ function email(id: string, date: Date): EmailSummary {
   }
 }
 
-function setup({ returnOlder = true, historyReachedEnd = false } = {}) {
+function setup({ returnOlder = true, historyReachedEnd = false, folders = [inbox] } = {}) {
   const now = new Date(2026, 10, 29, 12)
   vi.useFakeTimers({ now, toFake: ['Date'] })
   const today = email('new', now)
   const earlier = email('old', new Date(2026, 9, 5, 12))
   const client = testClient([account])
-  client.listFolders.mockResolvedValue([inbox])
+  client.listFolders.mockResolvedValue(folders)
   client.listSyncStates.mockResolvedValue([exampleSyncState({ folders: [exampleFolderSyncState(inbox.id)] })])
   const coverage: EmailPage['coverage'] = {
     headersComplete: true, bodiesComplete: false, indexedBodies: 17,
@@ -107,6 +107,27 @@ describe('date search in the mail workbench', () => {
     else expect(screen.getByText('没有匹配的邮件')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '加载更早' }))
     expect(client.loadOlderFolder).toHaveBeenCalledWith(inbox.id)
+  })
+
+  it('ignores a late history failure from another folder', async () => {
+    const other = { ...inbox, id: 'other', role: 'other', name: '项目' } as const
+    const client = setup({ folders: [inbox, other] })
+    let fail!: () => void
+    client.loadOlderFolder.mockReturnValueOnce(new Promise((_, reject) => {
+      fail = () => reject(new Error('history unavailable'))
+    })).mockResolvedValueOnce([])
+    await list()
+    await expandAccount(account.displayName)
+    const tree = within(screen.getByRole('button', { name: account.displayName }).closest('li')!)
+    for (const name of ['收件箱', other.name]) {
+      await userEvent.click(tree.getByRole('button', { name }))
+      await userEvent.click(await dateButton('更早'))
+      await userEvent.click(await screen.findByRole('button', { name: '加载更早' }))
+    }
+    expect(client.loadOlderFolder).toHaveBeenLastCalledWith(other.id)
+    await act(async () => fail())
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '加载更早' })).toBeEnabled()
   })
 
   it('omits the history prompt once folder history is complete', async () => {

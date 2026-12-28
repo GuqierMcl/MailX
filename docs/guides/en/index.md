@@ -25,6 +25,7 @@ MailX is a free, open-source email workspace for macOS, Windows and Linux. You c
 - [Translate emails](/en/docs/translation/): translate foreign-language mail in place while keeping its layout.
 - [Using the AI assistant](/en/docs/ai/): connect an AI provider or local model to ask about mail, summarize messages and help you write.
 - [Self-host MailX Server](/en/docs/self-hosting/): run the browser workspace, configure HTTPS and back up your instance.
+- [Migrate a self-hosted instance](/en/docs/self-hosting-migration/) covers fresh setup, retrieving mailbox settings from a sync vault, optional manual migration and rollback.
 - [Privacy](/en/docs/privacy/): see what MailX keeps on your computer and when it connects to the network.
 
 ## Need help?

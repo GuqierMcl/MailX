@@ -11,6 +11,7 @@ import { appLogoUrl, cachedAppearance } from '@/lib/appearance'
 import { cn } from '@/lib/utils'
 
 type WelcomeStepProps = {
+  selfHosted: boolean
   segment: DaySegment
   onStart: () => void
   onOpenSettings: () => void
@@ -20,7 +21,7 @@ type WelcomeStepProps = {
  * Act 1 of the Welcome Island: centered prologue with breathing logo,
  * time-of-day greeting, staggered trust pills and primary start action.
  */
-export function WelcomeStep({ segment, onStart, onOpenSettings }: WelcomeStepProps) {
+export function WelcomeStep({ selfHosted, segment, onStart, onOpenSettings }: WelcomeStepProps) {
   useTranslation()
   const reducedMotion = usePrefersReducedMotion()
   const stagger = (delayMs: number) => (reducedMotion ? undefined : { animationDelay: `${delayMs}ms` })
@@ -29,20 +30,20 @@ export function WelcomeStep({ segment, onStart, onOpenSettings }: WelcomeStepPro
     {
       key: 'local' as const,
       icon: <HugeiconsIcon icon={ComputerIcon} strokeWidth={1.9} className="size-4 shrink-0 text-primary/80 transition-transform duration-200 group-hover/pill:scale-110" aria-hidden="true" />,
-      title: t('onboarding:welcome.trust.local.title'),
-      detail: t('onboarding:welcome.trust.local.detail'),
+      title: t(selfHosted ? 'onboarding:web.storageTitle' : 'onboarding:welcome.trust.local.title'),
+      detail: t(selfHosted ? 'onboarding:web.storageDetail' : 'onboarding:welcome.trust.local.detail'),
     },
     {
       key: 'keychain' as const,
       icon: <HugeiconsIcon icon={Shield01Icon} strokeWidth={1.9} className="size-4 shrink-0 text-emerald-600 transition-transform duration-200 group-hover/pill:scale-110 dark:text-emerald-400" aria-hidden="true" />,
-      title: t('onboarding:welcome.trust.keychain.title'),
-      detail: t('onboarding:welcome.trust.keychain.detail'),
+      title: t(selfHosted ? 'onboarding:web.credentialsTitle' : 'onboarding:welcome.trust.keychain.title'),
+      detail: t(selfHosted ? 'onboarding:web.credentialsDetail' : 'onboarding:welcome.trust.keychain.detail'),
     },
     {
       key: 'ai' as const,
       icon: <AiMark className="size-4 shrink-0 transition-transform duration-200 group-hover/pill:scale-110" />,
       title: t('onboarding:welcome.trust.ai.title'),
-      detail: t('onboarding:welcome.trust.ai.detail'),
+      detail: t(selfHosted ? 'onboarding:web.aiDetail' : 'onboarding:welcome.trust.ai.detail'),
     },
   ]
 
@@ -99,7 +100,7 @@ export function WelcomeStep({ segment, onStart, onOpenSettings }: WelcomeStepPro
             !reducedMotion && 'onboarding-stagger-in',
           )}
         >
-          {t('onboarding:welcome.subtitle')}
+          {t(selfHosted ? 'onboarding:web.welcome' : 'onboarding:welcome.subtitle')}
         </p>
 
         {/* Staggered micro-interactive trust pills */}

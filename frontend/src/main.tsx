@@ -3,14 +3,16 @@ import { CSPProvider } from '@base-ui/react/csp-provider'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.tsx'
-import { host, isMac, os } from './lib/host'
+import { host, isMac, os, transport } from './lib/host'
+import { bootInstanceId } from './lib/instance-storage'
 import { applyAppearance, cachedAppearance, installCrossTabAppearanceSync } from './lib/appearance'
 import { installBrowserDefaultGuards } from './lib/browser-defaults'
 import { initializeLanguage, installCrossTabLanguageSync } from './i18n/locale'
 
 // Apply the last known appearance before the first paint to avoid a flash;
 // the core's settings replace it once IPC answers.
-applyAppearance(cachedAppearance())
+const bootInstance = transport === 'http' ? bootInstanceId() : undefined
+applyAppearance(cachedAppearance(bootInstance))
 // macOS puts a window material behind the webview before JS runs; pre-enabling
 // translucency avoids an opaque first frame before `window_get_chrome` replies.
 if (host === 'desktop' && isMac) {
@@ -20,7 +22,7 @@ if (host === 'desktop' && isMac) {
 // (index.css restores text weight on 1x macOS screens). Set before the first text
 // paint: a late switch would change glyph weight visibly.
 if (host === 'desktop') document.documentElement.setAttribute('data-os', os)
-initializeLanguage()
+initializeLanguage(bootInstance)
 if (host === 'browser') {
   installCrossTabAppearanceSync()
   installCrossTabLanguageSync()

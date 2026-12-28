@@ -454,10 +454,17 @@ impl Storage {
     }
 
     /// Removes blank drafts that no live outbox item holds.
-    pub(crate) fn purge_blank_drafts(&self) -> Result<(), AppError> {
-        let mut statement = self.db.prepare(&format!("SELECT {COLUMNS} FROM drafts"))?;
+    pub(crate) fn purge_blank_drafts(
+        &self,
+        retain_since: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<(), AppError> {
+        let cutoff =
+            retain_since.map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+        let mut statement = self.db.prepare(&format!(
+            "SELECT {COLUMNS} FROM drafts WHERE ?1 IS NULL OR updated_at < ?1"
+        ))?;
         let drafts = statement
-            .query_map([], parse)?
+            .query_map([cutoff], parse)?
             .collect::<Result<Vec<_>, _>>()?;
         let retired_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         for draft in drafts {

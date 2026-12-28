@@ -1,9 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook, waitFor } from '@/test/render'
+import { mockResync } from '@/test/resync'
 import { testClient } from '@/features/accounts/test-fixtures'
+import { MailxClientError } from '@/lib/mailx-client'
 import type { AssistantEvent, AssistantEventKind, ConfirmationRequest, ConversationsChanged, RunSnapshot } from '@/generated/accounts'
 import { turnFragments } from './chat-model'
 import { useAssistantChat } from './use-assistant-chat'
+
+vi.mock('@/lib/host', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/host')>()),
+  transport: 'http',
+}))
 
 const snapshot = (over: Partial<RunSnapshot> = {}): RunSnapshot => ({
   runId: 'r1', kind: 'chat', state: 'running', text: '', tools: [], reasoning: [], toolsAvailable: true, compacted: false, error: null, finishedReason: null, completedAt: null, seq: 1, conversationId: 'c1', pending: null, ...over,
@@ -20,16 +27,86 @@ function setup() {
   client.onAssistantEvent.mockImplementation((listener) => { send = listener; return () => undefined })
   let changed: (change: ConversationsChanged) => void = () => undefined
   client.onAssistantConversationsChanged.mockImplementation((listener) => { changed = listener; return () => undefined })
+  const resync = mockResync(client)
+  const reconnect = () => act(async () => resync())
   client.assistantStart.mockResolvedValue(snapshot())
   const emit = (...events: AssistantEvent[]) => act(() => { for (const next of events) send(next) })
   const conversations = (change: ConversationsChanged) => act(() => { changed(change) })
   const view = renderHook(() => useAssistantChat(client))
-  return { client, emit, conversations, ...view }
+  return { client, emit, conversations, reconnect, ...view }
 }
 
 afterEach(() => { vi.restoreAllMocks() })
 
 describe('useAssistantChat', () => {
+  it('retires a lost confirmation when the restarted server no longer knows the run', async () => {
+    const { client, result, emit, reconnect } = setup()
+    await act(async () => { await result.current.send('保留这条消息') })
+    await emit(
+      event(2, { type: 'text', delta: '请确认' }),
+      event(3, { type: 'tool', callId: 'tool', name: 'outbox_send', status: 'running', summary: { type: 'pending' } }),
+      event(4, { type: 'state', state: 'awaitingConfirmation' }),
+      event(5, { type: 'confirm', requestId: 'req', callId: 'tool', request: SEND }),
+    )
+    expect(result.current.pending?.requestId).toBe('req')
+    client.assistantSnapshot.mockRejectedValue(new MailxClientError({ code: 'notFound', message: '', field: null }))
+    await reconnect()
+    expect(result.current.busy).toBe(false)
+    expect(result.current.pending).toBeNull()
+    expect(result.current.messages).toMatchObject([{ text: '保留这条消息' }, { turn: { state: 'failed', text: '请确认', tools: [] } }])
+    await act(async () => result.current.respond(true))
+    expect(client.assistantRespond).not.toHaveBeenCalled()
+  })
+
+  it('detaches a saved conversation deleted during a gap while retaining the displayed messages', async () => {
+    const { client, result, emit, conversations, reconnect } = setup()
+    await act(async () => { await result.current.send('一') })
+    await emit(event(2, { type: 'state', state: 'completed' }))
+    await reconnect()
+    expect(client.assistantGetConversation).not.toHaveBeenCalled()
+    await conversations({ change: 'saved', conversationId: 'c1' })
+    client.assistantGetConversation.mockRejectedValueOnce(new Error('offline'))
+      .mockRejectedValueOnce(new MailxClientError({ code: 'notFound', message: 'deleted', field: null }))
+    await reconnect()
+    expect(result.current.conversationId).toBe('c1')
+    await reconnect()
+    expect(result.current.conversationId).toBeNull()
+    expect(result.current.messages[0]).toMatchObject({ text: '一' })
+    client.assistantStart.mockResolvedValue(snapshot({ runId: 'r2', conversationId: 'c2' }))
+    await act(async () => { await result.current.send('二') })
+    expect(client.assistantStart.mock.lastCall![0].kind).not.toHaveProperty('conversationId')
+  })
+
+  it('drops a missing conversation on start after losing both save and deletion events', async () => {
+    const { client, result, emit, reconnect } = setup()
+    await act(async () => { await result.current.send('第一条') })
+    await emit(event(2, { type: 'state', state: 'completed' }))
+    await reconnect()
+    expect(client.assistantGetConversation).not.toHaveBeenCalled()
+    const context = { type: 'email' as const, emailId: 'mail' }
+    client.assistantStart.mockRejectedValueOnce(new MailxClientError({ code: 'notFound', message: 'deleted', field: null }))
+    await act(async () => { expect(await result.current.send('保留输入', context)).toBe('failed') })
+    expect(client.assistantStart).toHaveBeenCalledTimes(2)
+    expect(result.current.conversationId).toBeNull()
+    expect(result.current.messages[2]).toMatchObject({ role: 'user', text: '保留输入' })
+    client.assistantStart.mockResolvedValueOnce(snapshot({ runId: 'r2', conversationId: 'c2' }))
+    await act(async () => { expect(await result.current.retry()).toBe('sent') })
+    const kind = client.assistantStart.mock.lastCall![0].kind
+    expect(kind).toMatchObject({ type: 'chat', message: '保留输入', context })
+    expect(kind).not.toHaveProperty('conversationId')
+    expect(result.current.conversationId).toBe('c2')
+    expect(result.current.messages).toHaveLength(4)
+  })
+
+  it('keeps a conversation bound across a temporary start failure', async () => {
+    const { client, result, emit } = setup()
+    await act(async () => { await result.current.send('第一条') })
+    await emit(event(2, { type: 'state', state: 'completed' }))
+    client.assistantStart.mockRejectedValueOnce(new Error('offline'))
+    await act(async () => { expect(await result.current.send('第二条')).toBe('failed') })
+    expect(result.current.conversationId).toBe('c1')
+  })
+
   it('sends a chat run with local timeZone and keeps the user message and the reply in order', async () => {
     const { client, result, emit } = setup()
     await act(async () => { await result.current.send('  你好  ') })

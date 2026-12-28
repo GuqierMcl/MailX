@@ -13,7 +13,7 @@ use mailx_core::{
     AiService, AppError, Assistant, BeginOAuthAccount, BeginOAuthReauthorization,
     ConfirmOAuthMailbox, CreateOAuthAccount, ErrorCode, MailxCore, OAuthSessionRequest,
     RemoteImagePolicy, SenderIdentity, SettingsChanged, SettingsSnapshot, SettingsStore,
-    SignaturesState, StartupStatus, TemplatesState,
+    SignaturesState, TemplatesState,
 };
 use mailx_host_rpc::{
     BatchIdArgs, EmptyArgs, HostRpcContext, RpcScope, WriteArgs, parse_args, to_json,
@@ -22,16 +22,16 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::state::AppState;
-use crate::tenant_manager::UserRuntime;
+use crate::instance_runtime::InstanceRuntime;
+use crate::mcp_http::ToolSetting;
+use crate::state::RequestError;
 
 struct ServerRpcContext<'a> {
-    runtime: &'a Arc<UserRuntime>,
+    runtime: &'a Arc<InstanceRuntime>,
 }
 
 impl HostRpcContext for ServerRpcContext<'_> {
     fn core(&self) -> Result<MailxCore, AppError> {
-        self.runtime.touch();
         Ok(self.runtime.core.clone())
     }
 
@@ -52,12 +52,10 @@ impl HostRpcContext for ServerRpcContext<'_> {
     }
 
     fn ai(&self) -> Result<Arc<AiService>, AppError> {
-        self.runtime.touch();
         Ok(Arc::clone(&self.runtime.ai))
     }
 
     fn assistant(&self) -> Result<Assistant, AppError> {
-        self.runtime.touch();
         self.runtime.assistant()
     }
 
@@ -167,6 +165,8 @@ struct PrepareDraftBodyArgs {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct InlineComposerArgs {
+    editor_id: String,
+    sequence: std::num::NonZeroU64,
     #[serde(default)]
     draft_id: Option<String>,
 }
@@ -183,32 +183,38 @@ struct AllowTrashArgs {
     allow_trash: bool,
 }
 
-fn emit_mcp_settings_and_status(
-    state: &AppState,
-    runtime: &Arc<UserRuntime>,
-    snap: &SettingsSnapshot,
-) -> Value {
-    if let Ok(val) = serde_json::to_value(SettingsChanged {
-        revision: snap.revision,
-    }) {
-        runtime.emit_sse("mailx://settings-changed", val);
-    }
-    let status = if state.config.remote_mcp_enabled && snap.settings.mcp.enabled {
-        json!({ "state": "running", "clients": [] })
-    } else {
-        json!({ "state": "off" })
-    };
-    runtime.emit_sse(crate::mcp_http::MCP_STATUS_CHANGED, status.clone());
-    status
+async fn update_mcp_tools(
+    session: crate::body_server::BodySession<'_>,
+    runtime: &Arc<InstanceRuntime>,
+    change: ToolSetting,
+) -> Result<Value, RequestError> {
+    let hash = session.hash.to_owned();
+    let access = session.access.clone();
+    let sessions = session.state.mcp_sessions.clone();
+    let runtime = Arc::clone(runtime);
+    session
+        .state
+        .run_auth(move |auth| {
+            auth.with_active_session(&hash, |_| {
+                let current = auth.settings();
+                if current.values.access != access {
+                    return Err(AppError::new(ErrorCode::Conflict));
+                }
+                sessions.set_tool_setting(&runtime, auth, change)
+            })
+        })
+        .await
+        .map_err(RequestError::Auth)?
+        .ok_or(RequestError::Auth(crate::auth::AuthError::Unauthenticated))?
+        .map_err(RequestError::App)
 }
 
 pub(crate) async fn dispatch(
-    state: &Arc<AppState>,
-    runtime: &Arc<UserRuntime>,
-    session_hash: &str,
+    runtime: &Arc<InstanceRuntime>,
+    body_session: crate::body_server::BodySession<'_>,
     command: &str,
     payload: Value,
-) -> Result<Value, crate::state::RequestError> {
+) -> Result<Value, RequestError> {
     if mailx_host_rpc::is_shared_command(command) {
         let ctx = ServerRpcContext { runtime };
         return mailx_host_rpc::dispatch(&ctx, RpcScope::Main, command, payload)
@@ -216,17 +222,8 @@ pub(crate) async fn dispatch(
             .map_err(Into::into);
     }
 
-    let body_session = crate::body_server::BodySession {
-        state,
-        hash: session_hash,
-    };
+    let state = body_session.state;
     match command {
-        // --- Startup ---
-        "app_get_startup_status" | "app_retry_startup" => {
-            let _: EmptyArgs = parse_args(payload)?;
-            to_json(StartupStatus::Ready { revision: 1 })
-        }
-
         // --- Provider Help & Device OAuth ---
         "accounts_open_provider_help" => {
             let args: ProviderIdArgs = parse_args(payload)?;
@@ -510,44 +507,29 @@ pub(crate) async fn dispatch(
         // --- Inline Composer State ---
         "composer_set_inline" => {
             let args: InlineComposerArgs = parse_args(payload)?;
-            let parsed = match args.draft_id {
-                Some(raw) => {
-                    Some(Uuid::parse_str(&raw).map_err(|_| AppError::validation("draftId"))?)
-                }
-                None => None,
-            };
-            runtime.set_inline_draft(parsed);
+            let editor = Uuid::parse_str(&args.editor_id)
+                .map_err(|_| AppError::validation("editorId"))?;
+            let draft = args.draft_id.as_deref().map(Uuid::parse_str).transpose()
+                .map_err(|_| AppError::validation("draftId"))?;
+            runtime.set_inline_draft(editor, args.sequence.get(), draft);
             Ok(Value::Null)
         }
 
         // --- Remote MCP Status & Toggle ---
         "mcp_get_status" => {
             let _: EmptyArgs = parse_args(payload)?;
-            let enabled = state.config.remote_mcp_enabled && runtime.mcp_enabled();
-            if enabled {
-                to_json(json!({ "state": "running", "clients": [] }))
-            } else {
-                to_json(json!({ "state": "off" }))
-            }
+            Ok(crate::mcp_http::status(runtime, state.settings().values.remote_mcp.enabled()))
         }
         "mcp_set_enabled" => {
             let args: EnabledArgs = parse_args(payload)?;
-            let enabled = args.enabled;
-            let snap = runtime
-                .run_settings(move |store| store.set_mcp_enabled(enabled))
-                .await?;
-            Ok(emit_mcp_settings_and_status(state, runtime, &snap))
+            return update_mcp_tools(body_session, runtime, ToolSetting::Enabled(args.enabled)).await;
         }
         "mcp_set_allow_trash" => {
             let args: AllowTrashArgs = parse_args(payload)?;
-            let allow_trash = args.allow_trash;
-            let snap = runtime
-                .run_settings(move |store| store.set_mcp_allow_trash(allow_trash))
-                .await?;
-            Ok(emit_mcp_settings_and_status(state, runtime, &snap))
+            return update_mcp_tools(body_session, runtime, ToolSetting::AllowTrash(args.allow_trash)).await;
         }
         "mcp_client_config" => {
-            let endpoint = format!("{}/mcp", state.config.public_origin);
+            let endpoint = state.mcp_resource();
             to_json(json!({
                 "command": "npx",
                 "args": ["-y", "mcp-remote", endpoint.clone()],
@@ -556,17 +538,6 @@ pub(crate) async fn dispatch(
                     "discovery": "Authorization: Bearer <mcp_token>"
                 }
             }))
-        }
-        // --- Self-hosted update notice (notify only; never downloads or installs) ---
-        // Download, cancel, restart and acknowledge fall through to `unsupported`:
-        // the Web edition has `canInstall: false` and never offers those actions.
-        "updater_get_state" => {
-            let _: EmptyArgs = parse_args(payload)?;
-            to_json(state.updater.snapshot())
-        }
-        "updater_check" => {
-            let _: EmptyArgs = parse_args(payload)?;
-            to_json(state.updater.check(true).await)
         }
 
         _ => Err(AppError::new(ErrorCode::Unsupported)),

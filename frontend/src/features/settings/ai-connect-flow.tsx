@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useContext, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -17,6 +17,7 @@ import { Switch } from '@/components/ui/switch'
 import type { AiCatalogProvider, AiConnectionState, AiHeaderInput, AiModelRef, AiProtocol, AiState } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import { aiKeys, settingsKeys } from '@/lib/query-client'
+import { WebInstanceSecurityContext } from '@/features/web-auth/web-instance-security-context'
 import { cn } from '@/lib/utils'
 import { modelRef } from './ai-models'
 import { ModelList } from './ai-model-picker'
@@ -243,6 +244,7 @@ function ProviderPick({ client, providers, loading, onPick }: {
   onPick: (provider: AiCatalogProvider) => void
 }) {
   const { i18n } = useTranslation()
+  const selfHosted = useContext(WebInstanceSecurityContext) !== null
   const custom: AiCatalogProvider = { id: CUSTOM_ID, name: t('settings:aiCustom'), protocol: 'openaiCompatible', baseUrl: '', builtIn: false }
   const cloudBuiltIns = sortFeaturedCloud(providers.filter((provider) => provider.builtIn && !provider.local), i18n.language)
   const localProviders = providers.filter((provider) => provider.local)
@@ -273,7 +275,9 @@ function ProviderPick({ client, providers, loading, onPick }: {
     >
       <AiProviderIcon client={client} providerId={provider.id} name={provider.name} className="size-6 shrink-0" />
       <span className="min-w-0 flex-1 truncate font-medium">{provider.name}</span>
-      <span className="shrink-0 rounded-md bg-background/80 px-1.5 py-0.5 text-xs text-muted-foreground">{t('settings:aiLocal')}</span>
+      <span className="shrink-0 rounded-md bg-background/80 px-1.5 py-0.5 text-xs text-muted-foreground">
+        {t(selfHosted ? 'settings:webAiLocal' : 'settings:aiLocal')}
+      </span>
     </CommandItem>
   )
 
@@ -308,13 +312,15 @@ function ProviderPick({ client, providers, loading, onPick }: {
             heading={
               <span className="inline-flex items-center gap-1.5">
                 <HugeiconsIcon icon={ComputerIcon} className="size-3.5" aria-hidden="true" />
-                <span>{t('settings:aiLocalProviders')}</span>
+                <span>{t(selfHosted ? 'settings:webAiLocalProviders' : 'settings:aiLocalProviders')}</span>
               </span>
             }
             className="[&_[cmdk-group-items]]:flex [&_[cmdk-group-items]]:flex-col [&_[cmdk-group-items]]:gap-1"
           >
             {localProviders.map(localRow)}
-            <p className="px-2 pt-1 text-[11px] text-muted-foreground">{t('settings:aiLocalHint')}</p>
+            <p className="px-2 pt-1 text-[11px] text-muted-foreground">
+              {t(selfHosted ? 'settings:webAiLocalHint' : 'settings:aiLocalHint')}
+            </p>
           </CommandGroup>
         )}
         <CommandGroup heading={t('settings:aiMoreProviders')}>
@@ -337,6 +343,7 @@ function ConnectionForm({ client, state, editing, provider, embedded, onBack, on
   onSaved: (saved: Awaited<ReturnType<MailxClient['aiSaveConnection']>>, verified: boolean) => void
 }) {
   useTranslation()
+  const selfHosted = useContext(WebInstanceSecurityContext) !== null
   const isCustom = provider.id === CUSTOM_ID
   const isPresetAdd = editing === null && !isCustom
   const isLocalPreset = isPresetAdd && Boolean(provider.local)
@@ -429,6 +436,9 @@ function ConnectionForm({ client, state, editing, provider, embedded, onBack, on
     submit(true)
   }
 
+  const keyPlaceholder = provider.local
+    ? t(selfHosted ? 'settings:webAiKeyPlaceholderLocal' : 'settings:aiKeyPlaceholderLocal')
+    : t('settings:aiKeyPlaceholder')
   const keyField = (
     <Field>
       <FieldLabel htmlFor="ai.key">{t('settings:aiFieldKey')}</FieldLabel>
@@ -441,7 +451,7 @@ function ConnectionForm({ client, state, editing, provider, embedded, onBack, on
           spellCheck={false}
           value={key}
           disabled={busy || cleared}
-          placeholder={cleared ? t('settings:aiKeyWillClear') : hasKey ? t('settings:aiKeySaved') : provider.local ? t('settings:aiKeyPlaceholderLocal') : t('settings:aiKeyPlaceholder')}
+          placeholder={cleared ? t('settings:aiKeyWillClear') : hasKey ? t('settings:aiKeySaved') : keyPlaceholder}
           onChange={(event) => setKey(event.target.value)}
         />
         {hasKey && !cleared && key === '' && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setCleared(true)}>{t('settings:aiKeyClear')}</Button>}
@@ -566,7 +576,11 @@ function ConnectionForm({ client, state, editing, provider, embedded, onBack, on
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <span className="truncate text-sm font-medium">{name || provider.name}</span>
-              {provider.local && <span className="rounded-md bg-background/80 px-1.5 py-0.5 text-[11px] text-muted-foreground">{t('settings:aiLocal')}</span>}
+              {provider.local && (
+                <span className="rounded-md bg-background/80 px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                  {t(selfHosted ? 'settings:webAiLocal' : 'settings:aiLocal')}
+                </span>
+              )}
             </div>
             <p className="truncate text-xs text-muted-foreground">{hostOf(baseUrl)}</p>
           </div>
@@ -575,7 +589,7 @@ function ConnectionForm({ client, state, editing, provider, embedded, onBack, on
 
       {isLocalPreset ? (
         <p className="rounded-xl bg-muted/35 px-3.5 py-2.5 text-xs leading-relaxed text-muted-foreground">
-          {t('settings:aiLocalReadyHint', { host: hostOf(baseUrl) })}
+          {t(selfHosted ? 'settings:webAiLocalReadyHint' : 'settings:aiLocalReadyHint', { host: hostOf(baseUrl) })}
         </p>
       ) : isPresetAdd ? (
         keyField

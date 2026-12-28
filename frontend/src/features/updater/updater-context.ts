@@ -3,6 +3,7 @@ import type { InstalledUpdateInfo, UpdateSnapshot } from './types'
 
 export type UpdaterContextValue = {
   snapshot: UpdateSnapshot
+  checksEnabled: boolean
   /** Details of the running version if it was installed via the in-app updater. */
   installedUpdate: InstalledUpdateInfo | null
   /** A check has finished in this run, so "up to date" is a fact, not a guess. */

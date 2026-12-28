@@ -20,6 +20,7 @@ import type {
 } from '@/generated/accounts'
 import { AI_PROVIDER } from '@/features/mail/translation/languages'
 import { WebInstanceSecurityContext } from '@/features/web-auth/web-instance-security-context'
+import { useInstanceSettings } from './instance-settings'
 import type { MailxClient } from '@/lib/mailx-client'
 import { aiKeys, e2eeSyncKeys, networkKeys, translationKeys } from '@/lib/query-client'
 import { useAiState } from './ai-queries'
@@ -90,6 +91,7 @@ export function NetworkPane({
         client={client}
         route={network.route}
         update={updateNetwork}
+        onNavigate={onNavigate}
       />
       <FeaturesRouteGroup
         client={client}
@@ -108,14 +110,17 @@ function DefaultRouteGroup({
   client,
   route,
   update,
+  onNavigate,
 }: {
   client: MailxClient
   route: DefaultNetworkRoute
   update: ReturnType<typeof useUpdateNetwork>
+  onNavigate?: (section: SettingsSection) => void
 }) {
   useTranslation()
   const webSecurity = useContext(WebInstanceSecurityContext)
-  const customProxyDisallowed = webSecurity !== null && !webSecurity.allowCustomProxies
+  const instance = useInstanceSettings()
+  const customProxyDisallowed = webSecurity !== null && !instance.data?.allowCustomProxies
   const queryClient = useQueryClient()
   const [mode, setMode] = useState<DefaultNetworkRoute['kind']>(route.kind)
   const [proxyKind, setProxyKind] = useState<ProxyKind>(
@@ -144,7 +149,7 @@ function DefaultRouteGroup({
   const passwordState = useQuery({
     queryKey: networkKeys.proxyPassword(),
     queryFn: () => client.networkProxyPassword(),
-    enabled: mode === 'custom',
+    enabled: mode === 'custom' && !customProxyDisallowed,
   })
   const publishPassword = (next: NetworkProxyPasswordState) =>
     queryClient.setQueryData(networkKeys.proxyPassword(), next)
@@ -212,10 +217,17 @@ function DefaultRouteGroup({
 
   return (
     <SettingsGroup title={t('settings:networkDefaultTitle')}>
-      {customProxyDisallowed && (
-        <p data-settings-notice="" className="py-2 text-xs text-muted-foreground">
+      {webSecurity && instance.isError && (
+        <ErrorNotice message={t('settings:webServer.readFailed')} actionLabel={t('settings:retry')}
+          onAction={() => void instance.refetch()} actionDisabled={instance.isFetching} />
+      )}
+      {customProxyDisallowed && instance.data && (
+        <div data-settings-notice="" className="flex flex-wrap items-center gap-2 py-2 text-xs text-muted-foreground">
           {t('settings:webCustomProxyDisabledNotice')}
-        </p>
+          {onNavigate && (
+            <Button size="sm" variant="outline" onClick={() => onNavigate('server')}>{t('settings:webServer.open')}</Button>
+          )}
+        </div>
       )}
       <SettingsRow
         label={t('settings:networkModeLabel')}
@@ -248,7 +260,7 @@ function DefaultRouteGroup({
           </SelectContent>
         </Select>
       </SettingsRow>
-      {mode === 'custom' && (
+      {mode === 'custom' && !customProxyDisallowed && (
         <>
           <SettingsRow label={t('settings:translationProxyType')} htmlFor="network.proxyKind">
             <Select
@@ -351,7 +363,7 @@ function DefaultRouteGroup({
           </SettingsRow>
         </>
       )}
-      {(mode === 'system' || mode === 'custom') && (
+      {(mode === 'system' || (mode === 'custom' && !customProxyDisallowed)) && (
         <NetworkRouteTestRows
           buttonId="network.testRoute"
           buttonLabel={

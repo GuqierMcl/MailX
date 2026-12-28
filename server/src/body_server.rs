@@ -3,10 +3,10 @@
 //!
 //! Security invariants:
 //! - Never reads or sets `mailx_web_session` or any other Cookie.
-//! - Access is strictly scoped to short-lived high-entropy `(user_id, email_id, document_token)`.
+//! - Access is strictly scoped to short-lived high-entropy `(session, email_id, document_token)`.
 //! - Every response sets strict CSP (`default-src 'none'; script-src 'none'; img-src 'self' data: blob:;
 //!   style-src 'unsafe-inline' 'self'; font-src 'self' data:; form-action 'none'; base-uri 'none';
-//!   frame-ancestors <MAILX_PUBLIC_ORIGIN>; sandbox allow-same-origin`), `X-Content-Type-Options: nosniff`,
+//!   frame-ancestors <workbench-origin>; sandbox allow-same-origin`), `X-Content-Type-Options: nosniff`,
 //!   `Referrer-Policy: no-referrer`, and `Cache-Control: private, no-store`.
 
 use std::collections::HashMap;
@@ -34,17 +34,18 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::auth::AuthError;
+#[cfg(test)]
 use crate::config::ServerConfig;
+use crate::instance_runtime::InstanceRuntime;
 use crate::state::{AppState, RequestError};
-use crate::tenant_manager::UserRuntime;
 
-const MAX_DOCUMENTS_PER_USER: usize = 128;
+const MAX_DOCUMENTS: usize = 128;
 
 #[derive(Clone)]
 struct DocumentGrant {
-    user_id: String,
     session_hash: String,
     session_expires_at: i64,
+    origin: Option<String>,
     token: String,
     binding: BodySource,
     expires_at: Instant,
@@ -121,6 +122,8 @@ pub struct DocumentActionsDto {
 pub(crate) struct BodySession<'a> {
     pub state: &'a AppState,
     pub hash: &'a str,
+    pub origin: Option<&'a str>,
+    pub(crate) access: &'a crate::access::Access,
 }
 
 impl BodySession<'_> {
@@ -129,8 +132,16 @@ impl BodySession<'_> {
         register: impl FnOnce(&str, i64) -> Result<PreparedBody, AppError> + Send + 'static,
     ) -> Result<PreparedBody, RequestError> {
         let hash = self.hash.to_owned();
+        let checked = self.access.clone();
         self.state
-            .run_auth(move |auth| auth.with_active_session(&hash, |expiry| register(&hash, expiry)))
+            .run_auth(move |auth| {
+                auth.with_active_session(&hash, |expiry| {
+                    if auth.settings().values.access != checked {
+                        return Err(missing());
+                    }
+                    register(&hash, expiry)
+                })
+            })
             .await
             .map_err(RequestError::Auth)?
             .ok_or(RequestError::Auth(AuthError::Unauthenticated))?
@@ -138,9 +149,9 @@ impl BodySession<'_> {
     }
 }
 
-/// Per-user store of active body document tokens and link confirmations.
+/// Short-lived document tokens and link confirmations for the running mailbox.
+#[derive(Default)]
 pub struct BodyTokenStore {
-    user_id: String,
     documents: Mutex<HashMap<String, DocumentGrant>>,
     confirmations: Mutex<HashMap<String, PendingConfirmation>>,
 }
@@ -158,15 +169,8 @@ pub struct ServeDocumentOptions<'a> {
 }
 
 impl BodyTokenStore {
-    pub fn new(user_id: String) -> Self {
-        Self {
-            user_id,
-            documents: Mutex::new(HashMap::new()),
-            confirmations: Mutex::new(HashMap::new()),
-        }
-    }
-
-    pub fn owns_token(&self, email_id: &str, token: &str) -> bool {
+    #[cfg(test)]
+    fn owns_token(&self, email_id: &str, token: &str) -> bool {
         self.resolve(email_id, token).is_ok()
     }
 
@@ -179,58 +183,40 @@ impl BodyTokenStore {
         translation: Option<(String, bool)>,
     ) -> Result<PreparedBody, RequestError> {
         let store = Arc::clone(self);
+        let origin = session.origin.map(str::to_owned);
         session
-            .grant(move |hash, session_expires_at| {
-                store.register(
-                    hash,
-                    session_expires_at,
-                    binding,
-                    remote_images,
-                    explicit_images,
-                    translation,
-                )
+            .grant(move |session_hash, session_expires_at| {
+                let mut docs = store.documents.lock().map_err(|_| missing())?;
+                let now = Instant::now();
+                prune_body_tokens(
+                    &mut docs,
+                    MAX_DOCUMENTS,
+                    now,
+                    |doc| doc.expires_at,
+                    |doc| doc.binding.release_remote_images(),
+                );
+                let token = Uuid::new_v4().hyphenated().to_string();
+                docs.insert(
+                    token.clone(),
+                    DocumentGrant {
+                        session_hash: session_hash.to_owned(),
+                        session_expires_at,
+                        origin,
+                        token: token.clone(),
+                        binding,
+                        expires_at: now + BODY_TOKEN_LIFETIME,
+                        remote_images,
+                        explicit_images,
+                        translation,
+                        actions: Arc::new(Mutex::new(Vec::new())),
+                        delivered: Arc::new(AtomicBool::new(false)),
+                    },
+                );
+                Ok(PreparedBody {
+                    document_token: token,
+                })
             })
             .await
-    }
-
-    fn register(
-        &self,
-        session_hash: &str,
-        session_expires_at: i64,
-        binding: BodySource,
-        remote_images: bool,
-        explicit_images: bool,
-        translation: Option<(String, bool)>,
-    ) -> Result<PreparedBody, AppError> {
-        let mut docs = self.documents.lock().map_err(|_| missing())?;
-        let now = Instant::now();
-        prune_body_tokens(
-            &mut docs,
-            MAX_DOCUMENTS_PER_USER,
-            now,
-            |doc| doc.expires_at,
-            |doc| doc.binding.release_remote_images(),
-        );
-        let token = Uuid::new_v4().hyphenated().to_string();
-        docs.insert(
-            token.clone(),
-            DocumentGrant {
-                user_id: self.user_id.clone(),
-                session_hash: session_hash.to_owned(),
-                session_expires_at,
-                token: token.clone(),
-                binding,
-                expires_at: now + BODY_TOKEN_LIFETIME,
-                remote_images,
-                explicit_images,
-                translation,
-                actions: Arc::new(Mutex::new(Vec::new())),
-                delivered: Arc::new(AtomicBool::new(false)),
-            },
-        );
-        Ok(PreparedBody {
-            document_token: token,
-        })
     }
 
     pub(crate) async fn prepare_email(
@@ -463,9 +449,9 @@ impl BodyTokenStore {
             docs.insert(
                 next.clone(),
                 DocumentGrant {
-                    user_id: self.user_id.clone(),
                     session_hash: current.session_hash.clone(),
                     session_expires_at: current.session_expires_at,
+                    origin: current.origin.clone(),
                     token: next.clone(),
                     binding,
                     expires_at: Instant::now() + BODY_TOKEN_LIFETIME,
@@ -530,9 +516,7 @@ impl BodyTokenStore {
             .lock()
             .map_err(|_| missing())?
             .get(token)
-            .filter(|d| {
-                d.user_id == self.user_id && d.binding.email_id() == email_id && d.is_active()
-            })
+            .filter(|d| d.binding.email_id() == email_id && d.is_active())
             .cloned()
             .ok_or_else(missing)?;
         Ok(doc)
@@ -551,7 +535,7 @@ impl BodyTokenStore {
         let doc_token = document.token.clone();
         let mut confs = self.confirmations.lock().map_err(|_| missing())?;
         confs.retain(|_, c| c.document.is_active());
-        if confs.len() >= MAX_DOCUMENTS_PER_USER {
+        if confs.len() >= MAX_DOCUMENTS {
             confs.clear();
         }
         confs.insert(
@@ -899,27 +883,24 @@ fn sanitize_host_authority(raw: &str) -> Option<String> {
     })
 }
 
-/// Computes the hardened CSP for `/body/*` responses:
-/// - Explicit dual-origin mode (`MAILX_BODY_ORIGIN` set): keeps `sandbox allow-same-origin`
-///   and restricts `frame-ancestors` to the configured public origin(s).
-/// - Zero-config single-port mode (`body_origin` empty): emits opaque `sandbox` WITHOUT
-///   `allow-same-origin` or `allow-scripts`, locking `img-src` to this server's own host
-///   (plus `data:` and `blob:`) so external tracking pixels remain blocked.
-pub fn resolve_body_csp(headers: &HeaderMap, config: &ServerConfig) -> String {
-    let frame_ancestors = if config.public_origin_explicit {
-        config.allowed_public_origins.join(" ")
-    } else if config.separate_body_listener {
-        config.public_origin.clone()
-    } else {
-        "'self'".to_owned()
-    };
-
-    if config.separate_body_listener {
-        return sandbox_csp(&frame_ancestors);
+/// In dual-origin auto mode use the authenticated page that requested this
+/// document. An untrusted Host on the body listener cannot widen frame access.
+fn resolve_body_csp(headers: &HeaderMap, state: &AppState, embedding: Option<&str>) -> String {
+    let settings = state.settings();
+    let access = &settings.values.access;
+    let explicit = !access.public_origin.is_empty();
+    let allowed = access.origins().collect::<Vec<_>>().join(" ");
+    if state.config.separate_body_listener {
+        let ancestors = if explicit {
+            &allowed
+        } else {
+            embedding.unwrap_or("'none'")
+        };
+        return sandbox_csp(ancestors);
     }
-
-    let img_src = if config.public_origin_explicit {
-        format!("{} data: blob:", config.allowed_public_origins.join(" "))
+    let frame_ancestors = if explicit { &allowed } else { "'self'" };
+    let img_src = if explicit {
+        format!("{allowed} data: blob:")
     } else if let Some(authority) = headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
@@ -927,7 +908,7 @@ pub fn resolve_body_csp(headers: &HeaderMap, config: &ServerConfig) -> String {
     {
         format!("https://{authority} http://{authority} data: blob:")
     } else {
-        format!("{} data: blob:", config.public_origin)
+        "'self' data: blob:".into()
     };
 
     format!(
@@ -999,7 +980,7 @@ pub fn router(state: Arc<AppState>) -> Router {
 }
 
 async fn body_healthz(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    let csp = resolve_body_csp(&headers, &state.config);
+    let csp = resolve_body_csp(&headers, &state, None);
     sandbox_response_with_csp(
         StatusCode::OK,
         "application/json",
@@ -1021,7 +1002,7 @@ fn body_not_found(csp: &str) -> Response {
 // Check before starting work and again before returning content or emitting an event.
 async fn session_active(
     state: &AppState,
-    runtime: &UserRuntime,
+    runtime: &InstanceRuntime,
     email_id: &str,
     token: &str,
 ) -> bool {
@@ -1046,12 +1027,11 @@ async fn authorized_runtime(
     state: &AppState,
     email_id: &str,
     token: &str,
-) -> Option<Arc<UserRuntime>> {
-    let runtime = state.tenants.find_runtime_for_body_token(email_id, token)?;
+) -> Option<Arc<InstanceRuntime>> {
+    let runtime = state.ready_runtime()?;
     if !session_active(state, &runtime, email_id, token).await {
         return None;
     }
-    runtime.touch();
     Some(runtime)
 }
 
@@ -1061,7 +1041,10 @@ async fn handle_document(
     AxumPath((email_id, token)): AxumPath<(String, String)>,
     Query(query): Query<BodyDocumentQuery>,
 ) -> Response {
-    let csp = resolve_body_csp(&headers, &state.config);
+    let embedding = state
+        .ready_runtime()
+        .and_then(|runtime| runtime.body_store.resolve(&email_id, &token).ok()?.origin);
+    let csp = resolve_body_csp(&headers, &state, embedding.as_deref());
     let body_origin = state.config.body_origin.clone();
     let Some(runtime) = authorized_runtime(&state, &email_id, &token).await else {
         return body_not_found(&csp);
@@ -1121,7 +1104,7 @@ async fn handle_part(
     headers: HeaderMap,
     AxumPath((email_id, token, cid)): AxumPath<(String, String, String)>,
 ) -> Response {
-    let csp = resolve_body_csp(&headers, &state.config);
+    let csp = resolve_body_csp(&headers, &state, None);
     let Some(runtime) = authorized_runtime(&state, &email_id, &token).await else {
         return body_not_found(&csp);
     };
@@ -1141,7 +1124,7 @@ async fn handle_part_index(
     headers: HeaderMap,
     AxumPath((email_id, token, index)): AxumPath<(String, String, usize)>,
 ) -> Response {
-    let csp = resolve_body_csp(&headers, &state.config);
+    let csp = resolve_body_csp(&headers, &state, None);
     let Some(runtime) = authorized_runtime(&state, &email_id, &token).await else {
         return body_not_found(&csp);
     };
@@ -1161,7 +1144,7 @@ async fn handle_remote(
     headers: HeaderMap,
     AxumPath((email_id, token, index)): AxumPath<(String, String, usize)>,
 ) -> Response {
-    let csp = resolve_body_csp(&headers, &state.config);
+    let csp = resolve_body_csp(&headers, &state, None);
     let Some(runtime) = authorized_runtime(&state, &email_id, &token).await else {
         return body_not_found(&csp);
     };
@@ -1185,7 +1168,7 @@ async fn handle_link(
     headers: HeaderMap,
     AxumPath((email_id, token, index)): AxumPath<(String, String, usize)>,
 ) -> Response {
-    let csp = resolve_body_csp(&headers, &state.config);
+    let csp = resolve_body_csp(&headers, &state, None);
     let Some(runtime) = authorized_runtime(&state, &email_id, &token).await else {
         return body_not_found(&csp);
     };
@@ -1208,7 +1191,7 @@ async fn handle_action(
     headers: HeaderMap,
     AxumPath((email_id, token, index)): AxumPath<(String, String, usize)>,
 ) -> Response {
-    let csp = resolve_body_csp(&headers, &state.config);
+    let csp = resolve_body_csp(&headers, &state, None);
     let Some(runtime) = authorized_runtime(&state, &email_id, &token).await else {
         return body_not_found(&csp);
     };
@@ -1232,24 +1215,37 @@ mod tests {
 
     async fn body_session(dir: &std::path::Path) -> (Arc<AppState>, crate::auth::ValidatedSession) {
         let config = ServerConfig::from_lookup(|key| match key {
-            "MAILX_DATA_DIR" => Some(dir.to_string_lossy().into_owned()),
+            "MAILX_DATA_DIR" => Some(dir.join("instance").to_string_lossy().into_owned()),
             "MAILX_MASTER_KEY" => Some("ab".repeat(32)),
             _ => None,
         })
         .unwrap();
         let state = AppState::new(config).unwrap();
-        let first = state
-            .run_auth(|auth| {
-                auth.login_or_provision_oidc("subject", "test@example.org", "Test", "user", None)
-            })
-            .await
-            .unwrap();
+        let first = state.test_owner().await;
         (state, first.validated())
     }
 
     #[tokio::test]
+    async fn changed_proxy_trust_prevents_a_previously_started_document_grant() {
+        let dir = crate::test_support::instance_dir();
+        let (state, session) = body_session(dir.path()).await;
+        let mut checked = state.settings().values.access.clone();
+        checked.trusted_proxies.clear();
+        let stale = BodySession {
+            state: &state,
+            hash: &session.session_hash,
+            origin: None,
+            access: &checked,
+        };
+        let result = stale
+            .grant(|_, _| panic!("the old policy cannot issue grants"))
+            .await;
+        assert!(matches!(result, Err(RequestError::App(_))));
+    }
+
+    #[tokio::test]
     async fn revoking_one_session_preserves_another_sessions_document_and_confirmation() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_support::instance_dir();
         let (core, ids) = MailxCore::body_test_fixture(
             dir.path(),
             tokio::runtime::Handle::current(),
@@ -1259,16 +1255,24 @@ mod tests {
         let (state, first) = body_session(dir.path()).await;
         let second = state
             .run_auth(|auth| {
-                auth.login_or_provision_oidc("subject", "test@example.org", "Test", "user", None)
+                auth.login_local(
+                    "owner@example.test",
+                    crate::auth::TEST_OWNER_PASSPHRASE,
+                    None,
+                    "test",
+                    None,
+                )
             })
             .await
             .unwrap();
-        let runtime = state.tenants.get_or_open(&first.user.id).await.unwrap();
+        let runtime = state.ready_runtime().unwrap();
         let store = &runtime.body_store;
         let email = &ids[0];
         let prepare = async |hash: &str| {
             let session = BodySession {
                 state: &state,
+                origin: None,
+                access: &state.settings().values.access,
                 hash,
             };
             let token = store
@@ -1287,11 +1291,11 @@ mod tests {
         let (other, other_link) = prepare(&old_hash).await;
         state
             .run_login(Some(second.cookie_value), |auth, previous| {
-                auth.login_or_provision_oidc(
-                    "subject",
-                    "test@example.org",
-                    "Test",
-                    "user",
+                auth.login_local(
+                    "owner@example.test",
+                    crate::auth::TEST_OWNER_PASSPHRASE,
+                    None,
+                    "test",
                     previous,
                 )
             })
@@ -1299,6 +1303,8 @@ mod tests {
             .unwrap();
         let stale = BodySession {
             state: &state,
+            origin: None,
+            access: &state.settings().values.access,
             hash: &old_hash,
         };
         assert!(matches!(
@@ -1339,7 +1345,7 @@ mod tests {
 
     #[tokio::test]
     async fn document_and_image_retry_tokens_expire_with_the_session() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_support::instance_dir();
         let (core, ids) = MailxCore::body_test_fixture(
             dir.path(),
             tokio::runtime::Handle::current(),
@@ -1347,10 +1353,12 @@ mod tests {
         )
         .unwrap();
         let (state, first) = body_session(dir.path()).await;
-        let store = Arc::new(BodyTokenStore::new(first.user.id));
+        let store = Arc::clone(&state.ready_runtime().unwrap().body_store);
         let email = &ids[0];
         let session = BodySession {
             state: &state,
+            origin: None,
+            access: &state.settings().values.access,
             hash: &first.session_hash,
         };
         let original = store
@@ -1397,7 +1405,7 @@ mod tests {
              Content-Disposition: inline; filename=\"photo.png\"\r\n\
              Content-Transfer-Encoding: base64\r\n\r\n{PNG}\r\n--rel--\r\n"
         );
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_support::instance_dir();
         let (core, ids) = MailxCore::body_test_fixture(
             dir.path(),
             tokio::runtime::Handle::current(),
@@ -1405,9 +1413,11 @@ mod tests {
         )
         .unwrap();
         let (state, first) = body_session(dir.path()).await;
-        let store = Arc::new(BodyTokenStore::new(first.user.id));
+        let store = Arc::clone(&state.ready_runtime().unwrap().body_store);
         let session = BodySession {
             state: &state,
+            origin: None,
+            access: &state.settings().values.access,
             hash: &first.session_hash,
         };
         let email_id = &ids[0];
@@ -1476,7 +1486,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_embedded_picture_over_the_pixel_limit_is_explained_in_place() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_support::instance_dir();
         let fine = MailxCore::body_test_picture(&MailxCore::body_test_png(6000, 6000));
         let large = MailxCore::body_test_picture(&MailxCore::body_test_png(6000, 6100));
         let (core, ids) = MailxCore::body_test_fixture(
@@ -1486,9 +1496,11 @@ mod tests {
         )
         .unwrap();
         let (state, first) = body_session(dir.path()).await;
-        let store = Arc::new(BodyTokenStore::new(first.user.id));
+        let store = Arc::clone(&state.ready_runtime().unwrap().body_store);
         let session = BodySession {
             state: &state,
+            origin: None,
+            access: &state.settings().values.access,
             hash: &first.session_hash,
         };
         let csp = sandbox_csp("https://mail.example");
@@ -1533,7 +1545,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_reload_of_a_served_token_is_not_reported_as_delivered() {
         let raw = b"Subject: Hello\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Hello</p>";
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_support::instance_dir();
         let (core, ids) = MailxCore::body_test_fixture(
             dir.path(),
             tokio::runtime::Handle::current(),
@@ -1544,9 +1556,11 @@ mod tests {
         core.body_test_translation(email_id, "en", false).unwrap();
 
         let (state, first) = body_session(dir.path()).await;
-        let store = Arc::new(BodyTokenStore::new(first.user.id));
+        let store = Arc::clone(&state.ready_runtime().unwrap().body_store);
         let session = BodySession {
             state: &state,
+            origin: None,
+            access: &state.settings().values.access,
             hash: &first.session_hash,
         };
         let prepared = store

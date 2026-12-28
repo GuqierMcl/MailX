@@ -24,20 +24,43 @@ case "$TARGET_GID" in
     ;;
 esac
 
-DATA_DIR="${MAILX_DATA_DIR:-/data}"
-mkdir -p "$DATA_DIR"
-
-# Align host bind-mount ownership (common on fnOS, Synology, Unraid, and CasaOS)
-# before dropping privileges so `mailx-server` always runs unprivileged.
-if [ ! -L "$DATA_DIR" ] && [ "$(stat -c '%u:%g' "$DATA_DIR" 2>/dev/null || echo '')" != "${TARGET_UID}:${TARGET_GID}" ]; then
-  chown -h "${TARGET_UID}:${TARGET_GID}" "$DATA_DIR"
-fi
-for sub in auth users; do
-  if [ -d "$DATA_DIR/$sub" ] && [ ! -L "$DATA_DIR/$sub" ]; then
-    if [ "$(stat -c '%u:%g' "$DATA_DIR/$sub" 2>/dev/null || echo '')" != "${TARGET_UID}:${TARGET_GID}" ]; then
-      chown -RP "${TARGET_UID}:${TARGET_GID}" "$DATA_DIR/$sub"
-    fi
+# Only prepare an empty volume for the service. Existing instances and all
+# maintenance commands are opened by the target user with their original ownership.
+if [ "$#" -eq 0 ] || [ "$1" = serve ]; then
+  DATA_DIR="${MAILX_DATA_DIR-/data}"
+  if [ "${MAILX_DATA_DIR_FILE+x}" = x ]; then
+    case "$MAILX_DATA_DIR_FILE" in
+      *[![:space:]]*) ;;
+      *) echo "[mailx-server] MAILX_DATA_DIR_FILE must name a readable file." >&2; exit 1 ;;
+    esac
+    DATA_DIR="$(gosu "${TARGET_UID}:${TARGET_GID}" head -n 1 -- "$MAILX_DATA_DIR_FILE")"
   fi
-done
+  DATA_DIR="$(printf '%s' "$DATA_DIR" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  if [ -z "$DATA_DIR" ]; then
+    echo "[mailx-server] MAILX_DATA_DIR must name a directory." >&2
+    exit 1
+  fi
+  normalized="$(realpath -ms -- "$DATA_DIR")"
+  if [ "$(realpath -m -- "$DATA_DIR")" != "$normalized" ]; then
+    echo "[mailx-server] Set MAILX_DATA_DIR to a directory without symlinks." >&2
+    exit 1
+  fi
+  # Give the server the exact path inspected here, including for a file source.
+  DATA_DIR="$normalized"
+  export MAILX_DATA_DIR="$DATA_DIR"
+  unset MAILX_DATA_DIR_FILE
+  if [ ! -d "$DATA_DIR" ]; then
+    mkdir -p -- "$DATA_DIR"
+  fi
+  first_entry="$(find "$DATA_DIR" -mindepth 1 -maxdepth 1 -print -quit)"
+  if [ -z "$first_entry" ]; then
+    if [ "$(stat -c '%u:%g' -- "$DATA_DIR")" != "${TARGET_UID}:${TARGET_GID}" ]; then
+      chown -h "${TARGET_UID}:${TARGET_GID}" -- "$DATA_DIR"
+    fi
+  elif ! gosu "${TARGET_UID}:${TARGET_GID}" test -w "$DATA_DIR"; then
+    echo "[mailx-server] Check the mounted volume's ownership and PUID/PGID." >&2
+    exit 1
+  fi
+fi
 
 exec gosu "${TARGET_UID}:${TARGET_GID}" /app/mailx-server "$@"

@@ -6,6 +6,7 @@
  * global listeners, and never relies on a document capability token in postMessage.
  */
 
+import { instanceStorageKey } from '@/lib/instance-storage'
 import type { BodyImageSource } from '@/lib/mailx-client'
 
 export const MIN_AUTO_HEIGHT = 48
@@ -29,7 +30,7 @@ function hasControlChar(value: string): boolean {
   return false
 }
 
-const bodyHeightCaches = new WeakMap<object, Map<string, number>>()
+const bodyHeightCaches = new WeakMap<object, { storageKey: string; heights: Map<string, number> }>()
 
 /**
  * Measured heights also live here, so a message reopened after a restart is
@@ -39,10 +40,10 @@ const bodyHeightCaches = new WeakMap<object, Map<string, number>>()
 const HEIGHT_STORAGE_KEY = 'mailx.bodyHeights.v1'
 const MAX_STORED_KEY_LENGTH = 256
 
-function storedHeights(): Map<string, number> {
+function storedHeights(storageKey: string): Map<string, number> {
   const heights = new Map<string, number>()
   try {
-    const value: unknown = JSON.parse(localStorage.getItem(HEIGHT_STORAGE_KEY) ?? '[]')
+    const value: unknown = JSON.parse(localStorage.getItem(storageKey) ?? '[]')
     if (!Array.isArray(value)) return heights
     for (const entry of value.slice(-MAX_HEIGHT_CACHE_ENTRIES)) {
       if (!Array.isArray(entry) || entry.length !== 2) continue
@@ -57,18 +58,19 @@ function storedHeights(): Map<string, number> {
   return heights
 }
 
-function storeHeights(heights: Map<string, number>) {
+function storeHeights(storageKey: string, heights: Map<string, number>) {
   try {
-    localStorage.setItem(HEIGHT_STORAGE_KEY, JSON.stringify([...heights]))
+    localStorage.setItem(storageKey, JSON.stringify([...heights]))
   } catch {
     // Full or unavailable storage: keep remembering in memory only.
   }
 }
 
-function cacheForClient(client: object): Map<string, number> {
+function cacheForClient(client: object) {
   let cache = bodyHeightCaches.get(client)
   if (!cache) {
-    cache = storedHeights()
+    const storageKey = instanceStorageKey(HEIGHT_STORAGE_KEY)
+    cache = { storageKey, heights: storedHeights(storageKey) }
     bodyHeightCaches.set(client, cache)
   }
   return cache
@@ -79,7 +81,7 @@ export function bodyHeightCacheKey(emailId: string, translation?: string, biling
 }
 
 export function getCachedBodyHeight(client: object, key: string): number | null {
-  const cache = cacheForClient(client)
+  const { heights: cache } = cacheForClient(client)
   const cached = cache.get(key)
   if (cached === undefined) return null
   // Refresh LRU order.
@@ -90,7 +92,7 @@ export function getCachedBodyHeight(client: object, key: string): number | null 
 
 export function rememberBodyHeight(client: object, key: string, height: number): void {
   if (!Number.isFinite(height) || height < MIN_AUTO_HEIGHT) return
-  const cache = cacheForClient(client)
+  const { storageKey, heights: cache } = cacheForClient(client)
   const normalized = Math.min(MAX_AUTO_HEIGHT, Math.ceil(height))
   const unchanged = cache.get(key) === normalized
   if (cache.has(key)) cache.delete(key)
@@ -100,13 +102,14 @@ export function rememberBodyHeight(client: object, key: string, height: number):
     if (oldest === undefined) break
     cache.delete(oldest)
   }
-  if (!unchanged && key.length <= MAX_STORED_KEY_LENGTH) storeHeights(cache)
+  if (!unchanged && key.length <= MAX_STORED_KEY_LENGTH) storeHeights(storageKey, cache)
 }
 
 export function clearBodyHeightCache(client: object): void {
-  bodyHeightCaches.get(client)?.clear()
+  const cache = bodyHeightCaches.get(client)
+  cache?.heights.clear()
   try {
-    localStorage.removeItem(HEIGHT_STORAGE_KEY)
+    localStorage.removeItem(cache?.storageKey ?? instanceStorageKey(HEIGHT_STORAGE_KEY))
   } catch {
     // Unavailable storage: clearing memory is enough.
   }

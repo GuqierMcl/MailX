@@ -5,9 +5,16 @@ import { useQueryClient } from '@tanstack/react-query'
 import { toast } from '@/components/ui/toast'
 import type { ComposerController } from '@/features/composer/composer'
 import { InlineDraftUnsaved, registerQuitSave } from '@/features/lifecycle/prepare-quit'
-import { supports } from '@/lib/host'
-import type { MailxClient } from '@/lib/mailx-client'
+import { supports, transport } from '@/lib/host'
+import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
 import { composeKeys } from '@/lib/query-client'
+
+const WEB_EDITOR_HEARTBEAT_MS = 45_000
+
+// A deletion stops autosave, but the input still belongs to this Web editor.
+function hasLocalInput(controller: ComposerController | null) {
+  return controller?.hasUnsavedChanges?.() || controller?.hasRemovedInput?.()
+}
 
 /** Where an in-window composer sits: docked inside the reading pane or floating above the workbench. */
 export type InlineComposerSurface = 'inline' | 'floating'
@@ -38,9 +45,9 @@ export type InlineComposer = {
   /**
    * Saves and closes (sending.md section 17.7): a blank draft is deleted quietly,
    * anything else stays in Drafts with a "已存为草稿" toast. False when the save
-   * failed; the composer then stays open with the failure in its bottom bar.
+   * failed. Only the close button may dismiss input retained after deletion.
    */
-  leave: () => Promise<boolean>
+  leave: (intent?: 'navigate' | 'close') => Promise<boolean>
   /** Unfolds the reader (for inline) or restores from minimized (for floating), keeping its editor as it is. */
   reveal: () => void
   /** Flushes pending edits and moves the active draft between inline and floating surfaces. */
@@ -67,7 +74,7 @@ export function useInlineComposer(
   const [busy, setBusy] = useState(false)
   const currentRef = useRef<InlineDraft | null>(null)
   const controllerRef = useRef<ComposerController | null>(null)
-  // Deleted or removed from elsewhere: nothing is left to save.
+  // The draft was deleted elsewhere. Its local copy may still be on screen.
   const gone = useRef(false)
   const pending = useRef<Promise<boolean> | null>(null)
   const seq = useRef(0)
@@ -101,26 +108,40 @@ export function useInlineComposer(
     return running
   }, [])
 
-  const leave = useCallback(() => exclusive(async (draft) => {
+  const canSkipFlush = useCallback((controller: ComposerController) => {
+    if (!gone.current && !controller.isReadOnly()) return false
+    return transport !== 'http' || !controller.hasUnsavedChanges?.()
+  }, [])
+
+  const leave = useCallback((intent: 'navigate' | 'close' = 'navigate') => exclusive(async (draft) => {
     const controller = controllerRef.current
-    if (!controller || gone.current || controller.isReadOnly()) {
+    const leaveReadOnly = () => {
+      if (intent !== 'close' && controller?.hasRemovedInput?.()) {
+        setMinimized(false)
+        return false
+      }
       closeIf(draft)
       return true
     }
+    if (!controller || canSkipFlush(controller)) return leaveReadOnly()
     const failed = () => {
       toast.error(t('mail:inlineComposeSaveFailed'), { description: t('mail:inlineComposeSaveFailedDescription') })
       return false
     }
-    // Left before its fields arrived: nothing was typed. A new draft is as blank as it
-    // was created and is deleted; an existing one is untouched and just closes.
-    if (!controller.isLoaded()) {
-      if (draft.fresh) {
-        try {
-          await controller.discard()
-        } catch {
-          return failed()
-        }
+    const discardEmpty = async () => {
+      try {
+        await controller.discard()
+      } catch (cause) {
+        const code = clientFailureCode(cause)
+        if (code !== 'conflict' && code !== 'notFound' && code !== 'draftLocked') return failed()
+        // Another editor has already changed, deleted, or queued this draft.
+        void queryClient.invalidateQueries({ queryKey: composeKeys.drafts() })
       }
+      closeIf(draft)
+      return true
+    }
+    if (!controller.isLoaded()) {
+      if (draft.fresh) return discardEmpty()
       closeIf(draft)
       return true
     }
@@ -131,16 +152,9 @@ export function useInlineComposer(
       ok = false
     }
     if (currentRef.current !== draft) return true
+    if (canSkipFlush(controller)) return leaveReadOnly()
     if (!ok) return failed()
-    if (controller.isEmpty()) {
-      try {
-        await controller.discard()
-      } catch {
-        return failed()
-      }
-      closeIf(draft)
-      return true
-    }
+    if (controller.isEmpty()) return discardEmpty()
     // A draft reopened and left as it was needs no word about it.
     const saved = draft.fresh || controller.hasChanges()
     closeIf(draft)
@@ -151,7 +165,7 @@ export function useInlineComposer(
       })
     }
     return true
-  }), [closeIf, exclusive, queryClient])
+  }), [canSkipFlush, closeIf, exclusive, queryClient])
 
   const switchSurface = useCallback((surface: InlineComposerSurface) => exclusive(async (draft) => {
     if (draft.surface === surface) {
@@ -160,14 +174,15 @@ export function useInlineComposer(
       return true
     }
     const controller = controllerRef.current
-    if (controller && !gone.current && !controller.isReadOnly() && controller.isLoaded()) {
+    if (controller?.hasRemovedInput?.()) return false
+    if (controller && !canSkipFlush(controller) && controller.isLoaded()) {
       let ok: boolean
       try {
         ok = (await controller.flush()).ok
       } catch {
         ok = false
       }
-      if (currentRef.current !== draft) return false
+      if (currentRef.current !== draft || controller.hasRemovedInput?.()) return false
       if (!ok) {
         toast.error(t('mail:inlineComposeSaveFailed'), { description: t('mail:inlineComposeSaveFailedDescription') })
         return false
@@ -178,18 +193,19 @@ export function useInlineComposer(
     setCurrent({ draftId: draft.draftId, fresh: draft.fresh, surface, key: seq.current, initialScheduledAt: scheduledAt })
     if (surface === 'inline') callbacks.current.onShow()
     return true
-  }), [exclusive, setCurrent])
+  }), [canSkipFlush, exclusive, setCurrent])
 
   const popOut = useCallback(() => exclusive(async (draft) => {
     const controller = controllerRef.current
-    if (controller && !gone.current && !controller.isReadOnly()) {
+    if (controller?.hasRemovedInput?.()) return false
+    if (controller && !canSkipFlush(controller)) {
       let ok: boolean
       try {
         ok = (await controller.flush()).ok
       } catch {
         ok = false
       }
-      if (currentRef.current !== draft) return false
+      if (currentRef.current !== draft || controller.hasRemovedInput?.()) return false
       if (!ok) {
         toast.error(t('mail:inlineComposeSaveFailed'), { description: t('mail:inlineComposeSaveFailedDescription') })
         return false
@@ -205,7 +221,7 @@ export function useInlineComposer(
     }
     closeIf(draft)
     return true
-  }), [client, closeIf, exclusive])
+  }), [canSkipFlush, client, closeIf, exclusive])
 
   const show = useCallback((
     draftId: string,
@@ -226,15 +242,47 @@ export function useInlineComposer(
   const draftId = useCallback(() => currentRef.current?.draftId ?? null, [])
   const surface = useCallback(() => currentRef.current?.surface ?? null, [])
 
-  // The host keeps agent tools (MCP, the assistant) from changing or sending the
-  // draft on screen, as it does for a composer window. Reported on every change,
-  // including the first mount, so a reloaded page clears what the last one left.
+  // Desktop has one main window. Each Web tab has its own renewable registration.
   const shownId = current?.draftId ?? null
   useEffect(() => {
-    client.setInlineComposer(shownId).catch(() => undefined)
+    const send = (id: string | null) => { void client.setInlineComposer(id).catch(() => undefined) }
+    if (transport !== 'http') {
+      send(shownId)
+      return
+    }
+    if (!shownId) return
+
+    let released = false
+    const report = () => { if (!released) send(shownId) }
+    const release = () => {
+      if (released) return
+      released = true
+      send(null)
+    }
+    const restore = () => {
+      if (!released) return
+      released = false
+      report()
+    }
+    const onVisibility = () => { if (document.visibilityState === 'visible') report() }
+    report()
+    const timer = window.setInterval(report, WEB_EDITOR_HEARTBEAT_MS)
+    const unsubscribe = client.onResync(report)
+    document.addEventListener('visibilitychange', onVisibility)
+    // pagehide also runs when the browser keeps this page in the back/forward cache.
+    window.addEventListener('pagehide', release)
+    window.addEventListener('pageshow', restore)
+    return () => {
+      window.clearInterval(timer)
+      unsubscribe()
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('pagehide', release)
+      window.removeEventListener('pageshow', restore)
+      release()
+    }
   }, [client, shownId])
   useEffect(() => () => {
-    client.setInlineComposer(null).catch(() => undefined)
+    if (transport !== 'http') void client.setInlineComposer(null).catch(() => undefined)
   }, [client])
 
   // The account and its drafts are gone: close at once, nothing to save.
@@ -246,6 +294,8 @@ export function useInlineComposer(
     if (change.change === 'deleted' && change.draftId === currentRef.current?.draftId) {
       gone.current = true
       if (currentRef.current.surface === 'floating' && !pending.current) {
+        // The editor may have already handled this event and stopped autosave.
+        if (transport === 'http' && hasLocalInput(controllerRef.current)) return
         setCurrent(null)
       }
     }
@@ -257,8 +307,8 @@ export function useInlineComposer(
     if (!hasDraft || supports('windowChrome')) return
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
       const controller = controllerRef.current
-      if (!controller || gone.current || controller.isReadOnly() || !controller.hasUnsavedChanges?.()) return
-      void controller.flush()
+      if (!controller || !hasLocalInput(controller)) return
+      if (!gone.current && !controller.isReadOnly()) void controller.flush()
       event.preventDefault()
       event.returnValue = ''
     }
@@ -271,7 +321,9 @@ export function useInlineComposer(
   // (desktop-lifecycle.md): the quit may still be cancelled elsewhere.
   useEffect(() => registerQuitSave(queryClient, async () => {
     const controller = controllerRef.current
-    if (!currentRef.current || !controller || gone.current || controller.isReadOnly()) return
+    if (!currentRef.current || !controller) return
+    if (controller.hasRemovedInput?.()) throw new InlineDraftUnsaved()
+    if (canSkipFlush(controller)) return
     let ok: boolean
     try {
       ok = (await controller.flush()).ok
@@ -279,7 +331,7 @@ export function useInlineComposer(
       ok = false
     }
     if (!ok) throw new InlineDraftUnsaved()
-  }), [queryClient])
+  }), [canSkipFlush, queryClient])
 
   return useMemo(
     () => ({ current, minimized, setMinimized, busy, controllerRef, draftId, surface, show, reveal, switchSurface, leave, popOut, close }),

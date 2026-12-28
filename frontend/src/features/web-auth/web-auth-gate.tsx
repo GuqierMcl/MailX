@@ -5,12 +5,13 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { setPendingWebPostSetupOnboarding } from '@/features/onboarding/onboarding-storage'
-import { WebInstanceSecurityContext, WebUserSessionContext } from './web-instance-security-context'
+import { randomUuid } from '@/lib/uuid'
+import { WebInstanceSecurityContext, WebSessionContext } from './web-instance-security-context'
 import {
   loginLocalAccount,
   resolveWebBrandName,
   type AuthSessionResponse,
-  type WebAuthUser,
+  type WebOwner,
   WebAuthApiError,
 } from './auth-api'
 import { authErrorKey, authRedirectErrorKey, type AuthErrorKey } from './auth-errors'
@@ -19,34 +20,38 @@ import { WebAuthControls } from './web-auth-controls'
 import { WebBrandMark } from './web-branding-chrome'
 import { WebServerSetupStage } from './web-server-setup-stage'
 import { InsecureConnectionNotice } from './insecure-connection-notice'
+import { isAccessConfirmation, leaveAccessConfirmation } from './access-confirmation'
+import { consumeOidcReturn, oidcBindingReturn } from './oidc-binding'
 
 export function WebAuthGate({
   children,
   onSessionExpired,
 }: {
-  children: (user: WebAuthUser, onLoggedOut: () => void, session: AuthSessionResponse) => ReactNode
-  /** Discards data owned by the previous user on logout, expiry or an identity change. */
+  children: (owner: WebOwner, onLoggedOut: () => void, session: AuthSessionResponse) => ReactNode
+  /** Discards cached data on logout, expiry or instance replacement. */
   onSessionExpired?: () => void
 }) {
   const { t } = useTranslation('settings')
   const {
-    session, refresh, updateSession, notifyOtherTabs, onLoggedOut, readFailed,
+    session, sessionGeneration, refresh, updateSession, notifyOtherTabs, onLoggedOut, readError,
     setupCodes, setSetupCodes, recoveryCodesInvalidation,
   } = useWebSession(onSessionExpired)
+  const [confirmLogin, setConfirmLogin] = useState(isAccessConfirmation)
   const [error, setAuthError] = useState<AuthErrorKey | null>(() => {
     const code = new URLSearchParams(window.location.search).get('auth_error')
     return code ? authRedirectErrorKey(code) : null
   })
   useEffect(() => {
+    consumeOidcReturn()
     const params = new URLSearchParams(window.location.search)
     if (params.has('auth_error')) {
       params.delete('auth_error')
       const url = window.location.pathname + (params.size ? '?' + params.toString() : '')
-      window.history.replaceState(null, '', url)
+      window.history.replaceState(null, '', url + window.location.hash)
     }
   }, [])
 
-  if (!session && !readFailed) {
+  if (!session && !readError) {
     return (
       <div
         data-slot="web-auth-loading"
@@ -73,15 +78,16 @@ export function WebAuthGate({
     )
   }
 
-  if (session?.authenticated && session.user && !setupCodes) {
-    const { user, expiresAt, oidcProviderName } = session
+  if (session?.authenticated && session.owner && session.instanceId && session.loginMethod && !setupCodes && !confirmLogin) {
+    const { owner, instanceId, loginMethod, expiresAt, oidcProviderName } = session
     return (
-      <WebInstanceSecurityContext.Provider key={user.provider + ':' + user.id} value={session}>
-        <WebUserSessionContext.Provider value={{
-          user, expiresAt, oidcProviderName, updateSession, notifyOtherTabs, onLoggedOut, recoveryCodesInvalidation,
+      <WebInstanceSecurityContext.Provider key={instanceId} value={session}>
+        <WebSessionContext.Provider value={{
+          owner, instanceId, sessionGeneration, loginMethod, expiresAt, oidcProviderName,
+          updateSession, notifyOtherTabs, onLoggedOut, recoveryCodesInvalidation,
         }}>
-          {children(user, onLoggedOut, session)}
-        </WebUserSessionContext.Provider>
+          {children(owner, onLoggedOut, session)}
+        </WebSessionContext.Provider>
       </WebInstanceSecurityContext.Provider>
     )
   }
@@ -91,7 +97,7 @@ export function WebAuthGate({
       <div className="app-canvas flex h-svh bg-sidebar p-4 text-foreground">
         <ErrorNotice
           layout="centered"
-          message={t(session ? 'webSetupUnavailable' : 'webRequestFailed')}
+          message={t(session ? 'webSetupUnavailable' : readError ?? 'webRequestFailed')}
           actionLabel={t('retry')}
           onAction={() => void refresh()}
         />
@@ -99,14 +105,11 @@ export function WebAuthGate({
     )
   }
 
-  const { oidcEnabled = false, localEnabled = true, setupRequired = false, branding } = session
-  const oidcProviderName = session.oidcProviderName?.trim() || 'OIDC'
+  const { oidcEnabled, oidcProviderName, setupRequired, branding } = session
 
-  if ((localEnabled && setupRequired) || setupCodes) {
+  if (setupRequired || setupCodes) {
     return (
       <WebServerSetupStage
-        oidcEnabled={oidcEnabled}
-        oidcProviderName={oidcProviderName}
         branding={branding}
         initialError={error}
         setupCodes={setupCodes}
@@ -119,11 +122,11 @@ export function WebAuthGate({
         onCreated={({ session: next, recoveryCodes, recoveryCodesVersion }) => {
           setAuthError(null)
           if (recoveryCodes.length) setSetupCodes({ recoveryCodes, recoveryCodesVersion })
-          else setPendingWebPostSetupOnboarding()
+          else setPendingWebPostSetupOnboarding(next.instanceId)
           updateSession(next)
         }}
         onSaved={() => {
-          setPendingWebPostSetupOnboarding()
+          setPendingWebPostSetupOnboarding(session.instanceId)
           setSetupCodes(null)
         }}
       />
@@ -149,55 +152,71 @@ export function WebAuthGate({
           />
           <div className="flex flex-col gap-1">
             <h1 className="text-xl font-semibold tracking-tight">{resolveWebBrandName(branding)}</h1>
-            <p className="text-xs text-muted-foreground">{t('webSignInSubtitle')}</p>
+            <p className="text-xs text-muted-foreground wrap-anywhere">
+              {confirmLogin ? t('webServer.confirmLogin', { origin: window.location.origin }) : t('webSignInSubtitle')}
+            </p>
           </div>
         </div>
 
         <InsecureConnectionNotice />
 
         {error && <ErrorNotice message={t(error)} />}
+        {!error && oidcBindingReturn() && <ErrorNotice message={t('webOidc.sessionLost')} />}
 
-        {oidcEnabled && (
-          <Button
-            className="w-full"
-            onClick={() => {
-              const currentPath =
-                window.location.pathname + window.location.search
-              const loginUrl =
-                currentPath && currentPath !== '/'
-                  ? `/api/v1/auth/oidc/login?return_to=${encodeURIComponent(currentPath)}`
-                  : '/api/v1/auth/oidc/login'
-              window.location.assign(loginUrl)
-            }}
-          >
-            {t('webSignInOidc', { provider: oidcProviderName })}
-          </Button>
-        )}
+        <LocalLoginForm
+          key={confirmLogin ? 'confirmation' : 'login'}
+          onSubmit={() => {
+            setAuthError(null)
+            if (!confirmLogin) return
+            const rotationId = randomUuid()
+            notifyOtherTabs({ rotationId, event: 'rotation-started' })
+            return rotationId
+          }}
+          onFailed={rotationId => notifyOtherTabs({ rotationId, event: 'refresh' })}
+          onSignedIn={(next, rotationId) => {
+            setConfirmLogin(false)
+            updateSession(next, rotationId ? { rotationId, event: 'refresh' } : 'refresh')
+          }}
+          onCancel={confirmLogin && !session.confirmationOnly ? () => {
+            leaveAccessConfirmation()
+            setConfirmLogin(false)
+            setAuthError(null)
+          } : undefined}
+        />
 
-        {oidcEnabled && localEnabled && (
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <div className="h-px flex-1 bg-border" />
-            <span>{t('webOrLocalAuth')}</span>
-            <div className="h-px flex-1 bg-border" />
-          </div>
-        )}
-
-        {localEnabled && (
-          <LocalLoginForm
-            oidcEnabled={oidcEnabled}
-            onSubmit={() => setAuthError(null)}
-            onSignedIn={updateSession}
-          />
+        {oidcEnabled && !confirmLogin && (
+          <>
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <div className="h-px flex-1 bg-border" />
+              <span>{t('webSignInSeparator')}</span>
+              <div className="h-px flex-1 bg-border" />
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              className="h-auto min-h-7 w-full whitespace-normal wrap-anywhere"
+              onClick={() => {
+                const currentPath = window.location.pathname + window.location.search
+                const loginUrl = '/api/v1/auth/oidc/login'
+                window.location.assign(
+                  currentPath === '/' ? loginUrl : `${loginUrl}?return_to=${encodeURIComponent(currentPath)}`,
+                )
+              }}
+            >
+              {t('webSignInOidc', { provider: oidcProviderName?.trim() || 'OIDC' })}
+            </Button>
+          </>
         )}
       </div>
     </div>
   )
 }
 
-function LocalLoginForm({ oidcEnabled, onSubmit, onSignedIn }: {
-  oidcEnabled: boolean
-  onSubmit: () => void
-  onSignedIn: (next: AuthSessionResponse) => void
+function LocalLoginForm({ onSubmit, onSignedIn, onFailed, onCancel }: {
+  onSubmit: () => string | undefined
+  onFailed: (rotationId: string) => void
+  onSignedIn: (next: AuthSessionResponse, rotationId?: string) => void
+  onCancel?: () => void
 }) {
   const { t } = useTranslation('settings')
   const [email, setEmail] = useState('')
@@ -211,7 +230,7 @@ function LocalLoginForm({ oidcEnabled, onSubmit, onSignedIn }: {
   async function signIn(event: FormEvent) {
     event.preventDefault()
     if (submitting) return
-    onSubmit()
+    const rotationId = onSubmit()
     setError(null)
     setSubmitting(true)
     try {
@@ -221,8 +240,9 @@ function LocalLoginForm({ oidcEnabled, onSubmit, onSignedIn }: {
         rememberMe,
         totpCode: verify ? totpCode.trim() : undefined,
       })
-      onSignedIn(next)
+      onSignedIn(next, rotationId)
     } catch (err) {
+      if (rotationId) onFailed(rotationId)
       setTotpCode('')
       if (err instanceof WebAuthApiError && err.code === 'totp_required' && !verify) {
         setVerify(true)
@@ -285,9 +305,14 @@ function LocalLoginForm({ oidcEnabled, onSubmit, onSignedIn }: {
         <p role="alert" className="text-xs leading-relaxed text-destructive">{t('webRememberHttpWarning')}</p>
       )}
       {error && <ErrorNotice message={t(error)} />}
-      <Button type="submit" variant={oidcEnabled ? 'outline' : 'default'} disabled={submitting}>
+      <Button type="submit" disabled={submitting}>
         {submitting ? t('mcpAgentWorking') : t(verify ? 'webVerifySignIn' : 'webLocalSignIn')}
       </Button>
+      {onCancel && (
+        <Button type="button" variant="outline" disabled={submitting} onClick={onCancel}>
+          {t('webServer.leaveConfirmation')}
+        </Button>
+      )}
       {verify && (
         <Button type="button" variant="ghost" disabled={submitting} onClick={() => {
           setTotpCode('')

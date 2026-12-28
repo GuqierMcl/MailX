@@ -87,33 +87,41 @@ impl tower::Service<Uri> for UpdaterConnector {
 pub type ManifestFetch =
     dyn Fn(&'static str) -> Pin<Box<dyn Future<Output = Option<Manifest>> + Send>> + Send + Sync;
 
-struct Inner {
-    state: Option<UpdateState>,
-    /// The check in progress, if any, keyed by its generation. Joining callers
-    /// await the same result; `None` inside the channel means still running.
-    in_flight: Option<(u64, watch::Receiver<Option<UpdateState>>)>,
-    generation: u64,
-    /// Whether a manual caller is waiting on the in-flight check, so its
-    /// failure is reported instead of staying silent.
+struct InFlight {
+    task: tokio::task::JoinHandle<()>,
+    result: watch::Receiver<UpdateState>,
     manual_requested: bool,
-    /// State before the in-flight check started, restored on a silent failure.
-    previous: Option<UpdateState>,
-    source: UpdateSource,
 }
 
-impl Inner {
-    fn state(&self) -> UpdateState {
-        self.state.clone().unwrap_or(UpdateState::Idle)
-    }
+struct Inner {
+    /// A recheck keeps the last available release visible.
+    state: UpdateState,
+    in_flight: Option<InFlight>,
+    scheduler_running: bool,
 }
 
-/// Process-wide update notice state. One instance lives in `AppState`; every
-/// signed-in user reads the same snapshot.
+/// One process-wide update notice shared by all owner sessions.
 pub struct Updater {
-    enabled: bool,
+    enabled: watch::Sender<bool>,
     current_version: String,
     fetch: Arc<ManifestFetch>,
+    source: UpdateSource,
     inner: Mutex<Inner>,
+}
+
+/// Main may abort the scheduler immediately after signalling shutdown.
+struct Scheduler {
+    updater: Arc<Updater>,
+    shutdown: watch::Receiver<bool>,
+}
+
+impl Drop for Scheduler {
+    fn drop(&mut self) {
+        if *self.shutdown.borrow() || self.shutdown.has_changed().is_err() {
+            self.updater.set_enabled(false);
+        }
+        self.updater.lock().scheduler_running = false;
+    }
 }
 
 impl Updater {
@@ -134,16 +142,14 @@ impl Updater {
         source: UpdateSource,
     ) -> Arc<Self> {
         Arc::new(Self {
-            enabled,
+            enabled: watch::Sender::new(enabled),
             current_version: current_version.into(),
             fetch,
+            source,
             inner: Mutex::new(Inner {
-                state: None,
+                state: UpdateState::Idle,
                 in_flight: None,
-                generation: 0,
-                manual_requested: false,
-                previous: None,
-                source,
+                scheduler_running: false,
             }),
         })
     }
@@ -155,15 +161,35 @@ impl Updater {
     }
 
     pub fn enabled(&self) -> bool {
-        self.enabled
+        *self.enabled.borrow()
+    }
+
+    pub(crate) fn set_enabled(&self, enabled: bool) {
+        let mut inner = self.lock();
+        if self.enabled() == enabled {
+            return;
+        }
+        if !enabled {
+            if let Some(check) = inner.in_flight.take() {
+                check.task.abort();
+            }
+            inner.state = UpdateState::Idle;
+        }
+        // Even a rapid off/on pair invalidates the previous timer and its waiters.
+        self.enabled.send_replace(enabled);
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        self.snapshot_for(self.lock().state())
+        self.snapshot_for(self.current_state())
     }
 
     pub fn current_state(&self) -> UpdateState {
-        self.lock().state()
+        let inner = self.lock();
+        if inner.in_flight.is_some() && matches!(inner.state, UpdateState::Idle) {
+            UpdateState::Checking
+        } else {
+            inner.state.clone()
+        }
     }
 
     /// What the frontend reads: this edition only announces, never installs.
@@ -181,143 +207,105 @@ impl Updater {
     /// already in progress is reused; `manual` failures are reported while
     /// background failures stay quiet.
     pub async fn check(self: &Arc<Self>, manual: bool) -> Snapshot {
-        self.snapshot_for(self.check_state(manual).await)
+        self.snapshot_for(self.check_state(manual, self.enabled.subscribe()).await)
     }
 
-    async fn check_state(self: &Arc<Self>, manual: bool) -> UpdateState {
-        if !self.enabled {
-            return self.current_state();
-        }
-        let (generation, rx) = {
+    async fn check_state(
+        self: &Arc<Self>,
+        manual: bool,
+        mut enabled: watch::Receiver<bool>,
+    ) -> UpdateState {
+        let mut result = {
             let mut inner = self.lock();
-            if let Some((generation, rx)) = inner.in_flight.clone() {
-                inner.manual_requested |= manual;
-                (generation, rx)
+            if !self.enabled() || enabled.has_changed().unwrap_or(true) {
+                return UpdateState::Idle;
+            }
+            if let Some(check) = &mut inner.in_flight {
+                check.manual_requested |= manual;
+                check.result.clone()
             } else {
-                let (tx, rx) = watch::channel(None);
-                let previous = match inner.state() {
-                    UpdateState::Checking => UpdateState::Idle,
-                    state => state,
-                };
-                // A recheck keeps an already-announced release visible instead
-                // of blinking the title-bar icon off while it runs.
-                let show_checking = matches!(
-                    previous,
-                    UpdateState::Idle
-                        | UpdateState::Failed {
-                            stage: FailureStage::Check,
-                            ..
-                        }
-                );
-                inner.generation = inner.generation.wrapping_add(1);
-                let generation = inner.generation;
-                inner.in_flight = Some((generation, rx.clone()));
-                inner.manual_requested = manual;
-                inner.previous = Some(previous);
-                if show_checking {
-                    inner.state = Some(UpdateState::Checking);
-                }
-                let this = Arc::clone(self);
-                tokio::spawn(async move {
-                    this.finish_check(tx, generation).await;
+                let (tx, rx) = watch::channel(UpdateState::Idle);
+                let task = Arc::clone(self).finish_check(tx, enabled.clone());
+                inner.in_flight = Some(InFlight {
+                    task: tokio::spawn(task),
+                    result: rx.clone(),
+                    manual_requested: manual,
                 });
-                (generation, rx)
+                rx
             }
         };
-        self.wait_for_result(generation, rx).await
-    }
 
-    async fn wait_for_result(
-        &self,
-        generation: u64,
-        mut rx: watch::Receiver<Option<UpdateState>>,
-    ) -> UpdateState {
-        loop {
-            if let Some(state) = rx.borrow_and_update().clone() {
-                return state;
-            }
-            if rx.changed().await.is_err() {
-                // The check task ended without a result (e.g. cancelled).
-                let mut inner = self.lock();
-                if inner
-                    .in_flight
-                    .as_ref()
-                    .is_some_and(|(current, _)| *current == generation)
-                {
-                    inner.in_flight = None;
-                    inner.manual_requested = false;
-                    if matches!(inner.state(), UpdateState::Checking) {
-                        let previous = inner.previous.clone().unwrap_or(UpdateState::Idle);
-                        inner.state = Some(previous);
+        tokio::select! {
+            biased;
+            _ = enabled.changed() => UpdateState::Idle,
+            ready = result.changed() => {
+                if ready.is_err() {
+                    // A worker that exits without publishing must allow another check.
+                    let mut inner = self.lock();
+                    if inner.in_flight.as_ref().is_some_and(|check| check.result.has_changed().is_err()) {
+                        inner.in_flight = None;
                     }
-                    inner.previous = None;
+                    return UpdateState::Idle;
                 }
-                return inner.state();
+                result.borrow().clone()
             }
         }
     }
 
     async fn finish_check(
         self: Arc<Self>,
-        tx: watch::Sender<Option<UpdateState>>,
-        generation: u64,
+        tx: watch::Sender<UpdateState>,
+        enabled: watch::Receiver<bool>,
     ) {
-        let manifest = self.run_check().await;
-        let reply = {
-            let mut inner = self.lock();
-            if inner.generation != generation {
-                return;
-            }
-            let manual = inner.manual_requested;
-            inner.manual_requested = false;
-            inner.in_flight = None;
-            let previous = inner.previous.take();
-            let (stored, reply) = match manifest {
-                Some(manifest) if is_newer(&self.current_version, &manifest.version) => {
-                    let state = UpdateState::Available {
-                        version: manifest.version,
-                        details: ReleaseDetails {
-                            current: self.current_version.clone(),
-                            notes: cap_notes(manifest.notes),
-                            date: manifest.pub_date.as_deref().and_then(parse_pub_date),
-                        },
-                    };
-                    (state.clone(), state)
-                }
-                Some(_) => (UpdateState::Idle, UpdateState::Idle),
-                None => {
-                    // A failed manual check is reported to its caller, but it
-                    // never discards an already-announced release for everyone.
-                    let stored = match previous {
-                        Some(previous @ UpdateState::Available { .. }) => previous,
-                        _ => UpdateState::Idle,
-                    };
-                    let reply = if manual {
-                        UpdateState::Failed {
-                            stage: FailureStage::Check,
-                            version: None,
-                            details: None,
-                        }
-                    } else {
-                        stored.clone()
-                    };
-                    (stored, reply)
-                }
-            };
-            inner.previous = None;
-            inner.state = Some(stored);
-            reply
+        let manifest = self.run_check(&enabled).await;
+        let mut inner = self.lock();
+        if enabled.has_changed().unwrap_or(true) {
+            return;
+        }
+        let Some(check) = inner.in_flight.take() else {
+            return;
         };
-        let _ = tx.send(Some(reply));
+        let reply = match manifest {
+            Some(manifest) if is_newer(&self.current_version, &manifest.version) => {
+                inner.state = UpdateState::Available {
+                    version: manifest.version,
+                    details: ReleaseDetails {
+                        current: self.current_version.clone(),
+                        notes: cap_notes(manifest.notes),
+                        date: manifest.pub_date.as_deref().and_then(parse_pub_date),
+                    },
+                };
+                inner.state.clone()
+            }
+            Some(_) => {
+                inner.state = UpdateState::Idle;
+                UpdateState::Idle
+            }
+            // A failed manual check is reported to its caller only.
+            None if check.manual_requested => UpdateState::Failed {
+                stage: FailureStage::Check,
+                version: None,
+                details: None,
+            },
+            None => inner.state.clone(),
+        };
+        tx.send_replace(reply);
     }
 
     /// Tries the primary source, then the mirror, within one total budget.
-    async fn run_check(&self) -> Option<Manifest> {
-        let source = self.lock().source;
+    async fn run_check(&self, enabled: &watch::Receiver<bool>) -> Option<Manifest> {
         tokio::time::timeout(CHECK_TIMEOUT, async {
-            for endpoint in check_endpoints(source) {
-                let attempt =
-                    tokio::time::timeout(CHECK_ATTEMPT_TIMEOUT, (self.fetch)(endpoint)).await;
+            for endpoint in check_endpoints(self.source) {
+                let request = {
+                    // Serialize starting each attempt with the switch, including fallback.
+                    // Only construct the future here. Network I/O runs outside the lock.
+                    let _inner = self.lock();
+                    if enabled.has_changed().unwrap_or(true) {
+                        return None;
+                    }
+                    (self.fetch)(endpoint)
+                };
+                let attempt = tokio::time::timeout(CHECK_ATTEMPT_TIMEOUT, request).await;
                 if let Ok(Some(manifest)) = attempt {
                     return Some(manifest);
                 }
@@ -329,28 +317,53 @@ impl Updater {
         .flatten()
     }
 
-    /// Runs the background schedule: one check shortly after startup, then
-    /// hourly. Disabled checks do not spawn a task at all.
+    /// One scheduler waits for enablement across configuration reloads.
     pub fn spawn_scheduler(
         self: &Arc<Self>,
-        mut shutdown: watch::Receiver<bool>,
+        shutdown: watch::Receiver<bool>,
     ) -> tokio::task::JoinHandle<()> {
-        let this = Arc::clone(self);
-        tokio::spawn(async move {
-            if !this.enabled {
-                return;
+        self.spawn_scheduler_with(shutdown, tokio::time::sleep)
+    }
+
+    fn spawn_scheduler_with<F, Wait>(
+        self: &Arc<Self>,
+        shutdown: watch::Receiver<bool>,
+        sleep: F,
+    ) -> tokio::task::JoinHandle<()>
+    where
+        F: Fn(Duration) -> Wait + Send + Sync + 'static,
+        Wait: Future<Output = ()> + Send,
+    {
+        {
+            let mut inner = self.lock();
+            if inner.scheduler_running {
+                return tokio::spawn(async {});
             }
+            inner.scheduler_running = true;
+        }
+        let mut scheduler = Scheduler {
+            updater: Arc::clone(self),
+            shutdown,
+        };
+        let mut enabled = self.enabled.subscribe();
+        tokio::spawn(async move {
             let mut delay = FIRST_CHECK_DELAY;
-            loop {
+            while !*scheduler.shutdown.borrow() {
+                let active = *enabled.borrow();
+                let control = enabled.clone();
                 tokio::select! {
-                    _ = tokio::time::sleep(delay) => {}
-                    _ = shutdown.changed() => break,
+                    biased;
+                    changed = scheduler.shutdown.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                    }
+                    _ = enabled.changed() => delay = FIRST_CHECK_DELAY,
+                    _ = async {
+                        sleep(delay).await;
+                        scheduler.updater.check_state(false, control).await;
+                    }, if active => delay = CHECK_INTERVAL,
                 }
-                if *shutdown.borrow() {
-                    break;
-                }
-                this.check(false).await;
-                delay = CHECK_INTERVAL;
             }
         })
     }
@@ -440,6 +453,7 @@ async fn fetch_manifest(http: &HttpClient, endpoint: &'static str) -> Option<Man
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+    use tokio::sync::{mpsc, oneshot};
 
     use super::*;
 
@@ -728,77 +742,93 @@ mod tests {
         assert_eq!(updater.snapshot().state, UpdateState::Idle);
     }
 
-    #[tokio::test]
-    async fn a_check_in_progress_is_reused_instead_of_started_twice() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let gate = Arc::new(tokio::sync::Notify::new());
-        let fetch: Arc<ManifestFetch> = {
-            let calls = Arc::clone(&calls);
-            let gate = Arc::clone(&gate);
-            Arc::new(move |_| {
-                calls.fetch_add(1, AtomicOrdering::SeqCst);
-                let gate = Arc::clone(&gate);
-                Box::pin(async move {
-                    gate.notified().await;
-                    Some(manifest("0.10.0", None, None))
-                })
-            })
-        };
-        let updater = Updater::with_fetcher(true, "0.9.7", fetch, UpdateSource::Github);
-        let first = {
-            let updater = Arc::clone(&updater);
-            tokio::spawn(async move { updater.check(false).await })
-        };
-        tokio::task::yield_now().await;
-        let second = {
-            let updater = Arc::clone(&updater);
-            tokio::spawn(async move { updater.check(true).await })
-        };
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        gate.notify_waiters();
-        let (first, second) = (first.await.unwrap(), second.await.unwrap());
-        assert_eq!(calls.load(AtomicOrdering::SeqCst), 1);
-        assert_eq!(first, second);
-        assert!(matches!(first.state, UpdateState::Available { .. }));
+    async fn promptly<T>(future: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(1), future)
+            .await
+            .expect("updater stalled")
+    }
+
+    fn poll_pending(future: Pin<&mut impl Future>) {
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(future.poll(&mut context).is_pending());
+    }
+
+    fn controlled_updater(
+        enabled: bool,
+    ) -> (
+        Arc<Updater>,
+        mpsc::UnboundedReceiver<oneshot::Sender<Option<Manifest>>>,
+    ) {
+        let (requests, received) = mpsc::unbounded_channel();
+        let fetch: Arc<ManifestFetch> = Arc::new(move |_| {
+            let (reply, result) = oneshot::channel();
+            requests.send(reply).unwrap();
+            Box::pin(async move { result.await.unwrap() })
+        });
+        (
+            Updater::with_fetcher(enabled, "0.9.7", fetch, UpdateSource::Github),
+            received,
+        )
     }
 
     #[tokio::test]
-    async fn background_rechecks_keep_an_available_release_visible() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let gate = Arc::new(tokio::sync::Notify::new());
-        let fetch: Arc<ManifestFetch> = {
-            let calls = Arc::clone(&calls);
-            let gate = Arc::clone(&gate);
-            Arc::new(move |_| {
-                let call = calls.fetch_add(1, AtomicOrdering::SeqCst);
-                let gate = Arc::clone(&gate);
-                Box::pin(async move {
-                    if call > 0 {
-                        gate.notified().await;
-                    }
-                    Some(manifest("0.10.0", None, None))
-                })
-            })
-        };
-        let updater = Updater::with_fetcher(true, "0.9.7", fetch, UpdateSource::Github);
-        assert!(matches!(
-            updater.check(false).await.state,
-            UpdateState::Available { .. }
-        ));
-        let recheck = {
-            let updater = Arc::clone(&updater);
-            tokio::spawn(async move { updater.check(false).await })
-        };
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        assert!(matches!(
-            updater.snapshot().state,
-            UpdateState::Available { .. }
-        ));
-        gate.notify_waiters();
-        assert!(matches!(
-            recheck.await.unwrap().state,
-            UpdateState::Available { .. }
-        ));
+    async fn manual_and_background_checks_share_one_request_across_unchanged_settings() {
+        let (updater, mut requests) = controlled_updater(true);
+        let mut background = std::pin::pin!(updater.check(false));
+        poll_pending(background.as_mut());
+        let request = promptly(requests.recv()).await.unwrap();
+        updater.set_enabled(true);
+        let mut manual = std::pin::pin!(updater.check(true));
+        poll_pending(manual.as_mut());
+        request.send(Some(manifest("0.10.0", None, None))).unwrap();
+        let first = promptly(background).await;
+        assert_eq!(first, promptly(manual).await);
+        assert!(matches!(first.state, UpdateState::Available { .. }));
+        assert!(requests.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn rechecks_keep_the_notice_until_disabled_and_cancel_all_waiters() {
+        let (updater, mut requests) = controlled_updater(true);
+        let mut initial = std::pin::pin!(updater.check(false));
+        poll_pending(initial.as_mut());
+        promptly(requests.recv())
+            .await
+            .unwrap()
+            .send(Some(manifest("0.10.0", None, None)))
+            .unwrap();
+        let available = promptly(initial).await;
+        assert!(matches!(available.state, UpdateState::Available { .. }));
+
+        let mut background = std::pin::pin!(updater.check(false));
+        poll_pending(background.as_mut());
+        let mut request = promptly(requests.recv()).await.unwrap();
+        let mut manual = std::pin::pin!(updater.check(true));
+        poll_pending(manual.as_mut());
+        assert_eq!(updater.snapshot(), available);
+        updater.set_enabled(false);
+        assert!(!updater.enabled());
+        assert_eq!(updater.current_state(), UpdateState::Idle);
+        assert_eq!(updater.check(true).await.state, UpdateState::Idle);
+        assert_eq!(updater.check(false).await.state, UpdateState::Idle);
+        updater.set_enabled(true);
+        assert_eq!(updater.current_state(), UpdateState::Idle);
+
+        let mut next = std::pin::pin!(updater.check(true));
+        poll_pending(next.as_mut());
+        promptly(request.closed()).await;
+        assert_eq!(promptly(background).await.state, UpdateState::Idle);
+        assert_eq!(promptly(manual).await.state, UpdateState::Idle);
+        assert_eq!(updater.current_state(), UpdateState::Checking);
+        promptly(requests.recv())
+            .await
+            .unwrap()
+            .send(Some(manifest("0.11.0", None, None)))
+            .unwrap();
+        assert!(
+            matches!(promptly(next).await.state, UpdateState::Available { version, .. } if version == "0.11.0")
+        );
+        assert!(requests.try_recv().is_err());
     }
 
     #[tokio::test]
@@ -836,36 +866,16 @@ mod tests {
 
     #[tokio::test]
     async fn a_manual_check_joining_a_failing_background_check_reports_failure() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let gate = Arc::new(tokio::sync::Notify::new());
-        let fetch: Arc<ManifestFetch> = {
-            let calls = Arc::clone(&calls);
-            let gate = Arc::clone(&gate);
-            Arc::new(move |_| {
-                let call = calls.fetch_add(1, AtomicOrdering::SeqCst);
-                let gate = Arc::clone(&gate);
-                Box::pin(async move {
-                    if call == 0 {
-                        gate.notified().await;
-                    }
-                    None
-                })
-            })
-        };
-        let updater = Updater::with_fetcher(true, "0.9.7", fetch, UpdateSource::Github);
-        let background = {
-            let updater = Arc::clone(&updater);
-            tokio::spawn(async move { updater.check(false).await })
-        };
-        tokio::task::yield_now().await;
-        let manual = {
-            let updater = Arc::clone(&updater);
-            tokio::spawn(async move { updater.check(true).await })
-        };
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        gate.notify_waiters();
-        let _ = background.await.unwrap();
-        let manual = manual.await.unwrap();
+        let (updater, mut requests) = controlled_updater(true);
+        let mut background = std::pin::pin!(updater.check(false));
+        poll_pending(background.as_mut());
+        let primary = promptly(requests.recv()).await.unwrap();
+        let mut manual = std::pin::pin!(updater.check(true));
+        poll_pending(manual.as_mut());
+        primary.send(None).unwrap();
+        promptly(requests.recv()).await.unwrap().send(None).unwrap();
+        let manual = promptly(manual).await;
+        assert_eq!(promptly(background).await, manual);
         assert_eq!(
             manual.state,
             UpdateState::Failed {
@@ -905,33 +915,79 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_scheduler_does_nothing_when_disabled_and_stops_on_shutdown() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let fetch: Arc<ManifestFetch> = {
-            let calls = Arc::clone(&calls);
-            Arc::new(move |_| {
-                calls.fetch_add(1, AtomicOrdering::SeqCst);
-                Box::pin(async { Some(manifest("0.10.0", None, None)) })
-            })
-        };
+    async fn one_scheduler_pauses_restarts_and_keeps_the_hourly_cadence() {
+        let (updater, mut requests) = controlled_updater(false);
+        let (shutdown, rx) = watch::channel(false);
+        let (timers, mut waits) = mpsc::unbounded_channel();
+        let scheduler = updater.spawn_scheduler_with(rx.clone(), move |delay| {
+            let (tick, wait) = oneshot::channel();
+            timers.send((delay, tick)).unwrap();
+            async move { wait.await.unwrap() }
+        });
+        promptly(updater.spawn_scheduler(rx)).await.unwrap();
+        assert!(waits.try_recv().is_err());
+        assert!(requests.try_recv().is_err());
 
-        let disabled =
-            Updater::with_fetcher(false, "0.9.7", Arc::clone(&fetch), UpdateSource::Github);
-        let (_tx, rx) = watch::channel(false);
-        tokio::time::timeout(Duration::from_secs(1), disabled.spawn_scheduler(rx))
-            .await
-            .expect("a disabled scheduler returns immediately")
-            .unwrap();
-        assert_eq!(calls.load(AtomicOrdering::SeqCst), 0);
+        updater.set_enabled(true);
+        let (delay, first) = promptly(waits.recv()).await.unwrap();
+        assert_eq!(delay, FIRST_CHECK_DELAY);
+        updater.set_enabled(true);
+        first.send(()).unwrap();
+        let request = promptly(requests.recv()).await.unwrap();
+        request.send(Some(manifest("0.10.0", None, None))).unwrap();
+        let (delay, mut hourly) = promptly(waits.recv()).await.unwrap();
+        assert_eq!(delay, CHECK_INTERVAL);
+        updater.set_enabled(false);
+        promptly(hourly.closed()).await;
+        assert_eq!(updater.snapshot().state, UpdateState::Idle);
+        assert!(waits.try_recv().is_err());
+        assert!(requests.try_recv().is_err());
 
-        let enabled = Updater::with_fetcher(true, "0.9.7", fetch, UpdateSource::Github);
-        let (tx, rx) = watch::channel(false);
-        let task = enabled.spawn_scheduler(rx);
-        tx.send(true).unwrap();
-        tokio::time::timeout(Duration::from_secs(1), task)
-            .await
-            .expect("shutdown stops the scheduler before the first check")
-            .unwrap();
-        assert_eq!(calls.load(AtomicOrdering::SeqCst), 0);
+        updater.set_enabled(true);
+        let (delay, mut old) = promptly(waits.recv()).await.unwrap();
+        assert_eq!(delay, FIRST_CHECK_DELAY);
+        updater.set_enabled(false);
+        updater.set_enabled(true);
+        promptly(old.closed()).await;
+        let (delay, tick) = promptly(waits.recv()).await.unwrap();
+        assert_eq!(delay, FIRST_CHECK_DELAY);
+        tick.send(()).unwrap();
+        let mut request = promptly(requests.recv()).await.unwrap();
+        let mut manual = std::pin::pin!(updater.check(true));
+        poll_pending(manual.as_mut());
+        shutdown.send(true).unwrap();
+        promptly(scheduler).await.unwrap();
+        promptly(request.closed()).await;
+        assert_eq!(promptly(manual).await.state, UpdateState::Idle);
+        assert!(requests.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_a_disabled_or_sleeping_scheduler() {
+        for enabled in [false, true] {
+            let (updater, mut requests) = controlled_updater(enabled);
+            let (shutdown, rx) = watch::channel(false);
+            let task = updater.spawn_scheduler(rx);
+            shutdown.send(true).unwrap();
+            promptly(task).await.unwrap();
+            assert!(!updater.enabled());
+            assert!(requests.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn abort_on_shutdown_cancels_a_manual_check_before_the_first_tick() {
+        let (updater, mut requests) = controlled_updater(true);
+        let (shutdown, rx) = watch::channel(false);
+        let task = updater.spawn_scheduler(rx);
+        let mut manual = std::pin::pin!(updater.check(true));
+        poll_pending(manual.as_mut());
+        let mut request = promptly(requests.recv()).await.unwrap();
+        shutdown.send(true).unwrap();
+        task.abort();
+        let _ = promptly(task).await;
+        promptly(request.closed()).await;
+        assert_eq!(promptly(manual).await.state, UpdateState::Idle);
+        assert_eq!(updater.current_state(), UpdateState::Idle);
     }
 }

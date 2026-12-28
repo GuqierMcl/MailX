@@ -18,22 +18,27 @@ describe('onboarding storage scoping and .mailxbak restore dialog', () => {
     vi.restoreAllMocks()
   })
 
-  it('scopes onboarding completion per Web userId and tracks post-setup handoff cleanly', () => {
-    expect(isOnboardingCompleted('user-a')).toBe(false)
-    expect(isOnboardingCompleted('user-b')).toBe(false)
+  it('isolates onboarding completion and post-setup handoff by instance', () => {
+    const first = '11223344-5566-4788-9900-aabbccddeeff'
+    const second = '22334455-6677-4899-aabb-ccddeeff0011'
+    expect(isOnboardingCompleted(first)).toBe(false)
+    expect(isOnboardingCompleted(second)).toBe(false)
 
-    markOnboardingCompleted('user-a')
-    expect(isOnboardingCompleted('user-a')).toBe(true)
-    expect(isOnboardingCompleted('user-b')).toBe(false)
+    markOnboardingCompleted(first)
+    expect(isOnboardingCompleted(first)).toBe(true)
+    expect(isOnboardingCompleted(second)).toBe(false)
     expect(isOnboardingCompleted()).toBe(false)
 
-    expect(hasPendingWebPostSetupOnboarding()).toBe(false)
-    setPendingWebPostSetupOnboarding()
-    expect(hasPendingWebPostSetupOnboarding()).toBe(true)
+    expect(hasPendingWebPostSetupOnboarding(first)).toBe(false)
+    setPendingWebPostSetupOnboarding(first)
+    expect(hasPendingWebPostSetupOnboarding(second)).toBe(false)
+    expect(hasPendingWebPostSetupOnboarding(null)).toBe(false)
+    clearPendingWebPostSetupOnboarding(second)
+    expect(hasPendingWebPostSetupOnboarding(first)).toBe(true)
     // Non-destructive read remains true across StrictMode re-renders until cleared.
-    expect(hasPendingWebPostSetupOnboarding()).toBe(true)
-    clearPendingWebPostSetupOnboarding()
-    expect(hasPendingWebPostSetupOnboarding()).toBe(false)
+    expect(hasPendingWebPostSetupOnboarding(first)).toBe(true)
+    clearPendingWebPostSetupOnboarding(first)
+    expect(hasPendingWebPostSetupOnboarding(first)).toBe(false)
   })
 
   it('picks, unlocks/previews, and restores a .mailxbak backup inside onboarding', async () => {

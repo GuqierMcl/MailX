@@ -4,28 +4,27 @@ import { testClient } from '@/features/accounts/test-fixtures'
 import { hasPendingWebPostSetupOnboarding } from '@/features/onboarding/onboarding-storage'
 import { StartupGate } from '@/features/startup/startup-gate'
 import { applyLanguage } from '@/i18n/locale'
+import { bootInstanceId } from '@/lib/instance-storage'
 import { createHttpClient } from '@/lib/http-client'
 import { applySessionMetadata, fetchTotpStatus, getActiveCsrfToken, type AuthSessionResponse } from './auth-api'
 import { McpOAuthConsentPage } from './mcp-oauth-consent-page'
-import { WebAccountButton, WebAccountPane } from './web-account-security'
+import { WebAccountPane } from './web-account-security'
 import { WebAuthGate } from './web-auth-gate'
 
-const user = {
-  id: 'local-1', email: 'admin@example.test', displayName: 'Admin',
-  role: 'admin', provider: 'local', totpEnabled: false,
-}
+const instanceId = '11223344-5566-4788-9900-aabbccddeeff'
+const owner = { email: 'owner@example.test', displayName: 'Owner', totpEnabled: false }
 const signedOut: AuthSessionResponse = {
-  authenticated: false, authMode: 'local', oidcEnabled: false, localEnabled: true,
-  setupRequired: false, bodyOrigin: '', csrfToken: null, user: null, expiresAt: null,
-  remoteMcpEnabled: false, mcpOAuthMode: 'disabled', mcpOAuthDcrEnabled: false,
-  mcpOAuthDcrAllowedHosts: [], allowPrivateOutbound: false, allowedPrivateHosts: [], allowCustomProxies: false,
+  authenticated: false, oidcEnabled: false,
+  setupRequired: false, csrfToken: null, expiresAt: null,
+  owner: null, instanceId: null, loginMethod: null,
 }
 const session = {
-  ...signedOut, authenticated: true, user, csrfToken: 'before', expiresAt: Math.floor(Date.now() / 1000) + 43200,
+  ...signedOut, authenticated: true, bodyOrigin: '', owner, instanceId, loginMethod: 'local' as const,
+  csrfToken: 'before', expiresAt: Math.floor(Date.now() / 1000) + 43200,
 }
-const enabled = { ...session, user: { ...user, totpEnabled: true }, csrfToken: 'after' }
+const enabled = { ...session, owner: { ...owner, totpEnabled: true }, csrfToken: 'after' }
 const codes = Array.from({ length: 8 }, (_, index) => 'code-' + index)
-const credentials = { email: user.email, password: 'correct horse battery' }
+const credentials = { email: owner.email, password: 'correct horse battery' }
 
 function success(data: unknown) {
   return Response.json({ ok: true, data })
@@ -40,6 +39,8 @@ function failure(code: string, status = 401) {
 }
 
 function mockServer(initial: AuthSessionResponse) {
+  // Signing out restores the login page's own language preference.
+  localStorage.setItem('mailx.language', JSON.stringify({ language: 'zh-CN', effectiveLocale: 'zh-CN' }))
   const channel = { onmessage: null as ((event: MessageEvent) => void) | null, postMessage: vi.fn(), close: vi.fn() }
   vi.stubGlobal('BroadcastChannel', class { constructor() { return channel } })
   const fetch = vi.fn<typeof window.fetch>().mockResolvedValueOnce(success(initial))
@@ -47,14 +48,23 @@ function mockServer(initial: AuthSessionResponse) {
   function expectPost(path: string, body: object, csrf: string | null = null) {
     const [url, init] = fetch.mock.calls.at(-1)!
     expect(url).toBe('/api/v1/auth/' + path)
-    expect(init).toMatchObject({ method: 'POST', credentials: 'same-origin' })
+    expect(init).toMatchObject({ method: 'POST', credentials: 'same-origin', cache: 'no-store' })
     expect(JSON.parse(String(init?.body))).toEqual(body)
     expect(new Headers(init?.headers).get('X-CSRF-Token')).toBe(csrf)
   }
-  function receive(data: string) {
+  function receive(data: string | { rotationId: string; event: string }) {
     channel.onmessage?.(new MessageEvent('message', { data }))
   }
   return { fetch, channel, expectPost, receive }
+}
+
+function expectRotations(calls: unknown[][], ...events: string[]) {
+  expect(calls).toHaveLength(events.length * 2)
+  events.forEach((event, index) => {
+    const first = calls[index * 2]?.[0] as { rotationId: string }
+    expect(first).toEqual({ rotationId: expect.any(String), event: 'rotation-started' })
+    expect(calls[index * 2 + 1]).toEqual([{ rotationId: first.rotationId, event }])
+  })
 }
 
 function enter(placeholder: string | RegExp, value: string) {
@@ -98,50 +108,58 @@ describe('Local sign-in and setup', () => {
     expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/api/v1/auth/session', '/api/v1/auth/session'])
   })
 
-  it('explains a disabled account on local sign-in and after an OIDC redirect', async () => {
-    window.history.replaceState(null, '', '/?auth_error=account_disabled')
-    const { fetch } = mockServer({ ...signedOut, authMode: 'both', oidcEnabled: true })
-    render(<WebAuthGate>{() => null}</WebAuthGate>)
-    expect(await screen.findByRole('alert')).toHaveTextContent('账号已停用')
+  it('keeps local sign-in first and usable after an OIDC redirect fails', async () => {
+    window.history.replaceState(null, '', '/?auth_error=access_denied')
+    const { fetch, expectPost } = mockServer({ ...signedOut, oidcEnabled: true })
+    render(<WebAuthGate>{(account) => <span>{account.email}</span>}</WebAuthGate>)
+
+    const oidc = await screen.findByRole('button', { name: /OIDC/ })
+    expect(screen.getByRole('alert')).toHaveTextContent('本地密码登录')
     expect(window.location.search).toBe('')
-    enter(/邮箱/, user.email)
+    expect(screen.getByRole('button', { name: '使用本地账号登录' })).toAppearBefore(oidc)
+    expect(screen.getByRole('checkbox', { name: /保持登录/ })).not.toBeChecked()
+    enter(/邮箱/, owner.email)
     enter(/密码/, credentials.password)
-    fetch.mockResolvedValueOnce(failure('account_disabled', 403))
+    fetch.mockResolvedValueOnce(success({ ...session, oidcEnabled: true }))
     click('使用本地账号登录')
-    expect(await screen.findByRole('alert')).toHaveTextContent('账号已停用')
-    act(() => applyLanguage('en', 'en'))
-    expect(screen.getByRole('alert')).toHaveTextContent('account has been disabled')
+    expect(await screen.findByText(owner.email)).toBeVisible()
+    expectPost('local/login', { ...credentials, rememberMe: false })
   })
 
   it('translates a setup validation error again when the language changes', async () => {
     const { fetch } = mockServer({ ...signedOut, setupRequired: true })
     render(<WebAuthGate>{() => null}</WebAuthGate>)
     await screen.findByPlaceholderText(/邮箱/)
-    enter(/邮箱/, user.email)
+    enter(/邮箱/, owner.email)
     enter(/密码/, credentials.password)
     fetch.mockResolvedValueOnce(failure('validation', 400))
     click(/下一步/)
     expect(await screen.findByRole('alert')).toHaveTextContent('请检查填写的内容')
     act(() => applyLanguage('en', 'en'))
     expect(screen.getByRole('alert')).toHaveTextContent('Check the information you entered')
-    expect(screen.getByDisplayValue(user.email)).toBeVisible()
+    expect(screen.getByDisplayValue(owner.email)).toBeVisible()
     expect(fetch).toHaveBeenCalledTimes(2)
   })
 
-  it('uses the single-step setup only after the administrator opts out and starts mailbox onboarding', async () => {
+  it('uses the single-step setup only after the owner opts out and starts mailbox onboarding', async () => {
     const { fetch, expectPost } = mockServer({ ...signedOut, setupRequired: true })
     render(<WebAuthGate>{(account) => <span>{account.email}</span>}</WebAuthGate>)
     const toggle = await screen.findByRole('checkbox', { name: /开启两步验证/ })
     expect(toggle).toBeChecked()
     fireEvent.click(toggle)
     expect(screen.getByRole('alert')).toHaveTextContent('仅凭密码')
-    enter(/邮箱/, user.email)
-    enter(/密码/, credentials.password)
-    fetch.mockResolvedValueOnce(success({ session, totpSecret: null, otpauthUri: null, recoveryCodes: [] }))
-    click('创建管理员')
-    expect(await screen.findByText(user.email)).toBeVisible()
-    expectPost('local/setup', { ...credentials, displayName: '', enableTotp: false })
-    expect(hasPendingWebPostSetupOnboarding()).toBe(true)
+    enter(/邮箱/, owner.email)
+    enter(/密码/, '密'.repeat(86))
+    click('创建主人账号')
+    expect(screen.getByText(/8 至 256/)).toBeVisible()
+    expect(fetch).toHaveBeenCalledOnce()
+    const eightByte = '密码12'
+    enter(/密码/, eightByte)
+    fetch.mockResolvedValueOnce(success({ session, recoveryCodes: [], recoveryCodesVersion: null }))
+    click('创建主人账号')
+    expect(await screen.findByText(owner.email)).toBeVisible()
+    expectPost('local/setup', { email: owner.email, password: eightByte })
+    expect(hasPendingWebPostSetupOnboarding(instanceId)).toBe(true)
     expect(getActiveCsrfToken()).toBe(session.csrfToken)
   })
 
@@ -159,7 +177,7 @@ describe('Local sign-in and setup', () => {
     expect(screen.queryByText(warning)).toBeNull()
     fireEvent.click(toggle)
     expect(screen.getByText(warning)).toBeVisible()
-    enter(/邮箱|Email address/, user.email)
+    enter(/邮箱|Email address/, owner.email)
     enter(/密码|Password/, credentials.password)
     expect(screen.queryByPlaceholderText(/恢复码|recovery code/)).toBeNull()
     fetch.mockResolvedValueOnce(failure('totp_required'))
@@ -168,7 +186,7 @@ describe('Local sign-in and setup', () => {
     expectPost('local/login', { ...credentials, rememberMe: true })
     expect(screen.queryByPlaceholderText(/密码|Password/)).toBeNull()
     click(/返回修改|Back/)
-    expect(screen.getByDisplayValue(user.email)).toBeVisible()
+    expect(screen.getByDisplayValue(owner.email)).toBeVisible()
     expect(screen.getByRole('checkbox', { name: label })).toBeChecked()
     fetch.mockResolvedValueOnce(failure('totp_required'))
     click(/使用本地账号登录|Sign in with local account/)
@@ -176,20 +194,21 @@ describe('Local sign-in and setup', () => {
     enter(/恢复码|recovery code/, ' fallback ')
     fetch.mockResolvedValueOnce(success(enabled))
     click(/验证并登录|Verify and sign in/)
-    expect(await screen.findByText(user.email)).toBeVisible()
+    expect(await screen.findByText(owner.email)).toBeVisible()
     expectPost('local/login', { ...credentials, totpCode: 'fallback', rememberMe: true })
     expect(channel.postMessage.mock.calls).toEqual([['refresh']])
   })
 
   it('supports the 12-hour default, inline errors and password-only sign-in on HTTPS', async () => {
     vi.stubGlobal('location', new URL('https://mail.test/'))
-    const { fetch, expectPost } = mockServer(signedOut)
+    const { fetch, expectPost } = mockServer({ ...signedOut, oidcProviderName: 'Acme SSO' })
     render(<WebAuthGate>{(account) => <span>{account.email}</span>}</WebAuthGate>)
     const toggle = await screen.findByRole('checkbox')
+    expect(screen.queryByRole('button', { name: /Acme SSO|OIDC/ })).not.toBeInTheDocument()
     fireEvent.click(toggle)
     expect(screen.queryByText(/截获/)).toBeNull()
     fireEvent.click(toggle)
-    enter(/邮箱/, user.email)
+    enter(/邮箱/, owner.email)
     enter(/密码/, credentials.password)
     fetch.mockResolvedValueOnce(failure('invalid_credentials'))
     click('使用本地账号登录')
@@ -197,25 +216,124 @@ describe('Local sign-in and setup', () => {
     expectPost('local/login', { ...credentials, rememberMe: false })
     fetch.mockResolvedValueOnce(success(session))
     click('使用本地账号登录')
-    expect(await screen.findByText(user.email)).toBeVisible()
+    expect(await screen.findByText(owner.email)).toBeVisible()
   })
 })
 
 describe('Account security', () => {
-  it('hides local security actions for a surviving local session in OIDC-only mode', async () => {
-    const { fetch } = mockServer({ ...enabled, localEnabled: false, oidcEnabled: true, authMode: 'oidc' })
-    render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
-    expect(await screen.findByRole('button', { name: '退出登录' })).toBeVisible()
-    expect(screen.queryByRole('button', { name: /关闭两步验证|重新生成恢复码|退出其他会话/ })).toBeNull()
+  it('checks UTF-8 byte limits and confirmation before rotating a local session', async () => {
+    const { fetch, expectPost, channel } = mockServer(session)
+    const discard = vi.fn()
+    render(<WebAuthGate onSessionExpired={discard}>{() => <WebAccountPane />}</WebAuthGate>)
+    fireEvent.click(await screen.findByRole('button', { name: '修改本地密码' }))
+    expect(screen.queryByPlaceholderText(/恢复码/)).toBeNull()
+    enter('当前本地密码', credentials.password)
+    for (const value of ['密码1', '密'.repeat(85) + 'ab']) {
+      enter('新密码', value)
+      enter('确认新密码', value)
+      submitDialog()
+      expect(screen.getByRole('alert')).toHaveTextContent('8 至 256')
+    }
+    const newPassword = '密'.repeat(85) + ' '
+    enter('新密码', newPassword)
+    submitDialog()
+    expect(screen.getByRole('alert')).toHaveTextContent('两次输入的新密码不一致')
     expect(fetch).toHaveBeenCalledOnce()
+    enter('确认新密码', newPassword)
+    fetch.mockResolvedValueOnce(failure('invalid_credentials'))
+    submitDialog()
+    expect(await screen.findByRole('alert')).toHaveTextContent('请核对当前本地密码')
+    expect(getActiveCsrfToken()).toBe('before')
+    expectRotations(channel.postMessage.mock.calls, 'refresh')
+    channel.postMessage.mockClear()
+    fetch.mockResolvedValueOnce(success({ session: { ...session, csrfToken: 'rotated' } }))
+    submitDialog()
+    expect(await screen.findByText('本地密码已更新，其他会话已退出。')).toBeVisible()
+    expectPost('local/password', { password: credentials.password, newPassword }, 'before')
+    expectRotations(channel.postMessage.mock.calls, 'refresh')
+    expect(getActiveCsrfToken()).toBe('rotated')
+    expect(discard).not.toHaveBeenCalled()
+    click('修改本地密码')
+    for (const label of ['当前本地密码', '新密码', '确认新密码']) {
+      expect(screen.getByPlaceholderText(label)).toHaveValue('')
+    }
+  })
+
+  it('rechecks the local password and a fresh second factor without changing OIDC or its deadline', async () => {
+    applyLanguage('en', 'en')
+    const oidc = { ...enabled, loginMethod: 'oidc' as const, oidcEnabled: true }
+    const { fetch, expectPost, channel } = mockServer(oidc)
+    fetch.mockResolvedValueOnce(totpStatus('batch'))
+    render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
+    fireEvent.click(await screen.findByRole('button', { name: 'Change local password' }))
+    const newPassword = '密码12'
+    enter('Current local password', credentials.password)
+    enter('New password', newPassword)
+    enter('Confirm new password', newPassword)
+    expect(screen.getByPlaceholderText(/recovery code/)).toBeRequired()
+    enter(/recovery code/, '123456')
+    fetch.mockResolvedValueOnce(failure('invalid_totp'))
+    submitDialog()
+    expect(await screen.findByRole('alert')).toHaveTextContent('unused recovery code')
+    expect(screen.getByPlaceholderText(/recovery code/)).toHaveValue('')
+    expectPost('local/password', { password: credentials.password, newPassword, totpCode: '123456' }, 'after')
+    enter(/recovery code/, ' code-2 ')
+    fetch.mockResolvedValueOnce(success({ session: { ...oidc, csrfToken: 'rotated' } }))
+      .mockResolvedValueOnce(success({ totpEnabled: true, remainingRecoveryCodes: 7, recoveryCodesVersion: 'batch' }))
+    submitDialog()
+    expectPost('local/password', { password: credentials.password, newPassword, totpCode: 'code-2' }, 'after')
+    expect(await screen.findByText(/Local password updated/)).toBeVisible()
+    expect(screen.getByText('OIDC')).toBeVisible()
+    expect(document.querySelector('time')).toHaveAttribute('datetime', new Date(oidc.expiresAt * 1000).toISOString())
+    expect(getActiveCsrfToken()).toBe('rotated')
+    expectRotations(channel.postMessage.mock.calls, 'refresh', 'refresh')
+  })
+
+  it('discards an open password form when a different tab rotates the same instance session', async () => {
+    const { fetch, receive } = mockServer(session)
+    const discard = vi.fn()
+    render(<WebAuthGate onSessionExpired={discard}>{() => <WebAccountPane />}</WebAuthGate>)
+    fireEvent.click(await screen.findByRole('button', { name: '修改本地密码' }))
+    enter('当前本地密码', credentials.password)
+    enter('新密码', 'pending change')
+    fetch.mockResolvedValueOnce(success(session))
+    await act(async () => receive('refresh'))
+    expect(screen.getByPlaceholderText('新密码')).toHaveValue('pending change')
+    fetch.mockResolvedValueOnce(success({ ...session, csrfToken: 'other-tab' }))
+    await act(async () => receive('refresh'))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByRole('alert')).toHaveTextContent('登录状态已变化')
+    expect(discard).not.toHaveBeenCalled()
+    expect(getActiveCsrfToken()).toBe('other-tab')
+    click('修改本地密码')
+    expect(screen.getByPlaceholderText('当前本地密码')).toHaveValue('')
+    expect(screen.getByPlaceholderText('新密码')).toHaveValue('')
+    expect(fetch.mock.calls.every(([url]) => url === '/api/v1/auth/session')).toBe(true)
+  })
+
+  it('requires local credentials and a second factor for security actions in an OIDC session', async () => {
+    const { fetch, expectPost } = mockServer({ ...enabled, loginMethod: 'oidc', oidcEnabled: true })
+    fetch.mockResolvedValueOnce(totpStatus('current'))
+    render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
+    expect(await screen.findByRole('button', { name: '关闭两步验证' })).toBeVisible()
+    expect(screen.getByRole('button', { name: '重新生成恢复码' })).toBeVisible()
+    click('退出其他会话')
+    expect(screen.getByPlaceholderText('当前本地密码')).toBeRequired()
+    expect(screen.getByPlaceholderText(/恢复码/)).toBeRequired()
+    enter('当前本地密码', credentials.password)
+    enter(/恢复码/, '123456')
+    fetch.mockResolvedValueOnce(failure('invalid_credentials'))
+    submitDialog()
+    expect(await screen.findByRole('alert')).toHaveTextContent('请核对当前本地密码')
+    expectPost('sessions/revoke-others', { password: credentials.password, totpCode: '123456' }, 'after')
   })
 
   it('discards the enrollment secret when another tab enables TOTP', async () => {
     const { fetch, receive } = mockServer(session)
     render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
-    await screen.findByText(user.email)
+    await screen.findByText(owner.email)
     click('开启两步验证')
-    enter('当前密码', credentials.password)
+    enter('当前本地密码', credentials.password)
     fetch.mockResolvedValueOnce(success({ prepareToken: 'pending', totpSecret: 'manual', otpauthUri: 'otpauth://totp/test' }))
     submitDialog()
     expect(await screen.findByText('manual')).toBeVisible()
@@ -231,12 +349,12 @@ describe('Account security', () => {
     const { fetch } = server
     render(<WebAuthGate>{(account) => <span>{account.email}</span>}</WebAuthGate>)
     await screen.findByPlaceholderText(/邮箱/)
-    enter(/邮箱/, user.email)
+    enter(/邮箱/, owner.email)
     enter(/密码/, credentials.password)
     fetch.mockResolvedValueOnce(success({ prepareToken: 'pending', totpSecret: 'manual', otpauthUri: 'otpauth://totp/test' }))
     click(/下一步/)
     await screen.findByTestId('totp-qr-code')
-    server.expectPost('local/setup/prepare', { ...credentials, displayName: '' })
+    server.expectPost('local/setup/prepare', credentials)
     enter(/123456/, '654321')
     return server
   }
@@ -244,17 +362,18 @@ describe('Account security', () => {
   it('returns to registration when the QR code expires', async () => {
     const { fetch } = await startEnrollment()
     fetch.mockResolvedValueOnce(failure('invalid_prepare_token', 403))
-    click('验证并创建管理员')
+    click('验证并创建主人账号')
     expect(await screen.findByRole('alert')).toHaveTextContent('验证已过期')
     expect(screen.queryByTestId('totp-qr-code')).not.toBeInTheDocument()
-    expect(screen.getByDisplayValue(user.email)).toBeVisible()
+    expect(screen.getByPlaceholderText('密码')).toHaveValue('')
+    expect(screen.getByDisplayValue(owner.email)).toBeVisible()
   })
 
   it('returns to sign-in if another browser completed registration', async () => {
     const { fetch } = await startEnrollment()
     fetch.mockResolvedValueOnce(failure('setup_unavailable', 409))
     fetch.mockResolvedValueOnce(success(signedOut))
-    click('验证并创建管理员')
+    click('验证并创建主人账号')
     expect(await screen.findByRole('button', { name: '使用本地账号登录' })).toBeVisible()
     expect(screen.queryByTestId('totp-qr-code')).not.toBeInTheDocument()
   })
@@ -263,10 +382,10 @@ describe('Account security', () => {
     const { fetch } = await startEnrollment()
     fetch.mockResolvedValueOnce(failure('setup_unavailable', 409))
     fetch.mockRejectedValueOnce(new Error('offline'))
-    click('验证并创建管理员')
+    click('验证并创建主人账号')
     expect(await screen.findByRole('alert')).toHaveTextContent('本地注册已关闭')
     expect(screen.queryByTestId('totp-qr-code')).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '验证并创建管理员' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '验证并创建主人账号' })).not.toBeInTheDocument()
     fetch.mockResolvedValueOnce(success(signedOut))
     click('重试')
     expect(await screen.findByRole('button', { name: '使用本地账号登录' })).toBeVisible()
@@ -277,8 +396,9 @@ describe('Account security', () => {
 
   async function showSetupCodes() {
     const server = await startEnrollment()
-    server.fetch.mockResolvedValueOnce(success({ session: enabled, recoveryCodes: codes }))
-    click('验证并创建管理员')
+    server.fetch.mockResolvedValueOnce(success({ session: enabled, recoveryCodes: codes, recoveryCodesVersion: 'setup' }))
+      .mockResolvedValueOnce(totpStatus('setup'))
+    click('验证并创建主人账号')
     expect(await screen.findByText(codes[7])).toBeVisible()
     return server
   }
@@ -287,34 +407,35 @@ describe('Account security', () => {
     const { fetch } = await startEnrollment()
     const qr = screen.getByTestId('totp-qr-code')
     fetch.mockResolvedValueOnce(failure('invalid_totp'))
-    click('验证并创建管理员')
+    click('验证并创建主人账号')
     expect(await screen.findByRole('alert')).toHaveTextContent('请核对手机时间')
     act(() => applyLanguage('en', 'en'))
     expect(screen.getByRole('alert')).toHaveTextContent('Check your device clock')
     expect(screen.getByTestId('totp-qr-code')).toBe(qr)
   })
 
-  it('clears setup codes as soon as another tab replaces them, even before the session responds', async () => {
+  it('hides setup codes while confirming a replacement before the session responds', async () => {
     const { fetch, receive } = await showSetupCodes()
     const read = deferredResponse()
-    fetch.mockReturnValueOnce(read.promise)
+    fetch.mockReturnValueOnce(read.promise).mockResolvedValueOnce(totpStatus('replacement'))
     act(() => receive('recovery-codes-changed'))
     expect(screen.queryByText(codes[7])).toBeNull()
     await act(async () => read.resolve(success(enabled)))
-    expect(screen.getByText(user.email)).toBeVisible()
+    expect(screen.getByText(owner.email)).toBeVisible()
     expect(screen.queryByText(codes[7])).toBeNull()
   })
 
   it('keeps the one-time setup codes on focus and enters onboarding with the refreshed session', async () => {
     const { fetch } = await showSetupCodes()
     fetch.mockResolvedValueOnce(success({ ...enabled, csrfToken: 'fresh' }))
+      .mockResolvedValueOnce(totpStatus('setup'))
     fireEvent.focus(window)
     await waitFor(() => expect(getActiveCsrfToken()).toBe('fresh'))
-    expect(hasPendingWebPostSetupOnboarding()).toBe(false)
+    expect(hasPendingWebPostSetupOnboarding(instanceId)).toBe(false)
     fireEvent.click(screen.getByRole('checkbox'))
     click(/连接我的邮箱/)
-    expect(screen.getByText(user.email)).toBeVisible()
-    expect(hasPendingWebPostSetupOnboarding()).toBe(true)
+    expect(screen.getByText(owner.email)).toBeVisible()
+    expect(hasPendingWebPostSetupOnboarding(instanceId)).toBe(true)
     expect(getActiveCsrfToken()).toBe('fresh')
   })
 
@@ -323,7 +444,7 @@ describe('Account security', () => {
     const verification = deferredResponse()
     fetch.mockResolvedValueOnce(success({ session: enabled, recoveryCodes: codes, recoveryCodesVersion: 'setup' }))
     fetch.mockReturnValueOnce(verification.promise)
-    click('验证并创建管理员')
+    click('验证并创建主人账号')
     await waitFor(() => expect(fetch.mock.calls.at(-1)?.[0]).toBe('/api/v1/auth/totp/status'))
     expect(screen.queryByText(codes[0])).toBeNull()
     expect(screen.queryByRole('button', { name: '复制全部恢复码' })).toBeNull()
@@ -341,16 +462,17 @@ describe('Account security', () => {
     expect(screen.getByRole('checkbox')).toBeChecked()
     fetch.mockResolvedValueOnce(success(enabled)).mockResolvedValueOnce(totpStatus(null))
     fireEvent(document, new Event('visibilitychange'))
-    expect(await screen.findByText(user.email)).toBeVisible()
+    expect(await screen.findByText(owner.email)).toBeVisible()
     expect(screen.queryByText(codes[0])).toBeNull()
-    expect(hasPendingWebPostSetupOnboarding()).toBe(false)
+    expect(hasPendingWebPostSetupOnboarding(instanceId)).toBe(false)
   })
 
-  it('checks the version from TOTP enablement with the rotated session before exposing the codes', async () => {
-    const { fetch } = mockServer(session)
-    render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
+  it('keeps new codes when OIDC rotates to local and clears them when the instance changes', async () => {
+    const discard = vi.fn()
+    const { fetch, receive } = mockServer({ ...session, loginMethod: 'oidc', oidcEnabled: true })
+    render(<WebAuthGate onSessionExpired={discard}>{() => <WebAccountPane />}</WebAuthGate>)
     fireEvent.click(await screen.findByRole('button', { name: '开启两步验证' }))
-    enter('当前密码', credentials.password)
+    enter('当前本地密码', credentials.password)
     fetch.mockResolvedValueOnce(success({ prepareToken: 'pending', totpSecret: 'manual', otpauthUri: 'otpauth://totp/test' }))
     submitDialog()
     await screen.findByTestId('totp-qr-code')
@@ -364,13 +486,21 @@ describe('Account security', () => {
     expect(screen.queryByText(codes[0])).toBeNull()
     await act(async () => check.resolve(totpStatus('enabled')))
     expect(screen.getByText(codes[0])).toBeVisible()
+    expect(discard).not.toHaveBeenCalled()
+    fetch.mockResolvedValueOnce(success({ ...enabled, instanceId: '22334455-6677-4899-aabb-ccddeeff0011', csrfToken: 'rebuilt' }))
+      .mockResolvedValueOnce(totpStatus('replacement'))
+    await act(async () => receive('refresh'))
+    expect(discard).toHaveBeenCalledOnce()
+    expect(screen.queryByText(codes[0])).toBeNull()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByText(owner.email)).toBeVisible()
   })
 
   it('rotates CSRF, protects new codes from stale session reads and 401s, then verifies disable', async () => {
     const { fetch, expectPost, channel, receive } = mockServer(session)
     const discard = vi.fn()
     render(<WebAuthGate onSessionExpired={discard}>{() => <WebAccountPane />}</WebAuthGate>)
-    await screen.findByText(user.email)
+    await screen.findByText(owner.email)
     const deadline = new Date(session.expiresAt * 1000)
     expect(screen.getByText(deadline.toLocaleString('zh-CN'))).toHaveAttribute('datetime', deadline.toISOString())
     const old = deferredResponse()
@@ -379,7 +509,7 @@ describe('Account security', () => {
     const pending = Promise.allSettled([client.listAccounts(), client.exportLocalMessage('id'), fetchTotpStatus()])
     fireEvent.focus(window)
     click('开启两步验证')
-    enter('当前密码', credentials.password)
+    enter('当前本地密码', credentials.password)
     fetch.mockResolvedValueOnce(success({ prepareToken: 'pending', totpSecret: 'manual', otpauthUri: 'otpauth://totp/test' }))
     submitDialog()
     expect(await screen.findByText('manual')).toBeVisible()
@@ -401,7 +531,7 @@ describe('Account security', () => {
     rotation.resolve(success({ session: enabled, recoveryCodes: codes }))
     expect(await screen.findByText(codes[7])).toBeVisible()
     expectPost('totp/enable/complete', { prepareToken: 'pending', totpCode: '654321' }, 'before')
-    expect(channel.postMessage.mock.calls).toEqual([['recovery-codes-changed']])
+    expectRotations(channel.postMessage.mock.calls, 'recovery-codes-changed')
     expect(getActiveCsrfToken()).toBe('after')
     await act(async () => {
       old.resolve(failure('unauthenticated'))
@@ -420,7 +550,7 @@ describe('Account security', () => {
     click('关闭')
     expect(await screen.findByText(/剩余可用恢复码：8/)).toBeVisible()
     click('关闭两步验证')
-    enter('当前密码', credentials.password)
+    enter('当前本地密码', credentials.password)
     enter(/恢复码/, 'code-1')
     fetch.mockResolvedValueOnce(failure('invalid_totp'))
     submitDialog()
@@ -434,10 +564,10 @@ describe('Account security', () => {
     expectPost('totp/disable', { password: credentials.password, totpCode: 'code-2' }, 'after')
     expect(screen.getByText(deadline.toLocaleString('zh-CN'))).toBeVisible()
     expect(getActiveCsrfToken()).toBe('disabled')
-    expect(channel.postMessage.mock.calls).toEqual([['recovery-codes-changed'], ['recovery-codes-changed']])
+    expectRotations(channel.postMessage.mock.calls, 'recovery-codes-changed', 'refresh', 'recovery-codes-changed')
     click('退出其他会话')
     expect(screen.queryByPlaceholderText(/恢复码/)).toBeNull()
-    enter('当前密码', credentials.password)
+    enter('当前本地密码', credentials.password)
     fetch.mockResolvedValueOnce(success({ revokedCount: 3 }))
     submitDialog()
     expect(await screen.findByText('已退出 3 个其他会话。')).toBeVisible()
@@ -450,7 +580,7 @@ describe('Account security', () => {
     render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
     await screen.findByText('剩余可用恢复码：3 个')
     click('重新生成恢复码')
-    enter('当前密码', credentials.password)
+    enter('当前本地密码', credentials.password)
     enter(/恢复码/, '654321')
     return server
   }
@@ -564,19 +694,14 @@ describe('Account security', () => {
     expect(channel.postMessage).toHaveBeenCalledOnce()
   })
 
-  it('uses fresh proof to regenerate and revoke in the legacy dialog, and expires only on unauthenticated', async () => {
+  it('requires fresh proof for code regeneration and session revocation in account settings', async () => {
     const { fetch, expectPost } = mockServer(enabled)
     const discard = vi.fn()
-    render(
-      <WebAuthGate onSessionExpired={discard}>
-        {(account, onLoggedOut) => <WebAccountButton user={account} onLoggedOut={onLoggedOut} />}
-      </WebAuthGate>,
-    )
     fetch.mockResolvedValueOnce(success({ totpEnabled: true, remainingRecoveryCodes: 3 }))
-    fireEvent.click(await screen.findByRole('button', { name: /Admin/ }))
+    render(<WebAuthGate onSessionExpired={discard}>{() => <WebAccountPane />}</WebAuthGate>)
     await screen.findByText('剩余可用恢复码：3 个')
     click('重新生成恢复码')
-    enter('当前密码', credentials.password)
+    enter('当前本地密码', credentials.password)
     enter(/恢复码/, '654321')
     fetch.mockResolvedValueOnce(success({ recoveryCodes: codes }))
     fireEvent.submit(screen.getByPlaceholderText(/恢复码/).closest('form')!)
@@ -599,7 +724,7 @@ describe('Account security', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }))
     await screen.findByText('剩余可用恢复码：8 个')
     click('退出其他会话')
-    enter('当前密码', credentials.password)
+    enter('当前本地密码', credentials.password)
     enter(/恢复码/, 'code-0')
     fetch.mockResolvedValueOnce(failure('rate_limited', 429))
     fireEvent.submit(screen.getByPlaceholderText(/恢复码/).closest('form')!)
@@ -622,7 +747,7 @@ describe('MCP consent across session refreshes', () => {
     redirectUri: 'https://app.test/callback', redirectHost: 'app.test',
     scope: 'mailx:mcp', scopes: ['mailx:mcp'], state: 'request',
     codeChallenge: null, codeChallengeMethod: null, resource: null,
-    mcpEnabled: true, userEmail: user.email, userDisplayName: user.displayName,
+    mcpEnabled: true,
   }
 
   function renderConsent() {
@@ -630,7 +755,7 @@ describe('MCP consent across session refreshes', () => {
     vi.stubGlobal('location', { ...window.location, pathname: '/oauth/authorize', search: '?client_id=client', assign })
     const view = render(
       <WebAuthGate>
-        {(account, onLoggedOut) => <McpOAuthConsentPage user={account} onLoggedOut={onLoggedOut} />}
+        {(account) => <McpOAuthConsentPage owner={account} />}
       </WebAuthGate>,
     )
     return { assign, unmount: view.unmount }
@@ -648,7 +773,7 @@ describe('MCP consent across session refreshes', () => {
     click('允许授权')
     expect(await screen.findByRole('alert')).toHaveTextContent('登录状态已变化')
     expect(screen.getByRole('button', { name: '允许授权' })).toBeEnabled()
-    expect(screen.getByRole('button', { name: '切换账号' })).toBeEnabled()
+    expect(screen.getByText('Owner (owner@example.test)')).toBeVisible()
     expect(assign).not.toHaveBeenCalled()
     fetch.mockResolvedValueOnce(success({ redirectTo: context.redirectUri }))
     click('拒绝')
@@ -693,11 +818,41 @@ describe('MCP consent across session refreshes', () => {
 })
 
 describe('Session rechecks', () => {
-  it('allows sign-out when the tenant cannot start and keeps the session until logout succeeds', async () => {
+  it('restores login preferences when a reload discovers an expired instance', async () => {
+    mockServer(signedOut)
+    sessionStorage.setItem('mailx.boot.instance', instanceId)
+    applyLanguage('en')
+    document.documentElement.classList.add('dark')
+    localStorage.setItem('mailx.appearance', JSON.stringify({ theme: 'light' }))
+    render(<WebAuthGate>{() => null}</WebAuthGate>)
+    expect(await screen.findByRole('button', { name: '使用本地账号登录' })).toBeVisible()
+    expect(bootInstanceId()).toBeUndefined()
+    expect(document.documentElement.lang).toBe('zh-CN')
+    expect(document.documentElement.classList.contains('dark')).toBe(false)
+  })
+
+  it.each([
+    { state: 'initializing', revision: 1 },
+    { state: 'failed', revision: 2, canRetry: true, error: { code: 'internal', message: '', field: null } },
+  ] as const)('can sign out while the mail service is $state', async (status) => {
+    const { fetch } = mockServer(session)
+    const client = testClient([], status)
+    render(<WebAuthGate>{() => <StartupGate client={client}>ready</StartupGate>}</WebAuthGate>)
+    await waitFor(() => expect(client.getStartupStatus).toHaveBeenCalledOnce())
+    if (status.state === 'failed') expect(await screen.findByRole('alert')).toHaveTextContent('内部错误')
+    fetch.mockResolvedValueOnce(success({ loggedOut: true })).mockResolvedValueOnce(success(signedOut))
+    click('退出登录')
+    expect(await screen.findByRole('button', { name: '使用本地账号登录' })).toBeVisible()
+    expect(client.listAccounts).not.toHaveBeenCalled()
+    expect(client.getStorageLocation).not.toHaveBeenCalled()
+    expect(getActiveCsrfToken()).toBeNull()
+  })
+
+  it('allows sign-out when the status request fails and keeps the session until logout succeeds', async () => {
     const { fetch, expectPost } = mockServer(session)
     const client = testClient()
-    client.getStartupStatus.mockRejectedValue(new Error('tenant unavailable'))
-    render(<WebAuthGate>{() => <StartupGate client={client} />}</WebAuthGate>)
+    client.getStartupStatus.mockRejectedValue(new Error('offline'))
+    render(<WebAuthGate>{() => <StartupGate client={client}>ready</StartupGate>}</WebAuthGate>)
     expect(await screen.findByRole('button', { name: '重新查询' })).toBeVisible()
     fetch.mockRejectedValueOnce(new Error('offline'))
     click('退出登录')
@@ -713,7 +868,7 @@ describe('Session rechecks', () => {
     const { fetch, channel } = mockServer(session)
     const discard = vi.fn()
     render(<WebAuthGate onSessionExpired={discard}>{(account) => <span>{account.email}</span>}</WebAuthGate>)
-    await screen.findByText(user.email)
+    await screen.findByText(owner.email)
     const stale = deferredResponse()
     fetch.mockReturnValueOnce(stale.promise)
     fireEvent.focus(window)
@@ -732,7 +887,7 @@ describe('Session rechecks', () => {
     const { fetch, receive, channel } = mockServer(session)
     const discard = vi.fn()
     render(<WebAuthGate onSessionExpired={discard}>{(account) => <span>{account.email}</span>}</WebAuthGate>)
-    await screen.findByText(user.email)
+    await screen.findByText(owner.email)
     const old = deferredResponse()
     const read = deferredResponse()
     fetch.mockReturnValueOnce(old.promise).mockReturnValueOnce(read.promise)
@@ -742,7 +897,7 @@ describe('Session rechecks', () => {
       old.resolve(failure('unauthenticated'))
       await expect(request).rejects.toThrow()
     })
-    expect(screen.getByText(user.email)).toBeVisible()
+    expect(screen.getByText(owner.email)).toBeVisible()
     expect(discard).not.toHaveBeenCalled()
     await act(async () => read.resolve(success(enabled)))
     expect(getActiveCsrfToken()).toBe('after')
@@ -751,11 +906,78 @@ describe('Session rechecks', () => {
     expect(fetch).toHaveBeenCalledTimes(3)
   })
 
+  it('keeps the workspace while another tab loses a concurrent rotation and the winning cookie is pending', async () => {
+    const { fetch, receive } = mockServer(session)
+    const discard = vi.fn()
+    render(<WebAuthGate onSessionExpired={discard}>{(account) => <span>{account.email}</span>}</WebAuthGate>)
+    await screen.findByText(owner.email)
+    const stale = deferredResponse()
+    fetch.mockReturnValueOnce(stale.promise)
+    fireEvent.focus(window)
+    act(() => {
+      receive({ rotationId: 'winner', event: 'rotation-started' })
+      receive({ rotationId: 'other', event: 'rotation-started' })
+    })
+    fetch.mockResolvedValueOnce(failure('unauthenticated'))
+    await act(async () => {
+      await expect(fetchTotpStatus()).rejects.toThrow()
+      fireEvent.focus(window)
+      stale.resolve(success(signedOut))
+      receive({ rotationId: 'other', event: 'refresh' })
+      receive('refresh')
+    })
+    expect(fetch).toHaveBeenCalledTimes(3)
+    expect(discard).not.toHaveBeenCalled()
+    fetch.mockResolvedValueOnce(success(enabled))
+    await act(async () => receive({ rotationId: 'winner', event: 'refresh' }))
+    expect(getActiveCsrfToken()).toBe('after')
+    expect(discard).not.toHaveBeenCalled()
+  })
+
+  it('confirms revocation when a peer closes before announcing its rotation result', async () => {
+    vi.useFakeTimers()
+    const { fetch, receive } = mockServer(session)
+    const discard = vi.fn()
+    await act(async () => {
+      render(<WebAuthGate onSessionExpired={discard}>{(account) => <span>{account.email}</span>}</WebAuthGate>)
+    })
+    act(() => receive({ rotationId: 'closed', event: 'rotation-started' }))
+    fetch.mockResolvedValueOnce(failure('unauthenticated')).mockResolvedValueOnce(success(signedOut))
+    await act(async () => { await expect(fetchTotpStatus()).rejects.toThrow() })
+    expect(discard).not.toHaveBeenCalled()
+    await act(async () => vi.advanceTimersByTimeAsync(5_000))
+    expect(discard).toHaveBeenCalledOnce()
+    expect(getActiveCsrfToken()).toBeNull()
+  })
+
+  it('aborts a stalled password change and rechecks the cookie after a concurrent revocation', async () => {
+    const { fetch } = mockServer(session)
+    const discard = vi.fn()
+    render(<WebAuthGate onSessionExpired={discard}>{() => <WebAccountPane />}</WebAuthGate>)
+    fireEvent.click(await screen.findByRole('button', { name: '修改本地密码' }))
+    enter('当前本地密码', credentials.password)
+    enter('新密码', 'replacement')
+    enter('确认新密码', 'replacement')
+    vi.useFakeTimers()
+    fetch.mockImplementationOnce((_url, options) => new Promise((_resolve, reject) => {
+      options?.signal?.addEventListener('abort', () => reject(new Error('aborted')))
+    }))
+    submitDialog()
+    fetch.mockResolvedValueOnce(failure('unauthenticated')).mockResolvedValueOnce(success(signedOut))
+    await act(async () => { await expect(fetchTotpStatus()).rejects.toThrow() })
+    expect(discard).not.toHaveBeenCalled()
+    await act(async () => vi.advanceTimersByTimeAsync(5_000))
+    expect(fetch.mock.calls[1][1]?.signal?.aborted).toBe(true)
+    expect(getActiveCsrfToken()).toBeNull()
+    expect(discard).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
   it('rechecks a 401 against the current cookie even when a tab missed the rotation message', async () => {
     const { fetch } = mockServer(session)
     const discard = vi.fn()
     render(<WebAuthGate onSessionExpired={discard}>{(account) => <span>{account.email}</span>}</WebAuthGate>)
-    await screen.findByText(user.email)
+    await screen.findByText(owner.email)
     fetch.mockResolvedValueOnce(failure('unauthenticated')).mockResolvedValueOnce(success(enabled))
     await act(async () => { await expect(fetchTotpStatus()).rejects.toThrow() })
     expect(getActiveCsrfToken()).toBe('after')
@@ -765,11 +987,24 @@ describe('Session rechecks', () => {
     ])
   })
 
+  it('uses current sign-in options when the bound identity is revoked in another browser', async () => {
+    const { fetch, channel } = mockServer({ ...session, oidcEnabled: true, oidcProviderName: 'Example', loginMethod: 'oidc' })
+    const discard = vi.fn()
+    render(<WebAuthGate onSessionExpired={discard}>{(account) => <span>{account.email}</span>}</WebAuthGate>)
+    await screen.findByText(owner.email)
+    fetch.mockResolvedValueOnce(failure('unauthenticated')).mockResolvedValueOnce(success(signedOut))
+    await act(async () => { await expect(fetchTotpStatus()).rejects.toThrow() })
+    expect(screen.getByRole('button', { name: '使用本地账号登录' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: /Example/ })).toBeNull()
+    expect(discard).toHaveBeenCalledOnce()
+    expect(channel.postMessage.mock.calls).toEqual([['refresh']])
+  })
+
   it('confirms expiry once when concurrent 401s overlap a stale focus read', async () => {
     const { fetch, channel } = mockServer(session)
     const discard = vi.fn()
     render(<WebAuthGate onSessionExpired={discard}>{(account) => <span>{account.email}</span>}</WebAuthGate>)
-    await screen.findByText(user.email)
+    await screen.findByText(owner.email)
     const stale = deferredResponse()
     fetch.mockReturnValueOnce(stale.promise)
     fireEvent.focus(window)
@@ -812,7 +1047,7 @@ describe('Session rechecks', () => {
     render(<WebAuthGate onSessionExpired={discard}>{() => <WebAccountPane />}</WebAuthGate>)
     await screen.findByText('剩余可用恢复码：8 个')
     click('关闭两步验证')
-    enter('当前密码', credentials.password)
+    enter('当前本地密码', credentials.password)
     enter(/恢复码/, 'code-0')
     fetch.mockResolvedValueOnce(failure('unauthenticated'))
     fetch.mockRejectedValueOnce(new Error('offline'))
@@ -822,11 +1057,23 @@ describe('Session rechecks', () => {
     expect(getActiveCsrfToken()).toBeNull()
   })
 
+  it('checks the cookie after a successful logout loses its response body', async () => {
+    const { fetch } = mockServer(session)
+    const discard = vi.fn()
+    render(<WebAuthGate onSessionExpired={discard}>{() => <WebAccountPane />}</WebAuthGate>)
+    await screen.findByText(owner.email)
+    fetch.mockResolvedValueOnce(new Response('{')).mockResolvedValueOnce(success(signedOut))
+    click('退出登录')
+    expect(await screen.findByRole('button', { name: '使用本地账号登录' })).toBeVisible()
+    expect(discard).toHaveBeenCalledOnce()
+    expect(getActiveCsrfToken()).toBeNull()
+  })
+
   it('broadcasts logout and clears the current session even if its follow-up read fails', async () => {
     const { fetch, channel } = mockServer(session)
     const discard = vi.fn()
     render(<WebAuthGate onSessionExpired={discard}>{() => <WebAccountPane />}</WebAuthGate>)
-    await screen.findByText(user.email)
+    await screen.findByText(owner.email)
     fetch.mockResolvedValueOnce(success({ loggedOut: true }))
     fetch.mockRejectedValueOnce(new Error('offline'))
     click('退出登录')
@@ -836,49 +1083,62 @@ describe('Session rechecks', () => {
     expect(getActiveCsrfToken()).toBeNull()
   })
 
-  it('keeps the OIDC-only page free of local sign-in and remember-me controls', async () => {
-    mockServer({ ...signedOut, localEnabled: false, oidcEnabled: true, authMode: 'oidc' })
-    render(<WebAuthGate>{(account) => <span>{account.email}</span>}</WebAuthGate>)
-    expect(await screen.findByRole('button', { name: /OIDC/ })).toBeVisible()
-    expect(screen.queryByRole('checkbox')).toBeNull()
-    expect(screen.queryByPlaceholderText(/密码/)).toBeNull()
-  })
-
-  it('accepts server state on channel, focus, visibility, and clears cached identity data on change or loss', async () => {
-    const { fetch, channel, receive } = mockServer(session)
+  it('preserves this instance across login method changes and clears cached data on logout', async () => {
+    const bound = { ...session, oidcEnabled: true }
+    const { fetch, channel, receive } = mockServer(bound)
     const discard = vi.fn()
     const { unmount } = render(<WebAuthGate onSessionExpired={discard}>{() => <WebAccountPane />}</WebAuthGate>)
-    await screen.findByText(user.email)
+    await screen.findByText(owner.email)
     expect(screen.getByRole('button', { name: '开启两步验证' })).toBeVisible()
-    fetch.mockResolvedValueOnce(success({ ...session, csrfToken: 'rotated' }))
+    fetch.mockResolvedValueOnce(success({ ...bound, csrfToken: 'rotated' }))
     await act(async () => receive('refresh'))
     expect(getActiveCsrfToken()).toBe('rotated')
+    expect(bootInstanceId()).toBe(instanceId)
     expect(discard).not.toHaveBeenCalled()
     fetch.mockResolvedValueOnce(success({
-      ...session, user: { ...user, id: 'oidc-user', email: 'sso@example.test', provider: 'oidc', totpEnabled: true },
+      ...bound, loginMethod: 'oidc',
       csrfToken: 'sso', expiresAt: null,
     }))
     fireEvent.focus(window)
-    expect(await screen.findByText('sso@example.test')).toBeVisible()
-    expect(screen.queryByText('本地账号安全')).toBeNull()
+    expect(await screen.findByText('OIDC')).toBeVisible()
+    expect(screen.getByText(owner.email)).toBeVisible()
+    expect(screen.getByText('本地账号安全')).toBeVisible()
     expect(screen.queryByText('登录到期时间（本地时间）')).toBeNull()
-    expect(discard).toHaveBeenCalledOnce()
-    fetch.mockResolvedValueOnce(success(signedOut))
+    expect(discard).not.toHaveBeenCalled()
+    fetch.mockResolvedValueOnce(success({ ...signedOut, oidcEnabled: true }))
     fireEvent(document, new Event('visibilitychange'))
     expect(await screen.findByRole('button', { name: '使用本地账号登录' })).toBeVisible()
-    expect(discard).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('button', { name: /OIDC/ })).toBeVisible()
+    expect(discard).toHaveBeenCalledOnce()
     expect(getActiveCsrfToken()).toBeNull()
+    expect(bootInstanceId()).toBeUndefined()
     unmount()
     expect(channel.close).toHaveBeenCalledOnce()
+  })
+
+  it('clears the workbench when a session read rejects the former origin', async () => {
+    const { fetch } = mockServer(session)
+    const discard = vi.fn()
+    render(<WebAuthGate onSessionExpired={discard}>{(account) => <span>{account.email}</span>}</WebAuthGate>)
+    await screen.findByText(owner.email)
+    fetch.mockResolvedValueOnce(failure('csrf_invalid', 403))
+    fireEvent.focus(window)
+    expect(await screen.findByText('此地址已无法访问工作台，请使用当前允许的地址打开 MailX。')).toBeVisible()
+    expect(screen.queryByText(owner.email)).toBeNull()
+    expect(getActiveCsrfToken()).toBeNull()
+    expect(discard).toHaveBeenCalledOnce()
+    fetch.mockResolvedValueOnce(success(session))
+    click('重试')
+    expect(await screen.findByText(owner.email)).toBeVisible()
   })
 
   it('retains the session on a CSRF mismatch, fetches fresh metadata and never retries the write', async () => {
     const { fetch } = mockServer(session)
     const discard = vi.fn()
     render(<WebAuthGate onSessionExpired={discard}>{() => <WebAccountPane />}</WebAuthGate>)
-    await screen.findByText(user.email)
+    await screen.findByText(owner.email)
     click('退出其他会话')
-    enter('当前密码', credentials.password)
+    enter('当前本地密码', credentials.password)
     fetch.mockResolvedValueOnce(failure('csrf_invalid', 403))
     fetch.mockResolvedValueOnce(success({ ...session, csrfToken: 'renewed' }))
     submitDialog()
@@ -888,6 +1148,35 @@ describe('Session rechecks', () => {
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([
       '/api/v1/auth/session', '/api/v1/auth/sessions/revoke-others', '/api/v1/auth/session',
     ])
+  })
+
+  it('recovers a rotated cookie when the successful response body is interrupted', async () => {
+    const { fetch } = mockServer(session)
+    render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
+    fireEvent.click(await screen.findByRole('button', { name: '修改本地密码' }))
+    enter('当前本地密码', credentials.password)
+    enter('新密码', 'replacement')
+    enter('确认新密码', 'replacement')
+    fetch.mockResolvedValueOnce(new Response('{"ok":true,')).mockResolvedValueOnce(success({ ...session, csrfToken: 'rotated' }))
+    submitDialog()
+    await waitFor(() => expect(getActiveCsrfToken()).toBe('rotated'))
+    expect(fetch.mock.calls.at(-1)?.[0]).toBe('/api/v1/auth/session')
+  })
+
+  it('locks the workbench when the session reaches its deadline offline', async () => {
+    vi.useFakeTimers()
+    const now = Math.floor(Date.now() / 1000)
+    vi.setSystemTime(now * 1000)
+    const { fetch } = mockServer({ ...session, expiresAt: now + 60 })
+    const discard = vi.fn()
+    await act(async () => {
+      render(<WebAuthGate onSessionExpired={discard}>{(account) => <span>{account.email}</span>}</WebAuthGate>)
+    })
+    fetch.mockRejectedValueOnce(new Error('offline'))
+    await act(async () => vi.advanceTimersByTimeAsync(60_000))
+    expect(discard).toHaveBeenCalledOnce()
+    expect(getActiveCsrfToken()).toBeNull()
+    expect(screen.queryByText(owner.email)).toBeNull()
   })
 
   it('rechecks the fixed 30-day deadline beyond the maximum timer delay', async () => {
@@ -902,7 +1191,7 @@ describe('Session rechecks', () => {
     })
     fetch.mockResolvedValueOnce(success(signedOut))
     await act(async () => vi.advanceTimersByTimeAsync(duration * 1000 - 1))
-    expect(screen.getByText(user.email)).toBeVisible()
+    expect(screen.getByText(owner.email)).toBeVisible()
     expect(fetch).toHaveBeenCalledOnce()
     await act(async () => vi.advanceTimersByTimeAsync(1))
     expect(discard).toHaveBeenCalledOnce()

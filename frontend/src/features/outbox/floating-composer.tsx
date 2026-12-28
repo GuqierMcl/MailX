@@ -257,7 +257,7 @@ function FloatingComposerSurface({ draft, client, accounts, inline, onAskAi }: {
           )}
           <IconButton
             label={t('mail:inlineComposeClose')}
-            onClick={() => void inline.leave()}
+            onClick={() => void inline.leave('close')}
           >
             <HugeiconsIcon icon={Cancel01Icon} />
           </IconButton>

@@ -89,6 +89,16 @@ export function subscribeWebNewMail(
   return hub.subscribe<NewMail>('mailx://new-mail', listener)
 }
 
+/** Observe the mounted Web workspace without opening or keeping an event stream alive. */
+export function subscribeWebStartupInterruption(client: MailxClient, listener: (status: StartupStatus) => void) {
+  return httpClientSseHubs.get(client)?.onStartupInterruption(listener)
+}
+
+/** Recheck data preloaded before the first SSE subscription. Later gaps use MailxClient.onResync. */
+export function subscribeWebInitialOpen(client: MailxClient, listener: () => void) {
+  return httpClientSseHubs.get(client)?.onInitialOpen(listener)
+}
+
 export function subscribeWebComposerOpen(listener: (request: WebComposerOpenRequest) => void): () => void {
   webComposerOpenListeners.add(listener)
   return () => {
@@ -206,34 +216,39 @@ function openSafeExternalTab(urlText: string): void {
 const SSE_RECONNECT_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000]
 const SSE_HIDDEN_DISCONNECT_GRACE_MS = 60_000
 
-type SessionProbe = () => Promise<{ authenticated: boolean }>
+type SessionVerdict = { authenticated: boolean; startup?: StartupStatus }
+type SessionProbe = () => Promise<SessionVerdict>
 
 export type SseHubOptions = {
   session?: AbortSignal
-  /** Answers whether the session is still valid after the stream closes; tests replace it. */
+  /** The protected startup endpoint checks both the session and the core. */
   probeSession?: SessionProbe
   hiddenDisconnectGraceMs?: number
 }
 
 const SESSION_PROBE_TIMEOUT_MS = 5_000
 
-/**
- * `/api/v1/auth/session` answers 200 with `authenticated: false` for an expired
- * cookie, so the status alone never says whether the session survived. Anything
- * unreadable counts as alive: a wrong "expired" would log the user out.
- */
-async function fetchSessionVerdict(): Promise<{ authenticated: boolean }> {
-  const response = await window.fetch('/api/v1/auth/session', {
+// EventSource hides the HTTP error body. One protected read distinguishes a
+// rejected cookie from a failed core without a second request on each reconnect.
+async function fetchSessionVerdict(): Promise<SessionVerdict> {
+  const response = await window.fetch('/api/v1/startup', {
     credentials: 'same-origin',
     signal: AbortSignal.timeout(SESSION_PROBE_TIMEOUT_MS),
   })
-  const envelope = (await response.json()) as {
-    ok?: boolean
-    data?: { authenticated?: unknown }
-    error?: { code: string }
+  const envelope = await response.json() as HttpResult<StartupStatus>
+  if (envelope.ok === false) {
+    const code = envelope.error?.code
+    return { authenticated: code !== 'unauthenticated' && code !== 'csrf_invalid' }
   }
-  if (!response.ok || envelope.ok === false) return { authenticated: envelope.error?.code !== 'unauthenticated' }
-  return { authenticated: envelope.data?.authenticated !== false }
+  return { authenticated: true, startup: response.ok && envelope.ok === true ? envelope.data : undefined }
+}
+
+function startupInterrupted(status: StartupStatus) {
+  if (status.state === 'initializing') return true
+  if (status.state !== 'failed' || !status.error?.code) return false
+  // During shutdown the old process reports a non-retryable coreNotReady.
+  // Leave the stream reconnecting until the next process answers.
+  return status.canRetry || status.error.code !== 'coreNotReady'
 }
 
 export class SseHub {
@@ -245,14 +260,15 @@ export class SseHub {
   private stopped = false
   /** Some connection has opened, so there is a session whose validity can be checked. */
   private everOpened = false
-  /** The stream was closed with subscribers still gone; events may have passed. */
-  private missedWhileClosed = false
-  private probingSession = false
+  private readonly initialOpenListeners = new Set<() => void>()
   /** Bumped whenever a connection starts or the hub closes, so a slow probe cannot act on a newer stream. */
   private generation = 0
   private readonly probeSession: SessionProbe
+  private probingGeneration: number | null = null
+  private readonly startupListeners = new Set<(status: StartupStatus) => void>()
   private hiddenDisconnectTimer: ReturnType<typeof setTimeout> | null = null
   private pausedForHidden = false
+  private pausedForStartup = false
   private needsResyncOnOpen = false
   private visibilityBound = false
   private readonly hiddenDisconnectGraceMs: number
@@ -263,6 +279,28 @@ export class SseHub {
     this.session?.addEventListener('abort', () => this.close(), { once: true })
     this.probeSession = options.probeSession ?? fetchSessionVerdict
     this.hiddenDisconnectGraceMs = options.hiddenDisconnectGraceMs ?? SSE_HIDDEN_DISCONNECT_GRACE_MS
+  }
+
+  onInitialOpen(listener: () => void) {
+    if (this.everOpened || this.session?.aborted) return
+    this.initialOpenListeners.add(listener)
+    return () => { this.initialOpenListeners.delete(listener) }
+  }
+
+  onStartupInterruption(listener: (status: StartupStatus) => void): () => void {
+    this.startupListeners.add(listener)
+    // StartupGate subscribes only while ready. Its return resumes the same
+    // subscribers, including the editor, and reconciles the gap once on open.
+    if (this.pausedForStartup && !this.session?.aborted) {
+      this.pausedForStartup = false
+      if (typeof EventSource === 'undefined') this.dispatchResync()
+      else if (this.totalSubscribers > 0) this.ensureConnected()
+    }
+    return () => { this.startupListeners.delete(listener) }
+  }
+
+  recheckStartup(): void {
+    if (this.startupListeners.size > 0 && !this.pausedForStartup && !this.session?.aborted) void this.checkServer()
   }
 
   subscribe<T>(event: string, listener: (payload: T) => void): () => void {
@@ -290,10 +328,22 @@ export class SseHub {
       if (this.totalSubscribers === 0) {
         // Ordinary component churn, not a logout: the next subscriber reopens the
         // stream, and whatever happened in between has to be re-read.
-        if (this.everOpened) this.missedWhileClosed = true
         this.close()
+        this.needsResyncOnOpen = this.everOpened
       }
     }
+  }
+
+  private pauseStream(): void {
+    this.needsResyncOnOpen = true
+    this.generation += 1
+    this.reconnectAttempt = 0
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+    }
+    this.source?.close()
+    this.source = null
   }
 
   private readonly onVisibilityChange = (): void => {
@@ -305,17 +355,7 @@ export class SseHub {
         if (this.stopped || this.totalSubscribers === 0) return
         if (typeof document !== 'undefined' && document.visibilityState !== 'hidden') return
         this.pausedForHidden = true
-        this.needsResyncOnOpen = true
-        this.generation += 1
-        this.reconnectAttempt = 0
-        if (this.reconnectTimer !== null) {
-          clearTimeout(this.reconnectTimer)
-          this.reconnectTimer = null
-        }
-        if (this.source) {
-          this.source.close()
-          this.source = null
-        }
+        this.pauseStream()
       }, this.hiddenDisconnectGraceMs)
       return
     }
@@ -342,10 +382,15 @@ export class SseHub {
   }
 
   private ensureConnected(): void {
-    if (this.source || this.stopped || this.pausedForHidden || typeof EventSource === 'undefined') return
+    if (this.source || this.stopped || this.pausedForHidden || this.pausedForStartup || typeof EventSource === 'undefined') return
+    // A new subscriber joins the pending recovery. Starting a stream here would
+    // supersede the probe's generation and bypass the reconnect delay.
+    if (this.probingGeneration === this.generation || this.reconnectTimer !== null) return
     this.generation += 1
     const es = new EventSource('/api/v1/events', { withCredentials: true })
+    this.source = es
     es.addEventListener('mailx-state', (ev: MessageEvent) => {
+      if (this.source !== es) return
       try {
         const parsed = JSON.parse(String(ev.data)) as { event?: string; payload?: unknown }
         if (parsed.event) {
@@ -355,72 +400,79 @@ export class SseHub {
         // Ignore malformed frame.
       }
     })
-    // The server reports whether this connection resumed a stream that had a
-    // gap; otherwise its broadcast buffer may have dropped events while we
-    // were away, so cached mail has to be re-read.
+    // A browser reconnect can produce both an open event and a resumed ready
+    // frame. Reconcile the gap once, even if there was no Last-Event-ID.
+    let resyncedOnOpen = false
     es.addEventListener('ready', (ev: MessageEvent) => {
+      if (this.source !== es || resyncedOnOpen) return
       try {
         const parsed = JSON.parse(String(ev.data)) as { reconnected?: unknown }
-        if (parsed.reconnected === true) this.dispatchResync()
+        if (parsed.reconnected === true) {
+          resyncedOnOpen = true
+          this.dispatchResync()
+        }
       } catch {
         // Ignore malformed frame.
       }
     })
     // A lagged broadcast means events were dropped; nothing for this tab can be
     // trusted until it re-reads state.
-    es.addEventListener('resync', () => this.dispatchResync())
+    es.addEventListener('resync', () => {
+      if (this.source === es) this.dispatchResync()
+    })
     es.addEventListener('open', () => {
+      if (this.source !== es) return
+      // A native reconnect reuses the EventSource. Discard probes for the gap.
+      this.generation += 1
       this.everOpened = true
-      // Our own reconnect creates a fresh stream without `Last-Event-ID`, so the
-      // server cannot tell us it was a resume. Treat it as one — and likewise a
-      // stream reopened after every subscriber went away, which has the same gap.
-      const resumed = this.reconnectAttempt > 0 || this.missedWhileClosed || this.needsResyncOnOpen
+      // A fresh EventSource carries no Last-Event-ID. Remember the gap locally,
+      // including retries that failed before the first successful open.
+      resyncedOnOpen = this.needsResyncOnOpen
       this.reconnectAttempt = 0
-      this.missedWhileClosed = false
       this.needsResyncOnOpen = false
-      if (resumed) this.dispatchResync()
+      if (resyncedOnOpen) this.dispatchResync()
+      else this.initialOpenListeners.forEach((listener) => listener())
+      this.initialOpenListeners.clear()
     })
-    let reportedClosed = false
     es.addEventListener('error', () => {
-      // While CONNECTING the browser retries on its own (and resumes with
-      // Last-Event-ID). CLOSED means it gave up — a 401, a proxy error, or a
-      // server restart — and nothing would ever reconnect without help.
-      if (es.readyState !== EventSource.CLOSED) return
-      if (reportedClosed) return
-      reportedClosed = true
-      if (this.source === es) this.source = null
-      void this.handleClosed()
+      if (this.source !== es) return
+      this.needsResyncOnOpen = true
+      if (es.readyState !== EventSource.CLOSED) {
+        this.recheckStartup()
+        return
+      }
+      this.source = null
+      if (this.everOpened || this.startupListeners.size > 0) void this.checkServer()
+      else this.scheduleReconnect()
     })
-    this.source = es
   }
 
-  private async handleClosed(): Promise<void> {
-    if (this.stopped || this.totalSubscribers === 0 || this.pausedForHidden) return
-    if (!this.everOpened) {
-      // The signed-out first load never opens; probing it would repeat on every
-      // retry without telling us anything new.
-      this.scheduleReconnect()
-      return
-    }
-    if (this.probingSession) return
-    this.probingSession = true
+  private async checkServer(): Promise<void> {
     const generation = this.generation
+    if (this.probingGeneration === generation) return
+    this.probingGeneration = generation
     const requestToken = getActiveCsrfToken()
     try {
       const verdict = await this.probeSession()
       // A probe that answers after the tab reconnected or the user signed in
       // again describes a session that has already been replaced.
-      if (this.stopped || generation !== this.generation) return
+      if (generation !== this.generation) return
       if (!verdict.authenticated && handleWebSessionError('unauthenticated', requestToken)) {
         this.close()
         return
       }
+      const status = verdict.startup
+      if (status && this.startupListeners.size > 0 && requestToken === getActiveCsrfToken() && startupInterrupted(status)) {
+        this.pausedForStartup = true
+        this.pauseStream()
+        this.startupListeners.forEach((listener) => listener(status))
+      }
     } catch {
       // A failed probe is just another transient failure.
     } finally {
-      this.probingSession = false
+      if (this.probingGeneration === generation) this.probingGeneration = null
     }
-    if (generation === this.generation) this.scheduleReconnect()
+    if (generation === this.generation && !this.source) this.scheduleReconnect()
   }
 
   private scheduleReconnect(): void {
@@ -447,6 +499,7 @@ export class SseHub {
   close(): void {
     this.stopped = true
     this.pausedForHidden = false
+    this.pausedForStartup = false
     this.needsResyncOnOpen = false
     this.generation += 1
     this.reconnectAttempt = 0
@@ -468,6 +521,8 @@ export class SseHub {
 
 export function createHttpClient(session?: AbortSignal): MailxClient {
   const sse = new SseHub({ session })
+  const editorId = randomUuid()
+  let editorSequence = 0
   const canceledOAuthSessions = new Set<string>()
   const stagedBackups = new Map<string, File>()
 
@@ -480,6 +535,7 @@ export function createHttpClient(session?: AbortSignal): MailxClient {
   let updateFollowUpTimer: number | null = null
   let updatePollInFlight = false
   let updateManualCheckInFlight = false
+  let updateGeneration = 0
   let lastUpdatePollAt = 0
   const UPDATE_POLL_INTERVAL_MS = 5 * 60 * 1000
   const UPDATE_FOCUS_POLL_GAP_MS = 30 * 1000
@@ -505,11 +561,12 @@ export function createHttpClient(session?: AbortSignal): MailxClient {
 
   const pollUpdateState = async (): Promise<void> => {
     if (updatePollInFlight || updateManualCheckInFlight || updateListeners.size === 0) return
+    const generation = updateGeneration
     updatePollInFlight = true
     lastUpdatePollAt = Date.now()
     try {
       const next = await rpc<UpdateSnapshot>('updater_get_state')
-      if (updateListeners.size === 0) return
+      if (generation !== updateGeneration || updateListeners.size === 0) return
       const changed = lastUpdateSnapshot === null
         || JSON.stringify(next) !== JSON.stringify(lastUpdateSnapshot)
       noteUpdateSnapshot(next)
@@ -518,7 +575,7 @@ export function createHttpClient(session?: AbortSignal): MailxClient {
     } catch {
       // Background refresh is best-effort; the next focus or interval retries.
     } finally {
-      updatePollInFlight = false
+      if (generation === updateGeneration) updatePollInFlight = false
     }
   }
 
@@ -540,6 +597,11 @@ export function createHttpClient(session?: AbortSignal): MailxClient {
   }
 
   const stopUpdatePolling = (): void => {
+    // An old check can finish after the next enable. Its result belongs to the old subscription.
+    updateGeneration += 1
+    updatePollInFlight = false
+    updateManualCheckInFlight = false
+    lastUpdateSnapshot = null
     if (updatePollTimer !== null) {
       window.clearInterval(updatePollTimer)
       updatePollTimer = null
@@ -560,11 +622,12 @@ export function createHttpClient(session?: AbortSignal): MailxClient {
     return signal ?? session
   }
 
-  function requestFailure(error: HttpFailure, requestToken: string | null) {
+  function requestFailure(error: HttpFailure, status: number, requestToken: string | null) {
     if (error.code === 'unauthenticated' || error.code === 'csrf_invalid') {
       if (handleWebSessionError(error.code, requestToken)) sse.close()
       return new WebAuthApiError(error.code, error.message)
     }
+    if (status === 503 && error.code === 'coreNotReady') sse.recheckStartup()
     return new MailxClientError(error)
   }
 
@@ -605,7 +668,7 @@ export function createHttpClient(session?: AbortSignal): MailxClient {
     }), signal)
     const envelope = await readResponse<HttpResult<T>>(response.json(), signal)
     if (envelope.ok === false) {
-      throw requestFailure(envelope.error, csrf)
+      throw requestFailure(envelope.error, response.status, csrf)
     }
     if (!response.ok) throw new MailxClientError(transportError())
     return envelope.data
@@ -626,7 +689,7 @@ export function createHttpClient(session?: AbortSignal): MailxClient {
     }), signal)
     if (!response.ok) {
       const errEnv = await readResponse<HttpResult<unknown>>(response.json(), signal)
-      if (errEnv?.ok === false) throw requestFailure(errEnv.error, csrf)
+      if (errEnv?.ok === false) throw requestFailure(errEnv.error, response.status, csrf)
       throw new MailxClientError(transportError())
     }
     const blob = await readResponse(response.blob(), signal)
@@ -1049,7 +1112,15 @@ export function createHttpClient(session?: AbortSignal): MailxClient {
     async focusComposer() {
       return false
     },
-    setInlineComposer: (draftId) => rpc<void>('composer_set_inline', { draftId }),
+    setInlineComposer(draftId) {
+      // Allocate before dispatch so a late heartbeat cannot undo a newer release.
+      editorSequence += 1
+      return requestJson<void>('/api/v1/rpc/composer_set_inline', {
+        method: 'POST',
+        body: JSON.stringify({ editorId, sequence: editorSequence, draftId }),
+        keepalive: draftId === null,
+      })
+    },
     async closeComposer() {
       // In-window composers close through Workbench state rather than a native window.
     },
@@ -1062,8 +1133,9 @@ export function createHttpClient(session?: AbortSignal): MailxClient {
 
     // --- Updater (notify only on Web) & External Links ---
     async getUpdateState(): Promise<UpdateSnapshot> {
+      const generation = updateGeneration
       const snapshot = await rpc<UpdateSnapshot>('updater_get_state')
-      noteUpdateSnapshot(snapshot)
+      if (generation === updateGeneration) noteUpdateSnapshot(snapshot)
       return snapshot
     },
     acknowledgeUpdateInstalled: async () => undefined,
@@ -1071,6 +1143,8 @@ export function createHttpClient(session?: AbortSignal): MailxClient {
       // The server RPC answers only when the check finishes; announce the
       // in-progress phase locally so the About page can show it and disable
       // its button, and keep background polls from racing this manual check.
+      const generation = ++updateGeneration
+      updatePollInFlight = false
       updateManualCheckInFlight = true
       if (updateFollowUpTimer !== null) {
         window.clearTimeout(updateFollowUpTimer)
@@ -1079,13 +1153,15 @@ export function createHttpClient(session?: AbortSignal): MailxClient {
       emitUpdateSnapshot({ canInstall: false, phase: 'checking' })
       try {
         const snapshot = await rpc<UpdateSnapshot>('updater_check')
-        emitUpdateSnapshot(snapshot)
+        if (generation === updateGeneration) emitUpdateSnapshot(snapshot)
         return snapshot
       } catch (error) {
-        emitUpdateSnapshot({ canInstall: false, phase: 'failed', stage: 'check', version: null })
+        if (generation === updateGeneration) {
+          emitUpdateSnapshot({ canInstall: false, phase: 'failed', stage: 'check', version: null })
+        }
         throw error
       } finally {
-        updateManualCheckInFlight = false
+        if (generation === updateGeneration) updateManualCheckInFlight = false
       }
     },
     downloadUpdate: async (): Promise<UpdateSnapshot> => IDLE_UPDATE,

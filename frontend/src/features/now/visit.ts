@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { instanceStorageKey } from '@/lib/instance-storage'
 import { localDay, nextBoundary } from './greeting'
 
 export const LAST_VISIT_KEY = 'mailx.now.lastVisitedAt'
@@ -22,15 +23,15 @@ function write(key: string, value: string) {
 
 /** When the user last looked at the page; on first use, the start of today (local time). */
 export function readLastVisit(now = new Date()): string {
-  const saved = read(LAST_VISIT_KEY)
+  const saved = read(instanceStorageKey(LAST_VISIT_KEY))
   if (saved && !Number.isNaN(Date.parse(saved))) return new Date(saved).toISOString()
   const start = new Date(now)
   start.setHours(0, 0, 0, 0)
   return start.toISOString()
 }
 
-export function writeLastVisit(now = new Date()) {
-  write(LAST_VISIT_KEY, now.toISOString())
+export function writeLastVisit(now = new Date(), storageKey = instanceStorageKey(LAST_VISIT_KEY)) {
+  write(storageKey, now.toISOString())
 }
 
 /**
@@ -40,25 +41,27 @@ export function writeLastVisit(now = new Date()) {
  */
 export function useLastVisit(): string {
   const [since] = useState(() => readLastVisit())
+  const storageKey = instanceStorageKey(LAST_VISIT_KEY)
   useEffect(() => {
     const onVisibility = () => {
-      if (document.visibilityState === 'hidden') writeLastVisit()
+      if (document.visibilityState === 'hidden') writeLastVisit(new Date(), storageKey)
     }
     document.addEventListener('visibilitychange', onVisibility)
     return () => {
       document.removeEventListener('visibilitychange', onVisibility)
-      writeLastVisit()
+      writeLastVisit(new Date(), storageKey)
     }
-  }, [])
+  }, [storageKey])
   return since
 }
 
 /** Whether this is the first visit of the local day; the answer holds for this visit. */
 export function useFirstVisitToday(): boolean {
-  const [first] = useState(() => read(ENTRANCE_KEY) !== localDay(new Date()))
+  const storageKey = instanceStorageKey(ENTRANCE_KEY)
+  const [first] = useState(() => read(storageKey) !== localDay(new Date()))
   useEffect(() => {
-    write(ENTRANCE_KEY, localDay(new Date()))
-  }, [])
+    write(storageKey, localDay(new Date()))
+  }, [storageKey])
   return first
 }
 

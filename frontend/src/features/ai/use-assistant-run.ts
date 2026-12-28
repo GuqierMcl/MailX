@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { AssistantEvent, ConfirmationRequest, ErrorCode, FinishedReason, PendingConfirmation, RunKind, RunSnapshot, RunState, ToolActivity } from '@/generated/accounts'
-import { MailxClientError, type MailxClient } from '@/lib/mailx-client'
+import { transport } from '@/lib/host'
+import { clientFailureCode, MailxClientError, type MailxClient } from '@/lib/mailx-client'
 
 /** `idle`: nothing started yet. `starting`: waiting for the host to answer `assistantStart`. */
 export type AssistantRunState = 'idle' | 'starting' | RunState
@@ -62,6 +63,7 @@ const IDLE: View = {
 const ENDED: ReadonlySet<AssistantRunState> = new Set(['completed', 'failed', 'canceled', 'awaitingConsent'])
 /** Events seen before `assistantStart` answered are kept briefly, so none is lost to the race. */
 const EARLY_LIMIT = 200
+const RETRYABLE_SNAPSHOT_ERRORS = new Set(['transport', 'hostUnavailable', 'network', 'timeout', 'coreNotReady'])
 
 export const runIsActive = (state: AssistantRunState) => state === 'starting' || state === 'running' || state === 'awaitingConfirmation'
 
@@ -93,8 +95,12 @@ export type RunApi = {
   snapshot: (runId: string) => Promise<RunSnapshot>
 }
 
-export function useAssistantRun(client: MailxClient, options: { resume?: string; api?: RunApi } = {}): AssistantRun {
-  const given = options.api
+export function useAssistantRun(client: MailxClient, options: {
+  resume?: string
+  api?: RunApi
+  onMissingConversation?: (id: string) => void
+} = {}): AssistantRun {
+  const { api: given, onMissingConversation } = options
   const api = useMemo<RunApi>(() => given ?? {
     start: (kind) => client.assistantStart({ kind }),
     cancel: (id) => client.assistantCancel(id),
@@ -106,8 +112,10 @@ export function useAssistantRun(client: MailxClient, options: { resume?: string;
   const lastSeq = useRef(0)
   const generation = useRef(0)
   const starting = useRef(false)
+  const resyncAfterStart = useRef(false)
   const early = useRef<AssistantEvent[]>([])
   const recovering = useRef(false)
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const held = useRef<AssistantEvent[]>([])
   const frame = useRef<number | null>(null)
   const mounted = useRef(true)
@@ -213,35 +221,69 @@ export function useAssistantRun(client: MailxClient, options: { resume?: string;
     }
   }, [update])
 
+  // Replay only a contiguous prefix. A later event or snapshot can fill the next gap.
+  const replay = useCallback(() => {
+    const queued = held.current.sort((a, b) => a.seq - b.seq)
+    held.current = []
+    for (const [index, event] of queued.entries()) {
+      if (ENDED.has(live.current.state)) break
+      if (event.seq <= lastSeq.current) continue
+      if (event.seq > lastSeq.current + 1) {
+        held.current = queued.slice(index)
+        break
+      }
+      apply(event)
+    }
+  }, [apply])
+
   const recover = useCallback((id: string) => {
-    if (recovering.current) return
-    recovering.current = true
-    const mine = generation.current
-    const current = () => mine === generation.current && runId.current === id
-    /** One snapshot, then whatever was held past it; true when a gap is still open and another is needed. */
+    // A reconnect supersedes even a gap recovery from the previous stream.
+    // Keep events already buffered for this run until the latest read lands.
+    const mine = ++generation.current
+    clearTimeout(retryTimer.current)
+    retryTimer.current = undefined
+    let delay = 1000
+    const current = () => mounted.current && mine === generation.current && runId.current === id
+    function retry() {
+      if (!runIsActive(live.current.state)) return
+      retryTimer.current = setTimeout(() => {
+        retryTimer.current = undefined
+        if (current() && runIsActive(live.current.state)) round()
+      }, delay)
+      delay = Math.min(delay * 2, 30_000)
+    }
     function round() {
+      recovering.current = true
       api.snapshot(id).then((snapshot) => {
-        if (!current()) return false
-        adopt(snapshot)
-        const queued = held.current.filter((event) => event.seq > lastSeq.current).sort((a, b) => a.seq - b.seq)
-        held.current = []
-        for (const event of queued) {
-          if (event.seq === lastSeq.current + 1) apply(event)
-          else { held.current = [event]; break }
-        }
-        return held.current.length > 0
-      }, () => {
-        // The run is gone (ten minutes after it ended) or the host is: treat it as failed.
-        if (current()) update({ state: 'failed', error: 'internal' }, true)
-        return false
-      }).then((again) => {
         if (!current()) return
-        if (again) round()
-        else recovering.current = false
+        recovering.current = false
+        const before = lastSeq.current
+        if (snapshot.seq >= before) adopt(snapshot)
+        replay()
+        if (held.current.length === 0) return
+        if (transport === 'http' && lastSeq.current === before) retry()
+        else round()
+      }, (cause) => {
+        if (!current()) return
+        recovering.current = false
+        if (transport === 'http' && RETRYABLE_SNAPSHOT_ERRORS.has(clientFailureCode(cause))) {
+          // The event stream can finish the run while the snapshot endpoint is offline.
+          replay()
+          retry()
+          return
+        }
+        held.current = []
+        // A restarted host may no longer know this run. Keep the text and
+        // settled calls, and retire progress and prompts we cannot resume.
+        update({
+          state: 'failed', error: 'internal', pending: null,
+          tools: live.current.tools.filter((tool) => tool.status !== 'running'),
+          reasoning: closeThoughts(live.current.reasoning),
+        }, true)
       })
     }
     round()
-  }, [adopt, apply, api, update])
+  }, [adopt, api, replay, update])
 
   const receive = useCallback((event: AssistantEvent) => {
     if (runId.current === null || event.runId !== runId.current) {
@@ -253,23 +295,31 @@ export function useAssistantRun(client: MailxClient, options: { resume?: string;
     if (recovering.current) { held.current.push(event); return }
     if (event.seq > lastSeq.current + 1) {
       held.current.push(event)
-      recover(event.runId)
+      if (retryTimer.current === undefined) recover(event.runId)
       return
     }
     apply(event)
-  }, [apply, recover])
+    if (held.current.length) replay()
+  }, [apply, recover, replay])
 
   useLayoutEffect(() => client.onAssistantEvent(receive), [client, receive])
+  useLayoutEffect(() => client.onResync(() => {
+    if (starting.current) resyncAfterStart.current = true
+    else if (runId.current && runIsActive(live.current.state)) recover(runId.current)
+  }), [client, recover])
 
   const cancelId = useCallback((id: string) => { api.cancel(id).catch(() => undefined) }, [api])
 
   const reset = useCallback(() => {
     generation.current += 1
+    clearTimeout(retryTimer.current)
+    retryTimer.current = undefined
     runId.current = null
     lastSeq.current = 0
     early.current = []
     held.current = []
     recovering.current = false
+    resyncAfterStart.current = false
   }, [])
 
   const start = useCallback(async (kind: RunKind): Promise<RunSnapshot | null> => {
@@ -286,7 +336,11 @@ export function useAssistantRun(client: MailxClient, options: { resume?: string;
     } catch (error) {
       if (mine !== generation.current) return null
       starting.current = false
-      update({ state: 'failed', error: failureCode(error) }, true)
+      const code = failureCode(error)
+      if (transport === 'http' && code === 'notFound' && kind.type === 'chat' && kind.conversationId) {
+        onMissingConversation?.(kind.conversationId)
+      }
+      update({ state: 'failed', error: code }, true)
       return null
     }
     if (mine !== generation.current || !mounted.current) {
@@ -303,9 +357,9 @@ export function useAssistantRun(client: MailxClient, options: { resume?: string;
       if (event.seq === lastSeq.current + 1) apply(event)
       else if (event.seq > lastSeq.current + 1) { held.current.push(event) }
     }
-    if (held.current.length > 0) recover(snapshot.runId)
+    if (runIsActive(live.current.state) && (resyncAfterStart.current || held.current.length > 0)) recover(snapshot.runId)
     return snapshot
-  }, [adopt, apply, api, cancelId, commit, recover, reset, update])
+  }, [adopt, apply, api, cancelId, commit, onMissingConversation, recover, reset, update])
 
   const cancel = useCallback(() => {
     const id = runId.current

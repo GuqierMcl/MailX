@@ -30,7 +30,7 @@
 | [内置 AI 工具权限](ai-permissions.md) | Proposed：内置 AI 与 MCP 能力对齐；读取与整理直接执行、整理可撤销，发信默认每次确认，需要确认时由 core 暂停运行等待主窗口回应 |
 | [整理邮件工具](mail-organize-tools.md) | MCP 标记、归档、同步刷新与打开草稿，查询增强、事件和精确撤销 |
 | [发送与附件工具](mail-send-tools.md) | MCP 直接发信、发送结果与取消、草稿附件增删 |
-| [Web 服务器宿主](web-server.md) | 租户、Web 认证、独立正文源、远程 MCP 与出站策略 |
+| [Web 服务器宿主](web-server.md) | 单实例运行时、主人认证、正文隔离、远程 MCP 与出站策略 |
 | [移动端宿主](mobile.md) | Accepted：Expo React Native + C-ABI 薄桥复用 core、隔离 WebView 正文、系统凭据库、Android OpenSSL 根证书注入与移动生命周期；待实施 |
 | [桌面与 Web](desktop-web.md) | 两种宿主、前端数据流、进程生命周期和部署 |
 | [界面设计语言](ui-design.md) | 画布与浮动岛屿、无分割线、自有外壳组件、标题栏插槽与命令面板 |

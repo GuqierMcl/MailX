@@ -493,6 +493,7 @@ function BodyFrame({
   // served: only a confirmed document is kept for reuse after this session ends.
   const issuedAt = useRef(0)
   const deliveredToken = useRef<string | null>(null)
+  const deliveryCheck = useRef(0)
   const reuseKey = draftRevision === undefined && !openpgp ? bodyTokenKey(emailId, allowImages, translation, generation) : null
   const loaded = useRef(false)
   const domReady = useRef(false)
@@ -1152,16 +1153,30 @@ function BodyFrame({
   }, [showing, settledHeight])
 
   const checkDelivery = (token: string) => {
+    const ticket = ++deliveryCheck.current
     void client.bodyDelivered(emailId, token).catch(() => false).then((delivered) => {
-      if (currentToken.current === token) {
-        deliveredToken.current = delivered ? token : null
-        if (delivered) retriedFrame.current = false
+      if (ticket !== deliveryCheck.current || !active.current || currentToken.current !== token) return
+      deliveredToken.current = delivered ? token : null
+      if (delivered) {
+        retriedFrame.current = false
+        return
       }
-      if (delivered || !active.current || currentToken.current !== token) return
       if (retriedFrame.current) setFrameFailed(true)
       else { retriedFrame.current = true; reloadFrame() }
     })
   }
+
+  // The Web session can survive a server restart, but document grants live
+  // only in the issuing process. Keep a confirmed frame and its scroll position.
+  const revalidate = useEffectEvent(() => {
+    if (!active.current) return
+    deliveredToken.current = null
+    retriedFrame.current = false
+    const token = currentToken.current
+    if (token && loaded.current && !frameFailed) checkDelivery(token)
+    else reloadFrame()
+  })
+  useEffect(() => client.onResync(() => revalidate()), [client])
 
   useEffect(() => {
     if (!cooldown) return
