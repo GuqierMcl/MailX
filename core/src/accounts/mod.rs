@@ -164,7 +164,7 @@ impl AccountService {
             .inspect_err(|err| {
                 if let Some(sink) = service.diagnostics.get() {
                     sink(crate::diagnostics::DiagnosticEvent::StartupStageFailure {
-                        stage: crate::diagnostics::StartupFailureStage::RecoverAccountJournals,
+                        stage: crate::diagnostics::StartupFailureStage::EnsurePop3Containers,
                         code: err.code,
                         cause: Some(crate::diagnostics::StorageDiagnosticCause::from_app_error(
                             err,

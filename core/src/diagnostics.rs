@@ -210,6 +210,7 @@ pub enum StartupFailureStage {
     EnsureCategoryBackfill,
     ReconcileSentCopies,
     RecoverAccountJournals,
+    EnsurePop3Containers,
     OpenSettings,
     OpenReadPool,
     OpenImageCache,
@@ -255,9 +256,7 @@ impl StorageDiagnosticCause {
                 | rusqlite::ErrorCode::ReadOnly,
             ) => Self::SqliteIo,
             Some(rusqlite::ErrorCode::DiskFull) => Self::SqliteFull,
-            Some(rusqlite::ErrorCode::ConstraintViolation | rusqlite::ErrorCode::TypeMismatch) => {
-                Self::SqliteConstraint
-            }
+            Some(rusqlite::ErrorCode::ConstraintViolation) => Self::SqliteConstraint,
             _ => Self::SqliteOther,
         };
         (cause, extended)

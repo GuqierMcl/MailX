@@ -1569,9 +1569,13 @@ pub(crate) async fn storage_repair_database(
     let result = async {
         let _ = args?;
         let _guard = storage.apply_lock.lock().await;
+        let Some(maint_guard) = desktop.try_lock_startup_maintenance() else {
+            return Err(AppError::new(ErrorCode::Conflict));
+        };
         if !matches!(
             desktop.startup_status(),
-            crate::state::StartupStatus::Failed { .. }
+            crate::state::StartupStatus::Failed { ref error, .. }
+                if error.code == ErrorCode::StorageCorrupt
         ) {
             return Err(AppError::new(ErrorCode::Conflict));
         }
@@ -1599,6 +1603,7 @@ pub(crate) async fn storage_repair_database(
         .await
         .map_err(|_| AppError::new(ErrorCode::Internal))
         .and_then(|r| r);
+        drop(maint_guard);
         if repaired.is_ok() {
             let _ = desktop.retry_startup();
         }
@@ -2344,9 +2349,18 @@ mod tests {
         assert!(migration::is_likely_cloud_sync_path(Path::new(
             r"E:\阿里云盘\MailX"
         )));
+        assert!(migration::is_likely_cloud_sync_path(Path::new(
+            "/Users/alice/OneDrive/MailX"
+        )));
+        assert!(migration::is_likely_cloud_sync_path(Path::new(
+            "/Users/alice/Dropbox/Apps/MailX"
+        )));
         // Generic local folder names like "MailX Box" must not be false-positived as Box Inc.
         assert!(!migration::is_likely_cloud_sync_path(Path::new(
             r"J:\MailX Box\MailX"
+        )));
+        assert!(!migration::is_likely_cloud_sync_path(Path::new(
+            "/Volumes/Data/MailX Box/MailX"
         )));
         assert!(!migration::is_likely_cloud_sync_path(Path::new(
             r"D:\Data\MailX"

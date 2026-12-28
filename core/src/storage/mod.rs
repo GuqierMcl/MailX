@@ -148,9 +148,18 @@ impl Storage {
         self.end_interrupted_transaction();
         let _ = self.db.busy_timeout(Duration::from_millis(500));
         let _ = self.db.pragma_update(None, "synchronous", "FULL");
-        let _ = self
+        let busy = self
             .db
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap_or(0);
+        if busy != 0 {
+            std::thread::sleep(Duration::from_millis(50));
+            let _ = self
+                .db
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        }
         let _ = self.db.pragma_update(None, "synchronous", "NORMAL");
     }
 
@@ -1665,9 +1674,20 @@ pub fn validate_candidate_database(db_path: &Path) -> Result<(), AppError> {
     }
     let rw_flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let ro_flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(db_path, rw_flags)
-        .or_else(|_| Connection::open_with_flags(db_path, ro_flags))
-        .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))?;
+    let has_hot_journal = db_path.with_extension("sqlite3-journal").exists();
+    let conn = if has_hot_journal {
+        Connection::open_with_flags(db_path, ro_flags)
+    } else {
+        Connection::open_with_flags(db_path, rw_flags)
+            .or_else(|_| Connection::open_with_flags(db_path, ro_flags))
+    }
+    .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))?;
+    // Prevent `sqlite3_close` from running an automatic passive WAL checkpoint
+    // and unlinking `-wal`/`-shm` when probing an unbacked-up or browsed DB.
+    let _ = conn.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        true,
+    );
     let _ = conn.busy_timeout(Duration::from_secs(2));
     conn.pragma_update(None, "query_only", true)
         .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))?;
@@ -1777,5 +1797,37 @@ mod snapshot_helpers_tests {
 
         let nested = dir.path().join("does-not-exist").join("MailX");
         assert!(available_disk_space(&nested).unwrap() > 0);
+    }
+
+    #[test]
+    fn validate_candidate_database_preserves_uncheckpointed_wal_without_checkpointing() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("mailx.sqlite3");
+        {
+            let _storage = Storage::open(dir.path()).unwrap();
+        }
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                true,
+            )
+            .unwrap();
+            conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+            conn.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+            conn.execute(
+                "INSERT INTO contact_suggestion_suppressions (address, created_at) VALUES ('wal@probe.test', '2026-12-28T00:00:00.000Z')",
+                [],
+            )
+            .unwrap();
+        }
+        let wal_path = dir.path().join("mailx.sqlite3-wal");
+        let wal_before = std::fs::metadata(&wal_path).unwrap().len();
+        assert!(wal_before > 0);
+
+        validate_candidate_database(&db_path).unwrap();
+
+        let wal_after = std::fs::metadata(&wal_path).unwrap().len();
+        assert_eq!(wal_after, wal_before);
     }
 }

@@ -258,41 +258,46 @@ pub(crate) fn is_likely_cloud_sync_path(path: &Path) -> bool {
         let Some(raw) = segment.to_str() else {
             continue;
         };
-        let lower = raw.trim().to_ascii_lowercase();
-        let matched = matches!(
-            lower.as_str(),
-            "onedrive"
-                | "dropbox"
-                | "icloud drive"
-                | "com~apple~clouddocs"
-                | "cloudstorage"
-                | "google drive"
-                | "googledrive"
-                | "box"
-                | "box sync"
-                | "nutstore"
-                | "我的坚果云"
-                | "坚果云"
-                | "baidunetdisk"
-                | "百度网盘"
-                | "baidusyncdisk"
-                | "百度同步盘"
-                | "nextcloud"
-                | "owncloud"
-                | "synologydrive"
-                | "synology drive"
-                | "megasync"
-                | "pcloud"
-                | "aliyundrive"
-                | "阿里云盘"
-                | "夸克网盘"
-        ) || lower.starts_with("onedrive -")
-            || lower.starts_with("onedrive-")
-            || lower.starts_with("dropbox (")
-            || lower.starts_with("google drive -")
-            || lower.starts_with("googledrive-");
-        if matched {
-            return true;
+        for part in raw.split(['/', '\\']) {
+            let lower = part.trim().to_ascii_lowercase();
+            if lower.is_empty() {
+                continue;
+            }
+            let matched = matches!(
+                lower.as_str(),
+                "onedrive"
+                    | "dropbox"
+                    | "icloud drive"
+                    | "com~apple~clouddocs"
+                    | "cloudstorage"
+                    | "google drive"
+                    | "googledrive"
+                    | "box"
+                    | "box sync"
+                    | "nutstore"
+                    | "我的坚果云"
+                    | "坚果云"
+                    | "baidunetdisk"
+                    | "百度网盘"
+                    | "baidusyncdisk"
+                    | "百度同步盘"
+                    | "nextcloud"
+                    | "owncloud"
+                    | "synologydrive"
+                    | "synology drive"
+                    | "megasync"
+                    | "pcloud"
+                    | "aliyundrive"
+                    | "阿里云盘"
+                    | "夸克网盘"
+            ) || lower.starts_with("onedrive -")
+                || lower.starts_with("onedrive-")
+                || lower.starts_with("dropbox (")
+                || lower.starts_with("google drive -")
+                || lower.starts_with("googledrive-");
+            if matched {
+                return true;
+            }
         }
     }
     false

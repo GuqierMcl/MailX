@@ -187,13 +187,23 @@ fn repair_profile_database_inner(
         if user_version > latest_version {
             return Err(AppError::new(ErrorCode::StorageIncompatible));
         }
-        let has_known_table: bool = probe
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name IN ('accounts', 'folders', 'messages', 'schema_migrations'))",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|_| unrecoverable_error())?;
+        let has_known_table: bool = if user_version == 0 {
+            probe
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'schema_migrations')",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|_| unrecoverable_error())?
+        } else {
+            probe
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name IN ('accounts', 'folders', 'messages', 'schema_migrations'))",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|_| unrecoverable_error())?
+        };
         if !has_known_table {
             return Err(unrecoverable_error());
         }
@@ -274,23 +284,28 @@ fn repair_profile_database_inner(
 }
 
 fn open_source_readonly(db_path: &Path) -> rusqlite::Result<Connection> {
-    // 1. Prefer READ_WRITE + query_only = ON so SQLite can map/create `-shm`
-    //    and read committed frames from an uncheckpointed `-wal`.
-    let rw_flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    if let Ok(conn) = Connection::open_with_flags(db_path, rw_flags) {
-        let _ = conn.set_db_config(
-            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
-            true,
-        );
-        let _ = conn.busy_timeout(Duration::from_secs(2));
-        if conn.pragma_update(None, "query_only", true).is_ok()
-            && conn
-                .query_row("SELECT count(*) FROM sqlite_schema", [], |row| {
-                    row.get::<_, i64>(0)
-                })
-                .is_ok()
-        {
-            return Ok(conn);
+    // 1. Prefer READ_WRITE + query_only = ON (with NO_CKPT_ON_CLOSE) when no
+    //    hot rollback journal exists so SQLite can map/create `-shm` and read
+    //    committed frames from an uncheckpointed `-wal` without rolling back
+    //    a hot `-journal` in place before backup.
+    let has_hot_journal = db_path.with_extension("sqlite3-journal").exists();
+    if !has_hot_journal {
+        let rw_flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        if let Ok(conn) = Connection::open_with_flags(db_path, rw_flags) {
+            let _ = conn.set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                true,
+            );
+            let _ = conn.busy_timeout(Duration::from_secs(2));
+            if conn.pragma_update(None, "query_only", true).is_ok()
+                && conn
+                    .query_row("SELECT count(*) FROM sqlite_schema", [], |row| {
+                        row.get::<_, i64>(0)
+                    })
+                    .is_ok()
+            {
+                return Ok(conn);
+            }
         }
     }
     // 2. Fall back to READ_ONLY when the directory or file is not writable.
@@ -324,9 +339,13 @@ fn is_database_completely_healthy(db_path: &Path) -> bool {
     }
     let rw_flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let ro_flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let Ok(conn) = Connection::open_with_flags(db_path, rw_flags)
-        .or_else(|_| Connection::open_with_flags(db_path, ro_flags))
-    else {
+    let has_hot_journal = db_path.with_extension("sqlite3-journal").exists();
+    let Ok(conn) = (if has_hot_journal {
+        Connection::open_with_flags(db_path, ro_flags)
+    } else {
+        Connection::open_with_flags(db_path, rw_flags)
+            .or_else(|_| Connection::open_with_flags(db_path, ro_flags))
+    }) else {
         return false;
     };
     let _ = conn.set_db_config(
@@ -419,9 +438,16 @@ fn try_tier1_reindex(
                 return Err(AppError::new(ErrorCode::StorageCorrupt));
             }
         }
+        let fk_errors: usize = {
+            let mut stmt = conn.prepare("PRAGMA foreign_key_check")?;
+            stmt.query_map([], |_| Ok(()))?.count()
+        };
+        if fk_errors > 0 {
+            return Err(AppError::new(ErrorCode::StorageCorrupt));
+        }
         finalize_repaired_connection(&conn)?;
     }
-    remove_sidecars(staged_db);
+    cleanup_verified_sidecars(staged_db)?;
     validate_candidate_database(staged_db)?;
     if !is_database_completely_healthy(staged_db) {
         return Err(AppError::new(ErrorCode::StorageCorrupt));
@@ -596,7 +622,9 @@ fn run_tier2_clean_rebuild(
         )?;
         if message_thread_refs_corrupt {
             let _ = target.execute(
-                "UPDATE threading_state SET refs_backfill_done = 0 WHERE id = 1",
+                "UPDATE threading_state
+                 SET refs_version = 0, refs_backfill_done = 0, refs_cursor_id = ''
+                 WHERE id = 1",
                 [],
             );
         }
@@ -615,7 +643,7 @@ fn run_tier2_clean_rebuild(
         finalize_repaired_connection(&target)?;
     }
 
-    remove_sidecars(staged_db);
+    cleanup_verified_sidecars(staged_db)?;
     validate_candidate_database(staged_db)?;
     Ok((salvaged_rows, skipped_corrupt_tables))
 }
@@ -980,17 +1008,38 @@ fn reconcile_foreign_keys(tx: &Transaction<'_>) -> Result<(), AppError> {
 
 fn finalize_repaired_connection(conn: &Connection) -> Result<(), AppError> {
     conn.pragma_update(None, "synchronous", "FULL")?;
-    let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
-    let _ = conn.pragma_update(None, "journal_mode", "DELETE");
-    let _ = conn.pragma_update(None, "journal_mode", "WAL");
-    let _ = conn.pragma_update(None, "synchronous", "NORMAL");
+    let (busy, _, _): (i64, i64, i64) =
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+    if busy != 0 {
+        return Err(AppError::new(ErrorCode::StorageUnavailable));
+    }
+    let delete_mode: String = conn.query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))?;
+    if !delete_mode.eq_ignore_ascii_case("delete") {
+        return Err(AppError::new(ErrorCode::StorageUnavailable));
+    }
+    let wal_mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
+    if !wal_mode.eq_ignore_ascii_case("wal") {
+        return Err(AppError::new(ErrorCode::StorageUnavailable));
+    }
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
     Ok(())
 }
 
-fn remove_sidecars(db_path: &Path) {
+fn cleanup_verified_sidecars(db_path: &Path) -> Result<(), AppError> {
+    for ext in ["sqlite3-wal", "sqlite3-journal"] {
+        let sidecar = db_path.with_extension(ext);
+        if let Ok(meta) = fs::symlink_metadata(&sidecar)
+            && meta.len() > 0
+        {
+            return Err(AppError::new(ErrorCode::StorageUnavailable));
+        }
+    }
     for ext in ["sqlite3-wal", "sqlite3-shm", "sqlite3-journal"] {
         let _ = fs::remove_file(db_path.with_extension(ext));
     }
+    Ok(())
 }
 
 fn backup_and_swap(directory: &Path, staged_db: &Path) -> Result<PathBuf, AppError> {
@@ -1409,5 +1458,76 @@ mod tests {
             .unwrap();
         assert_eq!(mode, "specific");
         assert_eq!(saved_sig_id.as_deref(), Some(sig_id.as_str()));
+    }
+
+    #[test]
+    fn already_healthy_fast_path_does_not_checkpoint_or_unlink_live_wal() {
+        let dir = TempDir::new().unwrap();
+        let _ = seed_sample_profile(dir.path());
+        let db_path = dir.path().join("mailx.sqlite3");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                true,
+            )
+            .unwrap();
+            conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+            conn.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+            conn.execute(
+                "INSERT INTO contact_suggestion_suppressions (address, created_at) VALUES ('keep-wal@example.test', '2026-12-28T12:00:00.000Z')",
+                [],
+            )
+            .unwrap();
+        }
+        let wal_path = dir.path().join("mailx.sqlite3-wal");
+        let wal_before = fs::metadata(&wal_path).unwrap().len();
+        assert!(wal_before > 0);
+
+        let report = repair_profile_database(dir.path(), None).unwrap();
+        assert!(report.backup_dir.is_empty());
+        let wal_after = fs::metadata(&wal_path).unwrap().len();
+        assert_eq!(wal_after, wal_before);
+    }
+
+    #[test]
+    fn tier2_corrupt_message_thread_refs_resets_cursor_for_full_rebuild() {
+        let dir = TempDir::new().unwrap();
+        let (account_id, msg_id) = seed_sample_profile(dir.path());
+        let db_path = dir.path().join("mailx.sqlite3");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute(
+                "INSERT INTO message_thread_refs (account_id, ref_message_id, message_id) VALUES (?1, '<root@example.test>', ?2)",
+                params![account_id, msg_id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE threading_state SET refs_version = 1, refs_backfill_done = 1, refs_cursor_id = 'zzzz-end' WHERE id = 1",
+                [],
+            )
+            .unwrap();
+        }
+        corrupt_table_rootpage(&db_path, "message_thread_refs");
+        corrupt_table_rootpage(&db_path, "message_thread_refs_by_message");
+
+        let staged_dir = TempDir::new().unwrap();
+        let staged_db = staged_dir.path().join("mailx.sqlite3");
+        let latest = migrations::MIGRATIONS.last().unwrap().version;
+        let (_salvaged, skipped) = run_tier2_clean_rebuild(&db_path, &staged_db, latest).unwrap();
+        assert!(skipped >= 1);
+
+        let check_conn = Connection::open(&staged_db).unwrap();
+        let (refs_version, refs_backfill_done, refs_cursor_id): (i64, i64, String) = check_conn
+            .query_row(
+                "SELECT refs_version, refs_backfill_done, refs_cursor_id FROM threading_state WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (refs_version, refs_backfill_done, refs_cursor_id.as_str()),
+            (0, 0, "")
+        );
     }
 }

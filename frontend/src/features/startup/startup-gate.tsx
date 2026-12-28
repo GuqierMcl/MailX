@@ -5,6 +5,7 @@ import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { ErrorNotice } from '@/components/error-notice'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { toast } from '@/components/ui/toast'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -246,6 +247,7 @@ export function StartupGate({ client, children, preloadMail = true }: {
         status={status}
         retrying={retrying}
         onRetry={handleAction}
+        onRefreshStatus={() => { void queryStatus(false) }}
       />
     )
   }
@@ -434,11 +436,13 @@ function StartupFailureScreen({
   status,
   retrying,
   onRetry,
+  onRefreshStatus,
 }: {
   client: MailxClient
   status: Extract<StartupStatus, { state: 'failed' }>
   retrying: boolean
   onRetry: () => void
+  onRefreshStatus: () => void
 }) {
   useTranslation()
   const field = status.error.field
@@ -455,6 +459,7 @@ function StartupFailureScreen({
   const [picked, setPicked] = useState<StorageTargetInspection | null>(null)
   const [restoreConfirmOpen, setRestoreConfirmOpen] = useState(false)
   const [repairConfirmOpen, setRepairConfirmOpen] = useState(false)
+  const repairInFlightRef = useRef(false)
 
   useEffect(() => {
     if (!canQueryStorage) return
@@ -528,17 +533,31 @@ function StartupFailureScreen({
   }
 
   const confirmRepairDatabase = async () => {
-    if (rescueBusy || repairBusy) return
+    if (repairInFlightRef.current || rescueBusy || repairBusy) return
+    repairInFlightRef.current = true
     setRepairBusy(true)
     setRescueError(null)
     setRescueErrorSource('other')
     try {
-      await client.repairStorageDatabase()
+      const report = await client.repairStorageDatabase()
       setRepairConfirmOpen(false)
-      onRetry()
+      if (report.backupDir) {
+        if (report.skippedCorruptTables > 0) {
+          toast.info(t('common:storageRescueRepairPartialDone', {
+            count: report.skippedCorruptTables,
+            path: report.backupDir,
+          }))
+        } else {
+          toast.success(t('common:storageRescueRepairDone', {
+            path: report.backupDir,
+          }))
+        }
+      }
+      onRefreshStatus()
     } catch (cause) {
       setRescueError(cause)
     } finally {
+      repairInFlightRef.current = false
       setRepairBusy(false)
     }
   }

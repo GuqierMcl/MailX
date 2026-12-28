@@ -46,6 +46,17 @@ type ReadyHook = Arc<dyn Fn() + Send + Sync>;
 #[derive(Clone)]
 pub(crate) struct DesktopState(Arc<Inner>);
 
+pub(crate) struct StartupMaintenanceGuard<'a>(&'a DesktopState);
+
+impl Drop for StartupMaintenanceGuard<'_> {
+    fn drop(&mut self) {
+        self.0
+            .0
+            .initialization_in_flight
+            .store(false, Ordering::Release);
+    }
+}
+
 impl DesktopState {
     pub(crate) fn new(
         data_dir: Result<PathBuf, AppError>,
@@ -310,6 +321,17 @@ impl DesktopState {
             };
             state.finish_initialization(result);
         });
+    }
+
+    /// Claims the single-flight startup slot for offline maintenance (such as
+    /// local database repair) so a concurrent `app_retry_startup` cannot open
+    /// `mailx.sqlite3` while files are being swapped on Windows.
+    pub(crate) fn try_lock_startup_maintenance(&self) -> Option<StartupMaintenanceGuard<'_>> {
+        self.0
+            .initialization_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| StartupMaintenanceGuard(self))
     }
 
     /// Move a retryable Failed snapshot back to Initializing and schedule one

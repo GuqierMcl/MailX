@@ -274,11 +274,13 @@ describe('startup gate', () => {
     expect(await screen.findByText('未能切换到所选目录，已保留当前配置路径')).toBeInTheDocument()
     expect(screen.getByText(/K:\\MailX Box\\MailX/)).toBeInTheDocument()
 
-    // Clicking Repair opens confirmation dialog and invokes repairStorageDatabase().
+    // Clicking Repair opens confirmation dialog and invokes repairStorageDatabase()
+    // without firing a duplicate retryStartup() call.
     await userEvent.click(screen.getByRole('button', { name: '尝试自动修复本地数据' }))
     const repairDialog = await screen.findByRole('dialog', { name: '自动备份并修复本地数据库？' })
     await userEvent.click(repairDialog.querySelector('button:last-child')!)
     await waitFor(() => expect(client.repairStorageDatabase).toHaveBeenCalledTimes(1))
+    expect(client.retryStartup).not.toHaveBeenCalled()
   })
 
   it('shows advisory cloud-sync warning in switch confirmation dialog without blocking confirmation', async () => {
