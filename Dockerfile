@@ -54,6 +54,8 @@ COPY mobile-ffi ./mobile-ffi
 COPY server ./server
 COPY locales ./locales
 RUN cargo build --release -p mailx-server --locked
+# Keep Cargo's release code generation intact. Only strip the executable shipped in the image.
+RUN strip --strip-unneeded target/release/mailx-server
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update \
