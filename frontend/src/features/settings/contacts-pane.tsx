@@ -368,7 +368,7 @@ export function ContactsPane({ client, initialTabRequest, onViewContact, onManag
         </form>
         )}
 
-        <TabsContent value="incoming">
+        <TabsContent value="incoming" data-settings-anchor="contacts.incoming">
           <IncomingRulesTab
             client={client}
             pendingDraft={pendingRuleDraft}
@@ -376,7 +376,7 @@ export function ContactsPane({ client, initialTabRequest, onViewContact, onManag
           />
         </TabsContent>
 
-        <TabsContent value="priority">
+        <TabsContent value="priority" data-settings-anchor="contacts.priority">
           <SettingsGroup
             title={groupMeta.priority.title}
             description={priorityList.length > 0 ? groupMeta.priority.description : undefined}
@@ -415,7 +415,7 @@ export function ContactsPane({ client, initialTabRequest, onViewContact, onManag
           </SettingsGroup>
         </TabsContent>
 
-        <TabsContent value="categories">
+        <TabsContent value="categories" data-settings-anchor="contacts.categories">
           <SettingsGroup
             title={groupMeta.categories.title}
             description={categorizedList.length > 0 ? groupMeta.categories.description : undefined}
@@ -514,7 +514,7 @@ export function ContactsPane({ client, initialTabRequest, onViewContact, onManag
           </SettingsGroup>
         </TabsContent>
 
-        <TabsContent value="grouped">
+        <TabsContent value="grouped" data-settings-anchor="contacts.grouped">
           <SettingsGroup
             title={groupMeta.grouped.title}
             description={ruleList.length > 0 ? groupMeta.grouped.description : undefined}
@@ -617,7 +617,7 @@ export function ContactsPane({ client, initialTabRequest, onViewContact, onManag
           )}
         </TabsContent>
 
-        <TabsContent value="muted">
+        <TabsContent value="muted" data-settings-anchor="contacts.muted">
           <SettingsGroup
             title={groupMeta.muted.title}
             description={mutedSenders.length > 0 ? groupMeta.muted.description : undefined}
@@ -658,7 +658,7 @@ export function ContactsPane({ client, initialTabRequest, onViewContact, onManag
           </SettingsGroup>
         </TabsContent>
 
-        <TabsContent value="blocked">
+        <TabsContent value="blocked" data-settings-anchor="contacts.blocked">
           <SettingsGroup
             title={groupMeta.blocked.title}
             description={blockedList.length > 0 ? groupMeta.blocked.description : undefined}

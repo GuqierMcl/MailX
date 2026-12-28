@@ -115,11 +115,11 @@ export function McpPane({ client, onNavigate }: { client: MailxClient; onNavigat
       {web && remote?.mode === 'disabled' && <p data-settings-notice="" className="text-sm text-muted-foreground">
         {t('webRemoteMcpDisabledHint')}
       </p>}
-      <SettingsRow label={t(web ? 'webMcp.tools' : 'mcpEnable')} htmlFor="mcp.enabled">
+      <SettingsRow label={t(web ? 'webMcp.tools' : 'mcpEnable')} htmlFor="mcp.enabled" anchor="mcp.enabled">
         <Switch id="mcp.enabled" checked={enabled} disabled={toolsUnavailable || !settings.data || pending}
           onCheckedChange={(next) => { if (next) setConfirming(true); else void apply(false) }} />
       </SettingsRow>
-      <SettingsRow label={t('mcpAllowTrash')} description={t('mcpAllowTrashHint')} htmlFor="mcp.allowTrash">
+      <SettingsRow label={t('mcpAllowTrash')} description={t('mcpAllowTrashHint')} htmlFor="mcp.allowTrash" anchor="mcp.allowTrash">
         <Switch id="mcp.allowTrash" checked={allowTrash} disabled={((toolsUnavailable || !enabled) && !allowTrash) || !settings.data || pending}
           onCheckedChange={(next) => { if (next) setConfirmingTrash(true); else void applyAllowTrash(false) }} />
       </SettingsRow>
@@ -152,7 +152,7 @@ export function McpPane({ client, onNavigate }: { client: MailxClient; onNavigat
     ) : (
       <>
         <McpAgentSetup client={client} />
-        <SettingsGroup title={t('mcpClients')} description={t('mcpClientsHint')}>
+        <SettingsGroup title={t('mcpClients')} description={t('mcpClientsHint')} anchor="mcp.clients">
           <div>
             <Button variant="outline" size="sm" disabled={config.isError} onClick={() => void copy()}>{t('mcpCopyConfig')}</Button>
           </div>

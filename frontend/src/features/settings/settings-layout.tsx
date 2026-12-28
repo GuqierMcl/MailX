@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useContext, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ErrorNotice } from '@/components/error-notice'
 import { errorDetail } from '@/i18n/errors'
@@ -8,6 +8,7 @@ import { Radio } from '@base-ui/react/radio'
 import { RadioGroup } from '@base-ui/react/radio-group'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet, FieldTitle } from '@/components/ui/field'
+import { SettingsAnchorContext } from './settings-search-state'
 
 /**
  * Shared building blocks so every settings page has the same rhythm:
@@ -52,14 +53,16 @@ export function SettingsSaveError<T extends object>({ update, fields, message }:
 }
 
 /** A titled group of related settings presented as an elevated card on the settings canvas. */
-export function SettingsGroup({ title, badge, description, children }: {
+export function SettingsGroup({ title, badge, description, children, anchor }: {
   title: ReactNode
   badge?: ReactNode
   description?: ReactNode
   children: ReactNode
+  /** Stable id that settings search scrolls to and flashes. */
+  anchor?: string
 }) {
   return (
-    <section>
+    <section data-settings-anchor={anchor}>
       <FieldSet className="gap-0">
         <FieldLegend className="mb-2 flex items-center gap-2 px-1 text-xs font-medium text-muted-foreground">{title}{badge}</FieldLegend>
         {description && <FieldDescription className="-mt-1 mb-2.5 px-1 text-xs leading-relaxed text-muted-foreground">{description}</FieldDescription>}
@@ -78,17 +81,30 @@ export function SettingsGroup({ title, badge, description, children }: {
  * A caller that must open it on its own (to show a problem) controls it with
  * `open` and `onOpenChange`.
  */
-export function SettingsDisclosure({ title, summary, open: controlled, onOpenChange, children }: {
+export function SettingsDisclosure({ title, summary, open: controlled, onOpenChange, children, anchor, childAnchors }: {
   title: ReactNode
   summary?: ReactNode
   open?: boolean
   onOpenChange?: (open: boolean) => void
   children: ReactNode
+  anchor?: string
+  /** Nested setting anchors inside this disclosure that should expand it when jumped to from search. */
+  childAnchors?: readonly string[]
 }) {
+  const anchorJump = useContext(SettingsAnchorContext)
   const [own, setOwn] = useState(false)
+  const [openedNonce, setOpenedNonce] = useState<number | null>(null)
+  if (
+    anchorJump
+    && anchorJump.nonce !== openedNonce
+    && childAnchors?.includes(anchorJump.anchor)
+  ) {
+    setOpenedNonce(anchorJump.nonce)
+    if (!own) setOwn(true)
+  }
   const open = controlled ?? own
   return (
-    <section>
+    <section data-settings-anchor={anchor}>
       <Collapsible open={open} onOpenChange={(next) => {
         setOwn(next)
         onOpenChange?.(next)
@@ -113,7 +129,7 @@ export function SettingsDisclosure({ title, summary, open: controlled, onOpenCha
  * should name itself (e.g. a labelled radio group); without a control the row
  * is purely informational.
  */
-export function SettingsRow({ label, description, htmlFor, stack = false, wideControl = false, children }: {
+export function SettingsRow({ label, description, htmlFor, stack = false, wideControl = false, anchor, children }: {
   label: ReactNode
   description?: ReactNode
   htmlFor?: string
@@ -121,6 +137,8 @@ export function SettingsRow({ label, description, htmlFor, stack = false, wideCo
   stack?: boolean
   /** Stack below `@lg/field-group` (512px) so wide controls fit comfortably at 780px `md` dialogs. */
   wideControl?: boolean
+  /** Stable id that settings search scrolls to and flashes. */
+  anchor?: string
   children?: ReactNode
 }) {
   const orientation = stack || wideControl ? 'vertical' : 'responsive'
@@ -133,7 +151,7 @@ export function SettingsRow({ label, description, htmlFor, stack = false, wideCo
     ? 'flex w-full min-w-0 flex-wrap items-center gap-2'
     : 'flex min-w-0 max-w-full shrink-0 items-center gap-2'
   return (
-    <Field data-settings-row="" orientation={orientation} className={fieldClass}>
+    <Field data-settings-row="" data-settings-anchor={anchor} orientation={orientation} className={fieldClass}>
       <FieldContent className="gap-1">
         {htmlFor
           ? <FieldLabel htmlFor={htmlFor} className="text-sm leading-snug font-medium">{label}</FieldLabel>

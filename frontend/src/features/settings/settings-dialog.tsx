@@ -1,8 +1,8 @@
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
-import { useContext, useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
-import { AiMagicIcon, ArrowLeft01Icon, ArrowRight01Icon, CloudSyncIcon, ComputerIcon, FilterHorizontalIcon, GlobalIcon, HardDriveDownloadIcon, HardDriveIcon, InboxIcon, KeyboardIcon, LanguagesIcon, Layers01Icon, MagicWand01Icon, McpServerIcon, Notification03Icon, PaintBoardIcon, PencilEdit02Icon, ServerStack01Icon, Shield01Icon, SquareLock02Icon, SunriseIcon, Tag01Icon, UserIcon } from '@hugeicons/core-free-icons'
+import { ArrowLeft01Icon, ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import {
   Sidebar,
@@ -44,9 +44,18 @@ import { ShortcutsPane } from './shortcuts-pane'
 import { WebAccountPane } from '@/features/web-auth/web-account-security'
 import { WebSessionContext } from '@/features/web-auth/web-instance-security-context'
 import { cn } from '@/lib/utils'
+import { SETTINGS_SEARCH_ENTRIES, type SettingsSearchEntry } from './settings-search-index'
+import { SettingsAnchorContext, useSettingsSearch } from './settings-search-state'
+import { SettingsSearchField, SettingsSearchResults } from './settings-search-ui'
+import { settingsSectionNameKey, visibleSettingsNavGroups, type SettingsSection } from './settings-sections'
 
-/** `about` has no entry in the navigation; it opens from the MailX name and version at its foot. */
-export type SettingsSection = 'webAccount' | 'server' | 'general' | 'network' | 'appearance' | 'now' | 'shortcuts' | 'notifications' | 'diagnostics' | 'receiving' | 'compose' | 'contacts' | 'mailEnhancements' | 'localFolders' | 'offlineStorage' | 'categories' | 'tags' | 'security' | 'encryption' | 'translation' | 'ai' | 'mcp' | 'syncBackup' | 'about'
+export type { SettingsSection } from './settings-sections'
+
+/** How long a setting located from search stays highlighted, and how long we wait for a lazy page to render it. */
+const SETTINGS_ANCHOR_FLASH_CLASS = 'settings-anchor-flash'
+const SETTINGS_ANCHOR_FLASH_MS = 1800
+const SETTINGS_ANCHOR_WAIT_MS = 4000
+
 /** Where the dialog opens. */
 export type SettingsTarget = { section: SettingsSection; contactsTab?: ContactsTab; ruleDraft?: MailRulePrefill; appearanceSection?: 'sidebar' }
 
@@ -65,50 +74,34 @@ type SettingsDialogProps = {
 export function SettingsDialog({ client, target, onClose, onOpenAccounts, onReplayOnboarding, onViewContact }: SettingsDialogProps) {
   useTranslation()
   const webSession = useContext(WebSessionContext)
-  type NavItem = { id: SettingsSection; name: string; icon: IconSvgElement }
-  const GROUPS: { id: string; heading: string; items: NavItem[] }[] = [
-    {
-      id: 'app',
-      heading: t('settings:groupApp'),
-      items: [
-        ...(webSession ? [
-          { id: 'webAccount' as const, name: t('settings:webAccountNav'), icon: UserIcon },
-          { id: 'server' as const, name: t('settings:webServer.title'), icon: ServerStack01Icon },
-        ] : []),
-        { id: 'general', name: t('settings:general'), icon: ComputerIcon },
-        { id: 'network', name: t('settings:networkNav'), icon: GlobalIcon },
-        { id: 'appearance', name: t('settings:appearance'), icon: PaintBoardIcon },
-        { id: 'now', name: t('settings:now'), icon: SunriseIcon },
-        { id: 'shortcuts', name: t('settings:shortcuts'), icon: KeyboardIcon },
-        { id: 'notifications', name: t('settings:notifications'), icon: Notification03Icon },
-      ],
-    },
-    {
-      id: 'mail',
-      heading: t('settings:groupMail'),
-      items: [
-        { id: 'receiving', name: t('settings:receiving'), icon: InboxIcon },
-        { id: 'compose', name: t('settings:compose'), icon: PencilEdit02Icon },
-        { id: 'mailEnhancements', name: t('settings:mailEnhancements'), icon: MagicWand01Icon },
-        { id: 'translation', name: t('settings:translation'), icon: LanguagesIcon },
-        { id: 'contacts', name: t('settings:contacts'), icon: FilterHorizontalIcon },
-        { id: 'categories', name: t('settings:categories'), icon: Layers01Icon },
-        { id: 'tags', name: t('settings:tags'), icon: Tag01Icon },
-        { id: 'localFolders', name: t('settings:localFolders'), icon: HardDriveIcon },
-        { id: 'offlineStorage', name: t('settings:offlineStorageNav'), icon: HardDriveDownloadIcon },
-        { id: 'security', name: t('settings:security'), icon: Shield01Icon },
-        { id: 'encryption', name: t('settings:encryption'), icon: SquareLock02Icon },
-      ],
-    },
-    { id: 'integrations', heading: t('settings:groupIntegrations'), items: [
-      { id: 'ai', name: t('settings:ai'), icon: AiMagicIcon },
-      { id: 'mcp', name: t('settings:mcp'), icon: McpServerIcon },
-      { id: 'syncBackup', name: t('settings:syncBackupNav'), icon: CloudSyncIcon },
-    ] },
-  ]
+  const groups = visibleSettingsNavGroups({ web: Boolean(webSession) }).map((group) => ({
+    id: group.id,
+    heading: t(`settings:${group.headingKey}`),
+    items: group.items.map((item) => ({ id: item.id, name: t(`settings:${item.nameKey}`), icon: item.icon })),
+  }))
+
   const [section, setSection] = useState<SettingsSection>('general')
   const [contactsTabRequest, setContactsTabRequest] = useState<{ tab: ContactsTab; nonce: number; ruleDraft?: MailRulePrefill } | undefined>(undefined)
   const [appearanceFocusRequest, setAppearanceFocusRequest] = useState<{ section: 'sidebar'; nonce: number } | undefined>(undefined)
+  const [anchorJump, setAnchorJump] = useState<{ anchor: string; nonce: number } | null>(null)
+  const mainRef = useRef<HTMLDivElement>(null)
+  const searchInputRef = useRef<HTMLInputElement>(null)
+
+  // Web-only and desktop-only pages or controls are not offered where they cannot render.
+  const searchEntries = useMemo(() => SETTINGS_SEARCH_ENTRIES.filter((entry) => {
+    if (entry.section === 'webAccount' || entry.section === 'server') return Boolean(webSession)
+    if (entry.section === 'diagnostics') return supports('diagnosticLogs')
+    if (entry.capability && !supports(entry.capability)) return false
+    return true
+  }), [webSession])
+  const search = useSettingsSearch(searchEntries, (entry: SettingsSearchEntry) => {
+    setSection(entry.section)
+    setContactsTabRequest((prev) => (
+      entry.contactsTab ? { tab: entry.contactsTab, nonce: (prev?.nonce ?? 0) + 1 } : undefined
+    ))
+    setAppearanceFocusRequest(undefined)
+    setAnchorJump((prev) => ({ anchor: entry.id, nonce: (prev?.nonce ?? 0) + 1 }))
+  })
 
   // Reset the view whenever the dialog is opened with a new target.
   const [openedFor, setOpenedFor] = useState<SettingsTarget | null>(null)
@@ -130,19 +123,70 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
           ? { section: target.appearanceSection, nonce: (prev?.nonce ?? 0) + 1 }
           : undefined
       ))
+      setAnchorJump(null)
+      search.clear()
     }
   }
   const selectSection = (next: SettingsSection) => {
     setSection(next)
     setContactsTabRequest(undefined)
     setAppearanceFocusRequest(undefined)
+    setAnchorJump(null)
+    search.clear()
   }
 
-  const sectionName = section === 'about'
-    ? t('settings:about')
-    : section === 'diagnostics'
-      ? t('settings:diagnosticLogs')
-      : GROUPS.flatMap((group) => group.items).find((item) => item.id === section)?.name
+  // Scroll to the setting a search result points at and flash it once. Panes that
+  // load their settings asynchronously mount the anchor later, so keep watching
+  // the pane until it appears (bounded), instead of guessing a delay.
+  useEffect(() => {
+    if (!anchorJump || !mainRef.current) return
+    const container = mainRef.current
+    let flashTimer = 0
+    let waitTimer = 0
+    let observer: MutationObserver | null = null
+    const findAnchor = () => {
+      for (const candidate of container.querySelectorAll<HTMLElement>('[data-settings-anchor]')) {
+        if (candidate.dataset.settingsAnchor === anchorJump.anchor) return candidate
+      }
+      return null
+    }
+    const flash = (target: HTMLElement) => {
+      target.scrollIntoView?.({ block: 'center' })
+      target.classList.add(SETTINGS_ANCHOR_FLASH_CLASS)
+      flashTimer = window.setTimeout(() => target.classList.remove(SETTINGS_ANCHOR_FLASH_CLASS), SETTINGS_ANCHOR_FLASH_MS)
+    }
+    const existing = findAnchor()
+    if (existing) {
+      flash(existing)
+    } else {
+      observer = new MutationObserver(() => {
+        const target = findAnchor()
+        if (!target) return
+        observer?.disconnect()
+        observer = null
+        window.clearTimeout(waitTimer)
+        flash(target)
+      })
+      observer.observe(container, { childList: true, subtree: true })
+      waitTimer = window.setTimeout(() => {
+        observer?.disconnect()
+        observer = null
+      }, SETTINGS_ANCHOR_WAIT_MS)
+    }
+    return () => {
+      window.clearTimeout(flashTimer)
+      window.clearTimeout(waitTimer)
+      observer?.disconnect()
+      for (const el of container.querySelectorAll(`.${SETTINGS_ANCHOR_FLASH_CLASS}`)) el.classList.remove(SETTINGS_ANCHOR_FLASH_CLASS)
+    }
+  }, [anchorJump])
+
+  const sectionName = t(`settings:${settingsSectionNameKey(section)}`)
+  const searchStatus = !search.expanded
+    ? ''
+    : search.hits.length === 0
+      ? t('settings:searchNoResults')
+      : t('settings:searchResultCount', { count: search.hits.length })
   const navRef = useRef<HTMLElement>(null)
   const [fade, setFade] = useState({ top: false, bottom: false })
   const updateFade = () => {
@@ -173,28 +217,42 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
           className="settings-sidebar grid min-h-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(0,1fr)_auto] md:grid-cols-[var(--sidebar-width)_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)_auto]"
         >
           <Sidebar collapsible="none"
-            className="h-auto w-full shrink-0 flex-row items-center border-b pr-12 md:col-start-1 md:row-start-1 md:h-full md:w-(--sidebar-width) md:flex-col md:items-stretch md:border-b-0 md:pr-0">
-            <SidebarHeader className="shrink-0 px-4 py-3 md:px-4 md:pt-5 md:pb-2">
-              <DialogTitle className="text-base font-semibold">{t('settings:title')}</DialogTitle>
+            className="relative flex h-auto w-full shrink-0 flex-col border-b md:col-start-1 md:row-start-1 md:h-full md:w-(--sidebar-width) md:border-b-0">
+            <SidebarHeader className="flex shrink-0 flex-row items-center gap-2 py-2.5 pr-12 pl-4 md:flex-col md:items-stretch md:gap-2 md:px-4 md:pt-5 md:pb-2">
+              <DialogTitle className="shrink-0 text-base font-semibold">{t('settings:title')}</DialogTitle>
+              <SettingsSearchField state={search} inputRef={searchInputRef} statusText={searchStatus} />
             </SidebarHeader>
-            <nav
-              ref={navRef}
-              role="navigation"
-              aria-label={t('settings:title')}
-              onScroll={updateFade}
-              style={navFadeMask(fade)}
-              className="base-ui-disable-scrollbar flex min-h-0 min-w-0 flex-1 flex-row overflow-x-auto overflow-y-hidden md:flex-col md:overflow-x-hidden md:overflow-y-auto"
-            >
-              <div className="flex w-max md:w-full md:flex-col md:pb-2">
-                {GROUPS.map((group) => (
-                  <SidebarGroup key={group.id} className="w-auto shrink-0 py-2 md:w-full md:px-2.5 md:pt-2.5 md:pb-1" data-testid={`settings-nav-group-${group.id}`}>
-                    {/* The strip in narrow windows has no room for headings. */}
-                    <SidebarGroupLabel className="hidden md:flex">{group.heading}</SidebarGroupLabel>
-                    <NavMenu items={group.items} section={section} onSelect={selectSection} />
-                  </SidebarGroup>
-                ))}
-              </div>
-            </nav>
+            <div className="relative flex min-h-0 min-w-0 flex-1">
+              <nav
+                ref={navRef}
+                role="navigation"
+                aria-label={t('settings:title')}
+                aria-hidden={search.expanded || undefined}
+                inert={search.expanded || undefined}
+                onScroll={updateFade}
+                style={navFadeMask(fade)}
+                className="base-ui-disable-scrollbar flex min-h-0 min-w-0 flex-1 flex-row overflow-x-auto overflow-y-hidden md:flex-col md:overflow-x-hidden md:overflow-y-auto"
+              >
+                <div className="flex w-max md:w-full md:flex-col md:pb-2">
+                  {groups.map((group) => (
+                    <SidebarGroup key={group.id} className="w-auto shrink-0 py-2 md:w-full md:px-2.5 md:pt-2.5 md:pb-1" data-testid={`settings-nav-group-${group.id}`}>
+                      {/* The strip in narrow windows has no room for headings. */}
+                      <SidebarGroupLabel className="hidden md:flex">{group.heading}</SidebarGroupLabel>
+                      <NavMenu items={group.items} section={section} onSelect={selectSection} />
+                    </SidebarGroup>
+                  ))}
+                </div>
+              </nav>
+              {/* In the wide layout the results cover the navigation; in the narrow strip they cover the nav strip and drop over the page without moving it. */}
+              {search.expanded && (
+                <div
+                  data-testid="settings-search-panel"
+                  className="absolute inset-x-0 top-0 z-30 max-h-[min(60dvh,22rem,calc(100dvh-8rem))] overflow-y-auto rounded-b-xl border border-t-0 bg-popover shadow-lg md:inset-0 md:z-10 md:max-h-none md:rounded-none md:border-0 md:bg-sidebar md:shadow-none"
+                >
+                  <SettingsSearchResults state={search} />
+                </div>
+              )}
+            </div>
           </Sidebar>
           <main className="flex min-h-0 min-w-0 transform-gpu flex-col overflow-hidden bg-(--settings-canvas) md:col-start-2 md:row-span-2 md:row-start-1">
             <header className="flex shrink-0 items-center gap-2 px-6 pt-5 pb-3 md:pt-6 md:pr-12 md:pb-4">
@@ -210,7 +268,8 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
               )}
               <h2 className="text-lg font-semibold tracking-tight">{sectionName}</h2>
             </header>
-            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+            <SettingsAnchorContext.Provider value={anchorJump}>
+            <div ref={mainRef} className="flex min-h-0 flex-1 flex-col overflow-y-auto">
               {section === 'webAccount' && webSession && <WebAccountPane onNavigate={selectSection} />}
               {section === 'server' && webSession && <WebServerPane onNavigate={selectSection} />}
               {section === 'general' && <GeneralPane client={client} />}
@@ -269,6 +328,7 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
                 />
               )}
             </div>
+            </SettingsAnchorContext.Provider>
           </main>
           <footer className="min-w-0 bg-sidebar px-2.5 pt-2 pb-3 md:col-start-1 md:row-start-2">
             <button

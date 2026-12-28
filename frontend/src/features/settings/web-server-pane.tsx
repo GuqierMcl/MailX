@@ -21,7 +21,7 @@ function ServerDetails({ settings }: { settings: InstanceSettings }) {
   const status = startup.state === 'ready' ? t('webServer.ready')
     : startup.state === 'failed' ? t('common:webStartupFailed') : t('common:webStartupLoading')
   return (
-    <SettingsGroup title={t('webServer.runtime')}>
+    <SettingsGroup title={t('webServer.runtime')} anchor="server.runtime">
       <SettingsRow label={t('webServer.mail')} description={startup.state === 'failed' && startupReason(startup)}>
         <span className="text-sm" role="status">{status}</span>
       </SettingsRow>
@@ -54,11 +54,11 @@ function NetworkSettings({ value, disabled, invalid, onChange, children }: {
           value={value.allowedPrivateHosts.join('\n')}
           onChange={event => onChange({ ...value, allowedPrivateHosts: event.target.value.split('\n') })} />
       </SettingsRow>
-      <SettingsRow label={t('webPrivateOutboundCapability')} htmlFor={id + '-private'} description={t('webServer.privateHint')}>
+      <SettingsRow label={t('webPrivateOutboundCapability')} htmlFor={id + '-private'} description={t('webServer.privateHint')} anchor="server.privateOutbound">
         <Switch id={id + '-private'} disabled={disabled} checked={value.allowPrivateOutbound}
           onCheckedChange={allowPrivateOutbound => onChange({ ...value, allowPrivateOutbound })} />
       </SettingsRow>
-      <SettingsRow label={t('webCustomProxiesCapability')} htmlFor={id + '-custom'} description={t('webServer.customHint')}>
+      <SettingsRow label={t('webCustomProxiesCapability')} htmlFor={id + '-custom'} description={t('webServer.customHint')} anchor="server.customProxies">
         <Switch id={id + '-custom'} disabled={disabled} checked={value.allowCustomProxies}
           onCheckedChange={allowCustomProxies => onChange({ ...value, allowCustomProxies })} />
       </SettingsRow>
@@ -280,7 +280,7 @@ export function WebServerPane({ onNavigate, onEnter }: { onNavigate?: (section: 
         })}
       </NetworkSettings>
       <SettingsGroup title={t('webServer.updates')}>
-        <SettingsRow label={t('webServer.check')} htmlFor={id} description={t('webServer.checkHint')}>
+        <SettingsRow label={t('webServer.check')} htmlFor={id} description={t('webServer.checkHint')} anchor="server.updates">
           <Switch id={id} checked={draft.updates ?? settings.updateCheckEnabled} disabled={disabled}
             onCheckedChange={enabled => edit({ updates: enabled === settings.updateCheckEnabled ? undefined : enabled })} />
         </SettingsRow>

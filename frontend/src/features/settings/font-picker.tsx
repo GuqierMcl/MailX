@@ -23,7 +23,7 @@ function rawLabel(value: string) {
  * field stays as the fallback when the host cannot list fonts, so a failure
  * never blocks editing the setting.
  */
-export function FontPicker({ id, label, value, defaults, fonts, loading, rejected, rejectedValue, resetLabel, onCommit }: {
+export function FontPicker({ id, label, value, defaults, fonts, loading, rejected, rejectedValue, resetLabel, onCommit, anchor }: {
   id: string
   label: string
   value: string
@@ -34,20 +34,21 @@ export function FontPicker({ id, label, value, defaults, fonts, loading, rejecte
   rejectedValue?: string
   resetLabel?: string
   onCommit: (font: string) => void
+  anchor?: string
 }) {
   useTranslation()
   // A rejected write rolls the applied font back, so the value the user tried
   // is kept in a text field for correction instead of disappearing.
   if (rejectedValue !== undefined) {
-    return <FontTextInput key={rejectedValue} id={id} label={label} value={value} initialDraft={rejectedValue} defaults={defaults} rejected={rejected} resetLabel={resetLabel} onCommit={onCommit} />
+    return <FontTextInput key={rejectedValue} id={id} label={label} value={value} initialDraft={rejectedValue} defaults={defaults} rejected={rejected} resetLabel={resetLabel} onCommit={onCommit} anchor={anchor} />
   }
   if (!loading && !fonts?.length) {
-    return <FontTextInput id={id} label={label} value={value} defaults={defaults} rejected={rejected} resetLabel={resetLabel} onCommit={onCommit} />
+    return <FontTextInput id={id} label={label} value={value} defaults={defaults} rejected={rejected} resetLabel={resetLabel} onCommit={onCommit} anchor={anchor} />
   }
-  return <InstalledFontPicker id={id} label={label} value={value} fonts={fonts ?? []} loading={loading} rejected={rejected} resetLabel={resetLabel} onCommit={onCommit} />
+  return <InstalledFontPicker id={id} label={label} value={value} fonts={fonts ?? []} loading={loading} rejected={rejected} resetLabel={resetLabel} onCommit={onCommit} anchor={anchor} />
 }
 
-function InstalledFontPicker({ id, label, value, fonts, loading, rejected, resetLabel, onCommit }: {
+function InstalledFontPicker({ id, label, value, fonts, loading, rejected, resetLabel, onCommit, anchor }: {
   id: string
   label: string
   value: string
@@ -56,6 +57,7 @@ function InstalledFontPicker({ id, label, value, fonts, loading, rejected, reset
   rejected: boolean
   resetLabel?: string
   onCommit: (font: string) => void
+  anchor?: string
 }) {
   useTranslation()
   const [open, setOpen] = useState(false)
@@ -72,7 +74,7 @@ function InstalledFontPicker({ id, label, value, fonts, loading, rejected, reset
     if (normalized !== value) onCommit(normalized)
   }
   return (
-    <Field data-invalid={rejected || undefined}>
+    <Field data-invalid={rejected || undefined} data-settings-anchor={anchor}>
       <FieldLabel htmlFor={id} className="text-sm leading-snug font-medium">{label}</FieldLabel>
       <div className="flex gap-2">
         <Popover open={open} onOpenChange={(next) => { setOpen(next); if (!next) setSearch('') }}>
@@ -125,7 +127,7 @@ function InstalledFontPicker({ id, label, value, fonts, loading, rejected, reset
 }
 
 /** Free-text fallback: used when the host cannot list installed fonts. */
-function FontTextInput({ id, label, value, initialDraft, defaults, rejected, resetLabel, onCommit }: {
+function FontTextInput({ id, label, value, initialDraft, defaults, rejected, resetLabel, onCommit, anchor }: {
   id: string
   label: string
   value: string
@@ -134,6 +136,7 @@ function FontTextInput({ id, label, value, initialDraft, defaults, rejected, res
   rejected: boolean
   resetLabel?: string
   onCommit: (font: string) => void
+  anchor?: string
 }) {
   useTranslation()
   // Only this field edits the font, so the draft is local; a rejected list
@@ -153,7 +156,7 @@ function FontTextInput({ id, label, value, initialDraft, defaults, rejected, res
     }
   }
   return (
-    <Field data-invalid={rejected || undefined}>
+    <Field data-invalid={rejected || undefined} data-settings-anchor={anchor}>
       <FieldLabel htmlFor={id} className="text-sm leading-snug font-medium">{label}</FieldLabel>
       <div className="flex gap-2">
         <Input id={id} value={draft} placeholder={t('settings:defaultFont', { fonts: defaults.slice(0, 2).join(', ') })}

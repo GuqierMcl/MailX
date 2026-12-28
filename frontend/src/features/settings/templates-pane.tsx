@@ -137,7 +137,7 @@ export function TemplatesSection({ client }: { client: MailxClient }) {
 
   return (
     <>
-      <SettingsGroup title={t('settings:templates')} description={t('settings:templatesDescription')}>
+      <SettingsGroup title={t('settings:templates')} description={t('settings:templatesDescription')} anchor="compose.templates">
         {state.templates.length === 0 ? (
           <div className="flex flex-col items-start gap-3">
             <p className="text-sm text-muted-foreground">{t('settings:templatesEmpty')}</p>
@@ -240,7 +240,7 @@ export function TemplatesSection({ client }: { client: MailxClient }) {
 
       {/* With one mailbox the defaults above already say everything. */}
       {state.templates.length > 0 && sortedAccounts.length > 1 && (
-        <SettingsGroup title={t('settings:templatesAccounts')} description={t('settings:templatesAccountsDescription')}>
+        <SettingsGroup title={t('settings:templatesAccounts')} description={t('settings:templatesAccountsDescription')} anchor="compose.templatesAccounts">
           {sortedAccounts.map((account) => (
             <SettingsRow
               key={account.id}

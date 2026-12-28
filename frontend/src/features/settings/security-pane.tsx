@@ -65,7 +65,7 @@ export function SecurityPane({ client }: { client: MailxClient }) {
 
   return <SettingsPage>
     <SettingsGroup title={t('settings:images')}>
-      <SettingsRow label={t('settings:remoteImages')} htmlFor="security.remoteImages" description={t('settings:remoteImagesDescription')}>
+      <SettingsRow label={t('settings:remoteImages')} htmlFor="security.remoteImages" description={t('settings:remoteImagesDescription')} anchor="security.remoteImages">
         <Select value={security.remoteImages} items={POLICIES}
           onValueChange={(remoteImages: RemoteImagePolicy | null) => { if (remoteImages) update.mutate({ remoteImages }) }}>
           <SelectTrigger id="security.remoteImages" className="w-36"><SelectValue /></SelectTrigger>
@@ -73,16 +73,16 @@ export function SecurityPane({ client }: { client: MailxClient }) {
         </Select>
       </SettingsRow>
       <SettingsRow label={t('settings:avatars')} htmlFor="security.senderAvatars"
-        description={t('settings:avatarsDescription')}>
+        description={t('settings:avatarsDescription')} anchor="security.avatars">
         <Switch id="security.senderAvatars" checked={security.senderAvatars}
           onCheckedChange={(senderAvatars) => update.mutate({ senderAvatars })} />
       </SettingsRow>
-      <SettingsRow label={t('settings:savedImages')}>
+      <SettingsRow label={t('settings:savedImages')} anchor="security.savedImages">
         <ClearImageCache client={client} />
       </SettingsRow>
       <SettingsSaveError update={update} />
     </SettingsGroup>
-    <SettingsGroup title={t('settings:trustedImageSources')}>
+    <SettingsGroup title={t('settings:trustedImageSources')} anchor="security.trustedImageSources">
       <p className="text-xs text-muted-foreground">{t('settings:trustedImageSourcesDescription')}</p>
       <form onSubmit={addTrustedSource} className="flex items-center gap-2">
         <Input

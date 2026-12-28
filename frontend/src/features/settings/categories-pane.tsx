@@ -147,6 +147,7 @@ export function CategoriesPane({
       <SettingsGroup
         title={t('settings:categoriesGroupTitle')}
         description={t('settings:categoriesDescription')}
+        anchor="categories.list"
       >
         <div className="flex flex-col gap-3 py-3">
           <div className="flex flex-wrap items-center justify-between gap-2">

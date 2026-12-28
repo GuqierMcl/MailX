@@ -195,6 +195,7 @@ export function OfflineStoragePane({
         <SettingsGroup
           title={t('settings:storageLocationTitle')}
           description={t('settings:storageLocationDescription')}
+          anchor="offlineStorage.location"
         >
           {location.isError ? (
             <ErrorNotice message={t('settings:storageLocationReadFailed')} detail={errorText(location.error)} />
@@ -302,13 +303,14 @@ export function OfflineStoragePane({
       <SettingsGroup title={t('settings:offlineStorageTitle')} description={t('settings:offlineStorageDescription')}>
         <SettingsRow
           label={t('settings:offlineStorageTotal')}
+          anchor="offlineStorage.total"
           description={t('settings:offlineStorageMessages', { count: data.totalMessages })}
         >
           <span className="text-sm tabular-nums">{formatSize(data.totalBytes)}</span>
         </SettingsRow>
       </SettingsGroup>
 
-      <SettingsGroup title={t('settings:offlineStorageFolders')}>
+      <SettingsGroup title={t('settings:offlineStorageFolders')} anchor="offlineStorage.folders">
         {!hasFolders ? (
           <p className="py-2 text-sm text-muted-foreground">{t('settings:offlineStorageEmpty')}</p>
         ) : (

@@ -222,9 +222,9 @@ export function NetworkRouteTestRows({
  * The value never outlives the save attempt in the page, and a failed save keeps nothing in the field.
  * A key is trimmed; a password is stored as typed.
  */
-export function StoredSecretRow({ id, label, description, placeholder, configured, trim = false, disabled = false, onSave, onRemove }: {
+export function StoredSecretRow({ id, label, description, placeholder, configured, trim = false, disabled = false, onSave, onRemove, anchor }: {
   id: string; label: string; description?: string; placeholder: string; configured: boolean; trim?: boolean; disabled?: boolean
-  onSave: (value: string) => Promise<unknown>; onRemove: () => Promise<unknown>
+  onSave: (value: string) => Promise<unknown>; onRemove: () => Promise<unknown>; anchor?: string
 }) {
   useTranslation()
   const [replacing, setReplacing] = useState(false)
@@ -245,7 +245,7 @@ export function StoredSecretRow({ id, label, description, placeholder, configure
     onRemove().catch((error: unknown) => setFailure(errorText(error))).finally(() => setBusy(false))
   }
   const showSaved = configured && !replacing
-  return <SettingsRow label={label} htmlFor={showSaved ? undefined : id} description={description} stack={!showSaved}>
+  return <SettingsRow label={label} htmlFor={showSaved ? undefined : id} description={description} stack={!showSaved} anchor={anchor}>
     <div className={showSaved ? 'flex flex-col items-end gap-1' : 'flex w-full min-w-0 flex-col gap-1'}>
       {showSaved ? (
         <div className="flex items-center gap-2">
@@ -282,11 +282,13 @@ export function ProxyRows({
   password,
   onTestProxy,
   testResetKey,
+  anchor,
 }: {
   idPrefix: string
   label?: string
   route: ServiceRoute
   networkDescription?: string
+  anchor?: string
   onRouteChange: (route: ServiceRoute) => void
   password: (hasUsername: boolean) => ReactNode
   onTestProxy?: (draft: ProxyDraftInput) => Promise<NetworkRouteTestResult>
@@ -346,7 +348,7 @@ export function ProxyRows({
     }
   }
   return <>
-    <SettingsRow label={label ?? t('settings:translationNetwork')} htmlFor={`${idPrefix}.network`} description={networkDescription}>
+    <SettingsRow label={label ?? t('settings:translationNetwork')} htmlFor={`${idPrefix}.network`} description={networkDescription} anchor={anchor}>
       <Select value={mode} items={modes} onValueChange={(value: string | null) => {
         if (value !== 'inherit' && value !== 'direct' && value !== 'proxy') return
         setMode(value)

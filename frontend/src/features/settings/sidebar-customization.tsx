@@ -231,6 +231,7 @@ export function SidebarCustomization({
         <SettingsRow
           label={t('settings:sidebarMotionLabel')}
           description={reducedMotion ? t('settings:sidebarMotionReducedBySystem') : t('settings:sidebarMotionHint')}
+          anchor="appearance.sidebar.motion"
         >
           <SettingsSegmentedControl
             ariaLabel={t('settings:sidebarMotionLabel')}
@@ -242,6 +243,7 @@ export function SidebarCustomization({
         <SettingsRow
           label={t('settings:sidebarFolderStyleLabel')}
           description={t('settings:sidebarFolderStyleHint')}
+          anchor="appearance.sidebar.folderStyle"
         >
           <SettingsSegmentedControl
             ariaLabel={t('settings:sidebarFolderStyleLabel')}
@@ -254,6 +256,7 @@ export function SidebarCustomization({
           label={t('settings:sidebarShowTagsSection')}
           description={t('settings:sidebarShowTagsSectionHint')}
           htmlFor="sidebar.showTagsSection"
+          anchor="appearance.sidebar.tagsSection"
         >
           <Switch
             id="sidebar.showTagsSection"
@@ -306,6 +309,7 @@ export function SidebarCustomization({
         <SettingsRow
           label={t('settings:sidebarArrangementLabel')}
           description={t('settings:sidebarArrangementHint')}
+          anchor="appearance.sidebar.order"
         >
           <Button
             type="button"

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen } from '@/test/render'
+import { fireEvent, render, screen, within } from '@/test/render'
+import userEvent from '@testing-library/user-event'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import { FloatingComposer } from '@/features/outbox/floating-composer'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -10,6 +11,7 @@ import { AboutPane } from './about-pane'
 import { ComposePane } from './compose-pane'
 import { NetworkPane } from './network-pane'
 import { NotificationsPane } from './notifications-pane'
+import { SettingsDialog } from './settings-dialog'
 import { createHttpClient } from '@/lib/http-client'
 
 vi.mock('@/lib/host', async (importOriginal) => ({
@@ -115,5 +117,23 @@ describe('Web host-scoped settings panes', () => {
     expect(screen.getByRole('button', { name: '展开大窗' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '关闭' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '在新窗口中打开' })).not.toBeInTheDocument()
+  })
+
+  it('filters desktop-only settings out of settings search on Web hosts', async () => {
+    render(<SettingsDialog client={testClient()} target={{ section: 'general' }} onClose={vi.fn()} />)
+    const dialog = screen.getByRole('dialog')
+    const input = within(dialog).getByRole('combobox', { name: '搜索设置' })
+
+    await userEvent.type(input, '开机自启动')
+    expect(within(dialog).getByTestId('settings-search-empty')).toBeInTheDocument()
+    expect(dialog.querySelector('[data-settings-search-option="general.autostart"]')).toBeNull()
+
+    await userEvent.clear(input)
+    await userEvent.type(input, '下载目录')
+    expect(dialog.querySelector('[data-settings-search-option="receiving.downloadDirectory"]')).toBeNull()
+
+    await userEvent.clear(input)
+    await userEvent.type(input, '语言')
+    expect(dialog.querySelector('[data-settings-search-option="general.language"]')).not.toBeNull()
   })
 })

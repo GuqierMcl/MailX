@@ -39,7 +39,7 @@ export function AutostartSettings({ client }: { client: MailxClient }) {
   const enabled = known && status.data.enabled
   const pending = change.isPending || status.isFetching
   return <SettingsGroup title={t('startup')}>
-    <SettingsRow label={t('autostart')} description={t('autostartHint')} htmlFor="desktop.autostart">
+    <SettingsRow label={t('autostart')} description={t('autostartHint')} htmlFor="desktop.autostart" anchor="general.autostart">
       <Switch id="desktop.autostart" checked={enabled}
         disabled={!known || !status.data?.available || pending}
         onCheckedChange={(next) => change.mutate(next)} />
@@ -49,7 +49,7 @@ export function AutostartSettings({ client }: { client: MailxClient }) {
       onAction={status.isError ? () => void refetch() : undefined} actionDisabled={pending} />}
     {status.isError && <p role="status" className="text-xs text-muted-foreground">{t('autostartUnknown')}</p>}
     {known && !status.data.available && <p data-settings-notice="" className="text-xs text-muted-foreground">{t('autostartUnavailable')}</p>}
-    <SettingsRow label={t('silentStart')} description={t('silentStartHint')} htmlFor="general.silentStart">
+    <SettingsRow label={t('silentStart')} description={t('silentStartHint')} htmlFor="general.silentStart" anchor="general.silentStart">
       <Switch id="general.silentStart" checked={settings.data?.settings.general.silentStart ?? false}
         disabled={!enabled || !status.data?.available || pending || !settings.data}
         onCheckedChange={(silentStart) => general.mutate({ silentStart })} />

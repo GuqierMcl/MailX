@@ -90,7 +90,7 @@ export function EncryptionPane({ client }: { client: MailxClient }) {
 
   return (
     <SettingsPage>
-      <SettingsGroup title={t('settings:openpgpPersonalKeys')} description={t('settings:openpgpPersonalKeysDescription')}>
+      <SettingsGroup title={t('settings:openpgpPersonalKeys')} description={t('settings:openpgpPersonalKeysDescription')} anchor="encryption.personalKeys">
         {ownAddresses.length === 0 ? (
           <p className="py-3 text-sm text-muted-foreground">{t('settings:openpgpNoAddresses')}</p>
         ) : ownAddresses.map((address) => {
@@ -137,7 +137,7 @@ export function EncryptionPane({ client }: { client: MailxClient }) {
         <SettingsSaveError update={setDefaults} />
       </SettingsGroup>
 
-      <SettingsGroup title={t('settings:openpgpKeyManager')} description={t('settings:openpgpKeyManagerDescription')}>
+      <SettingsGroup title={t('settings:openpgpKeyManager')} description={t('settings:openpgpKeyManagerDescription')} anchor="encryption.keyManager">
         <div className="flex items-center justify-between gap-3 py-3">
           <p className="text-sm text-muted-foreground">
             {keys.length === 0 ? t('settings:openpgpNoKeys') : t('settings:openpgpKeyCount', { count: keys.length })}

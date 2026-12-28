@@ -267,7 +267,7 @@ export function WebOidcSettings({ settings, disabled, otherEdits, action, onEdit
   const warning = returned === 'failed' ? 'webOidc.failed' : (returned || expiredId) && !pending && !action ? 'webOidc.expired' : null
   return (
     <div ref={section} tabIndex={-1} className="min-w-0 scroll-mt-3 outline-none">
-      <SettingsGroup title={t('webOidc.title')}>
+      <SettingsGroup title={t('webOidc.title')} anchor="server.oidc">
         {warning && !error && <ErrorNotice message={t(warning)} />}
         {notice && <p role="status" className="text-xs">{t(`webOidc.${notice}`)}</p>}
         {pending && primary && local && (

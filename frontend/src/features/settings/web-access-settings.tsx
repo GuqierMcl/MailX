@@ -44,7 +44,7 @@ export function AccessSettings({ confirmed, draft, pending, disabled, invalidFie
       )}
       {(!pending || draft) && (
         <>
-          <SettingsRow stack label={t('webServer.publicOrigin')} htmlFor={id} description={t('webServer.publicHint')}>
+          <SettingsRow stack label={t('webServer.publicOrigin')} htmlFor={id} description={t('webServer.publicHint')} anchor="server.publicOrigin">
             <Input id={id} disabled={disabled} value={value.publicOrigin} type="url" autoComplete="off"
               placeholder={t('webServer.automatic')} aria-invalid={invalidField === 'publicOrigin'}
               onChange={event => onChange({ ...value, publicOrigin: event.target.value })} />
@@ -54,7 +54,7 @@ export function AccessSettings({ confirmed, draft, pending, disabled, invalidFie
               aria-invalid={invalidField === 'additionalOrigins'} value={value.additionalOrigins.join('\n')}
               onChange={event => onChange({ ...value, additionalOrigins: event.target.value.split('\n') })} />
           </SettingsRow>
-          <SettingsRow stack label={t('webServer.trustedProxies')} htmlFor={id + '-proxies'} description={t('webServer.proxyHint')}>
+          <SettingsRow stack label={t('webServer.trustedProxies')} htmlFor={id + '-proxies'} description={t('webServer.proxyHint')} anchor="server.trustedProxies">
             <Textarea id={id + '-proxies'} rows={2} spellCheck={false} disabled={disabled}
               aria-invalid={invalidField === 'trustedProxies'} value={value.trustedProxies.join('\n')}
               onChange={event => onChange({ ...value, trustedProxies: event.target.value.split('\n') })} />

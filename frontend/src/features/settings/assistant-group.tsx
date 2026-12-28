@@ -45,7 +45,7 @@ export function AssistantGroup({ client, ai, chat = false }: { client: MailxClie
   const off = !assistant.enabled
   return <>
     <SettingsGroup title={t('settings:assistant')}>
-      <SettingsRow label={t('settings:assistantEnabled')} description={t('settings:assistantEnabledDescription')} htmlFor="assistant.enabled">
+      <SettingsRow label={t('settings:assistantEnabled')} description={t('settings:assistantEnabledDescription')} htmlFor="assistant.enabled" anchor="ai.enabled">
         <Switch id="assistant.enabled" checked={assistant.enabled} onCheckedChange={(enabled) => update.mutate({ enabled })} />
       </SettingsRow>
       <SettingsSaveError update={update} fields={['enabled']} />
@@ -60,9 +60,9 @@ export function AssistantGroup({ client, ai, chat = false }: { client: MailxClie
     {/* Only the chat uses these. */}
     {chat && (
       <SettingsGroup title={t('settings:assistantChatAndPermissions')}>
-        <ModeRow id="assistant.organize" label={t('settings:assistantOrganize')} description={t('settings:assistantOrganizeDescription')}
+        <ModeRow id="assistant.organize" anchor="ai.organize" label={t('settings:assistantOrganize')} description={t('settings:assistantOrganizeDescription')}
           value={assistant.organize} off={off} onChange={(organize) => update.mutate({ organize })} />
-        <ModeRow id="assistant.aiDrafts" label={t('settings:assistantAiDrafts')} description={t('settings:assistantAiDraftsDescription')}
+        <ModeRow id="assistant.aiDrafts" anchor="ai.aiDrafts" label={t('settings:assistantAiDrafts')} description={t('settings:assistantAiDraftsDescription')}
           value={assistant.aiDrafts} off={off} onChange={(aiDrafts) => update.mutate({ aiDrafts })} />
         <SettingsSaveError update={update} fields={['organize', 'aiDrafts']} />
         <SendRow assistant={assistant} off={off} update={update} />
@@ -125,7 +125,7 @@ function AccountsRow({ client, assistant, off, update }: { client: MailxClient; 
     else next.add(id)
     update.mutate({ excludedAccounts: [...next].sort() })
   }
-  return <SettingsRow label={t('settings:assistantAccounts')} description={t('settings:assistantAccountsDescription')} stack>
+  return <SettingsRow label={t('settings:assistantAccounts')} description={t('settings:assistantAccountsDescription')} stack anchor="ai.accounts">
     <div role="group" aria-label={t('settings:assistantAccounts')} className="flex w-full min-w-0 flex-col items-start gap-2">
       {list.map((account) => {
         const label = account.authentication.kind === 'local' ? t('mail:localFolders') : account.displayName
@@ -167,7 +167,7 @@ function SummaryRows({ client, assistant, off, update }: { client: MailxClient; 
   }
   const remove = (address: string) => update.mutate({ summary: { ...summary, senders: summary.senders.filter((item) => item !== address) } })
   return <>
-    <SettingsRow label={t('settings:assistantAutoSummary')} description={t('settings:assistantAutoSummaryDescription')} htmlFor="assistant.summary.auto">
+    <SettingsRow label={t('settings:assistantAutoSummary')} description={t('settings:assistantAutoSummaryDescription')} htmlFor="assistant.summary.auto" anchor="ai.summaryAuto">
       <Switch id="assistant.summary.auto" checked={summary.auto} disabled={off} onCheckedChange={(auto) => update.mutate({ summary: { ...summary, auto } })} />
     </SettingsRow>
     {summary.senders.length > 0 && (
@@ -196,10 +196,10 @@ function SummaryRows({ client, assistant, off, update }: { client: MailxClient; 
   </>
 }
 
-function ModeRow({ id, label, description, value, off, onChange }: { id: string; label: string; description: string; value: AssistantMode; off: boolean; onChange: (mode: AssistantMode) => void }) {
+function ModeRow({ id, label, description, value, off, onChange, anchor }: { id: string; label: string; description: string; value: AssistantMode; off: boolean; onChange: (mode: AssistantMode) => void; anchor?: string }) {
   useTranslation()
   const items: Record<AssistantMode, string> = { direct: t('settings:assistantModeDirect'), ask: t('settings:assistantModeAsk') }
-  return <SettingsRow label={label} description={description} htmlFor={id}>
+  return <SettingsRow label={label} description={description} htmlFor={id} anchor={anchor}>
     <Select value={value} items={items} disabled={off} onValueChange={(mode: AssistantMode | null) => mode && onChange(mode)}>
       <SelectTrigger id={id} className="w-36"><SelectValue /></SelectTrigger>
       <SelectContent>{Object.entries(items).map(([mode, text]) => <SelectItem key={mode} value={mode}>{text}</SelectItem>)}</SelectContent>
@@ -211,7 +211,7 @@ function ModeRow({ id, label, description, value, off, onChange }: { id: string;
 function SendRow({ assistant, off, update }: { assistant: AssistantSettings; off: boolean; update: Update }) {
   useTranslation()
   const items: Record<AssistantSendMode, string> = { confirm: t('settings:assistantSendConfirm'), direct: t('settings:assistantSendDirect') }
-  return <SettingsRow label={t('settings:assistantSend')} htmlFor="assistant.send">
+  return <SettingsRow label={t('settings:assistantSend')} htmlFor="assistant.send" anchor="ai.send">
     <div className="flex flex-col items-end gap-1.5">
       <Select value={assistant.send} items={items} disabled={off} onValueChange={(send: AssistantSendMode | null) => send && update.mutate({ send })}>
         <SelectTrigger id="assistant.send" className="w-36"><SelectValue /></SelectTrigger>
@@ -228,7 +228,7 @@ function InstructionsRow({ assistant, off, update }: { assistant: AssistantSetti
   const [value, setValue] = useState(assistant.instructions)
   const length = Array.from(value).length
   const commit = () => { if (value !== assistant.instructions) update.mutate({ instructions: value }) }
-  return <SettingsRow label={t('settings:assistantInstructions')} description={t('settings:assistantInstructionsDescription')} htmlFor="assistant.instructions">
+  return <SettingsRow label={t('settings:assistantInstructions')} description={t('settings:assistantInstructionsDescription')} htmlFor="assistant.instructions" anchor="ai.instructions">
     <div className="flex w-64 flex-col items-end gap-1">
       <Textarea id="assistant.instructions" className="min-h-24 resize-y" value={value} disabled={off} maxLength={INSTRUCTIONS_MAX} spellCheck={false}
         onChange={(event) => setValue(event.target.value)} onBlur={commit} />
@@ -260,10 +260,10 @@ function HistoryRow({ client, assistant, off, update }: { client: MailxClient; a
     )
   }
   return <>
-  <SettingsRow label={t('settings:assistantReadHtml')} description={t('settings:assistantReadHtmlDescription')} htmlFor="assistant.readHtml">
+  <SettingsRow label={t('settings:assistantReadHtml')} description={t('settings:assistantReadHtmlDescription')} htmlFor="assistant.readHtml" anchor="ai.readHtml">
     <Switch id="assistant.readHtml" checked={assistant.readHtml} disabled={off} onCheckedChange={(readHtml) => update.mutate({ readHtml })} />
   </SettingsRow>
-  <SettingsRow label={t('settings:assistantSaveHistory')} description={t('settings:assistantSaveHistoryDescription')} htmlFor="assistant.saveHistory">
+  <SettingsRow label={t('settings:assistantSaveHistory')} description={t('settings:assistantSaveHistoryDescription')} htmlFor="assistant.saveHistory" anchor="ai.saveHistory">
     <div className="flex flex-col items-end gap-2">
       <Switch id="assistant.saveHistory" checked={assistant.saveHistory} disabled={off} onCheckedChange={(saveHistory) => update.mutate({ saveHistory })} />
       {phase === 'asking' ? (

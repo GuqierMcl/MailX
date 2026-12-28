@@ -100,7 +100,7 @@ export function LocalFoldersPane({ client }: { client: MailxClient }) {
 
   return (
     <SettingsPage>
-      <SettingsGroup title={t('settings:localFoldersList')} description={t('settings:localFoldersDescription')}>
+      <SettingsGroup title={t('settings:localFoldersList')} description={t('settings:localFoldersDescription')} anchor="localFolders.list">
         {!hasUserFolders ? (
           <div className="flex flex-col items-start gap-3">
             <p className="text-sm text-muted-foreground">{t('settings:localFoldersEmpty')}</p>

@@ -85,6 +85,7 @@ export function TagsPane({ client }: { client: MailxClient }) {
       <SettingsGroup
         title={t('settings:tagsGroupTitle')}
         description={t('settings:tagsDescription')}
+        anchor="tags.list"
       >
         <div className="flex flex-col gap-3 py-3">
           {tags.length === 0 ? (

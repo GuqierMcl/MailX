@@ -106,7 +106,7 @@ export function WebMcpSettings({ settings, draft, disabled, saving, save, onEdit
 
   return (
     <form onSubmit={submit} autoComplete="off" className="min-w-0">
-      <SettingsGroup title={t('webRemoteMcpCapability')} description={t('webMcp.hint')}>
+      <SettingsGroup title={t('webRemoteMcpCapability')} description={t('webMcp.hint')} anchor="server.remoteMcp">
         <SettingsRow wideControl label={t('webMcp.mode')}>
           <SettingsSegmentedControl ariaLabel={t('webMcp.mode')} value={value.mode}
             disabled={disabled} onChange={changeMode} options={[

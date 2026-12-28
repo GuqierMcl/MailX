@@ -670,7 +670,7 @@ export function WebAccountPane({ onNavigate }: { onNavigate?: (section: Settings
     <SettingsPage>
       <InsecureConnectionNotice />
 
-      <SettingsGroup title={t('webAccountIdentityGroup')}>
+      <SettingsGroup title={t('webAccountIdentityGroup')} anchor="webAccount.identity">
         <SettingsRow
           label={
             <span className="flex items-center gap-2">

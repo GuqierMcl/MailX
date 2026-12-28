@@ -40,7 +40,7 @@ export function WebSessionDetails({ session }: { session: WebSession }) {
   return (
     <>
       {deadline && (
-        <SettingsGroup title={t('webCurrentSession')}>
+        <SettingsGroup title={t('webCurrentSession')} anchor="webAccount.currentSession">
           <SettingsRow label={t('webSessionExpires')}>
             <time className="text-xs select-text" dateTime={deadline.toISOString()}>
               {deadline.toLocaleString(i18n.language)}
@@ -92,12 +92,14 @@ function LocalAccountSecurity({ session }: { session: WebSession }) {
       <SettingsRow
         label={t('webPasswordPlaceholder')}
         description={notice === 'webPasswordChanged' && <span role="status">{t(notice)}</span>}
+        anchor="webAccount.password"
       >
         <Button size="sm" variant="outline" onClick={() => openAction('password')}>{t('webChangePassword')}</Button>
       </SettingsRow>
       <SettingsRow
         label={t('webTotpSectionTitle')}
         description={t(owner.totpEnabled ? 'webCapabilityEnabled' : 'webCapabilityDisabled')}
+        anchor="webAccount.totp"
       >
         <Button size="sm" variant="outline" onClick={() => openAction(toggle)}>{t(actions[toggle].title)}</Button>
       </SettingsRow>
@@ -112,6 +114,7 @@ function LocalAccountSecurity({ session }: { session: WebSession }) {
       <SettingsRow
         label={t('webOtherSessions')}
         description={revoked != null && <span role="status">{t('webSessionsRevoked', { count: revoked })}</span>}
+        anchor="webAccount.otherSessions"
       >
         <Button size="sm" variant="outline" onClick={() => openAction('revoke')}>{t('webRevokeOthers')}</Button>
       </SettingsRow>

@@ -1078,6 +1078,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
         <SettingsRow
           label={t('syncBackup.backupAllLabel')}
           description={t('syncBackup.backupAllDesc')}
+          anchor="syncBackup.backupAll"
         >
           <div className="flex items-center gap-2">
             <Button
@@ -1108,6 +1109,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
       {/* Card 2: Cloud Sync (Server + Auto Sync + Sync / Restore from Remote) */}
       <SettingsGroup
         title={t('syncBackup.cloudSyncSection')}
+        anchor="syncBackup.cloudSync"
         badge={
           <span
             data-testid="e2ee-sync-phase-badge"
@@ -1231,6 +1233,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
           label={t('syncBackup.autoSyncShortLabel')}
           description={t('syncBackup.autoSyncShortDesc')}
           htmlFor="e2ee-auto-sync"
+          anchor="syncBackup.autoSync"
         >
           <Switch
             id="e2ee-auto-sync"
@@ -1362,7 +1365,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
       </SettingsGroup>
 
       {/* Card 3: What to Sync (5 Categories) */}
-      <SettingsGroup title={t('syncBackup.categoriesSection')}>
+      <SettingsGroup title={t('syncBackup.categoriesSection')} anchor="syncBackup.categories">
         <p className="py-3 text-xs leading-relaxed text-muted-foreground">
           {t('syncBackup.categoriesBoundaryNote')}
         </p>
@@ -1371,6 +1374,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
           label={t('syncBackup.catAccounts')}
           description={t('syncBackup.catAccountsDesc')}
           htmlFor="e2ee-cat-accounts"
+          anchor="syncBackup.catAccounts"
         >
           <Switch
             id="e2ee-cat-accounts"
@@ -1384,6 +1388,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
           label={t('syncBackup.catSecrets')}
           description={t('syncBackup.catSecretsDesc')}
           htmlFor="e2ee-cat-secrets"
+          anchor="syncBackup.catSecrets"
         >
           <div className="flex items-center gap-2">
             {isUnlocked && (
@@ -1410,6 +1415,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
           label={t('syncBackup.catComposeAssets')}
           description={t('syncBackup.catComposeAssetsDesc')}
           htmlFor="e2ee-cat-compose"
+          anchor="syncBackup.catComposeAssets"
         >
           <Switch
             id="e2ee-cat-compose"
@@ -1423,6 +1429,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
           label={t('syncBackup.catOrganize')}
           description={t('syncBackup.catOrganizeDesc')}
           htmlFor="e2ee-cat-organize"
+          anchor="syncBackup.catOrganize"
         >
           <Switch
             id="e2ee-cat-organize"
@@ -1436,6 +1443,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
           label={t('syncBackup.catPreferences')}
           description={t('syncBackup.catPreferencesDesc')}
           htmlFor="e2ee-cat-preferences"
+          anchor="syncBackup.catPreferences"
         >
           <Switch
             id="e2ee-cat-preferences"
@@ -1449,6 +1457,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
           label={t('syncBackup.catNetworkRoutes')}
           description={t('syncBackup.catNetworkRoutesDesc')}
           htmlFor="e2ee-cat-network-routes"
+          anchor="syncBackup.catNetworkRoutes"
         >
           <Switch
             id="e2ee-cat-network-routes"
@@ -1996,6 +2005,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
             {/* Collapsed Sync-Dedicated Proxy Configuration */}
             <SettingsDisclosure
               title={t('syncBackup.networkDisclosureTitle')}
+              anchor="syncBackup.route"
               summary={formatServiceRouteSummary(modalRoute, settings.data?.settings.network.route)}
             >
               <ProxyRows
