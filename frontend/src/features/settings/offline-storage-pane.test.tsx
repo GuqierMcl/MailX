@@ -76,6 +76,7 @@ describe('offline storage settings', () => {
       sourceBytes: 1_048_576,
       availableBytes: 10_485_760,
       existingDatabase: false,
+      cloudSyncWarning: true,
     })
     client.cleanupPreviousStorageLocation.mockResolvedValue({
       mode: 'custom',
@@ -104,6 +105,7 @@ describe('offline storage settings', () => {
     await userEvent.click(screen.getByRole('button', { name: '更改目录…' }))
     const migrateDialog = await screen.findByRole('dialog', { name: '迁移数据到新目录？' })
     expect(within(migrateDialog).getByText('E:\\Backup\\MailX')).toBeInTheDocument()
+    expect(within(migrateDialog).getByText('检测到该目录可能位于网盘实时同步文件夹内')).toBeInTheDocument()
     await userEvent.click(within(migrateDialog).getByRole('button', { name: '重启并开始迁移' }))
     await waitFor(() => expect(client.applyStorageLocation).toHaveBeenCalledWith('pick-1'))
 
@@ -135,5 +137,46 @@ describe('offline storage settings', () => {
     expect(screen.getByText('D:\\MailXPortable\\data')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '更改目录…' })).toBeNull()
     expect(screen.queryByRole('button', { name: '恢复默认位置' })).toBeNull()
+  })
+
+  it('does not mislabel non-pick storage errors as rejected folder paths', async () => {
+    const client = testClient()
+    client.getOfflineStorage.mockResolvedValue({ totalBytes: 0, totalMessages: 0, folders: [] })
+    client.getStorageLocation.mockResolvedValue({
+      mode: 'custom',
+      currentDir: 'D:\\MailX',
+      defaultDir: 'C:\\Users\\Alice\\AppData\\Roaming\\MailX',
+      defaultDirHasDatabase: false,
+      canChange: true,
+      canRestoreDefault: true,
+      pendingCleanup: null,
+      migration: null,
+      lastMigrationError: null,
+      mcpAgentsNeedRefresh: false,
+    })
+    client.pickStorageDirectory.mockResolvedValueOnce({
+      pickToken: 'pick-2',
+      selectedDir: 'E:\\Backup',
+      resolvedDir: 'E:\\Backup\\MailX',
+      action: 'migrateToEmpty',
+      sourceBytes: 1024,
+      availableBytes: 100_000_000,
+      existingDatabase: false,
+      cloudSyncWarning: false,
+    })
+    client.applyStorageLocation.mockRejectedValueOnce({
+      code: 'validation',
+      field: 'storageCloseComposers',
+      message: '配置参数无效，请检查标记的字段。',
+    })
+
+    render(<OfflineStoragePane client={client} />)
+    await userEvent.click(await screen.findByRole('button', { name: '更改目录…' }))
+    const dialog = await screen.findByRole('dialog', { name: '迁移数据到新目录？' })
+    await userEvent.click(within(dialog).getByRole('button', { name: '重启并开始迁移' }))
+    expect(await within(dialog).findByText('更改数据存储位置失败')).toBeInTheDocument()
+    expect(within(dialog).getByText('请先保存并关闭所有独立写信窗口，再更改数据存储目录。')).toBeInTheDocument()
+    expect(screen.queryByText('无法切换到所选目录，仍保留当前路径')).toBeNull()
+    expect(screen.queryByText(/配置参数无效，请检查标记的字段。/)).toBeNull()
   })
 })

@@ -112,7 +112,7 @@ fn inspect_directory(
 
 // Bound databases are published with the binding in the base file. Immutable
 // access avoids creating SQLite sidecars in a mistakenly selected directory.
-fn immutable_uri(path: &Path) -> String {
+pub(super) fn immutable_uri(path: &Path) -> String {
     // Encode the native path as data, including both leading UNC separators.
     // SQLite rejects network names in a file URI's authority component.
     let encoded = percent_encode(path.as_os_str().as_encoded_bytes(), NON_ALPHANUMERIC);

@@ -5,6 +5,7 @@ import { t } from '@/i18n'
 export function startupReason({ error }: Extract<StartupStatus, { state: 'failed' }>) {
   switch (error.code) {
     case 'storageUnavailable': return t('common:webStartupStorage')
+    case 'storageCorrupt': return t('errors:storageCorrupt')
     case 'storageIncompatible': return t('common:webStartupIncompatible')
     case 'alreadyOpen': return t('errors:alreadyOpen')
     case 'secretMissing':

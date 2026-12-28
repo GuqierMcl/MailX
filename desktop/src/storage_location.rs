@@ -151,6 +151,7 @@ pub(crate) struct StorageTargetInspection {
     pub(crate) source_bytes: u64,
     pub(crate) available_bytes: Option<u64>,
     pub(crate) existing_database: bool,
+    pub(crate) cloud_sync_warning: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -318,7 +319,10 @@ pub(crate) fn resolve_storage(
 
         // Guard B: Verify `<exe_dir>/data` is writable (reject Program Files, read-only media).
         if let Err(err) = probe_portable_data_dir(&data_dir) {
-            let error = if err.code == ErrorCode::StorageIncompatible {
+            let error = if matches!(
+                err.code,
+                ErrorCode::StorageIncompatible | ErrorCode::StorageCorrupt
+            ) {
                 err
             } else {
                 field_error_with_message(
@@ -1256,9 +1260,10 @@ pub(crate) async fn storage_pick_directory(
                     Ok(None) => Ok(None),
                     Ok(Some(file_path)) => {
                         let Ok(selected) = file_path.into_path() else {
-                            return Ok(respond(Err(field_error(
+                            return Ok(respond(Err(field_error_with_message(
                                 ErrorCode::Validation,
                                 "storageUnwritableDirectory",
+                                String::new(),
                             ))));
                         };
                         let core_ready = desktop.core().is_ok();
@@ -1291,6 +1296,7 @@ pub(crate) async fn storage_pick_directory(
                                 source_bytes: validated.source_bytes,
                                 available_bytes: validated.available_bytes,
                                 existing_database: validated.existing_database,
+                                cloud_sync_warning: validated.cloud_sync_warning,
                             }))
                         })
                         .await
@@ -1546,6 +1552,57 @@ pub(crate) async fn storage_cleanup_previous(
         })
         .await
         .map_err(|_| AppError::new(ErrorCode::Internal))?
+    }
+    .await;
+    Ok(respond(result))
+}
+
+#[tauri::command]
+pub(crate) async fn storage_repair_database(
+    window: WebviewWindow,
+    storage: State<'_, StorageLocationState>,
+    desktop: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<mailx_core::DatabaseRepairReport>, ()> {
+    let args = authorize(&window, "storage_repair_database")
+        .and_then(|_| parse::<EmptyArgs>(request.body()));
+    let result = async {
+        let _ = args?;
+        let _guard = storage.apply_lock.lock().await;
+        if !matches!(
+            desktop.startup_status(),
+            crate::state::StartupStatus::Failed { .. }
+        ) {
+            return Err(AppError::new(ErrorCode::Conflict));
+        }
+        if storage.has_pending_migration() {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
+        let (target_dir, corrupt_bootstrap, has_armed_transition) = {
+            let inner = storage.lock();
+            (
+                inner.current_dir.clone(),
+                inner.corrupt_bootstrap,
+                inner.armed_transition.is_some(),
+            )
+        };
+        if has_armed_transition {
+            return Err(AppError::new(ErrorCode::Conflict));
+        }
+        if corrupt_bootstrap || !target_dir.is_dir() {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
+        let sink = desktop.diagnostics_sink();
+        let repaired = tauri::async_runtime::spawn_blocking(move || {
+            mailx_core::repair_profile_database(&target_dir, sink.as_ref())
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))
+        .and_then(|r| r);
+        if repaired.is_ok() {
+            let _ = desktop.retry_startup();
+        }
+        repaired
     }
     .await;
     Ok(respond(result))
@@ -2259,5 +2316,65 @@ mod tests {
         assert!(matches!(outcome, StartupMigrationOutcome::Cancelled));
         assert!(!target_dir.exists());
         assert!(source_dir.join("mailx.sqlite3").is_file());
+    }
+
+    #[test]
+    fn cloud_sync_path_detector_flags_known_sync_folders_without_false_positives() {
+        assert!(migration::is_likely_cloud_sync_path(Path::new(
+            r"C:\Users\Alice\OneDrive\MailX"
+        )));
+        assert!(migration::is_likely_cloud_sync_path(Path::new(
+            r"C:\Users\Alice\OneDrive - Contoso\MailX"
+        )));
+        assert!(migration::is_likely_cloud_sync_path(Path::new(
+            r"D:\Dropbox\Apps\MailX"
+        )));
+        assert!(migration::is_likely_cloud_sync_path(Path::new(
+            r"D:\坚果云\MailX"
+        )));
+        assert!(migration::is_likely_cloud_sync_path(Path::new(
+            r"E:\百度网盘\MailX"
+        )));
+        assert!(migration::is_likely_cloud_sync_path(Path::new(
+            r"E:\Box Sync\MailX"
+        )));
+        assert!(migration::is_likely_cloud_sync_path(Path::new(
+            r"/Users/alice/Library/CloudStorage/GoogleDrive-alice@example.com/MailX"
+        )));
+        assert!(migration::is_likely_cloud_sync_path(Path::new(
+            r"E:\阿里云盘\MailX"
+        )));
+        // Generic local folder names like "MailX Box" must not be false-positived as Box Inc.
+        assert!(!migration::is_likely_cloud_sync_path(Path::new(
+            r"J:\MailX Box\MailX"
+        )));
+        assert!(!migration::is_likely_cloud_sync_path(Path::new(
+            r"D:\Data\MailX"
+        )));
+    }
+
+    #[test]
+    fn rejected_corrupt_pick_carries_rejected_path_in_error_message() {
+        let root = tempfile::tempdir().unwrap();
+        let current = root.path().join("Current").join("MailX");
+        let corrupt = root.path().join("CorruptPick").join("MailX");
+        fs::create_dir_all(&current).unwrap();
+        fs::create_dir_all(&corrupt).unwrap();
+        fs::write(corrupt.join("mailx.sqlite3"), b"not sqlite").unwrap();
+        let err = inspect_target_directory(
+            &corrupt,
+            &current,
+            &current,
+            None,
+            &root.path().join("Temp"),
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Validation);
+        assert_eq!(err.field.as_deref(), Some("storageInvalidDatabase"));
+        assert_eq!(
+            PathBuf::from(&err.message),
+            dunce::simplified(&corrupt).to_path_buf()
+        );
     }
 }

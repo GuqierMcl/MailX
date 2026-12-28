@@ -181,6 +181,9 @@ struct Closing {
     previews: Arc<PreviewManager>,
     snooze: Arc<snooze::SnoozeManager>,
     e2ee_sync: Arc<crate::e2ee_sync::CloudSyncManager>,
+    /// Opt-in durable WAL checkpoint executed after background tasks stop during
+    /// clean host shutdown (`DesktopState::shutdown`), avoiding overhead in tests.
+    checkpoint_on_drop: std::sync::atomic::AtomicBool,
     /// Where the background tasks run.
     runtime: Handle,
 }
@@ -229,6 +232,14 @@ impl Drop for Closing {
         {
             pause();
         }
+        if self
+            .checkpoint_on_drop
+            .load(std::sync::atomic::Ordering::Acquire)
+            && let Some(service) = self.service.upgrade()
+            && let Ok(guard) = service.try_lock()
+        {
+            guard.checkpoint_for_shutdown();
+        }
     }
 }
 
@@ -244,6 +255,14 @@ pub struct CoreOpenOptions {
 }
 
 impl MailxCore {
+    /// Arms a durable `synchronous = FULL` WAL truncate checkpoint when the
+    /// final `MailxCore` clone is dropped after background tasks stop.
+    pub fn arm_shutdown_checkpoint(&self) {
+        self._closing
+            .checkpoint_on_drop
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
     /// Opens the store in `path` and starts syncing every account on `runtime`.
     /// `events` hears everything the core reports on its own: sync state
     /// changes, write-back results and new mail.
@@ -339,8 +358,23 @@ impl MailxCore {
         service.set_diagnostics(diagnostics.clone());
         // Recovering malformed settings can rename files. Only do this after
         // the profile has been checked and locked.
-        let shared_settings =
-            Arc::new(std::sync::RwLock::new(Arc::new(SettingsStore::open(path)?)));
+        let report_stage = |stage: crate::diagnostics::StartupFailureStage, err: &AppError| {
+            if let Some(sink) = diagnostics.as_ref() {
+                sink(crate::diagnostics::DiagnosticEvent::StartupStageFailure {
+                    stage,
+                    code: err.code,
+                    cause: Some(crate::diagnostics::StorageDiagnosticCause::from_app_error(
+                        err,
+                    )),
+                    sqlite_extended_code: None,
+                });
+            }
+        };
+        let shared_settings = Arc::new(std::sync::RwLock::new(Arc::new(
+            SettingsStore::open(path).inspect_err(|err| {
+                report_stage(crate::diagnostics::StartupFailureStage::OpenSettings, err)
+            })?,
+        )));
         let initial_settings = shared_settings
             .read()
             .ok()
@@ -350,13 +384,24 @@ impl MailxCore {
         service.set_default_route(initial_settings.network.route.clone());
         let _ =
             service.set_subject_change_threading(initial_settings.mail.subject_change_threading);
-        let readers = Arc::new(crate::accounts::ReadServicePool::open(
-            path,
-            &service,
-            crate::accounts::DEFAULT_READ_POOL_SIZE,
-        )?);
-        let images = Arc::new(crate::storage::image_cache::ImageCache::open(path)?);
-        let accounts = service.list()?;
+        let readers = Arc::new(
+            crate::accounts::ReadServicePool::open(
+                path,
+                &service,
+                crate::accounts::DEFAULT_READ_POOL_SIZE,
+            )
+            .inspect_err(|err| {
+                report_stage(crate::diagnostics::StartupFailureStage::OpenReadPool, err)
+            })?,
+        );
+        let images = Arc::new(
+            crate::storage::image_cache::ImageCache::open(path).inspect_err(|err| {
+                report_stage(crate::diagnostics::StartupFailureStage::OpenImageCache, err)
+            })?,
+        );
+        let accounts = service.list().inspect_err(|err| {
+            report_stage(crate::diagnostics::StartupFailureStage::LoadAccounts, err)
+        })?;
         let service = Arc::new(Mutex::new(service));
         let rethread_notify = Arc::new(tokio::sync::Notify::new());
         let background_maintenance = crate::accounts::messages::spawn_background_maintenance(
@@ -565,6 +610,7 @@ impl MailxCore {
                 previews: previews.clone(),
                 snooze: snooze.clone(),
                 e2ee_sync: e2ee_sync.clone(),
+                checkpoint_on_drop: std::sync::atomic::AtomicBool::new(false),
                 runtime: runtime.clone(),
             }),
             service,

@@ -6,6 +6,7 @@ import { Delete02Icon, Folder01Icon, HardDriveDownloadIcon } from '@hugeicons/co
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import { ErrorNotice } from '@/components/error-notice'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { toast } from '@/components/ui/toast'
 import { Button } from '@/components/ui/button'
 import { Delayed } from '@/components/ui/delayed'
@@ -13,13 +14,23 @@ import { Spinner } from '@/components/ui/spinner'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { formatSize } from '@/features/mail/format'
 import { supports } from '@/lib/host'
-import type { MailxClient, RestoreDefaultMode, StorageLocationMode, StorageTargetInspection } from '@/lib/mailx-client'
+import { MailxClientError, type MailxClient, type RestoreDefaultMode, type StorageLocationMode, type StorageTargetInspection } from '@/lib/mailx-client'
 import { mailKeys, settingsKeys } from '@/lib/query-client'
 import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow } from './settings-layout'
 import type { SettingsSection } from './settings-dialog'
 
 const offlineStorageKey = ['settings', 'offline-storage'] as const
 const storageLocationKey = ['settings', 'storage-location'] as const
+const STORAGE_PICK_TARGET_FIELDS = new Set([
+  'storageSameDirectory',
+  'storageNestedDirectory',
+  'storageInsideAppDirectory',
+  'storageInsideTempDirectory',
+  'storageDirectoryNotEmpty',
+  'storageUnwritableDirectory',
+  'storageInsufficientSpace',
+  'storageInvalidDatabase',
+])
 
 function modeBadgeLabel(mode: StorageLocationMode): string {
   switch (mode) {
@@ -55,6 +66,7 @@ export function OfflineStoragePane({
 
   const [locationBusy, setLocationBusy] = useState(false)
   const [locationProblem, setLocationProblem] = useState<unknown>(null)
+  const [locationProblemSource, setLocationProblemSource] = useState<'pick' | 'other'>('other')
   const [inspection, setInspection] = useState<StorageTargetInspection | null>(null)
   const [restoreOpen, setRestoreOpen] = useState(false)
   const [cleanupConfirmOpen, setCleanupConfirmOpen] = useState(false)
@@ -105,10 +117,12 @@ export function OfflineStoragePane({
     if (locationBusy) return
     setLocationBusy(true)
     setLocationProblem(null)
+    setLocationProblemSource('other')
     try {
       const picked = await client.pickStorageDirectory()
       if (picked) setInspection(picked)
     } catch (cause) {
+      setLocationProblemSource('pick')
       setLocationProblem(cause)
     } finally {
       setLocationBusy(false)
@@ -119,6 +133,7 @@ export function OfflineStoragePane({
     if (!inspection || locationBusy) return
     setLocationBusy(true)
     setLocationProblem(null)
+    setLocationProblemSource('other')
     try {
       await client.applyStorageLocation(inspection.pickToken)
       setInspection(null)
@@ -133,6 +148,7 @@ export function OfflineStoragePane({
     if (locationBusy) return
     setLocationBusy(true)
     setLocationProblem(null)
+    setLocationProblemSource('other')
     try {
       await client.restoreDefaultStorageLocation(mode)
       setRestoreOpen(false)
@@ -147,6 +163,7 @@ export function OfflineStoragePane({
     if (locationBusy) return
     setLocationBusy(true)
     setLocationProblem(null)
+    setLocationProblemSource('other')
     try {
       const next = await client.cleanupPreviousStorageLocation(dismissOnly)
       queryClient.setQueryData(storageLocationKey, next)
@@ -161,6 +178,7 @@ export function OfflineStoragePane({
 
   const revealFolder = async () => {
     setLocationProblem(null)
+    setLocationProblemSource('other')
     try {
       await client.revealStorageDirectory('current')
     } catch (cause) {
@@ -289,12 +307,21 @@ export function OfflineStoragePane({
                   )}
                 </div>
               )}
-              {locationProblem != null && (
-                <ErrorNotice
-                  message={t('settings:storageLocationActionFailed')}
-                  detail={errorText(locationProblem)}
-                />
-              )}
+              {locationProblem != null && (() => {
+                const failure: unknown = locationProblem instanceof MailxClientError ? locationProblem.failure : locationProblem
+                const rejected = (
+                  locationProblemSource === 'pick'
+                  && failure && typeof failure === 'object'
+                  && 'field' in failure && typeof failure.field === 'string' && STORAGE_PICK_TARGET_FIELDS.has(failure.field)
+                  && 'message' in failure && typeof failure.message === 'string'
+                ) ? failure.message : ''
+                return (
+                  <ErrorNotice
+                    message={rejected ? t('common:storageRescuePickRejectedTitle') : t('settings:storageLocationActionFailed')}
+                    detail={rejected ? `${rejected} — ${errorText(locationProblem)}` : errorText(locationProblem)}
+                  />
+                )
+              })()}
             </div>
           ) : null}
         </SettingsGroup>
@@ -352,7 +379,7 @@ export function OfflineStoragePane({
       </SettingsGroup>
 
       {inspection && (
-        <Dialog open onOpenChange={(next) => { if (!next && !locationBusy) setInspection(null) }}>
+        <Dialog open onOpenChange={(next) => { if (!next && !locationBusy) { setInspection(null); setLocationProblem(null); setLocationProblemSource('other') } }}>
           <DialogContent>
             <DialogHeader>
               <DialogTitle>
@@ -381,12 +408,18 @@ export function OfflineStoragePane({
               {inspection.action === 'switchToExisting' && (
                 <p className="text-muted-foreground">{t('settings:storageLocationConfirmSwitchCredNote')}</p>
               )}
+              {inspection.cloudSyncWarning && (
+                <Alert>
+                  <AlertTitle>{t('common:storageCloudSyncWarningTitle')}</AlertTitle>
+                  <AlertDescription>{t('common:storageCloudSyncWarningDescription')}</AlertDescription>
+                </Alert>
+              )}
             </div>
             {locationProblem != null && (
               <ErrorNotice message={t('settings:storageLocationActionFailed')} detail={errorText(locationProblem)} />
             )}
             <DialogFooter>
-              <Button type="button" variant="ghost" onClick={() => setInspection(null)} disabled={locationBusy}>
+              <Button type="button" variant="ghost" onClick={() => { setInspection(null); setLocationProblem(null); setLocationProblemSource('other') }} disabled={locationBusy}>
                 {t('mail:cancel')}
               </Button>
               <Button type="button" disabled={locationBusy} onClick={() => void applyPickedLocation()}>

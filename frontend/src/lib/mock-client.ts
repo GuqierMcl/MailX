@@ -5675,6 +5675,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       mcpAgentsNeedRefresh: false,
     }),
     revealStorageDirectory: async () => undefined,
+    repairStorageDatabase: async () => ({ backupDir: '', salvagedRows: 0, skippedCorruptTables: 0 }),
     onStorageMigration: () => () => undefined,
     async setMcpEnabled(enabled) {
       settings = {

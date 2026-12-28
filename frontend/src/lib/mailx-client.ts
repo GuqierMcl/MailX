@@ -224,6 +224,7 @@ import type {
   E2eeSyncConfigInput,
   E2eeSyncStatus,
   EwsSettingsDiscovery,
+  DatabaseRepairReport,
   UiArea,
 } from '@/generated/accounts'
 import type { StartupStatus } from '@/generated/startup'
@@ -398,6 +399,8 @@ export interface PendingStorageCleanup {
   bytes: number
 }
 
+export type { DatabaseRepairReport }
+
 export interface StorageTargetInspection {
   pickToken: string
   selectedDir: string
@@ -406,6 +409,7 @@ export interface StorageTargetInspection {
   sourceBytes: number
   availableBytes: number | null
   existingDatabase: boolean
+  cloudSyncWarning?: boolean
 }
 
 export interface StorageLocationSnapshot {
@@ -962,6 +966,7 @@ export interface MailxClient {
   restoreDefaultStorageLocation(mode: RestoreDefaultMode): Promise<void>
   cleanupPreviousStorageLocation(dismissOnly: boolean): Promise<StorageLocationSnapshot>
   revealStorageDirectory(target: RevealStorageTarget): Promise<void>
+  repairStorageDatabase(): Promise<DatabaseRepairReport>
   onStorageMigration(listener: (progress: StorageMigrationProgress) => void): () => void
   /** Resolves once the host event listener is registered. */
   onSettingsChanged(listener: (change: { revision: number }) => void): Promise<() => void>
@@ -1458,6 +1463,7 @@ export function createDesktopClient(): MailxClient {
     restoreDefaultStorageLocation: (mode) => call<void>('storage_restore_default', { mode }),
     cleanupPreviousStorageLocation: (dismissOnly) => call<StorageLocationSnapshot>('storage_cleanup_previous', { dismissOnly }),
     revealStorageDirectory: (target) => call<void>('storage_reveal_directory', { target }),
+    repairStorageDatabase: () => call<DatabaseRepairReport>('storage_repair_database'),
     onStorageMigration: (listener) => subscribe<StorageMigrationProgress>('mailx://storage-migration', listener),
     testNotification: () => call<void>('notifications_test'),
     previewSound: (sound) => call<void>('notifications_preview_sound', { sound }),

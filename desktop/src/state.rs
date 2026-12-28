@@ -125,6 +125,9 @@ impl DesktopState {
             .ok()
             .and_then(|mut s| s.take());
         let core = self.0.core.lock().ok().and_then(|mut s| s.take());
+        if let Some(ref core) = core {
+            core.arm_shutdown_checkpoint();
+        }
         drop(assistant);
         drop(ai);
         drop(settings);
@@ -190,6 +193,10 @@ impl DesktopState {
             .lock()
             .map_err(|_| AppError::new(ErrorCode::Internal))?
             .clone()
+    }
+
+    pub(crate) fn diagnostics_sink(&self) -> Option<mailx_core::diagnostics::DiagnosticSink> {
+        self.0.events.diagnostics()
     }
 
     /// The persisted `mcp.enabled` switch; false when settings cannot be read.
@@ -661,6 +668,7 @@ fn can_retry(error: &AppError) -> bool {
     matches!(
         error.code,
         ErrorCode::StorageUnavailable
+            | ErrorCode::StorageCorrupt
             | ErrorCode::AlreadyOpen
             | ErrorCode::SecretStoreLocked
             | ErrorCode::SecretStoreUnavailable

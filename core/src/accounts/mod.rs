@@ -144,11 +144,40 @@ impl AccountService {
                 std::collections::HashMap::new(),
             )),
         };
-        service.recover()?;
+        service.recover().inspect_err(|err| {
+            if let Some(sink) = service.diagnostics.get() {
+                sink(crate::diagnostics::DiagnosticEvent::StartupStageFailure {
+                    stage: crate::diagnostics::StartupFailureStage::RecoverAccountJournals,
+                    code: err.code,
+                    cause: Some(crate::diagnostics::StorageDiagnosticCause::from_app_error(
+                        err,
+                    )),
+                    sqlite_extended_code: None,
+                });
+            }
+        })?;
         // POP3 has no folder commands, so its container is repaired before any
         // worker can look at the account.
-        service.storage.ensure_pop3_containers()?;
+        service
+            .storage
+            .ensure_pop3_containers()
+            .inspect_err(|err| {
+                if let Some(sink) = service.diagnostics.get() {
+                    sink(crate::diagnostics::DiagnosticEvent::StartupStageFailure {
+                        stage: crate::diagnostics::StartupFailureStage::RecoverAccountJournals,
+                        code: err.code,
+                        cause: Some(crate::diagnostics::StorageDiagnosticCause::from_app_error(
+                            err,
+                        )),
+                        sqlite_extended_code: None,
+                    });
+                }
+            })?;
         Ok(service)
+    }
+
+    pub(crate) fn checkpoint_for_shutdown(&self) {
+        self.storage.checkpoint_for_shutdown();
     }
 
     pub(crate) fn open_read_only_sibling(path: &Path, primary: &Self) -> Result<Self, AppError> {

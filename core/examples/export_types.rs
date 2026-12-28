@@ -553,5 +553,6 @@ fn main() {
         E2eeBackupImportRequest,
         E2eeBackupImportOutcome,
         E2eeSyncChanged,
+        DatabaseRepairReport,
     );
 }

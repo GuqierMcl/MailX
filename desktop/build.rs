@@ -64,6 +64,7 @@ fn main() {
             "storage_restore_default",
             "storage_cleanup_previous",
             "storage_reveal_directory",
+            "storage_repair_database",
             "accounts_list",
             "accounts_get",
             "accounts_create",

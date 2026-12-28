@@ -234,4 +234,88 @@ describe('startup gate', () => {
     await userEvent.click(dialog.querySelector('button:last-child')!)
     expect(await screen.findByText(/不是有效的当前版本 MailX 数据库/)).toBeInTheDocument()
   })
+
+  it('offers one-click database repair when startup fails with storageCorrupt and displays rejected pick path', async () => {
+    const client = testClient([], {
+      state: 'failed',
+      revision: 1,
+      canRetry: true,
+      error: { code: 'storageCorrupt', message: '', field: null },
+    })
+    client.getStorageLocation.mockResolvedValue({
+      mode: 'custom',
+      currentDir: 'J:\\MailX Box\\MailX',
+      defaultDir: 'C:\\Users\\Alice\\AppData\\Roaming\\MailX',
+      defaultDirHasDatabase: false,
+      canChange: true,
+      canRestoreDefault: true,
+      pendingCleanup: null,
+      migration: null,
+      lastMigrationError: null,
+      mcpAgentsNeedRefresh: false,
+    })
+    client.pickStorageDirectory.mockRejectedValueOnce({
+      code: 'validation',
+      field: 'storageInvalidDatabase',
+      message: 'K:\\MailX Box\\MailX',
+    })
+    client.repairStorageDatabase.mockResolvedValueOnce({
+      backupDir: 'J:\\MailX Box\\MailX\\backups\\corrupt-20261228',
+      salvagedRows: 42,
+      skippedCorruptTables: 0,
+    })
+
+    renderStartup(client)
+    expect(await screen.findByText(/本地数据库或索引文件已损坏/)).toBeInTheDocument()
+    expect(await screen.findByText('J:\\MailX Box\\MailX')).toBeInTheDocument()
+
+    // Rejected folder pick names both the kept path and the rejected K: path.
+    await userEvent.click(screen.getByRole('button', { name: '重新选择数据目录…' }))
+    expect(await screen.findByText('未能切换到所选目录，已保留当前配置路径')).toBeInTheDocument()
+    expect(screen.getByText(/K:\\MailX Box\\MailX/)).toBeInTheDocument()
+
+    // Clicking Repair opens confirmation dialog and invokes repairStorageDatabase().
+    await userEvent.click(screen.getByRole('button', { name: '尝试自动修复本地数据' }))
+    const repairDialog = await screen.findByRole('dialog', { name: '自动备份并修复本地数据库？' })
+    await userEvent.click(repairDialog.querySelector('button:last-child')!)
+    await waitFor(() => expect(client.repairStorageDatabase).toHaveBeenCalledTimes(1))
+  })
+
+  it('shows advisory cloud-sync warning in switch confirmation dialog without blocking confirmation', async () => {
+    const client = testClient([], {
+      state: 'failed',
+      revision: 1,
+      canRetry: true,
+      error: { code: 'storageUnavailable', message: 'E:\\MailX', field: 'customStorageMissing' },
+    })
+    client.getStorageLocation.mockResolvedValue({
+      mode: 'custom',
+      currentDir: 'E:\\MailX',
+      defaultDir: 'C:\\Users\\Alice\\AppData\\Roaming\\MailX',
+      defaultDirHasDatabase: false,
+      canChange: true,
+      canRestoreDefault: true,
+      pendingCleanup: null,
+      migration: null,
+      lastMigrationError: null,
+      mcpAgentsNeedRefresh: false,
+    })
+    client.pickStorageDirectory.mockResolvedValueOnce({
+      pickToken: 'cloud-pick',
+      selectedDir: 'C:\\Users\\Alice\\OneDrive\\MailX',
+      resolvedDir: 'C:\\Users\\Alice\\OneDrive\\MailX',
+      action: 'migrateToEmpty',
+      sourceBytes: 0,
+      availableBytes: 10_000_000,
+      existingDatabase: false,
+      cloudSyncWarning: true,
+    })
+
+    renderStartup(client)
+    await userEvent.click(await screen.findByRole('button', { name: '重新选择数据目录…' }))
+    const dialog = await screen.findByRole('dialog', { name: '切换到所选数据目录？' })
+    expect(dialog).toHaveTextContent('检测到该目录可能位于网盘实时同步文件夹内')
+    await userEvent.click(dialog.querySelector('button:last-child')!)
+    await waitFor(() => expect(client.applyStorageLocation).toHaveBeenCalledWith('cloud-pick'))
+  })
 })

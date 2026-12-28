@@ -957,6 +957,7 @@ export function createHttpClient(session?: AbortSignal): MailxClient {
     restoreDefaultStorageLocation: () => unsupportedInWeb(),
     cleanupPreviousStorageLocation: () => unsupportedInWeb(),
     revealStorageDirectory: () => unsupportedInWeb(),
+    repairStorageDatabase: () => unsupportedInWeb(),
     onStorageMigration: () => () => undefined,
     onSettingsChanged: async (listener) => sse.subscribe<{ revision: number }>(HOST_EVENTS.settingsChanged, listener),
     async testNotification(): Promise<void> {

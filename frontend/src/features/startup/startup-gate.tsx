@@ -14,6 +14,7 @@ import { appLogoUrl, cachedAppearance } from '@/lib/appearance'
 import { supports } from '@/lib/host'
 import { subscribeWebStartupInterruption } from '@/lib/http-client'
 import {
+  MailxClientError,
   clientFailure,
   clientFailureCode,
   type ClientFailure,
@@ -405,6 +406,29 @@ function TransportFailureScreen({ failure, onRetry }: { failure: QueryFailure, o
   )
 }
 
+const STORAGE_PICK_TARGET_FIELDS = new Set([
+  'storageSameDirectory',
+  'storageNestedDirectory',
+  'storageInsideAppDirectory',
+  'storageInsideTempDirectory',
+  'storageDirectoryNotEmpty',
+  'storageUnwritableDirectory',
+  'storageInsufficientSpace',
+  'storageInvalidDatabase',
+])
+
+function rejectedStoragePath(error: unknown): string {
+  const failure: unknown = error instanceof MailxClientError ? error.failure : error
+  if (
+    failure && typeof failure === 'object'
+    && 'field' in failure && typeof failure.field === 'string' && STORAGE_PICK_TARGET_FIELDS.has(failure.field)
+    && 'message' in failure && typeof failure.message === 'string' && failure.message.length > 0
+  ) {
+    return failure.message
+  }
+  return ''
+}
+
 function StartupFailureScreen({
   client,
   status,
@@ -420,13 +444,17 @@ function StartupFailureScreen({
   const field = status.error.field
   const isPortableBlock = field === 'portableTempDir' || field === 'portableUnwritableDir'
   const isCustomStorageError = field === 'customStorageMissing' || field === 'customStorageCorrupt'
+  const isStorageCorrupt = status.error.code === 'storageCorrupt'
   const canQueryStorage = supports('storageLocation')
 
   const [storageInfo, setStorageInfo] = useState<StorageLocationSnapshot | null>(null)
   const [rescueBusy, setRescueBusy] = useState(false)
+  const [repairBusy, setRepairBusy] = useState(false)
   const [rescueError, setRescueError] = useState<unknown>(null)
+  const [rescueErrorSource, setRescueErrorSource] = useState<'pick' | 'other'>('other')
   const [picked, setPicked] = useState<StorageTargetInspection | null>(null)
   const [restoreConfirmOpen, setRestoreConfirmOpen] = useState(false)
+  const [repairConfirmOpen, setRepairConfirmOpen] = useState(false)
 
   useEffect(() => {
     if (!canQueryStorage) return
@@ -437,18 +465,32 @@ function StartupFailureScreen({
     return () => { active = false }
   }, [canQueryStorage, client, status.revision])
 
-  const showStorageRescue = supports('storageLocation')
+  const canChooseFolder = supports('storageLocation')
+    && !isPortableBlock
+    && (
+      isCustomStorageError
+      || Boolean(storageInfo?.canRestoreDefault)
+      || (isStorageCorrupt && Boolean(storageInfo?.canChange))
+    )
+  const canRestoreDefault = supports('storageLocation')
     && !isPortableBlock
     && (isCustomStorageError || Boolean(storageInfo?.canRestoreDefault))
+  const canRepairDatabase = supports('storageLocation')
+    && isStorageCorrupt
+    && !isCustomStorageError
+    && !isPortableBlock
+  const showStorageRescue = canChooseFolder || canRestoreDefault || canRepairDatabase
 
   const chooseFolder = async () => {
-    if (rescueBusy) return
+    if (rescueBusy || repairBusy) return
     setRescueBusy(true)
     setRescueError(null)
+    setRescueErrorSource('other')
     try {
       const next = await client.pickStorageDirectory()
       if (next) setPicked(next)
     } catch (cause) {
+      setRescueErrorSource('pick')
       setRescueError(cause)
     } finally {
       setRescueBusy(false)
@@ -456,9 +498,10 @@ function StartupFailureScreen({
   }
 
   const confirmSwitch = async () => {
-    if (!picked || rescueBusy) return
+    if (!picked || rescueBusy || repairBusy) return
     setRescueBusy(true)
     setRescueError(null)
+    setRescueErrorSource('other')
     try {
       await client.applyStorageLocation(picked.pickToken)
       setPicked(null)
@@ -470,9 +513,10 @@ function StartupFailureScreen({
   }
 
   const confirmRestoreDefault = async () => {
-    if (rescueBusy) return
+    if (rescueBusy || repairBusy) return
     setRescueBusy(true)
     setRescueError(null)
+    setRescueErrorSource('other')
     try {
       await client.restoreDefaultStorageLocation('switchOnly')
       setRestoreConfirmOpen(false)
@@ -483,7 +527,26 @@ function StartupFailureScreen({
     }
   }
 
-  const displayPath = storageInfo?.currentDir || status.error.message || ''
+  const confirmRepairDatabase = async () => {
+    if (rescueBusy || repairBusy) return
+    setRepairBusy(true)
+    setRescueError(null)
+    setRescueErrorSource('other')
+    try {
+      await client.repairStorageDatabase()
+      setRepairConfirmOpen(false)
+      onRetry()
+    } catch (cause) {
+      setRescueError(cause)
+    } finally {
+      setRepairBusy(false)
+    }
+  }
+
+  const displayPath = storageInfo?.currentDir
+    || (isCustomStorageError || isPortableBlock ? status.error.message : '')
+    || ''
+  const rejectedPath = rescueErrorSource === 'pick' ? rejectedStoragePath(rescueError) : ''
 
   return (
     <StartupShell>
@@ -498,7 +561,7 @@ function StartupFailureScreen({
           detail={isPortableBlock ? undefined : t('common:initializationRetryHint')}
           actionLabel={isPortableBlock ? undefined : (retrying ? t('common:retrying') : t('common:retryInitialization'))}
           onAction={!isPortableBlock && status.canRetry ? onRetry : undefined}
-          actionDisabled={retrying || rescueBusy}
+          actionDisabled={retrying || rescueBusy || repairBusy}
         />
 
         {(showStorageRescue || isPortableBlock) && displayPath && (
@@ -510,23 +573,45 @@ function StartupFailureScreen({
 
         {showStorageRescue && (
           <div className="flex flex-wrap items-center justify-center gap-2">
-            <Button type="button" variant="outline" size="sm" disabled={rescueBusy} onClick={() => void chooseFolder()}>
-              {t('common:storageRescueChooseFolder')}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={rescueBusy}
-              onClick={() => { setRescueError(null); setRestoreConfirmOpen(true) }}
-            >
-              {t('common:storageRescueRestoreDefault')}
-            </Button>
+            {canRepairDatabase && (
+              <Button
+                type="button"
+                size="sm"
+                disabled={rescueBusy || repairBusy || retrying}
+                onClick={() => { setRescueError(null); setRescueErrorSource('other'); setRepairConfirmOpen(true) }}
+              >
+                {repairBusy ? t('common:storageRescueRepairing') : t('common:storageRescueRepairAction')}
+              </Button>
+            )}
+            {canChooseFolder && (
+              <Button type="button" variant="outline" size="sm" disabled={rescueBusy || repairBusy} onClick={() => void chooseFolder()}>
+                {t('common:storageRescueChooseFolder')}
+              </Button>
+            )}
+            {canRestoreDefault && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={rescueBusy || repairBusy}
+                onClick={() => { setRescueError(null); setRescueErrorSource('other'); setRestoreConfirmOpen(true) }}
+              >
+                {t('common:storageRescueRestoreDefault')}
+              </Button>
+            )}
           </div>
         )}
 
-        {!picked && !restoreConfirmOpen && rescueError != null && (
-          <ErrorNotice layout="centered" message={errorText(rescueError)} />
+        {!picked && !restoreConfirmOpen && !repairConfirmOpen && rescueError != null && (
+          rescueErrorSource === 'pick' ? (
+            <ErrorNotice
+              layout="centered"
+              message={t('common:storageRescuePickRejectedTitle')}
+              detail={rejectedPath ? `${rejectedPath} — ${errorText(rescueError)}` : errorText(rescueError)}
+            />
+          ) : (
+            <ErrorNotice layout="centered" message={errorText(rescueError)} />
+          )
         )}
 
         {picked && (
@@ -540,6 +625,12 @@ function StartupFailureScreen({
                     : t('common:storageRescueSwitchFresh', { path: picked.resolvedDir })}
                 </DialogDescription>
               </DialogHeader>
+              {picked.cloudSyncWarning && (
+                <Alert>
+                  <AlertTitle>{t('common:storageCloudSyncWarningTitle')}</AlertTitle>
+                  <AlertDescription>{t('common:storageCloudSyncWarningDescription')}</AlertDescription>
+                </Alert>
+              )}
               {rescueError != null && <ErrorNotice message={errorText(rescueError)} />}
               <DialogFooter>
                 <Button type="button" variant="ghost" disabled={rescueBusy} onClick={() => { setPicked(null); setRescueError(null) }}>
@@ -547,6 +638,26 @@ function StartupFailureScreen({
                 </Button>
                 <Button type="button" disabled={rescueBusy} onClick={() => void confirmSwitch()}>
                   {t('common:storageRescueSwitchConfirm')}
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+        )}
+
+        {repairConfirmOpen && (
+          <Dialog open onOpenChange={(next) => { if (!next && !repairBusy) { setRepairConfirmOpen(false); setRescueError(null) } }}>
+            <DialogContent>
+              <DialogHeader>
+                <DialogTitle>{t('common:storageRescueRepairTitle')}</DialogTitle>
+                <DialogDescription>{t('common:storageRescueRepairDescription')}</DialogDescription>
+              </DialogHeader>
+              {rescueError != null && <ErrorNotice message={errorText(rescueError)} />}
+              <DialogFooter>
+                <Button type="button" variant="ghost" disabled={repairBusy} onClick={() => { setRepairConfirmOpen(false); setRescueError(null) }}>
+                  {t('common:storageRescueCancel')}
+                </Button>
+                <Button type="button" disabled={repairBusy} onClick={() => void confirmRepairDatabase()}>
+                  {repairBusy ? t('common:storageRescueRepairing') : t('common:storageRescueRepairConfirm')}
                 </Button>
               </DialogFooter>
             </DialogContent>

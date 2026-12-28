@@ -135,5 +135,7 @@
   "storageUnwritableDirectory": "所选目录不可写或无法访问，请检查文件夹权限后重试。",
   "storageInsufficientSpace": "目标磁盘剩余空间不足，无法完整复制现有邮件数据，请释放空间或更换其他磁盘。",
   "storageCloseComposers": "请先保存并关闭所有独立写信窗口，再更改数据存储目录。",
-  "storageInvalidDatabase": "所选目录中的 mailx.sqlite3 不是有效的当前版本 MailX 数据库，或文件已损坏。请选择其他目录。"
+  "storageInvalidDatabase": "所选目录中的 mailx.sqlite3 不是有效的当前版本 MailX 数据库，或文件已损坏。请选择其他目录。",
+  "storageCorrupt": "本地数据库或索引文件已损坏。服务器上的邮件与本地正文缓存均完好，可尝试自动修复本地数据或重新选择数据目录。",
+  "storageRepairUnrecoverable": "自动修复无法读取该数据库文件头，原始文件已原样保留。请重新选择空目录从服务器重新同步，或从备份恢复。"
 }
