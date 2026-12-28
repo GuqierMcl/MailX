@@ -12,6 +12,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { toast } from '@/components/ui/toast'
 import type { SmimeSignatureInfo, SmimeSignatureStatus } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
+import { writeClipboardText } from '@/lib/clipboard'
 import { smimeKeys } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
 import { PlainBodySurface } from '../body-context-menu'
@@ -107,10 +108,8 @@ function CertificateActions({ client, signer }: { client: MailxClient; signer: S
     onError: (error) => toast.error(errorText(error)),
   })
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(signer.certificatePem)
-      toast.success(t('mail:smime.copiedPem'))
-    } catch (cause) { toast.error(errorText(cause)) }
+    if (await writeClipboardText(signer.certificatePem)) toast.success(t('mail:smime.copiedPem'))
+    else toast.error(t('common:copyFailed'))
   }
   return (
     <>

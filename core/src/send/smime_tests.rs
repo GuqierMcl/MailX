@@ -66,6 +66,7 @@ fn request(draft: &Draft, mode: SmimeSendMode, digest: SmimeDigest) -> QueueSend
         expected_revision: draft.revision,
         client_mutation_id: id(),
         scheduled_at: None,
+        watch_reply_until: None,
         openpgp: None,
         smime: Some(SmimeSendOptions {
             mode,

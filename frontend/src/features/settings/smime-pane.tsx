@@ -15,8 +15,9 @@ import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toast'
 import type { SmimeCertificateInfo } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
+import { writeClipboardText } from '@/lib/clipboard'
 import { smimeKeys } from '@/lib/query-client'
-import { SettingsGroup, SettingsLoadError } from './settings-layout'
+import { SettingsDisclosure, SettingsLoadError } from './settings-layout'
 
 async function fileBase64(file: File): Promise<string> {
   if (file.size > 8 * 1024 * 1024) throw new Error('too large')
@@ -82,13 +83,19 @@ export function SmimePane({ client }: { client: MailxClient }) {
   if (query.isError) return <SettingsLoadError error={query.error} onRetry={() => void query.refetch()} disabled={query.isFetching} />
   const copyCertificate = async (certificate: SmimeCertificateInfo) => {
     try {
-      await navigator.clipboard.writeText((await client.exportSmimeCertificate(certificate.id)).pemChain)
-      toast.success(t('settings:smime.copied'))
+      const pem = (await client.exportSmimeCertificate(certificate.id)).pemChain
+      if (await writeClipboardText(pem)) toast.success(t('settings:smime.copied'))
+      else toast.error(t('common:copyFailed'))
     } catch (cause) { toast.error(errorText(cause)) }
   }
   return (
     <>
-      <SettingsGroup title={t('settings:smime.title')} description={t('settings:smime.description')}>
+      <SettingsDisclosure
+        title={t('settings:smime.title')}
+        anchor="encryption.smime"
+        childAnchors={['encryption.smime']}
+      >
+        <p className="pt-4 pb-1 text-xs leading-relaxed text-muted-foreground">{t('settings:smime.description')}</p>
         <div className="grid gap-4 py-4 sm:grid-cols-2">
           <div className="space-y-2 sm:col-span-2">
             <Label htmlFor="smime-name">{t('settings:smime.name')}</Label>
@@ -145,7 +152,7 @@ export function SmimePane({ client }: { client: MailxClient }) {
             </li>
           ))}
         </ul>
-      </SettingsGroup>
+      </SettingsDisclosure>
       <AlertDialog open={removing !== null} onOpenChange={(open) => !open && setRemoving(null)}>
         <AlertDialogContent>
           <AlertDialogHeader><AlertDialogTitle>{t('settings:smime.delete')}</AlertDialogTitle>

@@ -5292,7 +5292,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (!source.name.trim() || !source.certificateBase64) throw new MailxClientError({ code: 'validation', message: '请选择证书文件并填写名称。', field: 'source' })
       const now = new Date().toISOString()
       const info: SmimeCertificateInfo = {
-        id: crypto.randomUUID(), name: source.name.trim(), fingerprintSha256: crypto.randomUUID().replaceAll('-', '').toUpperCase(),
+        id: randomUuid(), name: source.name.trim(), fingerprintSha256: randomUuid().replaceAll('-', '').toUpperCase(),
         subject: source.trustCa ? 'Mock CA' : `CN=${source.name}`, issuer: 'Mock issuer', notBefore: now, notAfter: '2035-01-01T00:00:00Z',
         emailAddresses: source.trustCa ? [] : ['mock@example.com'], hasPrivateKey: !source.trustCa,
         trustCa: source.trustCa, canSign: !source.trustCa, canEncrypt: !source.trustCa, importedAt: now,

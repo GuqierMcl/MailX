@@ -2064,7 +2064,7 @@
   "openpgpLookupImport": "导入",
   "openpgpLookupSearch": "搜索",
   "smime": {
-    "title": "S/MIME 证书",
+    "title": "S/MIME 证书管理",
     "description": "导入签名身份、接收者公开证书和受信任 CA。私钥加密保存在本机，密码存入系统密钥库。",
     "name": "显示名称",
     "autoDetectHint": "支持识别 PEM、DER、PFX/P12 和 P7S/P7B/P7C。签名文件仅包含公开证书。过期证书可导入用于核验历史邮件，但不会用于新邮件签名或加密。",

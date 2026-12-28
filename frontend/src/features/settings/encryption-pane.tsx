@@ -29,7 +29,7 @@ import { BackupDialog, ExpiryDialog, GenerateKeyDialog, LookupDialog, RevokeDial
 import {
   formatFingerprint, useDeleteOpenPgpKey, useOpenPgpState, useSetOpenPgpSenderDefaults, useSetOpenPgpSenderKey,
 } from './openpgp-queries'
-import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsSaveError } from './settings-layout'
+import { SettingsDisclosure, SettingsGroup, SettingsLoadError, SettingsPage, SettingsSaveError } from './settings-layout'
 import { SmimePane } from './smime-pane'
 
 /** Select value for "no personal key". Fingerprints are hex, so it cannot collide. */
@@ -138,7 +138,13 @@ export function EncryptionPane({ client }: { client: MailxClient }) {
         <SettingsSaveError update={setDefaults} />
       </SettingsGroup>
 
-      <SettingsGroup title={t('settings:openpgpKeyManager')} description={t('settings:openpgpKeyManagerDescription')} anchor="encryption.keyManager">
+      <SettingsDisclosure
+        title={t('settings:openpgpKeyManager')}
+        summary={keys.length === 0 ? t('settings:openpgpNoKeys') : t('settings:openpgpKeyCount', { count: keys.length })}
+        anchor="encryption.keyManager"
+        childAnchors={['encryption.keyManager']}
+      >
+        <p className="pt-3 pb-1 text-xs leading-relaxed text-muted-foreground">{t('settings:openpgpKeyManagerDescription')}</p>
         <div className="flex items-center justify-between gap-3 py-3">
           <p className="text-sm text-muted-foreground">
             {keys.length === 0 ? t('settings:openpgpNoKeys') : t('settings:openpgpKeyCount', { count: keys.length })}
@@ -173,7 +179,7 @@ export function EncryptionPane({ client }: { client: MailxClient }) {
             ))}
           </ul>
         )}
-      </SettingsGroup>
+      </SettingsDisclosure>
 
       <SmimePane client={client} />
 

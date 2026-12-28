@@ -229,6 +229,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'security.trustedImageSources', section: 'security', labelKey: 'trustedImageSources', descriptionKey: 'trustedImageSourcesDescription', keywords: 'trusted images senders domains 信任 图片 发件人 域名' },
   { id: 'encryption.personalKeys', section: 'encryption', labelKey: 'openpgpPersonalKeys', descriptionKey: 'openpgpPersonalKeysDescription', keywords: 'openpgp pgp encryption keys 加密 密钥 个人' },
   { id: 'encryption.keyManager', section: 'encryption', labelKey: 'openpgpKeyManager', descriptionKey: 'openpgpKeyManagerDescription', keywords: 'openpgp pgp keys generate import 加密 密钥 管理' },
+  { id: 'encryption.smime', section: 'encryption', labelKey: 'smime.title', descriptionKey: 'smime.description', keywords: 'smime s/mime certificate 加密 证书 签名 管理' },
 
   // Web account & security (self-hosted Web only)
   { id: 'webAccount.identity', section: 'webAccount', labelKey: 'webAccountIdentityGroup', keywords: 'account identity sign out 账号 身份 退出登录' },
