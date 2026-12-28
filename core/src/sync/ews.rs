@@ -199,7 +199,13 @@ async fn round(
         )
         .await;
         shared.emit_rule_effects(&round.rule_effects);
-        shared.announce(token, round.arrivals).await;
+        shared
+            .announce(
+                token,
+                round.arrivals,
+                round.rule_effects.suppress_notification_ids,
+            )
+            .await;
         match result {
             Ok(()) => shared.folder_update(token, &folder_id, |folder| {
                 folder.phase = manager::FolderSyncPhase::Idle;
@@ -840,18 +846,11 @@ fn store_snapshot(
             .collect();
         if !arrived.is_empty() {
             let rule_effects = service.apply_incoming_rules_to_uids(target, &arrived, now);
-            let mut arrivals = service.new_arrivals(
+            let arrivals = service.new_arrivals(
                 target,
                 &arrived,
                 &(now - Duration::hours(24)).to_rfc3339_opts(SecondsFormat::Millis, true),
             )?;
-            if !rule_effects.suppress_notification_ids.is_empty() {
-                arrivals.retain(|item| {
-                    !rule_effects
-                        .suppress_notification_ids
-                        .contains(&item.email_id)
-                });
-            }
             round.changed |= rule_effects.affected.changed_count > 0;
             round.rule_effects = rule_effects;
             round.arrivals = arrivals;

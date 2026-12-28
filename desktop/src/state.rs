@@ -729,6 +729,7 @@ mod tests {
             Arc::new(MemorySecrets::default()),
             Arc::new(crate::DesktopEvents {
                 ui: Arc::new(|_: &mailx_core::CoreEvent| {}),
+                handle: None,
                 diagnostics: Arc::new(Mutex::new(Some(logs.sink()))),
             }),
         );
@@ -809,6 +810,7 @@ mod tests {
             Arc::new(MemorySecrets::default()),
             Arc::new(crate::DesktopEvents {
                 ui: Arc::new(|_: &mailx_core::CoreEvent| {}),
+                handle: None,
                 diagnostics: Arc::new(Mutex::new(Some(logs.sink()))),
             }),
         );

@@ -588,6 +588,7 @@ async fn sync_maildrop(
 
     let mut rule_tags_changed = false;
     let mut rule_account_ids: Vec<String> = Vec::new();
+    let mut suppressed_notification_ids: HashSet<String> = HashSet::new();
     if state.policy.initial_sync_completed && !stored_ids.is_empty() {
         let rule_effects = {
             let mut service = lock_service(service);
@@ -595,9 +596,6 @@ async fn sync_maildrop(
                 service.apply_incoming_rules_to_message_ids(account_id, &stored_ids, Utc::now());
             if !effects.wake_accounts.is_empty() {
                 let _ = service.execute_local_deletions(account_id, Utc::now());
-            }
-            if !effects.suppress_notification_ids.is_empty() {
-                arrivals.retain(|item| !effects.suppress_notification_ids.contains(&item.email_id));
             }
             if effects.affected.changed_count > 0 {
                 for item in &mut arrivals {
@@ -608,6 +606,7 @@ async fn sync_maildrop(
         };
         rule_tags_changed = rule_effects.tags_changed;
         rule_account_ids = rule_effects.affected.account_ids;
+        suppressed_notification_ids = rule_effects.suppress_notification_ids;
     }
 
     // Only after this round's new mail is durably stored: `deleteAfterFetch`
@@ -639,7 +638,13 @@ async fn sync_maildrop(
 
     let quit = session.quit().await;
     if !arrivals.is_empty() && !settling_history {
-        announce(service, account_id, arrivals, events);
+        announce(
+            service,
+            account_id,
+            arrivals,
+            &suppressed_notification_ids,
+            events,
+        );
     }
     let state_changed_count = u32::try_from(stored_ids.len())
         .unwrap_or(u32::MAX)
@@ -1153,20 +1158,29 @@ fn announce(
     service: &Arc<Mutex<AccountService>>,
     account_id: &str,
     arrivals: Vec<NewMailMessage>,
+    suppressed_notification_ids: &HashSet<String>,
     events: &Events,
 ) {
-    let mail = {
+    let (inbox_mail, notification_mail) = {
         let service = lock_service(service);
         let Ok(account_name) = service.display_name(account_id) else {
             return;
         };
-        match service.prepare_new_mail(account_id, account_name, arrivals) {
-            Ok(mail) => mail,
+        match service.prepare_inbox_arrivals(
+            account_id,
+            account_name,
+            arrivals,
+            suppressed_notification_ids,
+        ) {
+            Ok(mails) => mails,
             Err(_) => return,
         }
     };
-    if let Some(mail) = mail {
-        events.emit(&CoreEvent::NewMail(mail));
+    if let Some(inbox_mail) = inbox_mail {
+        events.on_inbox_arrivals(&inbox_mail);
+    }
+    if let Some(notification_mail) = notification_mail {
+        events.emit(&CoreEvent::NewMail(notification_mail));
     }
 }
 

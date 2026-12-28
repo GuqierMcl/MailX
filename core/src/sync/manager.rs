@@ -560,21 +560,32 @@ impl Shared {
         self: &Arc<Self>,
         token: &WorkerToken,
         arrivals: Vec<NewMailMessage>,
+        suppressed_notification_ids: HashSet<String>,
     ) {
         if arrivals.is_empty() {
             return;
         }
         let id = token.account_id.clone();
         let account_id = token.account_id.clone();
-        let Ok(Some(mail)) = with_store(self, token, move |service| {
+        let Ok((inbox_mail, notification_mail)) = with_store(self, token, move |service| {
             let account = service.get(&id)?;
-            service.prepare_new_mail(&account_id, account.display_name, arrivals)
+            service.prepare_inbox_arrivals(
+                &account_id,
+                account.display_name,
+                arrivals,
+                &suppressed_notification_ids,
+            )
         })
         .await
         else {
             return;
         };
-        self.events.emit(&CoreEvent::NewMail(mail));
+        if let Some(inbox_mail) = inbox_mail {
+            self.events.on_inbox_arrivals(&inbox_mail);
+        }
+        if let Some(notification_mail) = notification_mail {
+            self.events.emit(&CoreEvent::NewMail(notification_mail));
+        }
     }
 
     fn begin_round_for(&self, token: &WorkerToken, only_folders: Option<&HashSet<String>>) {
@@ -2951,7 +2962,13 @@ where
             let changed = round.changed;
             // Stored arrivals are announced even if the round failed afterwards:
             // the cursor already moved past them, so they never come up again.
-            shared.announce(token, round.arrivals).await;
+            shared
+                .announce(
+                    token,
+                    round.arrivals,
+                    round.rule_effects.suppress_notification_ids,
+                )
+                .await;
             match result {
                 Ok(()) => {
                     any_succeeded = true;

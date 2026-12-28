@@ -879,17 +879,17 @@ impl Storage {
         &self,
         id: &str,
     ) -> Result<Option<(String, String, bool)>, AppError> {
+        let sql = format!(
+            "SELECT m.subject, m.received_at, m.is_read {} AND m.id = ?1 AND f.role = 'inbox' AND {} AND NOT {} AND NOT ({})",
+            super::messages::VISIBLE_MESSAGES,
+            super::messages::NOT_MOVING,
+            super::messages::archived_sql!(),
+            super::messages::blocked_sql!()
+        );
         Ok(self
             .db
-            .query_row(
-                &format!(
-                    "SELECT m.subject, m.received_at, m.is_read {} AND m.id = ?1 AND f.role = 'inbox' AND NOT ({})",
-                    super::messages::VISIBLE_MESSAGES,
-                    super::messages::blocked_sql!()
-                ),
-                [id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
+            .prepare_cached(&sql)?
+            .query_row([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
             .optional()?)
     }
 

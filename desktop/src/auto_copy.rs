@@ -2,14 +2,14 @@
 //! when the webview is hidden or released; notification preferences are separate.
 
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::VecDeque,
     sync::{Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 
 use chrono::{DateTime, Utc};
 use mailx_core::mail::verification_code::is_candidate_subject;
-use mailx_core::{AppError, ErrorCode, MailxCore, NewMail, NotificationScope, SettingsSnapshot};
+use mailx_core::{AppError, ErrorCode, MailxCore, NewMail, SettingsSnapshot};
 use tauri::{AppHandle, Manager};
 
 use crate::{state::DesktopState, verification_codes};
@@ -19,7 +19,8 @@ const MAX_CANDIDATES: usize = 5;
 /// notification previews and the reader's own recognition.
 const MAX_WORKERS: usize = 1;
 const MAX_COPIED: usize = 512;
-const BATCH_TIMEOUT: Duration = Duration::from_secs(5);
+const BATCH_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_FUTURE_SKEW: chrono::Duration = chrono::Duration::minutes(2);
 
 #[derive(Default)]
 pub(crate) struct AutoCopy {
@@ -75,9 +76,6 @@ impl AutoCopy {
 struct Policy {
     revision: Option<u64>,
     enabled: bool,
-    scope: NotificationScope,
-    muted_accounts: HashSet<String>,
-    muted_senders: HashSet<String>,
     // Disabling and re-enabling must not resurrect work admitted before opt-out.
     epoch: u64,
     copied: VecDeque<String>,
@@ -87,19 +85,6 @@ struct Policy {
 }
 
 impl Policy {
-    fn allows(&self, message: &Message) -> bool {
-        if self.muted_accounts.contains(&message.account_id)
-            || self.muted_senders.contains(&message.sender_address)
-        {
-            return false;
-        }
-        match self.scope {
-            NotificationScope::All => true,
-            NotificationScope::MainList => message.in_main_list,
-            NotificationScope::PriorityOnly => message.is_priority,
-        }
-    }
-
     fn apply(&mut self, snapshot: &SettingsSnapshot) {
         if self
             .revision
@@ -108,56 +93,26 @@ impl Policy {
             return;
         }
         let enabled = snapshot.settings.mail.auto_copy_verification_codes;
-        let notifications = &snapshot.settings.notifications;
-        let scope = notifications.effective_scope();
-        let scope_tightened = matches!(
-            (self.scope, scope),
-            (
-                NotificationScope::All,
-                NotificationScope::MainList | NotificationScope::PriorityOnly
-            ) | (NotificationScope::MainList, NotificationScope::PriorityOnly)
-        );
-        if enabled != self.enabled || scope_tightened {
+        if enabled != self.enabled {
             self.epoch = self.epoch.wrapping_add(1);
             self.pending = None;
         }
         self.enabled = enabled;
-        self.scope = scope;
-        self.muted_accounts = notifications.muted_accounts.iter().cloned().collect();
-        self.muted_senders = notifications
-            .muted_senders
-            .iter()
-            .map(|sender| sender.trim().to_ascii_lowercase())
-            .filter(|sender| !sender.is_empty())
-            .collect();
         self.revision = Some(snapshot.revision);
-        if let Some(mut pending) = self.pending.take() {
-            pending.messages.retain(|message| self.allows(message));
-            if !pending.messages.is_empty() {
-                self.pending = Some(pending);
-            }
-        }
     }
 
     /// Capture consent when the event arrives, before any async scheduling.
     /// Bursts coalesce to five newest pending candidates instead of losing the
     /// newest event while the worker waits on older network reads.
     fn enqueue(&mut self, messages: Vec<Message>) -> bool {
-        if !self.enabled {
-            return false;
-        }
-        let filtered: Vec<Message> = messages
-            .into_iter()
-            .filter(|message| self.allows(message))
-            .collect();
-        if filtered.is_empty() {
+        if !self.enabled || messages.is_empty() {
             return false;
         }
         let pending = self.pending.get_or_insert_with(|| Batch {
             epoch: self.epoch,
             messages: Vec::new(),
         });
-        pending.messages.extend(filtered);
+        pending.messages.extend(messages);
         sort_candidates(&mut pending.messages);
         if self.workers >= MAX_WORKERS {
             return false;
@@ -177,7 +132,6 @@ impl Policy {
     fn admit(&self, epoch: u64, message: &Message, deadline: Instant) -> Result<(), AppError> {
         let rank = (message.received_at, message.email_id.clone());
         if !self.enabled
-            || !self.allows(message)
             || self.epoch != epoch
             || Instant::now() >= deadline
             || self.copied.contains(&message.email_id)
@@ -200,12 +154,8 @@ impl Policy {
 
 #[derive(Clone)]
 struct Message {
-    account_id: String,
     email_id: String,
-    sender_address: String,
     received_at: DateTime<Utc>,
-    is_priority: bool,
-    in_main_list: bool,
 }
 
 struct Batch {
@@ -231,16 +181,12 @@ fn candidates(mail: &NewMail, now: DateTime<Utc>) -> Vec<Message> {
                 .ok()?
                 .to_utc();
             let age = now.signed_duration_since(received_at);
-            if age < chrono::Duration::zero() || age > chrono::Duration::minutes(10) {
+            if age < -MAX_FUTURE_SKEW || age > chrono::Duration::minutes(10) {
                 return None;
             }
             Some(Message {
-                account_id: mail.account_id.clone(),
                 email_id: message.email_id.clone(),
-                sender_address: message.from.address.trim().to_ascii_lowercase(),
                 received_at,
-                is_priority: message.is_priority,
-                in_main_list: message.in_main_list,
             })
         })
         .collect::<Vec<_>>();
@@ -323,22 +269,14 @@ async fn process_batch(app: &AppHandle, batch: Batch) {
     let Batch { epoch, messages } = batch;
     let deadline = Instant::now() + BATCH_TIMEOUT;
     for message in messages {
-        let (active, allowed) = app
+        let active = app
             .state::<AutoCopy>()
             .policy
             .lock()
-            .map(|policy| {
-                (
-                    policy.enabled && policy.epoch == epoch,
-                    policy.allows(&message),
-                )
-            })
-            .unwrap_or((false, false));
+            .map(|policy| policy.enabled && policy.epoch == epoch)
+            .unwrap_or(false);
         if !active {
             break;
-        }
-        if !allowed {
-            continue;
         }
         let result = tokio::time::timeout_at(
             tokio::time::Instant::from_std(deadline),
@@ -346,7 +284,9 @@ async fn process_batch(app: &AppHandle, batch: Batch) {
         )
         .await;
         match result {
-            Ok(Ok(Some(_))) => {}
+            Ok(Ok(Some(_))) => {
+                verification_codes::recognized(app, message.email_id.clone());
+            }
             Ok(Ok(None)) => continue,
             Ok(Err(error)) => {
                 failure(app, error);
