@@ -28,7 +28,7 @@ import { WebInstanceSecurityContext } from '@/features/web-auth/web-instance-sec
 import { bodyAutoSizeEnabled, bodyDocumentUrl, bodySandbox, bodyScriptsEnabled } from '@/lib/host'
 import { cn } from '@/lib/utils'
 import { MAIL_FONT_SIZE_DEFAULT } from '@/lib/appearance'
-import { isSenderTrustedForImages, parseSenderTrustTargets } from './remote-image-trust'
+import { isSenderTrustedForImages, parseSenderTrustTargets, rememberSessionImageGrant } from './remote-image-trust'
 import { useBodyEnvironment } from './use-body-environment'
 import { ImageFailures } from './image-failures'
 import { ImageDetailsSlot } from './image-status'
@@ -147,6 +147,10 @@ function Reader({ client, emailId, generation, senderAddress, senderTrusted, sec
   useTranslation()
   const headerSlot = useContext(ImageDetailsSlot)
   const [granted, setGranted] = useState(false)
+  const grantImages = useCallback(() => {
+    rememberSessionImageGrant(client, emailId)
+    setGranted(true)
+  }, [client, emailId])
   const [dismissed, setDismissed] = useState(false)
   const [legacyRuntime, setLegacyRuntime] = useState<{ detected: boolean; version: string | null }>({
     detected: false,
@@ -261,7 +265,7 @@ function Reader({ client, emailId, generation, senderAddress, senderTrusted, sec
         type="button"
         onClick={(event) => {
           event.stopPropagation()
-          setGranted(true)
+          grantImages()
         }}
         disabled={update.isPending}
         title={t('mail:containsRemoteImages')}
@@ -390,7 +394,7 @@ function Reader({ client, emailId, generation, senderAddress, senderTrusted, sec
         {DevelopmentBody ? <Suspense fallback={<BodySkeleton />}><DevelopmentBody translated bilingualStyle={inlineBilingualStyle} autoHeight={autoHeight} onHeightChange={showTranslated && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} /></Suspense> :
           <BodySession client={client} emailId={emailId} generation={`${generation}:tr:${translated.version}`} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText}
             canGrantRemoteImages={policy === 'ask' && !senderTrusted && hasRemoteImages && !granted}
-            onGrantRemoteImages={() => setGranted(true)}
+            onGrantRemoteImages={grantImages}
             onLegacyRuntimeDetected={handleLegacyRuntimeDetected}
             onReadyChange={handleTranslatedReadyChange}
             onThemePainted={showTranslated ? setPaintedDark : undefined}
@@ -402,7 +406,7 @@ function Reader({ client, emailId, generation, senderAddress, senderTrusted, sec
           {DevelopmentBody ? <Suspense fallback={<BodySkeleton />}><DevelopmentBody autoHeight={autoHeight} onHeightChange={showOriginal && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} /></Suspense> :
             <BodySession client={client} emailId={emailId} generation={generation} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText}
               canGrantRemoteImages={policy === 'ask' && !senderTrusted && hasRemoteImages && !granted}
-              onGrantRemoteImages={() => setGranted(true)}
+              onGrantRemoteImages={grantImages}
               onLegacyRuntimeDetected={handleLegacyRuntimeDetected}
               onReadyChange={setOriginalReady}
               onThemePainted={showOriginal ? setPaintedDark : undefined}

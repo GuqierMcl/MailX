@@ -29,6 +29,7 @@ mod mcp_clients;
 mod mcp_sidecar;
 mod notifications;
 mod openpgp;
+mod print;
 mod rpc_bridge;
 mod secret_split;
 mod secret_store;
@@ -542,6 +543,7 @@ fn main() {
             commands::emails_request_previews,
             commands::emails_warm_body_session,
             commands::emails_prepare_body,
+            print::emails_print,
             commands::emails_image_status,
             commands::emails_retry_images,
             commands::emails_release_body,

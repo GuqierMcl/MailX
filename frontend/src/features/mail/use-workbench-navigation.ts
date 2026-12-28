@@ -376,6 +376,7 @@ type UseWorkbenchNavigationOptions = {
   onStepBack: () => void
   onExitSelection: () => void
   onRunShortcut: (id: SingleKeyShortcutId) => boolean
+  onPrint?: () => void
 }
 
 export function useWorkbenchNavigation({
@@ -396,6 +397,7 @@ export function useWorkbenchNavigation({
   onStepBack,
   onExitSelection,
   onRunShortcut,
+  onPrint,
 }: UseWorkbenchNavigationOptions) {
   const prevStartupApplied = useRef(startupApplied)
   const lastConsumedNavButton = useRef<{ button: number; time: number } | null>(null)
@@ -502,6 +504,18 @@ export function useWorkbenchNavigation({
     ctrlKey: boolean
   }) => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+    if (
+      (payload.key === 'p' || payload.key === 'P')
+      && !payload.shiftKey
+      && !payload.altKey
+      && payload.metaKey !== payload.ctrlKey
+    ) {
+      if (!escapeBlocked && !navigationInputBlocked() && onPrint) {
+        dismissAllBodyMenus()
+        onPrint()
+      }
+      return
+    }
     const direction = matchNavigationKey(payload, host.isMac)
     if (direction) {
       if (blocked || navigationInputBlocked()) {

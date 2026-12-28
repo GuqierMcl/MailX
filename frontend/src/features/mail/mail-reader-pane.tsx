@@ -121,6 +121,11 @@ export type MailReaderPaneProps = {
   onCreateAndApplyTag?: (email: EmailSummary, name: string, color: string) => Promise<void>
   onSelectTag?: (tagId: string) => void
   onCreateRule?: (email: EmailSummary) => void
+  /** Prints one message or a list of expanded conversation messages. */
+  onPrintMessages?: (messages: EmailSummary[]) => void
+  /** Expanded conversation messages reported by `ConversationView` in display order. */
+  expandedThreadMessages?: EmailSummary[] | null
+  onExpandedThreadMessagesChange?: (messages: EmailSummary[] | null) => void
   /** Active account scope for the Context Inspector queries. */
   contextAccountIds?: string[] | null
   contextInspectorOpen?: boolean
@@ -203,6 +208,9 @@ export function MailReaderPane({
   onCreateAndApplyTag,
   onSelectTag,
   onCreateRule,
+  onPrintMessages,
+  expandedThreadMessages,
+  onExpandedThreadMessagesChange,
   contextAccountIds,
   contextInspectorOpen = false,
   onToggleContextInspector,
@@ -296,6 +304,12 @@ export function MailReaderPane({
     }
   }, [activeEmail?.body?.hasHtml, activeSummary, bodyDark, forceLightIds, toggleForceLight])
 
+  const threadPrintTargets = useMemo(() => {
+    if (!isThreadView) return activeSummary ? [activeSummary] : []
+    if (expandedThreadMessages && expandedThreadMessages.length > 0) return expandedThreadMessages
+    return activeSummary ? [activeSummary] : []
+  }, [activeSummary, expandedThreadMessages, isThreadView])
+
   const pinnedRight = (threaded && threadPage) || holdThreadChrome ? (
     <div className="flex shrink-0 items-center gap-2">
       {threadMode === 'single' && threadPage && (
@@ -374,6 +388,8 @@ export function MailReaderPane({
               onRefetchBody={canRefetchActive ? activeBody.onRefetch : undefined}
               refetchingBody={activeBody.refetching}
               onViewHeaders={activeSummary ? () => setHeadersTarget(activeSummary) : undefined}
+              onPrint={onPrintMessages && threadPrintTargets.length > 0 ? () => onPrintMessages(threadPrintTargets) : undefined}
+              printConversation={isThreadView && threadPrintTargets.length > 1}
               pinnedRight={pinnedRight}
               contextInspector={onToggleContextInspector ? { open: contextInspectorOpen, onToggle: onToggleContextInspector } : undefined}
               report={report}
@@ -460,6 +476,9 @@ export function MailReaderPane({
                 onCreateAndApplyTag={onCreateAndApplyTag}
                 onSelectTag={onSelectTag}
                 onInspectHeaders={setHeadersTarget}
+                onPrintMessage={onPrintMessages ? (message) => onPrintMessages([message]) : undefined}
+                onPrintConversation={onPrintMessages}
+                onExpandedMessagesChange={onExpandedThreadMessagesChange}
               />
             )}</AddonValue>
           </FailureBoundary>
@@ -538,6 +557,7 @@ export function MailReaderPane({
                 onCreateAndApplyTag={onCreateAndApplyTag}
                 onSelectTag={onSelectTag}
                 onInspectHeaders={setHeadersTarget}
+                onPrint={onPrintMessages ? (message) => onPrintMessages([message]) : undefined}
                 onViewConversation={threaded && threadPage && threadPage.messages.length > 1
                   ? () => onThreadModeChange('thread')
                   : undefined}

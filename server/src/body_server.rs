@@ -40,6 +40,26 @@ use crate::instance_runtime::InstanceRuntime;
 use crate::state::{AppState, RequestError};
 
 const MAX_DOCUMENTS: usize = 128;
+const MAX_PRINT_JOBS: usize = 32;
+const MAX_PRINT_DOCUMENTS: usize = MAX_PRINT_JOBS * mailx_core::mail::print::MAX_PRINT_MESSAGES;
+
+#[derive(Clone)]
+struct PrintJobGrant {
+    session_hash: String,
+    session_expires_at: i64,
+    html: String,
+    script_sha256: &'static str,
+    members: Vec<(String, String)>,
+    openpgp_guards: Vec<mailx_core::OpenPgpLiveGuard>,
+    account_ids: Vec<String>,
+    expires_at: Instant,
+}
+
+impl PrintJobGrant {
+    fn is_active(&self) -> bool {
+        Instant::now() < self.expires_at && chrono::Utc::now().timestamp() < self.session_expires_at
+    }
+}
 
 #[derive(Clone)]
 struct DocumentGrant {
@@ -74,6 +94,12 @@ struct PendingConfirmation {
 #[serde(rename_all = "camelCase")]
 pub struct PreparedBody {
     pub document_token: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreparedPrintDto {
+    pub print_token: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -153,7 +179,18 @@ impl BodySession<'_> {
 #[derive(Default)]
 pub struct BodyTokenStore {
     documents: Mutex<HashMap<String, DocumentGrant>>,
+    print_documents: Mutex<HashMap<String, DocumentGrant>>,
+    print_jobs: Mutex<HashMap<String, PrintJobGrant>>,
     confirmations: Mutex<HashMap<String, PendingConfirmation>>,
+}
+
+pub(crate) struct PreparePrintOptions<'a> {
+    pub items: &'a [mailx_core::mail::print::PrintEmailItemRequest],
+    pub policy: RemoteImagePolicy,
+    pub include_quotes: bool,
+    pub appearance: &'a mailx_core::AppearanceSettings,
+    pub locale: SupportedLocale,
+    pub body_origin: &'a str,
 }
 
 pub struct ServeDocumentOptions<'a> {
@@ -280,6 +317,243 @@ impl BodyTokenStore {
             .await
     }
 
+    async fn issue_print_member(
+        self: &Arc<Self>,
+        session: BodySession<'_>,
+        binding: BodySource,
+        remote_images: bool,
+        explicit_images: bool,
+    ) -> Result<PreparedBody, RequestError> {
+        let store = Arc::clone(self);
+        let origin = session.origin.map(str::to_owned);
+        session
+            .grant(move |session_hash, session_expires_at| {
+                let mut docs = store.print_documents.lock().map_err(|_| missing())?;
+                let now = Instant::now();
+                prune_body_tokens(
+                    &mut docs,
+                    MAX_PRINT_DOCUMENTS,
+                    now,
+                    |doc| doc.expires_at,
+                    |doc| doc.binding.release_remote_images(),
+                );
+                let token = Uuid::new_v4().hyphenated().to_string();
+                docs.insert(
+                    token.clone(),
+                    DocumentGrant {
+                        session_hash: session_hash.to_owned(),
+                        session_expires_at,
+                        origin,
+                        token: token.clone(),
+                        binding,
+                        expires_at: now + BODY_TOKEN_LIFETIME,
+                        remote_images,
+                        explicit_images,
+                        translation: None,
+                        actions: Arc::new(Mutex::new(Vec::new())),
+                        delivered: Arc::new(AtomicBool::new(false)),
+                    },
+                );
+                Ok(PreparedBody {
+                    document_token: token,
+                })
+            })
+            .await
+    }
+
+    fn release_print_member(&self, email_id: &str, token: &str) {
+        if let Ok(mut docs) = self.print_documents.lock()
+            && let Some(doc) = docs.get(token)
+            && doc.binding.email_id() == email_id
+        {
+            doc.binding.release_remote_images();
+            docs.remove(token);
+        }
+    }
+
+    fn resolve_print_member(&self, email_id: &str, token: &str) -> Result<DocumentGrant, AppError> {
+        let doc = self
+            .print_documents
+            .lock()
+            .map_err(|_| missing())?
+            .get(token)
+            .filter(|d| d.binding.email_id() == email_id && d.is_active())
+            .cloned()
+            .ok_or_else(missing)?;
+        Ok(doc)
+    }
+
+    fn resolve_subresource(&self, email_id: &str, token: &str) -> Result<DocumentGrant, AppError> {
+        self.resolve(email_id, token)
+            .or_else(|_| self.resolve_print_member(email_id, token))
+    }
+
+    pub(crate) async fn prepare_print(
+        self: &Arc<Self>,
+        session: BodySession<'_>,
+        core: &MailxCore,
+        opts: PreparePrintOptions<'_>,
+    ) -> Result<PreparedPrintDto, RequestError> {
+        let PreparePrintOptions {
+            items,
+            policy,
+            include_quotes,
+            appearance,
+            locale,
+            body_origin,
+        } = opts;
+        let sections = mailx_core::mail::print::prepare_print_sections(
+            core,
+            items,
+            policy,
+            include_quotes,
+            locale,
+        )
+        .await?;
+
+        let mut members: Vec<(String, String)> = Vec::new();
+        let mut openpgp_guards: Vec<mailx_core::OpenPgpLiveGuard> = Vec::new();
+        let mut account_ids: Vec<String> = Vec::new();
+        let mut bound_sections: Vec<mailx_core::mail::print::BoundPrintSection<'_>> =
+            Vec::with_capacity(sections.len());
+
+        for section in &sections {
+            if !account_ids.iter().any(|id| id == &section.account_id) {
+                account_ids.push(section.account_id.clone());
+            }
+            if let Some(guard) = &section.openpgp_guard {
+                openpgp_guards.push(guard.clone());
+            }
+            let bound_body_html = if let Some(binding) = &section.binding {
+                let issued = match self
+                    .issue_print_member(
+                        session,
+                        binding.clone(),
+                        section.allow_remote_images,
+                        section.explicit_remote_images,
+                    )
+                    .await
+                {
+                    Ok(prepared) => prepared,
+                    Err(err) => {
+                        for (email_id, member_token) in members {
+                            self.release_print_member(&email_id, &member_token);
+                        }
+                        return Err(err);
+                    }
+                };
+                let member_token = issued.document_token;
+                members.push((section.email_id.clone(), member_token.clone()));
+                let encoded_email = percent_encoding::utf8_percent_encode(
+                    &section.email_id,
+                    percent_encoding::NON_ALPHANUMERIC,
+                )
+                .to_string();
+                let encoded_token = percent_encoding::utf8_percent_encode(
+                    &member_token,
+                    percent_encoding::NON_ALPHANUMERIC,
+                )
+                .to_string();
+                let prefix = format!("{body_origin}/body/{encoded_email}/{encoded_token}");
+                let allow_remote = section.allow_remote_images;
+                mailx_core::mail::print::bind_print_body_html_with_prefix(
+                    section,
+                    &prefix,
+                    |binding| match binding {
+                        ResourceBinding::Remote { index } => {
+                            allow_remote.then(|| format!("{prefix}/remote/{index}"))
+                        }
+                        ResourceBinding::Part { content_id } => {
+                            let cid = percent_encoding::utf8_percent_encode(
+                                content_id,
+                                percent_encoding::NON_ALPHANUMERIC,
+                            );
+                            Some(format!("{prefix}/part/{cid}"))
+                        }
+                        ResourceBinding::PartIndex { index } => {
+                            Some(format!("{prefix}/partindex/{index}"))
+                        }
+                        ResourceBinding::Link { .. } | ResourceBinding::Action { .. } => None,
+                    },
+                )
+            } else {
+                section.body_html.clone()
+            };
+            bound_sections.push(mailx_core::mail::print::BoundPrintSection {
+                section,
+                bound_body_html,
+            });
+        }
+
+        let rendered = mailx_core::mail::print::render_print_document(
+            &bound_sections,
+            appearance,
+            locale,
+            &mailx_core::mail::print::PrintTriggerMode::BrowserWindowPrint,
+        );
+
+        let rollback_members = members.clone();
+        let store = Arc::clone(self);
+        let result = session
+            .grant(move |session_hash, session_expires_at| {
+                let mut evicted: Vec<(String, String)> = Vec::new();
+                let token = {
+                    let mut jobs = store.print_jobs.lock().map_err(|_| missing())?;
+                    let now = Instant::now();
+                    prune_body_tokens(
+                        &mut jobs,
+                        MAX_PRINT_JOBS,
+                        now,
+                        |job| job.expires_at,
+                        |job| evicted.extend(job.members.iter().cloned()),
+                    );
+                    let token = Uuid::new_v4().hyphenated().to_string();
+                    jobs.insert(
+                        token.clone(),
+                        PrintJobGrant {
+                            session_hash: session_hash.to_owned(),
+                            session_expires_at,
+                            html: rendered.html,
+                            script_sha256: rendered.script_sha256,
+                            members,
+                            openpgp_guards,
+                            account_ids,
+                            expires_at: now + BODY_TOKEN_LIFETIME,
+                        },
+                    );
+                    token
+                };
+                for (email_id, member_token) in evicted {
+                    store.release_print_member(&email_id, &member_token);
+                }
+                Ok(PreparedBody {
+                    document_token: token,
+                })
+            })
+            .await;
+
+        match result {
+            Ok(prepared) => Ok(PreparedPrintDto {
+                print_token: prepared.document_token,
+            }),
+            Err(err) => {
+                for (email_id, member_token) in rollback_members {
+                    self.release_print_member(&email_id, &member_token);
+                }
+                Err(err)
+            }
+        }
+    }
+
+    fn resolve_print(&self, token: &str) -> Result<PrintJobGrant, AppError> {
+        let jobs = self.print_jobs.lock().map_err(|_| missing())?;
+        let job = jobs.get(token).ok_or_else(missing)?;
+        if !job.is_active() {
+            return Err(missing());
+        }
+        Ok(job.clone())
+    }
+
     pub fn release(&self, email_id: &str, token: &str) -> Result<(), AppError> {
         {
             let mut docs = self.documents.lock().map_err(|_| missing())?;
@@ -304,22 +578,66 @@ impl BodyTokenStore {
                 doc.binding.release_remote_images();
             }
         }
+        if let Ok(mut docs) = self.print_documents.lock() {
+            for doc in docs.values_mut() {
+                doc.remote_images = false;
+                doc.binding.release_remote_images();
+            }
+        }
     }
 
     pub fn revoke_account(&self, account_id: &str) {
         self.revoke_matching(|doc| doc.binding.account_id() == account_id);
+        let mut dropped_members: Vec<(String, String)> = Vec::new();
+        if let Ok(mut jobs) = self.print_jobs.lock() {
+            jobs.retain(|_, job| {
+                if job.account_ids.iter().any(|id| id == account_id) {
+                    dropped_members.extend(job.members.iter().cloned());
+                    return false;
+                }
+                true
+            });
+        }
+        for (email_id, token) in dropped_members {
+            self.release_print_member(&email_id, &token);
+        }
     }
 
     pub(crate) fn revoke_sessions(&self, revoked: impl Fn(&str) -> bool) {
         self.revoke_matching(|doc| revoked(&doc.session_hash));
+        let mut dropped_members: Vec<(String, String)> = Vec::new();
+        if let Ok(mut jobs) = self.print_jobs.lock() {
+            jobs.retain(|_, job| {
+                if revoked(&job.session_hash) {
+                    dropped_members.extend(job.members.iter().cloned());
+                    return false;
+                }
+                true
+            });
+        }
+        for (email_id, token) in dropped_members {
+            self.release_print_member(&email_id, &token);
+        }
     }
 
     pub fn revoke_all(&self) {
         self.revoke_matching(|_| true);
+        if let Ok(mut jobs) = self.print_jobs.lock() {
+            jobs.clear();
+        }
     }
 
     fn revoke_matching(&self, revoked: impl Fn(&DocumentGrant) -> bool) {
         if let Ok(mut docs) = self.documents.lock() {
+            docs.retain(|_, doc| {
+                if revoked(doc) {
+                    doc.binding.release_remote_images();
+                    return false;
+                }
+                true
+            });
+        }
+        if let Ok(mut docs) = self.print_documents.lock() {
             docs.retain(|_, doc| {
                 if revoked(doc) {
                     doc.binding.release_remote_images();
@@ -724,9 +1042,9 @@ impl BodyTokenStore {
         cid: &str,
         csp: &str,
     ) -> Result<Response, AppError> {
-        let doc = self.resolve(email_id, token)?;
+        let doc = self.resolve_subresource(email_id, token)?;
         let image = doc.binding.part(core, cid.to_owned()).await?;
-        self.resolve(email_id, token)?;
+        self.resolve_subresource(email_id, token)?;
         Ok(sandbox_response_with_csp(
             StatusCode::OK,
             &image.mime_type,
@@ -743,9 +1061,9 @@ impl BodyTokenStore {
         index: usize,
         csp: &str,
     ) -> Result<Response, AppError> {
-        let doc = self.resolve(email_id, token)?;
+        let doc = self.resolve_subresource(email_id, token)?;
         let image = doc.binding.part_index(core, index).await?;
-        self.resolve(email_id, token)?;
+        self.resolve_subresource(email_id, token)?;
         Ok(sandbox_response_with_csp(
             StatusCode::OK,
             &image.mime_type,
@@ -763,7 +1081,7 @@ impl BodyTokenStore {
         policy: RemoteImagePolicy,
         csp: &str,
     ) -> Result<Response, AppError> {
-        let doc = self.resolve(email_id, token)?;
+        let doc = self.resolve_subresource(email_id, token)?;
         let policy_allows = doc.remote_images
             && match policy {
                 RemoteImagePolicy::Never => false,
@@ -774,7 +1092,7 @@ impl BodyTokenStore {
             return Err(missing());
         }
         let image = core.body_remote_image(doc.binding.email()?, index).await?;
-        if !self.resolve(email_id, token)?.remote_images {
+        if !self.resolve_subresource(email_id, token)?.remote_images {
             return Err(missing());
         }
         Ok(sandbox_response_with_csp(
@@ -916,6 +1234,31 @@ fn resolve_body_csp(headers: &HeaderMap, state: &AppState, embedding: Option<&st
     )
 }
 
+pub fn resolve_print_csp(headers: &HeaderMap, state: &AppState, script_sha256: &str) -> String {
+    let img_src = if state.config.separate_body_listener {
+        format!("{} data: blob:", state.config.body_origin)
+    } else {
+        let settings = state.settings();
+        let access = &settings.values.access;
+        let explicit = !access.public_origin.is_empty();
+        let allowed = access.origins().collect::<Vec<_>>().join(" ");
+        if explicit {
+            format!("{allowed} data: blob:")
+        } else if let Some(authority) = headers
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .and_then(sanitize_host_authority)
+        {
+            format!("https://{authority} http://{authority} data: blob:")
+        } else {
+            "'self' data: blob:".into()
+        }
+    };
+    format!(
+        "default-src 'none'; sandbox allow-scripts allow-modals; script-src {script_sha256}; img-src {img_src}; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+    )
+}
+
 pub fn sandbox_response_with_csp(
     status: StatusCode,
     content_type: &str,
@@ -954,6 +1297,7 @@ pub struct BodyDocumentQuery {
 /// and the main HTTP router (zero-config single-port opaque-sandbox mode).
 pub fn body_routes() -> Router<Arc<AppState>> {
     Router::new()
+        .route("/body/print/{token}", get(handle_print_document))
         .route("/body/{email_id}/{token}", get(handle_document))
         .route("/body/{email_id}/{token}/document", get(handle_document))
         .route("/body/{email_id}/{token}/part/{cid}", get(handle_part))
@@ -1035,6 +1379,100 @@ async fn authorized_runtime(
     Some(runtime)
 }
 
+async fn subresource_session_active(
+    state: &AppState,
+    runtime: &InstanceRuntime,
+    email_id: &str,
+    token: &str,
+) -> bool {
+    let Ok(grant) = runtime.body_store.resolve_subresource(email_id, token) else {
+        return false;
+    };
+    let hash = grant.session_hash;
+    let store = Arc::clone(&runtime.body_store);
+    state
+        .run_auth(move |auth| {
+            if !auth.session_is_active(&hash)? {
+                store.revoke_sessions(|owner| owner == hash);
+                return Ok(false);
+            }
+            Ok(true)
+        })
+        .await
+        .unwrap_or(false)
+}
+
+async fn authorized_subresource_runtime(
+    state: &AppState,
+    email_id: &str,
+    token: &str,
+) -> Option<Arc<InstanceRuntime>> {
+    let runtime = state.ready_runtime()?;
+    if !subresource_session_active(state, &runtime, email_id, token).await {
+        return None;
+    }
+    Some(runtime)
+}
+
+async fn handle_print_document(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(token): AxumPath<String>,
+) -> Response {
+    let default_csp = resolve_body_csp(&headers, &state, None);
+    let Some(runtime) = state.ready_runtime() else {
+        return body_not_found(&default_csp);
+    };
+    let Ok(job) = runtime.body_store.resolve_print(&token) else {
+        return body_not_found(&default_csp);
+    };
+    let hash = job.session_hash.clone();
+    let store = Arc::clone(&runtime.body_store);
+    let active = state
+        .run_auth(move |auth| {
+            if !auth.session_is_active(&hash)? {
+                store.revoke_sessions(|owner| owner == hash);
+                return Ok(false);
+            }
+            Ok(true)
+        })
+        .await
+        .unwrap_or(false);
+    if !active {
+        return body_not_found(&default_csp);
+    }
+    for (member_email_id, member_token) in &job.members {
+        let Ok(doc) = runtime
+            .body_store
+            .resolve_print_member(member_email_id, member_token)
+        else {
+            return body_not_found(&default_csp);
+        };
+        if matches!(doc.binding, BodySource::OpenPgp(_))
+            && doc.binding.links(&runtime.core).await.is_err()
+        {
+            return body_not_found(&default_csp);
+        }
+    }
+    for guard in &job.openpgp_guards {
+        if runtime
+            .core
+            .check_openpgp_live_guard(guard.clone())
+            .await
+            .is_err()
+        {
+            return body_not_found(&default_csp);
+        }
+    }
+    let csp = resolve_print_csp(&headers, &state, job.script_sha256);
+    sandbox_response_with_csp(
+        StatusCode::OK,
+        "text/html; charset=utf-8",
+        job.html.into_bytes(),
+        &csp,
+    )
+}
+
 async fn handle_document(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1105,14 +1543,14 @@ async fn handle_part(
     AxumPath((email_id, token, cid)): AxumPath<(String, String, String)>,
 ) -> Response {
     let csp = resolve_body_csp(&headers, &state, None);
-    let Some(runtime) = authorized_runtime(&state, &email_id, &token).await else {
+    let Some(runtime) = authorized_subresource_runtime(&state, &email_id, &token).await else {
         return body_not_found(&csp);
     };
     if let Ok(resp) = runtime
         .body_store
         .serve_part(&runtime.core, &email_id, &token, &cid, &csp)
         .await
-        && session_active(&state, &runtime, &email_id, &token).await
+        && subresource_session_active(&state, &runtime, &email_id, &token).await
     {
         return resp;
     }
@@ -1125,14 +1563,14 @@ async fn handle_part_index(
     AxumPath((email_id, token, index)): AxumPath<(String, String, usize)>,
 ) -> Response {
     let csp = resolve_body_csp(&headers, &state, None);
-    let Some(runtime) = authorized_runtime(&state, &email_id, &token).await else {
+    let Some(runtime) = authorized_subresource_runtime(&state, &email_id, &token).await else {
         return body_not_found(&csp);
     };
     if let Ok(response) = runtime
         .body_store
         .serve_part_index(&runtime.core, &email_id, &token, index, &csp)
         .await
-        && session_active(&state, &runtime, &email_id, &token).await
+        && subresource_session_active(&state, &runtime, &email_id, &token).await
     {
         return response;
     }
@@ -1145,7 +1583,7 @@ async fn handle_remote(
     AxumPath((email_id, token, index)): AxumPath<(String, String, usize)>,
 ) -> Response {
     let csp = resolve_body_csp(&headers, &state, None);
-    let Some(runtime) = authorized_runtime(&state, &email_id, &token).await else {
+    let Some(runtime) = authorized_subresource_runtime(&state, &email_id, &token).await else {
         return body_not_found(&csp);
     };
     let policy = runtime
@@ -1156,7 +1594,7 @@ async fn handle_remote(
         .body_store
         .serve_remote(&runtime.core, &email_id, &token, index, policy, &csp)
         .await
-        && session_active(&state, &runtime, &email_id, &token).await
+        && subresource_session_active(&state, &runtime, &email_id, &token).await
     {
         return resp;
     }
@@ -1635,5 +2073,98 @@ mod tests {
             sanitize_host_authority("my-nas.fnid.5ddd.com").as_deref(),
             Some("my-nas.fnid.5ddd.com")
         );
+    }
+
+    #[tokio::test]
+    async fn print_job_prepares_serves_with_modal_csp_and_revokes_with_session() {
+        let raw = concat!(
+            "From: Alice <alice@example.com>\r\n",
+            "To: Bob <bob@example.com>\r\n",
+            "Subject: Web Print Report\r\n",
+            "Date: Wed, 01 Apr 2026 10:30:00 +0000\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: text/html; charset=utf-8\r\n\r\n",
+            "<p>Quarterly summary</p><a href=\"https://example.com/view\">View</a>"
+        )
+        .as_bytes();
+        let dir = crate::test_support::instance_dir();
+        let (core, ids) =
+            MailxCore::body_test_fixture(dir.path(), tokio::runtime::Handle::current(), &[raw])
+                .unwrap();
+        let (state, session_info) = body_session(dir.path()).await;
+        let store = Arc::clone(&state.ready_runtime().unwrap().body_store);
+        let session = BodySession {
+            state: &state,
+            origin: None,
+            access: &state.settings().values.access,
+            hash: &session_info.session_hash,
+        };
+        let prepared = store
+            .prepare_print(
+                session,
+                &core,
+                PreparePrintOptions {
+                    items: &[mailx_core::mail::print::PrintEmailItemRequest {
+                        email_id: ids[0].clone(),
+                        load_remote_images: false,
+                        translation: None,
+                        comparison_layout: None,
+                        comparison_style: None,
+                        openpgp_decrypted: false,
+                    }],
+                    policy: RemoteImagePolicy::Ask,
+                    include_quotes: false,
+                    appearance: &mailx_core::AppearanceSettings::default(),
+                    locale: SupportedLocale::En,
+                    body_origin: "",
+                },
+            )
+            .await
+            .unwrap();
+        let expected_subject = core.get_email(&ids[0]).unwrap().summary.subject;
+        let job = store.resolve_print(&prepared.print_token).unwrap();
+        assert!(job.html.contains(&expected_subject));
+        assert!(job.html.contains("Quarterly summary"));
+        assert!(job.html.contains("href=\"https://example.com/view\""));
+        assert!(!job.html.contains("filter:invert(1)"));
+        let csp = resolve_print_csp(&HeaderMap::new(), &state, job.script_sha256);
+        assert!(csp.contains("sandbox allow-scripts allow-modals;"));
+        assert!(csp.contains("frame-ancestors 'none'"));
+        assert!(csp.contains(job.script_sha256));
+
+        // Print member tokens live in print_documents and cannot resolve as reader documents.
+        let (member_email_id, member_token) = job.members[0].clone();
+        assert!(store.resolve(&member_email_id, &member_token).is_err());
+        assert!(
+            store
+                .resolve_print_member(&member_email_id, &member_token)
+                .is_ok()
+        );
+
+        store.revoke_sessions(|hash| hash == session_info.session_hash);
+        assert!(store.resolve_print(&prepared.print_token).is_err());
+        assert!(
+            store
+                .resolve_print_member(&member_email_id, &member_token)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn resolve_print_csp_uses_explicit_body_origin_in_dual_origin_mode() {
+        let dir = crate::test_support::instance_dir();
+        let mut config = ServerConfig::from_lookup(|key| match key {
+            "MAILX_BODY_ORIGIN" => Some("https://body.mailx.example".to_owned()),
+            _ => None,
+        })
+        .unwrap();
+        config.data_dir = dir.path().to_path_buf();
+        let state = AppState::new(config).unwrap();
+        let hash = mailx_core::mail::print::print_host_script_hash();
+        let csp = resolve_print_csp(&HeaderMap::new(), &state, hash);
+        assert!(csp.contains("sandbox allow-scripts allow-modals;"));
+        assert!(csp.contains("img-src https://body.mailx.example data: blob:;"));
+        assert!(!csp.contains("img-src 'self'"));
+        assert!(csp.contains("frame-ancestors 'none'"));
     }
 }

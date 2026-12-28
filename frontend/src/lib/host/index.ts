@@ -2,4 +2,4 @@ export { host, transport, os, isMac, webTransport, mockTransport, mockSeed, curr
 export type { HostKind, TransportKind, HostOs } from './env'
 export { capabilities, supports } from './capabilities'
 export type { Capability, CapabilityState } from './capabilities'
-export { bodySandbox, bodyScriptsEnabled, bodyAutoSizeEnabled, bodyDocumentUrl } from './body'
+export { bodySandbox, bodyScriptsEnabled, bodyAutoSizeEnabled, bodyDocumentUrl, bodyPrintUrl } from './body'

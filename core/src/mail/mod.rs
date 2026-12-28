@@ -15,6 +15,7 @@ pub mod filename;
 pub mod header_insights;
 pub(crate) mod mbox;
 pub mod preview;
+pub mod print;
 pub mod render;
 pub mod tags;
 pub mod unsubscribe;

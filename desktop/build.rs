@@ -126,6 +126,7 @@ fn main() {
             "emails_request_previews",
             "emails_warm_body_session",
             "emails_prepare_body",
+            "emails_print",
             "emails_release_body",
             "emails_body_delivered",
             "emails_body_subresource_status",

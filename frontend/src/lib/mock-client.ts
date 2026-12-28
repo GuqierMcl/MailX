@@ -4967,6 +4967,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (translation !== undefined && !translations.has(translationKey(emailId, translation))) throw notFound()
       return { documentToken: randomUuid() }
     },
+    printEmails: async () => ({ printToken: randomUuid() }),
     prepareDraftBody: async (draftId, expectedRevision) => {
       const draft = requireDraft(draftId)
       if (draft.revision !== expectedRevision) throw new MailxClientError({ code: 'conflict', message: '草稿已被修改，请重新加载后重试。', field: null })

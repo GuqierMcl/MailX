@@ -20,12 +20,14 @@ mod quotes;
 pub(crate) use html::is_html_document;
 pub(crate) use html::plain_text as html_plain_text;
 pub(crate) use html::sanitize as sanitize_document;
+pub(crate) use plain::to_html as plain_to_html;
 pub use quotes::fold_quotes;
 
 pub use html::{
     ResourceBinding, bind_numbered_resources, bind_resources, bind_resources_with_prefix,
     data_image_at, is_allowed_link, prepare_autosize_html, remote_images,
 };
+pub(crate) use html::{bind_print_resources, bind_print_resources_with_prefix};
 
 /// Compute the CSP `'sha256-...'` source expression for a static host script.
 pub fn csp_sha256_hash(script: &str) -> String {

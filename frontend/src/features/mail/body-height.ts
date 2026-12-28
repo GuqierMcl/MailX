@@ -285,6 +285,9 @@ const ALLOWED_SHIFT_OPTIONAL_FORWARDED_KEYS = new Set(['/', '?', '#'])
 
 function isAllowedForwardedKey(payload: BodyForwardedKeyPayload): boolean {
   const { key, shiftKey, altKey, metaKey, ctrlKey } = payload
+  if ((key === 'p' || key === 'P') && !shiftKey && !altKey && metaKey !== ctrlKey) {
+    return true
+  }
   if (ctrlKey) return false
   if (key === 'ArrowLeft' || key === 'ArrowRight') {
     return altKey && !metaKey && !shiftKey

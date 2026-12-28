@@ -252,7 +252,7 @@ mod body;
 mod decrypt;
 mod manage;
 
-pub use body::OpenPgpBodyBinding;
+pub use body::{OpenPgpBodyBinding, OpenPgpLiveGuard};
 
 #[cfg(test)]
 mod body_tests;

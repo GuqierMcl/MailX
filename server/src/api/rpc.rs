@@ -120,6 +120,12 @@ struct PrepareBodyArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PrintEmailsArgs {
+    items: Vec<mailx_core::mail::print::PrintEmailItemRequest>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct BodyTokenArgs {
     email_id: String,
     document_token: String,
@@ -339,6 +345,28 @@ pub(crate) async fn dispatch(
                 )
                 .await?;
             runtime.request_neighbor_prefetch(args.email_id);
+            to_json(prepared)
+        }
+        "emails_print" => {
+            let args: PrintEmailsArgs = parse_args(payload)?;
+            let snapshot = runtime.run_settings(|s| s.get()).await?;
+            let policy = snapshot.settings.security.remote_images;
+            let include_quotes = snapshot.settings.translation.include_quotes;
+            let prepared = runtime
+                .body_store
+                .prepare_print(
+                    body_session,
+                    &runtime.core,
+                    crate::body_server::PreparePrintOptions {
+                        items: &args.items,
+                        policy,
+                        include_quotes,
+                        appearance: &snapshot.settings.appearance,
+                        locale: snapshot.effective_locale,
+                        body_origin: &state.config.body_origin,
+                    },
+                )
+                .await?;
             to_json(prepared)
         }
         "drafts_prepare_body" => {

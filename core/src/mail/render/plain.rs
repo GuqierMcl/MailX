@@ -5,7 +5,7 @@
 const QUOTE_STYLE: &str =
     "margin:0 0 0 .4em;padding-left:.8em;border-left:3px solid #c8c8c8;color:#666";
 
-pub(super) fn to_html(text: &str) -> String {
+pub(crate) fn to_html(text: &str) -> String {
     let mut out = String::from(r#"<div style="white-space:pre-wrap">"#);
     let mut depth = 0usize;
     let mut run: Vec<&str> = Vec::new();

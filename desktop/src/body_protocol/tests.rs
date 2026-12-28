@@ -2183,3 +2183,191 @@ async fn hydrate_image_returns_data_uri_and_enforces_source_token_and_remote_pol
         .expect_err("released token rejected");
     assert_eq!(err.code, ErrorCode::NotFound);
 }
+
+#[tokio::test]
+async fn print_job_serves_isolated_light_document_with_modal_csp_and_revokes_cleanly() {
+    let raw = concat!(
+        "From: Alice <alice@example.com>\r\n",
+        "To: Bob <bob@example.com>\r\n",
+        "Subject: Invoice #42\r\n",
+        "Date: Wed, 01 Apr 2026 10:30:00 +0000\r\n",
+        "MIME-Version: 1.0\r\n",
+        "Content-Type: text/html; charset=utf-8\r\n\r\n",
+        "<p>Total: $100</p><a href=\"https://example.com/pay\">Pay</a>"
+    )
+    .as_bytes();
+    let directory = TempDir::new().unwrap();
+    let (core, ids) =
+        MailxCore::body_test_fixture(directory.path(), tokio::runtime::Handle::current(), &[raw])
+            .unwrap();
+    let expected_subject = core.get_email(&ids[0]).unwrap().summary.subject;
+    let protocol = BodyProtocol::default();
+    let (job_token, window_title) = protocol
+        .prepare_print(
+            &core,
+            &[mailx_core::mail::print::PrintEmailItemRequest {
+                email_id: ids[0].clone(),
+                load_remote_images: false,
+                translation: None,
+                comparison_layout: None,
+                comparison_style: None,
+                openpgp_decrypted: false,
+            }],
+            mailx_core::RemoteImagePolicy::Ask,
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(window_title.contains(&expected_subject));
+
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(format!("{BODY_ORIGIN}/print/{job_token}?token={job_token}"))
+        .body(Vec::new())
+        .unwrap();
+    let (resp, event) = protocol.serve(&core, request, FRAME_ANCESTORS).await;
+    assert!(event.is_none());
+    assert_eq!(resp.status(), StatusCode::OK);
+    let csp = resp
+        .headers()
+        .get("Content-Security-Policy")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(csp.contains("sandbox allow-scripts allow-modals;"));
+    assert!(csp.contains("frame-ancestors 'none'"));
+    assert!(csp.contains(mailx_core::mail::print::print_host_script_hash()));
+    let html = String::from_utf8(resp.into_body()).unwrap();
+    assert!(html.contains(&expected_subject));
+    assert!(html.contains("Total: $100"));
+    assert!(html.contains("href=\"https://example.com/pay\""));
+    assert!(!html.contains(DARK_CSS));
+    assert!(!html.contains("filter:invert(1)"));
+
+    // Releasing the print job invalidates both the print document and its members.
+    protocol.release_print_job(&job_token);
+    let after_release = Request::builder()
+        .method(Method::GET)
+        .uri(format!("{BODY_ORIGIN}/print/{job_token}?token={job_token}"))
+        .body(Vec::new())
+        .unwrap();
+    let (resp_after, _) = protocol.serve(&core, after_release, FRAME_ANCESTORS).await;
+    assert_eq!(resp_after.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn print_window_route_authorization_and_token_pools_are_strictly_isolated() {
+    let (_directory, core, ids, _db) = fixture();
+    let protocol = BodyProtocol::default();
+    let reader = protocol.prepare(&core, ids[0].clone()).await.unwrap();
+    let (job_a, _) = protocol
+        .prepare_print(
+            &core,
+            &[mailx_core::mail::print::PrintEmailItemRequest {
+                email_id: ids[0].clone(),
+                load_remote_images: false,
+                translation: None,
+                comparison_layout: None,
+                comparison_style: None,
+                openpgp_decrypted: false,
+            }],
+            mailx_core::RemoteImagePolicy::Ask,
+            false,
+        )
+        .await
+        .unwrap();
+    let (job_b, _) = protocol
+        .prepare_print(
+            &core,
+            &[mailx_core::mail::print::PrintEmailItemRequest {
+                email_id: ids[1].clone(),
+                load_remote_images: false,
+                translation: None,
+                comparison_layout: None,
+                comparison_style: None,
+                openpgp_decrypted: false,
+            }],
+            mailx_core::RemoteImagePolicy::Ask,
+            false,
+        )
+        .await
+        .unwrap();
+
+    let (member_a_id, member_a_token) = protocol
+        .print_jobs
+        .lock()
+        .unwrap()
+        .get(&job_a)
+        .unwrap()
+        .members[0]
+        .clone();
+    let (member_b_id, member_b_token) = protocol
+        .print_jobs
+        .lock()
+        .unwrap()
+        .get(&job_b)
+        .unwrap()
+        .members[0]
+        .clone();
+
+    let label_a = format!("{}{job_a}", crate::print::PRINT_WINDOW_PREFIX);
+    let print_a_route = Route::Print {
+        token: job_a.clone(),
+    };
+    let print_b_route = Route::Print {
+        token: job_b.clone(),
+    };
+    let part_a_route = Route::Part {
+        id: member_a_id.clone(),
+        cid: "pixel".to_owned(),
+        token: member_a_token.clone(),
+    };
+    let part_b_route = Route::Part {
+        id: member_b_id.clone(),
+        cid: "pixel".to_owned(),
+        token: member_b_token.clone(),
+    };
+    let reader_part_route = Route::Part {
+        id: ids[0].clone(),
+        cid: "pixel".to_owned(),
+        token: reader.document_token.clone(),
+    };
+    let reader_doc_route = Route::Document {
+        id: ids[0].clone(),
+        token: reader.document_token.clone(),
+        dark: false,
+        autosize: false,
+        bilingual: None,
+    };
+
+    assert!(protocol.authorize_window_route(&label_a, &print_a_route));
+    assert!(protocol.authorize_window_route(&label_a, &part_a_route));
+    assert!(!protocol.authorize_window_route("main", &print_a_route));
+    assert!(!protocol.authorize_window_route("main", &part_a_route));
+    assert!(protocol.authorize_window_route("main", &reader_part_route));
+    assert!(!protocol.authorize_window_route(&label_a, &print_b_route));
+    assert!(!protocol.authorize_window_route(&label_a, &part_b_route));
+    assert!(!protocol.authorize_window_route(&label_a, &reader_part_route));
+    assert!(!protocol.authorize_window_route(&label_a, &reader_doc_route));
+
+    // Print member tokens live in print_documents and cannot be served as reader documents or links.
+    let doc_req = request(
+        Method::GET,
+        &format!("{BODY_ORIGIN}/document/{member_a_id}?token={member_a_token}"),
+    );
+    let (doc_resp, _) = protocol.serve(&core, doc_req, APP_ORIGIN).await;
+    assert_eq!(doc_resp.status(), StatusCode::NOT_FOUND);
+    let link_req = request(
+        Method::GET,
+        &format!("{BODY_ORIGIN}/link/{member_a_id}/0?token={member_a_token}"),
+    );
+    let (link_resp, _) = protocol.serve(&core, link_req, APP_ORIGIN).await;
+    assert_eq!(link_resp.status(), StatusCode::NOT_FOUND);
+    // Print member subresource serves cleanly.
+    let part_req = request(
+        Method::GET,
+        &format!("{BODY_ORIGIN}/part/{member_a_id}/pixel?token={member_a_token}"),
+    );
+    let (part_resp, _) = protocol.serve(&core, part_req, APP_ORIGIN).await;
+    assert_eq!(part_resp.status(), StatusCode::OK);
+}

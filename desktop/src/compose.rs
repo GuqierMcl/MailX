@@ -1283,6 +1283,7 @@ pub(crate) fn try_request_quit(app: &AppHandle) -> bool {
                 && core.as_ref().is_none_or(|core| core.shutdown_idle())
                 && lifecycle.complete_quit(generation)
             {
+                crate::print::close_all_print_windows(&app);
                 if let Some(core) = &core {
                     // This coordinator runs on a dedicated OS thread. Keep
                     // the async runtime alive until pending E2EE sync and OAuth

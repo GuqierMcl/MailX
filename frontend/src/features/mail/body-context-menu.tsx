@@ -24,6 +24,7 @@ import {
   MailOpen01Icon,
   Moon02Icon,
   PencilEdit02Icon,
+  PrinterIcon,
   QuoteDownIcon,
   RefreshIcon,
   Search01Icon,
@@ -369,6 +370,17 @@ export function BodyContextMenu({
           >
             <HugeiconsIcon icon={RefreshIcon} />
             {t(actions.refetchingBody ? 'mail:refetchingBody' : 'mail:refetchBody')}
+          </DropdownMenuItem>,
+        )
+      }
+      if (actions?.onPrint) {
+        utilGroup.push(
+          <DropdownMenuItem
+            key="print-message"
+            onClick={() => runAndClose(() => actions.onPrint?.())}
+          >
+            <HugeiconsIcon icon={PrinterIcon} />
+            {t('mail:printMessage')}
           </DropdownMenuItem>,
         )
       }

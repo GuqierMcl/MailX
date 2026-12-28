@@ -641,6 +641,7 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     warmBodySession: vi.fn<MailxClient['warmBodySession']>().mockResolvedValue(undefined),
     onEmailPreviews: vi.fn<MailxClient['onEmailPreviews']>().mockReturnValue(() => undefined),
     prepareBody: vi.fn<MailxClient['prepareBody']>().mockResolvedValue({ documentToken: 'test-document' }),
+    printEmails: vi.fn<MailxClient['printEmails']>().mockResolvedValue({ printToken: 'test-print-token' }),
     releaseBody: vi.fn<MailxClient['releaseBody']>().mockResolvedValue(undefined),
     bodyDelivered: vi.fn<MailxClient['bodyDelivered']>().mockResolvedValue(true),
     bodySubresourceStatus: vi.fn<NonNullable<MailxClient['bodySubresourceStatus']>>().mockResolvedValue({

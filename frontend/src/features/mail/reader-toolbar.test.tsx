@@ -280,6 +280,45 @@ describe('ReaderToolbar responsive overflow', () => {
     expect(onViewHeaders).toHaveBeenCalledTimes(1)
   })
 
+  it('exposes print message and print conversation inside the more menu when onPrint is provided', async () => {
+    const user = userEvent.setup()
+    const onPrint = vi.fn()
+    const { rerender } = render(
+      <TooltipProvider>
+        <ReaderToolbar
+          summary={sampleSummary()}
+          onClose={vi.fn()}
+          onFlag={vi.fn()}
+          onRespond={vi.fn()}
+          onPrint={onPrint}
+          report={vi.fn()}
+        />
+      </TooltipProvider>,
+    )
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    const printItem = await screen.findByRole('menuitem', { name: '打印…' })
+    await user.click(printItem)
+    expect(onPrint).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <TooltipProvider>
+        <ReaderToolbar
+          summary={sampleSummary()}
+          onClose={vi.fn()}
+          onFlag={vi.fn()}
+          onRespond={vi.fn()}
+          onPrint={onPrint}
+          printConversation
+          report={vi.fn()}
+        />
+      </TooltipProvider>,
+    )
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    const printConvItem = await screen.findByRole('menuitem', { name: '打印对话…' })
+    await user.click(printConvItem)
+    expect(onPrint).toHaveBeenCalledTimes(2)
+  })
+
   it('offers Edit as New inline for sent-like mail and inside the more menu for other mail', async () => {
     const user = userEvent.setup()
     const onRespond = vi.fn()

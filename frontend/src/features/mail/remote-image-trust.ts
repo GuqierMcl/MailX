@@ -121,3 +121,26 @@ export function parseTrustedImageInput(raw: string): TrustedImageInput | null {
   const targets = parseSenderTrustTargets(trimmed)
   return targets ? { kind: 'sender', value: targets.address } : null
 }
+
+const MAX_SESSION_IMAGE_GRANTS = 200
+const sessionImageGrants = new WeakMap<object, Set<string>>()
+
+/** Records that the user explicitly clicked "Load images" on `emailId` in this session. */
+export function rememberSessionImageGrant(client: object, emailId: string): void {
+  let set = sessionImageGrants.get(client)
+  if (!set) {
+    set = new Set()
+    sessionImageGrants.set(client, set)
+  }
+  set.delete(emailId)
+  set.add(emailId)
+  while (set.size > MAX_SESSION_IMAGE_GRANTS) {
+    const oldest = set.values().next().value
+    if (oldest === undefined) break
+    set.delete(oldest)
+  }
+}
+
+export function hasSessionImageGrant(client: object, emailId: string): boolean {
+  return sessionImageGrants.get(client)?.has(emailId) ?? false
+}

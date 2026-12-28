@@ -157,6 +157,7 @@ When you are not typing in a text box in the main window, press `?` anytime to s
 | `Cmd/Ctrl + A` | Select all messages in the list |
 | `Cmd/Ctrl + B` | Collapse or expand the sidebar |
 | `Cmd/Ctrl + J` | Open or close the AI assistant (or AI writing menu while composing) |
+| `Cmd/Ctrl + P` | Print the current message or expanded conversation (or Save as PDF) |
 | `Cmd/Ctrl + ,` | Open Settings |
 | `Esc` | Return to list / exit selection / stop AI reply |
 | `?` | Show all shortcuts |

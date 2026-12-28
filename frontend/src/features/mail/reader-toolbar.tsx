@@ -20,6 +20,7 @@ import {
   Moon02Icon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
+  PrinterIcon,
   RefreshIcon,
   SortByDown02Icon,
   SortByUp02Icon,
@@ -125,6 +126,10 @@ export type ReaderToolbarProps = {
   refetchingBody?: boolean
   /** Opens the offline RFC 5322 headers & delivery-source inspector dialog. */
   onViewHeaders?: () => void
+  /** Prints the current email or expanded conversation messages. */
+  onPrint?: () => void
+  /** Uses the conversation-level label ("Print conversation…") when printing multiple messages. */
+  printConversation?: boolean
   /** Pinned right-hand slot rendered immediately before the Close button (e.g., Single / Thread Tabs). */
   pinnedRight?: ReactNode
   /** Conversation-level triage overrides for Zone 2 (Archive / Move / Delete). */
@@ -255,6 +260,8 @@ export function ReaderToolbar({
   onRefetchBody,
   refetchingBody = false,
   onViewHeaders,
+  onPrint,
+  printConversation = false,
   pinnedRight,
   conversationTriage,
   contextInspector,
@@ -355,11 +362,12 @@ export function ReaderToolbar({
   }, [i18n, language, localOnly, triageLocalOnly, onRemoveLocal, canUnsetAside, canMoveToInbox, canMove, hasTagging, showFollowUpSlot, hasAiSummary, hasTranslation, hasLightPreview, hasExpandAll, hasThreadOrder, editAsNewProminent])
 
   const hasLocalFileActions = Boolean(summary && (canSave || canExport))
+  const hasPrint = Boolean(onPrint && summary)
   const hasRefetchBody = Boolean(onRefetchBody && summary && !localOnly)
   const hasViewHeaders = Boolean(onViewHeaders && summary)
   const hasEditAsNew = Boolean(summary && onRespond)
   const hasCreateRule = Boolean(onCreateRule && summary && !localOnly && summary.from.address.trim() !== '')
-  const alwaysShowMoreMenu = hasLocalFileActions || hasRefetchBody || hasViewHeaders || hasCreateRule || (hasEditAsNew && !editAsNewProminent)
+  const alwaysShowMoreMenu = hasLocalFileActions || hasPrint || hasRefetchBody || hasViewHeaders || hasCreateRule || (hasEditAsNew && !editAsNewProminent)
   const minTier = computeMinVisibleTier(availableWidth, layoutWidths.none, alwaysShowMoreMenu)
   const labelMode: ToolbarLabelMode = minTier === 1 ? pickLabelMode(availableWidth, layoutWidths, alwaysShowMoreMenu) : 'none'
   const showRespondLabels = labelMode === 'respond'
@@ -377,7 +385,7 @@ export function ReaderToolbar({
   const hasOverflow = hasCollapsedTier1 || hasCollapsedTier2 || hasCollapsedTier3 || hasCollapsedTier4
   const showEditAsNewInline = hasEditAsNew && editAsNewProminent && showT3
   const hasEditAsNewInMenu = hasEditAsNew && !showEditAsNewInline
-  const hasMoreMenu = hasOverflow || hasLocalFileActions || hasRefetchBody || hasViewHeaders || hasEditAsNewInMenu || hasCreateRule
+  const hasMoreMenu = hasOverflow || hasLocalFileActions || hasPrint || hasRefetchBody || hasViewHeaders || hasEditAsNewInMenu || hasCreateRule
 
   const showZone1 = showT4
   const showZone2 = showT4 && (!triageLocalOnly || Boolean(onRemoveLocal))
@@ -877,7 +885,7 @@ export function ReaderToolbar({
                 </DropdownMenuGroup>
               )}
 
-              {hasLocalFileActions && summary && (
+              {(hasLocalFileActions || hasPrint) && summary && (
                 <>
                   {hasOverflow && <DropdownMenuSeparator />}
                   <DropdownMenuGroup>
@@ -893,13 +901,19 @@ export function ReaderToolbar({
                         <span>{t('mail:exportEml')}</span>
                       </DropdownMenuItem>
                     )}
+                    {hasPrint && onPrint && (
+                      <DropdownMenuItem onClick={onPrint}>
+                        <HugeiconsIcon icon={PrinterIcon} />
+                        <span>{t(printConversation ? 'mail:printConversation' : 'mail:printMessage')}</span>
+                      </DropdownMenuItem>
+                    )}
                   </DropdownMenuGroup>
                 </>
               )}
 
               {(hasRefetchBody || hasViewHeaders) && (
                 <>
-                  {(hasOverflow || hasLocalFileActions) && <DropdownMenuSeparator />}
+                  {(hasOverflow || hasLocalFileActions || hasPrint) && <DropdownMenuSeparator />}
                   <DropdownMenuGroup>
                     {hasRefetchBody && onRefetchBody && (
                       <DropdownMenuItem disabled={refetchingBody} onClick={onRefetchBody}>
@@ -919,7 +933,7 @@ export function ReaderToolbar({
 
               {hasEditAsNewInMenu && (
                 <>
-                  {(hasOverflow || hasLocalFileActions || hasRefetchBody || hasViewHeaders) && <DropdownMenuSeparator />}
+                  {(hasOverflow || hasLocalFileActions || hasPrint || hasRefetchBody || hasViewHeaders) && <DropdownMenuSeparator />}
                   <DropdownMenuGroup>
                     <DropdownMenuItem disabled={!summary} onClick={(event) => onRespond('editAsNew', openIntent(event))}>
                       <HugeiconsIcon icon={PencilEdit02Icon} />
@@ -931,7 +945,7 @@ export function ReaderToolbar({
 
               {hasCreateRule && summary && onCreateRule && (
                 <>
-                  {(hasOverflow || hasLocalFileActions || hasRefetchBody || hasViewHeaders || hasEditAsNewInMenu) && <DropdownMenuSeparator />}
+                  {(hasOverflow || hasLocalFileActions || hasPrint || hasRefetchBody || hasViewHeaders || hasEditAsNewInMenu) && <DropdownMenuSeparator />}
                   <DropdownMenuGroup>
                     <DropdownMenuItem onClick={() => onCreateRule(summary)}>
                       <HugeiconsIcon icon={FilterHorizontalIcon} />

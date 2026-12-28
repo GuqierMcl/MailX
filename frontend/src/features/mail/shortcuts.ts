@@ -19,7 +19,7 @@ export type SingleKeyShortcutId =
   | 'reply' | 'replyAll' | 'forward'
 
 /** Shortcuts with a modifier, or Esc: listed only, each is handled by its own component. */
-type FixedShortcutId = 'navigateBack' | 'navigateForward' | 'searchModifier' | 'switchProfile' | 'close' | 'sidebar' | 'assistant' | 'selectAll' | 'compose' | 'settings'
+type FixedShortcutId = 'navigateBack' | 'navigateForward' | 'searchModifier' | 'switchProfile' | 'close' | 'sidebar' | 'assistant' | 'selectAll' | 'print' | 'compose' | 'settings'
 
 export type ShortcutDefinition = {
   id: SingleKeyShortcutId | FixedShortcutId
@@ -65,6 +65,7 @@ export const SHORTCUTS: ShortcutDefinition[] = [
   { id: 'star', keys: [['S']], group: 'act', labelKey: 'mail:shortcutStar', singleKey: true, match: ['s'] },
   { id: 'read', keys: [['U']], group: 'act', labelKey: 'mail:shortcutRead', singleKey: true, match: ['u'] },
   { id: 'selectAll', keys: [[MOD_KEY, 'A']], group: 'act', labelKey: 'mail:shortcutSelectAll', singleKey: false },
+  { id: 'print', keys: [[MOD_KEY, 'P']], group: 'act', labelKey: 'mail:shortcutPrint', singleKey: false },
   { id: 'reply', keys: [['R']], group: 'respond', labelKey: 'mail:reply', singleKey: true, match: ['r'] },
   { id: 'replyAll', keys: [['A']], group: 'respond', labelKey: 'mail:replyAll', singleKey: true, match: ['a'] },
   { id: 'forward', keys: [['F']], group: 'respond', labelKey: 'mail:forward', singleKey: true, match: ['f'] },

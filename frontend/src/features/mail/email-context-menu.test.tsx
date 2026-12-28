@@ -43,7 +43,7 @@ type ContactCallbacks =
   | 'onOpenTagPicker'
   | 'onCreateRule'
 
-function everything(): Required<Omit<EmailMenuCallbacks, ContactCallbacks>> {
+function everything(): Required<Omit<EmailMenuCallbacks, ContactCallbacks | 'onPrint'>> {
   return {
     onOpen: vi.fn(), onRespond: vi.fn(), onFlag: vi.fn(), onArchive: vi.fn(), onSnooze: vi.fn(), onUnsnooze: vi.fn(), onOpenCustomSnooze: vi.fn(), canSnooze: () => true, onSetAside: vi.fn(), onUnsetAside: vi.fn(), canSetAside: () => true, onWatchReply: vi.fn(), onUnwatchReply: vi.fn(), onOpenCustomWatchReply: vi.fn(), canWatchReply: () => false, onDelete: vi.fn(), onRemoveLocal: vi.fn(), canArchive: () => true,
     // Move items have their own test below; the rest keep their layout.
@@ -60,6 +60,16 @@ describe('emailMenuActions', () => {
     expect(kinds(emailMenuActions(email('a'), everything()))).toEqual([
       ['open'], ['reply', 'replyAll', 'forward', 'editAsNew'], ['unread', 'star'], ['archive'], ['delete'],
     ])
+  })
+
+  it('offers print in the file group when enabled', () => {
+    const onPrint = vi.fn()
+    const target = email('p1')
+    const groups = emailMenuActions(target, { ...everything(), onPrint })
+    const printAction = groups.flat().find((action) => action.kind === 'print')
+    expect(printAction?.label).toBe('mail:printMessage')
+    printAction?.run()
+    expect(onPrint).toHaveBeenCalledWith(target)
   })
 
   it('uses unified curved reply/forward, archive/unarchive, and local save/export icons', () => {

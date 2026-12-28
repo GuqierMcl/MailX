@@ -3,7 +3,7 @@ export type EditCommand = typeof editCommands[number]
 
 export const definitions = {
   mailx: ['about', 'update', 'settings', 'accounts', 'quit'],
-  file: ['compose', 'attach', 'close'],
+  file: ['compose', 'attach', 'print', 'close'],
   edit: [...editCommands, 'search'],
   view: ['toggleSidebar', 'toggleReader', 'toggleAssistant', 'appearance', 'toggleFullscreen'],
   message: ['refresh', 'reply', 'replyAll', 'forward', 'toggleRead', 'toggleStar', 'archive', 'delete', 'send'],
@@ -25,6 +25,7 @@ export const accelerators: Partial<Record<CommandId, string>> = {
   settings: 'CmdOrCtrl+Comma',
   quit: 'CmdOrCtrl+Q',
   compose: 'CmdOrCtrl+N',
+  print: 'CmdOrCtrl+P',
   close: 'CmdOrCtrl+W',
   undo: 'CmdOrCtrl+Z',
   redo: 'CmdOrCtrl+Shift+Z',
