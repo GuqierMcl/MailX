@@ -816,7 +816,7 @@ pub async fn dispatch<C: HostRpcContext>(
         RpcDomain::Signatures => signatures::dispatch(ctx, scope, command, payload).await,
         RpcDomain::Templates => templates::dispatch(ctx, scope, command, payload).await,
         RpcDomain::Outbox => outbox::dispatch(ctx, scope, command, payload).await,
-        RpcDomain::E2eeSync => e2ee_sync::dispatch(ctx, command, payload).await,
+        RpcDomain::E2eeSync => Box::pin(e2ee_sync::dispatch(ctx, command, payload)).await,
     };
     result.unwrap_or_else(|| Err(AppError::new(ErrorCode::Unsupported)))
 }

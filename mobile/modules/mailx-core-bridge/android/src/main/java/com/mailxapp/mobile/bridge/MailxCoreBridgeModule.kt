@@ -2,12 +2,15 @@ package com.mailxapp.mobile.bridge
 
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PersistableBundle
 import android.webkit.MimeTypeMap
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
@@ -187,6 +190,26 @@ class MailxCoreBridgeModule : Module() {
           val context = requireAppContext()
           val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
           clipboard?.setPrimaryClip(ClipData.newPlainText("MailX", text))
+        }
+      }
+    }
+
+    Function("copySensitiveToClipboard") { text: String ->
+      mainHandler.post {
+        runCatching {
+          val context = requireAppContext()
+          val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+          val clip = ClipData.newPlainText("MailX", text)
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            clip.description.extras = PersistableBundle().apply {
+              putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+            }
+          } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            clip.description.extras = PersistableBundle().apply {
+              putBoolean("android.content.extra.IS_SENSITIVE", true)
+            }
+          }
+          clipboard?.setPrimaryClip(clip)
         }
       }
     }

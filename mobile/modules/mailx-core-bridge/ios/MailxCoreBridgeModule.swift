@@ -47,13 +47,45 @@ private func defaultMailxDataDir() throws -> URL {
     appropriateFor: nil,
     create: true
   )
-  let mailxDir = appSupport.appendingPathComponent("mailx", isDirectory: true)
+  var mailxDir = appSupport.appendingPathComponent("mailx", isDirectory: true)
   try FileManager.default.createDirectory(
     at: mailxDir,
     withIntermediateDirectories: true,
     attributes: nil
   )
+  var resourceValues = URLResourceValues()
+  resourceValues.isExcludedFromBackup = true
+  try? mailxDir.setResourceValues(resourceValues)
   return mailxDir
+}
+
+private func resolveAllowedExportCacheFile(path: String, dataDir: URL?) -> URL? {
+  let baseDir: URL
+  if let dataDir {
+    baseDir = dataDir
+  } else if let fallback = try? defaultMailxDataDir() {
+    baseDir = fallback
+  } else {
+    return nil
+  }
+  let allowedRoot = baseDir
+    .appendingPathComponent("attachment-cache", isDirectory: true)
+    .resolvingSymlinksInPath()
+    .standardizedFileURL
+  let candidate = URL(fileURLWithPath: path)
+    .resolvingSymlinksInPath()
+    .standardizedFileURL
+  let rootPrefix = allowedRoot.path.hasSuffix("/") ? allowedRoot.path : allowedRoot.path + "/"
+  guard candidate.path.hasPrefix(rootPrefix) else {
+    return nil
+  }
+  var isDirectory: ObjCBool = false
+  guard FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDirectory),
+    !isDirectory.boolValue
+  else {
+    return nil
+  }
+  return candidate
 }
 
 private func topViewController() -> UIViewController? {
@@ -88,6 +120,20 @@ private final class SingleFilePreviewDataSource: NSObject, QLPreviewControllerDa
 public class MailxCoreBridgeModule: Module {
   private var previewDataSource: SingleFilePreviewDataSource?
   private var activeBgTask: UIBackgroundTaskIdentifier = .invalid
+  private let activeDataDirLock = NSLock()
+  private var activeDataDir: URL?
+
+  private func getActiveDataDir() -> URL? {
+    activeDataDirLock.lock()
+    defer { activeDataDirLock.unlock() }
+    return activeDataDir
+  }
+
+  private func setActiveDataDir(_ url: URL) {
+    activeDataDirLock.lock()
+    activeDataDir = url
+    activeDataDirLock.unlock()
+  }
 
   public func definition() -> ModuleDefinition {
     Name("MailxCoreBridge")
@@ -111,13 +157,14 @@ public class MailxCoreBridgeModule: Module {
     }
 
     AsyncFunction("initCore") { (dataDir: String?) -> String in
-      let targetPath: String
+      let targetURL: URL
       if let dataDir, !dataDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        targetPath = dataDir
+        targetURL = URL(fileURLWithPath: dataDir, isDirectory: true)
       } else {
-        targetPath = try defaultMailxDataDir().path
+        targetURL = try defaultMailxDataDir()
       }
-      return try targetPath.withCString { cPath in
+      self.setActiveDataDir(targetURL)
+      return try targetURL.path.withCString { cPath in
         try consumeRustString(mailx_init(cPath))
       }
     }
@@ -140,6 +187,19 @@ public class MailxCoreBridgeModule: Module {
       }
     }
 
+    Function("copySensitiveToClipboard") { (text: String) in
+      DispatchQueue.main.async {
+        let expiresAt = Date().addingTimeInterval(120)
+        UIPasteboard.general.setItems(
+          [[UIPasteboard.typeAutomatic: text]],
+          options: [
+            .localOnly: true,
+            .expirationDate: expiresAt
+          ]
+        )
+      }
+    }
+
     AsyncFunction("openExternalUrl") { (urlString: String, promise: Promise) in
       guard let url = URL(string: urlString),
         let scheme = url.scheme?.lowercased(),
@@ -156,8 +216,7 @@ public class MailxCoreBridgeModule: Module {
     }
 
     AsyncFunction("previewFile") { (path: String, promise: Promise) in
-      let fileURL = URL(fileURLWithPath: path)
-      guard FileManager.default.fileExists(atPath: fileURL.path) else {
+      guard let fileURL = resolveAllowedExportCacheFile(path: path, dataDir: self.getActiveDataDir()) else {
         promise.resolve(false)
         return
       }
@@ -177,8 +236,7 @@ public class MailxCoreBridgeModule: Module {
     }
 
     AsyncFunction("shareFile") { (path: String, promise: Promise) in
-      let fileURL = URL(fileURLWithPath: path)
-      guard FileManager.default.fileExists(atPath: fileURL.path) else {
+      guard let fileURL = resolveAllowedExportCacheFile(path: path, dataDir: self.getActiveDataDir()) else {
         promise.resolve(false)
         return
       }

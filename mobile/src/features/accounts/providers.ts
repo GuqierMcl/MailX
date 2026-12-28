@@ -19,8 +19,11 @@ export interface MobileProviderServers {
   smtp: { host: string; port: number; tls: TlsMode };
 }
 
+export type MobileProviderCategory = "popular" | "enterprise" | "custom";
+
 export interface MobileMailProvider {
   id: string | null;
+  category: MobileProviderCategory;
   nameZh: string;
   nameEn: string;
   domainHint: string;
@@ -35,6 +38,7 @@ export interface MobileMailProvider {
 export const MOBILE_PROVIDERS: readonly MobileMailProvider[] = [
   {
     id: "qq",
+    category: "popular",
     nameZh: "QQ 邮箱",
     nameEn: "QQ Mail",
     domainHint: "qq.com",
@@ -49,6 +53,7 @@ export const MOBILE_PROVIDERS: readonly MobileMailProvider[] = [
   },
   {
     id: "netease-163",
+    category: "popular",
     nameZh: "网易 163 邮箱",
     nameEn: "NetEase 163",
     domainHint: "163.com",
@@ -63,6 +68,7 @@ export const MOBILE_PROVIDERS: readonly MobileMailProvider[] = [
   },
   {
     id: "netease-126",
+    category: "popular",
     nameZh: "网易 126 邮箱",
     nameEn: "NetEase 126",
     domainHint: "126.com",
@@ -77,6 +83,7 @@ export const MOBILE_PROVIDERS: readonly MobileMailProvider[] = [
   },
   {
     id: "netease-yeah",
+    category: "popular",
     nameZh: "网易 yeah.net 邮箱",
     nameEn: "NetEase Yeah.net",
     domainHint: "yeah.net",
@@ -91,6 +98,7 @@ export const MOBILE_PROVIDERS: readonly MobileMailProvider[] = [
   },
   {
     id: "sina",
+    category: "popular",
     nameZh: "新浪邮箱",
     nameEn: "Sina Mail",
     domainHint: "sina.com",
@@ -105,6 +113,7 @@ export const MOBILE_PROVIDERS: readonly MobileMailProvider[] = [
   },
   {
     id: "linuxdo",
+    category: "enterprise",
     nameZh: "LINUX DO 邮箱",
     nameEn: "LINUX DO Mail",
     domainHint: "linux.do",
@@ -118,6 +127,7 @@ export const MOBILE_PROVIDERS: readonly MobileMailProvider[] = [
   },
   {
     id: "139",
+    category: "popular",
     nameZh: "中国移动 139 邮箱",
     nameEn: "China Mobile 139",
     domainHint: "139.com",
@@ -132,6 +142,7 @@ export const MOBILE_PROVIDERS: readonly MobileMailProvider[] = [
   },
   {
     id: "189",
+    category: "popular",
     nameZh: "中国电信 189 邮箱",
     nameEn: "China Telecom 189 Mail",
     domainHint: "189.cn",
@@ -146,6 +157,7 @@ export const MOBILE_PROVIDERS: readonly MobileMailProvider[] = [
   },
   {
     id: "icloud",
+    category: "popular",
     nameZh: "iCloud 邮箱",
     nameEn: "iCloud Mail",
     domainHint: "icloud.com",
@@ -162,6 +174,7 @@ export const MOBILE_PROVIDERS: readonly MobileMailProvider[] = [
   },
   {
     id: "feishu",
+    category: "enterprise",
     nameZh: "飞书邮箱",
     nameEn: "Feishu Mail",
     domainHint: "organization",
@@ -177,6 +190,7 @@ export const MOBILE_PROVIDERS: readonly MobileMailProvider[] = [
   },
   {
     id: "lark",
+    category: "enterprise",
     nameZh: "Lark 邮箱",
     nameEn: "Lark Mail",
     domainHint: "organization",
@@ -192,6 +206,7 @@ export const MOBILE_PROVIDERS: readonly MobileMailProvider[] = [
   },
   {
     id: "aliyun",
+    category: "enterprise",
     nameZh: "阿里邮箱 / 阿里云邮箱",
     nameEn: "Alibaba Mail",
     domainHint: "aliyun.com",
@@ -207,6 +222,7 @@ export const MOBILE_PROVIDERS: readonly MobileMailProvider[] = [
   },
   {
     id: "aliyun-qiye",
+    category: "enterprise",
     nameZh: "阿里企业邮箱",
     nameEn: "Alibaba Enterprise Mail",
     domainHint: "organization",
@@ -222,6 +238,7 @@ export const MOBILE_PROVIDERS: readonly MobileMailProvider[] = [
   },
   {
     id: "yahoo",
+    category: "enterprise",
     nameZh: "Yahoo 邮箱",
     nameEn: "Yahoo Mail",
     domainHint: "yahoo.com",
@@ -238,6 +255,7 @@ export const MOBILE_PROVIDERS: readonly MobileMailProvider[] = [
   },
   {
     id: "yandex",
+    category: "enterprise",
     nameZh: "Yandex 邮箱",
     nameEn: "Yandex Mail",
     domainHint: "organization",
@@ -255,6 +273,7 @@ export const MOBILE_PROVIDERS: readonly MobileMailProvider[] = [
   },
   {
     id: null,
+    category: "custom",
     nameZh: "通用 IMAP / SMTP",
     nameEn: "Generic IMAP / SMTP",
     domainHint: "custom",
@@ -271,4 +290,22 @@ export function findMobileProvider(
     MOBILE_PROVIDERS.find((item) => item.id === (providerId ?? null)) ??
     MOBILE_PROVIDERS[MOBILE_PROVIDERS.length - 1]
   );
+}
+
+export function groupMobileProviders(
+  providers: readonly MobileMailProvider[] = MOBILE_PROVIDERS,
+): {
+  popular: MobileMailProvider[];
+  enterprise: MobileMailProvider[];
+  custom: MobileMailProvider[];
+} {
+  const popular: MobileMailProvider[] = [];
+  const enterprise: MobileMailProvider[] = [];
+  const custom: MobileMailProvider[] = [];
+  for (const provider of providers) {
+    if (provider.category === "popular") popular.push(provider);
+    else if (provider.category === "enterprise") enterprise.push(provider);
+    else custom.push(provider);
+  }
+  return { popular, enterprise, custom };
 }

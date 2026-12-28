@@ -9,6 +9,7 @@ import {
   ActivityIndicator,
   Alert,
   BackHandler,
+  Image,
   Keyboard,
   KeyboardAvoidingView,
   Platform,
@@ -32,11 +33,16 @@ import type {
   Draft,
   DraftAttachmentSummary,
   DraftKind,
+  DraftSignatureSelection,
   MailAddress,
 } from "@mailx/generated/accounts";
 
 import { BottomSheetModal } from "@/components/BottomSheetModal";
 import { GlassButton } from "@/components/glass/GlassPrimitives";
+import {
+  SettingsPickerSheet,
+  type SettingsPickerOption,
+} from "@/components/settings/SettingsPrimitives";
 import { ComposeEditorBoundary } from "@/features/compose/ComposeEditorBoundary";
 import { ComposeToolbar } from "@/features/compose/ComposeToolbar";
 import {
@@ -49,16 +55,27 @@ import {
   RecipientField,
   type RecipientFieldHandle,
 } from "@/features/compose/RecipientField";
+import { ScheduleSendSheet } from "@/features/compose/ScheduleSendSheet";
+import {
+  classifyAttachmentKind,
+  formatMiddleEllipsisFilename,
+  getAttachmentVisuals,
+} from "@/lib/avatar";
 import {
   buildSenderOptions,
   canAccountSend,
+  classifyAttachmentQuotaTone,
   extractCurrentSignatureId,
   formatBytes,
+  formatRecipientEditableText,
   isDraftUntouchedOrBlank,
   isValidEmailAddress,
   mentionsAttachmentWithoutFiles,
+  mergeUserAuthoredLeadIntoSwitchedDraft,
+  moveRecipientBetweenBuckets,
   parseRecipientInput,
   recipientsSignatureKey,
+  type RecipientBucket,
   type SenderOption,
 } from "@/lib/compose-helpers";
 import { formatMobileError } from "@/lib/errors";
@@ -68,6 +85,7 @@ import {
   mobileClient,
   type MobileAttachmentFileInput,
 } from "@/lib/mobile-client";
+import { validateScheduleSendDate } from "@/lib/schedule-send-presets";
 import { useMailxApp } from "@/state/app-context";
 import { useMailxTheme } from "@/theme/theme-context";
 
@@ -85,7 +103,8 @@ export default function ComposeScreen() {
   const { t } = useTranslation();
   const { palette, isDark } = useMailxTheme();
   const queryClient = useQueryClient();
-  const { accounts, settings, showToast } = useMailxApp();
+  const { accounts, settings, showToast, announceQueuedSend, setScope } =
+    useMailxApp();
 
   const rawParams = useLocalSearchParams<ComposeRouteParams>();
   const paramDraftId =
@@ -135,6 +154,9 @@ export default function ComposeScreen() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [draftId, setDraftId] = useState<string | null>(null);
   const [draftKind, setDraftKind] = useState<DraftKind>(paramMode);
+  const [sourceEmailId, setSourceEmailId] = useState<string | null>(
+    paramEmailId ?? null,
+  );
   const [accountId, setAccountId] = useState<string>(initialPreferredAccountId);
   const [senderAddress, setSenderAddress] = useState<string | null>(null);
   const [to, setTo] = useState<MailAddress[]>(() =>
@@ -163,6 +185,22 @@ export default function ComposeScreen() {
   const [closing, setClosing] = useState(false);
   const [senderModalOpen, setSenderModalOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [scheduleSheetOpen, setScheduleSheetOpen] = useState(false);
+  const [kindPickerOpen, setKindPickerOpen] = useState(false);
+  const [switchingKind, setSwitchingKind] = useState(false);
+  const [activeChip, setActiveChip] = useState<{
+    bucket: RecipientBucket;
+    index: number;
+    recipient: MailAddress;
+  } | null>(null);
+  const [localAttachmentUriById, setLocalAttachmentUriById] = useState<
+    Record<string, string>
+  >({});
+  const localAttachmentUriByIdRef = useRef<Record<string, string>>({});
+  localAttachmentUriByIdRef.current = localAttachmentUriById;
+  const [previewingAttachmentId, setPreviewingAttachmentId] = useState<
+    string | null
+  >(null);
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const [androidKeyboardHeight, setAndroidKeyboardHeight] = useState(0);
   const [iosKeyboardOffset, setIosKeyboardOffset] = useState(44);
@@ -206,6 +244,7 @@ export default function ComposeScreen() {
   const stateRef = useRef({
     draftId: null as string | null,
     draftKind: paramMode as DraftKind,
+    sourceEmailId: (paramEmailId ?? null) as string | null,
     accountId: "",
     senderAddress: null as string | null,
     to: [] as MailAddress[],
@@ -220,6 +259,7 @@ export default function ComposeScreen() {
   stateRef.current = {
     draftId,
     draftKind,
+    sourceEmailId,
     accountId,
     senderAddress,
     to,
@@ -331,6 +371,7 @@ export default function ComposeScreen() {
     revisionRef.current = draft.revision;
     setDraftId(draft.id);
     setDraftKind(draft.kind);
+    setSourceEmailId(draft.sourceEmailId);
     setAccountId(draft.accountId);
     setSenderAddress(draft.senderAddress);
     setTo(draft.to);
@@ -419,6 +460,7 @@ export default function ComposeScreen() {
           revisionRef.current = draft.revision;
           setDraftId(draft.id);
           setDraftKind(draft.kind);
+          setSourceEmailId(draft.sourceEmailId);
           setUntouchedFingerprint(draft.untouchedFingerprint);
           if (!senderOrSigModifiedRef.current) {
             setAccountId(draft.accountId);
@@ -826,6 +868,9 @@ export default function ComposeScreen() {
         if (editSeqRef.current > savedSeqRef.current) {
           await flushSave();
         }
+        const prevIds = new Set(
+          stateRef.current.attachments.map((att) => att.id),
+        );
         const updated = await enqueueDraftOp(async () => {
           const id = stateRef.current.draftId!;
           return mobileClient.attachmentsAddFiles({
@@ -834,6 +879,21 @@ export default function ComposeScreen() {
             files,
           });
         });
+        const addedNonInline = updated.attachments.filter(
+          (att) => !att.inline && !prevIds.has(att.id),
+        );
+        if (addedNonInline.length > 0) {
+          setLocalAttachmentUriById((prev) => {
+            const next = { ...prev };
+            addedNonInline.forEach((att, idx) => {
+              const matched = files[idx];
+              if (matched?.path) {
+                next[att.id] = matched.path;
+              }
+            });
+            return next;
+          });
+        }
         hasModifiedRef.current = true;
         revisionRef.current = updated.revision;
         setAttachments(updated.attachments);
@@ -907,6 +967,232 @@ export default function ComposeScreen() {
     }
   }, [attachFilesToDraft, showToast, t]);
 
+  const handleTakePhoto = useCallback(async () => {
+    try {
+      const perm = await ImagePicker.requestCameraPermissionsAsync();
+      if (!perm.granted) {
+        showToast(
+          t("compose:cameraPermissionDenied", {
+            defaultValue:
+              "Camera access was denied. Enable it in system settings.",
+          }),
+        );
+        return;
+      }
+      const result = await ImagePicker.launchCameraAsync({
+        mediaTypes: ["images"],
+        quality: 0.9,
+      });
+      if (result.canceled || !result.assets?.length) return;
+      const files: MobileAttachmentFileInput[] = result.assets
+        .filter((asset) => Boolean(asset.uri))
+        .map((asset) => ({
+          path: asset.uri,
+          fileName: asset.fileName ?? null,
+        }));
+      await attachFilesToDraft(files);
+    } catch {
+      showToast(
+        t("compose:cameraUnavailable", {
+          defaultValue:
+            "Camera is unavailable on this device. Choose from photos or files instead.",
+        }),
+      );
+    }
+  }, [attachFilesToDraft, showToast, t]);
+
+  const handlePreviewAttachment = useCallback(
+    async (att: DraftAttachmentSummary) => {
+      const currentDraftId = stateRef.current.draftId;
+      if (!currentDraftId || previewingAttachmentId) return;
+      setPreviewingAttachmentId(att.id);
+      try {
+        const exported = await mobileClient.draftAttachmentExportToCache(
+          currentDraftId,
+          att.id,
+        );
+        await mobileClient.previewFile(exported.path);
+      } catch (error: unknown) {
+        showToast(formatMobileError(error, t));
+      } finally {
+        setPreviewingAttachmentId(null);
+      }
+    },
+    [previewingAttachmentId, showToast, t],
+  );
+
+  const handleManageSignatures = useCallback(async () => {
+    try {
+      if (editSeqRef.current > savedSeqRef.current) {
+        await flushSave();
+      }
+    } catch {
+      // Navigate even if background draft flush failed
+    }
+    router.push({
+      pathname: "/settings/[section]",
+      params: { section: "compose" },
+    });
+  }, [flushSave, router]);
+
+  const executeSwitchDraftKind = useCallback(
+    async (
+      targetKind: "reply" | "replyAll" | "forward",
+      carryOverFiles: MobileAttachmentFileInput[],
+    ) => {
+      const snap = stateRef.current;
+      if (!snap.sourceEmailId || !snap.draftId || switchingKind) return;
+      setSwitchingKind(true);
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      try {
+        const finalDraft = await enqueueDraftOp(async () => {
+          const current = stateRef.current;
+          const oldDraftId = current.draftId!;
+          const oldBodyHtml = current.bodyHtml;
+          const oldKind = current.draftKind;
+          const currentAccId = current.accountId;
+          const currentSenderAddr = current.senderAddress;
+          const manualSigSelection: DraftSignatureSelection | undefined =
+            senderOrSigModifiedRef.current
+              ? (() => {
+                  const sigId = extractCurrentSignatureId(oldBodyHtml);
+                  return sigId
+                    ? { mode: "specific", signatureId: sigId }
+                    : { mode: "none" };
+                })()
+              : undefined;
+
+          const created = await mobileClient.draftCreateFrom({
+            emailId: current.sourceEmailId!,
+            kind: targetKind,
+            clientMutationId: generateUuidV4(),
+            ...(currentSenderAddr ? { senderAddress: currentSenderAddr } : {}),
+            ...(manualSigSelection ? { signature: manualSigSelection } : {}),
+          });
+
+          const mergedHtml = mergeUserAuthoredLeadIntoSwitchedDraft(
+            oldBodyHtml,
+            oldKind,
+            created.bodyHtml,
+          );
+          let nextDraft = created;
+          if (
+            mergedHtml !== created.bodyHtml ||
+            (currentAccId && currentAccId !== created.accountId)
+          ) {
+            nextDraft = await mobileClient.draftUpdate({
+              id: created.id,
+              expectedRevision: created.revision,
+              accountId: currentAccId || created.accountId,
+              senderAddress: currentSenderAddr,
+              to: created.to,
+              cc: created.cc,
+              bcc: created.bcc,
+              subject: created.subject,
+              bodyHtml: mergedHtml,
+            });
+          }
+
+          if (carryOverFiles.length > 0) {
+            const beforeIds = new Set(nextDraft.attachments.map((a) => a.id));
+            nextDraft = await mobileClient.attachmentsAddFiles({
+              draftId: nextDraft.id,
+              expectedRevision: nextDraft.revision,
+              files: carryOverFiles,
+            });
+            const reattached = nextDraft.attachments.filter(
+              (a) => !a.inline && !beforeIds.has(a.id),
+            );
+            const nextUriMap: Record<string, string> = {};
+            reattached.forEach((att, idx) => {
+              const matched = carryOverFiles[idx];
+              if (matched?.path) nextUriMap[att.id] = matched.path;
+            });
+            setLocalAttachmentUriById(nextUriMap);
+          } else {
+            setLocalAttachmentUriById({});
+          }
+
+          await mobileClient.draftDelete(oldDraftId).catch(() => undefined);
+          return nextDraft;
+        });
+
+        initialRecipientsKeyRef.current = recipientsSignatureKey(
+          finalDraft.to,
+          finalDraft.cc,
+          finalDraft.bcc,
+        );
+        createdInSessionRef.current = true;
+        editSeqRef.current = 0;
+        savedSeqRef.current = 0;
+        applyDraftFromCore(finalDraft, true);
+        void queryClient.invalidateQueries({ queryKey: ["drafts"] });
+      } catch (error: unknown) {
+        showToast(formatMobileError(error, t));
+      } finally {
+        setSwitchingKind(false);
+      }
+    },
+    [applyDraftFromCore, enqueueDraftOp, queryClient, showToast, switchingKind, t],
+  );
+
+  const handleSwitchDraftKind = useCallback(
+    (targetKind: "reply" | "replyAll" | "forward") => {
+      const snap = stateRef.current;
+      if (
+        !snap.sourceEmailId ||
+        !snap.draftId ||
+        targetKind === snap.draftKind ||
+        switchingKind
+      ) {
+        return;
+      }
+      commitAllPendingRecipients();
+      const userAdded = snap.attachments.filter(
+        (att) => att.origin === "user" && !att.inline,
+      );
+      const cachedFiles: MobileAttachmentFileInput[] = [];
+      let uncachedCount = 0;
+      for (const att of userAdded) {
+        const uri = localAttachmentUriByIdRef.current[att.id];
+        if (uri) {
+          cachedFiles.push({ path: uri, fileName: att.fileName });
+        } else {
+          uncachedCount += 1;
+        }
+      }
+      if (uncachedCount > 0) {
+        Alert.alert(
+          t("compose:switchModeConfirmTitle", {
+            defaultValue: "Switch compose mode?",
+          }),
+          t("compose:switchModeConfirmMessage", {
+            defaultValue:
+              "Switching mode rebuilds the quoted message and forwarded attachments. Manually added attachments from an earlier session will need to be re-attached.",
+          }),
+          [
+            {
+              text: t("common:cancel", { defaultValue: "Cancel" }),
+              style: "cancel",
+            },
+            {
+              text: t("compose:switchModeConfirmAction", {
+                defaultValue: "Switch",
+              }),
+              onPress: () => void executeSwitchDraftKind(targetKind, cachedFiles),
+            },
+          ],
+        );
+        return;
+      }
+      void executeSwitchDraftKind(targetKind, cachedFiles);
+    },
+    [commitAllPendingRecipients, executeSwitchDraftKind, switchingKind, t],
+  );
+
   const handleRemoveAttachment = useCallback(
     async (attachmentId: string) => {
       if (!stateRef.current.draftId) return;
@@ -941,6 +1227,12 @@ export default function ComposeScreen() {
         revisionRef.current = updated.revision;
         setAttachments(updated.attachments);
         setUntouchedFingerprint(updated.untouchedFingerprint);
+        setLocalAttachmentUriById((prev) => {
+          if (!(attachmentId in prev)) return prev;
+          const next = { ...prev };
+          delete next[attachmentId];
+          return next;
+        });
         void queryClient.invalidateQueries({ queryKey: ["drafts"] });
       } catch (error: unknown) {
         showToast(formatMobileError(error, t));
@@ -950,12 +1242,34 @@ export default function ComposeScreen() {
   );
 
   const executeQueueSend = useCallback(
-    async (finalRecipients: {
-      nextTo: MailAddress[];
-      nextCc: MailAddress[];
-      nextBcc: MailAddress[];
-    }) => {
+    async (
+      finalRecipients: {
+        nextTo: MailAddress[];
+        nextCc: MailAddress[];
+        nextBcc: MailAddress[];
+      },
+      scheduledAt?: string,
+    ) => {
       if (!stateRef.current.draftId || sending) return;
+      if (scheduledAt) {
+        const issue = validateScheduleSendDate(new Date(scheduledAt));
+        if (issue === "past") {
+          showToast(
+            t("compose:schedule.pastError", {
+              defaultValue: "Choose a time in the future",
+            }),
+          );
+          return;
+        }
+        if (issue === "tooFar") {
+          showToast(
+            t("compose:schedule.tooFarError", {
+              defaultValue: "Scheduled time cannot be more than a year ahead",
+            }),
+          );
+          return;
+        }
+      }
       setSending(true);
       Keyboard.dismiss();
 
@@ -971,6 +1285,7 @@ export default function ComposeScreen() {
             draftId: stateRef.current.draftId!,
             expectedRevision: revisionRef.current,
             clientMutationId: generateUuidV4(),
+            ...(scheduledAt ? { scheduledAt } : {}),
           }),
         );
 
@@ -985,50 +1300,40 @@ export default function ComposeScreen() {
         void queryClient.invalidateQueries({ queryKey: ["emails"] });
         void queryClient.invalidateQueries({ queryKey: ["folders"] });
 
-        const notBeforeMs = Date.parse(queued.notBefore);
-        const undoRemainingMs = Number.isFinite(notBeforeMs)
-          ? notBeforeMs - Date.now()
-          : 0;
-
         router.back();
 
-        if (undoRemainingMs > 800) {
-          showToast(t("compose:sending", { defaultValue: "Sending…" }), {
-            undoLabel: t("common:undo", { defaultValue: "Undo" }),
-            durationMs: Math.min(undoRemainingMs, 30000),
-            onUndo: async () => {
-              try {
-                const cancelled = await mobileClient.outboxCancel(queued.id);
-                void queryClient.invalidateQueries({ queryKey: ["outbox"] });
-                void queryClient.invalidateQueries({ queryKey: ["drafts"] });
-                if (cancelled.draftId) {
-                  router.push({
-                    pathname: "/compose",
-                    params: { draftId: cancelled.draftId },
-                  });
-                }
-              } catch (error: unknown) {
-                showToast(formatMobileError(error, t));
-              }
-            },
-          });
-        } else {
-          showToast(
-            t("compose:queued", { defaultValue: "Queued for sending" }),
-          );
-        }
+        announceQueuedSend(queued, {
+          onReopenDraft: (reopenId) => {
+            router.push({
+              pathname: "/compose",
+              params: { draftId: reopenId },
+            });
+          },
+          onOpenOutbox: () => {
+            setScope({ kind: "outbox" });
+            router.replace("/");
+          },
+        });
       } catch (error: unknown) {
         showToast(formatMobileError(error, t));
       } finally {
         setSending(false);
       }
     },
-    [enqueueDraftOp, flushSave, queryClient, router, sending, showToast, t],
+    [
+      announceQueuedSend,
+      enqueueDraftOp,
+      flushSave,
+      queryClient,
+      router,
+      sending,
+      setScope,
+      showToast,
+      t,
+    ],
   );
 
-  const handleSend = useCallback(() => {
-    if (sending || closing || attaching || !stateRef.current.draftId) return;
-
+  const validateRecipientsForSend = useCallback(() => {
     const committed = commitAllPendingRecipients();
     const allRecipients = [
       ...committed.nextTo,
@@ -1042,7 +1347,7 @@ export default function ComposeScreen() {
         }),
       );
       toRef.current?.focus();
-      return;
+      return null;
     }
 
     const invalid = allRecipients.find(
@@ -1055,27 +1360,63 @@ export default function ComposeScreen() {
           defaultValue: `Invalid email address: ${invalid.address}`,
         }),
       );
-      return;
+      return null;
     }
 
-    const nonInlineCount = stateRef.current.attachments.filter(
-      (att) => !att.inline,
-    ).length;
-    const missingSubject = stateRef.current.subject.trim() === "";
-    const missingAttachment = mentionsAttachmentWithoutFiles(
-      stateRef.current.bodyHtml,
-      nonInlineCount,
-    );
+    return committed;
+  }, [commitAllPendingRecipients, showToast, t]);
 
-    const checkAttachmentAndSend = () => {
-      if (missingAttachment) {
+  const confirmSubjectAndAttachmentsThenSend = useCallback(
+    (
+      committed: {
+        nextTo: MailAddress[];
+        nextCc: MailAddress[];
+        nextBcc: MailAddress[];
+      },
+      scheduledAt?: string,
+    ) => {
+      const nonInlineCount = stateRef.current.attachments.filter(
+        (att) => !att.inline,
+      ).length;
+      const missingSubject = stateRef.current.subject.trim() === "";
+      const missingAttachment = mentionsAttachmentWithoutFiles(
+        stateRef.current.bodyHtml,
+        nonInlineCount,
+      );
+
+      const checkAttachmentAndSend = () => {
+        if (missingAttachment) {
+          Alert.alert(
+            t("compose:missingAttachmentTitle", {
+              defaultValue: "Forgot an attachment?",
+            }),
+            t("compose:missingAttachmentMessage", {
+              defaultValue:
+                "You mentioned an attachment, but no files are attached. Send anyway?",
+            }),
+            [
+              {
+                text: t("common:cancel", { defaultValue: "Cancel" }),
+                style: "cancel",
+              },
+              {
+                text: t("compose:sendAnyway", { defaultValue: "Send anyway" }),
+                onPress: () => void executeQueueSend(committed, scheduledAt),
+              },
+            ],
+          );
+          return;
+        }
+        void executeQueueSend(committed, scheduledAt);
+      };
+
+      if (missingSubject) {
         Alert.alert(
-          t("compose:missingAttachmentTitle", {
-            defaultValue: "Forgot an attachment?",
+          t("compose:emptySubjectTitle", {
+            defaultValue: "Send without a subject?",
           }),
-          t("compose:missingAttachmentMessage", {
-            defaultValue:
-              "You mentioned an attachment, but no files are attached. Send anyway?",
+          t("compose:emptySubjectMessage", {
+            defaultValue: "This message has no subject. Send anyway?",
           }),
           [
             {
@@ -1084,47 +1425,38 @@ export default function ComposeScreen() {
             },
             {
               text: t("compose:sendAnyway", { defaultValue: "Send anyway" }),
-              onPress: () => void executeQueueSend(committed),
+              onPress: checkAttachmentAndSend,
             },
           ],
         );
         return;
       }
-      void executeQueueSend(committed);
-    };
 
-    if (missingSubject) {
-      Alert.alert(
-        t("compose:emptySubjectTitle", {
-          defaultValue: "Send without a subject?",
-        }),
-        t("compose:emptySubjectMessage", {
-          defaultValue: "This message has no subject. Send anyway?",
-        }),
-        [
-          {
-            text: t("common:cancel", { defaultValue: "Cancel" }),
-            style: "cancel",
-          },
-          {
-            text: t("compose:sendAnyway", { defaultValue: "Send anyway" }),
-            onPress: checkAttachmentAndSend,
-          },
-        ],
-      );
-      return;
-    }
+      checkAttachmentAndSend();
+    },
+    [executeQueueSend, t],
+  );
 
-    checkAttachmentAndSend();
+  const handleSend = useCallback(() => {
+    if (sending || closing || attaching || !stateRef.current.draftId) return;
+    const committed = validateRecipientsForSend();
+    if (!committed) return;
+    confirmSubjectAndAttachmentsThenSend(committed);
   }, [
     attaching,
     closing,
-    commitAllPendingRecipients,
-    executeQueueSend,
+    confirmSubjectAndAttachmentsThenSend,
     sending,
-    showToast,
-    t,
+    validateRecipientsForSend,
   ]);
+
+  const handleOpenScheduleSend = useCallback(() => {
+    if (sending || closing || attaching || !stateRef.current.draftId) return;
+    const committed = validateRecipientsForSend();
+    if (!committed) return;
+    Keyboard.dismiss();
+    setScheduleSheetOpen(true);
+  }, [attaching, closing, sending, validateRecipientsForSend]);
 
   const nonInlineAttachments = useMemo(
     () => attachments.filter((att) => !att.inline),
@@ -1139,6 +1471,126 @@ export default function ComposeScreen() {
   const currentSignatureId = useMemo(
     () => extractCurrentSignatureId(bodyHtml),
     [bodyHtml],
+  );
+
+  const excludedAddresses = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of [...to, ...cc, ...bcc]) {
+      const lower = item.address.trim().toLowerCase();
+      if (lower) set.add(lower);
+    }
+    if (currentSenderOption?.address) {
+      set.add(currentSenderOption.address.trim().toLowerCase());
+    }
+    return set;
+  }, [bcc, cc, currentSenderOption?.address, to]);
+
+  const canSwitchReplyKind =
+    Boolean(sourceEmailId) &&
+    (draftKind === "reply" ||
+      draftKind === "replyAll" ||
+      draftKind === "forward");
+
+  const composeKindOptions = useMemo<
+    SettingsPickerOption<"reply" | "replyAll" | "forward">[]
+  >(
+    () => [
+      {
+        value: "reply",
+        label: t("compose:titleReply", { defaultValue: "Reply" }),
+        description: t("compose:switchModeReplyDesc", {
+          defaultValue: "Reply only to the sender",
+        }),
+        icon: "arrow-undo-outline",
+        iconColor: palette.primary,
+      },
+      {
+        value: "replyAll",
+        label: t("compose:titleReplyAll", { defaultValue: "Reply All" }),
+        description: t("compose:switchModeReplyAllDesc", {
+          defaultValue: "Reply to sender and all recipients",
+        }),
+        icon: "people-outline",
+        iconColor: palette.primary,
+      },
+      {
+        value: "forward",
+        label: t("compose:titleForward", { defaultValue: "Forward" }),
+        description: t("compose:switchModeForwardDesc", {
+          defaultValue: "Forward message with original attachments",
+        }),
+        icon: "arrow-redo-outline",
+        iconColor: palette.primary,
+      },
+    ],
+    [palette.primary, t],
+  );
+
+  const handleEditActiveChip = useCallback(
+    (chip: { bucket: RecipientBucket; index: number; recipient: MailAddress }) => {
+      const text = formatRecipientEditableText(chip.recipient);
+      if (chip.bucket === "to") {
+        setTo((prev) => prev.filter((_, i) => i !== chip.index));
+      } else if (chip.bucket === "cc") {
+        setCcExpanded(true);
+        setCc((prev) => prev.filter((_, i) => i !== chip.index));
+      } else {
+        setCcExpanded(true);
+        setBcc((prev) => prev.filter((_, i) => i !== chip.index));
+      }
+      scheduleAutoSave();
+      requestAnimationFrame(() => {
+        if (chip.bucket === "to") toRef.current?.editText(text);
+        else if (chip.bucket === "cc") ccRef.current?.editText(text);
+        else bccRef.current?.editText(text);
+      });
+    },
+    [scheduleAutoSave],
+  );
+
+  const handleMoveActiveChip = useCallback(
+    (
+      chip: { bucket: RecipientBucket; index: number; recipient: MailAddress },
+      target: RecipientBucket,
+    ) => {
+      const next = moveRecipientBetweenBuckets(
+        { to: stateRef.current.to, cc: stateRef.current.cc, bcc: stateRef.current.bcc },
+        chip.bucket,
+        chip.index,
+        target,
+      );
+      setTo(next.to);
+      setCc(next.cc);
+      setBcc(next.bcc);
+      if (target === "cc" || target === "bcc") {
+        setCcExpanded(true);
+      }
+      scheduleAutoSave();
+    },
+    [scheduleAutoSave],
+  );
+
+  const handleRemoveActiveChip = useCallback(
+    (chip: { bucket: RecipientBucket; index: number }) => {
+      if (chip.bucket === "to") {
+        setTo((prev) => prev.filter((_, i) => i !== chip.index));
+      } else if (chip.bucket === "cc") {
+        setCc((prev) => prev.filter((_, i) => i !== chip.index));
+      } else {
+        setBcc((prev) => prev.filter((_, i) => i !== chip.index));
+      }
+      scheduleAutoSave();
+    },
+    [scheduleAutoSave],
+  );
+
+  const attachmentQuotaTone = useMemo(
+    () =>
+      classifyAttachmentQuotaTone(
+        totalAttachmentBytes,
+        attachmentPolicyQuery.data?.maxTotalBytes ?? 0,
+      ),
+    [attachmentPolicyQuery.data?.maxTotalBytes, totalAttachmentBytes],
   );
 
   const headerTitle = useMemo(() => {
@@ -1219,7 +1671,6 @@ export default function ComposeScreen() {
           styles.topBar,
           {
             paddingTop: topPad,
-            borderBottomColor: palette.listDivider,
             backgroundColor: palette.surface,
           },
         ]}
@@ -1234,13 +1685,49 @@ export default function ComposeScreen() {
         />
 
         <View style={styles.titleBlock}>
-          <Text
-            style={[styles.titleText, { color: palette.text }]}
-            numberOfLines={1}
-          >
-            {headerTitle}
-          </Text>
-          {saving ? (
+          {canSwitchReplyKind ? (
+            <Pressable
+              disabled={closing || sending || switchingKind || loading}
+              onPress={() => {
+                Keyboard.dismiss();
+                setKindPickerOpen(true);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={t("compose:switchModeTitle", {
+                defaultValue: "Switch reply or forward mode",
+              })}
+              style={({ pressed }) => [
+                styles.titleSwitchPill,
+                pressed
+                  ? { backgroundColor: palette.surfaceMuted }
+                  : undefined,
+              ]}
+            >
+              <Text
+                style={[styles.titleText, { color: palette.text }]}
+                numberOfLines={1}
+              >
+                {headerTitle}
+              </Text>
+              <Ionicons
+                name="chevron-down"
+                size={14}
+                color={palette.textMuted}
+              />
+            </Pressable>
+          ) : (
+            <Text
+              style={[styles.titleText, { color: palette.text }]}
+              numberOfLines={1}
+            >
+              {headerTitle}
+            </Text>
+          )}
+          {switchingKind ? (
+            <Text style={[styles.savingText, { color: palette.textSubtle }]}>
+              {t("compose:switchingMode", { defaultValue: "Switching…" })}
+            </Text>
+          ) : saving ? (
             <Text style={[styles.savingText, { color: palette.textSubtle }]}>
               {t("compose:saving", { defaultValue: "Saving…" })}
             </Text>
@@ -1277,6 +1764,7 @@ export default function ComposeScreen() {
             variant="primary"
             disabled={!canSubmitSend}
             onPress={handleSend}
+            onLongPress={handleOpenScheduleSend}
             accessibilityLabel={t("compose:send", { defaultValue: "Send" })}
             icon={
               sending ? (
@@ -1333,6 +1821,10 @@ export default function ComposeScreen() {
             setTo(next);
             scheduleAutoSave();
           }}
+          excludedAddresses={excludedAddresses}
+          onPressChip={(index, recipient) =>
+            setActiveChip({ bucket: "to", index, recipient })
+          }
           placeholder={t("compose:recipientPlaceholder", {
             defaultValue: "Enter email address",
           })}
@@ -1369,6 +1861,10 @@ export default function ComposeScreen() {
                 setCc(next);
                 scheduleAutoSave();
               }}
+              excludedAddresses={excludedAddresses}
+              onPressChip={(index, recipient) =>
+                setActiveChip({ bucket: "cc", index, recipient })
+              }
               collapsible
               onSubmitNext={() => bccRef.current?.focus()}
             />
@@ -1380,6 +1876,10 @@ export default function ComposeScreen() {
                 setBcc(next);
                 scheduleAutoSave();
               }}
+              excludedAddresses={excludedAddresses}
+              onPressChip={(index, recipient) =>
+                setActiveChip({ bucket: "bcc", index, recipient })
+              }
               collapsible
               onSubmitNext={() => subjectRef.current?.focus()}
             />
@@ -1486,56 +1986,133 @@ export default function ComposeScreen() {
                 </View>
               ) : null}
 
-              {nonInlineAttachments.map((att) => (
-                <View
-                  key={att.id}
-                  style={[
-                    styles.attChip,
-                    {
-                      backgroundColor: palette.surfaceMuted,
-                      borderColor: palette.border,
-                    },
-                  ]}
-                >
-                  <Ionicons
-                    name="document-attach-outline"
-                    size={15}
-                    color={palette.primary}
-                  />
-                  <View style={styles.attMeta}>
-                    <Text
-                      style={[styles.attName, { color: palette.text }]}
-                      numberOfLines={1}
-                    >
-                      {att.fileName}
-                    </Text>
-                    <Text
-                      style={[styles.attSize, { color: palette.textSubtle }]}
-                    >
-                      {formatBytes(att.size)}
-                    </Text>
-                  </View>
-                  <Pressable
-                    onPress={() => void handleRemoveAttachment(att.id)}
-                    hitSlop={6}
-                    accessibilityLabel={t("compose:removeAttachment", {
-                      defaultValue: "Remove attachment",
-                    })}
+              {nonInlineAttachments.map((att) => {
+                const kind = classifyAttachmentKind(
+                  att.fileName,
+                  att.mediaType,
+                );
+                const visuals = getAttachmentVisuals(kind, isDark);
+                const localThumbUri =
+                  kind === "image" ? localAttachmentUriById[att.id] : undefined;
+                const displayFilename = formatMiddleEllipsisFilename(
+                  att.fileName,
+                  24,
+                );
+                const isPreviewing = previewingAttachmentId === att.id;
+                return (
+                  <View
+                    key={att.id}
+                    style={[
+                      styles.attChip,
+                      {
+                        backgroundColor: palette.surfaceMuted,
+                      },
+                    ]}
                   >
-                    <Ionicons
-                      name="close-circle"
-                      size={17}
-                      color={palette.textSubtle}
-                    />
-                  </Pressable>
-                </View>
-              ))}
+                    <Pressable
+                      disabled={isPreviewing}
+                      onPress={() => void handlePreviewAttachment(att)}
+                      accessibilityRole="button"
+                      accessibilityLabel={t("compose:previewAttachment", {
+                        name: att.fileName,
+                        defaultValue: `Preview ${att.fileName}`,
+                      })}
+                      style={({ pressed }) => [
+                        styles.attPreviewPress,
+                        pressed ? { opacity: 0.72 } : undefined,
+                      ]}
+                    >
+                      {isPreviewing ? (
+                        <View
+                          style={[
+                            styles.attIconBadge,
+                            { backgroundColor: visuals.bg },
+                          ]}
+                        >
+                          <ActivityIndicator
+                            size="small"
+                            color={visuals.fg}
+                          />
+                        </View>
+                      ) : localThumbUri ? (
+                        <Image
+                          source={{ uri: localThumbUri }}
+                          style={styles.attThumb}
+                          resizeMode="cover"
+                        />
+                      ) : (
+                        <View
+                          style={[
+                            styles.attIconBadge,
+                            { backgroundColor: visuals.bg },
+                          ]}
+                        >
+                          <Ionicons
+                            name={visuals.iconName}
+                            size={17}
+                            color={visuals.fg}
+                          />
+                        </View>
+                      )}
+                      <View style={styles.attMeta}>
+                        <Text
+                          style={[styles.attName, { color: palette.text }]}
+                          numberOfLines={1}
+                        >
+                          {displayFilename}
+                        </Text>
+                        <Text
+                          style={[styles.attSize, { color: palette.textSubtle }]}
+                          numberOfLines={1}
+                        >
+                          {att.origin === "forwarded"
+                            ? `${formatBytes(att.size)} · ${t(
+                                "compose:forwardedAttachmentBadge",
+                                { defaultValue: "Forwarded" },
+                              )}`
+                            : formatBytes(att.size)}
+                        </Text>
+                      </View>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => void handleRemoveAttachment(att.id)}
+                      hitSlop={6}
+                      accessibilityRole="button"
+                      accessibilityLabel={t("compose:removeAttachment", {
+                        defaultValue: "Remove attachment",
+                      })}
+                    >
+                      <Ionicons
+                        name="close-circle"
+                        size={18}
+                        color={palette.textSubtle}
+                      />
+                    </Pressable>
+                  </View>
+                );
+              })}
             </ScrollView>
 
-            {attachmentPolicyQuery.data && nonInlineAttachments.length > 1 ? (
-              <Text style={[styles.attPolicyHint, { color: palette.textSubtle }]}>
-                {formatBytes(totalAttachmentBytes)} /{" "}
-                {formatBytes(attachmentPolicyQuery.data.maxTotalBytes)}
+            {attachmentPolicyQuery.data && nonInlineAttachments.length >= 1 ? (
+              <Text
+                style={[
+                  styles.attPolicyHint,
+                  {
+                    color:
+                      attachmentQuotaTone === "destructive"
+                        ? palette.destructive
+                        : attachmentQuotaTone === "warning"
+                          ? palette.warning
+                          : palette.textSubtle,
+                  },
+                ]}
+              >
+                {t("compose:attachmentQuota", {
+                  count: nonInlineAttachments.length,
+                  used: formatBytes(totalAttachmentBytes),
+                  max: formatBytes(attachmentPolicyQuery.data.maxTotalBytes),
+                  defaultValue: `${nonInlineAttachments.length} attachment(s) · ${formatBytes(totalAttachmentBytes)} / ${formatBytes(attachmentPolicyQuery.data.maxTotalBytes)}`,
+                })}
               </Text>
             ) : null}
           </View>
@@ -1665,8 +2242,10 @@ export default function ComposeScreen() {
         onUnsetLink={() => editorRef.current?.unsetLink()}
         onClearFormatting={() => editorRef.current?.clearFormatting()}
         onSelectSignature={(sigId) => void handleSelectSignature(sigId)}
+        onManageSignatures={() => void handleManageSignatures()}
         onPickFile={() => void handlePickFile()}
         onPickPhoto={() => void handlePickPhoto()}
+        onTakePhoto={() => void handleTakePhoto()}
         onDismissKeyboard={() => {
           Keyboard.dismiss();
           editorRef.current?.blurEditor();
@@ -1684,6 +2263,56 @@ export default function ComposeScreen() {
       >
         {({ closeThen }) => (
           <View style={styles.sheetList}>
+            {canSwitchReplyKind ? (
+              <Pressable
+                onPress={() => closeThen(() => setKindPickerOpen(true))}
+                style={({ pressed }) => [
+                  styles.sheetRow,
+                  pressed
+                    ? { backgroundColor: palette.surfaceMuted }
+                    : undefined,
+                ]}
+              >
+                <View style={styles.sheetActionLeft}>
+                  <Ionicons
+                    name="swap-horizontal-outline"
+                    size={19}
+                    color={palette.primary}
+                  />
+                  <Text
+                    style={[styles.sheetRowPrimary, { color: palette.text }]}
+                  >
+                    {t("compose:switchModeMenuAction", {
+                      defaultValue: "Switch reply / forward mode…",
+                    })}
+                  </Text>
+                </View>
+              </Pressable>
+            ) : null}
+            <Pressable
+              onPress={() => closeThen(() => handleOpenScheduleSend())}
+              style={({ pressed }) => [
+                styles.sheetRow,
+                pressed
+                  ? { backgroundColor: palette.surfaceMuted }
+                  : undefined,
+              ]}
+            >
+              <View style={styles.sheetActionLeft}>
+                <Ionicons
+                  name="time-outline"
+                  size={19}
+                  color={palette.primary}
+                />
+                <Text
+                  style={[styles.sheetRowPrimary, { color: palette.text }]}
+                >
+                  {t("compose:schedule.menuAction", {
+                    defaultValue: "Schedule send…",
+                  })}
+                </Text>
+              </View>
+            </Pressable>
             <Pressable
               onPress={() => closeThen(() => void handleClose())}
               style={({ pressed }) => [
@@ -1737,6 +2366,241 @@ export default function ComposeScreen() {
         )}
       </BottomSheetModal>
 
+      <ScheduleSendSheet
+        visible={scheduleSheetOpen}
+        onClose={() => setScheduleSheetOpen(false)}
+        weekStartsOn={settings?.settings.appearance.weekStartsOn ?? "monday"}
+        onPickDate={(date) => {
+          setScheduleSheetOpen(false);
+          const committed = validateRecipientsForSend();
+          if (!committed) return;
+          confirmSubjectAndAttachmentsThenSend(committed, date.toISOString());
+        }}
+      />
+
+      {/* Switch Reply / Reply All / Forward Mode Sheet */}
+      {canSwitchReplyKind ? (
+        <SettingsPickerSheet<"reply" | "replyAll" | "forward">
+          visible={kindPickerOpen}
+          onClose={() => setKindPickerOpen(false)}
+          title={t("compose:switchModeTitle", {
+            defaultValue: "Switch compose mode",
+          })}
+          subtitle={t("compose:switchModeSubtitle", {
+            defaultValue: "Your written text will be preserved.",
+          })}
+          value={
+            draftKind === "replyAll" || draftKind === "forward"
+              ? draftKind
+              : "reply"
+          }
+          options={composeKindOptions}
+          closeAccessibilityLabel={t("common:close", { defaultValue: "Close" })}
+          onSelect={(nextKind) => handleSwitchDraftKind(nextKind)}
+        />
+      ) : null}
+
+      {/* Recipient Chip Action Sheet */}
+      <BottomSheetModal
+        visible={activeChip !== null}
+        onClose={() => setActiveChip(null)}
+        title={
+          activeChip?.recipient.name?.trim() ||
+          activeChip?.recipient.address ||
+          ""
+        }
+        subtitle={
+          activeChip?.recipient.name?.trim()
+            ? activeChip.recipient.address
+            : undefined
+        }
+        closeAccessibilityLabel={t("common:close", { defaultValue: "Close" })}
+      >
+        {({ closeThen }) => {
+          if (!activeChip) return null;
+          const chip = activeChip;
+          const validAddr = isValidEmailAddress(chip.recipient.address);
+          const otherBuckets: RecipientBucket[] = (
+            ["to", "cc", "bcc"] as const
+          ).filter((b) => b !== chip.bucket);
+          const bucketLabel = (b: RecipientBucket) =>
+            b === "to"
+              ? t("compose:recipientSheet.moveToTo", {
+                  defaultValue: "Move to To",
+                })
+              : b === "cc"
+                ? t("compose:recipientSheet.moveToCc", {
+                    defaultValue: "Move to Cc",
+                  })
+                : t("compose:recipientSheet.moveToBcc", {
+                    defaultValue: "Move to Bcc",
+                  });
+          return (
+            <View style={styles.recipientSheetBody}>
+              <View
+                style={[
+                  styles.recipientAddressCard,
+                  {
+                    backgroundColor: validAddr
+                      ? palette.surfaceMuted
+                      : palette.destructiveBg,
+                  },
+                ]}
+              >
+                <Text
+                  selectable
+                  style={[
+                    styles.recipientFullAddress,
+                    {
+                      color: validAddr ? palette.text : palette.destructive,
+                    },
+                  ]}
+                >
+                  {chip.recipient.address}
+                </Text>
+                {!validAddr ? (
+                  <Text
+                    style={[
+                      styles.recipientInvalidHint,
+                      { color: palette.destructive },
+                    ]}
+                  >
+                    {t("compose:recipientSheet.invalidAddress", {
+                      defaultValue: "This email address format looks invalid.",
+                    })}
+                  </Text>
+                ) : null}
+              </View>
+
+              <View
+                style={[
+                  styles.senderTray,
+                  { backgroundColor: palette.surfaceMuted },
+                ]}
+              >
+                <Pressable
+                  onPress={() =>
+                    closeThen(() => {
+                      mobileClient.copyToClipboard(chip.recipient.address);
+                      showToast(
+                        t("compose:recipientSheet.copiedToast", {
+                          defaultValue: "Email address copied",
+                        }),
+                      );
+                    })
+                  }
+                  style={({ pressed }) => [
+                    styles.sheetRow,
+                    pressed
+                      ? { backgroundColor: palette.rowPressBg }
+                      : undefined,
+                  ]}
+                >
+                  <View style={styles.sheetActionLeft}>
+                    <Ionicons
+                      name="copy-outline"
+                      size={19}
+                      color={palette.primary}
+                    />
+                    <Text
+                      style={[styles.sheetRowPrimary, { color: palette.text }]}
+                    >
+                      {t("compose:recipientSheet.copyAddress", {
+                        defaultValue: "Copy email address",
+                      })}
+                    </Text>
+                  </View>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => closeThen(() => handleEditActiveChip(chip))}
+                  style={({ pressed }) => [
+                    styles.sheetRow,
+                    pressed
+                      ? { backgroundColor: palette.rowPressBg }
+                      : undefined,
+                  ]}
+                >
+                  <View style={styles.sheetActionLeft}>
+                    <Ionicons
+                      name="create-outline"
+                      size={19}
+                      color={palette.primary}
+                    />
+                    <Text
+                      style={[styles.sheetRowPrimary, { color: palette.text }]}
+                    >
+                      {t("compose:recipientSheet.editAddress", {
+                        defaultValue: "Edit address",
+                      })}
+                    </Text>
+                  </View>
+                </Pressable>
+
+                {otherBuckets.map((targetBucket) => (
+                  <Pressable
+                    key={targetBucket}
+                    onPress={() =>
+                      closeThen(() => handleMoveActiveChip(chip, targetBucket))
+                    }
+                    style={({ pressed }) => [
+                      styles.sheetRow,
+                      pressed
+                        ? { backgroundColor: palette.rowPressBg }
+                        : undefined,
+                    ]}
+                  >
+                    <View style={styles.sheetActionLeft}>
+                      <Ionicons
+                        name="swap-horizontal-outline"
+                        size={19}
+                        color={palette.textMuted}
+                      />
+                      <Text
+                        style={[
+                          styles.sheetRowPrimary,
+                          { color: palette.text },
+                        ]}
+                      >
+                        {bucketLabel(targetBucket)}
+                      </Text>
+                    </View>
+                  </Pressable>
+                ))}
+
+                <Pressable
+                  onPress={() => closeThen(() => handleRemoveActiveChip(chip))}
+                  style={({ pressed }) => [
+                    styles.sheetRow,
+                    pressed
+                      ? { backgroundColor: palette.destructiveBg }
+                      : undefined,
+                  ]}
+                >
+                  <View style={styles.sheetActionLeft}>
+                    <Ionicons
+                      name="trash-outline"
+                      size={19}
+                      color={palette.destructive}
+                    />
+                    <Text
+                      style={[
+                        styles.sheetRowPrimary,
+                        { color: palette.destructive },
+                      ]}
+                    >
+                      {t("compose:recipientSheet.remove", {
+                        defaultValue: "Remove recipient",
+                      })}
+                    </Text>
+                  </View>
+                </Pressable>
+              </View>
+            </View>
+          );
+        }}
+      </BottomSheetModal>
+
       {/* Sender / Alias Picker Modal */}
       <BottomSheetModal
         visible={senderModalOpen}
@@ -1744,53 +2608,90 @@ export default function ComposeScreen() {
         title={t("compose:chooseSender", { defaultValue: "Choose sender" })}
         closeAccessibilityLabel={t("common:close", { defaultValue: "Close" })}
       >
-        <ScrollView style={styles.sheetList}>
-          {senderOptions.map((option) => {
-            const selected = option.key === currentSenderOption?.key;
-            return (
-              <Pressable
-                key={option.key}
-                onPress={() => void handleSelectSender(option)}
-                style={[
-                  styles.sheetRow,
-                  selected
-                    ? { backgroundColor: palette.selectionBg }
-                    : undefined,
-                ]}
-              >
-                <View style={styles.sheetRowText}>
-                  <Text
-                    style={[
-                      styles.sheetRowPrimary,
-                      {
-                        color: selected ? palette.primary : palette.text,
-                      },
+        {({ closeThen }) => (
+          <ScrollView
+            style={styles.sheetList}
+            contentContainerStyle={styles.senderSheetContent}
+            showsVerticalScrollIndicator={false}
+          >
+            <View
+              style={[
+                styles.senderTray,
+                { backgroundColor: palette.surfaceMuted },
+              ]}
+            >
+              {senderOptions.map((option) => {
+                const selected = option.key === currentSenderOption?.key;
+                return (
+                  <Pressable
+                    key={option.key}
+                    onPress={() =>
+                      closeThen(() => void handleSelectSender(option))
+                    }
+                    accessibilityRole="radio"
+                    accessibilityState={{ checked: selected }}
+                    style={({ pressed }) => [
+                      styles.sheetRow,
+                      selected
+                        ? {
+                            backgroundColor: palette.isDark
+                              ? palette.selectionBg
+                              : palette.surface,
+                            borderColor: palette.controlActiveBorder,
+                          }
+                        : pressed
+                          ? { backgroundColor: palette.rowPressBg }
+                          : undefined,
                     ]}
-                    numberOfLines={1}
                   >
-                    {option.address}
-                  </Text>
-                  <Text
-                    style={[
-                      styles.sheetRowSecondary,
-                      { color: palette.textSubtle },
-                    ]}
-                    numberOfLines={1}
-                  >
-                    {option.accountName}
-                  </Text>
-                </View>
-                {selected ? (
-                  <Ionicons
-                    name="checkmark"
-                    size={18}
-                    color={palette.primary}
-                  />
-                ) : null}
-              </Pressable>
-            );
-          })}
-        </ScrollView>
+                    <View style={styles.sheetRowText}>
+                      <Text
+                        style={[
+                          styles.sheetRowPrimary,
+                          {
+                            color: palette.text,
+                            fontWeight: selected ? "600" : "500",
+                          },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {option.address}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.sheetRowSecondary,
+                          { color: palette.textSubtle },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {option.accountName}
+                      </Text>
+                    </View>
+                    <View
+                      style={[
+                        styles.senderRadioCircle,
+                        selected
+                          ? {
+                              backgroundColor: palette.primary,
+                              borderColor: palette.primary,
+                            }
+                          : { borderColor: palette.border },
+                      ]}
+                    >
+                      {selected ? (
+                        <Ionicons
+                          name="checkmark"
+                          size={14}
+                          color={palette.onBrand}
+                        />
+                      ) : null}
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </ScrollView>
+        )}
       </BottomSheetModal>
     </KeyboardAvoidingView>
     </View>
@@ -1820,12 +2721,19 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     paddingHorizontal: 14,
     paddingBottom: 10,
-    borderBottomWidth: StyleSheet.hairlineWidth,
     gap: 10,
   },
   titleBlock: {
     flex: 1,
     alignItems: "center",
+  },
+  titleSwitchPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
   },
   titleText: {
     fontSize: 16,
@@ -1912,39 +2820,102 @@ const styles = StyleSheet.create({
   attChip: {
     flexDirection: "row",
     alignItems: "center",
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 12,
-    borderWidth: StyleSheet.hairlineWidth,
-    gap: 7,
-    maxWidth: 220,
+    paddingLeft: 8,
+    paddingRight: 8,
+    paddingVertical: 7,
+    borderRadius: 14,
+    gap: 8,
+    maxWidth: 248,
+    elevation: 0,
+  },
+  attPreviewPress: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    flexShrink: 1,
+  },
+  attIconBadge: {
+    width: 34,
+    height: 34,
+    borderRadius: 9,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+  },
+  attThumb: {
+    width: 34,
+    height: 34,
+    borderRadius: 9,
+    flexShrink: 0,
   },
   attMeta: {
     flexShrink: 1,
   },
   attName: {
-    fontSize: 13,
+    fontSize: 13.5,
     fontWeight: "600",
   },
   attSize: {
-    fontSize: 11,
+    fontSize: 11.5,
+    marginTop: 1,
   },
   attPolicyHint: {
-    fontSize: 11,
+    fontSize: 12,
+    fontWeight: "500",
     paddingHorizontal: 16,
-    marginTop: 4,
+    marginTop: 6,
+    fontVariant: ["tabular-nums"],
+  },
+  recipientSheetBody: {
+    paddingHorizontal: 14,
+    paddingBottom: 8,
+    gap: 12,
+  },
+  recipientAddressCard: {
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    gap: 4,
+  },
+  recipientFullAddress: {
+    fontSize: 14.5,
+    fontWeight: "600",
+  },
+  recipientInvalidHint: {
+    fontSize: 12.5,
+    fontWeight: "500",
   },
   sheetList: {
-    paddingHorizontal: 12,
+    paddingHorizontal: 14,
+  },
+  senderSheetContent: {
+    paddingTop: 2,
+    paddingBottom: 6,
+  },
+  senderTray: {
+    borderRadius: 16,
+    padding: 6,
+    gap: 4,
   },
   sheetRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     paddingHorizontal: 12,
-    paddingVertical: 12,
+    paddingVertical: 11,
     borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "transparent",
     gap: 10,
+  },
+  senderRadioCircle: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 1.5,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
   },
   sheetRowText: {
     flex: 1,

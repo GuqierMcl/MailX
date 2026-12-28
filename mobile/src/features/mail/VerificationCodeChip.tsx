@@ -68,19 +68,13 @@ export function VerificationCodeChip({
   const isCopied = verification.copied(emailId, code.recognitionId);
 
   const bgColor = isCopied
-    ? palette.isDark
-      ? "rgba(52, 211, 153, 0.22)"
-      : "rgba(16, 185, 129, 0.14)"
+    ? palette.otpCopiedBg
     : !isRead
       ? palette.controlActiveBg
-      : palette.isDark
-        ? "rgba(255, 255, 255, 0.10)"
-        : "rgba(17, 24, 39, 0.07)";
+      : palette.otpReadBg;
 
   const fgColor = isCopied
-    ? palette.isDark
-      ? "#6EE7B7"
-      : "#047857"
+    ? palette.otpCopiedText
     : !isRead
       ? palette.controlActiveText
       : palette.textMuted;

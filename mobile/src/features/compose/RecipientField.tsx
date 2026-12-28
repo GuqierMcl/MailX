@@ -7,6 +7,7 @@ import React, {
   useState,
 } from "react";
 import {
+  Keyboard,
   Pressable,
   StyleSheet,
   Text,
@@ -32,6 +33,8 @@ export interface RecipientFieldHandle {
   /** Commits any uncommitted input text and returns the resulting recipient list. */
   commitPending: () => MailAddress[];
   focus: () => void;
+  /** Pre-fills the input with an address string (e.g. when editing an existing chip) and focuses it. */
+  editText: (text: string) => void;
 }
 
 export interface RecipientFieldProps {
@@ -42,6 +45,10 @@ export interface RecipientFieldProps {
   rightAccessory?: React.ReactNode;
   collapsible?: boolean;
   onSubmitNext?: () => void;
+  /** Lowercased addresses already present in other rows or sender address, excluded from suggestions. */
+  excludedAddresses?: ReadonlySet<string>;
+  /** Called when the user taps an existing recipient chip body (not its remove button). */
+  onPressChip?: (index: number, recipient: MailAddress) => void;
 }
 
 export const RecipientField = forwardRef<
@@ -56,11 +63,13 @@ export const RecipientField = forwardRef<
     rightAccessory,
     collapsible = false,
     onSubmitNext,
+    excludedAddresses,
+    onPressChip,
   },
   ref,
 ) {
   const { palette } = useMailxTheme();
-  const { i18n } = useTranslation();
+  const { t, i18n } = useTranslation();
   const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
 
   const [inputText, setInputText] = useState("");
@@ -68,6 +77,7 @@ export const RecipientField = forwardRef<
   inputTextRef.current = inputText;
   const [focused, setFocused] = useState(false);
   const [suggestions, setSuggestions] = useState<ContactSuggestion[]>([]);
+  const [showingFrequent, setShowingFrequent] = useState(false);
   const suggestTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const blurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const requestSeqRef = useRef(0);
@@ -115,39 +125,78 @@ export const RecipientField = forwardRef<
         setFocused(true);
         requestAnimationFrame(() => inputRef.current?.focus());
       },
+      editText: (text: string) => {
+        clearBlurTimer();
+        setInputText(text);
+        inputTextRef.current = text;
+        setFocused(true);
+        requestAnimationFrame(() => inputRef.current?.focus());
+      },
     }),
-    [commitText, inputText, recipients],
+    [clearBlurTimer, commitText, inputText, recipients],
   );
 
-  // 80ms debounced contact autocomplete
+  // Empty-focus frequent contacts + 80ms debounced contact autocomplete
   useEffect(() => {
     if (suggestTimerRef.current) {
       clearTimeout(suggestTimerRef.current);
       suggestTimerRef.current = null;
     }
-    const query = inputText.trim();
-    if (!focused || query.length === 0) {
+    if (!focused) {
       setSuggestions([]);
+      setShowingFrequent(false);
       return;
     }
+
+    const query = inputText.trim();
     const seq = ++requestSeqRef.current;
+    const isExcluded = (address: string) => {
+      const lower = address.trim().toLowerCase();
+      if (!lower) return true;
+      if (excludedAddresses?.has(lower)) return true;
+      return recipients.some((r) => r.address.trim().toLowerCase() === lower);
+    };
+
+    if (query.length === 0) {
+      void mobileClient
+        .contactsListCollected({
+          limit: 14,
+          includeSaved: true,
+          sort: "frequency",
+        })
+        .then((items) => {
+          if (seq !== requestSeqRef.current) return;
+          const mapped: ContactSuggestion[] = items
+            .filter((item) => !isExcluded(item.address))
+            .slice(0, 6)
+            .map((item) => ({
+              name: item.name,
+              address: item.address,
+            }));
+          setShowingFrequent(mapped.length > 0);
+          setSuggestions(mapped);
+        })
+        .catch(() => {
+          if (seq === requestSeqRef.current) {
+            setSuggestions([]);
+            setShowingFrequent(false);
+          }
+        });
+      return;
+    }
+
     suggestTimerRef.current = setTimeout(() => {
       void mobileClient
         .contactsSuggest(query, 8)
         .then((items) => {
           if (seq !== requestSeqRef.current) return;
-          const existing = new Set(
-            recipients.map((r) => r.address.trim().toLowerCase()),
-          );
-          setSuggestions(
-            items.filter(
-              (item) => !existing.has(item.address.trim().toLowerCase()),
-            ),
-          );
+          setShowingFrequent(false);
+          setSuggestions(items.filter((item) => !isExcluded(item.address)));
         })
         .catch(() => {
           if (seq === requestSeqRef.current) {
             setSuggestions([]);
+            setShowingFrequent(false);
           }
         });
     }, 80);
@@ -157,7 +206,7 @@ export const RecipientField = forwardRef<
         clearTimeout(suggestTimerRef.current);
       }
     };
-  }, [focused, inputText, recipients]);
+  }, [excludedAddresses, focused, inputText, recipients]);
 
   const handleChangeText = (text: string) => {
     // Commit immediately when user enters separator punctuation
@@ -223,20 +272,36 @@ export const RecipientField = forwardRef<
                           ? palette.surfaceMuted
                           : palette.destructiveBg,
                         borderColor: valid
-                          ? palette.border
+                          ? "transparent"
                           : palette.destructive,
+                        borderWidth: valid ? 0 : StyleSheet.hairlineWidth,
                       },
                     ]}
                   >
-                    <Text
-                      style={[
-                        styles.chipText,
-                        { color: valid ? palette.text : palette.destructive },
+                    <Pressable
+                      disabled={!onPressChip}
+                      onPress={() => {
+                        clearBlurTimer();
+                        Keyboard.dismiss();
+                        onPressChip?.(idx, recipient);
+                      }}
+                      style={({ pressed }) => [
+                        styles.chipLabelPress,
+                        pressed ? { opacity: 0.7 } : undefined,
                       ]}
-                      numberOfLines={1}
+                      accessibilityRole="button"
+                      accessibilityLabel={recipient.address}
                     >
-                      {formatRecipientChip(recipient)}
-                    </Text>
+                      <Text
+                        style={[
+                          styles.chipText,
+                          { color: valid ? palette.text : palette.destructive },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {formatRecipientChip(recipient)}
+                      </Text>
+                    </Pressable>
                     <Pressable
                       onPress={() => handleRemove(idx)}
                       hitSlop={6}
@@ -312,21 +377,37 @@ export const RecipientField = forwardRef<
           style={[
             styles.suggestionsBox,
             {
-              backgroundColor: palette.surface,
-              borderColor: palette.border,
+              backgroundColor: palette.surfaceMuted,
             },
           ]}
         >
-          {suggestions.map((item) => (
+          {showingFrequent ? (
+            <Text
+              style={[
+                styles.suggestionsHeader,
+                { color: palette.textSubtle },
+              ]}
+            >
+              {t("compose:frequentContacts", {
+                defaultValue: "Frequent contacts",
+              })}
+            </Text>
+          ) : null}
+          {suggestions.map((item, idx) => (
             <Pressable
               key={item.address}
               onPress={() => handlePickSuggestion(item)}
               style={({ pressed }) => [
                 styles.suggestionRow,
+                idx < suggestions.length - 1
+                  ? {
+                      borderBottomWidth: StyleSheet.hairlineWidth,
+                      borderBottomColor: palette.listDivider,
+                    }
+                  : undefined,
                 {
-                  borderBottomColor: palette.listDivider,
                   backgroundColor: pressed
-                    ? palette.surfaceMuted
+                    ? palette.rowPressBg
                     : "transparent",
                 },
               ]}
@@ -396,13 +477,15 @@ const styles = StyleSheet.create({
     maxWidth: "100%",
     paddingLeft: 10,
     paddingRight: 6,
-    paddingVertical: 4,
+    paddingVertical: 5,
     borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
     gap: 5,
   },
+  chipLabelPress: {
+    flexShrink: 1,
+  },
   chipText: {
-    fontSize: 13,
+    fontSize: 13.5,
     fontWeight: "500",
     maxWidth: 200,
   },
@@ -416,11 +499,19 @@ const styles = StyleSheet.create({
     alignSelf: "center",
   },
   suggestionsBox: {
-    marginHorizontal: 16,
+    marginHorizontal: 14,
     marginBottom: 8,
-    borderRadius: 12,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 14,
     overflow: "hidden",
+  },
+  suggestionsHeader: {
+    fontSize: 11.5,
+    fontWeight: "600",
+    paddingHorizontal: 12,
+    paddingTop: 9,
+    paddingBottom: 3,
+    textTransform: "uppercase",
+    letterSpacing: 0.3,
   },
   suggestionRow: {
     flexDirection: "row",
@@ -428,7 +519,6 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     paddingHorizontal: 12,
     paddingVertical: 10,
-    borderBottomWidth: StyleSheet.hairlineWidth,
     gap: 10,
   },
   suggestionTextWrap: {

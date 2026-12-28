@@ -49,6 +49,7 @@ import {
   normalizeMobileSwipeAction,
   type SupportedMobileSwipeAction,
 } from "@/features/mail/MailRow";
+import { SnoozeSheet } from "@/features/mail/SnoozeSheet";
 import { UndoToast } from "@/features/mail/UndoToast";
 import { useListVerificationCodes } from "@/features/mail/useListVerificationCodes";
 import { getAvatarInitial, getTintedAvatarColors } from "@/lib/avatar";
@@ -123,6 +124,8 @@ export default function SearchScreen() {
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [starredOnly, setStarredOnly] = useState(false);
   const [hasAttachmentOnly, setHasAttachmentOnly] = useState(false);
+  const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
+  const [snoozeTarget, setSnoozeTarget] = useState<EmailSummary | null>(null);
   const [recentSearches, setRecentSearches] = useState<string[]>(() =>
     loadRecentSearches(),
   );
@@ -163,7 +166,11 @@ export default function SearchScreen() {
 
   const hasActiveQuery =
     debouncedSearch.length > 0 ||
-    (!searchingDrafts && (unreadOnly || starredOnly || hasAttachmentOnly));
+    (!searchingDrafts &&
+      (unreadOnly ||
+        starredOnly ||
+        hasAttachmentOnly ||
+        selectedTagIds.length > 0));
 
   const accountsById = useMemo(
     () => new Map(accounts.map((acc) => [acc.id, acc])),
@@ -195,6 +202,7 @@ export default function SearchScreen() {
         unreadOnly,
         starredOnly,
         hasAttachmentOnly,
+        tagIds: selectedTagIds,
         limit: DEFAULT_SEARCH_PAGE_SIZE,
       }),
     [
@@ -204,6 +212,7 @@ export default function SearchScreen() {
       unreadOnly,
       starredOnly,
       hasAttachmentOnly,
+      selectedTagIds,
     ],
   );
 
@@ -424,6 +433,33 @@ export default function SearchScreen() {
           case "delete":
             await executeDelete([email.id], false);
             break;
+          case "snooze":
+            setSnoozeTarget(email);
+            break;
+          case "setAside": {
+            const outcome = await mobileClient.emailSetAside([email.id], false);
+            invalidateMail();
+            if (outcome.changedCount > 0) {
+              showToast(
+                t("mail:snooze.setAsideDone", { defaultValue: "Set aside" }),
+                outcome.undoToken
+                  ? {
+                      onUndo: async () => {
+                        await mobileClient.emailUndoSetAside(outcome.undoToken!);
+                        invalidateMail();
+                      },
+                    }
+                  : undefined,
+              );
+            } else {
+              showToast(
+                t("mail:snooze.onlyInboxHint", {
+                  defaultValue: "Only messages in Inbox can be snoozed or set aside",
+                }),
+              );
+            }
+            break;
+          }
         }
       } catch (error: unknown) {
         showToast(formatMobileError(error, t));
@@ -480,7 +516,15 @@ export default function SearchScreen() {
   const activeTagId =
     scopeMode === "current" && scope.kind === "tag" ? scope.tagId : null;
   const isSnoozedView = scopeMode === "current" && scope.kind === "snoozed";
+  const isSetAsideView = scopeMode === "current" && scope.kind === "setAside";
   const isArchivedView = scopeMode === "current" && scope.kind === "archived";
+  const tagIndicator = settings?.settings.appearance.tagIndicator ?? "dotAndName";
+  const tagsList = tagsQuery.data ?? [];
+  const toggleSearchTag = (tagId: string) => {
+    setSelectedTagIds((prev) =>
+      prev.includes(tagId) ? prev.filter((id) => id !== tagId) : [...prev, tagId],
+    );
+  };
   const showAccountIndicator =
     accounts.length > 1 &&
     (scopeMode === "all" ||
@@ -549,11 +593,7 @@ export default function SearchScreen() {
           <View
             style={[
               styles.grabber,
-              {
-                backgroundColor: palette.isDark
-                  ? "rgba(255, 255, 255, 0.22)"
-                  : "rgba(17, 24, 39, 0.14)",
-              },
+              { backgroundColor: palette.sheetGrabber },
             ]}
           />
         </View>
@@ -692,6 +732,24 @@ export default function SearchScreen() {
               />
             </GlassPillGroup>
           ) : null}
+
+          {!searchingDrafts && tagsList.length > 0 ? (
+            <GlassPillGroup spacing={6}>
+              {tagsList.map((tag) => {
+                const active = selectedTagIds.includes(tag.id);
+                return (
+                  <GlassButton
+                    key={tag.id}
+                    compact
+                    active={active}
+                    onPress={() => toggleSearchTag(tag.id)}
+                    label={tag.name}
+                    accessibilityLabel={tag.name}
+                  />
+                );
+              })}
+            </GlassPillGroup>
+          ) : null}
         </ScrollView>
       </View>
 
@@ -736,9 +794,7 @@ export default function SearchScreen() {
                     styles.recentMainTap,
                     {
                       backgroundColor: pressed
-                        ? palette.isDark
-                          ? "rgba(255, 255, 255, 0.05)"
-                          : "rgba(17, 24, 39, 0.045)"
+                        ? palette.rowPressBg
                         : "transparent",
                     },
                   ]}
@@ -865,9 +921,7 @@ export default function SearchScreen() {
                 nextIsRow: idx < filteredDrafts.length - 1,
                 nextSelected: false,
               });
-              const draftPressedBg = palette.isDark
-                ? "rgba(255, 255, 255, 0.05)"
-                : "rgba(17, 24, 39, 0.045)";
+              const draftPressedBg = palette.rowPressBg;
 
               return (
                 <View key={draft.id}>
@@ -1109,7 +1163,9 @@ export default function SearchScreen() {
                 showOfflineMarker={showOfflineMarker}
                 isSentFolder={isSentFolder}
                 isSnoozedView={isSnoozedView}
+                isSetAsideView={isSetAsideView}
                 isArchivedView={isArchivedView}
+                tagIndicator={tagIndicator}
                 tagsById={tagsById}
                 activeTagId={activeTagId}
                 highlightTerms={highlightTerms}
@@ -1138,6 +1194,106 @@ export default function SearchScreen() {
       )}
 
       <UndoToast bottomOffset={12} />
+
+      <SnoozeSheet
+        visible={Boolean(snoozeTarget)}
+        onClose={() => setSnoozeTarget(null)}
+        currentUntil={snoozeTarget?.snoozedUntil ?? null}
+        isSetAside={isSetAsideView}
+        weekStartsOn={weekStartsOn}
+        onPickDate={(date) => {
+          if (!snoozeTarget) return;
+          const targetId = snoozeTarget.id;
+          void mobileClient
+            .emailSnooze([targetId], date.toISOString(), false)
+            .then((outcome) => {
+              invalidateMail();
+              if (outcome.changedCount > 0) {
+                showToast(
+                  t("mail:snooze.snoozedDone", { defaultValue: "Snoozed" }),
+                  outcome.undoToken
+                    ? {
+                        onUndo: async () => {
+                          await mobileClient.emailUndoSnooze(outcome.undoToken!);
+                          invalidateMail();
+                        },
+                      }
+                    : undefined,
+                );
+              } else {
+                showToast(
+                  t("mail:snooze.onlyInboxHint", {
+                    defaultValue:
+                      "Only messages in Inbox can be snoozed or set aside",
+                  }),
+                );
+              }
+            })
+            .catch((error: unknown) => showToast(formatMobileError(error, t)));
+        }}
+        onSetAside={() => {
+          if (!snoozeTarget) return;
+          const targetId = snoozeTarget.id;
+          void mobileClient
+            .emailSetAside([targetId], false)
+            .then((outcome) => {
+              invalidateMail();
+              if (outcome.changedCount > 0) {
+                showToast(
+                  t("mail:snooze.setAsideDone", { defaultValue: "Set aside" }),
+                  outcome.undoToken
+                    ? {
+                        onUndo: async () => {
+                          await mobileClient.emailUndoSetAside(
+                            outcome.undoToken!,
+                          );
+                          invalidateMail();
+                        },
+                      }
+                    : undefined,
+                );
+              } else {
+                showToast(
+                  t("mail:snooze.onlyInboxHint", {
+                    defaultValue:
+                      "Only messages in Inbox can be snoozed or set aside",
+                  }),
+                );
+              }
+            })
+            .catch((error: unknown) => showToast(formatMobileError(error, t)));
+        }}
+        onUnsnooze={
+          snoozeTarget?.snoozedUntil
+            ? () => {
+                const targetId = snoozeTarget.id;
+                void mobileClient
+                  .emailUnsnooze([targetId], false)
+                  .then((outcome) => {
+                    invalidateMail();
+                    showToast(
+                      t("mail:snooze.unsnoozedDone", {
+                        defaultValue: "Snooze canceled",
+                      }),
+                      outcome.undoToken
+                        ? {
+                            onUndo: async () => {
+                              await mobileClient.emailUndoSnooze(
+                                outcome.undoToken!,
+                              );
+                              invalidateMail();
+                            },
+                          }
+                        : undefined,
+                    );
+                  })
+                  .catch((error: unknown) =>
+                    showToast(formatMobileError(error, t)),
+                  );
+              }
+            : undefined
+        }
+      />
     </View>
   );
 }

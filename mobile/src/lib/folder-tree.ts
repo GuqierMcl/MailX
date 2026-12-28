@@ -211,3 +211,40 @@ export function pinnedFolderLabel(
   const alias = folder.pinnedAlias?.trim();
   return alias && alias.length > 0 ? alias : accountFolderLabel(folder, t);
 }
+
+export interface FlattenedDestinationFolder {
+  folder: Folder;
+  depth: number;
+  isCurrent: boolean;
+}
+
+/**
+ * Depth-first flattens visible folders for the Move-to-folder bottom sheet,
+ * preserving tree indentation while descending through non-selectable
+ * namespace containers to reach selectable descendants.
+ */
+export function flattenMoveDestinationFolders(
+  folders: Folder[],
+  excludeFolderId?: string | null,
+): FlattenedDestinationFolder[] {
+  const { visible } = partitionFolderTree(folders);
+  const out: FlattenedDestinationFolder[] = [];
+  const walk = (nodes: FolderTreeNode[], depth: number) => {
+    for (const node of nodes) {
+      if (node.folder.selectable) {
+        out.push({
+          folder: node.folder,
+          depth,
+          isCurrent: Boolean(
+            excludeFolderId && node.folder.id === excludeFolderId,
+          ),
+        });
+      }
+      if (node.children.length > 0) {
+        walk(node.children, node.folder.selectable ? depth + 1 : depth);
+      }
+    }
+  };
+  walk(visible, 0);
+  return out;
+}

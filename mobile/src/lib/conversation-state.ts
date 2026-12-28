@@ -1,4 +1,8 @@
-import type { EmailSummary, ThreadOrder } from "@mailx/generated/accounts";
+import type {
+  EmailSummary,
+  ThreadExpand,
+  ThreadOrder,
+} from "@mailx/generated/accounts";
 
 export type ReaderViewMode = "single" | "thread";
 
@@ -24,6 +28,7 @@ export function initialMobileExpandedOrder(
   entryId: string,
   preferEntry = true,
   maxExpanded = MAX_MOBILE_EXPANDED_CARDS,
+  threadExpand: ThreadExpand = "unreadAndLatest",
 ): string[] {
   if (messages.length === 0) return [];
   if (messages.length === 1) return [messages[0].id];
@@ -37,6 +42,23 @@ export function initialMobileExpandedOrder(
     .filter((msg) => !msg.isRead && msg.id !== anchorId)
     .slice(-Math.max(0, cap - 1))
     .map((msg) => msg.id);
+
+  if (threadExpand === "all" && unreadNonAnchor.length + 1 < cap) {
+    const picked = new Set<string>([...unreadNonAnchor, anchorId]);
+    const remainingSlots = cap - picked.size;
+    const extraReadIds = messages
+      .filter((msg) => !picked.has(msg.id))
+      .slice(-remainingSlots)
+      .map((msg) => msg.id);
+    const expandedNonAnchorSet = new Set<string>([
+      ...unreadNonAnchor,
+      ...extraReadIds,
+    ]);
+    const orderedNonAnchor = messages
+      .filter((msg) => expandedNonAnchorSet.has(msg.id))
+      .map((msg) => msg.id);
+    return [...orderedNonAnchor, anchorId].slice(-cap);
+  }
 
   return [...unreadNonAnchor, anchorId].slice(-cap);
 }

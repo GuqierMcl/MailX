@@ -1,8 +1,8 @@
 //! Compose attachments on a draft: limits, file name cleanup, blob storage.
 use super::{AccountService, new_id, now, validate_uuid};
 use crate::{
-    AddAttachmentRequest, AppError, AttachmentOrigin, AttachmentPolicy, Draft, ErrorCode,
-    InlineImage, RemoveAttachmentRequest,
+    AddAttachmentRequest, AppError, AttachmentOrigin, AttachmentPolicy, Draft,
+    DraftAttachmentSummary, ErrorCode, InlineImage, RemoveAttachmentRequest,
     drafts::attachments::{sanitize_file_name, sniff_media_type},
     mail::render::{sniff_upload_image_mime, validate_upload},
     smtp::message::new_content_id,
@@ -190,6 +190,24 @@ impl AccountService {
         let image = validate_upload(&bytes, &file.summary.media_type)
             .map_err(|_| AppError::new(ErrorCode::UnsupportedImage))?;
         Ok((image.mime_type, image.bytes))
+    }
+
+    /// Returns summary metadata and raw bytes of a non-inline draft attachment for host preview.
+    pub fn draft_attachment_content(
+        &self,
+        draft_id: &str,
+        attachment_id: &str,
+    ) -> Result<(DraftAttachmentSummary, Vec<u8>), AppError> {
+        validate_uuid(draft_id, "draftId")?;
+        validate_uuid(attachment_id, "attachmentId")?;
+        let file = self
+            .storage
+            .attachment_files(draft_id)?
+            .into_iter()
+            .find(|file| file.summary.id == attachment_id && !file.summary.inline)
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+        let bytes = self.storage.blobs.read(&file.blob)?;
+        Ok((file.summary, bytes))
     }
 
     pub fn remove_attachment(

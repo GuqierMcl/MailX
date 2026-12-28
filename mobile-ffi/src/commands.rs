@@ -10,9 +10,10 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use mailx_core::secrets::SecretValue;
 use mailx_core::{
-    Activity, AddAttachmentRequest, AiService, AppError, Assistant, Draft, ErrorCode, MailxCore,
-    SettingsStore, VerificationCodeCopyOutcome,
+    Activity, AddAttachmentRequest, AiService, AppError, Assistant, Draft, E2eeMergeStrategy,
+    ErrorCode, MAX_BACKUP_FILE_BYTES, MailxCore, SettingsStore, VerificationCodeCopyOutcome,
 };
 use mailx_host_rpc::{BatchIdArgs, EmptyArgs, HostRpcContext, RpcScope, parse_args, to_json};
 use serde::{Deserialize, Serialize};
@@ -136,6 +137,42 @@ struct ExportAttachmentArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ExportDraftAttachmentArgs {
+    draft_id: String,
+    attachment_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MobileBackupExportArgs {
+    passphrase: SecretValue,
+    #[serde(default)]
+    include_secrets: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MobileBackupPreviewArgs {
+    path: String,
+    #[serde(default)]
+    passphrase: Option<SecretValue>,
+    #[serde(default)]
+    recovery_key: Option<SecretValue>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MobileBackupImportArgs {
+    path: String,
+    #[serde(default)]
+    passphrase: Option<SecretValue>,
+    #[serde(default)]
+    recovery_key: Option<SecretValue>,
+    strategy: E2eeMergeStrategy,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct MobileAttachmentFile {
     path: String,
     #[serde(default)]
@@ -223,6 +260,49 @@ fn prune_attachment_cache(cache_root: &Path) {
             let _ = fs::remove_dir_all(path);
         }
     }
+}
+
+/// Removes exported `.mailxbak` files from `attachment-cache` on startup and shutdown so
+/// offline encrypted backups do not linger indefinitely in the shared export cache.
+pub(crate) fn prune_backup_exports_in_cache(data_dir: &Path) {
+    let cache_root = data_dir.join(ATTACHMENT_CACHE_DIR);
+    let Ok(entries) = fs::read_dir(&cache_root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let entry_path = entry.path();
+        let Ok(children) = fs::read_dir(&entry_path) else {
+            continue;
+        };
+        let has_backup = children.flatten().any(|child| {
+            child
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.to_ascii_lowercase().ends_with(".mailxbak"))
+        });
+        if has_backup {
+            let _ = fs::remove_dir_all(&entry_path);
+        }
+    }
+}
+
+fn is_forbidden_app_private_path(canonical_path: &Path) -> bool {
+    let components: Vec<String> = canonical_path
+        .components()
+        .filter_map(|c| c.as_os_str().to_str().map(|s| s.to_ascii_lowercase()))
+        .collect();
+    for (idx, part) in components.iter().enumerate() {
+        if matches!(part.as_str(), "shared_prefs" | "databases" | "no_backup") {
+            return true;
+        }
+        if part == "library"
+            && let Some(next) = components.get(idx + 1)
+            && matches!(next.as_str(), "preferences" | "cookies" | "webkit")
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn percent_decode_path(input: &str) -> Result<String, AppError> {
@@ -327,6 +407,9 @@ fn read_sandboxed_attachment_file(
     {
         return Err(AppError::validation("files"));
     }
+    if is_forbidden_app_private_path(&canonical_path) {
+        return Err(AppError::validation("files"));
+    }
 
     let file = fs::File::open(&canonical_path)
         .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
@@ -360,6 +443,46 @@ fn read_sandboxed_attachment_file(
         .ok_or_else(|| AppError::validation("files"))?;
 
     Ok((file_name, bytes))
+}
+
+fn format_utc_backup_filename() -> String {
+    let secs = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let days = (secs / 86_400) as i64;
+    let sod = secs % 86_400;
+    let hour = sod / 3600;
+    let min = (sod % 3600) / 60;
+    let sec = sod % 60;
+    // Howard Hinnant's civil-from-days algorithm (UTC).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+    format!("mailx-backup-{year:04}{month:02}{day:02}-{hour:02}{min:02}{sec:02}.mailxbak")
+}
+
+fn read_sandboxed_backup_bytes(data_dir: &Path, raw_path: &str) -> Result<Vec<u8>, AppError> {
+    let input = MobileAttachmentFile {
+        path: raw_path.to_owned(),
+        file_name: Some("backup.mailxbak".to_owned()),
+    };
+    let (_, bytes) = read_sandboxed_attachment_file(data_dir, &input, MAX_BACKUP_FILE_BYTES)
+        .map_err(|err| {
+            if err.code == ErrorCode::AttachmentTooLarge {
+                AppError::validation("backup")
+            } else {
+                err
+            }
+        })?;
+    Ok(bytes)
 }
 
 fn add_attachment_files(
@@ -397,12 +520,12 @@ pub(crate) fn dispatch(
     if mailx_host_rpc::is_shared_command(command) {
         let runtime = host.runtime.clone();
         let ctx = MobileRpcContext { host };
-        return runtime.block_on(mailx_host_rpc::dispatch(
-            &ctx,
-            RpcScope::Main,
-            command,
-            payload,
-        ));
+        let command_owned = command.to_owned();
+        return crate::block_on_tokio(&runtime, move || {
+            Box::pin(async move {
+                mailx_host_rpc::dispatch(&ctx, RpcScope::Main, &command_owned, payload).await
+            })
+        })?;
     }
 
     match command {
@@ -423,20 +546,44 @@ pub(crate) fn dispatch(
                 _ => return Err(AppError::validation("activity")),
             };
             host.core.set_activity(activity);
+            // Cancel any in-flight background flush before spawning a new one or resuming foreground.
+            if let Ok(mut flush_slot) = host.bg_e2ee_flush.lock() {
+                if let Some(prev) = flush_slot.take() {
+                    prev.abort();
+                }
+                if activity == Activity::Background {
+                    // Use `CloudSyncManager` (Weak<AccountService>) rather than cloning `MailxCore`
+                    // so a detached flush task never keeps `Arc<Closing>` alive past host shutdown.
+                    let e2ee = host.core.e2ee_sync();
+                    let join = host.runtime.spawn(async move {
+                        e2ee.flush_on_exit(Duration::from_secs(5)).await;
+                    });
+                    *flush_slot = Some(join.abort_handle());
+                }
+            }
             Ok(json!({ "ok": true }))
         }
 
         // Isolated mobile body protocol
         "emails_prepare_body" => {
             let args: PrepareBodyArgs = parse_args(payload)?;
-            let prepared = host.runtime.block_on(host.body_protocol.prepare(
-                &host.core,
-                &host.settings,
-                args.email_id,
-                args.load_remote_images,
-                args.origin_prefix.as_deref(),
-                args.dark_mode,
-            ))?;
+            let body_protocol = host.body_protocol.clone();
+            let core = host.core.clone();
+            let settings = host.settings.clone();
+            let prepared = crate::block_on_tokio(&host.runtime, move || {
+                Box::pin(async move {
+                    body_protocol
+                        .prepare(
+                            &core,
+                            &settings,
+                            args.email_id,
+                            args.load_remote_images,
+                            args.origin_prefix.as_deref(),
+                            args.dark_mode,
+                        )
+                        .await
+                })
+            })??;
             to_json(prepared)
         }
         "emails_release_body" => {
@@ -446,25 +593,43 @@ pub(crate) fn dispatch(
         }
         "emails_resolve_link" => {
             let args: ResolveLinkArgs = parse_args(payload)?;
-            let url = host.runtime.block_on(host.body_protocol.resolve_link(
-                &host.core,
-                &args.email_id,
-                &args.token,
-                args.index,
-            ))?;
+            let body_protocol = host.body_protocol.clone();
+            let core = host.core.clone();
+            let url = crate::block_on_tokio(&host.runtime, move || {
+                Box::pin(async move {
+                    body_protocol
+                        .resolve_link(&core, &args.email_id, &args.token, args.index)
+                        .await
+                })
+            })??;
             Ok(json!({ "url": url }))
         }
         "attachments_export_to_cache" => {
             let args: ExportAttachmentArgs = parse_args(payload)?;
-            let file = host.runtime.block_on(
-                host.core
-                    .attachment_content(args.email_id, args.attachment_id),
-            )?;
+            let core = host.core.clone();
+            let file = crate::block_on_tokio(&host.runtime, move || {
+                Box::pin(async move {
+                    core.attachment_content(args.email_id, args.attachment_id)
+                        .await
+                })
+            })??;
             to_json(export_attachment_to_cache(
                 &host.data_dir,
                 &file.info.file_name,
                 file.info.mime_type,
                 &file.bytes,
+            )?)
+        }
+        "draft_attachments_export_to_cache" => {
+            let args: ExportDraftAttachmentArgs = parse_args(payload)?;
+            let (summary, bytes) = host
+                .core
+                .draft_attachment_content(&args.draft_id, &args.attachment_id)?;
+            to_json(export_attachment_to_cache(
+                &host.data_dir,
+                &summary.file_name,
+                summary.media_type,
+                &bytes,
             )?)
         }
         "attachments_add_files" => {
@@ -477,6 +642,65 @@ pub(crate) fn dispatch(
                     .map_err(|_| AppError::new(ErrorCode::Internal))?
             })?;
             to_json(updated)
+        }
+        "e2ee_backup_export_to_cache" => {
+            let args: MobileBackupExportArgs = parse_args(payload)?;
+            let core = host.core.clone();
+            let data_dir = host.data_dir.clone();
+            let exported = host.runtime.block_on(async move {
+                tokio::task::spawn_blocking(move || {
+                    let bytes = core
+                        .e2ee_sync()
+                        .export_backup(&args.passphrase, args.include_secrets)?;
+                    let file_name = format_utc_backup_filename();
+                    export_attachment_to_cache(
+                        &data_dir,
+                        &file_name,
+                        "application/octet-stream".to_owned(),
+                        &bytes,
+                    )
+                })
+                .await
+                .map_err(|_| AppError::new(ErrorCode::Internal))?
+            })?;
+            to_json(exported)
+        }
+        "e2ee_backup_preview_file" => {
+            let args: MobileBackupPreviewArgs = parse_args(payload)?;
+            let core = host.core.clone();
+            let data_dir = host.data_dir.clone();
+            let preview = host.runtime.block_on(async move {
+                tokio::task::spawn_blocking(move || {
+                    let bytes = read_sandboxed_backup_bytes(&data_dir, &args.path)?;
+                    core.e2ee_sync().preview_backup(
+                        &bytes,
+                        args.passphrase.as_ref(),
+                        args.recovery_key.as_ref(),
+                    )
+                })
+                .await
+                .map_err(|_| AppError::new(ErrorCode::Internal))?
+            })?;
+            to_json(preview)
+        }
+        "e2ee_backup_import_file" => {
+            let args: MobileBackupImportArgs = parse_args(payload)?;
+            let core = host.core.clone();
+            let data_dir = host.data_dir.clone();
+            let outcome = host.runtime.block_on(async move {
+                tokio::task::spawn_blocking(move || {
+                    let bytes = read_sandboxed_backup_bytes(&data_dir, &args.path)?;
+                    core.e2ee_sync().import_backup(
+                        &bytes,
+                        args.passphrase.as_ref(),
+                        args.recovery_key.as_ref(),
+                        args.strategy,
+                    )
+                })
+                .await
+                .map_err(|_| AppError::new(ErrorCode::Internal))?
+            })?;
+            to_json(outcome)
         }
 
         // Verification code copy (returns `{ code, outcome }` for native clipboard write)

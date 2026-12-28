@@ -1,14 +1,14 @@
 # 端到端加密同步与备份
 
-状态：**Implemented（桌面端与共享核心已实现）**。本文定义 MailX 跨设备端到端加密（E2EE）配置同步与离线加密备份（`.mailxbak`）的架构、密码学信封、冲突收敛、后端适配、静默调度与设置页交互。
+状态：**Implemented（桌面端、移动端与共享核心已实现）**。本文定义 MailX 跨设备端到端加密（E2EE）配置同步与离线加密备份（`.mailxbak`）的架构、密码学信封、冲突收敛、后端适配、静默调度与设置页交互。移动端复用全部 12 条 `mailx-host-rpc` 共享云同步命令与系统凭据库（iOS Keychain / Android Keystore），切入后台与退出时执行有界防抖冲刷（`flush_e2ee_sync_on_exit`），并通过沙盒缓存 + 系统分享面板 / 文件选择器完成 `.mailxbak` 离线备份导出与恢复。
 
-本方案面向 **Layer 1（用户配置、写信资产、整理规则与可选凭据）**，采用零托管（BYOS，用户自选 WebDAV / S3 兼容存储 / GitHub Gist / Gitee）架构，服务端只保存端到端密文，无法读取任何明文配置或密码。
+本方案面向 **Layer 1（用户配置、写信资产、整理规则与可选凭据）**，采用零托管（BYOS，用户自选 WebDAV / S3 兼容存储 / GitHub Gist / Gitee / Gitea / GitLab / CNB）架构，服务端只保存端到端密文，无法读取任何明文配置或密码。
 
 ## 1. 目标、非目标与参考取舍
 
 ### 1.1 目标
 
-- 多台桌面设备间通过用户自选的普通对象/文件后端，端到端加密同步 MailX Layer 1 配置与资产，并提供离线加密备份文件（`.mailxbak`）的导出与恢复。
+- 跨桌面端与移动端设备，通过用户自选的普通对象/文件/代码仓库后端，端到端加密同步 MailX Layer 1 配置与资产，并提供离线加密备份文件（`.mailxbak`）的导出与恢复。
 - 严格隔离**本机凭据域**与**同步加密域**：操作系统凭据库（`SecretStore`）的本机保护材料永不出机；跨机凭据是否同步由用户显式开关控制。
 - 静默后台运行：应用启动、恢复前台、低频探测与本地变更防抖自动同步，不打扰日常阅读与写信；任何同步错误只影响同步状态本身，不阻塞收信、阅读、搜索与发信（遵循[阅读优先](reading-first.md)）。
 - 严格遵循 MailX 网络与安全红线：同步拥有本机专属的独立网络路由，代理失败绝不回退直连；自建同步后端的危险选项与账号的危险连接选项均遵守[网络与安全](network-security.md#用户自定义服务器的危险选项)。
@@ -49,17 +49,18 @@
    - 本机文件路径（导出目录、附件保存目录等）。
 4. **邮件账号的明文连接生效态**：按[网络与安全](network-security.md#用户自定义服务器的危险选项)，IMAP / SMTP / POP3 / 自建 Exchange 的 `none` / `http://`（不加密明文传输）**不能通过同步或导入静默生效**；用户在任一设备亲手确认的加密连接单张证书指纹（`trustedCertificate`）则在端到端加密认证信封内按精确端点同步。详见第 2.3 节。
 
-### 2.2 可同步范围（5 组显式分类开关）
+### 2.2 可同步范围（6 组显式分类开关）
 
-Layer 1 所有核心表均已使用稳定 `TEXT` UUID 或自然键（`address`）为主键，天然适配跨设备记录级同步。用户在「设置 → 同步与备份」中可独立开关以下 5 个分类：
+Layer 1 所有核心表均已使用稳定 `TEXT` UUID 或自然键（`address`）为主键，天然适配跨设备记录级同步。用户在「设置 → 同步与备份」中可独立开关以下 6 个分类：
 
 | 分类开关 | 默认值 | 涵盖的 RecordKind 与底层实体 | 说明 |
 | --- | --- | --- | --- |
 | **账号配置**（`accounts`） | 开启 | `account`（`accounts` + `mail_connections` / `ews_connections` / `pop3_connections` + `auth_profiles` 元数据 + `network_routes`）、`sender_identity`（`sender_identities` + `identity_smtp` 元数据）、`identity_suggestion_dismissal` | 仅含脱敏元数据与端点配置，不含任何密码或 Token；OAuth 账号同步到新设备后标为“需重新登录” |
-| **凭据与 API 密钥**（`secrets`） | **关闭**（需用户显式开启） | `secret_account`（密码/授权码、账号自定义代理密码）、`secret_identity_smtp`（别名独立 SMTP 密码）、`secret_ai`（AI 服务商 API Key）、`secret_translation`（翻译服务 API Key 与翻译代理密码） | **独立于业务记录存储**；不含 OAuth `refresh_token`；关闭该开关的设备既不读取也不写入/删除远端 `secret_*` 记录 |
-| **签名与模板**（`composeAssets`） | 开启 | `signature`（`signatures` + `signature_images` 元数据）、`signature_binding`（`account_signatures`、`identity_signatures`）、`signature_reply_binding`（`signature_reply_default`、`account_reply_signatures`、`identity_reply_signatures`）、`template`（`templates` + `template_files` 元数据）、`template_binding`（`template_defaults`、`account_templates`、`identity_templates`） | 内嵌图片与模板附件按内容哈希引用（WebDAV/S3 走独立加密 Blob；Gist/Gitee 受体积上限约束） |
+| **凭据与 API 密钥**（`secrets`） | **关闭**（需用户显式开启） | `secret_account`（密码/授权码、账号自定义代理密码）、`secret_identity_smtp`（别名独立 SMTP 密码）、`secret_ai`（AI 服务商 API Key）、`secret_translation`（翻译服务 API Key 与翻译代理密码）、`secret_network`（默认代理密码，需同时开启网络代理分类） | **独立于业务记录存储**；不含 OAuth `refresh_token`；关闭该开关的设备既不读取也不写入/删除远端 `secret_*` 记录 |
+| **签名与模板**（`composeAssets`） | 开启 | `signature`（`signatures` + `signature_images` 元数据）、`signature_binding`（`account_signatures`、`identity_signatures`）、`signature_reply_binding`（`signature_reply_default`、`account_reply_signatures`、`identity_reply_signatures`）、`template`（`templates` + `template_files` 元数据）、`template_binding`（`template_defaults`、`account_templates`、`identity_templates`） | 内嵌图片与模板附件按内容哈希引用（WebDAV/S3 走独立加密 Blob；Gist/Gitee/Git 后端受体积上限约束） |
 | **标签与发件人规则**（`organize`） | 开启 | `mail_tag`（`mail_tags` 定义）、`sender_rule`（`sender_rules` 优先/屏蔽规则） | 仅同步标签定义与发件人规则，本期不同步 `message_tags` 绑定 |
-| **应用偏好**（`preferences`） | 开启 | 拆分为独立偏好组记录：`pref_general`、`pref_appearance`、`pref_mail`、`pref_security`、`pref_compose`、`pref_profiles`、`pref_translation`、`pref_assistant`、`pref_now`、`pref_ai` | 仅同步跨设备有意义的字段，剔除本机布局、MCP、自启、代理本机特化与“首次发送数据同意”以外的机器绑定项 |
+| **应用偏好**（`preferences`） | 开启 | 拆分为独立偏好组记录：`pref_general`、`pref_appearance`、`pref_mail`、`pref_security`、`pref_compose`、`pref_profiles`、`pref_translation`、`pref_assistant`、`pref_now`、`pref_ai` | 仅同步跨设备有意义的字段，剔除本机布局、MCP、自启与“首次发送数据同意”以外的机器绑定项 |
+| **网络代理配置**（`networkRoutes`） | 开启 | `pref_network`（默认网络代理路由设置） | 仅同步默认代理配置，始终不同步“同步与备份”自身的专用网络路由 |
 
 `pref_profiles` 保存分组定义和固定快捷键 `shortcutSlots`。分组 ID 跨设备不变；邮箱成员和默认发件账号通过账号别名映射到本机账号。已删除或本机尚不存在的邮箱不会出现在本机分组中；默认发件账号不可用时回退到自动选择。云同步保留本机的 `activeProfileId`，仅在所选分组已删除时回到“全部账号”。离线 `.mailxbak` 则会保存选中的分组，恢复时选中仍然存在的分组，否则回到“全部账号”。
 
@@ -83,7 +84,7 @@ MailX workspace（[server/Cargo.toml](file:///C:/Users/Guqier/orca/workspaces/Ma
 
 ### 3.1 双密钥域与两级密钥层次
 
-- **本机凭据域**：继续由各宿主注入的 `SecretStore`（macOS Keychain / Windows Credential Manager / Linux Secret Service / Web `vault.enc`）管理。本机保护密钥**永不**导出或写入同步载荷。
+- **本机凭据域**：继续由各宿主注入的 `SecretStore`（macOS / iOS Keychain、Windows Credential Manager、Linux Secret Service、Android Keystore、Web `vault.enc`）管理。本机保护密钥**永不**导出或写入同步载荷。
 - **同步加密域**：由用户设置的 **Sync Passphrase** 保护，采用 **KEK + DEK 两级密钥**：
 
 ```text
@@ -418,10 +419,19 @@ core/src/e2ee_sync/
     webdav.rs           # WebDAV（尾斜杠 MKCOL / 弱 ETag If 头 / 302 限制 / .zip 兼容）
     s3.rs               # 轻量 SigV4 S3 兼容客户端
     gist.rs             # GitHub Gist / Gitee Snippet 客户端
+    gitea.rs            # Gitea / Forgejo 仓库文件客户端
+    gitlab.rs           # GitLab 仓库文件客户端
+    cnb.rs              # CNB 仓库文件客户端
+    git_http.rs         # 仓库文件后端共享 HTTP 辅助
 host-rpc/               # 注册宿主无关的 e2ee_sync_* 领域 RPC 命令
-desktop/                # 仅承载系统文件保存/打开对话框（.mailxbak 路径选择）与窗口焦点/退出钩子
+desktop/                # 承载系统文件保存/打开对话框（.mailxbak 路径选择）与窗口焦点/退出钩子
+mobile-ffi/             # 承载移动端沙盒 `.mailxbak` 导出/预览/导入桥接与后台/退出有界冲刷
 frontend/src/features/settings/
-  sync-backup-pane.tsx  # 「设置 → 同步与备份」主面板
+  sync-backup-pane.tsx  # 桌面端「设置 → 同步与备份」主面板
+mobile/src/features/settings/
+  SyncBackupSection.tsx # 移动端「设置 → 同步与备份」主面板
+mobile/src/lib/
+  e2ee-sync-helpers.ts  # 移动端同步后端校验、恢复密钥规整与跨端账号状态辅助
 ```
 
 > **多宿主门控**：核心同步/备份命令归口 `host-rpc` 与 `CoreRpcClient`。桌面端（Tier 1）完整开放；`server/`（自托管 Web 宿主）与浏览器预览模式通过 `frontend/src/lib/host/capabilities.ts` 按宿主策略门控，不写伪无操作桩（遵循 `bun run guardrails:check`）。

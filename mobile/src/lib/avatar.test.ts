@@ -1,11 +1,16 @@
 import { describe, expect, test } from "bun:test";
 
+import type { AvatarImage } from "@mailx/generated/accounts";
+
 import {
+  buildAvatarDataUri,
   classifyAttachmentKind,
   formatMiddleEllipsisFilename,
   getAttachmentVisuals,
   getAvatarInitial,
   getTintedAvatarColors,
+  normalizeAvatarLookupAddress,
+  resolveSenderAvatarDisplay,
 } from "./avatar";
 
 describe("getTintedAvatarColors", () => {
@@ -40,6 +45,117 @@ describe("getAvatarInitial", () => {
     expect(getAvatarInitial("🎉 Launch Team")).toBe("🎉");
     expect(getAvatarInitial("   ")).toBe("?");
     expect(getAvatarInitial('""')).toBe("?");
+  });
+});
+
+describe("sender avatar lookup & reading-first fallback", () => {
+  test("normalizeAvatarLookupAddress validates and normalizes email addresses", () => {
+    expect(normalizeAvatarLookupAddress("  Notifications@GitHub.COM ")).toBe(
+      "notifications@github.com",
+    );
+    expect(normalizeAvatarLookupAddress("")).toBeNull();
+    expect(normalizeAvatarLookupAddress(null)).toBeNull();
+    expect(normalizeAvatarLookupAddress("not-an-email")).toBeNull();
+    expect(normalizeAvatarLookupAddress("alice@localhost")).toBeNull();
+    expect(normalizeAvatarLookupAddress("a@b@c.com")).toBeNull();
+    expect(normalizeAvatarLookupAddress("alice @example.com")).toBeNull();
+  });
+
+  test("buildAvatarDataUri converts photo and icon payloads and rejects empty values", () => {
+    const photo: AvatarImage = {
+      mimeType: "image/png",
+      data: "iVBORw0KGgo=",
+      kind: "photo",
+    };
+    expect(buildAvatarDataUri(photo)).toEqual({
+      uri: "data:image/png;base64,iVBORw0KGgo=",
+      kind: "photo",
+    });
+
+    const icon: AvatarImage = {
+      mimeType: "image/png",
+      data: "AAAA",
+      kind: "icon",
+    };
+    expect(buildAvatarDataUri(icon)).toEqual({
+      uri: "data:image/png;base64,AAAA",
+      kind: "icon",
+    });
+
+    expect(buildAvatarDataUri(null)).toBeNull();
+    expect(
+      buildAvatarDataUri({ mimeType: "image/png", data: "", kind: "photo" }),
+    ).toBeNull();
+  });
+
+  test("resolveSenderAvatarDisplay stays readable on disabled, missing, or broken images", () => {
+    const icon: AvatarImage = {
+      mimeType: "image/png",
+      data: "AAAA",
+      kind: "icon",
+    };
+    const expectedUri = "data:image/png;base64,AAAA";
+
+    // Selected state takes precedence
+    expect(
+      resolveSenderAvatarDisplay({
+        enabled: true,
+        selected: true,
+        avatar: icon,
+        label: "GitHub",
+        seed: "notifications@github.com",
+        isDark: false,
+      }),
+    ).toEqual({ mode: "selected" });
+
+    // Enabled + valid avatar -> image mode
+    expect(
+      resolveSenderAvatarDisplay({
+        enabled: true,
+        avatar: icon,
+        label: "GitHub",
+        seed: "notifications@github.com",
+        isDark: false,
+      }),
+    ).toEqual({ mode: "image", uri: expectedUri, kind: "icon" });
+
+    // Disabled opt-in -> tinted initial fallback
+    const disabled = resolveSenderAvatarDisplay({
+      enabled: false,
+      avatar: icon,
+      label: "GitHub",
+      seed: "notifications@github.com",
+      isDark: false,
+    });
+    expect(disabled.mode).toBe("fallback");
+
+    // Null/missing or decode error (`failedUri`) -> tinted initial fallback
+    const missing = resolveSenderAvatarDisplay({
+      enabled: true,
+      avatar: null,
+      label: "GitHub",
+      seed: "notifications@github.com",
+      isDark: true,
+    });
+    expect(missing).toEqual({
+      mode: "fallback",
+      initial: "G",
+      colors: getTintedAvatarColors("notifications@github.com", true),
+    });
+
+    const broken = resolveSenderAvatarDisplay({
+      enabled: true,
+      avatar: icon,
+      failedUri: expectedUri,
+      label: "GitHub",
+      seed: "notifications@github.com",
+      isDark: false,
+    });
+    expect(broken).toEqual({
+      mode: "fallback",
+      initial: "G",
+      colors: getTintedAvatarColors("notifications@github.com", false),
+    });
   });
 });
 

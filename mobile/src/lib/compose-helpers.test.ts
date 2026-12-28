@@ -4,14 +4,21 @@ import {
   allowedMailLinkUrl,
   buildSenderOptions,
   canAccountSend,
+  classifyAttachmentQuotaTone,
   dedupeRecipients,
   extractCurrentSignatureId,
+  extractUserAuthoredLeadHtml,
   formatCollapsedRecipients,
+  formatRecipientEditableText,
+  formatSignatureSingleLinePreview,
   isDraftUntouchedOrBlank,
   isValidEmailAddress,
   mentionsAttachmentWithoutFiles,
+  mergeUserAuthoredLeadIntoSwitchedDraft,
+  moveRecipientBetweenBuckets,
   parseRecipientInput,
   recipientsSignatureKey,
+  signatureNeedsSourceMode,
   untouchedFingerprintPure,
 } from "./compose-helpers";
 
@@ -279,5 +286,145 @@ describe("compose-helpers", () => {
     expect(
       mentionsAttachmentWithoutFiles("<p>&#9999999; see attached</p>", 0),
     ).toBe(true);
+  });
+
+  test("detects when signatures need HTML source mode and formats preview", () => {
+    expect(
+      signatureNeedsSourceMode({
+        editorMode: "visual",
+        bodyHtml: "<p>Best regards,</p><p>Alice</p>",
+        images: [],
+      }),
+    ).toBe(false);
+    expect(
+      signatureNeedsSourceMode({
+        editorMode: "source",
+        bodyHtml: "<p>Simple</p>",
+        images: [],
+      }),
+    ).toBe(true);
+    expect(
+      signatureNeedsSourceMode({
+        editorMode: "visual",
+        bodyHtml: "<p>Best, <strong>Alice</strong></p>",
+        images: [],
+      }),
+    ).toBe(true);
+    expect(
+      signatureNeedsSourceMode({
+        editorMode: "visual",
+        bodyHtml: "<p>Logo</p>",
+        images: [
+          {
+            id: "img-1",
+            contentId: "logo@mailx",
+            fileName: "logo.png",
+            mediaType: "image/png",
+            size: 1200,
+          },
+        ],
+      }),
+    ).toBe(true);
+
+    expect(
+      formatSignatureSingleLinePreview(
+        { bodyText: "Best,\n\n  Alice  ", images: [] },
+        "[Image signature]",
+      ),
+    ).toBe("Best, Alice");
+    expect(
+      formatSignatureSingleLinePreview(
+        {
+          bodyText: "   ",
+          images: [
+            {
+              id: "img-1",
+              contentId: "logo@mailx",
+              fileName: "logo.png",
+              mediaType: "image/png",
+              size: 1200,
+            },
+          ],
+        },
+        "[Image signature]",
+      ),
+    ).toBe("[Image signature]");
+  });
+
+  test("preserves user-authored lead HTML when switching reply, replyAll, and forward", () => {
+    const untouchedReply =
+      '<p></p><div data-mailx-signature="sig-1"><p>Best</p></div><p>On 2026-01-01, Bob wrote:</p><blockquote><p>Hi</p></blockquote>';
+    const freshForward =
+      '<p></p><div data-mailx-signature="sig-1"><p>Best</p></div><p>---------- Forwarded message ----------</p><p>Hi</p>';
+
+    // Untouched reply preserves fresh forward verbatim
+    expect(extractUserAuthoredLeadHtml(untouchedReply, "reply")).toBe("");
+    expect(
+      mergeUserAuthoredLeadIntoSwitchedDraft(
+        untouchedReply,
+        "reply",
+        freshForward,
+      ),
+    ).toBe(freshForward);
+
+    // Authored reply carries user paragraphs into forward
+    const authoredReply =
+      '<p>Hi team,</p><p>Please review.</p><div data-mailx-signature="sig-1"><p>Best</p></div><p>On 2026-01-01, Bob wrote:</p><blockquote><p>Hi</p></blockquote>';
+    expect(extractUserAuthoredLeadHtml(authoredReply, "reply")).toBe(
+      "<p>Hi team,</p><p>Please review.</p>",
+    );
+    expect(
+      mergeUserAuthoredLeadIntoSwitchedDraft(
+        authoredReply,
+        "replyAll",
+        freshForward,
+      ),
+    ).toBe(
+      '<p>Hi team,</p><p>Please review.</p><p><br></p><div data-mailx-signature="sig-1"><p>Best</p></div><p>---------- Forwarded message ----------</p><p>Hi</p>',
+    );
+
+    // Authored forward carries user paragraphs back into reply
+    const authoredForward =
+      "<p>FYI below</p><p><br></p><p>---------- 转发的邮件 ----------</p><p>原始正文</p>";
+    expect(extractUserAuthoredLeadHtml(authoredForward, "forward")).toBe(
+      "<p>FYI below</p>",
+    );
+  });
+
+  test("moves recipients across To/Cc/Bcc buckets and formats editable text", () => {
+    const initial = {
+      to: [
+        { name: "Alice", address: "alice@example.com" },
+        { name: null, address: "bob@example.com" },
+      ],
+      cc: [{ name: "Carol", address: "carol@example.com" }],
+      bcc: [],
+    };
+    const moved = moveRecipientBetweenBuckets(initial, "to", 0, "cc");
+    expect(moved).toEqual({
+      to: [{ name: null, address: "bob@example.com" }],
+      cc: [
+        { name: "Carol", address: "carol@example.com" },
+        { name: "Alice", address: "alice@example.com" },
+      ],
+      bcc: [],
+    });
+
+    expect(
+      formatRecipientEditableText({
+        name: "Alice",
+        address: "alice@example.com",
+      }),
+    ).toBe("Alice <alice@example.com>");
+    expect(
+      formatRecipientEditableText({ name: null, address: "bob@example.com" }),
+    ).toBe("bob@example.com");
+  });
+
+  test("classifies attachment quota warning and over-limit tones", () => {
+    expect(classifyAttachmentQuotaTone(100, 1000)).toBe("normal");
+    expect(classifyAttachmentQuotaTone(800, 1000)).toBe("warning");
+    expect(classifyAttachmentQuotaTone(1001, 1000)).toBe("destructive");
+    expect(classifyAttachmentQuotaTone(500, 0)).toBe("normal");
   });
 });

@@ -1,13 +1,18 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  buildScopedEmailListQuery,
   buildSearchEmailQuery,
+  countActiveMailListFilters,
   defaultSearchScopeMode,
+  EMPTY_MAIL_LIST_FILTERS,
   isDraftsSearchScope,
   MAX_RECENT_QUERY_LENGTH,
   MAX_RECENT_SEARCHES,
   recordRecentSearchPure,
   removeRecentSearchPure,
+  sanitizeMailListFiltersForScope,
+  toggleMailFilterTagId,
 } from "./search-query";
 
 describe("search-storage pure helpers", () => {
@@ -127,5 +132,161 @@ describe("search-query helpers", () => {
     });
     expect(trashQ.folderRole).toBe("trash");
     expect(trashQ.excludeFolderRoles).toEqual([]);
+    expect(trashQ.groupConversations).toBeUndefined();
+  });
+
+  test("attaches groupConversations only when requested on non-search scoped queries", () => {
+    const grouped = buildScopedEmailListQuery({
+      scope: { kind: "unified", role: "inbox" },
+      groupConversations: true,
+    });
+    expect(grouped.groupConversations).toBe(true);
+
+    const ungrouped = buildScopedEmailListQuery({
+      scope: { kind: "unified", role: "inbox" },
+      groupConversations: false,
+    });
+    expect(ungrouped.groupConversations).toBeUndefined();
+
+    const searched = buildScopedEmailListQuery({
+      scope: { kind: "unified", role: "inbox" },
+      text: "release",
+      groupConversations: true,
+    });
+    expect(searched.groupConversations).toBeUndefined();
+  });
+
+  test("supports setAside scope, excludes setAside in unread, and passes tagIds in search", () => {
+    const setAsideQ = buildScopedEmailListQuery({
+      scope: { kind: "setAside", accountId: "acc-2" },
+    });
+    expect(setAsideQ.folderRole).toBe("inbox");
+    expect(setAsideQ.accountIds).toEqual(["acc-2"]);
+    expect(setAsideQ.setAside).toBe("only");
+
+    const unreadQ = buildScopedEmailListQuery({
+      scope: { kind: "unread" },
+    });
+    expect(unreadQ.setAside).toBe("exclude");
+
+    const multiTagSearch = buildSearchEmailQuery({
+      scope: { kind: "unified", role: "inbox" },
+      scopeMode: "all",
+      text: "",
+      unreadOnly: false,
+      starredOnly: false,
+      hasAttachmentOnly: false,
+      tagIds: ["t1", "t2", "t1"],
+    });
+    expect(multiTagSearch.tagIds).toEqual(["t1", "t2"]);
+    expect(multiTagSearch.setAside).toBe("include");
+  });
+
+  test("sanitizes, counts, toggles, and applies list filters across mailbox scopes", () => {
+    expect(toggleMailFilterTagId(["t1"], "t2")).toEqual(["t1", "t2"]);
+    expect(toggleMailFilterTagId(["t1", "t2"], "t1")).toEqual(["t2"]);
+
+    const raw = {
+      unreadOnly: true,
+      starredOnly: true,
+      hasAttachmentOnly: true,
+      tagIds: ["t1", "t2", "t1"],
+    };
+
+    const inboxSanitized = sanitizeMailListFiltersForScope(raw, {
+      kind: "unifiedInbox",
+    });
+    expect(inboxSanitized).toEqual({
+      unreadOnly: true,
+      starredOnly: true,
+      hasAttachmentOnly: true,
+      tagIds: ["t1", "t2"],
+    });
+    expect(countActiveMailListFilters(raw, { kind: "unifiedInbox" })).toBe(5);
+    expect(
+      countActiveMailListFilters(EMPTY_MAIL_LIST_FILTERS, {
+        kind: "unifiedInbox",
+      }),
+    ).toBe(0);
+
+    // Scope-redundant dimensions are stripped automatically
+    expect(
+      sanitizeMailListFiltersForScope(raw, { kind: "unread" }),
+    ).toEqual({
+      unreadOnly: false,
+      starredOnly: true,
+      hasAttachmentOnly: true,
+      tagIds: ["t1", "t2"],
+    });
+    expect(countActiveMailListFilters(raw, { kind: "unread" })).toBe(4);
+
+    expect(
+      sanitizeMailListFiltersForScope(raw, { kind: "starred" }),
+    ).toEqual({
+      unreadOnly: true,
+      starredOnly: false,
+      hasAttachmentOnly: true,
+      tagIds: ["t1", "t2"],
+    });
+    expect(countActiveMailListFilters(raw, { kind: "starred" })).toBe(4);
+
+    const tagScope = {
+      kind: "tag" as const,
+      tagId: "t1",
+      tagName: "To Reply",
+    };
+    expect(sanitizeMailListFiltersForScope(raw, tagScope)).toEqual({
+      unreadOnly: true,
+      starredOnly: true,
+      hasAttachmentOnly: true,
+      tagIds: ["t2"],
+    });
+    expect(countActiveMailListFilters(raw, tagScope)).toBe(4);
+
+    // Scoped list query merges all active filters cleanly
+    const filteredInbox = buildScopedEmailListQuery({
+      scope: { kind: "unified", role: "inbox" },
+      unreadOnly: true,
+      starredOnly: true,
+      hasAttachmentOnly: true,
+      tagIds: ["t1", "t2", "t1"],
+      groupConversations: true,
+    });
+    expect(filteredInbox.folderRole).toBe("inbox");
+    expect(filteredInbox.unread).toBe(true);
+    expect(filteredInbox.starred).toBe(true);
+    expect(filteredInbox.hasAttachment).toBe(true);
+    expect(filteredInbox.tagIds).toEqual(["t1", "t2"]);
+    expect(filteredInbox.groupConversations).toBe(true);
+
+    const filteredTag = buildScopedEmailListQuery({
+      scope: tagScope,
+      unreadOnly: true,
+      starredOnly: false,
+      hasAttachmentOnly: true,
+      tagIds: ["t1", "t2"],
+    });
+    expect(filteredTag.tagId).toBe("t1");
+    expect(filteredTag.tagIds).toEqual(["t2"]);
+    expect(filteredTag.unread).toBe(true);
+    expect(filteredTag.starred).toBeNull();
+    expect(filteredTag.hasAttachment).toBe(true);
+
+    const filteredFolder = buildScopedEmailListQuery({
+      scope: {
+        kind: "folder",
+        accountId: "acc-1",
+        folderId: "fld-1",
+        folderName: "Receipts",
+      },
+      starredOnly: true,
+      hasAttachmentOnly: true,
+      tagIds: [],
+    });
+    expect(filteredFolder.accountIds).toEqual(["acc-1"]);
+    expect(filteredFolder.folderId).toBe("fld-1");
+    expect(filteredFolder.starred).toBe(true);
+    expect(filteredFolder.hasAttachment).toBe(true);
+    expect(filteredFolder.tagIds).toBeUndefined();
   });
 });

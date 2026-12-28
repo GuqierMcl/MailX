@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
-import { findMobileProvider, MOBILE_PROVIDERS } from "@/features/accounts/providers";
+import {
+  findMobileProvider,
+  groupMobileProviders,
+  MOBILE_PROVIDERS,
+} from "@/features/accounts/providers";
 
 // Test pure helpers without loading native Expo bridge module.
 describe("mobile core helpers", () => {
@@ -43,5 +47,16 @@ describe("mobile core helpers", () => {
     const generic = findMobileProvider(null);
     expect(generic.id).toBeNull();
     expect(generic.servers).toBeUndefined();
+  });
+
+  test("groups providers cleanly across popular, enterprise, and custom categories", () => {
+    const grouped = groupMobileProviders();
+    expect(grouped.popular.length).toBeGreaterThanOrEqual(5);
+    expect(grouped.enterprise.length).toBeGreaterThanOrEqual(4);
+    expect(grouped.custom.length).toBe(1);
+    expect(grouped.custom[0]?.id).toBeNull();
+    expect(
+      grouped.popular.length + grouped.enterprise.length + grouped.custom.length,
+    ).toBe(MOBILE_PROVIDERS.length);
   });
 });

@@ -4,6 +4,61 @@ import type { MailboxScope } from "@/state/app-context";
 
 export type SearchScopeMode = "all" | "current";
 
+export interface MailListFilters {
+  unreadOnly: boolean;
+  starredOnly: boolean;
+  hasAttachmentOnly: boolean;
+  tagIds: string[];
+}
+
+export const EMPTY_MAIL_LIST_FILTERS: MailListFilters = {
+  unreadOnly: false,
+  starredOnly: false,
+  hasAttachmentOnly: false,
+  tagIds: [],
+};
+
+export function sanitizeMailListFiltersForScope(
+  filters: MailListFilters,
+  scope: MailboxScope,
+): MailListFilters {
+  const excludedTagId = scope.kind === "tag" ? scope.tagId : null;
+  const dedupedTags: string[] = [];
+  for (const id of filters.tagIds) {
+    if (!id || id === excludedTagId || dedupedTags.includes(id)) continue;
+    dedupedTags.push(id);
+  }
+  return {
+    unreadOnly: scope.kind === "unread" ? false : filters.unreadOnly,
+    starredOnly: scope.kind === "starred" ? false : filters.starredOnly,
+    hasAttachmentOnly: filters.hasAttachmentOnly,
+    tagIds: dedupedTags,
+  };
+}
+
+export function countActiveMailListFilters(
+  filters: MailListFilters,
+  scope: MailboxScope,
+): number {
+  const s = sanitizeMailListFiltersForScope(filters, scope);
+  return (
+    (s.unreadOnly ? 1 : 0) +
+    (s.starredOnly ? 1 : 0) +
+    (s.hasAttachmentOnly ? 1 : 0) +
+    s.tagIds.length
+  );
+}
+
+export function toggleMailFilterTagId(
+  tagIds: readonly string[],
+  tagId: string,
+): string[] {
+  if (tagIds.includes(tagId)) {
+    return tagIds.filter((id) => id !== tagId);
+  }
+  return [...tagIds, tagId];
+}
+
 export const DEFAULT_SEARCH_PAGE_SIZE = 40;
 export const MAX_RECENT_SEARCHES = 10;
 export const MAX_RECENT_QUERY_LENGTH = 120;
@@ -79,6 +134,9 @@ export function resolveScopeDisplayTitle(
   if (scope.kind === "snoozed") {
     return t("mail:nav.snoozed", { defaultValue: "Snoozed" });
   }
+  if (scope.kind === "setAside") {
+    return t("mail:nav.setAside", { defaultValue: "Set aside" });
+  }
   if (scope.kind === "archived") {
     return t("mail:nav.archived", { defaultValue: "Archive" });
   }
@@ -98,11 +156,31 @@ export function buildScopedEmailListQuery(args: {
   scope: MailboxScope;
   text?: string | null;
   unreadOnly?: boolean;
+  starredOnly?: boolean;
+  hasAttachmentOnly?: boolean;
+  tagIds?: readonly string[];
+  groupConversations?: boolean;
   limit?: number;
 }): Omit<EmailListQuery, "cursor"> {
-  const { scope, unreadOnly = false, limit = DEFAULT_SEARCH_PAGE_SIZE } = args;
+  const {
+    scope,
+    unreadOnly = false,
+    starredOnly = false,
+    hasAttachmentOnly = false,
+    tagIds,
+    groupConversations = false,
+    limit = DEFAULT_SEARCH_PAGE_SIZE,
+  } = args;
   const trimmedText = args.text?.trim() ?? "";
   const hasSearch = trimmedText.length > 0;
+  const excludedTagId = scope.kind === "tag" ? scope.tagId : null;
+  const extraTagIds: string[] = [];
+  if (tagIds) {
+    for (const id of tagIds) {
+      if (!id || id === excludedTagId || extraTagIds.includes(id)) continue;
+      extraTagIds.push(id);
+    }
+  }
 
   const q: Omit<EmailListQuery, "cursor"> = {
     accountIds: null,
@@ -113,10 +191,12 @@ export function buildScopedEmailListQuery(args: {
     text: hasSearch ? trimmedText : null,
     unread: unreadOnly ? true : null,
     keepIds: [],
-    starred: null,
-    hasAttachment: null,
+    starred: starredOnly ? true : null,
+    ...(extraTagIds.length > 0 ? { tagIds: extraTagIds } : {}),
+    hasAttachment: hasAttachmentOnly ? true : null,
     fromAddress: null,
     groupSenders: false,
+    ...(groupConversations && !hasSearch ? { groupConversations: true } : {}),
     receivedAfter: null,
     receivedBefore: null,
     limit,
@@ -127,12 +207,14 @@ export function buildScopedEmailListQuery(args: {
     if (hasSearch) {
       q.archive = "include";
       q.snooze = "include";
+      q.setAside = "include";
     }
   } else if (scope.kind === "unified") {
     q.folderRole = scope.role;
     if (hasSearch) {
       q.archive = "include";
       q.snooze = "include";
+      q.setAside = "include";
     }
   } else if (scope.kind === "unread") {
     q.accountIds = scope.accountId ? [scope.accountId] : null;
@@ -140,6 +222,7 @@ export function buildScopedEmailListQuery(args: {
     q.excludeFolderRoles = ["junk", "trash", "drafts", "sent"];
     q.archive = "exclude";
     q.snooze = "exclude";
+    q.setAside = "exclude";
     q.blocked = "exclude";
   } else if (scope.kind === "starred") {
     q.accountIds = scope.accountId ? [scope.accountId] : null;
@@ -147,10 +230,16 @@ export function buildScopedEmailListQuery(args: {
     q.excludeFolderRoles = ["trash", "junk"];
     q.archive = "include";
     q.snooze = "include";
+    q.setAside = "include";
   } else if (scope.kind === "snoozed") {
     q.folderRole = "inbox";
     q.accountIds = scope.accountId ? [scope.accountId] : null;
     q.snooze = "only";
+    q.archive = null;
+  } else if (scope.kind === "setAside") {
+    q.folderRole = "inbox";
+    q.accountIds = scope.accountId ? [scope.accountId] : null;
+    q.setAside = "only";
     q.archive = null;
   } else if (scope.kind === "archived") {
     q.archive = "only";
@@ -159,12 +248,14 @@ export function buildScopedEmailListQuery(args: {
     q.tagId = scope.tagId;
     q.archive = "include";
     q.snooze = "include";
+    q.setAside = "include";
     q.excludeFolderRoles = ["trash", "junk"];
   } else if (scope.kind === "folder") {
     q.accountIds = [scope.accountId];
     q.folderId = scope.folderId;
     if (hasSearch) {
       q.archive = "include";
+      q.setAside = "include";
     }
   }
 
@@ -178,6 +269,7 @@ export function buildSearchEmailQuery(args: {
   unreadOnly: boolean;
   starredOnly: boolean;
   hasAttachmentOnly: boolean;
+  tagIds?: readonly string[];
   limit?: number;
 }): Omit<EmailListQuery, "cursor"> {
   const {
@@ -186,9 +278,12 @@ export function buildSearchEmailQuery(args: {
     unreadOnly,
     starredOnly,
     hasAttachmentOnly,
+    tagIds,
     limit = DEFAULT_SEARCH_PAGE_SIZE,
   } = args;
   const trimmedText = args.text.trim();
+  const normalizedTagIds =
+    tagIds && tagIds.length > 0 ? Array.from(new Set(tagIds)) : [];
 
   if (
     scopeMode === "all" ||
@@ -202,10 +297,12 @@ export function buildSearchEmailQuery(args: {
       excludeFolderRoles: ["junk", "trash"],
       archive: "include",
       snooze: "include",
+      setAside: "include",
       text: trimmedText || null,
       unread: unreadOnly ? true : null,
       keepIds: [],
       starred: starredOnly ? true : null,
+      ...(normalizedTagIds.length > 0 ? { tagIds: normalizedTagIds } : {}),
       hasAttachment: hasAttachmentOnly ? true : null,
       fromAddress: null,
       groupSenders: false,
@@ -222,13 +319,14 @@ export function buildSearchEmailQuery(args: {
     limit,
   });
 
-  // Inside search, include archived & snoozed items when searching Inbox/Unified/Folder
+  // Inside search, include archived, snoozed & set-aside items when searching Inbox/Unified/Folder
   if (
     scope.kind === "unifiedInbox" ||
     scope.kind === "unified" ||
     scope.kind === "folder"
   ) {
     scoped.archive = "include";
+    scoped.setAside = "include";
     if (scope.kind !== "folder") {
       scoped.snooze = "include";
     }
@@ -236,6 +334,9 @@ export function buildSearchEmailQuery(args: {
   if (unreadOnly) scoped.unread = true;
   if (starredOnly) scoped.starred = true;
   if (hasAttachmentOnly) scoped.hasAttachment = true;
+  if (normalizedTagIds.length > 0) {
+    scoped.tagIds = normalizedTagIds;
+  }
 
   return scoped;
 }

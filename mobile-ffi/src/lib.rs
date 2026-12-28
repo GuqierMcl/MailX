@@ -91,6 +91,7 @@ struct MobileHost {
     assistant: Arc<Mutex<Option<Assistant>>>,
     events: Events,
     body_protocol: Arc<MobileBodyProtocol>,
+    bg_e2ee_flush: Arc<Mutex<Option<tokio::task::AbortHandle>>>,
     // Declared before `runtime` so `MailxCore`'s `Closing::drop` runs while the
     // Tokio runtime is still alive to abort and await background workers.
     core: MailxCore,
@@ -99,6 +100,11 @@ struct MobileHost {
 
 impl Drop for MobileHost {
     fn drop(&mut self) {
+        if let Ok(mut guard) = self.bg_e2ee_flush.lock()
+            && let Some(handle) = guard.take()
+        {
+            handle.abort();
+        }
         self.body_protocol.release_all();
     }
 }
@@ -112,6 +118,7 @@ pub(crate) struct HostHandles {
     pub(crate) assistant: Arc<Mutex<Option<Assistant>>>,
     pub(crate) events: Events,
     pub(crate) body_protocol: Arc<MobileBodyProtocol>,
+    pub(crate) bg_e2ee_flush: Arc<Mutex<Option<tokio::task::AbortHandle>>>,
     pub(crate) core: MailxCore,
     pub(crate) runtime: Handle,
 }
@@ -147,6 +154,7 @@ impl MobileHost {
             assistant: self.assistant.clone(),
             events: self.events.clone(),
             body_protocol: self.body_protocol.clone(),
+            bg_e2ee_flush: self.bg_e2ee_flush.clone(),
             core: self.core.clone(),
             runtime: self.runtime.handle().clone(),
         }
@@ -270,6 +278,31 @@ pub(crate) fn build_host_status(
     })
 }
 
+/// Stack size (virtual address space; demand-paged by the OS) for Tokio worker
+/// and blocking pool threads so deeply nested TLS/crypto/sync futures never
+/// overflow even in unoptimized debug builds.
+pub(crate) const MOBILE_TOKIO_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+/// Runs an async operation on a Tokio worker thread (8 MiB stack) and blocks the
+/// foreign FFI caller thread (e.g. iOS GCD 512 KiB worker or Android JNI thread)
+/// only on the tiny `JoinHandle`.
+///
+/// The future is constructed *inside* the spawned task so large async state
+/// machines are never allocated or polled on the caller's small OS stack.
+pub(crate) fn block_on_tokio<T, B>(runtime: &Handle, build: B) -> Result<T, AppError>
+where
+    T: Send + 'static,
+    B: FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send>> + Send + 'static,
+{
+    let join = runtime.spawn(async move {
+        let fut = build();
+        fut.await
+    });
+    runtime
+        .block_on(join)
+        .map_err(|_| AppError::new(ErrorCode::Internal))
+}
+
 pub(crate) fn init_inner(data_dir: &str) -> Result<MobileHostStatus, AppError> {
     if !secrets::has_callbacks() {
         return Err(AppError::new(ErrorCode::SecretStoreUnavailable));
@@ -285,11 +318,21 @@ pub(crate) fn init_inner(data_dir: &str) -> Result<MobileHostStatus, AppError> {
         return build_host_status(&existing.data_dir, &existing.settings, &existing.core);
     }
 
-    // Drop any previous instance before opening the new directory lock.
-    *guard = None;
+    // Drop any previous instance cleanly before opening the new directory lock.
+    if let Some(previous) = guard.take() {
+        if let Ok(mut flush_slot) = previous.bg_e2ee_flush.lock()
+            && let Some(handle) = flush_slot.take()
+        {
+            handle.abort();
+        }
+        commands::prune_backup_exports_in_cache(&previous.data_dir);
+        drop(previous);
+    }
+    commands::prune_backup_exports_in_cache(&canonical_dir);
 
     let settings = Arc::new(SettingsStore::open(&canonical_dir)?);
     let runtime = RuntimeBuilder::new_multi_thread()
+        .thread_stack_size(MOBILE_TOKIO_STACK_BYTES)
         .enable_all()
         .build()
         .map_err(|_| AppError::new(ErrorCode::Internal))?;
@@ -323,6 +366,7 @@ pub(crate) fn init_inner(data_dir: &str) -> Result<MobileHostStatus, AppError> {
         assistant: Arc::new(Mutex::new(None)),
         events,
         body_protocol: Arc::new(MobileBodyProtocol::default()),
+        bg_e2ee_flush: Arc::new(Mutex::new(None)),
         core,
         runtime,
     };
@@ -331,10 +375,30 @@ pub(crate) fn init_inner(data_dir: &str) -> Result<MobileHostStatus, AppError> {
 }
 
 pub(crate) fn shutdown_inner() -> bool {
-    let mut guard = host_slot()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard.take().is_some()
+    let taken = {
+        let mut guard = host_slot()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.take()
+    };
+    if let Some(host) = taken {
+        if let Ok(mut flush_slot) = host.bg_e2ee_flush.lock()
+            && let Some(handle) = flush_slot.take()
+        {
+            handle.abort();
+        }
+        let e2ee = host.core.e2ee_sync();
+        let _ = block_on_tokio(host.runtime.handle(), move || {
+            Box::pin(async move {
+                e2ee.flush_on_exit(std::time::Duration::from_secs(3)).await;
+            })
+        });
+        commands::prune_backup_exports_in_cache(&host.data_dir);
+        drop(host);
+        true
+    } else {
+        false
+    }
 }
 
 pub(crate) fn invoke_inner(
@@ -479,10 +543,18 @@ pub unsafe extern "C" fn mailx_body_fetch(url: *const c_char) -> MailxBodyRespon
         let Ok(host) = clone_handles() else {
             return MailxBodyResponse::not_found();
         };
-        host.runtime.block_on(
-            host.body_protocol
-                .fetch(&host.core, &host.settings, &raw_url),
-        )
+        let body_protocol = host.body_protocol.clone();
+        let core = host.core.clone();
+        let settings = host.settings.clone();
+        block_on_tokio(&host.runtime, move || {
+            Box::pin(async move {
+                body_protocol::SendBodyResponse(
+                    body_protocol.fetch(&core, &settings, &raw_url).await,
+                )
+            })
+        })
+        .map(|wrapped| wrapped.0)
+        .unwrap_or_else(|_| MailxBodyResponse::not_found())
     })) {
         Ok(response) => response,
         Err(_) => MailxBodyResponse::not_found(),
@@ -1409,6 +1481,25 @@ mod tests {
         assert_eq!(attachments[0]["fileName"], "季度 报告.txt");
         let attachment_id = attachments[0]["id"].as_str().unwrap().to_owned();
 
+        // 1.5) Export draft attachment to sandboxed cache for pre-send preview.
+        let exported = call_invoke(
+            "draft_attachments_export_to_cache",
+            Some(json!({
+                "draftId": draft_id,
+                "attachmentId": attachment_id,
+            })),
+        );
+        assert_eq!(
+            exported["ok"], true,
+            "draft_attachments_export_to_cache failed: {exported}"
+        );
+        let exported_path = exported["data"]["path"].as_str().unwrap();
+        assert_eq!(exported["data"]["fileName"], "季度 报告.txt");
+        assert_eq!(
+            fs::read(exported_path).unwrap(),
+            b"hello mobile compose attachment"
+        );
+
         // 2) Reject internal data_dir files such as mailx.sqlite3.
         let db_path = data_dir.join("mailx.sqlite3");
         let blocked_db = call_invoke(
@@ -1481,6 +1572,366 @@ mod tests {
         assert_eq!(removed["ok"], true, "attachments_remove failed: {removed}");
         assert_eq!(removed["data"]["attachments"].as_array().unwrap().len(), 0);
 
+        let _ = take_json(mailx_shutdown());
+    }
+
+    #[test]
+    fn e2ee_backup_export_preview_and_import_round_trip_sandboxed() {
+        let _lock = test_lock();
+        let _ = take_json(mailx_shutdown());
+        install_test_secrets();
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        assert_eq!(call_init(&data_dir)["ok"], true);
+
+        // Create a local mail tag so the backup carries verifiable synced content.
+        let created_tag = call_invoke(
+            "tags_create",
+            Some(json!({
+                "request": {
+                    "name": "VIP Backup",
+                    "color": "#2563eb"
+                }
+            })),
+        );
+        assert_eq!(created_tag["ok"], true, "tags_create failed: {created_tag}");
+        let tag_id = created_tag["data"]["id"].as_str().unwrap().to_owned();
+
+        // 1) Export encrypted .mailxbak to sandboxed attachment-cache.
+        let exported = call_invoke(
+            "e2ee_backup_export_to_cache",
+            Some(json!({
+                "passphrase": "correct horse battery staple",
+                "includeSecrets": false
+            })),
+        );
+        assert_eq!(
+            exported["ok"], true,
+            "e2ee_backup_export_to_cache failed: {exported}"
+        );
+        let backup_path = exported["data"]["path"].as_str().unwrap().to_owned();
+        assert!(backup_path.ends_with(".mailxbak"));
+        assert!(backup_path.contains("attachment-cache"));
+
+        // 2) Wrong passphrase fails closed with syncPassphraseInvalid.
+        let bad_preview = call_invoke(
+            "e2ee_backup_preview_file",
+            Some(json!({
+                "path": backup_path,
+                "passphrase": "wrong passphrase"
+            })),
+        );
+        assert_eq!(bad_preview["ok"], false);
+        assert_eq!(bad_preview["error"]["code"], "syncPassphraseInvalid");
+
+        // 3) Reject internal SQLite file outside allowed cache dir.
+        let db_path = data_dir.join("mailx.sqlite3");
+        let blocked_db = call_invoke(
+            "e2ee_backup_preview_file",
+            Some(json!({
+                "path": db_path.to_string_lossy(),
+                "passphrase": "correct horse battery staple"
+            })),
+        );
+        assert_eq!(blocked_db["ok"], false);
+        assert_eq!(blocked_db["error"]["code"], "validation");
+
+        // 4) Correct passphrase previews remoteTagCount >= 1.
+        let preview = call_invoke(
+            "e2ee_backup_preview_file",
+            Some(json!({
+                "path": backup_path,
+                "passphrase": "correct horse battery staple"
+            })),
+        );
+        assert_eq!(
+            preview["ok"], true,
+            "e2ee_backup_preview_file failed: {preview}"
+        );
+        assert!(preview["data"]["remoteTagCount"].as_u64().unwrap() >= 1);
+
+        // 5) Delete tag locally and restore via e2ee_backup_import_file (preferRemote).
+        let del = call_invoke("tags_delete", Some(json!({ "id": tag_id })));
+        assert_eq!(del["ok"], true);
+        let imported = call_invoke(
+            "e2ee_backup_import_file",
+            Some(json!({
+                "path": backup_path,
+                "passphrase": "correct horse battery staple",
+                "strategy": "preferRemote"
+            })),
+        );
+        assert_eq!(
+            imported["ok"], true,
+            "e2ee_backup_import_file failed: {imported}"
+        );
+        assert!(imported["data"]["appliedRecords"].as_u64().unwrap() >= 1);
+        let tags_after = call_invoke("tags_list", None);
+        assert_eq!(tags_after["ok"], true);
+        let restored = tags_after["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "VIP Backup");
+        assert!(restored, "expected VIP Backup tag to be restored");
+
+        let _ = take_json(mailx_shutdown());
+    }
+
+    #[test]
+    fn e2ee_gist_sync_and_tls_handshake_survive_512kb_caller_stack() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let _lock = test_lock();
+        let _ = take_json(mailx_shutdown());
+        install_test_secrets();
+
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        assert_eq!(call_init(&data_dir)["ok"], true);
+
+        // 1) Raw TCP listener simulating a TLS endpoint that closes immediately after
+        // accepting, driving `e2ee_sync_test_connection` all the way through
+        // `GistTransport -> http::send_inner -> upgrade_tls_on -> tokio_rustls::Connect`.
+        let tls_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let tls_port = tls_listener.local_addr().unwrap().port();
+        let tls_stop = Arc::new(AtomicBool::new(false));
+        let tls_stop_bg = Arc::clone(&tls_stop);
+        let tls_thread = std::thread::spawn(move || {
+            let _ = tls_listener.set_nonblocking(true);
+            while !tls_stop_bg.load(Ordering::Relaxed) {
+                match tls_listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                        let mut buf = [0u8; 512];
+                        let _ = stream.read(&mut buf);
+                        // Send a TLS fatal alert (handshake_failure) so rustls completes
+                        // MidHandshake::poll cleanly with an error instead of hanging.
+                        let _ = stream.write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        // 2) Minimal HTTP mock Gist server supporting GET/POST/PATCH so `setup_or_unlock`
+        // + `run_sync_internal_locked` + `execute_sync_loop` execute end-to-end.
+        let http_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let http_port = http_listener.local_addr().unwrap().port();
+        let http_stop = Arc::new(AtomicBool::new(false));
+        let http_stop_bg = Arc::clone(&http_stop);
+        let stored_content = Arc::new(Mutex::new(Option::<String>::None));
+        let stored_bg = Arc::clone(&stored_content);
+        let http_thread = std::thread::spawn(move || {
+            let _ = http_listener.set_nonblocking(true);
+            while !http_stop_bg.load(Ordering::Relaxed) {
+                match http_listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        let mut raw = Vec::new();
+                        let mut chunk = [0u8; 4096];
+                        let mut header_end = None;
+                        let mut content_len = 0usize;
+                        loop {
+                            let Ok(n) = stream.read(&mut chunk) else {
+                                break;
+                            };
+                            if n == 0 {
+                                break;
+                            }
+                            raw.extend_from_slice(&chunk[..n]);
+                            if header_end.is_none()
+                                && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+                            {
+                                header_end = Some(pos + 4);
+                                let hdr = String::from_utf8_lossy(&raw[..pos]);
+                                for line in hdr.lines() {
+                                    if let Some(v) =
+                                        line.to_ascii_lowercase().strip_prefix("content-length:")
+                                    {
+                                        content_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                            if let Some(end) = header_end
+                                && raw.len() >= end + content_len
+                            {
+                                break;
+                            }
+                        }
+                        let req_str = String::from_utf8_lossy(&raw);
+                        let first_line = req_str.lines().next().unwrap_or("");
+                        let method = first_line.split_whitespace().next().unwrap_or("GET");
+                        let body_slice = header_end
+                            .map(|end| &raw[end..raw.len().min(end + content_len)])
+                            .unwrap_or(&[]);
+
+                        let (status, resp_body) = match method {
+                            "GET" => {
+                                let content = stored_bg.lock().unwrap().clone();
+                                if let Some(text) = content {
+                                    (
+                                        "200 OK",
+                                        json!({
+                                            "id": "testgist123",
+                                            "updated_at": "2026-12-28T00:00:00Z",
+                                            "files": {
+                                                "mailx-sync.v1.json": {
+                                                    "content": text,
+                                                    "truncated": false
+                                                }
+                                            }
+                                        })
+                                        .to_string(),
+                                    )
+                                } else {
+                                    (
+                                        "200 OK",
+                                        json!({
+                                            "id": "testgist123",
+                                            "updated_at": "2026-12-28T00:00:00Z",
+                                            "files": {}
+                                        })
+                                        .to_string(),
+                                    )
+                                }
+                            }
+                            "POST" | "PATCH" => {
+                                if let Ok(v) =
+                                    serde_json::from_slice::<serde_json::Value>(body_slice)
+                                    && let Some(c) =
+                                        v["files"]["mailx-sync.v1.json"]["content"].as_str()
+                                {
+                                    *stored_bg.lock().unwrap() = Some(c.to_owned());
+                                }
+                                let content = stored_bg.lock().unwrap().clone().unwrap_or_default();
+                                (
+                                    "200 OK",
+                                    json!({
+                                        "id": "testgist123",
+                                        "updated_at": "2026-12-28T00:00:01Z",
+                                        "files": {
+                                            "mailx-sync.v1.json": {
+                                                "content": content,
+                                                "truncated": false
+                                            }
+                                        }
+                                    })
+                                    .to_string(),
+                                )
+                            }
+                            _ => ("405 Method Not Allowed", "{}".to_owned()),
+                        };
+
+                        let resp = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nETag: \"v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                            resp_body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        // 3) Run the exact iOS GCD 512 KiB caller thread stack simulation in debug mode.
+        let caller = std::thread::Builder::new()
+            .name("gcd-512k".into())
+            .stack_size(512 * 1024)
+            .spawn(move || {
+                // Step A: Exercise TLS handshake path on 512 KiB caller stack.
+                let tls_test = call_invoke(
+                    "e2ee_sync_test_connection",
+                    Some(json!({
+                        "request": {
+                            "backend": {
+                                "kind": "githubGist",
+                                "gistId": "testgist123",
+                                "filename": "mailx-sync.v1.json",
+                                "apiUrl": format!("https://127.0.0.1:{tls_port}"),
+                                "token": { "action": "replace", "value": "ghp_test" },
+                                "allowInsecureHttp": false,
+                                "trustedCertificate": null
+                            },
+                            "route": { "kind": "direct" },
+                            "routePassword": { "action": "keep" }
+                        }
+                    })),
+                );
+                assert_eq!(
+                    tls_test["ok"], true,
+                    "expected clean TLS test response without stack overflow: {tls_test}"
+                );
+                assert_eq!(tls_test["data"]["reachable"], false);
+
+                // Step B: Save HTTP mock Gist config, unlock/create vault, then sync now.
+                let saved = call_invoke(
+                    "e2ee_sync_save_config",
+                    Some(json!({
+                        "request": {
+                            "backend": {
+                                "kind": "githubGist",
+                                "gistId": "testgist123",
+                                "filename": "mailx-sync.v1.json",
+                                "apiUrl": format!("http://127.0.0.1:{http_port}"),
+                                "token": { "action": "replace", "value": "ghp_test" },
+                                "allowInsecureHttp": true,
+                                "trustedCertificate": null
+                            },
+                            "categories": {
+                                "accounts": true,
+                                "secrets": false,
+                                "composeAssets": true,
+                                "organize": true,
+                                "preferences": true,
+                                "networkRoutes": true
+                            },
+                            "autoSync": false,
+                            "route": { "kind": "direct" },
+                            "routePassword": { "action": "keep" }
+                        }
+                    })),
+                );
+                assert_eq!(saved["ok"], true, "e2ee_sync_save_config failed: {saved}");
+
+                let unlocked = call_invoke(
+                    "e2ee_sync_setup_or_unlock",
+                    Some(json!({
+                        "request": {
+                            "passphrase": "stack safe gist passphrase",
+                            "confirmMerge": null
+                        }
+                    })),
+                );
+                assert_eq!(
+                    unlocked["ok"], true,
+                    "e2ee_sync_setup_or_unlock failed: {unlocked}"
+                );
+                assert_eq!(unlocked["data"]["state"], "ready");
+
+                let synced = call_invoke("e2ee_sync_run_now", None);
+                assert_eq!(synced["ok"], true, "e2ee_sync_run_now failed: {synced}");
+            })
+            .unwrap();
+
+        caller
+            .join()
+            .expect("512 KiB GCD-sized caller thread panicked or overflowed stack");
+
+        tls_stop.store(true, Ordering::Relaxed);
+        http_stop.store(true, Ordering::Relaxed);
+        let _ = tls_thread.join();
+        let _ = http_thread.join();
         let _ = take_json(mailx_shutdown());
     }
 }

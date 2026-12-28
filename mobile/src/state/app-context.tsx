@@ -14,19 +14,30 @@ import { useTranslation } from "react-i18next";
 import type {
   Account,
   AccountSyncState,
+  E2eeSyncChanged,
   EmailPage,
   FolderRole,
+  OutboxChanged,
+  OutboxItem,
   SettingsPatch,
   SettingsSnapshot,
 } from "@mailx/generated/accounts";
 
 import { applyLanguagePreference } from "@/i18n";
+import { formatScheduledWakeTime } from "@/lib/date-groups";
 import { formatMobileError } from "@/lib/errors";
 import {
+  MailxApiError,
   mobileClient,
   type CoreEventPayload,
   type MobileHostStatus,
 } from "@/lib/mobile-client";
+import { classifyQueuedOutboxSend } from "@/lib/schedule-send-presets";
+import {
+  acceptsSyncState,
+  hasSyncRevisionAdvance,
+  nextSyncQuietWakeDelayMs,
+} from "@/lib/sync-status";
 import { MailxThemeProvider } from "@/theme/theme-context";
 
 export type UnifiedMailboxRole = "inbox" | "sent" | "junk" | "trash";
@@ -37,6 +48,7 @@ export type MailboxScope =
   | { kind: "unread"; accountId?: string }
   | { kind: "starred"; accountId?: string }
   | { kind: "snoozed"; accountId?: string }
+  | { kind: "setAside"; accountId?: string }
   | { kind: "archived"; accountId?: string }
   | { kind: "tag"; tagId: string; tagName: string; tagColor?: string }
   | { kind: "drafts"; accountId?: string }
@@ -62,6 +74,11 @@ export interface ShowToastOptions {
   durationMs?: number;
 }
 
+export interface AnnounceQueuedSendCallbacks {
+  onReopenDraft: (draftId: string) => void;
+  onOpenOutbox: () => void;
+}
+
 interface MailxAppContextValue {
   ready: boolean;
   bootstrapped: boolean;
@@ -71,6 +88,8 @@ interface MailxAppContextValue {
   hostStatus: MobileHostStatus | null;
   accounts: Account[];
   syncStates: Record<string, AccountSyncState>;
+  syncQuietNow: number;
+  syncDataEpoch: number;
   settings: SettingsSnapshot | null;
   patchSettings: (patch: SettingsPatch) => Promise<SettingsSnapshot>;
   scope: MailboxScope;
@@ -78,12 +97,16 @@ interface MailxAppContextValue {
   undoToast: UndoToastState | null;
   showToast: (message: string, options?: ShowToastOptions) => void;
   dismissToast: (expectedId?: string) => void;
+  announceQueuedSend: (
+    item: OutboxItem,
+    callbacks: AnnounceQueuedSendCallbacks,
+  ) => void;
 }
 
 const MailxAppContext = createContext<MailxAppContextValue | null>(null);
 
 export function MailxAppProvider({ children }: { children: React.ReactNode }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
 
   const [initializing, setInitializing] = useState(true);
@@ -97,25 +120,111 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
   const [syncStateMap, setSyncStateMap] = useState<
     Record<string, AccountSyncState>
   >({});
+  const [syncQuietNow, setSyncQuietNow] = useState(() => Date.now());
+  const [syncDataEpoch, setSyncDataEpoch] = useState(0);
+  const syncSnapshotsRef = useRef<Record<string, AccountSyncState>>({});
+  const accountsByIdRef = useRef<Map<string, Account>>(new Map());
+  const removedAccountIdsRef = useRef<Set<string>>(new Set());
   const [undoToast, setUndoToast] = useState<UndoToastState | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const trackedSendRef = useRef<{
+    outboxId: string;
+    toastId: string;
+    countdownTimer: ReturnType<typeof setInterval> | null;
+    onOpenOutbox: () => void;
+  } | null>(null);
 
-  const dismissToast = useCallback((expectedId?: string) => {
-    setUndoToast((prev) => {
-      if (!prev) return null;
-      if (expectedId && prev.id !== expectedId) {
-        return prev;
-      }
+  const clearTrackedSend = useCallback(() => {
+    const active = trackedSendRef.current;
+    if (active?.countdownTimer) {
+      clearInterval(active.countdownTimer);
+    }
+    trackedSendRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    return () => {
       if (toastTimerRef.current) {
         clearTimeout(toastTimerRef.current);
         toastTimerRef.current = null;
       }
-      return null;
-    });
-  }, []);
+      clearTrackedSend();
+    };
+  }, [clearTrackedSend]);
 
-  const showToast = useCallback(
-    (message: string, options?: ShowToastOptions) => {
+  const applySyncState = useCallback(
+    (state: AccountSyncState) => {
+      if (!state?.accountId || removedAccountIdsRef.current.has(state.accountId)) {
+        return;
+      }
+      const knownAccount = accountsByIdRef.current.get(state.accountId);
+      const expectedSource = knownAccount
+        ? knownAccount.mailboxSourceId
+        : undefined;
+      const previous = syncSnapshotsRef.current[state.accountId];
+      if (!acceptsSyncState(expectedSource, previous, state)) {
+        return;
+      }
+      const { foldersChanged, dataChanged } = hasSyncRevisionAdvance(
+        previous,
+        state,
+      );
+      const phaseSettled =
+        previous?.phase === "syncing" &&
+        (state.phase === "idle" || state.phase === "failed");
+
+      syncSnapshotsRef.current = {
+        ...syncSnapshotsRef.current,
+        [state.accountId]: state,
+      };
+      setSyncStateMap(syncSnapshotsRef.current);
+      if (state.failure) {
+        setSyncQuietNow(Date.now());
+      }
+      if (foldersChanged || phaseSettled) {
+        void queryClient.invalidateQueries({ queryKey: ["folders"] });
+      }
+      if (dataChanged || foldersChanged || phaseSettled) {
+        void queryClient.invalidateQueries({ queryKey: ["emails"] });
+        void queryClient.invalidateQueries({ queryKey: ["tags"] });
+      }
+      if (dataChanged || phaseSettled) {
+        void queryClient.invalidateQueries({ queryKey: ["emailDetail"] });
+        void queryClient.invalidateQueries({ queryKey: ["conversation"] });
+        setSyncDataEpoch((n) => n + 1);
+      }
+    },
+    [queryClient],
+  );
+
+  const dismissToast = useCallback(
+    (expectedId?: string) => {
+      if (
+        trackedSendRef.current &&
+        (!expectedId || trackedSendRef.current.toastId === expectedId)
+      ) {
+        if (trackedSendRef.current.countdownTimer) {
+          clearInterval(trackedSendRef.current.countdownTimer);
+          trackedSendRef.current.countdownTimer = null;
+        }
+      }
+      setUndoToast((prev) => {
+        if (!prev) return null;
+        if (expectedId && prev.id !== expectedId) {
+          return prev;
+        }
+        if (toastTimerRef.current) {
+          clearTimeout(toastTimerRef.current);
+          toastTimerRef.current = null;
+        }
+        return null;
+      });
+    },
+    [],
+  );
+
+  const showToastInternal = useCallback(
+    (message: string, options?: ShowToastOptions): string => {
       if (toastTimerRef.current) {
         clearTimeout(toastTimerRef.current);
       }
@@ -131,8 +240,142 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
         setUndoToast((prev) => (prev?.id === id ? null : prev));
         toastTimerRef.current = null;
       }, durationMs);
+      return id;
     },
     [],
+  );
+
+  const showToast = useCallback(
+    (message: string, options?: ShowToastOptions) => {
+      clearTrackedSend();
+      showToastInternal(message, options);
+    },
+    [clearTrackedSend, showToastInternal],
+  );
+
+  const announceQueuedSend = useCallback(
+    (item: OutboxItem, callbacks: AnnounceQueuedSendCallbacks) => {
+      clearTrackedSend();
+      const classified = classifyQueuedOutboxSend(item);
+      const locale = i18n.language || "zh-CN";
+
+      const handleCancelAndReopen = async () => {
+        clearTrackedSend();
+        try {
+          const cancelled = await mobileClient.outboxCancel(item.id);
+          void queryClient.invalidateQueries({ queryKey: ["outbox"] });
+          void queryClient.invalidateQueries({ queryKey: ["drafts"] });
+          if (cancelled.draftId) {
+            callbacks.onReopenDraft(cancelled.draftId);
+          } else {
+            showToastInternal(
+              t("compose:sendCancelled", { defaultValue: "Send canceled" }),
+            );
+          }
+        } catch (error: unknown) {
+          if (error instanceof MailxApiError && error.code === "alreadySending") {
+            showToastInternal(
+              t("compose:alreadySending", {
+                defaultValue: "Already sending — cannot undo",
+              }),
+            );
+          } else {
+            showToastInternal(formatMobileError(error, t));
+          }
+        }
+      };
+
+      if (classified.mode === "scheduled") {
+        const formatted = formatScheduledWakeTime(
+          classified.scheduledAt,
+          locale,
+          new Date(),
+        );
+        showToastInternal(
+          t("compose:schedule.scheduledToast", {
+            time: formatted,
+            defaultValue: `Scheduled for ${formatted}`,
+          }),
+          {
+            undoLabel: t("common:undo", { defaultValue: "Undo" }),
+            durationMs: 8000,
+            onUndo: handleCancelAndReopen,
+          },
+        );
+        return;
+      }
+
+      if (classified.mode === "undoCountdown") {
+        const toastId = showToastInternal(
+          t("compose:undoSendCountdown", {
+            seconds: classified.initialSeconds,
+            defaultValue: `Sending in ${classified.initialSeconds}s…`,
+          }),
+          {
+            undoLabel: t("common:undo", { defaultValue: "Undo" }),
+            durationMs: Math.min(classified.remainingMs + 4000, 35000),
+            onUndo: handleCancelAndReopen,
+          },
+        );
+
+        let lastShown = classified.initialSeconds;
+        const timer = setInterval(() => {
+          const remaining = Math.ceil((classified.sendAtMs - Date.now()) / 1000);
+          if (remaining <= 0) {
+            if (trackedSendRef.current?.toastId === toastId) {
+              if (trackedSendRef.current.countdownTimer) {
+                clearInterval(trackedSendRef.current.countdownTimer);
+                trackedSendRef.current.countdownTimer = null;
+              }
+            } else {
+              clearInterval(timer);
+            }
+            setUndoToast((prev) =>
+              prev?.id === toastId
+                ? {
+                    id: toastId,
+                    message: t("compose:sending", { defaultValue: "Sending…" }),
+                  }
+                : prev,
+            );
+            return;
+          }
+          if (remaining === lastShown) return;
+          lastShown = remaining;
+          setUndoToast((prev) =>
+            prev?.id === toastId
+              ? {
+                  ...prev,
+                  message: t("compose:undoSendCountdown", {
+                    seconds: remaining,
+                    defaultValue: `Sending in ${remaining}s…`,
+                  }),
+                }
+              : prev,
+          );
+        }, 250);
+
+        trackedSendRef.current = {
+          outboxId: item.id,
+          toastId,
+          countdownTimer: timer,
+          onOpenOutbox: callbacks.onOpenOutbox,
+        };
+        return;
+      }
+
+      const toastId = showToastInternal(
+        t("compose:sending", { defaultValue: "Sending…" }),
+        { durationMs: 8000 },
+      );
+      trackedSendRef.current = {
+        outboxId: item.id,
+        toastId,
+        countdownTimer: null,
+        onOpenOutbox: callbacks.onOpenOutbox,
+      };
+    },
+    [clearTrackedSend, i18n.language, queryClient, showToastInternal, t],
   );
 
   // Initialize native MailxCore once (idempotent across Fast Refresh)
@@ -140,6 +383,9 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
     let cancelled = false;
     setInitializing(true);
     setInitError(null);
+    syncSnapshotsRef.current = {};
+    removedAccountIdsRef.current.clear();
+    setSyncStateMap({});
 
     mobileClient
       .init()
@@ -163,11 +409,9 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
           .syncStates()
           .then((states) => {
             if (cancelled) return;
-            const map: Record<string, AccountSyncState> = {};
             for (const state of states) {
-              map[state.accountId] = state;
+              applySyncState(state);
             }
-            setSyncStateMap(map);
           })
           .catch(() => undefined);
       })
@@ -180,7 +424,7 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [initAttempt, t]);
+  }, [initAttempt, t, applySyncState, queryClient]);
 
   const ready = !initializing && !initError && hostStatus !== null;
 
@@ -199,6 +443,65 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
   const bootstrapped =
     !initializing &&
     (Boolean(initError) || (accountsQuery.isFetched && settingsQuery.isFetched));
+
+  // Keep account identity map in sync, prune stale mailboxSourceId entries,
+  // and idempotently hydrate snapshots when accounts are added or edited.
+  useEffect(() => {
+    const list = accountsQuery.data;
+    if (!list) return;
+    let cancelled = false;
+
+    const nextById = new Map<string, Account>();
+    for (const acc of list) {
+      nextById.set(acc.id, acc);
+      removedAccountIdsRef.current.delete(acc.id);
+    }
+    accountsByIdRef.current = nextById;
+
+    let pruned = false;
+    const nextSnapshots: Record<string, AccountSyncState> = {};
+    for (const [accountId, snapshot] of Object.entries(syncSnapshotsRef.current)) {
+      const account = nextById.get(accountId);
+      if (
+        removedAccountIdsRef.current.has(accountId) ||
+        (account && snapshot.mailboxSourceId !== account.mailboxSourceId)
+      ) {
+        pruned = true;
+        continue;
+      }
+      nextSnapshots[accountId] = snapshot;
+    }
+    if (pruned) {
+      syncSnapshotsRef.current = nextSnapshots;
+      setSyncStateMap(nextSnapshots);
+    }
+
+    if (ready && list.length > 0) {
+      void mobileClient
+        .syncStates()
+        .then((states) => {
+          if (cancelled) return;
+          for (const state of states) {
+            applySyncState(state);
+          }
+        })
+        .catch(() => undefined);
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, accountsQuery.data, applySyncState]);
+
+  // Single-shot wakeup timer when any transient failure is inside its quiet window
+  useEffect(() => {
+    const delay = nextSyncQuietWakeDelayMs(syncStateMap, syncQuietNow);
+    if (delay === null) return;
+    const timer = setTimeout(() => {
+      setSyncQuietNow(Date.now());
+    }, delay + 25);
+    return () => clearTimeout(timer);
+  }, [syncStateMap, syncQuietNow]);
 
   // Sync i18next with stored settings preference
   useEffect(() => {
@@ -234,14 +537,7 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
               .data ??
             (event as { state?: AccountSyncState }).state;
           if (state?.accountId) {
-            setSyncStateMap((prev) => ({
-              ...prev,
-              [state.accountId]: state,
-            }));
-            if (state.phase === "idle" || state.phase === "failed") {
-              void queryClient.invalidateQueries({ queryKey: ["emails"] });
-              void queryClient.invalidateQueries({ queryKey: ["folders"] });
-            }
+            applySyncState(state);
           }
           break;
         }
@@ -280,6 +576,8 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "mailStateChanged":
+        case "snoozeDue":
+        case "remindersDue":
         case "newMail":
         case "deletions":
         case "moves":
@@ -287,6 +585,8 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
           void queryClient.invalidateQueries({ queryKey: ["emails"] });
           void queryClient.invalidateQueries({ queryKey: ["folders"] });
           void queryClient.invalidateQueries({ queryKey: ["tags"] });
+          void queryClient.invalidateQueries({ queryKey: ["emailDetail"] });
+          void queryClient.invalidateQueries({ queryKey: ["conversation"] });
           break;
         }
         case "draftChanged": {
@@ -298,9 +598,78 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
           void queryClient.invalidateQueries({ queryKey: ["drafts"] });
           void queryClient.invalidateQueries({ queryKey: ["emails"] });
           void queryClient.invalidateQueries({ queryKey: ["folders"] });
+          const outboxData = (event as { data?: OutboxChanged }).data;
+          const tracked = trackedSendRef.current;
+          if (outboxData && tracked && tracked.outboxId === outboxData.outboxId) {
+            if (outboxData.state === "sending") {
+              if (tracked.countdownTimer) {
+                clearInterval(tracked.countdownTimer);
+                tracked.countdownTimer = null;
+              }
+              setUndoToast((prev) =>
+                prev?.id === tracked.toastId
+                  ? {
+                      id: tracked.toastId,
+                      message: t("compose:sending", { defaultValue: "Sending…" }),
+                    }
+                  : prev,
+              );
+            } else if (outboxData.state === "accepted") {
+              clearTrackedSend();
+              showToastInternal(
+                t("compose:sentToast", { defaultValue: "Message sent" }),
+                { durationMs: 2600 },
+              );
+            } else if (outboxData.state === "failed") {
+              const openOutbox = tracked.onOpenOutbox;
+              clearTrackedSend();
+              showToastInternal(
+                t("compose:sendFailedToast", {
+                  defaultValue: "Send failed — check Outbox",
+                }),
+                {
+                  durationMs: 6500,
+                  undoLabel: t("mail:outboxView.view", { defaultValue: "View" }),
+                  onUndo: async () => {
+                    openOutbox();
+                  },
+                },
+              );
+            } else if (outboxData.state === "unknown") {
+              const openOutbox = tracked.onOpenOutbox;
+              clearTrackedSend();
+              showToastInternal(
+                t("compose:sendUnknownToast", {
+                  defaultValue: "Delivery needs confirmation",
+                }),
+                {
+                  durationMs: 6500,
+                  undoLabel: t("mail:outboxView.view", { defaultValue: "View" }),
+                  onUndo: async () => {
+                    openOutbox();
+                  },
+                },
+              );
+            }
+          }
           break;
         }
         case "accountRemoved": {
+          const removedPayload = event as {
+            data?: { accountId?: string };
+            accountId?: string;
+          };
+          const removedId =
+            removedPayload.data?.accountId ?? removedPayload.accountId;
+          if (removedId) {
+            removedAccountIdsRef.current.add(removedId);
+            if (removedId in syncSnapshotsRef.current) {
+              const nextSnapshots = { ...syncSnapshotsRef.current };
+              delete nextSnapshots[removedId];
+              syncSnapshotsRef.current = nextSnapshots;
+              setSyncStateMap(nextSnapshots);
+            }
+          }
           void queryClient.invalidateQueries({ queryKey: ["accounts"] });
           void queryClient.invalidateQueries({ queryKey: ["folders"] });
           void queryClient.invalidateQueries({ queryKey: ["tags"] });
@@ -310,12 +679,43 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
           setScope({ kind: "unified", role: "inbox" });
           break;
         }
+        case "e2eeSync": {
+          const e2eeData = (event as { data?: E2eeSyncChanged }).data;
+          if (e2eeData?.status) {
+            queryClient.setQueryData(["e2eeSync"], e2eeData.status);
+          } else {
+            void queryClient.invalidateQueries({ queryKey: ["e2eeSync"] });
+          }
+          const appliedCount = e2eeData?.appliedRecords ?? 0;
+          if (
+            appliedCount > 0 ||
+            typeof e2eeData?.settingsRevision === "number"
+          ) {
+            void queryClient.invalidateQueries({ queryKey: ["accounts"] });
+            void queryClient.invalidateQueries({ queryKey: ["folders"] });
+            void queryClient.invalidateQueries({ queryKey: ["emails"] });
+            void queryClient.invalidateQueries({ queryKey: ["tags"] });
+            void queryClient.invalidateQueries({ queryKey: ["signatures"] });
+            void queryClient.invalidateQueries({ queryKey: ["identities"] });
+            void queryClient.invalidateQueries({ queryKey: ["settings"] });
+            void queryClient.invalidateQueries({ queryKey: ["emailDetail"] });
+            void queryClient.invalidateQueries({ queryKey: ["conversation"] });
+            void queryClient.invalidateQueries({
+              queryKey: ["networkProxyPassword"],
+            });
+            if (appliedCount > 0) {
+              void queryClient.invalidateQueries({ queryKey: ["drafts"] });
+              void queryClient.invalidateQueries({ queryKey: ["outbox"] });
+            }
+          }
+          break;
+        }
         default:
           break;
       }
     });
     return unsubscribe;
-  }, [ready, queryClient]);
+  }, [ready, queryClient, applySyncState, clearTrackedSend, showToastInternal, t]);
 
   const patchSettings = useCallback(
     async (patch: SettingsPatch) => {
@@ -340,6 +740,8 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
       hostStatus,
       accounts: accountsQuery.data ?? [],
       syncStates: syncStateMap,
+      syncQuietNow,
+      syncDataEpoch,
       settings: settingsQuery.data ?? null,
       patchSettings,
       scope,
@@ -347,6 +749,7 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
       undoToast,
       showToast,
       dismissToast,
+      announceQueuedSend,
     }),
     [
       ready,
@@ -357,12 +760,15 @@ export function MailxAppProvider({ children }: { children: React.ReactNode }) {
       hostStatus,
       accountsQuery.data,
       syncStateMap,
+      syncQuietNow,
+      syncDataEpoch,
       settingsQuery.data,
       patchSettings,
       scope,
       undoToast,
       showToast,
       dismissToast,
+      announceQueuedSend,
     ],
   );
 

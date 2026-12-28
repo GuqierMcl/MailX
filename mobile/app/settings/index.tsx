@@ -7,12 +7,14 @@ import {
   View,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import { useQuery } from "@tanstack/react-query";
 import { Stack, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 
 import type {
   DefaultNetworkRoute,
+  E2eeSyncStatus,
   LanguagePreference,
   RemoteImagePolicy,
   SwipeAction,
@@ -21,6 +23,7 @@ import type {
 } from "@mailx/generated/accounts";
 
 import type { MobileSettingsSection } from "@/features/settings/settings-helpers";
+import { mobileClient } from "@/lib/mobile-client";
 import { useMailxApp } from "@/state/app-context";
 import { useMailxTheme } from "@/theme/theme-context";
 
@@ -41,9 +44,41 @@ export default function SettingsMenuScreen() {
   const insets = useSafeAreaInsets();
   const { t } = useTranslation();
   const { palette } = useMailxTheme();
-  const { settings, accounts } = useMailxApp();
+  const { ready, settings, accounts } = useMailxApp();
 
   const current = settings?.settings;
+
+  const e2eeStatusQuery = useQuery({
+    queryKey: ["e2eeSync"],
+    queryFn: () => mobileClient.e2eeSyncStatus(),
+    enabled: ready,
+  });
+
+  const e2eeSummary = (status: E2eeSyncStatus | undefined): string => {
+    if (!status || status.phase === "unconfigured") {
+      return t("settings:mobile.e2ee.phaseUnconfigured", {
+        defaultValue: "Off",
+      });
+    }
+    switch (status.phase) {
+      case "locked":
+        return t("settings:mobile.e2ee.phaseLocked", { defaultValue: "Locked" });
+      case "syncing":
+        return t("settings:mobile.e2ee.phaseSyncing", {
+          defaultValue: "Syncing…",
+        });
+      case "debouncing":
+        return t("settings:mobile.e2ee.phasePending", {
+          defaultValue: "Pending",
+        });
+      case "error":
+        return t("settings:mobile.e2ee.phaseError", {
+          defaultValue: "Needs attention",
+        });
+      default:
+        return t("settings:mobile.e2ee.phaseIdle", { defaultValue: "Synced" });
+    }
+  };
 
   const languageSummary = (pref: LanguagePreference | undefined): string => {
     switch (pref) {
@@ -108,6 +143,8 @@ export default function SettingsMenuScreen() {
         return t("settings:mobile.swipeRead", { defaultValue: "Read" });
       case "star":
         return t("settings:mobile.swipeStar", { defaultValue: "Star" });
+      case "snooze":
+        return t("settings:mobile.swipeSnooze", { defaultValue: "Snooze" });
       case "delete":
         return t("settings:mobile.swipeDelete", { defaultValue: "Delete" });
       case "setAside":
@@ -148,6 +185,14 @@ export default function SettingsMenuScreen() {
         defaultValue: "Appearance",
       }),
       value: themeSummary(current?.appearance.theme),
+    },
+    {
+      section: "syncBackup",
+      icon: "cloud-outline",
+      label: t("settings:mobile.sections.syncBackup", {
+        defaultValue: "Sync & Backup",
+      }),
+      value: e2eeSummary(e2eeStatusQuery.data),
     },
   ];
 
@@ -242,7 +287,6 @@ export default function SettingsMenuScreen() {
       <Stack.Screen
         options={{
           title: t("settings:title", { defaultValue: "Settings" }),
-          headerStyle: { backgroundColor: palette.canvas },
         }}
       />
 
