@@ -5,7 +5,7 @@
 //! commands each window may call is decided in `window_access`; the principal
 //! given to the core comes from the window kind, never from the request.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -298,6 +298,66 @@ struct CloseControl {
     pending: HashMap<String, u64>,
     quitting: Option<u64>,
     generation: u64,
+    /// Windows that were visible when the current quit generation began and
+    /// were hidden immediately so the exit feels instantaneous while cleanup
+    /// finishes in the background. Restored if this quit is cancelled.
+    hidden_on_quit: Vec<String>,
+    /// Composer windows that have acknowledged close and entered the
+    /// `CLOSE_SETTLE` teardown window prior to `WindowEvent::Destroyed`.
+    /// Must never be re-shown by quit cancellation before `destroy()` runs.
+    closing: HashSet<String>,
+    /// Whether `save_main_window_state` already ran right before hiding the
+    /// visible main window for the current quit generation.
+    saved_main_state_on_quit: bool,
+    /// Raw persisted main window state captured right after saving while still
+    /// visible, restored on `RunEvent::Exit` to override `tauri-plugin-window-state`
+    /// sampling the hidden window.
+    saved_main_state_snapshot: Option<Vec<u8>>,
+    /// Whether a user-initiated reopen arrived after quit became irreversible
+    /// (or while an updater/storage restart was armed).
+    relaunch_on_exit: bool,
+    /// Bounded validated `mailto:` arguments received during irreversible exit,
+    /// forwarded to the relaunched process.
+    relaunch_mailto: Vec<String>,
+}
+
+struct CancelledClose {
+    request: CloseRequest,
+    was_quit: bool,
+    hidden_windows: Vec<String>,
+    pending_mailto: Vec<String>,
+}
+
+impl CloseControl {
+    fn take_cancelled_quit(&mut self, generation: u64) -> CancelledClose {
+        self.pending.clear();
+        self.saved_main_state_on_quit = false;
+        self.saved_main_state_snapshot = None;
+        self.relaunch_on_exit = false;
+        let hidden_windows = std::mem::take(&mut self.hidden_on_quit);
+        let pending_mailto = std::mem::take(&mut self.relaunch_mailto);
+        CancelledClose {
+            request: CloseRequest { generation },
+            was_quit: true,
+            hidden_windows,
+            pending_mailto,
+        }
+    }
+}
+
+/// Result of handling an explicit user reopen (single-instance launch, Dock
+/// reopen, tray open, notification click, or `mailto:`) while the host may be
+/// quitting or exiting in the background.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReopenOutcome {
+    /// No quit or exit is active; caller should proceed with normal activation.
+    NotQuitting,
+    /// A cancellable quit was cancelled and previously hidden windows restored.
+    CancelledQuit,
+    /// Irreversible exit (or an armed updater/storage restart) is in progress;
+    /// relaunch-on-exit has been armed and caller must not activate the dying
+    /// instance.
+    RelaunchArmed,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -329,11 +389,62 @@ impl Lifecycle {
         control.generation += 1;
         let generation = control.generation;
         control.quitting = Some(generation);
+        control.hidden_on_quit.clear();
+        control.saved_main_state_on_quit = false;
+        control.saved_main_state_snapshot = None;
+        control.relaunch_on_exit = false;
+        control.relaunch_mailto.clear();
         control.pending = labels
             .into_iter()
             .map(|label| (label, generation))
             .collect();
         Some(generation)
+    }
+
+    fn record_hidden_for_quit(
+        &self,
+        generation: u64,
+        labels: Vec<String>,
+        saved_main_state: bool,
+        main_state_snapshot: Option<Vec<u8>>,
+    ) -> bool {
+        let Ok(mut control) = self.control.lock() else {
+            return false;
+        };
+        if control.quitting != Some(generation) {
+            return false;
+        }
+        let closing = &control.closing;
+        control.hidden_on_quit = labels
+            .into_iter()
+            .filter(|label| !closing.contains(label))
+            .collect();
+        control.saved_main_state_on_quit = saved_main_state;
+        control.saved_main_state_snapshot = main_state_snapshot;
+        true
+    }
+
+    fn saved_main_state_on_quit(&self) -> bool {
+        self.control
+            .lock()
+            .is_ok_and(|control| control.saved_main_state_on_quit)
+    }
+
+    fn take_saved_main_state_snapshot(&self) -> Option<Vec<u8>> {
+        self.control.lock().ok()?.saved_main_state_snapshot.take()
+    }
+
+    fn mark_closing(&self, label: &str) {
+        if let Ok(mut control) = self.control.lock() {
+            control.hidden_on_quit.retain(|hidden| hidden != label);
+            control.closing.insert(label.to_owned());
+        }
+    }
+
+    fn is_closing(&self, label: &str) -> bool {
+        self.control
+            .lock()
+            .is_ok_and(|control| control.closing.contains(label))
     }
 
     #[cfg(test)]
@@ -360,7 +471,7 @@ impl Lifecycle {
             .and_then(|control| control.quitting)
     }
 
-    fn cancel(&self, request: Option<(&str, u64)>) -> Option<CloseRequest> {
+    fn cancel(&self, request: Option<(&str, u64)>) -> Option<CancelledClose> {
         let mut control = self.control.lock().ok()?;
         if self.exiting.load(Ordering::SeqCst) {
             return None;
@@ -371,27 +482,72 @@ impl Lifecycle {
             }
             if control.quitting.is_none() {
                 control.pending.remove(label);
-                return Some(CloseRequest { generation });
+                return Some(CancelledClose {
+                    request: CloseRequest { generation },
+                    was_quit: false,
+                    hidden_windows: Vec::new(),
+                    pending_mailto: Vec::new(),
+                });
             }
         }
         let generation = control.quitting.take()?;
-        control.pending.clear();
-        Some(CloseRequest { generation })
+        Some(control.take_cancelled_quit(generation))
     }
 
-    fn cancel_generation(&self, generation: u64) -> Option<CloseRequest> {
+    fn cancel_generation(&self, generation: u64) -> Option<CancelledClose> {
         let mut control = self.control.lock().ok()?;
         if self.exiting.load(Ordering::SeqCst) || control.quitting != Some(generation) {
             return None;
         }
         control.quitting = None;
-        control.pending.clear();
-        Some(CloseRequest { generation })
+        Some(control.take_cancelled_quit(generation))
+    }
+
+    fn reopen_during_quit(
+        &self,
+        armed_restart: bool,
+        mailto_urls: &[String],
+    ) -> (ReopenOutcome, Option<CancelledClose>) {
+        let Ok(mut control) = self.control.lock() else {
+            return (ReopenOutcome::NotQuitting, None);
+        };
+        let exiting = self.exiting.load(Ordering::SeqCst);
+        if control.quitting.is_none() && !exiting {
+            return (ReopenOutcome::NotQuitting, None);
+        }
+        if exiting || armed_restart {
+            control.relaunch_on_exit = true;
+            for url in mailto_urls {
+                if control.relaunch_mailto.len() >= crate::mailto::MAX_MAILTO_URLS {
+                    break;
+                }
+                control.relaunch_mailto.push(url.clone());
+            }
+            return (ReopenOutcome::RelaunchArmed, None);
+        }
+        let Some(generation) = control.quitting.take() else {
+            return (ReopenOutcome::NotQuitting, None);
+        };
+        (
+            ReopenOutcome::CancelledQuit,
+            Some(control.take_cancelled_quit(generation)),
+        )
+    }
+
+    fn take_relaunch_on_exit(&self) -> Option<Vec<String>> {
+        let mut control = self.control.lock().ok()?;
+        if !control.relaunch_on_exit {
+            return None;
+        }
+        control.relaunch_on_exit = false;
+        Some(std::mem::take(&mut control.relaunch_mailto))
     }
 
     fn finish(&self, label: &str) {
         if let Ok(mut control) = self.control.lock() {
             control.pending.remove(label);
+            control.hidden_on_quit.retain(|hidden| hidden != label);
+            control.closing.remove(label);
         }
     }
 
@@ -621,9 +777,16 @@ pub(crate) async fn composer_focus(
     request: tauri::ipc::Request<'_>,
 ) -> Result<ApiResult<bool>, ()> {
     let result = authorize(&window, "composer_focus").and_then(|_| {
+        if is_quitting(&app) || is_exiting(&app) {
+            return Ok(false);
+        }
         let args = parse::<FocusArgs>(request.body())?;
         let id = parse_draft_id(&args.draft_id).ok_or_else(|| AppError::validation("draftId"))?;
-        let Some(existing) = app.get_webview_window(&composer_label(&id)) else {
+        let label = composer_label(&id);
+        if is_window_closing(&app, &label) {
+            return Ok(false);
+        }
+        let Some(existing) = app.get_webview_window(&label) else {
             return Ok(false);
         };
         let _ = existing.unminimize();
@@ -678,7 +841,7 @@ pub(crate) async fn open_checked_draft(
     expected_account: Option<String>,
     scheduled_at: Option<&str>,
 ) -> Result<(), AppError> {
-    if is_quitting(app) {
+    if is_quitting(app) || is_exiting(app) {
         return Err(AppError::new(ErrorCode::Conflict));
     }
     let text = id.hyphenated().to_string();
@@ -700,7 +863,7 @@ pub(crate) async fn open_checked_draft(
                 },
             );
         })?;
-    if is_quitting(app) {
+    if is_quitting(app) || is_exiting(app) {
         return Err(AppError::new(ErrorCode::Conflict));
     }
     open_composer(app, &id, fresh, &subject, scheduled_at).map_err(|_| {
@@ -751,6 +914,9 @@ fn dismiss_composer(window: WebviewWindow) -> Result<(), AppError> {
     window
         .hide()
         .map_err(|_| AppError::new(ErrorCode::Internal))?;
+    if let Some(lifecycle) = app.try_state::<Lifecycle>() {
+        lifecycle.mark_closing(window.label());
+    }
     #[cfg(target_os = "macos")]
     crate::tray::refresh(&app);
     let label = window.label().to_owned();
@@ -777,7 +943,8 @@ pub(crate) async fn composer_cancel_close(
             .state::<Lifecycle>()
             .cancel(Some((window.label(), request.generation)))
         {
-            close_cancelled(app, cancelled);
+            let focus = cancelled.was_quit.then(|| window.label());
+            close_cancelled(app, cancelled, focus);
         }
     })))
 }
@@ -930,7 +1097,13 @@ fn open_composer(
     subject: &str,
     scheduled_at: Option<&str>,
 ) -> tauri::Result<()> {
+    if is_quitting(app) || is_exiting(app) {
+        return Err(tauri::Error::WindowNotFound);
+    }
     let label = composer_label(draft_id);
+    if is_window_closing(app, &label) {
+        return Err(tauri::Error::WindowNotFound);
+    }
     if let Some(existing) = app.get_webview_window(&label) {
         let _ = existing.unminimize();
         let _ = existing.show();
@@ -963,6 +1136,10 @@ fn open_composer(
         None => builder.center(),
     };
     let window = builder.build()?;
+    if is_quitting(app) || is_exiting(app) {
+        let _ = window.destroy();
+        return Err(tauri::Error::WindowNotFound);
+    }
     let current_icon = crate::app_icon::current(app);
     if current_icon == mailx_core::AppIcon::Light {
         crate::app_icon::apply_to_window(&window, current_icon);
@@ -1204,28 +1381,224 @@ pub(crate) fn cancel_quit_generation(app: &AppHandle, generation: u64) {
     if let Some(state) = app.try_state::<Lifecycle>()
         && let Some(cancelled) = state.cancel_generation(generation)
     {
-        close_cancelled(app, cancelled);
+        close_cancelled(app, cancelled, Some(MAIN_WINDOW));
     }
 }
 
-fn close_cancelled(app: &AppHandle, cancelled: CloseRequest) {
-    let _ = app.emit(CLOSE_CANCELLED_EVENT, cancelled);
+fn hide_windows_for_quit(app: &AppHandle, generation: u64) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(lifecycle) = handle.try_state::<Lifecycle>() else {
+            return;
+        };
+        let mut visible_labels = Vec::new();
+        let mut main_visible = false;
+        let mut main_exists = false;
+        #[cfg(target_os = "macos")]
+        let mut any_minimized = false;
+        for (label, window) in handle.webview_windows() {
+            if WindowKind::parse(&label).is_none()
+                && !label.starts_with(crate::print::PRINT_WINDOW_PREFIX)
+            {
+                continue;
+            }
+            if label == MAIN_WINDOW {
+                main_exists = true;
+            }
+            if window.is_visible().unwrap_or(false) {
+                if label == MAIN_WINDOW {
+                    main_visible = true;
+                }
+                visible_labels.push(label);
+            }
+            #[cfg(target_os = "macos")]
+            if !window.is_visible().unwrap_or(false) && window.is_minimized().unwrap_or(false) {
+                any_minimized = true;
+            }
+        }
+        // Save and snapshot the visible main window state before hiding it so
+        // `RunEvent::Exit` can restore the pre-hide snapshot after
+        // `tauri-plugin-window-state`'s exit hook runs against the hidden window.
+        // If `main` already exists in a hidden state (e.g., closed to tray or
+        // started hidden), snapshot the already-persisted pre-hide file so
+        // `tauri-plugin-window-state`'s exit hook cannot overwrite it either.
+        let (saved_main_state, main_state_snapshot) = if main_visible {
+            window_chrome::save_main_window_state(&handle);
+            (
+                true,
+                window_chrome::read_main_window_state_snapshot(&handle),
+            )
+        } else if main_exists {
+            let existing = window_chrome::read_main_window_state_snapshot(&handle);
+            (existing.is_some(), existing)
+        } else {
+            (false, None)
+        };
+        // Record the windows to restore before releasing the lock and hiding
+        // them: any concurrent cancellation either runs before this lock (in
+        // which case `record_hidden_for_quit` returns false and nothing is
+        // hidden) or after (taking the recorded list and queueing restoration
+        // onto the main thread strictly after this closure returns).
+        if !lifecycle.record_hidden_for_quit(
+            generation,
+            visible_labels.clone(),
+            saved_main_state,
+            main_state_snapshot,
+        ) {
+            return;
+        }
+        flush_window_state(&handle);
+        for label in &visible_labels {
+            if let Some(window) = handle.get_webview_window(label) {
+                let _ = window.hide();
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if !visible_labels.is_empty() || any_minimized {
+            let _ = handle.hide();
+        }
+        window_chrome::refresh_activity(&handle);
+    });
+}
+
+fn restore_windows_after_cancel(
+    app: &AppHandle,
+    hidden_windows: Vec<String>,
+    focus_label: Option<String>,
+) {
+    if hidden_windows.is_empty() && focus_label.is_none() {
+        return;
+    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if is_quitting(&handle) || is_exiting(&handle) {
+            return;
+        }
+        let is_closing = |label: &str| {
+            handle
+                .try_state::<Lifecycle>()
+                .is_some_and(|lifecycle| lifecycle.is_closing(label))
+        };
+        #[cfg(target_os = "macos")]
+        {
+            if focus_label.as_deref() == Some(MAIN_WINDOW)
+                || hidden_windows.iter().any(|label| label == MAIN_WINDOW)
+            {
+                crate::tray::foreground(&handle);
+            }
+            let _ = handle.show();
+        }
+        let mut showed_main = false;
+        for label in &hidden_windows {
+            if focus_label.as_deref() == Some(label.as_str()) || is_closing(label) {
+                continue;
+            }
+            if let Some(window) = handle.get_webview_window(label) {
+                let _ = window.show();
+                if label == MAIN_WINDOW {
+                    showed_main = true;
+                }
+            }
+        }
+        if showed_main {
+            crate::tray::stop_flashing(&handle);
+            crate::badge::reapply(&handle);
+        }
+        if let Some(label) = focus_label.as_deref()
+            && !is_closing(label)
+        {
+            if label == MAIN_WINDOW {
+                window_chrome::focus_main_window(&handle);
+            } else if let Some(window) = handle.get_webview_window(label) {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }
+        #[cfg(target_os = "macos")]
+        crate::tray::refresh(&handle);
+        window_chrome::refresh_activity(&handle);
+    });
+}
+
+fn close_cancelled(app: &AppHandle, cancelled: CancelledClose, focus_label: Option<&str>) {
+    let _ = app.emit(CLOSE_CANCELLED_EVENT, cancelled.request);
+    if !cancelled.was_quit {
+        return;
+    }
     crate::updater::cancel_restart(app);
     crate::storage_location::cancel_armed_transition(app);
     crate::lifecycle::publish(app);
+    restore_windows_after_cancel(
+        app,
+        cancelled.hidden_windows,
+        focus_label.map(str::to_owned),
+    );
+    if !cancelled.pending_mailto.is_empty() {
+        crate::mailto::enqueue_or_dispatch(app, cancelled.pending_mailto);
+    }
 }
 
 pub(crate) fn cancel_quit(app: &AppHandle) {
     if let Some(state) = app.try_state::<Lifecycle>()
         && let Some(cancelled) = state.cancel(None)
     {
-        close_cancelled(app, cancelled);
+        close_cancelled(app, cancelled, Some(MAIN_WINDOW));
     }
 }
 
-/// An explicit quit saves composers and lets active SMTP transactions finish.
-/// No ordinary window close enters this path. A cancelled/expired generation
-/// cannot close a window or terminate a subsequent session.
+/// Handles an explicit user reopen (second launch, Dock reopen, tray open,
+/// notification click, or `mailto:`) when a background quit or exit may be in
+/// progress.
+pub(crate) fn handle_reopen_during_quit(app: &AppHandle, mailto_urls: &[String]) -> ReopenOutcome {
+    let Some(state) = app.try_state::<Lifecycle>() else {
+        return ReopenOutcome::NotQuitting;
+    };
+    let armed_restart =
+        crate::updater::is_restart_armed(app) || crate::storage_location::is_transition_armed(app);
+    let (outcome, cancelled) = state.reopen_during_quit(armed_restart, mailto_urls);
+    if let Some(cancelled) = cancelled {
+        close_cancelled(app, cancelled, None);
+    }
+    outcome
+}
+
+pub(crate) fn saved_main_state_on_quit(app: &AppHandle) -> bool {
+    app.try_state::<Lifecycle>()
+        .is_some_and(|state| state.saved_main_state_on_quit())
+}
+
+pub(crate) fn take_saved_main_state_snapshot(app: &AppHandle) -> Option<Vec<u8>> {
+    app.try_state::<Lifecycle>()
+        .and_then(|state| state.take_saved_main_state_snapshot())
+}
+
+pub(crate) fn mark_window_closing(app: &AppHandle, label: &str) {
+    if let Some(state) = app.try_state::<Lifecycle>() {
+        state.mark_closing(label);
+    }
+}
+
+pub(crate) fn finish_window_closing(app: &AppHandle, label: &str) {
+    if let Some(state) = app.try_state::<Lifecycle>() {
+        state.finish(label);
+    }
+}
+
+pub(crate) fn is_window_closing(app: &AppHandle, label: &str) -> bool {
+    app.try_state::<Lifecycle>()
+        .is_some_and(|state| state.is_closing(label))
+}
+
+pub(crate) fn take_relaunch_on_exit(app: &AppHandle) -> Option<Vec<String>> {
+    app.try_state::<Lifecycle>()
+        .and_then(|state| state.take_relaunch_on_exit())
+}
+
+/// An explicit quit hides visible windows immediately, saves composers, and
+/// lets active SMTP transactions finish in the background. No ordinary window
+/// close enters this path. A cancelled/expired generation cannot close a window
+/// or terminate a subsequent session.
 pub(crate) fn request_quit(app: &AppHandle) {
     let _ = try_request_quit(app);
 }
@@ -1247,6 +1620,7 @@ pub(crate) fn try_request_quit(app: &AppHandle) -> bool {
     let Some(generation) = lifecycle.begin_quit(labels) else {
         return false;
     };
+    hide_windows_for_quit(app, generation);
     crate::lifecycle::publish(app);
     for window in &composers {
         let _ = app.emit_to(
@@ -1300,7 +1674,7 @@ pub(crate) fn try_request_quit(app: &AppHandle) -> bool {
             }
             if std::time::Instant::now() >= deadline {
                 if let Some(cancelled) = lifecycle.cancel_generation(generation) {
-                    close_cancelled(&app, cancelled);
+                    close_cancelled(&app, cancelled, Some(MAIN_WINDOW));
                     crate::lifecycle::quit_timed_out(&app);
                 }
                 if let Some(core) = &core {
@@ -1505,6 +1879,193 @@ mod tests {
         lifecycle.confirm_main(second).unwrap();
         assert!(lifecycle.confirm_main(second).is_err());
         assert!(lifecycle.complete_quit(second));
+    }
+
+    #[test]
+    fn hidden_windows_and_reopen_state_follow_quit_generations() {
+        let lifecycle = Lifecycle::default();
+        assert_eq!(
+            lifecycle.reopen_during_quit(false, &[]).0,
+            ReopenOutcome::NotQuitting
+        );
+        assert!(!lifecycle.saved_main_state_on_quit());
+        assert_eq!(lifecycle.take_relaunch_on_exit(), None);
+
+        // Ordinary composer close cancellation does not mark a whole-app quit.
+        let close_gen = lifecycle.begin_close("composer-a").unwrap();
+        let single_cancel = lifecycle.cancel(Some(("composer-a", close_gen))).unwrap();
+        assert!(!single_cancel.was_quit);
+        assert!(single_cancel.hidden_windows.is_empty());
+        assert!(single_cancel.pending_mailto.is_empty());
+
+        // Cancellable quit records hidden windows and saved-main-state per generation.
+        let q1 = lifecycle
+            .begin_quit([MAIN_WINDOW.to_owned(), "composer-a".to_owned()])
+            .unwrap();
+        assert!(!lifecycle.record_hidden_for_quit(
+            q1 + 1,
+            vec![MAIN_WINDOW.to_owned()],
+            true,
+            Some(b"stale".to_vec()),
+        ));
+        assert!(lifecycle.record_hidden_for_quit(
+            q1,
+            vec![MAIN_WINDOW.to_owned(), "composer-a".to_owned()],
+            true,
+            Some(b"{\"main\":{}}".to_vec()),
+        ));
+        assert!(lifecycle.saved_main_state_on_quit());
+
+        // Reopen during cancellable ordinary quit cancels it and returns hidden windows.
+        let (outcome, cancelled) = lifecycle.reopen_during_quit(false, &[]);
+        assert_eq!(outcome, ReopenOutcome::CancelledQuit);
+        let cancelled = cancelled.unwrap();
+        assert!(cancelled.was_quit);
+        assert_eq!(cancelled.request.generation, q1);
+        assert_eq!(
+            cancelled.hidden_windows,
+            vec![MAIN_WINDOW.to_owned(), "composer-a".to_owned()]
+        );
+        assert!(cancelled.pending_mailto.is_empty());
+        assert!(!lifecycle.saved_main_state_on_quit());
+        assert_eq!(lifecycle.take_saved_main_state_snapshot(), None);
+        assert_eq!(lifecycle.take_relaunch_on_exit(), None);
+        // Late hide for the already-cancelled generation is ignored.
+        assert!(!lifecycle.record_hidden_for_quit(
+            q1,
+            vec![MAIN_WINDOW.to_owned()],
+            true,
+            Some(b"late".to_vec()),
+        ));
+
+        // A composer entering CLOSE_SETTLE teardown (`mark_closing`) is excluded
+        // from restore_windows_after_cancel until `finish` runs on Destroyed.
+        let q_close = lifecycle
+            .begin_quit([
+                MAIN_WINDOW.to_owned(),
+                "composer-a".to_owned(),
+                "composer-b".to_owned(),
+            ])
+            .unwrap();
+        assert!(lifecycle.record_hidden_for_quit(
+            q_close,
+            vec![
+                MAIN_WINDOW.to_owned(),
+                "composer-a".to_owned(),
+                "composer-b".to_owned(),
+            ],
+            true,
+            Some(b"{\"main\":{\"x\":10}}".to_vec()),
+        ));
+        lifecycle.mark_closing("composer-a");
+        assert!(lifecycle.is_closing("composer-a"));
+        assert!(!lifecycle.is_closing("composer-b"));
+        let cancelled_close = lifecycle.cancel(Some(("composer-b", q_close))).unwrap();
+        assert_eq!(
+            cancelled_close.hidden_windows,
+            vec![MAIN_WINDOW.to_owned(), "composer-b".to_owned()]
+        );
+        assert!(lifecycle.is_closing("composer-a"));
+        lifecycle.finish("composer-a");
+        assert!(!lifecycle.is_closing("composer-a"));
+
+        // Reopen during an armed updater/storage restart does NOT cancel quit;
+        // if that quit later fails to save and cancels, relaunch_on_exit is cleared
+        // and any buffered mailto requests are transferred once for immediate replay.
+        let q2 = lifecycle.begin_quit([MAIN_WINDOW.to_owned()]).unwrap();
+        let urls = [
+            "mailto:a@example.com".to_owned(),
+            "mailto:b@example.com".to_owned(),
+        ];
+        let (outcome, cancelled) = lifecycle.reopen_during_quit(true, &urls);
+        assert_eq!(outcome, ReopenOutcome::RelaunchArmed);
+        assert!(cancelled.is_none());
+        assert_eq!(lifecycle.current_quit(), Some(q2));
+        let failed = lifecycle.cancel_generation(q2).unwrap();
+        assert!(failed.was_quit);
+        assert_eq!(failed.pending_mailto, urls);
+        assert_eq!(lifecycle.take_relaunch_on_exit(), None);
+        // Repeated cancellation cannot yield the already-transferred mailto URLs again.
+        assert!(lifecycle.cancel_generation(q2).is_none());
+        let q2_retry = lifecycle.begin_quit([MAIN_WINDOW.to_owned()]).unwrap();
+        let retry_cancelled = lifecycle.cancel_generation(q2_retry).unwrap();
+        assert!(retry_cancelled.pending_mailto.is_empty());
+
+        // Once quit completes irreversibly (`exiting = true`), reopen arms
+        // relaunch_on_exit with bounded mailto forwarding and consumes once.
+        let q3 = lifecycle.begin_quit([MAIN_WINDOW.to_owned()]).unwrap();
+        assert!(lifecycle.record_hidden_for_quit(
+            q3,
+            vec![MAIN_WINDOW.to_owned()],
+            true,
+            Some(b"{\"main\":{\"width\":1200}}".to_vec()),
+        ));
+        lifecycle.confirm_main(q3).unwrap();
+        assert!(lifecycle.complete_quit(q3));
+        assert!(lifecycle.saved_main_state_on_quit());
+        assert_eq!(
+            lifecycle.take_saved_main_state_snapshot(),
+            Some(b"{\"main\":{\"width\":1200}}".to_vec())
+        );
+        assert_eq!(lifecycle.take_saved_main_state_snapshot(), None);
+        let batch: Vec<String> = (0..12)
+            .map(|i| format!("mailto:u{i}@example.com"))
+            .collect();
+        let (outcome, cancelled) = lifecycle.reopen_during_quit(false, &batch);
+        assert_eq!(outcome, ReopenOutcome::RelaunchArmed);
+        assert!(cancelled.is_none());
+        let mailtos = lifecycle.take_relaunch_on_exit().unwrap();
+        assert_eq!(mailtos.len(), crate::mailto::MAX_MAILTO_URLS);
+        assert_eq!(mailtos[0], "mailto:u0@example.com");
+        assert_eq!(mailtos[7], "mailto:u7@example.com");
+        assert_eq!(lifecycle.take_relaunch_on_exit(), None);
+    }
+
+    #[test]
+    fn cancelling_armed_restart_transfers_pending_mailto_once_for_both_cancel_paths() {
+        // Composer-initiated cancellation (`Lifecycle::cancel`) replays once.
+        let lifecycle = Lifecycle::default();
+        let queue = crate::mailto::MailtoQueue::default();
+        let gen1 = lifecycle.begin_quit(["composer-a".to_owned()]).unwrap();
+        let queued1 = ["mailto:composer-cancel@example.com".to_owned()];
+        assert_eq!(
+            lifecycle.reopen_during_quit(true, &queued1).0,
+            ReopenOutcome::RelaunchArmed
+        );
+        let cancelled = lifecycle.cancel(Some(("composer-a", gen1))).unwrap();
+        assert!(cancelled.was_quit);
+        assert_eq!(cancelled.pending_mailto, queued1);
+        assert!(
+            queue
+                .enqueue_or_take_ready(cancelled.pending_mailto)
+                .is_none()
+        );
+        assert_eq!(queue.pending_for_test(), queued1);
+        assert_eq!(lifecycle.take_relaunch_on_exit(), None);
+        assert!(lifecycle.cancel(Some(("composer-a", gen1))).is_none());
+        assert!(lifecycle.cancel(None).is_none());
+
+        // Timeout / main-window cancellation (`Lifecycle::cancel_generation`) replays once.
+        let gen2 = lifecycle.begin_quit([MAIN_WINDOW.to_owned()]).unwrap();
+        let queued2 = ["mailto:timeout-cancel@example.com".to_owned()];
+        assert_eq!(
+            lifecycle.reopen_during_quit(true, &queued2).0,
+            ReopenOutcome::RelaunchArmed
+        );
+        let cancelled = lifecycle.cancel_generation(gen2).unwrap();
+        assert!(cancelled.was_quit);
+        assert_eq!(cancelled.pending_mailto, queued2);
+        assert!(
+            queue
+                .enqueue_or_take_ready(cancelled.pending_mailto)
+                .is_none()
+        );
+        assert_eq!(
+            queue.pending_for_test(),
+            [queued1[0].clone(), queued2[0].clone()]
+        );
+        assert_eq!(lifecycle.take_relaunch_on_exit(), None);
+        assert!(lifecycle.cancel_generation(gen2).is_none());
     }
 
     #[test]

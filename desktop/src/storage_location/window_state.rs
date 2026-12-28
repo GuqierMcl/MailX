@@ -17,6 +17,10 @@ const FILE_NAME: &str = "window-state.json";
 const MIN_WIDTH: u32 = 400;
 const MIN_HEIGHT: u32 = 300;
 
+pub(crate) fn state_file_path(data_dir: &Path) -> std::path::PathBuf {
+    data_dir.join(FILE_NAME)
+}
+
 static LAST_STATE: Mutex<Option<PortableWindowState>> = Mutex::new(None);
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -59,7 +63,7 @@ fn write_state(data_dir: &Path, state: &PortableWindowState) {
 }
 
 fn capture(window: &WebviewWindow) -> Option<PortableWindowState> {
-    if window.is_minimized().unwrap_or(false) {
+    if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
         return None;
     }
     let size = window.inner_size().ok()?;

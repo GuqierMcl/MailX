@@ -167,6 +167,13 @@ impl McpManager {
                     .with_ui_opener({
                         let handle = app.clone();
                         move |account_id, email_id| {
+                            if crate::compose::is_quitting(&handle)
+                                || crate::compose::is_exiting(&handle)
+                            {
+                                return Err(mailx_core::tools::ToolError::new(
+                                    mailx_core::tools::ToolErrorCode::Unavailable,
+                                ));
+                            }
                             let opened =
                                 crate::notifications::open_email(&handle, account_id, email_id);
                             if opened {

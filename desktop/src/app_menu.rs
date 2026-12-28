@@ -89,6 +89,12 @@ fn windows(app: &AppHandle) -> Vec<MenuWindow> {
 }
 
 fn focus(app: &AppHandle, label: &str) -> tauri::Result<()> {
+    if crate::compose::is_quitting(app)
+        || crate::compose::is_exiting(app)
+        || crate::compose::is_window_closing(app, label)
+    {
+        return Ok(());
+    }
     let window = app
         .get_webview_window(label)
         .filter(trusted)
@@ -753,12 +759,27 @@ mod macos {
             return;
         }
         if let Some(label) = id.strip_prefix("window:") {
+            if crate::compose::handle_reopen_during_quit(app, &[])
+                == crate::compose::ReopenOutcome::RelaunchArmed
+            {
+                return;
+            }
             let _ = focus(app, label);
         } else if id == "mainWindow" {
+            if crate::compose::handle_reopen_during_quit(app, &[])
+                == crate::compose::ReopenOutcome::RelaunchArmed
+            {
+                return;
+            }
             crate::window_chrome::focus_main_window(app);
         } else if id == "quit" {
             crate::compose::request_quit(app);
         } else if focused.is_none() && main_action(id) {
+            if crate::compose::handle_reopen_during_quit(app, &[])
+                == crate::compose::ReopenOutcome::RelaunchArmed
+            {
+                return;
+            }
             if app.get_webview_window(MAIN_WINDOW).is_some() && crate::lifecycle::desktop_ready(app)
             {
                 if focus(app, MAIN_WINDOW).is_ok() {
@@ -775,6 +796,9 @@ mod macos {
                 );
             }
         } else if let Some(window) = focused {
+            if crate::compose::is_quitting(app) || crate::compose::is_exiting(app) {
+                return;
+            }
             let _ = window.emit_to(
                 tauri::EventTarget::webview_window(window.label()),
                 ACTION_EVENT,

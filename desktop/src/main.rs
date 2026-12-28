@@ -104,13 +104,22 @@ fn main() {
     // running instance and exits, so it never reaches the data-directory lock.
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
         #[cfg(windows)]
-        if notifications::handle_launch(app, &args) {
-            return;
+        if notifications::is_action_launch(&args) {
+            if !notifications::is_open_launch(&args) && compose::is_exiting(app) {
+                return;
+            }
+            if notifications::handle_launch(app, &args) {
+                return;
+            }
         }
         if mailto::handle_single_instance(app, &args) {
             return;
         }
         if !autostart::is_login_launch(args) {
+            if compose::handle_reopen_during_quit(app, &[]) == compose::ReopenOutcome::RelaunchArmed
+            {
+                return;
+            }
             window_chrome::focus_main_window(app);
         }
     }));
@@ -443,7 +452,8 @@ fn main() {
             attachment_storage::schedule(app.handle());
             notifications::on_click(app.handle());
             let login_launch = autostart::is_login_launch(std::env::args());
-            let cold_mailto_hide = mailto::can_start_hidden_for_mailto(std::env::args());
+            let cold_mailto_hide =
+                !has_pending_migration && mailto::can_start_hidden_for_mailto(std::env::args());
             if !login_launch || autostart::user_activated(app.handle()) {
                 if cold_mailto_hide {
                     app.state::<mailto::MailtoQueue>().mark_started_hidden();
@@ -870,7 +880,10 @@ fn main() {
             }
         }
         #[cfg(target_os = "macos")]
-        if matches!(_event, tauri::RunEvent::Reopen { .. }) {
+        if matches!(_event, tauri::RunEvent::Reopen { .. })
+            && compose::handle_reopen_during_quit(_app, &[])
+                != compose::ReopenOutcome::RelaunchArmed
+        {
             window_chrome::focus_main_window(_app);
         }
         // Every window is gone and every composer has saved: install a
@@ -879,7 +892,13 @@ fn main() {
             // Close the local MCP endpoint and remove its discovery file
             // before an update installer or relaunch takes over.
             mcp::shutdown(_app);
-            window_chrome::save_main_window_state(_app);
+            if compose::saved_main_state_on_quit(_app) {
+                if let Some(snapshot) = compose::take_saved_main_state_snapshot(_app) {
+                    window_chrome::restore_main_window_state_snapshot(_app, &snapshot);
+                }
+            } else {
+                window_chrome::save_main_window_state(_app);
+            }
             compose::flush_window_state(_app);
             // Explicitly tear down DesktopState (closing SQLite and releasing
             // `mailx.lock`) before `tauri::process::restart` calls `exit(0)`,
@@ -890,10 +909,18 @@ fn main() {
             if let Some(logs) = _app.try_state::<diagnostics::Diagnostics>() {
                 logs.shutdown();
             }
+            let default_env = _app.env();
+            let relaunch = compose::take_relaunch_on_exit(_app);
+            let relaunch_env = relaunch
+                .as_ref()
+                .map(|mailtos| autostart::relaunch_environment(&default_env, mailtos));
             if storage_location::commit_exit_transition_and_should_relaunch(_app) {
-                tauri::process::restart(&_app.env());
+                tauri::process::restart(relaunch_env.as_ref().unwrap_or(&default_env));
             }
-            updater::on_exit(_app);
+            updater::on_exit(_app, relaunch.is_some(), relaunch_env.as_ref());
+            if let Some(env) = relaunch_env {
+                tauri::process::restart(&env);
+            }
         }
     });
 }

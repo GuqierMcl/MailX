@@ -280,7 +280,7 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 
 回复 / 转发的语言由宿主读取设置后传给 `create_draft_from_localized`，请求不增加客户端可指定的 locale 字段。引用头标签、句子和图片替代文字的占位标签使用创建时的有效语言，并按现有路径转义；图片 alt 保留原值、不再次解析模板参数，整个占位计入既有 512 KiB 引用上限。原邮件、主题前缀识别、线程字段和日期格式沿用现状。引用内容创建后作为草稿内容固化，语言切换不重写已有草稿，也不改变草稿 revision、dirty 状态或发送确认进度；相同 mutation 重放保留首次创建的语言。
 
-事件：`mailx://outbox`（载荷 `OutboxChanged`）与 `mailx://drafts`（载荷 `DraftChanged`）发给 main，并发给受影响草稿的 `composer-{draftId}`（若该窗口存在）。`mailx://app-closing` 在明确退出应用时发给每个写信窗口；`mailx://composer-close-requested` 在系统要求关闭某写信窗口时发给它，两者载荷均为 `{ generation: number }`。保存或明确放弃后调用 `composer_close({ force: false, generation })`，取消时调用 composer 专属的 `composer_cancel_close({ generation })`。`mailx://app-close-cancelled` 的同形载荷撤销这一轮关闭；迟到确认不能关闭新一轮窗口。普通关闭不强制超时销毁；整应用等待最多 30 秒，未能安全完成时取消退出并显示主窗口，详见[后台运行与退出](../architecture/desktop-lifecycle.md)。
+事件：`mailx://outbox`（载荷 `OutboxChanged`）与 `mailx://drafts`（载荷 `DraftChanged`）发给 main，并发给受影响草稿的 `composer-{draftId}`（若该窗口存在）。`mailx://app-closing` 在明确退出应用时发给每个写信窗口；`mailx://composer-close-requested` 在系统要求关闭某写信窗口时发给它，两者载荷均为 `{ generation: number }`。保存或明确放弃后调用 `composer_close({ force: false, generation })`，取消时调用 composer 专属的 `composer_cancel_close({ generation })`（整应用退出时若因写信窗口保存失败而取消，宿主会恢复本轮隐藏的窗口与托盘并聚焦该写信窗口）。`mailx://app-close-cancelled` 的同形载荷撤销这一轮关闭；迟到确认不能关闭新一轮窗口。普通关闭不强制超时销毁；整应用退出触发后先立即隐藏可见窗口与托盘并静默收尾，最多等待 30 秒，未能安全完成时取消退出、恢复窗口与托盘并聚焦主窗口说明，详见[后台运行与退出](../architecture/desktop-lifecycle.md)。
 
 **邮件签名（[发信设计](../architecture/sending.md) 17.9）。** 命令：`signatures_list`（两种窗口）、`signatures_save` / `signatures_delete` / `signatures_set_default` / `signatures_set_account_default`（仅 main）、`signatures_add_image` / `signatures_add_image_bytes` / `signatures_image_preview`（仅 main）、`drafts_apply_signature`（两种窗口，写信窗口只能指定自己的草稿）。除预览外都返回完整的 `SignaturesState { signatures, accountDefaults, replyDefault, accountReplyDefaults }`，改动后向所有窗口发 `mailx://signatures-changed`（载荷同上）。
 
@@ -1484,8 +1484,8 @@ type AccountRemoval = { accountId: string; draftIds: string[]; credentialsPendin
 | --- | --- | --- |
 | `app_get_lifecycle` | 空对象 | `{ platform, backgroundAvailable, badgeAvailable, trayFlashAvailable, closeRequestId, releaseRequestId, quitting, quitRequestId, quitTimedOut, revision }` |
 | `app_resolve_close` | `{ requestId, action: "background" \| "quit" \| "cancel", remember: boolean }` | `null` |
-| `app_quit` | 空对象 | `null`；发起真正退出，不询问关窗偏好 |
-| `app_cancel_quit` | `{ generation?: number \| null }` | `null`；指定代际时仅取消该轮，否则取消当前尚未提交的退出 |
+| `app_quit` | 空对象 | `null`；发起真正退出，不询问关窗偏好，立即隐藏可见窗口与托盘并在后台完成收尾 |
+| `app_cancel_quit` | `{ generation?: number \| null }` | `null`；指定代际时仅取消该轮，否则取消当前尚未提交的退出（主窗口保存失败回滚时使用，并恢复隐藏窗口与聚焦主窗口） |
 | `app_confirm_quit` | `{ generation: number }` | `null`；主窗口确认该轮设置写入完成，不销毁主窗口 |
 | `app_confirm_background_release` | `{ generation: number }` | `null`。隐藏的主窗口确认保存及待处理任务已完成。重开窗口会撤销本轮编号，迟到的确认不能释放窗口。 |
 | `app_cancel_background_release` | `{ generation?: number \| null }` | `null`。保存失败时撤销本轮释放，保留原窗口和编辑内容。 |

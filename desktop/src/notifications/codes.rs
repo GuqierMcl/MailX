@@ -699,6 +699,9 @@ fn scope_allows(settings: &NotificationSettings, message: &mailx_core::NewMailMe
 
 #[cfg(any(target_os = "macos", windows))]
 fn handle_action(app: &AppHandle, accounts: &AccountNotifications, action: super::CodeAction) {
+    if !matches!(action, super::CodeAction::Open(_)) && crate::compose::is_exiting(app) {
+        return;
+    }
     let (copy, token) = match action {
         super::CodeAction::Copy(token) => (true, token),
         super::CodeAction::Open(token) => (false, token),
@@ -740,6 +743,11 @@ fn handle_action(app: &AppHandle, accounts: &AccountNotifications, action: super
         .unwrap_or_else(|e| e.into_inner())
         .get(&token, std::time::Instant::now());
     if !copy {
+        if crate::compose::handle_reopen_during_quit(app, &[])
+            == crate::compose::ReopenOutcome::RelaunchArmed
+        {
+            return;
+        }
         if let Some(entry) = entry {
             super::open_email(app, &entry.account_id, &entry.email_id);
         } else {

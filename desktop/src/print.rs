@@ -56,6 +56,11 @@ pub(crate) async fn emails_print(
         authorize(&window, "emails_print").and_then(|_| parse::<PrintEmailsArgs>(request.body()));
     let result = async {
         let args = args?;
+        if crate::compose::is_quitting(window.app_handle())
+            || crate::compose::is_exiting(window.app_handle())
+        {
+            return Err(AppError::new(ErrorCode::Conflict));
+        }
         let snapshot = state.settings(|store| store.get()).await?;
         let policy = snapshot.settings.security.remote_images;
         let include_quotes = snapshot.settings.translation.include_quotes;
@@ -116,9 +121,10 @@ pub(crate) fn close_all_print_windows(app: &AppHandle) {
 fn dismiss_print_window(window: WebviewWindow) {
     let _ = window.hide();
     let app = window.app_handle().clone();
+    let label = window.label().to_owned();
+    crate::compose::mark_window_closing(&app, &label);
     #[cfg(target_os = "macos")]
     crate::tray::refresh(&app);
-    let label = window.label().to_owned();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(CLOSE_SETTLE).await;
         if let Some(window) = app.get_webview_window(&label) {
@@ -204,6 +210,9 @@ fn print_placement(app: &AppHandle, slot: usize) -> Placement {
 }
 
 fn open_print_window(app: &AppHandle, job_token: &str, title: &str) -> tauri::Result<()> {
+    if crate::compose::is_quitting(app) || crate::compose::is_exiting(app) {
+        return Err(tauri::Error::WindowNotFound);
+    }
     let label = format!("{PRINT_WINDOW_PREFIX}{job_token}");
     let doc_url_str = format!("{BODY_ORIGIN}/print/{job_token}?token={job_token}");
     let print_action_str = format!("{BODY_ORIGIN}/print-action/{job_token}/print");
@@ -258,6 +267,10 @@ fn open_print_window(app: &AppHandle, job_token: &str, title: &str) -> tauri::Re
         None => builder.center(),
     };
     let window = builder.build()?;
+    if crate::compose::is_quitting(app) || crate::compose::is_exiting(app) {
+        let _ = window.destroy();
+        return Err(tauri::Error::WindowNotFound);
+    }
     let current_icon = crate::app_icon::current(app);
     if current_icon == mailx_core::AppIcon::Light {
         crate::app_icon::apply_to_window(&window, current_icon);
@@ -265,8 +278,10 @@ fn open_print_window(app: &AppHandle, job_token: &str, title: &str) -> tauri::Re
 
     let destroy_app = app.clone();
     let destroy_token = job_token.to_owned();
+    let destroy_label = label.clone();
     window.on_window_event(move |event| {
         if matches!(event, WindowEvent::Destroyed) {
+            crate::compose::finish_window_closing(&destroy_app, &destroy_label);
             if let Some(protocol) = destroy_app.try_state::<Arc<BodyProtocol>>() {
                 protocol.release_print_job(&destroy_token);
             }

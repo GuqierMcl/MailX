@@ -121,13 +121,13 @@ fn refresh_on_main(app: &AppHandle) {
         return;
     };
     let (locale, show_menu_bar, desktop_ready) = lifecycle::tray_options(app);
-    let quitting = crate::compose::is_quitting(app);
+    let quitting = crate::compose::is_quitting(app) || crate::compose::is_exiting(app);
     let labels = labels(locale);
     let wanted = !cfg!(target_os = "macos") || show_menu_bar;
     #[cfg(target_os = "linux")]
     let wanted = wanted && crate::tray_support::appindicator_available();
     let mut slot = state.menu.lock().unwrap_or_else(|error| error.into_inner());
-    if wanted && slot.is_none() {
+    if wanted && !quitting && slot.is_none() {
         *slot = create(app, &labels).ok();
     }
     let created = slot.is_some();
@@ -146,16 +146,21 @@ fn refresh_on_main(app: &AppHandle) {
         let _ = menu.sync.set_enabled(desktop_ready && !quitting);
         let _ = menu.quit.set_enabled(!quitting);
     }
+    let visible = wanted && !quitting;
     #[cfg(target_os = "macos")]
     let menu_visible = app
         .tray_by_id(ID)
-        .is_some_and(|icon| icon.set_visible(wanted).is_ok() && wanted);
+        .is_some_and(|icon| icon.set_visible(visible).is_ok() && visible);
     #[cfg(not(target_os = "macos"))]
     if let Some(icon) = app.tray_by_id(ID) {
-        let _ = icon.set_visible(wanted);
+        let _ = icon.set_visible(visible);
     }
     #[cfg(target_os = "windows")]
-    let _ = windows_icon::show(app, &state.windows, &labels);
+    if visible {
+        let _ = windows_icon::show(app, &state.windows, &labels);
+    } else {
+        windows_icon::stop(app, &state.windows);
+    }
     drop(slot);
     // Read completion before availability, so a concurrent first probe cannot
     // make an old availability value look like a completed result.
@@ -212,7 +217,7 @@ fn create(app: &AppHandle, labels: &Labels) -> tauri::Result<TrayMenu> {
         .menu(&menu)
         .show_menu_on_left_click(!cfg!(target_os = "windows"))
         .on_menu_event(|app, event| match event.id.as_ref() {
-            "tray-open" => window_chrome::focus_main_window(app),
+            "tray-open" => open_from_tray(app),
             "tray-quit" => crate::compose::request_quit(app),
             "tray-settings" => desktop_action(app, "settings"),
             "tray-compose" => desktop_action(app, "compose"),
@@ -230,11 +235,20 @@ fn create(app: &AppHandle, labels: &Labels) -> tauri::Result<TrayMenu> {
                     }
                 )
             {
-                window_chrome::focus_main_window(icon.app_handle());
+                open_from_tray(icon.app_handle());
             }
         })
         .build(app)?;
     Ok(items)
+}
+
+fn open_from_tray(app: &AppHandle) {
+    if crate::compose::handle_reopen_during_quit(app, &[])
+        == crate::compose::ReopenOutcome::RelaunchArmed
+    {
+        return;
+    }
+    window_chrome::focus_main_window(app);
 }
 
 fn desktop_action(app: &AppHandle, action: &str) {
@@ -947,7 +961,9 @@ mod windows_icon {
         let Some(tray) = app.try_state::<TrayState>() else {
             return;
         };
-        if crate::notifications::window_in_front(app)
+        if crate::compose::is_quitting(app)
+            || crate::compose::is_exiting(app)
+            || crate::notifications::window_in_front(app)
             || app.tray_by_id(ID).is_none()
             || frames(crate::app_icon::current(app)).is_none()
         {
@@ -989,7 +1005,9 @@ mod windows_icon {
                         stop(&handle, state);
                         return;
                     };
-                    if crate::notifications::window_in_front(&handle)
+                    if crate::compose::is_quitting(&handle)
+                        || crate::compose::is_exiting(&handle)
+                        || crate::notifications::window_in_front(&handle)
                         || handle.tray_by_id(ID).is_none()
                     {
                         stop(&handle, state);
@@ -1035,6 +1053,8 @@ mod windows_icon {
             .unwrap_or_else(|error| error.into_inner())
             .take();
         if was.is_some()
+            && !crate::compose::is_quitting(app)
+            && !crate::compose::is_exiting(app)
             && let Some(frames) = frames(crate::app_icon::current(app))
         {
             set_picture(

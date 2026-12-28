@@ -822,6 +822,11 @@ pub(crate) fn retire_open_targets(app: &AppHandle, account_id: &str) {
 
 /// Brings the window forward and, with a target, tells the page what to show.
 fn open(app: &AppHandle, target: Option<OpenRequest>) {
+    if crate::compose::handle_reopen_during_quit(app, &[])
+        == crate::compose::ReopenOutcome::RelaunchArmed
+    {
+        return;
+    }
     window_chrome::focus_main_window(app);
     if let Some(target) = target {
         crate::lifecycle::dispatch_open_request(app, target);
@@ -957,8 +962,14 @@ pub(crate) fn on_click(app: &AppHandle) {
 
 /// Brings the main window forward (showing or recreating it when hidden or
 /// released) and asks the page to open one message, the same event a
-/// notification click sends. `false` when the main window cannot be reached.
+/// notification click sends. `false` when the main window cannot be reached or
+/// the host is quitting/exiting. Callers triggered by an explicit user
+/// notification click must handle `compose::handle_reopen_during_quit` first;
+/// untrusted MCP callers never cancel a user quit through this helper.
 pub(crate) fn open_email(app: &AppHandle, account_id: &str, email_id: &str) -> bool {
+    if crate::compose::is_quitting(app) || crate::compose::is_exiting(app) {
+        return false;
+    }
     if app.get_webview_window(MAIN_WINDOW).is_none()
         && !crate::lifecycle::can_recreate_main_window(app)
     {

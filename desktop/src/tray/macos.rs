@@ -60,6 +60,9 @@ fn unread_title(
 }
 
 pub(super) fn apply(app: &AppHandle, status: &Status, visible: bool) {
+    if crate::compose::is_quitting(app) || crate::compose::is_exiting(app) {
+        return;
+    }
     let Some((hide_preference, show_unread_count)) = crate::lifecycle::macos_tray_preferences(app)
     else {
         return;
