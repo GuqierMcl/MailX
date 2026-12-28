@@ -317,6 +317,23 @@ struct CancelledClose {
     request: CloseRequest,
     was_quit: bool,
     hidden_windows: Vec<String>,
+    pending_mailto: Vec<String>,
+}
+
+impl CloseControl {
+    fn take_cancelled_quit(&mut self, generation: u64) -> CancelledClose {
+        self.pending.clear();
+        self.saved_main_state_on_quit = false;
+        self.relaunch_on_exit = false;
+        let hidden_windows = std::mem::take(&mut self.hidden_on_quit);
+        let pending_mailto = std::mem::take(&mut self.relaunch_mailto);
+        CancelledClose {
+            request: CloseRequest { generation },
+            was_quit: true,
+            hidden_windows,
+            pending_mailto,
+        }
+    }
 }
 
 /// Result of handling an explicit user reopen (single-instance launch, Dock
@@ -436,20 +453,12 @@ impl Lifecycle {
                     request: CloseRequest { generation },
                     was_quit: false,
                     hidden_windows: Vec::new(),
+                    pending_mailto: Vec::new(),
                 });
             }
         }
         let generation = control.quitting.take()?;
-        control.pending.clear();
-        control.saved_main_state_on_quit = false;
-        control.relaunch_on_exit = false;
-        control.relaunch_mailto.clear();
-        let hidden_windows = std::mem::take(&mut control.hidden_on_quit);
-        Some(CancelledClose {
-            request: CloseRequest { generation },
-            was_quit: true,
-            hidden_windows,
-        })
+        Some(control.take_cancelled_quit(generation))
     }
 
     fn cancel_generation(&self, generation: u64) -> Option<CancelledClose> {
@@ -458,16 +467,7 @@ impl Lifecycle {
             return None;
         }
         control.quitting = None;
-        control.pending.clear();
-        control.saved_main_state_on_quit = false;
-        control.relaunch_on_exit = false;
-        control.relaunch_mailto.clear();
-        let hidden_windows = std::mem::take(&mut control.hidden_on_quit);
-        Some(CancelledClose {
-            request: CloseRequest { generation },
-            was_quit: true,
-            hidden_windows,
-        })
+        Some(control.take_cancelled_quit(generation))
     }
 
     fn reopen_during_quit(
@@ -495,18 +495,9 @@ impl Lifecycle {
         let Some(generation) = control.quitting.take() else {
             return (ReopenOutcome::NotQuitting, None);
         };
-        control.pending.clear();
-        control.saved_main_state_on_quit = false;
-        control.relaunch_on_exit = false;
-        control.relaunch_mailto.clear();
-        let hidden_windows = std::mem::take(&mut control.hidden_on_quit);
         (
             ReopenOutcome::CancelledQuit,
-            Some(CancelledClose {
-                request: CloseRequest { generation },
-                was_quit: true,
-                hidden_windows,
-            }),
+            Some(control.take_cancelled_quit(generation)),
         )
     }
 
@@ -1447,6 +1438,9 @@ fn close_cancelled(app: &AppHandle, cancelled: CancelledClose, focus_label: Opti
         cancelled.hidden_windows,
         focus_label.map(str::to_owned),
     );
+    if !cancelled.pending_mailto.is_empty() {
+        crate::mailto::enqueue_or_dispatch(app, cancelled.pending_mailto);
+    }
 }
 
 pub(crate) fn cancel_quit(app: &AppHandle) {
@@ -1784,6 +1778,7 @@ mod tests {
         let single_cancel = lifecycle.cancel(Some(("composer-a", close_gen))).unwrap();
         assert!(!single_cancel.was_quit);
         assert!(single_cancel.hidden_windows.is_empty());
+        assert!(single_cancel.pending_mailto.is_empty());
 
         // Cancellable quit records hidden windows and saved-main-state per generation.
         let q1 = lifecycle
@@ -1807,22 +1802,33 @@ mod tests {
             cancelled.hidden_windows,
             vec![MAIN_WINDOW.to_owned(), "composer-a".to_owned()]
         );
+        assert!(cancelled.pending_mailto.is_empty());
         assert!(!lifecycle.saved_main_state_on_quit());
         assert_eq!(lifecycle.take_relaunch_on_exit(), None);
         // Late hide for the already-cancelled generation is ignored.
         assert!(!lifecycle.record_hidden_for_quit(q1, vec![MAIN_WINDOW.to_owned()], true));
 
         // Reopen during an armed updater/storage restart does NOT cancel quit;
-        // if that quit later fails to save and cancels, relaunch_on_exit is cleared.
+        // if that quit later fails to save and cancels, relaunch_on_exit is cleared
+        // and any buffered mailto requests are transferred once for immediate replay.
         let q2 = lifecycle.begin_quit([MAIN_WINDOW.to_owned()]).unwrap();
-        let (outcome, cancelled) =
-            lifecycle.reopen_during_quit(true, &["mailto:a@example.com".to_owned()]);
+        let urls = [
+            "mailto:a@example.com".to_owned(),
+            "mailto:b@example.com".to_owned(),
+        ];
+        let (outcome, cancelled) = lifecycle.reopen_during_quit(true, &urls);
         assert_eq!(outcome, ReopenOutcome::RelaunchArmed);
         assert!(cancelled.is_none());
         assert_eq!(lifecycle.current_quit(), Some(q2));
         let failed = lifecycle.cancel_generation(q2).unwrap();
         assert!(failed.was_quit);
+        assert_eq!(failed.pending_mailto, urls);
         assert_eq!(lifecycle.take_relaunch_on_exit(), None);
+        // Repeated cancellation cannot yield the already-transferred mailto URLs again.
+        assert!(lifecycle.cancel_generation(q2).is_none());
+        let q2_retry = lifecycle.begin_quit([MAIN_WINDOW.to_owned()]).unwrap();
+        let retry_cancelled = lifecycle.cancel_generation(q2_retry).unwrap();
+        assert!(retry_cancelled.pending_mailto.is_empty());
 
         // Once quit completes irreversibly (`exiting = true`), reopen arms
         // relaunch_on_exit with bounded mailto forwarding and consumes once.
@@ -1842,6 +1848,53 @@ mod tests {
         assert_eq!(mailtos[0], "mailto:u0@example.com");
         assert_eq!(mailtos[7], "mailto:u7@example.com");
         assert_eq!(lifecycle.take_relaunch_on_exit(), None);
+    }
+
+    #[test]
+    fn cancelling_armed_restart_transfers_pending_mailto_once_for_both_cancel_paths() {
+        // Composer-initiated cancellation (`Lifecycle::cancel`) replays once.
+        let lifecycle = Lifecycle::default();
+        let queue = crate::mailto::MailtoQueue::default();
+        let gen1 = lifecycle.begin_quit(["composer-a".to_owned()]).unwrap();
+        let queued1 = ["mailto:composer-cancel@example.com".to_owned()];
+        assert_eq!(
+            lifecycle.reopen_during_quit(true, &queued1).0,
+            ReopenOutcome::RelaunchArmed
+        );
+        let cancelled = lifecycle.cancel(Some(("composer-a", gen1))).unwrap();
+        assert!(cancelled.was_quit);
+        assert_eq!(cancelled.pending_mailto, queued1);
+        assert!(
+            queue
+                .enqueue_or_take_ready(cancelled.pending_mailto)
+                .is_none()
+        );
+        assert_eq!(queue.pending_for_test(), queued1);
+        assert_eq!(lifecycle.take_relaunch_on_exit(), None);
+        assert!(lifecycle.cancel(Some(("composer-a", gen1))).is_none());
+        assert!(lifecycle.cancel(None).is_none());
+
+        // Timeout / main-window cancellation (`Lifecycle::cancel_generation`) replays once.
+        let gen2 = lifecycle.begin_quit([MAIN_WINDOW.to_owned()]).unwrap();
+        let queued2 = ["mailto:timeout-cancel@example.com".to_owned()];
+        assert_eq!(
+            lifecycle.reopen_during_quit(true, &queued2).0,
+            ReopenOutcome::RelaunchArmed
+        );
+        let cancelled = lifecycle.cancel_generation(gen2).unwrap();
+        assert!(cancelled.was_quit);
+        assert_eq!(cancelled.pending_mailto, queued2);
+        assert!(
+            queue
+                .enqueue_or_take_ready(cancelled.pending_mailto)
+                .is_none()
+        );
+        assert_eq!(
+            queue.pending_for_test(),
+            [queued1[0].clone(), queued2[0].clone()]
+        );
+        assert_eq!(lifecycle.take_relaunch_on_exit(), None);
+        assert!(lifecycle.cancel_generation(gen2).is_none());
     }
 
     #[test]

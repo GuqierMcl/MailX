@@ -59,6 +59,36 @@ impl MailtoQueue {
         inner.started_hidden = false;
         was_hidden
     }
+
+    /// Buffers validated URLs while `MailxCore` is not ready, or returns `Some`
+    /// when ready for immediate async dispatch.
+    pub(crate) fn enqueue_or_take_ready(&self, accepted: Vec<String>) -> Option<Vec<String>> {
+        let mut inner = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if inner.ready {
+            return Some(accepted);
+        }
+        for url in accepted {
+            if inner.pending.len() >= MAX_MAILTO_URLS {
+                break;
+            }
+            inner.pending.push_back(url);
+        }
+        None
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_for_test(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pending
+            .iter()
+            .cloned()
+            .collect()
+    }
 }
 
 fn accept_mailto_str(raw: &str) -> Option<String> {
@@ -146,27 +176,10 @@ pub(crate) fn enqueue_or_dispatch(app: &AppHandle, urls: Vec<String>) {
     let Some(queue) = app.try_state::<MailtoQueue>() else {
         return;
     };
-    let ready = {
-        let mut inner = queue
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if inner.ready {
-            true
-        } else {
-            for url in accepted.iter().cloned() {
-                if inner.pending.len() >= MAX_MAILTO_URLS {
-                    break;
-                }
-                inner.pending.push_back(url);
-            }
-            false
-        }
-    };
-    if ready {
+    if let Some(dispatch) = queue.enqueue_or_take_ready(accepted) {
         let handle = app.clone();
         tauri::async_runtime::spawn(async move {
-            process_urls(handle, accepted).await;
+            process_urls(handle, dispatch).await;
         });
     }
 }
