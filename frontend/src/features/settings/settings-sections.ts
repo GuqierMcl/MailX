@@ -15,6 +15,7 @@ import {
   Notification03Icon,
   PaintBoardIcon,
   PencilEdit02Icon,
+  ServerStack01Icon,
   Shield01Icon,
   SquareLock02Icon,
   SunriseIcon,
@@ -30,6 +31,7 @@ import type { IconSvgElement } from '@hugeicons/react'
  */
 export const SETTINGS_SECTION_IDS = [
   'webAccount',
+  'server',
   'general',
   'network',
   'appearance',
@@ -58,6 +60,7 @@ export type SettingsSection = (typeof SETTINGS_SECTION_IDS)[number]
 
 export type SettingsNavNameKey =
   | 'webAccountNav'
+  | 'webServer.title'
   | 'general'
   | 'networkNav'
   | 'appearance'
@@ -102,6 +105,7 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
     headingKey: 'groupApp',
     items: [
       { id: 'webAccount', nameKey: 'webAccountNav', icon: UserIcon, webOnly: true },
+      { id: 'server', nameKey: 'webServer.title', icon: ServerStack01Icon, webOnly: true },
       { id: 'general', nameKey: 'general', icon: ComputerIcon },
       { id: 'network', nameKey: 'networkNav', icon: GlobalIcon },
       { id: 'appearance', nameKey: 'appearance', icon: PaintBoardIcon },

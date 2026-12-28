@@ -1,5 +1,6 @@
 import { syncWindowTheme } from '@/features/window-chrome/window-host'
 import { os, type HostOs } from '@/lib/host'
+import { instanceStorageKey } from '@/lib/instance-storage'
 import type { AppIcon, AppearanceSettings, AttachmentPosition, ConversationMode, ListDensity, MailboxLabel, MailTheme, PreviewLines, SidebarFolderStyle, SidebarMotion, TagIndicatorStyle, ThemeMode, ThreadExpand, ThreadOrder, WeekStartsOn } from '@/generated/accounts'
 
 export const INTERFACE_FONT_SIZE_MIN = 14
@@ -219,7 +220,10 @@ export function applyAppearance(appearance: AppearanceSettings) {
   style.fontSize = px === INTERFACE_FONT_SIZE_DEFAULT ? '' : `${px}px`
 }
 
-const CACHE_KEY = 'mailx.appearance'
+export function appearanceCacheKey() {
+  return instanceStorageKey('mailx.appearance')
+}
+
 /** Pre-`settings.json` theme preference, imported once and then removed. */
 const LEGACY_THEME_KEY = 'mailx.theme'
 
@@ -251,11 +255,13 @@ function legacyFontSizes(preset: unknown): { ui: number; mail: number } {
  * The core's `settings.json` is the source of truth; this copy only lets the
  * first frame render with the last known appearance before IPC answers.
  */
-export function cachedAppearance(): AppearanceSettings {
+export function cachedAppearance(bootInstance?: string): AppearanceSettings {
   try {
-    const value: unknown = JSON.parse(localStorage.getItem(CACHE_KEY) ?? 'null')
+    const key = instanceStorageKey('mailx.appearance', bootInstance)
+    const value: unknown = JSON.parse(localStorage.getItem(key) ?? 'null')
     if (value && typeof value === 'object') {
       const cached = value as Record<string, unknown>
+      if (bootInstance && !THEMES.includes(cached.theme as string)) return cachedAppearance()
       const legacy = legacyFontSizes(cached.fontSize)
       return {
         theme: THEMES.includes(cached.theme as string) ? (cached.theme as ThemeMode) : 'system',
@@ -287,26 +293,31 @@ export function cachedAppearance(): AppearanceSettings {
   } catch {
     // A corrupt cache only costs the first frame; the core answer replaces it.
   }
+  if (bootInstance) return cachedAppearance()
   return { ...DEFAULT_APPEARANCE, theme: legacyTheme() ?? 'system' }
 }
 
 export function cacheAppearance(appearance: AppearanceSettings) {
-  localStorage.setItem(CACHE_KEY, JSON.stringify(appearance))
+  try { localStorage.setItem(appearanceCacheKey(), JSON.stringify(appearance)) } catch { /* Optional cache. */ }
 }
 
 export function legacyTheme(): ThemeMode | null {
-  const value = localStorage.getItem(LEGACY_THEME_KEY)
-  return value === 'light' || value === 'dark' ? value : null
+  try {
+    const value = localStorage.getItem(instanceStorageKey(LEGACY_THEME_KEY))
+    return value === 'light' || value === 'dark' ? value : null
+  } catch {
+    return null
+  }
 }
 
 export function clearLegacyTheme() {
-  localStorage.removeItem(LEGACY_THEME_KEY)
+  try { localStorage.removeItem(instanceStorageKey(LEGACY_THEME_KEY)) } catch { /* Optional cache. */ }
 }
 
 export function installCrossTabAppearanceSync(): () => void {
   if (typeof window === 'undefined') return () => undefined
   const onStorage = (event: StorageEvent) => {
-    if (event.key !== CACHE_KEY || (event.storageArea && event.storageArea !== localStorage)) return
+    if (event.key !== appearanceCacheKey() || (event.storageArea && event.storageArea !== localStorage)) return
     applyAppearance(cachedAppearance())
   }
   window.addEventListener('storage', onStorage)

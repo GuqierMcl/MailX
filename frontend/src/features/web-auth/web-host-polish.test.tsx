@@ -8,36 +8,26 @@ import { MailSidebar } from '@/features/mail/mail-sidebar'
 import { SettingsDialog } from '@/features/settings/settings-dialog'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { i18n } from '@/i18n'
-import { applyLanguage } from '@/i18n/locale'
+import { applyLanguage, cachedLanguage, initializeLanguage } from '@/i18n/locale'
 import { DEFAULT_APPEARANCE, applyAppearance, cachedAppearance } from '@/lib/appearance'
+import { bootInstanceId, instanceStorageKey, setStorageInstance } from '@/lib/instance-storage'
 import indexHtml from '../../../index.html?raw'
 import bootJs from '../../../public/boot.js?raw'
 import indexCss from '../../index.css?raw'
 import { McpOAuthConsentPage } from './mcp-oauth-consent-page'
 import { consumePreauthLanguage, consumePreauthTheme } from './preauth-preferences'
 import { WebAuthGate } from './web-auth-gate'
-import { WebInstanceSecurityContext, WebUserSessionContext } from './web-instance-security-context'
+import { WebInstanceSecurityContext, WebSessionContext } from './web-instance-security-context'
 
-const instanceSecurity = {
-  remoteMcpEnabled: true,
-  mcpOAuthMode: 'builtin',
-  mcpOAuthDcrEnabled: false,
-  mcpOAuthDcrAllowedHosts: [],
-  allowPrivateOutbound: false,
-  allowedPrivateHosts: [],
-  allowCustomProxies: false,
-} satisfies import('./auth-api').WebInstanceSecurity
-
-const webUser = {
-  id: 'u-1',
+const instanceId = '11223344-5566-4788-9900-aabbccddeeff'
+const owner = {
   email: 'alice@example.com',
   displayName: 'Alice',
-  role: 'admin',
-  provider: 'oidc',
   totpEnabled: true,
 }
 
 afterEach(() => {
+  setStorageInstance(null)
   localStorage.clear()
   sessionStorage.clear()
   document.documentElement.classList.remove('dark')
@@ -49,6 +39,55 @@ afterEach(() => {
 })
 
 describe('first-frame anti-flash boot and CSP invariants', () => {
+  const runBoot = new Function('window', 'document', 'localStorage', 'sessionStorage', bootJs)
+
+  it('uses the same tab hint before and during React startup without selecting other instance data', () => {
+    setStorageInstance(instanceId)
+    const hint = bootInstanceId()
+    expect(hint).toBe(instanceId)
+    setStorageInstance(null)
+    expect(bootInstanceId()).toBeUndefined()
+    sessionStorage.setItem('mailx.boot.instance', instanceId)
+    localStorage.setItem('mailx.appearance', JSON.stringify({ theme: 'light' }))
+    localStorage.setItem('mailx.language', JSON.stringify({ language: 'zh-CN', effectiveLocale: 'zh-CN' }))
+    localStorage.setItem(instanceStorageKey('mailx.appearance', instanceId), JSON.stringify({ theme: 'dark', appIcon: 'light' }))
+    localStorage.setItem(instanceStorageKey('mailx.language', instanceId), JSON.stringify({ language: 'en', effectiveLocale: 'en' }))
+    runBoot(window, document, localStorage, sessionStorage)
+    const check = () => {
+      expect(document.documentElement.classList.contains('dark')).toBe(true)
+      expect(document.documentElement.dataset.appIcon).toBe('light')
+      expect(document.documentElement.lang).toBe('en')
+    }
+    check()
+    applyAppearance(cachedAppearance(bootInstanceId()))
+    initializeLanguage(bootInstanceId())
+    check()
+    expect(instanceStorageKey('mailx.folders')).toBe('mailx.folders')
+    expect(cachedAppearance().theme).toBe('light')
+    expect(cachedLanguage().effectiveLocale).toBe('zh-CN')
+    runBoot({ __TAURI_INTERNALS__: {}, matchMedia: window.matchMedia }, document, localStorage, sessionStorage)
+    expect(document.documentElement.classList.contains('dark')).toBe(false)
+    expect(document.documentElement.lang).toBe('zh-CN')
+  })
+
+  it('falls back to general preferences when the instance cache is broken or storage is restricted', () => {
+    sessionStorage.setItem('mailx.boot.instance', instanceId)
+    localStorage.setItem(instanceStorageKey('mailx.appearance', instanceId), '{')
+    localStorage.setItem(instanceStorageKey('mailx.language', instanceId), '{}')
+    localStorage.setItem('mailx.appearance', JSON.stringify({ theme: 'dark' }))
+    localStorage.setItem('mailx.language', JSON.stringify({ language: 'en', effectiveLocale: 'en' }))
+    runBoot(window, document, localStorage, sessionStorage)
+    expect(document.documentElement.classList.contains('dark')).toBe(true)
+    expect(document.documentElement.lang).toBe('en')
+    expect(cachedAppearance(bootInstanceId()).theme).toBe('dark')
+    expect(cachedLanguage(bootInstanceId()).effectiveLocale).toBe('en')
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('restricted') })
+    expect(bootInstanceId()).toBeUndefined()
+    expect(cachedAppearance().theme).toBe('system')
+    expect(cachedLanguage().language).toBe('system')
+    runBoot(window, document, localStorage, sessionStorage)
+  })
+
   it('keeps index.html free of inline scripts/styles and aligns dark canvas with index.css', () => {
     expect(indexHtml).toContain('src="%BASE_URL%boot.js"')
     expect(indexHtml).toContain('name="color-scheme" content="light dark"')
@@ -74,14 +113,10 @@ describe('WebAuthGate and McpOAuthConsentPage polish', () => {
           ok: true,
           data: {
             authenticated: false,
-            authMode: 'local',
             oidcEnabled: false,
-            localEnabled: true,
             setupRequired: false,
-            ...instanceSecurity,
-            bodyOrigin: '',
             csrfToken: null,
-            user: null,
+            owner: null, instanceId: null, loginMethod: null,
           },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -123,8 +158,6 @@ describe('WebAuthGate and McpOAuthConsentPage polish', () => {
             codeChallengeMethod: 'S256',
             resource: 'https://mail.example.com/mcp',
             mcpEnabled: true,
-            userDisplayName: 'Alice',
-            userEmail: 'alice@example.com',
           },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -132,7 +165,7 @@ describe('WebAuthGate and McpOAuthConsentPage polish', () => {
     )
 
     const client = testClient()
-    render(<McpOAuthConsentPage user={webUser} client={client} onLoggedOut={vi.fn()} />)
+    render(<McpOAuthConsentPage owner={owner} client={client} />)
 
     expect(await screen.findByText('Claude Desktop')).toBeInTheDocument()
     expect(screen.queryByText(/MailX Cloud/i)).not.toBeInTheDocument()
@@ -154,8 +187,8 @@ describe('WebAuthGate and McpOAuthConsentPage polish', () => {
   })
 })
 
-describe('Web sidebar bottom user menu and Settings WebAccountPane', () => {
-  it('renders the Web user menu in MailSidebar and MailRail only when WebUserSessionContext is active', async () => {
+describe('Web sidebar bottom account menu and Settings WebAccountPane', () => {
+  it('renders the Web account menu in MailSidebar and MailRail only when WebSessionContext is active', async () => {
     const account = exampleAccount()
     const client = testClient([account])
     const onOpenWebAccount = vi.fn()
@@ -176,41 +209,41 @@ describe('Web sidebar bottom user menu and Settings WebAccountPane', () => {
       client,
     }
 
-    // Desktop (no WebUserSessionContext): no Web user slot rendered.
+    // Desktop (no WebSessionContext): no Web account slot rendered.
     const { unmount } = render(
       <TooltipProvider>
         <MailSidebar {...commonProps} loading={false} />
       </TooltipProvider>,
     )
-    expect(document.querySelector('[data-slot="web-sidebar-user"]')).toBeNull()
+    expect(document.querySelector('[data-slot="web-sidebar-account"]')).toBeNull()
     unmount()
 
-    // Web expanded sidebar: bottom user entry opens menu and jumps to Account & Security.
+    // Web expanded sidebar: bottom account entry opens menu and jumps to Account & Security.
     const { unmount: unmountWeb } = render(
       <TooltipProvider>
-        <WebUserSessionContext.Provider
-          value={{ user: webUser, oidcProviderName: 'Authelia', onLoggedOut }}
+        <WebSessionContext.Provider
+          value={{ owner, instanceId, sessionGeneration: 1, updateSession: vi.fn(), notifyOtherTabs: vi.fn(), loginMethod: 'oidc', oidcProviderName: 'Authelia', onLoggedOut }}
         >
           <MailSidebar {...commonProps} loading={false} />
-        </WebUserSessionContext.Provider>
+        </WebSessionContext.Provider>
       </TooltipProvider>,
     )
     const trigger = screen.getByRole('button', { name: '当前 Web 账号：Alice' })
     expect(trigger).toBeInTheDocument()
     await userEvent.click(trigger)
-    expect(await screen.findByText('Authelia · 管理员')).toBeInTheDocument()
+    expect(await screen.findByText('Authelia')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('menuitem', { name: '账户与安全' }))
     expect(onOpenWebAccount).toHaveBeenCalledOnce()
     unmountWeb()
 
-    // Web collapsed 48px rail also exposes the user menu trigger.
+    // Web collapsed 48px rail also exposes the account menu trigger.
     render(
       <TooltipProvider>
-        <WebUserSessionContext.Provider
-          value={{ user: webUser, oidcProviderName: 'Authelia', onLoggedOut }}
+        <WebSessionContext.Provider
+          value={{ owner, instanceId, sessionGeneration: 1, updateSession: vi.fn(), notifyOtherTabs: vi.fn(), loginMethod: 'oidc', oidcProviderName: 'Authelia', onLoggedOut }}
         >
           <MailRail {...commonProps} />
-        </WebUserSessionContext.Provider>
+        </WebSessionContext.Provider>
       </TooltipProvider>,
     )
     expect(screen.getByRole('button', { name: '当前 Web 账号：Alice' })).toBeInTheDocument()
@@ -226,12 +259,12 @@ describe('Web sidebar bottom user menu and Settings WebAccountPane', () => {
 
     const client = testClient()
     render(
-      <WebInstanceSecurityContext.Provider value={instanceSecurity}>
-        <WebUserSessionContext.Provider
-          value={{ user: { ...webUser, provider: 'local' }, onLoggedOut: vi.fn() }}
+      <WebInstanceSecurityContext.Provider value={{ csrfToken: 'current' }}>
+        <WebSessionContext.Provider
+          value={{ owner, instanceId, sessionGeneration: 1, updateSession: vi.fn(), notifyOtherTabs: vi.fn(), loginMethod: 'local', onLoggedOut: vi.fn() }}
         >
           <SettingsDialog client={client} target={{ section: 'webAccount' }} onClose={vi.fn()} />
-        </WebUserSessionContext.Provider>
+        </WebSessionContext.Provider>
       </WebInstanceSecurityContext.Provider>,
     )
 
@@ -239,7 +272,9 @@ describe('Web sidebar bottom user menu and Settings WebAccountPane', () => {
     expect(within(dialog).getByRole('button', { name: '账户与安全' })).toBeInTheDocument()
     expect(within(dialog).getByText('alice@example.com')).toBeInTheDocument()
     expect(await within(dialog).findByText('剩余可用恢复码：6 个')).toBeInTheDocument()
-    expect(within(dialog).getByRole('button', { name: '管理远程 MCP' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: '服务端设置' })).toBeInTheDocument()
+    expect(within(dialog).queryByText('自定义出站代理')).toBeNull()
+    expect(globalThis.fetch).toHaveBeenCalledOnce()
   })
 })
 

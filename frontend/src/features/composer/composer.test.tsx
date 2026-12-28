@@ -289,6 +289,29 @@ describe('discard', () => {
     expect(client.deleteDraft).toHaveBeenCalledWith(DRAFT_ID)
   })
 
+  it.each(['before', 'after'])('expires a pending discard %s rendering a conflicting revision', async (timing) => {
+    const { client, setCurrent, onDiscarded, controller } = setup(draft({ subject: 'Original' }))
+    const text = await body()
+    client.updateDraft.mockRejectedValueOnce(new MailxClientError({ code: 'conflict', message: 'changed', field: null }))
+    setCurrent(draft({ subject: 'Second editor', revision: 2 }))
+    fireEvent.change(text, { target: { value: 'Unsaved' } })
+    fireEvent.click(screen.getByRole('button', { name: '丢弃' }))
+    const dialog = await screen.findByRole('alertdialog')
+    const confirm = within(dialog).getByRole('button', { name: '丢弃' })
+    await act(async () => {
+      await controller.current!.flush()
+      if (timing === 'before') {
+        // React is still batching the state changes from the reload.
+        expect(confirm).toBeInTheDocument()
+        confirm.click()
+      }
+    })
+    await waitFor(() => expect(dialog).not.toBeInTheDocument())
+    expect(screen.getByRole('textbox', { name: '主题' })).toHaveValue('Second editor')
+    expect(client.deleteDraft).not.toHaveBeenCalled()
+    expect(onDiscarded).not.toHaveBeenCalled()
+  })
+
   it('asks before discarding a draft with content', async () => {
     const { client, onDiscarded } = setup(draft({ subject: '重要' }))
     await body()

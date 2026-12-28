@@ -7,6 +7,14 @@ Press `Cmd + ,` (macOS) or `Ctrl + ,` (Windows / Linux), or open **Settings** fr
 
 To find a setting quickly, type a title, description or category into the **Search settings** box at the top of the settings navigation (Pinyin initials work for Chinese, and either language can be searched from the other interface). Results list concrete settings with their category; click a result or press Enter to jump to that section, scroll to the setting and briefly highlight it. Press Esc to clear the search and return to the normal navigation.
 
+## Self-hosted workspace
+
+- **Account & Security** shows when your session expires. Change the local password, manage two-factor authentication and recovery codes, or sign out other browsers.
+- **Server** shows the version, startup status, body origin and source of the master key. Configure access origins, trusted proxies, outbound connections, OIDC, remote MCP and update checks. After changing access settings, sign in at the confirmation address and confirm within five minutes.
+- **MCP** manages tool permissions, clients and personal access tokens. Confirm the primary origin and choose an authorization mode in **Server**, then grant tool access and the optional permission to move messages to Trash.
+
+See [Self-hosting](/en/docs/self-hosting/) for setup and [Migration](/en/docs/self-hosting-migration/) for restoring settings and mail from an earlier installation.
+
 ## Appearance and layout
 
 Under **Settings → Appearance**:
@@ -77,8 +85,8 @@ Under **Settings → Sync & Backup**, you can keep your MailX configuration in s
   - For code hosting providers, create a minimal-scope access token: `gist` for GitHub, `gists` for Gitee, `write:repository` for Gitea, `write_repository` for GitLab, and `repo-code:rw` for CNB.
 - **What syncs**: mailbox account settings, sender aliases, signatures with inline images, email templates, local tags, contact and sender rules, and app preferences. Network and proxy routes are **not** synced by default and can be opted in anytime (Sync & Backup’s own connection route always stays local). Mail messages, drafts, and OAuth sign-in tokens are never uploaded; OAuth accounts sync their mailbox profile and simply ask you to sign in again on a new device.
 - **Passwords and custom-connection safeguards**: non-OAuth mailbox passwords and AI or translation keys are **not** synced by default—you can opt in anytime and clear remote secrets whenever you like. Server certificate fingerprints you explicitly trusted on one device (such as a corporate self-signed certificate) sync with your encrypted settings and only ask again if the certificate or server endpoint changes, whereas unencrypted (plaintext) connections still require your confirmation on each new device before connecting.
-- **First-time setup and recovery key**: when initializing a new sync vault on an empty remote location, the passphrase you choose derives encryption keys locally (separate from your storage login). Right after the vault is created, MailX displays the 24 English words that make up your recovery key so you can copy them or save them to a text file (desktop asks where to save; the web app downloads it); you can also view it anytime later via **View recovery key**. On other devices joining that vault, enter the same sync passphrase to unlock and merge. If you forget your sync passphrase, click **Forgot your passphrase?** in the unlock window, enter the saved recovery key, and set a new passphrase—synced data does not need to be re-encrypted, and `.mailxbak` backups open with the recovery key too. The recovery key is as important as the passphrase: it unlocks all synced data, so keep it offline and never screenshot or share it. It keeps working after you reset the passphrase with it.
-- **Quiet background sync, sync now, and restore from remote**: changes sync automatically after a short pause, and you can also click **Sync now** to merge anytime or **Restore from remote** to replace selected local items with the remote vault (a local safety snapshot is saved automatically first, and local mail, archives, and drafts are never deleted). The top-right title bar stays quiet when healthy and fades in a cloud sync indicator only while syncing, on sync error, or when auto-sync needs unlocking. Joining an existing sync vault or restoring a `.mailxbak` file always shows a preview first and saves a local safety backup beforehand.
+- **First-time setup and recovery key**: when initializing a new sync vault on an empty remote location, the passphrase you choose derives encryption keys locally (separate from your storage login). Right after the vault is created, MailX displays the 24 English words that make up your recovery key so you can copy them or save them to a text file (desktop asks where to save; the web app downloads it); you can also view it anytime later via **View recovery key**. On other devices joining that vault, enter the same sync passphrase to unlock and merge. If you forget your sync passphrase, click **Forgot your passphrase?** in the unlock window, enter the saved recovery key, and set a new passphrase. The synced data keeps its encryption. For a manual `.mailxbak` export, save the passphrase you choose for that file separately. The recovery key is as important as the passphrase: it unlocks all synced data, so keep it offline and never screenshot or share it. It keeps working after you reset the passphrase with it.
+- **Quiet background sync, sync now, and restore from remote**: changes sync automatically after a short pause, and you can also click **Sync now** to merge anytime or **Restore from remote** to replace selected local items with the remote vault (MailX first tries to save a local settings snapshot and keeps your mail, archives and drafts). The top-right title bar stays quiet when healthy and fades in a cloud sync indicator only while syncing, on sync error, or when auto-sync needs unlocking. When you first join an existing vault with no mail accounts on this device, unlocking it immediately merges the selected settings. If you already have accounts, MailX shows a merge preview first. You can also preview a `.mailxbak` file before restoring it. When you confirm a merge or import, MailX attempts to save a local settings snapshot.
 
 ## Offline storage
 
@@ -116,7 +124,7 @@ When you open a message encrypted with OpenPGP, either as an encrypted attachmen
 
 Signed messages that are not encrypted show the same signature line above the message. A signature only counts when it covers everything the message shows; a signed block next to other text or a formatted version is not reported as signed.
 
-To send encrypted or signed mail, see [Writing mail](writing.md#encrypting-and-signing).
+To send encrypted or signed mail, see [Writing mail](/en/docs/writing/#encrypting-and-signing).
 
 ## Diagnostic logs
 

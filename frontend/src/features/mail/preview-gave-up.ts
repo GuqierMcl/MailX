@@ -35,7 +35,7 @@ export function nextGaveUpExpiry() {
   return earliest === null ? null : earliest + GAVE_UP_MS
 }
 
-/** Forgets everything; for tests. */
+/** Clear failed preview attempts when the workbench session ends. */
 export function resetGaveUp() {
   gaveUp.clear()
   changed()

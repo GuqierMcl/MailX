@@ -10,6 +10,7 @@ use std::fs;
 use std::future::{Ready, ready};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use axum::body::Body;
@@ -78,7 +79,6 @@ pub struct ResolvedWebBranding {
     pub brand_name: Option<String>,
     pub app_description: Option<String>,
     pub og_image_url: Option<String>,
-    pub explicit_public_origin: Option<String>,
     /// Startup-loaded allowlist of explicitly configured `/custom/<file>` image
     /// assets. Unlisted paths in `MAILX_CUSTOM_STATIC_DIR` are never served.
     pub assets: HashMap<String, CustomBrandAsset>,
@@ -176,7 +176,7 @@ impl WebBrandingConfig {
         })
     }
 
-    pub fn resolve(&self, explicit_origin: Option<&str>) -> Result<ResolvedWebBranding, String> {
+    pub fn resolve(&self) -> Result<ResolvedWebBranding, String> {
         let mut assets = HashMap::new();
         let dir = self.custom_static_dir.as_deref();
         let mut load = |u: &Option<String>| -> Result<Option<String>, String> {
@@ -201,9 +201,6 @@ impl WebBrandingConfig {
             brand_name: self.brand_name.clone(),
             app_description: self.app_description.clone(),
             og_image_url,
-            explicit_public_origin: explicit_origin
-                .map(|s| s.trim_end_matches('/').to_owned())
-                .filter(|s| !s.is_empty()),
             dto: (!dto.is_empty()).then_some(dto),
             assets,
         })
@@ -322,7 +319,7 @@ fn strip_link_rels(html: &str, rels: &[&str]) -> String {
     out
 }
 
-pub fn render_branded_index_html(base_html: &str, b: &ResolvedWebBranding) -> String {
+pub fn render_branded_index_html(base_html: &str, b: &ResolvedWebBranding, origin: &str) -> String {
     let mut html = base_html.to_owned();
     let dto = b.dto.as_ref();
     let mut meta = Vec::new();
@@ -398,10 +395,7 @@ pub fn render_branded_index_html(base_html: &str, b: &ResolvedWebBranding) -> St
         ));
     }
     if let Some(og) = &b.og_image_url {
-        let esc = escape_html(&match &b.explicit_public_origin {
-            Some(o) => format!("{o}{og}"),
-            None => og.clone(),
-        });
+        let esc = escape_html(&format!("{origin}{og}"));
         meta.push("    <meta property=\"og:type\" content=\"website\" />".to_owned());
         meta.push(format!(
             "    <meta property=\"og:image\" content=\"{esc}\" />"
@@ -447,14 +441,29 @@ pub fn render_branded_manifest_json(base_json: &str, b: &ResolvedWebBranding) ->
 }
 
 #[derive(Clone)]
-pub struct StaticDocService(Bytes, &'static str);
+pub struct StaticDocService {
+    content: DocContent,
+    mime: &'static str,
+}
+
+#[derive(Clone)]
+enum DocContent {
+    Manifest(Bytes),
+    Index(Arc<str>, Arc<crate::state::AppState>),
+}
 
 impl StaticDocService {
-    pub fn html(s: String) -> Self {
-        Self(Bytes::from(s), "text/html; charset=utf-8")
+    pub fn html(s: String, state: Arc<crate::state::AppState>) -> Self {
+        Self {
+            content: DocContent::Index(s.into(), state),
+            mime: "text/html; charset=utf-8",
+        }
     }
     pub fn manifest(s: String) -> Self {
-        Self(Bytes::from(s), "application/manifest+json; charset=utf-8")
+        Self {
+            content: DocContent::Manifest(s.into()),
+            mime: "application/manifest+json; charset=utf-8",
+        }
     }
 }
 
@@ -468,12 +477,19 @@ impl<B> Service<Request<B>> for StaticDocService {
     fn call(&mut self, req: Request<B>) -> Self::Future {
         let resp = match *req.method() {
             Method::GET => Response::builder()
-                .header(header::CONTENT_TYPE, self.1)
+                .header(header::CONTENT_TYPE, self.mime)
                 .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-                .body(Body::from(self.0.clone()))
+                .body(Body::from(match &self.content {
+                    DocContent::Manifest(bytes) => bytes.clone(),
+                    DocContent::Index(index, state) => Bytes::from(render_branded_index_html(
+                        index,
+                        &state.branding,
+                        &state.public_origin(),
+                    )),
+                }))
                 .unwrap(),
             Method::HEAD => Response::builder()
-                .header(header::CONTENT_TYPE, self.1)
+                .header(header::CONTENT_TYPE, self.mime)
                 .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
                 .body(Body::empty())
                 .unwrap(),

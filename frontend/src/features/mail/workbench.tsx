@@ -29,6 +29,7 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/componen
 import { cachedAppearance } from '@/lib/appearance'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
 import { composeKeys, contactKeys, identityKeys, mailKeys, markMailStaleAfterSync, rereadMailAfterSync, tagKeys } from '@/lib/query-client'
+import { beginSettingsResync } from '@/lib/settings-cache'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import type { SwipeReaderAction } from './inbox-swipe'
 import { EmailList, type ListFilter, type RevealRequest } from './email-list'
@@ -59,7 +60,7 @@ import { canSend } from '@/features/accounts/account-status'
 import { useDebouncedLayoutSave, useSettings, useUpdateAppearance, useUpdateLayout, useUpdateMailSettings, useUpdateNotifications, useUpdateProfiles } from '@/features/settings/settings-queries'
 import { AvatarSourceProvider } from './sender-avatar'
 import { ContactDirectoryProvider } from '@/features/contacts/contact-directory'
-import { isMac, onDesktopShell, supports } from '@/lib/host'
+import { isMac, onDesktopShell, supports, transport } from '@/lib/host'
 import { useControlProfileShortcuts, useProfileMenuCommands } from '@/features/app-menu/profile-commands'
 import { ProfileSwitcher } from './profile-switcher'
 import { profileSender, narrowAccountIds } from './profile-scope'
@@ -159,7 +160,7 @@ import { useComposeActions, useComposeEvents, useDrafts, useOutbox, type OpenInt
 import { useInlineComposer } from '@/features/outbox/use-inline-composer'
 import { InlineComposerPane } from '@/features/outbox/inline-composer'
 import { FloatingComposer } from '@/features/outbox/floating-composer'
-import { subscribeWebComposerOpen } from '@/lib/http-client'
+import { subscribeWebComposerOpen, subscribeWebInitialOpen } from '@/lib/http-client'
 import { clearRemovedAccount } from './account-removal'
 import { useDesktopActions } from '@/features/lifecycle/use-desktop-actions'
 import { invokeAppMenuCommand, menuModalSelector, useAppMenuCommands } from '@/features/app-menu/commands'
@@ -174,7 +175,7 @@ import {
   isOnboardingCompleted,
   markOnboardingCompleted,
 } from '@/features/onboarding/onboarding-storage'
-import { WebUserSessionContext } from '@/features/web-auth/web-instance-security-context'
+import { WebSessionContext } from '@/features/web-auth/web-instance-security-context'
 import { WebWorkbenchTitleBarBrand } from '@/features/web-auth/web-branding-chrome'
 import { AssistantChatProvider } from '@/features/ai/assistant-chat-provider'
 import { AssistantCapsule, AssistantIsland, type AssistantView } from '@/features/ai/assistant-island'
@@ -323,15 +324,14 @@ export function Workbench({ client }: { client: MailxClient }) {
   const [senderChoice, setSenderChoice] = useState<{ intent?: OpenIntent } | null>(null)
   const [addingAccount, setAddingAccount] = useState(false)
   const [aiSetupOpen, setAiSetupOpen] = useState(false)
-  const webSession = useContext(WebUserSessionContext)
-  const webUserId = webSession?.user.id ?? null
+  const webInstanceId = useContext(WebSessionContext)?.instanceId ?? null
   const [hadAccounts, setHadAccounts] = useState(false)
   const [onboarding, setOnboarding] = useState<{ mode: OnboardingMode; initialAct: OnboardingAct } | null>(() => (
     hasOnboardingPreviewParam() ? { mode: 'replay', initialAct: 'welcome' } : null
   ))
   useEffect(() => {
-    if (onboarding) clearPendingWebPostSetupOnboarding()
-  }, [onboarding])
+    if (onboarding) clearPendingWebPostSetupOnboarding(webInstanceId)
+  }, [onboarding, webInstanceId])
   const [onboardingLeaving, setOnboardingLeaving] = useState(false)
   const [navEntrance, setNavEntrance] = useState(false)
   const onboardingExitTimer = useRef<number | null>(null)
@@ -369,8 +369,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const removedAccounts = useRef(new Set<string>())
   const { tasks: backfillTasks, setTasks: setBackfillTasks } = useBackfillTasks(client)
   const offlineStatuses = useOfflineDownload(client)
-  const [loadingOlderFolderId, setLoadingOlderFolderId] = useState<string | null>(null)
-  const [loadOlderError, setLoadOlderError] = useState<string | null>(null)
+  const [olderRequest, setOlderRequest] = useState<{ folderId: string, error: string | null } | null>(null)
   // The message the reader shows. It is its own state, not "whichever listed message
   // matches": changing mailbox, filter or search, or the list refreshing, never
   // closes it. Only opening another message, closing it, or it ceasing to exist does.
@@ -613,8 +612,8 @@ export function Workbench({ client }: { client: MailxClient }) {
     setHadAccounts(true)
   }
   if (!treeLoading && !tree.isError && accounts.length === 0 && !onboarding) {
-    const mode: OnboardingMode = hadAccounts || isOnboardingCompleted(webUserId) ? 'readd' : 'firstRun'
-    const skipWelcome = mode === 'firstRun' && hasPendingWebPostSetupOnboarding()
+    const mode: OnboardingMode = hadAccounts || isOnboardingCompleted(webInstanceId) ? 'readd' : 'firstRun'
+    const skipWelcome = mode === 'firstRun' && hasPendingWebPostSetupOnboarding(webInstanceId)
     setOnboarding({ mode, initialAct: mode === 'firstRun' && !skipWelcome ? 'welcome' : 'account' })
   }
   const accountOrder = settingsQuery.data?.settings.layout.accountOrder
@@ -824,7 +823,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   useLayoutEffect(() => {
     let active = true
     const currentAccounts = new Map<string, string>(JSON.parse(accountIdentity))
-    const apply = (state: AccountSyncState) => {
+    const apply = (state: AccountSyncState, afterGap = false) => {
       if (!active || removedAccounts.current.has(state.accountId)) return
       const source = currentAccounts.get(state.accountId)
       const previous = syncSnapshots.current[state.accountId]
@@ -833,6 +832,8 @@ export function Workbench({ client }: { client: MailxClient }) {
         ? previous : undefined
       syncSnapshots.current = { ...syncSnapshots.current, [state.accountId]: state }
       setSyncStates(syncSnapshots.current)
+      // The stream gap already triggered a reload for the new baseline.
+      if (afterGap && !previous) return
       // A queried snapshot also recovers notifications missed while the tree was loading.
       // Revision zero is the initial baseline, so an unchanged snapshot cannot loop.
       if (state.folderRevision !== (previousGeneration?.folderRevision ?? 0) ||
@@ -845,12 +846,49 @@ export function Workbench({ client }: { client: MailxClient }) {
       }
     }
     const stop = client.onSyncState(apply)
-    client.listSyncStates().then(
-      (states) => active && states.forEach((state) => apply(state)),
-      () => undefined,
-    )
+    let snapshotRequest = 0
+    const readSnapshots = (afterGap = false) => {
+      const request = ++snapshotRequest
+      void client.listSyncStates().then((states) => {
+        if (!active || request !== snapshotRequest) return
+        states.forEach((state) => apply(state, afterGap))
+        if (afterGap && states.length === 0) setSyncStates(syncSnapshots.current)
+      }, () => undefined)
+    }
+    const refreshMailAfterGap = () => {
+      // A restarted server can reuse generation and sequence numbers. Accept
+      // live events from the new stream while its snapshot is in flight.
+      syncSnapshots.current = {}
+      readSnapshots(true)
+      // A first page in flight has no cached data yet. Cancel it explicitly so
+      // refetching cannot reuse a request started before the stream opened.
+      const activeLists = { queryKey: mailKeys.emailLists(), type: 'active' } as const
+      void queryClient.cancelQueries({ ...activeLists, predicate: (query) => query.state.data === undefined })
+      markMailStaleAfterSync(queryClient)
+      // Keep the last displayed scope revision. An identical snapshot won't run
+      // the list effect again, and the next live change must still compare to it.
+      void queryClient.refetchQueries(activeLists)
+    }
+    const stopInitialOpen = subscribeWebInitialOpen(client, () => {
+      // StartupGate can preload the tree and the workbench can read sync state
+      // and rows before SSE is listening. Each can change independently.
+      refreshMailAfterGap()
+      void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
+    })
+    const stopResync = client.onResync(() => {
+      if (!active) return
+      if (transport === 'http') beginSettingsResync(queryClient)
+      refreshMailAfterGap()
+      scheduleTreeReload()
+      void queryClient.invalidateQueries({
+        predicate: ({ queryKey }) => queryKey[0] !== mailKeys.all[0] && queryKey[0] !== tagKeys.all[0],
+      })
+    })
+    readSnapshots()
     return () => {
       active = false
+      stopInitialOpen?.()
+      stopResync()
       stop()
     }
   }, [client, accountIdentity, scheduleTreeReload, queryClient])
@@ -1278,7 +1316,13 @@ export function Workbench({ client }: { client: MailxClient }) {
     const previous = listedRevisions.current.get(viewKey)
     listedRevisions.current.set(viewKey, scopeRevision)
     if (previous !== undefined && previous !== scopeRevision) {
-      void queryClient.invalidateQueries({ queryKey: listKey, exact: true })
+      const target = { queryKey: listKey, exact: true }
+      // A live SSE update can overtake the first page requested on open.
+      // Invalidation alone would reuse that pending read until it has data.
+      if (transport === 'http' && queryClient.getQueryData(listKey) === undefined) {
+        void queryClient.cancelQueries(target)
+      }
+      void queryClient.invalidateQueries(target)
     }
   }, [queryClient, listKey, viewKey, scopeRevision, mailView, treeLoading])
 
@@ -2780,17 +2824,20 @@ export function Workbench({ client }: { client: MailxClient }) {
   const loadMore = () => {
     if (list.hasNextPage && !list.isFetching) void list.fetchNextPage()
   }
-  const handleLoadOlder = useCallback(() => {
+  const folderRequest = olderRequest?.folderId === folderId ? olderRequest : null
+  const handleLoadOlder = useCallback(async () => {
     if (!folderId) return
-    setLoadOlderError(null)
-    setLoadingOlderFolderId(folderId)
-    client.loadOlderFolder(folderId).then((next) => {
-      setBackfillTasks(next)
-    }).catch((error: unknown) => {
-      setLoadOlderError(errorText(error))
-    }).finally(() => {
-      setLoadingOlderFolderId((current) => current === folderId ? null : current)
-    })
+    const pending = { folderId, error: null }
+    setOlderRequest(pending)
+    const request = () => client.loadOlderFolder(folderId)
+    try {
+      if (transport === 'http') await setBackfillTasks(request)
+      else setBackfillTasks(await request())
+      setOlderRequest((current) => current === pending ? null : current)
+    } catch (error) {
+      const message = errorText(error)
+      setOlderRequest((current) => current === pending ? { folderId, error: message } : current)
+    }
   }, [client, folderId, setBackfillTasks])
 
   // The assistant: the capsule and Cmd/Ctrl+J open its island beside the mail; on the Now page they
@@ -3711,8 +3758,8 @@ export function Workbench({ client }: { client: MailxClient }) {
 
   const refreshAccounts = () => queryClient.invalidateQueries({ queryKey: mailKeys.all })
   const finishOnboarding = useCallback(() => {
-    clearPendingWebPostSetupOnboarding()
-    markOnboardingCompleted(webUserId)
+    clearPendingWebPostSetupOnboarding(webInstanceId)
+    markOnboardingCompleted(webInstanceId)
     navigationHistory.reset()
     if (
       onboarding?.mode === 'firstRun'
@@ -3739,7 +3786,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         setNavEntrance(false)
       }, 460)
     }, 420)
-  }, [navigationHistory, onboarding?.mode, reducedMotion, resolvedSidebar.hidden, settingsQuery.data?.settings.general.startupView, webUserId])
+  }, [navigationHistory, onboarding?.mode, reducedMotion, resolvedSidebar.hidden, settingsQuery.data?.settings.general.startupView, webInstanceId])
 
   const resetProfileView = (next: Mailbox) => {
     navigationHistory.reset()
@@ -4037,8 +4084,8 @@ export function Workbench({ client }: { client: MailxClient }) {
   )
   const activeOnboarding = onboarding ?? (!treeLoading && !tree.isError && accounts.length === 0
     ? (() => {
-        const mode: OnboardingMode = hadAccounts || isOnboardingCompleted(webUserId) ? 'readd' : 'firstRun'
-        const skipWelcome = mode === 'firstRun' && hasPendingWebPostSetupOnboarding()
+        const mode: OnboardingMode = hadAccounts || isOnboardingCompleted(webInstanceId) ? 'readd' : 'firstRun'
+        const skipWelcome = mode === 'firstRun' && hasPendingWebPostSetupOnboarding(webInstanceId)
         return { mode, initialAct: (mode === 'firstRun' && !skipWelcome ? 'welcome' : 'account') as OnboardingAct }
       })()
     : null)
@@ -4052,7 +4099,7 @@ export function Workbench({ client }: { client: MailxClient }) {
           accounts={displayAccounts}
           syncStates={currentSyncStates}
           leaving={onboardingLeaving}
-          webUserId={webUserId}
+          webInstanceId={webInstanceId}
           onAccountCreated={() => { refreshAccounts() }}
           onOpenSettings={setSettings}
           onComplete={finishOnboarding}
@@ -5199,8 +5246,8 @@ export function Workbench({ client }: { client: MailxClient }) {
                   syncedAfter: latestCoverage.syncedAfter,
                   historyReachedEnd: latestCoverage.historyReachedEnd,
                   canLoadOlder: singleFolderView,
-                  loadingOlder: Boolean(loadingOlderFolderId === folderId || activeAccountBackfill),
-                  loadOlderError: singleFolderView ? loadOlderError : null,
+                  loadingOlder: Boolean(folderRequest?.error === null || activeAccountBackfill),
+                  loadOlderError: singleFolderView ? folderRequest?.error : null,
                   onLoadOlder: singleFolderView ? handleLoadOlder : undefined,
                   onAdjustSyncRange: singleFolderView && selectedAccountId
                     ? () => setAccountsTarget({ accountId: selectedAccountId })

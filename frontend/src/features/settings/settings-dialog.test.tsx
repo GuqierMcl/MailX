@@ -10,6 +10,7 @@ import { DEFAULT_BADGE, DEFAULT_NOTIFICATIONS } from '@/features/notifications/d
 import { DEFAULT_NOW } from '@/features/now/modules/defaults'
 import { DEFAULT_LAYOUT } from '@/features/shell/layout-defaults'
 import { UpdaterProvider } from '@/features/updater/updater-provider'
+import { WebSessionContext, type WebSession } from '@/features/web-auth/web-instance-security-context'
 import { i18n } from '@/i18n'
 
 function renderDialog(client = testClient(), target: SettingsTarget = { section: 'appearance' }) {
@@ -638,14 +639,70 @@ describe('settings search', () => {
     await waitFor(() => expect(target).toHaveClass('settings-anchor-flash'))
   })
 
-  it('keeps results in a bounded overlay so the narrow strip cannot overflow or jump', async () => {
+  it('keeps results in a bounded overlay covering the narrow nav strip directly below the search header', async () => {
     const { dialog, input } = renderSearch()
     await userEvent.type(input, '设置')
     const panel = within(dialog).getByTestId('settings-search-panel')
-    expect(panel).toHaveClass('absolute', 'top-full', 'overflow-y-auto', 'md:inset-0')
-    expect(panel.className).toContain('max-h-[min(60dvh,22rem,calc(100dvh-11rem))]')
+    expect(panel).toHaveClass('absolute', 'top-0', 'overflow-y-auto', 'md:inset-0')
+    expect(panel.className).toContain('max-h-[min(60dvh,22rem,calc(100dvh-8rem))]')
     expect(panel.previousElementSibling?.tagName).toBe('NAV')
     expect(dialog).toHaveClass('overflow-hidden')
     expect(dialog.querySelector('nav')).toBeInTheDocument()
+  })
+
+  it('auto-expands a folded SettingsDisclosure when jumping to a nested setting', async () => {
+    const scrollIntoView = vi.spyOn(Element.prototype, 'scrollIntoView')
+    const { dialog, input } = renderSearch({ target: { section: 'general' } })
+    await userEvent.type(input, '模型目录')
+    const option = await waitFor(() => {
+      const element = dialog.querySelector<HTMLElement>('[data-settings-search-option="ai.catalog"]')
+      expect(element).not.toBeNull()
+      return element!
+    })
+    await userEvent.click(option)
+
+    expect(within(dialog).getByRole('heading', { name: 'AI' })).toBeInTheDocument()
+    const target = await waitFor(() => {
+      const element = dialog.querySelector<HTMLElement>('[data-settings-anchor="ai.catalog"]')
+      expect(element).not.toBeNull()
+      return element!
+    })
+    await waitFor(() => expect(target).toHaveClass('settings-anchor-flash'))
+    expect(scrollIntoView.mock.contexts).toContain(target)
+  })
+
+  it('includes Web Account and Server settings only when a self-hosted Web session is active', async () => {
+    const { dialog: desktopDialog, input: desktopInput } = renderSearch({ target: { section: 'general' } })
+    await userEvent.type(desktopInput, '两步验证')
+    expect(desktopDialog.querySelector('[data-settings-search-option="webAccount.totp"]')).toBeNull()
+    await userEvent.clear(desktopInput)
+    await userEvent.type(desktopInput, 'trustedProxies')
+    expect(desktopDialog.querySelector('[data-settings-search-option="server.trustedProxies"]')).toBeNull()
+
+    const session: WebSession = {
+      owner: { email: 'owner@example.test', displayName: 'Owner', totpEnabled: false },
+      instanceId: 'inst-1',
+      sessionGeneration: 1,
+      loginMethod: 'local',
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      updateSession: vi.fn(),
+      notifyOtherTabs: vi.fn(),
+      onLoggedOut: vi.fn(),
+    }
+    render(
+      <WebSessionContext.Provider value={session}>
+        <SettingsDialog client={testClient()} target={{ section: 'general' }} onClose={vi.fn()} />
+      </WebSessionContext.Provider>,
+    )
+    const dialogs = screen.getAllByRole('dialog')
+    const webDialog = dialogs[dialogs.length - 1]
+    const webInput = within(webDialog).getByRole('combobox', { name: '搜索设置' })
+
+    await userEvent.type(webInput, '两步验证')
+    expect(webDialog.querySelector('[data-settings-search-option="webAccount.totp"]')).not.toBeNull()
+
+    await userEvent.clear(webInput)
+    await userEvent.type(webInput, '反向代理')
+    expect(webDialog.querySelector('[data-settings-search-option="server.trustedProxies"]')).not.toBeNull()
   })
 })

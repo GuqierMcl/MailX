@@ -13,10 +13,36 @@
       docEl.setAttribute("data-translucent", "");
     }
 
+    // Keep this display-only hint in sync with instance-storage.ts. No other
+    // cache is selected until the Web session has been confirmed.
+    var instance = null;
+    if (!isDesktop) {
+      try {
+        var hint = sessionStorage.getItem("mailx.boot.instance");
+        if (hint && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(hint)) instance = hint;
+      } catch (_e) {}
+    }
+    function preference(key, valid) {
+      if (instance) {
+        try {
+          var scoped = JSON.parse(localStorage.getItem(key + ".instance." + instance) || "null");
+          if (scoped && valid(scoped)) return scoped;
+        } catch (_e) {}
+      }
+      return JSON.parse(localStorage.getItem(key) || "null");
+    }
+    function validLocale(value) {
+      return (value.language === "system" || value.language === "zh-CN" || value.language === "en") &&
+        (value.effectiveLocale === "zh-CN" || value.effectiveLocale === "en");
+    }
+    function validTheme(value) {
+      return value.theme === "light" || value.theme === "dark" || value.theme === "system";
+    }
+
     var bootLocale = null;
     try {
-      var cachedLang = JSON.parse(localStorage.getItem("mailx.language") || "null");
-      if (cachedLang && (cachedLang.effectiveLocale === "zh-CN" || cachedLang.effectiveLocale === "en")) {
+      var cachedLang = preference("mailx.language", validLocale);
+      if (cachedLang && validLocale(cachedLang)) {
         bootLocale = cachedLang.effectiveLocale;
       }
     } catch (_e1) {}
@@ -36,8 +62,8 @@
     var theme = "system";
     var appIcon = "dark";
     try {
-      var cachedApp = JSON.parse(localStorage.getItem("mailx.appearance") || "null");
-      if (cachedApp && (cachedApp.theme === "light" || cachedApp.theme === "dark" || cachedApp.theme === "system")) {
+      var cachedApp = preference("mailx.appearance", validTheme);
+      if (cachedApp && validTheme(cachedApp)) {
         theme = cachedApp.theme;
       } else {
         var legacy = localStorage.getItem("mailx.theme");

@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { StartupGate } from './startup-gate'
 import { testClient } from '@/features/accounts/test-fixtures'
+import { Workbench } from '@/features/mail/workbench'
 import { DEFAULT_APPEARANCE, cacheAppearance } from '@/lib/appearance'
 import type { MailxClient } from '@/lib/mailx-client'
 
@@ -16,10 +17,14 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
+function renderStartup(client: MailxClient) {
+  render(<StartupGate client={client}><Workbench client={client} /></StartupGate>)
+}
+
 describe('startup gate', () => {
   it('does not query or emulate a host when rendered in a browser', () => {
     const client = { ...testClient(), available: false }
-    render(<StartupGate client={client} />)
+    renderStartup(client)
     expect(screen.getByText('桌面能力不可用')).toBeInTheDocument()
     expect(client.getStartupStatus).not.toHaveBeenCalled()
     expect(client.listAccounts).not.toHaveBeenCalled()
@@ -29,7 +34,12 @@ describe('startup gate', () => {
     const pending = deferred<Awaited<ReturnType<MailxClient['getStartupStatus']>>>()
     const client = testClient()
     client.getStartupStatus.mockReturnValueOnce(pending.promise)
-    render(<StartupGate client={client}><span>ready content</span></StartupGate>)
+    render(
+      <StartupGate client={client}>
+        <Workbench client={client} />
+        <span>ready content</span>
+      </StartupGate>,
+    )
 
     const status = screen.getByRole('status', { name: '正在初始化本地数据' })
     expect(status).toBeInTheDocument()
@@ -50,7 +60,7 @@ describe('startup gate', () => {
       const pending = deferred<Awaited<ReturnType<MailxClient['getStartupStatus']>>>()
       const client = testClient()
       client.getStartupStatus.mockReturnValueOnce(pending.promise)
-      render(<StartupGate client={client} />)
+      renderStartup(client)
       const status = screen.getByRole('status', { name: '正在初始化本地数据' })
       expect(status.querySelector('img[src$="logo-light.svg"]')).toBeInTheDocument()
     } finally {
@@ -63,7 +73,7 @@ describe('startup gate', () => {
     client.getStartupStatus
       .mockResolvedValueOnce({ state: 'initializing', revision: 1 })
       .mockResolvedValueOnce({ state: 'ready', revision: 2 })
-    render(<StartupGate client={client} />)
+    renderStartup(client)
     await waitFor(() => expect(client.getStartupStatus).toHaveBeenCalledTimes(1))
     await new Promise((resolve) => setTimeout(resolve, 550))
     await waitFor(() => expect(client.getStartupStatus).toHaveBeenCalledTimes(2))
@@ -78,7 +88,7 @@ describe('startup gate', () => {
       .mockResolvedValueOnce({ state: 'failed', revision: 1, canRetry: true, error: { code: 'storageUnavailable', message: '本地数据暂时不可用。', field: null } })
       .mockResolvedValueOnce({ state: 'failed', revision: 2, canRetry: true, error: { code: 'storageUnavailable', message: '本地数据暂时不可用。', field: null } })
     client.retryStartup.mockRejectedValueOnce(new Error('transport lost'))
-    render(<StartupGate client={client} />)
+    renderStartup(client)
     await userEvent.click(await screen.findByRole('button', { name: '重试初始化' }))
     expect(screen.queryByRole('button', { name: '退出登录' })).toBeNull()
     await waitFor(() => expect(client.getStartupStatus).toHaveBeenCalledTimes(2))
@@ -90,7 +100,7 @@ describe('startup gate', () => {
     const client = testClient([], { state: 'failed', revision: 3, canRetry: true, error: { code: 'storageUnavailable', message: '当前错误。', field: null } })
     client.getStartupStatus.mockResolvedValueOnce({ state: 'failed', revision: 3, canRetry: true, error: { code: 'storageUnavailable', message: '当前错误。', field: null } })
     client.retryStartup.mockResolvedValueOnce({ state: 'failed', revision: 2, canRetry: true, error: { code: 'internal', message: '旧错误。', field: null } })
-    render(<StartupGate client={client} />)
+    renderStartup(client)
     await userEvent.click(await screen.findByRole('button', { name: '重试初始化' }))
     await waitFor(() => expect(client.retryStartup).toHaveBeenCalledTimes(1))
     expect(screen.getByText('无法读写本地数据，请检查可用空间与访问权限。')).toBeInTheDocument()
@@ -105,7 +115,7 @@ describe('startup gate', () => {
         revision: 2,
         migration: { fromVersion: 74, toVersion: 77, currentVersion: 76 },
       })
-      render(<StartupGate client={client} />)
+      renderStartup(client)
       await act(async () => { await Promise.resolve() })
 
       const status = screen.getByRole('status', { name: '正在初始化本地数据' })
@@ -126,7 +136,7 @@ describe('startup gate', () => {
     vi.useFakeTimers()
     try {
       const client = testClient([], { state: 'initializing', revision: 1 })
-      render(<StartupGate client={client} />)
+      renderStartup(client)
       await act(async () => { await Promise.resolve() })
       await act(async () => { vi.advanceTimersByTime(3500) })
 
@@ -157,7 +167,7 @@ describe('startup gate', () => {
       mcpAgentsNeedRefresh: false,
     })
 
-    render(<StartupGate client={client} />)
+    renderStartup(client)
     expect(await screen.findByText(/找不到之前设置的自定义数据存储目录/)).toBeInTheDocument()
     expect(screen.getByText('E:\\MailX')).toBeInTheDocument()
 
@@ -187,7 +197,7 @@ describe('startup gate', () => {
       mcpAgentsNeedRefresh: false,
     })
 
-    render(<StartupGate client={client} />)
+    renderStartup(client)
     expect(await screen.findByText(/请先将便携版压缩包完整解压/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '重试初始化' })).toBeNull()
   })
@@ -217,7 +227,7 @@ describe('startup gate', () => {
       message: '',
     })
 
-    render(<StartupGate client={client} />)
+    renderStartup(client)
     expect(await screen.findByText('D:\\BrokenMailX')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '恢复默认位置' }))
     const dialog = await screen.findByRole('dialog', { name: '恢复为系统默认数据目录？' })

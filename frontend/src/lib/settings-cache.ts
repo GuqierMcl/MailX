@@ -2,11 +2,16 @@ import type { QueryClient } from '@tanstack/react-query'
 import type { AppSettings, SettingsSnapshot } from '@/generated/accounts'
 import { settingsKeys } from './query-client'
 
-type Edit = { section: keyof AppSettings; change: object }
-type State = { epoch: number; committed?: SettingsSnapshot; edits: Map<symbol, Edit> }
+type Edit = { section: keyof AppSettings; change?: object }
+type State = {
+  epoch: number
+  committed?: SettingsSnapshot
+  edits: Map<symbol, Edit>
+  needsBaseline?: boolean
+}
 
 /** A pending edit together with the session that started it. */
-export type SettingsEdit = { epoch: number; token?: symbol }
+export type SettingsEdit = { epoch: number; token: symbol }
 
 const states = new WeakMap<QueryClient, State>()
 const sessions = new WeakMap<QueryClient, number>()
@@ -48,11 +53,25 @@ function stateFor(client: QueryClient): State {
   return state
 }
 
+/** Keep the visible settings and pending edits while the new process establishes its revision. */
+export function beginSettingsResync(client: QueryClient): void {
+  const state = stateFor(client)
+  state.epoch = ++sessionCounter
+  sessions.set(client, state.epoch)
+  state.needsBaseline = true
+  // Even a first read with no data must be replaced on the next invalidation.
+  void client.cancelQueries({ queryKey: settingsKeys.all })
+}
+
+export function settingsNeedBaseline(client: QueryClient): boolean {
+  return states.get(client)?.needsBaseline === true
+}
+
 function project(state: State): SettingsSnapshot | undefined {
   if (!state.committed) return undefined
   const settings = { ...state.committed.settings }
   for (const { section, change } of state.edits.values()) {
-    Object.assign(settings, { [section]: { ...settings[section], ...change } })
+    if (change) Object.assign(settings, { [section]: { ...settings[section], ...change } })
   }
   return { ...state.committed, settings }
 }
@@ -80,28 +99,43 @@ export function latestSettingsSnapshot(client: QueryClient): SettingsSnapshot | 
 export function acceptSettingsSnapshot(client: QueryClient, snapshot: SettingsSnapshot, epoch: number): SettingsSnapshot {
   if (epoch !== settingsSession(client)) return latestSettingsSnapshot(client) ?? snapshot
   const state = stateFor(client)
-  if (!state.committed || snapshot.revision > state.committed.revision) state.committed = snapshot
+  if (state.needsBaseline || !state.committed || snapshot.revision > state.committed.revision) {
+    state.committed = snapshot
+    state.needsBaseline = false
+  }
   return publish(client, state) ?? snapshot
 }
 
-export function beginSettingsEdit(client: QueryClient, section: keyof AppSettings, change: object): SettingsEdit {
+export function beginSettingsEdit(client: QueryClient, section: keyof AppSettings, change?: object): SettingsEdit {
   const token = Symbol(section)
   const epoch = settingsSession(client)
   const state = stateFor(client)
   state.edits.set(token, { section, change })
-  publish(client, state)
+  if (change) publish(client, state)
   return { epoch, token }
 }
 
 /** Pending UI edits must never be included in a different save request. */
 export function committedSettings(client: QueryClient): AppSettings | undefined {
-  return stateFor(client).committed?.settings
+  const state = stateFor(client)
+  return state.needsBaseline ? undefined : state.committed?.settings
 }
 
-export function finishSettingsEdit(client: QueryClient, edit: SettingsEdit, snapshot?: SettingsSnapshot) {
-  if (edit.epoch !== settingsSession(client)) return
-  const state = stateFor(client)
-  if (edit.token) state.edits.delete(edit.token)
-  if (snapshot) acceptSettingsSnapshot(client, snapshot, edit.epoch)
+export async function finishSettingsEdit(
+  client: QueryClient, edit: SettingsEdit, snapshot?: SettingsSnapshot, reread?: () => Promise<SettingsSnapshot>,
+) {
+  const state = states.get(client)
+  if (!state?.edits.has(edit.token)) return
+  const epoch = state.epoch
+  if (snapshot && edit.epoch !== epoch) {
+    // A disconnect can span a successful save. A later edit cancels background
+    // queries, so keep this confirmation inside the same serialized write.
+    snapshot = await reread?.().catch(() => undefined)
+    // Even a successful reconnect read may predate this write. Invalidate its
+    // baseline on failure, including any reads already in flight before it.
+    if (!snapshot && epoch === settingsSession(client)) beginSettingsResync(client)
+  }
+  state.edits.delete(edit.token)
+  if (snapshot && epoch === state.epoch) acceptSettingsSnapshot(client, snapshot, epoch)
   else publish(client, state)
 }

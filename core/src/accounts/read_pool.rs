@@ -3,7 +3,7 @@
 //! SQLite WAL allows concurrent readers alongside a single active `BEGIN IMMEDIATE`
 //! writer as long as readers use independent `rusqlite::Connection` handles.
 //! Each slot in [`ReadServicePool`] owns a `PRAGMA query_only = ON` connection to
-//! `mailx.sqlite3` while sharing the immutable [`BlobStore`], [`SecretStore`],
+//! the same database while sharing the immutable [`BlobStore`], [`SecretStore`],
 //! diagnostic sink, and once-per-message anomaly deduplication set with the
 //! primary writer [`AccountService`].
 

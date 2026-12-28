@@ -15,8 +15,10 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { TitleBarActions } from '@/features/window-chrome/title-bar'
 import { errorText } from '@/i18n/errors'
+import { transport } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { formatSize } from './format'
+import type { BackfillUpdate } from './use-backfill-tasks'
 
 const QUIET_SHOW_DELAY_MS = 1500
 const RING_RADIUS = 8
@@ -119,7 +121,7 @@ export function SyncTasksButton({
   folders?: Folder[]
   tasks: AccountBackfillTask[]
   offlineStatuses?: Record<string, FolderOfflineStatus>
-  onTasksChange: (tasks: AccountBackfillTask[]) => void
+  onTasksChange: (update: BackfillUpdate) => void | Promise<void>
   onOpenOfflineStorage?: () => void
 }) {
   const { t } = useTranslation('mail')
@@ -159,19 +161,18 @@ export function SyncTasksButton({
     }
   }, [activeCount, hasUrgent, open, delayElapsed])
 
-  const control = useCallback((accountId: string, action: BackfillControlAction) => {
+  const control = useCallback(async (accountId: string, action: BackfillControlAction) => {
     setControlError(null)
     setBusyAccountId(accountId)
-    void client.controlBackfill(accountId, action).then(
-      (next) => {
-        onTasksChange(next)
-      },
-      (error: unknown) => {
-        setControlError(errorText(error))
-      },
-    ).finally(() => {
+    const request = () => client.controlBackfill(accountId, action)
+    try {
+      if (transport === 'http') await onTasksChange(request)
+      else onTasksChange(await request())
+    } catch (error) {
+      setControlError(errorText(error))
+    } finally {
       setBusyAccountId((current) => (current === accountId ? null : current))
-    })
+    }
   }, [client, onTasksChange])
 
   const visible = activeCount > 0 && (hasUrgent || open || delayElapsed)

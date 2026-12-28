@@ -232,6 +232,17 @@ impl Drop for Closing {
     }
 }
 
+/// Host choices for profile identity and activity spanning process restarts.
+#[derive(Default)]
+pub struct CoreOpenOptions {
+    /// Require an existing database prepared by [`crate::initialize_bound_database`].
+    pub database_binding: Option<uuid::Uuid>,
+    /// Keep blank drafts last edited at or after this time for surviving editors.
+    pub retain_blank_drafts_since: Option<chrono::DateTime<chrono::Utc>>,
+    /// Hold queued mail until the host commits startup and calls [`MailxCore::cancel_shutdown`].
+    pub pause_sending: bool,
+}
+
 impl MailxCore {
     /// Opens the store in `path` and starts syncing every account on `runtime`.
     /// `events` hears everything the core reports on its own: sync state
@@ -254,13 +265,33 @@ impl MailxCore {
         events: Events,
         on_migration_progress: Option<&dyn Fn(crate::MigrationProgress)>,
     ) -> Result<Self, AppError> {
-        Self::open_with_options(
+        Self::open_configured(
             path,
             secrets,
             runtime,
             events,
             SendConfig::default(),
             on_migration_progress,
+            CoreOpenOptions::default(),
+        )
+    }
+
+    /// Open with a host's startup policy, using the normal send configuration.
+    pub fn open_with_options(
+        path: &Path,
+        secrets: Arc<dyn SecretStore>,
+        runtime: Handle,
+        events: Events,
+        options: CoreOpenOptions,
+    ) -> Result<Self, AppError> {
+        Self::open_configured(
+            path,
+            secrets,
+            runtime,
+            events,
+            SendConfig::default(),
+            None,
+            options,
         )
     }
 
@@ -274,30 +305,42 @@ impl MailxCore {
         events: Events,
         send: SendConfig,
     ) -> Result<Self, AppError> {
-        Self::open_with_options(path, secrets, runtime, events, send, None)
+        Self::open_configured(
+            path,
+            secrets,
+            runtime,
+            events,
+            send,
+            None,
+            CoreOpenOptions::default(),
+        )
     }
 
-    fn open_with_options(
+    fn open_configured(
         path: &Path,
         secrets: Arc<dyn SecretStore>,
         runtime: Handle,
         events: Events,
         send: SendConfig,
         on_migration_progress: Option<&dyn Fn(crate::MigrationProgress)>,
+        options: CoreOpenOptions,
     ) -> Result<Self, AppError> {
         // Create and lock the profile before touching its shared image cache.
         // On first launch the profile directory may not exist yet.
         let translation = Arc::new(translation::Translations::new(secrets.clone()));
-        let shared_settings =
-            Arc::new(std::sync::RwLock::new(Arc::new(SettingsStore::open(path)?)));
         let diagnostics = events.diagnostics();
         let mut service = AccountService::open_with(
             path,
             secrets.clone(),
+            options.database_binding,
             diagnostics.clone(),
             on_migration_progress,
         )?;
         service.set_diagnostics(diagnostics.clone());
+        // Recovering malformed settings can rename files. Only do this after
+        // the profile has been checked and locked.
+        let shared_settings =
+            Arc::new(std::sync::RwLock::new(Arc::new(SettingsStore::open(path)?)));
         let initial_settings = shared_settings
             .read()
             .ok()
@@ -402,8 +445,11 @@ impl MailxCore {
         // server, so the item is queued again; with the mark it is `unknown`.
         let recovered = crate::accounts::lock_service(&service).recover_outbox(outbox.now())?;
         outbox.shared.announce(recovered);
-        // Blank drafts nobody can be editing any more are crash leftovers.
-        crate::accounts::lock_service(&service).purge_blank_drafts()?;
+        crate::accounts::lock_service(&service)
+            .purge_blank_drafts_before(options.retain_blank_drafts_since)?;
+        if options.pause_sending {
+            outbox.begin_shutdown();
+        }
         for account in &accounts {
             Self::start_workers(&sync, &pop3, &outbox, account);
             bodies.notify_offline(&account.id);

@@ -870,9 +870,16 @@ impl AccountService {
         )
     }
 
-    /// Deletes blank drafts that no live queue item holds; run at startup.
+    /// Recover abandoned drafts after the outbox has settled interrupted sends.
     pub fn purge_blank_drafts(&mut self) -> Result<(), AppError> {
-        self.storage.purge_blank_drafts()
+        self.purge_blank_drafts_before(None)
+    }
+
+    pub(crate) fn purge_blank_drafts_before(
+        &mut self,
+        retain_since: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<(), AppError> {
+        self.storage.purge_blank_drafts(retain_since)
     }
 
     /// Whether the outbox holds the draft (queued or sending).

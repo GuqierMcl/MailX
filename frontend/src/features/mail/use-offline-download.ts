@@ -8,10 +8,10 @@ export function useOfflineDownload(client?: MailxClient) {
   useEffect(() => {
     if (!client) return
     let active = true
-    const emittedAccounts = new Set<string>()
+    let pending: Set<string> | null = null
     const unlisten = client.onOfflineDownload((progress) => {
       if (!active) return
-      emittedAccounts.add(progress.accountId)
+      pending?.add(progress.accountId)
       setStatuses((current) => {
         const next = { ...current }
         for (const [folderId, status] of Object.entries(next)) {
@@ -21,22 +21,31 @@ export function useOfflineDownload(client?: MailxClient) {
         return next
       })
     })
-    void client.listFolderOfflineStatus().then((initial) => {
-      if (!active) return
-      setStatuses((current) => {
-        const next: Record<string, FolderOfflineStatus> = {}
-        // Accounts that emitted while the snapshot was in flight already have
-        // their authoritative live state in `current`; never re-add folders
-        // that a live event removed.
-        for (const folder of initial) {
-          if (!emittedAccounts.has(folder.accountId)) next[folder.folderId] = folder
-        }
-        for (const [folderId, status] of Object.entries(current)) next[folderId] = status
-        return next
-      })
-    }, () => undefined)
+    const refresh = () => {
+      const emittedAccounts = new Set<string>()
+      pending = emittedAccounts
+      void client.listFolderOfflineStatus().then((snapshot) => {
+        if (!active || pending !== emittedAccounts) return
+        pending = null
+        setStatuses((current) => {
+          const next: Record<string, FolderOfflineStatus> = {}
+          // Preserve only accounts updated during this read. A missing folder
+          // in either the snapshot or a newer live event has been removed.
+          for (const folder of snapshot) {
+            if (!emittedAccounts.has(folder.accountId)) next[folder.folderId] = folder
+          }
+          for (const folder of Object.values(current)) {
+            if (emittedAccounts.has(folder.accountId)) next[folder.folderId] = folder
+          }
+          return next
+        })
+      }, () => { if (pending === emittedAccounts) pending = null })
+    }
+    const stopResync = client.onResync(refresh)
+    refresh()
     return () => {
       active = false
+      stopResync()
       unlisten()
     }
   }, [client])

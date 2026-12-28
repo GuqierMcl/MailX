@@ -16,7 +16,7 @@ export function useBodyDownloadPercent(
 
   useEffect(() => {
     if (!active || !client.onBodyDownloadProgress) return
-    return client.onBodyDownloadProgress((event) => {
+    const stop = client.onBodyDownloadProgress((event) => {
       if (event.emailId !== emailId) return
       if (event.done) {
         setProgress(null)
@@ -29,6 +29,12 @@ export function useBodyDownloadPercent(
         return { emailId, percent: Math.max(previous, next) }
       })
     })
+    // This percentage is transient. A missed completion has no snapshot.
+    const stopResync = client.onResync(() => setProgress(null))
+    return () => {
+      stopResync()
+      stop()
+    }
   }, [active, client, emailId])
 
   if (!active || progress?.emailId !== emailId) return null

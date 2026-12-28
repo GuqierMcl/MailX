@@ -10,7 +10,7 @@
 
 - 了解项目：先看[产品范围](product/README.md)，再看[架构总览](architecture/overview.md)。
 - 安装与使用：阅读[用户入门](guides/README.md)（[简体中文](guides/zh-CN/README.md)），了解账号接入、本地缓存、发送、MCP 配置与已知限制。
-- 自托管 Web：查看[服务器架构](architecture/web-server.md)与[自托管指南](guides/zh-CN/self-hosting.md)，了解认证、租户隔离、远程 MCP、部署和恢复。
+- 自托管 Web：查看[服务器架构](architecture/web-server.md)与[自托管指南](guides/zh-CN/self-hosting.md)，了解认证、常驻工作台、远程 MCP、部署和恢复。从测试版切换时，重新配置、复用同步库和手动迁移见[迁移指南](guides/zh-CN/self-hosting-migration.md)。
 - 开始编码：先看[开发指南](development/README.md)和[实施路线图](roadmap/README.md)，根据当前实现与验证缺口选择任务。
 - 准备发布：阅读[发版流程](development/release.md)和[验证指引](development/validation.md)，核对版本、更新日志、安装包与本次 PR 中记录的平台结果。
 - 理解当前账号能力：阅读[账号配置与凭证生命周期](architecture/account-configuration.md)和[应用 API](contracts/app-api.md)。

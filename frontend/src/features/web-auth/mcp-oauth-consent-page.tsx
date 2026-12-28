@@ -9,20 +9,18 @@ import type { MailxClient } from '@/lib/mailx-client'
 import {
   fetchMcpOAuthAuthorizeContext,
   getActiveCsrfToken,
-  logoutWebSession,
   resolveWebBrandName,
   submitMcpOAuthAuthorizeDecision,
   WebAuthApiError,
   type McpOAuthAuthorizeContext,
-  type WebAuthUser,
+  type WebOwner,
 } from './auth-api'
 import { WebAuthControls } from './web-auth-controls'
 import { WebBrandMark } from './web-branding-chrome'
 import { WebInstanceSecurityContext } from './web-instance-security-context'
 
 interface ConsentProps {
-  user: WebAuthUser
-  onLoggedOut: () => void
+  owner: WebOwner
   client?: MailxClient
 }
 
@@ -37,11 +35,11 @@ function isSessionError(error: unknown) {
   return error instanceof WebAuthApiError && (error.code === 'unauthenticated' || error.code === 'csrf_invalid')
 }
 
-function ConsentForm({ user, onLoggedOut, client, csrfToken, search }: ConsentProps & {
+function ConsentForm({ owner, client, csrfToken, search }: ConsentProps & {
   csrfToken: string | null
   search: string
 }) {
-  const { t } = useTranslation('settings')
+  const { t } = useTranslation(['settings', 'common', 'errors'])
   const branding = useContext(WebInstanceSecurityContext)?.branding
   const brandName = resolveWebBrandName(branding)
   const [ctx, setCtx] = useState<McpOAuthAuthorizeContext | null>(null)
@@ -50,7 +48,6 @@ function ConsentForm({ user, onLoggedOut, client, csrfToken, search }: ConsentPr
   const [submitError, setSubmitError] = useState<Error | null>(null)
   const [enableMcp, setEnableMcp] = useState(false)
   const [submitting, setSubmitting] = useState(false)
-  const [switchingAccount, setSwitchingAccount] = useState(false)
   const active = useRef(false)
 
   useEffect(() => {
@@ -60,7 +57,7 @@ function ConsentForm({ user, onLoggedOut, client, csrfToken, search }: ConsentPr
       .then((res) => {
         if (cancelled) return
         setCtx(res)
-        setEnableMcp(!res.mcpEnabled)
+        setEnableMcp(!res.mcpEnabled && res.scopes.includes('mcp:tools'))
       })
       .catch((err) => {
         if (!cancelled) setLoadError(err instanceof Error ? err : new Error())
@@ -71,18 +68,22 @@ function ConsentForm({ user, onLoggedOut, client, csrfToken, search }: ConsentPr
     }
   }, [search, attempt])
 
+  const requestsTools = ctx?.scopes.includes('mcp:tools')
+  const conflict = loadError instanceof WebAuthApiError && loadError.code === 'revision_conflict'
+  const canReload = conflict || isSessionError(loadError)
   const isCurrent = () => active.current && getActiveCsrfToken() === csrfToken && window.location.search === search
 
   const handleDecision = async (approve: boolean) => {
-    if (!ctx || submitting || switchingAccount || !isCurrent()) return
+    if (!ctx || submitting || !isCurrent()) return
     setSubmitting(true)
     setSubmitError(null)
     const params = new URLSearchParams(search)
     const responseType = params.get('response_type') || 'code'
     try {
       const res = await submitMcpOAuthAuthorizeDecision({
+        consentRevision: ctx.consentRevision,
         approve,
-        enableMcp: approve && !ctx.mcpEnabled ? enableMcp : undefined,
+        enableMcp: approve && requestsTools && !ctx.mcpEnabled ? enableMcp : undefined,
         clientId: ctx.clientId,
         redirectUri: ctx.redirectUri,
         responseType,
@@ -95,19 +96,14 @@ function ConsentForm({ user, onLoggedOut, client, csrfToken, search }: ConsentPr
       if (isCurrent()) window.location.assign(res.redirectTo)
     } catch (err) {
       if (!isCurrent()) return
-      setSubmitError(err instanceof Error ? err : new Error())
+      if (err instanceof WebAuthApiError && err.code === 'revision_conflict') {
+        setCtx(null)
+        setLoadError(err)
+      } else {
+        setSubmitError(err instanceof Error ? err : new Error())
+      }
       setSubmitting(false)
     }
-  }
-
-  const handleSwitchAccount = async () => {
-    setSwitchingAccount(true)
-    try {
-      await logoutWebSession()
-    } catch {
-      // Proceed to clear local session state regardless of logout transport result.
-    }
-    onLoggedOut()
   }
 
   return (
@@ -146,10 +142,10 @@ function ConsentForm({ user, onLoggedOut, client, csrfToken, search }: ConsentPr
           </div>
         )}
 
-        {isSessionError(loadError) && (
+        {canReload && (
           <ErrorNotice
-            message={t('webSessionChanged')}
-            actionLabel={t('retry')}
+            message={conflict ? t('errors:conflict') : t('webSessionChanged')}
+            actionLabel={conflict ? t('common:reload') : t('retry')}
             onAction={() => {
               setLoadError(null)
               setAttempt((value) => value + 1)
@@ -157,11 +153,11 @@ function ConsentForm({ user, onLoggedOut, client, csrfToken, search }: ConsentPr
           />
         )}
 
-        {loadError && !isSessionError(loadError) && (
+        {loadError && !canReload && (
           <div className="flex flex-col gap-4">
             <Alert variant="destructive">
               <AlertTitle>{t('webMcpOAuthInvalidTitle')}</AlertTitle>
-              <AlertDescription>{loadError.message || t('mcpActionFailed')}</AlertDescription>
+              <AlertDescription>{t('webMcpOAuthRequestFailed')}</AlertDescription>
             </Alert>
             <Button
               variant="outline"
@@ -177,8 +173,8 @@ function ConsentForm({ user, onLoggedOut, client, csrfToken, search }: ConsentPr
         {ctx && (
           <>
             <div className="flex flex-col gap-3 rounded-lg border border-border/70 bg-muted/30 p-3.5 text-xs">
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex flex-col gap-0.5">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="flex min-w-0 flex-col gap-0.5 wrap-anywhere">
                   <span className="text-muted-foreground">{t('webMcpOAuthClientLabel')}</span>
                   <span className="font-medium text-foreground">{ctx.clientName}</span>
                 </div>
@@ -191,28 +187,17 @@ function ConsentForm({ user, onLoggedOut, client, csrfToken, search }: ConsentPr
 
               <div className="flex flex-col gap-0.5 border-t border-border/50 pt-2">
                 <span className="text-muted-foreground">{t('webMcpOAuthRedirectHostLabel')}</span>
-                <span className="font-medium text-foreground">{ctx.redirectHost}</span>
+                <span className="font-medium wrap-anywhere text-foreground">{ctx.redirectHost}</span>
                 <code className="font-mono text-[11px] break-all text-muted-foreground">
                   {ctx.redirectUri}
                 </code>
               </div>
 
-              <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-2">
-                <div className="flex min-w-0 flex-col gap-0.5">
-                  <span className="text-muted-foreground">{t('webMcpOAuthAccountLabel')}</span>
-                  <span className="truncate font-medium text-foreground">
-                    {ctx.userDisplayName || user.displayName} ({ctx.userEmail || user.email})
-                  </span>
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  disabled={switchingAccount || submitting}
-                  onClick={() => void handleSwitchAccount()}
-                >
-                  {t('webMcpOAuthSwitchAccount')}
-                </Button>
+              <div className="flex flex-col gap-0.5 border-t border-border/50 pt-2">
+                <span className="text-muted-foreground">{t('webMcpOAuthAccountLabel')}</span>
+                <span className="font-medium wrap-anywhere text-foreground">
+                  {owner.displayName ? `${owner.displayName} (${owner.email})` : owner.email}
+                </span>
               </div>
 
               <div className="flex flex-col gap-1.5 border-t border-border/50 pt-2">
@@ -224,11 +209,11 @@ function ConsentForm({ user, onLoggedOut, client, csrfToken, search }: ConsentPr
                     </Badge>
                   ))}
                 </div>
-                <p className="text-[11px] text-muted-foreground">{t('webMcpOAuthScopeMailDesc')}</p>
+                {requestsTools && <p className="text-[11px] text-muted-foreground">{t('webMcpOAuthScopeMailDesc')}</p>}
               </div>
             </div>
 
-            {!ctx.mcpEnabled && (
+            {requestsTools && !ctx.mcpEnabled && (
               <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs">
                 <Checkbox
                   id="enable-remote-mcp"
@@ -250,7 +235,7 @@ function ConsentForm({ user, onLoggedOut, client, csrfToken, search }: ConsentPr
             {submitError && (
               <Alert variant="destructive">
                 <AlertDescription>
-                  {isSessionError(submitError) ? t('webSessionChanged') : submitError.message || t('mcpActionFailed')}
+                  {t(isSessionError(submitError) ? 'webSessionChanged' : 'webMcpOAuthRequestFailed')}
                 </AlertDescription>
               </Alert>
             )}
@@ -259,14 +244,14 @@ function ConsentForm({ user, onLoggedOut, client, csrfToken, search }: ConsentPr
               <Button
                 type="button"
                 variant="outline"
-                disabled={submitting || switchingAccount}
+                disabled={submitting}
                 onClick={() => void handleDecision(false)}
               >
                 {t('webMcpOAuthDeny')}
               </Button>
               <Button
                 type="button"
-                disabled={submitting || switchingAccount}
+                disabled={submitting}
                 onClick={() => void handleDecision(true)}
               >
                 {submitting ? t('webMcpOAuthSubmitting') : t('webMcpOAuthApprove')}

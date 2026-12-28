@@ -125,7 +125,7 @@ core 只处理受支持语言和纯映射规则，不调用 Tauri 或平台 API�
 
 ### 4.4 首屏与运行时行为
 
-`main.tsx` 在 React 首次渲染前，以 localStorage 的 `mailx.language` 中缓存的有效语言初始化同步打包的资源；无缓存时使用浏览器语言映射作临时选择。缓存包含偏好与有效语言，只用于首屏，不是事实来源。`SettingsSync` 挂在业务启动闸门之外，拿到宿主快照后统一更新语言、缓存和 `document.documentElement.lang`。宿主数据不可用时继续显示缓存 / 默认语言及可理解的错误。
+`boot.js` 和 `main.tsx` 在 React 首次渲染前使用相同的语言缓存。Web 刷新时根据当前标签页的 `mailx.boot.instance` 优先读取 `mailx.language.instance.<id>`，缺失或无效时回退到 `mailx.language`，最后使用浏览器语言。桌面端直接读取 `mailx.language`。`SettingsSync` 挂在业务启动闸门之外，拿到宿主快照后统一更新语言、缓存和 `document.documentElement.lang`。宿主数据不可用时继续显示缓存 / 默认语言及可理解的错误。
 
 语言切换通过上下文更新完成，不把 locale 放进应用、邮件阅读会话或编辑器的 React key，不清空数据查询缓存，不重新下载邮件正文。窗口默认标题、Tooltip、无障碍标签和命令面板文案随之更新；日期等格式化结果与文件夹排序沿用现状。带用户主题的窗口标题仍展示主题。
 

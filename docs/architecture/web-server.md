@@ -2,54 +2,75 @@
 
 状态：**已入仓（测试 / 未发布，Tier 2 排在桌面端迭代之后）**。实现位于 `server/`，部署参数、反代和备份流程见[自托管指南](../guides/zh-CN/self-hosting.md)。
 
-> **演进方向（Accepted / Planned）**：MailX 主打个人本地优先、AI 原生邮件工作台，`mailx-server` 定位为**个人单用户自托管工作台**（与桌面端同构，多身份视图通过「空间」区分，`.mailxbak` 与端到端同步 1:1 对齐）。下文记录当前已入仓的过渡实现；正式发布前计划**移除多用户管理与多租户 `TenantManager`**（取消自动创建外部新用户、多用户角色管理与按租户空闲回收，收敛为进程内常驻唯一 `MailxCore` 实例以保障 7×24 后台 IMAP IDLE、定时同步与提醒），同时**保留本地密码（可选 TOTP、会话管理）、可选 OIDC 统一登录与远程 MCP 的外部 OIDC 鉴权**——将 OIDC 收敛为由主人绑定的单用户外部身份（严格匹配 `issuer` 与 `subject`，所有登录方式最终访问同一账号与同一份数据）。后续不再扩展多用户或多租户能力；迁移时尽量保留原用户 ID 与数据关联，兼顾当前仅通过 OIDC 登录的单用户实例平滑过渡。详见 [ADR 0006](../adr/0006-server-multi-client-backend.md#2026-12-修订收敛为单用户自托管实例)。
+MailX Server 为个人单用户工作台提供自托管服务。主人可使用多个邮箱和空间，通过本地密码、可选 TOTP 或已绑定的 OIDC 身份登录同一工作台。产品定位见 [ADR 0006](../adr/0006-server-multi-client-backend.md#2026-12-修订收敛为单用户自托管实例)。
 
-## 宿主生命周期与租户隔离
+## 实例生命周期与目录边界
 
-`mailx-server serve` 先校验配置和主密钥，再初始化认证库、租户管理器和主监听器，按配置启用独立的正文监听器。主监听器提供静态工作台（对 `index.html`、`/oauth/authorize` 及 SPA 回退 HTML 返回 `Cache-Control: no-cache`，对带内容指纹的 `/assets/*` 返回 `public, max-age=31536000, immutable`，对其余根级静态图标与 manifest 返回 `public, max-age=3600, stale-while-revalidate=86400`）、`/api/v1`、SSE 事件和可选的远程 MCP。健康和就绪探针位于主监听器。进程关闭时停止接收新连接，排空租户运行时。
+`mailx-server serve` 在读取配置前安装关停信号监听，校验配置后绑定主监听器和可选的独立正文监听器，再检查实例和主密钥。主监听器提供静态工作台（对 `index.html`、`/oauth/authorize` 及 SPA 回退 HTML 返回 `Cache-Control: no-cache`，对带内容指纹的 `/assets/*` 返回 `public, max-age=31536000, immutable`，对其余根级静态图标与 manifest 返回 `public, max-age=3600, stale-while-revalidate=86400`）、`/api/v1`、SSE 事件和可选的远程 MCP。健康和就绪探针位于主监听器。进程关闭时停止接收新连接，关闭事件流、撤销正文授权、排空请求并关闭常驻核心。
 
-认证数据库位于 `/data/auth/mailx-auth.sqlite3`，保存 Web 用户、会话和 MCP 授权记录。经认证的用户 ID 决定 `/data/users/<UUID>/` 下的租户目录，目录边界校验拒绝路径穿越和越界符号链接。每个租户独占自己的 SQLite、附件、设置、凭证库、同步与发送队列、事件和正文令牌。服务按需初始化租户，限制同时活跃的运行时数，回收满足条件的空闲运行时。当前部署使用单实例和本地磁盘。
+认证库位于 `/data/auth/instance.sqlite3`，包含唯一实例标识与主密钥的配对信息。自动生成的密钥保存在 `/data/auth/master.key`，外置密钥与实例配套管理。邮件库和凭据使用固定的 `/data/mail/`。只在空目录创建新实例。已有目录必须符合当前布局，拒绝未知内容、越界链接和缺失或错误的密钥。
 
-`vault.enc` 实现 core 的 `SecretStore`。每个用户的密钥从 32 字节 `MAILX_MASTER_KEY` 经 HKDF-SHA256 派生，XChaCha20-Poly1305 使用随机 24 字节 nonce，并将用户 ID 作为附加认证数据。写入以临时文件和原子替换完成。认证失败的文件拒绝读取和覆盖。认证库内的 TOTP 密钥也使用主密钥派生的密钥保护。邮件数据库、正文和附件需要由部署方保护存储及备份。
+旧版测试实例的用户 ID、邮件目录和凭据库相互关联。单用户版使用新的实例 ID，拒绝原地接管旧卷。推荐每人用空卷重新部署、注册本地主人并重配访问和授权。个人邮箱配置可通过已有加密同步库合并，也可手动导入 `.mailxbak`。邮件由服务商重新同步，仅本地留存的内容需单独保存。具体步骤见[迁移指南](../guides/zh-CN/self-hosting-migration.md)。
+
+`auth/instance.lock` 限制同卷并发服务进程。认证库记录邮件库首次打开是否成功，已初始化实例要求完整的 `mail/mailx-<uuid>.sqlite3`。新建邮件库先在同目录的临时文件中初始化核心表，并在 `host_binding` 中写入完整实例 UUID，落盘后仅在目标文件缺失时发布。启动、重试和 `reset-owner` 均校验目录、邮件库的归属和实例凭据。SQLite 以主库文件名派生 WAL、SHM 与回滚日志名。目录检查拒绝其他实例的数据库及伴随文件。增量 WAL 可能只有业务页，恢复时需保留同一时点的整卷文件及其原名。邮件库存在非空 WAL 时同时校验主文件和已提交快照的实例标识。停机校验使用内存中的 WAL 索引并关闭自动写回，在线恢复读取正在运行的实例快照。认证库写入中断需要回滚时，先在权限受限的临时副本上用 SQLite 恢复并校验配对信息，再允许打开原库执行恢复。
+
+首次注册提交后或服务重启时，进程主动打开唯一的 `MailxCore`。发件队列在初始化状态写入成功并确认启动时才开始领取任务，关闭信号先到达时保留待发项。多会话共享工作台，最后一次退出后后台任务继续运行。`/api/v1/healthz` 仅报告进程存活，`/api/v1/readyz` 在认证正常且待注册或运行中时返回 200。启动中、故障或关停时返回 503。已登录的主人可通过 `/api/v1/startup` 和 `/api/v1/startup/retry` 查看状态和重试。相应 RPC 使用同一状态与修订号。已打开的 Web 页面通过 SSE 断线和业务接口的 `coreNotReady` 信号复查服务状态，确认失败后进入诊断页。每次推送事件前核验会话，以覆盖独立进程执行的 `reset-owner`。
+
+流式上传在接收文件前验证会话，读完文件后再次校验当前会话、访问来源、CSRF 和运行状态，再将文件交给核心。慢上传期间允许其他页面退出或撤销会话。
+
+`vault.enc` 实现 core 的 `SecretStore`。凭据库密钥由主密钥和实例标识经 HKDF-SHA256 派生，XChaCha20-Poly1305 使用随机 24 字节 nonce，并将实例标识作为附加认证数据。写入以临时文件和原子替换完成。认证失败的文件拒绝读取和覆盖。认证库内的 TOTP 密钥也使用主密钥派生的密钥保护。邮件数据库、正文和附件需要由部署方保护存储及备份。
 
 ## Web 认证
 
-仅在 `local` 或 `both` 模式下且认证库的 `users` 表为空时，`setupRequired` 才为 `true`，网页允许创建本地管理员。首个完成本地注册的用户成为管理员并自动登录。通过 OIDC 创建用户也会关闭网页注册。部署者应在完成首次注册前限制实例的访问范围。
+首次本地注册前 `setupRequired` 为 `true`。首个完成注册的人取得实例所有权，注册入口随即关闭。部署者应在完成注册前限制访问。
 
 服务使用 Argon2id 保存密码哈希。Web 初始化默认启用两步验证（TOTP），用户可明确选择跳过。启用时，浏览器在本地生成二维码，用户扫码并验证 6 位动态验证码后获得 8 个一次性恢复码。本地登录先验证邮箱和密码，仅在启用 TOTP 时再验证动态验证码或未使用的恢复码。
 
-OIDC 模式通过 Discovery、Authorization Code + PKCE S256、`state`（与发起浏览器的短期事务 Cookie 常量时间绑定，仅在校验非空授权码与匹配浏览器绑定后一次性消费并清理该事务 Cookie）、`nonce`、JWKS 和令牌声明验证身份，首次登录按签发者与 subject 建立用户映射。可通过 `MAILX_OIDC_ALLOWED_SUBS` 限制允许登录的 subject。
+主人以本地凭据登录已确认的主站，复验当前密码及已启用的第二因素后发起 OIDC 绑定。候选客户端与密钥只存于内存。绑定和登录分别用一次性事务记录浏览器 Cookie 摘要、`state` 摘要、`nonce` 和 PKCE S256 验证材料。绑定事务额外关联候选编号和发起会话，限时五分钟。回调完成授权码交换、JWKS 验签、发行方、受众、时间和 `nonce` 校验后，仍需原会话确认身份。绑定、密钥密文、修订号、相关会话撤销和审计在同一数据库事务中提交。取消、超时或失败时，原绑定继续生效。
 
-主站用 `HttpOnly`、`SameSite=Lax` 的 Cookie 标识认证库中的可撤销会话，HTTPS 下启用 `Secure`。初始化、OIDC 登录和普通本地登录的会话有效期为 12 小时。本地登录时勾选「在此浏览器保持登录 30 天」（默认不勾选）才签发 30 天会话。到期时间在签发时固定，访问不会续期，服务重启后有效会话仍可用。业务请求通过会话查找租户。浏览器 Web 登录、邮箱供应商授权与远程 MCP 授权各自使用独立凭据。
+登录时精确匹配已绑定的 `issuer` 和 `subject`。登录页在主站提供相应按钮，本地密码始终可用。更换或解除绑定会撤销原 OIDC 会话并清理进行中的授权事务。
+
+主站用 `HttpOnly`、`SameSite=Lax` 的 Cookie 标识认证库中的可撤销会话，HTTP 和 HTTPS 会话分别使用独立的 Cookie 名称。HTTPS 启用 `Secure`，同一主机试用 HTTPS 时仍可通过原 HTTP 页面撤销。初始化、OIDC 登录和普通本地登录的会话有效期为 12 小时。本地登录时勾选「在此浏览器保持登录 30 天」（默认不勾选）才签发 30 天会话。到期时间在签发时固定，访问不会续期，服务重启后有效会话仍可用。核心就绪后，业务请求可访问同一工作台。浏览器 Web 登录、邮箱供应商授权与远程 MCP 授权各自使用独立凭据。
+
+### 服务端设置
+
+登录后经 [Web 实例管理接口](../contracts/app-api.md#自托管-web-实例管理)读取和保存服务端设置。命令要求有效会话、来源与 CSRF，邮件核心未就绪时也可从故障页使用。匿名会话只提供注册、登录、可用 OIDC 和品牌所需信息。正文源在登录成功后才交付给浏览器。
+
+写入使用认证库 `instance_settings` 的独立修订号。在同一写事务复核当前会话与修订号，变更与审计记录一同提交，成功后应用到进程。过期修订号返回 HTTP 409（`revision_conflict`）。相同值保留修订号，其他标签通过通知重新读取生效值。主密钥来源只显示是否外置。
 
 ### 本地认证与会话接口
 
-`GET /api/v1/auth/session` 返回的 `expiresAt` 为会话到期时间（Unix 秒），未登录时为 `null`。下列 POST 均校验请求来源，登录后的安全操作还要求本地会话及匹配的 `X-CSRF-Token`。
+`GET /api/v1/auth/session` 在登录后返回 `owner`（邮箱、显示名和 TOTP 状态）、`instanceId`、`loginMethod`（`local` 或 `oidc`）、`expiresAt`（Unix 秒）和 `csrfToken`。匿名请求的这些字段为 `null`。浏览器按实例标识保存引导进度。下列 POST 均校验请求来源，登录后的安全操作还要求有效会话和匹配的 `X-CSRF-Token`。两种登录方式共用本地凭据复验。
 
 | POST 路径（相对 `/api/v1/auth`） | 请求体 | 行为 |
 | --- | --- | --- |
-| `/local/setup/prepare` → `/local/setup/complete` | `{email, displayName?, password}` → `{prepareToken, totpCode}` | 默认引导流程，先准备二维码，验证新密钥的动态验证码后创建管理员。 |
-| `/local/setup` | `{email, displayName?, password, enableTotp?}` | 单步创建管理员。`enableTotp` 默认 `true`，返回绑定信息和恢复码。显式传 `false` 时 `totpSecret` 和 `otpauthUri` 为 `null`，`recoveryCodes` 为空数组。 |
+| `/local/setup/prepare` → `/local/setup/complete` | `{email, displayName?, password}` → `{prepareToken, totpCode}` | 默认引导流程，先准备二维码，验证新密钥的动态验证码后注册主人。 |
+| `/local/setup` | `{email, displayName?, password}` | 跳过扫码时仅创建本地密码，返回空恢复码数组。 |
 | `/local/login` | `{email, password, rememberMe?, totpCode?}` | `rememberMe` 默认 `false`。收到 `totp_required` 后沿用登录信息和期限选择，补交 `totpCode`。 |
+| `/local/password` | `{password, newPassword, totpCode?}` | 复验后修改本地密码，返回 `{session}`。新密码为 8 至 256 个 UTF-8 字节。 |
 | `/totp/enable/prepare` | `{password}` | 核验密码，返回绑定当前会话的 `prepareToken` 和新二维码所需的绑定信息。 |
 | `/totp/enable/complete` | `{prepareToken, totpCode}` | 验证新密钥的动态验证码，启用 TOTP 并签发 8 个恢复码。 |
 | `/totp/disable` | `{password, totpCode}` | 关闭 TOTP，原恢复码失效。 |
 | `/totp/recovery-codes/regenerate` | `{password, totpCode}` | 用 8 个新恢复码替换整组旧码。 |
-| `/sessions/revoke-others` | `{password, totpCode?}` | 撤销该用户除当前会话外的所有 Web 会话。 |
+| `/sessions/revoke-others` | `{password, totpCode?}` | 撤销除当前会话外的所有 Web 会话。 |
 
-准备二维码时只在内存中暂存注册信息。`prepareToken` 有效期为 15 分钟，服务重启或连续验证失败 5 次后需重新扫码。初始化和账户安全页的绑定凭据失效时返回 HTTP 403（`invalid_prepare_token`）。待扫码的首次注册请求最多保留 16 个，达到上限时新请求返回 HTTP 429（`rate_limited`），已签发的二维码可继续使用。创建管理员时，在同一 SQLite 写事务内复查 `users` 表是否为空、写入凭据并签发会话。提交成功后关闭注册，后续初始化请求返回 HTTP 409（`setup_unavailable`）。
+准备二维码时仅在内存中暂存注册信息。只有准备响应包含 `totpSecret` 和 `otpauthUri`。两种注册完成后均返回 `{session, recoveryCodes, recoveryCodesVersion}`。`prepareToken` 有效期为 15 分钟，服务重启或连续验证失败 5 次后需重新扫码。初始化和账户安全页的绑定凭据失效时返回 HTTP 403（`invalid_prepare_token`）。待扫码的首次注册请求最多保留 16 个，达到上限时新请求返回 HTTP 429（`rate_limited`），已签发的二维码可继续使用。注册主人时，在同一 SQLite 写事务内复查主人是否已注册、写入凭据并签发会话。提交成功后关闭注册，后续初始化请求返回 HTTP 409（`setup_unavailable`）。
 
-本地登录与已登录用户的安全操作分别按账号及账号与 IP 组合限流。关闭 TOTP、重新生成恢复码和退出其他会话均须核验当前密码。已启用 TOTP 时还须提供新的动态验证码或未使用的恢复码。启用或关闭 TOTP 成功后，服务端轮换当前会话 Cookie 和 CSRF 令牌，保留原到期时间，并撤销该用户的其他 Web 会话。
+本地登录按客户端 IP、归一化邮箱及两者组合分别限流。通过限流检查后，服务端先用唯一主人的密码摘要校验密码，再比对邮箱。安全复验采用独立的实例和 IP 限额。修改密码、关闭 TOTP、重新生成恢复码和退出其他会话均须核验当前密码。已启用 TOTP 时还须提供新的动态验证码或未使用的恢复码。修改密码或启停 TOTP 后，服务端轮换当前会话 Cookie 和 CSRF 令牌，保留原到期时间，并撤销其他 Web 会话。已使用的恢复码、凭据变更和会话轮换随事务一起提交。事务回滚后可使用原凭据重试。若成功响应在会话 Cookie 已更新后中断，页面重新查询服务器会话。会话到期时若无法确认有效身份，页面退出工作台。
 
-升级时请同步更新服务端和 Web 静态文件。服务忽略旧数据目录中的 `auth/local-setup.token`。自定义客户端应从注册请求中移除 `setupToken` 字段，携带该字段的请求会收到 HTTP 422。旧版客户端向 `/totp/recovery-codes/regenerate` 提交 `{}` 时会收到 HTTP 422，原有恢复码的状态保持不变。自定义客户端须按上表提交当前密码和验证码。
+服务端和 Web 静态文件按同一版本部署。自定义客户端按上表提交字段，未声明的字段会触发 HTTP 422。
 
 初始化、启用 TOTP 和重新生成恢复码的响应包含 `recoveryCodesVersion`。`GET /api/v1/auth/totp/status` 返回同一批次标识和剩余可用数量。更换整组恢复码时标识随之变化，使用单个恢复码时标识保持稳定。未启用 TOTP 时标识为 `null`。浏览器在首次展示、恢复焦点、页面重新可见或收到恢复码变更通知时核对批次，核对通过后才展示恢复码和保存操作。
 
-本机命令 `reset-local-admin` 以 `--email` 指定的新邮箱更新唯一本地管理员，保留用户 ID，在同一事务中重置密码、重新启用 TOTP、替换恢复码并撤销该管理员的所有 Web 会话。本地凭据为空时创建独立账号，存在多条时中止并提示核对。回退到强制使用 TOTP 的旧版前，须在当前版本启用 TOTP。
+本机命令 `reset-owner` 校验已注册的实例与密钥，在同一事务中重置密码、重新启用 TOTP、替换恢复码、撤销所有 Web 会话、暂停 OIDC 绑定并清除登录与绑定事务。外部 OIDC 模式同时关闭远程 MCP 并清除内省凭据。服务进程在处理相关请求前按修订号刷新配置。空实例通过网页完成注册。
+
+`recover-access` 需要停机并持有实例锁。两个维护命令均校验有效邮件库快照及迁移记录。恢复访问时指定 HTTP 回环地址，在同一事务中清除额外来源与可信代理、暂停 OIDC 绑定、撤销 OIDC 会话和进行中的授权、关闭远程 MCP 并废止内置 OAuth 授权码与令牌。详见[恢复工作台访问地址](../guides/zh-CN/self-hosting.md#恢复工作台访问地址)。
 
 ### 局域网 HTTP 与浏览器能力
 
-默认单端口部署可同时供局域网 HTTP 直连和 HTTPS 反向代理使用。写请求按配置的访问源列表或请求 Host 校验来源。`effective_cookie_secure` 在显式访问源全部为 HTTPS 时始终启用 Secure，其余情况下依据 HTTPS Origin 或可信代理转发的 HTTPS 协议标记设置。
+默认单端口部署可同时供局域网 HTTP 直连和 HTTPS 反向代理使用。每次写入校验浏览器来源和 Host。显式主站模式下按可信对端提供的协议、主机和端口校验入口。可信代理默认包括 `127.0.0.0/8` 和 `::1`。转发链从右向左找到首个非可信地址作为限流键。重复或无效的转发信息回退到直接连接。HTTPS 入口使用 Secure Cookie。
+
+主站、额外允许源和可信代理共用五分钟候选。仅因候选获得访问权的地址返回 `confirmationOnly: true`，只开放会话、本地登录、退出和确认所需的设置读取、确认与取消。新地址使用本地凭据重新登录，再从同一会话确认。提交时在认证事务中按候选配置复核主站、实际对端和协议。撤销、超时或重启后使用原配置。确认主站变更时在同一事务中暂停原 OIDC 绑定、撤销对应会话、废止待处理的 OIDC 事务、OAuth 授权码和令牌，随后断开旧的 MCP 会话。主站、额外来源或可信代理变化时，原 Web 事件流按入口和实际对端复核，失去权限后断开，正文授权同步清除。仍在准备的正文请求须在登记授权时复核请求开始时的访问配置。独立正文源按完整来源隔离。
 
 初始化、登录和账户安全界面在 HTTP 下提示连接未加密。HTTP 下同样可选择保持登录 30 天，勾选时额外提示会话 Cookie 可能被截获。
 
@@ -59,27 +80,29 @@ OIDC 模式通过 Discovery、Authorization Code + PKCE S256、`state`（与发�
 
 主站的 `/api/v1/rpc/{command}` 端点（`server/src/api/rpc.rs`）在 `RpcScope::Main` 下将所有宿主无关的领域命令直接委托给 `mailx-host-rpc`，与桌面端及前端 `frontend/src/lib/core-rpc-client.ts` 保持同一规范 wire 契约，不在 `server/` 中复制共享 `Args` 结构体或分发分支。
 
-`server/src/api/rpc.rs` 只处理服务端 / Web 专属命令（例如 OAuth 设备码流程、租户隔离正文令牌存储、远程 MCP 设置、页内写信状态跟踪与 Web 验证码复制）。本地文件夹管理（新建、改名、删除、保存到本地与撤销导入）已由 `mailx-host-rpc` 统一开放，浏览器宿主通过 `POST /api/v1/folders/{id}/import`（`field.chunk()` 边收边落盘至租户临时目录并受 100 文件 / 64 MiB 限额保护）、`GET /api/v1/emails/{id}/export`（`.eml`）和 `GET /api/v1/folders/{id}/export`（逐封流式 `mboxrd`）补齐浏览器文件导入导出（前端 `BROWSER.localFolders = 'full'`）。桌面专属 OS 能力（窗口外观、托盘、开机自启、原生目录选择器、应用内更新、本地 MCP Agent 配置、原生日历等）不在 `server/` 中暴露伪无操作桩，前端统一通过 `frontend/src/lib/host/capabilities.ts` 按宿主能力门控；上述边界由 `bun run guardrails:check` 在 CI 中强制校验。
+`server/src/api/rpc.rs` 只处理服务端 / Web 专属命令（例如 OAuth 设备码流程、会话绑定的正文令牌存储、远程 MCP 设置、页内写信状态跟踪与 Web 验证码复制）。本地文件夹管理（新建、改名、删除、保存到本地与撤销导入）已由 `mailx-host-rpc` 统一开放，浏览器宿主通过 `POST /api/v1/folders/{id}/import`（`field.chunk()` 边收边落盘至实例邮件目录内的临时文件并受 100 文件 / 64 MiB 限额保护）、`GET /api/v1/emails/{id}/export`（`.eml`）和 `GET /api/v1/folders/{id}/export`（逐封流式 `mboxrd`）补齐浏览器文件导入导出（前端 `BROWSER.localFolders = 'full'`）。桌面专属 OS 能力（窗口外观、托盘、开机自启、原生目录选择器、应用内更新、本地 MCP Agent 配置、原生日历等）不在 `server/` 中暴露伪无操作桩，前端统一通过 `frontend/src/lib/host/capabilities.ts` 按宿主能力门控；上述边界由 `bun run guardrails:check` 在 CI 中强制校验。
 
 ## 邮件正文隔离
 
-默认由主端口的 `/body/*` 路由提供正文，通过 CSP 沙箱隔离来源并禁用脚本。启用独立正文源时，`body_server` 通过第二个监听器提供正文、内联资源、图片代理和外链确认，并复用 `core/src/mail/body_source.rs` 中的共享 `mailx_core::mail::BodySource`、`BODY_TOKEN_LIFETIME`、`body_dark_css` / `mail_body_css` 与 `prune_body_tokens`。浏览器经主站请求与邮件和签发会话绑定的短期正文令牌，并在隔离 iframe 中访问正文源。正文令牌在自身有效期和签发会话有效期中较早的时间到期，重试图片时换发的令牌也受同一会话期限限制。退出其他会话时，服务端仅清理已撤销会话的正文令牌及待确认链接。正文源通过令牌关联的会话哈希复查认证库，命令行重置后，旧令牌请求返回 HTTP 404。正文源不使用会话 Cookie。响应包含严格 CSP、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer` 和 `Cache-Control: private, no-store`。零配置单端口模式仅允许同源页面嵌入正文。显式配置访问源时，`frame-ancestors` 使用允许的主站源列表。独立正文源在未显式配置访问源时使用默认主站源。
+默认由主端口的 `/body/*` 路由提供正文，通过 CSP 沙箱隔离来源并禁用脚本。启用独立正文源时，`body_server` 通过第二个监听器提供正文、内联资源、图片代理和外链确认，并复用 `core/src/mail/body_source.rs` 中的共享 `mailx_core::mail::BodySource`、`BODY_TOKEN_LIFETIME`、`body_dark_css` / `mail_body_css` 与 `prune_body_tokens`。浏览器经主站请求与邮件和签发会话绑定的短期正文令牌，并在隔离 iframe 中访问正文源。正文令牌在自身有效期和签发会话有效期中较早的时间到期，重试图片时换发的令牌也受同一会话期限限制。退出其他会话时，服务端仅清理已撤销会话的正文令牌及待确认链接。正文源通过令牌关联的会话哈希复查认证库，命令行重置后，旧令牌请求返回 HTTP 404。正文源不使用会话 Cookie。响应包含严格 CSP、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer` 和 `Cache-Control: private, no-store`。零配置单端口模式仅允许同源页面嵌入正文。显式配置访问源时，`frame-ancestors` 使用允许的主站源列表。独立正文源在自动模式下使用请求的 `Origin`，省略时从与主机匹配的 `Referer` 或可信转发协议、选中的会话 Cookie 和主机推导工作台来源。无法确定来源时使用 `'none'`。
 
 MIME 内容经过净化后，由 `bind_resources_with_prefix` 在服务端重写资源地址。单端口模式使用根相对的 `/body/` 路径，独立正文源使用配置的 HTTP(S) 前缀。绑定只接受与当前正文令牌匹配的资源路由，涵盖 CID、相对 MIME 部件 `PartIndex` 和远程图片。服务端逐次校验正文令牌与资源绑定。桌面宿主使用自身的自定义协议绑定。双域名部署时为两个监听器配置不同的 HTTPS 源。
 
 ## 远程 MCP 与邮箱授权
 
-远程 `/mcp` 使用 Streamable HTTP，接受租户令牌和所选 OAuth 模式的 Bearer 凭据，拒绝浏览器会话 Cookie。实例开关和租户 MCP 设置共同控制工具访问，MCP 和 Web 共享租户的 core 和工具层。
+主站的 `/mcp` 使用 Streamable HTTP。每个请求分别校验 PAT、内置 OAuth 或外部 OIDC 访问令牌，并复核工作台工具授权。浏览器会话 Cookie 会导致拒绝。会话 ID 绑定签发凭据和配置版本。工具范围、附件访问与移入废纸篓权限由共享工具层检查。
 
-内置 OAuth 2.1 AS 发布授权服务器元数据。公开客户端和动态注册客户端须使用 PKCE S256。用户在主站同意页授权，服务验证回调地址并绑定授权码、令牌和 RFC 8707 `resource`，资源为主站的 `/mcp`。DCR 使用 RFC 7591，只有显式启用后才公开，所有回调 URI 的主机必须精确匹配允许名单。手动注册客户端由登录用户管理。外部模式根据 OIDC 签发者验证 Bearer 身份。RFC 9728 PRM 在 `/.well-known/oauth-protected-resource/mcp` 公布资源与授权服务器，Bearer 质询包含其地址。
+内置 OAuth 2.1 AS 发布授权服务器元数据。公开客户端和动态注册客户端须使用 PKCE S256。主人在主站同意页授权，服务验证回调地址并绑定授权码、令牌和 RFC 8707 `resource`，资源为主站的 `/mcp`。DCR 使用 RFC 7591，只有显式启用后才公开，所有回调 URI 的主机必须精确匹配允许名单。授权码兑换、刷新和访问均核对同一资源。手动注册客户端由主人管理。Web 登录不能授予工具权限。RFC 9728 PRM 在 `/.well-known/oauth-protected-resource/mcp` 公布资源与授权服务器，Bearer 质询包含其地址。
+
+外部模式用已绑定身份的发行方发布发现信息，验证访问令牌的用途、签名或内省结果、精确主体、受众和时效。仅复用 Discovery 与 JWKS 缓存。每个请求重新检查授权。外部模式的事件流每十秒复查配置，不透明令牌同时重新内省，验证超时即断开。到期、撤销、停用工具或传输、变更主站与可信代理时会终止相应流。详见 [MCP 契约](../contracts/mcp.md#5-远程扩展边界)。
 
 Web 连接支持设备码的邮箱时使用 RFC 8628。在供应商官网完成设备授权后，服务端轮询并保存邮箱凭据。目前 Microsoft 个人邮箱预设支持这条路径。
 
 ## 实例开关与出站策略
 
-远程 MCP、MCP OAuth、DCR、全局内网出站和自定义出站代理默认关闭。远程 MCP 启用时必须显式选择 `builtin` 或 `external_oidc`。DCR 仅适用于已开启的内置 OAuth，并要求非空的 `MAILX_MCP_OAUTH_DCR_ALLOWED_HOSTS`。关闭远程 MCP 时，其传输、授权页及发现入口返回 404。会话接口发布开关状态，登录后提供主机名单。Web 账户安全和 MCP 设置持续显示这些值。
+远程 MCP、DCR、全局内网出站和自定义出站代理默认关闭。主人在服务端设置中选择 `builtin` 或 `external_oidc`，显式确认主站后方可开启。关闭时传输、授权、发现及其预检返回 404。内置模式要求 DCR 使用非空精确回调主机名单，缩小名单时在同一事务内撤销受影响的客户端和授权。
 
-邮件协议、OIDC 及共享 HTTP 客户端在连接前检查已解析地址。实例管理员可通过 `MAILX_ALLOWED_PRIVATE_HOSTS` 逐一开放受信主机，或通过 `MAILX_ALLOW_PRIVATE_OUTBOUND` 广泛授权私有地址及回环地址。IPv4、IPv6 链路本地地址和已知 EC2 IPv6 元数据地址仍被拦截。自定义出站代理需实例管理员显式允许，并由相应账号或服务设置指定。服务检查代理自身的地址，向代理传递已检查的目标 IP，TLS 仍验证原主机名。远程邮件图片沿用独立的公网资源限制。详见[网络与安全](network-security.md)。
+邮件协议、OIDC 和共享 HTTP 客户端在连接前检查解析结果。主人在「设置 → 服务端 → 网络访问权限」中逐一开放受信主机，或允许访问私有及回环地址。IPv4、IPv6 链路本地地址和已知 EC2 IPv6 元数据地址始终受限。自定义代理需单独启用，具体代理由对应账号或服务指定。策略在保存后应用于新连接。远程邮件图片沿用独立的公网资源限制。详见[网络与安全](network-security.md)。
 
 以主机名给出的目标被本地 TUN 代理映射到 fake-IP 网段（`198.18.0.0/15`、`2001:2::/48`）时，托管出站策略接受该地址：认证的仍是原主机名的 TLS 证书，映射本身不能让连接指向未经验证的对端。目标直接写成字面地址时仍拒绝，链路本地与元数据地址不论是否在名单中都不放行。
 

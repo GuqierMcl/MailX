@@ -117,16 +117,18 @@ impl AccountService {
     }
 
     pub fn open(path: &Path, secrets: Arc<dyn SecretStore>) -> Result<Self, AppError> {
-        Self::open_with(path, secrets, None, None)
+        Self::open_with(path, secrets, None, None, None)
     }
 
     pub(crate) fn open_with(
         path: &Path,
         secrets: Arc<dyn SecretStore>,
+        database_binding: Option<uuid::Uuid>,
         diagnostics: Option<crate::diagnostics::DiagnosticSink>,
         on_migration_progress: Option<&dyn Fn(crate::MigrationProgress)>,
     ) -> Result<Self, AppError> {
-        let storage = Storage::open_with(path, diagnostics, on_migration_progress)?;
+        let storage =
+            Storage::open_with(path, database_binding, diagnostics, on_migration_progress)?;
         let diagnostics = storage.diagnostics.clone();
         let mut service = Self {
             storage,

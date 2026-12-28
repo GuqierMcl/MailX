@@ -12,13 +12,6 @@ import { Badge } from '@/components/ui/badge'
 import { writeClipboardText } from '@/lib/clipboard'
 import { Button } from '@/components/ui/button'
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -31,7 +24,7 @@ import { toast } from '@/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { SettingsGroup, SettingsPage, SettingsRow } from '@/features/settings/settings-layout'
 import type { SettingsSection } from '@/features/settings/settings-dialog'
-import { WebInstanceSecurityContext, WebUserSessionContext } from './web-instance-security-context'
+import { WebSessionContext } from './web-instance-security-context'
 import { InsecureConnectionNotice } from './insecure-connection-notice'
 import { WebSessionDetails } from './local-account-security'
 import { authErrorKey } from './auth-errors'
@@ -48,8 +41,7 @@ import {
   type CreatedMcpToken,
   type McpOAuthClientsListResponse,
   type McpTokensListResponse,
-  type WebAuthUser,
-  type WebInstanceSecurity,
+  type WebLoginMethod,
 } from './auth-api'
 
 async function copyTextWithToast(
@@ -65,7 +57,7 @@ async function copyTextWithToast(
   }
 }
 
-export function WebRemoteMcpOAuthClients() {
+export function WebRemoteMcpOAuthClients({ endpoint, canIssue, dcrEnabled }: { endpoint: string; canIssue: boolean; dcrEnabled: boolean }) {
   const { t } = useTranslation('settings')
   const [data, setData] = useState<McpOAuthClientsListResponse | null>(null)
   const [loading, setLoading] = useState(true)
@@ -151,7 +143,6 @@ export function WebRemoteMcpOAuthClients() {
     }
   }
 
-  const endpoint = data?.endpoint ?? `${window.location.origin}/mcp`
   const clients = data?.clients ?? []
 
   return (
@@ -159,13 +150,13 @@ export function WebRemoteMcpOAuthClients() {
       <div className="flex flex-col gap-1">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-sm font-medium">{t('webMcpOAuthSectionTitle')}</span>
-          <Badge variant="outline">
-            {data?.dcrEnabled === true
+          <Badge variant="outline" className="max-w-full whitespace-normal">
+            {dcrEnabled
               ? t('webMcpOAuthDiscoveryHint')
               : t('webMcpOAuthDiscoveryOnlyHint')}
           </Badge>
         </div>
-        <span className="text-xs text-muted-foreground">{t('webMcpOAuthSectionHint')}</span>
+        {canIssue && <span className="text-xs text-muted-foreground">{t('webMcpOAuthSectionHint')}</span>}
       </div>
 
       <div className="flex flex-col gap-1">
@@ -187,7 +178,7 @@ export function WebRemoteMcpOAuthClients() {
         </div>
       </div>
 
-      <form onSubmit={(e) => void handleCreate(e)} className="flex flex-col gap-2 pt-1">
+      {canIssue && <form onSubmit={(e) => void handleCreate(e)} className="flex flex-col gap-2 pt-1">
         <div className="grid gap-2 sm:grid-cols-2">
           <Input
             value={clientName}
@@ -214,7 +205,7 @@ export function WebRemoteMcpOAuthClients() {
             {t('webMcpOAuthCreateButton')}
           </Button>
         </div>
-      </form>
+      </form>}
 
       {createdOnce && (
         <div className="flex flex-col gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs">
@@ -321,7 +312,7 @@ export function WebRemoteMcpOAuthClients() {
   )
 }
 
-export function WebRemoteMcpTokens() {
+export function WebRemoteMcpTokens({ endpoint, canIssue }: { endpoint: string | null; canIssue: boolean }) {
   const { t } = useTranslation('settings')
   const [data, setData] = useState<McpTokensListResponse | null>(null)
   const [loading, setLoading] = useState(true)
@@ -395,18 +386,18 @@ export function WebRemoteMcpTokens() {
   const copyText = async (value: string) =>
     copyTextWithToast(value, t('mcpCopied'), t('mcpCopyFailed'))
 
-  const endpoint = data?.endpoint ?? `${window.location.origin}/mcp`
   const activeTokens = (data?.tokens ?? []).filter((item) => item.revokedAt === null)
+  if (!endpoint && activeTokens.length === 0) return null
 
   return (
     <div className="flex flex-col gap-3 rounded-lg border border-border/70 bg-card/50 p-4">
       <div className="flex flex-col gap-1">
         <span className="text-sm font-medium">{t('webMcpTokensTitle')}</span>
         <span className="text-xs text-muted-foreground">{t('webMcpTokensHint')}</span>
-        <code className="mt-1 rounded bg-muted px-2 py-1 font-mono text-xs select-all">{endpoint}</code>
+        {endpoint && <code className="mt-1 rounded bg-muted px-2 py-1 font-mono text-xs select-all wrap-anywhere">{endpoint}</code>}
       </div>
 
-      <div className="flex items-center gap-2">
+      {canIssue && <div className="flex items-center gap-2">
         <Input
           value={tokenName}
           onChange={(e) => setTokenName(e.target.value)}
@@ -421,9 +412,9 @@ export function WebRemoteMcpTokens() {
         >
           {creating ? t('mcpAgentWorking') : t('webMcpTokenCreate')}
         </Button>
-      </div>
+      </div>}
 
-      {createdOnce && (
+      {createdOnce && endpoint && (
         <div className="flex flex-col gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs">
           <span className="font-medium text-foreground">{t('webMcpTokenOnceNotice')}</span>
           <div className="flex items-center gap-2">
@@ -438,7 +429,7 @@ export function WebRemoteMcpTokens() {
               {t('mcpCopyShort')}
             </Button>
           </div>
-          <div className="flex items-center justify-between gap-2 pt-1">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <span className="text-muted-foreground">{t('webMcpConfigSnippetLabel')}</span>
             <Button
               size="sm"
@@ -498,47 +489,12 @@ export function WebRemoteMcpTokens() {
   )
 }
 
-export function WebInstanceSecuritySummary({ security }: { security: WebInstanceSecurity }) {
+function useLoginMethodLabel(loginMethod?: WebLoginMethod, oidcProviderName?: string | null) {
   const { t } = useTranslation('settings')
-  const state = (enabled: boolean) => t(enabled ? 'webCapabilityEnabled' : 'webCapabilityDisabled')
-  const rows = [
-    [t('webRemoteMcpCapability'), state(security.remoteMcpEnabled)],
-    [t('webMcpOAuthCapability'), security.mcpOAuthMode === 'builtin'
-      ? t('webMcpOAuthBuiltinMode')
-      : security.mcpOAuthMode === 'external_oidc'
-        ? t('webMcpOAuthExternalMode')
-        : state(false)],
-    [t('webMcpDcrCapability'), state(security.mcpOAuthDcrEnabled)],
-    [t('webMcpDcrHosts'), security.mcpOAuthDcrAllowedHosts?.join(', ') || t('webNoAllowedHosts')],
-    [t('webPrivateOutboundCapability'), state(security.allowPrivateOutbound)],
-    [t('webPrivateOutboundHosts'), security.allowedPrivateHosts?.join(', ') || t('webNoAllowedHosts')],
-    [t('webCustomProxiesCapability'), state(security.allowCustomProxies)],
-  ]
-
-  return (
-    <section aria-label={t('webInstanceSecurityTitle')} className="space-y-2 text-sm">
-      <h3 className="font-medium">{t('webInstanceSecurityTitle')}</h3>
-      <dl className="space-y-1">
-        {rows.map(([label, value]) => (
-          <div key={label} className="grid grid-cols-2 gap-3">
-            <dt className="text-muted-foreground">{label}</dt>
-            <dd className="break-words">{value}</dd>
-          </div>
-        ))}
-      </dl>
-    </section>
-  )
+  return loginMethod === 'oidc' ? (oidcProviderName?.trim() || 'OIDC') : t('webLocalPassword')
 }
 
-function formatWebProviderLabel(provider: string, oidcProviderName?: string | null): string {
-  return provider === 'oidc' ? (oidcProviderName?.trim() || 'OIDC') : provider.toUpperCase()
-}
-
-function formatWebRoleLabel(role: string, t: (key: 'webRoleAdmin' | 'webRoleMember') => string): string {
-  return role === 'admin' ? t('webRoleAdmin') : t('webRoleMember')
-}
-
-export function WebSidebarUserMenu({
+export function WebSidebarAccountMenu({
   variant,
   onOpenWebAccount,
   onOpenMailAccounts,
@@ -550,16 +506,15 @@ export function WebSidebarUserMenu({
   onOpenSettings: () => void
 }) {
   const { t } = useTranslation('settings')
-  const session = useContext(WebUserSessionContext)
+  const session = useContext(WebSessionContext)
   const [busy, setBusy] = useState(false)
 
+  const loginMethodLabel = useLoginMethodLabel(session?.loginMethod, session?.oidcProviderName)
   if (!session) return null
 
-  const { user, oidcProviderName, onLoggedOut } = session
-  const displayName = user.displayName || user.email
+  const { owner, onLoggedOut } = session
+  const displayName = owner.displayName || owner.email
   const initial = displayName.slice(0, 1).toUpperCase()
-  const providerLabel = formatWebProviderLabel(user.provider, oidcProviderName)
-  const roleLabel = formatWebRoleLabel(user.role, t)
 
   const handleLogout = async () => {
     if (busy) return
@@ -584,10 +539,10 @@ export function WebSidebarUserMenu({
         <div className="flex items-center justify-between gap-2">
           <span className="truncate text-xs font-medium text-foreground">{displayName}</span>
           <Badge variant="secondary" className="shrink-0 text-[10px] font-normal">
-            {providerLabel} · {roleLabel}
+            {loginMethodLabel}
           </Badge>
         </div>
-        <span className="truncate text-[11px] text-muted-foreground select-text">{user.email}</span>
+        <span className="truncate text-[11px] text-muted-foreground select-text">{owner.email}</span>
       </div>
       <DropdownMenuSeparator />
       {onOpenWebAccount && (
@@ -618,7 +573,7 @@ export function WebSidebarUserMenu({
 
   if (variant === 'rail') {
     return (
-      <div data-slot="web-sidebar-user">
+      <div data-slot="web-sidebar-account">
         <DropdownMenu>
           <Tooltip>
             <TooltipTrigger
@@ -639,7 +594,7 @@ export function WebSidebarUserMenu({
               </span>
             </TooltipTrigger>
             <TooltipContent side="right">
-              {displayName} ({user.email})
+              {displayName} ({owner.email})
             </TooltipContent>
           </Tooltip>
           {menuContent}
@@ -649,7 +604,7 @@ export function WebSidebarUserMenu({
   }
 
   return (
-    <SidebarMenuItem data-slot="web-sidebar-user" className="mt-1">
+    <SidebarMenuItem data-slot="web-sidebar-account" className="mt-1">
       <DropdownMenu>
         <DropdownMenuTrigger
           render={
@@ -665,7 +620,7 @@ export function WebSidebarUserMenu({
           </span>
           <span className="flex min-w-0 flex-1 flex-col text-left leading-tight">
             <span className="truncate text-xs font-medium text-sidebar-foreground">{displayName}</span>
-            <span className="truncate text-[11px] text-muted-foreground">{user.email}</span>
+            <span className="truncate text-[11px] text-muted-foreground">{owner.email}</span>
           </span>
           <HugeiconsIcon icon={MoreHorizontalIcon} className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
         </DropdownMenuTrigger>
@@ -677,7 +632,7 @@ export function WebSidebarUserMenu({
 
 export function WebSignOutButton() {
   const { t } = useTranslation('settings')
-  const session = useContext(WebUserSessionContext)
+  const session = useContext(WebSessionContext)
   const [busy, setBusy] = useState(false)
 
   if (!session) return null
@@ -704,22 +659,12 @@ export function WebSignOutButton() {
 
 export function WebAccountPane({ onNavigate }: { onNavigate?: (section: SettingsSection) => void }) {
   const { t } = useTranslation('settings')
-  const session = useContext(WebUserSessionContext)
-  const security = useContext(WebInstanceSecurityContext)
-
+  const session = useContext(WebSessionContext)
+  const loginMethodLabel = useLoginMethodLabel(session?.loginMethod, session?.oidcProviderName)
   if (!session) return null
 
-  const { user, oidcProviderName } = session
-  const displayName = user.displayName || user.email
-  const providerLabel = formatWebProviderLabel(user.provider, oidcProviderName)
-  const roleLabel = formatWebRoleLabel(user.role, t)
-  const stateLabel = (enabled: boolean) => t(enabled ? 'webCapabilityEnabled' : 'webCapabilityDisabled')
-  const oauthModeLabel =
-    security?.mcpOAuthMode === 'builtin'
-      ? t('webMcpOAuthBuiltinMode')
-      : security?.mcpOAuthMode === 'external_oidc'
-        ? t('webMcpOAuthExternalMode')
-        : stateLabel(false)
+  const { owner } = session
+  const displayName = owner.displayName || owner.email
 
   return (
     <SettingsPage>
@@ -731,136 +676,23 @@ export function WebAccountPane({ onNavigate }: { onNavigate?: (section: Settings
             <span className="flex items-center gap-2">
               <span>{displayName}</span>
               <Badge variant="secondary" className="text-[11px] font-normal">
-                {providerLabel} · {roleLabel}
+                {loginMethodLabel}
               </Badge>
             </span>
           }
-          description={<span className="select-text">{user.email}</span>}
+          description={<span className="select-text">{owner.email}</span>}
         >
           <WebSignOutButton />
         </SettingsRow>
       </SettingsGroup>
 
-      <WebSessionDetails user={user} />
+      <WebSessionDetails session={session} />
 
-      {security && (
-        <SettingsGroup title={t('webInstanceSecurityTitle')} anchor="webAccount.security">
-          <SettingsRow label={t('webRemoteMcpCapability')} anchor="webAccount.remoteMcp">
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-muted-foreground">{stateLabel(security.remoteMcpEnabled)}</span>
-              {security.remoteMcpEnabled && onNavigate && (
-                <Button variant="outline" size="sm" onClick={() => onNavigate('mcp')}>
-                  {t('webManageRemoteMcp')}
-                </Button>
-              )}
-            </div>
-          </SettingsRow>
-          <SettingsRow label={t('webMcpOAuthCapability')} anchor="webAccount.oauth">
-            <span className="text-xs text-muted-foreground">{oauthModeLabel}</span>
-          </SettingsRow>
-          <SettingsRow
-            label={t('webMcpDcrCapability')}
-            anchor="webAccount.dcr"
-            description={
-              security.mcpOAuthDcrAllowedHosts?.length
-                ? security.mcpOAuthDcrAllowedHosts.join(', ')
-                : undefined
-            }
-          >
-            <span className="text-xs text-muted-foreground">{stateLabel(security.mcpOAuthDcrEnabled)}</span>
-          </SettingsRow>
-          <SettingsRow
-            label={t('webPrivateOutboundCapability')}
-            anchor="webAccount.privateOutbound"
-            description={
-              security.allowedPrivateHosts?.length
-                ? security.allowedPrivateHosts.join(', ')
-                : undefined
-            }
-          >
-            <span className="text-xs text-muted-foreground">{stateLabel(security.allowPrivateOutbound)}</span>
-          </SettingsRow>
-          <SettingsRow label={t('webCustomProxiesCapability')} anchor="webAccount.customProxies">
-            <span className="text-xs text-muted-foreground">{stateLabel(security.allowCustomProxies)}</span>
-          </SettingsRow>
-        </SettingsGroup>
+      {onNavigate && (
+        <Button className="self-start" size="sm" variant="outline" onClick={() => onNavigate('server')}>
+          {t('webServer.open')}
+        </Button>
       )}
     </SettingsPage>
-  )
-}
-
-export function WebAccountButton({
-  user,
-  oidcProviderName,
-  onLoggedOut,
-}: {
-  user: WebAuthUser
-  oidcProviderName?: string | null
-  onLoggedOut: () => void
-}) {
-  const { t } = useTranslation('settings')
-  const security = useContext(WebInstanceSecurityContext)
-  const [open, setOpen] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const providerLabel = formatWebProviderLabel(user.provider, oidcProviderName)
-
-  const handleLogout = async () => {
-    if (busy) return
-    setBusy(true)
-    try {
-      await logoutWebSession()
-      setOpen(false)
-      onLoggedOut()
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : t('saveFailed'))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <>
-      <Button
-        variant="ghost"
-        size="sm"
-        data-window-no-drag=""
-        className="h-7 max-w-44 gap-1.5 px-2 text-xs"
-        onClick={() => setOpen(true)}
-      >
-        <span className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-primary/15 text-[10px] font-semibold text-primary">
-          {(user.displayName || user.email).slice(0, 1).toUpperCase()}
-        </span>
-        <span className="truncate">{user.displayName || user.email}</span>
-      </Button>
-
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="flex max-h-[min(640px,calc(100dvh-4rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-lg">
-          <DialogHeader className="shrink-0 px-4 pt-4 pb-2 pr-10">
-            <DialogTitle>{t('webAccountTitle')}</DialogTitle>
-            <DialogDescription>{user.email}</DialogDescription>
-          </DialogHeader>
-
-          <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pt-2 pb-4">
-            <InsecureConnectionNotice />
-            <div className="flex items-center justify-between rounded-lg border border-border/70 p-3 text-xs">
-              <div className="flex flex-col gap-0.5">
-                <span className="font-medium">{user.displayName}</span>
-                <span className="text-muted-foreground">
-                  {providerLabel} · {user.role}
-                </span>
-              </div>
-              <Button variant="outline" size="sm" disabled={busy} onClick={() => void handleLogout()}>
-                {t('webSignOut')}
-              </Button>
-            </div>
-
-            <WebSessionDetails user={user} />
-
-            {security && <WebInstanceSecuritySummary security={security} />}
-            {security?.remoteMcpEnabled && <WebRemoteMcpTokens />}
-          </div>
-        </DialogContent>
-      </Dialog>
-    </>
   )
 }

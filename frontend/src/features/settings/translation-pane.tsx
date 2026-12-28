@@ -194,7 +194,7 @@ function AdvancedGroup({ translation, defaultRoute, onNavigate }: {
 }) {
   useTranslation()
   const summary = formatServiceRouteSummary(translation.route, defaultRoute)
-  return <SettingsDisclosure title={t('settings:translationAdvanced')} summary={summary}>
+  return <SettingsDisclosure title={t('settings:translationAdvanced')} summary={summary} childAnchors={['translation.network']}>
     <SettingsRow label={t('settings:translationNetwork')} description={summary} anchor="translation.network">
       {onNavigate && (
         <Button variant="outline" size="sm" onClick={() => onNavigate('network')}>

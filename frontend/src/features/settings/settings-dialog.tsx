@@ -37,14 +37,15 @@ import { ReceivingPane } from './receiving-pane'
 import { CategoriesPane } from './categories-pane'
 import { TagsPane } from './tags-pane'
 import { McpPane } from './mcp-pane'
+import { WebServerPane } from './web-server-pane'
 import { SyncBackupPane } from './sync-backup-pane'
 import { AboutPane } from './about-pane'
 import { ShortcutsPane } from './shortcuts-pane'
 import { WebAccountPane } from '@/features/web-auth/web-account-security'
-import { WebUserSessionContext } from '@/features/web-auth/web-instance-security-context'
+import { WebSessionContext } from '@/features/web-auth/web-instance-security-context'
 import { cn } from '@/lib/utils'
 import { SETTINGS_SEARCH_ENTRIES, type SettingsSearchEntry } from './settings-search-index'
-import { useSettingsSearch } from './settings-search-state'
+import { SettingsAnchorContext, useSettingsSearch } from './settings-search-state'
 import { SettingsSearchField, SettingsSearchResults } from './settings-search-ui'
 import { settingsSectionNameKey, visibleSettingsNavGroups, type SettingsSection } from './settings-sections'
 
@@ -72,7 +73,7 @@ type SettingsDialogProps = {
 /** Application preferences. Email accounts have their own dialog. */
 export function SettingsDialog({ client, target, onClose, onOpenAccounts, onReplayOnboarding, onViewContact }: SettingsDialogProps) {
   useTranslation()
-  const webSession = useContext(WebUserSessionContext)
+  const webSession = useContext(WebSessionContext)
   const groups = visibleSettingsNavGroups({ web: Boolean(webSession) }).map((group) => ({
     id: group.id,
     heading: t(`settings:${group.headingKey}`),
@@ -86,10 +87,11 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
   const mainRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
 
-  // Web-only and desktop-only pages are not offered where they cannot render.
+  // Web-only and desktop-only pages or controls are not offered where they cannot render.
   const searchEntries = useMemo(() => SETTINGS_SEARCH_ENTRIES.filter((entry) => {
-    if (entry.section === 'webAccount') return Boolean(webSession)
+    if (entry.section === 'webAccount' || entry.section === 'server') return Boolean(webSession)
     if (entry.section === 'diagnostics') return supports('diagnosticLogs')
+    if (entry.capability && !supports(entry.capability)) return false
     return true
   }), [webSession])
   const search = useSettingsSearch(searchEntries, (entry: SettingsSearchEntry) => {
@@ -215,8 +217,8 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
           className="settings-sidebar grid min-h-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(0,1fr)_auto] md:grid-cols-[var(--sidebar-width)_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)_auto]"
         >
           <Sidebar collapsible="none"
-            className="relative flex h-auto w-full shrink-0 flex-col border-b pr-12 md:col-start-1 md:row-start-1 md:h-full md:w-(--sidebar-width) md:border-b-0 md:pr-0">
-            <SidebarHeader className="flex shrink-0 flex-row items-center gap-2 px-4 pt-3 pb-2 md:flex-col md:items-stretch md:gap-2 md:px-4 md:pt-5 md:pb-2">
+            className="relative flex h-auto w-full shrink-0 flex-col border-b md:col-start-1 md:row-start-1 md:h-full md:w-(--sidebar-width) md:border-b-0">
+            <SidebarHeader className="flex shrink-0 flex-row items-center gap-2 py-2.5 pr-12 pl-4 md:flex-col md:items-stretch md:gap-2 md:px-4 md:pt-5 md:pb-2">
               <DialogTitle className="shrink-0 text-base font-semibold">{t('settings:title')}</DialogTitle>
               <SettingsSearchField state={search} inputRef={searchInputRef} statusText={searchStatus} />
             </SidebarHeader>
@@ -241,11 +243,11 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
                   ))}
                 </div>
               </nav>
-              {/* In the wide layout the results cover the navigation; in the narrow strip they drop over the page without moving it. */}
+              {/* In the wide layout the results cover the navigation; in the narrow strip they cover the nav strip and drop over the page without moving it. */}
               {search.expanded && (
                 <div
                   data-testid="settings-search-panel"
-                  className="absolute inset-x-0 top-full z-30 max-h-[min(60dvh,22rem,calc(100dvh-11rem))] overflow-y-auto rounded-b-xl border border-t-0 bg-popover shadow-lg md:inset-0 md:z-10 md:max-h-none md:rounded-none md:border-0 md:bg-sidebar md:shadow-none"
+                  className="absolute inset-x-0 top-0 z-30 max-h-[min(60dvh,22rem,calc(100dvh-8rem))] overflow-y-auto rounded-b-xl border border-t-0 bg-popover shadow-lg md:inset-0 md:z-10 md:max-h-none md:rounded-none md:border-0 md:bg-sidebar md:shadow-none"
                 >
                   <SettingsSearchResults state={search} />
                 </div>
@@ -266,8 +268,10 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
               )}
               <h2 className="text-lg font-semibold tracking-tight">{sectionName}</h2>
             </header>
+            <SettingsAnchorContext.Provider value={anchorJump}>
             <div ref={mainRef} className="flex min-h-0 flex-1 flex-col overflow-y-auto">
               {section === 'webAccount' && webSession && <WebAccountPane onNavigate={selectSection} />}
+              {section === 'server' && webSession && <WebServerPane onNavigate={selectSection} />}
               {section === 'general' && <GeneralPane client={client} />}
               {section === 'network' && <NetworkPane client={client} onNavigate={selectSection} onOpenAccounts={onOpenAccounts} />}
               {section === 'appearance' && <AppearancePane client={client} focusRequest={appearanceFocusRequest} />}
@@ -314,7 +318,7 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
               {section === 'encryption' && <EncryptionPane client={client} />}
               {section === 'translation' && <TranslationPane client={client} onNavigate={selectSection} />}
               {section === 'ai' && <AiPane client={client} assistantChat onNavigate={selectSection} />}
-              {section === 'mcp' && <McpPane client={client} />}
+              {section === 'mcp' && <McpPane client={client} onNavigate={selectSection} />}
               {section === 'syncBackup' && <SyncBackupPane client={client} />}
               {section === 'about' && (
                 <AboutPane
@@ -324,6 +328,7 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
                 />
               )}
             </div>
+            </SettingsAnchorContext.Provider>
           </main>
           <footer className="min-w-0 bg-sidebar px-2.5 pt-2 pb-3 md:col-start-1 md:row-start-2">
             <button

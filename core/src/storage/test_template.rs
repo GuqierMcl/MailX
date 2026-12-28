@@ -70,7 +70,7 @@ pub(super) fn seed(directory: &Path) {
     }
 }
 
-fn template() -> Option<&'static [u8]> {
+pub(super) fn template() -> Option<&'static [u8]> {
     static TEMPLATE: OnceLock<Option<Vec<u8>>> = OnceLock::new();
     TEMPLATE.get_or_init(load_or_build).as_deref()
 }

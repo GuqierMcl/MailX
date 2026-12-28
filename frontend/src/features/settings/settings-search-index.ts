@@ -1,3 +1,4 @@
+import type { Capability } from '@/lib/host'
 import type { ContactsTab } from './contacts-pane'
 import type { SettingsSection } from './settings-sections'
 
@@ -16,6 +17,8 @@ export type SettingsSearchEntry = {
   keywords?: string
   /** Entries reached through one of the contacts page tabs. */
   contactsTab?: ContactsTab
+  /** Host capability required to render this setting (omitted on Web when unsupported). */
+  capability?: Capability
 }
 
 /**
@@ -27,15 +30,15 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   // General
   { id: 'general.language', section: 'general', labelKey: 'language', descriptionKey: 'languageHint', keywords: 'locale interface language 语言 界面' },
   { id: 'general.startupView', section: 'general', labelKey: 'startupView', descriptionKey: 'startupViewHint', keywords: 'startup start view 启动 启动时打开' },
-  { id: 'general.autostart', section: 'general', labelKey: 'autostart', descriptionKey: 'autostartHint', keywords: 'login launch startup 开机 自启动 登录' },
-  { id: 'general.silentStart', section: 'general', labelKey: 'silentStart', descriptionKey: 'silentStartHint', keywords: 'silent background start 静默 启动' },
-  { id: 'general.defaultMail', section: 'general', labelKey: 'defaultMail', descriptionKey: 'defaultMailHint', keywords: 'mailto default mail handler 默认 邮件 客户端' },
-  { id: 'general.closeBehavior', section: 'general', labelKey: 'closeBehavior', descriptionKey: 'closeBehaviorHint', keywords: 'close window background quit 关闭 后台 退出' },
-  { id: 'general.releaseUiInBackground', section: 'general', labelKey: 'releaseUiInBackground', descriptionKey: 'releaseUiInBackgroundHint', keywords: 'background memory 后台 释放 内存' },
-  { id: 'general.showMenuBarIcon', section: 'general', labelKey: 'showMenuBarIcon', descriptionKey: 'showMenuBarIconHint', keywords: 'menu bar tray 菜单栏' },
-  { id: 'general.showMenuBarUnreadCount', section: 'general', labelKey: 'showMenuBarUnreadCount', descriptionKey: 'showMenuBarUnreadCountHint', keywords: 'menu bar unread count 菜单栏 未读' },
-  { id: 'general.hideDock', section: 'general', labelKey: 'hideDock', descriptionKey: 'hideDockHint', keywords: 'dock cmd tab 程序坞' },
-  { id: 'general.quitMailx', section: 'general', labelKey: 'quitMailx', descriptionKey: 'quitMailxHint', keywords: 'quit exit 退出' },
+  { id: 'general.autostart', section: 'general', labelKey: 'autostart', descriptionKey: 'autostartHint', keywords: 'login launch startup 开机 自启动 登录', capability: 'autostart' },
+  { id: 'general.silentStart', section: 'general', labelKey: 'silentStart', descriptionKey: 'silentStartHint', keywords: 'silent background start 静默 启动', capability: 'autostart' },
+  { id: 'general.defaultMail', section: 'general', labelKey: 'defaultMail', descriptionKey: 'defaultMailHint', keywords: 'mailto default mail handler 默认 邮件 客户端', capability: 'defaultMailClient' },
+  { id: 'general.closeBehavior', section: 'general', labelKey: 'closeBehavior', descriptionKey: 'closeBehaviorHint', keywords: 'close window background quit 关闭 后台 退出', capability: 'appLifecycle' },
+  { id: 'general.releaseUiInBackground', section: 'general', labelKey: 'releaseUiInBackground', descriptionKey: 'releaseUiInBackgroundHint', keywords: 'background memory 后台 释放 内存', capability: 'appLifecycle' },
+  { id: 'general.showMenuBarIcon', section: 'general', labelKey: 'showMenuBarIcon', descriptionKey: 'showMenuBarIconHint', keywords: 'menu bar tray 菜单栏', capability: 'appLifecycle' },
+  { id: 'general.showMenuBarUnreadCount', section: 'general', labelKey: 'showMenuBarUnreadCount', descriptionKey: 'showMenuBarUnreadCountHint', keywords: 'menu bar unread count 菜单栏 未读', capability: 'appLifecycle' },
+  { id: 'general.hideDock', section: 'general', labelKey: 'hideDock', descriptionKey: 'hideDockHint', keywords: 'dock cmd tab 程序坞', capability: 'appLifecycle' },
+  { id: 'general.quitMailx', section: 'general', labelKey: 'quitMailx', descriptionKey: 'quitMailxHint', keywords: 'quit exit 退出', capability: 'appLifecycle' },
 
   // Network
   { id: 'network.mode', section: 'network', labelKey: 'networkModeLabel', keywords: 'proxy network route direct system 代理 网络 路由 直连 系统' },
@@ -87,14 +90,14 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'notifications.preview', section: 'notifications', labelKey: 'showPreview', descriptionKey: 'notificationPreviewHint', keywords: 'notification preview content privacy 通知 预览 内容 隐私' },
   { id: 'notifications.whenFocused', section: 'notifications', labelKey: 'whenFocused', keywords: 'notify focused window 前台 通知' },
   { id: 'notifications.scope', section: 'notifications', labelKey: 'notificationScope', descriptionKey: 'notificationScopeHint', keywords: 'scope all main list priority 范围 全部 主列表 优先' },
-  { id: 'notifications.trayFlash', section: 'notifications', labelKey: 'trayFlash', descriptionKey: 'trayFlashHint', keywords: 'tray flash blink 托盘 闪烁' },
-  { id: 'notifications.actions', section: 'notifications', labelKey: 'notificationActions', descriptionKey: 'notificationActionsHint', keywords: 'notification actions quick actions 通知 操作 快捷' },
-  { id: 'notifications.sound', section: 'notifications', labelKey: 'sound', keywords: 'sound alert 声音 提示音' },
+  { id: 'notifications.trayFlash', section: 'notifications', labelKey: 'trayFlash', descriptionKey: 'trayFlashHint', keywords: 'tray flash blink 托盘 闪烁', capability: 'trayFlash' },
+  { id: 'notifications.actions', section: 'notifications', labelKey: 'notificationActions', descriptionKey: 'notificationActionsHint', keywords: 'notification actions quick actions 通知 操作 快捷', capability: 'systemNotification' },
+  { id: 'notifications.sound', section: 'notifications', labelKey: 'sound', keywords: 'sound alert 声音 提示音', capability: 'systemNotification' },
   { id: 'notifications.test', section: 'notifications', labelKey: 'testNotification', descriptionKey: 'testNotificationHint', keywords: 'test notification 测试 通知' },
   { id: 'notifications.mutedSenders', section: 'notifications', labelKey: 'mutedSendersRow', descriptionKey: 'mutedSendersEmptyHint', keywords: 'muted senders silence 静音 发件人' },
   { id: 'notifications.remindersSystem', section: 'notifications', labelKey: 'remindersSystemNotification', descriptionKey: 'remindersSystemNotificationHint', keywords: 'reminders system notification 提醒 系统 通知' },
   { id: 'notifications.remindersBanner', section: 'notifications', labelKey: 'remindersInAppBanner', descriptionKey: 'remindersInAppBannerHint', keywords: 'reminder banner 提醒 横幅' },
-  { id: 'notifications.remindersTrayFlash', section: 'notifications', labelKey: 'remindersTrayFlash', descriptionKey: 'remindersTrayFlashHint', keywords: 'reminder tray flash 提醒 托盘 闪烁' },
+  { id: 'notifications.remindersTrayFlash', section: 'notifications', labelKey: 'remindersTrayFlash', descriptionKey: 'remindersTrayFlashHint', keywords: 'reminder tray flash 提醒 托盘 闪烁', capability: 'trayFlash' },
   { id: 'notifications.byAccount', section: 'notifications', labelKey: 'byAccount', descriptionKey: 'byAccountDescription', keywords: 'mute account 按账号 静音' },
   { id: 'notifications.badgeShow', section: 'notifications', labelKey: 'appBadgeShow', descriptionKey: 'appBadgeHint', keywords: 'app badge unread dock taskbar 角标 未读 图标' },
   { id: 'notifications.badgeReminders', section: 'notifications', labelKey: 'appBadgeIncludeReminders', descriptionKey: 'appBadgeIncludeRemindersHint', keywords: 'badge reminders 角标 提醒' },
@@ -123,8 +126,8 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'receiving.collapseLongThreads', section: 'receiving', labelKey: 'collapseLongThreads', descriptionKey: 'collapseLongThreadsHint', keywords: 'long thread collapse 长对话 折叠' },
   { id: 'receiving.attachmentPosition', section: 'receiving', labelKey: 'attachmentPosition', keywords: 'attachment position above below 附件 位置' },
   { id: 'receiving.attachmentDisplay', section: 'receiving', labelKey: 'attachmentDisplay', keywords: 'attachment display full compact hover 附件 显示' },
-  { id: 'receiving.downloadDirectory', section: 'receiving', labelKey: 'downloadDirectory', keywords: 'download folder directory save 下载 目录 保存' },
-  { id: 'receiving.askDownloadLocation', section: 'receiving', labelKey: 'askDownloadLocation', descriptionKey: 'askDownloadLocationHint', keywords: 'download ask location 下载 询问 位置' },
+  { id: 'receiving.downloadDirectory', section: 'receiving', labelKey: 'downloadDirectory', keywords: 'download folder directory save 下载 目录 保存', capability: 'downloadDirectory' },
+  { id: 'receiving.askDownloadLocation', section: 'receiving', labelKey: 'askDownloadLocation', descriptionKey: 'askDownloadLocationHint', keywords: 'download ask location 下载 询问 位置', capability: 'downloadDirectory' },
 
   // Compose / sending
   { id: 'compose.senderAccount', section: 'compose', labelKey: 'senderAccount', descriptionKey: 'senderAccountDescription', keywords: 'sender from default account 发件 默认 账号' },
@@ -196,7 +199,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   // MCP
   { id: 'mcp.enabled', section: 'mcp', labelKey: 'mcpEnable', keywords: 'mcp server enable 启用 服务' },
   { id: 'mcp.allowTrash', section: 'mcp', labelKey: 'mcpAllowTrash', descriptionKey: 'mcpAllowTrashHint', keywords: 'mcp trash delete 删除 回收站' },
-  { id: 'mcp.clients', section: 'mcp', labelKey: 'mcpClients', descriptionKey: 'mcpClientsHint', keywords: 'mcp clients config 客户端 配置' },
+  { id: 'mcp.clients', section: 'mcp', labelKey: 'mcpClients', descriptionKey: 'mcpClientsHint', keywords: 'mcp clients config 客户端 配置', capability: 'nativeMcpAgentSetup' },
 
   // Sync & backup
   { id: 'syncBackup.backupAll', section: 'syncBackup', labelKey: 'syncBackup.backupAllLabel', descriptionKey: 'syncBackup.backupAllDesc', keywords: 'backup restore export 备份 恢复 导出' },
@@ -215,7 +218,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'categories.list', section: 'categories', labelKey: 'categoriesGroupTitle', descriptionKey: 'categoriesDescription', keywords: 'categories create reorder delete 分类 新建 排序 删除' },
   { id: 'tags.list', section: 'tags', labelKey: 'tagsGroupTitle', descriptionKey: 'tagsDescription', keywords: 'tags create reorder delete 标签 新建 排序 删除' },
   { id: 'localFolders.list', section: 'localFolders', labelKey: 'localFoldersList', descriptionKey: 'localFoldersDescription', keywords: 'local folders archive import export 本机 文件夹 导入 导出' },
-  { id: 'offlineStorage.location', section: 'offlineStorage', labelKey: 'storageLocationTitle', descriptionKey: 'storageLocationDescription', keywords: 'storage location data directory 存储 位置 数据 目录' },
+  { id: 'offlineStorage.location', section: 'offlineStorage', labelKey: 'storageLocationTitle', descriptionKey: 'storageLocationDescription', keywords: 'storage location data directory 存储 位置 数据 目录', capability: 'storageLocation' },
   { id: 'offlineStorage.total', section: 'offlineStorage', labelKey: 'offlineStorageTotal', descriptionKey: 'offlineStorageMessages', keywords: 'offline storage size 离线 存储 空间' },
   { id: 'offlineStorage.folders', section: 'offlineStorage', labelKey: 'offlineStorageFolders', keywords: 'offline folders clear 离线 文件夹 清除' },
 
@@ -229,21 +232,29 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
 
   // Web account & security (self-hosted Web only)
   { id: 'webAccount.identity', section: 'webAccount', labelKey: 'webAccountIdentityGroup', keywords: 'account identity sign out 账号 身份 退出登录' },
-  { id: 'webAccount.security', section: 'webAccount', labelKey: 'webInstanceSecurityTitle', keywords: 'instance security 实例 安全' },
-  { id: 'webAccount.remoteMcp', section: 'webAccount', labelKey: 'webRemoteMcpCapability', keywords: 'remote mcp 远程' },
-  { id: 'webAccount.oauth', section: 'webAccount', labelKey: 'webMcpOAuthCapability', keywords: 'oauth mcp 授权' },
-  { id: 'webAccount.dcr', section: 'webAccount', labelKey: 'webMcpDcrCapability', keywords: 'dcr mcp 注册' },
-  { id: 'webAccount.privateOutbound', section: 'webAccount', labelKey: 'webPrivateOutboundCapability', keywords: 'private network outbound 内网 出站' },
-  { id: 'webAccount.customProxies', section: 'webAccount', labelKey: 'webCustomProxiesCapability', keywords: 'custom proxy 自定义 代理' },
+  { id: 'webAccount.currentSession', section: 'webAccount', labelKey: 'webCurrentSession', keywords: 'session expires 当前 会话 过期' },
+  { id: 'webAccount.password', section: 'webAccount', labelKey: 'webPasswordPlaceholder', keywords: 'password change 密码 修改' },
+  { id: 'webAccount.totp', section: 'webAccount', labelKey: 'webTotpSectionTitle', keywords: 'totp 2fa two factor authenticator 两步验证 动态码' },
+  { id: 'webAccount.otherSessions', section: 'webAccount', labelKey: 'webOtherSessions', keywords: 'other sessions devices sign out 其他 会话 设备' },
+
+  // Self-hosted server instance (self-hosted Web only)
+  { id: 'server.runtime', section: 'server', labelKey: 'webServer.runtime', keywords: 'instance runtime status master key body origin 实例 运行 状态 主密钥' },
+  { id: 'server.publicOrigin', section: 'server', labelKey: 'webServer.publicOrigin', descriptionKey: 'webServer.publicHint', keywords: 'public origin domain url 访问 地址 域名 主站' },
+  { id: 'server.trustedProxies', section: 'server', labelKey: 'webServer.trustedProxies', descriptionKey: 'webServer.proxyHint', keywords: 'trusted reverse proxy 受信任 反向 代理' },
+  { id: 'server.oidc', section: 'server', labelKey: 'webOidc.title', keywords: 'oidc sso login identity 单点登录 外部 身份 绑定' },
+  { id: 'server.remoteMcp', section: 'server', labelKey: 'webRemoteMcpCapability', descriptionKey: 'webMcp.hint', keywords: 'remote mcp oauth dcr 远程 授权' },
+  { id: 'server.privateOutbound', section: 'server', labelKey: 'webPrivateOutboundCapability', descriptionKey: 'webServer.privateHint', keywords: 'private network outbound hosts 内网 私网 出站' },
+  { id: 'server.customProxies', section: 'server', labelKey: 'webCustomProxiesCapability', descriptionKey: 'webServer.customHint', keywords: 'custom proxy allow 自定义 代理' },
+  { id: 'server.updates', section: 'server', labelKey: 'webServer.check', descriptionKey: 'webServer.checkHint', keywords: 'update check version 更新 检查 版本' },
 
   // About
   { id: 'about.updates', section: 'about', labelKey: 'aboutPage.updates', keywords: 'software updates version 软件 更新 版本' },
-  { id: 'about.autoUpdate', section: 'about', labelKey: 'updater:autoUpdate', descriptionKey: 'updater:autoUpdateDescription', keywords: 'automatic updates 自动 更新' },
-  { id: 'about.updateSource', section: 'about', labelKey: 'updater:source', descriptionKey: 'updater:sourceDescription', keywords: 'update source mirror 更新 源 镜像' },
+  { id: 'about.autoUpdate', section: 'about', labelKey: 'updater:autoUpdate', descriptionKey: 'updater:autoUpdateDescription', keywords: 'automatic updates 自动 更新', capability: 'inAppUpdate' },
+  { id: 'about.updateSource', section: 'about', labelKey: 'updater:source', descriptionKey: 'updater:sourceDescription', keywords: 'update source mirror 更新 源 镜像', capability: 'inAppUpdate' },
   { id: 'about.github', section: 'about', labelKey: 'aboutPage.github.title', descriptionKey: 'aboutPage.github.description', keywords: 'source code github 源码 仓库' },
   { id: 'about.bug', section: 'about', labelKey: 'aboutPage.bug.title', descriptionKey: 'aboutPage.bug.description', keywords: 'report bug issue problem 问题 反馈 报告' },
   { id: 'about.feature', section: 'about', labelKey: 'aboutPage.feature.title', descriptionKey: 'aboutPage.feature.description', keywords: 'feature request suggest idea 建议 功能' },
   { id: 'about.releases', section: 'about', labelKey: 'aboutPage.releases.title', descriptionKey: 'aboutPage.releases.description', keywords: 'release notes changelog 发布 更新日志' },
-  { id: 'about.diagnostics', section: 'about', labelKey: 'aboutPage.diagnostics.title', descriptionKey: 'aboutPage.diagnostics.description', keywords: 'diagnostic logs 诊断 日志' },
+  { id: 'about.diagnostics', section: 'about', labelKey: 'aboutPage.diagnostics.title', descriptionKey: 'aboutPage.diagnostics.description', keywords: 'diagnostic logs 诊断 日志', capability: 'diagnosticLogs' },
   { id: 'about.replayOnboarding', section: 'about', labelKey: 'aboutPage.replayOnboarding.title', descriptionKey: 'aboutPage.replayOnboarding.description', keywords: 'onboarding welcome guide 欢迎 引导 新手' },
 ]

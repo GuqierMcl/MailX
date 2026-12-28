@@ -240,7 +240,7 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 | `accounts_list`、`settings_get`、`window_get_chrome`、`window_perform`、`window_set_theme` | 是 | 是 | 窗口命令只作用于调用窗口 |
 | `translation_status`、`translation_translate`、`translation_cancel`、`translation_clear`、`translation_clear_all`、`translation_cache_stats`、`translation_keys`、`translation_set_key`、`translation_remove_key`、`translation_proxy_password`、`translation_set_proxy_password`、`translation_remove_proxy_password`、`translation_test` | 是 | 否 | 仅 main 的 capability（`capabilities/main.json`）授予；写信窗口没有这些权限，见“邮件翻译（主窗口）” |
 | `contacts_suggest { query, limit? }` | 是 | 是 | 收件人补全，只读本机已缓存的邮件，见“收件人补全” |
-| `drafts_get`、`drafts_update`、`drafts_delete` | 是 | 仅自己的草稿 | 草稿 id 必须等于窗口标签里的 id，否则拒绝；回复类草稿在 `Draft` 中携带可选 `sourceSubject`（来源邮件原主题）与 `threadDetached`（是否脱离原对话），`UpdateDraftRequest` 接受可选 `detachThread?: boolean` 无损清空或恢复回复串联头（`in_reply_to` / `references_header`） |
+| `drafts_get`、`drafts_update`、`drafts_delete` | 是 | 仅自己的草稿 | 草稿 id 必须等于窗口标签里的 id，否则拒绝。`drafts_delete` 接受 `{ id, expectedRevision? }`。版本可省略，传入时必须为 `u32`，显式 `null` 返回校验错误。Web 编辑器关闭或丢弃时传入看到的版本，核心在同一个写锁内核对版本并删除，其他页面已保存时返回 `conflict`。列表确认删除可只传 ID。回复类草稿在 `Draft` 中携带可选 `sourceSubject`（来源邮件原主题）与 `threadDetached`（是否脱离原对话），`UpdateDraftRequest` 接受可选 `detachThread?: boolean` 无损清空或恢复回复串联头（`in_reply_to` / `references_header`） |
 | `drafts_prepare_body { draftId, expectedRevision }` | 是 | 否 | 为已保存版本创建只读正文令牌；HTML、内嵌图片及链接使用隔离正文协议，见“按需正文与外链” |
 | `attachments_add { request: { draftId, expectedRevision } }`、`attachments_remove { request: { draftId, attachmentId, expectedRevision } }` | 是（主窗口内写信） | 仅自己的草稿 | 见下一行说明 |
 | `attachments_add_dropped { request: { draftId, expectedRevision, dropId, placement } }` | 是（内嵌写信） | 仅自己的草稿 | 请求里没有本地路径：`attachments_add` 由宿主打开系统多选对话框（取消返回 `null`），`attachments_add_dropped` 认领宿主收到的系统文件拖放（见下方 `composer://files-dropped`）：`dropId` 必须是该窗口最近一次已松手的拖放，否则返回 `null`；`placement` 为 `attachment` 或 `inline`，返回 `{ draft, inserted, attachedInstead }`，`inline` 时正文拒收的图片（`unsupportedImage`）改为附件并计入 `attachedInstead`。`attachments_add` 返回最新 `Draft`；均已入队的草稿返回 `draftLocked`，revision 不符返回 `conflict`，超限返回 `attachmentTooLarge` / `tooManyAttachments` |
@@ -449,7 +449,7 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 
 #### 自托管 Web 端（只提示，不安装）
 
-`mailx-server` 通过同一个 `/api/v1/rpc/{command}` 分发实现 `updater_get_state` 与 `updater_check`，要求正常登录会话（与其它 RPC 相同的会话、CSRF 与来源校验），全局共享、不要求管理员权限，不修改账号、设置或邮件数据（`updater_check` 会触发一次服务端版本检查并更新全局快照）。服务端由自身进程检查与桌面相同的 `latest.json`（GitHub 优先、CNB 回退），启动约 5 秒后及之后每小时一次，失败静默；环境变量 `MAILX_UPDATE_CHECK` 默认开启，设为 `off` / `false` / `0` / `no` 时关闭全部对外检查且状态保持 `idle`。检查规则与网络边界见[更新器设计](../architecture/updater.md)。
+`mailx-server` 通过 `/api/v1/rpc/{command}` 提供 `updater_get_state` 和 `updater_check`。与实例设置使用同一会话、CSRF 与来源校验，独立于邮件核心。默认启动约 5 秒后由服务端读取 `latest.json`（GitHub 优先、CNB 回退），随后每小时检查一次。自动检查失败时静默等待下一轮。关闭实例版本检查立即取消在途请求，自动与手动检查均停止，状态为 `idle`。检查规则与网络边界见[更新器设计](../architecture/updater.md)。
 
 | MailxClient 方法 | 服务端 RPC 命令 | 成功结果 |
 | --- | --- | --- |
@@ -460,6 +460,34 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 - `UpdateSnapshot` 与桌面端同形（camelCase 平铺），但 `canInstall` 恒为 `false`，`phase` 只会是 `idle`、`checking`、`available` 或 `failed`（`stage: check`、`version: null`）；不出现 `downloading`、`ready`、`installedUpdateVersion` 或 `installedUpdate`。`available` 携带 `version`、`current`、`notes: string | null`、`date: number | null`。手动检查失败只向调用方返回 `failed / check`，全局快照保留已公告的 `available`；已有 `available` 时重新检查不会把全局状态改成 `checking`。
 - `onUpdateState(listener)` 在 Web 端不接收服务端推送：客户端在启动读取、窗口聚焦、页面重新可见及每 5 分钟拉取 `updater_get_state`，仅在快照变化时通知（快照仍为 `checking` 时约 3 秒后补拉一次）；手动检查先发出本地的 `checking` 快照，再直接使用 `updater_check` 的返回值，期间暂停后台轮询。
 - 浏览器端不直接访问 GitHub 或 CNB；不自动下载、不自动安装；发现新版本时不弹自动 toast、不自动打开弹窗，只显示标题栏更新图标，并在「设置 → 关于」显示只读状态与手动「检查更新」。
+
+### 自托管 Web 实例管理
+
+已登录的 Web 主人通过 `POST /api/v1/rpc/{command}` 管理实例，提交当前会话的 `X-CSRF-Token` 并接受来源检查。管理接口独立于邮箱启动状态。返回值使用标准 `{ok, requestId, data}` 或带 `error` 的错误响应。
+
+| 命令 | 参数 | 结果 |
+| --- | --- | --- |
+| `instance_get_settings` | `{}` | 当前修订号、版本检查开关、运行版本、启动状态、主密钥来源标记、正文源及网络和远程访问策略 |
+| `instance_update_settings` | `{revision, updateCheckEnabled}` | 保存后的设置快照。版本不匹配返回 HTTP 409 和 `revision_conflict`，参数不合法返回 400 |
+| `instance_update_network` | `{revision, allowPrivateOutbound, allowedPrivateHosts, allowCustomProxies}` | 新连接使用保存后的权限，主机名单由精确主机名和 IP 组成 |
+| `instance_update_mcp` | `{revision, remoteMcp}` | 更新远程传输及授权模式，返回当前设置。启用前需确认主站，工具授权由 `mcp_set_enabled` 单独管理 |
+| `instance_begin_access` | `{revision, access}` | 产生五分钟候选。原地址仍可使用，返回确认入口和截止时间 |
+| `instance_confirm_access` | `{revision, id}` | 同一浏览器在确认地址使用本地密码及已启用的第二因素重新登录后生效 |
+| `instance_cancel_access` | `{revision, id}` | 清除待确认的访问设置 |
+| `instance_begin_oidc` | `{revision, proof, config}` | 本地会话通过复验后返回 `{authorizationUrl}` 并设置五分钟事务 Cookie，浏览器在本页前往提供商 |
+| `instance_confirm_oidc` | `{revision, id}` | 发起绑定的本地会话在主站确认已验证的候选身份，返回最新快照 |
+| `instance_cancel_oidc` | `{revision, id}` | 原会话取消候选并保留正式绑定 |
+| `instance_unbind_oidc` | `{revision, proof}` | 本地会话复验后解除绑定，清除客户端密钥与 OIDC 会话 |
+
+`access` 包含 `publicOrigin`、`additionalOrigins`、`trustedProxies`。主站留空表示自动同源，此时额外来源为空。浏览器地址只接受 HTTP(S) 的协议、主机和可选端口。可信代理为 IP 或 CIDR 数组。`pendingAccess` 为 `null` 或 `{id, access, confirmationOrigin, expiresAt, remainingMs, canConfirm}`，截止时间使用 Unix 秒，`remainingMs` 表示服务端剩余的确认毫秒数。网页按单调时钟倒计时。`canConfirm` 和确认提交都要求完成本地登录的会话、目标入口、实际对端及协议符合候选设置。候选到期或重启后自动丢弃。
+
+`remoteMcp` 使用 `mode` 区分三种配置。`disabled` 仅含模式。`builtin` 的 `dcrAllowedHosts` 为 `null` 或非空精确主机数组。`external_oidc` 需要已验证的 OIDC 绑定，`introspectionClientId` 为 `null` 或与登录客户端不同的 ID。外部模式写入时还须在 `remoteMcp` 内传入 `introspectionSecret`。`{action: "replace", value}` 设置密钥，客户端 ID 未变时用 `{action: "keep"}` 保留，ID 为 `null` 时用 `{action: "clear"}` 清除。快照仅返回客户端 ID。
+
+`config` 包含 `issuer`、`clientId`、`providerName`、`scopes` 和 `clientSecret`。范围用空格分隔，必须包含 `openid`。密钥用 `{action: "replace", value}` 设置或更新，用 `{action: "clear"}` 选择公开客户端，发行方和客户端 ID 一致时可用 `{action: "keep"}` 沿用已保存的密钥。`proof` 与本地账户安全操作使用同一份凭据结构。
+
+`oidcCallbackUrl` 由已确认的 HTTPS 或回环 HTTP 主站生成。`GET /api/v1/auth/oidc/login` 发起登录，`GET /api/v1/auth/oidc/callback` 根据一次性事务处理登录或绑定。`oidc` 为 `null` 或 `{issuer, subject, clientId, providerName, scopes, clientSecretSet, verified}`。回调验证成功后，发起会话的 `pendingOidc` 包含相同的身份与客户端摘要、`id` 和 `remainingMs`。候选在超时、会话失效、其他设置提交或服务重启后失效。提供商发现失败返回 HTTP 503 和 `oidc_unavailable`。
+
+每次持久配置变更都推进修订号并返回最新快照。冲突或候选失效返回 HTTP 409 和 `revision_conflict`，字段校验失败返回 HTTP 400、`validation` 和相关 `field`。
 
 ### 后续应用操作草案
 
@@ -480,7 +508,7 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 | `attachments.download` | attachmentId → 受控流 / 本地保存结果 | GET `/api/v1/attachments/{id}/content` |
 | `drafts.create` | accountId / 内容 / clientMutationId → draftId / revision | POST `/api/v1/drafts` |
 | `drafts.createFrom` | emailId / new · reply · replyAll · forward / clientMutationId → draftId / revision（核心生成收件人、主题、引用与串联头；`new` 为再次编辑：保留原收件人、主题、正文与附件，不加引用和串联头） | POST `/api/v1/emails/{id}/drafts` |
-| `drafts.list` / `drafts.get` / `drafts.delete` | 账号过滤 / draftId → 草稿摘要 / 草稿 / 结果 | GET / DELETE `/api/v1/drafts` / `…/{id}` |
+| `drafts.list` / `drafts.get` / `drafts.delete` | 账号过滤 / draftId → 草稿摘要 / 草稿 / 结果，DELETE 可带 `expectedRevision` 查询参数 | GET / DELETE `/api/v1/drafts` / `…/{id}` |
 | `drafts.update` | draftId / expectedRevision / 内容 → revision | PATCH `/api/v1/drafts/{id}` |
 | `drafts.queueSend` | draftId / expectedRevision / clientMutationId → outboxId / state | POST `/api/v1/drafts/{id}/send` |
 | `outbox.list` / `outbox.get` / `outbox.cancel` | 过滤 / outboxId → 状态；`cancel` 仅对 `queued` 生效，已开始发送返回 `alreadySending` | GET / POST `/api/v1/outbox` / `…/{id}` / `…/cancel` |
@@ -586,7 +614,7 @@ type DomainEvent = {
 
 事件类型初案：`account.changed`、`sync.progress`、`emails.changed`、`draft.changed`、`outbox.changed`、`job.changed`、`ai.delta`、`ai.completed`。AI 增量额外带 runId、chunkSeq 和文本，只发给该运行的授权订阅者；普通事件不带正文。
 
-Tauri 事件与 Web SSE 都是可丢失通知，不提供可靠消息队列语义。发现 epoch 变化、序号缺口或重连时读取快照。UI 列表按账号批量失效，不能每封邮件触发一次全库查询。AI delta 不保证重放，以 Run 的累积输出恢复。
+Tauri 事件与 Web SSE 都是可丢失通知，不提供可靠消息队列语义。Web 首次建连后补读账号树、同步状态与活动列表。发现 epoch 变化、序号缺口或重连时读取快照。恢复期间按请求和事件顺序丢弃过期快照，保留编辑器中尚未保存的输入。UI 列表按账号批量失效，不能每封邮件触发一次全库查询。AI delta 不保证重放，以 Run 的累积输出恢复。
 
 ## 6. 当前错误与后续分类
 
@@ -707,13 +735,13 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 - **正文完整。** 源正文未缓存时先抓齐整封 RFC 5322 MIME 再复制；抓取失败整批返回错误且不落库。目标必须是可选的本机文件夹（不能是「已删除」），否则 `validation`；源已在同一本机容器时为 `unsupported`，应改用「移动到…」。
 - **可选删除原信。** `deleteOriginal: true` 时复制成功后按删除流程把原邮件移入各自账号的「已删除」，返回的 `deletion` 带 `batchId`、`undoUntil` 与 `permanent`，撤销窗口内可用 `emails_undo_delete`；原邮件已在「已删除」时整批返回 `confirmationRequired`（那是永久删除，需要单独确认），复制也不会发生。
 - **两个独立入口。** 右键菜单、阅读区工具栏（位于 `···` 更多菜单内）与多选工具栏分别提供「移动到…」与「保存到本地文件夹…」，本机容器内的邮件只提供移动。
-- **Web 宿主 HTTP 端点。** `folders_create`、`folders_rename`、`folders_delete`、`folders_empty`、`folders_role_overrides_get`、`folders_role_overrides_set`、`folders_preferences_set`、`folders_offline_status`、`folders_offline_estimate`、`folders_offline_download`、`folders_offline_clear`、`folders_offline_clear_all`、`folders_offline_storage`、`folders_pinned_reorder`、`folders_reorder`、`folders_order_reset`、`folders_create_local`、`folders_rename_local`、`folders_delete_local`、`emails_save_to_local` 与 `local_import_undo` 经 `/api/v1/rpc/{command}` 走共享 `mailx-host-rpc`；文件导入导出由 `mailx-server` 的 3 个专用端点承担（需已登录会话，写接口校验 `Origin` 与 `X-CSRF-Token`，跨租户与不存在资源统一返回 HTTP 404）：
+- **Web 宿主 HTTP 端点。** `folders_create`、`folders_rename`、`folders_delete`、`folders_empty`、`folders_role_overrides_get`、`folders_role_overrides_set`、`folders_preferences_set`、`folders_offline_status`、`folders_offline_estimate`、`folders_offline_download`、`folders_offline_clear`、`folders_offline_clear_all`、`folders_offline_storage`、`folders_pinned_reorder`、`folders_reorder`、`folders_order_reset`、`folders_create_local`、`folders_rename_local`、`folders_delete_local`、`emails_save_to_local` 与 `local_import_undo` 经 `/api/v1/rpc/{command}` 走共享 `mailx-host-rpc`；文件导入导出由 `mailx-server` 的 3 个专用端点承担（需已登录会话，写接口校验 `Origin` 与 `X-CSRF-Token`，资源按当前实例的邮件库查询）：
 
 | 端点 | 方法与输入 | 成功响应与边界 |
 | --- | --- | --- |
-| `/api/v1/folders/{id}/import` | `POST` `multipart/form-data`（字段 `files`，仅限用户创建的本地文件夹） | 流式写入租户隔离临时目录并清理，返回 `ApiResult<LocalImportReport>`；最多 100 个文件（`MAX_IMPORT_FILES`），总请求体上限 64 MiB |
+| `/api/v1/folders/{id}/import` | `POST` `multipart/form-data`（字段 `files`，仅限用户创建的本地文件夹） | 流式写入实例邮件目录下的批次临时目录并清理，返回 `ApiResult<LocalImportReport>`；最多 100 个文件（`MAX_IMPORT_FILES`），总请求体上限 64 MiB |
 | `/api/v1/emails/{id}/export` | `GET` | `message/rfc822` 原文 `.eml` 附件下载，带 `nosniff`、`private, no-store` 与安全 `Content-Disposition` |
-| `/api/v1/folders/{id}/export` | `GET`（仅限 `origin = 'local'` 的本地文件夹） | `application/mbox` 流式 `mboxrd` 导出，按单封读取正文发送分块以避免整文件夹内存峰值 |
+| `/api/v1/folders/{id}/export` | `GET`，支持本地和可选中的在线文件夹 | `application/mbox` 流式导出正文已完整落盘的邮件。在线文件夹先调用 `folders_export_mbox` 补齐内容，核对跳过项，在返回 `ready` 后发起下载。 |
 
 ### 归档（仅本机）
 

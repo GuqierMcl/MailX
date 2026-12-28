@@ -1,11 +1,13 @@
-export interface WebAuthUser {
-  id: string
+import type { StartupStatus } from '@/generated/startup'
+import { setStorageInstance } from '@/lib/instance-storage'
+
+export interface WebOwner {
   email: string
   displayName: string
-  role: string
-  provider: string
   totpEnabled: boolean
 }
+
+export type WebLoginMethod = 'local' | 'oidc'
 
 export interface WebBrandingMetadata {
   appTitle?: string | null
@@ -23,28 +25,80 @@ export function resolveWebAppTitle(branding?: WebBrandingMetadata | null): strin
   return branding?.appTitle?.trim() || branding?.brandName?.trim() || 'MailX'
 }
 
-export interface WebInstanceSecurity {
-  remoteMcpEnabled: boolean
-  mcpOAuthMode: 'disabled' | 'builtin' | 'external_oidc'
-  mcpOAuthDcrEnabled: boolean
-  mcpOAuthDcrAllowedHosts: string[]
+export interface InstanceAccess {
+  publicOrigin: string
+  additionalOrigins: string[]
+  trustedProxies: string[]
+}
+
+export interface PendingAccess {
+  id: string
+  access: InstanceAccess
+  confirmationOrigin: string
+  expiresAt: number
+  remainingMs: number
+  canConfirm: boolean
+}
+
+export interface InstanceNetwork {
   allowPrivateOutbound: boolean
   allowedPrivateHosts: string[]
   allowCustomProxies: boolean
-  branding?: WebBrandingMetadata | null
 }
 
-export interface AuthSessionResponse extends WebInstanceSecurity {
-  authenticated: boolean
-  authMode: string
-  oidcEnabled: boolean
-  oidcProviderName?: string | null
-  localEnabled: boolean
-  setupRequired: boolean
+export interface OidcProvider {
+  issuer: string
+  clientId: string
+  providerName: string
+  scopes: string
+}
+
+export interface OidcIdentity extends OidcProvider {
+  clientSecretSet: boolean
+  subject: string
+}
+
+export type SecretOp = { action: 'keep' | 'clear' } | { action: 'replace'; value: string }
+
+type McpWithoutSecrets = { mode: 'disabled' } | { mode: 'builtin'; dcrAllowedHosts: string[] | null }
+type ExternalMcpMode = { mode: 'external_oidc'; introspectionClientId: string | null }
+export type RemoteMcp = McpWithoutSecrets | ExternalMcpMode
+export type RemoteMcpInput = McpWithoutSecrets | (ExternalMcpMode & { introspectionSecret: SecretOp })
+export type McpUpdate = { command: 'instance_update_mcp'; input: { revision: number; remoteMcp: RemoteMcpInput } }
+
+export type OidcUpdate =
+  | { command: 'instance_begin_oidc'; input: { revision: number; config: OidcProvider & { clientSecret: SecretOp }; proof: LocalProof } }
+  | { command: 'instance_confirm_oidc' | 'instance_cancel_oidc'; input: { revision: number; id: string } }
+  | { command: 'instance_unbind_oidc'; input: { revision: number; proof: LocalProof } }
+
+export interface InstanceSettings extends InstanceNetwork {
+  revision: number
+  access: InstanceAccess
+  pendingAccess: PendingAccess | null
+  oidcCallbackUrl: string | null
+  oidc: (OidcIdentity & { verified: boolean }) | null
+  pendingOidc: (OidcIdentity & { id: string; remainingMs: number }) | null
+  updateCheckEnabled: boolean
+  version: string
+  externalMasterKey: boolean
   bodyOrigin: string
+  startup: StartupStatus
+  remoteMcp: RemoteMcp
+}
+
+export interface AuthSessionResponse {
+  branding?: WebBrandingMetadata | null
+  authenticated: boolean
+  oidcEnabled: boolean
+  confirmationOnly?: boolean
+  oidcProviderName?: string | null
+  setupRequired: boolean
+  bodyOrigin?: string
   csrfToken: string | null
   expiresAt: number | null
-  user: WebAuthUser | null
+  owner: WebOwner | null
+  instanceId: string | null
+  loginMethod: WebLoginMethod | null
 }
 
 export interface PreparedTotp {
@@ -53,14 +107,9 @@ export interface PreparedTotp {
   otpauthUri: string
 }
 
-export interface PreparedLocalSetup extends PreparedTotp {
+interface LocalOwnerCredentials {
   email: string
-  displayName: string
-}
-
-interface LocalAdminCredentials {
-  email: string
-  displayName: string
+  displayName?: string
   password: string
 }
 
@@ -71,8 +120,7 @@ export interface RecoveryCodesResult {
 
 export interface LocalSetupResult extends RecoveryCodesResult {
   session: AuthSessionResponse
-  totpSecret: string | null
-  otpauthUri: string | null
+  recoveryCodesVersion: string | null
 }
 
 export interface McpTokenSummary {
@@ -115,15 +163,19 @@ interface ApiEnvelope<T> {
 
 export class WebAuthApiError extends Error {
   readonly code: string
+  readonly field: string | null
 
-  constructor(code: string, message: string) {
+  constructor(code: string, message: string, field: string | null = null) {
     super(message)
     this.name = 'WebAuthApiError'
     this.code = code
+    this.field = field
   }
 }
 
 export type SessionCheck = 'refresh' | 'unauthenticated'
+
+export const SESSION_WRITE_TIMEOUT_MS = 5_000
 
 let activeCsrfToken: string | null = null
 let activeBodyOrigin: string | null = null
@@ -153,8 +205,9 @@ export function setActiveWebBodyOrigin(origin: string | null): void {
 }
 
 export function applySessionMetadata(session: AuthSessionResponse | null): void {
+  setStorageInstance(session?.authenticated ? session.instanceId : null)
   setActiveCsrfToken(session?.csrfToken ?? null)
-  setActiveWebBodyOrigin(session?.bodyOrigin ?? null)
+  setActiveWebBodyOrigin(session?.authenticated ? session.bodyOrigin ?? null : null)
 }
 
 // A response can arrive after the server replaced the cookie but before the
@@ -232,6 +285,11 @@ async function authRequest<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     body = (await response.json()) as ApiEnvelope<T>
   } catch {
+    // The browser may already have applied Set-Cookie from a successful write.
+    if (response.ok) {
+      if (path === '/api/v1/auth/logout') requestWebSessionRefresh('unauthenticated')
+      throw new WebAuthApiError('transport', 'Incomplete server response')
+    }
     body = null
   }
 
@@ -241,7 +299,7 @@ async function authRequest<T>(path: string, init?: RequestInit): Promise<T> {
       handleWebSessionError(code, requestToken)
     }
     const message = body?.error?.message ?? `HTTP ${response.status}`
-    throw new WebAuthApiError(code, message)
+    throw new WebAuthApiError(code, message, body?.error?.field)
   }
 
   return body.data as T
@@ -251,9 +309,56 @@ export function fetchAuthSession(signal?: AbortSignal): Promise<AuthSessionRespo
   return authRequest<AuthSessionResponse>('/api/v1/auth/session', { cache: 'no-store', signal })
 }
 
-function authPost<T>(path: string, input: object): Promise<T> {
+export type InstanceUpdate =
+  | { command: 'instance_update_settings'; input: { revision: number; updateCheckEnabled: boolean } }
+  | { command: 'instance_update_network'; input: InstanceNetwork & { revision: number } }
+  | { command: 'instance_begin_access'; input: { revision: number; access: InstanceAccess } }
+  | { command: 'instance_confirm_access' | 'instance_cancel_access'; input: { revision: number; id: string } }
+
+// These host commands also work while the mail core is unavailable.
+async function instanceRpc<T>(csrfToken: string, update?: InstanceUpdate | OidcUpdate | McpUpdate, signal?: AbortSignal) {
+  if (!csrfToken || csrfToken !== activeCsrfToken) throw new WebAuthApiError('csrf_invalid', 'Session changed')
+  const command = update?.command ?? 'instance_get_settings'
+  const result = await authRequest<T>('/api/v1/rpc/' + command, {
+    method: 'POST', cache: 'no-store', redirect: 'error', signal,
+    body: JSON.stringify(update?.input ?? {}),
+  })
+  if (csrfToken !== activeCsrfToken) throw new WebAuthApiError('csrf_invalid', 'Session changed')
+  return result
+}
+
+export function requestInstanceSettings(csrfToken: string, update?: InstanceUpdate | McpUpdate, signal?: AbortSignal) {
+  return instanceRpc<InstanceSettings>(csrfToken, update, signal)
+}
+
+export function oidcUrl(value: string) {
+  if (!/^https?:\/\//.test(value) || /[\s\\#]/.test(value)) return null
+  try {
+    const url = new URL(value)
+    const loopback = url.hostname === 'localhost' || url.hostname === '[::1]' || /^127(?:\.\d+){3}$/.test(url.hostname)
+    if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) return null
+    if (url.username || url.password) return null
+    return url
+  } catch {
+    return null
+  }
+}
+
+// Proof, client secrets and the single-use redirect stay out of the query and mutation caches.
+export async function requestOidcUpdate(csrfToken: string, update: OidcUpdate, signal: AbortSignal) {
+  // Let a completed write reach the instance cache even if the settings page closes.
+  if (update.command !== 'instance_begin_oidc') return instanceRpc<InstanceSettings>(csrfToken, update)
+  const result = await instanceRpc<{ authorizationUrl: string }>(csrfToken, update, signal)
+  const target = oidcUrl(result.authorizationUrl)
+  if (!target) throw new WebAuthApiError('oidc_unavailable', 'Invalid authorization endpoint')
+  if (!signal.aborted) window.location.assign(target.href)
+}
+
+function authPost<T>(path: string, input: object, signal?: AbortSignal): Promise<T> {
   return authRequest<T>(`/api/v1/auth/${path}`, {
     method: 'POST',
+    cache: 'no-store',
+    signal,
     body: JSON.stringify(input),
   })
 }
@@ -263,15 +368,25 @@ async function sessionPost<T extends AuthSessionResponse | { session: AuthSessio
   input: object,
 ): Promise<T> {
   const requestToken = activeCsrfToken
+  const controller = new AbortController()
+  const timeout = window.setTimeout(() => controller.abort(), SESSION_WRITE_TIMEOUT_MS)
   sessionWrites++
   try {
-    const result = await authPost<T>(path, input)
+    const result = await authPost<T>(path, input, controller.signal)
+    if (controller.signal.aborted) throw new WebAuthApiError('transport', 'Request timed out')
     // Publish the new token before releasing deferred requests or returning
     // to React. Old responses must never invalidate this session.
     applySessionMetadata('session' in result ? result.session : result)
     deferredCheck = null
     return result
+  } catch (error) {
+    // The cookie can change even if the response body never reaches this tab.
+    if (controller.signal.aborted || (error instanceof WebAuthApiError && error.code === 'transport')) {
+      deferredCheck ??= 'refresh'
+    }
+    throw error
   } finally {
+    window.clearTimeout(timeout)
     sessionWrites--
     if (!sessionWrites && deferredCheck) {
       const reason = deferredCheck
@@ -282,18 +397,18 @@ async function sessionPost<T extends AuthSessionResponse | { session: AuthSessio
   }
 }
 
-export function prepareLocalAdminSetup(input: LocalAdminCredentials): Promise<PreparedLocalSetup> {
+export function prepareLocalOwnerSetup(input: LocalOwnerCredentials): Promise<PreparedTotp> {
   return authPost('local/setup/prepare', input)
 }
 
-export function completeLocalAdminSetup(input: {
+export function completeLocalOwnerSetup(input: {
   prepareToken: string
   totpCode: string
 }): Promise<LocalSetupResult> {
   return sessionPost('local/setup/complete', input)
 }
 
-export function setupLocalAdmin(input: LocalAdminCredentials & { enableTotp: false }): Promise<LocalSetupResult> {
+export function setupLocalOwner(input: LocalOwnerCredentials): Promise<LocalSetupResult> {
   return sessionPost('local/setup', input)
 }
 
@@ -326,10 +441,16 @@ export function completeTotpEnable(input: {
   return sessionPost('totp/enable/complete', input)
 }
 
-interface TotpCredentials {
+export interface LocalProof {
   password: string
-  totpCode: string
+  totpCode?: string
 }
+
+export function changeLocalPassword(input: LocalProof & { newPassword: string }): Promise<{ session: AuthSessionResponse }> {
+  return sessionPost('local/password', input)
+}
+
+type TotpCredentials = Required<LocalProof>
 
 export function disableTotp(input: TotpCredentials): Promise<{ session: AuthSessionResponse }> {
   return sessionPost('totp/disable', input)
@@ -339,10 +460,7 @@ export function regenerateTotpRecoveryCodes(input: TotpCredentials): Promise<Rec
   return authPost('totp/recovery-codes/regenerate', input)
 }
 
-export function revokeOtherSessions(input: {
-  password: string
-  totpCode?: string
-}): Promise<{ revokedCount: number }> {
+export function revokeOtherSessions(input: LocalProof): Promise<{ revokedCount: number }> {
   return authPost('sessions/revoke-others', input)
 }
 
@@ -396,6 +514,7 @@ export interface McpOAuthClientsListResponse {
 }
 
 export interface McpOAuthAuthorizeContext {
+  consentRevision: string
   clientId: string
   clientName: string
   registrationSource: string
@@ -408,11 +527,10 @@ export interface McpOAuthAuthorizeContext {
   codeChallengeMethod: string | null
   resource: string | null
   mcpEnabled: boolean
-  userEmail: string
-  userDisplayName: string
 }
 
 export interface McpOAuthAuthorizeDecisionInput {
+  consentRevision: string
   approve: boolean
   enableMcp?: boolean
   clientId: string
@@ -454,6 +572,7 @@ export async function fetchMcpOAuthAuthorizeContext(
     search === '' ? '' : search.startsWith('?') ? search : `?${search}`
   return authRequest<McpOAuthAuthorizeContext>(
     `/api/v1/mcp/oauth/authorize-context${normalizedQuery}`,
+    { cache: 'no-store', redirect: 'error' },
   )
 }
 
@@ -462,6 +581,8 @@ export async function submitMcpOAuthAuthorizeDecision(
 ): Promise<{ redirectTo: string }> {
   return authRequest<{ redirectTo: string }>('/api/v1/mcp/oauth/authorize-decision', {
     method: 'POST',
+    cache: 'no-store',
+    redirect: 'error',
     body: JSON.stringify(input),
   })
 }

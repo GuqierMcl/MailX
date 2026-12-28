@@ -221,6 +221,7 @@ export function AiPane({ client, assistantChat = false, onNavigate }: {
         title={t('settings:aiAdvanced')}
         summary={formatServiceRouteSummary(ai.route, settings.data?.settings.network.route)}
         anchor="ai.advanced"
+        childAnchors={['ai.route', 'ai.catalog']}
       >
         <SettingsRow
           label={t('settings:translationNetwork')}

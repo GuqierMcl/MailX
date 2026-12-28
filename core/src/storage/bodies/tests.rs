@@ -479,6 +479,65 @@ fn sanitizer_rebuild_withdraws_ready_resources_and_can_fail_or_be_cancelled() {
 }
 
 #[test]
+fn ordinary_open_preserves_bound_mail_and_its_referenced_blob() {
+    let dir = crate::storage::bound_test_dir();
+    let id = uuid::Uuid::new_v4();
+    let path = dir.path().join(crate::bound_database_name(id));
+    fs::write(&path, []).unwrap();
+    crate::initialize_bound_database(&path, id).unwrap();
+    let open = || Storage::open_with(dir.path(), Some(id), None, None);
+    let mut store = open().unwrap();
+    seed(&store.db);
+    let identity = store.body_identity("message").unwrap();
+    let blob = store.blobs.put(b"retained MIME").unwrap();
+    assert!(store.body_begin(&identity).unwrap());
+    assert!(
+        store
+            .body_commit(&identity, &blob, &rendered("cached"))
+            .unwrap()
+    );
+    drop(store);
+
+    let plain = dir.path().join("mailx.sqlite3");
+    assert_eq!(
+        Storage::open(dir.path()).err().unwrap().code,
+        ErrorCode::StorageIncompatible
+    );
+    assert!(!plain.exists());
+    let reopened = open().unwrap();
+    assert_eq!(reopened.blobs.read(&blob).unwrap(), b"retained MIME");
+    assert_eq!(body_state(&reopened).0, "ready");
+    drop(reopened);
+    fs::copy(&path, &plain).unwrap();
+    assert_eq!(open().err().unwrap().code, ErrorCode::StorageIncompatible);
+    fs::remove_file(&path).unwrap();
+    assert_eq!(
+        Storage::open(dir.path()).err().unwrap().code,
+        ErrorCode::StorageIncompatible
+    );
+    assert!(crate::validate_candidate_database(&plain).is_err());
+}
+
+#[test]
+fn ordinary_open_rejects_instance_layout_before_creating_files() {
+    let dir = TempDir::new().unwrap();
+    let auth = dir.path().join("auth");
+    let mail = dir.path().join("mail");
+    fs::create_dir(&auth).unwrap();
+    fs::create_dir(&mail).unwrap();
+    fs::write(auth.join("instance.sqlite3"), b"auth").unwrap();
+    fs::write(mail.join("vault.enc"), b"vault").unwrap();
+    for path in [dir.path(), &auth, &mail] {
+        assert_eq!(
+            Storage::open(path).err().unwrap().code,
+            ErrorCode::StorageIncompatible
+        );
+        assert!(!path.join("mailx.lock").exists());
+        assert!(!path.join("mailx.sqlite3").exists());
+    }
+}
+
+#[test]
 fn startup_recovers_fetching_and_cleans_only_unreferenced_owned_files() {
     let (directory, mut store, identity) = fixture();
     let referenced = store.blobs.put(b"retained MIME").unwrap();

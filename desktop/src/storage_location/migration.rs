@@ -27,6 +27,7 @@ pub(super) const CLEANUP_WHITELIST_FILES: &[&str] = &[
     "mailx.sqlite3",
     "mailx.sqlite3-wal",
     "mailx.sqlite3-shm",
+    "mailx.sqlite3-journal",
     "settings.json",
     "settings.json.bak",
     INCOMPLETE_MARKER,
@@ -175,6 +176,7 @@ pub(super) fn probe_writable(dir: &Path) -> Result<(), AppError> {
             "storageUnwritableDirectory",
         ));
     }
+    validate_migration_target(probe_dir)?;
     let probe = probe_dir.join(format!(".mailx-probe-{}", Uuid::new_v4()));
     let result = OpenOptions::new()
         .write(true)
@@ -188,6 +190,7 @@ pub(super) fn probe_writable(dir: &Path) -> Result<(), AppError> {
 /// Probes write access directly inside a portable `<exe_dir>/data` directory,
 /// cleaning up the probe file and any newly created empty `data/` directory on failure.
 pub(super) fn probe_portable_data_dir(data_dir: &Path) -> Result<(), AppError> {
+    mailx_core::validate_profile_directory(data_dir)?;
     let existed = data_dir.exists();
     if !existed && fs::create_dir_all(data_dir).is_err() {
         return Err(field_error(
@@ -354,11 +357,22 @@ pub(super) fn inspect_target_directory(
     })
 }
 
+/// Only a marked, interrupted snapshot can be treated as a partial copy.
+pub(super) fn validate_migration_target(dir: &Path) -> Result<(), AppError> {
+    if dir.join(INCOMPLETE_MARKER).is_file() {
+        mailx_core::validate_profile_maintenance(dir)
+    } else {
+        mailx_core::validate_profile_directory(dir)
+    }
+}
+
 /// Checks whether `dir` holds a valid, schema-compatible existing MailX
 /// database. An interrupted migration directory (with `.mailx-migration-incomplete`)
 /// is treated as `Ok(false)` (`MigrateToEmpty`); a corrupt, empty, or
 /// incompatible `mailx.sqlite3` returns `storageInvalidDatabase`.
 fn check_existing_database(dir: &Path) -> Result<bool, AppError> {
+    validate_migration_target(dir)
+        .map_err(|_| field_error(ErrorCode::Validation, "storageInvalidDatabase"))?;
     if dir.join(INCOMPLETE_MARKER).exists() {
         return Ok(false);
     }
@@ -597,6 +611,9 @@ pub(super) fn run_startup_migration(
 ) -> StartupMigrationOutcome {
     let source_dir = PathBuf::from(&plan.source_dir);
     let target_dir = PathBuf::from(&plan.target_dir);
+    if let Err(error) = validate_migration_target(&target_dir) {
+        return StartupMigrationOutcome::Failed(error);
+    }
     let source_display = source_dir.to_string_lossy().into_owned();
     let target_display = target_dir.to_string_lossy().into_owned();
 
@@ -768,7 +785,9 @@ pub(super) fn run_startup_migration(
     }
 
     if plan.clean_target_first || had_incomplete_before {
-        if let Err(err) = cleanup_whitelisted_items(&target_dir, default_dir, false) {
+        if let Err(err) = cleanup_whitelisted_items(&target_dir, default_dir, false)
+            .and_then(|()| mailx_core::validate_profile_directory(&target_dir))
+        {
             drop(source_lock);
             report(
                 StorageMigrationPhase::Failed,

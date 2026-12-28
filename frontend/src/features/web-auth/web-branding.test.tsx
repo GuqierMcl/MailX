@@ -1,25 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@/test/render'
+import { act, fireEvent, render, screen } from '@/test/render'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import { WebNotificationsSync } from '@/features/notifications/web-notifications'
 import { OnboardingStage } from '@/features/onboarding/onboarding-stage'
 import { ShellLayout } from '@/features/shell/shell-layout'
 import { TitleBar, TitleBarSlotsProvider } from '@/features/window-chrome/title-bar'
 import { applyLanguage } from '@/i18n/locale'
+import { createMockClient } from '@/lib/mock-client'
 import { McpOAuthConsentPage } from './mcp-oauth-consent-page'
 import { WebAuthGate } from './web-auth-gate'
 import { WebWorkbenchTitleBarBrand } from './web-branding-chrome'
 import { WebInstanceSecurityContext } from './web-instance-security-context'
 
-const baseSecurity = {
-  remoteMcpEnabled: true,
-  mcpOAuthMode: 'builtin' as const,
-  mcpOAuthDcrEnabled: false,
-  mcpOAuthDcrAllowedHosts: [],
-  allowPrivateOutbound: false,
-  allowedPrivateHosts: [],
-  allowCustomProxies: false,
-}
+const baseSecurity = { csrfToken: 'current' }
 const customBranding = {
   brandName: 'Acme Mail',
   appTitle: 'Acme Mail Workspace',
@@ -35,13 +28,59 @@ afterEach(() => {
 })
 
 describe('Declarative Web instance branding', () => {
+  function renderWebOnboarding(initialAct: 'welcome' | 'ai') {
+    return render(
+      <WebInstanceSecurityContext.Provider value={baseSecurity}>
+        <TitleBarSlotsProvider>
+          <OnboardingStage
+            client={createMockClient({ seed: 'empty' })}
+            initialAct={initialAct}
+            mode="firstRun"
+            accounts={[]}
+            syncStates={{}}
+            onAccountCreated={vi.fn()}
+            onOpenSettings={vi.fn()}
+            onComplete={vi.fn()}
+          />
+        </TitleBarSlotsProvider>
+      </WebInstanceSecurityContext.Provider>,
+    )
+  }
+
+  it('describes server storage and encrypted credentials throughout Web onboarding', async () => {
+    renderWebOnboarding('welcome')
+    expect(await screen.findByText('服务器存储')).toBeVisible()
+    expect(screen.getByText(/实例密钥加密保存/)).toBeVisible()
+    expect(screen.queryByText(/你的电脑|钥匙串|系统自带密码库|本机模型/)).toBeNull()
+    act(() => applyLanguage('en', 'en'))
+    expect(screen.getByText('Server storage')).toBeVisible()
+    expect(screen.getByText('Encrypted credentials')).toBeVisible()
+    expect(screen.queryByText(/this computer|system credential vault/)).toBeNull()
+    act(() => applyLanguage('zh-CN', 'zh-CN'))
+    fireEvent.click(screen.getByRole('button', { name: '开始使用' }))
+    expect(await screen.findByText(/自托管服务器从邮箱同步/)).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('radio', { name: /IMAP\/SMTP/ }))
+    fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+    expect(await screen.findByText(/服务器会加密保存这些凭据/)).toBeVisible()
+  })
+
+  it('explains the server connection when choosing a self-hosted model', async () => {
+    renderWebOnboarding('ai')
+    const option = await screen.findByRole('option', { name: /Ollama/ })
+    expect(screen.getByText(/localhost 指运行 MailX 的服务器或容器/)).toBeVisible()
+    expect(screen.getByText('配置远程 MCP')).toBeVisible()
+    expect(screen.queryByText(/这台电脑|本机直连|系统密码库/)).toBeNull()
+    fireEvent.click(option)
+    expect(await screen.findByText(/服务器将连接 localhost/)).toBeVisible()
+  })
+
   it('renders custom brand name and light/dark icons across auth, setup, onboarding, consent, title bar, and unread tab title', async () => {
     const jsonResp = (data: unknown) =>
       new Response(JSON.stringify({ ok: true, data }), { status: 200, headers: { 'Content-Type': 'application/json' } })
     vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(jsonResp({ authenticated: false, authMode: 'local', oidcEnabled: false, localEnabled: true, setupRequired: false, ...baseSecurity, branding: customBranding, bodyOrigin: '', csrfToken: null, user: null }))
-      .mockResolvedValueOnce(jsonResp({ authenticated: false, authMode: 'local', oidcEnabled: false, localEnabled: true, setupRequired: true, ...baseSecurity, branding: customBranding, bodyOrigin: '', csrfToken: null, user: null }))
-      .mockResolvedValueOnce(jsonResp({ clientId: 'c1', clientName: 'Cursor', registrationSource: 'manual', redirectUri: 'http://127.0.0.1:4321/callback', redirectHost: '127.0.0.1', scope: 'mcp:mail', scopes: ['mcp:mail'], state: 's1', codeChallenge: 'ch', codeChallengeMethod: 'S256', resource: 'https://mail.acme.test/mcp', mcpEnabled: true, userDisplayName: 'Alice', userEmail: 'a@acme.test' }))
+      .mockResolvedValueOnce(jsonResp({ authenticated: false, oidcEnabled: false, setupRequired: false, branding: customBranding, csrfToken: null, owner: null, instanceId: null, loginMethod: null }))
+      .mockResolvedValueOnce(jsonResp({ authenticated: false, oidcEnabled: false, setupRequired: true, branding: customBranding, csrfToken: null, owner: null, instanceId: null, loginMethod: null }))
+      .mockResolvedValueOnce(jsonResp({ clientId: 'c1', clientName: 'Cursor', registrationSource: 'manual', redirectUri: 'http://127.0.0.1:4321/callback', redirectHost: '127.0.0.1', scope: 'mcp:mail', scopes: ['mcp:mail'], state: 's1', codeChallenge: 'ch', codeChallengeMethod: 'S256', resource: 'https://mail.acme.test/mcp', mcpEnabled: true }))
 
     const first = render(<WebAuthGate>{() => <div>ok</div>}</WebAuthGate>)
     expect(await screen.findByRole('heading', { name: 'Acme Mail' })).toBeInTheDocument()
@@ -151,7 +190,7 @@ describe('Declarative Web instance branding', () => {
             leadingBrand={({ folded }) => <WebWorkbenchTitleBarBrand folded={folded} />}
             onNavChange={vi.fn()}
           >
-            <McpOAuthConsentPage user={{ id: 'u1', email: 'a@acme.test', displayName: 'Alice', role: 'admin', provider: 'local', totpEnabled: true }} client={client} onLoggedOut={vi.fn()} />
+            <McpOAuthConsentPage owner={{ email: 'a@acme.test', displayName: 'Alice', totpEnabled: true }} client={client} />
           </ShellLayout>
           <WebNotificationsSync client={client} />
         </TitleBarSlotsProvider>

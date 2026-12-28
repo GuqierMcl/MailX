@@ -1,28 +1,25 @@
-//! Central authentication store (`/data/auth/mailx-auth.sqlite3`), pluggable
-//! Local (Argon2id + TOTP + recovery codes + persistent rate-limiting) and OIDC
-//! identity bindings, browser session management, CSRF/Origin validation, and
-//! per-user Remote MCP token management.
+//! Instance authentication, local credentials, OIDC binding, sessions and MCP grants.
 
+pub(crate) mod binding;
 mod local;
+mod secrets;
 pub(crate) use local::LocalProof;
 pub mod mcp_oauth;
 pub mod oidc;
+pub(crate) mod remote;
+pub(crate) mod settings;
 pub mod totp;
 
 use std::collections::HashMap;
 use std::fs;
 use std::net::SocketAddr;
-use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
-use argon2::password_hash::SaltString;
 use argon2::password_hash::rand_core::OsRng;
+use argon2::password_hash::{ParamsString, Salt, SaltString};
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use base64::Engine as _;
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
 use chrono::Utc;
-use hkdf::Hkdf;
 use http::{HeaderMap, Method, header};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -32,14 +29,28 @@ use url::Url;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::access::Access;
+#[cfg(test)]
+use crate::access::origin_matches_request_host;
+#[cfg(test)]
 use crate::config::ServerConfig;
+use crate::secret_store::EncryptedVaultStore;
 
 pub const SESSION_COOKIE_NAME: &str = "mailx_web_session";
-pub const OIDC_TX_COOKIE_NAME: &str = "mailx_oidc_tx";
-const LOCAL_PROVIDER: &str = "local";
+pub const SECURE_SESSION_COOKIE_NAME: &str = "__Secure-mailx_web_session";
+pub(crate) const LOCAL_PROVIDER: &str = "local";
+const VALIDATE_SESSION_SQL: &str =
+    "SELECT email, display_name, totp_enabled, login_method, csrf_token, expires_at, last_seen_at
+     FROM owner_sessions WHERE session_hash = ?1 AND expires_at > ?2";
+const INSERT_SESSION_SQL: &str =
+    "INSERT INTO sessions (session_hash, login_method, csrf_token, expires_at, created_at, last_seen_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?5)";
+
+#[cfg(test)]
+pub(crate) const TEST_OWNER_PASSPHRASE: &str = "example owner passphrase";
 const SESSION_TTL_SECS: i64 = 12 * 3600;
-const REMEMBERED_SESSION_TTL_SECS: i64 = 30 * 86_400;
-const OIDC_TX_TTL_SECS: i64 = 300;
+pub(crate) const REMEMBERED_SESSION_TTL_SECS: i64 = 30 * 86_400;
+pub(crate) const OIDC_TX_TTL_SECS: i64 = 300;
 const PENDING_SETUP_TTL_SECS: i64 = 15 * 60;
 const MAX_PENDING_SETUPS: usize = 16;
 const MAX_PENDING_SETUP_TOTP_ATTEMPTS: u8 = 5;
@@ -49,23 +60,24 @@ const RATE_LIMIT_BASE_SECS: i64 = 2;
 const RATE_LIMIT_MAX_SECS: i64 = 900;
 const RATE_LIMIT_PAIR_THRESHOLD: i64 = 5;
 const RATE_LIMIT_ACCOUNT_THRESHOLD: i64 = 10;
+const RATE_LIMIT_IP_THRESHOLD: i64 = 10;
 const TOTP_ENC_PREFIX: &str = "enc:v1:";
-const TOTP_HKDF_INFO: &[u8] = b"mailx-auth-totp-v1";
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AuthUser {
-    pub id: String,
+pub struct Owner {
     pub email: String,
     pub display_name: String,
-    pub role: String,
-    pub provider: String,
     pub totp_enabled: bool,
 }
 
-impl AuthUser {
-    pub(crate) fn is_local(&self) -> bool {
-        self.provider == LOCAL_PROVIDER
+impl Owner {
+    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            email: row.get(0)?,
+            display_name: row.get(1)?,
+            totp_enabled: row.get(2)?,
+        })
     }
 }
 
@@ -74,15 +86,16 @@ pub struct ValidatedSession {
     pub(crate) session_hash: String,
     pub expires_at: i64,
     pub csrf_token: String,
-    pub user: AuthUser,
+    pub owner: Owner,
+    pub login_method: String,
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug)]
 pub struct CreatedSession {
     pub cookie_value: String,
     pub csrf_token: String,
-    pub user: AuthUser,
+    pub owner: Owner,
+    pub login_method: String,
     pub expires_at: i64,
 }
 
@@ -92,29 +105,24 @@ impl CreatedSession {
             session_hash: sha256_hex(&self.cookie_value),
             expires_at: self.expires_at,
             csrf_token: self.csrf_token.clone(),
-            user: self.user.clone(),
+            owner: self.owner.clone(),
+            login_method: self.login_method.clone(),
         }
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PreparedLocalSetup {
-    pub prepare_token: String,
-    pub email: String,
-    pub display_name: String,
-    pub totp_secret: String,
-    pub otpauth_uri: String,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LocalSetupResult {
-    pub session: AuthSessionResponse,
-    pub totp_secret: Option<String>,
-    pub otpauth_uri: Option<String>,
-    pub recovery_codes_version: Option<String>,
-    pub recovery_codes: Vec<String>,
+impl ValidatedSession {
+    pub(crate) fn require_current(&self, conn: &Connection, now: i64) -> Result<(), AuthError> {
+        let active: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM owner_sessions
+               WHERE session_hash = ?1 AND expires_at > ?2 AND login_method = ?3)",
+                params![self.session_hash, now, self.login_method],
+                |row| row.get(0),
+            )
+            .map_err(database_error)?;
+        active.then_some(()).ok_or(AuthError::Unauthenticated)
+    }
 }
 
 /// A fingerprint of the whole batch, independent of which codes have been used.
@@ -133,24 +141,16 @@ pub(crate) fn recovery_codes_version(codes: &[String]) -> Option<String> {
 pub struct AuthSessionResponse {
     pub expires_at: Option<i64>,
     pub authenticated: bool,
-    pub auth_mode: String,
     pub oidc_enabled: bool,
+    pub confirmation_only: bool,
     pub oidc_provider_name: Option<String>,
-    pub local_enabled: bool,
     pub setup_required: bool,
-    pub remote_mcp_enabled: bool,
-    #[serde(rename = "mcpOAuthMode")]
-    pub mcp_oauth_mode: &'static str,
-    #[serde(rename = "mcpOAuthDcrEnabled")]
-    pub mcp_oauth_dcr_enabled: bool,
-    #[serde(rename = "mcpOAuthDcrAllowedHosts")]
-    pub mcp_oauth_dcr_allowed_hosts: Vec<String>,
-    pub allow_private_outbound: bool,
-    pub allowed_private_hosts: Vec<String>,
-    pub allow_custom_proxies: bool,
-    pub body_origin: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_origin: Option<String>,
     pub csrf_token: Option<String>,
-    pub user: Option<AuthUser>,
+    pub owner: Option<Owner>,
+    pub instance_id: Option<String>,
+    pub login_method: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branding: Option<crate::web_branding::WebBrandingDto>,
 }
@@ -174,24 +174,28 @@ pub struct CreatedMcpToken {
     pub item: McpTokenSummary,
 }
 
-#[derive(Clone, Debug)]
-pub struct OidcTxState {
+#[derive(Clone)]
+pub(crate) struct OidcTxState {
     pub nonce: String,
     pub code_verifier: String,
     pub return_to: String,
+    pub binding_id: Option<String>,
+    pub expires_at: i64,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum AuthError {
     SetupUnavailable,
+    RevisionConflict,
+    OidcUnavailable,
     InvalidPrepareToken,
     InvalidCredentials,
     TotpRequired,
     InvalidTotp,
     RateLimited { retry_after_secs: i64 },
-    AccountDisabled,
     Unauthenticated,
     CsrfInvalid,
+    InvalidSetting(&'static str),
     Validation(String),
     Internal(String),
 }
@@ -200,22 +204,27 @@ impl AuthError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::SetupUnavailable => "setup_unavailable",
+            Self::RevisionConflict => "revision_conflict",
+            Self::OidcUnavailable => "oidc_unavailable",
             Self::InvalidPrepareToken => "invalid_prepare_token",
             Self::InvalidCredentials => "invalid_credentials",
             Self::TotpRequired => "totp_required",
             Self::InvalidTotp => "invalid_totp",
             Self::RateLimited { .. } => "rate_limited",
-            Self::AccountDisabled => "account_disabled",
             Self::Unauthenticated => "unauthenticated",
             Self::CsrfInvalid => "csrf_invalid",
-            Self::Validation(_) => "validation",
+            Self::Validation(_) | Self::InvalidSetting(_) => "validation",
             Self::Internal(_) => "internal",
         }
     }
 
     pub fn message(&self) -> String {
         match self {
-            Self::SetupUnavailable => "Local administrator setup is unavailable.".to_owned(),
+            Self::SetupUnavailable => "Owner registration is unavailable.".to_owned(),
+            Self::OidcUnavailable => "The identity provider could not be verified.".into(),
+            Self::RevisionConflict => {
+                "Instance settings have changed. Reload and try again.".into()
+            }
             Self::InvalidPrepareToken => {
                 "Two-factor verification has expired or is invalid. Start again.".to_owned()
             }
@@ -225,110 +234,131 @@ impl AuthError {
             Self::RateLimited { retry_after_secs } => {
                 format!("Too many requests. Try again in {retry_after_secs}s.")
             }
-            Self::AccountDisabled => "This account has been disabled.".to_owned(),
             Self::Unauthenticated => "Authentication required.".to_owned(),
             Self::CsrfInvalid => "Cross-site request validation failed.".to_owned(),
+            Self::InvalidSetting(field) => format!("Invalid setting: {field}."),
             Self::Validation(msg) => msg.clone(),
             Self::Internal(msg) => msg.clone(),
         }
     }
 }
 
-struct PendingAdminSetup {
+struct PendingOwnerSetup {
     email: String,
     display_name: String,
     password_hash: String,
     totp_secret: Zeroizing<String>,
-    otpauth_uri: String,
     expires_at: i64,
     failed_attempts: u8,
 }
 
 pub struct AuthStore {
-    totp_master_key: Option<Zeroizing<[u8; 32]>>,
+    pub(super) instance_id: Uuid,
+    pub(super) local_master_key: bool,
+    totp_cipher: secrets::InstanceCipher,
+    settings_cipher: secrets::InstanceCipher,
     conn: Mutex<Connection>,
+    settings: tokio::sync::watch::Sender<Arc<settings::InstanceSettings>>,
+    vault: Arc<EncryptedVaultStore>,
+    // Keep the serving process exclusive even before the owner registers.
+    _instance_lock: Option<fs::File>,
     session_changes: tokio::sync::watch::Sender<()>,
+    // A new store invalidates every consent page from the previous process.
+    mcp_consent_revision: Mutex<String>,
+    mcp_revocations: tokio::sync::broadcast::Sender<mcp_oauth::Revocation>,
     pending_enrollments: Mutex<HashMap<String, local::PendingEnrollment>>,
-    pending_setups: Mutex<HashMap<String, PendingAdminSetup>>,
+    pending_setups: Mutex<HashMap<String, PendingOwnerSetup>>,
 }
 
 impl AuthStore {
-    pub fn open(data_dir: &Path) -> Result<Self, String> {
-        Self::open_with_key(data_dir, None)
+    #[cfg(test)]
+    pub(crate) fn open(data_dir: &std::path::Path) -> Result<Self, String> {
+        let config = ServerConfig::from_lookup(|key| {
+            (key == "MAILX_DATA_DIR").then(|| data_dir.to_string_lossy().into_owned())
+        })?;
+        Ok(crate::instance::Instance::open(&config)?.auth)
     }
 
-    pub fn open_with_key(data_dir: &Path, master_key: Option<&[u8; 32]>) -> Result<Self, String> {
-        let auth_dir = data_dir.join("auth");
-        fs::create_dir_all(&auth_dir).map_err(|e| {
-            format!(
-                "failed to create auth directory '{}': {e}",
-                auth_dir.display()
-            )
-        })?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&auth_dir, fs::Permissions::from_mode(0o700));
-        }
-        let db_path = auth_dir.join("mailx-auth.sqlite3");
-        let conn = Connection::open(&db_path)
-            .map_err(|e| format!("failed to open auth sqlite '{}': {e}", db_path.display()))?;
-        conn.pragma_update(None, "journal_mode", "WAL")
-            .map_err(|e| format!("pragma journal_mode WAL: {e}"))?;
-        conn.pragma_update(None, "synchronous", "NORMAL")
-            .map_err(|e| format!("pragma synchronous NORMAL: {e}"))?;
-        conn.pragma_update(None, "foreign_keys", "ON")
-            .map_err(|e| format!("pragma foreign_keys ON: {e}"))?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(|e| format!("busy_timeout: {e}"))?;
-
-        init_schema(&conn)?;
-
+    pub(crate) fn from_instance(
+        conn: Connection,
+        instance_id: Uuid,
+        totp_key: Zeroizing<[u8; 32]>,
+        settings_key: Zeroizing<[u8; 32]>,
+        instance_lock: Option<fs::File>,
+        vault: Arc<EncryptedVaultStore>,
+        local_master_key: bool,
+    ) -> Result<Self, String> {
+        let settings_cipher = secrets::InstanceCipher::new(settings_key, instance_id);
+        let settings =
+            settings::InstanceSettings::read(&conn, &settings_cipher).map_err(|e| e.message())?;
         Ok(Self {
-            totp_master_key: master_key.map(|k| Zeroizing::new(*k)),
+            settings: tokio::sync::watch::Sender::new(Arc::new(settings)),
+            instance_id,
+            local_master_key,
+            totp_cipher: secrets::InstanceCipher::new(totp_key, instance_id),
+            settings_cipher,
             conn: Mutex::new(conn),
+            vault,
+            _instance_lock: instance_lock,
             session_changes: tokio::sync::watch::Sender::new(()),
+            mcp_consent_revision: Mutex::new(Uuid::new_v4().to_string()),
+            mcp_revocations: tokio::sync::broadcast::Sender::new(64),
             pending_enrollments: Mutex::new(HashMap::new()),
             pending_setups: Mutex::new(HashMap::new()),
         })
     }
 
+    pub(super) fn mailbox_initialized(&self, conn: &Connection) -> Result<bool, String> {
+        conn.query_row(
+            "SELECT setup_state = 'initialized' FROM instance
+             WHERE id = 1 AND instance_id = ?1 AND format_version = 1 AND initialized_at > 0
+                AND length(key_check) = 32 AND setup_state IN ('empty', 'registered', 'initialized')",
+            [self.instance_id.to_string()],
+            |row| row.get(0),
+        )
+        .map_err(|e| format!("check instance state: {e}"))
+    }
+
     pub fn ready_check(&self) -> Result<(), String> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| "auth store mutex poisoned".to_owned())?;
-        let one: i64 = conn
-            .query_row("SELECT 1", [], |row| row.get(0))
-            .map_err(|e| format!("auth sqlite check failed: {e}"))?;
-        if one == 1 {
-            Ok(())
-        } else {
-            Err("unexpected sqlite probe value".to_owned())
+        let conn = self.lock_conn().map_err(|e| e.message())?;
+        check_schema(&conn)?;
+        self.mailbox_initialized(&conn)?;
+        self.validate_settings_secrets(&conn)
+            .map_err(|e| e.message())?;
+        if !existing_owner(&conn)? {
+            return self.vault.validate_unused();
         }
+        let (hash, enabled, stored): (String, bool, Option<String>) = conn
+            .query_row(
+                "SELECT password_hash, totp_enabled, totp_secret FROM registered_owner",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .map_err(|e| format!("check owner credentials: {e}"))?;
+        parse_owner_hash(&hash, password_hasher().params())
+            .ok_or("Invalid owner password hash. Run reset-owner to restore access.")?;
+        if enabled != stored.is_some() {
+            return Err("Invalid TOTP state. Run reset-owner to restore access.".into());
+        }
+        if let Some(stored) = stored {
+            let _secret = self
+                .decrypt_totp_secret(&stored)
+                .map_err(|_| "Cannot decrypt owner TOTP. Run reset-owner to restore access.")?;
+        }
+        Ok(())
     }
 
-    pub fn has_local_admin(&self) -> Result<bool, AuthError> {
+    pub fn has_owner(&self) -> Result<bool, AuthError> {
         let conn = self.lock_conn()?;
-        let count: i64 = conn
-            .query_row("SELECT COUNT(1) FROM local_credentials", [], |r| r.get(0))
-            .map_err(|e| AuthError::Internal(e.to_string()))?;
-        Ok(count > 0)
-    }
-
-    // OIDC can provision the first user while a local setup is in progress.
-    fn users_empty(conn: &Connection) -> Result<bool, AuthError> {
-        conn.query_row("SELECT NOT EXISTS(SELECT 1 FROM users)", [], |r| r.get(0))
-            .map_err(|e| AuthError::Internal(e.to_string()))
-    }
-
-    pub(crate) fn setup_available(&self) -> Result<bool, AuthError> {
-        let conn = self.lock_conn()?;
-        Self::users_empty(&conn)
+        let registered = existing_owner(&conn).map_err(AuthError::Internal)?;
+        if !registered {
+            self.vault.validate_unused().map_err(AuthError::Internal)?;
+        }
+        Ok(registered)
     }
 
     fn require_setup_available(&self) -> Result<(), AuthError> {
-        if !self.setup_available()? {
+        if self.has_owner()? {
             return Err(AuthError::SetupUnavailable);
         }
         Ok(())
@@ -336,7 +366,7 @@ impl AuthStore {
 
     fn available_setup_slots(
         &self,
-    ) -> Result<std::sync::MutexGuard<'_, HashMap<String, PendingAdminSetup>>, AuthError> {
+    ) -> Result<std::sync::MutexGuard<'_, HashMap<String, PendingOwnerSetup>>, AuthError> {
         let mut pending = self
             .pending_setups
             .lock()
@@ -355,14 +385,14 @@ impl AuthStore {
         Ok(pending)
     }
 
-    /// Stage the administrator until the user verifies the new TOTP secret.
-    pub fn prepare_local_admin_setup(
+    /// Wait for the owner to verify the new TOTP secret.
+    pub(crate) fn prepare_owner_setup(
         &self,
         email: &str,
         display_name: &str,
         password: &str,
         issuer_label: &str,
-    ) -> Result<PreparedLocalSetup, AuthError> {
+    ) -> Result<local::PreparedEnrollment, AuthError> {
         self.require_setup_available()?;
         let normalized_email = normalize_email(email)?;
         validate_password(password)?;
@@ -377,36 +407,33 @@ impl AuthStore {
         let now = Utc::now().timestamp();
 
         let mut pending = self.available_setup_slots()?;
-        // Another request may have created the administrator during password hashing.
+        // Another request may have created the owner during password hashing.
         self.require_setup_available()?;
         pending.insert(
             prepare_token.clone(),
-            PendingAdminSetup {
-                email: normalized_email.clone(),
-                display_name: clean_name.clone(),
+            PendingOwnerSetup {
+                email: normalized_email,
+                display_name: clean_name,
                 password_hash,
                 totp_secret: Zeroizing::new(totp_secret.clone()),
-                otpauth_uri: otpauth_uri.clone(),
                 expires_at: now + PENDING_SETUP_TTL_SECS,
                 failed_attempts: 0,
             },
         );
 
-        Ok(PreparedLocalSetup {
+        Ok(local::PreparedEnrollment {
             prepare_token,
-            email: normalized_email,
-            display_name: clean_name,
             totp_secret,
             otpauth_uri,
         })
     }
 
-    /// Verify the staged secret and create the administrator and first session atomically.
-    pub fn complete_local_admin_setup(
+    /// Verify the staged secret and create the owner and first session atomically.
+    pub(crate) fn complete_owner_setup(
         &self,
         prepare_token: &str,
         totp_code: &str,
-    ) -> Result<(CreatedSession, String, String, Vec<String>), AuthError> {
+    ) -> Result<(CreatedSession, Vec<String>), AuthError> {
         let trimmed_prepare = prepare_token.trim();
         let trimmed_code = totp_code.trim();
         if trimmed_prepare.is_empty() {
@@ -417,7 +444,7 @@ impl AuthStore {
         }
 
         let now = Utc::now().timestamp();
-        let (email, display_name, password_hash, totp_secret, otpauth_uri, matched_step) = {
+        let (email, display_name, password_hash, totp_secret, matched_step) = {
             let mut pending = self
                 .pending_setups
                 .lock()
@@ -442,20 +469,17 @@ impl AuthStore {
                 entry.email.clone(),
                 entry.display_name.clone(),
                 entry.password_hash.clone(),
-                entry.totp_secret.to_string(),
-                entry.otpauth_uri.clone(),
+                entry.totp_secret.clone(),
                 step,
             )
         };
 
-        let (session, recovery_codes) = self.create_local_admin(
+        self.create_owner(
             &email,
             &display_name,
             &password_hash,
-            Some(&totp_secret),
-            Some(matched_step),
-        )?;
-        Ok((session, totp_secret, otpauth_uri, recovery_codes))
+            Some((&totp_secret, matched_step)),
+        )
     }
 
     pub(crate) fn setup_password_only(
@@ -467,59 +491,50 @@ impl AuthStore {
         validate_password(&request.password)?;
         let name = normalize_display_name(&request.display_name, &email);
         let hash = hash_password_argon2id(&request.password)?;
-        let (created, _) = self.create_local_admin(&email, &name, &hash, None, None)?;
+        let (created, _) = self.create_owner(&email, &name, &hash, None)?;
         Ok(created)
     }
 
-    fn create_local_admin(
+    fn create_owner(
         &self,
         email: &str,
         display_name: &str,
         password_hash: &str,
-        secret: Option<&str>,
-        matched_step: Option<i64>,
+        enrollment: Option<(&str, i64)>,
     ) -> Result<(CreatedSession, Vec<String>), AuthError> {
-        let user_id = Uuid::new_v4().hyphenated().to_string();
         let now = Utc::now().timestamp();
         let result = {
             let mut conn = self.lock_conn()?;
             let tx = conn
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                 .map_err(|e| AuthError::Internal(e.to_string()))?;
-            if !Self::users_empty(&tx)? {
+            if existing_owner(&tx).map_err(AuthError::Internal)? {
                 return Err(AuthError::SetupUnavailable);
             }
+            self.vault.validate_unused().map_err(AuthError::Internal)?;
 
+            let (stored, matched_step) = match enrollment {
+                Some((secret, step)) => (Some(self.encrypt_totp_secret(secret)?), Some(step)),
+                None => (None, None),
+            };
             tx.execute(
-                "INSERT INTO users (id, email, display_name, role, status, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, 'admin', 'active', ?4, ?4)",
-                params![user_id, email, display_name, now],
+                "INSERT INTO owner (id, email, display_name, password_hash, totp_secret, totp_enabled,
+                                    last_totp_step, created_at, updated_at)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                params![email, display_name, password_hash, stored, enrollment.is_some(), matched_step, now],
+            ).map_err(database_error)?;
+            tx.execute(
+                "UPDATE instance SET setup_state = 'registered' WHERE id = 1",
+                [],
             )
-            .map_err(|e| AuthError::Internal(e.to_string()))?;
-
-            tx.execute(
-                "INSERT INTO auth_identities (provider, subject, user_id, email, created_at, updated_at)
-                 VALUES ('local', ?1, ?2, ?1, ?3, ?3)",
-                params![email, user_id, now],
-            )
-            .map_err(|e| AuthError::Internal(e.to_string()))?;
-
-            let stored = secret
-                .map(|value| self.encrypt_totp_secret(&user_id, value))
-                .transpose()?;
-            tx.execute(
-                "INSERT INTO local_credentials (user_id, email, password_hash, totp_secret, totp_enabled, last_totp_step, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
-                params![user_id, email, password_hash, stored, secret.is_some(), matched_step, now],
-            ).map_err(|e| AuthError::Internal(e.to_string()))?;
-            let codes = if secret.is_some() {
-                Self::replace_recovery_codes(&tx, &user_id, now)?
+            .map_err(database_error)?;
+            let codes = if enrollment.is_some() {
+                Self::replace_recovery_codes(&tx, now)?
             } else {
                 Vec::new()
             };
-            record_audit_tx(&tx, Some(&user_id), "local_admin_setup", "{}")?;
-            let session =
-                Self::issue_session_at(&tx, &user_id, LOCAL_PROVIDER, now, now + SESSION_TTL_SECS)?;
+            record_audit_tx(&tx, "owner_registered", "{}")?;
+            let session = Self::issue_session_at(&tx, LOCAL_PROVIDER, now, now + SESSION_TTL_SECS)?;
             tx.commit()
                 .map_err(|e| AuthError::Internal(e.to_string()))?;
             (session, codes)
@@ -530,201 +545,70 @@ impl AuthStore {
         Ok(result)
     }
 
-    pub fn setup_local_admin(
+    pub(crate) fn login_oidc(
         &self,
-        email: &str,
-        display_name: &str,
-        password: &str,
-        issuer_label: &str,
-    ) -> Result<(CreatedSession, String, String, Vec<String>), AuthError> {
-        self.require_setup_available()?;
-        let normalized_email = normalize_email(email)?;
-        validate_password(password)?;
-        let clean_name = normalize_display_name(display_name, &normalized_email);
-
-        let password_hash = hash_password_argon2id(password)?;
-        let totp_secret = totp::generate_totp_secret_base32().map_err(AuthError::Internal)?;
-        let otpauth_uri = totp::build_otpauth_uri(issuer_label, &normalized_email, &totp_secret);
-        let (session, recovery_codes) = self.create_local_admin(
-            &normalized_email,
-            &clean_name,
-            &password_hash,
-            Some(&totp_secret),
-            None,
-        )?;
-        Ok((session, totp_secret, otpauth_uri, recovery_codes))
-    }
-
-    pub fn login_or_provision_oidc(
-        &self,
+        issuer: &str,
         subject: &str,
-        email: &str,
-        display_name: &str,
-        role: &str,
+        revision: u32,
         previous_cookie: Option<&str>,
     ) -> Result<CreatedSession, AuthError> {
-        let user_id =
-            self.resolve_or_provision_oidc_user(subject, email, display_name, role, true)?;
-
-        if let Some(prev) = previous_cookie {
-            self.revoke_session_cookie(prev)?;
+        let mut conn = self.lock_conn()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| AuthError::Internal(e.to_string()))?;
+        if self.settings().revision != revision
+            || settings::InstanceSettings::stored_revision(&tx)? != revision
+        {
+            return Err(AuthError::RevisionConflict);
         }
-        self.issue_session(&user_id, "oidc")
-    }
-
-    pub fn resolve_or_provision_oidc_user(
-        &self,
-        subject: &str,
-        email: &str,
-        display_name: &str,
-        role: &str,
-        record_login_audit: bool,
-    ) -> Result<String, AuthError> {
-        let sub = subject.trim();
-        if sub.is_empty() || sub.len() > 512 {
-            return Err(AuthError::Validation("invalid OIDC subject".to_owned()));
-        }
-        let clean_email = if email.trim().is_empty() {
-            format!(
-                "oidc-{}@users.invalid",
-                sha256_hex(sub).chars().take(16).collect::<String>()
+        let bound: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM oidc_binding WHERE verified = 1 AND issuer = ?1 AND subject = ?2)",
+                params![issuer, subject],
+                |row| row.get(0),
             )
-        } else {
-            email.trim().to_ascii_lowercase()
-        };
-        let clean_name = normalize_display_name(display_name, &clean_email);
-        let clean_role = if role.trim().is_empty() {
-            "user"
-        } else {
-            role.trim()
-        };
+            .map_err(database_error)?;
+        if !bound {
+            return Err(AuthError::InvalidCredentials);
+        }
         let now = Utc::now().timestamp();
-
-        let user_id = {
-            let mut conn = self.lock_conn()?;
-            let tx = conn
-                .transaction()
-                .map_err(|e| AuthError::Internal(e.to_string()))?;
-
-            let mut existing: Option<(String, String, String, String, String)> = tx
-                .query_row(
-                    "SELECT ai.user_id, u.status, u.email, u.display_name, u.role
-                     FROM auth_identities ai
-                     JOIN users u ON u.id = ai.user_id
-                     WHERE ai.provider = 'oidc' AND ai.subject = ?1",
-                    params![sub],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-                )
-                .optional()
-                .map_err(|e| AuthError::Internal(e.to_string()))?;
-
-            if existing.is_none()
-                && let Some((_issuer_prefix, legacy_sub)) = sub.rsplit_once('|')
-                && !legacy_sub.is_empty()
-            {
-                let legacy: Option<(String, String, String, String, String)> = tx
-                    .query_row(
-                        "SELECT ai.user_id, u.status, u.email, u.display_name, u.role
-                         FROM auth_identities ai
-                         JOIN users u ON u.id = ai.user_id
-                         WHERE ai.provider = 'oidc' AND ai.subject = ?1",
-                        params![legacy_sub],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-                    )
-                    .optional()
-                    .map_err(|e| AuthError::Internal(e.to_string()))?;
-                if legacy.is_some() {
-                    tx.execute(
-                        "UPDATE auth_identities SET subject = ?1, updated_at = ?2
-                         WHERE provider = 'oidc' AND subject = ?3",
-                        params![sub, now, legacy_sub],
-                    )
-                    .map_err(|e| AuthError::Internal(e.to_string()))?;
-                    existing = legacy;
-                }
-            }
-
-            let mut provisioned = false;
-            let resolved_user_id = match existing {
-                Some((uid, status, stored_email, stored_name, stored_role)) => {
-                    if status != "active" {
-                        return Err(AuthError::AccountDisabled);
-                    }
-                    if stored_email != clean_email
-                        || stored_name != clean_name
-                        || stored_role != clean_role
-                    {
-                        tx.execute(
-                            "UPDATE users SET email = ?1, display_name = ?2, role = ?3, updated_at = ?4 WHERE id = ?5",
-                            params![clean_email, clean_name, clean_role, now, uid],
-                        )
-                        .map_err(|e| AuthError::Internal(e.to_string()))?;
-                    }
-                    let identity_email: String = tx
-                        .query_row(
-                            "SELECT email FROM auth_identities WHERE provider = 'oidc' AND subject = ?1",
-                            params![sub],
-                            |r| r.get(0),
-                        )
-                        .map_err(|e| AuthError::Internal(e.to_string()))?;
-                    if identity_email != clean_email {
-                        tx.execute(
-                            "UPDATE auth_identities SET email = ?1, updated_at = ?2 WHERE provider = 'oidc' AND subject = ?3",
-                            params![clean_email, now, sub],
-                        )
-                        .map_err(|e| AuthError::Internal(e.to_string()))?;
-                    }
-                    uid
-                }
-                None => {
-                    provisioned = true;
-                    let uid = Uuid::new_v4().hyphenated().to_string();
-                    tx.execute(
-                        "INSERT INTO users (id, email, display_name, role, status, created_at, updated_at)
-                         VALUES (?1, ?2, ?3, ?4, 'active', ?5, ?5)",
-                        params![uid, clean_email, clean_name, clean_role, now],
-                    )
-                    .map_err(|e| AuthError::Internal(e.to_string()))?;
-                    tx.execute(
-                        "INSERT INTO auth_identities (provider, subject, user_id, email, created_at, updated_at)
-                         VALUES ('oidc', ?1, ?2, ?3, ?4, ?4)",
-                        params![sub, uid, clean_email, now],
-                    )
-                    .map_err(|e| AuthError::Internal(e.to_string()))?;
-                    uid
-                }
-            };
-
-            if record_login_audit || provisioned {
-                let action = if record_login_audit {
-                    "oidc_login"
-                } else {
-                    "oidc_mcp_provision"
-                };
-                record_audit_tx(&tx, Some(&resolved_user_id), action, "{}")?;
-            }
-            tx.commit()
-                .map_err(|e| AuthError::Internal(e.to_string()))?;
-            resolved_user_id
-        };
-
-        Ok(user_id)
+        if let Some(previous) = previous_cookie {
+            tx.execute(
+                "DELETE FROM sessions WHERE session_hash = ?1",
+                [sha256_hex(previous.trim())],
+            )
+            .map_err(|e| AuthError::Internal(e.to_string()))?;
+        }
+        let session = Self::issue_session_at(&tx, "oidc", now, now + SESSION_TTL_SECS)?;
+        record_audit_tx(&tx, "oidc_login", "{}")?;
+        tx.commit()
+            .map_err(|e| AuthError::Internal(e.to_string()))?;
+        if previous_cookie.is_some() {
+            self.session_changes.send_replace(());
+        }
+        Ok(session)
     }
 
-    pub fn issue_session(
-        &self,
-        user_id: &str,
-        provider: &str,
-    ) -> Result<CreatedSession, AuthError> {
+    #[cfg(test)]
+    pub(crate) fn test_owner(&self) -> CreatedSession {
+        self.setup_password_only(&LocalSetupRequest {
+            email: "owner@example.test".into(),
+            display_name: "Owner".into(),
+            password: TEST_OWNER_PASSPHRASE.to_owned(),
+        })
+        .unwrap()
+    }
+
+    #[cfg(test)]
+    fn issue_session(&self) -> Result<CreatedSession, AuthError> {
         let conn = self.lock_conn()?;
         let now = Utc::now().timestamp();
-        Self::issue_session_at(&conn, user_id, provider, now, now + SESSION_TTL_SECS)
+        Self::issue_session_at(&conn, LOCAL_PROVIDER, now, now + SESSION_TTL_SECS)
     }
 
     fn issue_session_at(
         conn: &Connection,
-        user_id: &str,
-        provider: &str,
+        login_method: &str,
         now: i64,
         expires_at: i64,
     ) -> Result<CreatedSession, AuthError> {
@@ -739,17 +623,23 @@ impl AuthStore {
         conn.execute("DELETE FROM sessions WHERE revoked_at IS NOT NULL", [])
             .map_err(|e| AuthError::Internal(e.to_string()))?;
         conn.execute(
-            "INSERT INTO sessions (session_hash, user_id, provider, csrf_token, expires_at, created_at, last_seen_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-            params![session_hash, user_id, provider, csrf_token, expires_at, now],
+            INSERT_SESSION_SQL,
+            params![session_hash, login_method, csrf_token, expires_at, now],
         )
         .map_err(|e| AuthError::Internal(e.to_string()))?;
 
-        let user = load_user_by_id(conn, user_id, provider)?;
+        let owner = conn
+            .query_row(
+                "SELECT email, display_name, totp_enabled FROM registered_owner",
+                [],
+                Owner::from_row,
+            )
+            .map_err(database_error)?;
         Ok(CreatedSession {
             cookie_value,
             csrf_token,
-            user,
+            owner,
+            login_method: login_method.to_owned(),
             expires_at,
         })
     }
@@ -758,11 +648,12 @@ impl AuthStore {
         &self,
         raw_cookie: &str,
     ) -> Result<Option<ValidatedSession>, AuthError> {
-        self.validate_session_at(raw_cookie, Utc::now().timestamp())
+        let conn = self.lock_conn()?;
+        Self::validate_session_at(&conn, raw_cookie, Utc::now().timestamp())
     }
 
     fn validate_session_at(
-        &self,
+        conn: &Connection,
         raw_cookie: &str,
         now: i64,
     ) -> Result<Option<ValidatedSession>, AuthError> {
@@ -771,48 +662,32 @@ impl AuthStore {
             return Ok(None);
         }
         let session_hash = sha256_hex(trimmed);
-        let conn = self.lock_conn()?;
 
-        let row: Option<(String, String, String, i64, String, Option<i64>)> = conn
-            .query_row(
-                "SELECT s.user_id, s.provider, s.csrf_token, s.expires_at, u.status, s.last_seen_at
-                 FROM sessions s
-                 JOIN users u ON u.id = s.user_id
-                 WHERE s.session_hash = ?1 AND s.revoked_at IS NULL AND s.expires_at > ?2",
-                params![session_hash, now],
-                |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                    ))
-                },
-            )
+        let row = conn
+            .query_row(VALIDATE_SESSION_SQL, params![session_hash, now], |row| {
+                Ok((
+                    ValidatedSession {
+                        owner: Owner::from_row(row)?,
+                        login_method: row.get(3)?,
+                        csrf_token: row.get(4)?,
+                        expires_at: row.get(5)?,
+                        session_hash: session_hash.clone(),
+                    },
+                    row.get(6)?,
+                ))
+            })
             .optional()
-            .map_err(|e| AuthError::Internal(e.to_string()))?;
-
-        let Some((user_id, provider, csrf_token, expires_at, status, last_seen_at)) = row else {
+            .map_err(database_error)?;
+        let Some((session, last_seen_at)) = row else {
             return Ok(None);
         };
-        if status != "active" {
-            return Ok(None);
-        }
         if auth_activity_write_due(now, last_seen_at) {
             let _ = conn.execute(
                 "UPDATE sessions SET last_seen_at = ?1 WHERE session_hash = ?2",
                 params![now, session_hash],
             );
         }
-        let user = load_user_by_id(&conn, &user_id, &provider)?;
-        Ok(Some(ValidatedSession {
-            session_hash,
-            csrf_token,
-            user,
-            expires_at,
-        }))
+        Ok(Some(session))
     }
 
     pub(crate) fn subscribe_session_changes(&self) -> tokio::sync::watch::Receiver<()> {
@@ -833,9 +708,7 @@ impl AuthStore {
         let conn = self.lock_conn()?;
         let expires_at = conn
             .query_row(
-                "SELECT s.expires_at FROM sessions s JOIN users u ON s.user_id = u.id
-                 WHERE s.session_hash = ?1 AND s.revoked_at IS NULL
-                   AND s.expires_at > ?2 AND u.status = 'active'",
+                "SELECT expires_at FROM owner_sessions WHERE session_hash = ?1 AND expires_at > ?2",
                 params![hash, Utc::now().timestamp()],
                 |row| row.get(0),
             )
@@ -861,127 +734,61 @@ impl AuthStore {
         Ok(())
     }
 
-    pub fn save_oidc_tx_bound(
-        &self,
-        state: &str,
-        nonce: &str,
-        code_verifier: &str,
-        return_to: &str,
-        browser_token: Option<&str>,
-    ) -> Result<(), AuthError> {
-        let now = Utc::now().timestamp();
-        let expires_at = now + OIDC_TX_TTL_SECS;
-        let state_hash = sha256_hex(state);
-        let browser_hash = browser_token
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(sha256_hex);
-        let conn = self.lock_conn()?;
-        let _ = conn.execute(
-            "DELETE FROM oidc_tx_states WHERE expires_at <= ?1",
-            params![now - 60],
-        );
-        let _ = conn.execute(
-            "DELETE FROM oidc_tx_states WHERE consumed_at IS NOT NULL",
-            [],
-        );
-        conn.execute(
-            "INSERT INTO oidc_tx_states (state_hash, nonce, code_verifier, return_to, browser_hash, expires_at, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![state_hash, nonce, code_verifier, return_to, browser_hash, expires_at, now],
-        )
-        .map_err(|e| AuthError::Internal(e.to_string()))?;
-        Ok(())
-    }
-
-    pub fn consume_oidc_tx_bound(
+    pub(crate) fn consume_oidc_tx_bound(
         &self,
         state: &str,
         supplied_browser_token: Option<&str>,
     ) -> Result<Option<OidcTxState>, AuthError> {
-        let trimmed = state.trim();
-        if trimmed.is_empty() {
-            return Ok(None);
-        }
-        let state_hash = sha256_hex(trimmed);
-        let now = Utc::now().timestamp();
-        let mut conn = self.lock_conn()?;
-        let tx = conn
-            .transaction()
-            .map_err(|e| AuthError::Internal(e.to_string()))?;
-        let row: Option<(String, String, String, Option<String>)> = tx
-            .query_row(
-                "SELECT nonce, code_verifier, return_to, browser_hash
-                 FROM oidc_tx_states
-                 WHERE state_hash = ?1 AND consumed_at IS NULL AND expires_at > ?2",
-                params![state_hash, now],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()
-            .map_err(|e| AuthError::Internal(e.to_string()))?;
-        let Some((nonce, code_verifier, return_to, expected_browser_hash)) = row else {
+        let Some(browser_token) = supplied_browser_token.filter(|s| !s.trim().is_empty()) else {
             return Ok(None);
         };
-        // Verify browser cookie binding before marking `consumed_at` so cross-browser
-        // probes or link-preview bots without the cookie cannot burn pending login state.
-        if let Some(expected_hash) = expected_browser_hash {
-            let supplied = supplied_browser_token.map(str::trim).unwrap_or("");
-            if supplied.is_empty()
-                || !bool::from(
-                    sha256_hex(supplied)
-                        .as_bytes()
-                        .ct_eq(expected_hash.as_bytes()),
-                )
-            {
-                return Ok(None);
-            }
-        }
-        let updated = tx
-            .execute(
-                "UPDATE oidc_tx_states SET consumed_at = ?1 WHERE state_hash = ?2 AND consumed_at IS NULL",
-                params![now, state_hash],
+        let now = Utc::now().timestamp();
+        // Consume exactly once, and only for the initiating browser. A link
+        // preview without its cookie must leave the real callback usable.
+        self.lock_conn()?
+            .query_row(
+                "UPDATE oidc_tx_states SET consumed_at = ?1
+             WHERE state_hash = ?2 AND browser_hash = ?3 AND consumed_at IS NULL AND expires_at > ?1
+             RETURNING nonce, code_verifier, return_to, binding_id, expires_at",
+                params![now, sha256_hex(state), sha256_hex(browser_token)],
+                |r| {
+                    Ok(OidcTxState {
+                        nonce: r.get(0)?,
+                        code_verifier: r.get(1)?,
+                        return_to: r.get(2)?,
+                        binding_id: r.get(3)?,
+                        expires_at: r.get(4)?,
+                    })
+                },
             )
-            .map_err(|e| AuthError::Internal(e.to_string()))?;
-        if updated != 1 {
-            return Ok(None);
-        }
-        tx.commit()
-            .map_err(|e| AuthError::Internal(e.to_string()))?;
-        Ok(Some(OidcTxState {
-            nonce,
-            code_verifier,
-            return_to,
-        }))
+            .optional()
+            .map_err(database_error)
     }
 
     fn replace_recovery_codes(
         tx: &rusqlite::Transaction<'_>,
-        user_id: &str,
         now: i64,
     ) -> Result<Vec<String>, AuthError> {
         let codes = totp::generate_recovery_codes().map_err(AuthError::Internal)?;
-        tx.execute(
-            "DELETE FROM totp_recovery_codes WHERE user_id = ?1",
-            params![user_id],
-        )
-        .map_err(|e| AuthError::Internal(e.to_string()))?;
+        tx.execute("DELETE FROM recovery_codes", [])
+            .map_err(database_error)?;
         for code in &codes {
             let code_hash = sha256_hex(&totp::normalize_recovery_code(code));
             tx.execute(
-                "INSERT INTO totp_recovery_codes (user_id, code_hash, created_at)
-                 VALUES (?1, ?2, ?3)",
-                params![user_id, code_hash, now],
+                "INSERT INTO recovery_codes (code_hash, created_at) VALUES (?1, ?2)",
+                params![code_hash, now],
             )
             .map_err(|e| AuthError::Internal(e.to_string()))?;
         }
         Ok(codes)
     }
 
-    pub fn remaining_recovery_code_count(&self, user_id: &str) -> Result<u32, AuthError> {
+    #[cfg(test)]
+    fn remaining_recovery_code_count(&self) -> Result<u32, AuthError> {
         self.lock_conn()?
             .query_row(
-                "SELECT COUNT(*) FROM totp_recovery_codes WHERE user_id = ?1 AND used_at IS NULL",
-                [user_id],
+                "SELECT COUNT(*) FROM recovery_codes WHERE used_at IS NULL",
+                [],
                 |row| row.get(0),
             )
             .map_err(|err| AuthError::Internal(err.to_string()))
@@ -994,24 +801,26 @@ impl AuthStore {
         // One snapshot for the session, factor and batch, including a batch
         // whose last code has already been consumed.
         let conn = self.lock_conn()?;
-        let (enabled, remaining, batch): (bool, u32, Option<String>) = conn.query_row(
-            "SELECT COALESCE(c.totp_enabled, 0), COUNT(r.code_hash) FILTER (WHERE r.used_at IS NULL),
+        let (enabled, remaining, batch): (bool, u32, Option<String>) = conn
+            .query_row(
+                "SELECT s.totp_enabled, COUNT(r.code_hash) FILTER (WHERE r.used_at IS NULL),
                     group_concat(r.code_hash, '' ORDER BY r.code_hash)
-             FROM sessions s JOIN users u ON u.id = s.user_id
-             LEFT JOIN local_credentials c ON c.user_id = s.user_id
-             LEFT JOIN totp_recovery_codes r ON r.user_id = s.user_id
-             WHERE s.session_hash = ?1 AND s.revoked_at IS NULL AND s.expires_at > ?2 AND u.status = 'active'
-             GROUP BY s.session_hash, c.totp_enabled",
-            params![session.session_hash, Utc::now().timestamp()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        ).optional().map_err(|e| AuthError::Internal(e.to_string()))?
+             FROM owner_sessions s LEFT JOIN recovery_codes r ON TRUE
+             WHERE s.session_hash = ?1 AND s.expires_at > ?2
+             GROUP BY s.session_hash, s.totp_enabled",
+                params![session.session_hash, Utc::now().timestamp()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| AuthError::Internal(e.to_string()))?
             .ok_or(AuthError::Unauthenticated)?;
         Ok((enabled, remaining, batch.map(|hashes| sha256_hex(&hashes))))
     }
 
     pub fn create_mcp_token(
         &self,
-        user_id: &str,
+        expected_revision: u32,
+        session: &ValidatedSession,
         name: &str,
         ttl_days: Option<u32>,
     ) -> Result<CreatedMcpToken, AuthError> {
@@ -1026,18 +835,28 @@ impl AuthStore {
         let token_prefix = raw_token.chars().take(12).collect::<String>();
         let token_hash = sha256_hex(&raw_token);
         let id = Uuid::new_v4().hyphenated().to_string();
+        let mut conn = self.lock_conn()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(database_error)?;
         let now = Utc::now().timestamp();
+        session.require_current(&tx, now)?;
+        let snapshot = self.settings();
+        if snapshot.mcp_revision != expected_revision || !snapshot.values.remote_mcp.enabled() {
+            return Err(AuthError::RevisionConflict);
+        }
         let expires_at = ttl_days
             .filter(|&d| d > 0)
             .map(|days| now + i64::from(days) * 86_400);
 
-        let conn = self.lock_conn()?;
-        conn.execute(
-            "INSERT INTO mcp_tokens (id, token_hash, token_prefix, user_id, name, created_at, expires_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![id, token_hash, token_prefix, user_id, clean_name, now, expires_at],
+        tx.execute(
+            "INSERT INTO mcp_tokens (id, token_hash, token_prefix, name, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, token_hash, token_prefix, clean_name, now, expires_at],
         )
-        .map_err(|e| AuthError::Internal(e.to_string()))?;
+        .map_err(database_error)?;
+        record_audit_tx(&tx, "mcp_token_created", "{}")?;
+        tx.commit().map_err(database_error)?;
 
         Ok(CreatedMcpToken {
             token: raw_token,
@@ -1053,18 +872,17 @@ impl AuthStore {
         })
     }
 
-    pub fn list_mcp_tokens(&self, user_id: &str) -> Result<Vec<McpTokenSummary>, AuthError> {
+    pub fn list_mcp_tokens(&self) -> Result<Vec<McpTokenSummary>, AuthError> {
         let conn = self.lock_conn()?;
         let mut stmt = conn
             .prepare(
                 "SELECT id, name, token_prefix, created_at, last_used_at, expires_at, revoked_at
                  FROM mcp_tokens
-                 WHERE user_id = ?1
                  ORDER BY created_at DESC",
             )
             .map_err(|e| AuthError::Internal(e.to_string()))?;
         let rows = stmt
-            .query_map(params![user_id], |r| {
+            .query_map([], |r| {
                 Ok(McpTokenSummary {
                     id: r.get(0)?,
                     name: r.get(1)?,
@@ -1083,23 +901,46 @@ impl AuthStore {
         Ok(out)
     }
 
-    pub fn revoke_mcp_token(&self, user_id: &str, token_id: &str) -> Result<bool, AuthError> {
+    pub fn revoke_mcp_token(
+        &self,
+        session: &ValidatedSession,
+        token_id: &str,
+    ) -> Result<bool, AuthError> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(database_error)?;
         let now = Utc::now().timestamp();
-        let conn = self.lock_conn()?;
-        let changed = conn
+        session.require_current(&tx, now)?;
+        let changed = tx
             .execute(
                 "UPDATE mcp_tokens SET revoked_at = ?1
-                 WHERE id = ?2 AND user_id = ?3 AND revoked_at IS NULL",
-                params![now, token_id.trim(), user_id],
+                 WHERE id = ?2 AND revoked_at IS NULL",
+                params![now, token_id.trim()],
             )
-            .map_err(|e| AuthError::Internal(e.to_string()))?;
+            .map_err(database_error)?;
+        if changed > 0 {
+            record_audit_tx(&tx, "mcp_token_revoked", "{}")?;
+        }
+        tx.commit().map_err(database_error)?;
+        if changed > 0 {
+            self.publish_mcp_revocation(mcp_oauth::Revocation::Personal(
+                token_id.trim().to_owned(),
+            ));
+        }
         Ok(changed > 0)
     }
 
-    pub fn verify_mcp_token(
+    pub(crate) fn subscribe_mcp_revocations(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<mcp_oauth::Revocation> {
+        self.mcp_revocations.subscribe()
+    }
+
+    pub(crate) fn verify_mcp_token(
         &self,
         raw_bearer: &str,
-    ) -> Result<Option<(String, String)>, AuthError> {
+    ) -> Result<Option<(String, Option<i64>)>, AuthError> {
         let trimmed = raw_bearer.trim();
         if !trimmed.starts_with("mxmcp_") {
             return Ok(None);
@@ -1107,52 +948,35 @@ impl AuthStore {
         let token_hash = sha256_hex(trimmed);
         let now = Utc::now().timestamp();
         let conn = self.lock_conn()?;
-        let row: Option<(String, String, String, Option<i64>)> = conn
+        let row: Option<(String, Option<i64>, Option<i64>)> = conn
             .query_row(
-                "SELECT t.id, t.user_id, u.status, t.last_used_at
-                 FROM mcp_tokens t
-                 JOIN users u ON u.id = t.user_id
-                 WHERE t.token_hash = ?1
-                   AND t.revoked_at IS NULL
-                   AND (t.expires_at IS NULL OR t.expires_at > ?2)",
+                "SELECT id, last_used_at, expires_at FROM mcp_tokens
+                 WHERE token_hash = ?1 AND revoked_at IS NULL
+                   AND (expires_at IS NULL OR expires_at > ?2)
+                   AND EXISTS (SELECT 1 FROM registered_owner)",
                 params![token_hash, now],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()
-            .map_err(|e| AuthError::Internal(e.to_string()))?;
-        let Some((token_id, user_id, status, last_used_at)) = row else {
+            .map_err(database_error)?;
+        let Some((token_id, last_used_at, expires_at)) = row else {
             return Ok(None);
         };
-        if status != "active" {
-            return Ok(None);
-        }
         if auth_activity_write_due(now, last_used_at) {
             let _ = conn.execute(
                 "UPDATE mcp_tokens SET last_used_at = ?1 WHERE id = ?2",
                 params![now, token_id],
             );
         }
-        Ok(Some((token_id, user_id)))
+        Ok(Some((token_id, expires_at)))
     }
 
-    /// CLI maintenance subcommand: `mailx-server reset-local-admin --data-dir /data --email ...`
-    /// Creates or resets the sole local administrator and revokes that user's Web sessions.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn reset_local_admin_cli(
-        data_dir: &Path,
+    /// Recheck ownership in the write transaction after instance validation.
+    pub(crate) fn reset_owner(
+        &self,
         email: &str,
         issuer_label: &str,
     ) -> Result<(String, String, String, Vec<String>), String> {
-        Self::reset_local_admin_cli_with_key(data_dir, email, issuer_label, None)
-    }
-
-    pub fn reset_local_admin_cli_with_key(
-        data_dir: &Path,
-        email: &str,
-        issuer_label: &str,
-        master_key: Option<&[u8; 32]>,
-    ) -> Result<(String, String, String, Vec<String>), String> {
-        let store = Self::open_with_key(data_dir, master_key)?;
         let normalized_email = normalize_email(email).map_err(|e| e.message())?;
         let temp_password = random_url_token(18)?;
         let password_hash = hash_password_argon2id(&temp_password).map_err(|e| e.message())?;
@@ -1160,154 +984,60 @@ impl AuthStore {
         let otpauth_uri = totp::build_otpauth_uri(issuer_label, &normalized_email, &totp_secret);
         let now = Utc::now().timestamp();
 
-        let mut conn = store.lock_conn().map_err(|e| e.message())?;
+        let mut conn = self.lock_conn().map_err(|e| e.message())?;
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
 
-        // The supplied email is the new login. The original ID owns the mailbox data.
-        let local_ids = tx
-            .prepare("SELECT user_id FROM local_credentials LIMIT 2")
-            .map_err(|e| e.to_string())?
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(|e| e.to_string())?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|e| e.to_string())?;
-        let user_id = match local_ids.as_slice() {
-            [uid] => {
-                let stored_totp = store
-                    .encrypt_totp_secret(uid, &totp_secret)
-                    .map_err(|e| e.message())?;
-                tx.execute(
-                    "UPDATE local_credentials
-                     SET email = ?1, password_hash = ?2, totp_secret = ?3, totp_enabled = 1,
-                         last_totp_step = NULL, updated_at = ?4 WHERE user_id = ?5",
-                    params![normalized_email, password_hash, stored_totp, now, uid],
-                )
-                .map_err(|e| e.to_string())?;
-                tx.execute(
-                    "UPDATE users SET email = ?1, role = 'admin', status = 'active', updated_at = ?2 WHERE id = ?3",
-                    params![normalized_email, now, uid],
-                )
-                .map_err(|e| e.to_string())?;
-                let updated = tx.execute(
-                    "UPDATE auth_identities SET subject = ?1, email = ?1, updated_at = ?2
-                     WHERE provider = 'local' AND user_id = ?3",
-                    params![normalized_email, now, uid],
-                ).map_err(|e| e.to_string())?;
-                if updated != 1 {
-                    return Err("Check the administrator's local identity before resetting it.".into());
-                }
-                uid.clone()
-            }
-            [] => {
-                let uid = Uuid::new_v4().hyphenated().to_string();
-                let stored_totp = store
-                    .encrypt_totp_secret(&uid, &totp_secret)
-                    .map_err(|e| e.message())?;
-                let name = normalize_display_name("", &normalized_email);
-                tx.execute(
-                    "INSERT INTO users (id, email, display_name, role, status, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, 'admin', 'active', ?4, ?4)",
-                    params![uid, normalized_email, name, now],
-                )
-                .map_err(|e| e.to_string())?;
-                tx.execute(
-                    "INSERT INTO auth_identities (provider, subject, user_id, email, created_at, updated_at)
-                     VALUES ('local', ?1, ?2, ?1, ?3, ?3)",
-                    params![normalized_email, uid, now],
-                )
-                .map_err(|e| e.to_string())?;
-                tx.execute(
-                    "INSERT INTO local_credentials (user_id, email, password_hash, totp_secret, totp_enabled, last_totp_step, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, 1, NULL, ?5, ?5)",
-                    params![uid, normalized_email, password_hash, stored_totp, now],
-                )
-                .map_err(|e| e.to_string())?;
-                uid
-            }
-            _ => return Err("Multiple local administrators found. Check account and data ownership before resetting credentials.".into()),
-        };
-
-        let recovery_codes =
-            Self::replace_recovery_codes(&tx, &user_id, now).map_err(|e| e.message())?;
-
-        // Immediately revoke all existing sessions for this user and clear rate limits.
+        if !existing_owner(&tx)? {
+            return Err("Register the owner in the web app first".into());
+        }
+        let stored_totp = self
+            .encrypt_totp_secret(&totp_secret)
+            .map_err(|e| e.message())?;
         tx.execute(
-            "UPDATE sessions SET revoked_at = ?1 WHERE user_id = ?2 AND revoked_at IS NULL",
-            params![now, user_id],
+            "UPDATE owner
+             SET email = ?1, password_hash = ?2, totp_secret = ?3, totp_enabled = 1,
+                 last_totp_step = NULL, updated_at = ?4 WHERE id = 1",
+            params![normalized_email, password_hash, stored_totp, now],
+        )
+        .map_err(|e| e.to_string())?;
+        let recovery_codes = Self::replace_recovery_codes(&tx, now).map_err(|e| e.message())?;
+
+        tx.execute(
+            "UPDATE sessions SET revoked_at = ?1 WHERE revoked_at IS NULL",
+            [now],
         )
         .map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM login_rate_limits", [])
             .map_err(|e| e.to_string())?;
-        record_audit_tx(&tx, Some(&user_id), "cli_reset_local_admin", "{}")
-            .map_err(|e| e.message())?;
+        let settings = self.reset_owner_settings(&tx).map_err(|e| e.message())?;
+        record_audit_tx(&tx, "cli_reset_owner", "{}").map_err(|e| e.message())?;
         tx.commit().map_err(|e| e.to_string())?;
+        self.settings.send_replace(Arc::new(settings));
+        self.session_changes.send_replace(());
 
         Ok((temp_password, totp_secret, otpauth_uri, recovery_codes))
     }
 
-    fn derive_totp_cipher(&self, user_id: &str) -> Result<Option<XChaCha20Poly1305>, AuthError> {
-        let Some(master) = self.totp_master_key.as_ref() else {
-            return Ok(None);
-        };
-        let hk = Hkdf::<Sha256>::new(Some(user_id.as_bytes()), &**master);
-        let mut okm = Zeroizing::new([0_u8; 32]);
-        hk.expand(TOTP_HKDF_INFO, &mut *okm)
-            .map_err(|_| AuthError::Internal("HKDF expand failed".to_owned()))?;
-        Ok(Some(XChaCha20Poly1305::new(Key::from_slice(&*okm))))
-    }
-
-    fn encrypt_totp_secret(&self, user_id: &str, plaintext: &str) -> Result<String, AuthError> {
-        let Some(cipher) = self.derive_totp_cipher(user_id)? else {
-            return Ok(plaintext.to_owned());
-        };
-        let mut nonce_bytes = [0_u8; 24];
-        getrandom::fill(&mut nonce_bytes)
-            .map_err(|e| AuthError::Internal(format!("RNG error: {e}")))?;
-        let ct = cipher
-            .encrypt(
-                XNonce::from_slice(&nonce_bytes),
-                Payload {
-                    msg: plaintext.as_bytes(),
-                    aad: user_id.as_bytes(),
-                },
-            )
-            .map_err(|_| AuthError::Internal("TOTP secret encryption failed".to_owned()))?;
-        let mut combined = Vec::with_capacity(24 + ct.len());
-        combined.extend_from_slice(&nonce_bytes);
-        combined.extend_from_slice(&ct);
+    fn encrypt_totp_secret(&self, plaintext: &str) -> Result<String, AuthError> {
+        let combined = self.totp_cipher.seal(plaintext.as_bytes())?;
         Ok(format!(
             "{TOTP_ENC_PREFIX}{}",
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(combined)
         ))
     }
 
-    fn decrypt_totp_secret(&self, user_id: &str, stored: &str) -> Result<String, AuthError> {
-        let Some(encoded) = stored.strip_prefix(TOTP_ENC_PREFIX) else {
-            return Ok(stored.to_owned());
-        };
-        let cipher = self.derive_totp_cipher(user_id)?.ok_or_else(|| {
-            AuthError::Internal("encrypted TOTP secret requires MAILX_MASTER_KEY".to_owned())
-        })?;
+    fn decrypt_totp_secret(&self, stored: &str) -> Result<Zeroizing<String>, AuthError> {
+        let encoded = stored
+            .strip_prefix(TOTP_ENC_PREFIX)
+            .ok_or_else(|| AuthError::Internal("invalid encrypted TOTP secret".to_owned()))?;
         let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .decode(encoded)
             .map_err(|_| AuthError::Internal("corrupt TOTP secret encoding".to_owned()))?;
-        if raw.len() < 24 + 16 {
-            return Err(AuthError::Internal(
-                "truncated TOTP secret ciphertext".to_owned(),
-            ));
-        }
-        let pt = cipher
-            .decrypt(
-                XNonce::from_slice(&raw[..24]),
-                Payload {
-                    msg: &raw[24..],
-                    aad: user_id.as_bytes(),
-                },
-            )
-            .map_err(|_| AuthError::Internal("TOTP secret decryption failed".to_owned()))?;
-        String::from_utf8(pt)
+        let plaintext = self.totp_cipher.open(&raw)?;
+        std::str::from_utf8(&plaintext)
+            .map(|s| Zeroizing::new(s.to_owned()))
             .map_err(|_| AuthError::Internal("invalid UTF-8 in TOTP secret".to_owned()))
     }
 
@@ -1336,11 +1066,6 @@ impl AuthStore {
         threshold: i64,
         now: i64,
     ) -> Result<(), AuthError> {
-        conn.execute(
-            "DELETE FROM login_rate_limits WHERE updated_at <= ?1 AND blocked_until <= ?2",
-            params![now - 86_400, now],
-        )
-        .map_err(|e| AuthError::Internal(e.to_string()))?;
         let current: Option<i64> = conn
             .query_row(
                 "SELECT failures FROM login_rate_limits WHERE rate_key = ?1",
@@ -1378,214 +1103,70 @@ impl AuthStore {
     }
 }
 
-fn init_schema(conn: &Connection) -> Result<(), String> {
-    conn.execute_batch(
-        "
-        CREATE TABLE IF NOT EXISTS users (
-            id TEXT PRIMARY KEY,
-            email TEXT NOT NULL,
-            display_name TEXT NOT NULL,
-            role TEXT NOT NULL DEFAULT 'user',
-            status TEXT NOT NULL DEFAULT 'active',
-            created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
-        );
+fn database_error(err: rusqlite::Error) -> AuthError {
+    AuthError::Internal(err.to_string())
+}
 
-        CREATE TABLE IF NOT EXISTS auth_identities (
-            provider TEXT NOT NULL,
-            subject TEXT NOT NULL,
-            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            email TEXT NOT NULL,
-            created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL,
-            PRIMARY KEY (provider, subject)
-        );
-        CREATE INDEX IF NOT EXISTS idx_auth_identities_user ON auth_identities(user_id);
+/// Losing the owner of a live instance must never reopen registration.
+pub(crate) fn existing_owner(conn: &Connection) -> Result<bool, String> {
+    let (registered, has_owner): (bool, bool) = conn
+        .query_row(
+            "SELECT setup_state <> 'empty', EXISTS(SELECT 1 FROM owner WHERE id = 1)
+             FROM instance WHERE id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|e| format!("check owner credentials: {e}"))?;
+    if registered != has_owner {
+        return Err("Missing owner credentials. Restore the matching instance backup.".into());
+    }
+    Ok(registered)
+}
 
-        CREATE TABLE IF NOT EXISTS local_credentials (
-            user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-            email TEXT NOT NULL UNIQUE,
-            password_hash TEXT NOT NULL,
-            totp_secret TEXT,
-            totp_enabled INTEGER NOT NULL DEFAULT 1,
-            last_totp_step INTEGER,
-            created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS totp_recovery_codes (
-            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            code_hash TEXT NOT NULL,
-            used_at INTEGER,
-            created_at INTEGER NOT NULL,
-            PRIMARY KEY (user_id, code_hash)
-        );
-
-        CREATE TABLE IF NOT EXISTS sessions (
-            session_hash TEXT PRIMARY KEY,
-            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            provider TEXT NOT NULL,
-            csrf_token TEXT NOT NULL,
-            expires_at INTEGER NOT NULL,
-            revoked_at INTEGER,
-            created_at INTEGER NOT NULL,
-            last_seen_at INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
-        CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
-        CREATE INDEX IF NOT EXISTS idx_sessions_revoked_at ON sessions(revoked_at) WHERE revoked_at IS NOT NULL;
-
-        CREATE TABLE IF NOT EXISTS login_rate_limits (
-            rate_key TEXT PRIMARY KEY,
-            failures INTEGER NOT NULL,
-            blocked_until INTEGER NOT NULL DEFAULT 0,
-            updated_at INTEGER NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS oidc_tx_states (
-            state_hash TEXT PRIMARY KEY,
-            nonce TEXT NOT NULL,
-            code_verifier TEXT NOT NULL,
-            return_to TEXT NOT NULL DEFAULT '/',
-            browser_hash TEXT,
-            expires_at INTEGER NOT NULL,
-            consumed_at INTEGER,
-            created_at INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_oidc_tx_states_expires_at ON oidc_tx_states(expires_at);
-        CREATE INDEX IF NOT EXISTS idx_oidc_tx_states_consumed_at ON oidc_tx_states(consumed_at) WHERE consumed_at IS NOT NULL;
-
-        CREATE TABLE IF NOT EXISTS mcp_tokens (
-            id TEXT PRIMARY KEY,
-            token_hash TEXT NOT NULL UNIQUE,
-            token_prefix TEXT NOT NULL,
-            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            name TEXT NOT NULL,
-            created_at INTEGER NOT NULL,
-            last_used_at INTEGER,
-            expires_at INTEGER,
-            revoked_at INTEGER
-        );
-        CREATE INDEX IF NOT EXISTS idx_mcp_tokens_user ON mcp_tokens(user_id);
-
-        CREATE TABLE IF NOT EXISTS mcp_oauth_clients (
-            client_id TEXT PRIMARY KEY,
-            client_secret_hash TEXT,
-            client_secret_prefix TEXT,
-            name TEXT NOT NULL,
-            redirect_uris_json TEXT NOT NULL,
-            grant_types_json TEXT NOT NULL,
-            token_endpoint_auth_method TEXT NOT NULL,
-            registration_source TEXT NOT NULL,
-            owner_user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
-            created_at INTEGER NOT NULL,
-            last_used_at INTEGER,
-            revoked_at INTEGER
-        );
-        CREATE INDEX IF NOT EXISTS idx_mcp_oauth_clients_owner ON mcp_oauth_clients(owner_user_id);
-
-        CREATE TABLE IF NOT EXISTS mcp_oauth_codes (
-            code_hash TEXT PRIMARY KEY,
-            client_id TEXT NOT NULL REFERENCES mcp_oauth_clients(client_id) ON DELETE CASCADE,
-            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            redirect_uri TEXT NOT NULL,
-            scope TEXT NOT NULL,
-            code_challenge TEXT,
-            code_challenge_method TEXT,
-            resource TEXT,
-            expires_at INTEGER NOT NULL,
-            consumed_at INTEGER,
-            created_at INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_mcp_oauth_codes_exp ON mcp_oauth_codes(expires_at);
-
-        CREATE TABLE IF NOT EXISTS mcp_oauth_access_tokens (
-            id TEXT PRIMARY KEY,
-            token_hash TEXT NOT NULL UNIQUE,
-            family_id TEXT NOT NULL,
-            client_id TEXT NOT NULL REFERENCES mcp_oauth_clients(client_id) ON DELETE CASCADE,
-            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            scope TEXT NOT NULL,
-            expires_at INTEGER NOT NULL,
-            last_used_at INTEGER,
-            revoked_at INTEGER,
-            created_at INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_mcp_oauth_access_user ON mcp_oauth_access_tokens(user_id);
-        CREATE INDEX IF NOT EXISTS idx_mcp_oauth_access_family ON mcp_oauth_access_tokens(family_id);
-        CREATE INDEX IF NOT EXISTS idx_mcp_oauth_access_tokens_expires_at ON mcp_oauth_access_tokens(expires_at);
-        CREATE INDEX IF NOT EXISTS idx_mcp_oauth_access_tokens_revoked_at ON mcp_oauth_access_tokens(revoked_at) WHERE revoked_at IS NOT NULL;
-
-        CREATE TABLE IF NOT EXISTS mcp_oauth_refresh_tokens (
-            id TEXT PRIMARY KEY,
-            token_hash TEXT NOT NULL UNIQUE,
-            family_id TEXT NOT NULL,
-            client_id TEXT NOT NULL REFERENCES mcp_oauth_clients(client_id) ON DELETE CASCADE,
-            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            scope TEXT NOT NULL,
-            expires_at INTEGER NOT NULL,
-            consumed_at INTEGER,
-            revoked_at INTEGER,
-            created_at INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_mcp_oauth_refresh_user ON mcp_oauth_refresh_tokens(user_id);
-        CREATE INDEX IF NOT EXISTS idx_mcp_oauth_refresh_family ON mcp_oauth_refresh_tokens(family_id);
-        CREATE INDEX IF NOT EXISTS idx_mcp_oauth_refresh_tokens_expires_at ON mcp_oauth_refresh_tokens(expires_at);
-        CREATE INDEX IF NOT EXISTS idx_mcp_oauth_refresh_tokens_revoked_at ON mcp_oauth_refresh_tokens(revoked_at) WHERE revoked_at IS NOT NULL;
-
-        CREATE TABLE IF NOT EXISTS audit_log (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id TEXT,
-            action TEXT NOT NULL,
-            detail_json TEXT NOT NULL,
-            created_at INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_audit_log_created_at ON audit_log(created_at);
-        ",
-    )
-    .map_err(|e| format!("initialize auth schema: {e}"))?;
-    let _ = conn.execute(
-        "ALTER TABLE local_credentials ADD COLUMN last_totp_step INTEGER",
-        [],
-    );
-    let _ = conn.execute(
-        "ALTER TABLE oidc_tx_states ADD COLUMN browser_hash TEXT",
-        [],
-    );
+// SQLite's integrity_check also succeeds when an entire table is missing.
+pub(crate) fn check_schema(conn: &Connection) -> Result<(), String> {
+    let mut check = conn
+        .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1")
+        .map_err(|e| format!("check auth schema: {e}"))?;
+    for table in [
+        "instance",
+        "owner",
+        "oidc_binding",
+        "instance_settings",
+        "recovery_codes",
+        "sessions",
+        "login_rate_limits",
+        "oidc_tx_states",
+        "mcp_tokens",
+        "mcp_oauth_clients",
+        "mcp_oauth_codes",
+        "mcp_oauth_access_tokens",
+        "mcp_oauth_refresh_tokens",
+        "audit_log",
+    ] {
+        if !check
+            .exists([table])
+            .map_err(|e| format!("check auth schema: {e}"))?
+        {
+            return Err(format!(
+                "Missing table '{table}' in auth/instance.sqlite3. Restore the matching instance backup."
+            ));
+        }
+    }
+    conn.prepare(VALIDATE_SESSION_SQL)
+        .map_err(|e| format!("prepare session validation: {e}"))?;
+    conn.prepare(INSERT_SESSION_SQL)
+        .map_err(|e| format!("prepare session creation: {e}"))?;
+    conn.prepare("SELECT password_hash, totp_secret, last_totp_step FROM owner WHERE id = 1")
+        .map_err(|e| format!("prepare owner credentials: {e}"))?;
+    settings::InstanceSettings::read_storage(conn)
+        .map_err(|e| format!("check instance settings: {}", e.message()))?;
     Ok(())
 }
 
-fn load_user_by_id(
-    conn: &Connection,
-    user_id: &str,
-    provider: &str,
-) -> Result<AuthUser, AuthError> {
-    let (email, display_name, role): (String, String, String) = conn
-        .query_row(
-            "SELECT email, display_name, role FROM users WHERE id = ?1",
-            params![user_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .map_err(|e| AuthError::Internal(e.to_string()))?;
-
-    let totp_enabled: bool = conn
-        .query_row(
-            "SELECT totp_enabled FROM local_credentials WHERE user_id = ?1",
-            params![user_id],
-            |r| r.get::<_, i64>(0),
-        )
-        .optional()
-        .map_err(|e| AuthError::Internal(e.to_string()))?
-        .is_some_and(|v| v != 0);
-
-    Ok(AuthUser {
-        id: user_id.to_owned(),
-        email,
-        display_name,
-        role,
-        provider: provider.to_owned(),
-        totp_enabled,
-    })
+pub(crate) fn init_schema(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(include_str!("schema.sql"))
+        .map_err(|err| format!("create authentication schema: {err}"))
 }
 
 fn auth_activity_write_due(now: i64, previous: Option<i64>) -> bool {
@@ -1595,14 +1176,13 @@ fn auth_activity_write_due(now: i64, previous: Option<i64>) -> bool {
 
 pub(super) fn record_audit_tx(
     tx: &rusqlite::Transaction<'_>,
-    user_id: Option<&str>,
     action: &str,
     detail_json: &str,
 ) -> Result<(), AuthError> {
     let now = Utc::now().timestamp();
     tx.execute(
-        "INSERT INTO audit_log (user_id, action, detail_json, created_at) VALUES (?1, ?2, ?3, ?4)",
-        params![user_id, action, detail_json, now],
+        "INSERT INTO audit_log (action, detail_json, created_at) VALUES (?1, ?2, ?3)",
+        params![action, detail_json, now],
     )
     .map_err(|e| AuthError::Internal(e.to_string()))?;
     if let Err(error) = tx.execute(
@@ -1683,13 +1263,25 @@ fn hash_password_argon2id(password: &str) -> Result<String, AuthError> {
         .map_err(|e| AuthError::Internal(format!("argon2 hash failed: {e}")))
 }
 
+/// PHC parsing alone also accepts a parameter string without a salt or digest.
+fn parse_owner_hash<'a>(encoded: &'a str, expected: &argon2::Params) -> Option<PasswordHash<'a>> {
+    let parsed = PasswordHash::new(encoded).ok()?;
+    let mut salt = [0u8; Salt::RECOMMENDED_LENGTH];
+    if parsed.algorithm != argon2::Algorithm::Argon2id.ident()
+        || parsed.version != Some(argon2::Version::V0x13.into())
+        || parsed.params != ParamsString::try_from(expected).ok()?
+        || parsed.salt?.decode_b64(&mut salt).ok()?.len() != Salt::RECOMMENDED_LENGTH
+        || parsed.hash.as_ref()?.len() != argon2::Params::DEFAULT_OUTPUT_LEN
+    {
+        return None;
+    }
+    Some(parsed)
+}
+
 fn verify_password_argon2id(password: &str, encoded_hash: &str) -> bool {
-    let Ok(parsed) = PasswordHash::new(encoded_hash) else {
-        return false;
-    };
-    Argon2::default()
-        .verify_password(password.as_bytes(), &parsed)
-        .is_ok()
+    let hasher = password_hasher();
+    parse_owner_hash(encoded_hash, hasher.params())
+        .is_some_and(|parsed| hasher.verify_password(password.as_bytes(), &parsed).is_ok())
 }
 
 pub fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -1712,19 +1304,24 @@ pub fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     None
 }
 
-pub fn build_session_set_cookie(cookie_value: &str, secure: bool, max_age_secs: i64) -> String {
-    build_session_cookie_for_path(cookie_value, "/api", secure, max_age_secs)
+pub(crate) fn session_cookie_name(secure: bool) -> &'static str {
+    if secure {
+        SECURE_SESSION_COOKIE_NAME
+    } else {
+        SESSION_COOKIE_NAME
+    }
 }
 
-fn build_session_cookie_for_path(
-    cookie_value: &str,
-    path: &str,
-    secure: bool,
-    max_age_secs: i64,
-) -> String {
+pub(crate) fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
+    extract_cookie(headers, SECURE_SESSION_COOKIE_NAME)
+        .or_else(|| extract_cookie(headers, SESSION_COOKIE_NAME))
+}
+
+pub fn build_session_set_cookie(cookie_value: &str, secure: bool, max_age_secs: i64) -> String {
+    let name = session_cookie_name(secure);
     let mut parts = vec![
-        format!("{SESSION_COOKIE_NAME}={cookie_value}"),
-        format!("Path={path}"),
+        format!("{name}={cookie_value}"),
+        "Path=/api".to_owned(),
         "HttpOnly".to_owned(),
         "SameSite=Lax".to_owned(),
         format!("Max-Age={}", max_age_secs.max(0)),
@@ -1739,26 +1336,20 @@ pub fn build_clear_session_cookie(secure: bool) -> String {
     build_session_set_cookie("", secure, 0)
 }
 
-/// Clears any legacy `Path=/` session cookie set by older server versions on logout.
-pub fn build_clear_legacy_root_session_cookie(secure: bool) -> String {
-    build_session_cookie_for_path("", "/", secure, 0)
+/// Transactions in independent tabs can finish in either order.
+pub fn oidc_tx_cookie_name(state: &str) -> String {
+    format!("mailx_oidc_tx_{}", &sha256_hex(state)[..24])
 }
 
-pub fn build_oidc_tx_set_cookie(cookie_value: &str, secure: bool) -> String {
-    build_oidc_tx_cookie_internal(cookie_value, secure, OIDC_TX_TTL_SECS)
-}
-
-pub fn build_clear_oidc_tx_cookie(secure: bool) -> String {
-    build_oidc_tx_cookie_internal("", secure, 0)
-}
-
-fn build_oidc_tx_cookie_internal(cookie_value: &str, secure: bool, max_age_secs: i64) -> String {
+pub(crate) fn oidc_tx_cookie(state: &str, value: Option<&str>, secure: bool) -> String {
+    let name = oidc_tx_cookie_name(state);
+    let max_age_secs = if value.is_some() { OIDC_TX_TTL_SECS } else { 0 };
     let mut parts = vec![
-        format!("{OIDC_TX_COOKIE_NAME}={cookie_value}"),
+        format!("{name}={}", value.unwrap_or_default()),
         "Path=/api/v1/auth/oidc/callback".to_owned(),
         "HttpOnly".to_owned(),
         "SameSite=Lax".to_owned(),
-        format!("Max-Age={}", max_age_secs.max(0)),
+        format!("Max-Age={max_age_secs}"),
     ];
     if secure {
         parts.push("Secure".to_owned());
@@ -1766,20 +1357,16 @@ fn build_oidc_tx_cookie_internal(cookie_value: &str, secure: bool, max_age_secs:
     parts.join("; ")
 }
 
-/// Determines whether cookies issued for this request should carry the `Secure` attribute.
-/// When explicit `MAILX_PUBLIC_ORIGIN(S)` are all HTTPS, `Secure` is always enforced.
-/// In zero-config mode or mixed HTTP+HTTPS `MAILX_PUBLIC_ORIGINS`, HTTPS origins or
-/// trusted-proxy `X-Forwarded-Proto: https` enable `Secure` while plain LAN HTTP stays usable.
-pub fn effective_cookie_secure(
+/// Secure all cookies on HTTPS-only sites. Mixed LAN and proxy deployments
+/// use the actual origin or the protocol reported by a trusted peer.
+pub(crate) fn effective_cookie_secure(
     headers: &HeaderMap,
     peer: Option<SocketAddr>,
-    config: &ServerConfig,
+    config: &Access,
 ) -> bool {
-    if config.public_origin_explicit
-        && !config.allowed_public_origins.is_empty()
+    if !config.public_origin.is_empty()
         && config
-            .allowed_public_origins
-            .iter()
+            .origins()
             .all(|origin| origin.starts_with("https://"))
     {
         return true;
@@ -1789,55 +1376,14 @@ pub fn effective_cookie_secure(
     {
         return true;
     }
-    if let Some(peer_addr) = peer
-        && config.is_trusted_proxy(peer_addr.ip())
-        && let Some(proto) = headers
-            .get("x-forwarded-proto")
-            .and_then(|v| v.to_str().ok())
-        && proto
-            .split(',')
-            .next()
-            .is_some_and(|first| first.trim().eq_ignore_ascii_case("https"))
-    {
-        return true;
-    }
-    false
+    config.forwarded_https(headers, peer)
 }
 
-fn origin_matches_request_host(parsed_origin: &Url, raw_host: &str) -> bool {
-    if !matches!(parsed_origin.scheme(), "http" | "https") {
-        return false;
-    }
-    let host_trimmed = raw_host.trim();
-    if host_trimmed.is_empty()
-        || host_trimmed.contains('/')
-        || host_trimmed.contains('@')
-        || host_trimmed.contains('?')
-        || host_trimmed.contains('#')
-        || host_trimmed.chars().any(char::is_whitespace)
-    {
-        return false;
-    }
-    let Ok(parsed_host) = Url::parse(&format!("{}://{host_trimmed}", parsed_origin.scheme()))
-    else {
-        return false;
-    };
-    if parsed_host.path() != "/"
-        || parsed_host.query().is_some()
-        || parsed_host.fragment().is_some()
-    {
-        return false;
-    }
-    parsed_origin.host_str() == parsed_host.host_str()
-        && parsed_origin.port_or_known_default() == parsed_host.port_or_known_default()
-}
-
-/// Validates Origin / Sec-Fetch-Site and constant-time `X-CSRF-Token` using the active
-/// `ServerConfig` policy (explicit allowed origins list or zero-config same-Host matching).
-pub fn verify_csrf_and_origin_for_config(
+/// State-changing browser requests must originate at an allowed authority.
+pub(crate) fn verify_csrf_and_origin(
     method: &Method,
     headers: &HeaderMap,
-    config: &ServerConfig,
+    config: &Access,
     expected_csrf_token: Option<&str>,
 ) -> Result<(), AuthError> {
     if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
@@ -1854,100 +1400,23 @@ pub fn verify_csrf_and_origin_for_config(
         false
     };
 
-    let check_candidate = |raw: &str| -> Result<(), AuthError> {
-        let parsed = Url::parse(raw.trim()).map_err(|_| AuthError::CsrfInvalid)?;
-        if config.public_origin_explicit {
-            let serialized = parsed.origin().ascii_serialization();
-            if !config
-                .allowed_public_origins
-                .iter()
-                .any(|allowed| allowed == &serialized)
-            {
-                return Err(AuthError::CsrfInvalid);
-            }
-            Ok(())
-        } else {
-            let host_header = headers
-                .get(header::HOST)
-                .and_then(|v| v.to_str().ok())
-                .ok_or(AuthError::CsrfInvalid)?;
-            if !origin_matches_request_host(&parsed, host_header) {
-                return Err(AuthError::CsrfInvalid);
-            }
-            Ok(())
-        }
-    };
-
-    if let Some(raw_origin) = headers.get(header::ORIGIN) {
-        let origin_str = raw_origin.to_str().map_err(|_| AuthError::CsrfInvalid)?;
-        check_candidate(origin_str)?;
-    } else if !has_sec_fetch_site && let Some(raw_referer) = headers.get(header::REFERER) {
-        let referer_str = raw_referer.to_str().map_err(|_| AuthError::CsrfInvalid)?;
-        check_candidate(referer_str)?;
-    }
-
-    if let Some(expected) = expected_csrf_token {
-        let supplied = headers
-            .get("x-csrf-token")
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .unwrap_or("");
-        if supplied.is_empty()
-            || !bool::from(
-                sha256_hex(supplied)
-                    .as_bytes()
-                    .ct_eq(sha256_hex(expected).as_bytes()),
-            )
-        {
-            return Err(AuthError::CsrfInvalid);
-        }
-    }
-    Ok(())
-}
-
-/// Validates Origin / Sec-Fetch-Site and constant-time `X-CSRF-Token` for state-changing requests.
-pub fn verify_csrf_and_origin(
-    method: &Method,
-    headers: &HeaderMap,
-    public_origin: &str,
-    expected_csrf_token: Option<&str>,
-) -> Result<(), AuthError> {
-    if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
-        return Ok(());
-    }
-
-    // 1. Strict Origin, Sec-Fetch-Site & Referer verification
-    let has_sec_fetch_site = if let Some(raw_sec) = headers.get("sec-fetch-site") {
-        let sec_site = raw_sec.to_str().map_err(|_| AuthError::CsrfInvalid)?.trim();
-        if !sec_site.eq_ignore_ascii_case("same-origin") && !sec_site.eq_ignore_ascii_case("none") {
-            return Err(AuthError::CsrfInvalid);
-        }
-        true
+    let candidate = if headers.contains_key(header::ORIGIN) {
+        Some(crate::access::browser_origin(headers).ok_or(AuthError::CsrfInvalid)?)
+    } else if !has_sec_fetch_site && let Some(value) = headers.get(header::REFERER) {
+        let raw = value.to_str().map_err(|_| AuthError::CsrfInvalid)?;
+        let parsed = Url::parse(raw).map_err(|_| AuthError::CsrfInvalid)?;
+        Some(parsed.origin().ascii_serialization())
+    } else if has_sec_fetch_site {
+        None
     } else {
-        false
+        return Err(AuthError::CsrfInvalid);
     };
-
-    if let Some(raw_origin) = headers.get(header::ORIGIN) {
-        let origin_str = raw_origin
-            .to_str()
-            .map_err(|_| AuthError::CsrfInvalid)?
-            .trim();
-        let parsed = Url::parse(origin_str).map_err(|_| AuthError::CsrfInvalid)?;
-        if parsed.origin().ascii_serialization() != public_origin {
-            return Err(AuthError::CsrfInvalid);
-        }
-    } else if !has_sec_fetch_site && let Some(raw_referer) = headers.get(header::REFERER) {
-        let referer_str = raw_referer
-            .to_str()
-            .map_err(|_| AuthError::CsrfInvalid)?
-            .trim();
-        let parsed = Url::parse(referer_str).map_err(|_| AuthError::CsrfInvalid)?;
-        if parsed.origin().ascii_serialization() != public_origin {
-            return Err(AuthError::CsrfInvalid);
-        }
+    if let Some(origin) = candidate
+        && (!config.allows(&origin) || !crate::access::host_matches(headers, &origin))
+    {
+        return Err(AuthError::CsrfInvalid);
     }
 
-    // 2. Session-bound CSRF token verification (when authenticated session is required)
     if let Some(expected) = expected_csrf_token {
         let supplied = headers
             .get("x-csrf-token")
@@ -1970,16 +1439,10 @@ pub fn verify_csrf_and_origin(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LocalSetupRequest {
-    #[serde(default = "enable_totp_by_default")]
-    pub enable_totp: bool,
     pub email: String,
     #[serde(default)]
     pub display_name: String,
     pub password: String,
-}
-
-fn enable_totp_by_default() -> bool {
-    true
 }
 
 #[derive(Deserialize)]
@@ -2014,13 +1477,18 @@ mod tests {
 
     #[test]
     fn session_and_mcp_token_activity_writes_are_throttled() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_support::instance_dir();
         let store = AuthStore::open(dir.path()).unwrap();
-        let user_id = store
-            .resolve_or_provision_oidc_user("subject", "user@example.test", "User", "user", false)
+        store.set_test_mcp("https://mail.example.test", None);
+        let session = store.test_owner();
+        let token = store
+            .create_mcp_token(
+                store.settings().mcp_revision,
+                &session.validated(),
+                "test",
+                None,
+            )
             .unwrap();
-        let session = store.issue_session(&user_id, "oidc").unwrap();
-        let token = store.create_mcp_token(&user_id, "test", None).unwrap();
         let changes = || store.lock_conn().unwrap().total_changes();
         let before = changes();
         assert!(
@@ -2032,11 +1500,7 @@ mod tests {
         assert_eq!(changes(), before);
         assert!(store.verify_mcp_token(&token.token).unwrap().is_some());
         assert_eq!(changes(), before + 1);
-        assert!(
-            store.list_mcp_tokens(&user_id).unwrap()[0]
-                .last_used_at
-                .is_some()
-        );
+        assert!(store.list_mcp_tokens().unwrap()[0].last_used_at.is_some());
         assert!(store.verify_mcp_token(&token.token).unwrap().is_some());
         assert_eq!(changes(), before + 1);
 
@@ -2060,14 +1524,82 @@ mod tests {
     }
 
     #[test]
+    fn token_changes_recheck_the_session_inside_the_transaction() {
+        let dir = crate::test_support::instance_dir();
+        let store = AuthStore::open(dir.path()).unwrap();
+        let issued = store.test_owner();
+        store.set_test_mcp("https://mail.example.test", None);
+        let session = issued.validated();
+        let token = store
+            .create_mcp_token(store.settings().mcp_revision, &session, "first", None)
+            .unwrap();
+        store.revoke_session_cookie(&issued.cookie_value).unwrap();
+        assert!(matches!(
+            store.create_mcp_token(store.settings().mcp_revision, &session, "other", None),
+            Err(AuthError::Unauthenticated)
+        ));
+        assert!(matches!(
+            store.revoke_mcp_token(&session, &token.item.id),
+            Err(AuthError::Unauthenticated)
+        ));
+        assert_eq!(store.list_mcp_tokens().unwrap().len(), 1);
+        assert_eq!(
+            store.verify_mcp_token(&token.token).unwrap(),
+            Some((token.item.id, None))
+        );
+    }
+
+    #[test]
+    fn readiness_probes_instance_credentials_and_session_storage_even_before_registration() {
+        for damage in [
+            "DELETE FROM instance",
+            "DROP TABLE owner",
+            "DROP TABLE instance_settings",
+            "DELETE FROM instance_settings",
+            "UPDATE instance_settings SET config_json = '{}'",
+            "UPDATE instance_settings SET config_json = '{\"updateCheckEnabled\":1}'",
+            "DROP TABLE sessions",
+            "DROP TABLE oidc_binding",
+        ] {
+            let dir = crate::test_support::instance_dir();
+            let store = AuthStore::open(dir.path()).unwrap();
+            store.ready_check().unwrap();
+            store.lock_conn().unwrap().execute_batch(damage).unwrap();
+            assert!(store.ready_check().is_err(), "{damage}");
+        }
+    }
+
+    #[test]
+    fn readiness_requires_the_same_binding_columns_as_local_session_validation() {
+        let dir = crate::test_support::instance_dir();
+        let store = AuthStore::open(dir.path()).unwrap();
+        let session = store.test_owner();
+        store.ready_check().unwrap();
+        store
+            .lock_conn()
+            .unwrap()
+            .execute_batch(
+                "DROP TABLE oidc_binding; CREATE TABLE oidc_binding (id INTEGER PRIMARY KEY)",
+            )
+            .unwrap();
+        assert!(store.validate_session(&session.cookie_value).is_err());
+        assert!(store.ready_check().is_err());
+    }
+
+    #[test]
     fn auth_store_adds_expiry_indexes_and_prunes_the_audit_log_on_write() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_support::instance_dir();
         let store = AuthStore::open(dir.path()).unwrap();
         let mut conn = store.lock_conn().unwrap();
         assert_eq!(
+            conn.pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0))
+                .unwrap(),
+            "delete",
+        );
+        assert_eq!(
             conn.pragma_query_value(None, "synchronous", |row| row.get::<_, i64>(0))
                 .unwrap(),
-            1,
+            2, // FULL for the instance database's rollback journal.
         );
         for (name, column) in [
             ("idx_sessions_expires_at", "expires_at"),
@@ -2091,7 +1623,7 @@ mod tests {
         )
         .unwrap();
         let tx = conn.transaction().unwrap();
-        record_audit_tx(&tx, None, "new", "{}").unwrap();
+        record_audit_tx(&tx, "new", "{}").unwrap();
         tx.commit().unwrap();
         let mut actions = conn
             .prepare("SELECT action FROM audit_log ORDER BY id")
@@ -2104,149 +1636,133 @@ mod tests {
         assert_eq!(actual, ["recent", "new"]);
     }
 
-    fn audit_actions(store: &AuthStore, user_id: &str) -> Vec<String> {
-        let conn = store.lock_conn().unwrap();
-        let mut stmt = conn
-            .prepare(
-                "SELECT action FROM audit_log
-                 WHERE user_id = ?1
-                 ORDER BY id",
-            )
-            .unwrap();
-        stmt.query_map(params![user_id], |r| r.get(0))
-            .unwrap()
-            .map(Result::unwrap)
-            .collect()
-    }
-
     #[test]
-    fn oidc_resolution_updates_only_changed_fields_and_audits_provision() {
-        let dir = tempfile::tempdir().unwrap();
+    fn schema_enforces_one_owner_and_one_external_binding() {
+        let dir = crate::test_support::instance_dir();
         let store = AuthStore::open(dir.path()).unwrap();
-        let user_id = store
-            .resolve_or_provision_oidc_user(
-                "subject-one",
-                "one@example.test",
-                "User One",
-                "member",
-                false,
-            )
-            .unwrap();
-        assert_eq!(
-            audit_actions(&store, &user_id),
-            vec!["oidc_mcp_provision".to_owned()]
-        );
-
-        let stored_timestamp: i64 = {
-            let conn = store.lock_conn().unwrap();
-            conn.query_row(
-                "SELECT updated_at FROM users WHERE id = ?1",
-                params![user_id],
-                |r| r.get(0),
-            )
-            .unwrap()
-        };
-        std::thread::sleep(std::time::Duration::from_millis(1100));
-        assert_eq!(
-            store
-                .resolve_or_provision_oidc_user(
-                    "subject-one",
-                    "one@example.test",
-                    "User One",
-                    "member",
-                    false,
-                )
-                .unwrap(),
-            user_id
-        );
-        let unchanged_timestamp: i64 = {
-            let conn = store.lock_conn().unwrap();
-            conn.query_row(
-                "SELECT updated_at FROM users WHERE id = ?1",
-                params![user_id],
-                |r| r.get(0),
-            )
-            .unwrap()
-        };
-        assert_eq!(stored_timestamp, unchanged_timestamp);
-        assert_eq!(
-            audit_actions(&store, &user_id),
-            vec!["oidc_mcp_provision".to_owned()]
-        );
-
-        store
-            .resolve_or_provision_oidc_user(
-                "subject-one",
-                "renamed@example.test",
-                "Renamed",
-                "admin",
-                true,
-            )
-            .unwrap();
-        assert_eq!(
-            audit_actions(&store, &user_id),
-            vec!["oidc_mcp_provision".to_owned(), "oidc_login".to_owned()]
-        );
-        let (email, name, role, status): (String, String, String, String) = {
-            let conn = store.lock_conn().unwrap();
-            conn.query_row(
-                "SELECT email, display_name, role, status FROM users WHERE id = ?1",
-                params![user_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .unwrap()
-        };
-        assert_eq!(email, "renamed@example.test");
-        assert_eq!(name, "Renamed");
-        assert_eq!(role, "admin");
-        assert_eq!(status, "active");
-        let identity_email: String = {
-            let conn = store.lock_conn().unwrap();
-            conn.query_row(
-                "SELECT email FROM auth_identities
-                 WHERE provider = 'oidc' AND subject = 'subject-one'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap()
-        };
-        assert_eq!(identity_email, "renamed@example.test");
-
-        disable_user_in_store(&store, &user_id);
-        assert_eq!(
-            store
-                .resolve_or_provision_oidc_user(
-                    "subject-one",
-                    "renamed@example.test",
-                    "Renamed",
-                    "admin",
-                    false,
-                )
-                .unwrap_err(),
-            AuthError::AccountDisabled
-        );
-    }
-
-    fn disable_user_in_store(store: &AuthStore, user_id: &str) {
+        let session = store.test_owner();
         let conn = store.lock_conn().unwrap();
-        conn.execute(
-            "UPDATE users SET status = 'disabled' WHERE id = ?1",
-            params![user_id],
-        )
-        .unwrap();
+        let insert = "INSERT INTO oidc_binding(id, issuer, subject,client_id,provider_name,scopes) VALUES (?1, 'https://id.example', 'one','web','OIDC','openid')";
+        conn.execute(insert, [1]).unwrap();
+        for (sql, id) in [
+            ("UPDATE owner SET id = ?1", 2),
+            (insert, 2),
+            ("UPDATE instance_settings SET id = ?1", 2),
+            ("UPDATE sessions SET login_method = CAST(?1 AS TEXT)", 0),
+        ] {
+            let error = conn.execute(sql, [id]).unwrap_err();
+            assert_eq!(
+                error.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::ConstraintViolation)
+            );
+        }
+        drop(conn);
+        assert!(
+            store
+                .validate_session(&session.cookie_value)
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]
-    fn administrator_setup_can_retry_the_same_enrollment_after_a_rollback() {
-        let dir = tempfile::tempdir().unwrap();
+    fn lost_owner_before_mailbox_initialization_does_not_reopen_registration() {
+        let dir = crate::test_support::instance_dir();
+        let store = AuthStore::open(dir.path()).unwrap();
+        store.test_owner();
+        {
+            let conn = store.lock_conn().unwrap();
+            assert!(!store.mailbox_initialized(&conn).unwrap());
+            conn.execute_batch("DELETE FROM sessions; DELETE FROM owner;")
+                .unwrap();
+        }
+        assert!(store.require_setup_available().is_err());
+        assert!(store.ready_check().is_err());
+        drop(store);
+        assert!(AuthStore::open(dir.path()).is_err());
+    }
+
+    #[test]
+    fn oidc_login_requires_exact_binding_and_never_creates_an_owner() {
+        let dir = crate::test_support::instance_dir();
+        let store = AuthStore::open(dir.path()).unwrap();
+        let issuer = "https://issuer.example";
+        let subject = "owner|id";
+        assert_eq!(
+            store.login_oidc(issuer, subject, 0, None).unwrap_err(),
+            AuthError::InvalidCredentials
+        );
+        assert!(!store.has_owner().unwrap());
+        let local = store.test_owner();
+        store
+            .lock_conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO oidc_binding(id, issuer, subject,client_id,provider_name,scopes) VALUES (1, ?1, ?2,'web','OIDC','openid')",
+                params![issuer, subject],
+            )
+            .unwrap();
+        for (iss, sub) in [
+            ("https://issuer.example/", subject),
+            (issuer, "id"),
+            (issuer, "owner|ID"),
+            (issuer, "owner|id "),
+        ] {
+            assert_eq!(
+                store
+                    .login_oidc(iss, sub, 0, Some(&local.cookie_value))
+                    .unwrap_err(),
+                AuthError::InvalidCredentials
+            );
+            assert!(
+                store
+                    .validate_session(&local.cookie_value)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        let external = store
+            .login_oidc(issuer, subject, 0, Some(&local.cookie_value))
+            .unwrap();
+        assert_eq!(local.owner.email, external.owner.email);
+        assert_eq!(external.login_method, "oidc");
+        assert!(
+            store
+                .validate_session(&local.cookie_value)
+                .unwrap()
+                .is_none()
+        );
+        let active = store
+            .validate_session(&external.cookie_value)
+            .unwrap()
+            .unwrap();
+        assert!(store.session_is_active(&active.session_hash).unwrap());
+        store
+            .lock_conn()
+            .unwrap()
+            .execute("DELETE FROM oidc_binding", [])
+            .unwrap();
+        assert!(
+            store
+                .validate_session(&external.cookie_value)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!store.session_is_active(&active.session_hash).unwrap());
+        assert_eq!(store.totp_status(&active), Err(AuthError::Unauthenticated));
+    }
+
+    #[test]
+    fn owner_setup_can_retry_the_same_enrollment_after_a_rollback() {
+        let dir = crate::test_support::instance_dir();
         let store = AuthStore::open(dir.path()).unwrap();
         let prepared = store
-            .prepare_local_admin_setup("admin@example.test", "Admin", "example passphrase", "MailX")
+            .prepare_owner_setup("owner@example.test", "Owner", "example passphrase", "MailX")
             .unwrap();
         let complete = || {
             let code = totp::compute_totp_at(&prepared.totp_secret, Utc::now().timestamp() as u64)
                 .unwrap();
-            store.complete_local_admin_setup(&prepared.prepare_token, &code)
+            store.complete_owner_setup(&prepared.prepare_token, &code)
         };
         store
             .lock_conn()
@@ -2257,33 +1773,65 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(complete(), Err(AuthError::Internal(_))));
-        assert!(!store.has_local_admin().unwrap());
+        assert!(!store.has_owner().unwrap());
         store
             .lock_conn()
             .unwrap()
             .execute_batch("DROP TRIGGER fail_first_session")
             .unwrap();
-        let (session, _, _, codes) = complete().unwrap();
-        assert_eq!(session.user.role, "admin");
+        let (session, codes) = complete().unwrap();
+        assert_eq!(session.login_method, LOCAL_PROVIDER);
+        assert!(session.owner.totp_enabled);
         assert_eq!(codes.len(), 8);
         assert!(store.pending_setups.lock().unwrap().is_empty());
         assert_eq!(complete().unwrap_err(), AuthError::SetupUnavailable);
     }
 
     #[test]
-    fn reset_renames_the_original_administrator_and_keeps_oidc_separate() {
-        let dir = tempfile::tempdir().unwrap();
-        let key = [8; 32];
-        let store = AuthStore::open_with_key(dir.path(), Some(&key)).unwrap();
-        let email = "admin@example.test";
-        let next = "updated@example.test";
-        let oidc = store
-            .login_or_provision_oidc("subject", next, "Other", "user", None)
+    fn failed_owner_reset_rolls_back_the_binding_credentials_and_settings() {
+        let dir = crate::test_support::instance_dir();
+        let store = AuthStore::open(dir.path()).unwrap();
+        let session = store.test_owner();
+        store.set_test_mcp("https://mail.example.test", None);
+        store.set_test_binding("https://issuer.example.test");
+        store
+            .lock_conn()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER reject_reset BEFORE INSERT ON audit_log
+             WHEN NEW.action = 'cli_reset_owner' BEGIN SELECT RAISE(ABORT, 'test'); END;",
+            )
             .unwrap();
-        let reset = |addr| {
-            AuthStore::reset_local_admin_cli_with_key(dir.path(), addr, "MailX", Some(&key))
+        assert!(store.reset_owner("new@example.test", "MailX").is_err());
+        assert!(
+            store
+                .validate_session(&session.cookie_value)
                 .unwrap()
-        };
+                .is_some()
+        );
+        store
+            .login_local(
+                "owner@example.test",
+                TEST_OWNER_PASSPHRASE,
+                None,
+                "test",
+                None,
+            )
+            .unwrap();
+        store
+            .login_oidc("https://issuer.example.test", "owner", 0, None)
+            .unwrap();
+        assert!(store.settings().provider.is_some());
+    }
+
+    #[test]
+    fn reset_renames_the_original_owner_and_revokes_sessions() {
+        let dir = crate::test_support::instance_dir();
+        let store = AuthStore::open(dir.path()).unwrap();
+        let email = "owner@example.test";
+        let next = "updated@example.test";
+        store.test_owner();
+        let reset = |addr| store.reset_owner(addr, "MailX").unwrap();
         let (old_password, _, _, old_codes) = reset(email);
         let old = store
             .login_local_with_lifetime(
@@ -2297,12 +1845,6 @@ mod tests {
             .unwrap();
         let (new_password, _, _, codes) = reset(next);
         assert!(store.validate_session(&old.cookie_value).unwrap().is_none());
-        assert!(
-            store
-                .validate_session(&oidc.cookie_value)
-                .unwrap()
-                .is_some()
-        );
         assert_eq!(
             store
                 .login_local(email, &old_password, Some(&old_codes[1]), "test", None)
@@ -2318,87 +1860,59 @@ mod tests {
         let current = store
             .login_local(next, &new_password, Some(&codes[0]), "test", None)
             .unwrap();
-        assert_eq!(current.user.id, old.user.id);
-        assert_eq!(current.user.email, next);
+        assert_eq!(current.owner.email, next);
         let conn = store.lock_conn().unwrap();
         let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM local_credentials", [], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM owner", [], |r| r.get(0))
             .unwrap();
         assert_eq!(count, 1);
-        let identity: (String, String) = conn.query_row(
-            "SELECT subject, email FROM auth_identities WHERE provider = 'local' AND user_id = ?1",
-            [old.user.id], |r| Ok((r.get(0)?, r.get(1)?)),
-        ).unwrap();
-        assert_eq!(identity, (next.into(), next.into()));
-    }
-
-    #[test]
-    fn reset_rejects_ambiguous_legacy_administrators_before_writing() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = AuthStore::open(dir.path()).unwrap();
-        let email = "admin@example.test";
-        let (session, _, _, codes) = store
-            .setup_local_admin(email, "Admin", "example passphrase", "MailX")
-            .unwrap();
-        store.lock_conn().unwrap().execute_batch(
-            "INSERT INTO users VALUES ('legacy', 'legacy@example.test', 'Legacy', 'admin', 'active', 0, 0);
-             INSERT INTO local_credentials (user_id, email, password_hash, created_at, updated_at)
-             VALUES ('legacy', 'legacy@example.test', 'legacy', 0, 0);",
-        ).unwrap();
-        let error = AuthStore::reset_local_admin_cli(dir.path(), email, "MailX").unwrap_err();
-        assert!(error.contains("Multiple local administrators"));
-        assert!(
-            store
-                .validate_session(&session.cookie_value)
-                .unwrap()
-                .is_some()
-        );
-        store
-            .login_local(email, "example passphrase", Some(&codes[0]), "test", None)
-            .unwrap();
     }
 
     #[test]
     fn local_setup_login_totp_recovery_and_cli_reset_round_trip() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_support::instance_dir();
         let store = AuthStore::open(dir.path()).unwrap();
-        assert!(!store.has_local_admin().unwrap());
+        assert!(!store.has_owner().unwrap());
 
-        let (created, secret, _uri, recovery) = store
-            .setup_local_admin(
-                "admin@example.test",
-                "Admin",
+        let enrollment = store
+            .prepare_owner_setup(
+                "owner@example.test",
+                "Owner",
                 "CorrectHorseBattery1!",
                 "MailX",
             )
             .unwrap();
-        assert!(store.has_local_admin().unwrap());
+        let secret = enrollment.totp_secret;
+        let confirmation = totp::compute_totp_at(&secret, Utc::now().timestamp() as u64).unwrap();
+        let (created, recovery) = store
+            .complete_owner_setup(&enrollment.prepare_token, &confirmation)
+            .unwrap();
+        assert!(store.has_owner().unwrap());
         assert_eq!(recovery.len(), 8);
 
         let validated = store
             .validate_session(&created.cookie_value)
             .unwrap()
             .unwrap();
-        assert_eq!(validated.user.email, "admin@example.test");
+        assert_eq!(validated.owner.email, "owner@example.test");
 
         // Second setup attempt must be rejected permanently.
-        assert_eq!(
-            store
-                .setup_local_admin(
-                    "other@example.test",
-                    "Other",
-                    "CorrectHorseBattery1!",
-                    "MailX"
-                )
-                .unwrap_err(),
-            AuthError::SetupUnavailable
-        );
+        assert!(matches!(
+            store.prepare_owner_setup(
+                "other@example.test",
+                "Other",
+                "CorrectHorseBattery1!",
+                "MailX"
+            ),
+            Err(AuthError::SetupUnavailable)
+        ));
 
         // Login with TOTP code succeeds.
-        let code = totp::compute_totp_at(&secret, Utc::now().timestamp().max(0) as u64).unwrap();
+        let code =
+            totp::compute_totp_at(&secret, Utc::now().timestamp().max(0) as u64 + 30).unwrap();
         let session2 = store
             .login_local(
-                "admin@example.test",
+                "owner@example.test",
                 "CorrectHorseBattery1!",
                 Some(&code),
                 "127.0.0.1",
@@ -2422,7 +1936,7 @@ mod tests {
         // Login with one-time recovery code succeeds once and cannot be replayed.
         let session3 = store
             .login_local(
-                "admin@example.test",
+                "owner@example.test",
                 "CorrectHorseBattery1!",
                 Some(&recovery[0]),
                 "127.0.0.1",
@@ -2438,7 +1952,7 @@ mod tests {
         assert_eq!(
             store
                 .login_local(
-                    "admin@example.test",
+                    "owner@example.test",
                     "CorrectHorseBattery1!",
                     Some(&recovery[0]),
                     "127.0.0.1",
@@ -2449,8 +1963,7 @@ mod tests {
         );
 
         // CLI reset revokes existing sessions and rotates credentials.
-        let (new_pw, new_secret, _, _) =
-            AuthStore::reset_local_admin_cli(dir.path(), "admin@example.test", "MailX").unwrap();
+        let (new_pw, new_secret, _, _) = store.reset_owner("owner@example.test", "MailX").unwrap();
         assert!(
             store
                 .validate_session(&session3.cookie_value)
@@ -2462,7 +1975,7 @@ mod tests {
         assert!(
             store
                 .login_local(
-                    "admin@example.test",
+                    "owner@example.test",
                     &new_pw,
                     Some(&new_totp),
                     "127.0.0.1",
@@ -2474,33 +1987,40 @@ mod tests {
 
     #[test]
     fn encrypted_totp_replay_guard_oidc_cookie_binding_and_strict_csrf() {
-        let dir = tempfile::tempdir().unwrap();
-        let master_key = [0x42_u8; 32];
-        let store = AuthStore::open_with_key(dir.path(), Some(&master_key)).unwrap();
-        let (_session, secret, _uri, _recovery) = store
-            .setup_local_admin(
+        let dir = crate::test_support::instance_dir();
+        let store = AuthStore::open(dir.path()).unwrap();
+        let enrollment = store
+            .prepare_owner_setup(
                 "sec@example.test",
-                "SecAdmin",
+                "Secure Owner",
                 "CorrectHorseBattery1!",
                 "MailX",
             )
+            .unwrap();
+        let secret = enrollment.totp_secret;
+        let confirmation = totp::compute_totp_at(&secret, Utc::now().timestamp() as u64).unwrap();
+        store
+            .complete_owner_setup(&enrollment.prepare_token, &confirmation)
             .unwrap();
 
         // Stored TOTP secret must be AEAD-encrypted at rest.
         let raw_stored: String = {
             let conn = store.lock_conn().unwrap();
             conn.query_row(
-                "SELECT totp_secret FROM local_credentials WHERE email = 'sec@example.test'",
+                "SELECT totp_secret FROM owner WHERE email = 'sec@example.test'",
                 [],
                 |r| r.get(0),
             )
             .unwrap()
         };
-        assert!(raw_stored.starts_with(TOTP_ENC_PREFIX), "{raw_stored}");
+        assert!(raw_stored.starts_with(TOTP_ENC_PREFIX));
+        drop(store);
+        let store = AuthStore::open(dir.path()).unwrap();
+        assert!(store.decrypt_totp_secret(&secret).is_err());
 
-        // First login in current 30s TOTP step succeeds; immediate replay of the same code fails!
+        // First login in next 30s TOTP step succeeds; immediate replay of the same code fails!
         let now_secs = Utc::now().timestamp().max(0) as u64;
-        let code = totp::compute_totp_at(&secret, now_secs).unwrap();
+        let code = totp::compute_totp_at(&secret, now_secs + 30).unwrap();
         assert!(
             store
                 .login_local(
@@ -2528,8 +2048,19 @@ mod tests {
         // OIDC state bound to browser cookie rejects missing, blank, or wrong cookie
         // without burning the pending state, then lets the initiating browser consume
         // it once and rejects replay.
+        let browser_token = random_url_token(32).unwrap();
         store
-            .save_oidc_tx_bound("st-1", "n-1", "v-1", "/?view=inbox", Some("browser-tok-a"))
+            .save_authorization(
+                0,
+                &oidc::Authorization {
+                    url: String::new(),
+                    state: "st-1".into(),
+                    nonce: "n-1".into(),
+                    code_verifier: "v-1".into(),
+                    browser_token: browser_token.clone(),
+                },
+                binding::Purpose::Login("/?view=inbox".into()),
+            )
             .unwrap();
         assert!(store.consume_oidc_tx_bound("st-1", None).unwrap().is_none());
         assert!(
@@ -2545,7 +2076,7 @@ mod tests {
                 .is_none()
         );
         let consumed = store
-            .consume_oidc_tx_bound("st-1", Some("browser-tok-a"))
+            .consume_oidc_tx_bound("st-1", Some(&browser_token))
             .unwrap()
             .expect("initiating browser cookie must still consume pending OIDC state");
         assert_eq!(consumed.nonce, "n-1");
@@ -2553,38 +2084,17 @@ mod tests {
         assert_eq!(consumed.return_to, "/?view=inbox");
         assert!(
             store
-                .consume_oidc_tx_bound("st-1", Some("browser-tok-a"))
+                .consume_oidc_tx_bound("st-1", Some(&browser_token))
                 .unwrap()
                 .is_none()
         );
 
-        // Legacy unscoped OIDC subject transparently migrates to issuer-scoped subject,
-        // while a different issuer cannot hijack the migrated account.
-        let uid = store
-            .resolve_or_provision_oidc_user("legacy-sub-7", "u@example.test", "U", "user", false)
-            .unwrap();
-        let migrated_uid = store
-            .resolve_or_provision_oidc_user(
-                "https://idp-a.example|legacy-sub-7",
-                "u@example.test",
-                "U",
-                "user",
-                false,
-            )
-            .unwrap();
-        assert_eq!(uid, migrated_uid);
-        let other_idp_uid = store
-            .resolve_or_provision_oidc_user(
-                "https://idp-b.example|legacy-sub-7",
-                "u@example.test",
-                "U",
-                "user",
-                false,
-            )
-            .unwrap();
-        assert_ne!(uid, other_idp_uid);
-
         // Strict Origin / Referer / Sec-Fetch-Site checks block subdomain suffix & same-site bypasses.
+        let cfg = Access {
+            public_origin: "https://mail.example.test".into(),
+            additional_origins: vec![],
+            trusted_proxies: vec![],
+        };
         let mut bad_ref = HeaderMap::new();
         bad_ref.insert(
             header::REFERER,
@@ -2593,27 +2103,25 @@ mod tests {
                 .unwrap(),
         );
         assert_eq!(
-            verify_csrf_and_origin(&Method::POST, &bad_ref, "https://mail.example.test", None),
+            verify_csrf_and_origin(&Method::POST, &bad_ref, &cfg, None),
             Err(AuthError::CsrfInvalid)
         );
         let mut same_site = HeaderMap::new();
         same_site.insert("sec-fetch-site", "same-site".parse().unwrap());
         assert_eq!(
-            verify_csrf_and_origin(&Method::POST, &same_site, "https://mail.example.test", None),
+            verify_csrf_and_origin(&Method::POST, &same_site, &cfg, None),
             Err(AuthError::CsrfInvalid)
         );
     }
 
     #[test]
     fn cleanup_queries_use_indexes_without_table_scans() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = AuthStore::open_with_key(dir.path(), None).unwrap();
-        let uid = store
-            .resolve_or_provision_oidc_user("sub-cleanup-idx", "c@example.test", "C", "user", false)
-            .unwrap();
-        let expired_sess = store.issue_session(&uid, "oidc").unwrap();
-        let revoked_sess = store.issue_session(&uid, "oidc").unwrap();
-        let keep_sess = store.issue_session(&uid, "oidc").unwrap();
+        let dir = crate::test_support::instance_dir();
+        let store = AuthStore::open(dir.path()).unwrap();
+        store.test_owner();
+        let expired_sess = store.issue_session().unwrap();
+        let revoked_sess = store.issue_session().unwrap();
+        let keep_sess = store.issue_session().unwrap();
 
         let conn = store.lock_conn().unwrap();
         let now = Utc::now().timestamp();
@@ -2628,33 +2136,33 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO oidc_tx_states (state_hash, nonce, code_verifier, return_to, expires_at, consumed_at, created_at)
-             VALUES ('st-exp', 'n1', 'v1', '/', ?1, NULL, ?1),
-                    ('st-cons', 'n2', 'v2', '/', ?2, ?3, ?3),
-                    ('st-live', 'n3', 'v3', '/', ?2, NULL, ?3)",
+            "INSERT INTO oidc_tx_states (state_hash, nonce, code_verifier, return_to, expires_at, consumed_at, created_at, browser_hash)
+             VALUES ('st-exp', 'n1', 'v1', '/', ?1, NULL, ?1, 'test'),
+                    ('st-cons', 'n2', 'v2', '/', ?2, ?3, ?3, 'test'),
+                    ('st-live', 'n3', 'v3', '/', ?2, NULL, ?3, 'test')",
             params![now - 120, now + 300, now - 10],
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO mcp_oauth_clients (client_id, name, redirect_uris_json, grant_types_json, token_endpoint_auth_method, registration_source, owner_user_id, created_at)
-             VALUES ('cli-1', 'Cli', '[\"https://client.example/cb\"]', '[\"authorization_code\"]', 'none', 'manual', ?1, ?2)",
-            params![uid, now - 100],
+            "INSERT INTO mcp_oauth_clients (client_id, name, redirect_uris_json, grant_types_json, token_endpoint_auth_method, registration_source, created_at)
+             VALUES ('cli-1', 'Cli', '[\"https://client.example/cb\"]', '[\"authorization_code\"]', 'none', 'manual', ?1)",
+            params![now - 100],
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO mcp_oauth_access_tokens (id, token_hash, family_id, client_id, user_id, scope, expires_at, revoked_at, created_at)
+            "INSERT INTO mcp_oauth_access_tokens (id, token_hash, family_id, client_id, resource, scope, expires_at, revoked_at, created_at)
              VALUES ('at-exp', 'ath-1', 'fam-1', 'cli-1', ?1, 'mail', ?2, NULL, ?2),
                     ('at-rev', 'ath-2', 'fam-1', 'cli-1', ?1, 'mail', ?3, ?2, ?2),
                     ('at-live', 'ath-3', 'fam-1', 'cli-1', ?1, 'mail', ?3, NULL, ?2)",
-            params![uid, now - 1000, now + 3600],
+            params!["https://mail.example/mcp", now - 1000, now + 3600],
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO mcp_oauth_refresh_tokens (id, token_hash, family_id, client_id, user_id, scope, expires_at, revoked_at, created_at)
+            "INSERT INTO mcp_oauth_refresh_tokens (id, token_hash, family_id, client_id, resource, scope, expires_at, revoked_at, created_at)
              VALUES ('rt-exp', 'rth-1', 'fam-1', 'cli-1', ?1, 'mail', ?2, NULL, ?2),
                     ('rt-rev', 'rth-2', 'fam-1', 'cli-1', ?1, 'mail', ?3, ?2, ?2),
                     ('rt-live', 'rth-3', 'fam-1', 'cli-1', ?1, 'mail', ?3, NULL, ?2)",
-            params![uid, now - 1000, now + 3600],
+            params!["https://mail.example/mcp", now - 1000, now + 3600],
         )
         .unwrap();
 
@@ -2687,11 +2195,21 @@ mod tests {
         }
         drop(conn);
 
-        // Functional cleanup verification: invoking issue_session & save_oidc_tx_bound
+        // Functional cleanup verification: invoking issue_session & save_authorization
         // clears expired and revoked/consumed rows while preserving active rows.
-        let _extra = store.issue_session(&uid, "oidc").unwrap();
+        let _extra = store.issue_session().unwrap();
         store
-            .save_oidc_tx_bound("st-new", "n-new", "v-new", "/", Some("b"))
+            .save_authorization(
+                0,
+                &oidc::Authorization {
+                    url: String::new(),
+                    state: "st-new".into(),
+                    nonce: "n-new".into(),
+                    code_verifier: "v-new".into(),
+                    browser_token: "b".into(),
+                },
+                binding::Purpose::Login("/".into()),
+            )
             .unwrap();
         assert!(
             store
@@ -2727,16 +2245,11 @@ mod tests {
 
     #[test]
     fn mixed_public_origins_cookie_secure_and_host_port_matching_behave_safely() {
-        let dir = tempfile::tempdir().unwrap();
-        let data_dir = dir.path().to_string_lossy().into_owned();
-        let cfg = crate::config::ServerConfig::from_lookup(|k| match k {
-            "MAILX_DATA_DIR" => Some(data_dir.clone()),
-            "MAILX_PUBLIC_ORIGINS" => {
-                Some("https://my-nas.fnid.5ddd.com,http://192.168.1.50:8080".to_owned())
-            }
-            _ => None,
-        })
-        .unwrap();
+        let cfg = Access {
+            public_origin: "https://my-nas.fnid.5ddd.com".into(),
+            additional_origins: vec!["http://192.168.1.50:8080".into()],
+            trusted_proxies: vec![crate::access::IpNet::parse("127.0.0.0/8").unwrap()],
+        };
 
         let mut lan_headers = HeaderMap::new();
         lan_headers.insert(header::ORIGIN, "http://192.168.1.50:8080".parse().unwrap());
@@ -2779,7 +2292,13 @@ mod tests {
             .expect("production argon2 hash")
             .to_string();
         assert!(encoded.starts_with("$argon2id$"));
-        assert!(verify_password_argon2id("prod-baseline-secret", &encoded));
-        assert!(!verify_password_argon2id("wrong-secret", &encoded));
+        let hasher = Argon2::default();
+        let parsed = parse_owner_hash(&encoded, hasher.params()).unwrap();
+        assert!(
+            hasher
+                .verify_password(b"prod-baseline-secret", &parsed)
+                .is_ok()
+        );
+        assert!(hasher.verify_password(b"wrong-secret", &parsed).is_err());
     }
 }

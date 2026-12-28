@@ -1,31 +1,23 @@
-# Minimal zero-config MailX Server deployment (single port :8080).
-#
-# Quick start:
-#   docker compose -f compose.example.yaml up -d --build
-#
-# Limit access to the deployer until setup is complete. Open http://localhost:8080
-# (or your NAS/LAN IP) and create the administrator account in your browser.
+# Start from the source tree with docker compose -f compose.example.yaml up -d --build
+# For a prebuilt single-owner release, set MAILX_IMAGE in .env and use up -d --no-build.
+# Limit access to the deployer until registration is complete at http://localhost:8080.
 services:
   mailx:
-    image: ${MAILX_IMAGE:-mailx-server:local}
+    image: ${MAILX_IMAGE:-}
     build: .
     ports:
       - "8080:8080"
-      # Optional hardened dual-origin body listener (only when MAILX_BODY_ORIGIN is set):
+      # Optional separate body origin. Also set MAILX_BODY_ORIGIN below.
       # - "127.0.0.1:8081:8081"
     volumes:
       - ./mailx-data:/data
       # Optional external vault key file (otherwise auto-generated at /data/auth/master.key):
       # - ./secrets/mailx-master-key:/run/secrets/mailx_master_key:ro
+    # Configure sign-in, trusted proxies, outbound access and remote MCP in Settings > Server.
+    # Optional deployment settings. Enable only the entries you need.
     # environment:
-    #   # Match your NAS user UID/GID if needed (defaults to 10001:10001):
     #   PUID: "1000"
     #   PGID: "1000"
-    #   # Optional explicit public origin(s) (required for OIDC or Remote MCP OAuth):
-    #   MAILX_PUBLIC_ORIGIN: https://mail.example.com
-    #   # MAILX_PUBLIC_ORIGINS: https://my-nas.fnid.5ddd.com,http://192.168.1.50:8080
-    #   # Optional hardened separate body origin (enterprise dual-domain isolation):
-    #   # MAILX_BODY_ORIGIN: https://mail-body.example.net
-    #   # MAILX_TRUSTED_PROXIES: 172.17.0.1/32
-    #   # MAILX_MASTER_KEY_FILE: /run/secrets/mailx_master_key
+    #   MAILX_BODY_ORIGIN: https://mail-body.example.net
+    #   MAILX_MASTER_KEY_FILE: /run/secrets/mailx_master_key
     restart: unless-stopped

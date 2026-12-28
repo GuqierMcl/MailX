@@ -8,6 +8,20 @@
   },
   "language": "Switch language",
   "exitReplay": "Back to mail",
+  "web": {
+    "welcome": "Manage your mailboxes in a browser. Your self-hosted server syncs and indexes your mail and stores your credentials.",
+    "storageTitle": "Server storage",
+    "storageDetail": "Your server stores synced mail, the search index and caches",
+    "credentialsTitle": "Encrypted credentials",
+    "credentialsDetail": "Your server encrypts mail passwords and API keys with the instance key",
+    "aiDetail": "Connect an AI service your server can reach and turn it off anytime",
+    "accountTitle": "Manage multiple mailboxes in one place",
+    "accountDescription": "Your self-hosted server syncs messages from your mailboxes, indexes them for search and detects verification codes.",
+    "aiSubtitle": "Connect an AI service your server can reach to generate briefings, summarize long messages and draft replies.",
+    "aiPrivacy": "Your server encrypts stored API keys and sends requests to the AI service you choose.",
+    "toolDone": "Archived 3 messages · Undo",
+    "mcpAction": "Set up remote MCP"
+  },
   "welcome": {
     "title": "Welcome to MailX",
     "subtitle": "A local-first, AI-native mail workbench. Your messages and credentials stay on this computer so you can read calmly and think clearly.",

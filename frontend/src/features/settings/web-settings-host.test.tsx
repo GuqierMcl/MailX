@@ -1,14 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@/test/render'
+import { fireEvent, render, screen, within } from '@/test/render'
+import userEvent from '@testing-library/user-event'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
 import { FloatingComposer } from '@/features/outbox/floating-composer'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { WebInstanceSecurityContext } from '@/features/web-auth/web-instance-security-context'
+import { WebAuthGate } from '@/features/web-auth/web-auth-gate'
+import { applySessionMetadata } from '@/features/web-auth/auth-api'
 import { UpdaterProvider } from '@/features/updater/updater-provider'
 import { AboutPane } from './about-pane'
 import { ComposePane } from './compose-pane'
 import { NetworkPane } from './network-pane'
 import { NotificationsPane } from './notifications-pane'
+import { SettingsDialog } from './settings-dialog'
 import { createHttpClient } from '@/lib/http-client'
 
 vi.mock('@/lib/host', async (importOriginal) => ({
@@ -19,6 +22,7 @@ vi.mock('@/lib/host', async (importOriginal) => ({
 const originalNotification = Object.getOwnPropertyDescriptor(window, 'Notification')
 
 afterEach(() => {
+  applySessionMetadata(null)
   vi.unstubAllGlobals()
   if (originalNotification) Object.defineProperty(window, 'Notification', originalNotification)
   else Reflect.deleteProperty(window, 'Notification')
@@ -70,22 +74,15 @@ describe('Web host-scoped settings panes', () => {
     expect(screen.queryByLabelText('提示音')).not.toBeInTheDocument()
     notifView.unmount()
 
-    render(
-      <WebInstanceSecurityContext.Provider
-        value={{
-          remoteMcpEnabled: false,
-          mcpOAuthMode: 'disabled',
-          mcpOAuthDcrEnabled: false,
-          mcpOAuthDcrAllowedHosts: [],
-          allowPrivateOutbound: false,
-          allowedPrivateHosts: [],
-          allowCustomProxies: false,
-        }}
-      >
-        <NetworkPane client={client} />
-      </WebInstanceSecurityContext.Provider>,
-    )
-    expect(await screen.findByText(/当前实例未开启自定义出站代理/)).toBeInTheDocument()
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ ok: true, data: {
+      authenticated: true, csrfToken: 'current', instanceId: 'instance', loginMethod: 'local', bodyOrigin: '',
+      owner: { email: 'owner@example.test', displayName: 'Owner', totpEnabled: false },
+    } })).mockResolvedValueOnce(Response.json({ ok: true, data: { allowCustomProxies: false } })))
+    const onNavigate = vi.fn()
+    render(<WebAuthGate>{() => <NetworkPane client={client} onNavigate={onNavigate} />}</WebAuthGate>)
+    expect(await screen.findByText(/此实例已关闭自定义出站代理/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '服务端设置' }))
+    expect(onNavigate).toHaveBeenCalledWith('server')
     expect(screen.getByText('跟随服务端宿主机的默认出站网络环境。')).toBeInTheDocument()
   })
 
@@ -120,5 +117,23 @@ describe('Web host-scoped settings panes', () => {
     expect(screen.getByRole('button', { name: '展开大窗' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '关闭' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '在新窗口中打开' })).not.toBeInTheDocument()
+  })
+
+  it('filters desktop-only settings out of settings search on Web hosts', async () => {
+    render(<SettingsDialog client={testClient()} target={{ section: 'general' }} onClose={vi.fn()} />)
+    const dialog = screen.getByRole('dialog')
+    const input = within(dialog).getByRole('combobox', { name: '搜索设置' })
+
+    await userEvent.type(input, '开机自启动')
+    expect(within(dialog).getByTestId('settings-search-empty')).toBeInTheDocument()
+    expect(dialog.querySelector('[data-settings-search-option="general.autostart"]')).toBeNull()
+
+    await userEvent.clear(input)
+    await userEvent.type(input, '下载目录')
+    expect(dialog.querySelector('[data-settings-search-option="receiving.downloadDirectory"]')).toBeNull()
+
+    await userEvent.clear(input)
+    await userEvent.type(input, '语言')
+    expect(dialog.querySelector('[data-settings-search-option="general.language"]')).not.toBeNull()
   })
 })

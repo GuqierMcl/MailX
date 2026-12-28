@@ -37,7 +37,7 @@ import { canSend } from '@/features/accounts/account-status'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import { Spinner } from '@/components/ui/spinner'
 import { toast } from '@/components/ui/toast'
-import { supports } from '@/lib/host'
+import { supports, transport } from '@/lib/host'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
 import { reportFailureTo } from '@/lib/report-failure'
 import { cn } from '@/lib/utils'
@@ -97,11 +97,13 @@ export type ComposerController = {
   hasChanges: () => boolean
   /** Whether edits are still waiting to be written, currently saving, or failed to save. */
   hasUnsavedChanges?: () => boolean
+  /** Local input kept for copying after a remote deletion, even before the next render. */
+  hasRemovedInput?: () => boolean
   /** Writes the content the window opened with back to the draft. */
   restoreBaseline: () => Promise<void>
   /** Deletes the draft (not while the send queue holds it). */
   discard: () => Promise<void>
-  /** Whether the send queue holds the draft, so it cannot be changed or deleted. */
+  /** The draft is queued, being discarded on the Web, or gone. */
   isReadOnly: () => boolean
   /** Current unconfirmed scheduled send time as an ISO string, or null when sending immediately. */
   getScheduledAt: () => string | null
@@ -133,7 +135,7 @@ type ComposerProps = {
 }
 
 type ValidationKey = 'composer:validation.recipientsRequired' | 'composer:validation.invalidRecipients' | 'composer:validation.senderUnavailable' | 'composer:validation.receiveOnly' | 'composer:validation.credentials' | 'composer:validation.aliasCredentials' | 'composer:validation.unsaved' | 'composer:validation.alreadyQueued' | 'composer:schedule.pastError' | 'composer:schedule.tooFarError' | 'composer:watchReply.pastError' | 'composer:watchReply.tooFarError' | 'composer:openpgp.blocked' | 'composer:openpgp.statusFailed' | 'composer:openpgp.noSenderKey'
-type ComposerProblem = { key: ValidationKey } | { cause: unknown }
+type ComposerProblem = { key: ValidationKey | 'composer:draft.updateUnverified' } | { cause: unknown }
 
 const STATUS_TEXT: Record<SaveStatus, string> = { idle: '', get saved() { return t('composer:save.saved') }, get saving() { return t('composer:save.saving') }, get failed() { return t('composer:save.failed') } }
 
@@ -154,8 +156,17 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   useTranslation('composer')
   // Also load on mount for other hosts, independently of the draft's response.
   const { Component: MailBodyEditor, failed: editorLoadFailed, retry: retryEditor } = useMailBodyEditor()
+  const [error, setError] = useState<ComposerProblem | null>(null)
+  const clearSaveError = () => {
+    setError((current) => {
+      if (!current || !('key' in current)) return current
+      return current.key === 'composer:validation.unsaved' || current.key === 'composer:draft.updateUnverified' ? null : current
+    })
+  }
   const editor = useDraftEditor(client, draftId, (notice) => {
-    if (notice.kind === 'conflict') toast.info(t('composer:notice.conflict'), { get description() { return t('composer:notice.conflictDescription') } })
+    if (notice.kind === 'saved') clearSaveError()
+    else if (notice.kind === 'conflict') toast.info(t('composer:notice.conflict'), { get description() { return t('composer:notice.conflictDescription') } })
+    else if (notice.kind === 'conflictKept') toast.info(t('composer:notice.conflictKept'))
     else toast.info(t('composer:notice.locked'))
   })
   const { fields } = editor
@@ -165,8 +176,10 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   const [contactsOpen, setContactsOpen, toggleContacts] = useComposerContactsOpen()
   const [activeSidebarDrag, setActiveSidebarDrag] = useState<SidebarContactDragData | null>(null)
   const [composerWidth, setComposerWidth] = useState(0)
-  const [error, setError] = useState<ComposerProblem | null>(null)
-  const [confirmDiscard, setConfirmDiscard] = useState(false)
+  const [discardToken, setDiscardToken] = useState<number | null>(null)
+  const confirmDiscard = discardToken === editor.changeToken && !editor.readOnly
+  const [reloadToken, setReloadToken] = useState<number | null>(null)
+  const confirmReload = reloadToken === editor.changeToken && !editor.readOnly && editor.status === 'failed'
   const [busy, setBusy] = useState(false)
   const [scheduledAt, setScheduledAt] = useState<Date | null>(() => {
     if (!initialScheduledAt) return null
@@ -185,9 +198,10 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     isLoaded: () => editor.latest() !== null,
     hasChanges: () => editor.changed(),
     hasUnsavedChanges: () => editor.hasUnsavedChanges(),
+    hasRemovedInput: editor.hasRemovedInput,
     restoreBaseline: () => editor.restoreBaseline(),
     discard: () => editor.remove(),
-    isReadOnly: () => editor.readOnly,
+    isReadOnly: () => editor.isLocked() || !editor.isAvailable(),
     getScheduledAt: () => (scheduledAt ? scheduledAt.toISOString() : null),
   }), [editor, scheduledAt])
 
@@ -381,7 +395,9 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     try {
       await command()
     } catch (cause) {
-      setError(cause instanceof DraftUnsavedError ? { key: 'composer:validation.unsaved' } : { cause })
+      if (cause instanceof DraftUnsavedError) setError({ key: 'composer:validation.unsaved' })
+      else if (transport === 'http' && clientFailureCode(cause) === 'transport') setError({ key: 'composer:draft.updateUnverified' })
+      else setError({ cause })
     }
   }, [])
 
@@ -569,7 +585,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     onDrop: dropFiles,
   })
 
-  if (editor.gone) {
+  if (editor.gone && !editor.showRemovedInput) {
     return (
       <Empty className="h-full">
         <EmptyHeader>
@@ -577,6 +593,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
           <EmptyTitle>{t('composer:draft.gone')}</EmptyTitle>
           <EmptyDescription>{t('composer:draft.goneWindowDescription')}</EmptyDescription>
         </EmptyHeader>
+        {transport === 'http' && headerActions}
       </Empty>
     )
   }
@@ -588,6 +605,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
           <EmptyDescription className="select-text">{errorText(editor.problem)}</EmptyDescription>
         </EmptyHeader>
         <Button variant="outline" onClick={() => void editor.reload()}>{t('composer:action.retry')}</Button>
+        {transport === 'http' && headerActions}
       </Empty>
     )
   }
@@ -726,6 +744,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       return
     }
     setBusy(true)
+    const lockAtSend = editor.lockVersion()
     try {
       // Exactly what the send check approved.
       const protection = protectionRef.current ? { openpgp: protectionRef.current } : {}
@@ -744,8 +763,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
         toast.info(t('composer:notice.conflictBeforeSend'))
         await editor.reload()
       } else if (code === 'draftLocked') {
-        editor.markLocked()
-        setError({ key: 'composer:validation.alreadyQueued' })
+        if (editor.markLocked(lockAtSend)) setError({ key: 'composer:validation.alreadyQueued' })
       } else setError({ cause })
     } finally {
       if (editor.isAvailable()) setBusy(false)
@@ -753,8 +771,10 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   }
 
   const discard = async () => {
-    if (!editor.isAvailable()) return
-    setConfirmDiscard(false)
+    // A conflict can replace the draft before React retires the old dialog.
+    // Only the editor snapshot currently on screen can authorize a discard.
+    if (!editor.isAvailable() || editor.isLocked() || editor.latest() !== fields) return
+    setDiscardToken(null)
     setBusy(true)
     try {
       await editor.remove()
@@ -769,6 +789,22 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   }
 
   const failedSave = editor.status === 'failed'
+  const retrySave = () => {
+    if (editor.hasSaveConflict()) setReloadToken(editor.changeToken)
+    else editor.retry()
+  }
+  const reloadConflict = async () => {
+    if (!confirmReload || !editor.hasSaveConflict() || editor.isLocked() || editor.latest() !== fields) return
+    setReloadToken(null)
+    setBusy(true)
+    try {
+      const loaded = await editor.reload('saveConflict')
+      if (loaded) clearSaveError()
+      else if (editor.isAvailable()) toast.error(t('composer:draft.reloadFailed'))
+    } finally {
+      setBusy(false)
+    }
+  }
   const problemText = error ? ('key' in error ? t(error.key) : errorText(error.cause)) : null
   const recipients = [...fields.to, ...fields.cc, ...fields.bcc]
   const composePrefs = settingsQuery.data?.settings.compose
@@ -820,6 +856,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       disabled={readOnly}
       row={row}
       fieldRef={rowRefs[row]}
+      onTextInput={transport === 'http' ? editor.invalidatePendingRead : undefined}
       onChange={(next) => editor.update({ [row]: next })}
       onMove={(index, to) => moveRecipient(row, index, to)}
       onFocusChange={(focused) => rowFocus(row, focused)}
@@ -827,6 +864,55 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       exclude={taken}
       {...extra}
     />
+  )
+  // Keep room for retry before a Web save fails. On narrow surfaces the
+  // status and actions can move together onto a line below the tools.
+  const web = transport === 'http'
+  const status = editor.gone ? 'gone' : editor.queueLocked ? 'locked' : editor.status
+  const draftActions = (
+    <>
+      <div className={cn(
+        'flex items-center text-xs',
+        web ? 'min-w-min grow shrink-0 basis-22 gap-0.5 [&:lang(en)]:basis-30' : 'min-w-0 flex-1 gap-2',
+      )}>
+        <span
+          role="status"
+          aria-live="polite"
+          data-status={status}
+          className={cn(
+            'inline-flex h-6 shrink-0 items-center',
+            web ? 'min-w-12 whitespace-nowrap' : 'min-w-20',
+            failedSave && !readOnly ? 'text-destructive' : 'text-muted-foreground',
+          )}
+        >
+          <span key={status} className="animate-in duration-150 fade-in-0 motion-reduce:animate-none">
+            {status === 'gone' ? t('composer:draft.gone') : status === 'locked' ? t('composer:draft.queued') : STATUS_TEXT[status]}
+          </span>
+        </span>
+        {failedSave && !readOnly && <Button type="button" variant="ghost" size="xs" disabled={web && busy} onClick={retrySave}>{t('composer:action.retry')}</Button>}
+        {missingImages > 0 && !error && !hasInvalid && (
+          <span role="status" className="truncate text-muted-foreground">{t('composer:notice.missingImages', { count: missingImages })}</span>
+        )}
+        {(error || hasInvalid) && (
+          <span role="alert" className="flex min-w-0 items-center gap-1 text-destructive">
+            <HugeiconsIcon icon={AlertCircleIcon} className="size-3.5 shrink-0" />
+            <span className="truncate" title={problemText ?? undefined}>{problemText ?? t('composer:validation.invalidAddress')}</span>
+          </span>
+        )}
+      </div>
+      <Button type="button" variant="ghost" className="h-8 px-3 text-sm" disabled={readOnly || busy || editor.attaching}
+        onClick={() => (empty ? void discard() : setDiscardToken(editor.changeToken))}>
+        {t('composer:action.discard')}</Button>
+      <SendButton
+        subjectEmpty={!fields.subject.trim()}
+        scheduled={scheduledAt !== null}
+        disabled={readOnly || busy || editor.attaching || confirmDiscard || Boolean(wildcard)}
+        resetToken={`${wildcard?.id ?? ''}:${editor.changeToken}:${scheduledAt?.getTime() ?? 0}:${watchReplyAt?.getTime() ?? 0}:${openPgp.encrypt}:${openPgp.sign}`}
+        onPrepare={prepare}
+        onConfirm={send}
+        controlRef={sendRef}
+      />
+    </>
   )
   return (
     <section ref={regionRef} aria-label={t('composer:field.compose')} data-slot="composer" className="relative flex min-h-0 flex-1 flex-row overflow-hidden"
@@ -869,9 +955,9 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       >
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="flex shrink-0 flex-col gap-0.5 px-3 pt-3">
-        {readOnly && (
+        {(editor.gone || editor.queueLocked) && (
           <Alert className="mb-2" role="status">
-            <AlertDescription>{t('composer:draft.lockedDescription')}</AlertDescription>
+            <AlertDescription>{editor.gone ? t('composer:draft.goneWindowDescription') : t('composer:draft.lockedDescription')}</AlertDescription>
           </Alert>
         )}
         <div className="relative" style={{ '--composer-actions': `${actionsWidth}px` } as React.CSSProperties}>
@@ -952,7 +1038,8 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
           <input
             id="composer-subject"
             value={fields.subject}
-            disabled={readOnly}
+            readOnly={editor.showRemovedInput}
+            disabled={readOnly && !editor.showRemovedInput}
             autoComplete="off"
             maxLength={998}
             onChange={(event) => editor.update({ subject: event.target.value })}
@@ -1140,41 +1227,9 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
           onChange={(next) => { setWatchReplyAt(next); setError(null) }}
         />
         <OpenPgpSendMenu openPgp={openPgp} disabled={!canAttach} />
-        <div className="flex min-w-0 flex-1 items-center gap-2 text-xs">
-          {/* The width and height are reserved so the status coming and going never moves the buttons. */}
-          <span
-            role="status"
-            aria-live="polite"
-            data-status={readOnly ? 'locked' : editor.status}
-            className={cn('inline-flex h-6 min-w-20 shrink-0 items-center', failedSave && !readOnly ? 'text-destructive' : 'text-muted-foreground')}
-          >
-            <span key={readOnly ? 'locked' : editor.status} className="animate-in duration-150 fade-in-0 motion-reduce:animate-none">
-              {readOnly ? t('composer:draft.queued') : STATUS_TEXT[editor.status]}
-            </span>
-          </span>
-          {failedSave && !readOnly && <Button type="button" variant="ghost" size="xs" onClick={editor.retry}>{t('composer:action.retry')}</Button>}
-          {missingImages > 0 && !error && !hasInvalid && (
-            <span role="status" className="truncate text-muted-foreground">{t('composer:notice.missingImages', { count: missingImages })}</span>
-          )}
-          {(error || hasInvalid) && (
-            <span role="alert" className="flex min-w-0 items-center gap-1 text-destructive">
-              <HugeiconsIcon icon={AlertCircleIcon} className="size-3.5 shrink-0" />
-              <span className="truncate" title={problemText ?? undefined}>{problemText ?? t('composer:validation.invalidAddress')}</span>
-            </span>
-          )}
-        </div>
-        <Button type="button" variant="ghost" className="h-8 px-3 text-sm" disabled={readOnly || busy}
-          onClick={() => (empty ? void discard() : setConfirmDiscard(true))}>
-          {t('composer:action.discard')}</Button>
-        <SendButton
-          subjectEmpty={!fields.subject.trim()}
-          scheduled={scheduledAt !== null}
-          disabled={readOnly || busy || editor.attaching || confirmDiscard || Boolean(wildcard)}
-          resetToken={`${wildcard?.id ?? ''}:${editor.changeToken}:${scheduledAt?.getTime() ?? 0}:${watchReplyAt?.getTime() ?? 0}:${openPgp.encrypt}:${openPgp.sign}`}
-          onPrepare={prepare}
-          onConfirm={send}
-          controlRef={sendRef}
-        />
+        {web ? (
+          <div className="flex min-w-0 flex-auto flex-wrap items-center justify-end gap-1.5">{draftActions}</div>
+        ) : draftActions}
       </div>
       </div>
       {contactsOpen && (
@@ -1218,15 +1273,27 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       </DragOverlay>
       </DragDropProvider>
       <FileDropOverlay preview={dropPreview} />
-      <AlertDialog open={confirmDiscard} onOpenChange={setConfirmDiscard}>
+      {web && <AlertDialog open={confirmReload} onOpenChange={(open) => { if (!open) setReloadToken(null) }}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{t('composer:draft.discardTitle')}</AlertDialogTitle>
-            <AlertDialogDescription>{t('composer:draft.deleteDescription')}</AlertDialogDescription>
+            <AlertDialogTitle>{t('composer:draft.reloadTitle')}</AlertDialogTitle>
+            <AlertDialogDescription>{t('composer:draft.reloadDescription')}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t('composer:action.continueEditing')}</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={() => void discard()}>{t('composer:action.discard')}</AlertDialogAction>
+            <AlertDialogAction variant="destructive" disabled={!confirmReload} onClick={() => void reloadConflict()}>{t('composer:action.reload')}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>}
+      <AlertDialog open={confirmDiscard} onOpenChange={(open) => setDiscardToken(open ? editor.changeToken : null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('composer:draft.discardTitle')}</AlertDialogTitle>
+            <AlertDialogDescription>{web ? t('composer:draft.deleteFromServer') : t('composer:draft.deleteDescription')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('composer:action.continueEditing')}</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" disabled={!confirmDiscard} onClick={() => void discard()}>{t('composer:action.discard')}</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

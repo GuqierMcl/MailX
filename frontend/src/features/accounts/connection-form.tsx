@@ -1,7 +1,7 @@
 import { errorText, type ErrorContext } from '@/i18n/errors'
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Account, AuthenticationMode, ConnectionInput, DraftConnectionVerification, TlsMode } from '@/generated/accounts'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
@@ -17,6 +17,7 @@ import { toast } from '@/components/ui/toast'
 import { clientFailure, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
 import { SETTINGS_CARD_CLASS, SettingsGroup, SettingsPage } from '@/features/settings/settings-layout'
+import { WebInstanceSecurityContext } from '@/features/web-auth/web-instance-security-context'
 import { providerCredentialText, providerEmailRequired, providerOf, type MailProvider } from './providers'
 import { changeDraft, changeDraftServer, clearSecrets, draftServer, draftToConnection, initialDraft, needsPlaintextApproval, type AccountDraft, type ConnectionDraft, type SecretDraft } from './account-draft'
 import { ConnectionVerificationReport } from './connection-verification'
@@ -286,6 +287,8 @@ export function ConnectionForm({
   onSubmit, onBusyChange, onDirtyChange, onReload, unavailable, onBack, verificationClient, verificationResetKey = '', onVerifiedChange,
 }: FormProps) {
   useTranslation()
+  const selfHosted = useContext(WebInstanceSecurityContext) !== null
+  const authDescription = t(selfHosted ? 'accounts:webAuthenticationDescription' : 'accounts:authenticationDescription')
   const provider = selectedProvider ?? providerOf(account?.providerId ?? null)
   const newProvider = account ? undefined : provider
   const setup = provider.setup
@@ -545,14 +548,14 @@ export function ConnectionForm({
               </summary>
               <div className="flex flex-col gap-5 pt-4">
                 {serverFields}
-                <SettingsGroup title={t('accounts:authentication')} description={t('accounts:authenticationDescription')}>{modeFields}</SettingsGroup>
+                <SettingsGroup title={t('accounts:authentication')} description={authDescription}>{modeFields}</SettingsGroup>
                 {routeFields}
               </div>
             </details>
           ) : (
             <>
               {serverFields}
-              <SettingsGroup title={t('accounts:authentication')} description={t('accounts:authenticationDescription')}>
+              <SettingsGroup title={t('accounts:authentication')} description={authDescription}>
                 {modeFields}
                 {passwordFields}
               </SettingsGroup>

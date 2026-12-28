@@ -1,4 +1,4 @@
-import { useCallback, useId, useMemo, useState, type KeyboardEvent } from 'react'
+import { createContext, useCallback, useId, useMemo, useState, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import enSettings from '../../../../locales/en/settings.json'
 import enUpdater from '../../../../locales/en/updater.json'
@@ -117,3 +117,6 @@ export function useSettingsSearch(entries: readonly SettingsSearchEntry[], onPic
 }
 
 export type SettingsSearchState = ReturnType<typeof useSettingsSearch>
+
+/** Active search-jump target so folded disclosures can expand automatically when a nested setting is chosen. */
+export const SettingsAnchorContext = createContext<{ anchor: string; nonce: number } | null>(null)

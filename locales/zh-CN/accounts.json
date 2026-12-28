@@ -140,6 +140,7 @@
   "emailAddressDescription": "收发邮件所用的地址。",
   "authentication": "认证凭证",
   "authenticationDescription": "支持密码、授权码与应用专用密码，安全保存在系统凭据库。",
+  "webAuthenticationDescription": "支持密码、授权码与应用专用密码，服务器会加密保存这些凭据。",
   "authenticationMode": "收发认证方式",
   "authenticationChanged": "认证方式已改变，请重新输入凭证以确认收发服务器的使用范围。",
   "sharedPasswordLabel": "收发密码",

@@ -67,7 +67,7 @@ export type OnboardingStageProps = {
   accounts: Account[]
   syncStates: Record<string, AccountSyncState>
   leaving?: boolean
-  webUserId?: string | null
+  webInstanceId?: string | null
   onAccountCreated: (account: Account) => void
   onOpenSettings: (target: SettingsTarget) => void
   onComplete: () => void
@@ -84,13 +84,15 @@ export function OnboardingStage({
   accounts,
   syncStates,
   leaving = false,
-  webUserId = null,
+  webInstanceId = null,
   onAccountCreated,
   onOpenSettings,
   onComplete,
 }: OnboardingStageProps) {
   const { i18n } = useTranslation()
-  const webBranding = useContext(WebInstanceSecurityContext)?.branding
+  const webSecurity = useContext(WebInstanceSecurityContext)
+  const selfHosted = webSecurity !== null
+  const webBranding = webSecurity?.branding
   const brandName = resolveWebBrandName(webBranding)
   const queryClient = useQueryClient()
   const ambientContext = useAmbientContext()
@@ -137,9 +139,8 @@ export function OnboardingStage({
 
   const switchLanguage = (language: LanguagePreference) => {
     setLangOpen(false)
-    const general = settings.data?.settings.general
-    if (!general) return
-    updateGeneral.mutate({ ...general, language })
+    if (!settings.data?.settings.general) return
+    updateGeneral.mutate({ language })
   }
 
   const handleCreated = (account: Account) => {
@@ -158,8 +159,8 @@ export function OnboardingStage({
   }
 
   const startFinale = useCallback((override?: { aiReady: boolean; aiLabel: string | null }) => {
-    clearPendingWebPostSetupOnboarding()
-    markOnboardingCompleted(webUserId)
+    clearPendingWebPostSetupOnboarding(webInstanceId)
+    markOnboardingCompleted(webInstanceId)
     if (reducedMotion) {
       onComplete()
       return
@@ -169,7 +170,7 @@ export function OnboardingStage({
       aiReady: assistant.usable,
       aiLabel: assistant.usable ? fallbackLabel : null,
     })
-  }, [aiState.data?.defaultModel?.name, assistant.service, assistant.usable, onComplete, reducedMotion, webUserId])
+  }, [aiState.data?.defaultModel?.name, assistant.service, assistant.usable, onComplete, reducedMotion, webInstanceId])
 
   return (
     <div
@@ -318,6 +319,7 @@ export function OnboardingStage({
           {act === 'welcome' && (
             <div key="act-welcome" className="size-full overflow-x-hidden overflow-y-auto">
               <WelcomeStep
+                selfHosted={selfHosted}
                 segment={segment}
                 onStart={() => setAct('account')}
                 onOpenSettings={() => onOpenSettings({ section: 'general' })}
@@ -332,7 +334,7 @@ export function OnboardingStage({
             >
               <div className="mx-auto grid min-h-full w-full max-w-5xl grid-cols-1 items-center gap-6 px-5 py-4 sm:px-8 lg:grid-cols-[minmax(280px,0.86fr)_minmax(380px,1.14fr)] lg:gap-10">
               <div className="hidden lg:flex lg:flex-col lg:gap-5">
-                <AccountStagePreview preview={preview} />
+                <AccountStagePreview preview={preview} selfHosted={selfHosted} />
               </div>
 
               <div className="flex flex-col gap-2.5">
@@ -446,7 +448,7 @@ export function OnboardingStage({
             >
               <div className="mx-auto flex min-h-full w-full max-w-5xl flex-col justify-center gap-5 px-5 py-4 sm:px-8">
               <div className="grid grid-cols-1 items-center gap-6 lg:grid-cols-[minmax(280px,0.9fr)_minmax(380px,1.1fr)] lg:gap-10">
-                <AiShowcaseStage />
+                <AiShowcaseStage selfHosted={selfHosted} />
 
                 <div className="flex flex-col gap-3">
                   <div className="flex h-[min(520px,calc(100dvh-13rem))] min-h-[380px] flex-col overflow-hidden rounded-2xl bg-background/88 p-4 shadow-xs ring-1 ring-foreground/8">
@@ -511,7 +513,9 @@ export function OnboardingStage({
                     >
                       <HugeiconsIcon icon={McpServerIcon} className="size-3.5 shrink-0" aria-hidden="true" />
                       <span>{t('onboarding:ai.mcpHint')}</span>
-                      <span className="font-medium text-foreground underline-offset-4 hover:underline">{t('onboarding:ai.mcpAction')}</span>
+                      <span className="font-medium text-foreground underline-offset-4 hover:underline">
+                        {t(selfHosted ? 'onboarding:web.mcpAction' : 'onboarding:ai.mcpAction')}
+                      </span>
                     </button>
 
                     {!showAiAlreadyReady && (

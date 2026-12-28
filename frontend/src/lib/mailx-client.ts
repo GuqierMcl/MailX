@@ -967,7 +967,8 @@ export interface MailxClient {
   prepareDraftBody(draftId: string, expectedRevision: number): Promise<PreparedBodyResult>
   /** Fails with `conflict` unless `expectedRevision` is current; `draftLocked` while a queue item holds the draft. */
   updateDraft(request: UpdateDraftRequest): Promise<Draft>
-  deleteDraft(id: string): Promise<void>
+  /** Editors pass the revision they saw so closing a stale tab cannot delete a newer save. */
+  deleteDraft(id: string, expectedRevision?: number): Promise<void>
   /**
    * Composer window, own draft only. The host opens the native picker and attaches the chosen files; no path
    * reaches the page. Resolves `null` when the picker was cancelled. An error after some files were added leaves

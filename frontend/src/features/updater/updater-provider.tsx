@@ -2,6 +2,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { toast } from '@/components/ui/toast'
+import { useInstanceSettings } from '@/features/settings/instance-settings'
 import { transport } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { announcementKey, announcements, shouldAnnounce } from './announce'
@@ -22,8 +23,22 @@ type ManualCheck = {
  * turns transitions into toasts and mounts the modal. Composer windows never
  * mount this.
  */
-export function UpdaterProvider({ client, children }: { client: MailxClient; children: ReactNode }) {
+type ProviderProps = { client: MailxClient; children: ReactNode }
+
+export function UpdaterProvider(props: ProviderProps) {
+  return transport === 'http' ? <WebUpdater {...props} /> : <UpdateController {...props} />
+}
+
+function WebUpdater(props: ProviderProps) {
+  const instance = useInstanceSettings()
+  return <UpdateController {...props} instance={instance} />
+}
+
+function UpdateController({ client, children, instance }: ProviderProps & { instance?: ReturnType<typeof useInstanceSettings> }) {
   useTranslation()
+  const checksEnabled = !instance || (!instance.isError && instance.data?.updateCheckEnabled === true)
+  const refreshSettings = instance?.refetch
+  const settingsRevision = instance?.data?.revision
   const [snapshot, setSnapshot] = useState<UpdateSnapshot>(IDLE_UPDATE)
   const [installedUpdate, setInstalledUpdate] = useState<InstalledUpdateInfo | null>(null)
   const [open, setOpen] = useState(false)
@@ -35,6 +50,12 @@ export function UpdaterProvider({ client, children }: { client: MailxClient; chi
   const manual = useRef<ManualCheck | null>(null)
   const eventSequence = useRef(0)
 
+  if (!checksEnabled && (snapshot !== IDLE_UPDATE || checked || open)) {
+    setSnapshot(IDLE_UPDATE)
+    setChecked(false)
+    setOpen(false)
+  }
+
   useLayoutEffect(() => {
     openRef.current = open
   }, [open])
@@ -44,9 +65,9 @@ export function UpdaterProvider({ client, children }: { client: MailxClient; chi
     latest.current = next
     setSnapshot(next)
     if (next.installedUpdate) setInstalledUpdate(next.installedUpdate)
-    if (previous.phase === 'checking' && next.phase !== 'checking') setChecked(true)
+    if (transport === 'http') setChecked(manualAnswer && next.phase === 'idle')
+    else if (manualAnswer || (previous.phase === 'checking' && next.phase !== 'checking')) setChecked(true)
     if (manualAnswer) {
-      setChecked(true)
       if (next.phase === 'idle') {
         toast.success(t('updater:statusLatest'))
       } else if (updateVersion(next)) {
@@ -92,6 +113,10 @@ export function UpdaterProvider({ client, children }: { client: MailxClient; chi
   }, [client])
 
   useLayoutEffect(() => {
+    if (!checksEnabled) {
+      latest.current = IDLE_UPDATE
+      return
+    }
     let disposed = false
     const stop = client.onUpdateState((state) => {
       if (disposed) return
@@ -99,6 +124,8 @@ export function UpdaterProvider({ client, children }: { client: MailxClient; chi
       // Settings refresh can emit an unchanged snapshot before the check starts.
       // Only a transition out of Checking answers this request through events.
       const request = manual.current
+      // Disabled checks also return idle. Only the command can confirm its result.
+      if (request && transport === 'http' && state.phase === 'idle') return
       if (request && state.phase === 'checking') request.seenChecking = true
       const answer = Boolean(request?.seenChecking && !request.answered && state.phase !== 'checking')
       if (request && answer) request.answered = true
@@ -109,16 +136,30 @@ export function UpdaterProvider({ client, children }: { client: MailxClient; chi
       (state) => { if (!disposed && sequence === eventSequence.current) apply(state) },
       () => undefined,
     )
-    return () => { disposed = true; stop() }
-  }, [client, apply])
+    return () => {
+      disposed = true
+      manual.current = null
+      stop()
+    }
+  }, [client, apply, checksEnabled])
 
   const check = useCallback(async () => {
-    if (manual.current) return
+    if (!checksEnabled || manual.current) return
     eventSequence.current += 1
     const request: ManualCheck = { seenChecking: false, answered: false, sequence: eventSequence.current, initial: latest.current }
     manual.current = request
     try {
       const next = await client.checkForUpdates()
+      if (refreshSettings && next.phase === 'idle' && manual.current === request) {
+        const confirmed = await refreshSettings({ throwOnError: true }).catch(() => null)
+        // Only an uninterrupted read at the original revision can attest to an
+        // Idle result. A cancelled read must still end the Checking state.
+        if (!confirmed?.isSuccess || !confirmed.data.updateCheckEnabled
+          || confirmed.data.revision !== settingsRevision) {
+          if (manual.current === request) apply(next)
+          return
+        }
+      }
       if (manual.current === request && !request.answered) {
         const observed = latest.current
         // Ready may return immediately without Checking. Keep a newer version
@@ -135,7 +176,7 @@ export function UpdaterProvider({ client, children }: { client: MailxClient; chi
     } finally {
       if (manual.current === request) manual.current = null
     }
-  }, [client, apply])
+  }, [client, apply, checksEnabled, refreshSettings, settingsRevision])
 
   const openDialog = useCallback(() => setOpen(true), [])
   const openInstalledNotes = useCallback(() => setInstalledNotesOpen(true), [])
@@ -143,13 +184,14 @@ export function UpdaterProvider({ client, children }: { client: MailxClient; chi
   const value = useMemo(
     () => ({
       snapshot,
+      checksEnabled,
       installedUpdate,
       checked,
       check,
       openDialog,
       openInstalledNotes,
     }),
-    [snapshot, installedUpdate, checked, check, openDialog, openInstalledNotes],
+    [snapshot, checksEnabled, installedUpdate, checked, check, openDialog, openInstalledNotes],
   )
 
   return (

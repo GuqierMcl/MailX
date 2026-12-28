@@ -990,10 +990,10 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   ]
   let mockAttachmentCursor = 0
 
-  function mutableDraft(id: string, expectedRevision: number) {
+  function mutableDraft(id: string, expectedRevision?: number) {
     const draft = requireDraft(id)
     if (lockedDrafts.has(id)) throw new MailxClientError({ code: 'draftLocked', message: '草稿已进入发送队列，不能修改。', field: null })
-    if (draft.revision !== expectedRevision) throw new MailxClientError({ code: 'conflict', message: '草稿已被修改，请重新加载后重试。', field: null })
+    if (expectedRevision !== undefined && draft.revision !== expectedRevision) throw new MailxClientError({ code: 'conflict', message: '草稿已被修改，请重新加载后重试。', field: null })
     return draft
   }
 
@@ -5110,9 +5110,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       announceDraft({ draftId: draft.id, accountId: draft.accountId, change: 'updated' })
       return clone(draft)
     },
-    async deleteDraft(id) {
-      const draft = requireDraft(id)
-      if (lockedDrafts.has(id)) throw new MailxClientError({ code: 'draftLocked', message: '草稿已进入发送队列，不能修改。', field: null })
+    async deleteDraft(id, expectedRevision) {
+      const draft = mutableDraft(id, expectedRevision)
       drafts.delete(draft.id)
       outbox.dropDead(draft.id)
       announceDraft({ draftId: draft.id, accountId: draft.accountId, change: 'deleted' })

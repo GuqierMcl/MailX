@@ -1,6 +1,6 @@
 # MCP 初始设计
 
-状态：**本地 MCP 已实现 / 契约未冻结 / 远程接口为 Planned**。本地服务端、stdio bridge、桌面生命周期与状态接口，以及设置页、标题栏状态图标、客户端接入、连接诊断和 sidecar 分发均已有实现。工具与内置 Agent 的设计共用工具层，见 [ADR 0004](../adr/0004-shared-tool-layer.md) 与[工具层与调用入口](../architecture/agent-tools.md)；平台和客户端证据见[验证指引](../development/validation.md)。
+状态：**本地及自托管远程 MCP 已实现 / 契约未冻结**。本地服务端、stdio bridge、桌面生命周期与状态接口，以及设置页、标题栏状态图标、客户端接入、连接诊断和 sidecar 分发均已有实现。工具与内置 Agent 的设计共用工具层，见 [ADR 0004](../adr/0004-shared-tool-layer.md) 与[工具层与调用入口](../architecture/agent-tools.md)；平台和客户端证据见[验证指引](../development/validation.md)。
 
 ## 1. 角色与协议
 
@@ -126,7 +126,7 @@ stdio 的 stdout 只输出协议消息，诊断写 stderr 且脱敏。取消按�
 
 `mail_read_attachment` 同时对 MCP（含远程 HTTP MCP）与内置 Agent 开放，只需 `mail:read` 而不依赖宿主机文件系统路径。`attachmentId` 来自 `mail_read.attachments`，正文须已缓存（否则先调用 `mail_read` 带 `download: true`）；账号范围与存在性均校验（范围外返回 `notFound`）。默认单次上限 4 MiB（可通过 `maxBytes` 在 1..=8 MiB 之间调节，超出实际大小返回 `attachmentTooLarge`）；在 `format` 为省略或 `auto` 时，若 MIME 属于常见 UTF-8 文本类型（`text/*`、`application/json` / `+json`、`application/xml` / `+xml`、`application/javascript`、`application/ecmascript`、`application/csv`、`application/ics`、`message/rfc822`）、大小不超过 512 KiB 且为合法 UTF-8，自动内联返回 `encoding: "utf8"`，否则返回 `encoding: "base64"`。`fileName` 与 `content` 均为不可信邮件内容。内置 Agent 的单次结果另有 24 KiB 上限，超过报 `attachmentTooLarge`：助手循环会按固定字符预算截断工具结果，宁可直接报错，也不让模型拿到半截 base64 或未闭合的 JSON。`text/html` 附件与 `mail_read` 的 `html` 字段遵循同一开关，用户关闭助手读取 HTML 时内置 Agent 报 `notPermitted`；MCP 调用方不受这两项限制。`contentBase64` 还受单条传输消息大小约束：本地 stdio 单条消息上限 32 MiB，覆盖单个附件 20 MiB 经 base64 膨胀后的约 28 MiB；客户端与 MailX 同机时大文件应改用 `filePath`。
 
-`mail_save_attachment` 仅对本机 MCP 可见（多租户托管端 `mailx-server` 经 `Tools::without_local_filesystem` 隐藏此工具且不授予 `files:read` / `files:write`）。`attachmentId` 来自 `mail_read.attachments`，正文须已缓存（否则先显式调用 `mail_read` 的 `download: true`）。宿主为工具注入 `<数据目录>/mcp/exports`；未配置时报 `unavailable`。工具只在该目录创建唯一命名的新文件，拒绝导出目录中的符号链接，不接受目标路径，不覆盖已有文件，也不解压或执行附件。返回本次导出文件的路径、清洗后的名称和字节数，内部 blob 路径不会返回。目录与文件使用当前用户权限；写入失败报 `fileWriteFailed`。导出文件留在本机，需要时由用户清理。
+`mail_save_attachment` 仅对本机 MCP 可见（自托管服务端 `mailx-server` 经 `Tools::without_local_filesystem` 隐藏此工具且不授予 `files:read` / `files:write`）。`attachmentId` 来自 `mail_read.attachments`，正文须已缓存（否则先显式调用 `mail_read` 的 `download: true`）。宿主为工具注入 `<数据目录>/mcp/exports`；未配置时报 `unavailable`。工具只在该目录创建唯一命名的新文件，拒绝导出目录中的符号链接，不接受目标路径，不覆盖已有文件，也不解压或执行附件。返回本次导出文件的路径、清洗后的名称和字节数，内部 blob 路径不会返回。目录与文件使用当前用户权限；写入失败报 `fileWriteFailed`。导出文件留在本机，需要时由用户清理。
 
 账号识别：指定发件人时先用 `mailx_accounts_list` 按 `emailAddress` 选择 `accountId`。该工具只读本地账号元数据，不访问钥匙串；`isDefault` 与当前授权范围内省略 `draft_create.accountId` 的选择一致：有效的宿主默认账号优先，否则沿用草稿回退规则。用别名发信时把列表中的具体地址或 `*@domain` 覆盖的具体地址作为 `senderAddress` 传给草稿工具：`draft_create` 省略 `accountId` 时由拥有该地址的范围内账号发信；`draft_reply` 省略时用原邮件发到的地址，否则用账号默认地址；地址不属于范围内账号时报 `invalidInput`（字段 `senderAddress`），与不存在的地址无法区分；先查范围内的主地址和具体别名，再查通配域名，同层多个账号命中时同样报 `invalidInput`，需同时给出 `accountId`。通配匹配原邮件 From 时，只沿用已发送文件夹、本机已发送副本或本账号已接受的发件地址。发件箱与本机已发送副本的收件人预览及 `recipientCount` 都只含显式 To/Cc/Bcc。发件箱失败原因 `senderRejected` 表示服务器不接受该发件地址。工具不公开自动密送地址，也不能修改主地址设置、管理别名、读取建议或忽略地址（见[邮箱别名](../architecture/identities.md)）。草稿结果直接返回当前 `senderEmailAddress`（别名草稿为别名地址）；发送及发件箱结果返回入队时冻结的 SMTP 发件地址，不随账号设置变化。Agent 应使用返回的邮箱地址说明发件人，不从 UUID 推断。
 
@@ -164,9 +164,16 @@ stdio 的 stdout 只输出协议消息，诊断写 stderr 且脱敏。取消按�
 
 ## 5. 远程扩展边界
 
-后续 Web 可提供 HTTPS `/mcp` Streamable HTTP，并验证 Origin、请求大小、速率和会话。服务端在进程内托管与桌面相同的 MCP 服务实现与工具层，不以网关包装 stdio bridge 进程。远程授权单独设计为兼容 MCP 授权规范的资源服务器流程；按规范校验资源 audience、有效期和权限，不接受邮箱或模型提供商的 token。[MCP 授权规范](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)。
+服务端进程直接调用共享工具层。主人确认主站后可在网页开启远程传输，客户端以主站的 `/mcp` 为资源，通过 Streamable HTTP 提交 Bearer。传输、工作台工具授权、工具动作和邮箱范围逐层检查。移入废纸篓需单独批准。远程工具不可读取服务端本地文件。参见 [MCP 授权规范](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)。
 
-静态 Bearer token 可作为受控开发实验，但不能据此宣称完整标准授权兼容；实际公开部署前再确定授权服务器集成、发现与配对 UX。Session ID 只用于协议会话，不是认证凭据。远程 MCP 未完成时，Web 版本仍可独立发布但保持该端点关闭。
+- 两种模式均接受主人签发的个人访问令牌。通过主站的 MCP 设置签发，服务端只存摘要。`Mcp-Session-Id` 绑定凭据和配置版本，每次调用均需提供授权。带 Web 会话 Cookie 的请求会被拒绝。 会话过期、被删除或换发凭据后，携带旧会话 ID 的已授权请求返回 HTTP 404。客户端应省略 `Mcp-Session-Id` 重新发送 `initialize`，后续请求使用新会话 ID。
+- 内置模式提供授权服务器发现、同意页、授权码和刷新流程。公开及动态注册客户端使用 PKCE S256。授权码与令牌绑定主站资源、客户端和授权范围。刷新令牌轮换，重放撤销整个令牌族。动态注册验证每个回调的精确主机名。缩小名单会使受影响的注册及授权失效。
+- 主站同意页读取 `/api/v1/mcp/oauth/authorize-context` 后，在 `authorize-decision` 的批准请求中原样提交 `consentRevision`。工具开关变更或客户端授权被撤销后，过期批准返回 409。仍有效的客户端可重新加载上下文并再次确认。已撤销的手动客户端重新加载时返回 400，需重新注册。服务端在签发和交付时复核授权。
+- PKCE 的 `S256` 挑战为 SHA-256 摘要的无填充 Base64url 编码，校验串为 43 至 128 个 RFC 7636 允许的字符。动态客户端有待兑换授权码时即可在设置中查看并撤销。撤销端点缺少 `token` 或仅传空白时返回 `400 invalid_request`，未知令牌按 RFC 7009 返回 200。
+- 外部模式只接受绑定身份的访问令牌。JWT 必须使用 `at+jwt` 或 `application/at+jwt` 类型并通过发行方 JWKS 验签，检查 `iat`。不透明令牌使用独立客户端向发现的内省端点验证 `active: true` 和 `token_type: Bearer`。两者都必须精确匹配 `iss`、`sub`，`aud` 包含主站的 `/mcp`，`exp` 有效且 `scope` 包含 `mcp:tools`。`iat` 和 `nbf` 如存在，最多可领先服务器时间 60 秒，且须早于 `exp`。`exp` 必须严格晚于当前时间。Web ID Token 无工具权限。
+- `reset-owner` 暂停 OIDC 绑定。外部模式下，实例关闭远程 MCP、清除内省凭据并断开该入口的事件流。重新验证身份后需手动启用。个人访问令牌和内置 OAuth 授权独立保留，主人可按需撤销。
+
+资源发现地址为 `/.well-known/oauth-protected-resource/mcp`。凭据缺失或失效返回 401，工具或范围受限返回 403，身份服务暂时不可用返回 503。停用后传输、发现、授权及预检均返回 404。到期或本地撤销会终止相关事件流。不透明令牌在流存续期间从上次内省发起时起计时，每十秒复验，验证超时则断开。签名令牌离线验证，有效期内由发行方撤销时可通过关闭外部模式立即中止访问。
 
 ## 6. 分发
 

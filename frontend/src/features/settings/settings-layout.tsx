@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useContext, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ErrorNotice } from '@/components/error-notice'
 import { errorDetail } from '@/i18n/errors'
@@ -8,6 +8,7 @@ import { Radio } from '@base-ui/react/radio'
 import { RadioGroup } from '@base-ui/react/radio-group'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet, FieldTitle } from '@/components/ui/field'
+import { SettingsAnchorContext } from './settings-search-state'
 
 /**
  * Shared building blocks so every settings page has the same rhythm:
@@ -80,15 +81,27 @@ export function SettingsGroup({ title, badge, description, children, anchor }: {
  * A caller that must open it on its own (to show a problem) controls it with
  * `open` and `onOpenChange`.
  */
-export function SettingsDisclosure({ title, summary, open: controlled, onOpenChange, children, anchor }: {
+export function SettingsDisclosure({ title, summary, open: controlled, onOpenChange, children, anchor, childAnchors }: {
   title: ReactNode
   summary?: ReactNode
   open?: boolean
   onOpenChange?: (open: boolean) => void
   children: ReactNode
   anchor?: string
+  /** Nested setting anchors inside this disclosure that should expand it when jumped to from search. */
+  childAnchors?: readonly string[]
 }) {
+  const anchorJump = useContext(SettingsAnchorContext)
   const [own, setOwn] = useState(false)
+  const [openedNonce, setOpenedNonce] = useState<number | null>(null)
+  if (
+    anchorJump
+    && anchorJump.nonce !== openedNonce
+    && childAnchors?.includes(anchorJump.anchor)
+  ) {
+    setOpenedNonce(anchorJump.nonce)
+    if (!own) setOwn(true)
+  }
   const open = controlled ?? own
   return (
     <section data-settings-anchor={anchor}>

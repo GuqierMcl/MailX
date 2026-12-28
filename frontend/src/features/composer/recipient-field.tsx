@@ -40,6 +40,8 @@ type RecipientFieldProps = {
   label: string
   value: Recipient[]
   onChange: (next: Recipient[]) => void
+  /** Notify the editor before a partial address becomes a recipient. */
+  onTextInput?: () => void
   disabled?: boolean
   autoFocus?: boolean
   /** Extra controls at the right edge of the row (the Cc / Bcc toggles). */
@@ -124,7 +126,7 @@ function hasNativeTextSelection(input: HTMLInputElement | null): boolean {
  * (Cmd/Ctrl+C, the chip menu) or removed with Backspace/Delete. Esc or clicking blank
  * space / outside the row clears them.
  */
-export function RecipientField({ label, value, onChange, disabled, autoFocus, trailing, row, onMove, onFocusChange, fieldRef, suggest, exclude = NONE }: RecipientFieldProps) {
+export function RecipientField({ label, value, onChange, onTextInput, disabled, autoFocus, trailing, row, onMove, onFocusChange, fieldRef, suggest, exclude = NONE }: RecipientFieldProps) {
   useTranslation('composer')
   const [text, setText] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
@@ -217,6 +219,7 @@ export function RecipientField({ label, value, onChange, disabled, autoFocus, tr
   }
 
   const onInput = (next: string) => {
+    onTextInput?.()
     if (selectedRef.current.size > 0) clearSelf()
     const { segments, trailing: rest } = splitRecipients(next)
     if (segments.length === 0) {

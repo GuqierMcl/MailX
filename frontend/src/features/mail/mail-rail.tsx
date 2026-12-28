@@ -65,7 +65,7 @@ import {
 import { useDroppable } from '@dnd-kit/react'
 import { MAIL_DRAG_TYPE, useMailDnd, type SidebarDropData, type SidebarDropTarget } from './folder-dnd'
 import { TagDot } from './tag-badge'
-import { WebSidebarUserMenu } from '@/features/web-auth/web-account-security'
+import { WebSidebarAccountMenu } from '@/features/web-auth/web-account-security'
 
 /** A small number on an icon; past 99 it stops growing. */
 function RailCount({ count, tone = 'default' }: { count: number; tone?: 'default' | 'amber' }) {
@@ -762,7 +762,7 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
           onClick={() => onOpenAccounts()} mark={hasSyncFailure && <RailDot alert />}
         />
         <RailItem icon={Settings01Icon} label={t('mail:settings')} onClick={onOpenSettings} />
-        <WebSidebarUserMenu
+        <WebSidebarAccountMenu
           variant="rail"
           onOpenWebAccount={onOpenWebAccount}
           onOpenMailAccounts={() => onOpenAccounts()}

@@ -1,6 +1,7 @@
 {
   "action": {
     "retry": "重试",
+    "reload": "重新加载",
     "cancel": "取消",
     "delete": "删除",
     "discard": "丢弃",
@@ -18,6 +19,7 @@
     "missingImages_other": "有 {{count}} 张图片已丢失，将不会发出",
     "conflict": "草稿已在别处修改，已加载最新版本",
     "conflictDescription": "你刚才未保存的改动没有被应用。",
+    "conflictKept": "服务器上的草稿版本已更新。此页仍保留你的输入，请在重新加载前复制需要的内容。",
     "locked": "这封邮件已进入发送队列，不能再编辑",
     "conflictBeforeSend": "草稿已在别处修改，已加载最新版本，请确认后再发送",
     "attachmentMentioned": "正文提到了附件，但还没有添加",
@@ -44,6 +46,11 @@
     "lockedDescription": "这封邮件已进入发送队列，不能再修改。可在主窗口的发件箱里撤销或查看进度。",
     "queued": "已在发送队列中",
     "discardTitle": "丢弃这封草稿？",
+    "reloadTitle": "重新加载最新草稿？",
+    "reloadDescription": "加载成功后，服务器上的草稿会替换此页未保存的改动。请先复制需要保留的内容。",
+    "reloadFailed": "未能替换当前草稿。此页仍保留你的输入。",
+    "updateUnverified": "连接中断，无法确认草稿是否已更新。请在发送前核对内容。",
+    "deleteFromServer": "丢弃后，所有设备上的这封草稿都会被删除，无法恢复。",
     "deleteDescription": "草稿会从这台电脑上删除，无法恢复。"
   },
   "validation": {
