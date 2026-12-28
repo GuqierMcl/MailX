@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, type RefObject } from "react"
+import { useEffect, useLayoutEffect, useRef, type RefObject } from "react"
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 
@@ -167,6 +167,26 @@ const ICON_COLOR = { info: "text-muted-foreground", success: "text-emerald-600 d
 function ToastList({ viewportRef }: { viewportRef: RefObject<HTMLDivElement | null> }) {
   useTranslation()
   const { toasts } = ToastPrimitive.useToastManager()
+  const waitingForRow = useRef(false)
+
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current
+    if (!viewport) return
+    const active = viewport.ownerDocument.activeElement
+    const visible = toasts.slice(0, MAX_VISIBLE)
+    if (waitingForRow.current && active === viewport) {
+      if (visible.some((item) => item.transitionStatus === "ending")) return
+      waitingForRow.current = false
+      visible.at(-1)?.ref?.current?.focus({ preventScroll: true })
+      return
+    }
+
+    // Base UI tries to focus the queued row while it is still hidden. Hold
+    // keyboard focus on the viewport only if the outgoing row still owns it.
+    waitingForRow.current = toasts.length > MAX_VISIBLE && !!active?.matches(":focus-visible") &&
+      visible.some((item) => item.transitionStatus === "ending" && item.ref?.current?.contains(active))
+    if (waitingForRow.current) viewport.focus({ preventScroll: true })
+  }, [toasts, viewportRef])
 
   useEffect(() => {
     // Removing or hiding the target can skip mouseleave and blur.
@@ -189,7 +209,7 @@ function ToastList({ viewportRef }: { viewportRef: RefObject<HTMLDivElement | nu
         hidden={item.limited || index >= MAX_VISIBLE}
         data-slot="toast"
         className={cn(
-          "pointer-events-auto flex w-80 max-w-[calc(100vw-2rem)] items-start gap-3 rounded-lg bg-popover p-3 text-popover-foreground shadow-lg ring-1 ring-foreground/10 outline-none",
+          "pointer-events-auto flex w-80 max-w-[calc(100vw-2rem)] items-start gap-3 rounded-lg bg-popover p-3 text-popover-foreground shadow-lg ring-1 ring-foreground/10 outline-none focus-visible:ring-2 focus-visible:ring-ring",
           instantCloseIds.has(item.id) ? "transition-none" : "transition-all duration-200",
           "data-starting-style:translate-y-2 data-starting-style:opacity-0 data-ending-style:translate-x-4 data-ending-style:opacity-0",
         )}
