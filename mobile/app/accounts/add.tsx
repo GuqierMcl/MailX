@@ -301,6 +301,23 @@ export default function AddEditAccountScreen() {
     [t],
   );
 
+  // Provider presets only expose encrypted transport modes (plaintext is custom-server only).
+  const presetTlsOptions = useMemo(
+    () =>
+      [
+        { value: "implicit" as TlsMode, label: "SSL/TLS" },
+        { value: "startTls" as TlsMode, label: "STARTTLS" },
+      ] as const,
+    [],
+  );
+
+  const formatTlsLabel = (mode: TlsMode) =>
+    mode === "implicit"
+      ? "SSL/TLS"
+      : mode === "startTls"
+        ? "STARTTLS"
+        : t("accounts:tlsNone", { defaultValue: "None" });
+
   const buildConnectionInput = (): ConnectionInput | null => {
     const trimmedEmail = emailAddress.trim();
     if (!trimmedEmail || !trimmedEmail.includes("@")) {
@@ -414,8 +431,9 @@ export default function AddEditAccountScreen() {
         port: parsedImapPort,
         tls: isCustomServer
           ? imapTls
-          : (selectedProvider?.servers?.imap.tls ??
-              (existing && "imap" in existing ? existing.imap.tls : "implicit")),
+          : imapTls === "none"
+            ? "implicit"
+            : imapTls,
         username: imapUser.trim() || trimmedEmail,
         ...(isCustomServer && imapTrustedCert
           ? { trustedCertificate: imapTrustedCert }
@@ -426,10 +444,9 @@ export default function AddEditAccountScreen() {
         port: parsedSmtpPort,
         tls: isCustomServer
           ? smtpTls
-          : (selectedProvider?.servers?.smtp.tls ??
-              (existing && "smtp" in existing && existing.smtp
-                ? existing.smtp.tls
-                : "implicit")),
+          : smtpTls === "none"
+            ? "implicit"
+            : smtpTls,
         username: smtpUser.trim() || trimmedEmail,
         ...(isCustomServer && smtpTrustedCert
           ? { trustedCertificate: smtpTrustedCert }
@@ -1090,6 +1107,14 @@ export default function AddEditAccountScreen() {
                       defaultValue: "Defaults to email address",
                     })}
                   />
+                  <SettingsSegmentedRow
+                    label={t("accounts:encryptionLabel", {
+                      defaultValue: "Encryption",
+                    })}
+                    value={imapTls === "none" ? "implicit" : imapTls}
+                    options={presetTlsOptions}
+                    onChange={setImapTls}
+                  />
 
                   <Text
                     style={[
@@ -1122,6 +1147,14 @@ export default function AddEditAccountScreen() {
                     placeholder={t("accounts:usernameOptionalPlaceholder", {
                       defaultValue: "Defaults to email address",
                     })}
+                  />
+                  <SettingsSegmentedRow
+                    label={t("accounts:encryptionLabel", {
+                      defaultValue: "Encryption",
+                    })}
+                    value={smtpTls === "none" ? "implicit" : smtpTls}
+                    options={presetTlsOptions}
+                    onChange={setSmtpTls}
                   />
                 </View>
               </AnimatedCollapsible>
@@ -1397,6 +1430,117 @@ export default function AddEditAccountScreen() {
             </AnimatedCollapsible>
           </SettingsGroup>
             </>
+          ) : existing ? (
+            <SettingsGroup
+              title={t("accounts:readonlyConnectionSection", {
+                defaultValue: "Connection Details (Read-Only)",
+              })}
+            >
+              {((): React.ReactNode => {
+                const detailRows: Array<{ label: string; value: string }> = [
+                  {
+                    label: t("accounts:emailAddress", { defaultValue: "Email" }),
+                    value: existing.emailAddress,
+                  },
+                  {
+                    label: t("accounts:readonlyProtocolLabel", {
+                      defaultValue: "Protocol",
+                    }),
+                    value: heroProtocolSubtitle,
+                  },
+                ];
+
+                if ("backend" in existing) {
+                  if (existing.backend === "ews") {
+                    detailRows.push({
+                      label: t("accounts:readonlyEwsUrlLabel", {
+                        defaultValue: "EWS URL",
+                      }),
+                      value: existing.ews.url,
+                    });
+                    detailRows.push({
+                      label: t("accounts:usernameLabel", {
+                        defaultValue: "Username",
+                      }),
+                      value: existing.ews.username,
+                    });
+                  } else if (existing.backend === "pop3") {
+                    detailRows.push({
+                      label: "POP3",
+                      value: `${existing.pop3.host}:${existing.pop3.port} · ${formatTlsLabel(existing.pop3.tls)}`,
+                    });
+                    detailRows.push({
+                      label: t("accounts:usernameLabel", {
+                        defaultValue: "Username",
+                      }),
+                      value: existing.pop3.username,
+                    });
+                    detailRows.push({
+                      label: "SMTP",
+                      value: existing.smtp
+                        ? `${existing.smtp.host}:${existing.smtp.port} · ${formatTlsLabel(existing.smtp.tls)}`
+                        : t("accounts:pop3ReceiveOnly", {
+                            defaultValue: "Receive-only (no SMTP)",
+                          }),
+                    });
+                  }
+                } else {
+                  detailRows.push({
+                    label: "IMAP",
+                    value: `${existing.imap.host}:${existing.imap.port} · ${formatTlsLabel(existing.imap.tls)}`,
+                  });
+                  detailRows.push({
+                    label: "SMTP",
+                    value: `${existing.smtp.host}:${existing.smtp.port} · ${formatTlsLabel(existing.smtp.tls)}`,
+                  });
+                }
+
+                const routeSummary =
+                  existing.route.kind === "custom"
+                    ? `${existing.route.proxyKind === "socks5" ? "SOCKS5" : "HTTP CONNECT"} · ${existing.route.host}:${existing.route.port}`
+                    : existing.route.kind === "direct"
+                      ? t("settings:mobile.routeDirect", {
+                          defaultValue: "Direct",
+                        })
+                      : t("accounts:routeInherit", { defaultValue: "Default" });
+                detailRows.push({
+                  label: t("accounts:networkRouteLabel", {
+                    defaultValue: "Network route",
+                  }),
+                  value: routeSummary,
+                });
+
+                return detailRows.map((row, idx) => (
+                  <View
+                    key={`${row.label}-${idx}`}
+                    style={[
+                      styles.readonlyRow,
+                      idx > 0
+                        ? {
+                            borderTopWidth: StyleSheet.hairlineWidth,
+                            borderTopColor: palette.listDivider,
+                          }
+                        : undefined,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.readonlyLabel,
+                        { color: palette.textMuted },
+                      ]}
+                    >
+                      {row.label}
+                    </Text>
+                    <Text
+                      selectable
+                      style={[styles.readonlyValue, { color: palette.text }]}
+                    >
+                      {row.value}
+                    </Text>
+                  </View>
+                ));
+              })()}
+            </SettingsGroup>
           ) : null}
 
           {/* Connection Diagnostics */}
@@ -1809,5 +1953,23 @@ const styles = StyleSheet.create({
   flex1: {
     flex: 1,
     minWidth: 0,
+  },
+  readonlyRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    justifyContent: "space-between",
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    gap: 12,
+  },
+  readonlyLabel: {
+    fontSize: 13.5,
+    minWidth: 74,
+  },
+  readonlyValue: {
+    flex: 1,
+    fontSize: 13.5,
+    textAlign: "right",
+    lineHeight: 19,
   },
 });

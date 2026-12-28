@@ -1934,4 +1934,133 @@ mod tests {
         let _ = http_thread.join();
         let _ = take_json(mailx_shutdown());
     }
+
+    #[test]
+    fn inline_images_add_preview_and_sandbox_validation() {
+        const TINY_PNG: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+
+        let _lock = test_lock();
+        let _ = take_json(mailx_shutdown());
+        install_test_secrets();
+
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("mailx-data");
+        let picked_dir = root.path().join("picked");
+        fs::create_dir_all(&picked_dir).unwrap();
+        assert_eq!(call_init(&data_dir)["ok"], true);
+
+        let created_account = call_invoke(
+            "accounts_create",
+            Some(sample_imap_account_payload(closed_port())),
+        );
+        assert_eq!(
+            created_account["ok"], true,
+            "accounts_create failed: {created_account}"
+        );
+        let account_id = created_account["data"]["id"].as_str().unwrap().to_owned();
+
+        let created_draft = call_invoke(
+            "drafts_create",
+            Some(json!({
+                "request": {
+                    "accountId": account_id,
+                    "to": [],
+                    "cc": [],
+                    "bcc": [],
+                    "subject": "Inline test",
+                    "bodyHtml": "<p>Hello</p>",
+                    "clientMutationId": "00000000-0000-4000-8000-000000000201"
+                }
+            })),
+        );
+        assert_eq!(
+            created_draft["ok"], true,
+            "drafts_create failed: {created_draft}"
+        );
+        let draft_id = created_draft["data"]["id"].as_str().unwrap().to_owned();
+        let revision = created_draft["data"]["revision"].as_u64().unwrap();
+
+        // 1) Valid 1x1 PNG inserted as inline image.
+        let png_file = picked_dir.join("photo.png");
+        fs::write(&png_file, TINY_PNG).unwrap();
+        let added = call_invoke(
+            "inline_images_add_files",
+            Some(json!({
+                "draftId": draft_id,
+                "expectedRevision": revision,
+                "files": [{
+                    "path": png_file.to_string_lossy(),
+                    "fileName": "photo.png"
+                }]
+            })),
+        );
+        assert_eq!(added["ok"], true, "inline_images_add_files failed: {added}");
+        let inserted = added["data"]["inserted"].as_array().unwrap();
+        assert_eq!(inserted.len(), 1);
+        let attachment_id = inserted[0]["attachmentId"].as_str().unwrap().to_owned();
+        let content_id = inserted[0]["contentId"].as_str().unwrap().to_owned();
+        assert!(!content_id.is_empty());
+        let draft_attachments = added["data"]["draft"]["attachments"].as_array().unwrap();
+        assert_eq!(draft_attachments.len(), 1);
+        assert_eq!(draft_attachments[0]["inline"], true);
+        let rev_after_add = added["data"]["draft"]["revision"].as_u64().unwrap();
+
+        // 2) Preview returns a valid data URI for the inline image.
+        let preview = call_invoke(
+            "inline_image_preview_data_uri",
+            Some(json!({
+                "draftId": draft_id,
+                "attachmentId": attachment_id
+            })),
+        );
+        assert_eq!(
+            preview["ok"], true,
+            "inline_image_preview_data_uri failed: {preview}"
+        );
+        assert_eq!(preview["data"]["mediaType"], "image/png");
+        let data_uri = preview["data"]["dataUri"].as_str().unwrap();
+        assert!(
+            data_uri.starts_with("data:image/png;base64,"),
+            "unexpected data URI: {data_uri}"
+        );
+
+        // 3) Reject unsupported SVG inline image.
+        let svg_file = picked_dir.join("vector.svg");
+        fs::write(&svg_file, b"<svg xmlns='http://www.w3.org/2000/svg'></svg>").unwrap();
+        let rejected_svg = call_invoke(
+            "inline_images_add_files",
+            Some(json!({
+                "draftId": draft_id,
+                "expectedRevision": rev_after_add,
+                "files": [{
+                    "path": svg_file.to_string_lossy(),
+                    "fileName": "vector.svg"
+                }]
+            })),
+        );
+        assert_eq!(rejected_svg["ok"], false);
+        assert_eq!(rejected_svg["error"]["code"], "unsupportedImage");
+
+        // 4) Reject internal data_dir path (sandbox boundary).
+        let internal_png = data_dir.join("internal.png");
+        fs::write(&internal_png, TINY_PNG).unwrap();
+        let blocked_internal = call_invoke(
+            "inline_images_add_files",
+            Some(json!({
+                "draftId": draft_id,
+                "expectedRevision": rev_after_add,
+                "files": [{ "path": internal_png.to_string_lossy() }]
+            })),
+        );
+        assert_eq!(blocked_internal["ok"], false);
+        assert_eq!(blocked_internal["error"]["code"], "validation");
+
+        let _ = take_json(mailx_shutdown());
+    }
 }

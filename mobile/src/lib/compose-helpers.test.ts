@@ -6,6 +6,7 @@ import {
   canAccountSend,
   classifyAttachmentQuotaTone,
   dedupeRecipients,
+  ensureCidImagesPresentInHtml,
   extractCurrentSignatureId,
   extractUserAuthoredLeadHtml,
   formatCollapsedRecipients,
@@ -426,5 +427,30 @@ describe("compose-helpers", () => {
     expect(classifyAttachmentQuotaTone(800, 1000)).toBe("warning");
     expect(classifyAttachmentQuotaTone(1001, 1000)).toBe("destructive");
     expect(classifyAttachmentQuotaTone(500, 0)).toBe("normal");
+  });
+
+  test("ensures newly added cid inline images are referenced before signature or quote", () => {
+    const withSig =
+      '<p>Hello</p><div data-mailx-signature="sig-1"><p>Best</p></div>';
+    expect(
+      ensureCidImagesPresentInHtml(withSig, [
+        { contentId: "img1@mailx", fileName: 'a"b.png' },
+      ]),
+    ).toBe(
+      '<p>Hello</p><p><img src="cid:img1@mailx" alt="a&quot;b.png"></p><div data-mailx-signature="sig-1"><p>Best</p></div>',
+    );
+
+    const alreadyPresent = '<p>Hi <img src="cid:img1@mailx" alt="pic.png"></p>';
+    expect(
+      ensureCidImagesPresentInHtml(alreadyPresent, [
+        { contentId: "img1@mailx", fileName: "pic.png" },
+      ]),
+    ).toBe(alreadyPresent);
+
+    expect(
+      ensureCidImagesPresentInHtml("<p></p>", [
+        { contentId: "img2@mailx", fileName: null },
+      ]),
+    ).toBe('<p><img src="cid:img2@mailx"></p>');
   });
 });

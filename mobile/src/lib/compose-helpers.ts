@@ -630,3 +630,50 @@ export function classifyAttachmentQuotaTone(
   if (usedBytes / maxBytes >= 0.8) return "warning";
   return "normal";
 }
+
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+/**
+ * Ensures newly added inline `cid:` images are referenced in `bodyHtml` before
+ * saving to core, so subsequent attachment operations never garbage-collect
+ * images whose DOM WebView update hasn't flushed back over the bridge yet.
+ */
+export function ensureCidImagesPresentInHtml(
+  bodyHtml: string,
+  images: ReadonlyArray<{ contentId: string; fileName?: string | null }>,
+): string {
+  const missing = images.filter((img) => {
+    const cid = img.contentId.trim();
+    if (!cid) return false;
+    return !bodyHtml.includes(`cid:${cid}`);
+  });
+  if (missing.length === 0) {
+    return bodyHtml;
+  }
+  const tags = missing
+    .map((img) => {
+      const cid = escapeHtmlAttr(img.contentId.trim());
+      const alt = img.fileName?.trim()
+        ? ` alt="${escapeHtmlAttr(img.fileName.trim())}"`
+        : "";
+      return `<p><img src="cid:${cid}"${alt}></p>`;
+    })
+    .join("");
+
+  const sigMatch = /<div\b[^>]*\bdata-mailx-signature\b[^>]*>/i.exec(bodyHtml);
+  if (sigMatch && sigMatch.index >= 0) {
+    return `${bodyHtml.slice(0, sigMatch.index)}${tags}${bodyHtml.slice(sigMatch.index)}`;
+  }
+  const quoteMatch = /<blockquote\b[^>]*>/i.exec(bodyHtml);
+  if (quoteMatch && quoteMatch.index >= 0) {
+    return `${bodyHtml.slice(0, quoteMatch.index)}${tags}${bodyHtml.slice(quoteMatch.index)}`;
+  }
+  const base = bodyHtml === "<p></p>" ? "" : bodyHtml;
+  return `${base}${tags}`;
+}

@@ -60,6 +60,10 @@ import {
   totalSetAsideUnreadCount,
 } from "@/lib/mail-card-helpers";
 import { mobileClient } from "@/lib/mobile-client";
+import {
+  filterVisibleOutboxItems,
+  isAttentionOutboxItem,
+} from "@/lib/outbox-helpers";
 import { DEFAULT_TAG_COLOR_HEX } from "@/theme/tokens";
 import {
   resolveMobileAccountSyncDisplay,
@@ -274,17 +278,11 @@ export function FolderDrawer({
   }, [accounts, allFoldersByAccount]);
 
   const activeOutbox = useMemo(
-    () => outboxQuery.data ?? [],
+    () => filterVisibleOutboxItems(outboxQuery.data ?? []),
     [outboxQuery.data],
   );
   const hasOutboxAttention = useMemo(
-    () =>
-      activeOutbox.some(
-        (item) =>
-          item.state === "failed" ||
-          item.state === "unknown" ||
-          (item.state === "accepted" && item.copyStatus === "failed"),
-      ),
+    () => activeOutbox.some(isAttentionOutboxItem),
     [activeOutbox],
   );
   const hasSyncFailure = useMemo(

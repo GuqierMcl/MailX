@@ -65,6 +65,7 @@ import {
   buildSenderOptions,
   canAccountSend,
   classifyAttachmentQuotaTone,
+  ensureCidImagesPresentInHtml,
   extractCurrentSignatureId,
   formatBytes,
   formatRecipientEditableText,
@@ -239,6 +240,9 @@ export default function ComposeScreen() {
   const finalizedRef = useRef(false);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mutationChainRef = useRef<Promise<unknown>>(Promise.resolve());
+  const cidPreviewsRef = useRef<Record<string, string>>({});
+  const loadingCidsRef = useRef<Set<string>>(new Set());
+  const hydratedDraftIdRef = useRef<string | null>(null);
 
   // Always-fresh ref mirror for async flush/close/send operations
   const stateRef = useRef({
@@ -513,6 +517,62 @@ export default function ComposeScreen() {
     [],
   );
 
+  const hydrateInlinePreviews = useCallback(
+    async (targetDraftId: string, attachmentList: DraftAttachmentSummary[]) => {
+      if (hydratedDraftIdRef.current !== targetDraftId) {
+        hydratedDraftIdRef.current = targetDraftId;
+        cidPreviewsRef.current = {};
+        loadingCidsRef.current.clear();
+      }
+      const pending = attachmentList.filter(
+        (att) =>
+          att.inline &&
+          Boolean(att.contentId) &&
+          !(att.contentId! in cidPreviewsRef.current) &&
+          !loadingCidsRef.current.has(att.contentId!),
+      );
+      if (pending.length === 0) {
+        return;
+      }
+      pending.forEach((att) => loadingCidsRef.current.add(att.contentId!));
+      const results = await Promise.allSettled(
+        pending.map(async (att) => {
+          const preview = await mobileClient.inlineImagePreviewDataUri(
+            targetDraftId,
+            att.id,
+          );
+          return { cid: att.contentId!, dataUri: preview.dataUri };
+        }),
+      );
+      const loaded: Record<string, string> = {};
+      for (const item of pending) {
+        loadingCidsRef.current.delete(item.contentId!);
+      }
+      for (const res of results) {
+        if (
+          res.status === "fulfilled" &&
+          res.value.dataUri.startsWith("data:image/")
+        ) {
+          loaded[res.value.cid] = res.value.dataUri;
+        }
+      }
+      if (
+        hydratedDraftIdRef.current !== targetDraftId ||
+        Object.keys(loaded).length === 0
+      ) {
+        return;
+      }
+      cidPreviewsRef.current = { ...cidPreviewsRef.current, ...loaded };
+      editorRef.current?.upsertCidPreviews(JSON.stringify(loaded));
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!draftId || attachments.length === 0) return;
+    void hydrateInlinePreviews(draftId, attachments);
+  }, [attachments, draftId, hydrateInlinePreviews]);
+
   const flushSave = useCallback(
     async (overrides?: {
       to?: MailAddress[];
@@ -520,6 +580,7 @@ export default function ComposeScreen() {
       bcc?: MailAddress[];
       accountId?: string;
       senderAddress?: string | null;
+      bodyHtml?: string;
     }): Promise<Draft | null> => {
       if (saveTimerRef.current) {
         clearTimeout(saveTimerRef.current);
@@ -551,6 +612,10 @@ export default function ComposeScreen() {
               pendingOverrides?.senderAddress !== undefined
                 ? pendingOverrides.senderAddress
                 : snap.senderAddress;
+            const targetBodyHtml =
+              pendingOverrides?.bodyHtml !== undefined
+                ? pendingOverrides.bodyHtml
+                : snap.bodyHtml;
             pendingOverrides = undefined;
 
             const runUpdate = async (expectedRevision: number) =>
@@ -563,7 +628,7 @@ export default function ComposeScreen() {
                 cc: targetCc,
                 bcc: targetBcc,
                 subject: snap.subject,
-                bodyHtml: snap.bodyHtml,
+                bodyHtml: targetBodyHtml,
               });
 
             let updated: Draft;
@@ -966,6 +1031,142 @@ export default function ComposeScreen() {
       showToast(formatMobileError(error, t));
     }
   }, [attachFilesToDraft, showToast, t]);
+
+  const handleInsertInlinePhoto = useCallback(async () => {
+    if (!stateRef.current.draftId) return;
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        showToast(
+          t("compose:photoPermissionDenied", {
+            defaultValue:
+              "Photo library access was denied. Enable it in system settings.",
+          }),
+        );
+        return;
+      }
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ["images"],
+        allowsMultipleSelection: true,
+        quality: 0.9,
+      });
+      if (result.canceled || !result.assets?.length) return;
+      const files: MobileAttachmentFileInput[] = result.assets
+        .filter((asset) => Boolean(asset.uri))
+        .map((asset) => ({
+          path: asset.uri,
+          fileName: asset.fileName ?? null,
+        }));
+      if (files.length === 0) return;
+
+      setAttaching(true);
+      try {
+        if (editSeqRef.current > savedSeqRef.current) {
+          await flushSave();
+        }
+        const draftIdAtStart = stateRef.current.draftId!;
+        const added = await enqueueDraftOp(async () => {
+          try {
+            return await mobileClient.inlineImagesAddFiles({
+              draftId: draftIdAtStart,
+              expectedRevision: revisionRef.current,
+              files,
+            });
+          } catch (error: unknown) {
+            if (
+              error instanceof MailxApiError &&
+              error.code === "conflict"
+            ) {
+              const latest = await mobileClient.draftGet(draftIdAtStart);
+              revisionRef.current = latest.revision;
+              return mobileClient.inlineImagesAddFiles({
+                draftId: draftIdAtStart,
+                expectedRevision: latest.revision,
+                files,
+              });
+            }
+            throw error;
+          }
+        });
+
+        hasModifiedRef.current = true;
+        bodyModifiedRef.current = true;
+        revisionRef.current = added.draft.revision;
+        setAttachments(added.draft.attachments);
+        setUntouchedFingerprint(added.draft.untouchedFingerprint);
+
+        // Hydrate data URIs before inserting nodes so previews appear immediately.
+        const previewResults = await Promise.allSettled(
+          added.inserted.map(async (img) => {
+            const preview = await mobileClient.inlineImagePreviewDataUri(
+              draftIdAtStart,
+              img.attachmentId,
+            );
+            return { cid: img.contentId, dataUri: preview.dataUri };
+          }),
+        );
+        const loadedPreviews: Record<string, string> = {};
+        for (const res of previewResults) {
+          if (
+            res.status === "fulfilled" &&
+            res.value.dataUri.startsWith("data:image/")
+          ) {
+            loadedPreviews[res.value.cid] = res.value.dataUri;
+          }
+        }
+        if (Object.keys(loadedPreviews).length > 0) {
+          cidPreviewsRef.current = {
+            ...cidPreviewsRef.current,
+            ...loadedPreviews,
+          };
+          editorRef.current?.upsertCidPreviews(JSON.stringify(loadedPreviews));
+        }
+
+        editorRef.current?.insertInlineImages(JSON.stringify(added.inserted));
+
+        // Persist the new `cid:` tags in draft.bodyHtml immediately so core's
+        // inline-image cleanup never drops them if another attachment is added next.
+        const guaranteedHtml = ensureCidImagesPresentInHtml(
+          stateRef.current.bodyHtml,
+          added.inserted,
+        );
+        if (guaranteedHtml !== stateRef.current.bodyHtml) {
+          setBodyHtml(guaranteedHtml);
+        }
+        await flushSave({ bodyHtml: guaranteedHtml });
+        void queryClient.invalidateQueries({ queryKey: ["drafts"] });
+      } catch (error: unknown) {
+        if (
+          error instanceof MailxApiError &&
+          error.code === "unsupportedImage"
+        ) {
+          setAttaching(false);
+          await attachFilesToDraft(files);
+          showToast(
+            t("compose:inlineUnsupportedAttachedAsFile", {
+              defaultValue:
+                "This image format cannot be embedded inline; added as a regular attachment instead.",
+            }),
+          );
+          return;
+        }
+        if (stateRef.current.draftId) {
+          void mobileClient
+            .draftGet(stateRef.current.draftId)
+            .then((latest) => {
+              revisionRef.current = latest.revision;
+              setAttachments(latest.attachments);
+            })
+            .catch(() => undefined);
+        }
+        showToast(formatMobileError(error, t));
+      } finally {
+        setAttaching(false);
+      }
+    } catch (error: unknown) {
+      showToast(formatMobileError(error, t));
+    }
+  }, [attachFilesToDraft, enqueueDraftOp, flushSave, queryClient, showToast, t]);
 
   const handleTakePhoto = useCallback(async () => {
     try {
@@ -1396,12 +1597,18 @@ export default function ComposeScreen() {
             }),
             [
               {
-                text: t("common:cancel", { defaultValue: "Cancel" }),
-                style: "cancel",
+                text: t("compose:addAttachmentNow", {
+                  defaultValue: "Add attachment",
+                }),
+                onPress: () => void handlePickFile(),
               },
               {
                 text: t("compose:sendAnyway", { defaultValue: "Send anyway" }),
                 onPress: () => void executeQueueSend(committed, scheduledAt),
+              },
+              {
+                text: t("common:cancel", { defaultValue: "Cancel" }),
+                style: "cancel",
               },
             ],
           );
@@ -1434,7 +1641,7 @@ export default function ComposeScreen() {
 
       checkAttachmentAndSend();
     },
-    [executeQueueSend, t],
+    [executeQueueSend, handlePickFile, t],
   );
 
   const handleSend = useCallback(() => {
@@ -1463,9 +1670,14 @@ export default function ComposeScreen() {
     [attachments],
   );
 
+  const inlineAttachments = useMemo(
+    () => attachments.filter((att) => att.inline),
+    [attachments],
+  );
+
   const totalAttachmentBytes = useMemo(
-    () => nonInlineAttachments.reduce((sum, item) => sum + item.size, 0),
-    [nonInlineAttachments],
+    () => attachments.reduce((sum, item) => sum + item.size, 0),
+    [attachments],
   );
 
   const currentSignatureId = useMemo(
@@ -2116,6 +2328,34 @@ export default function ComposeScreen() {
               </Text>
             ) : null}
           </View>
+        ) : attachmentPolicyQuery.data &&
+          inlineAttachments.length > 0 &&
+          attachmentQuotaTone !== "normal" ? (
+          <View
+            style={[
+              styles.attachmentsSection,
+              { borderBottomColor: palette.listDivider },
+            ]}
+          >
+            <Text
+              style={[
+                styles.attPolicyHint,
+                {
+                  color:
+                    attachmentQuotaTone === "destructive"
+                      ? palette.destructive
+                      : palette.warning,
+                },
+              ]}
+            >
+              {t("compose:inlineImageQuota", {
+                count: inlineAttachments.length,
+                used: formatBytes(totalAttachmentBytes),
+                max: formatBytes(attachmentPolicyQuery.data.maxTotalBytes),
+                defaultValue: `${inlineAttachments.length} inline image(s) · ${formatBytes(totalAttachmentBytes)} / ${formatBytes(attachmentPolicyQuery.data.maxTotalBytes)}`,
+              })}
+            </Text>
+          </View>
         ) : null}
 
         {/* TipTap DOM Rich-Text Body Editor (deferred past modal slide transition for 60fps open) */}
@@ -2205,6 +2445,11 @@ export default function ComposeScreen() {
                 }}
                 onEditorReady={() => {
                   setEditorReady(true);
+                  if (Object.keys(cidPreviewsRef.current).length > 0) {
+                    editorRef.current?.upsertCidPreviews(
+                      JSON.stringify(cidPreviewsRef.current),
+                    );
+                  }
                   if (
                     stateRef.current.bodyHtml &&
                     stateRef.current.bodyHtml !== "<p></p>" &&
@@ -2245,6 +2490,8 @@ export default function ComposeScreen() {
         onManageSignatures={() => void handleManageSignatures()}
         onPickFile={() => void handlePickFile()}
         onPickPhoto={() => void handlePickPhoto()}
+        onInsertInlineImage={() => void handleInsertInlinePhoto()}
+        canInsertInlineImage={!domLoadFailed}
         onTakePhoto={() => void handleTakePhoto()}
         onDismissKeyboard={() => {
           Keyboard.dismiss();

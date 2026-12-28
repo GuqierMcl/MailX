@@ -237,54 +237,137 @@ const SignatureBlock = Node.create({
 });
 
 /**
- * Preserves existing inline `cid:` images in drafts/signatures across saves on mobile
- * without stripping them.
+ * Preserves and previews inline `cid:` images in drafts/signatures on mobile.
+ * `renderHTML` strictly emits `<img src="cid:...">` — never `data:` URIs.
  */
-const CidImagePlaceholder = Node.create({
-  name: "cidImage",
-  group: "inline",
-  inline: true,
-  atom: true,
-  addAttributes() {
-    return {
-      src: {
-        default: "",
-        parseHTML: (el) => el.getAttribute("src") ?? "",
-      },
-      alt: {
-        default: null,
-        parseHTML: (el) => el.getAttribute("alt"),
-      },
-      width: {
-        default: null,
-        parseHTML: (el) => el.getAttribute("width"),
-      },
-    };
-  },
-  parseHTML() {
-    return [{ tag: 'img[src^="cid:"]' }];
-  },
-  renderHTML({ HTMLAttributes }) {
-    const attrs: Record<string, string> = {};
-    if (HTMLAttributes.src) attrs.src = String(HTMLAttributes.src);
-    if (HTMLAttributes.alt) attrs.alt = String(HTMLAttributes.alt);
-    if (HTMLAttributes.width) attrs.width = String(HTMLAttributes.width);
-    return ["img", attrs];
-  },
-  addNodeView() {
-    return ({ node }) => {
-      const span = document.createElement("span");
-      span.className = "mailx-cid-chip";
-      span.contentEditable = "false";
-      const alt = String(node.attrs.alt ?? "").trim();
-      span.textContent = alt ? `[🖼 ${alt}]` : "[🖼 Image]";
+function createCidImageExtension(
+  cidPreviewMapRef: React.MutableRefObject<Map<string, string>>,
+  cidListenersRef: React.MutableRefObject<Set<() => void>>,
+  onImageLoadedRef: React.MutableRefObject<() => void>,
+) {
+  return Node.create({
+    name: "cidImage",
+    group: "inline",
+    inline: true,
+    atom: true,
+    selectable: true,
+    addAttributes() {
       return {
-        dom: span,
-        ignoreMutation: () => true,
+        src: {
+          default: "",
+          parseHTML: (el) => el.getAttribute("src") ?? "",
+        },
+        alt: {
+          default: null,
+          parseHTML: (el) => el.getAttribute("alt"),
+        },
+        width: {
+          default: null,
+          parseHTML: (el) => el.getAttribute("width"),
+        },
       };
-    };
-  },
-});
+    },
+    parseHTML() {
+      return [{ tag: 'img[src^="cid:"]' }];
+    },
+    renderHTML({ HTMLAttributes }) {
+      const attrs: Record<string, string> = {};
+      if (HTMLAttributes.src) attrs.src = String(HTMLAttributes.src);
+      if (HTMLAttributes.alt) attrs.alt = String(HTMLAttributes.alt);
+      if (HTMLAttributes.width) attrs.width = String(HTMLAttributes.width);
+      return ["img", attrs];
+    },
+    addNodeView() {
+      return ({ node, editor, getPos }) => {
+        const wrapper = document.createElement("span");
+        wrapper.className = "mailx-cid-node";
+        wrapper.contentEditable = "false";
+
+        let currentNode = node;
+        let failedDataUri: string | null = null;
+
+        const renderContent = () => {
+          const rawSrc = String(currentNode.attrs.src ?? "").trim();
+          const cid = rawSrc.replace(/^cid:/i, "").trim();
+          const alt = String(currentNode.attrs.alt ?? "").trim();
+          const dataUri = cid ? cidPreviewMapRef.current.get(cid) : undefined;
+
+          wrapper.innerHTML = "";
+          if (
+            dataUri &&
+            dataUri.startsWith("data:image/") &&
+            dataUri !== failedDataUri
+          ) {
+            const img = document.createElement("img");
+            img.className = "mailx-cid-img";
+            img.src = dataUri;
+            img.alt = alt;
+            const parsedWidth = Number(currentNode.attrs.width);
+            if (Number.isFinite(parsedWidth) && parsedWidth > 0) {
+              img.style.width = `${Math.round(parsedWidth)}px`;
+            }
+            img.onload = () => {
+              onImageLoadedRef.current();
+            };
+            img.onerror = () => {
+              failedDataUri = dataUri;
+              renderContent();
+            };
+            wrapper.appendChild(img);
+
+            const removeBtn = document.createElement("button");
+            removeBtn.type = "button";
+            removeBtn.className = "mailx-cid-remove";
+            removeBtn.setAttribute("aria-label", "Remove image");
+            removeBtn.textContent = "×";
+            removeBtn.addEventListener("mousedown", (event) => {
+              event.preventDefault();
+              event.stopPropagation();
+            });
+            removeBtn.addEventListener("click", (event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              if (typeof getPos === "function") {
+                const pos = getPos();
+                if (typeof pos === "number") {
+                  editor.view.dispatch(
+                    editor.state.tr.delete(pos, pos + currentNode.nodeSize),
+                  );
+                }
+              }
+            });
+            wrapper.appendChild(removeBtn);
+          } else {
+            const chip = document.createElement("span");
+            chip.className = "mailx-cid-chip";
+            chip.textContent = alt ? `[🖼 ${alt}]` : "[🖼 Image]";
+            wrapper.appendChild(chip);
+          }
+        };
+
+        renderContent();
+        const listener = () => renderContent();
+        cidListenersRef.current.add(listener);
+
+        return {
+          dom: wrapper,
+          update(updatedNode) {
+            if (updatedNode.type !== currentNode.type) {
+              return false;
+            }
+            currentNode = updatedNode;
+            renderContent();
+            return true;
+          },
+          destroy() {
+            cidListenersRef.current.delete(listener);
+          },
+          ignoreMutation: () => true,
+        };
+      };
+    },
+  });
+}
 
 interface FoldRange {
   from: number;
@@ -481,6 +564,10 @@ const MailBodyDomEditor = forwardRef<MailBodyEditorHandle, MailBodyDomEditorProp
     const onEditorReadyRef = useRef(onEditorReady);
     onEditorReadyRef.current = onEditorReady;
 
+    const cidPreviewMapRef = useRef<Map<string, string>>(new Map());
+    const cidListenersRef = useRef<Set<() => void>>(new Set());
+    const reportHeightRef = useRef<() => void>(() => undefined);
+
     const extensions = useMemo(
       () => [
         StarterKit.configure({
@@ -498,7 +585,11 @@ const MailBodyDomEditor = forwardRef<MailBodyEditorHandle, MailBodyDomEditorProp
         MailLink,
         SourceSignatureAtom,
         SignatureBlock,
-        CidImagePlaceholder,
+        createCidImageExtension(
+          cidPreviewMapRef,
+          cidListenersRef,
+          reportHeightRef,
+        ),
         createReplyQuoteFoldExtension(shouldFoldQuotes, expandLabelRef),
       ],
       [shouldFoldQuotes],
@@ -592,6 +683,7 @@ const MailBodyDomEditor = forwardRef<MailBodyEditorHandle, MailBodyDomEditorProp
         }
       };
 
+      reportHeightRef.current = reportHeight;
       reportHeight();
 
       if (typeof ResizeObserver === "undefined") {
@@ -681,6 +773,105 @@ const MailBodyDomEditor = forwardRef<MailBodyEditorHandle, MailBodyDomEditorProp
             suppressEmitRef.current = false;
           }
           emitFormatState(editor);
+        },
+        upsertCidPreviews: (previewsJson: DomArg) => {
+          let parsed: unknown = previewsJson;
+          if (typeof previewsJson === "string") {
+            try {
+              parsed = JSON.parse(previewsJson);
+            } catch {
+              return;
+            }
+          }
+          if (!parsed || typeof parsed !== "object") return;
+          let changed = false;
+          for (const [cid, uri] of Object.entries(
+            parsed as Record<string, unknown>,
+          )) {
+            if (
+              typeof cid === "string" &&
+              cid.trim().length > 0 &&
+              typeof uri === "string" &&
+              uri.startsWith("data:image/")
+            ) {
+              if (cidPreviewMapRef.current.get(cid) !== uri) {
+                cidPreviewMapRef.current.set(cid, uri);
+                changed = true;
+              }
+            }
+          }
+          if (changed) {
+            cidListenersRef.current.forEach((fn) => fn());
+            requestAnimationFrame(() => reportHeightRef.current());
+          }
+        },
+        insertInlineImages: (imagesJson: DomArg) => {
+          if (!editor) return;
+          let parsed: unknown = imagesJson;
+          if (typeof imagesJson === "string") {
+            try {
+              parsed = JSON.parse(imagesJson);
+            } catch {
+              return;
+            }
+          }
+          if (!Array.isArray(parsed) || parsed.length === 0) return;
+          const nodes: Array<{
+            type: "cidImage";
+            attrs: { src: string; alt: string | null };
+          }> = [];
+          for (const item of parsed) {
+            if (
+              item &&
+              typeof item === "object" &&
+              typeof (item as { contentId?: unknown }).contentId === "string"
+            ) {
+              const contentId = (item as { contentId: string }).contentId.trim();
+              if (!contentId) continue;
+              const rawName = (item as { fileName?: unknown }).fileName;
+              nodes.push({
+                type: "cidImage",
+                attrs: {
+                  src: `cid:${contentId}`,
+                  alt:
+                    typeof rawName === "string" && rawName.trim()
+                      ? rawName.trim()
+                      : null,
+                },
+              });
+            }
+          }
+          if (nodes.length === 0) return;
+
+          // If the editor isn't focused, insert before any signature or folded quote block.
+          if (!editor.isFocused) {
+            const doc = editor.state.doc;
+            const fold = quoteFoldKey.getState(editor.state);
+            let targetPos: number | null = null;
+            let offset = 0;
+            for (let i = 0; i < doc.childCount; i += 1) {
+              const child = doc.child(i);
+              if (
+                child.type.name === "signatureBlock" ||
+                child.type.name === "sourceSignatureBlock"
+              ) {
+                targetPos = Math.max(1, offset);
+                break;
+              }
+              offset += child.nodeSize;
+            }
+            if (targetPos === null && fold && fold.from > 1) {
+              targetPos = Math.max(1, fold.from - 1);
+            }
+            if (targetPos !== null) {
+              editor.commands.focus(targetPos);
+            } else {
+              editor.commands.focus("end");
+            }
+          }
+
+          editor.chain().focus().insertContent(nodes).run();
+          requestAnimationFrame(() => reportHeightRef.current());
         },
         focusEditor: () => {
           editor?.commands.focus("start");
@@ -794,6 +985,42 @@ const MailBodyDomEditor = forwardRef<MailBodyEditorHandle, MailBodyDomEditorProp
         border-top: 1px dashed ${palette.border};
         color: ${palette.textMuted};
         font-size: 14px;
+      }
+      .mailx-cid-node {
+        position: relative;
+        display: inline-block;
+        max-width: 100%;
+        vertical-align: middle;
+        margin: 4px 2px;
+      }
+      .mailx-cid-img {
+        display: block;
+        max-width: 100%;
+        height: auto;
+        max-height: 320px;
+        border-radius: 10px;
+        border: 1px solid ${palette.border};
+      }
+      .ProseMirror-selectednode .mailx-cid-img {
+        outline: 2px solid ${palette.primary};
+        outline-offset: 2px;
+      }
+      .mailx-cid-remove {
+        position: absolute;
+        top: 6px;
+        right: 6px;
+        width: 24px;
+        height: 24px;
+        border-radius: 12px;
+        border: 1px solid ${palette.border};
+        background: ${palette.surface};
+        color: ${palette.text};
+        font-size: 16px;
+        line-height: 20px;
+        text-align: center;
+        padding: 0;
+        cursor: pointer;
+        opacity: 0.92;
       }
       .mailx-cid-chip {
         display: inline-block;

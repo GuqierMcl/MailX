@@ -56,6 +56,7 @@ import {
   type SupportedMobileSwipeAction,
 } from "@/features/mail/MailRow";
 import { MoveFolderModal } from "@/features/mail/MoveFolderModal";
+import { OutboxDetailSheet } from "@/features/mail/OutboxDetailSheet";
 import { SnoozeSheet } from "@/features/mail/SnoozeSheet";
 import { TagFormSheet, TagPickerSheet } from "@/features/mail/TagPickerSheet";
 import { UndoToast } from "@/features/mail/UndoToast";
@@ -87,6 +88,15 @@ import {
   MailxApiError,
   mobileClient,
 } from "@/lib/mobile-client";
+import {
+  classifyOutboxActions,
+  filterVisibleOutboxItems,
+  formatOutboxCopyError,
+  formatOutboxErrorReason,
+  formatOutboxRecipientsPreview,
+  getOutboxHeldReason,
+  isAttentionOutboxItem,
+} from "@/lib/outbox-helpers";
 import {
   buildScopedEmailListQuery,
   countActiveMailListFilters,
@@ -168,6 +178,7 @@ export default function InboxScreen() {
     tag?: MailTag;
   } | null>(null);
   const [managedTag, setManagedTag] = useState<MailTag | null>(null);
+  const [selectedOutboxId, setSelectedOutboxId] = useState<string | null>(null);
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
 
   const previewDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -290,7 +301,7 @@ export default function InboxScreen() {
   });
 
   const activeOutboxItems = useMemo(
-    () => activeOutboxQuery.data ?? [],
+    () => filterVisibleOutboxItems(activeOutboxQuery.data ?? []),
     [activeOutboxQuery.data],
   );
   const visibleOutboxItems = useMemo(() => {
@@ -299,14 +310,15 @@ export default function InboxScreen() {
     }
     return activeOutboxItems;
   }, [activeOutboxItems, scope]);
-  const attentionOutboxItems = useMemo(
+  const selectedOutboxItem = useMemo(
     () =>
-      activeOutboxItems.filter(
-        (item) =>
-          item.state === "failed" ||
-          item.state === "unknown" ||
-          (item.state === "accepted" && item.copyStatus === "failed"),
-      ),
+      selectedOutboxId
+        ? (activeOutboxItems.find((item) => item.id === selectedOutboxId) ?? null)
+        : null,
+    [activeOutboxItems, selectedOutboxId],
+  );
+  const attentionOutboxItems = useMemo(
+    () => activeOutboxItems.filter(isAttentionOutboxItem),
     [activeOutboxItems],
   );
   const hasSendableAccount = useMemo(
@@ -474,24 +486,62 @@ export default function InboxScreen() {
     [busyActionId, invalidateMail, showToast, t],
   );
 
+  const handleSendOrRetryQueuedOutbox = useCallback(
+    async (item: OutboxItem, mode: "sendNow" | "retryNow") => {
+      if (busyActionId) return;
+      setBusyActionId(item.id);
+      try {
+        if (mode === "retryNow") {
+          await mobileClient.outboxRetryNow(item.id);
+        } else {
+          await mobileClient.outboxSendNow(item.id);
+        }
+        invalidateMail();
+        showToast(
+          mode === "retryNow"
+            ? t("mail:outboxView.requeued", {
+                defaultValue: "Re-queued for sending",
+              })
+            : t("mail:outboxView.sendingNowToast", {
+                defaultValue: "Sending now",
+              }),
+        );
+      } catch (error: unknown) {
+        invalidateMail();
+        if (error instanceof MailxApiError && error.code === "alreadySending") {
+          showToast(
+            t("mail:outboxView.alreadySending", {
+              defaultValue: "Sending has already started",
+            }),
+          );
+        } else {
+          showToast(formatMobileError(error, t));
+        }
+      } finally {
+        setBusyActionId(null);
+      }
+    },
+    [busyActionId, invalidateMail, showToast, t],
+  );
+
   const handleRetryFailedOutboxItem = useCallback(
     async (item: OutboxItem) => {
       if (busyActionId) return;
       setBusyActionId(item.id);
       try {
-        if (item.state === "queued") {
-          if (item.attempts > 0) {
-            await mobileClient.outboxRetryNow(item.id);
-          } else {
-            await mobileClient.outboxSendNow(item.id);
-          }
-        } else if (item.state === "failed" && item.draftId) {
+        if (item.state === "failed" && item.draftId) {
           const draft = await mobileClient.draftGet(item.draftId);
           await mobileClient.outboxQueueSend({
             draftId: draft.id,
             expectedRevision: draft.revision,
             clientMutationId: generateUuidV4(),
           });
+          invalidateMail();
+          showToast(
+            t("mail:outboxView.requeued", {
+              defaultValue: "Re-queued for sending",
+            }),
+          );
         } else if (item.state === "accepted" && item.copyStatus === "failed") {
           await mobileClient.outboxRetrySentCopy(item.id);
           invalidateMail();
@@ -500,16 +550,39 @@ export default function InboxScreen() {
               defaultValue: "Retrying Sent copy",
             }),
           );
-          return;
         }
+      } catch (error: unknown) {
+        showToast(formatMobileError(error, t));
+      } finally {
+        setBusyActionId(null);
+      }
+    },
+    [busyActionId, invalidateMail, showToast, t],
+  );
+
+  const handleCancelScheduledOutbox = useCallback(
+    async (item: OutboxItem) => {
+      if (busyActionId) return;
+      setBusyActionId(item.id);
+      try {
+        await mobileClient.outboxCancel(item.id);
         invalidateMail();
         showToast(
-          t("mail:outboxView.requeued", {
-            defaultValue: "Re-queued for sending",
+          t("mail:outboxView.scheduleCanceled", {
+            defaultValue: "Scheduled send canceled and moved back to Drafts",
           }),
         );
       } catch (error: unknown) {
-        showToast(formatMobileError(error, t));
+        invalidateMail();
+        if (error instanceof MailxApiError && error.code === "alreadySending") {
+          showToast(
+            t("mail:outboxView.alreadySending", {
+              defaultValue: "Sending has already started",
+            }),
+          );
+        } else {
+          showToast(formatMobileError(error, t));
+        }
       } finally {
         setBusyActionId(null);
       }
@@ -531,7 +604,16 @@ export default function InboxScreen() {
           });
         }
       } catch (error: unknown) {
-        showToast(formatMobileError(error, t));
+        invalidateMail();
+        if (error instanceof MailxApiError && error.code === "alreadySending") {
+          showToast(
+            t("mail:outboxView.alreadySending", {
+              defaultValue: "Sending has already started",
+            }),
+          );
+        } else {
+          showToast(formatMobileError(error, t));
+        }
       } finally {
         setBusyActionId(null);
       }
@@ -539,48 +621,72 @@ export default function InboxScreen() {
     [busyActionId, invalidateMail, router, showToast, t],
   );
 
+  const handleEditFailedOutbox = useCallback(
+    (item: OutboxItem) => {
+      if (!item.draftId) return;
+      router.push({
+        pathname: "/compose",
+        params: { draftId: item.draftId },
+      });
+    },
+    [router],
+  );
+
   const handleDeleteOutboxItem = useCallback(
     (item: OutboxItem) => {
       if (busyActionId) return;
-      Alert.alert(
-        t("mail:outboxView.deleteConfirmTitle", {
-          defaultValue: "Remove outbox item & draft?",
-        }),
-        t("mail:outboxView.deleteConfirmMessage", {
-          defaultValue:
-            "Removing this outbox item also permanently deletes its draft.",
-        }),
-        [
-          {
-            text: t("common:cancel", { defaultValue: "Cancel" }),
-            style: "cancel",
+      const isQueued = item.state === "queued";
+      const title = isQueued
+        ? t("mail:outboxView.deleteQueuedTitle", {
+            defaultValue: "Delete this scheduled message?",
+          })
+        : t("mail:outboxView.deleteConfirmTitle", {
+            defaultValue: "Remove outbox item & draft?",
+          });
+      const message = isQueued
+        ? t("mail:outboxView.deleteQueuedDescription", {
+            defaultValue:
+              "Scheduled sending will be canceled, and both the message and its draft will be permanently deleted.",
+          })
+        : item.draftId
+          ? t("mail:outboxView.deleteConfirmMessage", {
+              defaultValue:
+                "Removing this outbox item also permanently deletes its draft.",
+            })
+          : t("mail:outboxView.deleteFailedNoDraftDescription", {
+              defaultValue:
+                "This item will be permanently removed from the outbox.",
+            });
+      Alert.alert(title, message, [
+        {
+          text: t("common:cancel", { defaultValue: "Cancel" }),
+          style: "cancel",
+        },
+        {
+          text: t("mail:actions.delete", { defaultValue: "Delete" }),
+          style: "destructive",
+          onPress: () => {
+            setBusyActionId(item.id);
+            const op =
+              item.state === "failed"
+                ? mobileClient.outboxDeleteFailed(item.id)
+                : mobileClient.outboxDelete(item.id);
+            void op
+              .then(() => {
+                invalidateMail();
+                showToast(
+                  t("mail:outboxView.deleted", {
+                    defaultValue: "Outbox item removed",
+                  }),
+                );
+              })
+              .catch((error: unknown) => {
+                showToast(formatMobileError(error, t));
+              })
+              .finally(() => setBusyActionId(null));
           },
-          {
-            text: t("mail:actions.delete", { defaultValue: "Delete" }),
-            style: "destructive",
-            onPress: () => {
-              setBusyActionId(item.id);
-              const op =
-                item.state === "failed"
-                  ? mobileClient.outboxDeleteFailed(item.id)
-                  : mobileClient.outboxDelete(item.id);
-              void op
-                .then(() => {
-                  invalidateMail();
-                  showToast(
-                    t("mail:outboxView.deleted", {
-                      defaultValue: "Outbox item removed",
-                    }),
-                  );
-                })
-                .catch((error: unknown) => {
-                  showToast(formatMobileError(error, t));
-                })
-                .finally(() => setBusyActionId(null));
-            },
-          },
-        ],
-      );
+        },
+      ]);
     },
     [busyActionId, invalidateMail, showToast, t],
   );
@@ -612,6 +718,33 @@ export default function InboxScreen() {
       }
     },
     [busyActionId, invalidateMail, showToast, t],
+  );
+
+  const confirmResolveUnknownResend = useCallback(
+    (item: OutboxItem) => {
+      if (busyActionId) return;
+      Alert.alert(
+        t("mail:outboxView.resendConfirmTitle", {
+          defaultValue: "Are you sure this message was not sent?",
+        }),
+        t("mail:outboxView.resendConfirmMessage", {
+          defaultValue:
+            "If the server already received it, the recipient may get two copies. Resending reuses the same Message-ID.",
+        }),
+        [
+          {
+            text: t("common:cancel", { defaultValue: "Cancel" }),
+            style: "cancel",
+          },
+          {
+            text: t("mail:outboxView.resend", { defaultValue: "Resend" }),
+            style: "destructive",
+            onPress: () => void handleResolveUnknownOutbox(item, "resend"),
+          },
+        ],
+      );
+    },
+    [busyActionId, handleResolveUnknownOutbox, t],
   );
 
   const handleRetryAllFailedOutbox = useCallback(async () => {
@@ -1984,16 +2117,8 @@ export default function InboxScreen() {
             }
           >
             {visibleOutboxItems.map((item) => {
-              const isScheduled =
-                item.state === "queued" && Boolean(item.scheduledAt);
-              const isCopyFailed =
-                item.state === "accepted" && item.copyStatus === "failed";
-              const isCopyPending =
-                item.state === "accepted" && item.copyStatus === "pending";
-              const isAttention =
-                item.state === "failed" ||
-                item.state === "unknown" ||
-                isCopyFailed;
+              const actions = classifyOutboxActions(item);
+              const heldReason = getOutboxHeldReason(item, t);
               const isItemBusy = busyActionId === item.id;
               const stateLabel =
                 item.state === "sending"
@@ -2008,35 +2133,46 @@ export default function InboxScreen() {
                       ? t("mail:outboxView.stateUnknown", {
                           defaultValue: "Needs Confirmation",
                         })
-                      : isCopyFailed
+                      : actions.isCopyFailed
                         ? t("mail:outboxView.stateCopyFailed", {
                             defaultValue: "Sent · Copy Failed",
                           })
-                        : isCopyPending
+                        : actions.isCopyPending
                           ? t("mail:outboxView.stateCopyPending", {
                               defaultValue: "Sent · Saving Copy",
                             })
-                          : isScheduled
-                            ? t("mail:outboxView.stateScheduled", {
-                                time: formatScheduledWakeTime(
-                                  item.scheduledAt!,
-                                  i18n.language || "zh-CN",
-                                  new Date(),
-                                ),
-                                defaultValue: `Scheduled · ${formatScheduledWakeTime(
-                                  item.scheduledAt!,
-                                  i18n.language || "zh-CN",
-                                  new Date(),
-                                )}`,
+                          : actions.canRetryNow
+                            ? t("mail:outboxView.stateRetryLater", {
+                                defaultValue: "Retrying later",
                               })
-                            : t("mail:outboxView.stateQueued", {
-                                defaultValue: "Queued",
-                              });
-              const recipientsText =
-                item.recipients.join(", ") ||
+                            : actions.isScheduled && !heldReason
+                              ? t("mail:outboxView.stateScheduled", {
+                                  time: formatScheduledWakeTime(
+                                    item.scheduledAt!,
+                                    i18n.language || "zh-CN",
+                                    new Date(),
+                                  ),
+                                  defaultValue: `Scheduled · ${formatScheduledWakeTime(
+                                    item.scheduledAt!,
+                                    i18n.language || "zh-CN",
+                                    new Date(),
+                                  )}`,
+                                })
+                              : t("mail:outboxView.stateQueued", {
+                                  defaultValue: "Queued",
+                                });
+              const recipientsText = formatOutboxRecipientsPreview(
+                item,
                 t("mail:draftsView.noRecipients", {
                   defaultValue: "(No recipients)",
-                });
+                }),
+                (names, count) =>
+                  t("mail:outboxView.recipientsMore", {
+                    names,
+                    count,
+                    defaultValue: `${names} (${count} total)`,
+                  }),
+              );
               const outboxAccount = accountsById.get(item.accountId);
               const firstOutboxRecipient =
                 item.recipients[0] || outboxAccount?.emailAddress || item.id;
@@ -2044,15 +2180,25 @@ export default function InboxScreen() {
                 firstOutboxRecipient,
                 palette.isDark,
               );
+              const localizedFailureSummary = item.error
+                ? formatOutboxErrorReason(item.error.reason, t)
+                : null;
+              const localizedCopyError = actions.isCopyFailed
+                ? formatOutboxCopyError(item.copyError, t)
+                : null;
 
               return (
-                <View
+                <Pressable
                   key={item.id}
-                  style={[
+                  onPress={() => setSelectedOutboxId(item.id)}
+                  accessibilityRole="button"
+                  style={({ pressed }) => [
                     styles.cardRow,
                     {
-                      backgroundColor: palette.surfaceMuted,
-                      borderColor: isAttention
+                      backgroundColor: pressed
+                        ? palette.rowPressBg
+                        : palette.surfaceMuted,
+                      borderColor: actions.isAttention
                         ? palette.controlDestructiveBorder
                         : palette.cardBorder,
                     },
@@ -2090,9 +2236,9 @@ export default function InboxScreen() {
                           style={[
                             styles.draftBadge,
                             {
-                              backgroundColor: isAttention
+                              backgroundColor: actions.isAttention
                                 ? palette.controlDestructiveBg
-                                : isScheduled
+                                : actions.isScheduled || actions.isHeld
                                   ? palette.warningBg
                                   : palette.controlActiveBg,
                             },
@@ -2102,9 +2248,9 @@ export default function InboxScreen() {
                             style={[
                               styles.draftBadgeText,
                               {
-                                color: isAttention
+                                color: actions.isAttention
                                   ? palette.destructive
-                                  : isScheduled
+                                  : actions.isScheduled || actions.isHeld
                                     ? palette.snoozeOrange
                                     : palette.controlActiveText,
                               },
@@ -2115,7 +2261,7 @@ export default function InboxScreen() {
                           </Text>
                         </View>
                         {item.state === "sending" ||
-                        isCopyPending ||
+                        actions.isCopyPending ||
                         isItemBusy ? (
                           <ActivityIndicator
                             size="small"
@@ -2133,7 +2279,7 @@ export default function InboxScreen() {
                     </View>
                   </View>
 
-                  {item.error ? (
+                  {item.state === "failed" && localizedFailureSummary ? (
                     <View
                       style={[
                         styles.outboxErrorBox,
@@ -2145,11 +2291,72 @@ export default function InboxScreen() {
                           styles.outboxErrorDetail,
                           { color: palette.destructive },
                         ]}
+                        numberOfLines={2}
                       >
-                        {item.error.text || item.error.reason}
+                        {localizedFailureSummary}
+                        {item.error?.rejected.length
+                          ? ` · ${t("mail:outboxView.rejectedCountHint", {
+                              count: item.error.rejected.length,
+                              defaultValue: `${item.error.rejected.length} recipient(s) rejected`,
+                            })}`
+                          : item.error?.text && item.error.reason !== "unknown"
+                            ? ` (${item.error.smtpCode ? `${item.error.smtpCode} ` : ""}${item.error.text})`
+                            : ""}
                       </Text>
                     </View>
-                  ) : isCopyFailed && item.copyError ? (
+                  ) : heldReason ? (
+                    <View
+                      style={[
+                        styles.outboxErrorBox,
+                        { backgroundColor: palette.warningBg },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.outboxErrorDetail,
+                          { color: palette.warning },
+                        ]}
+                        numberOfLines={2}
+                      >
+                        {heldReason}
+                      </Text>
+                    </View>
+                  ) : actions.canRetryNow && item.nextAttemptAt ? (
+                    <View
+                      style={[
+                        styles.outboxErrorBox,
+                        { backgroundColor: palette.warningBg },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.outboxErrorDetail,
+                          { color: palette.warning },
+                        ]}
+                        numberOfLines={2}
+                      >
+                        {t("mail:outboxView.nextRetryDetail", {
+                          reason: localizedFailureSummary
+                            ? `${localizedFailureSummary}. `
+                            : "",
+                          time: formatScheduledWakeTime(
+                            item.nextAttemptAt,
+                            i18n.language || "zh-CN",
+                            new Date(),
+                          ),
+                          defaultValue: `${
+                            localizedFailureSummary
+                              ? `${localizedFailureSummary}. `
+                              : ""
+                          }Next attempt: ${formatScheduledWakeTime(
+                            item.nextAttemptAt,
+                            i18n.language || "zh-CN",
+                            new Date(),
+                          )}`,
+                        })}
+                      </Text>
+                    </View>
+                  ) : actions.isCopyFailed && localizedCopyError ? (
                     <View
                       style={[
                         styles.outboxErrorBox,
@@ -2161,8 +2368,9 @@ export default function InboxScreen() {
                           styles.outboxErrorDetail,
                           { color: palette.destructive },
                         ]}
+                        numberOfLines={2}
                       >
-                        {item.copyError}
+                        {localizedCopyError}
                       </Text>
                     </View>
                   ) : item.state === "unknown" ? (
@@ -2177,6 +2385,7 @@ export default function InboxScreen() {
                           styles.outboxErrorDetail,
                           { color: palette.destructive },
                         ]}
+                        numberOfLines={2}
                       >
                         {t("mail:outboxView.unknownHint", {
                           defaultValue:
@@ -2189,54 +2398,102 @@ export default function InboxScreen() {
                   <GlassPillGroup spacing={8} style={styles.outboxCardActions}>
                     {item.state === "queued" ? (
                       <>
-                        <GlassButton
-                          compact
-                          active
-                          disabled={busyActionId !== null}
-                          onPress={() => void handleRetryFailedOutboxItem(item)}
-                          label={t("mail:outboxView.sendNow", {
-                            defaultValue: "Send now",
-                          })}
-                          accessibilityLabel={t("mail:outboxView.sendNow", {
-                            defaultValue: "Send now",
-                          })}
-                        />
-                        <GlassButton
-                          compact
-                          disabled={busyActionId !== null}
-                          onPress={() => void handleCancelAndEditOutbox(item)}
-                          label={t("mail:outboxView.cancelAndEdit", {
-                            defaultValue: "Cancel & Edit",
-                          })}
-                          accessibilityLabel={t("mail:outboxView.cancelAndEdit", {
-                            defaultValue: "Cancel & Edit",
-                          })}
-                        />
-                        <GlassButton
-                          compact
-                          destructive
-                          disabled={busyActionId !== null}
-                          onPress={() => handleDeleteOutboxItem(item)}
-                          accessibilityLabel={t("mail:actions.delete", {
-                            defaultValue: "Delete",
-                          })}
-                          icon={
-                            <Ionicons
-                              name="trash-outline"
-                              size={16}
-                              color={palette.destructive}
-                            />
-                          }
-                        />
+                        {actions.canRetryNow ? (
+                          <GlassButton
+                            compact
+                            active
+                            disabled={busyActionId !== null}
+                            onPress={() =>
+                              void handleSendOrRetryQueuedOutbox(
+                                item,
+                                "retryNow",
+                              )
+                            }
+                            label={t("mail:outboxView.retryNow", {
+                              defaultValue: "Retry now",
+                            })}
+                            accessibilityLabel={t("mail:outboxView.retryNow", {
+                              defaultValue: "Retry now",
+                            })}
+                          />
+                        ) : actions.canSendNow ? (
+                          <GlassButton
+                            compact
+                            active
+                            disabled={busyActionId !== null}
+                            onPress={() =>
+                              void handleSendOrRetryQueuedOutbox(
+                                item,
+                                "sendNow",
+                              )
+                            }
+                            label={t("mail:outboxView.sendNow", {
+                              defaultValue: "Send now",
+                            })}
+                            accessibilityLabel={t("mail:outboxView.sendNow", {
+                              defaultValue: "Send now",
+                            })}
+                          />
+                        ) : null}
+                        {actions.canCancelAndEdit ? (
+                          <GlassButton
+                            compact
+                            disabled={busyActionId !== null}
+                            onPress={() => void handleCancelAndEditOutbox(item)}
+                            label={t("mail:outboxView.cancelAndEdit", {
+                              defaultValue: "Cancel & Edit",
+                            })}
+                            accessibilityLabel={t(
+                              "mail:outboxView.cancelAndEdit",
+                              {
+                                defaultValue: "Cancel & Edit",
+                              },
+                            )}
+                          />
+                        ) : null}
+                        {actions.canDelete ? (
+                          <GlassButton
+                            compact
+                            destructive
+                            disabled={busyActionId !== null}
+                            onPress={() => handleDeleteOutboxItem(item)}
+                            accessibilityLabel={t("mail:actions.delete", {
+                              defaultValue: "Delete",
+                            })}
+                            icon={
+                              <Ionicons
+                                name="trash-outline"
+                                size={16}
+                                color={palette.destructive}
+                              />
+                            }
+                          />
+                        ) : null}
                       </>
                     ) : null}
 
                     {item.state === "failed" ? (
                       <>
-                        {item.draftId ? (
+                        {actions.canEditFailed ? (
                           <GlassButton
                             compact
                             active
+                            disabled={busyActionId !== null}
+                            onPress={() => handleEditFailedOutbox(item)}
+                            label={t("mail:outboxView.editAndResend", {
+                              defaultValue: "Edit & Resend",
+                            })}
+                            accessibilityLabel={t(
+                              "mail:outboxView.editAndResend",
+                              {
+                                defaultValue: "Edit & Resend",
+                              },
+                            )}
+                          />
+                        ) : null}
+                        {actions.canRetryFailed ? (
+                          <GlassButton
+                            compact
                             disabled={busyActionId !== null}
                             onPress={() =>
                               void handleRetryFailedOutboxItem(item)
@@ -2247,24 +2504,6 @@ export default function InboxScreen() {
                             })}
                           />
                         ) : null}
-                        {item.draftId ? (
-                          <GlassButton
-                            compact
-                            disabled={busyActionId !== null}
-                            onPress={() =>
-                              router.push({
-                                pathname: "/compose",
-                                params: { draftId: item.draftId! },
-                              })
-                            }
-                            label={t("mail:outboxView.editDraft", {
-                              defaultValue: "Edit draft",
-                            })}
-                            accessibilityLabel={t("mail:outboxView.editDraft", {
-                              defaultValue: "Edit draft",
-                            })}
-                          />
-                        ) : null}
                         <GlassButton
                           compact
                           destructive
@@ -2284,7 +2523,7 @@ export default function InboxScreen() {
                       </>
                     ) : null}
 
-                    {isCopyFailed ? (
+                    {actions.canRetrySentCopy ? (
                       <GlassButton
                         compact
                         active
@@ -2299,7 +2538,7 @@ export default function InboxScreen() {
                       />
                     ) : null}
 
-                    {item.state === "unknown" ? (
+                    {actions.canResolveUnknown ? (
                       <>
                         <GlassButton
                           compact
@@ -2316,11 +2555,9 @@ export default function InboxScreen() {
                         />
                         <GlassButton
                           compact
-                          active
+                          destructive
                           disabled={busyActionId !== null}
-                          onPress={() =>
-                            void handleResolveUnknownOutbox(item, "resend")
-                          }
+                          onPress={() => confirmResolveUnknownResend(item)}
                           label={t("mail:outboxView.resend", {
                             defaultValue: "Resend",
                           })}
@@ -2331,7 +2568,7 @@ export default function InboxScreen() {
                       </>
                     ) : null}
                   </GlassPillGroup>
-                </View>
+                </Pressable>
               );
             })}
           </ScrollView>
@@ -3199,6 +3436,39 @@ export default function InboxScreen() {
           );
         }}
       </BottomSheetModal>
+
+      {/* Outbox Queue Item Detail & Resolution Sheet */}
+      <OutboxDetailSheet
+        visible={selectedOutboxItem !== null}
+        item={selectedOutboxItem}
+        account={
+          selectedOutboxItem
+            ? accountsById.get(selectedOutboxItem.accountId)
+            : undefined
+        }
+        busy={busyActionId !== null}
+        onClose={() => setSelectedOutboxId(null)}
+        onSendNow={(item) => void handleSendOrRetryQueuedOutbox(item, "sendNow")}
+        onRetryNow={(item) =>
+          void handleSendOrRetryQueuedOutbox(item, "retryNow")
+        }
+        onCancelSchedule={(item) => void handleCancelScheduledOutbox(item)}
+        onCancelAndEdit={(item) => void handleCancelAndEditOutbox(item)}
+        onEditFailed={handleEditFailedOutbox}
+        onRetryFailed={(item) => void handleRetryFailedOutboxItem(item)}
+        onRetrySentCopy={(item) => void handleRetryFailedOutboxItem(item)}
+        onMarkUnknownSent={(item) =>
+          void handleResolveUnknownOutbox(item, "markSent")
+        }
+        onConfirmUnknownResend={confirmResolveUnknownResend}
+        onDelete={handleDeleteOutboxItem}
+        onOpenAccountSettings={(accountId) =>
+          router.push({
+            pathname: "/accounts/add",
+            params: { editId: encodeURIComponent(accountId) },
+          })
+        }
+      />
     </View>
   );
 }

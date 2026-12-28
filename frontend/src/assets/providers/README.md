@@ -81,6 +81,7 @@
 ## Gmail
 
 - 文件：`gmail.svg`，192 × 192 静态 SVG，直接保存 Google 官方原文件，1,298 字节；统一用于浅深主题，透明背景，没有修改路径、渐变或尺寸。
+- 移动端栅格副本：`gmail.png`，192 × 192 RGBA PNG，7,572 字节。因 React Native 端需打包 PNG，由上述官方 `gmail.svg` 经 `@resvg/resvg-js` 按原始 192 × 192 画布忠实栅格解码生成，未裁切、缩放、去背景、改色或重画；原 SVG SHA-256：`0a242131424b796a26247a8edd41d66fa294da6d177897526a19b7e81aedfdb8`；本地 PNG SHA-256：`00a41522d18e0a708cc1fab65df2537be0debc50dcc43f617ef40104b4a09a1e`。
 - 来源页面：[Gmail 产品页](https://workspace.google.com/products/gmail/)，核验日期：2026-11-08。页面导航中 `alt="Gmail"` 的产品图标引用下方原图。
 - 原图：[Gmail 192px SVG](https://www.gstatic.com/images/branding/productlogos/gmail_2026/v2/web/192px.svg)，`content-type: image/svg+xml`，`last-modified: Mon, 09 Mar 2026 22:48:00 GMT`。本地文件与下载原件字节一致；只含路径与内部渐变，没有脚本、外部资源或字体依赖。
 
@@ -162,6 +163,7 @@ QQ 邮箱与网易邮箱的核验日期：2026-10-30；中国移动 139 邮箱�
 | `mail-189.png` | `035bae21488c681be4911a17ae0e20e2cbe71f737e01bfb752ed022d846ce4b0` |
 | `icloud-mail.png` | `eb04a20229ea2fe673b7b78bf84213176a8ae765bf5c5ec88ac5c2458585f869` |
 | `gmail.svg` | `0a242131424b796a26247a8edd41d66fa294da6d177897526a19b7e81aedfdb8` |
+| `gmail.png` | `00a41522d18e0a708cc1fab65df2537be0debc50dcc43f617ef40104b4a09a1e` |
 | `outlook.svg` | `81bfb24bb128298a9ed0ea6fe8d9ba8cff703b26d6a7cbd18cc4314cecba8f1f` |
 | `microsoft.svg` | `929f48f88c8ca7f3f5d294be47ec4caf51acc28ac25340c19a903125d7ecd84a` |
 | `exchange.png` | `c5b2dbc1cc27483d5513ed183a5dedac5d59ad101a57593909b24e1048281ebd` |
