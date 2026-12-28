@@ -1029,6 +1029,36 @@ impl MailxCore {
         })
         .await
     }
+
+    /// Read-only cached translation lookup returning both the optional
+    /// translated subject and body segments without contending on the main
+    /// write lock (used by print document assembly).
+    pub async fn body_stored_translation(
+        &self,
+        binding: &BodyBinding,
+        target: String,
+        include_quotes: bool,
+    ) -> Result<Option<(Option<String>, Vec<Option<String>>)>, AppError> {
+        if !languages::is_target(&target) {
+            return Err(AppError::validation("target"));
+        }
+        let binding = binding.clone();
+        self.blocking(move |core| {
+            let service = core.read_accounts()?;
+            let current_raw = super::bodies::check_stamp(&service, &binding)?;
+            Ok(service
+                .translation_get(&TranslationKey {
+                    message_id: &binding.identity.message_id,
+                    target_language: &target,
+                    include_quotes,
+                    raw_sha256: &current_raw.sha256,
+                    sanitizer_version: binding.sanitizer_version,
+                    segmenter_version: SEGMENTER_VERSION,
+                })?
+                .map(|row| (row.subject, row.segments)))
+        })
+        .await
+    }
 }
 
 /// The model target belongs to the `ai` service only; it is required there.

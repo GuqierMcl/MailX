@@ -31,6 +31,8 @@ use tauri::{
 use uuid::Uuid;
 
 const MAX_DOCUMENTS: usize = 128;
+const MAX_PRINT_JOBS: usize = 32;
+const MAX_PRINT_DOCUMENTS: usize = MAX_PRINT_JOBS * mailx_core::mail::print::MAX_PRINT_MESSAGES;
 pub(crate) const LINK_EVENT: &str = "mailx://link-request";
 pub(crate) const ACTION_ITEM_EVENT: &str = "mailx://action-item-request";
 /// The origin body frames load from. wry hands the handler a request rewritten
@@ -67,14 +69,16 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
                 // answers the frame: an unanswered request leaves a blank
                 // body, a 404 lets the reader retry and then explain.
                 let work = tauri::async_runtime::spawn(async move {
-                    let mut core = (label == "main")
+                    let parsed_route = parse_route(&request.uri().to_string());
+                    let authorized = parsed_route
+                        .as_ref()
+                        .is_some_and(|(r, _)| protocol.authorize_window_route(&label, r));
+                    let mut core = authorized
                         .then(|| app.try_state::<crate::state::DesktopState>())
                         .flatten()
                         .and_then(|state| state.core().ok());
-                    if matches!(
-                        parse_route(&request.uri().to_string()),
-                        Some((Route::Document { .. }, _))
-                    ) && let Some(state) = app.try_state::<crate::state::DesktopState>()
+                    if matches!(parsed_route, Some((Route::Document { .. }, _)))
+                        && let Some(state) = app.try_state::<crate::state::DesktopState>()
                         && let Ok(snapshot) = state.settings(|store| store.get()).await
                     {
                         protocol.set_appearance(snapshot.settings.appearance);
@@ -82,9 +86,7 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
                         protocol
                             .set_detect_action_items(snapshot.settings.mail.detect_action_items);
                     }
-                    if let Some((Route::Remote { id, token, .. }, _)) =
-                        parse_route(&request.uri().to_string())
-                    {
+                    if let Some((Route::Remote { id, token, .. }, _)) = parsed_route {
                         let allowed =
                             if let Some(state) = app.try_state::<crate::state::DesktopState>() {
                                 state
@@ -205,6 +207,17 @@ struct Document {
 }
 
 #[derive(Clone)]
+struct PrintJob {
+    html: String,
+    image_scope: String,
+    script_sha256: &'static str,
+    members: Vec<(String, String)>,
+    openpgp_guards: Vec<mailx_core::OpenPgpLiveGuard>,
+    account_ids: Vec<String>,
+    expires_at: Instant,
+}
+
+#[derive(Clone)]
 struct Confirmation {
     document: Document,
     index: usize,
@@ -219,6 +232,8 @@ pub(crate) struct BodyProtocol {
     detect_action_items: Mutex<bool>,
     webview_runtime: Mutex<crate::webview_runtime::WebViewRuntimeStatus>,
     documents: Mutex<HashMap<String, Document>>,
+    print_documents: Mutex<HashMap<String, Document>>,
+    print_jobs: Mutex<HashMap<String, PrintJob>>,
     confirmations: Mutex<HashMap<String, Confirmation>>,
 }
 
@@ -390,7 +405,7 @@ fn body_theme_script_hash() -> &'static str {
 /// (`mailx:body-key`), handles `mailx:body-select-all`
 /// from the trusted parent, and notifies the parent to dismiss an open menu on
 /// primary pointerdown, Escape, or scroll.
-pub(crate) const LINK_MENU_SCRIPT: &str = "(function(){var doc=document;var win=window;var parentWin=win.parent;var post=parentWin&&typeof parentWin.postMessage==='function'?parentWin.postMessage.bind(parentWin):null;var addEvt=EventTarget.prototype.addEventListener;var prevent=Event.prototype.preventDefault;var closest=Element.prototype.closest;var getAttr=Element.prototype.getAttribute;var setAttr=Element.prototype.setAttribute;var getRect=Element.prototype.getBoundingClientRect;var qsa=Document.prototype.querySelectorAll;var qs=Document.prototype.querySelector;var clsAdd=DOMTokenList.prototype.add;var clsRm=DOMTokenList.prototype.remove;var WM=typeof WeakMap==='function'?WeakMap:null;var hydratedDescs=WM?new WM():null;var slotByEl=WM?new WM():null;var slotEls=[];var MAX_HYDRATE_SLOTS=200;var getSel=typeof win.getSelection==='function'?win.getSelection.bind(win):null;var selToStr=typeof Selection!=='undefined'&&Selection.prototype&&typeof Selection.prototype.toString==='function'?Selection.prototype.toString:null;var selRmAll=typeof Selection!=='undefined'&&Selection.prototype&&typeof Selection.prototype.removeAllRanges==='function'?Selection.prototype.removeAllRanges:null;var selAllCh=typeof Selection!=='undefined'&&Selection.prototype&&typeof Selection.prototype.selectAllChildren==='function'?Selection.prototype.selectAllChildren:null;var URLCtor=win.URL;var bodyDesc=Object.getOwnPropertyDescriptor(Document.prototype,'body')||(typeof HTMLDocument!=='undefined'?Object.getOwnPropertyDescriptor(HTMLDocument.prototype,'body'):null);var targetDesc=Object.getOwnPropertyDescriptor(Event.prototype,'target');var defPrevDesc=Object.getOwnPropertyDescriptor(Event.prototype,'defaultPrevented');var nodeTypeDesc=Object.getOwnPropertyDescriptor(Node.prototype,'nodeType');var parentElDesc=Object.getOwnPropertyDescriptor(Node.prototype,'parentElement');var tagDesc=Object.getOwnPropertyDescriptor(Element.prototype,'tagName');var clientXDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'clientX');var clientYDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'clientY');var buttonDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'button');var metaDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'metaKey');var ctrlDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'ctrlKey');var shiftDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'shiftKey');var altDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'altKey');var keyDesc=Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,'key');var kMetaDesc=Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,'metaKey');var kCtrlDesc=Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,'ctrlKey');var kShiftDesc=Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,'shiftKey');var kAltDesc=Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,'altKey');var kCompDesc=Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,'isComposing');var kCodeDesc=Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,'keyCode');var kRepeatDesc=Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,'repeat');var imgCompDesc=typeof HTMLImageElement!=='undefined'?Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'complete'):null;var imgNatWDesc=typeof HTMLImageElement!=='undefined'?Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'naturalWidth'):null;var imgNatHDesc=typeof HTMLImageElement!=='undefined'?Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'naturalHeight'):null;if(!post||!addEvt||!prevent||!closest||!getAttr||!setAttr||!getRect||!URLCtor||!targetDesc||!targetDesc.get||!nodeTypeDesc||!nodeTypeDesc.get||!parentElDesc||!parentElDesc.get)return;function dismiss(){try{post({type:'mailx:body-dismiss-menu'},'*');}catch(_){}}function parseBodyOrigin(u){return (u.protocol==='mailx-body:'&&u.hostname==='localhost')||(u.protocol==='http:'&&u.hostname==='mailx-body.localhost');}function parseNonNegInt(raw){if(!raw||!/^(0|[1-9]\\d*)$/.test(raw))return null;var n=Number(raw);return Number.isSafeInteger(n)&&n>=0?n:null;}function parseImgDesc(img){if(!img)return null;var comp=imgCompDesc&&imgCompDesc.get?imgCompDesc.get.call(img):true;var nw=imgNatWDesc&&imgNatWDesc.get?imgNatWDesc.get.call(img):0;var nh=imgNatHDesc&&imgNatHDesc.get?imgNatHDesc.get.call(img):0;var loaded=Boolean(comp&&nw>0&&nh>0);var alt=(getAttr.call(img,'alt')||'').slice(0,200);var saved=hydratedDescs?hydratedDescs.get(img):null;if(saved){return saved.kind==='part'?{kind:'part',cid:saved.cid,alt:alt,loaded:loaded,nw:nw,nh:nh}:{kind:saved.kind,index:saved.index,alt:alt,loaded:loaded,nw:nw,nh:nh};}var src=getAttr.call(img,'src');if(!src)return null;if(src.indexOf('data:image/')===0){var di=parseNonNegInt(getAttr.call(img,'data-inline-image'));if(di===null)return null;return {kind:'data',index:di,alt:alt,loaded:loaded,nw:nw,nh:nh};}var u;try{u=new URLCtor(src);}catch(_){return null;}if(!parseBodyOrigin(u))return null;var parts=u.pathname.split('/');if(parts.length!==4)return null;if(parts[1]==='part'){if(!parts[3])return null;try{return {kind:'part',cid:decodeURIComponent(parts[3]),alt:alt,loaded:loaded,nw:nw,nh:nh};}catch(_){return null;}}if(parts[1]==='partindex'||parts[1]==='remote'){var idx=parseNonNegInt(parts[3]);if(idx===null)return null;return {kind:parts[1]==='partindex'?'partIndex':'remote',index:idx,alt:alt,loaded:loaded,nw:nw,nh:nh};}return null;}function toGalleryItem(d){return d.kind==='part'?{kind:'part',cid:d.cid,alt:d.alt}:{kind:d.kind,index:d.index,alt:d.alt};}function toHydrateSource(d){if(!d||d.kind==='data')return null;return d.kind==='part'?{kind:'part',cid:d.cid}:{kind:d.kind,index:d.index};}function registerHydrateSlot(img,d){var srcObj=toHydrateSource(d);if(!srcObj)return null;if(slotByEl&&slotByEl.has(img))return {slotId:slotByEl.get(img),source:srcObj};if(slotEls.length>=MAX_HYDRATE_SLOTS)return null;var slotId=slotEls.length;slotEls.push(img);if(slotByEl)slotByEl.set(img,slotId);if(hydratedDescs)hydratedDescs.set(img,srcObj);return {slotId:slotId,source:srcObj};}function collectHydrateSlots(){var out=[];if(!qsa)return out;var list=qsa.call(doc,'img[src]');for(var i=0;i<list.length&&out.length<MAX_HYDRATE_SLOTS;i++){var img=list[i];var d=parseImgDesc(img);if(!d||d.kind==='data'||d.loaded)continue;var reg=registerHydrateSlot(img,d);if(reg)out.push(reg);}return out;}function parseZoomable(img){if(!img)return null;if(closest.call(img,'a[href],summary'))return null;var d=parseImgDesc(img);if(!d||!d.loaded||d.nw<64||d.nh<64)return null;var r=getRect.call(img);if(r.width<48||r.height<48)return null;return toGalleryItem(d);}function buildGallery(targetImg,targetItem){var items=[];var activeIndex=0;var found=false;var list=qsa?qsa.call(doc,'img[src]'):[targetImg];for(var i=0;i<list.length&&items.length<50;i++){var item=list[i]===targetImg?targetItem:parseZoomable(list[i]);if(!item)continue;if(list[i]===targetImg){activeIndex=items.length;found=true;}items.push(item);}if(!found){if(items.length>=50)items[49]=targetItem;else items.push(targetItem);activeIndex=items.length-1;}return {items:items,activeIndex:activeIndex};}function parseLink(a){if(!a)return null;var href=getAttr.call(a,'href');if(!href)return null;var u;try{u=new URLCtor(href);}catch(_){return null;}if(!parseBodyOrigin(u))return null;var parts=u.pathname.split('/');if(parts.length!==4||(parts[1]!=='link'&&parts[1]!=='action'))return null;var idx=parseNonNegInt(parts[3]);if(idx===null)return null;return {kind:parts[1],index:idx};}function parseOversized(el){var o=el?closest.call(el,'[data-oversized-cid],[data-oversized-part]'):null;if(!o)return null;var cid=getAttr.call(o,'data-oversized-cid');if(cid)return {el:o,kind:'part',cid:cid};var idx=parseNonNegInt(getAttr.call(o,'data-oversized-part'));return idx===null?null:{el:o,kind:'partIndex',index:idx};}function saveOversized(ev,el,repeated){var o=parseOversized(el);if(!o||getAttr.call(o.el,'role')!=='button')return false;prevent.call(ev);if(!repeated)post({type:'mailx:body-image-save',source:toHydrateSource(o)},'*');return true;}function markZoomable(img){if(!img||!img.classList)return;if(parseZoomable(img))clsAdd.call(img.classList,'mailx-zoomable');else clsRm.call(img.classList,'mailx-zoomable');}function scanImages(){try{if(!qsa)return;var list=qsa.call(doc,'img[src]');for(var i=0;i<list.length;i++)markZoomable(list[i]);}catch(_){}}function onClick(ev){try{var btn=buttonDesc&&buttonDesc.get?buttonDesc.get.call(ev):0;if(btn!==0)return;var meta=Boolean(metaDesc&&metaDesc.get&&metaDesc.get.call(ev));var ctrl=Boolean(ctrlDesc&&ctrlDesc.get&&ctrlDesc.get.call(ev));var shift=Boolean(shiftDesc&&shiftDesc.get&&shiftDesc.get.call(ev));var alt=Boolean(altDesc&&altDesc.get&&altDesc.get.call(ev));if(shift||alt)return;var t=targetDesc.get.call(ev);var el=t?(nodeTypeDesc.get.call(t)===1?t:parentElDesc.get.call(t)):null;if(!el)return;var a=closest.call(el,'a[href]');var link=parseLink(a);if(link){prevent.call(ev);post({type:'mailx:body-link-click',kind:link.kind,index:link.index},'*');return;}if(meta||ctrl)return;var tag=tagDesc&&tagDesc.get?tagDesc.get.call(el):'';if(tag!=='IMG'){saveOversized(ev,el,false);return;}var clicked=parseZoomable(el);if(!clicked)return;prevent.call(ev);var g=buildGallery(el,clicked);post({type:'mailx:body-image-open',activeIndex:g.activeIndex,items:g.items},'*');}catch(_){}}function onContext(ev){try{prevent.call(ev);var t=targetDesc.get.call(ev);var el=t?(nodeTypeDesc.get.call(t)===1?t:parentElDesc.get.call(t)):null;var a=el?closest.call(el,'a[href]'):null;var link=parseLink(a);var tag=el&&tagDesc&&tagDesc.get?tagDesc.get.call(el):'';var imgEl=el?(tag==='IMG'?el:closest.call(el,'img')):null;var imgDesc=imgEl?parseImgDesc(imgEl):null;var image=null;if(imgDesc){var item=toGalleryItem(imgDesc);var g=imgDesc.loaded?buildGallery(imgEl,item):null;image=imgDesc.kind==='part'?{kind:'part',cid:imgDesc.cid,alt:imgDesc.alt,loaded:imgDesc.loaded,gallery:g?g.items:null,activeIndex:g?g.activeIndex:0}:{kind:imgDesc.kind,index:imgDesc.index,alt:imgDesc.alt,loaded:imgDesc.loaded,gallery:g?g.items:null,activeIndex:g?g.activeIndex:0};}var ov=imgDesc?null:parseOversized(el);if(ov){image=toHydrateSource(ov);image.alt='';image.loaded=false;image.oversized=true;}var blockedEl=!imgDesc&&el?closest.call(el,'[data-blocked-remote]'):null;var blockedRemoteIndex=blockedEl?parseNonNegInt(getAttr.call(blockedEl,'data-blocked-remote')):null;var x=clientXDesc&&clientXDesc.get?clientXDesc.get.call(ev):0;var y=clientYDesc&&clientYDesc.get?clientYDesc.get.call(ev):0;if(!Number.isFinite(x)||!Number.isFinite(y)||(x<=0&&y<=0)){var anchorEl=imgEl||(ov&&ov.el)||blockedEl||a||el||(bodyDesc&&bodyDesc.get?bodyDesc.get.call(doc):null);if(anchorEl){var r=getRect.call(anchorEl);if(!r.width&&!r.height&&el&&el!==anchorEl)r=getRect.call(el);x=r.left+Math.min(16,(r.width||0)/2);y=r.top+(r.height||0)/2;}else{x=16;y=16;}}var sel='';if(getSel){var s=getSel();if(s){sel=(selToStr?selToStr.call(s):String(s)).slice(0,1000000);}}post({type:'mailx:body-context-menu',x:x,y:y,selection:sel,link:link,image:image,blockedRemoteIndex:blockedRemoteIndex},'*');}catch(_){dismiss();}}function onMsg(ev){try{if(!ev||ev.source!==parentWin||!ev.data||typeof ev.data!=='object')return;if(ev.data.type==='mailx:body-select-all'){var root=(qs&&qs.call(doc,'.mailx-page'))||(bodyDesc&&bodyDesc.get?bodyDesc.get.call(doc):null);var s=getSel&&getSel();if(root&&s&&selRmAll&&selAllCh){selRmAll.call(s);selAllCh.call(s,root);}}else if(ev.data.type==='mailx:body-collect-images'){post({type:'mailx:body-hydrate-slots',slots:collectHydrateSlots()},'*');}else if(ev.data.type==='mailx:body-hydrate-image'){var sid=ev.data.slotId;var du=ev.data.dataUrl;if(typeof sid==='number'&&Number.isSafeInteger(sid)&&sid>=0&&sid<slotEls.length&&typeof du==='string'&&/^data:image\\/(png|jpeg|gif|webp|avif|bmp|x-icon);base64,/i.test(du)){setAttr.call(slotEls[sid],'src',du);}}}catch(_){}}function onPointer(ev){try{var btn=buttonDesc&&buttonDesc.get?buttonDesc.get.call(ev):0;if(btn!==2&&btn!==3&&btn!==4)dismiss();}catch(_){}}function onMouseNavDown(ev){try{var btn=buttonDesc&&buttonDesc.get?buttonDesc.get.call(ev):-1;if(btn===3||btn===4)prevent.call(ev);}catch(_){}}function onAuxClick(ev){try{var btn=buttonDesc&&buttonDesc.get?buttonDesc.get.call(ev):-1;if(btn===3||btn===4){prevent.call(ev);return;}if(btn!==1)return;var shift=Boolean(shiftDesc&&shiftDesc.get&&shiftDesc.get.call(ev));var alt=Boolean(altDesc&&altDesc.get&&altDesc.get.call(ev));if(shift||alt)return;var t=targetDesc.get.call(ev);var el=t?(nodeTypeDesc.get.call(t)===1?t:parentElDesc.get.call(t)):null;var a=el?closest.call(el,'a[href]'):null;var link=parseLink(a);if(link&&link.kind==='link'){prevent.call(ev);post({type:'mailx:body-link-click',kind:'link',index:link.index},'*');}}catch(_){}}function onMouseNavUp(ev){try{var btn=buttonDesc&&buttonDesc.get?buttonDesc.get.call(ev):-1;if(btn===3||btn===4){prevent.call(ev);post({type:'mailx:body-navigate',direction:btn===3?'back':'forward'},'*');}}catch(_){}}function onKey(ev){try{var k=keyDesc&&keyDesc.get?keyDesc.get.call(ev):'';var esc=k==='Escape';if((defPrevDesc&&defPrevDesc.get&&defPrevDesc.get.call(ev))||(kCompDesc&&kCompDesc.get&&kCompDesc.get.call(ev))||(kCodeDesc&&kCodeDesc.get&&kCodeDesc.get.call(ev)===229)){if(esc)dismiss();return;}var t=targetDesc.get.call(ev);var el=t?(nodeTypeDesc.get.call(t)===1?t:parentElDesc.get.call(t)):null;if(el&&closest.call(el,'input,textarea,select,[contenteditable]:not([contenteditable=false])')){if(esc)dismiss();return;}var meta=Boolean(kMetaDesc&&kMetaDesc.get&&kMetaDesc.get.call(ev));var ctrl=Boolean(kCtrlDesc&&kCtrlDesc.get&&kCtrlDesc.get.call(ev));var shift=Boolean(kShiftDesc&&kShiftDesc.get&&kShiftDesc.get.call(ev));var alt=Boolean(kAltDesc&&kAltDesc.get&&kAltDesc.get.call(ev));var rep=Boolean(kRepeatDesc&&kRepeatDesc.get&&kRepeatDesc.get.call(ev));if(!meta&&!ctrl&&!shift&&!alt&&(k==='Enter'||k===' ')&&saveOversized(ev,el,rep))return;if(!meta&&!ctrl&&!shift&&!alt&&(k==='BrowserBack'||k==='BrowserForward')){prevent.call(ev);if(!rep)post({type:'mailx:body-navigate',direction:k==='BrowserBack'?'back':'forward'},'*');return;}if(!meta&&!ctrl&&!shift&&alt&&(k==='ArrowLeft'||k==='ArrowRight')){prevent.call(ev);if(!rep)post({type:'mailx:body-key',key:k,shiftKey:false,altKey:true,metaKey:false,ctrlKey:false},'*');return;}if(meta&&!ctrl&&!shift&&!alt&&(k==='['||k===']')){prevent.call(ev);if(!rep)post({type:'mailx:body-key',key:k,shiftKey:false,altKey:false,metaKey:true,ctrlKey:false},'*');return;}if(meta||ctrl||alt){if(esc)dismiss();return;}var s=getSel?getSel():null;var selTxt=s?(selToStr?selToStr.call(s):String(s)):'';if(selTxt&&selTxt.length>0){if(esc)dismiss();return;}if(esc){if(shift){dismiss();return;}if(!rep)post({type:'mailx:body-key',key:'Escape',shiftKey:false,altKey:false,metaKey:false,ctrlKey:false},'*');return;}var lk=k.length===1?k.toLowerCase():k;var ok=(!shift&&(lk==='j'||lk==='k'||lk==='o'||lk==='e'||lk==='b'||lk==='l'||lk==='v'||lk==='s'||lk==='u'||lk==='r'||lk==='a'||lk==='f'||k==='Delete'||k==='Backspace'))||k==='/'||k==='?'||k==='#';if(ok){prevent.call(ev);if(!rep||lk==='j'||lk==='k')post({type:'mailx:body-key',key:k,shiftKey:shift,altKey:false,metaKey:false,ctrlKey:false},'*');}}catch(_){}}function onLoadImg(ev){try{var t=targetDesc.get.call(ev);if(t&&nodeTypeDesc.get.call(t)===1&&tagDesc&&tagDesc.get&&tagDesc.get.call(t)==='IMG')markZoomable(t);}catch(_){}}function onErrorImg(ev){try{var t=targetDesc.get.call(ev);if(!t||nodeTypeDesc.get.call(t)!==1||!tagDesc||!tagDesc.get||tagDesc.get.call(t)!=='IMG')return;if(slotByEl&&slotByEl.has(t))return;var d=parseImgDesc(t);var reg=registerHydrateSlot(t,d);if(reg)post({type:'mailx:body-subresource-error',slotId:reg.slotId,source:reg.source},'*');}catch(_){}}addEvt.call(win,'message',onMsg);addEvt.call(doc,'click',onClick,true);addEvt.call(doc,'contextmenu',onContext,true);addEvt.call(doc,'pointerdown',onPointer,true);addEvt.call(doc,'mousedown',onMouseNavDown,true);addEvt.call(doc,'auxclick',onAuxClick,true);addEvt.call(doc,'mouseup',onMouseNavUp,true);addEvt.call(doc,'keydown',onKey,true);addEvt.call(doc,'scroll',dismiss,true);addEvt.call(win,'scroll',dismiss,true);addEvt.call(doc,'load',onLoadImg,true);addEvt.call(doc,'error',onErrorImg,true);addEvt.call(win,'load',scanImages);if(doc.readyState!=='loading')scanImages();else addEvt.call(doc,'DOMContentLoaded',scanImages,{once:true});})();";
+pub(crate) const LINK_MENU_SCRIPT: &str = "(function(){var doc=document;var win=window;var parentWin=win.parent;var post=parentWin&&typeof parentWin.postMessage==='function'?parentWin.postMessage.bind(parentWin):null;var addEvt=EventTarget.prototype.addEventListener;var prevent=Event.prototype.preventDefault;var closest=Element.prototype.closest;var getAttr=Element.prototype.getAttribute;var setAttr=Element.prototype.setAttribute;var getRect=Element.prototype.getBoundingClientRect;var qsa=Document.prototype.querySelectorAll;var qs=Document.prototype.querySelector;var clsAdd=DOMTokenList.prototype.add;var clsRm=DOMTokenList.prototype.remove;var WM=typeof WeakMap==='function'?WeakMap:null;var hydratedDescs=WM?new WM():null;var slotByEl=WM?new WM():null;var slotEls=[];var MAX_HYDRATE_SLOTS=200;var getSel=typeof win.getSelection==='function'?win.getSelection.bind(win):null;var selToStr=typeof Selection!=='undefined'&&Selection.prototype&&typeof Selection.prototype.toString==='function'?Selection.prototype.toString:null;var selRmAll=typeof Selection!=='undefined'&&Selection.prototype&&typeof Selection.prototype.removeAllRanges==='function'?Selection.prototype.removeAllRanges:null;var selAllCh=typeof Selection!=='undefined'&&Selection.prototype&&typeof Selection.prototype.selectAllChildren==='function'?Selection.prototype.selectAllChildren:null;var URLCtor=win.URL;var bodyDesc=Object.getOwnPropertyDescriptor(Document.prototype,'body')||(typeof HTMLDocument!=='undefined'?Object.getOwnPropertyDescriptor(HTMLDocument.prototype,'body'):null);var targetDesc=Object.getOwnPropertyDescriptor(Event.prototype,'target');var defPrevDesc=Object.getOwnPropertyDescriptor(Event.prototype,'defaultPrevented');var nodeTypeDesc=Object.getOwnPropertyDescriptor(Node.prototype,'nodeType');var parentElDesc=Object.getOwnPropertyDescriptor(Node.prototype,'parentElement');var tagDesc=Object.getOwnPropertyDescriptor(Element.prototype,'tagName');var clientXDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'clientX');var clientYDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'clientY');var buttonDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'button');var metaDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'metaKey');var ctrlDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'ctrlKey');var shiftDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'shiftKey');var altDesc=Object.getOwnPropertyDescriptor(MouseEvent.prototype,'altKey');var keyDesc=Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,'key');var kMetaDesc=Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,'metaKey');var kCtrlDesc=Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,'ctrlKey');var kShiftDesc=Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,'shiftKey');var kAltDesc=Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,'altKey');var kCompDesc=Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,'isComposing');var kCodeDesc=Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,'keyCode');var kRepeatDesc=Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,'repeat');var imgCompDesc=typeof HTMLImageElement!=='undefined'?Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'complete'):null;var imgNatWDesc=typeof HTMLImageElement!=='undefined'?Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'naturalWidth'):null;var imgNatHDesc=typeof HTMLImageElement!=='undefined'?Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'naturalHeight'):null;if(!post||!addEvt||!prevent||!closest||!getAttr||!setAttr||!getRect||!URLCtor||!targetDesc||!targetDesc.get||!nodeTypeDesc||!nodeTypeDesc.get||!parentElDesc||!parentElDesc.get)return;function dismiss(){try{post({type:'mailx:body-dismiss-menu'},'*');}catch(_){}}function parseBodyOrigin(u){return (u.protocol==='mailx-body:'&&u.hostname==='localhost')||(u.protocol==='http:'&&u.hostname==='mailx-body.localhost');}function parseNonNegInt(raw){if(!raw||!/^(0|[1-9]\\d*)$/.test(raw))return null;var n=Number(raw);return Number.isSafeInteger(n)&&n>=0?n:null;}function parseImgDesc(img){if(!img)return null;var comp=imgCompDesc&&imgCompDesc.get?imgCompDesc.get.call(img):true;var nw=imgNatWDesc&&imgNatWDesc.get?imgNatWDesc.get.call(img):0;var nh=imgNatHDesc&&imgNatHDesc.get?imgNatHDesc.get.call(img):0;var loaded=Boolean(comp&&nw>0&&nh>0);var alt=(getAttr.call(img,'alt')||'').slice(0,200);var saved=hydratedDescs?hydratedDescs.get(img):null;if(saved){return saved.kind==='part'?{kind:'part',cid:saved.cid,alt:alt,loaded:loaded,nw:nw,nh:nh}:{kind:saved.kind,index:saved.index,alt:alt,loaded:loaded,nw:nw,nh:nh};}var src=getAttr.call(img,'src');if(!src)return null;if(src.indexOf('data:image/')===0){var di=parseNonNegInt(getAttr.call(img,'data-inline-image'));if(di===null)return null;return {kind:'data',index:di,alt:alt,loaded:loaded,nw:nw,nh:nh};}var u;try{u=new URLCtor(src);}catch(_){return null;}if(!parseBodyOrigin(u))return null;var parts=u.pathname.split('/');if(parts.length!==4)return null;if(parts[1]==='part'){if(!parts[3])return null;try{return {kind:'part',cid:decodeURIComponent(parts[3]),alt:alt,loaded:loaded,nw:nw,nh:nh};}catch(_){return null;}}if(parts[1]==='partindex'||parts[1]==='remote'){var idx=parseNonNegInt(parts[3]);if(idx===null)return null;return {kind:parts[1]==='partindex'?'partIndex':'remote',index:idx,alt:alt,loaded:loaded,nw:nw,nh:nh};}return null;}function toGalleryItem(d){return d.kind==='part'?{kind:'part',cid:d.cid,alt:d.alt}:{kind:d.kind,index:d.index,alt:d.alt};}function toHydrateSource(d){if(!d||d.kind==='data')return null;return d.kind==='part'?{kind:'part',cid:d.cid}:{kind:d.kind,index:d.index};}function registerHydrateSlot(img,d){var srcObj=toHydrateSource(d);if(!srcObj)return null;if(slotByEl&&slotByEl.has(img))return {slotId:slotByEl.get(img),source:srcObj};if(slotEls.length>=MAX_HYDRATE_SLOTS)return null;var slotId=slotEls.length;slotEls.push(img);if(slotByEl)slotByEl.set(img,slotId);if(hydratedDescs)hydratedDescs.set(img,srcObj);return {slotId:slotId,source:srcObj};}function collectHydrateSlots(){var out=[];if(!qsa)return out;var list=qsa.call(doc,'img[src]');for(var i=0;i<list.length&&out.length<MAX_HYDRATE_SLOTS;i++){var img=list[i];var d=parseImgDesc(img);if(!d||d.kind==='data'||d.loaded)continue;var reg=registerHydrateSlot(img,d);if(reg)out.push(reg);}return out;}function parseZoomable(img){if(!img)return null;if(closest.call(img,'a[href],summary'))return null;var d=parseImgDesc(img);if(!d||!d.loaded||d.nw<64||d.nh<64)return null;var r=getRect.call(img);if(r.width<48||r.height<48)return null;return toGalleryItem(d);}function buildGallery(targetImg,targetItem){var items=[];var activeIndex=0;var found=false;var list=qsa?qsa.call(doc,'img[src]'):[targetImg];for(var i=0;i<list.length&&items.length<50;i++){var item=list[i]===targetImg?targetItem:parseZoomable(list[i]);if(!item)continue;if(list[i]===targetImg){activeIndex=items.length;found=true;}items.push(item);}if(!found){if(items.length>=50)items[49]=targetItem;else items.push(targetItem);activeIndex=items.length-1;}return {items:items,activeIndex:activeIndex};}function parseLink(a){if(!a)return null;var href=getAttr.call(a,'href');if(!href)return null;var u;try{u=new URLCtor(href);}catch(_){return null;}if(!parseBodyOrigin(u))return null;var parts=u.pathname.split('/');if(parts.length!==4||(parts[1]!=='link'&&parts[1]!=='action'))return null;var idx=parseNonNegInt(parts[3]);if(idx===null)return null;return {kind:parts[1],index:idx};}function parseOversized(el){var o=el?closest.call(el,'[data-oversized-cid],[data-oversized-part]'):null;if(!o)return null;var cid=getAttr.call(o,'data-oversized-cid');if(cid)return {el:o,kind:'part',cid:cid};var idx=parseNonNegInt(getAttr.call(o,'data-oversized-part'));return idx===null?null:{el:o,kind:'partIndex',index:idx};}function saveOversized(ev,el,repeated){var o=parseOversized(el);if(!o||getAttr.call(o.el,'role')!=='button')return false;prevent.call(ev);if(!repeated)post({type:'mailx:body-image-save',source:toHydrateSource(o)},'*');return true;}function markZoomable(img){if(!img||!img.classList)return;if(parseZoomable(img))clsAdd.call(img.classList,'mailx-zoomable');else clsRm.call(img.classList,'mailx-zoomable');}function scanImages(){try{if(!qsa)return;var list=qsa.call(doc,'img[src]');for(var i=0;i<list.length;i++)markZoomable(list[i]);}catch(_){}}function onClick(ev){try{var btn=buttonDesc&&buttonDesc.get?buttonDesc.get.call(ev):0;if(btn!==0)return;var meta=Boolean(metaDesc&&metaDesc.get&&metaDesc.get.call(ev));var ctrl=Boolean(ctrlDesc&&ctrlDesc.get&&ctrlDesc.get.call(ev));var shift=Boolean(shiftDesc&&shiftDesc.get&&shiftDesc.get.call(ev));var alt=Boolean(altDesc&&altDesc.get&&altDesc.get.call(ev));if(shift||alt)return;var t=targetDesc.get.call(ev);var el=t?(nodeTypeDesc.get.call(t)===1?t:parentElDesc.get.call(t)):null;if(!el)return;var a=closest.call(el,'a[href]');var link=parseLink(a);if(link){prevent.call(ev);post({type:'mailx:body-link-click',kind:link.kind,index:link.index},'*');return;}if(meta||ctrl)return;var tag=tagDesc&&tagDesc.get?tagDesc.get.call(el):'';if(tag!=='IMG'){saveOversized(ev,el,false);return;}var clicked=parseZoomable(el);if(!clicked)return;prevent.call(ev);var g=buildGallery(el,clicked);post({type:'mailx:body-image-open',activeIndex:g.activeIndex,items:g.items},'*');}catch(_){}}function onContext(ev){try{prevent.call(ev);var t=targetDesc.get.call(ev);var el=t?(nodeTypeDesc.get.call(t)===1?t:parentElDesc.get.call(t)):null;var a=el?closest.call(el,'a[href]'):null;var link=parseLink(a);var tag=el&&tagDesc&&tagDesc.get?tagDesc.get.call(el):'';var imgEl=el?(tag==='IMG'?el:closest.call(el,'img')):null;var imgDesc=imgEl?parseImgDesc(imgEl):null;var image=null;if(imgDesc){var item=toGalleryItem(imgDesc);var g=imgDesc.loaded?buildGallery(imgEl,item):null;image=imgDesc.kind==='part'?{kind:'part',cid:imgDesc.cid,alt:imgDesc.alt,loaded:imgDesc.loaded,gallery:g?g.items:null,activeIndex:g?g.activeIndex:0}:{kind:imgDesc.kind,index:imgDesc.index,alt:imgDesc.alt,loaded:imgDesc.loaded,gallery:g?g.items:null,activeIndex:g?g.activeIndex:0};}var ov=imgDesc?null:parseOversized(el);if(ov){image=toHydrateSource(ov);image.alt='';image.loaded=false;image.oversized=true;}var blockedEl=!imgDesc&&el?closest.call(el,'[data-blocked-remote]'):null;var blockedRemoteIndex=blockedEl?parseNonNegInt(getAttr.call(blockedEl,'data-blocked-remote')):null;var x=clientXDesc&&clientXDesc.get?clientXDesc.get.call(ev):0;var y=clientYDesc&&clientYDesc.get?clientYDesc.get.call(ev):0;if(!Number.isFinite(x)||!Number.isFinite(y)||(x<=0&&y<=0)){var anchorEl=imgEl||(ov&&ov.el)||blockedEl||a||el||(bodyDesc&&bodyDesc.get?bodyDesc.get.call(doc):null);if(anchorEl){var r=getRect.call(anchorEl);if(!r.width&&!r.height&&el&&el!==anchorEl)r=getRect.call(el);x=r.left+Math.min(16,(r.width||0)/2);y=r.top+(r.height||0)/2;}else{x=16;y=16;}}var sel='';if(getSel){var s=getSel();if(s){sel=(selToStr?selToStr.call(s):String(s)).slice(0,1000000);}}post({type:'mailx:body-context-menu',x:x,y:y,selection:sel,link:link,image:image,blockedRemoteIndex:blockedRemoteIndex},'*');}catch(_){dismiss();}}function onMsg(ev){try{if(!ev||ev.source!==parentWin||!ev.data||typeof ev.data!=='object')return;if(ev.data.type==='mailx:body-select-all'){var root=(qs&&qs.call(doc,'.mailx-page'))||(bodyDesc&&bodyDesc.get?bodyDesc.get.call(doc):null);var s=getSel&&getSel();if(root&&s&&selRmAll&&selAllCh){selRmAll.call(s);selAllCh.call(s,root);}}else if(ev.data.type==='mailx:body-collect-images'){post({type:'mailx:body-hydrate-slots',slots:collectHydrateSlots()},'*');}else if(ev.data.type==='mailx:body-hydrate-image'){var sid=ev.data.slotId;var du=ev.data.dataUrl;if(typeof sid==='number'&&Number.isSafeInteger(sid)&&sid>=0&&sid<slotEls.length&&typeof du==='string'&&/^data:image\\/(png|jpeg|gif|webp|avif|bmp|x-icon);base64,/i.test(du)){setAttr.call(slotEls[sid],'src',du);}}}catch(_){}}function onPointer(ev){try{var btn=buttonDesc&&buttonDesc.get?buttonDesc.get.call(ev):0;if(btn!==2&&btn!==3&&btn!==4)dismiss();}catch(_){}}function onMouseNavDown(ev){try{var btn=buttonDesc&&buttonDesc.get?buttonDesc.get.call(ev):-1;if(btn===3||btn===4)prevent.call(ev);}catch(_){}}function onAuxClick(ev){try{var btn=buttonDesc&&buttonDesc.get?buttonDesc.get.call(ev):-1;if(btn===3||btn===4){prevent.call(ev);return;}if(btn!==1)return;var shift=Boolean(shiftDesc&&shiftDesc.get&&shiftDesc.get.call(ev));var alt=Boolean(altDesc&&altDesc.get&&altDesc.get.call(ev));if(shift||alt)return;var t=targetDesc.get.call(ev);var el=t?(nodeTypeDesc.get.call(t)===1?t:parentElDesc.get.call(t)):null;var a=el?closest.call(el,'a[href]'):null;var link=parseLink(a);if(link&&link.kind==='link'){prevent.call(ev);post({type:'mailx:body-link-click',kind:'link',index:link.index},'*');}}catch(_){}}function onMouseNavUp(ev){try{var btn=buttonDesc&&buttonDesc.get?buttonDesc.get.call(ev):-1;if(btn===3||btn===4){prevent.call(ev);post({type:'mailx:body-navigate',direction:btn===3?'back':'forward'},'*');}}catch(_){}}function onKey(ev){try{var k=keyDesc&&keyDesc.get?keyDesc.get.call(ev):'';var esc=k==='Escape';if((defPrevDesc&&defPrevDesc.get&&defPrevDesc.get.call(ev))||(kCompDesc&&kCompDesc.get&&kCompDesc.get.call(ev))||(kCodeDesc&&kCodeDesc.get&&kCodeDesc.get.call(ev)===229)){if(esc)dismiss();return;}var t=targetDesc.get.call(ev);var el=t?(nodeTypeDesc.get.call(t)===1?t:parentElDesc.get.call(t)):null;if(el&&closest.call(el,'input,textarea,select,[contenteditable]:not([contenteditable=false])')){if(esc)dismiss();return;}var meta=Boolean(kMetaDesc&&kMetaDesc.get&&kMetaDesc.get.call(ev));var ctrl=Boolean(kCtrlDesc&&kCtrlDesc.get&&kCtrlDesc.get.call(ev));var shift=Boolean(kShiftDesc&&kShiftDesc.get&&kShiftDesc.get.call(ev));var alt=Boolean(kAltDesc&&kAltDesc.get&&kAltDesc.get.call(ev));var rep=Boolean(kRepeatDesc&&kRepeatDesc.get&&kRepeatDesc.get.call(ev));if(!meta&&!ctrl&&!shift&&!alt&&(k==='Enter'||k===' ')&&saveOversized(ev,el,rep))return;if(!meta&&!ctrl&&!shift&&!alt&&(k==='BrowserBack'||k==='BrowserForward')){prevent.call(ev);if(!rep)post({type:'mailx:body-navigate',direction:k==='BrowserBack'?'back':'forward'},'*');return;}if(!meta&&!ctrl&&!shift&&alt&&(k==='ArrowLeft'||k==='ArrowRight')){prevent.call(ev);if(!rep)post({type:'mailx:body-key',key:k,shiftKey:false,altKey:true,metaKey:false,ctrlKey:false},'*');return;}if(meta&&!ctrl&&!shift&&!alt&&(k==='['||k===']')){prevent.call(ev);if(!rep)post({type:'mailx:body-key',key:k,shiftKey:false,altKey:false,metaKey:true,ctrlKey:false},'*');return;}if((meta!==ctrl)&&!alt&&!shift&&(k==='p'||k==='P')){prevent.call(ev);if(!rep)post({type:'mailx:body-key',key:'p',shiftKey:false,altKey:false,metaKey:meta,ctrlKey:ctrl},'*');return;}if(meta||ctrl||alt){if(esc)dismiss();return;}var s=getSel?getSel():null;var selTxt=s?(selToStr?selToStr.call(s):String(s)):'';if(selTxt&&selTxt.length>0){if(esc)dismiss();return;}if(esc){if(shift){dismiss();return;}if(!rep)post({type:'mailx:body-key',key:'Escape',shiftKey:false,altKey:false,metaKey:false,ctrlKey:false},'*');return;}var lk=k.length===1?k.toLowerCase():k;var ok=(!shift&&(lk==='j'||lk==='k'||lk==='o'||lk==='e'||lk==='b'||lk==='l'||lk==='v'||lk==='s'||lk==='u'||lk==='r'||lk==='a'||lk==='f'||k==='Delete'||k==='Backspace'))||k==='/'||k==='?'||k==='#';if(ok){prevent.call(ev);if(!rep||lk==='j'||lk==='k')post({type:'mailx:body-key',key:k,shiftKey:shift,altKey:false,metaKey:false,ctrlKey:false},'*');}}catch(_){}}function onLoadImg(ev){try{var t=targetDesc.get.call(ev);if(t&&nodeTypeDesc.get.call(t)===1&&tagDesc&&tagDesc.get&&tagDesc.get.call(t)==='IMG')markZoomable(t);}catch(_){}}function onErrorImg(ev){try{var t=targetDesc.get.call(ev);if(!t||nodeTypeDesc.get.call(t)!==1||!tagDesc||!tagDesc.get||tagDesc.get.call(t)!=='IMG')return;if(slotByEl&&slotByEl.has(t))return;var d=parseImgDesc(t);var reg=registerHydrateSlot(t,d);if(reg)post({type:'mailx:body-subresource-error',slotId:reg.slotId,source:reg.source},'*');}catch(_){}}addEvt.call(win,'message',onMsg);addEvt.call(doc,'click',onClick,true);addEvt.call(doc,'contextmenu',onContext,true);addEvt.call(doc,'pointerdown',onPointer,true);addEvt.call(doc,'mousedown',onMouseNavDown,true);addEvt.call(doc,'auxclick',onAuxClick,true);addEvt.call(doc,'mouseup',onMouseNavUp,true);addEvt.call(doc,'keydown',onKey,true);addEvt.call(doc,'scroll',dismiss,true);addEvt.call(win,'scroll',dismiss,true);addEvt.call(doc,'load',onLoadImg,true);addEvt.call(doc,'error',onErrorImg,true);addEvt.call(win,'load',scanImages);if(doc.readyState!=='loading')scanImages();else addEvt.call(doc,'DOMContentLoaded',scanImages,{once:true});})();";
 
 pub(crate) fn link_menu_script_hash() -> &'static str {
     static HASH: OnceLock<String> = OnceLock::new();
@@ -405,6 +420,9 @@ enum Route {
         dark: bool,
         autosize: bool,
         bilingual: Option<TranslationComparisonStyle>,
+    },
+    Print {
+        token: String,
     },
     Remote {
         id: String,
@@ -537,6 +555,7 @@ fn parse_route(value: &str) -> Option<(Route, String)> {
             autosize,
             bilingual,
         },
+        "print" if segments.len() == 2 && *id == token => Route::Print { token },
         kind @ ("part" | "partindex" | "link" | "action") if segments.len() == 3 => {
             if kind == "part" {
                 if segments[2].is_empty() {
@@ -616,6 +635,26 @@ fn response(
     builder.body(bytes).expect("fixed response headers")
 }
 
+fn print_response(html: Vec<u8>, image_scope: &str, script_src: &str) -> Response<Vec<u8>> {
+    let images = if image_scope.is_empty() {
+        "data:".to_owned()
+    } else {
+        format!("data: {image_scope}")
+    };
+    let csp = format!(
+        "default-src 'none'; sandbox allow-scripts allow-modals; script-src {script_src}; style-src 'unsafe-inline'; img-src {images}; font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+    );
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("Content-Type", "text/html; charset=utf-8")
+        .header("Content-Security-Policy", csp)
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Referrer-Policy", "no-referrer")
+        .header("Cache-Control", "no-store")
+        .body(html)
+        .expect("fixed print response headers")
+}
+
 impl BodyProtocol {
     fn new(numbered_links: bool) -> Self {
         Self {
@@ -625,6 +664,8 @@ impl BodyProtocol {
             detect_action_items: Mutex::new(true),
             webview_runtime: Mutex::new(crate::webview_runtime::WebViewRuntimeStatus::default()),
             documents: Mutex::new(HashMap::new()),
+            print_documents: Mutex::new(HashMap::new()),
+            print_jobs: Mutex::new(HashMap::new()),
             confirmations: Mutex::new(HashMap::new()),
         }
     }
@@ -779,15 +820,270 @@ impl BodyProtocol {
         Ok(self.prepared(self.issue(BodySource::OpenPgp(binding), None)?))
     }
 
-    fn set_appearance(&self, appearance: AppearanceSettings) {
+    pub(crate) fn set_appearance(&self, appearance: AppearanceSettings) {
         if let Ok(mut current) = self.appearance.lock() {
             *current = appearance;
         }
     }
 
-    fn set_locale(&self, locale: mailx_core::SupportedLocale) {
+    pub(crate) fn set_locale(&self, locale: mailx_core::SupportedLocale) {
         if let Ok(mut current) = self.locale.lock() {
             *current = locale;
+        }
+    }
+
+    fn issue_print_member(
+        &self,
+        binding: BodySource,
+        allow_remote: bool,
+        explicit_remote: bool,
+    ) -> Result<String, AppError> {
+        let mut documents = self.print_documents.lock().map_err(|_| missing())?;
+        let now = Instant::now();
+        prune_body_tokens(
+            &mut documents,
+            MAX_PRINT_DOCUMENTS,
+            now,
+            |document| document.expires_at,
+            |document| document.binding.release_remote_images(),
+        );
+        let token = Uuid::new_v4().to_string();
+        documents.insert(
+            token.clone(),
+            Document {
+                token: token.clone(),
+                binding,
+                expires_at: now + BODY_TOKEN_LIFETIME,
+                remote_images: allow_remote,
+                explicit_images: explicit_remote,
+                translation: None,
+                actions: Arc::new(Mutex::new(Vec::new())),
+                delivered: Arc::new(AtomicBool::new(false)),
+                bound_image_slots: Arc::new(AtomicU32::new(0)),
+                subresource_hits: Arc::new(AtomicU32::new(0)),
+            },
+        );
+        Ok(token)
+    }
+
+    fn release_print_member(&self, id: &str, token: &str) {
+        if let Ok(mut documents) = self.print_documents.lock()
+            && let Some(document) = documents.get(token)
+            && document.binding.email_id() == id
+        {
+            document.binding.release_remote_images();
+            documents.remove(token);
+        }
+    }
+
+    fn resolve_print_member(&self, id: &str, token: &str) -> Result<Document, AppError> {
+        self.print_documents
+            .lock()
+            .map_err(|_| missing())?
+            .get(token)
+            .filter(|document| {
+                document.binding.email_id() == id && Instant::now() < document.expires_at
+            })
+            .cloned()
+            .ok_or_else(missing)
+    }
+
+    fn resolve_subresource(&self, id: &str, token: &str) -> Result<Document, AppError> {
+        self.resolve(id, token)
+            .or_else(|_| self.resolve_print_member(id, token))
+    }
+
+    fn authorize_window_route(&self, label: &str, route: &Route) -> bool {
+        match route {
+            Route::Print { token } => {
+                label.strip_prefix(crate::print::PRINT_WINDOW_PREFIX) == Some(token.as_str())
+            }
+            Route::Part { id, token, .. }
+            | Route::PartIndex { id, token, .. }
+            | Route::Remote { id, token, .. } => {
+                if label == "main" {
+                    self.resolve(id, token).is_ok()
+                } else {
+                    label
+                        .strip_prefix(crate::print::PRINT_WINDOW_PREFIX)
+                        .is_some_and(|job| self.print_job_allows_member(job, id, token))
+                }
+            }
+            _ => label == "main",
+        }
+    }
+
+    pub(crate) async fn prepare_print(
+        &self,
+        core: &MailxCore,
+        items: &[mailx_core::mail::print::PrintEmailItemRequest],
+        policy: mailx_core::RemoteImagePolicy,
+        include_quotes: bool,
+    ) -> Result<(String, String), AppError> {
+        let locale = *self.locale.lock().map_err(|_| missing())?;
+        let appearance = self.appearance.lock().map_err(|_| missing())?.clone();
+        let sections = mailx_core::mail::print::prepare_print_sections(
+            core,
+            items,
+            policy,
+            include_quotes,
+            locale,
+        )
+        .await?;
+
+        let job_token = Uuid::new_v4().to_string();
+        let mut members: Vec<(String, String)> = Vec::new();
+        let mut openpgp_guards: Vec<mailx_core::OpenPgpLiveGuard> = Vec::new();
+        let mut account_ids: Vec<String> = Vec::new();
+        let mut scopes: Vec<String> = Vec::new();
+        let mut bound_sections: Vec<mailx_core::mail::print::BoundPrintSection<'_>> =
+            Vec::with_capacity(sections.len());
+
+        for section in &sections {
+            if !account_ids.iter().any(|id| id == &section.account_id) {
+                account_ids.push(section.account_id.clone());
+            }
+            if let Some(guard) = &section.openpgp_guard {
+                openpgp_guards.push(guard.clone());
+            }
+            let bound_body_html = if let Some(binding) = &section.binding {
+                let member_token = match self.issue_print_member(
+                    binding.clone(),
+                    section.allow_remote_images,
+                    section.explicit_remote_images,
+                ) {
+                    Ok(token) => token,
+                    Err(err) => {
+                        for (email_id, token) in members {
+                            self.release_print_member(&email_id, &token);
+                        }
+                        return Err(err);
+                    }
+                };
+                members.push((section.email_id.clone(), member_token.clone()));
+                let email_id = &section.email_id;
+                let allow_remote = section.allow_remote_images;
+                let scope_prefix = format!(
+                    "{BODY_ORIGIN}/part/{email_id}/ {BODY_ORIGIN}/partindex/{email_id}/ {BODY_ORIGIN}/remote/{email_id}/"
+                );
+                if !scopes.contains(&scope_prefix) {
+                    scopes.push(scope_prefix);
+                }
+                mailx_core::mail::print::bind_print_body_html(section, |resource| match resource {
+                    ResourceBinding::Remote { index } => allow_remote.then(|| {
+                        resource_url(
+                            BODY_ORIGIN,
+                            "remote",
+                            email_id,
+                            &index.to_string(),
+                            &member_token,
+                        )
+                    }),
+                    ResourceBinding::Part { content_id } => Some(resource_url(
+                        BODY_ORIGIN,
+                        "part",
+                        email_id,
+                        content_id,
+                        &member_token,
+                    )),
+                    ResourceBinding::PartIndex { index } => Some(resource_url(
+                        BODY_ORIGIN,
+                        "partindex",
+                        email_id,
+                        &index.to_string(),
+                        &member_token,
+                    )),
+                    ResourceBinding::Link { .. } | ResourceBinding::Action { .. } => None,
+                })
+            } else {
+                section.body_html.clone()
+            };
+            bound_sections.push(mailx_core::mail::print::BoundPrintSection {
+                section,
+                bound_body_html,
+            });
+        }
+
+        let trigger_mode = mailx_core::mail::print::PrintTriggerMode::DesktopNavigation {
+            print_url: format!("{BODY_ORIGIN}/print-action/{job_token}/print"),
+            close_url: format!("{BODY_ORIGIN}/print-action/{job_token}/close"),
+            auto_close_on_afterprint: cfg!(target_os = "windows"),
+        };
+        let rendered = mailx_core::mail::print::render_print_document(
+            &bound_sections,
+            &appearance,
+            locale,
+            &trigger_mode,
+        );
+        let window_title = mailx_core::mail::print::print_window_title(locale, &rendered.title);
+        let image_scope = scopes.join(" ");
+        let now = Instant::now();
+        let mut evicted_members: Vec<(String, String)> = Vec::new();
+        {
+            let Ok(mut jobs) = self.print_jobs.lock() else {
+                for (email_id, token) in members {
+                    self.release_print_member(&email_id, &token);
+                }
+                return Err(missing());
+            };
+            prune_body_tokens(
+                &mut jobs,
+                MAX_PRINT_JOBS,
+                now,
+                |job| job.expires_at,
+                |job| evicted_members.extend(job.members.iter().cloned()),
+            );
+            jobs.insert(
+                job_token.clone(),
+                PrintJob {
+                    html: rendered.html,
+                    image_scope,
+                    script_sha256: rendered.script_sha256,
+                    members,
+                    openpgp_guards,
+                    account_ids,
+                    expires_at: now + BODY_TOKEN_LIFETIME,
+                },
+            );
+        }
+        for (email_id, token) in evicted_members {
+            self.release_print_member(&email_id, &token);
+        }
+        Ok((job_token, window_title))
+    }
+
+    pub(crate) fn print_job_allows_member(
+        &self,
+        job_token: &str,
+        email_id: &str,
+        member_token: &str,
+    ) -> bool {
+        let now = Instant::now();
+        self.print_jobs
+            .lock()
+            .ok()
+            .and_then(|jobs| {
+                jobs.get(job_token)
+                    .filter(|job| now < job.expires_at)
+                    .map(|job| {
+                        job.members
+                            .iter()
+                            .any(|(id, tok)| id == email_id && tok == member_token)
+                    })
+            })
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn release_print_job(&self, job_token: &str) {
+        let removed = self
+            .print_jobs
+            .lock()
+            .ok()
+            .and_then(|mut jobs| jobs.remove(job_token));
+        if let Some(job) = removed {
+            for (email_id, token) in job.members {
+                self.release_print_member(&email_id, &token);
+            }
         }
     }
 
@@ -801,7 +1097,7 @@ impl BodyProtocol {
         let Some((Route::Remote { id, token, .. }, _)) = parse_route(value) else {
             return false;
         };
-        self.resolve(&id, &token).is_ok_and(|document| {
+        self.resolve_subresource(&id, &token).is_ok_and(|document| {
             document.remote_images
                 && match policy {
                     mailx_core::RemoteImagePolicy::Never => false,
@@ -818,11 +1114,39 @@ impl BodyProtocol {
                 document.binding.release_remote_images();
             }
         }
+        if let Ok(mut documents) = self.print_documents.lock() {
+            for document in documents.values_mut() {
+                document.remote_images = false;
+                document.binding.release_remote_images();
+            }
+        }
     }
 
     /// A saved connection replaces the route and invalidates its open readers.
     pub(crate) fn revoke_account(&self, account_id: &str) {
         if let Ok(mut documents) = self.documents.lock() {
+            documents.retain(|_, document| {
+                if document.binding.account_id() != account_id {
+                    return true;
+                }
+                document.binding.release_remote_images();
+                false
+            });
+        }
+        let mut dropped_members: Vec<(String, String)> = Vec::new();
+        if let Ok(mut jobs) = self.print_jobs.lock() {
+            jobs.retain(|_, job| {
+                if job.account_ids.iter().any(|id| id == account_id) {
+                    dropped_members.extend(job.members.iter().cloned());
+                    return false;
+                }
+                true
+            });
+        }
+        for (email_id, token) in dropped_members {
+            self.release_print_member(&email_id, &token);
+        }
+        if let Ok(mut documents) = self.print_documents.lock() {
             documents.retain(|_, document| {
                 if document.binding.account_id() != account_id {
                     return true;
@@ -845,6 +1169,15 @@ impl BodyProtocol {
                 document.binding.release_remote_images();
             }
             documents.clear();
+        }
+        if let Ok(mut documents) = self.print_documents.lock() {
+            for document in documents.values() {
+                document.binding.release_remote_images();
+            }
+            documents.clear();
+        }
+        if let Ok(mut jobs) = self.print_jobs.lock() {
+            jobs.clear();
         }
         if let Ok(mut confirmations) = self.confirmations.lock() {
             confirmations.clear();
@@ -1205,8 +1538,33 @@ impl BodyProtocol {
                     None,
                 ))
             }
+            Route::Print { token } => {
+                let job = {
+                    let now = Instant::now();
+                    self.print_jobs
+                        .lock()
+                        .map_err(|_| missing())?
+                        .get(&token)
+                        .filter(|job| now < job.expires_at)
+                        .cloned()
+                        .ok_or_else(missing)?
+                };
+                for (member_email_id, member_token) in &job.members {
+                    let doc = self.resolve_print_member(member_email_id, member_token)?;
+                    if matches!(doc.binding, BodySource::OpenPgp(_)) {
+                        doc.binding.links(core).await?;
+                    }
+                }
+                for guard in &job.openpgp_guards {
+                    core.check_openpgp_live_guard(guard.clone()).await?;
+                }
+                Ok((
+                    print_response(job.html.into_bytes(), &job.image_scope, job.script_sha256),
+                    None,
+                ))
+            }
             Route::Remote { id, index, token } => {
-                let document = self.resolve(&id, &token)?;
+                let document = self.resolve_subresource(&id, &token)?;
                 document.subresource_hits.fetch_add(1, Ordering::Relaxed);
                 if !document.remote_images {
                     return Err(missing());
@@ -1214,7 +1572,7 @@ impl BodyProtocol {
                 let image = core
                     .body_remote_image(document.binding.email()?, index)
                     .await?;
-                if !self.resolve(&id, &token)?.remote_images {
+                if !self.resolve_subresource(&id, &token)?.remote_images {
                     return Err(missing());
                 }
                 Ok((
@@ -1230,10 +1588,10 @@ impl BodyProtocol {
                 ))
             }
             Route::Part { id, cid, token } => {
-                let document = self.resolve(&id, &token)?;
+                let document = self.resolve_subresource(&id, &token)?;
                 document.subresource_hits.fetch_add(1, Ordering::Relaxed);
                 let image = document.binding.part(core, cid).await?;
-                self.resolve(&id, &token)?;
+                self.resolve_subresource(&id, &token)?;
                 Ok((
                     response(
                         StatusCode::OK,
@@ -1247,10 +1605,10 @@ impl BodyProtocol {
                 ))
             }
             Route::PartIndex { id, index, token } => {
-                let document = self.resolve(&id, &token)?;
+                let document = self.resolve_subresource(&id, &token)?;
                 document.subresource_hits.fetch_add(1, Ordering::Relaxed);
                 let image = document.binding.part_index(core, index).await?;
-                self.resolve(&id, &token)?;
+                self.resolve_subresource(&id, &token)?;
                 Ok((
                     response(
                         StatusCode::OK,

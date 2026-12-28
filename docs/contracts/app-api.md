@@ -119,6 +119,7 @@ type EmailPage = {
 | `onEmailPreviews(listener)` | `mailx://email-previews`，`{ items: [{ emailId, preview, previewState }] }` | 取消监听函数 |
 | `onInboxBodiesCached(listener)`（桌面可选） | `mailx://inbox-bodies-cached`，`string[]`（仅 main 窗口） | 取消监听函数；正文已写入本机缓存的邮件 ID，用于刷新列表和详情 |
 | `prepareBody(emailId, loadRemoteImages?, translation?)` | `emails_prepare_body`，`{ emailId, loadRemoteImages?: boolean, translation?: string }`；`translation` 是译文的目标语言，见[邮件翻译](#邮件翻译主窗口) | `{ documentToken }` |
+| `printEmails(items)` | `emails_print`，`{ items: [{ emailId, loadRemoteImages?, translation?, comparisonLayout?, comparisonStyle?, openpgpDecrypted? }] }`（`1..=50` 封；桌面端仅 `main` 窗口调用并在独立无 IPC 权限的 `print-{token}` 隔离窗口加载 `BODY_ORIGIN/print/{token}`，Web 端返回 `printToken` 供新标签页访问 `/body/print/{token}`）；始终浅色纸张排版（不注入深色反色滤镜），CSP 为 `sandbox allow-scripts allow-modals` + 静态 `sha256` 宿主打印脚本 + `frame-ancestors 'none'`，并在服务端每次读取打印文档前复核成员与 OpenPGP 私钥有效性（解密明文仅驻留内存，不落盘） | `{ printToken }` |
 | `prepareDraftBody(draftId, expectedRevision)` | `drafts_prepare_body`，`{ draftId, expectedRevision }`（仅 main 窗口） | `{ documentToken }`，绑定当前已保存的草稿版本 |
 | `releaseBody(emailId, documentToken)` | `emails_release_body`，`{ emailId, documentToken }` | null；幂等释放本次阅读 |
 | `bodyDelivered(emailId, documentToken)` | `emails_body_delivered`，`{ emailId, documentToken }`（仅 main 窗口） | `boolean`：该令牌最近一次文档请求是否已由协议返回（每次请求开始时先清除，复用的令牌重新加载失败时返回 false）；令牌已释放、过期或撤销时返回 `notFound` |

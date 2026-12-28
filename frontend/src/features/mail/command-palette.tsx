@@ -23,6 +23,7 @@ import {
   PaintBoardIcon,
   PencilEdit02Icon,
   PinIcon,
+  PrinterIcon,
   RefreshIcon,
   Search01Icon,
   SentIcon,
@@ -150,6 +151,8 @@ export type CommandPaletteProps = {
   remindersTotal?: number
   /** Opens the currently open message as a brand-new draft ("Edit as New"). */
   onEditAsNewCurrent?: () => void
+  /** Prints the currently open message or expanded conversation messages. */
+  onPrintCurrent?: { label: string; run: () => void }
   /** "连接 AI": offered while the assistant is enabled but no model is configured yet. */
   onConnectAi?: () => void
   /** Translation of the open message; null when no translatable message is on screen. */
@@ -184,7 +187,7 @@ export function CommandPalette(props: CommandPaletteProps) {
 
 function PaletteBody({
   client, open, onOpenChange, initialView = 'default', scope, search, now, scopeQuery, sourceIdentity, allScope, allScopeQuery, allSourceIdentity, preferCurrentScope = false, preferredScope, onPreferredScopeChange, accounts, folders,
-  onApplySearch, onOpenEmail, onSelectMailbox, onOpenCategory, categories, onOpenAccounts, onAddAccount, onOpenSettings, onCompose, onComposeTo, onComposeToGroup, onOpenContact, onAskAi, onSnoozeCurrent, onUnsnoozeCurrent, onSetAsideCurrent, onUnsetAsideCurrent, onWatchReplyCurrent, onUnwatchReplyCurrent, remindersTotal, onEditAsNewCurrent, onConnectAi, translation, showBlocked = false, tags = [], profileCommands = [], syncAccounts = accounts,
+  onApplySearch, onOpenEmail, onSelectMailbox, onOpenCategory, categories, onOpenAccounts, onAddAccount, onOpenSettings, onCompose, onComposeTo, onComposeToGroup, onOpenContact, onAskAi, onSnoozeCurrent, onUnsnoozeCurrent, onSetAsideCurrent, onUnsetAsideCurrent, onWatchReplyCurrent, onUnwatchReplyCurrent, remindersTotal, onEditAsNewCurrent, onPrintCurrent, onConnectAi, translation, showBlocked = false, tags = [], profileCommands = [], syncAccounts = accounts,
 }: CommandPaletteProps) {
   const { i18n } = useTranslation()
   const [text, setText] = useState('')
@@ -637,6 +640,7 @@ function PaletteBody({
     ...(onWatchReplyCurrent ? [{ id: 'cmd:watch-reply', title: t('mail:watchReplyCommand'), keywords: 'watch reply follow up remind 关注回复 跟进 提醒', icon: MailReply01Icon, run: onWatchReplyCurrent }] : []),
     ...(onUnwatchReplyCurrent ? [{ id: 'cmd:unwatch-reply', title: t('mail:watchReplyClear'), keywords: 'unwatch cancel watch reply 取消关注回复 结束关注', icon: Cancel01Icon, run: onUnwatchReplyCurrent }] : []),
     ...(onEditAsNewCurrent ? [{ id: 'cmd:edit-as-new', title: t('mail:editAsNew'), keywords: 'edit as new reuse resend copy 再次编辑 作为新邮件 复用 重新发送', icon: PencilEdit02Icon, run: onEditAsNewCurrent }] : []),
+    ...(onPrintCurrent ? [{ id: 'cmd:print', title: onPrintCurrent.label, keywords: 'print pdf 打印 导出pdf', icon: PrinterIcon, run: onPrintCurrent.run }] : []),
     ...translationCommand,
     ...(accounts.length > 0 ? [{ id: 'cmd:compose', title: t('mail:compose'), keywords: 'compose new mail 新邮件 撰写 发信', icon: PencilEdit02Icon, run: onCompose }] : []),
     ...(syncAccounts.length > 0 && settings.data ? ([

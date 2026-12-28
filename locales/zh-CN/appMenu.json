@@ -22,6 +22,7 @@
   "bringAllToFront": "全部置于前台",
   "compose": "新建邮件",
   "attach": "添加附件…",
+  "print": "打印…",
   "close": "关闭窗口",
   "undo": "撤销",
   "redo": "重做",

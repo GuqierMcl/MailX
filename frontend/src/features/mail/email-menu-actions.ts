@@ -11,6 +11,7 @@ import {
   Mail01Icon,
   MailOpen01Icon,
   PencilEdit02Icon,
+  PrinterIcon,
   StarIcon,
   Unarchive03Icon,
   UnavailableIcon,
@@ -54,6 +55,8 @@ export type EmailMenuCallbacks = {
   onExportLocal?: (email: EmailSummary) => void
   /** Whether the complete original is stored and can be exported. */
   canExportLocal?: (email: EmailSummary) => boolean
+  /** Prints the message (or downloads its body first when not yet cached). */
+  onPrint?: (email: EmailSummary) => void
   /** Moves a message from Trash back to its account's inbox; offered only in Trash. */
   onMoveToInbox?: (email: EmailSummary) => void
   /** Whether "move back to inbox" applies: the message is in Trash and its account has an inbox. */
@@ -113,12 +116,12 @@ export type EmailMenuCallbacks = {
 export type MoveMenu = Pick<EmailMenuCallbacks, 'onMove' | 'canMove' | 'onMoveToInbox' | 'canMoveToInbox' | 'onSaveToLocal' | 'canSaveToLocal' | 'onExportLocal' | 'canExportLocal'>
 
 export type EmailMenuAction = {
-  kind: 'groupMode' | 'subjectRead' | 'subjectArchive' | 'open' | RespondKind | 'viewContact' | 'aggregate' | 'unaggregate' | 'renameAggregation' | 'priority' | 'unpriority' | 'createRule' | 'blockSender' | 'unblockSender' | 'read' | 'unread' | 'star' | 'unstar' | 'archive' | 'unarchive' | 'unsetAside' | 'moveToInbox' | 'move' | 'saveToLocal' | 'exportLocal' | 'delete' | 'removeLocal'
+  kind: 'groupMode' | 'subjectRead' | 'subjectArchive' | 'open' | RespondKind | 'viewContact' | 'aggregate' | 'unaggregate' | 'renameAggregation' | 'priority' | 'unpriority' | 'createRule' | 'blockSender' | 'unblockSender' | 'read' | 'unread' | 'star' | 'unstar' | 'archive' | 'unarchive' | 'unsetAside' | 'moveToInbox' | 'move' | 'saveToLocal' | 'exportLocal' | 'print' | 'delete' | 'removeLocal'
   label:
     | 'mail:subjectGroupRead' | 'mail:subjectGroupArchive' | 'mail:switchToSenderGrouping' | 'mail:switchToSubjectGrouping'
     | 'mail:openMessage' | 'mail:reply' | 'mail:replyAll' | 'mail:forward' | 'mail:editAsNew'
     | 'mail:markRead' | 'mail:markUnread' | 'mail:star' | 'mail:unstar'
-    | 'mail:archive' | 'mail:unarchive' | 'mail:unsetAside' | 'mail:moveToInbox' | 'mail:moveTo' | 'mail:saveToLocal' | 'mail:exportEml' | 'mail:delete' | 'mail:removeLocalCopy'
+    | 'mail:archive' | 'mail:unarchive' | 'mail:unsetAside' | 'mail:moveToInbox' | 'mail:moveTo' | 'mail:saveToLocal' | 'mail:exportEml' | 'mail:printMessage' | 'mail:delete' | 'mail:removeLocalCopy'
     | 'mail:viewContactMail' | 'mail:aggregateContact' | 'mail:unaggregateContact' | 'mail:renameAggregatedContact'
     | 'mail:markPriority' | 'mail:unmarkPriority' | 'mail:createMailRule' | 'mail:blockSender' | 'mail:unblockSender'
   icon: IconSvgElement
@@ -133,7 +136,7 @@ export type EmailMenuAction = {
  * star, archive, delete or contact items, only removal from this device. Empty groups are dropped.
  */
 export function emailMenuActions(email: EmailSummary, available: EmailMenuCallbacks): EmailMenuAction[][] {
-  const { onOpen, onRespond, onFlag, onArchive, onUnsetAside, onDelete, onMove, canMove, onMoveToInbox, canMoveToInbox, onSaveToLocal, canSaveToLocal, onExportLocal, canExportLocal, onRemoveLocal, canArchive, onViewContact, onAggregate, onRenameAggregation, isAggregated, onSetPriority, isPriority, onCreateRule, onBlockSender, onUnblockSender, isBlocked, isOwnSender, viewingContact } = available
+  const { onOpen, onRespond, onFlag, onArchive, onUnsetAside, onDelete, onMove, canMove, onMoveToInbox, canMoveToInbox, onSaveToLocal, canSaveToLocal, onExportLocal, canExportLocal, onPrint, onRemoveLocal, canArchive, onViewContact, onAggregate, onRenameAggregation, isAggregated, onSetPriority, isPriority, onCreateRule, onBlockSender, onUnblockSender, isBlocked, isOwnSender, viewingContact } = available
   const localOnly = email.localOnly
   const hasServerMember = email.threadGroup && email.threadGroup.members.length > 0
     ? email.threadGroup.members.some((member) => !member.localOnly)
@@ -232,6 +235,9 @@ export function emailMenuActions(email: EmailSummary, available: EmailMenuCallba
   }
   if (onExportLocal && canExportLocal?.(email)) {
     archive.push({ kind: 'exportLocal', label: 'mail:exportEml', icon: FileExportIcon, run: () => onExportLocal(email) })
+  }
+  if (onPrint) {
+    archive.push({ kind: 'print', label: 'mail:printMessage', icon: PrinterIcon, run: () => onPrint(email) })
   }
   const remove: EmailMenuAction[] = rowLocalOnly
     ? onRemoveLocal ? [{ kind: 'removeLocal', label: 'mail:removeLocalCopy', icon: Delete02Icon, destructive: true, run: () => onRemoveLocal(email) }] : []

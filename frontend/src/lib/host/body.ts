@@ -53,3 +53,9 @@ export function bodyDocumentUrl(
   if (options.bilingualStyle) url.searchParams.set('bilingual', options.bilingualStyle)
   return url.href
 }
+
+/** Where a prepared standalone print document is served on the self-hosted web host. */
+export function bodyPrintUrl(printToken: string): string {
+  const base = getActiveWebBodyOrigin() || window.location.origin
+  return new URL(`${base}/body/print/${encodeURIComponent(printToken)}`).href
+}

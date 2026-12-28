@@ -197,6 +197,8 @@ import type {
   SenderRulesSnapshot,
   MailOverview,
   MailOverviewQuery,
+  TranslationComparisonLayout,
+  TranslationComparisonStyle,
   TranslationCacheStats,
   TranslationKeyState,
   TranslationProviderId,
@@ -309,6 +311,19 @@ export type BodyImageSource =
   | { kind: 'partIndex'; index: number }
   | { kind: 'remote'; index: number }
   | { kind: 'data'; index: number }
+
+export interface PrintEmailItemRequest {
+  emailId: string
+  loadRemoteImages?: boolean
+  translation?: string | null
+  comparisonLayout?: TranslationComparisonLayout | null
+  comparisonStyle?: TranslationComparisonStyle | null
+  openpgpDecrypted?: boolean
+}
+
+export interface PrintEmailsResult {
+  printToken: string
+}
 
 export interface PreparedBodyResult {
   documentToken: string
@@ -881,6 +896,8 @@ export interface MailxClient {
    * the host serves it only while a current cached translation exists.
    */
   prepareBody(emailId: string, loadRemoteImages?: boolean, translation?: string): Promise<PreparedBodyResult>
+  /** Prepares one or more messages for isolated light-paper printing (desktop opens a dedicated print window; web returns a token for `/body/print/{token}`). */
+  printEmails(items: PrintEmailItemRequest[]): Promise<PrintEmailsResult>
   releaseBody(emailId: string, documentToken: string): Promise<void>
   /** Whether the body frame was actually served its document; a WebView error page also fires `load`. */
   bodyDelivered(emailId: string, documentToken: string): Promise<boolean>
@@ -1398,6 +1415,7 @@ export function createDesktopClient(): MailxClient {
     onResync: () => () => undefined,
     onInboxBodiesCached: (listener) => subscribe<string[]>('mailx://inbox-bodies-cached', listener),
     prepareBody: (emailId, loadRemoteImages = false, translation) => call('emails_prepare_body', { emailId, loadRemoteImages, translation }),
+    printEmails: (items) => call<PrintEmailsResult>('emails_print', { items }),
     releaseBody: (emailId, documentToken) => call('emails_release_body', { emailId, documentToken }),
     bodyDelivered: (emailId, documentToken) => call<boolean>('emails_body_delivered', { emailId, documentToken }),
     bodySubresourceStatus: (emailId, documentToken) => call<BodySubresourceStatus>('emails_body_subresource_status', { emailId, documentToken }),

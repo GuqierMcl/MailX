@@ -28,6 +28,16 @@ pub struct OpenPgpBodyBinding {
     parts: Arc<Vec<RenderedPart>>,
 }
 
+/// Lightweight live-validation guard for any decrypted OpenPGP print section
+/// (HTML, plain-text PGP/MIME, or inline PGP). Re-verifies that the raw
+/// message is unchanged and the decrypting secret key is still stored.
+#[derive(Clone)]
+pub struct OpenPgpLiveGuard {
+    identity: BodyIdentity,
+    raw: StoredBlob,
+    fingerprint: String,
+}
+
 impl OpenPgpBodyBinding {
     pub fn email_id(&self) -> &str {
         &self.email_id
@@ -46,17 +56,31 @@ fn internal() -> AppError {
     AppError::new(ErrorCode::Internal)
 }
 
-fn check(service: &AccountService, binding: &OpenPgpBodyBinding) -> Result<(), AppError> {
-    let current = service.body_stamp(&binding.identity)?;
-    if !current.is_some_and(|(raw, _)| raw == binding.raw) {
+fn check_stamp_and_key(
+    service: &AccountService,
+    identity: &BodyIdentity,
+    raw: &StoredBlob,
+    fingerprint: &str,
+) -> Result<(), AppError> {
+    let current = service.body_stamp(identity)?;
+    if !current.is_some_and(|(stored, _)| stored == *raw) {
         return Err(missing());
     }
     // Deleting the key closes what it decrypted.
-    let existing = service.openpgp_existing(std::slice::from_ref(&binding.fingerprint))?;
-    if existing.get(&binding.fingerprint) != Some(&OpenPgpExisting::Secret) {
+    let existing = service.openpgp_existing(&[fingerprint.to_owned()])?;
+    if existing.get(fingerprint) != Some(&OpenPgpExisting::Secret) {
         return Err(missing());
     }
     Ok(())
+}
+
+fn check(service: &AccountService, binding: &OpenPgpBodyBinding) -> Result<(), AppError> {
+    check_stamp_and_key(
+        service,
+        &binding.identity,
+        &binding.raw,
+        &binding.fingerprint,
+    )
 }
 
 impl MailxCore {
@@ -160,6 +184,42 @@ impl MailxCore {
                 .ok_or_else(missing)?;
             render::inline_image(&binding.entity, part.part_index, &content_id)
                 .map_err(|_| missing())
+        })
+        .await
+        .map_err(|_| internal())?
+    }
+
+    /// Captures the current stored body stamp and secret-key fingerprint for a
+    /// decrypted OpenPGP message so cached host print documents can re-verify
+    /// both on every fetch, including plain-text PGP/MIME and inline PGP.
+    pub async fn openpgp_live_guard(
+        &self,
+        email_id: String,
+        fingerprint: String,
+    ) -> Result<OpenPgpLiveGuard, AppError> {
+        let core = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let service = core.read_accounts()?;
+            let identity = service.body_identity(&email_id)?;
+            let (raw, _) = service.body_stamp(&identity)?.ok_or_else(missing)?;
+            check_stamp_and_key(&service, &identity, &raw, &fingerprint)?;
+            Ok(OpenPgpLiveGuard {
+                identity,
+                raw,
+                fingerprint,
+            })
+        })
+        .await
+        .map_err(|_| internal())?
+    }
+
+    /// Re-verifies that the raw message behind a decrypted OpenPGP print
+    /// section is unchanged and its decrypting secret key is still stored.
+    pub async fn check_openpgp_live_guard(&self, guard: OpenPgpLiveGuard) -> Result<(), AppError> {
+        let core = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let service = core.read_accounts()?;
+            check_stamp_and_key(&service, &guard.identity, &guard.raw, &guard.fingerprint)
         })
         .await
         .map_err(|_| internal())?

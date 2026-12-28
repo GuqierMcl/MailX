@@ -857,4 +857,45 @@ describe('body link menu resilience and host script behavior', () => {
       iframe.remove()
     }
   })
+
+  it('intercepts Ctrl+P and Cmd+P inside the body frame and forwards mailx:body-key to parent', () => {
+    const script = loadLinkMenuScript()
+    const posted: { msg: Record<string, unknown>; target: string }[] = []
+    const iframe = document.createElement('iframe')
+    document.body.appendChild(iframe)
+    try {
+      const win = iframe.contentWindow as (Window & typeof globalThis) | null
+      const doc = iframe.contentDocument
+      if (!win || !doc) throw new Error('iframe window/document unavailable')
+
+      Object.defineProperty(win, 'parent', {
+        configurable: true,
+        value: {
+          postMessage(msg: Record<string, unknown>, target: string) {
+            posted.push({ msg, target })
+          },
+        },
+      })
+
+      doc.body.innerHTML = '<div class="mailx-page"><p id="para">Body</p></div>'
+      win.eval(script)
+
+      const ctrlP = new win.KeyboardEvent('keydown', { key: 'p', ctrlKey: true, bubbles: true, cancelable: true })
+      const cmdP = new win.KeyboardEvent('keydown', { key: 'P', metaKey: true, bubbles: true, cancelable: true })
+      const bothModP = new win.KeyboardEvent('keydown', { key: 'p', ctrlKey: true, metaKey: true, bubbles: true, cancelable: true })
+      doc.getElementById('para')!.dispatchEvent(ctrlP)
+      doc.getElementById('para')!.dispatchEvent(cmdP)
+      doc.getElementById('para')!.dispatchEvent(bothModP)
+
+      expect(ctrlP.defaultPrevented).toBe(true)
+      expect(cmdP.defaultPrevented).toBe(true)
+      expect(bothModP.defaultPrevented).toBe(false)
+      expect(posted).toEqual([
+        { msg: { type: 'mailx:body-key', key: 'p', shiftKey: false, altKey: false, metaKey: false, ctrlKey: true }, target: '*' },
+        { msg: { type: 'mailx:body-key', key: 'p', shiftKey: false, altKey: false, metaKey: true, ctrlKey: false }, target: '*' },
+      ])
+    } finally {
+      iframe.remove()
+    }
+  })
 })

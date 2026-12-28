@@ -28,6 +28,7 @@ export type Capability =
   | 'diagnosticLogs'
   | 'customOAuthClient'
   | 'storageLocation'
+  | 'printMail'
 
 export type CapabilityState = 'full' | 'partial' | 'none'
 
@@ -59,6 +60,7 @@ const DESKTOP: Record<Capability, CapabilityState> = {
   diagnosticLogs: 'full',
   customOAuthClient: 'full',
   storageLocation: 'full',
+  printMail: 'full',
 }
 
 /** A browser has no shell to talk to; only what a page can do itself remains. */
@@ -86,6 +88,7 @@ const BROWSER: Record<Capability, CapabilityState> = {
   diagnosticLogs: 'none',
   customOAuthClient: 'none',
   storageLocation: 'none',
+  printMail: 'full',
 }
 
 /**

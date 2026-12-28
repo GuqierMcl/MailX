@@ -8,6 +8,7 @@ import {
   Delete02Icon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
+  PrinterIcon,
   RefreshIcon,
   SourceCodeIcon,
   StarIcon,
@@ -194,6 +195,9 @@ export type ConversationViewProps = {
   onSelectTag?: (tagId: string) => void
   onCreateRule?: (email: EmailSummary) => void
   onInspectHeaders?: (email: EmailSummary) => void
+  onPrintMessage?: (email: EmailSummary) => void
+  onPrintConversation?: (messages: EmailSummary[]) => void
+  onExpandedMessagesChange?: (messages: EmailSummary[] | null) => void
 }
 
 export function ConversationView({
@@ -263,6 +267,9 @@ export function ConversationView({
   onSelectTag,
   onCreateRule,
   onInspectHeaders,
+  onPrintMessage,
+  onPrintConversation,
+  onExpandedMessagesChange,
 }: ConversationViewProps) {
   useTranslation()
   useCloseOnEscape(!hidden && !hideToolbar, onClose)
@@ -573,6 +580,17 @@ export function ConversationView({
     onThreadOrderChange,
   }), [allExpanded, messages.length, onThreadOrderChange, threadOrder, toggleExpandAll])
 
+  const expandedMessages = useMemo(
+    () => displayed.filter((message) => expandedIds.has(message.id)),
+    [displayed, expandedIds],
+  )
+
+  useLayoutEffect(() => {
+    if (!onExpandedMessagesChange) return
+    onExpandedMessagesChange(expandedMessages)
+    return () => { onExpandedMessagesChange(null) }
+  }, [onExpandedMessagesChange, expandedMessages])
+
   useLayoutEffect(() => {
     if (!onThreadControlsChange) return
     onThreadControlsChange(threadControls)
@@ -706,6 +724,14 @@ export function ConversationView({
             if (onInspectHeaders) onInspectHeaders(activeSummary)
             else setLocalHeadersTarget(activeSummary)
           } : undefined}
+          onPrint={
+            onPrintConversation && expandedMessages.length > 0
+              ? () => onPrintConversation(expandedMessages)
+              : onPrintMessage && activeSummary
+                ? () => onPrintMessage(activeSummary)
+                : undefined
+          }
+          printConversation={expandedMessages.length > 1}
           pinnedRight={(
             <Tabs className="ml-0.5 shrink-0" value="thread" onValueChange={(value) => onModeChange(value as ThreadMode)}>
               <TabsList aria-label={t('mail:threadViewLabel')}>
@@ -855,6 +881,7 @@ export function ConversationView({
                       if (onInspectHeaders) onInspectHeaders(message)
                       else setLocalHeadersTarget(message)
                     }}
+                    onPrint={onPrintMessage ? () => onPrintMessage(message) : undefined}
                     onActivate={() => onActivate(message)}
                     onCollapse={() => collapseCard(message)}
                     onFlag={onFlag}
@@ -1077,6 +1104,7 @@ function ExpandedCard({
   onSelectTag,
   onCreateRule,
   onViewHeaders,
+  onPrint,
 }: {
   message: EmailSummary
   mine: boolean
@@ -1136,6 +1164,7 @@ function ExpandedCard({
   onSelectTag?: (tagId: string) => void
   onCreateRule?: (email: EmailSummary) => void
   onViewHeaders?: () => void
+  onPrint?: () => void
 }) {
   useTranslation()
   const report = reportFailureTo(client)
@@ -1235,6 +1264,7 @@ function ExpandedCard({
     onRefetchBody: canRefetch ? onRefetch : undefined,
     refetchingBody: bodyRefetching,
     onViewHeaders,
+    onPrint,
     onSearchSelection,
     onAskAiSelection,
   }), [
@@ -1264,6 +1294,7 @@ function ExpandedCard({
     onRefetch,
     bodyRefetching,
     onViewHeaders,
+    onPrint,
     onSearchSelection,
     onAskAiSelection,
   ])
@@ -1451,13 +1482,21 @@ function ExpandedCard({
                     )}
                   </>
                 )}
-                {onViewHeaders && (
+                {(onPrint || onViewHeaders) && (
                   <>
                     <DropdownMenuSeparator />
-                    <DropdownMenuItem onClick={onViewHeaders}>
-                      <HugeiconsIcon icon={SourceCodeIcon} />
-                      {t('mail:viewHeadersAction')}
-                    </DropdownMenuItem>
+                    {onPrint && (
+                      <DropdownMenuItem onClick={onPrint}>
+                        <HugeiconsIcon icon={PrinterIcon} />
+                        {t('mail:printMessage')}
+                      </DropdownMenuItem>
+                    )}
+                    {onViewHeaders && (
+                      <DropdownMenuItem onClick={onViewHeaders}>
+                        <HugeiconsIcon icon={SourceCodeIcon} />
+                        {t('mail:viewHeadersAction')}
+                      </DropdownMenuItem>
+                    )}
                   </>
                 )}
                 <DropdownMenuSeparator />

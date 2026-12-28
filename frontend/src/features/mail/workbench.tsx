@@ -143,6 +143,7 @@ import { MoveToFolderDialog } from './move-to-folder-dialog'
 import { EmptyFolderDialog } from './folder-dialogs'
 import { canManageRemoteFolders } from './folder-capabilities'
 import { useSaveToLocal } from './use-save-to-local'
+import { usePrintEmail } from './use-print-email'
 import { SaveToLocalDialog } from './save-to-local-dialog'
 import type { MoveMenu } from './email-menu-actions'
 import { ContactAggregationDialog, RenameAggregationDialog } from './contact-aggregation-dialog'
@@ -1786,6 +1787,13 @@ export function Workbench({ client }: { client: MailxClient }) {
   const deleteEmail = useDeleteEmail(client, folders, letGo)
   const moveEmail = useMoveEmail(client, folders, letGo)
   const saveLocal = useSaveToLocal(client)
+  const [expandedThreadMessages, setExpandedThreadMessages] = useState<EmailSummary[] | null>(null)
+  const { printMessages } = usePrintEmail({
+    client,
+    securitySettings: settingsQuery.data?.settings.security,
+    isSenderBlocked: (email) => Boolean(email.from?.address && senderRules.isBlocked(email.from.address)),
+    getActiveTranslation: () => (opened ? { emailId: opened.id, translation: addons.translation.get() ?? undefined } : null),
+  })
   const accountsById = useMemo(() => new Map(accounts.map((account) => [account.id, account])), [accounts])
   const [activeMailDrag, setActiveMailDrag] = useState<ActiveMailDrag | null>(null)
   const mailDndValue = useMemo<MailDndContextValue>(() => ({
@@ -3517,6 +3525,44 @@ export function Workbench({ client }: { client: MailxClient }) {
   useMailShortcuts(singleKeys && activeMailbox.kind !== 'contacts' && !draftSelecting && !outboxSelecting, runShortcut)
   const menuBlocked = Boolean(profileEditor || senderChoice || settings || accountsTarget || addingAccount || aiSetupOpen || onboarding || paletteOpen || helpOpen || snoozeDialog || watchReplyDialog || tagPickerIds ||
     deleteEmail.confirmation.open || removeLocalChoice || moveEmail.picker.request)
+  const currentPrintTargets = useMemo(() => {
+    if (!mailView || selecting || readerHidden || inlineShown) return []
+    if (isReaderThreadView) {
+      if (expandedThreadMessages && expandedThreadMessages.length > 0) return expandedThreadMessages
+      return actionSummary ? [actionSummary] : []
+    }
+    return actionSummary ? [actionSummary] : []
+  }, [actionSummary, expandedThreadMessages, inlineShown, isReaderThreadView, mailView, readerHidden, selecting])
+  const printCurrentReader = useCallback(() => {
+    if (menuBlocked || currentPrintTargets.length === 0 || document.querySelector(menuModalSelector)) return
+    void printMessages(currentPrintTargets)
+  }, [currentPrintTargets, menuBlocked, printMessages])
+  const onPrintKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (
+      (event.code === 'KeyP' || event.key.toLowerCase() === 'p')
+      && event.metaKey !== event.ctrlKey
+      && !event.altKey
+      && !event.shiftKey
+      && !event.repeat
+    ) {
+      const target = event.target instanceof Element ? event.target : null
+      if (
+        menuBlocked
+        || currentPrintTargets.length === 0
+        || document.querySelector(menuModalSelector)
+        || target?.closest('[data-slot="composer"], [data-slot="inline-composer"], [data-slot="floating-composer"]')
+      ) {
+        return
+      }
+      event.preventDefault()
+      void printMessages(currentPrintTargets)
+    }
+  })
+  useLayoutEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => onPrintKeyDown(event)
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
   const canRestoreSnapshot = (entry: NavigationSnapshot): boolean => {
     const targetMailbox = entry.mailbox
     const targetAccountId = mailboxAccountId(targetMailbox)
@@ -3665,6 +3711,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     onStepBack: stepBack,
     onExitSelection: exitAnySelection,
     onRunShortcut: runShortcut,
+    onPrint: printCurrentReader,
   })
   const responseEnabled = !menuBlocked && !anySelecting && Boolean(actionSummary)
   const flagsEnabled = !menuBlocked && (selecting
@@ -3736,6 +3783,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   useAppMenuCommands({
     accounts: { run: () => setAccountsTarget({}), enabled: !menuBlocked },
     compose: { run: () => composeNew(), enabled: !menuBlocked && accounts.length > 0 },
+    print: { run: () => printCurrentReader(), enabled: !menuBlocked && currentPrintTargets.length > 0 },
     search: { run: () => openPalette('default'), enabled: !menuBlocked && accounts.length > 0 },
     selectAll: { run: runMenuSelectAll, enabled: !menuBlocked && selectableListVisible && (!mailView || !selectionActions.busy) },
     toggleReader: {
@@ -4693,6 +4741,10 @@ export function Workbench({ client }: { client: MailxClient }) {
           onUnwatchReplyCurrent={actionSummary && (actionSummary.watchReplyUntil || actionSummary.watchReplyPending) ? () => handleUnwatchReplyOne(actionSummary) : undefined}
           remindersTotal={reminders.totalCount}
           onEditAsNewCurrent={actionSummary ? () => void compose.respond(actionSummary.id, 'editAsNew') : undefined}
+          onPrintCurrent={currentPrintTargets.length > 0 ? {
+            label: t(isReaderThreadView && currentPrintTargets.length > 1 ? 'mail:printConversation' : 'mail:printMessage'),
+            run: () => void printMessages(currentPrintTargets),
+          } : undefined}
           onConnectAi={() => setAiSetupOpen(true)}
           onSelectMailbox={selectMailbox}
           onOpenCategory={openCategoryFromNow}
@@ -5259,6 +5311,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                 ? email.threadGroup.members.some((member) => !member.localOnly && canArchive(member, folders))
                 : canArchive(email, folders)))}
               moving={listRowMoving}
+              onPrint={(email) => void printMessages([email])}
               onRespond={(email, kind, intent) => void compose.respond(email.id, kind, intent)}
               onLoadMore={loadMore}
               selection={selection}
@@ -5454,6 +5507,9 @@ export function Workbench({ client }: { client: MailxClient }) {
               onToggleTag={(email, tagId, attach) => toggleTagForIds([email.id], tagId, attach)}
               onCreateAndApplyTag={(email, name, color) => createAndApplyTagForIds([email.id], name, color)}
               onSelectTag={(tagId) => selectMailbox({ kind: 'tag', tagId })}
+              onPrintMessages={(targets) => void printMessages(targets)}
+              expandedThreadMessages={expandedThreadMessages}
+              onExpandedThreadMessagesChange={setExpandedThreadMessages}
               onCreateRule={(email) => {
                 setSettings({
                   section: 'contacts',

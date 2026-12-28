@@ -172,6 +172,8 @@ export type EmailViewProps = {
   onCreateRule?: (email: EmailSummary) => void
   /** Opens the offline RFC 5322 headers & delivery-source inspector dialog. */
   onInspectHeaders?: (email: EmailSummary) => void
+  /** Prints the opened message. */
+  onPrint?: (email: EmailSummary) => void
   /** Switches from Single view to Conversation view when the message belongs to a multi-message thread. */
   onViewConversation?: () => void
 }
@@ -242,6 +244,7 @@ export function EmailView({
   onSelectTag,
   onCreateRule,
   onInspectHeaders,
+  onPrint,
   onViewConversation,
 }: EmailViewProps) {
   useTranslation()
@@ -311,6 +314,7 @@ export function EmailView({
         if (onInspectHeaders) onInspectHeaders(displaySummary)
         else setLocalHeadersTarget(displaySummary)
       },
+      onPrint: onPrint ? () => onPrint(displaySummary) : undefined,
       onSearchSelection,
       onAskAiSelection,
     }
@@ -336,6 +340,7 @@ export function EmailView({
     refetchBodyAction,
     refetchingBody,
     onInspectHeaders,
+    onPrint,
     onSearchSelection,
     onAskAiSelection,
   ])
@@ -466,6 +471,7 @@ export function EmailView({
               if (onInspectHeaders) onInspectHeaders(displaySummary)
               else setLocalHeadersTarget(displaySummary)
             } : undefined}
+            onPrint={onPrint && displaySummary ? () => onPrint(displaySummary) : undefined}
             pinnedRight={toolbarPinnedRight}
             report={reportFailureTo(client)}
           />

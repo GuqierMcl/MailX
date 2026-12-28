@@ -317,6 +317,7 @@ fn destroy_main_for_background(app: &AppHandle) -> Result<(), AppError> {
     if let Some(protocol) = app.try_state::<std::sync::Arc<crate::body_protocol::BodyProtocol>>() {
         protocol.revoke_all();
     }
+    crate::print::close_all_print_windows(app);
     if let Some(inline) = app.try_state::<crate::compose::InlineComposerDraft>() {
         inline.clear();
     }

@@ -85,7 +85,7 @@ pub use bodies::{BodyBinding, BodyDocument, BodyLinks, RemoteImageStatus};
 pub use draft_bodies::DraftBodyBinding;
 pub use flags::{FlagChange, MessageFlag};
 pub use local_files::{LocalFolderExportPlan, MAX_IMPORT_FILES};
-pub use openpgp::OpenPgpBodyBinding;
+pub use openpgp::{OpenPgpBodyBinding, OpenPgpLiveGuard};
 pub use organize::{
     ArchiveOutcome, EmailFlagResult, FlagBatchItem, FlagBatchItemOutcome, FlagBatchOutcome,
 };

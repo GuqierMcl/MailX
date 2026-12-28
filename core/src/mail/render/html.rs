@@ -135,6 +135,66 @@ pub fn bind_resources(
     bind(sanitized_html, false, resolve, valid_desktop_binding)
 }
 
+/// Bind print document resources on desktop: image slots must match the
+/// desktop body protocol authority while link slots accept validated external
+/// URLs (`https:`, `http:`, `mailto:`) so exported PDFs keep clickable links.
+pub(crate) fn bind_print_resources(
+    sanitized_html: &str,
+    resolve: impl FnMut(ResourceBinding<'_>) -> Option<String>,
+) -> String {
+    bind(
+        sanitized_html,
+        false,
+        resolve,
+        |value, binding| match binding {
+            ResourceBinding::Link { .. } => is_allowed_link(value),
+            ResourceBinding::Action { .. } => false,
+            ResourceBinding::Remote { .. }
+            | ResourceBinding::Part { .. }
+            | ResourceBinding::PartIndex { .. } => valid_desktop_binding(value, binding),
+        },
+    )
+}
+
+/// Bind print document resources under an HTTP(S) prefix (self-hosted server):
+/// image slots stay scoped to `allowed_prefix`, link slots accept validated
+/// external URLs, and action slots are stripped.
+pub(crate) fn bind_print_resources_with_prefix(
+    sanitized_html: &str,
+    allowed_prefix: &str,
+    resolve: impl FnMut(ResourceBinding<'_>) -> Option<String>,
+) -> String {
+    let prefix_is_relative = allowed_prefix.starts_with('/');
+    let prefix = http_resource_url(allowed_prefix.trim_end_matches('/'));
+    bind(sanitized_html, false, resolve, |value, binding| {
+        if matches!(binding, ResourceBinding::Link { .. }) {
+            return is_allowed_link(value);
+        }
+        if matches!(binding, ResourceBinding::Action { .. }) {
+            return false;
+        }
+        if value.starts_with('/') != prefix_is_relative {
+            return false;
+        }
+        let Some((prefix, url)) = prefix.as_ref().zip(http_resource_url(value)) else {
+            return false;
+        };
+        if url.origin() != prefix.origin() {
+            return false;
+        }
+        let route = match binding {
+            ResourceBinding::Remote { .. } => "/remote/",
+            ResourceBinding::Part { .. } => "/part/",
+            ResourceBinding::PartIndex { .. } => "/partindex/",
+            ResourceBinding::Link { .. } | ResourceBinding::Action { .. } => return false,
+        };
+        url.path()
+            .strip_prefix(prefix.path().trim_end_matches('/'))
+            .and_then(|suffix| suffix.strip_prefix(route))
+            .is_some_and(|resource| !resource.is_empty())
+    })
+}
+
 /// Bind a trusted renderer result to routes under one HTTP(S) document prefix.
 /// Unresolved slots and URLs outside that document's resource routes are removed.
 pub fn bind_resources_with_prefix(

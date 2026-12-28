@@ -882,6 +882,7 @@ export function createHttpClient(session?: AbortSignal): MailxClient {
         method: 'POST',
         body: JSON.stringify(translation ? { loadRemoteImages, translation } : { loadRemoteImages }),
       }),
+    printEmails: (items) => rpc<{ printToken: string }>('emails_print', { items }),
     releaseBody: (emailId, documentToken) =>
       requestJson<void>(`/api/v1/emails/${encodeURIComponent(emailId)}/body/release`, {
         method: 'POST',

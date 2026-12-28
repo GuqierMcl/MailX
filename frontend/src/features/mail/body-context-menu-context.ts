@@ -35,6 +35,7 @@ export type BodyMenuActions = {
   onRefetchBody?: () => void
   refetchingBody?: boolean
   onViewHeaders?: () => void
+  onPrint?: () => void
   onSearchSelection?: (query: string) => void
   onAskAiSelection?: (selection: string) => void
 }
