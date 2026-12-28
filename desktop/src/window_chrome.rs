@@ -179,6 +179,9 @@ pub(crate) fn focus_main_window(app: &AppHandle) {
 }
 
 fn focus_main_on_ui_thread(app: &AppHandle) {
+    if crate::compose::is_quitting(app) || crate::compose::is_exiting(app) {
+        return;
+    }
     #[cfg(target_os = "macos")]
     crate::tray::foreground(app);
     if crate::lifecycle::reopen_after_queued_destroy(app) {
@@ -189,7 +192,7 @@ fn focus_main_on_ui_thread(app: &AppHandle) {
         main_window_shown(app);
         return;
     }
-    if crate::compose::is_quitting(app) || !crate::lifecycle::can_recreate_main_window(app) {
+    if !crate::lifecycle::can_recreate_main_window(app) {
         return;
     }
     // Never build the WebView inside the caller. On the main thread
@@ -202,7 +205,7 @@ fn focus_main_on_ui_thread(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         let main = handle.clone();
         let _ = handle.run_on_main_thread(move || {
-            if crate::compose::is_quitting(&main) {
+            if crate::compose::is_quitting(&main) || crate::compose::is_exiting(&main) {
                 return;
             }
             if focus_existing_main_window(&main) {

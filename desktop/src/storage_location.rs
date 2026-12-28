@@ -1118,6 +1118,13 @@ impl StorageLocationState {
     }
 }
 
+/// Whether an explicit storage switch/migration restart has been armed for the
+/// current graceful quit sequence.
+pub(crate) fn is_transition_armed(app: &AppHandle) -> bool {
+    app.try_state::<StorageLocationState>()
+        .is_some_and(|state| state.lock().armed_transition.is_some())
+}
+
 /// Called from `compose::close_cancelled` when a graceful quit is aborted or
 /// times out: clears any in-memory armed storage transition so nothing is ever
 /// written to disk on a cancelled quit.

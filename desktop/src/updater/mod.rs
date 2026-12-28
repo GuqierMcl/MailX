@@ -883,13 +883,19 @@ fn install_downloaded(state: &UpdaterState, relaunch: bool) -> bool {
         .is_ok()
 }
 
-pub(crate) fn on_exit(app: &AppHandle) {
+pub(crate) fn is_restart_armed(app: &AppHandle) -> bool {
+    app.try_state::<UpdaterState>()
+        .is_some_and(|state| state.lock().restart_after_install)
+}
+
+pub(crate) fn on_exit(app: &AppHandle, force_relaunch: bool, relaunch_env: Option<&tauri::Env>) {
     let Some(state) = app.try_state::<UpdaterState>() else {
         return;
     };
-    let restart = state.lock().restart_after_install;
+    let restart = state.lock().restart_after_install || force_relaunch;
     if can_install(app) && install_downloaded(&state, restart) && restart {
-        tauri::process::restart(&app.env());
+        let default_env = app.env();
+        tauri::process::restart(relaunch_env.unwrap_or(&default_env));
     }
 }
 

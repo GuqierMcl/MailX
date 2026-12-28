@@ -107,16 +107,28 @@ describe('main window close choice', () => {
     expect(client.resolveClose).toHaveBeenCalledWith({ requestId: 9, action: 'cancel', remember: false })
   })
 
-  it('shows quit progress and allows cancelling the quit', async () => {
-    const { client, publish } = fixture({ closeRequestId: null, quitRequestId: null, quitting: true })
-    render(<LifecycleProvider client={client}><input aria-label="Editor" /></LifecycleProvider>)
-    await userEvent.click(await screen.findByRole('button', { name: '取消退出' }))
-    expect(client.cancelQuit).toHaveBeenCalledOnce()
-    expect(screen.getByRole('dialog', { name: '正在退出 MailX' })).toBeInTheDocument()
+  it('does not show a quitting dialog while quitting, and shows the timeout notice after cancellation', async () => {
+    const { client, publish } = fixture({ closeRequestId: null, quitRequestId: null, quitting: false })
+    const onKeyDown = vi.fn()
+    render(<LifecycleProvider client={client}><input aria-label="Editor" onKeyDown={onKeyDown} /></LifecycleProvider>)
+    await waitFor(() => expect(client.getSnapshot).toHaveBeenCalled())
+    publish({ quitting: true, quitRequestId: 1 })
+    const input = screen.getByLabelText('Editor')
+    expect(input.closest('[data-main-interaction]')).toHaveAttribute('inert')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    fireEvent.keyDown(input, { key: 'a' })
+    expect(onKeyDown).not.toHaveBeenCalled()
+
     publish({ quitting: false, quitTimedOut: true })
     expect(screen.getByRole('dialog', { name: '退出已取消' })).toHaveTextContent('退出已取消')
     await userEvent.click(screen.getByRole('button', { name: '知道了' }))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+    // A later quit clears quitTimedOut and can surface a fresh timeout dialog.
+    publish({ quitting: true, quitRequestId: 2, quitTimedOut: false })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    publish({ quitting: false, quitRequestId: null, quitTimedOut: true })
+    expect(screen.getByRole('dialog', { name: '退出已取消' })).toBeInTheDocument()
   })
 
   it('provides English text for the same close choices', async () => {
@@ -170,7 +182,8 @@ describe('main window quit acknowledgement', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save preference' }))
     await waitFor(() => expect(save).toHaveBeenCalled())
     publish({ quitting: true, quitRequestId: 12 })
-    await screen.findByRole('button', { name: '取消退出' })
+    await waitFor(() => expect(screen.getByText('Save preference').closest('[data-main-interaction]')).toHaveAttribute('inert'))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(client.confirmQuit).not.toHaveBeenCalled()
     await act(async () => finish())
     await waitFor(() => expect(client.confirmQuit).toHaveBeenCalledWith(12))
@@ -233,15 +246,14 @@ describe('main window quit acknowledgement', () => {
     if (next === null) expect(client.confirmQuit).not.toHaveBeenCalled()
   })
 
-  it('keeps Cancel quit reachable above an already open General settings modal', async () => {
+  it('starts silent quit from General settings without rendering a quitting progress dialog', async () => {
     const { client, publish } = fixture({ closeRequestId: null })
     client.quit.mockImplementation(async () => { publish({ quitting: true, quitRequestId: 31 }) })
     render(<LifecycleProvider client={client}><SettingsDialog client={testClient()} target={{ section: 'general' }} onClose={() => undefined} /></LifecycleProvider>)
     await userEvent.click(await screen.findByRole('button', { name: '退出 MailX' }))
-    const progress = await screen.findByRole('dialog', { name: '正在退出 MailX' })
-    expect(progress).toHaveAttribute('data-quit-controls')
-    await userEvent.click(screen.getByRole('button', { name: '取消退出' }))
-    expect(client.cancelQuit).toHaveBeenCalledWith(31)
+    expect(client.quit).toHaveBeenCalledOnce()
+    await waitFor(() => expect(client.confirmQuit).toHaveBeenCalledWith(31))
+    expect(screen.queryByRole('dialog', { name: '正在退出 MailX' })).not.toBeInTheDocument()
   })
 
   it('flushes inline draft saves before confirming a background release', async () => {

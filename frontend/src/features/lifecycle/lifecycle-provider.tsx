@@ -74,7 +74,7 @@ export function LifecycleProvider({ client, children }: { client: LifecycleClien
   useEffect(() => {
     if (!quitting) return
     // Portaled settings menus are outside the inert main wrapper. Also stop
-    // their input and global shortcuts while the quit dialog owns interaction.
+    // their input and global shortcuts while the hidden window flushes on quit.
     const block = (event: Event) => {
       if (event.target instanceof Element && event.target.closest('[data-quit-controls]')) return
       event.preventDefault()
@@ -89,8 +89,8 @@ export function LifecycleProvider({ client, children }: { client: LifecycleClien
     <div className="contents" inert={quitting} data-main-interaction>{children}</div>
     {client && snapshot?.closeRequestId !== null && snapshot?.closeRequestId !== undefined && !snapshot.quitting &&
       <CloseChoiceDialog key={snapshot.closeRequestId} client={client} snapshot={snapshot} requestId={snapshot.closeRequestId} />}
-    {client && snapshot && !saveFailure && (snapshot.quitting || snapshot.quitTimedOut) &&
-      <QuitProgress key={snapshot.quitting ? `quitting-${generation}` : 'timedOut'} client={client} generation={generation} timedOut={snapshot.quitTimedOut && !snapshot.quitting} />}
+    {client && snapshot && !saveFailure && !snapshot.quitting && snapshot.quitTimedOut &&
+      <QuitTimedOutDialog />}
     {saveFailure && <QuitFailure kind={saveFailure.kind} error={saveFailure.error} onClose={() => setSaveFailure(null)} />}
   </LifecycleContext.Provider>
 }
@@ -138,27 +138,20 @@ function CloseChoiceDialog({ client, snapshot, requestId }: { client: LifecycleC
   </Dialog>
 }
 
-/** A DOM dialog stays above an existing Settings modal without activating the native window. */
-function QuitProgress({ client, generation, timedOut }: { client: LifecycleClient; generation: number | null; timedOut: boolean }) {
+/** Shown only after the host cancels a timed-out quit and restores the main window. */
+function QuitTimedOutDialog() {
   const { t } = useTranslation('settings')
   const [dismissed, setDismissed] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<unknown>(null)
-  const cancel = async () => {
-    setBusy(true)
-    try { await client.cancelQuit(generation ?? undefined) } catch (cause) { setError(cause) } finally { setBusy(false) }
-  }
   if (dismissed) return null
-  return <Dialog open onOpenChange={(open) => { if (!open && !busy) { if (timedOut) setDismissed(true); else void cancel() } }}>
+  return <Dialog open onOpenChange={(open) => { if (!open) setDismissed(true) }}>
     <DialogContent showCloseButton={false} data-quit-controls>
       <DialogHeader>
-        <DialogTitle>{t(timedOut ? 'quitCancelledTitle' : 'quittingTitle')}</DialogTitle>
-        <DialogDescription>{t(timedOut ? 'quitTimedOut' : 'quitting')}</DialogDescription>
+        <DialogTitle>{t('quitCancelledTitle')}</DialogTitle>
+        <DialogDescription>{t('quitTimedOut')}</DialogDescription>
       </DialogHeader>
-      {error !== null && <p role="alert" className="text-destructive">{errorText(error)}</p>}
       <DialogFooter>
-        <Button variant="outline" disabled={busy} onClick={() => timedOut ? setDismissed(true) : void cancel()}>
-          {t(timedOut ? 'dismissQuitNotice' : 'cancelQuit')}
+        <Button variant="outline" onClick={() => setDismissed(true)}>
+          {t('dismissQuitNotice')}
         </Button>
       </DialogFooter>
     </DialogContent>

@@ -138,6 +138,11 @@ pub(crate) fn enqueue_or_dispatch(app: &AppHandle, urls: Vec<String>) {
     if accepted.is_empty() {
         return;
     }
+    if crate::compose::handle_reopen_during_quit(app, &accepted)
+        == crate::compose::ReopenOutcome::RelaunchArmed
+    {
+        return;
+    }
     let Some(queue) = app.try_state::<MailtoQueue>() else {
         return;
     };

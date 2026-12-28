@@ -47,6 +47,19 @@ pub(crate) fn foreground_environment(mut environment: tauri::Env) -> tauri::Env 
     environment
 }
 
+/// Builds a relaunch `Env` from the clean foreground environment, forwarding
+/// any validated `mailto:` URLs that arrived while the previous instance was
+/// finishing exit.
+pub(crate) fn relaunch_environment(base: &tauri::Env, mailtos: &[String]) -> tauri::Env {
+    let mut environment = foreground_environment(base.clone());
+    if !environment.args_os.is_empty() {
+        for url in mailtos.iter().take(crate::mailto::MAX_MAILTO_URLS) {
+            environment.args_os.push(std::ffi::OsString::from(url));
+        }
+    }
+    environment
+}
+
 pub(crate) fn user_activated<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
     app.try_state::<StartupIntent>()
         .is_some_and(|state| state.0.load(Ordering::SeqCst))
@@ -254,6 +267,25 @@ mod tests {
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .unwrap();
         assert_eq!(app.env().args_os, expected);
+
+        let relaunch = relaunch_environment(
+            &app.env(),
+            &[
+                "mailto:carol@example.com".to_owned(),
+                "mailto:dave@example.com?subject=Reopen".to_owned(),
+            ],
+        );
+        assert_eq!(
+            relaunch.args_os,
+            [
+                "MailX",
+                "--other",
+                "value",
+                "mailto:carol@example.com",
+                "mailto:dave@example.com?subject=Reopen",
+            ]
+            .map(std::ffi::OsString::from)
+        );
     }
 
     #[test]

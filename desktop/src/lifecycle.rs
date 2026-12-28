@@ -530,7 +530,7 @@ pub(crate) fn set_background_available(app: &AppHandle, available: bool, checked
     };
     let recover = state.lock().recovery_pending && !crate::tray::session_locked(app);
     resolve_startup_visibility(app);
-    if recover && !crate::compose::is_quitting(app) {
+    if recover && !crate::compose::is_quitting(app) && !crate::compose::is_exiting(app) {
         if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
             if !window.is_visible().unwrap_or(true) {
                 // Restore discoverability without stealing focus from another app.
