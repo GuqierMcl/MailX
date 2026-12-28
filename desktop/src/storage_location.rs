@@ -1603,9 +1603,10 @@ pub(crate) async fn storage_repair_database(
         .await
         .map_err(|_| AppError::new(ErrorCode::Internal))
         .and_then(|r| r);
-        drop(maint_guard);
         if repaired.is_ok() {
-            let _ = desktop.retry_startup();
+            maint_guard.finish_and_retry_startup();
+        } else {
+            drop(maint_guard);
         }
         repaired
     }

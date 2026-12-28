@@ -356,10 +356,20 @@ fn is_database_completely_healthy(db_path: &Path) -> bool {
     if conn.pragma_update(None, "query_only", true).is_err() {
         return false;
     }
-    conn.query_row("PRAGMA integrity_check(1)", [], |row| {
-        row.get::<_, String>(0)
-    })
-    .is_ok_and(|res| res.eq_ignore_ascii_case("ok"))
+    let integrity_ok = conn
+        .query_row("PRAGMA integrity_check(1)", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .is_ok_and(|res| res.eq_ignore_ascii_case("ok"));
+    if !integrity_ok {
+        return false;
+    }
+    let Ok(mut fk_stmt) = conn.prepare("PRAGMA foreign_key_check") else {
+        return false;
+    };
+    fk_stmt
+        .query_map([], |_| Ok(()))
+        .is_ok_and(|mut rows| rows.next().is_none())
 }
 
 fn rebuild_search_fts_and_reindex(conn: &Connection) {
@@ -370,9 +380,9 @@ fn rebuild_search_fts_and_reindex(conn: &Connection) {
              tokenize = 'trigram case_sensitive 0 remove_diacritics 1'
          );
          DELETE FROM search_docs;
-         UPDATE search_index_state
-         SET version = 0, backfill_done = 0, messages_cursor = '', local_done = 0
-         WHERE id = 1;
+         INSERT OR REPLACE INTO search_index_state
+             (id, version, backfill_done, messages_cursor, local_done)
+         VALUES (1, 0, 0, '', 0);
          REINDEX;",
     );
 }
@@ -593,7 +603,7 @@ fn run_tier2_clean_rebuild(
         }
 
         reconcile_foreign_keys(&tx)?;
-        tx.commit()?;
+        tx.commit().map_err(map_target_sqlite_err)?;
         drop(source);
 
         target.pragma_update(None, "foreign_keys", true)?;
@@ -648,6 +658,37 @@ fn run_tier2_clean_rebuild(
     Ok((salvaged_rows, skipped_corrupt_tables))
 }
 
+fn map_target_sqlite_err(err: rusqlite::Error) -> AppError {
+    if err.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
+        insufficient_space_error()
+    } else {
+        AppError::from(err)
+    }
+}
+
+/// Executes a row insert into the clean staged database:
+/// - Returns `Ok(changes)` (`1` when inserted/replaced, `0` when skipped due
+///   to a constraint/type violation in a damaged source record).
+/// - Propagates target-side I/O or `SQLITE_FULL` errors immediately so disk
+///   exhaustion never commits a silently truncated database.
+fn execute_salvage_insert(
+    insert_stmt: &mut rusqlite::Statement<'_>,
+    values: Vec<Value>,
+) -> Result<u64, AppError> {
+    match insert_stmt.execute(params_from_iter(values)) {
+        Ok(changes) => Ok(changes as u64),
+        Err(err)
+            if matches!(
+                err.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::ConstraintViolation | rusqlite::ErrorCode::TypeMismatch)
+            ) =>
+        {
+            Ok(0)
+        }
+        Err(err) => Err(map_target_sqlite_err(err)),
+    }
+}
+
 fn copy_table_resilient(
     source: &Connection,
     tx: &Transaction<'_>,
@@ -667,6 +708,7 @@ fn copy_table_resilient(
     let select_sql = format!("SELECT {col_list} FROM {quoted_table}");
     let mut copied = 0u64;
     let mut full_scan_ok = false;
+    let mut had_skipped_row = false;
     if let Ok(mut select_stmt) = source.prepare(&select_sql)
         && let Ok(mut rows) = select_stmt.query([])
     {
@@ -679,9 +721,11 @@ fn copy_table_resilient(
                     else {
                         break;
                     };
-                    if let Ok(changes) = insert_stmt.execute(params_from_iter(values)) {
-                        copied += changes as u64;
+                    let changes = execute_salvage_insert(&mut insert_stmt, values)?;
+                    if changes == 0 {
+                        had_skipped_row = true;
                     }
+                    copied += changes;
                 }
                 Ok(None) => {
                     full_scan_ok = true;
@@ -692,7 +736,7 @@ fn copy_table_resilient(
         }
     }
     if full_scan_ok {
-        return Ok((copied, false));
+        return Ok((copied, had_skipped_row));
     }
 
     // Resilient fallback when a B-tree page inside `table` is corrupt:
@@ -725,7 +769,7 @@ fn copy_table_resilient(
                         lo,
                         hi,
                         0,
-                    );
+                    )?;
                 }
                 (None, Some(hi)) => {
                     if hi >= 0 {
@@ -736,7 +780,7 @@ fn copy_table_resilient(
                             0,
                             hi,
                             0,
-                        );
+                        )?;
                     }
                 }
                 (Some(lo), None) => {
@@ -748,7 +792,7 @@ fn copy_table_resilient(
                         lo,
                         hi,
                         0,
-                    );
+                    )?;
                 }
                 (None, None) => {}
             }
@@ -763,9 +807,8 @@ fn copy_table_resilient(
                 if let Ok(values) = (0..cols.len())
                     .map(|idx| row.get_ref(idx).map(value_from_ref))
                     .collect::<rusqlite::Result<Vec<Value>>>()
-                    && let Ok(changes) = insert_stmt.execute(params_from_iter(values))
                 {
-                    copied += changes as u64;
+                    copied += execute_salvage_insert(&mut insert_stmt, values)?;
                 }
             }
         }
@@ -780,9 +823,8 @@ fn copy_table_resilient(
                 if let Ok(values) = (0..cols.len())
                     .map(|idx| row.get_ref(idx).map(value_from_ref))
                     .collect::<rusqlite::Result<Vec<Value>>>()
-                    && let Ok(changes) = insert_stmt.execute(params_from_iter(values))
                 {
-                    copied += changes as u64;
+                    copied += execute_salvage_insert(&mut insert_stmt, values)?;
                 }
             }
         }
@@ -798,9 +840,9 @@ fn bisect_rowid_range(
     lo: i64,
     hi: i64,
     depth: u32,
-) -> u64 {
+) -> Result<u64, AppError> {
     if lo > hi {
-        return 0;
+        return Ok(0);
     }
     let mut copied = 0u64;
     let mut ok = false;
@@ -811,9 +853,8 @@ fn bisect_rowid_range(
                     if let Ok(values) = (0..col_count)
                         .map(|idx| row.get_ref(idx).map(value_from_ref))
                         .collect::<rusqlite::Result<Vec<Value>>>()
-                        && let Ok(changes) = insert_stmt.execute(params_from_iter(values))
                     {
-                        copied += changes as u64;
+                        copied += execute_salvage_insert(insert_stmt, values)?;
                     }
                 }
                 Ok(None) => {
@@ -825,12 +866,12 @@ fn bisect_rowid_range(
         }
     }
     if ok || lo == hi || depth >= MAX_BISECT_DEPTH {
-        return copied;
+        return Ok(copied);
     }
     let mid = lo.midpoint(hi);
-    let left = bisect_rowid_range(range_stmt, insert_stmt, col_count, lo, mid, depth + 1);
-    let right = bisect_rowid_range(range_stmt, insert_stmt, col_count, mid + 1, hi, depth + 1);
-    copied + left + right
+    let left = bisect_rowid_range(range_stmt, insert_stmt, col_count, lo, mid, depth + 1)?;
+    let right = bisect_rowid_range(range_stmt, insert_stmt, col_count, mid + 1, hi, depth + 1)?;
+    Ok(copied + left + right)
 }
 
 struct ForeignKeyDef {
@@ -1007,23 +1048,30 @@ fn reconcile_foreign_keys(tx: &Transaction<'_>) -> Result<(), AppError> {
 }
 
 fn finalize_repaired_connection(conn: &Connection) -> Result<(), AppError> {
-    conn.pragma_update(None, "synchronous", "FULL")?;
-    let (busy, _, _): (i64, i64, i64) =
-        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+    conn.pragma_update(None, "synchronous", "FULL")
+        .map_err(map_target_sqlite_err)?;
+    let (busy, _, _): (i64, i64, i64) = conn
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })?;
+        })
+        .map_err(map_target_sqlite_err)?;
     if busy != 0 {
         return Err(AppError::new(ErrorCode::StorageUnavailable));
     }
-    let delete_mode: String = conn.query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))?;
+    let delete_mode: String = conn
+        .query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))
+        .map_err(map_target_sqlite_err)?;
     if !delete_mode.eq_ignore_ascii_case("delete") {
         return Err(AppError::new(ErrorCode::StorageUnavailable));
     }
-    let wal_mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
+    let wal_mode: String = conn
+        .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))
+        .map_err(map_target_sqlite_err)?;
     if !wal_mode.eq_ignore_ascii_case("wal") {
         return Err(AppError::new(ErrorCode::StorageUnavailable));
     }
-    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.pragma_update(None, "synchronous", "NORMAL")
+        .map_err(map_target_sqlite_err)?;
     Ok(())
 }
 
@@ -1529,5 +1577,58 @@ mod tests {
             (refs_version, refs_backfill_done, refs_cursor_id.as_str()),
             (0, 0, "")
         );
+    }
+
+    #[test]
+    fn tier2_counts_constraint_rejected_corrupt_rows_as_partial_recovery() {
+        let dir = TempDir::new().unwrap();
+        let (account_id, valid_msg_id) = seed_sample_profile(dir.path());
+        let db_path = dir.path().join("mailx.sqlite3");
+        let corrupt_msg_id = Uuid::new_v4().to_string();
+        let now = "2026-12-28T13:00:00.000Z";
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            let (source_id, folder_id): (String, String) = conn
+                .query_row(
+                    "SELECT mailbox_source_id, folder_id FROM messages WHERE id = ?1",
+                    [&valid_msg_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            conn.pragma_update(None, "ignore_check_constraints", true)
+                .unwrap();
+            // Simulate a bit-flipped record whose B-tree structure is intact
+            // but whose value violates `CHECK (is_read IN (0, 1))`.
+            conn.execute(
+                "INSERT INTO messages (id, account_id, mailbox_source_id, folder_id, uid_validity, uid, subject, from_address, to_addresses, cc_addresses, reply_to_addresses, received_at, is_read, is_flagged, flags, has_attachment, remote_state, preview, body_state, body_retention, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, 1, 2, 'Bit-flipped', 'bob@example.test', '[]', '[]', '[]', ?5, 7, 0, '[]', 0, 'present', 'Corrupt row', 'none', 'cache', ?5)",
+                params![corrupt_msg_id, account_id, source_id, folder_id, now],
+            )
+            .unwrap();
+        }
+
+        let staged_dir = TempDir::new().unwrap();
+        let staged_db = staged_dir.path().join("mailx.sqlite3");
+        let latest = migrations::MIGRATIONS.last().unwrap().version;
+        let (_salvaged, skipped) = run_tier2_clean_rebuild(&db_path, &staged_db, latest).unwrap();
+        assert_eq!(skipped, 1);
+
+        let check_conn = Connection::open(&staged_db).unwrap();
+        let kept_valid: i64 = check_conn
+            .query_row(
+                "SELECT COUNT(*) FROM messages WHERE id = ?1",
+                [&valid_msg_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let dropped_bad: i64 = check_conn
+            .query_row(
+                "SELECT COUNT(*) FROM messages WHERE id = ?1",
+                [&corrupt_msg_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept_valid, 1);
+        assert_eq!(dropped_bad, 0);
     }
 }
