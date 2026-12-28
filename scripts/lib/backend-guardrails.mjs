@@ -56,6 +56,7 @@ export const FORBIDDEN_DESKTOP_ONLY_RPC_COMMANDS = new Set([
   "storage_restore_default",
   "storage_cleanup_previous",
   "storage_reveal_directory",
+  "storage_repair_database",
   "window_get_chrome",
   "window_perform",
   "window_set_theme",

@@ -191,6 +191,7 @@ pub enum ErrorCode {
     /// The sending address has no usable personal key to sign or encrypt with.
     OpenPgpSenderKeyMissing,
     StorageUnavailable,
+    StorageCorrupt,
     StorageIncompatible,
     AlreadyOpen,
     SecretStoreLocked,
@@ -364,6 +365,9 @@ impl AppError {
             ErrorCode::OpenPgpRecipientKeyMissing => "有收件人没有可用的公钥，无法加密发送。",
             ErrorCode::OpenPgpSenderKeyMissing => "发件地址没有可用的个人密钥，无法签名或加密。",
             ErrorCode::StorageUnavailable => "无法读写本地数据，请检查可用空间与访问权限。",
+            ErrorCode::StorageCorrupt => {
+                "本地数据库或索引文件已损坏。服务器上的邮件与本地正文缓存均完好，可尝试自动修复本地数据或重新选择数据目录。"
+            }
             ErrorCode::StorageIncompatible => {
                 "本地数据版本高于或与当前程序不兼容，原有数据已保留。若刚完成更新，请确认打开的是最新版 MailX（而非指向旧安装目录的快捷方式）。"
             }
@@ -401,8 +405,13 @@ impl std::fmt::Display for AppError {
 }
 impl std::error::Error for AppError {}
 impl From<rusqlite::Error> for AppError {
-    fn from(_: rusqlite::Error) -> Self {
-        Self::new(ErrorCode::StorageUnavailable)
+    fn from(error: rusqlite::Error) -> Self {
+        match error.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase) => {
+                Self::new(ErrorCode::StorageCorrupt)
+            }
+            _ => Self::new(ErrorCode::StorageUnavailable),
+        }
     }
 }
 impl From<crate::secrets::SecretStoreError> for AppError {

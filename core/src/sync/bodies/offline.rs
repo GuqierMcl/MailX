@@ -810,6 +810,7 @@ impl BodyManager {
                 OfflineDownloadOutcome::Skipped
             }
             ErrorCode::StorageUnavailable
+            | ErrorCode::StorageCorrupt
             | ErrorCode::StorageIncompatible
             | ErrorCode::Internal => OfflineDownloadOutcome::Transient(BodyFailureCode::Storage),
             _ => OfflineDownloadOutcome::Transient(BodyFailureCode::Protocol),

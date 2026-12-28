@@ -145,6 +145,7 @@ impl From<AppError> for ToolError {
             ErrorCode::BodyFetchFailed => Self::new(ToolErrorCode::DownloadFailed),
             ErrorCode::Forbidden => Self::new(ToolErrorCode::NotPermitted),
             ErrorCode::StorageUnavailable
+            | ErrorCode::StorageCorrupt
             | ErrorCode::StorageIncompatible
             | ErrorCode::CoreNotReady
             | ErrorCode::AlreadyOpen

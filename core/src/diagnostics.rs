@@ -191,6 +191,123 @@ pub enum FolderOperation {
     Empty,
 }
 
+/// Fixed stage identifier where local storage/core startup failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartupFailureStage {
+    CheckLayout,
+    CreateDir,
+    LockProfile,
+    OpenDatabase,
+    ConfigureDatabase,
+    SchemaMigrations,
+    OpenBlobStore,
+    MigrateOutboxSnapshots,
+    BackfillOutboxFields,
+    RecoverInflightBodies,
+    RecoverBlobs,
+    EnsureSearchIndex,
+    EnsureCategoryBackfill,
+    ReconcileSentCopies,
+    RecoverAccountJournals,
+    EnsurePop3Containers,
+    OpenSettings,
+    OpenReadPool,
+    OpenImageCache,
+    LoadAccounts,
+}
+
+/// Redacted classification of a lower-level SQLite or filesystem failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageDiagnosticCause {
+    SqliteCorrupt,
+    SqliteBusy,
+    SqliteIo,
+    SqliteFull,
+    SqliteConstraint,
+    SqliteOther,
+    IoNotFound,
+    IoPermissionDenied,
+    IoAlreadyExists,
+    IoStorageFull,
+    IoLockContended,
+    IoOther,
+    IncompatibleLayout,
+    SecretStore,
+    Other,
+}
+
+impl StorageDiagnosticCause {
+    /// Classifies a `rusqlite::Error` into a fixed cause tag plus optional numeric
+    /// SQLite extended error code, without leaking SQL text or filesystem paths.
+    pub fn from_rusqlite(error: &rusqlite::Error) -> (Self, Option<i32>) {
+        let extended = error.sqlite_error().map(|e| e.extended_code);
+        let cause = match error.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase) => {
+                Self::SqliteCorrupt
+            }
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+                Self::SqliteBusy
+            }
+            Some(
+                rusqlite::ErrorCode::SystemIoFailure
+                | rusqlite::ErrorCode::CannotOpen
+                | rusqlite::ErrorCode::ReadOnly,
+            ) => Self::SqliteIo,
+            Some(rusqlite::ErrorCode::DiskFull) => Self::SqliteFull,
+            Some(rusqlite::ErrorCode::ConstraintViolation) => Self::SqliteConstraint,
+            _ => Self::SqliteOther,
+        };
+        (cause, extended)
+    }
+
+    /// Classifies an `std::io::Error` into a fixed cause tag without leaking paths.
+    pub fn from_io(error: &std::io::Error) -> Self {
+        use std::io::ErrorKind;
+        match error.kind() {
+            ErrorKind::NotFound => Self::IoNotFound,
+            ErrorKind::PermissionDenied => Self::IoPermissionDenied,
+            ErrorKind::AlreadyExists => Self::IoAlreadyExists,
+            ErrorKind::StorageFull => Self::IoStorageFull,
+            _ => Self::IoOther,
+        }
+    }
+
+    /// Classifies a higher-level `AppError` when the raw lower-level error is unavailable.
+    pub fn from_app_error(error: &crate::AppError) -> Self {
+        match error.code {
+            crate::ErrorCode::StorageCorrupt => Self::SqliteCorrupt,
+            crate::ErrorCode::StorageIncompatible => Self::IncompatibleLayout,
+            crate::ErrorCode::AlreadyOpen => Self::IoLockContended,
+            crate::ErrorCode::SecretStoreLocked
+            | crate::ErrorCode::SecretStoreUnavailable
+            | crate::ErrorCode::SecretMissing => Self::SecretStore,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// Repair strategy that succeeded during database self-heal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DatabaseRepairMode {
+    Reindex,
+    CleanRebuild,
+}
+
+/// Terminal outcome of a user-initiated database repair attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DatabaseRepairOutcome {
+    Repaired,
+    AlreadyHealthy,
+    Unrecoverable,
+    Busy,
+    InsufficientSpace,
+    Failed,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum DiagnosticEvent {
@@ -198,6 +315,16 @@ pub enum DiagnosticEvent {
     StartupReady,
     StartupFailure {
         code: crate::ErrorCode,
+    },
+    /// Informational companion to [`DiagnosticEvent::StartupFailure`] naming the
+    /// exact startup step and redacted SQLite/IO cause without leaking paths or SQL.
+    StartupStageFailure {
+        stage: StartupFailureStage,
+        code: crate::ErrorCode,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cause: Option<StorageDiagnosticCause>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sqlite_extended_code: Option<i32>,
     },
     /// Pending schema migrations began upgrading an existing user database
     /// (`from_version > 0`). Emitted before opening the migration transaction
@@ -221,6 +348,20 @@ pub enum DiagnosticEvent {
         to_version: u32,
         failed_version: u32,
         elapsed_ms: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cause: Option<StorageDiagnosticCause>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sqlite_extended_code: Option<i32>,
+    },
+    /// User-initiated database self-heal began.
+    DatabaseRepairStarted,
+    /// User-initiated database self-heal finished.
+    DatabaseRepairFinished {
+        outcome: DatabaseRepairOutcome,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mode: Option<DatabaseRepairMode>,
+        elapsed_ms: u64,
+        skipped_corrupt_tables: u32,
     },
     /// The main window's WebView was created. `elapsed_ms` counts from the
     /// moment the host asked for the window, so a large value means WebView2
@@ -566,6 +707,8 @@ mod tests {
                 to_version: 77,
                 failed_version: 76,
                 elapsed_ms: 15,
+                cause: Some(StorageDiagnosticCause::SqliteCorrupt),
+                sqlite_extended_code: Some(11),
             })
             .unwrap(),
             serde_json::json!({
@@ -574,6 +717,40 @@ mod tests {
                 "to_version": 77,
                 "failed_version": 76,
                 "elapsed_ms": 15,
+                "cause": "sqlite_corrupt",
+                "sqlite_extended_code": 11,
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(DiagnosticEvent::StartupStageFailure {
+                stage: StartupFailureStage::RecoverBlobs,
+                code: crate::ErrorCode::StorageCorrupt,
+                cause: Some(StorageDiagnosticCause::SqliteCorrupt),
+                sqlite_extended_code: Some(11),
+            })
+            .unwrap(),
+            serde_json::json!({
+                "event": "startup_stage_failure",
+                "stage": "recover_blobs",
+                "code": "storageCorrupt",
+                "cause": "sqlite_corrupt",
+                "sqlite_extended_code": 11,
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(DiagnosticEvent::DatabaseRepairFinished {
+                outcome: DatabaseRepairOutcome::Repaired,
+                mode: Some(DatabaseRepairMode::CleanRebuild),
+                elapsed_ms: 420,
+                skipped_corrupt_tables: 0,
+            })
+            .unwrap(),
+            serde_json::json!({
+                "event": "database_repair_finished",
+                "outcome": "repaired",
+                "mode": "clean_rebuild",
+                "elapsed_ms": 420,
+                "skipped_corrupt_tables": 0,
             })
         );
         assert_eq!(

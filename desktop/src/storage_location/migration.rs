@@ -166,14 +166,22 @@ pub(super) fn is_strictly_nested(a: &Path, b: &Path) -> bool {
 /// Probes write access inside `dir` (or its nearest existing ancestor when `dir`
 /// does not exist yet so cancelling never leaves behind empty directories).
 pub(super) fn probe_writable(dir: &Path) -> Result<(), AppError> {
+    let display = dir.to_string_lossy().into_owned();
     let probe_dir = dir
         .ancestors()
         .find(|candidate| candidate.exists())
-        .ok_or_else(|| field_error(ErrorCode::StorageUnavailable, "storageUnwritableDirectory"))?;
+        .ok_or_else(|| {
+            field_error_with_message(
+                ErrorCode::StorageUnavailable,
+                "storageUnwritableDirectory",
+                display.clone(),
+            )
+        })?;
     if !probe_dir.is_dir() {
-        return Err(field_error(
+        return Err(field_error_with_message(
             ErrorCode::StorageUnavailable,
             "storageUnwritableDirectory",
+            display,
         ));
     }
     validate_migration_target(probe_dir)?;
@@ -184,7 +192,13 @@ pub(super) fn probe_writable(dir: &Path) -> Result<(), AppError> {
         .open(&probe)
         .and_then(|mut file| file.write_all(b"ok"));
     let _ = fs::remove_file(&probe);
-    result.map_err(|_| field_error(ErrorCode::StorageUnavailable, "storageUnwritableDirectory"))
+    result.map_err(|_| {
+        field_error_with_message(
+            ErrorCode::StorageUnavailable,
+            "storageUnwritableDirectory",
+            display,
+        )
+    })
 }
 
 /// Probes write access directly inside a portable `<exe_dir>/data` directory,
@@ -223,6 +237,72 @@ pub(super) fn probe_portable_data_dir(data_dir: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Advisory check for directories inside common real-time cloud-sync folders
+/// (whose background file locks and conflict copies can corrupt SQLite WAL).
+/// Never blocks the user's choice; surfaced only as a warning in confirmation UI.
+pub(crate) fn is_likely_cloud_sync_path(path: &Path) -> bool {
+    for var in ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"] {
+        if let Some(root) = std::env::var_os(var)
+            && !root.is_empty()
+        {
+            let env_path = PathBuf::from(root);
+            if env_path.is_absolute() && is_same_or_inside(path, &env_path) {
+                return true;
+            }
+        }
+    }
+    for component in path.components() {
+        let Component::Normal(segment) = component else {
+            continue;
+        };
+        let Some(raw) = segment.to_str() else {
+            continue;
+        };
+        for part in raw.split(['/', '\\']) {
+            let lower = part.trim().to_ascii_lowercase();
+            if lower.is_empty() {
+                continue;
+            }
+            let matched = matches!(
+                lower.as_str(),
+                "onedrive"
+                    | "dropbox"
+                    | "icloud drive"
+                    | "com~apple~clouddocs"
+                    | "cloudstorage"
+                    | "google drive"
+                    | "googledrive"
+                    | "box"
+                    | "box sync"
+                    | "nutstore"
+                    | "我的坚果云"
+                    | "坚果云"
+                    | "baidunetdisk"
+                    | "百度网盘"
+                    | "baidusyncdisk"
+                    | "百度同步盘"
+                    | "nextcloud"
+                    | "owncloud"
+                    | "synologydrive"
+                    | "synology drive"
+                    | "megasync"
+                    | "pcloud"
+                    | "aliyundrive"
+                    | "阿里云盘"
+                    | "夸克网盘"
+            ) || lower.starts_with("onedrive -")
+                || lower.starts_with("onedrive-")
+                || lower.starts_with("dropbox (")
+                || lower.starts_with("google drive -")
+                || lower.starts_with("googledrive-");
+            if matched {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Validates a path selected by the user and resolves it to either an existing
 /// MailX database directory (`SwitchToExisting`) or a clean target directory
 /// (`MigrateToEmpty`).
@@ -234,6 +314,7 @@ pub(super) struct ValidatedTarget {
     pub(super) source_bytes: u64,
     pub(super) available_bytes: Option<u64>,
     pub(super) existing_database: bool,
+    pub(super) cloud_sync_warning: bool,
 }
 
 pub(super) fn inspect_target_directory(
@@ -245,9 +326,10 @@ pub(super) fn inspect_target_directory(
     require_space_for_source: bool,
 ) -> Result<ValidatedTarget, AppError> {
     if !selected.is_absolute() {
-        return Err(field_error(
+        return Err(field_error_with_message(
             ErrorCode::Validation,
             "storageUnwritableDirectory",
+            selected.to_string_lossy().into_owned(),
         ));
     }
     let selected_clean = dunce::simplified(selected).to_path_buf();
@@ -267,35 +349,52 @@ pub(super) fn inspect_target_directory(
         (nested, has_db)
     };
 
+    let resolved_display = resolved_dir.to_string_lossy().into_owned();
+
     if resolved_dir.file_name().is_none() {
-        return Err(field_error(
+        return Err(field_error_with_message(
             ErrorCode::Validation,
             "storageUnwritableDirectory",
+            resolved_display,
         ));
     }
 
     // 2. Reject dangerous or self-referential locations.
     if paths_equal(&resolved_dir, current_dir) {
-        return Err(field_error(ErrorCode::Validation, "storageSameDirectory"));
+        return Err(field_error_with_message(
+            ErrorCode::Validation,
+            "storageSameDirectory",
+            resolved_display,
+        ));
     }
     if is_strictly_nested(&resolved_dir, current_dir) {
-        return Err(field_error(ErrorCode::Validation, "storageNestedDirectory"));
+        return Err(field_error_with_message(
+            ErrorCode::Validation,
+            "storageNestedDirectory",
+            resolved_display,
+        ));
     }
     if is_strictly_nested(&resolved_dir, default_dir) {
-        return Err(field_error(ErrorCode::Validation, "storageNestedDirectory"));
+        return Err(field_error_with_message(
+            ErrorCode::Validation,
+            "storageNestedDirectory",
+            resolved_display,
+        ));
     }
     if let Some(exe) = exe_dir
         && is_same_or_inside(&resolved_dir, exe)
     {
-        return Err(field_error(
+        return Err(field_error_with_message(
             ErrorCode::Validation,
             "storageInsideAppDirectory",
+            resolved_display,
         ));
     }
     if is_same_or_inside(&resolved_dir, temp_dir) {
-        return Err(field_error(
+        return Err(field_error_with_message(
             ErrorCode::Validation,
             "storageInsideTempDirectory",
+            resolved_display,
         ));
     }
 
@@ -310,17 +409,19 @@ pub(super) fn inspect_target_directory(
     // directories marked with `.mailx-migration-incomplete` from a prior crashed attempt.
     if action == StorageTargetAction::MigrateToEmpty && resolved_dir.exists() {
         if !resolved_dir.is_dir() {
-            return Err(field_error(
+            return Err(field_error_with_message(
                 ErrorCode::Validation,
                 "storageDirectoryNotEmpty",
+                resolved_display,
             ));
         }
         let is_default = paths_equal(&resolved_dir, default_dir);
         let has_incomplete = resolved_dir.join(INCOMPLETE_MARKER).is_file();
         if !has_incomplete && !is_dir_effectively_empty(&resolved_dir, is_default)? {
-            return Err(field_error(
+            return Err(field_error_with_message(
                 ErrorCode::Validation,
                 "storageDirectoryNotEmpty",
+                resolved_display,
             ));
         }
     }
@@ -341,11 +442,14 @@ pub(super) fn inspect_target_directory(
         && let Some(available) = available_bytes
         && available < source_bytes.saturating_add(SPACE_HEADROOM_BYTES)
     {
-        return Err(field_error(
+        return Err(field_error_with_message(
             ErrorCode::StorageUnavailable,
             "storageInsufficientSpace",
+            resolved_display,
         ));
     }
+
+    let cloud_sync_warning = is_likely_cloud_sync_path(&resolved_dir);
 
     Ok(ValidatedTarget {
         selected_dir: selected_clean,
@@ -354,6 +458,7 @@ pub(super) fn inspect_target_directory(
         source_bytes,
         available_bytes,
         existing_database,
+        cloud_sync_warning,
     })
 }
 
@@ -371,8 +476,14 @@ pub(super) fn validate_migration_target(dir: &Path) -> Result<(), AppError> {
 /// is treated as `Ok(false)` (`MigrateToEmpty`); a corrupt, empty, or
 /// incompatible `mailx.sqlite3` returns `storageInvalidDatabase`.
 fn check_existing_database(dir: &Path) -> Result<bool, AppError> {
-    validate_migration_target(dir)
-        .map_err(|_| field_error(ErrorCode::Validation, "storageInvalidDatabase"))?;
+    let display = dir.to_string_lossy().into_owned();
+    validate_migration_target(dir).map_err(|_| {
+        field_error_with_message(
+            ErrorCode::Validation,
+            "storageInvalidDatabase",
+            display.clone(),
+        )
+    })?;
     if dir.join(INCOMPLETE_MARKER).exists() {
         return Ok(false);
     }
@@ -381,23 +492,42 @@ fn check_existing_database(dir: &Path) -> Result<bool, AppError> {
         Ok(meta) => meta,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(_) => {
-            return Err(field_error(ErrorCode::Validation, "storageInvalidDatabase"));
+            return Err(field_error_with_message(
+                ErrorCode::Validation,
+                "storageInvalidDatabase",
+                display,
+            ));
         }
     };
     if !meta.is_file() || is_reparse_or_symlink(&meta) {
-        return Err(field_error(ErrorCode::Validation, "storageInvalidDatabase"));
+        return Err(field_error_with_message(
+            ErrorCode::Validation,
+            "storageInvalidDatabase",
+            display,
+        ));
     }
-    mailx_core::validate_candidate_database(&db_path)
-        .map_err(|_| field_error(ErrorCode::Validation, "storageInvalidDatabase"))?;
+    mailx_core::validate_candidate_database(&db_path).map_err(|_| {
+        field_error_with_message(ErrorCode::Validation, "storageInvalidDatabase", display)
+    })?;
     Ok(true)
 }
 
 fn is_dir_effectively_empty(dir: &Path, ignore_bootstrap_file: bool) -> Result<bool, AppError> {
-    let entries = fs::read_dir(dir)
-        .map_err(|_| field_error(ErrorCode::StorageUnavailable, "storageUnwritableDirectory"))?;
+    let display = dir.to_string_lossy().into_owned();
+    let entries = fs::read_dir(dir).map_err(|_| {
+        field_error_with_message(
+            ErrorCode::StorageUnavailable,
+            "storageUnwritableDirectory",
+            display.clone(),
+        )
+    })?;
     for entry in entries {
         let entry = entry.map_err(|_| {
-            field_error(ErrorCode::StorageUnavailable, "storageUnwritableDirectory")
+            field_error_with_message(
+                ErrorCode::StorageUnavailable,
+                "storageUnwritableDirectory",
+                display.clone(),
+            )
         })?;
         let name = entry.file_name();
         if ignore_bootstrap_file && name == BOOTSTRAP_FILE_NAME {

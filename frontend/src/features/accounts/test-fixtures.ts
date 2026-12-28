@@ -108,6 +108,7 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
       mcpAgentsNeedRefresh: false,
     }),
     revealStorageDirectory: vi.fn<MailxClient['revealStorageDirectory']>().mockResolvedValue(undefined),
+    repairStorageDatabase: vi.fn<MailxClient['repairStorageDatabase']>().mockResolvedValue({ backupDir: '', salvagedRows: 0, skippedCorruptTables: 0 }),
     onStorageMigration: vi.fn<MailxClient['onStorageMigration']>().mockReturnValue(() => undefined),
     getStartupStatus: vi.fn<MailxClient['getStartupStatus']>().mockResolvedValue(startup),
     retryStartup: vi.fn<MailxClient['retryStartup']>().mockResolvedValue(startup),

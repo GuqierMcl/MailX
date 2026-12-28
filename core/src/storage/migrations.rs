@@ -750,7 +750,15 @@ pub(crate) fn apply_with(
     }
 
     let started = std::time::Instant::now();
-    let outcome = (|| -> Result<(), (u32, AppError)> {
+    let outcome = (|| -> Result<
+        (),
+        (
+            u32,
+            AppError,
+            Option<crate::diagnostics::StorageDiagnosticCause>,
+            Option<i32>,
+        ),
+    > {
         let first_version = pending[0].version;
         // IMMEDIATE obtains the write reservation at transaction start so every
         // pending migration's SQL body, history rows, and `user_version` commit
@@ -758,7 +766,10 @@ pub(crate) fn apply_with(
         let tx = sync_guard
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| (first_version, AppError::new(ErrorCode::StorageUnavailable)))?;
+            .map_err(|err| {
+                let (cause, ext) = crate::diagnostics::StorageDiagnosticCause::from_rusqlite(&err);
+                (first_version, AppError::from(err), Some(cause), ext)
+            })?;
         for migration in &pending {
             if applied > 0
                 && let Some(report) = on_progress
@@ -769,10 +780,14 @@ pub(crate) fn apply_with(
                     current_version: migration.version,
                 });
             }
-            execute_migration(&tx, *migration).map_err(|err| (migration.version, err))?;
+            execute_migration(&tx, *migration).map_err(|(err, cause, ext)| {
+                (migration.version, err, Some(cause), ext)
+            })?;
         }
-        tx.commit()
-            .map_err(|_| (latest, AppError::new(ErrorCode::StorageUnavailable)))
+        tx.commit().map_err(|err| {
+            let (cause, ext) = crate::diagnostics::StorageDiagnosticCause::from_rusqlite(&err);
+            (latest, AppError::from(err), Some(cause), ext)
+        })
     })();
 
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -791,7 +806,7 @@ pub(crate) fn apply_with(
             }
             Ok(())
         }
-        Err((failed_version, err)) => {
+        Err((failed_version, err, cause, sqlite_extended_code)) => {
             drop(sync_guard);
             if let Some(sink) = diagnostics {
                 sink(crate::diagnostics::DiagnosticEvent::MigrationFailed {
@@ -799,6 +814,8 @@ pub(crate) fn apply_with(
                     to_version: latest,
                     failed_version,
                     elapsed_ms,
+                    cause,
+                    sqlite_extended_code,
                 });
             }
             Err(err)
@@ -1019,16 +1036,29 @@ pub fn verify_existing_schema(db: &Connection) -> Result<(), AppError> {
     Ok(())
 }
 
-fn execute_migration(tx: &Transaction<'_>, migration: Migration) -> Result<(), AppError> {
-    tx.execute_batch(migration.sql)
-        .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+fn execute_migration(
+    tx: &Transaction<'_>,
+    migration: Migration,
+) -> Result<
+    (),
+    (
+        AppError,
+        crate::diagnostics::StorageDiagnosticCause,
+        Option<i32>,
+    ),
+> {
+    let map_err = |err: rusqlite::Error| {
+        let (cause, ext) = crate::diagnostics::StorageDiagnosticCause::from_rusqlite(&err);
+        (AppError::from(err), cause, ext)
+    };
+    tx.execute_batch(migration.sql).map_err(map_err)?;
     tx.execute(
         "INSERT INTO schema_migrations(version, checksum) VALUES (?1, ?2)",
         (migration.version, checksum(migration.sql)),
     )
-    .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+    .map_err(map_err)?;
     tx.pragma_update(None, "user_version", migration.version)
-        .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+        .map_err(map_err)?;
     Ok(())
 }
 

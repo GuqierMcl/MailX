@@ -55,6 +55,8 @@ pub(crate) mod openpgp;
 pub(crate) mod outbox;
 pub(crate) mod previews;
 mod removal;
+pub(crate) mod repair;
+pub use repair::{DatabaseRepairReport, repair_profile_database};
 pub(crate) mod reply_watches;
 pub(crate) mod rules;
 pub(crate) mod search_index;
@@ -136,6 +138,31 @@ impl Storage {
         self._lock.is_none()
     }
 
+    /// Best-effort durable WAL checkpoint invoked during clean application
+    /// shutdown after background tasks have stopped, flushing pending WAL
+    /// frames into the main database file before process exit or relaunch.
+    pub(crate) fn checkpoint_for_shutdown(&self) {
+        if self.is_read_only() {
+            return;
+        }
+        self.end_interrupted_transaction();
+        let _ = self.db.busy_timeout(Duration::from_millis(500));
+        let _ = self.db.pragma_update(None, "synchronous", "FULL");
+        let busy = self
+            .db
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap_or(0);
+        if busy != 0 {
+            std::thread::sleep(Duration::from_millis(50));
+            let _ = self
+                .db
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        }
+        let _ = self.db.pragma_update(None, "synchronous", "NORMAL");
+    }
+
     /// Opens an additional `PRAGMA query_only = ON` connection against an
     /// already-locked, WAL-initialized profile directory so read queries can
     /// execute on independent WAL snapshots while a background sync transaction
@@ -173,29 +200,76 @@ impl Storage {
         diagnostics: Option<crate::diagnostics::DiagnosticSink>,
         on_migration_progress: Option<&dyn Fn(migrations::MigrationProgress)>,
     ) -> Result<Self, AppError> {
-        profile::check_layout(directory, database_binding)?;
-        std::fs::create_dir_all(directory)
-            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
-        let lock = lock_profile(directory)?.file;
-        profile::check_layout(directory, database_binding)?;
+        use crate::diagnostics::{DiagnosticEvent, StartupFailureStage, StorageDiagnosticCause};
+
+        let report_app_err = |stage: StartupFailureStage, err: &AppError| {
+            if let Some(sink) = diagnostics.as_ref() {
+                sink(DiagnosticEvent::StartupStageFailure {
+                    stage,
+                    code: err.code,
+                    cause: Some(StorageDiagnosticCause::from_app_error(err)),
+                    sqlite_extended_code: None,
+                });
+            }
+        };
+        let report_sql_err = |stage: StartupFailureStage, err: rusqlite::Error| -> AppError {
+            let (cause, sqlite_extended_code) = StorageDiagnosticCause::from_rusqlite(&err);
+            let app_err = AppError::from(err);
+            if let Some(sink) = diagnostics.as_ref() {
+                sink(DiagnosticEvent::StartupStageFailure {
+                    stage,
+                    code: app_err.code,
+                    cause: Some(cause),
+                    sqlite_extended_code,
+                });
+            }
+            app_err
+        };
+
+        profile::check_layout(directory, database_binding)
+            .inspect_err(|err| report_app_err(StartupFailureStage::CheckLayout, err))?;
+        std::fs::create_dir_all(directory).map_err(|io_err| {
+            let app_err = AppError::new(ErrorCode::StorageUnavailable);
+            if let Some(sink) = diagnostics.as_ref() {
+                sink(DiagnosticEvent::StartupStageFailure {
+                    stage: StartupFailureStage::CreateDir,
+                    code: app_err.code,
+                    cause: Some(StorageDiagnosticCause::from_io(&io_err)),
+                    sqlite_extended_code: None,
+                });
+            }
+            app_err
+        })?;
+        let lock = lock_profile(directory)
+            .inspect_err(|err| report_app_err(StartupFailureStage::LockProfile, err))?
+            .file;
+        profile::check_layout(directory, database_binding)
+            .inspect_err(|err| report_app_err(StartupFailureStage::CheckLayout, err))?;
         #[cfg(any(test, feature = "test-support"))]
         if database_binding.is_none() {
             test_template::seed(directory);
         }
-        let mut db = open_profile_database(directory, database_binding)?;
-        db.busy_timeout(Duration::from_secs(5))?;
-        db.pragma_update(None, "foreign_keys", true)?;
-        db.pragma_update(None, "temp_store", "MEMORY")?;
-        db.pragma_update(None, "cache_size", -32_000i64)?;
+        let mut db = open_profile_database(directory, database_binding)
+            .inspect_err(|err| report_app_err(StartupFailureStage::OpenDatabase, err))?;
+        db.busy_timeout(Duration::from_secs(5))
+            .map_err(|err| report_sql_err(StartupFailureStage::ConfigureDatabase, err))?;
+        db.pragma_update(None, "foreign_keys", true)
+            .map_err(|err| report_sql_err(StartupFailureStage::ConfigureDatabase, err))?;
+        db.pragma_update(None, "temp_store", "MEMORY")
+            .map_err(|err| report_sql_err(StartupFailureStage::ConfigureDatabase, err))?;
+        db.pragma_update(None, "cache_size", -32_000i64)
+            .map_err(|err| report_sql_err(StartupFailureStage::ConfigureDatabase, err))?;
         migrations::apply_with(
             &mut db,
             migrations::MIGRATIONS,
             diagnostics.as_ref(),
             on_migration_progress,
-        )?;
-        let blobs = bodies::BlobStore::open(directory)?;
+        )
+        .inspect_err(|err| report_app_err(StartupFailureStage::SchemaMigrations, err))?;
+        let blobs = bodies::BlobStore::open(directory)
+            .inspect_err(|err| report_app_err(StartupFailureStage::OpenBlobStore, err))?;
         let shared_diagnostics = crate::diagnostics::SharedDiagnosticSink::default();
-        shared_diagnostics.set(diagnostics);
+        shared_diagnostics.set(diagnostics.clone());
         let mut storage = Self {
             db,
             database_binding,
@@ -211,13 +285,27 @@ impl Storage {
             )),
             _lock: Some(lock),
         };
-        storage.migrate_outbox_snapshots()?;
-        storage.backfill_outbox_list_fields()?;
-        storage.recover_inflight_bodies()?;
-        let _ = storage.recover_blobs_at(chrono::Utc::now())?;
-        storage.ensure_search_index_version()?;
-        storage.ensure_category_backfill_version()?;
-        storage.reconcile_cached_sent_copies()?;
+        storage
+            .migrate_outbox_snapshots()
+            .inspect_err(|err| report_app_err(StartupFailureStage::MigrateOutboxSnapshots, err))?;
+        storage
+            .backfill_outbox_list_fields()
+            .inspect_err(|err| report_app_err(StartupFailureStage::BackfillOutboxFields, err))?;
+        storage
+            .recover_inflight_bodies()
+            .inspect_err(|err| report_app_err(StartupFailureStage::RecoverInflightBodies, err))?;
+        let _ = storage
+            .recover_blobs_at(chrono::Utc::now())
+            .inspect_err(|err| report_app_err(StartupFailureStage::RecoverBlobs, err))?;
+        storage
+            .ensure_search_index_version()
+            .inspect_err(|err| report_app_err(StartupFailureStage::EnsureSearchIndex, err))?;
+        storage
+            .ensure_category_backfill_version()
+            .inspect_err(|err| report_app_err(StartupFailureStage::EnsureCategoryBackfill, err))?;
+        storage
+            .reconcile_cached_sent_copies()
+            .inspect_err(|err| report_app_err(StartupFailureStage::ReconcileSentCopies, err))?;
         Ok(storage)
     }
 
@@ -1569,7 +1657,7 @@ pub fn verify_database_integrity(db_path: &Path) -> Result<(), AppError> {
     if result.eq_ignore_ascii_case("ok") {
         Ok(())
     } else {
-        Err(AppError::new(ErrorCode::StorageUnavailable))
+        Err(AppError::new(ErrorCode::StorageCorrupt))
     }
 }
 
@@ -1586,9 +1674,20 @@ pub fn validate_candidate_database(db_path: &Path) -> Result<(), AppError> {
     }
     let rw_flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let ro_flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(db_path, rw_flags)
-        .or_else(|_| Connection::open_with_flags(db_path, ro_flags))
-        .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))?;
+    let has_hot_journal = db_path.with_extension("sqlite3-journal").exists();
+    let conn = if has_hot_journal {
+        Connection::open_with_flags(db_path, ro_flags)
+    } else {
+        Connection::open_with_flags(db_path, rw_flags)
+            .or_else(|_| Connection::open_with_flags(db_path, ro_flags))
+    }
+    .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))?;
+    // Prevent `sqlite3_close` from running an automatic passive WAL checkpoint
+    // and unlinking `-wal`/`-shm` when probing an unbacked-up or browsed DB.
+    let _ = conn.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        true,
+    );
     let _ = conn.busy_timeout(Duration::from_secs(2));
     conn.pragma_update(None, "query_only", true)
         .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))?;
@@ -1698,5 +1797,37 @@ mod snapshot_helpers_tests {
 
         let nested = dir.path().join("does-not-exist").join("MailX");
         assert!(available_disk_space(&nested).unwrap() > 0);
+    }
+
+    #[test]
+    fn validate_candidate_database_preserves_uncheckpointed_wal_without_checkpointing() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("mailx.sqlite3");
+        {
+            let _storage = Storage::open(dir.path()).unwrap();
+        }
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                true,
+            )
+            .unwrap();
+            conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+            conn.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+            conn.execute(
+                "INSERT INTO contact_suggestion_suppressions (address, created_at) VALUES ('wal@probe.test', '2026-12-28T00:00:00.000Z')",
+                [],
+            )
+            .unwrap();
+        }
+        let wal_path = dir.path().join("mailx.sqlite3-wal");
+        let wal_before = std::fs::metadata(&wal_path).unwrap().len();
+        assert!(wal_before > 0);
+
+        validate_candidate_database(&db_path).unwrap();
+
+        let wal_after = std::fs::metadata(&wal_path).unwrap().len();
+        assert_eq!(wal_after, wal_before);
     }
 }

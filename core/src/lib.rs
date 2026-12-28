@@ -201,10 +201,11 @@ pub use settings::{
 pub use startup::{StartupMigrationStatus, StartupStatus};
 pub use storage::verify_existing_schema;
 pub use storage::{
-    DataDirLock, MigrationProgress, available_disk_space, bound_database_name,
-    export_database_snapshot, initialize_bound_database, try_lock_data_dir,
-    validate_candidate_database, validate_profile_directory, validate_profile_maintenance,
-    verify_database_binding, verify_database_integrity,
+    DataDirLock, DatabaseRepairReport, MigrationProgress, available_disk_space,
+    bound_database_name, export_database_snapshot, initialize_bound_database,
+    repair_profile_database, try_lock_data_dir, validate_candidate_database,
+    validate_profile_directory, validate_profile_maintenance, verify_database_binding,
+    verify_database_integrity,
 };
 pub use sync::backfill::{AccountBackfillTask, BackfillControlAction, BackfillPhase};
 pub use sync::manager::{

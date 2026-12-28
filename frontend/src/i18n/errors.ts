@@ -36,6 +36,7 @@ export function errorDetail(error: unknown, context?: ErrorContext): string | un
         storageInsufficientSpace: 'errors:storageInsufficientSpace',
         storageCloseComposers: 'errors:storageCloseComposers',
         storageInvalidDatabase: 'errors:storageInvalidDatabase',
+        storageRepairUnrecoverable: 'errors:storageRepairUnrecoverable',
       }
       const mapped = storageFields[failure.field]
       if (mapped) return t(mapped as never)

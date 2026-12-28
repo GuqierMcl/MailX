@@ -46,6 +46,50 @@ type ReadyHook = Arc<dyn Fn() + Send + Sync>;
 #[derive(Clone)]
 pub(crate) struct DesktopState(Arc<Inner>);
 
+pub(crate) struct StartupMaintenanceGuard<'a>(&'a DesktopState);
+
+impl StartupMaintenanceGuard<'_> {
+    /// Atomically hands off the held maintenance slot directly into a new
+    /// startup attempt without opening a race window in between.
+    pub(crate) fn finish_and_retry_startup(self) {
+        let state = self.0;
+        std::mem::forget(self);
+        let should_start = match state.0.startup.lock() {
+            Ok(mut status) => match &*status {
+                StartupStatus::Failed {
+                    can_retry: true, ..
+                } => {
+                    let revision = revision(&status).saturating_add(1);
+                    *status = StartupStatus::Initializing {
+                        revision,
+                        migration: None,
+                    };
+                    true
+                }
+                _ => false,
+            },
+            Err(_) => false,
+        };
+        if should_start {
+            state.spawn_initialization_claimed();
+        } else {
+            state
+                .0
+                .initialization_in_flight
+                .store(false, Ordering::Release);
+        }
+    }
+}
+
+impl Drop for StartupMaintenanceGuard<'_> {
+    fn drop(&mut self) {
+        self.0
+            .0
+            .initialization_in_flight
+            .store(false, Ordering::Release);
+    }
+}
+
 impl DesktopState {
     pub(crate) fn new(
         data_dir: Result<PathBuf, AppError>,
@@ -125,6 +169,9 @@ impl DesktopState {
             .ok()
             .and_then(|mut s| s.take());
         let core = self.0.core.lock().ok().and_then(|mut s| s.take());
+        if let Some(ref core) = core {
+            core.arm_shutdown_checkpoint();
+        }
         drop(assistant);
         drop(ai);
         drop(settings);
@@ -190,6 +237,10 @@ impl DesktopState {
             .lock()
             .map_err(|_| AppError::new(ErrorCode::Internal))?
             .clone()
+    }
+
+    pub(crate) fn diagnostics_sink(&self) -> Option<mailx_core::diagnostics::DiagnosticSink> {
+        self.0.events.diagnostics()
     }
 
     /// The persisted `mcp.enabled` switch; false when settings cannot be read.
@@ -287,7 +338,10 @@ impl DesktopState {
         {
             return;
         }
+        self.spawn_initialization_claimed();
+    }
 
+    fn spawn_initialization_claimed(&self) {
         let state = self.clone();
         tauri::async_runtime::spawn(async move {
             let result = tauri::async_runtime::spawn_blocking({
@@ -305,9 +359,29 @@ impl DesktopState {
         });
     }
 
+    /// Claims the single-flight startup slot for offline maintenance (such as
+    /// local database repair) so a concurrent `app_retry_startup` cannot open
+    /// `mailx.sqlite3` while files are being swapped on Windows.
+    pub(crate) fn try_lock_startup_maintenance(&self) -> Option<StartupMaintenanceGuard<'_>> {
+        self.0
+            .initialization_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| StartupMaintenanceGuard(self))
+    }
+
     /// Move a retryable Failed snapshot back to Initializing and schedule one
-    /// attempt. Non-retryable failures are intentionally left untouched.
+    /// attempt. Non-retryable failures and snapshots guarded by in-flight
+    /// startup or maintenance are intentionally left untouched.
     pub(crate) fn retry_startup(&self) -> StartupStatus {
+        if self
+            .0
+            .initialization_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return self.startup_status();
+        }
         let should_start = match self.0.startup.lock() {
             Ok(mut status) => match &*status {
                 StartupStatus::Failed {
@@ -325,7 +399,11 @@ impl DesktopState {
             Err(_) => false,
         };
         if should_start {
-            self.start_initialization();
+            self.spawn_initialization_claimed();
+        } else {
+            self.0
+                .initialization_in_flight
+                .store(false, Ordering::Release);
         }
         self.startup_status()
     }
@@ -661,6 +739,7 @@ fn can_retry(error: &AppError) -> bool {
     matches!(
         error.code,
         ErrorCode::StorageUnavailable
+            | ErrorCode::StorageCorrupt
             | ErrorCode::AlreadyOpen
             | ErrorCode::SecretStoreLocked
             | ErrorCode::SecretStoreUnavailable
@@ -952,6 +1031,45 @@ mod tests {
         assert!(matches!(
             state.startup_status(),
             StartupStatus::Failed { .. }
+        ));
+    }
+
+    #[test]
+    fn maintenance_guard_blocks_concurrent_retry_without_stranding_initializing() {
+        let state = DesktopState::new(
+            Err(AppError::new(ErrorCode::StorageCorrupt)),
+            Arc::new(MemorySecrets::default()),
+            Arc::new(|_: &mailx_core::CoreEvent| {}),
+        );
+        *state.0.startup.lock().unwrap() = StartupStatus::Failed {
+            revision: 2,
+            error: AppError::new(ErrorCode::StorageCorrupt),
+            can_retry: true,
+        };
+        let guard = state.try_lock_startup_maintenance().unwrap();
+        assert!(state.try_lock_startup_maintenance().is_none());
+
+        // A concurrent retry while maintenance is active must leave the
+        // Failed snapshot untouched instead of stranding in Initializing.
+        let during = state.retry_startup();
+        assert!(matches!(
+            during,
+            StartupStatus::Failed {
+                revision: 2,
+                can_retry: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            state.startup_status(),
+            StartupStatus::Failed { revision: 2, .. }
+        ));
+
+        drop(guard);
+        assert!(!state.0.initialization_in_flight.load(Ordering::Acquire));
+        assert!(matches!(
+            state.startup_status(),
+            StartupStatus::Failed { revision: 2, .. }
         ));
     }
 }

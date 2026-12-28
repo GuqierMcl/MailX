@@ -491,6 +491,7 @@ fn main() {
             storage_location::storage_restore_default,
             storage_location::storage_cleanup_previous,
             storage_location::storage_reveal_directory,
+            storage_location::storage_repair_database,
             commands::accounts_list,
             commands::accounts_get,
             commands::accounts_create,

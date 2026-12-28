@@ -1877,6 +1877,7 @@ fn register(
                 if matches!(
                     error.code,
                     ErrorCode::StorageUnavailable
+                        | ErrorCode::StorageCorrupt
                         | ErrorCode::StorageIncompatible
                         | ErrorCode::Internal
                 ) =>

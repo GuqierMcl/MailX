@@ -135,5 +135,7 @@
   "storageUnwritableDirectory": "The selected folder is not writable or cannot be accessed. Check folder permissions and try again.",
   "storageInsufficientSpace": "There is not enough free space on the target drive to copy your mail data. Free up space or choose another drive.",
   "storageCloseComposers": "Save and close all separate composer windows before changing the data storage directory.",
-  "storageInvalidDatabase": "The mailx.sqlite3 file in the selected folder is corrupt or incompatible with this version of MailX. Choose another folder."
+  "storageInvalidDatabase": "The mailx.sqlite3 file in the selected folder is corrupt or incompatible with this version of MailX. Choose another folder.",
+  "storageCorrupt": "The local database or search index file is damaged. Your emails on the server and local body cache are safe. Try repairing the local database or choosing another data folder.",
+  "storageRepairUnrecoverable": "Automatic repair could not read the database header, so the original files were left untouched. Choose a new empty folder to re-sync from your mail servers, or restore from a backup."
 }
