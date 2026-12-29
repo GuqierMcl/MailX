@@ -336,10 +336,10 @@ export function RenameAggregationDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next && !busy) onClose() }}>
-      <DialogContent className="sm:max-w-sm">
+      <DialogContent className="max-h-[88vh] overflow-y-auto wrap-anywhere sm:max-w-sm">
         <DialogHeader>
           <DialogTitle>{t('mail:contactRenameTitle')}</DialogTitle>
-          <DialogDescription className="break-all select-text">
+          <DialogDescription className="select-text">
             {t('mail:contactRenameScopeLabel', { scope: scopeSummary })}
           </DialogDescription>
         </DialogHeader>
