@@ -364,6 +364,47 @@ fn every_listed_attachment_is_decodable_in_one_pass() {
 }
 
 #[test]
+fn s_mime_protocol_parts_are_never_listed_or_exported_as_attachments() {
+    let raw = email(
+        "multipart/signed; micalg=sha-256; protocol=\"application/pkcs7-signature\"; boundary=s",
+        "--s\r\nContent-Type: text/plain\r\n\r\nhello\r\n\
+         --s\r\nContent-Type: application/pkcs7-signature; name=\"smime.p7s\"\r\nContent-Disposition: attachment; filename=\"smime.p7s\"\r\nContent-Transfer-Encoding: base64\r\n\r\nAAAA\r\n\
+         --s\r\nContent-Type: application/pkcs7-mime; smime-type=enveloped-data; name=\"smime.p7m\"\r\nContent-Disposition: inline; filename=\"smime.p7m\"\r\n\r\nxxxx\r\n--s--\r\n",
+    );
+    let rendered = render(&raw, "owner").unwrap();
+    assert_eq!(rendered.plain_text.as_deref(), Some("hello"));
+    // Protocol parts remain in the internal list (so the message is still
+    // recognized as S/MIME protected) but never in attachment surfaces.
+    assert!(
+        rendered
+            .parts
+            .iter()
+            .any(|part| part.mime_type.contains("pkcs7")),
+        "{:?}",
+        rendered
+            .parts
+            .iter()
+            .map(|part| &part.mime_type)
+            .collect::<Vec<_>>()
+    );
+    assert!(attachment_contents(&raw).unwrap().is_empty());
+    assert!(inline_contents(&raw).unwrap().is_empty());
+    // Signature and inline envelope parts remain absent from download/export.
+    for index in [2, 3] {
+        assert_eq!(
+            attachment_content(&raw, index).err(),
+            Some(RenderError::MissingPart)
+        );
+    }
+    assert_eq!(
+        super::archive::attachment_archive(&raw, std::collections::HashSet::from([2]))
+            .unwrap_err()
+            .code,
+        crate::ErrorCode::NotFound
+    );
+}
+
+#[test]
 fn nested_message_entities_do_not_disappear_or_replace_outer_body() {
     let raw = email(
         "multipart/mixed; boundary=m",

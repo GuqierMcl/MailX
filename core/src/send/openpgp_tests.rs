@@ -18,6 +18,7 @@ fn request(draft: &Draft, options: OpenPgpSendOptions) -> QueueSendRequest {
         scheduled_at: None,
         watch_reply_until: None,
         openpgp: Some(options),
+        smime: None,
     }
 }
 

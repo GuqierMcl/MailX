@@ -199,6 +199,11 @@ import type {
   SetOpenPgpExpiryRequest,
   SetOpenPgpSenderDefaultsRequest,
   SetOpenPgpSenderKeyRequest,
+  ImportSmimeCertificateRequest,
+  SmimeCertificate,
+  SmimeCertificateInfo,
+  SmimeComposeStatus,
+  SmimeMessageResult,
 } from '../generated/accounts'
 import { RandomSourceUnavailable, randomUuid } from './uuid'
 
@@ -798,6 +803,17 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport, createVe
       call<OpenPgpComposeStatus>('openpgp_compose_status', { request }),
     decryptOpenPgpMessage: (emailId: string) => call<OpenPgpMessageResult>('openpgp_decrypt_message', { emailId }),
 
+    // S/MIME (RFC 5751). Import is write-only; processing returns in-memory plaintext.
+    smimeState: () => call<SmimeCertificateInfo[]>('smime_state'),
+    importSmimeCertificate: (request: ImportSmimeCertificateRequest) =>
+      call<SmimeCertificateInfo>('smime_import_certificate', { request }),
+    deleteSmimeCertificate: (id: string, confirmPrivateKey: boolean) =>
+      call<null>('smime_delete_certificate', { id, confirmPrivateKey }),
+    exportSmimeCertificate: (id: string) => call<SmimeCertificate>('smime_export_certificate', { id }),
+    smimeComposeStatus: (request: { accountId: string; senderAddress?: string | null; recipients: string[] }) =>
+      call<SmimeComposeStatus>('smime_compose_status', { request }),
+    processSmimeMessage: (emailId: string) => call<SmimeMessageResult>('smime_process_message', { emailId }),
+
     // --- Signatures ---
     listSignatures: () => call<SignaturesState>('signatures_list'),
     saveSignature: (request: SaveSignatureRequest) => call<SignaturesState>('signatures_save', { request }),
@@ -827,13 +843,14 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport, createVe
       subscribe<TemplatesState>(HOST_EVENTS.templatesChanged, listener),
 
     // --- Outbox ---
-    queueSend: ({ draftId, expectedRevision, clientMutationId, scheduledAt, openpgp }: QueueSendRequest) =>
+queueSend: ({ draftId, expectedRevision, clientMutationId, scheduledAt, openpgp, smime }: QueueSendRequest) =>
       call<OutboxItem>('outbox_queue_send', {
         draftId,
         expectedRevision,
         clientMutationId,
         ...(scheduledAt != null ? { scheduledAt } : {}),
         ...(openpgp != null ? { openpgp } : {}),
+        ...(smime != null ? { smime } : {}),
       }),
     listOutbox: ({ accountId = null, includeAll = false }: { accountId?: string | null; includeAll?: boolean } = {}) =>
       call<OutboxItem[]>('outbox_list', { accountId, includeAll }),

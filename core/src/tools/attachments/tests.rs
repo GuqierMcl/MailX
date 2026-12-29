@@ -211,6 +211,7 @@ async fn stale_open_and_queued_drafts_fail_before_file_io() {
                 scheduled_at: None,
                 watch_reply_until: None,
                 openpgp: None,
+                smime: None,
             },
             30,
         )

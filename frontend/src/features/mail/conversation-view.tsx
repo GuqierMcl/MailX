@@ -102,6 +102,8 @@ import { CardQuickReplyBar, MessageCardHeader, ReaderStatusBand } from './reader
 import { MessageHeadersDialog } from './message-headers-dialog'
 import { useSettings } from '@/features/settings/settings-queries'
 import { ResponseMarker } from './response-marker'
+import { SignatureStatus, SmimeDecryptedBody, SmimeNotice } from './smime/smime-panel'
+import { looksSmime, useSmimeMessage } from './smime/use-smime-message'
 
 /** Reading this close to the top with newest-on-top means new mail may move the view. */
 const NEW_MAIL_TOP_OFFSET = 120
@@ -1658,6 +1660,8 @@ function CardBodyContent({
   useTranslation()
   const { body, summary, bodyFailure } = email
   const report = reportFailureTo(client)
+  const smime = useSmimeMessage(client, email)
+  const smimeMessage = smime.data?.status === 'decrypted' ? smime.data.message : null
   const canRetry = summary.offlineState !== 'bodyUnavailable'
   const waitingDownload = !body && (downloading || (canRetry && (summary.bodyState === 'missing' || summary.bodyState === 'fetching')))
   const downloadSkeletonShown = useDelayedFlag(waitingDownload, 150, 0)
@@ -1670,7 +1674,7 @@ function CardBodyContent({
   if (waitingDownload) {
     return <div className="min-h-[140px] px-4 py-2"><BodySkeleton /></div>
   }
-  if (!body) {
+  if (!body && !smimeMessage) {
     return (
       <div className="px-4 py-4">
         <ErrorNotice
@@ -1687,7 +1691,7 @@ function CardBodyContent({
       </div>
     )
   }
-  return (
+  const originalBody = body ? (
     <div className="flex flex-col gap-2">
       {body.truncated && <div className="px-4"><Alert><AlertDescription>{t('mail:bodyTruncated')}</AlertDescription></Alert></div>}
       {body.hasHtml ? (
@@ -1723,5 +1727,27 @@ function CardBodyContent({
         </PlainBodySurface>
       )}
     </div>
+  ) : null
+  if (smimeMessage) {
+    return (
+      <FailureBoundary area="smime" onFailure={report} resetKey={summary.id} fallback={() => originalBody}>
+        <div className="flex flex-col gap-2">
+          <div className="px-4"><SignatureStatus signature={smimeMessage.signature} client={client} encrypted /></div>
+          <SmimeDecryptedBody client={client} emailId={summary.id} text={smimeMessage.text} html={smimeMessage.html} attachments={smimeMessage.attachments} />
+        </div>
+      </FailureBoundary>
+    )
+  }
+  return (
+    <>
+      {looksSmime(email) && (
+        <div className="px-4 empty:hidden">
+          <FailureBoundary area="smime" onFailure={report} resetKey={summary.id}>
+            <SmimeNotice query={smime} client={client} />
+          </FailureBoundary>
+        </div>
+      )}
+      {originalBody}
+    </>
   )
 }

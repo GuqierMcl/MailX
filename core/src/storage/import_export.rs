@@ -170,7 +170,10 @@ impl Storage {
                 record.received_at,
                 record.sent_at,
                 size,
-                rendered.parts.iter().any(|part| !part.is_inline),
+                rendered
+                    .parts
+                    .iter()
+                    .any(|part| !part.is_inline && !crate::smime::is_protocol_mime(&part.mime_type)),
                 timestamp,
                 record.original_message_id,
                 record.in_reply_to,

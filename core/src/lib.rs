@@ -34,6 +34,7 @@ mod providers;
 pub mod secrets;
 mod send;
 pub mod settings;
+pub mod smime;
 mod smtp;
 mod startup;
 mod storage;
@@ -197,6 +198,12 @@ pub use settings::{
     StartupView, SubjectChangeThreading, SwipeAction, SyncInterval, SyncWindow, TagIndicatorStyle,
     ThemeMode, ThreadExpand, ThreadOrder, TranslationComparisonLayout, TranslationComparisonStyle,
     TranslationProviderId, TranslationSettings, UpdateSource, WeekStartsOn, mail_body_css,
+};
+pub use smime::{
+    ImportSmimeCertificateRequest, SmimeCertificate, SmimeCertificateInfo, SmimeCipher,
+    SmimeComposeStatus, SmimeCredentialFormat, SmimeDecryptedAttachment, SmimeDecryptedMessage,
+    SmimeDigest, SmimeFailure, SmimeKeySource, SmimeMessageResult, SmimeRecipientStatus,
+    SmimeSendMode, SmimeSendOptions, SmimeSignatureInfo, SmimeSignatureStatus,
 };
 pub use startup::{StartupMigrationStatus, StartupStatus};
 pub use storage::verify_existing_schema;

@@ -690,7 +690,13 @@ impl Storage {
                 .map(|rendered| {
                     (
                         crate::mail::render::preview(rendered.plain_text.as_deref()),
-                        rendered.parts.iter().filter(|part| !part.is_inline).count(),
+                        rendered
+                            .parts
+                            .iter()
+                            .filter(|part| {
+                                !part.is_inline && !crate::smime::is_protocol_mime(&part.mime_type)
+                            })
+                            .count(),
                     )
                 })
                 .unwrap_or_default();

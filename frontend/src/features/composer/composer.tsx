@@ -6,7 +6,7 @@ import { DragDropProvider, DragOverlay } from '@dnd-kit/react'
 import { Accessibility, Feedback, PointerActivationConstraints, PointerSensor, type Draggable } from '@dnd-kit/dom'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { AlertCircleIcon, Attachment01Icon, MailOpen01Icon, QuillWrite01Icon, Tick02Icon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
-import type { Account, AttachmentPolicy, OpenPgpSendOptions, SenderIdentity } from '@/generated/accounts'
+import type { Account, AttachmentPolicy, OpenPgpSendOptions, SmimeSendOptions, SenderIdentity } from '@/generated/accounts'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
   DropdownMenu,
@@ -80,6 +80,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { FileDropOverlay } from './file-drop-overlay'
 import { OpenPgpMissingKeys, OpenPgpSendMenu } from './openpgp-send'
 import { useComposeOpenPgp } from './use-compose-openpgp'
+import { useComposeSmime } from './use-compose-smime'
+import { SmimeMissingCertificates, SmimeSendMenu } from './smime-send'
 import { useFileDrop, type FileDrop } from './use-file-drop'
 
 /** What the window around the composer needs from it when closing. */
@@ -134,7 +136,7 @@ type ComposerProps = {
   initialScheduledAt?: string | null
 }
 
-type ValidationKey = 'composer:validation.recipientsRequired' | 'composer:validation.invalidRecipients' | 'composer:validation.senderUnavailable' | 'composer:validation.receiveOnly' | 'composer:validation.credentials' | 'composer:validation.aliasCredentials' | 'composer:validation.unsaved' | 'composer:validation.alreadyQueued' | 'composer:schedule.pastError' | 'composer:schedule.tooFarError' | 'composer:watchReply.pastError' | 'composer:watchReply.tooFarError' | 'composer:openpgp.blocked' | 'composer:openpgp.statusFailed' | 'composer:openpgp.noSenderKey'
+type ValidationKey = 'composer:validation.recipientsRequired' | 'composer:validation.invalidRecipients' | 'composer:validation.senderUnavailable' | 'composer:validation.receiveOnly' | 'composer:validation.credentials' | 'composer:validation.aliasCredentials' | 'composer:validation.unsaved' | 'composer:validation.alreadyQueued' | 'composer:schedule.pastError' | 'composer:schedule.tooFarError' | 'composer:watchReply.pastError' | 'composer:watchReply.tooFarError' | 'composer:openpgp.blocked' | 'composer:openpgp.statusFailed' | 'composer:openpgp.noSenderKey' | 'composer:smime.blocked' | 'composer:smime.noIdentity' | 'composer:smime.statusFailed'
 type ComposerProblem = { key: ValidationKey | 'composer:draft.updateUnverified' } | { cause: unknown }
 
 const STATUS_TEXT: Record<SaveStatus, string> = { idle: '', get saved() { return t('composer:save.saved') }, get saving() { return t('composer:save.saving') }, get failed() { return t('composer:save.failed') } }
@@ -224,7 +226,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   // A reply opens with the body focused and so already folded: that first fold must not animate.
   const [userActed, setUserActed] = useState(false)
   const sendRef = useRef<SendButtonHandle>(null)
-  const protectionRef = useRef<OpenPgpSendOptions | undefined>(undefined)
+  const protectionRef = useRef<{ openpgp?: OpenPgpSendOptions; smime?: SmimeSendOptions }>({})
   // The reminder belongs to the content it was raised for: any edit or added file withdraws it.
   const [reminderAt, setReminderAt] = useState<string | null>(null)
   // Which reminder the row above the bar shows: a forgotten attachment, or template variables still empty.
@@ -425,6 +427,17 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   const openPgp = useComposeOpenPgp(client, fields?.accountId ?? '', fields?.senderAddress ?? null, fields
     ? [...fields.to, ...fields.cc, ...fields.bcc].filter((item) => item.valid).map((item) => item.address).concat(openPgpIdentity?.bcc ?? [])
     : [])
+  const smime = useComposeSmime(client, fields?.accountId ?? '', fields?.senderAddress ?? null, fields
+    ? [...fields.to, ...fields.cc, ...fields.bcc].filter((item) => item.valid).map((item) => item.address).concat(openPgpIdentity?.bcc ?? [])
+    : [])
+  const smimeMenu = { ...smime, setMode: (mode: typeof smime.mode) => {
+    if (mode !== 'off') { openPgp.setEncrypt(false); openPgp.setSign(false) }
+    smime.setMode(mode)
+  } }
+  const openPgpMenu = { ...openPgp,
+    setEncrypt: (value: boolean) => { if (value) smime.setMode('off'); openPgp.setEncrypt(value) },
+    setSign: (value: boolean) => { if (value) smime.setMode('off'); openPgp.setSign(value) },
+  }
   const handleSenderChange = useCallback(({ accountId: nextAccountId, senderAddress }: SenderChoice) => {
     const current = editor.latest()
     editor.update({ accountId: nextAccountId, senderAddress })
@@ -705,7 +718,14 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       setError({ key: 'composer:openpgp.blocked' })
       return null
     }
-    protectionRef.current = openPgpCheck.options
+    const smimeCheck = await smime.check()
+    if (!editor.isAvailable()) return null
+    if (smimeCheck.error) {
+      setError({ key: `composer:smime.${smimeCheck.error === 'identity' ? 'noIdentity' : smimeCheck.error === 'recipients' ? 'blocked' : 'statusFailed'}` })
+      return null
+    }
+    protectionRef.current = smimeCheck.options ? { smime: smimeCheck.options }
+      : openPgpCheck.options ? { openpgp: openPgpCheck.options } : {}
     if (!skipAttachmentCheck && regularAttachments === 0
       && draftMentionsAttachment(latest, editor.kind)) {
       setReminderKind({ kind: 'attachment' })
@@ -747,7 +767,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     const lockAtSend = editor.lockVersion()
     try {
       // Exactly what the send check approved.
-      const protection = protectionRef.current ? { openpgp: protectionRef.current } : {}
+      const protection = protectionRef.current
       const watchOption = watchReplyAt ? { watchReplyUntil: watchReplyAt.toISOString() } : {}
       await client.queueSend(
         scheduledAt
@@ -907,7 +927,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
         subjectEmpty={!fields.subject.trim()}
         scheduled={scheduledAt !== null}
         disabled={readOnly || busy || editor.attaching || confirmDiscard || Boolean(wildcard)}
-        resetToken={`${wildcard?.id ?? ''}:${editor.changeToken}:${scheduledAt?.getTime() ?? 0}:${watchReplyAt?.getTime() ?? 0}:${openPgp.encrypt}:${openPgp.sign}`}
+        resetToken={`${wildcard?.id ?? ''}:${editor.changeToken}:${scheduledAt?.getTime() ?? 0}:${watchReplyAt?.getTime() ?? 0}:${openPgp.encrypt}:${openPgp.sign}:${smime.mode}:${smime.digest}:${smime.cipher}`}
         onPrepare={prepare}
         onConfirm={send}
         controlRef={sendRef}
@@ -1153,6 +1173,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
         </div>
       )}
       <OpenPgpMissingKeys openPgp={openPgp} />
+      <SmimeMissingCertificates smime={smimeMenu} />
       <div className="flex shrink-0 flex-wrap items-center gap-1.5 px-4 py-3">
         <Button
           type="button"
@@ -1219,6 +1240,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
           disabled={!canAttach}
           onChange={(next) => { setScheduledAt(next); setError(null) }}
         />
+
         <WatchReplyMenu
           value={watchReplyAt}
           baseDate={scheduledAt}
@@ -1226,7 +1248,8 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
           disabled={!canAttach}
           onChange={(next) => { setWatchReplyAt(next); setError(null) }}
         />
-        <OpenPgpSendMenu openPgp={openPgp} disabled={!canAttach} />
+        <OpenPgpSendMenu openPgp={openPgpMenu} disabled={!canAttach} />
+        <SmimeSendMenu smime={smimeMenu} disabled={!canAttach} />
         {web ? (
           <div className="flex min-w-0 flex-auto flex-wrap items-center justify-end gap-1.5">{draftActions}</div>
         ) : draftActions}

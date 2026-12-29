@@ -50,6 +50,10 @@ function setup(state: Partial<OpenPgpState> = {}) {
   return { client, initial }
 }
 
+async function expandKeyManager() {
+  await userEvent.click(await screen.findByRole('button', { name: /OpenPGP 密钥管理/ }))
+}
+
 /** One of the user's own keys: with a secret key, no subkeys. */
 function ownKey(overrides: Partial<OpenPgpKeyInfo> = {}): OpenPgpKeyInfo {
   return key({ algorithm: 'EdDSA Ed25519', expiresAt: '2029-12-07T00:00:00Z', subkeys: [], hasSecret: true, ...overrides })
@@ -65,8 +69,26 @@ const lockedPreview: OpenPgpImportPreview = {
 }
 
 describe('OpenPGP key manager', () => {
+  it('keeps the OpenPGP key manager collapsed until opened', async () => {
+    setup()
+    const trigger = await screen.findByRole('button', { name: /OpenPGP 密钥管理/ })
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('button', { name: '导入密钥…' })).not.toBeInTheDocument()
+    await userEvent.click(trigger)
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('button', { name: '导入密钥…' })).toBeInTheDocument()
+  })
+
+  it('places the S/MIME certificate section after OpenPGP key management', async () => {
+    setup()
+    const openpgp = await screen.findByText('OpenPGP 密钥管理')
+    const smime = await screen.findByText('S/MIME 证书管理')
+    expect(openpgp.compareDocumentPosition(smime) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
   it('starts empty with a row per own address', async () => {
     setup()
+    await expandKeyManager()
     expect(await screen.findByText('还没有密钥。')).toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: 'lin@example.com' })).toHaveTextContent('无')
   })
@@ -79,6 +101,7 @@ describe('OpenPGP key manager', () => {
       state: { ...initial, keys: [key({ hasSecret: true })] },
     })
 
+    await expandKeyManager()
     await userEvent.click(await screen.findByRole('button', { name: '导入密钥…' }))
     const dialog = await screen.findByRole('dialog', { name: '导入 OpenPGP 密钥' })
     const continueButton = within(dialog).getByRole('button', { name: '继续' })
@@ -110,6 +133,7 @@ describe('OpenPGP key manager', () => {
     client.previewOpenPgpImport.mockResolvedValue(lockedPreview)
     client.importOpenPgpKeys.mockRejectedValue(new MailxClientError({ code: 'openPgpWrongPassphrase', message: '密码不正确，无法解锁私钥。', field: null }))
 
+    await expandKeyManager()
     await userEvent.click(await screen.findByRole('button', { name: '导入密钥…' }))
     const dialog = await screen.findByRole('dialog', { name: '导入 OpenPGP 密钥' })
     await userEvent.type(within(dialog).getByRole('textbox', { name: '密钥文本' }), 'x')
@@ -126,6 +150,7 @@ describe('OpenPGP key manager', () => {
   it('shows why pasted text holds no keys', async () => {
     const { client } = setup()
     client.previewOpenPgpImport.mockRejectedValue(new MailxClientError({ code: 'openPgpNoKeys', message: '没有找到可用的 OpenPGP 密钥。', field: null }))
+    await expandKeyManager()
     await userEvent.click(await screen.findByRole('button', { name: '导入密钥…' }))
     const dialog = await screen.findByRole('dialog', { name: '导入 OpenPGP 密钥' })
     await userEvent.type(within(dialog).getByRole('textbox', { name: '密钥文本' }), 'hello')
@@ -136,6 +161,7 @@ describe('OpenPGP key manager', () => {
   it('reads a picked key file as base64', async () => {
     const { client } = setup()
     client.previewOpenPgpImport.mockResolvedValue({ candidates: [{ key: key({ importedAt: null }), secretLocked: false, existing: 'none' }], skipped: 0 })
+    await expandKeyManager()
     await userEvent.click(await screen.findByRole('button', { name: '导入密钥…' }))
     const dialog = await screen.findByRole('dialog', { name: '导入 OpenPGP 密钥' })
     const bytes = new Uint8Array([0x99, 0x01, 0x8d, 0x04, 0xff])
@@ -151,6 +177,7 @@ describe('OpenPGP key manager', () => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
     const { client } = setup({ keys: [key()] })
     client.exportOpenPgpPublicKey.mockResolvedValue('-----BEGIN PGP PUBLIC KEY BLOCK-----')
+    await expandKeyManager()
     await userEvent.click(await screen.findByRole('button', { name: '复制公钥' }))
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('-----BEGIN PGP PUBLIC KEY BLOCK-----'))
     expect(client.exportOpenPgpPublicKey).toHaveBeenCalledWith(FINGERPRINT)
@@ -159,6 +186,7 @@ describe('OpenPGP key manager', () => {
 
   it('shows key details when a key is expanded', async () => {
     setup({ keys: [key()] })
+    await expandKeyManager()
     await userEvent.click(await screen.findByRole('button', { name: /Lin Chen/ }))
     const fingerprint = await screen.findByText(formatFingerprint(FINGERPRINT))
     expect(fingerprint).toBeInTheDocument()
@@ -174,6 +202,7 @@ describe('OpenPGP key manager', () => {
     const secret = key({ hasSecret: true })
     const { client, initial } = setup({ keys: [secret], senderKeys: [{ address: 'lin@example.com', fingerprint: FINGERPRINT, encryptByDefault: false, signByDefault: false }] })
     client.deleteOpenPgpKey.mockResolvedValue(initial)
+    await expandKeyManager()
     expect(await screen.findByText('私钥')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '删除' }))
     const alert = await screen.findByRole('alertdialog', { name: '删除这个密钥及其私钥？' })
@@ -207,6 +236,7 @@ describe('import dialog navigation', () => {
   it('keeps the pasted text when going back from the review', async () => {
     const { client } = setup()
     client.previewOpenPgpImport.mockResolvedValue(lockedPreview)
+    await expandKeyManager()
     await userEvent.click(await screen.findByRole('button', { name: '导入密钥…' }))
     const dialog = await screen.findByRole('dialog', { name: '导入 OpenPGP 密钥' })
     await userEvent.type(within(dialog).getByRole('textbox', { name: '密钥文本' }), 'pasted block')
@@ -218,6 +248,7 @@ describe('import dialog navigation', () => {
   it('lets the user select a candidate fingerprint without toggling its checkbox', async () => {
     const { client } = setup()
     client.previewOpenPgpImport.mockResolvedValue(lockedPreview)
+    await expandKeyManager()
     await userEvent.click(await screen.findByRole('button', { name: '导入密钥…' }))
     const dialog = await screen.findByRole('dialog', { name: '导入 OpenPGP 密钥' })
     await userEvent.type(within(dialog).getByRole('textbox', { name: '密钥文本' }), 'pasted block')
@@ -240,6 +271,7 @@ describe('creating a key', () => {
   it('creates a key for an own address with the chosen settings', async () => {
     const { client, initial } = setup()
     client.generateOpenPgpKey.mockResolvedValue({ fingerprint: FINGERPRINT, state: { ...initial, keys: [ownKey()] } })
+    await expandKeyManager()
     await userEvent.click(await screen.findByRole('button', { name: '创建密钥…' }))
     const dialog = await screen.findByRole('dialog', { name: '创建 OpenPGP 密钥' })
     await userEvent.type(within(dialog).getByRole('textbox', { name: '名称' }), 'Lin Chen')
@@ -253,6 +285,7 @@ describe('creating a key', () => {
   it('keeps the dialog open with the reason when it fails', async () => {
     const { client } = setup()
     client.generateOpenPgpKey.mockRejectedValue(new MailxClientError({ code: 'validation', message: 'x', field: 'name' }))
+    await expandKeyManager()
     await userEvent.click(await screen.findByRole('button', { name: '创建密钥…' }))
     const dialog = await screen.findByRole('dialog')
     await userEvent.click(within(dialog).getByRole('button', { name: '创建密钥' }))
@@ -282,6 +315,7 @@ describe('personal key defaults', () => {
 describe('managing an own key', () => {
   it('offers expiry, backup and revoke only for keys with a secret key', async () => {
     setup({ keys: [key()] })
+    await expandKeyManager()
     await openKey()
     expect(screen.queryByRole('button', { name: '备份私钥…' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '吊销…' })).not.toBeInTheDocument()
@@ -290,6 +324,7 @@ describe('managing an own key', () => {
   it('changes the expiry', async () => {
     const { client, initial } = setup({ keys: [ownKey()] })
     client.setOpenPgpExpiry.mockResolvedValue({ ...initial, keys: [ownKey()] })
+    await expandKeyManager()
     await openKey()
     await userEvent.click(screen.getByRole('button', { name: '更改有效期…' }))
     const dialog = await screen.findByRole('dialog', { name: '更改有效期' })
@@ -300,6 +335,7 @@ describe('managing an own key', () => {
   it('revokes with a reason after an explicit confirmation', async () => {
     const { client, initial } = setup({ keys: [ownKey()] })
     client.revokeOpenPgpKey.mockResolvedValue({ ...initial, keys: [ownKey({ status: 'revoked' })] })
+    await expandKeyManager()
     await openKey()
     await userEvent.click(screen.getByRole('button', { name: '吊销…' }))
     const dialog = await screen.findByRole('dialog', { name: '吊销这个密钥？' })
@@ -309,6 +345,7 @@ describe('managing an own key', () => {
 
   it('backs up only with a long enough, repeated passphrase', async () => {
     const { client } = setup({ keys: [ownKey()] })
+    await expandKeyManager()
     await openKey()
     await userEvent.click(screen.getByRole('button', { name: '备份私钥…' }))
     const dialog = await screen.findByRole('dialog', { name: '备份私钥' })
@@ -329,6 +366,7 @@ describe('managing an own key', () => {
   it('keeps the backup dialog open when the save dialog is cancelled', async () => {
     const { client } = setup({ keys: [ownKey()] })
     client.saveOpenPgpSecretKeyBackup.mockResolvedValue({ status: 'cancelled' })
+    await expandKeyManager()
     await openKey()
     await userEvent.click(screen.getByRole('button', { name: '备份私钥…' }))
     const dialog = await screen.findByRole('dialog', { name: '备份私钥' })
@@ -349,6 +387,7 @@ describe('finding a key online', () => {
       preview: { candidates: [{ key: found, secretLocked: false, existing: 'none' }], skipped: 0 },
     })
     client.importOpenPgpKeys.mockResolvedValue({ outcomes: [{ fingerprint: FINGERPRINT, change: 'added', secretAdded: false }], state: { ...initial, keys: [found] } })
+    await expandKeyManager()
     await userEvent.click(await screen.findByRole('button', { name: '在线查找公钥…' }))
     const dialog = await screen.findByRole('dialog', { name: '在线查找公钥' })
     await userEvent.type(within(dialog).getByRole('textbox', { name: '邮箱地址' }), 'mei@example.org')
@@ -366,6 +405,7 @@ describe('finding a key online', () => {
   it('says when nothing was found', async () => {
     const { client } = setup()
     client.lookupOpenPgpKey.mockResolvedValue({ status: 'notFound' })
+    await expandKeyManager()
     await userEvent.click(await screen.findByRole('button', { name: '在线查找公钥…' }))
     const dialog = await screen.findByRole('dialog')
     await userEvent.type(within(dialog).getByRole('textbox', { name: '邮箱地址' }), 'nobody@example.org')
