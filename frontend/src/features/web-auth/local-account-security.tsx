@@ -15,6 +15,8 @@ import {
   regenerateTotpRecoveryCodes,
   resolveWebBrandName,
   revokeOtherSessions,
+  revokeSession,
+  type BrowserSession,
   WebAuthApiError,
   type AuthSessionResponse,
   type PreparedTotp,
@@ -23,6 +25,9 @@ import {
 import { authErrorKey, localPasswordError, type AuthErrorKey } from './auth-errors'
 import { RecoveryCodes, TotpEnrollment } from './totp-enrollment'
 import { WebInstanceSecurityContext, type WebSession } from './web-instance-security-context'
+import { ActiveSessions, SessionTarget } from './active-sessions'
+import { useActiveSessions } from './use-active-sessions'
+import { useSessionWrite } from './use-session-write'
 
 const actions = {
   password: { title: 'webChangePassword', hint: 'webChangePasswordHint' },
@@ -35,31 +40,17 @@ const actions = {
 type Action = keyof typeof actions
 
 export function WebSessionDetails({ session }: { session: WebSession }) {
-  const { t, i18n } = useTranslation('settings')
-  const deadline = session.expiresAt == null ? null : new Date(session.expiresAt * 1000)
-  return (
-    <>
-      {deadline && (
-        <SettingsGroup title={t('webCurrentSession')} anchor="webAccount.currentSession">
-          <SettingsRow label={t('webSessionExpires')}>
-            <time className="text-xs select-text" dateTime={deadline.toISOString()}>
-              {deadline.toLocaleString(i18n.language)}
-            </time>
-          </SettingsRow>
-        </SettingsGroup>
-      )}
-      <LocalAccountSecurity session={session} />
-    </>
-  )
-}
-
-function LocalAccountSecurity({ session }: { session: WebSession }) {
   const { t } = useTranslation('settings')
   const { owner } = session
   const [action, setAction] = useState<Action | null>(null)
   const [notice, setNotice] = useState<'webPasswordChanged' | 'webSessionChanged' | null>(null)
   const [remaining, setRemaining] = useState<number | null>(null)
-  const [revoked, setRevoked] = useState<number | null>(null)
+  const [target, setTarget] = useState<BrowserSession>()
+  const [revision, setRevision] = useState(0)
+  const [revoked, setRevoked] = useState<{ generation: number; count: number } | null>(null)
+  const list = useActiveSessions(session.sessionGeneration, revision)
+  const refresh = () => setRevision(n => n + 1)
+  const selected = target && list.items.find(item => item.id === target.id)
 
   useEffect(() => {
     if (!owner.totpEnabled || action) return
@@ -87,49 +78,51 @@ function LocalAccountSecurity({ session }: { session: WebSession }) {
 
   const toggle = owner.totpEnabled ? 'disable' : 'enable'
   return (
-    <SettingsGroup title={t('webLocalSecurity')}>
-      {notice === 'webSessionChanged' && <ErrorNotice message={t(notice)} />}
-      <SettingsRow
-        label={t('webPasswordPlaceholder')}
-        description={notice === 'webPasswordChanged' && <span role="status">{t(notice)}</span>}
-        anchor="webAccount.password"
-      >
-        <Button size="sm" variant="outline" onClick={() => openAction('password')}>{t('webChangePassword')}</Button>
-      </SettingsRow>
-      <SettingsRow
-        label={t('webTotpSectionTitle')}
-        description={t(owner.totpEnabled ? 'webCapabilityEnabled' : 'webCapabilityDisabled')}
-        anchor="webAccount.totp"
-      >
-        <Button size="sm" variant="outline" onClick={() => openAction(toggle)}>{t(actions[toggle].title)}</Button>
-      </SettingsRow>
-      {owner.totpEnabled && (
+    <>
+      <SettingsGroup title={t('webLocalSecurity')}>
+        {notice === 'webSessionChanged' && <ErrorNotice message={t(notice)} />}
         <SettingsRow
-          label={t('webRecoveryCodes')}
-          description={remaining != null ? t('webTotpRemainingCodes', { count: remaining }) : undefined}
+          label={t('webPasswordPlaceholder')}
+          description={notice === 'webPasswordChanged' && <span role="status">{t(notice)}</span>}
+          anchor="webAccount.password"
         >
-          <Button size="sm" variant="outline" onClick={() => openAction('regenerate')}>{t('webTotpRegenerate')}</Button>
+          <Button size="sm" variant="outline" onClick={() => openAction('password')}>{t('webChangePassword')}</Button>
         </SettingsRow>
-      )}
-      <SettingsRow
-        label={t('webOtherSessions')}
-        description={revoked != null && <span role="status">{t('webSessionsRevoked', { count: revoked })}</span>}
-        anchor="webAccount.otherSessions"
-      >
-        <Button size="sm" variant="outline" onClick={() => openAction('revoke')}>{t('webRevokeOthers')}</Button>
-      </SettingsRow>
+        <SettingsRow
+          label={t('webTotpSectionTitle')}
+          description={t(owner.totpEnabled ? 'webCapabilityEnabled' : 'webCapabilityDisabled')}
+          anchor="webAccount.totp"
+        >
+          <Button size="sm" variant="outline" onClick={() => openAction(toggle)}>{t(actions[toggle].title)}</Button>
+        </SettingsRow>
+        {owner.totpEnabled && (
+          <SettingsRow
+            label={t('webRecoveryCodes')}
+            description={remaining != null ? t('webTotpRemainingCodes', { count: remaining }) : undefined}
+          >
+            <Button size="sm" variant="outline" onClick={() => openAction('regenerate')}>{t('webTotpRegenerate')}</Button>
+          </SettingsRow>
+        )}
+      </SettingsGroup>
+      <ActiveSessions key={session.sessionGeneration} session={session} list={list} onRefresh={refresh}
+        revoked={revoked?.generation === session.sessionGeneration ? revoked.count : null}
+        onRevoke={item => { setTarget(item); setRevoked(null); openAction('revoke') }} />
       {action && (
         <SecurityDialog
           action={action}
+          target={action === 'revoke' ? selected ?? target : undefined}
+          ended={!!target && !selected}
+          count={list.error ? null : list.others}
+          refresh={refresh}
           session={session}
           onRotate={rotate}
           onCodes={setRemaining}
-          onRevoked={setRevoked}
+          onRevoked={count => setRevoked({ generation: session.sessionGeneration, count })}
           onSessionChanged={() => setNotice('webSessionChanged')}
-          onClose={() => setAction(null)}
+          onClose={() => { setAction(null); setTarget(undefined) }}
         />
       )}
-    </SettingsGroup>
+    </>
   )
 }
 
@@ -171,8 +164,12 @@ export function LocalProofFields({ password, setPassword, code, setCode, totpEna
   )
 }
 
-function SecurityDialog({ action, session, onRotate, onCodes, onRevoked, onSessionChanged, onClose }: {
+function SecurityDialog({ action, target, ended, count, refresh, session, onRotate, onCodes, onRevoked, onSessionChanged, onClose }: {
   action: Action
+  target?: BrowserSession
+  ended: boolean
+  count: number | null
+  refresh: () => void
   session: WebSession
   onRotate: (next: AuthSessionResponse, rotationId: string) => void
   onCodes: (remaining: number) => void
@@ -192,13 +189,17 @@ function SecurityDialog({ action, session, onRotate, onCodes, onRevoked, onSessi
   const [prepared, setPrepared] = useState<PreparedTotp | null>(null)
   const [codes, setCodes] = useState<(RecoveryCodesResult & { invalidation?: number }) | null>(null)
   const [error, setError] = useState<AuthErrorKey | null>(null)
-  const [busy, setBusy] = useState(false)
+  const [saving, setSaving] = useState(false)
 
   // Credentials belong to the session that opened the form. Issued codes use their own version.
   const sessionChanged = !codes && initialCsrfToken !== security?.csrfToken
   const invalidated = codes
     ? !owner.totpEnabled || (codes.recoveryCodesVersion === undefined && codes.invalidation !== invalidation)
     : sessionChanged || owner.totpEnabled !== initialTotpEnabled
+  const revoke = useSessionWrite(refresh, invalidated)
+  const busy = saving || revoke.busy
+  const unavailable = !!target && !busy && (ended || revoke.error === 'webSessionUnavailable')
+  const empty = action === 'revoke' && !target && count === 0
   useEffect(() => {
     if (sessionChanged) onSessionChanged()
     if (invalidated) onClose()
@@ -229,7 +230,7 @@ function SecurityDialog({ action, session, onRotate, onCodes, onRevoked, onSessi
 
   async function submit(event: FormEvent) {
     event.preventDefault()
-    if (busy) return
+    if (busy || unavailable || empty) return
     if (action === 'password') {
       const validation = localPasswordError(newPassword, confirmation)
       if (validation) {
@@ -239,7 +240,19 @@ function SecurityDialog({ action, session, onRotate, onCodes, onRevoked, onSessi
     }
     const totpCode = code.trim()
     const proof = { password, totpCode: owner.totpEnabled ? totpCode : undefined }
-    setBusy(true)
+    if (action === 'revoke') {
+      await revoke.run(signal => target ? revokeSession(target.id, proof, signal) : revokeOtherSessions(proof, signal),
+        result => {
+          onRevoked(result.revokedCount)
+          session.notifyOtherTabs()
+          onClose()
+        }, reason => {
+          setCode('')
+          if (reason === 'webSessionWriteUnknown' || reason === 'webSessionUnavailable') setPassword('')
+        })
+      return
+    }
+    setSaving(true)
     setError(null)
     try {
       switch (action) {
@@ -265,12 +278,6 @@ function SecurityDialog({ action, session, onRotate, onCodes, onRevoked, onSessi
           session.notifyOtherTabs('recovery-codes-changed')
           return
         }
-        case 'revoke': {
-          const result = await revokeOtherSessions(proof)
-          onRevoked(result.revokedCount)
-          session.notifyOtherTabs()
-          break
-        }
       }
       onClose()
     } catch (err) {
@@ -278,23 +285,29 @@ function SecurityDialog({ action, session, onRotate, onCodes, onRevoked, onSessi
       if (err instanceof WebAuthApiError && err.code === 'invalid_prepare_token') setPrepared(null)
       setError(authErrorKey(err, prepared ? 'enrollment' : 'security'))
     } finally {
-      setBusy(false)
+      setSaving(false)
     }
   }
 
   const locked = busy || !!codes
-  const description = codes ? 'webSetupCompleteHint' : prepared ? 'webSetupTotpSubtitle' : actions[action].hint
+  const issue = action === 'revoke' ? revoke.error : error
+  const title = target ? 'webRevokeOne' : actions[action].title
+  const description = target ? 'webRevokeOneHint' : codes ? 'webSetupCompleteHint' : prepared ? 'webSetupTotpSubtitle' : actions[action].hint
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !locked) onClose() }}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md" showCloseButton={!locked}>
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md" showCloseButton={!locked && !unavailable}>
         <DialogHeader className="pr-7">
-          <DialogTitle>{t(codes ? 'webSaveRecoveryCodes' : actions[action].title)}</DialogTitle>
+          <DialogTitle>{t(codes ? 'webSaveRecoveryCodes' : title)}</DialogTitle>
           <DialogDescription>
-            {t(description)}
+            {target && <SessionTarget item={target} />}
+            {action === 'revoke' && !target && <span className="block" role="status">
+              {count != null && (empty ? t('webRevokeEmpty') : t('webRevokeCount', { count }))}
+            </span>}
+            {unavailable ? <span role="status">{t('webRevokeEnded')}</span> : !empty && t(description)}
             {action === 'password' && error !== 'webPasswordLength' && <> {t('webPasswordLength')}</>}
           </DialogDescription>
         </DialogHeader>
-        {codes ? (
+        {unavailable ? <Button onClick={onClose}>{t('common:close')}</Button> : codes ? (
           <RecoveryCodes
             codes={codes.recoveryCodes}
             version={codes.recoveryCodesVersion}
@@ -338,9 +351,9 @@ function SecurityDialog({ action, session, onRotate, onCodes, onRevoked, onSessi
                 )}
               </LocalProofFields>
             )}
-            {error && <ErrorNotice message={t(error)} />}
-            <Button type="submit" disabled={busy} variant={action === 'disable' ? 'destructive' : 'default'}>
-              {busy ? t('mcpAgentWorking') : t(action === 'enable' && !prepared ? 'webSetupNextTotp' : actions[action].title)}
+            {issue && <ErrorNotice message={t(issue)} />}
+            <Button type="submit" disabled={busy || empty} variant={action === 'disable' ? 'destructive' : 'default'}>
+              {busy ? t('mcpAgentWorking') : t(action === 'enable' && !prepared ? 'webSetupNextTotp' : title)}
             </Button>
           </form>
         )}

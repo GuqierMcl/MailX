@@ -250,12 +250,11 @@ describe('Web sidebar bottom account menu and Settings WebAccountPane', () => {
   })
 
   it('shows Web Account & Security pane inside SettingsDialog only for Web sessions', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(
-        JSON.stringify({ ok: true, data: { totpEnabled: true, remainingRecoveryCodes: 6 } }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      ),
-    )
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+      const path = String(url).split('?')[0]
+      if (path === '/api/v1/auth/sessions') return Response.json({ ok: true, data: { serverTime: 1000, sessions: [] } })
+      return Response.json({ ok: true, data: { totpEnabled: true, remainingRecoveryCodes: 6 } })
+    })
 
     const client = testClient()
     render(
@@ -274,7 +273,9 @@ describe('Web sidebar bottom account menu and Settings WebAccountPane', () => {
     expect(await within(dialog).findByText('剩余可用恢复码：6 个')).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: '服务端设置' })).toBeInTheDocument()
     expect(within(dialog).queryByText('自定义出站代理')).toBeNull()
-    expect(globalThis.fetch).toHaveBeenCalledOnce()
+    expect(fetch.mock.calls.map(([url]) => String(url).split('?')[0]).sort()).toEqual([
+      '/api/v1/auth/sessions', '/api/v1/auth/totp/status',
+    ])
   })
 })
 

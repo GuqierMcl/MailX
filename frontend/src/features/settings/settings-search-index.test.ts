@@ -39,7 +39,8 @@ function resolve(language: 'en' | 'zh-CN', key: string): string | undefined {
  * `anchor` prop to a row). Vite inlines the text, so the test needs no Node APIs.
  */
 const anchorSources = Object.entries(import.meta.glob(
-  ['./*.tsx', '!./*.test.tsx', '../updater/about-updates.tsx', '../web-auth/web-account-security.tsx', '../web-auth/local-account-security.tsx'],
+  ['./*.tsx', '!./*.test.tsx', '../updater/about-updates.tsx', '../web-auth/web-account-security.tsx', '../web-auth/local-account-security.tsx',
+    '../web-auth/active-sessions.tsx'],
   { query: '?raw', import: 'default', eager: true },
 ) as Record<string, string>)
   .filter(([file]) => !file.includes('.test.'))

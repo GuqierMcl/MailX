@@ -253,7 +253,7 @@ export function subscribeWebSessionExpired(listener: () => void): () => void {
   }
 }
 
-async function authRequest<T>(path: string, init?: RequestInit): Promise<T> {
+async function authRequest<T>(path: string, init?: RequestInit, confirmWrite?: (data: T | undefined) => boolean): Promise<T> {
   const requestToken = activeCsrfToken
   const method = (init?.method ?? 'GET').toUpperCase()
   const headers = new Headers(init?.headers)
@@ -291,6 +291,14 @@ async function authRequest<T>(path: string, init?: RequestInit): Promise<T> {
       throw new WebAuthApiError('transport', 'Incomplete server response')
     }
     body = null
+  }
+
+  // A gateway can return an error after a write commits. Only an explicit
+  // failure or the expected confirmation establishes the outcome.
+  if (confirmWrite) {
+    const failed = body?.ok === false && typeof body.error?.code === 'string' && body.error.code.length > 0
+    const confirmed = response.ok && body?.ok === true && confirmWrite(body.data)
+    if (!failed && !confirmed) throw new WebAuthApiError('transport', 'Unconfirmed write')
   }
 
   if (!response.ok || !body || body.ok === false) {
@@ -470,10 +478,6 @@ export function regenerateTotpRecoveryCodes(input: TotpCredentials): Promise<Rec
   return authPost('totp/recovery-codes/regenerate', localCredentials(input))
 }
 
-export function revokeOtherSessions(input: LocalProof): Promise<{ revokedCount: number }> {
-  return authPost('sessions/revoke-others', localCredentials(input))
-}
-
 export async function listMcpTokens(): Promise<McpTokensListResponse> {
   return authRequest<McpTokensListResponse>('/api/v1/auth/mcp-tokens')
 }
@@ -595,4 +599,45 @@ export async function submitMcpOAuthAuthorizeDecision(
     redirect: 'error',
     body: JSON.stringify(input),
   })
+}
+
+export interface BrowserSource {
+  browser: string | null
+  os: string | null
+  deviceType: string | null
+  loginIp: string | null
+}
+
+export interface BrowserSession extends BrowserSource {
+  id: string
+  current: boolean
+  label: string | null
+  loginMethod: WebLoginMethod
+  loginAt: number
+  lastSeenAt: number
+  expiresAt: number
+}
+
+export function listSessions(signal: AbortSignal) {
+  return authRequest<{ sessions: BrowserSession[]; serverTime: number }>('/api/v1/auth/sessions', { cache: 'no-store', signal })
+}
+
+export function renameSession(id: string, label: string, signal: AbortSignal) {
+  return authRequest<{ saved: boolean }>('/api/v1/auth/sessions/' + encodeURIComponent(id), {
+    method: 'PATCH', body: JSON.stringify({ label }), signal,
+  }, data => data?.saved === true)
+}
+
+function postRevocation(path: string, proof: LocalProof, signal: AbortSignal) {
+  return authRequest<{ revokedCount: number }>('/api/v1/auth/sessions/' + path, {
+    method: 'POST', cache: 'no-store', signal, body: JSON.stringify(localCredentials(proof)),
+  }, data => !!data && Number.isSafeInteger(data.revokedCount) && data.revokedCount >= 0)
+}
+
+export function revokeSession(id: string, proof: LocalProof, signal: AbortSignal) {
+  return postRevocation(encodeURIComponent(id) + '/revoke', proof, signal)
+}
+
+export function revokeOtherSessions(proof: LocalProof, signal: AbortSignal) {
+  return postRevocation('revoke-others', proof, signal)
 }

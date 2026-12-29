@@ -239,7 +239,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'webAccount.currentSession', section: 'webAccount', labelKey: 'webCurrentSession', keywords: 'session expires 当前 会话 过期' },
   { id: 'webAccount.password', section: 'webAccount', labelKey: 'webPasswordPlaceholder', keywords: 'password change 密码 修改' },
   { id: 'webAccount.totp', section: 'webAccount', labelKey: 'webTotpSectionTitle', keywords: 'totp 2fa two factor authenticator 两步验证 动态码' },
-  { id: 'webAccount.otherSessions', section: 'webAccount', labelKey: 'webOtherSessions', keywords: 'other sessions devices sign out 其他 会话 设备' },
+  { id: 'webAccount.otherSessions', section: 'webAccount', labelKey: 'webActiveSessions', keywords: 'other sessions devices sign out IP 其他 活跃会话 设备 备注 退出' },
 
   // Self-hosted server instance (self-hosted Web only)
   { id: 'server.runtime', section: 'server', labelKey: 'webServer.runtime', keywords: 'instance runtime status master key body origin 实例 运行 状态 主密钥' },
