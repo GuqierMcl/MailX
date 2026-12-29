@@ -37,6 +37,9 @@ import { ReceivingPane } from './receiving-pane'
 import { CategoriesPane } from './categories-pane'
 import { TagsPane } from './tags-pane'
 import { McpPane } from './mcp-pane'
+import { webTransport } from '@/lib/host/env'
+import { useExportSearch } from '@/features/attachment-export/api'
+import { useExportNavigation } from './use-export-navigation'
 import { WebServerPane } from './web-server-pane'
 import { SyncBackupPane } from './sync-backup-pane'
 import { AboutPane } from './about-pane'
@@ -57,7 +60,7 @@ const SETTINGS_ANCHOR_FLASH_MS = 1800
 const SETTINGS_ANCHOR_WAIT_MS = 4000
 
 /** Where the dialog opens. */
-export type SettingsTarget = { section: SettingsSection; contactsTab?: ContactsTab; ruleDraft?: MailRulePrefill; appearanceSection?: 'sidebar' }
+export type SettingsTarget = { section: SettingsSection; exportTasks?: { jobId?: string }; contactsTab?: ContactsTab; ruleDraft?: MailRulePrefill; appearanceSection?: 'sidebar' }
 
 
 
@@ -85,16 +88,22 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
   const [appearanceFocusRequest, setAppearanceFocusRequest] = useState<{ section: 'sidebar'; nonce: number } | undefined>(undefined)
   const [anchorJump, setAnchorJump] = useState<{ anchor: string; nonce: number } | null>(null)
   const mainRef = useRef<HTMLDivElement>(null)
+  const [exportContent, setExportContent] = useState<HTMLDivElement | null>(null)
+  const exportsNav = useExportNavigation(mainRef, setExportContent)
   const searchInputRef = useRef<HTMLInputElement>(null)
 
   // Web-only and desktop-only pages or controls are not offered where they cannot render.
+  const exportSearch = useExportSearch(webTransport && !!target)
   const searchEntries = useMemo(() => SETTINGS_SEARCH_ENTRIES.filter((entry) => {
+    if (entry.id.startsWith('server.exports')) return exportSearch
     if (entry.section === 'webAccount' || entry.section === 'server') return Boolean(webSession)
     if (entry.section === 'diagnostics') return supports('diagnosticLogs')
     if (entry.capability && !supports(entry.capability)) return false
     return true
-  }), [webSession])
+  }), [webSession, exportSearch])
   const search = useSettingsSearch(searchEntries, (entry: SettingsSearchEntry) => {
+    if (entry.id.startsWith('server.exports')) exportsNav.fromSearch(entry.id)
+    else exportsNav.reset()
     setSection(entry.section)
     setContactsTabRequest((prev) => (
       entry.contactsTab ? { tab: entry.contactsTab, nonce: (prev?.nonce ?? 0) + 1 } : undefined
@@ -107,6 +116,9 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
   const [openedFor, setOpenedFor] = useState<SettingsTarget | null>(null)
   if (target !== openedFor) {
     setOpenedFor(target)
+    if (target?.section === 'server' && target.exportTasks && webTransport && webSession) {
+      exportsNav.setPage({ tab: 'jobs', jobId: target.exportTasks.jobId })
+    } else exportsNav.reset()
     if (target) {
       setSection(target.section)
       setContactsTabRequest((prev) => (
@@ -128,6 +140,8 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
     }
   }
   const selectSection = (next: SettingsSection) => {
+    if (next === 'server' && exportsNav.page) exportsNav.back()
+    else exportsNav.reset()
     setSection(next)
     setContactsTabRequest(undefined)
     setAppearanceFocusRequest(undefined)
@@ -135,12 +149,19 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
     search.clear()
   }
 
+  // Leaving exports unmounts the tabs. Only an export search should react to
+  // that ref changing, or a jump back to an ordinary setting scrolls twice.
+  const exportAnchorRoot = anchorJump?.anchor.startsWith('server.exports') ? exportContent : undefined
+
   // Scroll to the setting a search result points at and flash it once. Panes that
   // load their settings asynchronously mount the anchor later, so keep watching
   // the pane until it appears (bounded), instead of guessing a delay.
   useEffect(() => {
-    if (!anchorJump || !mainRef.current) return
-    const container = mainRef.current
+    if (!anchorJump) return
+    // The download can take longer than the anchor wait. Start looking once the
+    // management tabs mount and ignore the server overview hidden behind them.
+    const container = exportAnchorRoot === undefined ? mainRef.current : exportAnchorRoot
+    if (!container) return
     let flashTimer = 0
     let waitTimer = 0
     let observer: MutationObserver | null = null
@@ -179,9 +200,9 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
       observer?.disconnect()
       for (const el of container.querySelectorAll(`.${SETTINGS_ANCHOR_FLASH_CLASS}`)) el.classList.remove(SETTINGS_ANCHOR_FLASH_CLASS)
     }
-  }, [anchorJump])
+  }, [anchorJump, exportAnchorRoot])
 
-  const sectionName = t(`settings:${settingsSectionNameKey(section)}`)
+  const sectionName = exportsNav.page ? t('settings:exports.title') : t(`settings:${settingsSectionNameKey(section)}`)
   const searchStatus = !search.expanded
     ? ''
     : search.hits.length === 0
@@ -208,7 +229,17 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
   }, [target])
 
   return (
-    <Dialog open={target !== null} onOpenChange={(open) => !open && onClose()}>
+    <Dialog open={target !== null} onOpenChange={(open, details) => {
+      if (open) return
+      if (exportsNav.page && details.reason === 'escape-key') {
+        details.cancel()
+        if (search.expanded) search.clear()
+        else {
+          setAnchorJump(null)
+          exportsNav.stepBack()
+        }
+      } else onClose()
+    }}>
       <DialogContent className="flex h-[min(680px,calc(100dvh-4rem))] flex-col gap-0 overflow-hidden rounded-2xl p-0 md:max-w-[780px] lg:max-w-[900px]">
         <DialogDescription className="sr-only">{t('settings:dialogDescription')}</DialogDescription>
         {/* Narrow windows turn the side navigation into a top strip instead of hiding it. */}
@@ -256,6 +287,13 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
           </Sidebar>
           <main className="flex min-h-0 min-w-0 transform-gpu flex-col overflow-hidden bg-(--settings-canvas) md:col-start-2 md:row-span-2 md:row-start-1">
             <header className="flex shrink-0 items-center gap-2 px-6 pt-5 pb-3 md:pt-6 md:pr-12 md:pb-4">
+              {exportsNav.page && (
+                <button type="button" autoFocus aria-label={t('settings:exports.backToServer')}
+                  onClick={() => selectSection('server')}
+                  className="-ml-1.5 inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted/70 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+                  <HugeiconsIcon icon={ArrowLeft01Icon} size={18} aria-hidden />
+                </button>
+              )}
               {section === 'diagnostics' && (
                 <button
                   type="button"
@@ -271,7 +309,7 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
             <SettingsAnchorContext.Provider value={anchorJump}>
             <div ref={mainRef} className="flex min-h-0 flex-1 flex-col overflow-y-auto">
               {section === 'webAccount' && webSession && <WebAccountPane onNavigate={selectSection} />}
-              {section === 'server' && webSession && <WebServerPane onNavigate={selectSection} />}
+              {section === 'server' && webSession && <WebServerPane client={client} exportsNav={exportsNav} onNavigate={selectSection} />}
               {section === 'general' && <GeneralPane client={client} />}
               {section === 'network' && <NetworkPane client={client} onNavigate={selectSection} onOpenAccounts={onOpenAccounts} />}
               {section === 'appearance' && <AppearancePane client={client} focusRequest={appearanceFocusRequest} />}

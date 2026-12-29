@@ -3,16 +3,43 @@ import { useTranslation } from 'react-i18next'
 import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
+import { useExportNavigation } from '@/features/settings/use-export-navigation'
 import { WebServerPane } from '@/features/settings/web-server-pane'
 import { WebSignOutButton } from '@/features/web-auth/web-account-security'
 import { WebAuthControls } from '@/features/web-auth/web-auth-controls'
 import { WebBrandMark } from '@/features/web-auth/web-branding-chrome'
 import { WebInstanceSecurityContext } from '@/features/web-auth/web-instance-security-context'
+import type { MailxClient } from '@/lib/mailx-client'
 import type { StartupStatus } from '@/generated/startup'
 import { t } from '@/i18n'
 import { startupReason } from './web-startup-reason'
 
-export function WebStartupScreen({ overlay, showSettings, setShowSettings, status, queryFailed, retrying, onAction }: {
+function StartupServerSettings({ client, ready, close }: { client: MailxClient; ready: boolean; close: () => void }) {
+  const scroll = useRef<HTMLDivElement>(null)
+  const navigation = useExportNavigation(scroll)
+  const back = navigation.page ? navigation.back : close
+  return <main className="app-canvas flex h-svh flex-col bg-(--settings-canvas) text-foreground"
+    onKeyDown={event => {
+      // Escape inside a portaled picker belongs to that dialog.
+      if (event.key === 'Escape' && !event.defaultPrevented && event.currentTarget.contains(event.target as Node)) {
+        if (navigation.page) navigation.stepBack()
+        else close()
+      }
+    }}>
+    <header className="mx-auto flex w-full max-w-2xl items-center justify-between gap-3 px-6 py-4">
+      <h1 className="text-lg font-semibold">{t(navigation.page ? 'settings:exports.title' : 'settings:webServer.title')}</h1>
+      <Button autoFocus key={navigation.page ? 'exports' : 'server'} size="sm" variant="outline" onClick={back}>
+        {t(navigation.page ? 'settings:exports.backToServer' : ready ? 'settings:webServer.openWorkbench' : 'settings:webServer.back')}
+      </Button>
+    </header>
+    <div ref={scroll} className="mx-auto min-h-0 w-full max-w-2xl flex-1 overflow-y-auto">
+      <WebServerPane client={client} exportsNav={navigation} />
+    </div>
+  </main>
+}
+
+export function WebStartupScreen({ client, overlay, showSettings, setShowSettings, status, queryFailed, retrying, onAction }: {
+  client: MailxClient
   overlay: boolean
   showSettings: boolean
   setShowSettings: (open: boolean) => void
@@ -32,7 +59,9 @@ export function WebStartupScreen({ overlay, showSettings, setShowSettings, statu
     // and its shortcuts (including Ctrl+Enter to send) listen on the window.
     const block = (event: Event) => {
       const target = event.target
-      if (target instanceof Element && (dialog.current?.contains(target) || target.closest('[data-web-auth-languages]'))) return
+      // Base UI appends nested dialogs inside this overlay's portal, beside its popup.
+      const portal = dialog.current?.closest('[data-slot="dialog-portal"]')
+      if (target instanceof Element && (portal?.contains(target) || dialog.current?.contains(target) || target.closest('[data-web-auth-languages]'))) return
       event.preventDefault()
       event.stopImmediatePropagation()
     }
@@ -42,18 +71,7 @@ export function WebStartupScreen({ overlay, showSettings, setShowSettings, statu
   }, [overlay])
 
   const screen = showSettings ? (
-    <main className="app-canvas flex h-svh flex-col bg-(--settings-canvas) text-foreground"
-      onKeyDown={(event) => { if (event.key === 'Escape') setShowSettings(false) }}>
-      <header className="mx-auto flex w-full max-w-2xl items-center justify-between gap-3 px-6 py-4">
-        <h1 className="text-lg font-semibold">{t('settings:webServer.title')}</h1>
-        <Button autoFocus size="sm" variant="outline" onClick={() => setShowSettings(false)}>
-          {t(status?.state === 'ready' ? 'settings:webServer.openWorkbench' : 'settings:webServer.back')}
-        </Button>
-      </header>
-      <div className="mx-auto min-h-0 w-full max-w-2xl flex-1 overflow-y-auto">
-        <WebServerPane />
-      </div>
-    </main>
+    <StartupServerSettings client={client} ready={status?.state === 'ready'} close={() => setShowSettings(false)} />
   ) : (
     <main className="app-canvas flex h-svh flex-col items-center overflow-y-auto bg-sidebar px-5 py-16 text-foreground">
       <WebAuthControls recordPreauth />

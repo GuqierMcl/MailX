@@ -27,6 +27,7 @@ import {
 import { mailKeys } from '@/lib/query-client'
 import { formatSize } from '@/features/mail/format'
 import { loadMailTree } from '@/features/mail/mail-tree'
+import { useExportSync } from '@/features/attachment-export/export-sync'
 import { useInstanceSettingsSync } from '@/features/settings/instance-settings'
 import { isAccessConfirmation } from '@/features/web-auth/access-confirmation'
 import { dismissOidcReturn, oidcBindingReturn } from '@/features/web-auth/oidc-binding'
@@ -57,6 +58,11 @@ export function StartupGate({ client, children, preloadMail = true }: {
   const [confirmAccess, setConfirmAccess] = useState(() => web && (restricted || isAccessConfirmation()))
   const [showServerSettings, setShowServerSettings] = useState(() => web && !confirmAccess && !!oidcBindingReturn())
   useInstanceSettingsSync(showServerSettings ? status : undefined)
+  // The workspace can stay mounted while startup pauses its event stream.
+  const settingsOpen = web && !confirmAccess && showServerSettings
+  const streamReady = status?.state === 'ready' && !queryFailure
+  const settingsSync = !streamReady ? 'startup' : primedClient === client ? 'off' : 'stream'
+  useExportSync(client, settingsOpen ? settingsSync : 'off')
   const [storageMigration, setStorageMigration] = useState<StorageMigrationProgress | null>(null)
   const [cancellingMigration, setCancellingMigration] = useState(false)
   const treePrimed = !preloadMail || primedClient === client
@@ -222,6 +228,7 @@ export function StartupGate({ client, children, preloadMail = true }: {
         )}
         {!showWorkbench && (
           <WebStartupScreen
+            client={client}
             overlay={mounted}
             showSettings={showServerSettings}
             setShowSettings={(open) => {
