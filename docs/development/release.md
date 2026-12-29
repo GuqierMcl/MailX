@@ -157,8 +157,42 @@ GitHub 始终是发布与更新的唯一事实源，CNB（`https://cnb.cool/NIEE
   - CNB 侧增量拉取 CNB 尚未缓存的二进制包与 `.sig`（以及 `SHA256SUMS.txt`、`latest.json`），核对本地 SHA-256，重写 `latest.json` 下载前缀为 `https://cnb.cool/NIEEX/MailX/-/releases/download/<TAG>/` 并保留原 minisign 签名，同时更新 `SHA256SUMS.txt` 中 `latest.json` 对应行的摘要。
   - 所有二进制包与 `.sig` 确认入库后，最后上传 `SHA256SUMS.txt` 与 `latest.json`；只有当该版本非 Pre-release 且等于 GitHub 当前 Latest 时，才在最后一步将 CNB Release 标记为 `make_latest`。若将原 Latest 改回 Pre-release、退回草稿或删除撤回，工作流会同步将其在 CNB 标记为 `prerelease` 并尝试把 CNB 上已存在的当前 GitHub Latest 恢复为 `latest`。
 
-## 11. 尚未覆盖（后续阶段）
+## 11. 移动端独立发版（`mobile-v*`）
 
-- **代码签名**：Windows Authenticode 尚未接入（开源项目可申请 SignPath Foundation 的免费签名，或购买 OV 证书）。macOS 已签名，但已签名安装包上的钥匙串首次授权仍需在真机按上一节确认。
+移动端（`mobile/` 与 `mobile-ffi/`）与桌面端（`v*`）及服务端镜像**完全解耦**，拥有独立的版本号、独立的更新日志、独立的标签与独立凭据环境，高频发布移动端测试包不会消耗桌面端版本号，也不会影响桌面端应用内更新器读取的仓库 `Latest Release`（`latest.json`）：
 
-- **server 与 mobile**：`server/` 与 `mobile-ffi/` 已并入 workspace 共用版本号，当前仍处于测试 / Tier 2 阶段，不纳入桌面发版工作流 `release.yml` 与面向桌面用户的 `CHANGELOG.md`。服务端多架构容器镜像（`ghcr.io/guqiermcl/mailx-server`，`linux/amd64` + `linux/arm64` 原生无 GHA 缓存构建）由独立工作流 `.github/workflows/publish-server-image.yml` 在 GitHub Release 正式发布（`published` / `released`，与持有桌面签名私钥的 `release` 环境完全隔离，草稿阶段绝不推送）且通过单架构零配置容器启动与 `healthcheck` 冒烟后发布 `:<version>` 与 `:v<version>`；仅当该版本非 Pre-release、无预发布后缀且为当前 GitHub Latest Release 时才更新 `:X.Y` 与 `:latest`（Pre-release 取消勾选转正时按 manifest 摘要直接将既有版本提升为 `:X.Y` 与 `:latest`；撤回或降级为 Pre-release / 草稿时将 `:latest` 恢复至当前 GitHub Latest；手动 `workflow_dispatch` 开启 `push: true` 时同样核对 `main` 祖先与 `CI result`）。移动端构建产物待达到发布条件后再纳入。
+- **版本与确定性构建号**：
+  - 移动端版本唯一真源为 `mobile/package.json`（SemVer：`x.y.z` 或 `x.y.z-(alpha|beta|rc).N`，`N` 范围 `1..299`），通过 `bun run mobile:version:bump` / `mobile:version:set` 修改，由 `bun run mobile:version:check` 校验。
+  - `mobile/app.config.js`（借助 `mobile/version-utils.js`）从 `mobile/package.json` 自动派生双端原生元信息，无需手工维护计数器：
+    - **iOS `CFBundleShortVersionString`**：剥离预发布后缀的纯数字 `x.y.z`（满足 App Store Connect 规则）；
+    - **Android `versionName`**：保留完整 SemVer（如 `0.1.0-beta.1`）；
+    - **双端递增构建号（iOS `CFBundleVersion` / Android `versionCode`）**：`major * 10_000_000 + minor * 100_000 + patch * 1_000 + stage`（其中 `alpha.N → N`、`beta.N → 300 + N`、`rc.N → 600 + N`、正式版 `→ 900`），严格单调递增；仅在手动 `workflow_dispatch` 偶发重传时支持传入 `MOBILE_BUILD_NUMBER_OVERRIDE`。
+- **独立更新日志与轻量 CI 快车道**：
+  - 移动端面向用户的变更记录在 `mobile/CHANGELOG.md`，沿用与根 `CHANGELOG.md` 相同的中英双语 Keep a Changelog 规范及普通 PR 禁改保护（仅移动端发版 PR 或带 `changelog-fix` 标签的 PR 可修改）。
+  - 发版前通过 `bun run mobile:release:collect`（或仓库内置的 `.agents/skills/release-mobile/SKILL.md`）汇总上一个 `mobile-v*` 标签以来的 `[mobile-direct]` 与影响移动端的 `[shared]` 提交，整理进 `mobile/CHANGELOG.md` 的 `[Unreleased]`。
+  - 仅修改 `mobile/package.json`（与可选 `mobile/CHANGELOG.md`）且版本严格升高的 PR 命中 CI 的 `mobile-release` 快车道，仅运行 `bun run mobile:version:check --release` 与 `bun run version:test`。
+- **发版工作流（`.github/workflows/release-mobile.yml`）与凭据隔离**：
+  - **凭据环境**：移动端签名与上传凭据全部存放在独立的 GitHub **`mobile-release` 环境**（部署策略仅放行 `main` 分支与 `mobile-v*` 标签），与桌面端 `release` 环境完全隔离：
+
+    | Secret | 用途 |
+    | --- | --- |
+    | `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`（可选 `ANDROID_KEY_PASSWORD`） | Android 正式发布签名密钥库（PKCS12；启用 `MAILX_REQUIRE_RELEASE_SIGNING=1` 故障闭合，验证非 `Android Debug` 签名） |
+    | `IOS_DIST_CERT_P12_BASE64`、`IOS_DIST_CERT_PASSWORD`、`IOS_SIGNING_IDENTITY` | iOS `Apple Distribution` 证书与私钥（导入隔离临时钥匙串，任务结束即销毁） |
+    | `IOS_PROVISIONING_PROFILE_BASE64`、`IOS_PROVISIONING_PROFILE_NAME`、`APPLE_TEAM_ID` | `com.mailxapp.mobile` 的 `App Store Connect` 描述文件与 Team ID（经 `mobile/plugins/with-mailx-ios.js` 仅作用于主 App 目标的 `Release` 配置，不影响 CocoaPods 目标） |
+    | `APPLE_API_ISSUER`、`APPLE_API_KEY`、`APPLE_API_PRIVATE_KEY` | App Store Connect API 密钥，用于 `xcrun altool --upload-app` 自动上传 `.ipa` 至 TestFlight |
+
+  - **构建与产物**：
+    - **Android（`ubuntu-24.04`）**：编译 `mailx-mobile-ffi`（`--release --arm64-only`），经 `expo prebuild --platform android --clean`（`MAILX_ANDROID_ARCHS=arm64-v8a`）与 `./gradlew assembleRelease` 产出单架构正式签名 APK `MailX-Mobile_<版本>_android-arm64.apk`，校验 `apksigner` 签名与 ABI 切片，并单独归档未裁剪 `.so` 与 R8 `mapping.txt` 符号表（30 天）。
+    - **iOS（`macos-26`）**：编译 `mailx-mobile-ffi`（`--release --device-only`），经 `expo prebuild --platform ios --clean`、`xcodebuild archive` 与 `xcodebuild -exportArchive` 导出签名 `.ipa`，校验 `Apple Distribution` 签名、归档 `.dSYM` 符号表（30 天），并在 `mobile-v*` 标签触发（或手动 `workflow_dispatch` 勾选 `upload_testflight`）时自动上传至 App Store Connect（默认仅进入 **Internal TestFlight**，不会自动推送给外部测试者）。
+  - **草稿发布与 CNB 镜像**：
+    - `mobile-v*` 标签在双端构建均成功后，自动创建带 **`Draft` + `Pre-release`** 标记的 GitHub Release（挂 `MailX-Mobile_<版本>_android-arm64.apk`、`SHA256SUMS.txt` 与 `.github/mobile-release-install-notes.md`）。`Pre-release` 标记确保移动端发布绝不会抢占桌面端更新器依赖的仓库 `Latest Release`。
+    - 维护者在安卓真机下载草稿 APK 冒烟、在 iPhone Internal TestFlight 完成冒烟后，于 GitHub 点击 **Publish release**（保持 Pre-release 勾选；`sync-cnb-release.yml` 会自动将 APK 与 `SHA256SUMS.txt` 镜像至 CNB 国内下载源且保留桌面端 CNB `latest` 不变），并在 App Store Connect 中按需将该构建加入外部测试组（External Testing）。
+    - 手动 `workflow_dispatch` 可从 `main` 试跑签名与打包验证，默认不上传 TestFlight 且不创建 GitHub Release。
+
+## 12. 尚未覆盖（后续阶段）
+
+- **代码签名**：Windows Authenticode 尚未接入（开源项目可申请 SignPath Foundation 的免费签名，或购买 OV 证书）。macOS 已签名，但已签名安装包上的钥匙串首次授权仍需在真机按第 9 节确认。
+
+- **应用商店正式上架与自动化**：Android 现阶段通过 GitHub Releases / CNB 镜像分发正式签名 `arm64-v8a` APK（兼容 Obtainium 跟踪更新），Google Play `.aab` 测试轨道与 F-Droid 配方待测试阶段收敛后按需接入；iOS 现阶段通过 TestFlight 分发，正式 App Store 上架素材与审核随正式版推进。
+
+- **自托管 `server`**：`server/` 已并入 workspace 共用版本号，当前仍处于测试 / Tier 2 阶段，不纳入桌面发版工作流 `release.yml` 与面向桌面用户的 `CHANGELOG.md`。服务端多架构容器镜像（`ghcr.io/guqiermcl/mailx-server`，`linux/amd64` + `linux/arm64` 原生无 GHA 缓存构建）由独立工作流 `.github/workflows/publish-server-image.yml` 仅针对 `v*` 标签在 GitHub Release 正式发布（`published` / `released`，与持有桌面签名私钥的 `release` 环境完全隔离，草稿阶段绝不推送）且通过单架构零配置容器启动与 `healthcheck` 冒烟后发布 `:<version>` 与 `:v<version>`；仅当该版本非 Pre-release、无预发布后缀且为当前 GitHub Latest Release 时才更新 `:X.Y` 与 `:latest`（Pre-release 取消勾选转正时按 manifest 摘要直接将既有版本提升为 `:X.Y` 与 `:latest`；撤回或降级为 Pre-release / 草稿时将 `:latest` 恢复至当前 GitHub Latest；手动 `workflow_dispatch` 开启 `push: true` 时同样核对 `main` 祖先与 `CI result`）。

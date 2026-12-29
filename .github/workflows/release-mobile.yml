@@ -1,0 +1,524 @@
+name: Release Mobile
+
+# Independent release pipeline for MailX Mobile (Android signed APK + iOS
+# TestFlight). Decoupled from Desktop (`release.yml` / `v*`) and Desktop's
+# in-app updater (`releases/latest/download/latest.json`).
+#
+# - Pushing a `mobile-vX.Y.Z[-alpha|beta|rc.N]` tag builds the signed Android
+#   arm64 APK and signed iOS App Store `.ipa`, uploads the `.ipa` to App Store
+#   Connect (Internal TestFlight by default), and creates a DRAFT + PRE-RELEASE
+#   GitHub Release carrying the APK and `SHA256SUMS.txt`.
+# - Manual `workflow_dispatch` runs from `main` inside the `mobile-release`
+#   environment to verify signing & packaging without creating a GitHub Release
+#   (and only uploads to TestFlight when `upload_testflight` is checked).
+#
+# Maintainer guide: docs/development/release.md
+on:
+  push:
+    tags: ["mobile-v*"]
+  workflow_dispatch:
+    inputs:
+      upload_testflight:
+        description: Upload signed iOS .ipa to App Store Connect / Internal TestFlight (tag pushes always upload)
+        required: false
+        default: false
+        type: boolean
+      build_number_override:
+        description: Optional MOBILE_BUILD_NUMBER_OVERRIDE positive integer (manual runs only)
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-mobile-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Verify mobile version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      marketing_version: ${{ steps.meta.outputs.marketing_version }}
+      build_code: ${{ steps.meta.outputs.build_code }}
+      upload_testflight: ${{ steps.meta.outputs.upload_testflight }}
+      build_number_override: ${{ steps.meta.outputs.build_number_override }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - name: Verify mobile version and changelog
+        env:
+          MOBILE_BUILD_NUMBER_OVERRIDE: ${{ github.ref_type != 'tag' && inputs.build_number_override || '' }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            bun scripts/check-mobile-version.mjs --release --tag "$GITHUB_REF_NAME"
+          else
+            bun scripts/check-mobile-version.mjs
+          fi
+      - name: The tagged commit is on main
+        if: github.ref_type == 'tag'
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Tag $GITHUB_REF_NAME does not point into main. Merge the mobile release PR first, then tag the merge commit."
+            exit 1
+          fi
+      - name: The tagged commit passed CI on main
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          conclusions=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?check_name=CI%20result&filter=all" \
+            --jq '[.check_runs[] | select(.app.slug == "github-actions") | (.conclusion // .status)] | join(" ")')
+          echo "CI result on $GITHUB_SHA: ${conclusions:-none}"
+          case " $conclusions " in
+            *" success "*) ;;
+            *)
+              echo "::error::CI on main has not passed for this commit yet (${conclusions:-no run}). Wait for the CI result to turn green, then re-run this workflow."
+              exit 1
+              ;;
+          esac
+      - id: meta
+        env:
+          MOBILE_BUILD_NUMBER_OVERRIDE: ${{ github.ref_type != 'tag' && inputs.build_number_override || '' }}
+          INPUT_UPLOAD_TF: ${{ inputs.upload_testflight || false }}
+        run: |
+          set -euo pipefail
+          eval "$(bun -e '
+            const { readFileSync } = require("node:fs");
+            const { resolveMobileBuildMetadata } = require("./mobile/version-utils.js");
+            const pkg = JSON.parse(readFileSync("mobile/package.json", "utf8"));
+            const meta = resolveMobileBuildMetadata(pkg.version, process.env);
+            console.log(`VERSION=${meta.version}`);
+            console.log(`MARKETING_VERSION=${meta.marketingVersion}`);
+            console.log(`BUILD_CODE=${meta.buildCode}`);
+          ')"
+          upload_tf="false"
+          if [ "$GITHUB_REF_TYPE" = "tag" ] || [ "$INPUT_UPLOAD_TF" = "true" ]; then
+            upload_tf="true"
+          fi
+          {
+            echo "version=$VERSION"
+            echo "marketing_version=$MARKETING_VERSION"
+            echo "build_code=$BUILD_CODE"
+            echo "upload_testflight=$upload_tf"
+            echo "build_number_override=$MOBILE_BUILD_NUMBER_OVERRIDE"
+          } >> "$GITHUB_OUTPUT"
+      - name: Release notes from mobile/CHANGELOG.md
+        if: github.ref_type == 'tag'
+        run: bun scripts/mobile-release-notes.mjs "${{ steps.meta.outputs.version }}" > mobile-release-notes.md
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag'
+        with:
+          name: mobile-release-notes
+          path: mobile-release-notes.md
+          if-no-files-found: error
+          retention-days: 7
+
+  build-android:
+    name: Build Android (arm64-v8a)
+    needs: verify
+    runs-on: ubuntu-24.04
+    environment: mobile-release
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: mobile-android-ubuntu-24.04-${{ hashFiles('.cargo/config.toml') }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --cwd mobile
+      - name: Build Rust mobile-ffi (Android arm64-v8a)
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$(ls -d "$sdk_root"/ndk/* | sort -V | tail -n 1)}"
+          bun scripts/build-mobile-android-rust.mjs --release --arm64-only
+          mkdir -p "$RUNNER_TEMP/symbols-android/arm64-v8a"
+          cp -v target/aarch64-linux-android/release/libmailx_mobile_ffi.so \
+            "$RUNNER_TEMP/symbols-android/arm64-v8a/libmailx_mobile_ffi.so"
+      - name: Prepare Android release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          test -n "$ANDROID_KEYSTORE_BASE64" || { echo "::error::ANDROID_KEYSTORE_BASE64 is missing in mobile-release environment."; exit 1; }
+          test -n "$ANDROID_KEYSTORE_PASSWORD" || { echo "::error::ANDROID_KEYSTORE_PASSWORD is missing in mobile-release environment."; exit 1; }
+          test -n "$ANDROID_KEY_ALIAS" || { echo "::error::ANDROID_KEY_ALIAS is missing in mobile-release environment."; exit 1; }
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/mailx-release.keystore"
+          test -s "$RUNNER_TEMP/mailx-release.keystore"
+      - name: Prebuild Android native project (arm64-v8a)
+        env:
+          MAILX_ANDROID_ARCHS: arm64-v8a
+          MOBILE_BUILD_NUMBER_OVERRIDE: ${{ needs.verify.outputs.build_number_override }}
+        run: |
+          set -euo pipefail
+          cd mobile
+          bunx expo prebuild --platform android --clean
+      - name: Build signed release APK
+        env:
+          MAILX_REQUIRE_RELEASE_SIGNING: "1"
+          MAILX_ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/mailx-release.keystore
+          MAILX_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          MAILX_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          MAILX_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          cd mobile/android
+          ./gradlew assembleRelease --no-daemon
+      - name: Verify APK signature, ABI slices, and collect artifacts
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          apk="mobile/android/app/build/outputs/apk/release/app-release.apk"
+          test -s "$apk"
+
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          apksigner_bin=$(ls -d "$sdk_root"/build-tools/*/apksigner | sort -V | tail -n 1)
+          test -x "$apksigner_bin"
+
+          sig_report=$("$apksigner_bin" verify --verbose --print-certs "$apk")
+          printf '%s\n' "$sig_report"
+          if grep -qi 'CN=Android Debug' <<< "$sig_report"; then
+            echo "::error::APK is signed with Android Debug keystore instead of the release keystore."
+            exit 1
+          fi
+
+          apk_entries=$(unzip -l "$apk")
+          grep -q 'lib/arm64-v8a/libmailx_mobile_ffi.so' <<< "$apk_entries" || {
+            echo "::error::Missing arm64-v8a libmailx_mobile_ffi.so in APK."
+            exit 1
+          }
+          if grep -q 'lib/x86_64/' <<< "$apk_entries"; then
+            echo "::error::Unexpected x86_64 slice found in arm64-v8a release APK."
+            exit 1
+          fi
+
+          mkdir -p dist-mobile
+          cp -v "$apk" "dist-mobile/MailX-Mobile_${VERSION}_android-arm64.apk"
+
+          mapping="mobile/android/app/build/outputs/mapping/release/mapping.txt"
+          if [ -f "$mapping" ]; then
+            cp -v "$mapping" "$RUNNER_TEMP/symbols-android/mapping.txt"
+          fi
+          ls -lh dist-mobile
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/mailx-release.keystore"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-bundle-android
+          path: dist-mobile/*
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-symbols-android-${{ needs.verify.outputs.version }}
+          path: ${{ runner.temp }}/symbols-android/**/*
+          if-no-files-found: error
+          retention-days: 30
+
+  build-ios:
+    name: Build iOS (App Store / TestFlight)
+    needs: verify
+    runs-on: macos-26
+    environment: mobile-release
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: mobile-ios-macos-26-${{ hashFiles('.cargo/config.toml') }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --cwd mobile
+      - name: Build Rust mobile-ffi (iOS arm64 device)
+        run: bun scripts/build-mobile-ios-rust.mjs --release --device-only
+      - name: Install iOS distribution certificate and provisioning profile
+        id: signing
+        env:
+          IOS_DIST_CERT_P12_BASE64: ${{ secrets.IOS_DIST_CERT_P12_BASE64 }}
+          IOS_DIST_CERT_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
+          IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+          IOS_PROVISIONING_PROFILE_NAME: ${{ secrets.IOS_PROVISIONING_PROFILE_NAME }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          test -n "$IOS_DIST_CERT_P12_BASE64" || { echo "::error::IOS_DIST_CERT_P12_BASE64 is missing in mobile-release environment."; exit 1; }
+          test -n "$IOS_DIST_CERT_PASSWORD" || { echo "::error::IOS_DIST_CERT_PASSWORD is missing in mobile-release environment."; exit 1; }
+          test -n "$IOS_PROVISIONING_PROFILE_BASE64" || { echo "::error::IOS_PROVISIONING_PROFILE_BASE64 is missing in mobile-release environment."; exit 1; }
+          test -n "$IOS_PROVISIONING_PROFILE_NAME" || { echo "::error::IOS_PROVISIONING_PROFILE_NAME is missing in mobile-release environment."; exit 1; }
+          test -n "$APPLE_TEAM_ID" || { echo "::error::APPLE_TEAM_ID is missing in mobile-release environment."; exit 1; }
+
+          umask 077
+          keychain_path="$RUNNER_TEMP/mailx-ios-signing.keychain-db"
+          keychain_pass=$(openssl rand -hex 32)
+          p12_path="$RUNNER_TEMP/dist.p12"
+          profile_tmp="$RUNNER_TEMP/profile.mobileprovision"
+
+          printf '%s' "$IOS_DIST_CERT_P12_BASE64" | base64 --decode > "$p12_path"
+          printf '%s' "$IOS_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$profile_tmp"
+
+          existing_keychains=()
+          while IFS= read -r kc; do
+            kc=$(printf '%s' "$kc" | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//')
+            [ -n "$kc" ] && existing_keychains+=("$kc")
+          done < <(security list-keychains -d user)
+
+          security create-keychain -p "$keychain_pass" "$keychain_path"
+          security set-keychain-settings -lut 7200 "$keychain_path"
+          security unlock-keychain -p "$keychain_pass" "$keychain_path"
+          security import "$p12_path" -k "$keychain_path" -P "$IOS_DIST_CERT_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security -A
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_pass" "$keychain_path"
+          security list-keychains -d user -s "$keychain_path" "${existing_keychains[@]}"
+
+          identities=$(security find-identity -v -p codesigning "$keychain_path")
+          printf '%s\n' "$identities"
+          grep -q 'Apple Distribution:' <<< "$identities" || {
+            echo "::error::Imported .p12 does not provide an Apple Distribution code signing identity."
+            exit 1
+          }
+
+          security cms -D -i "$profile_tmp" > "$RUNNER_TEMP/profile.plist"
+          profile_uuid=$(plutil -extract UUID raw -o - "$RUNNER_TEMP/profile.plist")
+          profile_name=$(plutil -extract Name raw -o - "$RUNNER_TEMP/profile.plist")
+          profile_app_id=$(plutil -extract Entitlements.application-identifier raw -o - "$RUNNER_TEMP/profile.plist")
+          echo "Provisioning profile: name=$profile_name uuid=$profile_uuid app_id=$profile_app_id"
+          if [ "$profile_name" != "$IOS_PROVISIONING_PROFILE_NAME" ]; then
+            echo "::error::Provisioning profile name mismatch: expected '$IOS_PROVISIONING_PROFILE_NAME', got '$profile_name'."
+            exit 1
+          fi
+          if [ "$profile_app_id" != "${APPLE_TEAM_ID}.com.mailxapp.mobile" ]; then
+            echo "::error::Provisioning profile application-identifier mismatch: expected '${APPLE_TEAM_ID}.com.mailxapp.mobile', got '$profile_app_id'."
+            exit 1
+          fi
+
+          profiles_dir="$HOME/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "$profiles_dir"
+          installed_profile="$profiles_dir/${profile_uuid}.mobileprovision"
+          cp "$profile_tmp" "$installed_profile"
+
+          {
+            echo "keychain_path=$keychain_path"
+            echo "installed_profile=$installed_profile"
+          } >> "$GITHUB_OUTPUT"
+      - name: Prebuild iOS native project and install Pods
+        env:
+          MAILX_IOS_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          MAILX_IOS_CODE_SIGN_IDENTITY: Apple Distribution
+          MAILX_IOS_PROVISIONING_PROFILE_SPECIFIER: ${{ secrets.IOS_PROVISIONING_PROFILE_NAME }}
+          MOBILE_BUILD_NUMBER_OVERRIDE: ${{ needs.verify.outputs.build_number_override }}
+        run: |
+          set -euo pipefail
+          cd mobile
+          bunx expo prebuild --platform ios --clean
+          printf 'export NODE_BINARY="%s"\n' "$(command -v node)" > ios/.xcode.env.local
+          if [ ! -d ios/Pods ]; then
+            (cd ios && pod install)
+          fi
+      - name: Archive and export App Store .ipa
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          IOS_PROVISIONING_PROFILE_NAME: ${{ secrets.IOS_PROVISIONING_PROFILE_NAME }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          archive_path="$RUNNER_TEMP/MailX.xcarchive"
+          export_dir="$RUNNER_TEMP/ipa-export"
+          export_plist="$RUNNER_TEMP/ExportOptions.plist"
+
+          xcodebuild archive \
+            -workspace mobile/ios/MailX.xcworkspace \
+            -scheme MailX \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$archive_path" \
+            COMPILER_INDEX_STORE_ENABLE=NO
+
+          cat > "$export_plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>teamID</key>
+            <string>${APPLE_TEAM_ID}</string>
+            <key>signingCertificate</key>
+            <string>Apple Distribution</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>com.mailxapp.mobile</key>
+              <string>${IOS_PROVISIONING_PROFILE_NAME}</string>
+            </dict>
+            <key>uploadSymbols</key>
+            <true/>
+            <key>manageAppVersionAndBuildNumber</key>
+            <false/>
+          </dict>
+          </plist>
+          PLIST
+
+          xcodebuild -exportArchive \
+            -archivePath "$archive_path" \
+            -exportOptionsPlist "$export_plist" \
+            -exportPath "$export_dir"
+
+          ipa=$(find "$export_dir" -maxdepth 1 -name '*.ipa' | head -n 1)
+          test -s "$ipa"
+
+          # Verify embedded app signature before uploading.
+          verify_dir="$RUNNER_TEMP/ipa-verify"
+          rm -rf "$verify_dir"
+          unzip -q "$ipa" -d "$verify_dir"
+          app_bundle=$(find "$verify_dir/Payload" -maxdepth 1 -name '*.app' | head -n 1)
+          test -d "$app_bundle"
+          codesign --verify --deep --strict --verbose=2 "$app_bundle"
+          codesign_info=$(codesign --display --verbose=4 "$app_bundle" 2>&1)
+          printf '%s\n' "$codesign_info"
+          grep -q '^Authority=Apple Distribution:' <<< "$codesign_info" || {
+            echo "::error::Exported iOS app is not signed with Apple Distribution."
+            exit 1
+          }
+
+          mkdir -p dist-ios dist-ios-symbols
+          cp -v "$ipa" "dist-ios/MailX-Mobile_${VERSION}_ios.ipa"
+          if [ -d "$archive_path/dSYMs" ]; then
+            (cd "$archive_path" && zip -qr "$GITHUB_WORKSPACE/dist-ios-symbols/MailX-Mobile_${VERSION}_ios-dSYMs.zip" dSYMs)
+          fi
+          ls -lh dist-ios dist-ios-symbols
+      - name: Upload .ipa to App Store Connect (TestFlight)
+        if: needs.verify.outputs.upload_testflight == 'true'
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          test -n "$APPLE_API_KEY" || { echo "::error::APPLE_API_KEY is missing in mobile-release environment."; exit 1; }
+          test -n "$APPLE_API_ISSUER" || { echo "::error::APPLE_API_ISSUER is missing in mobile-release environment."; exit 1; }
+          test -n "$APPLE_API_PRIVATE_KEY" || { echo "::error::APPLE_API_PRIVATE_KEY is missing in mobile-release environment."; exit 1; }
+
+          umask 077
+          keys_dir="$RUNNER_TEMP/private_keys"
+          mkdir -p "$keys_dir"
+          printf '%s\n' "$APPLE_API_PRIVATE_KEY" > "$keys_dir/AuthKey_${APPLE_API_KEY}.p8"
+          test -s "$keys_dir/AuthKey_${APPLE_API_KEY}.p8"
+
+          API_PRIVATE_KEYS_DIR="$keys_dir" xcrun altool --upload-app \
+            --type ios \
+            --file "dist-ios/MailX-Mobile_${VERSION}_ios.ipa" \
+            --apiKey "$APPLE_API_KEY" \
+            --apiIssuer "$APPLE_API_ISSUER"
+      - name: Clean up temporary signing credentials
+        if: always()
+        env:
+          KEYCHAIN_PATH: ${{ steps.signing.outputs.keychain_path }}
+          INSTALLED_PROFILE: ${{ steps.signing.outputs.installed_profile }}
+        run: |
+          if [ -n "${KEYCHAIN_PATH:-}" ] && [ -f "$KEYCHAIN_PATH" ]; then
+            security delete-keychain "$KEYCHAIN_PATH" || true
+          fi
+          rm -f "$RUNNER_TEMP/dist.p12" "$RUNNER_TEMP/profile.mobileprovision" "$RUNNER_TEMP/profile.plist"
+          rm -rf "$RUNNER_TEMP/private_keys" "$RUNNER_TEMP/ipa-verify"
+          if [ -n "${INSTALLED_PROFILE:-}" ]; then
+            rm -f "$INSTALLED_PROFILE"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-ipa-${{ needs.verify.outputs.version }}
+          path: dist-ios/*
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-symbols-ios-${{ needs.verify.outputs.version }}
+          path: dist-ios-symbols/*
+          if-no-files-found: warn
+          retention-days: 30
+
+  release:
+    name: Draft mobile release
+    needs: [verify, build-android, build-ios]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mobile-bundle-android
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: mobile-release-notes
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum -- * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Create draft pre-release
+        run: |
+          set -euo pipefail
+          # Always create mobile releases with `--prerelease` so publishing
+          # never moves GitHub's `releases/latest` pointer used by the Desktop
+          # Tauri in-app updater.
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != "true" ]; then
+              echo "::error::Release $TAG is already published; refusing to overwrite it."
+              exit 1
+            fi
+            gh release delete "$TAG" --yes
+          fi
+          gh release create "$TAG" dist/* \
+            --draft --prerelease --verify-tag \
+            --title "MailX Mobile $VERSION" \
+            --notes-file mobile-release-notes.md

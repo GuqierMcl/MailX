@@ -42,6 +42,7 @@ module.exports = () => {
       "expo-router",
       "expo-localization",
       "./plugins/with-mailx-android",
+      "./plugins/with-mailx-ios",
       [
         "expo-splash-screen",
         {

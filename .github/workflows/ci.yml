@@ -352,9 +352,9 @@ jobs:
       # or `none` (clippy / iOS target check only).
       matrix: ${{ fromJson(needs.changes.outputs.rust_matrix) }}
     runs-on: ${{ matrix.os }}
-    # A cold Rust cache (new build settings) took 43 minutes on Windows x64;
-    # a warm one a fraction of that.
-    timeout-minutes: 60
+    # A cold Rust cache (or full 4-platform nextest + portable + iOS checks)
+    # can exceed 60 minutes on macOS / Windows x64; leave headroom like release.yml.
+    timeout-minutes: 90
     steps:
       - name: Choose the tests
         id: plan

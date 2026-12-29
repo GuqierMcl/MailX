@@ -1,11 +1,11 @@
 ---
 name: release
-description: 'MailX 发版工作流。当用户要求准备或发布新版本、根据上次 tag 汇总 CHANGELOG、或调用 /release 时使用；自动收集提交与 PR、生成中英双语更新日志、升版开 PR 并按发版流程打标签触发构建。'
+description: 'MailX 桌面端与自托管服务端主版本发版工作流（v* 标签与根 CHANGELOG.md）。当用户要求准备或发布桌面端/服务端新版本、根据上次 v* tag 汇总根 CHANGELOG、或调用 /release 时使用；移动端独立发版请改用 release-mobile skill。'
 ---
 
-# MailX 发版工作流
+# MailX 桌面端 / 服务端主版本发版工作流
 
-本 Skill 对应 [发版流程](../../../docs/development/release.md)。普通 PR 禁止修改 `CHANGELOG.md`，所有面向用户的更新日志都在发版 PR 中一次性汇总生成。
+本 Skill 对应 [发版流程](../../../docs/development/release.md)（桌面端 `v*` 标签与根 `CHANGELOG.md`，服务端镜像随正式 Release 自动触发）。**移动端独立发版（`mobile-v*` 标签与 `mobile/CHANGELOG.md`）请使用 `release-mobile` Skill，不要在本流程中改动 `mobile/package.json` 或 `mobile/CHANGELOG.md`。** 普通 PR 禁止修改 `CHANGELOG.md`，所有面向桌面用户的更新日志都在发版 PR 中一次性汇总生成。
 
 ## 执行步骤
 

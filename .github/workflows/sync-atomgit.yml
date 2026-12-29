@@ -3,14 +3,14 @@
 # GitHub stays the source of record, so every ref is force-pushed and the
 # mirror is never ahead.
 #
-# Needs ATOMGIT_TOKEN in the `atomgit-mirror` environment (scoped to `main`
-# and `v*` tags) with write access to GuqierMcl/MailX. The destination is
-# fixed to the upstream repository so forks never publish there.
+# Needs ATOMGIT_TOKEN in the `atomgit-mirror` environment (scoped to `main`,
+# `v*`, and `mobile-v*` tags) with write access to GuqierMcl/MailX. The
+# destination is fixed to the upstream repository so forks never publish there.
 name: Sync AtomGit
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*", "mobile-v*"]
   delete:
   schedule:
     # Every six hours, offset from the top of the hour and other mirrors.

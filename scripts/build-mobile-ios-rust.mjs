@@ -3,9 +3,11 @@
 // into mobile/modules/mailx-core-bridge/ios/MailxMobileFfi.xcframework.
 //
 // Usage:
-//   bun scripts/build-mobile-ios-rust.mjs              # debug, device + simulator
-//   bun scripts/build-mobile-ios-rust.mjs --sim-only   # debug, simulator only (faster)
-//   bun scripts/build-mobile-ios-rust.mjs --release    # release, device + simulator
+//   bun scripts/build-mobile-ios-rust.mjs                  # debug, device + simulator
+//   bun scripts/build-mobile-ios-rust.mjs --sim-only       # debug, simulator only (faster)
+//   bun scripts/build-mobile-ios-rust.mjs --device-only    # debug, device only (arm64 iOS)
+//   bun scripts/build-mobile-ios-rust.mjs --release        # release, device + simulator
+//   bun scripts/build-mobile-ios-rust.mjs --release --device-only  # release, device only (App Store / TestFlight)
 
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -15,11 +17,18 @@ const repoRoot = resolve(import.meta.dirname, "..");
 const args = new Set(process.argv.slice(2));
 const release = args.has("--release");
 const simOnly = args.has("--sim-only");
+const deviceOnly = args.has("--device-only");
+if (simOnly && deviceOnly) {
+  console.error("Cannot pass both --sim-only and --device-only.");
+  process.exit(1);
+}
 const profile = release ? "release" : "debug";
 
-const targets = simOnly
-  ? ["aarch64-apple-ios-sim"]
-  : ["aarch64-apple-ios", "aarch64-apple-ios-sim"];
+const targets = deviceOnly
+  ? ["aarch64-apple-ios"]
+  : simOnly
+    ? ["aarch64-apple-ios-sim"]
+    : ["aarch64-apple-ios", "aarch64-apple-ios-sim"];
 
 const outRoot = resolve(
   repoRoot,
