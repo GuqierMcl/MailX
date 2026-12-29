@@ -473,6 +473,8 @@ pub struct AppearanceSettings {
     pub thread_expand: ThreadExpand,
     /// Collapse long runs of middle collapsed messages in long conversations.
     pub collapse_long_threads: bool,
+    /// Fold trailing quoted messages in received replies behind a toggle.
+    pub fold_quoted_replies: bool,
     pub group_by_date: bool,
     pub week_starts_on: WeekStartsOn,
     /// Interactive motion level for the sidebar and folded icon rail.
@@ -504,6 +506,7 @@ impl Default for AppearanceSettings {
             thread_order: ThreadOrder::default(),
             thread_expand: ThreadExpand::default(),
             collapse_long_threads: true,
+            fold_quoted_replies: true,
             group_by_date: true,
             week_starts_on: WeekStartsOn::default(),
             sidebar_motion: SidebarMotion::default(),
@@ -3382,6 +3385,12 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                 .is_some_and(|value| !value.is_boolean())
             {
                 appearance.remove("collapseLongThreads");
+            }
+            if appearance
+                .get("foldQuotedReplies")
+                .is_some_and(|value| !value.is_boolean())
+            {
+                appearance.remove("foldQuotedReplies");
             }
             if appearance
                 .get("groupByDate")

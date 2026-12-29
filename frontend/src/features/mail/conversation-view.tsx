@@ -100,7 +100,9 @@ import { VerificationCodeBar } from './verification-code-bar'
 import { useBodyEnvironment } from './use-body-environment'
 import { CardQuickReplyBar, MessageCardHeader, ReaderStatusBand } from './reader-card-parts'
 import { MessageHeadersDialog } from './message-headers-dialog'
+import { useQueryClient } from '@tanstack/react-query'
 import { useSettings } from '@/features/settings/settings-queries'
+import { committedSettings } from '@/lib/settings-cache'
 import { ResponseMarker } from './response-marker'
 
 /** Reading this close to the top with newest-on-top means new mail may move the view. */
@@ -276,8 +278,11 @@ export function ConversationView({
   const report = reportFailureTo(client)
   // Read the quick-reply preference once per conversation: every expanded card
   // needs it, and each card subscribing on its own would duplicate the query.
+  const queryClient = useQueryClient()
   const settings = useSettings(client)
+  const authoritativeSettings = committedSettings(queryClient) ?? settings.data?.settings
   const showQuickReplyBar = settings.data?.settings.mail.quickReplyBar ?? true
+  const foldQuotedReplies = authoritativeSettings?.appearance.foldQuotedReplies ?? true
   const { dark: bodyDark } = useBodyEnvironment(client)
   const { messages } = page
   const displayed = useMemo(() => displayOrder(messages, threadOrder), [messages, threadOrder])
@@ -837,6 +842,7 @@ export function ConversationView({
                     isActive={isActive}
                     isLastExpanded={isLastExpanded}
                     showQuickReplyBar={showQuickReplyBar}
+                    foldQuotedReplies={foldQuotedReplies}
                     activeBody={isActive ? activeBody : null}
                     identity={identity}
                     providerId={providerId}
@@ -1054,6 +1060,7 @@ function ExpandedCard({
   isActive,
   isLastExpanded,
   showQuickReplyBar,
+  foldQuotedReplies,
   activeBody,
   identity,
   providerId,
@@ -1112,6 +1119,7 @@ function ExpandedCard({
   isActive: boolean
   isLastExpanded: boolean
   showQuickReplyBar: boolean
+  foldQuotedReplies: boolean
   activeBody: ActiveCardBody | null
   attachmentDisplay?: AttachmentDisplay
   attachmentPosition?: AttachmentPosition
@@ -1172,7 +1180,7 @@ function ExpandedCard({
   const [imageDetailsSlot, setImageDetailsSlot] = useState<HTMLSpanElement | null>(null)
   const [bodyMounted, setBodyMounted] = useState(() => isActive || typeof IntersectionObserver !== 'function')
   const [inViewport, setInViewport] = useState(() => isActive || typeof IntersectionObserver !== 'function')
-  const initialCachedHeight = getCachedBodyHeight(client, bodyHeightCacheKey(message.id))
+  const initialCachedHeight = getCachedBodyHeight(client, bodyHeightCacheKey(message.id, undefined, undefined, foldQuotedReplies))
   const [lastBodyHeight, setLastBodyHeight] = useState<number | null>(initialCachedHeight)
   // Start at cached height or the 140px auto-height slot so the very first jump to
   // measured height compensates scrollTop when this card sits above viewport.

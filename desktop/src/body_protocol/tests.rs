@@ -1362,6 +1362,168 @@ async fn reader_documents_fold_the_trailing_quote_without_scripts_and_still_bind
 }
 
 #[tokio::test]
+async fn disabling_fold_quoted_replies_serves_expanded_quote_for_original_and_translated_mail() {
+    let directory = TempDir::new().unwrap();
+    let raw = quoted_mime();
+    let (core, ids) =
+        MailxCore::body_test_fixture(directory.path(), tokio::runtime::Handle::current(), &[&raw])
+            .unwrap();
+    let protocol = BodyProtocol::default();
+    protocol.set_locale(mailx_core::SupportedLocale::En);
+    protocol.set_appearance(mailx_core::AppearanceSettings {
+        fold_quoted_replies: false,
+        ..mailx_core::AppearanceSettings::default()
+    });
+    let id = &ids[0];
+
+    let prepared = protocol.prepare(&core, id.clone()).await.unwrap();
+    let url = format!(
+        "{BODY_ORIGIN}/document/{id}?token={}",
+        prepared.document_token
+    );
+    let (response, _) = protocol
+        .serve(&core, request(Method::GET, &url), APP_ORIGIN)
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = String::from_utf8(response.into_body()).unwrap();
+    assert!(!html.contains("<details class=\"mailx-quote\""), "{html}");
+    assert!(
+        !html.contains("<summary>Show quoted text</summary>"),
+        "{html}"
+    );
+    assert!(!html.contains("data-mailx-"), "{html}");
+    assert!(html.contains("Reply text"), "{html}");
+    assert!(html.contains("Quoted line"), "{html}");
+    assert!(
+        html.contains(&format!("src=\"{BODY_ORIGIN}/part/{id}/")),
+        "{html}"
+    );
+
+    // Cached translations (both excluding and including quotes, plus inline bilingual) keep working.
+    for include_quotes in [false, true] {
+        core.body_test_translation(id, "zh-Hans", include_quotes)
+            .unwrap();
+        let translated = protocol
+            .prepare_with_images(
+                &core,
+                id.clone(),
+                false,
+                false,
+                Some(("zh-Hans".into(), include_quotes)),
+            )
+            .await
+            .unwrap();
+        for suffix in ["", "&bilingual=quote"] {
+            let tr_url = format!(
+                "{BODY_ORIGIN}/document/{id}?token={}{suffix}",
+                translated.document_token
+            );
+            let (tr_resp, _) = protocol
+                .serve(&core, request(Method::GET, &tr_url), APP_ORIGIN)
+                .await;
+            assert_eq!(tr_resp.status(), StatusCode::OK);
+            let tr_html = String::from_utf8(tr_resp.into_body()).unwrap();
+            assert!(
+                !tr_html.contains("<details class=\"mailx-quote\""),
+                "{tr_html}"
+            );
+            assert!(!tr_html.contains("data-mailx-"), "{tr_html}");
+            assert!(tr_html.contains("[zh-Hans] Reply text"), "{tr_html}");
+            if suffix.contains("bilingual") {
+                assert!(tr_html.contains("Reply text"), "{tr_html}");
+            }
+            if include_quotes {
+                assert!(tr_html.contains("[zh-Hans] Quoted line"), "{tr_html}");
+            } else {
+                assert!(tr_html.contains("Quoted line"), "{tr_html}");
+                assert!(!tr_html.contains("[zh-Hans] Quoted line"), "{tr_html}");
+            }
+        }
+    }
+
+    // L1 action detection still skips non-blockquote quoted history when quote folding is disabled,
+    // and the detect_action_items=false fast path serves expanded quotes without L1 annotations.
+    let outlook_action_raw = concat!(
+        "From: alice@example.com\r\n",
+        "To: bob@example.com\r\n",
+        "Date: Tue, 29 Dec 2026 09:00:00 +0800\r\n",
+        "Subject: Contract\r\n",
+        "Content-Type: text/html; charset=utf-8\r\n\r\n",
+        "<div>Please sign the contract tomorrow at 10:00.</div>",
+        "<div id=\"divRplyFwdMsg\">",
+        "<hr><div><b>From:</b> Bob<br><b>Sent:</b> Monday, Dec 28, 2026<br><b>Subject:</b> Contract</div>",
+        "<p>Please review the draft next Friday at 15:00.</p></div>"
+    )
+    .as_bytes();
+    let dir_l1 = TempDir::new().unwrap();
+    let (core_l1, ids_l1) = MailxCore::body_test_fixture(
+        dir_l1.path(),
+        tokio::runtime::Handle::current(),
+        &[outlook_action_raw],
+    )
+    .unwrap();
+    let id_l1 = &ids_l1[0];
+    let prep_l1 = protocol.prepare(&core_l1, id_l1.clone()).await.unwrap();
+    let url_l1 = format!(
+        "{BODY_ORIGIN}/document/{id_l1}?token={}",
+        prep_l1.document_token
+    );
+    let (resp_l1, _) = protocol
+        .serve(&core_l1, request(Method::GET, &url_l1), APP_ORIGIN)
+        .await;
+    assert_eq!(resp_l1.status(), StatusCode::OK);
+    let html_l1 = String::from_utf8(resp_l1.into_body()).unwrap();
+    assert!(
+        !html_l1.contains("<details class=\"mailx-quote\""),
+        "{html_l1}"
+    );
+    assert!(!html_l1.contains("data-mailx-folded-quote"), "{html_l1}");
+    assert!(html_l1.contains("next Friday at 15:00"), "{html_l1}");
+    let actions = protocol
+        .list_document_actions(id_l1.clone(), prep_l1.document_token.clone())
+        .unwrap();
+    assert!(!actions.items.is_empty(), "expected reply L1 action item");
+    assert!(
+        actions.items.iter().all(|item| {
+            !item
+                .matched_text
+                .as_deref()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .contains("friday")
+        }),
+        "quoted Outlook history should not produce L1 items: {:?}",
+        actions.items
+    );
+
+    // Fast path: fold_quoted_replies=false + detect_action_items=false skips both folding and L1.
+    protocol.set_detect_action_items(false);
+    let prep_fast = protocol.prepare(&core_l1, id_l1.clone()).await.unwrap();
+    let url_fast = format!(
+        "{BODY_ORIGIN}/document/{id_l1}?token={}",
+        prep_fast.document_token
+    );
+    let (resp_fast, _) = protocol
+        .serve(&core_l1, request(Method::GET, &url_fast), APP_ORIGIN)
+        .await;
+    assert_eq!(resp_fast.status(), StatusCode::OK);
+    let html_fast = String::from_utf8(resp_fast.into_body()).unwrap();
+    assert!(
+        !html_fast.contains("<details class=\"mailx-quote\""),
+        "{html_fast}"
+    );
+    assert!(!html_fast.contains("/action/"), "{html_fast}");
+    assert!(html_fast.contains("next Friday at 15:00"), "{html_fast}");
+    assert!(
+        protocol
+            .list_document_actions(id_l1.clone(), prep_fast.document_token)
+            .unwrap()
+            .items
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn plain_reader_documents_without_a_quote_are_not_folded() {
     let (_directory, core, ids, _db) = fixture();
     let protocol = BodyProtocol::default();

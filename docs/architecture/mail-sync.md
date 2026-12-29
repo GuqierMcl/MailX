@@ -58,7 +58,7 @@
 
 ### 引用折叠（显示时）
 
-阅读文档在 `mailx-body` 协议提供时，对回复末尾的“被引用的上一封邮件”默认折叠，点击“显示引用内容 / Show quoted text”展开。折叠只发生在**提供文档时**（`core::mail::render::fold_quotes`，在资源绑定之前）：缓存中的 `sanitized_html`、全文搜索文本以及回复 / 转发草稿的引用都不含折叠，草稿预览同样不折叠。折叠控件是宿主生成的原生 `<details><summary>`，不需要脚本；标签来自 MailX 自己的本地化文案（跟随界面语言），不取自邮件内容。
+阅读文档在 `mailx-body` 协议提供时，对回复末尾的“被引用的上一封邮件”默认折叠，点击“显示引用内容 / Show quoted text”展开；可在“设置 → 邮件 → 收信 → 阅读”关闭 `appearance.foldQuotedReplies`（默认 `true`）以默认展开显示。折叠只发生在**提供文档时**（`core::mail::render::fold_quotes`，关闭时如需对齐译文片段或 L1 跳过旧引用则经 `fold_quotes_for_unwrap` → `unwrap_folded_quotes` 在绑定资源前拆除宿主包裹）：缓存中的 `sanitized_html`、全文搜索文本以及回复 / 转发草稿的引用都不含折叠，草稿预览同样不折叠。折叠控件是宿主生成的原生 `<details><summary>`，不需要脚本；标签来自 MailX 自己的本地化文案（跟随界面语言），不取自邮件内容。
 
 识别为尽力而为，按层依次尝试，取首个通过安全检查的候选：已知容器（`.gmail_quote`、`.gmail_extra`、`.yahoo_quoted`、`blockquote[type=cite]`、Outlook 网页版 `#divRplyFwdMsg` 等；ProtonMail / Tutanota / Zmail / 网易 / 139 等类名未经真实邮件核对）；“称呼行 + blockquote”（`On … wrote:`、`… 写道：`、德 / 法 / 西 / 日语等，含纯文本 `>` 转成的引用）；分隔文字与头部块（`-----Original Message-----`、`—— 原始邮件 ——`、连续的 发件人 / 发送时间 / 收件人 / 主题 或 From / Sent / To / Subject 行，含 Outlook 桌面版的 border-top 外层）。安全规则：只折叠**末尾**区域（其后没有有意义的内容）；区域之前必须仍有可见文字或图片；转发邮件（`Forwarded message`、`转发邮件信息`、`FW:` 主题等标记）不折叠；区域之外还有其他引用块时（插入式回复）不折叠；一封邮件至多折叠一处，其中嵌套的旧引用随之折叠。超过 2 MiB 或任何不确定的情况都原样显示。折叠不改变 CSP、IPC 或链接拦截；点击 `<summary>` 不是导航，由浏览器原生展开。修改识别规则或净化器放行的属性时递增 `SANITIZER_VERSION`，缓存正文在下次打开时本地重建。
 

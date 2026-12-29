@@ -251,6 +251,8 @@
   "threadExpandUnreadAndLatest": "未读与最新",
   "collapseLongThreads": "折叠长对话的中间邮件",
   "collapseLongThreadsHint": "超过 16 封邮件的长对话里，将连续的旧邮件收起为一行展开按钮；关闭后全部列出（仍保持最多同时展开 16 封以节省内存）。",
+  "foldQuotedReplies": "折叠回复中引用的原文",
+  "foldQuotedRepliesHint": "阅读收到的回复邮件时，将末尾引用的历史邮件收起为“显示引用内容”按钮；关闭后直接完整展开显示。",
   "customAccent": "自定义强调色",
   "reset": "恢复默认",
   "fontHint": "可填多个，用英文逗号隔开。",

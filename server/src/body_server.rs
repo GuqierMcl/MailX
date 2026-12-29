@@ -200,6 +200,7 @@ pub struct ServeDocumentOptions<'a> {
     pub bilingual: Option<TranslationComparisonStyle>,
     pub base_css: &'a str,
     pub locale: SupportedLocale,
+    pub fold_quoted_replies: bool,
     pub detect_action_items: bool,
     pub body_origin: &'a str,
     pub csp: &'a str,
@@ -908,6 +909,7 @@ impl BodyTokenStore {
             bilingual,
             base_css,
             locale,
+            fold_quoted_replies,
             detect_action_items,
             body_origin,
             csp,
@@ -918,10 +920,20 @@ impl BodyTokenStore {
         let html = document.binding.document(core).await?;
         self.resolve(email_id, token)?;
 
-        let html = if matches!(document.binding, BodySource::Email(_)) {
-            render::fold_quotes(&html, locale.quoted_text_label())
+        let is_received_email = matches!(document.binding, BodySource::Email(_));
+        let run_l1 =
+            detect_action_items && is_received_email && !email_id.starts_with(LOCAL_SENT_PREFIX);
+        let (html, unwrap_quote_after_addons) = if !is_received_email {
+            (html, false)
+        } else if fold_quoted_replies {
+            (
+                render::fold_quotes(&html, locale.quoted_text_label()),
+                false,
+            )
+        } else if document.translation.is_some() || run_l1 {
+            render::fold_quotes_for_unwrap(&html, locale.quoted_text_label())
         } else {
-            html
+            (html, false)
         };
 
         let html = match (&document.translation, &document.binding) {
@@ -948,10 +960,7 @@ impl BodyTokenStore {
             (None, _) => html,
         };
 
-        let html = if detect_action_items
-            && matches!(document.binding, BodySource::Email(_))
-            && !email_id.starts_with(LOCAL_SENT_PREFIX)
-        {
+        let html = if run_l1 {
             let (subject, received_at) = core
                 .email_l1_context(email_id.to_owned())
                 .await
@@ -977,6 +986,11 @@ impl BodyTokenStore {
             if let Ok(mut actions) = document.actions.lock() {
                 actions.clear();
             }
+            html
+        };
+        let html = if unwrap_quote_after_addons {
+            render::unwrap_folded_quotes(&html)
+        } else {
             html
         };
 
@@ -1487,12 +1501,13 @@ async fn handle_document(
     let Some(runtime) = authorized_runtime(&state, &email_id, &token).await else {
         return body_not_found(&csp);
     };
-    let (base_css, locale, detect_actions) = runtime
+    let (base_css, locale, fold_quoted_replies, detect_actions) = runtime
         .settings_snapshot()
         .map(|snap| {
             (
                 mailx_core::mail_body_css(&snap.settings.appearance),
                 snap.effective_locale,
+                snap.settings.appearance.fold_quoted_replies,
                 snap.settings.mail.detect_action_items,
             )
         })
@@ -1500,6 +1515,7 @@ async fn handle_document(
             (
                 mailx_core::mail_body_css(&Default::default()),
                 SupportedLocale::default(),
+                true,
                 true,
             )
         });
@@ -1524,6 +1540,7 @@ async fn handle_document(
                 bilingual,
                 base_css: &base_css,
                 locale,
+                fold_quoted_replies,
                 detect_action_items: detect_actions,
                 body_origin: &body_origin,
                 csp: &csp,
@@ -1877,6 +1894,7 @@ mod tests {
                         bilingual: None,
                         base_css: "",
                         locale: SupportedLocale::default(),
+                        fold_quoted_replies: true,
                         detect_action_items: false,
                         body_origin: origin,
                         csp: &csp,
@@ -1958,6 +1976,7 @@ mod tests {
                         bilingual: None,
                         base_css: "",
                         locale: SupportedLocale::ZhCn,
+                        fold_quoted_replies: true,
                         detect_action_items: false,
                         body_origin: "",
                         csp: &csp,
@@ -2021,6 +2040,7 @@ mod tests {
             bilingual: None,
             base_css: "",
             locale: SupportedLocale::default(),
+            fold_quoted_replies: true,
             detect_action_items: false,
             body_origin: "",
             csp: &csp,
@@ -2036,6 +2056,171 @@ mod tests {
         let second = store.serve_document(&core, opts()).await.unwrap_err();
         assert_eq!(second.code, ErrorCode::NotFound);
         assert!(!store.body_delivered(email_id, token).unwrap());
+    }
+
+    #[tokio::test]
+    async fn serve_document_honors_fold_quoted_replies_preference() {
+        let raw = concat!(
+            "From: alice@example.com\r\n",
+            "To: bob@example.com\r\n",
+            "Date: Tue, 29 Dec 2026 09:00:00 +0800\r\n",
+            "Subject: Re: Quote\r\n",
+            "Content-Type: text/html; charset=utf-8\r\n\r\n",
+            "<div>Reply body tomorrow at 10:00.</div>",
+            "<div class=\"gmail_quote\"><div>On Mon Bob wrote:</div>",
+            "<blockquote><p>Quoted body next Friday at 15:00.</p></blockquote></div>"
+        )
+        .as_bytes();
+        let dir = crate::test_support::instance_dir();
+        let (core, ids) =
+            MailxCore::body_test_fixture(dir.path(), tokio::runtime::Handle::current(), &[raw])
+                .unwrap();
+        let email_id = &ids[0];
+        let (state, first) = body_session(dir.path()).await;
+        let store = Arc::clone(&state.ready_runtime().unwrap().body_store);
+        let session = BodySession {
+            state: &state,
+            origin: None,
+            access: &state.settings().values.access,
+            hash: &first.session_hash,
+        };
+        let prepared = store
+            .prepare_email(session, &core, email_id.clone(), false, false, None)
+            .await
+            .unwrap();
+        let csp = sandbox_csp("https://mail.example");
+
+        let folded_resp = store
+            .serve_document(
+                &core,
+                ServeDocumentOptions {
+                    email_id,
+                    token: &prepared.document_token,
+                    dark: false,
+                    bilingual: None,
+                    base_css: "",
+                    locale: SupportedLocale::En,
+                    fold_quoted_replies: true,
+                    detect_action_items: true,
+                    body_origin: "",
+                    csp: &csp,
+                },
+            )
+            .await
+            .unwrap();
+        let folded_bytes = folded_resp.into_body().collect().await.unwrap().to_bytes();
+        let folded_html = std::str::from_utf8(&folded_bytes).unwrap();
+        assert!(
+            folded_html.contains("<details class=\"mailx-quote\">"),
+            "{folded_html}"
+        );
+
+        let expanded_resp = store
+            .serve_document(
+                &core,
+                ServeDocumentOptions {
+                    email_id,
+                    token: &prepared.document_token,
+                    dark: false,
+                    bilingual: None,
+                    base_css: "",
+                    locale: SupportedLocale::En,
+                    fold_quoted_replies: false,
+                    detect_action_items: true,
+                    body_origin: "",
+                    csp: &csp,
+                },
+            )
+            .await
+            .unwrap();
+        let expanded_bytes = expanded_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes();
+        let expanded_html = std::str::from_utf8(&expanded_bytes).unwrap();
+        assert!(
+            !expanded_html.contains("<details class=\"mailx-quote\""),
+            "{expanded_html}"
+        );
+        assert!(!expanded_html.contains("data-mailx-"), "{expanded_html}");
+        assert!(expanded_html.contains("Reply body"), "{expanded_html}");
+        assert!(
+            expanded_html.contains("Quoted body next Friday at 15:00."),
+            "{expanded_html}"
+        );
+        // L1 action detection still annotates the reply while skipping the expanded quoted history.
+        let actions = store
+            .list_document_actions(email_id, &prepared.document_token)
+            .unwrap();
+        assert!(!actions.items.is_empty(), "expected reply L1 action");
+        assert!(
+            actions.items.iter().all(|item| {
+                !item
+                    .matched_text
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .contains("friday")
+            }),
+            "quoted history should not create server L1 actions: {:?}",
+            actions.items
+        );
+
+        // Cached translation & inline bilingual views also unwrap quotes cleanly.
+        for include_quotes in [false, true] {
+            core.body_test_translation(email_id, "zh-Hans", include_quotes)
+                .unwrap();
+            let tr_prepared = store
+                .prepare_email(
+                    session,
+                    &core,
+                    email_id.clone(),
+                    false,
+                    false,
+                    Some(("zh-Hans".into(), include_quotes)),
+                )
+                .await
+                .unwrap();
+            for bilingual in [None, Some(mailx_core::TranslationComparisonStyle::Quote)] {
+                let tr_resp = store
+                    .serve_document(
+                        &core,
+                        ServeDocumentOptions {
+                            email_id,
+                            token: &tr_prepared.document_token,
+                            dark: false,
+                            bilingual,
+                            base_css: "",
+                            locale: SupportedLocale::En,
+                            fold_quoted_replies: false,
+                            detect_action_items: true,
+                            body_origin: "",
+                            csp: &csp,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                let tr_bytes = tr_resp.into_body().collect().await.unwrap().to_bytes();
+                let tr_html = std::str::from_utf8(&tr_bytes).unwrap();
+                assert!(
+                    !tr_html.contains("<details class=\"mailx-quote\""),
+                    "{tr_html}"
+                );
+                assert!(!tr_html.contains("data-mailx-"), "{tr_html}");
+                assert!(tr_html.contains("[zh-Hans] Reply body"), "{tr_html}");
+                if bilingual.is_some() {
+                    assert!(tr_html.contains("Reply body"), "{tr_html}");
+                }
+                if include_quotes {
+                    assert!(tr_html.contains("[zh-Hans] Quoted body"), "{tr_html}");
+                } else {
+                    assert!(tr_html.contains("Quoted body"), "{tr_html}");
+                    assert!(!tr_html.contains("[zh-Hans] Quoted body"), "{tr_html}");
+                }
+            }
+        }
     }
 
     #[test]

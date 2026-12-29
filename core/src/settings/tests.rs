@@ -845,6 +845,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "threadOrder": "oldestFirst",
                     "threadExpand": "all",
                     "collapseLongThreads": true,
+                    "foldQuotedReplies": true,
                     "groupByDate": true,
                     "weekStartsOn": "monday",
                     "sidebarMotion": "full",
@@ -5425,6 +5426,49 @@ fn appearance_collapse_long_threads_persists_and_repairs_invalid_types() {
         ThreadExpand::UnreadAndLatest
     );
     assert!(sanitized.settings.appearance.collapse_long_threads);
+}
+
+#[test]
+fn appearance_fold_quoted_replies_persists_and_repairs_invalid_types() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    assert!(store.get().unwrap().settings.appearance.fold_quoted_replies);
+
+    let updated = store
+        .patch(SettingsPatch {
+            appearance: Some(AppearanceSettings {
+                fold_quoted_replies: false,
+                ..AppearanceSettings::default()
+            }),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    assert!(!updated.settings.appearance.fold_quoted_replies);
+    assert!(
+        !SettingsStore::open(directory.path())
+            .unwrap()
+            .get()
+            .unwrap()
+            .settings
+            .appearance
+            .fold_quoted_replies
+    );
+
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"threadExpand":"unreadAndLatest","foldQuotedReplies":"no"}}}"#,
+    )
+    .unwrap();
+    let sanitized = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert!(!sanitized.recovered);
+    assert_eq!(
+        sanitized.settings.appearance.thread_expand,
+        ThreadExpand::UnreadAndLatest
+    );
+    assert!(sanitized.settings.appearance.fold_quoted_replies);
 }
 
 #[test]

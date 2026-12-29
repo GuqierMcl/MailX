@@ -168,6 +168,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
   const threadOrder = settings.data?.settings.appearance.threadOrder ?? 'oldestFirst'
   const threadExpand = settings.data?.settings.appearance.threadExpand ?? 'all'
   const collapseLongThreads = settings.data?.settings.appearance.collapseLongThreads ?? true
+  const foldQuotedReplies = settings.data?.settings.appearance.foldQuotedReplies ?? true
   const attachmentDisplay = settings.data?.settings.appearance.attachmentDisplay ?? 'full'
   const attachmentPosition = settings.data?.settings.appearance.attachmentPosition ?? 'bottom'
   const downloadDirectory = settings.data?.settings.general.downloadDirectory ?? null
@@ -400,8 +401,16 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             onCheckedChange={(next) => updateAppearance.mutate({ collapseLongThreads: next })}
           />
         </SettingsRow>
+        <SettingsRow label={t('settings:foldQuotedReplies')} description={t('settings:foldQuotedRepliesHint')} htmlFor="appearance.foldQuotedReplies" anchor="receiving.foldQuotedReplies">
+          <Switch
+            id="appearance.foldQuotedReplies"
+            checked={foldQuotedReplies}
+            disabled={!settings.data}
+            onCheckedChange={(next) => updateAppearance.mutate({ foldQuotedReplies: next })}
+          />
+        </SettingsRow>
         <SettingsSaveError update={updateMail} fields={['autoMarkAsRead', 'autoMarkAsReadDelaySeconds', 'markReadOnArchiveOrDelete', 'subjectChangeThreading', 'conversationDeleteSent']} />
-        <SettingsSaveError update={updateAppearance} fields={['conversationMode', 'threadOrder', 'threadExpand', 'collapseLongThreads']} />
+        <SettingsSaveError update={updateAppearance} fields={['conversationMode', 'threadOrder', 'threadExpand', 'collapseLongThreads', 'foldQuotedReplies']} />
       </SettingsGroup>
 
       <SettingsGroup title={t('settings:attachmentsGroup')}>

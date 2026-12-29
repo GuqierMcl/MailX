@@ -25,6 +25,7 @@ const MAX_TRIES: usize = 48;
 const HEAD_CHARS: usize = 300;
 const LINE_LIMIT: usize = 2000;
 const MAX_ATTRIBUTION_CHARS: usize = 300;
+const FOLDED_QUOTE_MARK: &str = "data-mailx-folded-quote";
 
 type Ref<'a> = NodeRef<'a, Node>;
 
@@ -32,18 +33,90 @@ type Ref<'a> = NodeRef<'a, Node>;
 /// Returns the input unchanged when nothing is recognized, it is too large, or
 /// folding fails: folding is an add-on and must never cost the body.
 pub fn fold_quotes(html: &str, label: &str) -> String {
-    crate::diagnostics::addon(|| fold(html, label), || html.to_owned())
+    crate::diagnostics::addon(|| fold(html, label, false).0, || html.to_owned())
 }
 
-fn fold(html: &str, label: &str) -> String {
+/// Fold the trailing quoted message behind a marked `<details class="mailx-quote">`
+/// so downstream add-ons (translation segment alignment, L1 action-item skipping)
+/// can identify the quoted region before [`unwrap_folded_quotes`] removes the
+/// host wrapper when quote folding is disabled by user preference.
+pub fn fold_quotes_for_unwrap(html: &str, label: &str) -> (String, bool) {
+    crate::diagnostics::addon(|| fold(html, label, true), || (html.to_owned(), false))
+}
+
+/// Remove host-inserted `<details class="mailx-quote" data-mailx-folded-quote>`
+/// wrappers created by [`fold_quotes_for_unwrap`], dropping their host `<summary>`
+/// and hoisting their child nodes in place. Any sender-authored `<details>`
+/// elements without the stripped-at-sanitization marker remain untouched.
+pub fn unwrap_folded_quotes(html: &str) -> String {
+    crate::diagnostics::addon(|| unwrap_marked(html), || html.to_owned())
+}
+
+fn fold(html: &str, label: &str, mark_for_unwrap: bool) -> (String, bool) {
     if label.is_empty() || html.len() > MAX_INPUT_BYTES || html.trim().is_empty() {
-        return html.to_owned();
+        return (html.to_owned(), false);
     }
     let mut document = Html::parse_fragment(html);
     let Some(region) = find(&document) else {
-        return html.to_owned();
+        return (html.to_owned(), false);
     };
-    apply(&mut document, region, label);
+    apply(&mut document, region, label, mark_for_unwrap);
+    (document.root_element().inner_html(), true)
+}
+
+fn unwrap_marked(html: &str) -> String {
+    if !html.contains(FOLDED_QUOTE_MARK) {
+        return html.to_owned();
+    }
+    let mut document = Html::parse_fragment(html);
+    let marked_ids: Vec<NodeId> = document
+        .root_element()
+        .descendants()
+        .filter(|node| {
+            node.value().as_element().is_some_and(|el| {
+                el.name() == "details"
+                    && el.classes().any(|class| class == "mailx-quote")
+                    && el.attr(FOLDED_QUOTE_MARK).is_some()
+            })
+        })
+        .map(|node| node.id())
+        .collect();
+    if marked_ids.is_empty() {
+        return html.to_owned();
+    }
+    for details_id in marked_ids {
+        let Some(details_ref) = document.tree.get(details_id) else {
+            continue;
+        };
+        if details_ref.parent().is_none() {
+            continue;
+        }
+        let mut drop_first_summary = true;
+        let mut children_to_hoist = Vec::new();
+        for child in details_ref.children() {
+            if drop_first_summary
+                && child
+                    .value()
+                    .as_element()
+                    .is_some_and(|el| el.name() == "summary")
+            {
+                drop_first_summary = false;
+                continue;
+            }
+            children_to_hoist.push(child.id());
+        }
+        for child_id in children_to_hoist {
+            if let Some(mut child_mut) = document.tree.get_mut(child_id) {
+                child_mut.detach();
+            }
+            if let Some(mut details_mut) = document.tree.get_mut(details_id) {
+                details_mut.insert_id_before(child_id);
+            }
+        }
+        if let Some(mut details_mut) = document.tree.get_mut(details_id) {
+            details_mut.detach();
+        }
+    }
     document.root_element().inner_html()
 }
 
@@ -745,7 +818,7 @@ fn qual(name: &str) -> QualName {
     )
 }
 
-fn apply(document: &mut Html, region: Region, label: &str) {
+fn apply(document: &mut Html, region: Region, label: &str, mark_for_unwrap: bool) {
     let tree = &mut document.tree;
     let mut first = region.first;
     let mut last = region.last;
@@ -782,6 +855,12 @@ fn apply(document: &mut Html, region: Region, label: &str) {
         QualName::new(None, "".into(), "class".into()),
         "mailx-quote".into(),
     ));
+    if mark_for_unwrap {
+        details.attrs.push((
+            QualName::new(None, "".into(), FOLDED_QUOTE_MARK.into()),
+            "1".into(),
+        ));
+    }
     let details = tree.orphan(Node::Element(details)).id();
     let summary = tree
         .orphan(Node::Element(Element::new(qual("summary"), vec![])))

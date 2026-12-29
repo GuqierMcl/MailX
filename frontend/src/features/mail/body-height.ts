@@ -76,8 +76,16 @@ function cacheForClient(client: object) {
   return cache
 }
 
-export function bodyHeightCacheKey(emailId: string, translation?: string, bilingualStyle?: string): string {
-  return bilingualStyle ? `${emailId}:${translation ?? 'orig'}:bilingual:${bilingualStyle}` : `${emailId}:${translation ?? 'orig'}`
+export function bodyHeightCacheKey(
+  emailId: string,
+  translation?: string,
+  bilingualStyle?: string,
+  foldQuotedReplies = true,
+): string {
+  const base = bilingualStyle
+    ? `${emailId}:${translation ?? 'orig'}:bilingual:${bilingualStyle}`
+    : `${emailId}:${translation ?? 'orig'}`
+  return foldQuotedReplies ? base : `${base}:expanded`
 }
 
 export function getCachedBodyHeight(client: object, key: string): number | null {

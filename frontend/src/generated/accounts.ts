@@ -1491,7 +1491,11 @@ threadExpand: ThreadExpand,
 /**
  * Collapse long runs of middle collapsed messages in long conversations.
  */
-collapseLongThreads: boolean, groupByDate: boolean, weekStartsOn: WeekStartsOn,
+collapseLongThreads: boolean,
+/**
+ * Fold trailing quoted messages in received replies behind a toggle.
+ */
+foldQuotedReplies: boolean, groupByDate: boolean, weekStartsOn: WeekStartsOn,
 /**
  * Interactive motion level for the sidebar and folded icon rail.
  */
