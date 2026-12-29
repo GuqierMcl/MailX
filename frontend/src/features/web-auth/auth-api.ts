@@ -253,7 +253,7 @@ export function subscribeWebSessionExpired(listener: () => void): () => void {
   }
 }
 
-async function authRequest<T>(path: string, init?: RequestInit): Promise<T> {
+export async function authRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const requestToken = activeCsrfToken
   const method = (init?.method ?? 'GET').toUpperCase()
   const headers = new Headers(init?.headers)
