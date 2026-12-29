@@ -275,7 +275,10 @@ export function LoginHistory({ revision }: { revision: number }) {
       stop()
     }
   }, [reload, revision, paused, publish])
-  const latest = !page ? t(error ? 'webHistoryError' : 'webHistoryLoading')
+  const latest = !page
+    ? (error
+      ? <span role="alert">{t('webHistoryError')}</span>
+      : <div className="min-h-5"><Delayed>{t('webHistoryLoading')}</Delayed></div>)
     : page.lastLoginAt != null ? t('webHistoryLatest', { time: new Date(page.lastLoginAt * 1000).toLocaleString(i18n.language) })
     : t(page.hasRecords ? 'webHistoryNoSuccess' : 'webHistoryNoRecords')
   return <SettingsGroup title={t('webHistoryTitle')} anchor="webAccount.history">
@@ -285,8 +288,8 @@ export function LoginHistory({ revision }: { revision: number }) {
           ? <Button variant="link" size="sm" className="-my-0.5 border-0 px-0 text-destructive focus-visible:underline focus-visible:ring-0"
               onClick={() => setOpen({ initialFilters: failedLastWeek })}>{t('webHistoryFailures', { count: page.failedLastWeek })}</Button>
           : t('webHistoryNoFailures'))}
-        {error && <span className="block">
-          {page && t('webHistoryError')}
+        {error && <span role={page ? 'alert' : undefined} className="block">
+          {page && <>{t('webHistoryError')} </>}
           <Button variant="link" size="sm" className={historyLink} onClick={() => setReload(n => n + 1)}>{t('webHistoryRetry')}</Button>
         </span>}
       </>}>

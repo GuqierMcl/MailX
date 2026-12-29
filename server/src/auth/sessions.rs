@@ -62,36 +62,84 @@ impl LoginSource {
     }
 }
 
-// Called only on the authenticated, writable instance, never during backup inspection.
-pub(crate) fn initialize(conn: &mut Connection) -> rusqlite::Result<()> {
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+pub(crate) fn create_tables(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS web_session_details (
         session_hash TEXT PRIMARY KEY NOT NULL REFERENCES sessions(session_hash) ON DELETE CASCADE,
         public_id TEXT NOT NULL UNIQUE, login_at INTEGER NOT NULL, login_id INTEGER,
         browser TEXT, os TEXT, device_type TEXT, login_ip TEXT, label TEXT,
         notified_id INTEGER NOT NULL, claim_id TEXT, claim_until INTEGER, claim_through INTEGER
-    );",
-    )?;
+    );
+    CREATE TABLE IF NOT EXISTS web_login_failure_buckets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, window INTEGER NOT NULL, ip TEXT NOT NULL,
+        method TEXT NOT NULL, reason TEXT NOT NULL, browser TEXT, os TEXT,
+        first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, attempts INTEGER NOT NULL,
+        UNIQUE(window,ip,method,reason)
+    );
+    CREATE INDEX IF NOT EXISTS idx_web_login_failures_time ON web_login_failure_buckets(last_at);",
+    )
+}
+
+pub(crate) fn migrate_active_sessions(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    create_tables(tx)?;
     // Old sessions have no reliable source information. Keep their original deadlines.
-    tx.execute("INSERT INTO web_session_details(session_hash,public_id,login_at,notified_id)
+    tx.execute(
+        "INSERT INTO web_session_details(session_hash,public_id,login_at,notified_id)
         SELECT s.session_hash,lower(hex(randomblob(16))),s.created_at,(SELECT coalesce(max(id),0) FROM audit_log)
         FROM sessions s WHERE s.revoked_at IS NULL AND s.expires_at > unixepoch()
-        AND NOT EXISTS(SELECT 1 FROM web_session_details d WHERE d.session_hash=s.session_hash)", [])?;
+        AND NOT EXISTS(SELECT 1 FROM web_session_details d WHERE d.session_hash=s.session_hash)",
+        [],
+    )?;
+    Ok(())
+}
+
+// Called only on the authenticated, writable instance, never during backup inspection.
+pub(crate) fn initialize(conn: &mut Connection) -> rusqlite::Result<()> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    migrate_active_sessions(&tx)?;
     super::history::initialize(&tx)?;
     check_storage(&tx)?;
     tx.commit()
 }
 
-// Only require these tables after migration. Pre-upgrade backup inspection
-// must still accept the original authentication schema without writing to it.
-pub(super) fn check_storage(conn: &Connection) -> rusqlite::Result<()> {
-    conn.prepare("SELECT session_hash, public_id, login_at, login_id, browser, os, device_type,
-        login_ip, label, notified_id, claim_id, claim_until, claim_through FROM web_session_details")?;
+fn table_exists(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        [name],
+        |row| row.get(0),
+    )
+}
+
+fn check_session_details_table(conn: &Connection) -> rusqlite::Result<()> {
+    conn.prepare(
+        "SELECT session_hash, public_id, login_at, login_id, browser, os, device_type,
+        login_ip, label, notified_id, claim_id, claim_until, claim_through FROM web_session_details",
+    )?;
+    Ok(())
+}
+
+fn check_login_failures_table(conn: &Connection) -> rusqlite::Result<()> {
     conn.prepare(
         "SELECT id, window, ip, method, reason, browser, os, first_at, last_at, attempts
         FROM web_login_failure_buckets",
     )?;
+    Ok(())
+}
+
+// Only require these tables after migration. Pre-upgrade backup inspection
+// must still accept the original authentication schema without writing to it.
+pub(super) fn check_storage(conn: &Connection) -> rusqlite::Result<()> {
+    check_session_details_table(conn)?;
+    check_login_failures_table(conn)
+}
+
+pub(crate) fn check_existing_storage(conn: &Connection) -> rusqlite::Result<()> {
+    if table_exists(conn, "web_session_details")? {
+        check_session_details_table(conn)?;
+    }
+    if table_exists(conn, "web_login_failure_buckets")? {
+        check_login_failures_table(conn)?;
+    }
     Ok(())
 }
 

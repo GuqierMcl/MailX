@@ -501,6 +501,7 @@ impl AuthStore {
             trusted_proxies: Vec::new(),
         };
         current.values.access.normalize(body_origin)?;
+        super::sessions::migrate_active_sessions(&tx).map_err(database_error)?;
         current.values.remote_mcp = RemoteMcp::Disabled {};
         current.secrets.introspection = None;
         self.commit_settings(

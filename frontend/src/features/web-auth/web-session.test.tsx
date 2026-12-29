@@ -1631,3 +1631,17 @@ it.each([
   expect(fetch).toHaveBeenCalledTimes(2)
   expect(channel.postMessage).not.toHaveBeenCalled()
 })
+
+it.each(['single', 'all'] as const)('trims outer password whitespace before sending %s session revocation', async action => {
+  const { fetch } = mockServer(session)
+  render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
+  await screen.findByRole('group', { name: 'Edge · Windows' })
+  click(action === 'single' ? '退出此会话' : '退出其他会话')
+  enter('当前本地密码', ` \ufeff${credentials.password}\u0085 `)
+  fetch.mockResolvedValueOnce(success({ revokedCount: 1 }))
+  submitDialog()
+  await screen.findByText('已退出 1 个其他会话。')
+  const revocationCall = fetch.mock.calls.find(([url]) => String(url).includes('/sessions/'))
+  expect(revocationCall).toBeDefined()
+  expect(JSON.parse(String(revocationCall![1]?.body))).toEqual({ password: credentials.password })
+})

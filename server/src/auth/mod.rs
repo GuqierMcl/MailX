@@ -327,14 +327,12 @@ impl AuthStore {
         .map_err(|e| format!("check instance state: {e}"))
     }
 
-    pub fn ready_check(&self) -> Result<(), String> {
-        let conn = self.lock_conn().map_err(|e| e.message())?;
-        check_schema(&conn)?;
-        sessions::check_storage(&conn).map_err(|err| format!("check session storage: {err}"))?;
-        self.mailbox_initialized(&conn)?;
-        self.validate_settings_secrets(&conn)
+    fn check_core_ready(&self, conn: &Connection) -> Result<(), String> {
+        check_schema(conn)?;
+        self.mailbox_initialized(conn)?;
+        self.validate_settings_secrets(conn)
             .map_err(|e| e.message())?;
-        if !existing_owner(&conn)? {
+        if !existing_owner(conn)? {
             return self.vault.validate_unused();
         }
         let (hash, enabled, stored): (String, bool, Option<String>) = conn
@@ -354,6 +352,26 @@ impl AuthStore {
                 .decrypt_totp_secret(&stored)
                 .map_err(|_| "Cannot decrypt owner TOTP. Run reset-owner to restore access.")?;
         }
+        Ok(())
+    }
+
+    pub(crate) fn check_ready_pre_migration(&self) -> Result<(), String> {
+        let conn = self.lock_conn().map_err(|e| e.message())?;
+        self.check_core_ready(&conn)?;
+        sessions::check_existing_storage(&conn)
+            .map_err(|err| format!("check session storage: {err}"))?;
+        Ok(())
+    }
+
+    pub(crate) fn initialize_sessions(&self) -> Result<(), String> {
+        let mut conn = self.lock_conn().map_err(|e| e.message())?;
+        sessions::initialize(&mut conn).map_err(|e| format!("auth database error: {e}"))
+    }
+
+    pub fn ready_check(&self) -> Result<(), String> {
+        let conn = self.lock_conn().map_err(|e| e.message())?;
+        self.check_core_ready(&conn)?;
+        sessions::check_storage(&conn).map_err(|err| format!("check session storage: {err}"))?;
         Ok(())
     }
 
@@ -1070,6 +1088,7 @@ impl AuthStore {
         .map_err(|e| e.to_string())?;
         let recovery_codes = Self::replace_recovery_codes(&tx, now).map_err(|e| e.message())?;
 
+        sessions::migrate_active_sessions(&tx).map_err(|e| e.to_string())?;
         history::record_end(&tx, now, history::End::All, "reset").map_err(|e| e.message())?;
         tx.execute(
             "UPDATE sessions SET revoked_at = ?1 WHERE revoked_at IS NULL",
@@ -1112,6 +1131,7 @@ impl AuthStore {
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
+        sessions::create_tables(&tx).map_err(|e| e.to_string())?;
         self.register_owner_tx(
             &tx,
             &owner.email,

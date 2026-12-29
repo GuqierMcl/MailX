@@ -11,17 +11,13 @@ use serde_json::{Value, json};
 pub(super) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     // Scope all three readers (history, summary and alerts) to structured sign-ins.
     // A connection-local view needs no schema migration and leaves old audit rows intact.
-    tx.execute_batch("CREATE TEMP VIEW IF NOT EXISTS web_successful_logins AS
+    tx.execute_batch(
+        "CREATE TEMP VIEW IF NOT EXISTS web_successful_logins AS
         SELECT id, created_at, action, detail_json FROM audit_log
         WHERE action IN ('local_login','owner_registered','oidc_login')
           AND CASE WHEN json_valid(detail_json)
-                   THEN json_type(detail_json,'$.expiresAt') IN ('integer','real') ELSE 0 END;
-        CREATE TABLE IF NOT EXISTS web_login_failure_buckets (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, window INTEGER NOT NULL, ip TEXT NOT NULL,
-        method TEXT NOT NULL, reason TEXT NOT NULL, browser TEXT, os TEXT,
-        first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, attempts INTEGER NOT NULL,
-        UNIQUE(window,ip,method,reason));
-        CREATE INDEX IF NOT EXISTS idx_web_login_failures_time ON web_login_failure_buckets(last_at);")?;
+                   THEN json_type(detail_json,'$.expiresAt') IN ('integer','real') ELSE 0 END;",
+    )?;
     prune(tx, Utc::now().timestamp())
 }
 
@@ -143,8 +139,10 @@ impl AuthStore {
         session: &ValidatedSession,
         query: HistoryQuery,
     ) -> Result<Value, AuthError> {
-        let conn = self.lock_conn()?;
-        let tx = conn.unchecked_transaction().map_err(database_error)?;
+        let mut conn = self.lock_conn()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(database_error)?;
         let now = Utc::now().timestamp();
         session.require_current(&tx, now)?;
         let days = query.days.unwrap_or(90);
