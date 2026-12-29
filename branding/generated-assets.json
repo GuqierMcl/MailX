@@ -809,6 +809,11 @@
       "height": 1024
     },
     {
+      "path": "desktop/icons/icon-light.ico",
+      "bytes": 16909,
+      "sha256": "8f201fc68b66425254018dd657b5a9163fa4d9aef7767a4f93b08e97fa23aeea"
+    },
+    {
       "path": "desktop/icons/icon-light.png",
       "bytes": 18025,
       "sha256": "4331125ee24e9f9ec48031ac85c723cafcde86c6b6b193c791ac6e2ece14f85a",

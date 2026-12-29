@@ -251,6 +251,7 @@ put("frontend/public/site.webmanifest", JSON.stringify({
 
 // Tray assets and runtime light-icon derivatives.
 put("desktop/icons/icon.svg", master);
+put("desktop/icons/icon-light.ico", ico(logoLight, [16, 20, 24, 32, 40, 48, 64, 256]));
 put("desktop/icons/icon-light.png", png(logoLight, 512));
 put("desktop/icons/icon-light-macos.png", png(macosLightSvg, 1024));
 put("desktop/icons/128x128@2x-light.png", png(logoLight, 256));

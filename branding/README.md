@@ -18,7 +18,7 @@ MailX 自有品牌的正式主稿为 [logo.svg](logo.svg)（深石墨微渐变�
 | `branding/mobile/ios/` | Tauri 生成的 iPhone / iPad / App Store 常见尺寸，RGB 无透明通道 | 后续 iOS 使用时的预备资源 |
 | `branding/fonts/` | 生成文字路径使用的固定 Inter 派生字体与 OFL 许可证 | 只用于离线生成，保证不同机器上的字标一致 |
 | `branding/archive/v1-classic/` | 第一代经典几何信封 + X 标志源稿与预览图留档 | 仅作历史归档，不参与自动生成 |
-| `desktop/icons/` | 多尺寸 `icon.ico`、`icon.icns`、PNG、浅色运行期派生 PNG（`icon-light.png`、`128x128@2x-light.png`、`32x32-light.png`）、Windows 商店图标、主稿副本 | Tauri 桌面窗口、运行期浅色图标与安装包 |
+| `desktop/icons/` | 多尺寸 `icon.ico`、`icon-light.ico`、`icon.icns`、PNG、浅色运行期派生 PNG（`icon-light.png`、`128x128@2x-light.png`、`32x32-light.png`）、Windows 商店图标、主稿副本 | Tauri 桌面窗口、运行期浅色图标与安装包 |
 | `desktop/icons/mcp/` | 多尺寸 `mailx-mcp.ico`（16–256 px）；源图为 `branding/variants/mcp-app.svg`，预览 PNG 在 `branding/png/mcp-app-*.png` | 本地 MCP 转发程序 `mailx-mcp.exe` 的 Windows 文件图标，由 `mcp-bridge/build.rs` 嵌入 |
 | `desktop/icons/tray/` | 黑白透明图标 16 / 20 / 24 / 32 / 40 / 48 / 64 px；macOS template 22 / 44 px | macOS 菜单栏 template 资源；Windows/Linux 通知区域使用有底色的应用图标 |
 | `frontend/public/` | SVG / ICO / PNG favicon、180 px Apple Touch、Safari mask、主稿副本、浅色版 `logo-light.svg`、Web manifest | 浏览器标签、网站收藏、当前页面 Logo 与深/浅图标展示 |
