@@ -430,9 +430,12 @@ export const mobileCatalogZh = {
     removed: "已移除账号",
     removeConfirmTitle: "移除此账号？",
     removeConfirmBody: "将从本机移除 {{account}} 及其本地缓存，不会删除服务器上的邮件。",
+    removeConfirmBodySynced:
+      "将从本机移除 {{account}} 及其本地缓存（不会删除邮件服务器上的邮件）。当前已开启跨设备「账号配置」同步，此移除操作也会同步至云端配置库。",
     statusMissingPassword: "需补充密码",
     statusNeedsSecurityConfirm: "待确认安全选项",
     statusOauthReauth: "需重新登录授权",
+    statusUnsupportedMobileOauth: "移动端暂不支持（OAuth）",
     statusDesktopProtocol: "桌面端协议（仅查看）",
     imapPasswordLabel: "收信密码",
     smtpPasswordLabel: "发信密码",
@@ -443,7 +446,7 @@ export const mobileCatalogZh = {
     oauthConnectedMobileHint:
       "该账号已通过 Microsoft OAuth 2.0 授权连接。如遇权限变更或需要刷新登录，可随时在下方重新授权。",
     syncedCustomOauthMobileHint:
-      "该账号使用桌面端自定义 OAuth 客户端配置（需要本机回环回调）。移动端暂不支持自定义 OAuth 客户端重新授权，你可在此修改资料、移除，或改用 16 位应用专用密码添加 Gmail。",
+      "该账号使用桌面端自定义 OAuth 客户端（本机环回回调），移动端暂不支持此类 OAuth 登录且已在后台自动挂起，不会影响其他账号收发；开启跨设备账号同步时无需也请勿移除，以免影响云端同步配置。如需在手机收发 Gmail，可使用 16 位应用专用密码另行添加。",
     syncedDesktopProtocolHint:
       "该账号使用桌面端配置的非 IMAP 协议（EWS / POP3 / 本地归档），移动端将保留其底层连接配置不被修改；你可以在此编辑资料或从本机移除。",
     syncedPlaintextConfirmHint:
@@ -656,6 +659,7 @@ export const mobileCatalogZh = {
       trustedDomainBadge: "域名",
       removeTrustedSource: "移除信任项",
       aboutAppTitle: "MailX Mobile",
+      aboutBuildNumber: "构建号",
       aboutCoreVersion: "核心版本",
       aboutDbSize: "本地数据库占用",
       aboutProjectTitle: "项目与反馈",
@@ -807,7 +811,9 @@ export const mobileCatalogZh = {
         resetPassphraseAction: "重设口令并解锁",
         passphraseResetDone: "口令已重设并解锁同步",
         accountsNeedingOauthNotice:
-          "有 {{count}} 个同步过来的 OAuth 账号尚未在本机授权。Microsoft 账号可直接前往「邮箱账号」重新登录，桌面端自定义 OAuth 客户端需在桌面端授权。",
+          "有 {{count}} 个同步过来的 Microsoft 账号尚未在本机授权，请前往「邮箱账号」直接登录以启用同步。",
+        accountsUnsupportedCustomOauthNotice:
+          "有 {{count}} 个桌面端自定义 OAuth 账号在移动端暂不支持，已自动静默挂起（不影响其他账号）。",
         accountsNeedingSecurityNotice:
           "有 {{count}} 个同步过来的明文账号需前往「邮箱账号」手动确认安全风险后生效。",
         skippedAttachmentsNotice:
@@ -1436,9 +1442,12 @@ export const mobileCatalogEn = {
     removeConfirmTitle: "Remove account?",
     removeConfirmBody:
       "Remove {{account}} and its local cache from this device? Mail on the server is not affected.",
+    removeConfirmBodySynced:
+      "Remove {{account}} and its local cache from this device (mail on the server is not affected)? Cross-device account sync is enabled, so this removal will also sync to your cloud configuration vault.",
     statusMissingPassword: "Password needed",
     statusNeedsSecurityConfirm: "Security confirmation needed",
     statusOauthReauth: "Sign-in required",
+    statusUnsupportedMobileOauth: "Not supported on mobile (OAuth)",
     statusDesktopProtocol: "Desktop protocol (read-only)",
     imapPasswordLabel: "IMAP pass",
     smtpPasswordLabel: "SMTP pass",
@@ -1449,7 +1458,7 @@ export const mobileCatalogEn = {
     oauthConnectedMobileHint:
       "Connected with Microsoft OAuth 2.0. You can sign in again below whenever you need to refresh permissions.",
     syncedCustomOauthMobileHint:
-      "This account uses a desktop custom OAuth client (loopback callback). Reauthorizing custom OAuth clients is not supported on mobile; you can edit its profile, remove it, or add Gmail with a 16-character App Password.",
+      "This account uses a desktop custom OAuth client (loopback callback), which is not supported on mobile and is paused automatically without affecting other accounts. Leave it as-is when cross-device account sync is enabled so cloud sync records stay intact; to access Gmail on mobile, add it separately with a 16-character App Password.",
     syncedDesktopProtocolHint:
       "This account uses a desktop-configured protocol (EWS / POP3 / Local). Protocol connection settings are preserved read-only on mobile; you can edit its profile or remove it.",
     syncedPlaintextConfirmHint:
@@ -1670,6 +1679,7 @@ export const mobileCatalogEn = {
       trustedDomainBadge: "Domain",
       removeTrustedSource: "Remove trusted source",
       aboutAppTitle: "MailX Mobile",
+      aboutBuildNumber: "Build",
       aboutCoreVersion: "Core version",
       aboutDbSize: "Local database size",
       aboutProjectTitle: "Project & Feedback",
@@ -1828,7 +1838,9 @@ export const mobileCatalogEn = {
         resetPassphraseAction: "Reset passphrase",
         passphraseResetDone: "Passphrase reset and sync unlocked",
         accountsNeedingOauthNotice:
-          "{{count}} synced OAuth account(s) need sign-in on this device. Open Accounts to reauthorize Microsoft accounts (desktop custom OAuth clients require desktop).",
+          "{{count}} synced Microsoft account(s) need sign-in on this device. Open Accounts to reauthorize and activate sync.",
+        accountsUnsupportedCustomOauthNotice:
+          "{{count}} desktop custom OAuth account(s) are not supported on mobile and remain paused automatically.",
         accountsNeedingSecurityNotice:
           "{{count}} synced plaintext account(s) require manual security confirmation in Accounts.",
         skippedAttachmentsNotice:

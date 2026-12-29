@@ -6,7 +6,13 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { CHANGELOG_FILE } from "./changelog.mjs";
+import { CHANGELOG_FILE, MOBILE_CHANGELOG_FILE } from "./changelog.mjs";
+import {
+  MOBILE_PACKAGE_FILE,
+  parseMobileVersion,
+  planMobileVersionWrite,
+  readMobileVersion,
+} from "./mobile-version.mjs";
 import { checkVersions, compareVersions, planVersionWrite, versionFiles, versionInputs } from "./version.mjs";
 
 const notRelease = (reason) => ({ release: false, reason });
@@ -75,6 +81,74 @@ export function classifyReleaseChange(git, base, head) {
       }
     }
     return { release: true, reason: `版本 ${before.version} → ${after.version}`, version: after.version };
+  } finally {
+    for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Decides whether a pull request is only an independent mobile release: a
+ * version bump of `mobile/package.json` written by `mobile:version:bump` /
+ * `mobile:version:set`, optionally plus `mobile/CHANGELOG.md`.
+ */
+export function classifyMobileReleaseChange(git, base, head) {
+  const mergeBase = git(["merge-base", base, head]).trim();
+  const changed = git(["diff", "--name-only", "-z", mergeBase, head]).split("\0").filter(Boolean);
+  if (changed.length === 0) return notRelease("没有改动");
+
+  const allowed = new Set([MOBILE_PACKAGE_FILE, MOBILE_CHANGELOG_FILE]);
+  const other = changed.filter((file) => !allowed.has(file));
+  if (other.length > 0) {
+    const shown = other.slice(0, 5).join(", ");
+    return notRelease(`改动了移动端发版文件以外的内容：${shown}${other.length > 5 ? ` 等 ${other.length} 个文件` : ""}`);
+  }
+  if (!changed.includes(MOBILE_PACKAGE_FILE)) return notRelease("移动端版本号没有变化");
+
+  const dirs = [];
+  try {
+    const exportMobilePkg = (ref) => {
+      const dir = mkdtempSync(join(tmpdir(), "mailx-mobile-release-pr-"));
+      dirs.push(dir);
+      let text;
+      try {
+        text = git(["show", `${ref}:${MOBILE_PACKAGE_FILE}`]);
+      } catch {
+        throw new Error(`${ref} 中缺少 ${MOBILE_PACKAGE_FILE}`);
+      }
+      mkdirSync(dirname(join(dir, MOBILE_PACKAGE_FILE)), { recursive: true });
+      writeFileSync(join(dir, MOBILE_PACKAGE_FILE), text);
+      return dir;
+    };
+
+    const baseDir = exportMobilePkg(mergeBase);
+    const headDir = exportMobilePkg(head);
+
+    let beforeVersion;
+    let afterVersion;
+    try {
+      beforeVersion = readMobileVersion(baseDir);
+      afterVersion = readMobileVersion(headDir);
+      parseMobileVersion(beforeVersion);
+      parseMobileVersion(afterVersion);
+    } catch (error) {
+      return notRelease(error.message);
+    }
+
+    if (compareVersions(afterVersion, beforeVersion) <= 0) {
+      return notRelease(`移动端版本没有升高（${beforeVersion} → ${afterVersion}）`);
+    }
+
+    for (const [file, text] of planMobileVersionWrite(baseDir, afterVersion)) {
+      if (readFileSync(join(headDir, file), "utf8") !== text) {
+        return notRelease(`${file} 除版本号外还有其他改动`);
+      }
+    }
+    return {
+      release: true,
+      kind: "mobile-release",
+      reason: `移动端版本 ${beforeVersion} → ${afterVersion}`,
+      version: afterVersion,
+    };
   } finally {
     for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
   }

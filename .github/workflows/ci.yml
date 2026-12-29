@@ -125,11 +125,20 @@ jobs:
             exit 0
           }
           base_scripts="$RUNNER_TEMP/base/scripts"
-          is_release() {
-            local verdict
+          release_kind() {
+            local verdict last
             verdict=$(bun "$base_scripts/check-release-pr.mjs" "$1" "$2") || return 1
-            echo "$verdict"
-            [ "$(printf '%s\n' "$verdict" | tail -n 1)" = "release" ]
+            echo "$verdict" >&2
+            last=$(printf '%s\n' "$verdict" | tail -n 1)
+            case "$last" in
+              release | mobile-release)
+                printf '%s\n' "$last"
+                return 0
+                ;;
+              *)
+                return 1
+                ;;
+            esac
           }
           scope=""
           read_scope() {
@@ -169,13 +178,16 @@ jobs:
             elif grep -qx 'scope=site' <<< "$scope"; then
               kind=site
               mobile_ts=false
-            elif is_release "$BASE" "$HEAD"; then
-              kind=release
+            elif rkind=$(release_kind "$BASE" "$HEAD"); then
+              kind="$rkind"
               mobile_ts=false
+              if [ "$rkind" = "mobile-release" ]; then
+                website=false
+              fi
             fi
             if [ -f "$base_scripts/check-changelog-pr.mjs" ]; then
               if ! bun "$base_scripts/check-changelog-pr.mjs" "$BASE" "$HEAD" "$kind" "$PR_LABELS"; then
-                echo "::error::Regular pull requests must not edit CHANGELOG.md. Release notes are compiled during the release PR."
+                echo "::error::Regular pull requests must not edit CHANGELOG.md or mobile/CHANGELOG.md. Release notes are compiled during the corresponding release PR."
                 exit 1
               fi
             fi
@@ -209,9 +221,12 @@ jobs:
               if grep -qx 'site-only=true' <<< "$scope"; then
                 kind=site
                 mobile_ts=false
-              elif is_release "$BEFORE" "$GITHUB_SHA"; then
-                kind=release
+              elif rkind=$(release_kind "$BEFORE" "$GITHUB_SHA"); then
+                kind="$rkind"
                 mobile_ts=false
+                if [ "$rkind" = "mobile-release" ]; then
+                  website=false
+                fi
               fi
             fi
           fi
@@ -223,7 +238,7 @@ jobs:
   release:
     name: Release PR checks
     needs: changes
-    if: needs.changes.outputs.kind == 'release'
+    if: needs.changes.outputs.kind == 'release' || needs.changes.outputs.kind == 'mobile-release'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -232,7 +247,12 @@ jobs:
         with:
           bun-version-file: package.json
       - run: bun install --frozen-lockfile
-      - run: bun run version:check --release
+      - name: Check desktop release version and CHANGELOG.md
+        if: needs.changes.outputs.kind == 'release'
+        run: bun run version:check --release
+      - name: Check mobile release version and mobile/CHANGELOG.md
+        if: needs.changes.outputs.kind == 'mobile-release'
+        run: bun run mobile:version:check --release
       - run: bun run version:test
 
   # Builds the site as .github/workflows/website.yml does, without deploying it.
@@ -576,7 +596,7 @@ jobs:
               esac
               settled "$RELEASE"
               ;;
-            release)
+            release | mobile-release)
               if [ "$RELEASE" != "success" ]; then
                 echo "::error::A release PR must pass the release checks."
                 exit 1

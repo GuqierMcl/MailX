@@ -12,7 +12,7 @@ import {
   View,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Haptics from "expo-haptics";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -178,6 +178,16 @@ export default function AddEditAccountScreen() {
 
   const resolvedEditId = useMemo(() => resolveEditAccountId(editId), [editId]);
   const isEditingAccount = resolvedEditId !== null;
+  const e2eeStatusQuery = useQuery({
+    queryKey: ["e2ee-sync-status"],
+    queryFn: () => mobileClient.e2eeSyncStatus(),
+    enabled: isEditingAccount,
+    staleTime: 30_000,
+  });
+  const accountSyncActive = Boolean(
+    e2eeStatusQuery.data?.backend !== null &&
+      e2eeStatusQuery.data?.categories.accounts,
+  );
   const cachedAccount = useMemo(
     () =>
       resolvedEditId
@@ -508,8 +518,8 @@ export default function AddEditAccountScreen() {
   const usesPlaintext =
     isCustomServer && (imapTls === "none" || smtpTls === "none");
   const showHeroWarning = Boolean(
-    oauthNeedsReauth ||
-      (isProtectedProtocolAccount && !canReauthorizeMobileOAuth) ||
+    (oauthNeedsReauth && canReauthorizeMobileOAuth) ||
+      (existing && "backend" in existing && !canReauthorizeMobileOAuth) ||
       existingMissingPassword ||
       existingNeedsSecurityConfirm,
   );
@@ -956,10 +966,15 @@ export default function AddEditAccountScreen() {
     if (!existing || removing) return;
     Alert.alert(
       t("accounts:removeConfirmTitle", { defaultValue: "Remove account?" }),
-      t("accounts:removeConfirmBody", {
-        account: existing.emailAddress,
-        defaultValue: `Remove ${existing.emailAddress} and its local cache from this device? Mail on the server is not affected.`,
-      }),
+      accountSyncActive
+        ? t("accounts:removeConfirmBodySynced", {
+            account: existing.emailAddress,
+            defaultValue: `Remove ${existing.emailAddress} and its local cache from this device (mail on the server is not affected)? Cross-device account sync is enabled, so this removal will also sync to your cloud configuration vault.`,
+          })
+        : t("accounts:removeConfirmBody", {
+            account: existing.emailAddress,
+            defaultValue: `Remove ${existing.emailAddress} and its local cache from this device? Mail on the server is not affected.`,
+          }),
       [
         {
           text: t("common:cancel", { defaultValue: "Cancel" }),

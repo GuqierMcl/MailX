@@ -129,7 +129,14 @@ export default function AccountsScreen() {
                           }),
                           color: palette.warning,
                         }
-                      : attention.kind === "desktopProtocol"
+                      : attention.kind === "unsupportedMobileOauth"
+                        ? {
+                            text: t("accounts:statusUnsupportedMobileOauth", {
+                              defaultValue: "Not supported on mobile (OAuth)",
+                            }),
+                            color: palette.textSubtle,
+                          }
+                        : attention.kind === "desktopProtocol"
                         ? {
                             text: t("accounts:statusDesktopProtocol", {
                               defaultValue: "Desktop protocol (read-only)",

@@ -312,7 +312,7 @@ describe("e2ee-sync-helpers", () => {
       },
     } as unknown as Account;
     expect(classifyAccountAttention(oauthReauth)).toEqual({
-      kind: "oauthReauth",
+      kind: "unsupportedMobileOauth",
       protocolBadge: "OAuth",
     });
 

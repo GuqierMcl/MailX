@@ -62,7 +62,12 @@
     "mobile:android:rust": "bun scripts/build-mobile-android-rust.mjs",
     "mobile:typecheck": "bun run --cwd mobile typecheck",
     "mobile:test": "bun run --cwd mobile test",
-    "check": "bun run version:check && bun run version:test && bun run i18n:check && bun run guardrails:check && bun run types:check && bun run typecheck && bun run lint && bun run frontend:test && bun run build && bun run rust:check"
+    "mobile:version:check": "bun scripts/check-mobile-version.mjs",
+    "mobile:version:bump": "bun scripts/bump-mobile-version.mjs",
+    "mobile:version:set": "bun scripts/bump-mobile-version.mjs set",
+    "mobile:release:collect": "bun scripts/collect-mobile-release-changes.mjs",
+    "mobile:release:notes": "bun scripts/mobile-release-notes.mjs",
+    "check": "bun run version:check && bun run mobile:version:check && bun run version:test && bun run i18n:check && bun run guardrails:check && bun run types:check && bun run typecheck && bun run lint && bun run frontend:test && bun run build && bun run rust:check"
   },
   "devDependencies": {
     "@resvg/resvg-js": "2.6.2"

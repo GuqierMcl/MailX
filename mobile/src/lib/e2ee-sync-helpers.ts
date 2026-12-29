@@ -6,6 +6,8 @@ import type {
   SecretUpdate,
 } from "@mailx/generated/accounts";
 
+import { isMobileOAuthProviderId } from "@/features/accounts/oauth-helpers";
+
 export const DEFAULT_GIST_FILENAME = "mailx-sync.v1.json";
 export const DEFAULT_REPO_FILE_PATH = "mailx/mailx-sync.v1.json";
 
@@ -485,6 +487,7 @@ export function formatRecoveryKeyDocument(words: readonly string[]): string {
 export type AccountAttentionKind =
   | "ok"
   | "oauthReauth"
+  | "unsupportedMobileOauth"
   | "missingPassword"
   | "needsSecurityConfirm"
   | "desktopProtocol";
@@ -524,6 +527,9 @@ export function classifyAccountAttention(account: Account): AccountAttention {
     );
 
   if (account.authentication.kind === "oauth2") {
+    if (!isMobileOAuthProviderId(account.providerId)) {
+      return { kind: "unsupportedMobileOauth", protocolBadge: oauthProtocolBadge };
+    }
     if (
       account.authentication.state === "needsReauthorization" ||
       !account.authentication.imap.credentialConfigured ||

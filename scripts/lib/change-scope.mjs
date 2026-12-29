@@ -5,7 +5,7 @@
 const SITE = /^(website\/|docs\/guides\/|docs\/assets\/screenshots\/)/;
 
 /** Documentation and text that nothing builds. */
-const DOCS = /^(docs\/.*\.(md|webp|png|jpg|svg)|[^/]+\.md|LICENSE|\.github\/ISSUE_TEMPLATE\/.*\.md|\.github\/pull_request_template\.md)$/;
+const DOCS = /^(docs\/.*\.(md|webp|png|jpg|svg)|[^/]+\.md|mobile\/CHANGELOG\.md$|LICENSE|\.github\/ISSUE_TEMPLATE\/.*\.md|\.github\/pull_request_template\.md)$/;
 
 /** Everything the website is built from, including files the application shares. */
 const SITE_INPUT = /^(website\/|docs\/guides\/|docs\/assets\/screenshots\/|branding\/|frontend\/public\/|CHANGELOG\.md$|package\.json$|bun\.lock$|\.github\/workflows\/(ci|website)\.yml$)/;

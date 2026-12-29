@@ -4,6 +4,7 @@ const {
   AndroidConfig,
   withAndroidManifest,
   withAndroidStyles,
+  withAppBuildGradle,
   withDangerousMod,
   withGradleProperties,
 } = require("@expo/config-plugins");
@@ -11,6 +12,39 @@ const {
 const RUSTLS_MAVEN_URL =
   "https://github.com/rustls/rustls-platform-verifier/raw/maven-archive/android-release-support/maven/";
 const DEFAULT_ARCHITECTURES = "arm64-v8a,x86_64";
+const RELEASE_SIGNING_MARKER = "// mailx-release-signing";
+
+const RELEASE_SIGNING_CONFIG_BLOCK = `        ${RELEASE_SIGNING_MARKER}
+        release {
+            def ksPath = System.getenv("MAILX_ANDROID_KEYSTORE_PATH")
+            def ksPassword = System.getenv("MAILX_ANDROID_KEYSTORE_PASSWORD")
+            def keyAliasVal = System.getenv("MAILX_ANDROID_KEY_ALIAS")
+            def keyPasswordVal = System.getenv("MAILX_ANDROID_KEY_PASSWORD") ?: ksPassword
+            if (ksPath && ksPassword && keyAliasVal && keyPasswordVal) {
+                storeFile file(ksPath)
+                storePassword ksPassword
+                keyAlias keyAliasVal
+                keyPassword keyPasswordVal
+            }
+        }`;
+
+const RELEASE_SIGNING_GUARD = `
+${RELEASE_SIGNING_MARKER}-guard
+gradle.taskGraph.whenReady { taskGraph ->
+    if (System.getenv("MAILX_REQUIRE_RELEASE_SIGNING") == "1") {
+        def runningReleaseTask = gradle.startParameter.taskNames.any { it.toLowerCase().contains("release") }
+        if (runningReleaseTask) {
+            def ksPath = System.getenv("MAILX_ANDROID_KEYSTORE_PATH")
+            def ksPassword = System.getenv("MAILX_ANDROID_KEYSTORE_PASSWORD")
+            def keyAliasVal = System.getenv("MAILX_ANDROID_KEY_ALIAS")
+            def keyPasswordVal = System.getenv("MAILX_ANDROID_KEY_PASSWORD") ?: ksPassword
+            if (!ksPath || !ksPassword || !keyAliasVal || !keyPasswordVal || !file(ksPath).exists()) {
+                throw new GradleException("MAILX_REQUIRE_RELEASE_SIGNING=1 requires valid MAILX_ANDROID_KEYSTORE_PATH, MAILX_ANDROID_KEYSTORE_PASSWORD, and MAILX_ANDROID_KEY_ALIAS.")
+            }
+        }
+    }
+}
+`;
 
 const SPLASH_BRANDING_XML = `<?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
@@ -57,8 +91,49 @@ module.exports = function withMailxAndroid(config) {
     if (!repos.some((entry) => entry && entry.url === RUSTLS_MAVEN_URL)) {
       repos.push({ url: RUSTLS_MAVEN_URL });
     }
+    const architectures =
+      (process.env.MAILX_ANDROID_ARCHS || DEFAULT_ARCHITECTURES).trim() ||
+      DEFAULT_ARCHITECTURES;
     upsertProperty(cfg.modResults, "android.extraMavenRepos", JSON.stringify(repos));
-    upsertProperty(cfg.modResults, "reactNativeArchitectures", DEFAULT_ARCHITECTURES);
+    upsertProperty(cfg.modResults, "reactNativeArchitectures", architectures);
+    return cfg;
+  });
+
+  // Wire production release signing from environment variables while keeping
+  // local debug-signed builds working out of the box.
+  config = withAppBuildGradle(config, (cfg) => {
+    if (cfg.modResults.language !== "groovy") {
+      return cfg;
+    }
+    let contents = cfg.modResults.contents;
+    if (!contents.includes(RELEASE_SIGNING_MARKER)) {
+      const debugSigningAnchor =
+        /signingConfigs\s*\{\s*debug\s*\{[\s\S]*?\n\s*\}/;
+      if (!debugSigningAnchor.test(contents)) {
+        throw new Error(
+          "with-mailx-android: could not locate signingConfigs.debug block in android/app/build.gradle",
+        );
+      }
+      contents = contents.replace(
+        debugSigningAnchor,
+        (match) => `${match}\n${RELEASE_SIGNING_CONFIG_BLOCK}`,
+      );
+
+      const releaseBuildTypeSigningAnchor =
+        /(buildTypes\s*\{[\s\S]*?release\s*\{[\s\S]*?)signingConfig\s+signingConfigs\.debug/;
+      if (!releaseBuildTypeSigningAnchor.test(contents)) {
+        throw new Error(
+          "with-mailx-android: could not locate buildTypes.release signingConfig in android/app/build.gradle",
+        );
+      }
+      contents = contents.replace(
+        releaseBuildTypeSigningAnchor,
+        `$1signingConfig (System.getenv("MAILX_ANDROID_KEYSTORE_PATH") ? signingConfigs.release : signingConfigs.debug)`,
+      );
+
+      contents = `${contents.trimEnd()}\n${RELEASE_SIGNING_GUARD}`;
+      cfg.modResults.contents = contents;
+    }
     return cfg;
   });
 

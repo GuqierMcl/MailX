@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  accountSupportsSending,
   allowedMailLinkUrl,
   buildSenderOptions,
   canAccountSend,
@@ -221,30 +222,152 @@ describe("compose-helpers", () => {
   });
 
   test("builds sender options filtering non-sendable accounts and hidden aliases", () => {
+    const trustedRoute = { kind: "inherit" } as const;
     const imapAccount = {
       id: "acc-1",
       displayName: "Work",
       emailAddress: "me@work.com",
+      providerId: null,
+      route: trustedRoute,
+      authentication: {
+        kind: "password",
+        mode: "shared",
+        imap: { id: "1", generation: 1, passwordConfigured: true, trust: "trusted" },
+        smtp: { id: "2", generation: 1, passwordConfigured: true, trust: "trusted" },
+      },
     } as unknown as Parameters<typeof buildSenderOptions>[0][number];
     const localAccount = {
       id: "acc-local",
       displayName: "Local",
       emailAddress: "local@localhost",
+      providerId: null,
       backend: "local",
+      route: trustedRoute,
+      authentication: { kind: "local" },
     } as unknown as Parameters<typeof buildSenderOptions>[0][number];
     const pop3ReceiveOnly = {
       id: "acc-pop3",
       displayName: "POP3",
       emailAddress: "pop@example.com",
+      providerId: null,
       backend: "pop3",
+      route: trustedRoute,
+      authentication: {
+        kind: "pop3",
+        pop3: { id: "1", generation: 1, credentialConfigured: true, trust: "trusted" },
+      },
+    } as unknown as Parameters<typeof buildSenderOptions>[0][number];
+    const pop3WithSmtp = {
+      ...pop3ReceiveOnly,
+      id: "acc-pop3-smtp",
+      smtp: { host: "smtp.example.com", port: 465, tls: "implicit", username: "u" },
+      authentication: {
+        kind: "pop3",
+        pop3: { id: "1", generation: 1, credentialConfigured: true, trust: "trusted" },
+        smtp: { id: "2", generation: 1, credentialConfigured: true, trust: "trusted" },
+      },
+    } as unknown as Parameters<typeof buildSenderOptions>[0][number];
+    const missingPasswordAccount = {
+      ...imapAccount,
+      id: "acc-missing-pw",
+      authentication: {
+        kind: "password",
+        mode: "shared",
+        imap: { id: "1", generation: 1, passwordConfigured: false, trust: "trusted" },
+        smtp: { id: "2", generation: 1, passwordConfigured: false, trust: "trusted" },
+      },
+    } as unknown as Parameters<typeof buildSenderOptions>[0][number];
+    const unconfirmedSecurityAccount = {
+      ...imapAccount,
+      id: "acc-unconfirmed",
+      authentication: {
+        kind: "password",
+        mode: "shared",
+        imap: { id: "1", generation: 1, passwordConfigured: true, trust: "trusted" },
+        smtp: { id: "2", generation: 1, passwordConfigured: true, trust: "needsConfirmation" },
+      },
+    } as unknown as Parameters<typeof buildSenderOptions>[0][number];
+    const proxyMissingPasswordAccount = {
+      ...imapAccount,
+      id: "acc-proxy-missing",
+      route: {
+        kind: "custom",
+        proxyKind: "socks5",
+        host: "127.0.0.1",
+        port: 1080,
+        dns: "proxy",
+        imageProxyDns: false,
+        authentication: {
+          username: "u",
+          passwordConfigured: false,
+          trust: "trusted",
+        },
+      },
+    } as unknown as Parameters<typeof buildSenderOptions>[0][number];
+    const msConnectedOAuth = {
+      id: "acc-ms-ok",
+      displayName: "Outlook",
+      emailAddress: "me@outlook.com",
+      providerId: "microsoft-personal",
+      backend: "graph",
+      route: trustedRoute,
+      authentication: {
+        kind: "oauth2",
+        state: "connected",
+        configuration: { providerId: "microsoft-personal" },
+        imap: { id: "1", generation: 1, credentialConfigured: true, trust: "trusted" },
+        smtp: { id: "2", generation: 1, credentialConfigured: true, trust: "trusted" },
+      },
+    } as unknown as Parameters<typeof buildSenderOptions>[0][number];
+    const msNeedsReauthOAuth = {
+      ...msConnectedOAuth,
+      id: "acc-ms-reauth",
+      authentication: {
+        ...msConnectedOAuth.authentication,
+        state: "needsReauthorization",
+      },
+    } as unknown as Parameters<typeof buildSenderOptions>[0][number];
+    const syncedGmailCustomOAuth = {
+      id: "acc-gmail-custom",
+      displayName: "Gmail OAuth",
+      emailAddress: "me@gmail.com",
+      providerId: "gmail",
+      route: trustedRoute,
+      authentication: {
+        kind: "oauth2",
+        state: "connected",
+        configuration: { providerId: "gmail" },
+        imap: { id: "1", generation: 1, credentialConfigured: true, trust: "trusted" },
+        smtp: { id: "2", generation: 1, credentialConfigured: true, trust: "trusted" },
+      },
     } as unknown as Parameters<typeof buildSenderOptions>[0][number];
 
     expect(canAccountSend(imapAccount)).toBe(true);
     expect(canAccountSend(localAccount)).toBe(false);
     expect(canAccountSend(pop3ReceiveOnly)).toBe(false);
+    expect(canAccountSend(pop3WithSmtp)).toBe(true);
+    expect(canAccountSend(missingPasswordAccount)).toBe(false);
+    expect(canAccountSend(unconfirmedSecurityAccount)).toBe(false);
+    expect(canAccountSend(proxyMissingPasswordAccount)).toBe(false);
+    expect(canAccountSend(msConnectedOAuth)).toBe(true);
+    expect(canAccountSend(msNeedsReauthOAuth)).toBe(false);
+    expect(canAccountSend(syncedGmailCustomOAuth)).toBe(false);
+
+    expect(accountSupportsSending(missingPasswordAccount)).toBe(true);
+    expect(accountSupportsSending(msNeedsReauthOAuth)).toBe(true);
+    expect(accountSupportsSending(syncedGmailCustomOAuth)).toBe(false);
+    expect(accountSupportsSending(localAccount)).toBe(false);
+    expect(accountSupportsSending(pop3ReceiveOnly)).toBe(false);
 
     const options = buildSenderOptions(
-      [imapAccount, localAccount, pop3ReceiveOnly],
+      [
+        imapAccount,
+        localAccount,
+        pop3ReceiveOnly,
+        missingPasswordAccount,
+        msNeedsReauthOAuth,
+        syncedGmailCustomOAuth,
+      ],
       [
         {
           id: null,
