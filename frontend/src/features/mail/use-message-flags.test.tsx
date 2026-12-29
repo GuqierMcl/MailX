@@ -123,6 +123,14 @@ describe('read and starred changes', () => {
     expect(toasts()).toHaveLength(0)
   })
 
+  it('clears pending state without showing the local-star toast when marking read returns localOnly', async () => {
+    const { client, hook, listed } = setup(email({ isRead: false }))
+    client.setFlag.mockResolvedValue('localOnly')
+    await act(async () => { await hook.result.current.setFlag(listed(), 'read', true) })
+    expect(listed()).toMatchObject({ isRead: true, pendingChanges: false })
+    expect(toasts()).toHaveLength(0)
+  })
+
   it('refreshes the list when the host confirms a write-back and mentions kept-local stars', async () => {
     let emit: (written: FlagWriteBack) => void = () => undefined
     const { queryClient } = setup(email(), (client) => {
