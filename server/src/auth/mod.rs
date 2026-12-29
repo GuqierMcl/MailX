@@ -190,6 +190,7 @@ pub(crate) struct OidcTxState {
 pub enum AuthError {
     SetupUnavailable,
     RevisionConflict,
+    SessionUnavailable,
     OidcUnavailable,
     InvalidPrepareToken,
     InvalidCredentials,
@@ -208,6 +209,7 @@ impl AuthError {
         match self {
             Self::SetupUnavailable => "setup_unavailable",
             Self::RevisionConflict => "revision_conflict",
+            Self::SessionUnavailable => "session_unavailable",
             Self::OidcUnavailable => "oidc_unavailable",
             Self::InvalidPrepareToken => "invalid_prepare_token",
             Self::InvalidCredentials => "invalid_credentials",
@@ -225,6 +227,7 @@ impl AuthError {
         match self {
             Self::SetupUnavailable => "Owner registration is unavailable.".to_owned(),
             Self::OidcUnavailable => "The identity provider could not be verified.".into(),
+            Self::SessionUnavailable => "The selected session is no longer available.".into(),
             Self::RevisionConflict => {
                 "Instance settings have changed. Reload and try again.".into()
             }

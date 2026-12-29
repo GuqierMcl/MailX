@@ -4,6 +4,7 @@
 mod instance;
 mod oidc;
 pub mod rpc;
+mod sessions;
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -50,10 +51,19 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/readyz", get(readyz))
         // Auth & Session
         .route("/api/v1/auth/session", get(auth_session))
+        .route("/api/v1/auth/sessions", get(sessions::list))
+        .route(
+            "/api/v1/auth/sessions/{id}",
+            axum::routing::patch(sessions::rename),
+        )
+        .route(
+            "/api/v1/auth/sessions/{id}/revoke",
+            post(sessions::revoke_one),
+        )
         .route("/api/v1/auth/logout", post(auth_logout))
         .route(
             "/api/v1/auth/sessions/revoke-others",
-            post(auth_revoke_others),
+            post(sessions::revoke_others),
         )
         .route("/api/v1/auth/oidc/login", get(oidc::login))
         .route("/api/v1/auth/oidc/callback", get(oidc::callback))
@@ -603,7 +613,9 @@ pub(crate) fn auth_err_response(err: AuthError) -> Response {
         }
         AuthError::TotpRequired => StatusCode::UNAUTHORIZED,
         AuthError::CsrfInvalid | AuthError::InvalidPrepareToken => StatusCode::FORBIDDEN,
-        AuthError::SetupUnavailable | AuthError::RevisionConflict => StatusCode::CONFLICT,
+        AuthError::SetupUnavailable
+        | AuthError::RevisionConflict
+        | AuthError::SessionUnavailable => StatusCode::CONFLICT,
         AuthError::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
         AuthError::Validation(_) | AuthError::InvalidSetting(_) => StatusCode::BAD_REQUEST,
         AuthError::OidcUnavailable => StatusCode::SERVICE_UNAVAILABLE,
@@ -1069,41 +1081,6 @@ async fn auth_totp_status(State(state): State<Arc<AppState>>, headers: HeaderMap
             "remainingRecoveryCodes": remaining,
         })),
         Err(e) => auth_err_response(e),
-    }
-}
-
-async fn auth_revoke_others(
-    State(state): State<Arc<AppState>>,
-    peer: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
-    headers: HeaderMap,
-    Json(proof): Json<LocalProof>,
-) -> Response {
-    let session = match require_authenticated_session_only(&state, &Method::POST, &headers).await {
-        Ok(session) => session,
-        Err(resp) => return *resp,
-    };
-    let lifecycle = Arc::clone(&state.lifecycle);
-    let client_ip = extract_client_ip(
-        &headers,
-        peer.map(|p| p.0.0),
-        state.settings().access_for(&headers),
-    );
-    match state
-        .run_auth(move |auth| {
-            let revoked = auth.revoke_other_sessions(&session, &proof, &client_ip)?;
-            if !revoked.is_empty()
-                && let Some(runtime) = lifecycle.ready()
-            {
-                runtime
-                    .body_store
-                    .revoke_sessions(|hash| revoked.contains(hash));
-            }
-            Ok(revoked.len())
-        })
-        .await
-    {
-        Ok(count) => api_ok(json!({"revokedCount": count})),
-        Err(err) => auth_err_response(err),
     }
 }
 

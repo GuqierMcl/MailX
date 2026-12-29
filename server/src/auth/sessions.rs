@@ -104,6 +104,122 @@ impl AuthStore {
     }
 }
 
+use super::{LocalProof, ValidatedSession};
+use chrono::Utc;
+use std::collections::HashSet;
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SessionInfo {
+    id: String,
+    current: bool,
+    label: Option<String>,
+    browser: Option<String>,
+    os: Option<String>,
+    device_type: Option<String>,
+    login_ip: Option<String>,
+    login_method: String,
+    login_at: i64,
+    last_seen_at: i64,
+    expires_at: i64,
+}
+
+impl AuthStore {
+    pub(crate) fn active_sessions(
+        &self,
+        session: &ValidatedSession,
+    ) -> Result<Vec<SessionInfo>, AuthError> {
+        let conn = self.lock_conn()?;
+        let tx = conn.unchecked_transaction().map_err(database_error)?;
+        let now = Utc::now().timestamp();
+        session.require_current(&tx, now)?;
+        let mut stmt = tx.prepare(
+            "SELECT d.public_id, s.session_hash=?1 AS current, d.label,d.browser,d.os,d.device_type,d.login_ip,
+                    s.login_method,d.login_at,s.last_seen_at,s.expires_at
+             FROM owner_sessions s JOIN web_session_details d USING(session_hash)
+             WHERE s.expires_at>?2 ORDER BY current DESC,s.last_seen_at DESC,d.login_at DESC,d.public_id",
+        ).map_err(database_error)?;
+        stmt.query_map(params![session.session_hash, now], |r| {
+            Ok(SessionInfo {
+                id: r.get(0)?,
+                current: r.get(1)?,
+                label: r.get(2)?,
+                browser: r.get(3)?,
+                os: r.get(4)?,
+                device_type: r.get(5)?,
+                login_ip: r.get(6)?,
+                login_method: r.get(7)?,
+                login_at: r.get(8)?,
+                last_seen_at: r.get(9)?,
+                expires_at: r.get(10)?,
+            })
+        })
+        .map_err(database_error)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(database_error)
+    }
+
+    pub(crate) fn rename_session(
+        &self,
+        session: &ValidatedSession,
+        id: &str,
+        label: &str,
+    ) -> Result<(), AuthError> {
+        if label.chars().any(char::is_control) || label.trim().chars().count() > 32 {
+            return Err(AuthError::InvalidSetting("label"));
+        }
+        let mut conn = self.lock_conn()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(database_error)?;
+        let now = Utc::now().timestamp();
+        session.require_current(&tx, now)?;
+        let updated = tx.execute(
+            "UPDATE web_session_details SET label=nullif(?1,'') WHERE public_id=?2 AND session_hash IN
+            (SELECT session_hash FROM owner_sessions WHERE expires_at>?3)",
+            params![label.trim(), id, now],
+        ).map_err(database_error)?;
+        if updated != 1 {
+            return Err(AuthError::SessionUnavailable);
+        }
+        tx.commit().map_err(database_error)
+    }
+
+    pub(crate) fn revoke_other_sessions(
+        &self,
+        session: &ValidatedSession,
+        proof: &LocalProof,
+        client_ip: &str,
+        target: Option<&str>,
+    ) -> Result<HashSet<String>, AuthError> {
+        let revoked = self.with_local_proof(session, proof, client_ip, |tx, now| {
+            use rusqlite::OptionalExtension;
+            let selected = if let Some(id) = target {
+                let hash: String = tx.query_row(
+                    "SELECT session_hash FROM owner_sessions JOIN web_session_details USING(session_hash)
+                     WHERE public_id=?1 AND expires_at>?2 AND session_hash<>?3",
+                    params![id, now, session.session_hash], |r| r.get(0),
+                ).optional().map_err(database_error)?.ok_or(AuthError::SessionUnavailable)?;
+                Some(hash)
+            } else {
+                None
+            };
+            let mut stmt = tx.prepare(
+                "UPDATE sessions SET revoked_at=?1 WHERE session_hash<>?2 AND revoked_at IS NULL AND expires_at>?1
+                 AND (?3 IS NULL OR session_hash=?3) RETURNING session_hash",
+            ).map_err(database_error)?;
+            let hashes = stmt.query_map(params![now, session.session_hash, selected], |r| r.get(0))
+                .map_err(database_error)?.collect::<rusqlite::Result<HashSet<String>>>().map_err(database_error)?;
+            record_audit_tx(tx, "other_sessions_revoked", &serde_json::json!({"count":hashes.len()}).to_string())?;
+            Ok(hashes)
+        })?;
+        if !revoked.is_empty() {
+            self.session_changes.send_replace(());
+        }
+        Ok(revoked)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

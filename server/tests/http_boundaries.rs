@@ -4831,3 +4831,124 @@ async fn http_password_and_email_validation_unifies_trimming_across_web_setup_lo
     assert_eq!(session_instance_id(&after_change), rotated.instance_id);
     assert!(harness.state.shutdown().await);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manage_three_browser_sessions_independently() {
+    const LIST: &str = "/api/v1/auth/sessions";
+    let h = Harness::configured(&[]);
+    let a = setup_owner(&h).await;
+    let mut req = login(json!({}));
+    req.headers_mut().insert(
+        header::USER_AGENT,
+        "Windows Chrome/130 Edg/128".parse().unwrap(),
+    );
+    req.extensions_mut().insert(axum::extract::ConnectInfo(
+        "127.0.0.1:8080".parse::<std::net::SocketAddr>().unwrap(),
+    ));
+    req.headers_mut()
+        .insert("x-forwarded-for", "2001:db8::a".parse().unwrap());
+    let (b, _) = h.issued_session(req).await;
+    let (c, _) = h.issued_session(login(json!({}))).await;
+    h.assert_unauthorized(get(LIST, None), "unauthenticated")
+        .await;
+    let before = chrono::Utc::now().timestamp();
+    let items = h.auth_data(get(LIST, Some(&a))).await;
+    assert!(
+        (before..=chrono::Utc::now().timestamp()).contains(&items["serverTime"].as_i64().unwrap())
+    );
+    let rows = items["sessions"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["current"], true);
+    assert!(!items.to_string().contains(&b.csrf));
+    assert!(
+        !items
+            .to_string()
+            .contains(&mailx_server::auth::sha256_hex(&b.cookie))
+    );
+    let target = rows.iter().find(|r| r["browser"] == "Edge").unwrap();
+    assert_eq!(target["loginIp"], "2001:db8::a");
+    let path = format!("{LIST}/{}", target["id"].as_str().unwrap());
+    h.assert_auth_error(
+        write("PATCH", &path, &a, Some(&b.csrf), json!({"label":"desk"})),
+        StatusCode::FORBIDDEN,
+        "csrf_invalid",
+    )
+    .await;
+    h.assert_auth_error(
+        write(
+            "PATCH",
+            &path,
+            &a,
+            Some(&a.csrf),
+            json!({"label":"x".repeat(33)}),
+        ),
+        StatusCode::BAD_REQUEST,
+        "validation",
+    )
+    .await;
+    h.auth_data(write(
+        "PATCH",
+        &path,
+        &a,
+        Some(&a.csrf),
+        json!({"label":" desk "}),
+    ))
+    .await;
+    assert_eq!(
+        h.auth_data(get(LIST, Some(&b))).await["sessions"][0]["label"],
+        "desk"
+    );
+    let revoke = format!("{path}/revoke");
+    let valid = json!({"password":PASSWORD});
+    h.assert_auth_error(
+        b.post(&revoke, valid.clone()),
+        StatusCode::CONFLICT,
+        "session_unavailable",
+    )
+    .await;
+    h.assert_unauthorized(
+        a.post(&revoke, json!({"password":"incorrect"})),
+        "invalid_credentials",
+    )
+    .await;
+    let id = import_picture(&h, &b).await;
+    let doc = h
+        .auth_data(b.post(&format!("/api/v1/emails/{id}/body/prepare"), json!({})))
+        .await;
+    let url = format!("/body/{id}/{}", doc["documentToken"].as_str().unwrap());
+    assert_eq!(h.send(get(&url, None)).await.status(), StatusCode::OK);
+    let mut events = h.open_events(&b, None).await;
+    assert_eq!(
+        h.auth_data(a.post(&revoke, valid.clone())).await["revokedCount"],
+        1
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), events.frame())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        h.send(get(&url, None)).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    h.assert_signed_out(Some(&b)).await;
+    h.assert_auth_error(
+        a.post(&revoke, valid.clone()),
+        StatusCode::CONFLICT,
+        "session_unavailable",
+    )
+    .await;
+    assert_eq!(
+        h.auth_data(get(LIST, Some(&c))).await["sessions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        h.auth_data(a.post(REVOKE_OTHERS, valid)).await["revokedCount"],
+        1
+    );
+    h.assert_signed_out(Some(&c)).await;
+}

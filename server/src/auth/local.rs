@@ -1,7 +1,6 @@
 //! Local sign-in and reauthentication use separate rate limits and share single-use factors.
 
 use super::sessions::LoginSource;
-use std::collections::HashSet;
 
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -312,33 +311,6 @@ impl AuthStore {
             self.session_changes.send_replace(());
         }
         Ok(created)
-    }
-
-    pub(crate) fn revoke_other_sessions(
-        &self,
-        session: &ValidatedSession,
-        proof: &LocalProof,
-        client_ip: &str,
-    ) -> Result<HashSet<String>, AuthError> {
-        let revoked = self.with_local_proof(session, proof, client_ip, |tx, now| {
-            let mut statement = tx
-                .prepare(
-                    "UPDATE sessions SET revoked_at = ?1 WHERE session_hash <> ?2
-                     AND revoked_at IS NULL AND expires_at > ?1 RETURNING session_hash",
-                )
-                .map_err(database_error)?;
-            let revoked = statement
-                .query_map(params![now, session.session_hash], |row| row.get(0))
-                .map_err(database_error)?
-                .collect::<rusqlite::Result<HashSet<String>>>()
-                .map_err(database_error)?;
-            super::record_audit_tx(tx, "other_sessions_revoked", "{}")?;
-            Ok(revoked)
-        })?;
-        if !revoked.is_empty() {
-            self.session_changes.send_replace(());
-        }
-        Ok(revoked)
     }
 
     /// Revalidate the active session and consume any required factor in the same
