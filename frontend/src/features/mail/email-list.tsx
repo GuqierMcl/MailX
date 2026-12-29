@@ -1054,10 +1054,12 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
   const [menu, setMenu] = useState<{ email: EmailSummary; open: boolean; openedAt: Date } | null>(null)
   // Where focus was when the menu opened; it goes back there when the menu closes.
   const menuReturnFocus = useRef<HTMLElement | null>(null)
-  const menuOpenId = menu?.open ? menu.email.id : null
   // Old rows of the previous mailbox, and selection mode (whose header holds the
   // batch actions), offer no per-message menu.
   const menuDisabled = stale || Boolean(selection?.active)
+  // Hiding the controlled popup alone would reopen it when the list is enabled again.
+  if (menuDisabled && menu?.open) setMenu({ ...menu, open: false })
+  const menuOpenId = !menuDisabled && menu?.open ? menu.email.id : null
   const swipeEnabled = Boolean(swipe && (swipe.swipeLeft !== 'none' || swipe.swipeRight !== 'none') && !menuDisabled && !menuOpenId)
   const swipeAction = (email: EmailSummary, side: 'left' | 'right') => swipe && swipeEnabled
     ? resolveSwipeAction(email, side === 'left' ? swipe.swipeLeft : swipe.swipeRight,
@@ -1304,7 +1306,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
       )}
       <ContextMenuPrimitive.Root
         disabled={menuDisabled}
-        open={!menuDisabled && (menu?.open ?? false)}
+        open={menuOpenId !== null}
         onOpenChange={(open) => setMenu((current) => current && {
           ...current,
           open,
