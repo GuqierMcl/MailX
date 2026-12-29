@@ -888,7 +888,9 @@ export function Workbench({ client }: { client: MailxClient }) {
       refreshMailAfterGap()
       scheduleTreeReload()
       void queryClient.invalidateQueries({
-        predicate: ({ queryKey }) => queryKey[0] !== mailKeys.all[0] && queryKey[0] !== tagKeys.all[0],
+        // The Web export subscription reconciles its own in-flight pages after a gap.
+        predicate: ({ queryKey }) => queryKey[0] !== mailKeys.all[0] && queryKey[0] !== tagKeys.all[0]
+          && (transport !== 'http' || queryKey[0] !== 'attachment-exports'),
       })
     })
     readSnapshots()

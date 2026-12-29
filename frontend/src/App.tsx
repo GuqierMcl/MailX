@@ -34,6 +34,7 @@ import { LifecycleProvider } from '@/features/lifecycle/lifecycle-provider'
 import { ApplicationMenuActions, PreferencesMenuActions } from '@/features/settings/application-menu-actions'
 import { McpOAuthConsentPage } from '@/features/web-auth/mcp-oauth-consent-page'
 import { WebAuthGate } from '@/features/web-auth/web-auth-gate'
+import { ExportHost } from '@/features/attachment-export/actions'
 import { WebNotificationsSync } from '@/features/notifications/web-notifications'
 import { AccountIconSourceProvider } from '@/features/accounts/account-avatar'
 
@@ -194,7 +195,7 @@ function AuthenticatedWorkbench({ client, lifecycle, windowHost, previewLifecycl
                         actionLabel={t('common:reload')} onAction={() => window.location.reload()} />
                     </div>
                   )}>
-                    {transport === 'http' ? workbench : <StartupGate client={client}>{workbench}</StartupGate>}
+                    {transport === 'http' ? <ExportHost client={client}>{workbench}</ExportHost> : <StartupGate client={client}>{workbench}</StartupGate>}
                   </FailureBoundary>
                 </div>
               </UpdaterProvider>
