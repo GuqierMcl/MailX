@@ -45,7 +45,7 @@
 参考[验证码识别](verification-codes.md)的纯函数与有界预算设计，在 `core` 提供宿主无关的规则识别模块，默认开启，可在设置中关闭。
 
 - **在正文渲染流水线中的精确位置**：
-  - `desktop/src/body_protocol.rs` 的处理顺序为：`fold_quotes` → `translate::apply` → **L1 正文标注（原文与译文收件视图均支持）** → `bind_resources`。
+  - `desktop/src/body_protocol.rs` 的处理顺序为：`fold_quotes`（或关闭引用折叠时用于对齐的 `fold_quotes_for_unwrap`）→ `translate::apply` → **L1 正文标注（原文与译文收件视图均支持）** →（关闭引用折叠时 `unwrap_folded_quotes`）→ `bind_resources`。
   - **绝不把 L1 锚点写入 `message_bodies.sanitized_html`**：避免破坏 `translate::apply` 的片段数量一致性检查（`plans.len() != translations.len()` 会导致译文 404），避免规则微调触发全库重渲染，也避免将依赖当前时区的推算结果固化进静态缓存。
   - 跳过 `fold_quotes` 生成的 `<details>` 折叠引用块；译文视图同样绑定 `/action/` 路由并响应点击。
   - **失败不影响阅读**：L1 是阅读的附加能力，遵循[阅读优先](reading-first.md)。`annotate_html` 内部任何 panic 都被捕获，原样返回传入的 HTML 且不产生条目，正文照常显示、只是没有高亮。规则内的字符串截取必须落在字符边界上（用 `str::get` 等不会 panic 的写法），不能依赖这层兜底。

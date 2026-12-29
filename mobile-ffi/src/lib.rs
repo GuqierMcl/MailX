@@ -1229,6 +1229,88 @@ mod tests {
     }
 
     #[test]
+    fn body_protocol_honors_fold_quoted_replies_setting() {
+        let _lock = test_lock();
+        let _ = take_json(mailx_shutdown());
+        install_test_secrets();
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(call_init(dir.path())["ok"], true);
+
+        let eml = dir.path().join("quoted.eml");
+        fs::write(
+            &eml,
+            concat!(
+                "From: Alice <alice@example.com>\r\n",
+                "To: Bob <bob@example.com>\r\n",
+                "Subject: Re: Mobile Quote\r\n",
+                "Message-ID: <mobile-quote@example.com>\r\n",
+                "MIME-Version: 1.0\r\n",
+                "Content-Type: text/html; charset=utf-8\r\n\r\n",
+                "<div>Reply text</div>",
+                "<div class=\"gmail_quote\"><div>On Mon Bob wrote:</div>",
+                "<blockquote><p>Quoted history</p></blockquote></div>\r\n",
+            ),
+        )
+        .unwrap();
+
+        let host = clone_handles().unwrap();
+        let folder = host.core.create_local_folder("Quotes", None).unwrap();
+        host.core.import_local_messages(&folder.id, &[eml]).unwrap();
+        let page = call_invoke(
+            "emails_list",
+            Some(json!({ "query": { "folderId": folder.id } })),
+        );
+        let email_id = page["data"]["items"][0]["id"].as_str().unwrap();
+        let prepared = call_invoke("emails_prepare_body", Some(json!({ "emailId": email_id })));
+        assert_eq!(prepared["ok"], true, "{prepared}");
+        let url = CString::new(prepared["data"]["bodyUrl"].as_str().unwrap()).unwrap();
+
+        // Default foldQuotedReplies=true folds trailing quoted replies.
+        let folded_resp = unsafe { mailx_body_fetch(url.as_ptr()) };
+        assert_eq!(folded_resp.status, 200);
+        let folded_body = unsafe {
+            std::str::from_utf8(slice::from_raw_parts(
+                folded_resp.body_ptr,
+                folded_resp.body_len,
+            ))
+            .unwrap()
+            .to_owned()
+        };
+        unsafe { mailx_body_response_free(folded_resp) };
+        assert!(
+            folded_body.contains("<details class=\"mailx-quote\">"),
+            "{folded_body}"
+        );
+
+        // Disabling foldQuotedReplies serves expanded quoted content without host markers.
+        let updated = call_invoke(
+            "settings_update",
+            Some(json!({ "request": { "appearance": { "foldQuotedReplies": false } } })),
+        );
+        assert_eq!(updated["ok"], true, "{updated}");
+        let expanded_resp = unsafe { mailx_body_fetch(url.as_ptr()) };
+        assert_eq!(expanded_resp.status, 200);
+        let expanded_body = unsafe {
+            std::str::from_utf8(slice::from_raw_parts(
+                expanded_resp.body_ptr,
+                expanded_resp.body_len,
+            ))
+            .unwrap()
+            .to_owned()
+        };
+        unsafe { mailx_body_response_free(expanded_resp) };
+        assert!(
+            !expanded_body.contains("<details class=\"mailx-quote\""),
+            "{expanded_body}"
+        );
+        assert!(!expanded_body.contains("data-mailx-"), "{expanded_body}");
+        assert!(expanded_body.contains("Reply text"), "{expanded_body}");
+        assert!(expanded_body.contains("Quoted history"), "{expanded_body}");
+
+        let _ = take_json(mailx_shutdown());
+    }
+
+    #[test]
     fn embedded_pictures_over_the_pixel_limit_are_explained_in_place() {
         let _lock = test_lock();
         let _ = take_json(mailx_shutdown());

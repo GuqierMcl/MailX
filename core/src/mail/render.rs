@@ -21,7 +21,7 @@ pub(crate) use html::is_html_document;
 pub(crate) use html::plain_text as html_plain_text;
 pub(crate) use html::sanitize as sanitize_document;
 pub(crate) use plain::to_html as plain_to_html;
-pub use quotes::fold_quotes;
+pub use quotes::{fold_quotes, fold_quotes_for_unwrap, unwrap_folded_quotes};
 
 pub use html::{
     ResourceBinding, bind_numbered_resources, bind_resources, bind_resources_with_prefix,

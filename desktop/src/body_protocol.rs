@@ -1366,14 +1366,33 @@ impl BodyProtocol {
                 let allow_remote = document.remote_images;
                 let html = document.binding.document(core).await?;
                 self.resolve(&id, &token)?;
+                let is_received_email = matches!(document.binding, BodySource::Email(_));
+                let fold_quoted_replies = self
+                    .appearance
+                    .lock()
+                    .map(|appearance| appearance.fold_quoted_replies)
+                    .unwrap_or(true);
+                let detect_enabled = self.detect_action_items.lock().map(|v| *v).unwrap_or(true);
+                let run_l1 =
+                    detect_enabled && is_received_email && !id.starts_with(LOCAL_SENT_PREFIX);
                 // Display-time only, and only for received mail: a draft preview
-                // shows exactly what the user typed. Folding precedes binding so
-                // resource slots inside the folded quote are bound like any other.
-                let html = if matches!(document.binding, BodySource::Email(_)) {
+                // shows exactly what the user typed. When quote folding is off,
+                // keep a marked temporary fold across translation and L1 action
+                // detection so cached translation segments and quote-skipping
+                // rules stay aligned, then unwrap the host wrapper before binding.
+                let (html, unwrap_quote_after_addons) = if !is_received_email {
+                    (html, false)
+                } else if fold_quoted_replies {
                     let locale = *self.locale.lock().map_err(|_| missing())?;
-                    render::fold_quotes(&html, locale.quoted_text_label())
+                    (
+                        render::fold_quotes(&html, locale.quoted_text_label()),
+                        false,
+                    )
+                } else if document.translation.is_some() || run_l1 {
+                    let locale = *self.locale.lock().map_err(|_| missing())?;
+                    render::fold_quotes_for_unwrap(&html, locale.quoted_text_label())
                 } else {
-                    html
+                    (html, false)
                 };
                 // Translation follows folding and precedes binding, so image and
                 // link slots survive it. No translation is a 404, never the original.
@@ -1406,11 +1425,7 @@ impl BodyProtocol {
                 // L1 local rule annotation runs after translation/folding and before
                 // binding on received mail (both original and translated variants),
                 // never on drafts or local sent copies.
-                let detect_enabled = self.detect_action_items.lock().map(|v| *v).unwrap_or(true);
-                let html = if detect_enabled
-                    && matches!(document.binding, BodySource::Email(_))
-                    && !id.starts_with(LOCAL_SENT_PREFIX)
-                {
+                let html = if run_l1 {
                     let (subject, received_at) = core
                         .email_l1_context(id.clone())
                         .await
@@ -1440,6 +1455,11 @@ impl BodyProtocol {
                     if let Ok(mut actions) = document.actions.lock() {
                         actions.clear();
                     }
+                    html
+                };
+                let html = if unwrap_quote_after_addons {
+                    render::unwrap_folded_quotes(&html)
+                } else {
                     html
                 };
                 // Before binding, so an image that cannot be shown never gets a

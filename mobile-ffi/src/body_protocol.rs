@@ -592,11 +592,16 @@ impl MobileBodyProtocol {
                     .as_ref()
                     .map(|snap| snap.effective_locale)
                     .unwrap_or_default();
-                let body_html = if matches!(doc.binding, BodySource::Email(_)) {
-                    render::fold_quotes(&body_html, locale.quoted_text_label())
-                } else {
-                    body_html
-                };
+                let fold_quoted_replies = snapshot
+                    .as_ref()
+                    .map(|snap| snap.settings.appearance.fold_quoted_replies)
+                    .unwrap_or(true);
+                let body_html =
+                    if fold_quoted_replies && matches!(doc.binding, BodySource::Email(_)) {
+                        render::fold_quotes(&body_html, locale.quoted_text_label())
+                    } else {
+                        body_html
+                    };
                 // Mobile autosize script does not expose an image-save action yet.
                 let body_html = doc
                     .binding

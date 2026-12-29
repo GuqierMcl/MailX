@@ -124,6 +124,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'receiving.threadOrder', section: 'receiving', labelKey: 'threadOrder', keywords: 'thread order newest oldest 对话 顺序' },
   { id: 'receiving.threadExpand', section: 'receiving', labelKey: 'threadExpand', descriptionKey: 'threadExpandHint', keywords: 'thread expand collapse 对话 展开' },
   { id: 'receiving.collapseLongThreads', section: 'receiving', labelKey: 'collapseLongThreads', descriptionKey: 'collapseLongThreadsHint', keywords: 'long thread collapse 长对话 折叠' },
+  { id: 'receiving.foldQuotedReplies', section: 'receiving', labelKey: 'foldQuotedReplies', descriptionKey: 'foldQuotedRepliesHint', keywords: 'fold quoted replies show quoted text 引用 折叠 原文 展开' },
   { id: 'receiving.attachmentPosition', section: 'receiving', labelKey: 'attachmentPosition', keywords: 'attachment position above below 附件 位置' },
   { id: 'receiving.attachmentDisplay', section: 'receiving', labelKey: 'attachmentDisplay', keywords: 'attachment display full compact hover 附件 显示' },
   { id: 'receiving.downloadDirectory', section: 'receiving', labelKey: 'downloadDirectory', keywords: 'download folder directory save 下载 目录 保存', capability: 'downloadDirectory' },

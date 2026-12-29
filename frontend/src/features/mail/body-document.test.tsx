@@ -1,4 +1,5 @@
 import { DEFAULT_MAIL_SETTINGS } from '@/features/mail/mail-defaults'
+import { useUpdateAppearance } from '@/features/settings/settings-queries'
 import { toast } from '@/components/ui/toast'
 import { act, fireEvent, render, screen, waitFor, within } from '@/test/render'
 import { mockResync } from '@/test/resync'
@@ -2118,5 +2119,130 @@ describe('auto-height body document and feedback guard', () => {
     })
     await waitFor(() => expect(client.listDocumentActions).toHaveBeenCalledWith('one', 'token-1'))
     await waitFor(() => expect(onActionItemClick).toHaveBeenCalledWith(expect.objectContaining({ title: 'Launch review' })))
+  })
+
+  it('re-prepares the body document when appearance.foldQuotedReplies changes', async () => {
+    const { client } = setup()
+    let emitSettingsChanged: ((change: { revision: number }) => void) | undefined
+    client.onSettingsChanged.mockImplementation(async (listener) => {
+      emitSettingsChanged = listener
+      return () => { emitSettingsChanged = undefined }
+    })
+    render(<BodyDocument client={client} emailId="one" />)
+    const initialFrame = await frame()
+    expect(initialFrame).toHaveAttribute('src', expect.stringContaining('token-1'))
+    expect(client.prepareBody).toHaveBeenCalledTimes(1)
+
+    const current = await client.getSettings()
+    const nextRevision = current.revision + 1
+    client.getSettings.mockResolvedValue({
+      ...current,
+      revision: nextRevision,
+      settings: {
+        ...current.settings,
+        appearance: { ...current.settings.appearance, foldQuotedReplies: false },
+      },
+    })
+    act(() => {
+      emitSettingsChanged?.({ revision: nextRevision })
+    })
+    await waitFor(() => expect(client.prepareBody).toHaveBeenCalledTimes(2))
+    await waitFor(() => {
+      const frames = screen.getAllByTitle('邮件 HTML 正文')
+      expect(frames.some((el) => el.getAttribute('src')?.includes('token-2'))).toBe(true)
+    })
+  })
+
+  it('waits for updateSettings persistence instead of racing on optimistic appearance.foldQuotedReplies edits', async () => {
+    const { client } = setup()
+    const current = await client.getSettings()
+    let resolveSave!: (snapshot: typeof current) => void
+    client.updateSettings.mockImplementation(() => new Promise((resolve) => {
+      resolveSave = resolve
+    }))
+
+    function Harness() {
+      const updateAppearance = useUpdateAppearance(client)
+      return (
+        <>
+          <button type="button" onClick={() => updateAppearance.mutate({ foldQuotedReplies: false })}>
+            disable-fold
+          </button>
+          <BodyDocument client={client} emailId="one" />
+        </>
+      )
+    }
+
+    render(<Harness />)
+    const initialFrame = await frame()
+    expect(initialFrame).toHaveAttribute('src', expect.stringContaining('token-1'))
+    expect(client.prepareBody).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'disable-fold' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenCalledTimes(1))
+    // Optimistic cache update must not fire a premature prepareBody before backend persistence finishes.
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(client.prepareBody).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      resolveSave({
+        ...current,
+        revision: current.revision + 1,
+        settings: {
+          ...current.settings,
+          appearance: { ...current.settings.appearance, foldQuotedReplies: false },
+        },
+      })
+    })
+    await waitFor(() => expect(client.prepareBody).toHaveBeenCalledTimes(2))
+    await waitFor(() => {
+      const frames = screen.getAllByTitle('邮件 HTML 正文')
+      expect(frames.some((el) => el.getAttribute('src')?.includes('token-2'))).toBe(true)
+    })
+  })
+
+  it('preserves active translation view while re-preparing both original and translated frames when foldQuotedReplies changes', async () => {
+    const { client } = setup()
+    let emitSettingsChanged: ((change: { revision: number }) => void) | undefined
+    client.onSettingsChanged.mockImplementation(async (listener) => {
+      emitSettingsChanged = listener
+      return () => { emitSettingsChanged = undefined }
+    })
+
+    render(
+      <BodyDocument
+        client={client}
+        emailId="one"
+        translated={{ target: 'zh-Hans', version: 1, showing: true, onFailed: vi.fn() }}
+      />,
+    )
+    const originalFrame = await frame()
+    const translatedFrame = await screen.findByTitle('邮件 HTML 正文（译文）')
+    fireEvent.load(translatedFrame)
+    expect(originalFrame).toBeInTheDocument()
+    expect(translatedFrame).toBeInTheDocument()
+    await waitFor(() => expect(translatedFrame.closest('[inert]')).toBeNull())
+    await waitFor(() => expect(client.prepareBody).toHaveBeenCalledTimes(2))
+
+    const current = await client.getSettings()
+    const nextRevision = current.revision + 1
+    client.getSettings.mockResolvedValue({
+      ...current,
+      revision: nextRevision,
+      settings: {
+        ...current.settings,
+        appearance: { ...current.settings.appearance, foldQuotedReplies: false },
+      },
+    })
+    act(() => {
+      emitSettingsChanged?.({ revision: nextRevision })
+    })
+
+    await waitFor(() => expect(client.prepareBody).toHaveBeenCalledTimes(4))
+    expect(client.prepareBody).toHaveBeenCalledWith('one', false, 'zh-Hans')
+    const translatedFrames = screen.getAllByTitle('邮件 HTML 正文（译文）')
+    expect(translatedFrames.some((el) => el.getAttribute('src')?.includes('token-3') || el.getAttribute('src')?.includes('token-4'))).toBe(true)
+    // Translated container stays visible (not inert/hidden) across the generation transition.
+    expect(translatedFrames[translatedFrames.length - 1].closest('[inert]')).toBeNull()
   })
 })

@@ -36,4 +36,17 @@ describe('remembered body heights', () => {
     rememberBodyHeight({}, 'one:orig', 200)
     expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]')).toContainEqual(['one:orig', 200])
   })
+
+  it('separates folded and expanded quote height cache entries while keeping default keys unchanged', () => {
+    expect(bodyHeightCacheKey('one')).toBe('one:orig')
+    expect(bodyHeightCacheKey('one', undefined, undefined, true)).toBe('one:orig')
+    expect(bodyHeightCacheKey('one', undefined, undefined, false)).toBe('one:orig:expanded')
+    expect(bodyHeightCacheKey('one', 'en', 'quote', false)).toBe('one:en:bilingual:quote:expanded')
+
+    const client = {}
+    rememberBodyHeight(client, bodyHeightCacheKey('one', undefined, undefined, true), 240)
+    rememberBodyHeight(client, bodyHeightCacheKey('one', undefined, undefined, false), 1200)
+    expect(getCachedBodyHeight(client, bodyHeightCacheKey('one', undefined, undefined, true))).toBe(240)
+    expect(getCachedBodyHeight(client, bodyHeightCacheKey('one', undefined, undefined, false))).toBe(1200)
+  })
 })

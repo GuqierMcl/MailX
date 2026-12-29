@@ -1,6 +1,7 @@
 import { errorDetail } from '@/i18n/errors'
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
+import { useQueryClient } from '@tanstack/react-query'
 import { lazy, Suspense, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowDown01Icon, Cancel01Icon, Image01Icon } from '@hugeicons/core-free-icons'
@@ -28,6 +29,7 @@ import { WebInstanceSecurityContext } from '@/features/web-auth/web-instance-sec
 import { bodyAutoSizeEnabled, bodyDocumentUrl, bodySandbox, bodyScriptsEnabled } from '@/lib/host'
 import { cn } from '@/lib/utils'
 import { MAIL_FONT_SIZE_DEFAULT } from '@/lib/appearance'
+import { committedSettings } from '@/lib/settings-cache'
 import { isSenderTrustedForImages, parseSenderTrustTargets, rememberSessionImageGrant } from './remote-image-trust'
 import { useBodyEnvironment } from './use-body-environment'
 import { ImageFailures } from './image-failures'
@@ -110,6 +112,7 @@ export function BodyDocument({ client, emailId, senderAddress = null, hasRemoteI
   /** Fired when a verified `mailto:` link in the body is activated. */
   onMailto?: (mailtoUrl: string) => void
 }) {
+  const queryClient = useQueryClient()
   const { visible, settings, dark } = useBodyEnvironment(client)
   const [version, setVersion] = useState(0)
   if (!visible) return null
@@ -118,13 +121,20 @@ export function BodyDocument({ client, emailId, senderAddress = null, hasRemoteI
   const securitySettings = settings.data?.settings.security
   const policy: RemoteImagePolicy = forceBlockRemoteImages ? 'never' : (securitySettings?.remoteImages ?? 'ask')
   const senderTrusted = !forceBlockRemoteImages && policy === 'ask' && isSenderTrustedForImages(senderAddress, securitySettings)
-  const detect = settings.data?.settings.mail.detectActionItems ?? true
-  const mailTypography = `${settings.data?.settings.appearance.mailFont ?? ''}:${settings.data?.settings.appearance.mailFontSize ?? MAIL_FONT_SIZE_DEFAULT}`
+  // Backend document rendering reads persisted settings rather than optimistic UI edits.
+  // Prefer the committed snapshot so toggling an optimistic appearance preference
+  // (such as `foldQuotedReplies` or mail typography) waits for persistence before re-fetching.
+  const authoritative = committedSettings(queryClient) ?? settings.data?.settings
+  const detect = authoritative?.mail.detectActionItems ?? true
+  const foldQuotedReplies = authoritative?.appearance.foldQuotedReplies ?? true
+  const mailTypography = `${authoritative?.appearance.mailFont ?? ''}:${authoritative?.appearance.mailFontSize ?? MAIL_FONT_SIZE_DEFAULT}`
   // Keep `Reader` mounted across `policy`, `dark`, `forceLight`, `reloadVersion`,
-  // `detect`, and `mailTypography` updates so in-place transitions double-buffer
-  // instead of tearing down active iframes or resetting translation state.
+  // `detect`, `foldQuotedReplies`, and `mailTypography` updates so in-place
+  // transitions double-buffer instead of tearing down active iframes or
+  // resetting translation state.
   return <Reader key={`${emailId}:${version}`} client={client} emailId={emailId}
-    generation={`${version}:${reloadVersion}:${detect}:${mailTypography}`}
+    generation={`${version}:${reloadVersion}:${detect}:${foldQuotedReplies}:${mailTypography}`}
+    foldQuotedReplies={foldQuotedReplies}
     senderAddress={senderAddress} senderTrusted={senderTrusted} securitySettings={securitySettings}
     policy={policy} dark={dark} forceLight={forceLight}
     hasRemoteImages={hasRemoteImages} sparseText={sparseText} autoHeight={autoHeight} immediateSkeleton={immediateSkeleton} banner={banner} translated={translated}
@@ -132,10 +142,12 @@ export function BodyDocument({ client, emailId, senderAddress = null, hasRemoteI
     onReload={() => setVersion((value) => value + 1)} />
 }
 
-function Reader({ client, emailId, generation, senderAddress, senderTrusted, securitySettings, policy, dark, forceLight, hasRemoteImages, sparseText, autoHeight, immediateSkeleton, banner, translated, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto, onReload }: {
+function Reader({ client, emailId, generation, foldQuotedReplies, senderAddress, senderTrusted, securitySettings, policy, dark, forceLight, hasRemoteImages, sparseText, autoHeight, immediateSkeleton, banner, translated, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto, onReload }: {
   client: MailxClient; emailId: string; senderAddress: string | null; senderTrusted: boolean; securitySettings?: SecuritySettings; policy: RemoteImagePolicy; dark: boolean; forceLight: boolean; hasRemoteImages: boolean; sparseText: boolean; autoHeight: boolean; immediateSkeleton: boolean; banner: ReactNode
   /** Changes on an explicit reload or a body downloaded again; documents of an older generation are never reused. */
   generation: string
+  /** Whether trailing quoted replies are folded in the rendered document. */
+  foldQuotedReplies: boolean
   translated: BodyTranslation | null
   onDocumentActions?: (items: DetectedActionItem[]) => void
   onActionItemClick?: (item: DetectedActionItem) => void
@@ -392,7 +404,7 @@ function Reader({ client, emailId, generation, senderAddress, senderTrusted, sec
           />
         )}
         {DevelopmentBody ? <Suspense fallback={<BodySkeleton />}><DevelopmentBody translated bilingualStyle={inlineBilingualStyle} autoHeight={autoHeight} onHeightChange={showTranslated && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} /></Suspense> :
-          <BodySession client={client} emailId={emailId} generation={`${generation}:tr:${translated.version}`} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText}
+          <BodySession client={client} emailId={emailId} generation={`${generation}:tr:${translated.version}`} foldQuotedReplies={foldQuotedReplies} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText}
             canGrantRemoteImages={policy === 'ask' && !senderTrusted && hasRemoteImages && !granted}
             onGrantRemoteImages={grantImages}
             onLegacyRuntimeDetected={handleLegacyRuntimeDetected}
@@ -404,7 +416,7 @@ function Reader({ client, emailId, generation, senderAddress, senderTrusted, sec
       <div className={originalClass} inert={!showOriginal}>
         <ImageDetailsSlot.Provider value={stackCompare ? null : headerSlot}>
           {DevelopmentBody ? <Suspense fallback={<BodySkeleton />}><DevelopmentBody autoHeight={autoHeight} onHeightChange={showOriginal && reportIndividualHeight ? onHeightChange : undefined} onFocus={onFocus} /></Suspense> :
-            <BodySession client={client} emailId={emailId} generation={generation} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText}
+            <BodySession client={client} emailId={emailId} generation={generation} foldQuotedReplies={foldQuotedReplies} allowImages={allowImages} hasRemoteImages={hasRemoteImages} sparseText={sparseText}
               canGrantRemoteImages={policy === 'ask' && !senderTrusted && hasRemoteImages && !granted}
               onGrantRemoteImages={grantImages}
               onLegacyRuntimeDetected={handleLegacyRuntimeDetected}
@@ -429,6 +441,8 @@ type BodySessionProps = {
    * ends, but only for a session of the same generation and variant.
    */
   generation?: string
+  /** Whether trailing quoted replies are folded in the rendered document (separates auto-height cache entries). */
+  foldQuotedReplies?: boolean
   /** Inline bilingual comparison style; only present when comparing in inline mode. */
   bilingualStyle?: TranslationComparisonStyle
   showing?: boolean
@@ -466,7 +480,7 @@ export function BodySession(props: BodySessionProps) {
 }
 
 function BodyFrame({
-  client, emailId, csrfToken, generation = '', allowImages = false, hasRemoteImages = false, sparseText = false,
+  client, emailId, csrfToken, generation = '', foldQuotedReplies = true, allowImages = false, hasRemoteImages = false, sparseText = false,
   canGrantRemoteImages = false, onGrantRemoteImages, onLegacyRuntimeDetected, showing = true, dark,
   autoHeight = false, immediateSkeleton = false, draftRevision, openpgp = false, translation, bilingualStyle, title,
   onPrepareFailed, onDocumentActions, onActionItemClick, onHeightChange, onFocus, onMailto, onReadyChange, onThemePainted, onReload,
@@ -507,7 +521,7 @@ function BodyFrame({
   const containerRef = useRef<HTMLDivElement | null>(null)
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const guardRef = useRef(createHeightGuard())
-  const heightKey = bodyHeightCacheKey(emailId, translation, bilingualStyle)
+  const heightKey = bodyHeightCacheKey(emailId, translation, bilingualStyle, foldQuotedReplies)
   const [cachedInitialHeight] = useState<number | null>(() => (effectiveAutoHeight ? getCachedBodyHeight(client, heightKey) : null))
   const [measuredHeight, setMeasuredHeight] = useState<number | null>(cachedInitialHeight)
   const [tokenMeasured, setTokenMeasured] = useState(() => cachedInitialHeight !== null)
