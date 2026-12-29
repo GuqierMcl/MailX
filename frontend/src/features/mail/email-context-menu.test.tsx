@@ -244,21 +244,23 @@ describe('the message list right-click menu', () => {
   beforeEach(() => { removeGuards = installBrowserDefaultGuards() })
   afterEach(() => removeGuards())
 
-  function renderList(emails: EmailSummary[], { stale = false } = {}) {
+  function renderList(emails: EmailSummary[], options: { stale?: boolean } = {}) {
     const callbacks = { ...everything(), onSelect: vi.fn() }
-    render(
+    const view = (items: EmailSummary[], { stale = false } = {}) => (
       <EmailList
-        title="全部收件箱" emails={emails} accounts={null} loading={false}
+        title="全部收件箱" emails={items} accounts={null} loading={false}
         syncStatus={{ phase: 'idle', failure: null, windowCapped: false }}
         hasMore={false} loadingMore={false} refreshing={false} stale={stale} loadMoreError={null} error={null}
         filter="all" search="" selectedId={null} previewLines="one"
         onFilterChange={vi.fn()} onSelect={callbacks.onSelect} onLoadMore={vi.fn()}
         onFlag={callbacks.onFlag} onArchive={callbacks.onArchive} onDelete={callbacks.onDelete}
         onRemoveLocal={callbacks.onRemoveLocal} canArchive={callbacks.canArchive} onRespond={callbacks.onRespond}
-      />,
+      />
     )
+    const { rerender } = render(view(emails, options))
     const list = screen.getByRole('list', { name: '邮件列表' })
-    return { list, rows: within(list).getAllByRole('listitem'), callbacks }
+    const rerenderList = (items: EmailSummary[], next: { stale?: boolean } = {}) => rerender(view(items, next))
+    return { list, rows: within(list).getAllByRole('listitem'), callbacks, rerenderList }
   }
 
   /** Fires a right-click and reports whether the native page menu was still blocked. */
@@ -416,6 +418,22 @@ describe('the message list right-click menu', () => {
     const { rows } = renderList([email('a')], { stale: true })
     expect(rightClick(rows[0])).toBe(true)
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  })
+
+  it('keeps the previous message menu closed when a new mailbox finishes loading', async () => {
+    const previous = [email('a')]
+    const next = email('b', { folderId: 'other' })
+    const { rows, callbacks, rerenderList } = renderList(previous)
+    rightClick(rows[0])
+    const menu = await screen.findByRole('menu', { name: '邮件菜单' })
+    rerenderList(previous, { stale: true })
+    await waitFor(() => expect(menu).not.toBeInTheDocument())
+
+    rerenderList([next])
+    expect(screen.queryByRole('menu', { name: '邮件菜单' })).not.toBeInTheDocument()
+    rightClick(screen.getByText('主题 b'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '打开' }))
+    expect(callbacks.onSelect).toHaveBeenCalledExactlyOnceWith(next)
   })
 
   it('offers the Categorize-As submenu on aggregated senderGroup rows', async () => {

@@ -55,10 +55,18 @@ const rows = () => within(screen.getByRole('list', { name: '邮件列表' })).ge
 const reader = () => within(screen.getByRole('toolbar', { name: '邮件操作' }))
 
 async function open(user: ReturnType<typeof userEvent.setup>, index: number, subject: string) {
-  await user.click(rows()[index])
+  const message = within(rows()[index]).getByRole('button', { name: (name) => name.includes(subject) })
+  await user.click(message)
   expect(await screen.findByRole('heading', { name: subject })).toBeInTheDocument()
   await waitFor(() => expect(reader().getByRole('button', { name: '移动到…' })).toBeEnabled())
-  act(() => (document.activeElement as HTMLElement | null)?.blur())
+  return message
+}
+
+async function waitForFocusedPicker() {
+  const picker = await screen.findByRole('dialog', { name: '移动 1 封邮件' })
+  const input = within(picker).getByRole('combobox')
+  await waitFor(() => expect(input).toHaveFocus())
+  return { picker, input }
 }
 
 describe('moving mail to a folder', () => {
@@ -81,8 +89,9 @@ describe('moving mail to a folder', () => {
     const { client, user } = await setup([email('a'), email('b')])
     await open(user, 0, '邮件 a')
     await user.keyboard('v')
-    const picker = await screen.findByRole('dialog', { name: '移动 1 封邮件' })
+    const { picker, input } = await waitForFocusedPicker()
     await user.keyboard('项')
+    expect(input).toHaveValue('项')
     expect(within(picker).getAllByRole('option').map((option) => option.textContent)).toEqual(['项目'])
     await user.keyboard('{Enter}')
     await waitFor(() => expect(client.moveEmails).toHaveBeenCalledWith(['a'], 'projects', false))
@@ -90,10 +99,12 @@ describe('moving mail to a folder', () => {
 
     await open(user, 1, '邮件 b')
     await user.keyboard('v')
-    const again = await screen.findByRole('dialog', { name: '移动 1 封邮件' })
+    const { picker: again } = await waitForFocusedPicker()
     // The last target comes first, under "Recent"; Enter takes it.
     expect(within(again).getByText('最近')).toBeInTheDocument()
-    expect(within(again).getAllByRole('option')[0]).toHaveTextContent('项目')
+    const recent = within(again).getAllByRole('option')[0]
+    expect(recent).toHaveTextContent('项目')
+    expect(recent).toHaveAttribute('aria-selected', 'true')
     await user.keyboard('{Enter}')
     await waitFor(() => expect(client.moveEmails).toHaveBeenLastCalledWith(['b'], 'projects', false))
   })
@@ -116,13 +127,20 @@ describe('moving mail to a folder', () => {
     await waitFor(() => expect(reader().queryByRole('button', { name: '移动到…' })).not.toBeInTheDocument())
   })
 
-  it('cancelling the picker moves nothing', async () => {
+  it.each(['V', 'toolbar'])('cancelling the picker opened via %s restores focus without moving mail', async (entry) => {
     const { client, user } = await setup([email('a')])
-    await open(user, 0, '邮件 a')
-    await user.keyboard('v')
-    await screen.findByRole('dialog', { name: '移动 1 封邮件' })
+    const message = await open(user, 0, '邮件 a')
+    const opener = entry === 'V' ? message : reader().getByRole('button', { name: '移动到…' })
+    if (entry === 'V') {
+      expect(message).toHaveFocus()
+      await user.keyboard('v')
+    } else {
+      await user.click(opener)
+    }
+    const { picker } = await waitForFocusedPicker()
     await user.keyboard('{Escape}')
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '移动 1 封邮件' })).not.toBeInTheDocument())
+    await waitFor(() => expect(picker).not.toBeInTheDocument())
+    await waitFor(() => expect(opener).toHaveFocus())
     expect(client.moveEmails).not.toHaveBeenCalled()
   })
 })
