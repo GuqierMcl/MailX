@@ -63,6 +63,8 @@ Save the randomly generated initial password when the command prints it. It appe
 | `1` | Check for an email mismatch, a running server, invalid configuration, or a problem with the key or volume. Fix the issue before retrying. |
 | `2` | Check the command arguments against `mailx-server --help`. |
 
+If `init-owner` exits with `1` and reports a permissions error, check that the service user can create files in `auth/` and `mail/` and read and write the existing databases and SQLite sidecar files (`-wal`, `-shm`, `-journal`). Fix the mount or permissions and retry on the same volume. Keep the sidecar files. They may contain data that the main database does not yet hold.
+
 Registration can fail after MailX creates `/data/auth/instance.sqlite3`. Use the exit code to decide whether to start the server. In Kubernetes, an init container can run this script each time a Pod is created. Use the same image, volume, key and identity as the server, mount the password file and stop the previous server first.
 
 ```sh

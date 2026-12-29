@@ -35,6 +35,39 @@ function run(command, expected, extra = [], input) {
   return docker(["run", "--rm", "-i", ...options, ...extra, image, ...command], expected, input);
 }
 
+function checkStoragePermissions() {
+  // The top-level mount stays writable. Check access after dropping privileges.
+  const inspect = (script) => inspectVolume(`
+    cd '/data/test volume'
+    set -- mail/mailx-*.sqlite3
+    test "$#" = 1
+    test -f "$1"
+    database=$1
+    ${script}
+  `);
+  const snapshot = () => inspect('sha256sum auth/instance.sqlite3 "$database"');
+  const before = snapshot();
+  for (const path of ["auth", "mail", "auth/instance.sqlite3", "$database"]) {
+    inspect(`chmod u-w "${path}"`);
+    run(init, 1, restricted);
+    inspect(`chmod u+w "${path}"`);
+  }
+  for (const suffix of ["-wal", "-shm", "-journal"]) {
+    inspect(`
+      test ! -e "$database${suffix}"
+      touch "$database${suffix}"
+      chmod 000 "$database${suffix}"
+    `);
+    run(init, 1, restricted);
+    inspect(`
+      test -f "$database${suffix}"
+      test ! -s "$database${suffix}"
+      rm "$database${suffix}"
+    `);
+  }
+  assert.equal(snapshot(), before);
+}
+
 async function checkLogin() {
   const origin = "http://" + docker(["port", server, "8080/tcp"]);
   for (let attempt = 0; attempt < 80; ++attempt) {
@@ -106,6 +139,7 @@ try {
   docker(["stop", server]);
   assert.equal(docker(["inspect", "--format", "{{.State.ExitCode}}", server]), "0");
   docker(["rm", "-v", server]);
+  checkStoragePermissions();
   run(init, 3, restricted);
   docker([...serve, ...restricted, image]);
   assert.equal(await checkLogin(), instance);

@@ -4237,6 +4237,76 @@ fn cli_init_owner_distinguishes_a_missing_mail_database_from_an_invalid_path() {
     check(3);
 }
 
+fn provision_stopped_instance(root: &Path) -> std::process::Output {
+    let work = instance_dir();
+    server_command(work.path())
+        .env("MAILX_MASTER_KEY", "ab".repeat(32))
+        .args(["init-owner", "--email", "owner@example.test", "--data-dir"])
+        .arg(root)
+        .output()
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cli_init_owner_checks_write_access_before_registration_and_before_skipping() {
+    // Root can still write through mode 0500. The image test runs as the service user.
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let (data, _) = Harness::new().stop().await;
+    let root = data.path();
+    for expected in [0, 3] {
+        let before = instance_snapshot(root);
+        for name in ["mail", "auth", AUTH_DB] {
+            let path = root.join(name);
+            let original = std::fs::metadata(&path).unwrap().permissions();
+            let mut readonly = original.clone();
+            readonly.set_readonly(true);
+            std::fs::set_permissions(&path, readonly).unwrap();
+            let out = provision_stopped_instance(root);
+            std::fs::set_permissions(&path, original).unwrap();
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(1), "{name}: {err}");
+            assert!(err.contains(name), "{name}: {err}");
+            assert!(out.stdout.is_empty());
+            assert_eq!(instance_snapshot(root), before);
+        }
+        assert_eq!(
+            provision_stopped_instance(root).status.code(),
+            Some(expected)
+        );
+    }
+}
+
+#[tokio::test]
+async fn cli_init_owner_checks_sqlite_sidecars_without_modifying_the_mailbox() {
+    let harness = Harness::new();
+    let owner = setup_owner(&harness).await;
+    let (data, _) = harness.stop().await;
+    let root = data.path();
+    let database = mail_database(root, owner.instance_id);
+    let check = |expected, suffix: &str| {
+        let before = instance_snapshot(root);
+        let out = provision_stopped_instance(root);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(expected), "{suffix}: {err}");
+        assert!(expected == 3 || err.contains(suffix), "{suffix}: {err}");
+        assert!(out.stdout.is_empty());
+        assert_eq!(instance_snapshot(root), before);
+    };
+    for suffix in ["-journal", "-shm", "-wal"] {
+        let path = database.with_extension(format!("sqlite3{suffix}"));
+        std::fs::create_dir(&path).unwrap();
+        check(1, suffix);
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, []).unwrap();
+        check(3, suffix);
+        std::fs::remove_file(path).unwrap();
+    }
+    check(3, "");
+}
+
 #[test]
 fn cli_only_initializes_one_owner_and_validates_before_skipping() {
     let work = instance_dir();

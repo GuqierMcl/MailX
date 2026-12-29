@@ -21,6 +21,7 @@ use crate::secret_store::EncryptedVaultStore;
 
 const DATABASE: &str = "instance.sqlite3";
 const JOURNAL: &str = "instance.sqlite3-journal";
+const MAIL_SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 const KEY_FILE: &str = "master.key";
 const LOCK_FILE: &str = "instance.lock";
 
@@ -88,6 +89,15 @@ impl Instance {
         }
         check_layout(&root, &auth_dir, &mail_dir, fresh)?;
         let lock = open_lock(&auth_dir, fresh, mode)?;
+        if mode == OpenMode::InitOwner {
+            // Login needs a rollback journal, and the first mailbox open needs
+            // to stage a database even when an owner is already registered.
+            for dir in [&auth_dir, &mail_dir] {
+                check_writable_directory(dir)
+                    .map_err(|e| format!("Cannot write to '{}': {e}", dir.display()))?;
+            }
+            check_optional_sidecar(&auth_dir.join(JOURNAL))?;
+        }
         let master = load_key(source, &auth_dir.join(KEY_FILE), fresh)?;
         let id = if fresh {
             Uuid::new_v4()
@@ -147,6 +157,14 @@ impl Instance {
             }
         }
         let mut conn = open_database(&db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        // SQLite can fall back to a read-only connection despite READ_WRITE.
+        if mode == OpenMode::InitOwner
+            && conn
+                .is_readonly(rusqlite::MAIN_DB)
+                .map_err(database_error)?
+        {
+            return Err("auth/instance.sqlite3 is read-only. Check the file permissions.".into());
+        }
         conn.pragma_update(None, "synchronous", "FULL")
             .map_err(database_error)?;
         conn.pragma_update(None, "foreign_keys", "ON")
@@ -635,6 +653,46 @@ fn check_layout(root: &Path, auth: &Path, mail: &Path, fresh: bool) -> Result<()
     Ok(())
 }
 
+// Check the running user's permissions without creating probe files in the instance.
+fn check_writable_directory(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{Access, AtFlags, CWD, accessat};
+        accessat(
+            CWD,
+            dir,
+            Access::READ_OK | Access::WRITE_OK | Access::EXEC_OK,
+            AtFlags::EACCESS,
+        )?;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_ADD_FILE: u32 = 0x0002;
+        const FILE_TRAVERSE: u32 = 0x0020;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        File::options()
+            .access_mode(FILE_ADD_FILE | FILE_TRAVERSE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(dir)?;
+    }
+    Ok(())
+}
+
+// Even an empty WAL or SHM can prevent the runtime from opening the database.
+// Request read/write access without creating, truncating or repairing anything.
+fn check_optional_sidecar(path: &Path) -> Result<(), String> {
+    match open_private_file(path, private_options().read(true).write(true)) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!(
+            "Cannot open SQLite sidecar '{}' for reading and writing: {e}",
+            path.display()
+        )),
+    }
+}
+
 fn create_mail_database(mail: &Path, id: Uuid) -> Result<(), String> {
     let database = bound_database_name(id);
     let staged =
@@ -663,9 +721,23 @@ fn check_mail_database(
 ) -> Result<(), String> {
     let database = bound_database_name(id);
     let path = mail.join(&database);
-    let mut file = open_private_file(&path, private_options().read(true)).map_err(|e| {
+    let mut file = open_private_file(
+        &path,
+        private_options()
+            .read(true)
+            .write(mode == OpenMode::InitOwner),
+    )
+    .map_err(|e| {
+        if mode == OpenMode::InitOwner && e.kind() == io::ErrorKind::PermissionDenied {
+            return format!("Cannot open mail/{database} for reading and writing: {e}");
+        }
         format!("Cannot open mail/{database}: {e}. Restore the complete instance backup.")
     })?;
+    if mode == OpenMode::InitOwner {
+        for suffix in MAIL_SIDECARS {
+            check_optional_sidecar(&mail.join(format!("{database}{suffix}")))?;
+        }
+    }
     let mut header = [0; 100];
     file.read_exact(&mut header).map_err(|e| {
         format!("Incomplete mail/{database}: {e}. Restore the complete instance backup.")
@@ -764,7 +836,7 @@ fn check_mail_files(mail: &Path, id: Uuid, recursive: bool) -> Result<(), String
     // Registration can precede the first database. A journal always requires
     // its matching main file, including during offline recovery.
     if !mail.join(&database).is_file() {
-        for suffix in ["-wal", "-shm", "-journal"] {
+        for suffix in MAIL_SIDECARS {
             let name = format!("{database}{suffix}");
             if mail.join(&name).try_exists().map_err(|e| e.to_string())? {
                 return Err(format!(
@@ -1191,6 +1263,7 @@ mod tests {
             let orphan = root.join("mail").join(format!("{database}{suffix}"));
             fs::write(&orphan, b"incomplete").unwrap();
             for mode in [
+                OpenMode::InitOwner,
                 OpenMode::ResetOwner,
                 OpenMode::RecoverAccess,
                 OpenMode::Serve,
@@ -1350,7 +1423,7 @@ mod tests {
         mark_mailbox_initialized(&instance.auth).unwrap();
         validate_mailbox(&mail, &instance.vault, &instance.auth).unwrap();
         drop(instance);
-        for mode in [OpenMode::Serve, OpenMode::ResetOwner] {
+        for mode in [OpenMode::Serve, OpenMode::InitOwner, OpenMode::ResetOwner] {
             drop(open(root, mode).unwrap());
         }
         check_files();
@@ -1487,7 +1560,7 @@ mod tests {
         let journal = database.with_file_name(JOURNAL);
         let vault = root.join("mail/vault.enc");
         let original = fs::read(&vault).unwrap();
-        for mode in [OpenMode::Serve, OpenMode::ResetOwner] {
+        for mode in [OpenMode::Serve, OpenMode::InitOwner, OpenMode::ResetOwner] {
             leave_hot_journal(&database);
             let snapshot = || (fs::read(&database).unwrap(), fs::read(&journal).unwrap());
             let before = snapshot();

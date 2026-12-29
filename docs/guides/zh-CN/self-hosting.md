@@ -63,6 +63,8 @@ docker compose -f compose.example.yaml run --rm --no-deps mailx \
 | `1` | 邮箱不匹配、实例被占用、配置无效、密钥或数据异常等。先排除错误再重试。 |
 | `2` | 命令参数有误，请检查 `mailx-server --help`。 |
 
+如果 `init-owner` 返回 `1` 并提示权限错误，请检查服务用户能否在 `auth/` 和 `mail/` 中创建文件，能否读写已有数据库和 SQLite 辅助文件（`-wal`、`-shm`、`-journal`）。修复挂载或权限后，在原卷上重试。请保留辅助文件，其中可能有尚未写入主库的数据。
+
 建库后注册仍可能失败。请根据退出码判断是否启动，不能只看 `/data/auth/instance.sqlite3` 是否存在。Kubernetes 的 `initContainers` 可在每次创建 Pod 时用相同镜像、卷、密钥和身份执行以下脚本。请挂载密码文件，并确保旧服务已停止。
 
 ```sh
