@@ -1319,13 +1319,32 @@ export function Workbench({ client }: { client: MailxClient }) {
     enabled: !treeLoading && !settingsQuery.isPending && mailView,
     // Keep the previous rows (dimmed) while the next folder or filter loads, so
     // switching never blanks the list. Rows from another mailbox source (a
-    // changed server) are never carried over, nor are those of another sender
-    // (going into or out of a contact view starts from an empty list).
+    // changed server), another sender (contact view), or a different search
+    // query are never carried over so stale rows cannot sit under pointer-events-none
+    // while search results load.
     placeholderData: (previous, previousQuery) => {
       const previousListQuery = previousQuery?.queryKey[3] as EmailListQuery | undefined
       const sameCorrespondent = JSON.stringify(previousListQuery?.correspondentAddresses ?? []) === JSON.stringify(listQuery.correspondentAddresses ?? [])
+      const sameSearch =
+        (previousListQuery?.text ?? null) === (listQuery.text ?? null) &&
+        (previousListQuery?.fromQuery ?? null) === (listQuery.fromQuery ?? null) &&
+        (previousListQuery?.toQuery ?? null) === (listQuery.toQuery ?? null) &&
+        (previousListQuery?.subjectQuery ?? null) === (listQuery.subjectQuery ?? null) &&
+        (previousListQuery?.bodyQuery ?? null) === (listQuery.bodyQuery ?? null) &&
+        (previousListQuery?.attachmentQuery ?? null) === (listQuery.attachmentQuery ?? null) &&
+        (previousListQuery?.hasAttachment ?? null) === (listQuery.hasAttachment ?? null) &&
+        (previousListQuery?.receivedAfter ?? null) === (listQuery.receivedAfter ?? null) &&
+        (previousListQuery?.receivedBefore ?? null) === (listQuery.receivedBefore ?? null) &&
+        JSON.stringify(previousListQuery?.tagIds ?? []) === JSON.stringify(listQuery.tagIds ?? []) &&
+        (!hasActiveSearch || (
+          (previousListQuery?.unread ?? null) === (listQuery.unread ?? null) &&
+          (previousListQuery?.starred ?? null) === (listQuery.starred ?? null) &&
+          (previousListQuery?.folderRole ?? null) === (listQuery.folderRole ?? null) &&
+          (previousListQuery?.folderId ?? null) === (listQuery.folderId ?? null)
+        ))
       return previousQuery?.queryKey[2] === sourceIdentity &&
         sameCorrespondent &&
+        sameSearch &&
         previousListQuery?.fromAddress === listQuery.fromAddress &&
         previousListQuery?.fromSenderName === listQuery.fromSenderName &&
         previousListQuery?.exactSubject === listQuery.exactSubject &&

@@ -157,7 +157,7 @@ describe('command palette', () => {
     expect(literal).toHaveAttribute('aria-disabled', 'true')
   })
 
-  it('keeps placeholder results unavailable until they match the newly queried search', async () => {
+  it('allows clicking a visible previewed message immediately even while a refined search query is still in flight', async () => {
     const client = createMockClient()
     const listEmails = client.listEmails.bind(client)
     let release!: () => void
@@ -166,16 +166,50 @@ describe('command palette', () => {
       if (query.text === '评审' && query.limit === 8) await gate
       return listEmails(query)
     })
-    const { input } = await openPalette(client)
+    try {
+      const { input } = await openPalette(client)
+      await userEvent.type(input, '路线图')
+      const preview = { name: /第三季度产品路线图评审/ }
+      await screen.findByRole('option', preview)
+      fireEvent.change(input, { target: { value: '评审' } })
+      await waitFor(() => expect(screen.getByRole('option', preview)).toHaveClass('opacity-60'))
+      expect(screen.getByRole('option', preview)).not.toHaveAttribute('aria-disabled', 'true')
+      await userEvent.click(screen.getByRole('option', preview))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      expect(await screen.findByRole('heading', { level: 2, name: '第三季度产品路线图评审' })).toBeInTheDocument()
+      expect(await screen.findByRole('button', { name: '搜索邮件' })).toHaveAccessibleDescription('评审')
+    } finally {
+      await act(async () => { release() })
+    }
+  })
+
+  it('does not hijack scope or drop the first click when the pointer passes over the alternate-scope row on the way to a previewed message', async () => {
+    const client = createMockClient()
+    const listEmails = client.listEmails.bind(client)
+    let allScopePreviewCalls = 0
+    vi.spyOn(client, 'listEmails').mockImplementation(async (query) => {
+      if (query.text === '路线图' && query.limit === 8 && query.folderRole == null) {
+        allScopePreviewCalls += 1
+      }
+      return listEmails(query)
+    })
+    const { input, palette } = await openPalette(client)
     await userEvent.type(input, '路线图')
-    const preview = { name: /第三季度产品路线图评审/ }
-    await screen.findByRole('option', preview)
-    fireEvent.change(input, { target: { value: '评审' } })
-    expect(await screen.findByRole('option', preview)).toHaveAttribute('aria-disabled', 'true')
-    await act(async () => { release() })
-    await waitFor(() => expect(screen.getByRole('option', preview)).not.toHaveAttribute('aria-disabled', 'true'))
-    await userEvent.click(screen.getByRole('option', preview))
-    expect(await screen.findByRole('button', { name: '搜索邮件' })).toHaveAccessibleDescription('评审')
+    const preview = await within(palette).findByRole('option', { name: /第三季度产品路线图评审/ })
+    const otherScope = within(palette).getByRole('option', { name: '在 全部邮件 中搜索「路线图」' })
+
+    // Simulate moving the pointer from the input down across the alternate-scope row to the preview item.
+    fireEvent.pointerMove(otherScope)
+    await userEvent.hover(otherScope)
+    expect(otherScope).toHaveAttribute('aria-selected', 'true')
+    expect(allScopePreviewCalls).toBe(0)
+    expect(within(palette).getByRole('option', { name: /第三季度产品路线图评审/ })).toBe(preview)
+
+    await userEvent.click(preview)
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(await screen.findByRole('heading', { level: 2, name: '第三季度产品路线图评审' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: '收件箱' })).toBeInTheDocument()
+    expect(allScopePreviewCalls).toBe(0)
   })
 
   it('finds the calendar by a typed command and returns to the same text', async () => {

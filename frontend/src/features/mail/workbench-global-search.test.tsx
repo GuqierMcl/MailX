@@ -1,6 +1,6 @@
-import { render, screen, waitFor, within } from '@/test/render'
+import { act, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createMockClient } from '@/lib/mock-client'
 import { withTitleBar } from '@/test/title-bar'
 import { emailQuery } from './format'
@@ -221,5 +221,46 @@ describe('global cross-folder mail search', () => {
     expect(await screen.findByRole('heading', { level: 1, name: '已发送' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '搜索邮件' })).toHaveTextContent('合同续签')
     expect(screen.getByRole('button', { name: '搜索邮件' })).not.toHaveTextContent('全部邮件')
+  })
+
+  it('does not keep stale non-clickable rows during search changes and opens a search result on the first click after Enter', async () => {
+    const client = createMockClient()
+    const baseSettings = await client.getSettings()
+    await client.updateSettings({ mail: { ...baseSettings.settings.mail, inboxView: 'simple' } })
+    const listEmails = client.listEmails.bind(client)
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    vi.spyOn(client, 'listEmails').mockImplementation(async (query) => {
+      if (query.text === '路线图' && query.limit !== 8) await gate
+      return listEmails(query)
+    })
+
+    try {
+      await renderWorkbench(client)
+      // Open a different email first so the reading pane has existing content.
+      const initialList = screen.getByRole('list', { name: '邮件列表' })
+      await userEvent.click(within(initialList).getByText('停水通知'))
+      expect(await screen.findByRole('heading', { level: 2, name: /停水通知/ })).toBeInTheDocument()
+
+      // Open the search palette and confirm its overlay disables pointer events while closing.
+      const { input } = await openPalette()
+      const overlay = document.querySelector('[data-slot="dialog-overlay"]')
+      expect(overlay).toHaveClass('data-closed:pointer-events-none')
+
+      // Apply the search with Enter while the list query is still in flight.
+      await userEvent.type(input, '路线图{Enter}')
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      // Previous non-search rows must not remain on screen as stale pointer-events-none placeholders.
+      await waitFor(() => expect(screen.queryByRole('list', { name: '邮件列表' })).not.toBeInTheDocument())
+
+      // Once the search query resolves, the very first click opens the message in the reading pane.
+      await act(async () => { release() })
+      const searchList = await screen.findByRole('list', { name: '邮件列表' })
+      expect(searchList).not.toHaveAttribute('aria-busy')
+      await userEvent.click(within(searchList).getByRole('button', { name: /第三季度产品路线图评审/ }))
+      expect(await screen.findByRole('heading', { level: 2, name: '第三季度产品路线图评审' })).toBeInTheDocument()
+    } finally {
+      await act(async () => { release() })
+    }
   })
 })
