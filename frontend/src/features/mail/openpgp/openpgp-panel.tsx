@@ -123,6 +123,7 @@ export function DecryptedBody({ client, emailId, sender, message, attachmentDisp
   const attachments = toOpenPgpAttachmentSummaries(message)
   const attachmentSection = attachments.length > 0 ? (
     <AttachmentList
+      key={emailId}
       client={client}
       emailId={emailId}
       attachments={attachments}
@@ -131,6 +132,9 @@ export function DecryptedBody({ client, emailId, sender, message, attachmentDisp
       saveOne={(attachment, options) => client.saveOpenPgpAttachment(emailId, Number(attachment.id), options)}
       openOne={client.openOpenPgpAttachment
         ? (attachment, options) => client.openOpenPgpAttachment!(emailId, Number(attachment.id), options)
+        : undefined}
+      copyOne={client.copyOpenPgpAttachment
+        ? (attachment, options) => client.copyOpenPgpAttachment!(emailId, Number(attachment.id), options)
         : undefined}
     />
   ) : null

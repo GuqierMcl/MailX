@@ -1,5 +1,5 @@
 //! Temporary local copies created when the user opens an attachment with the
-//! system default program.
+//! system default program or copies an attachment to the OS clipboard.
 //!
 //! Copies live only inside MailX's own data directory — never in the user's
 //! download folder — under one folder per message and part so attachments that
@@ -7,24 +7,32 @@
 //!
 //! ```text
 //! opened-attachments/
-//! ├── index.json                 last successful open, per copy
+//! ├── index.json                 last successful open or copy, per entry
 //! ├── <email id>/
-//! │   ├── p2/                    part 2 of the stored message
+//! │   ├── p2/                    part 2 of the stored message (opened, read-only)
 //! │   │   └── report.pdf
-//! │   └── d1/                    attachment 1 of a decrypted OpenPGP message
+//! │   ├── cp2/                   part 2 of the stored message (copied, writable)
+//! │   │   └── report.pdf
+//! │   ├── d1/                    attachment 1 of a decrypted OpenPGP message (opened, read-only)
+//! │   │   └── report.pdf
+//! │   └── dc1/                   attachment 1 of a decrypted OpenPGP message (copied, writable)
 //! │       └── report.pdf
 //! ```
 //!
 //! Regular attachments and decrypted OpenPGP attachments use separate prefixes
-//! (`p` and `d`) because their indexes come from different MIME entities.
+//! (`p`/`cp` and `d`/`dc`) because their indexes come from different MIME
+//! entities and opened copies stay read-only while clipboard copies stay
+//! writable (`0600` on Unix) so pasted files do not inherit a read-only flag.
 //! Decrypted copies are plaintext files on disk and therefore use a much
 //! shorter retention window ([`DECRYPTED_RETENTION_DAYS`]) than regular ones
-//! ([`REGULAR_RETENTION_DAYS`]). Retention is always measured from the last
-//! successful open recorded in `index.json`, never from file timestamps.
+//! ([`REGULAR_RETENTION_DAYS`]). Because decrypted folders always start with
+//! `d`, orphan cleanup applies the 24-hour window even if `index.json` is lost.
+//! Retention is always measured from the last successful open or copy recorded
+//! in `index.json`, never from file timestamps.
 use std::{
     collections::BTreeMap,
     fs::{self, OpenOptions},
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -81,6 +89,19 @@ impl AttachmentCopyKey {
     /// An attachment of a decrypted OpenPGP message.
     pub fn decrypted(email_id: &str, index: u32) -> Result<Self, AppError> {
         Self::new(email_id, format!("d{index}"), true)
+    }
+
+    /// A writable local copy of a stored attachment staged for clipboard copy.
+    /// Uses its own folder (`cp`) so it never collides with a read-only opened copy.
+    pub fn regular_copy(email_id: &str, part_index: u32) -> Result<Self, AppError> {
+        Self::new(email_id, format!("cp{part_index}"), false)
+    }
+
+    /// A writable local copy of a decrypted OpenPGP attachment staged for
+    /// clipboard copy. The leading `d` preserves the 24-hour decrypted
+    /// retention window even during orphan cleanup.
+    pub fn decrypted_copy(email_id: &str, index: u32) -> Result<Self, AppError> {
+        Self::new(email_id, format!("dc{index}"), true)
     }
 
     fn new(email_id: &str, part: String, decrypted: bool) -> Result<Self, AppError> {
@@ -201,6 +222,21 @@ impl OpenedAttachmentStore {
     /// accidental edits. An intact, read-only copy of the same size is reused
     /// instead of rewriting a file another program may still have open.
     pub fn stage(&self, request: StageRequest<'_>) -> Result<StagedCopy, AppError> {
+        self.stage_with_mode(request, true)
+    }
+
+    /// Writes `bytes` for `request.key` as a normal writable (owner-only on Unix)
+    /// copy suitable for placing on the OS clipboard as a file reference, so
+    /// pasting into a file manager does not inherit a read-only flag.
+    pub fn stage_copy(&self, request: StageRequest<'_>) -> Result<StagedCopy, AppError> {
+        self.stage_with_mode(request, false)
+    }
+
+    fn stage_with_mode(
+        &self,
+        request: StageRequest<'_>,
+        read_only: bool,
+    ) -> Result<StagedCopy, AppError> {
         if !valid_file_name(request.file_name) {
             return Err(storage_error());
         }
@@ -219,12 +255,13 @@ impl OpenedAttachmentStore {
                 && !record.sha256.is_empty()
                 && record.sha256 == digest
                 && is_intact(&destination, record, request.bytes.len())
-                && is_read_only(&destination)
+                && has_expected_mode(&destination, read_only)
+                && (read_only || file_matches_bytes(&destination, request.bytes))
         });
         let path = if reusable {
             destination
         } else {
-            write_copy(&directory, request.file_name, request.bytes)?
+            write_copy(&directory, request.file_name, request.bytes, read_only)?
         };
         let file_name = path
             .file_name()
@@ -357,13 +394,60 @@ fn is_intact(path: &Path, record: &CopyRecord, expected_size: usize) -> bool {
             .is_ok_and(|metadata| metadata.file_type().is_file() && metadata.len() == record.size)
 }
 
+#[cfg(any(not(unix), test))]
 fn is_read_only(path: &Path) -> bool {
     fs::symlink_metadata(path)
         .map(|metadata| metadata.permissions().readonly())
         .unwrap_or(false)
 }
 
-fn write_copy(directory: &Path, file_name: &str, bytes: &[u8]) -> Result<PathBuf, AppError> {
+fn has_expected_mode(path: &Path, read_only: bool) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let expected = if read_only { 0o400 } else { 0o600 };
+        fs::symlink_metadata(path)
+            .map(|metadata| metadata.permissions().mode() & 0o777 == expected)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        is_read_only(path) == read_only
+    }
+}
+
+/// Compares `path` against `expected` in fixed-size chunks so reusing a large
+/// writable copy never allocates a second full copy in memory.
+fn file_matches_bytes(path: &Path, expected: &[u8]) -> bool {
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut buf = [0u8; 32 * 1024];
+    let mut offset = 0usize;
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => return offset == expected.len(),
+            Ok(n) => {
+                let Some(slice) = expected.get(offset..offset + n) else {
+                    return false;
+                };
+                if &buf[..n] != slice {
+                    return false;
+                }
+                offset += n;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        }
+    }
+}
+
+fn write_copy(
+    directory: &Path,
+    file_name: &str,
+    bytes: &[u8],
+    read_only: bool,
+) -> Result<PathBuf, AppError> {
     let temporary = directory.join(format!(".{}.{}.part", file_name, Uuid::new_v4()));
     let written = (|| -> std::io::Result<()> {
         let mut file = OpenOptions::new()
@@ -377,7 +461,7 @@ fn write_copy(directory: &Path, file_name: &str, bytes: &[u8]) -> Result<PathBuf
         let _ = fs::remove_file(&temporary);
         return Err(storage_error());
     }
-    if set_read_only(&temporary, true).is_err() {
+    if set_read_only(&temporary, read_only).is_err() {
         let _ = fs::remove_file(&temporary);
         return Err(storage_error());
     }
@@ -699,6 +783,149 @@ mod tests {
         assert!(
             store
                 .stage(StageRequest {
+                    key: &key,
+                    file_name: "report.pdf",
+                    bytes: b"overwrite",
+                    opened_at: 1,
+                })
+                .is_err()
+        );
+        assert_eq!(fs::read(&victim).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn stage_copy_writes_writable_isolated_copies_with_expected_retention() {
+        let (_dir, store) = store();
+        let opened = store
+            .stage(StageRequest {
+                key: &AttachmentCopyKey::regular(EMAIL_A, 1).unwrap(),
+                file_name: "report.pdf",
+                bytes: b"payload",
+                opened_at: 1_000,
+            })
+            .unwrap();
+        let copied_reg = store
+            .stage_copy(StageRequest {
+                key: &AttachmentCopyKey::regular_copy(EMAIL_A, 1).unwrap(),
+                file_name: "report.pdf",
+                bytes: b"payload",
+                opened_at: 1_000,
+            })
+            .unwrap();
+        let copied_dec = store
+            .stage_copy(StageRequest {
+                key: &AttachmentCopyKey::decrypted_copy(EMAIL_A, 1).unwrap(),
+                file_name: "secret.pdf",
+                bytes: b"secret",
+                opened_at: 1_000,
+            })
+            .unwrap();
+
+        assert_ne!(opened.path, copied_reg.path);
+        assert_ne!(copied_reg.path, copied_dec.path);
+        assert!(is_read_only(&opened.path));
+        assert!(!is_read_only(&copied_reg.path));
+        assert!(!is_read_only(&copied_dec.path));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&copied_reg.path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            assert_eq!(
+                fs::metadata(&copied_dec.path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+
+        // Exact-byte reuse when untouched; replaced if modified on disk.
+        let reused = store
+            .stage_copy(StageRequest {
+                key: &AttachmentCopyKey::regular_copy(EMAIL_A, 1).unwrap(),
+                file_name: "report.pdf",
+                bytes: b"payload",
+                opened_at: 1_100,
+            })
+            .unwrap();
+        assert!(reused.reused);
+        assert_eq!(reused.path, copied_reg.path);
+
+        fs::write(&copied_reg.path, b"tamperd").unwrap();
+        let refreshed = store
+            .stage_copy(StageRequest {
+                key: &AttachmentCopyKey::regular_copy(EMAIL_A, 1).unwrap(),
+                file_name: "report.pdf",
+                bytes: b"payload",
+                opened_at: 1_200,
+            })
+            .unwrap();
+        assert!(!refreshed.reused);
+        assert_eq!(fs::read(&refreshed.path).unwrap(), b"payload");
+        assert!(!is_read_only(&refreshed.path));
+
+        // Cleanup expires decrypted clipboard copy after 24h while keeping regular copy.
+        let report = store.cleanup(
+            REGULAR_RETENTION_DAYS,
+            DECRYPTED_RETENTION_DAYS,
+            1_000 + 2 * SECONDS_PER_DAY,
+        );
+        assert_eq!(report.removed, 1);
+        assert!(!copied_dec.path.exists());
+        assert!(copied_reg.path.exists());
+        assert!(opened.path.exists());
+    }
+
+    #[test]
+    fn orphan_cleanup_applies_shorter_window_to_decrypted_clipboard_copies() {
+        let (_dir, store) = store();
+        let copied_reg = store
+            .stage_copy(StageRequest {
+                key: &AttachmentCopyKey::regular_copy(EMAIL_A, 2).unwrap(),
+                file_name: "regular.pdf",
+                bytes: b"regular",
+                opened_at: 1_000,
+            })
+            .unwrap();
+        let copied_dec = store
+            .stage_copy(StageRequest {
+                key: &AttachmentCopyKey::decrypted_copy(EMAIL_A, 2).unwrap(),
+                file_name: "secret.pdf",
+                bytes: b"secret",
+                opened_at: 1_000,
+            })
+            .unwrap();
+
+        // Drop the index so both directories become orphans classified only by folder prefix.
+        fs::remove_file(store.root().join(INDEX_FILE_NAME)).unwrap();
+        *store.index.lock().unwrap() = None;
+
+        // `unix_now()` is close to the directory mtime; advancing `now` by 2 days
+        // expires `dc2` (1 day window) while keeping `cp2` (30 day window).
+        let now = unix_now();
+        let report = store.cleanup(
+            REGULAR_RETENTION_DAYS,
+            DECRYPTED_RETENTION_DAYS,
+            now + 2 * SECONDS_PER_DAY,
+        );
+        assert_eq!(report.removed, 1);
+        assert!(!copied_dec.path.exists());
+        assert!(copied_reg.path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stage_copy_refuses_to_overwrite_a_symlink() {
+        let (_dir, store) = store();
+        let key = AttachmentCopyKey::regular_copy(EMAIL_A, 4).unwrap();
+        let dir = key.directory(store.root());
+        fs::create_dir_all(&dir).unwrap();
+        let victim = _dir.path().join("victim-copy.txt");
+        fs::write(&victim, b"keep").unwrap();
+        std::os::unix::fs::symlink(&victim, dir.join("report.pdf")).unwrap();
+        assert!(
+            store
+                .stage_copy(StageRequest {
                     key: &key,
                     file_name: "report.pdf",
                     bytes: b"overwrite",

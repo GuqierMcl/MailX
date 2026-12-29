@@ -4,14 +4,16 @@ import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Alert02Icon, Attachment01Icon, Download04Icon, Folder01Icon, SquareArrowUpRightIcon, Tick02Icon, ViewIcon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, Attachment01Icon, Copy01Icon, Download04Icon, Folder01Icon, SquareArrowUpRightIcon, Tick02Icon, ViewIcon } from '@hugeicons/core-free-icons'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover'
+import { toast } from '@/components/ui/toast'
 import { FailureBoundary } from '@/components/failure-boundary'
+import { supports } from '@/lib/host/capabilities'
 import { reportFailureTo } from '@/lib/report-failure'
 import type { AttachmentDisplay, AttachmentPosition, AttachmentSummary } from '@/generated/accounts'
 import { Spinner } from '@/components/ui/spinner'
-import { clientFailure, clientFailureCode, type AttachmentOpenOutcome, type AttachmentSaveOutcome, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
+import { clientFailure, clientFailureCode, type AttachmentCopyOutcome, type AttachmentOpenOutcome, type AttachmentSaveOutcome, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
 import { useSettings } from '@/features/settings/settings-queries'
@@ -109,6 +111,8 @@ function useNestedOverlayGuard() {
 export type SaveOneAttachment = (attachment: AttachmentSummary, options?: { prompt?: boolean }) => Promise<AttachmentSaveOutcome>
 /** Opens one listed attachment with the system default program. */
 export type OpenOneAttachment = (attachment: AttachmentSummary, options?: { confirm?: boolean }) => Promise<AttachmentOpenOutcome>
+/** Copies one listed attachment to the OS clipboard as a file reference. */
+export type CopyOneAttachment = (attachment: AttachmentSummary, options?: { confirm?: boolean }) => Promise<AttachmentCopyOutcome>
 
 /**
  * Runs an attachment action. `notFound` can mean the message itself is gone and the
@@ -136,12 +140,14 @@ function useAttachmentListActions({
   attachments,
   saveOne,
   openOne,
+  copyOne,
 }: {
   client: MailxClient
   emailId: string
   attachments: AttachmentSummary[]
   saveOne?: SaveOneAttachment
   openOne?: OpenOneAttachment
+  copyOne?: CopyOneAttachment
 }) {
   const rereadWhenGone = useRereadWhenGone(emailId)
   const settings = useSettings(client)
@@ -206,8 +212,13 @@ function useAttachmentListActions({
   const openStored: OpenOneAttachment | undefined = client.openAttachment
     ? (file, options) => client.openAttachment!(emailId, file.id, options)
     : undefined
+  const canCopyFiles = supports('osClipboardFiles')
+  const copyStored: CopyOneAttachment | undefined = canCopyFiles && client.copyAttachment
+    ? (file, options) => client.copyAttachment!(emailId, file.id, options)
+    : undefined
   const saveListed = saveOne ?? saveStored
   const openListed = saveOne ? openOne : openStored
+  const copyListed = saveOne ? (canCopyFiles ? copyOne : undefined) : copyStored
 
   return {
     directSave,
@@ -223,10 +234,11 @@ function useAttachmentListActions({
     openPreview,
     saveFile: ((file, options) => rereadWhenGone(() => saveListed(file, options))) satisfies SaveOneAttachment,
     openFile: openListed && (((file, options) => rereadWhenGone(() => openListed(file, options))) satisfies OpenOneAttachment),
+    copyFile: copyListed && (((file, options) => rereadWhenGone(() => copyListed(file, options))) satisfies CopyOneAttachment),
   }
 }
 
-export function AttachmentList({ client, emailId, attachments, mode = 'full', position = 'bottom', className, saveOne, openOne }: {
+export function AttachmentList({ client, emailId, attachments, mode = 'full', position = 'bottom', className, saveOne, openOne, copyOne }: {
   client: MailxClient
   emailId: string
   mode?: AttachmentDisplay
@@ -241,6 +253,8 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', po
   saveOne?: SaveOneAttachment
   /** Replaces the stored-message open, as for the files of a decrypted message. */
   openOne?: OpenOneAttachment
+  /** Replaces the stored-message clipboard copy, as for the files of a decrypted message. */
+  copyOne?: CopyOneAttachment
 }) {
   useTranslation()
   const {
@@ -257,7 +271,8 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', po
     openPreview,
     saveFile,
     openFile,
-  } = useAttachmentListActions({ client, emailId, attachments, saveOne, openOne })
+    copyFile,
+  } = useAttachmentListActions({ client, emailId, attachments, saveOne, openOne, copyOne })
 
   const [expanded, setExpanded] = useState(false)
   const [hoverOpen, setHoverOpen] = useState(false)
@@ -275,13 +290,14 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', po
         const canPreview = previewableImages.some((item) => item.id === attachment.id)
         return (
           <AttachmentItem
-            key={attachment.id}
+            key={`${emailId}:${attachment.id}`}
             client={client}
             emailId={emailId}
             attachment={attachment}
             directSave={directSave}
             save={saveFile}
             open={openFile}
+            copy={copyFile}
             onPreview={canPreview ? () => openPreview(attachment.id) : undefined}
             onSaveAllZip={!saveOne && listed.length > 1 ? () => void pack(listed.map((a) => a.id), () => setSelecting(false)) : undefined}
             savingAllZip={save.kind === 'saving'}
@@ -379,6 +395,7 @@ export function HeaderAttachmentButton({
   attachments,
   saveOne,
   openOne,
+  copyOne,
   className,
 }: {
   client: MailxClient
@@ -386,6 +403,7 @@ export function HeaderAttachmentButton({
   attachments: AttachmentSummary[]
   saveOne?: SaveOneAttachment
   openOne?: OpenOneAttachment
+  copyOne?: CopyOneAttachment
   className?: string
 }) {
   useTranslation()
@@ -403,7 +421,8 @@ export function HeaderAttachmentButton({
     openPreview,
     saveFile,
     openFile,
-  } = useAttachmentListActions({ client, emailId, attachments, saveOne, openOne })
+    copyFile,
+  } = useAttachmentListActions({ client, emailId, attachments, saveOne, openOne, copyOne })
   const [open, setOpen] = useState(false)
   const popoverGuard = useNestedOverlayGuard()
   const packPercent = useBodyDownloadPercent(client, emailId, save.kind === 'saving')
@@ -475,13 +494,14 @@ export function HeaderAttachmentButton({
               const canPreview = previewableImages.some((item) => item.id === attachment.id)
               return (
                 <AttachmentItem
-                  key={attachment.id}
+                  key={`${emailId}:${attachment.id}`}
                   client={client}
                   emailId={emailId}
                   attachment={attachment}
                   directSave={directSave}
                   save={saveFile}
                   open={openFile}
+                  copy={copyFile}
                   fullWidth
                   onPreview={canPreview ? () => {
                     setOpen(false)
@@ -516,13 +536,14 @@ export function HeaderAttachmentButton({
   )
 }
 
-function AttachmentItem({ client, emailId, attachment, directSave, save: saveFile, open: openFile, onPreview, onSaveAllZip, savingAllZip = false, onNestedOverlayChange, fullWidth = false }: {
+function AttachmentItem({ client, emailId, attachment, directSave, save: saveFile, open: openFile, copy: copyFile, onPreview, onSaveAllZip, savingAllZip = false, onNestedOverlayChange, fullWidth = false }: {
   client: MailxClient
   emailId: string
   attachment: AttachmentSummary
   directSave: boolean
   save: SaveOneAttachment
   open?: OpenOneAttachment
+  copy?: CopyOneAttachment
   onPreview?: () => void
   onSaveAllZip?: () => void
   savingAllZip?: boolean
@@ -537,20 +558,41 @@ function AttachmentItem({ client, emailId, attachment, directSave, save: saveFil
   const [revealState, setRevealState] = useState<{ key: string; token: string } | null>(null)
   const [opening, setOpening] = useState(false)
   const [openError, setOpenError] = useState<ClientFailure | null>(null)
-  const [pendingOpen, setPendingOpen] = useState<PendingAttachmentOpen | null>(null)
+  const [pendingAction, setPendingAction] = useState<PendingAttachmentOpen | null>(null)
+  const [copyState, setCopyState] = useState<'idle' | 'copying' | 'copied'>('idle')
+  const [copyError, setCopyError] = useState<ClientFailure | null>(null)
   const busy = state.kind === 'saving'
+  const copying = copyState === 'copying'
   const itemKey = `${emailId}:${attachment.id}`
+  const mountedRef = useRef(true)
+  const activeKeyRef = useRef(itemKey)
+  const copyingRef = useRef(false)
+  useEffect(() => {
+    activeKeyRef.current = itemKey
+  }, [itemKey])
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   const lastRevealToken = revealState?.key === itemKey ? revealState.token : null
-  const downloadPercent = useBodyDownloadPercent(client, emailId, busy || opening)
+  const downloadPercent = useBodyDownloadPercent(client, emailId, busy || opening || copying)
+
+  useEffect(() => {
+    if (copyState !== 'copied') return
+    const timer = setTimeout(() => setCopyState('idle'), 2500)
+    return () => clearTimeout(timer)
+  }, [copyState])
 
   useEffect(() => {
     if (!onNestedOverlayChange) return
     const dialogKey = `dialog:${itemKey}`
-    onNestedOverlayChange(dialogKey, pendingOpen !== null)
+    onNestedOverlayChange(dialogKey, pendingAction !== null)
     return () => {
       onNestedOverlayChange(dialogKey, false)
     }
-  }, [onNestedOverlayChange, itemKey, pendingOpen])
+  }, [onNestedOverlayChange, itemKey, pendingAction])
 
   useEffect(() => {
     if (!onNestedOverlayChange) return
@@ -579,30 +621,89 @@ function AttachmentItem({ client, emailId, attachment, directSave, save: saveFil
     setOpening(true)
     openFile(attachment).then(
       (outcome) => {
+        if (!mountedRef.current || activeKeyRef.current !== itemKey) return
         setOpening(false)
         if (outcome.status === 'confirmationRequired') {
-          setPendingOpen({
+          setPendingAction({
             fileName: outcome.fileName,
             mimeType: outcome.mimeType,
             risk: outcome.risk,
             decrypted: outcome.decrypted,
+            mode: 'open',
           })
         }
       },
       (error: unknown) => {
+        if (!mountedRef.current || activeKeyRef.current !== itemKey) return
         setOpening(false)
         setOpenError(clientFailure(error))
       },
     )
   }
-  const confirmOpen = async () => {
+  const confirmPendingAction = async () => {
+    if (!pendingAction) return
+    if (pendingAction.mode === 'copy') {
+      if (!copyFile) return
+      const outcome = await copyFile(attachment, { confirm: true })
+      if (outcome.status !== 'copied') {
+        throw new Error(t('mail:copyDecryptedFailed'))
+      }
+      if (mountedRef.current && activeKeyRef.current === itemKey) {
+        setPendingAction(null)
+        setCopyError(null)
+        setCopyState('copied')
+      }
+      toast.success(t('mail:attachmentCopied'))
+      return
+    }
     if (!openFile) return
     const outcome = await openFile(attachment, { confirm: true })
     if (outcome.status !== 'opened') {
       throw new Error(t('mail:openRiskFailed'))
     }
-    setPendingOpen(null)
-    setOpenError(null)
+    if (mountedRef.current && activeKeyRef.current === itemKey) {
+      setPendingAction(null)
+      setOpenError(null)
+    }
+  }
+  const copy = () => {
+    if (!copyFile || copyingRef.current) return
+    const startedKey = itemKey
+    copyingRef.current = true
+    setCopyError(null)
+    setCopyState('copying')
+    copyFile(attachment).then(
+      (outcome) => {
+        copyingRef.current = false
+        if (!mountedRef.current || activeKeyRef.current !== startedKey) {
+          if (outcome.status === 'copied') toast.success(t('mail:attachmentCopied'))
+          return
+        }
+        if (outcome.status === 'confirmationRequired') {
+          setCopyState('idle')
+          setPendingAction({
+            fileName: outcome.fileName,
+            mimeType: attachment.mimeType,
+            risk: 'none',
+            decrypted: outcome.decrypted,
+            mode: 'copy',
+          })
+          return
+        }
+        setCopyState('copied')
+        toast.success(t('mail:attachmentCopied'))
+      },
+      (error: unknown) => {
+        copyingRef.current = false
+        const failure = clientFailure(error)
+        if (!mountedRef.current || activeKeyRef.current !== startedKey) {
+          toast.error(t('mail:attachmentCopyFailed'), { description: errorText(failure) })
+          return
+        }
+        setCopyState('idle')
+        setCopyError(failure)
+      },
+    )
   }
   const reveal = (token: string) => {
     client.revealSavedAttachment(token).catch((error: unknown) => {
@@ -610,14 +711,15 @@ function AttachmentItem({ client, emailId, attachment, directSave, save: saveFil
     })
   }
   const icon = state.kind === 'saved' ? Tick02Icon : state.kind === 'failed' ? Alert02Icon : Download04Icon
-  const primaryAction = onPreview ?? (openFile ? open : undefined)
+  const copyIcon = copyState === 'copied' ? Tick02Icon : copyError ? Alert02Icon : Copy01Icon
+  const hasPrimaryAction = Boolean(onPreview || openFile)
   const primaryAriaLabel = onPreview
     ? t('mail:previewAttachment', { filename })
     : t('mail:openAttachment', { filename })
   const labelContent = (
     <>
       <HugeiconsIcon icon={visual.icon} className={cn('size-4 shrink-0', visual.iconClass)} aria-hidden="true" />
-      <span className={cn('min-w-0 truncate font-medium text-foreground', !primaryAction && attachment.filename && 'select-text')} title={filename}>{displayFilename}</span>
+      <span className={cn('min-w-0 truncate font-medium text-foreground', !hasPrimaryAction && attachment.filename && 'select-text')} title={filename}>{displayFilename}</span>
       <span className="shrink-0 text-muted-foreground tabular-nums">
         {downloadPercent !== null ? `${formatSize(attachment.size)} · ${downloadPercent}%` : formatSize(attachment.size)}
       </span>
@@ -632,6 +734,8 @@ function AttachmentItem({ client, emailId, attachment, directSave, save: saveFil
         onPreview={onPreview}
         onOpen={openFile ? open : undefined}
         opening={opening}
+        onCopy={copyFile ? copy : undefined}
+        copying={copying}
         directSave={directSave}
         onSave={save}
         saving={busy}
@@ -644,10 +748,10 @@ function AttachmentItem({ client, emailId, attachment, directSave, save: saveFil
           'flex max-w-full items-center gap-1.5 rounded-lg bg-muted/55 py-1.5 pr-1.5 pl-2.5 text-xs transition-colors hover:bg-muted/85 data-popup-open:bg-muted/85 dark:bg-white/[0.05] dark:hover:bg-white/[0.09] dark:data-popup-open:bg-white/[0.09]',
           fullWidth && 'w-full justify-between',
         )}>
-          {primaryAction ? (
+          {hasPrimaryAction ? (
             <button
               type="button"
-              onClick={primaryAction}
+              onClick={onPreview ?? open}
               disabled={!onPreview && opening}
               aria-label={primaryAriaLabel}
               title={filename}
@@ -690,6 +794,21 @@ function AttachmentItem({ client, emailId, attachment, directSave, save: saveFil
                 {opening ? <Spinner className="size-3.5" aria-label={t('mail:openingAttachment')} /> : <HugeiconsIcon icon={SquareArrowUpRightIcon} className="size-3.5" />}
               </button>
             )}
+            {copyFile && (
+              <button
+                type="button"
+                onClick={copy}
+                disabled={copying}
+                aria-label={t('mail:copyAttachment', { filename })}
+                title={copyState === 'copied' ? t('mail:attachmentCopied') : t('mail:copyAttachmentLabel')}
+                className={cn(
+                  'flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-hidden transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none',
+                  copyError && 'text-destructive',
+                )}
+              >
+                {copying ? <Spinner className="size-3.5" aria-label={t('mail:copyingAttachment')} /> : <HugeiconsIcon icon={copyIcon} className="size-3.5" />}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => save(false)}
@@ -722,12 +841,13 @@ function AttachmentItem({ client, emailId, attachment, directSave, save: saveFil
       {state.kind === 'started' && <DownloadStarted className="px-1" />}
       {state.kind === 'failed' && <span role="alert" className="px-1 text-xs text-destructive">{errorText(state.failure)}</span>}
       {openError && <span role="alert" className="px-1 text-xs text-destructive">{errorText(openError)}</span>}
-      {openFile && (
+      {copyError && <span role="alert" className="px-1 text-xs text-destructive">{errorText(copyError)}</span>}
+      {(openFile || copyFile) && (
         <AttachmentOpenDialog
-          key={pendingOpen ? `${pendingOpen.fileName}:${pendingOpen.risk}:${String(pendingOpen.decrypted)}` : 'closed'}
-          pending={pendingOpen}
-          onCancel={() => setPendingOpen(null)}
-          onConfirm={confirmOpen}
+          key={pendingAction ? `${pendingAction.mode ?? 'open'}:${pendingAction.fileName}:${pendingAction.risk}:${String(pendingAction.decrypted)}` : 'closed'}
+          pending={pendingAction}
+          onCancel={() => setPendingAction(null)}
+          onConfirm={confirmPendingAction}
         />
       )}
     </li>

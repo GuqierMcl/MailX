@@ -14,12 +14,13 @@ import { errorText } from '@/i18n/errors'
 import { t } from '@/i18n'
 import { clientFailure, type ClientFailure } from '@/lib/mailx-client'
 
-/** What the host reported before writing a temporary copy to open an attachment. */
+/** What the host reported before writing a temporary copy to open or copy an attachment. */
 export type PendingAttachmentOpen = {
   fileName: string
   mimeType: string
   risk: 'none' | 'binary' | 'script'
   decrypted: boolean
+  mode?: 'open' | 'copy'
 }
 
 /**
@@ -42,12 +43,17 @@ export function AttachmentOpenDialog({
 
   const risky = pending !== null && pending.risk !== 'none'
   const decrypted = pending?.decrypted ?? false
+  const isCopy = pending?.mode === 'copy'
   const title = risky
     ? t('mail:openRiskTitle')
-    : t('mail:openDecryptedTitle')
+    : isCopy
+      ? t('mail:copyDecryptedTitle')
+      : t('mail:openDecryptedTitle')
   const confirmLabel = risky
     ? t('mail:openRiskConfirm')
-    : t('mail:openDecryptedConfirm')
+    : isCopy
+      ? t('mail:copyDecryptedConfirm')
+      : t('mail:openDecryptedConfirm')
 
   return (
     <AlertDialog open={pending !== null} onOpenChange={(open) => {
@@ -69,7 +75,7 @@ export function AttachmentOpenDialog({
             )}
             {decrypted && pending && (
               <AlertDialogDescription>
-                {t('mail:openDecryptedPlaintextHint', { name: pending.fileName })}
+                {t(isCopy ? 'mail:copyDecryptedPlaintextHint' : 'mail:openDecryptedPlaintextHint', { name: pending.fileName })}
               </AlertDialogDescription>
             )}
           </div>

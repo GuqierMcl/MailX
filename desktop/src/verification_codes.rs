@@ -107,6 +107,15 @@ pub(crate) fn write_clipboard_image(
     state.write_image(width, height, rgba)
 }
 
+pub(crate) fn write_clipboard_files(
+    app: &AppHandle,
+    paths: &[std::path::PathBuf],
+    exclude_from_history: bool,
+) -> Result<(), AppError> {
+    let state = app.state::<VerificationCodes>();
+    state.write_files(paths, exclude_from_history)
+}
+
 impl VerificationCodes {
     fn write(&self, code: &str) -> Result<(), AppError> {
         const MAX_ATTEMPTS: usize = 3;
@@ -153,6 +162,77 @@ impl VerificationCodes {
         }
         Ok(())
     }
+
+    fn write_files(
+        &self,
+        paths: &[std::path::PathBuf],
+        exclude_from_history: bool,
+    ) -> Result<(), AppError> {
+        const MAX_ATTEMPTS: usize = 3;
+        const RETRY_DELAY: Duration = Duration::from_millis(15);
+
+        for attempt in 0..MAX_ATTEMPTS {
+            {
+                let mut clipboard = self.clipboard.lock().map_err(|_| internal())?;
+                if clipboard.is_none()
+                    && let Ok(instance) = arboard::Clipboard::new()
+                {
+                    *clipboard = Some(instance);
+                }
+                if let Some(instance) = clipboard.as_mut() {
+                    match set_clipboard_file_list(instance, paths, exclude_from_history) {
+                        Ok(()) => return Ok(()),
+                        Err(arboard::Error::ConversionFailure) => return Err(internal()),
+                        Err(_) => {
+                            *clipboard = None;
+                        }
+                    }
+                }
+            }
+            if attempt + 1 < MAX_ATTEMPTS {
+                std::thread::sleep(RETRY_DELAY);
+            }
+        }
+        Err(internal())
+    }
+}
+
+fn set_clipboard_file_list(
+    instance: &mut arboard::Clipboard,
+    paths: &[std::path::PathBuf],
+    exclude_from_history: bool,
+) -> Result<(), arboard::Error> {
+    // arboard 3.7's Windows Set::file_list writes CF_HDROP without calling
+    // EmptyClipboard(), leaving stale text/image formats on the clipboard.
+    #[cfg(target_os = "windows")]
+    instance.clear()?;
+
+    if exclude_from_history {
+        #[cfg(target_os = "macos")]
+        {
+            use arboard::SetExtApple;
+            return instance.set().exclude_from_history().file_list(paths);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use arboard::SetExtWindows;
+            return instance.set().exclude_from_monitoring().file_list(paths);
+        }
+        #[cfg(all(
+            unix,
+            not(any(
+                target_os = "macos",
+                target_os = "ios",
+                target_os = "android",
+                target_os = "emscripten"
+            ))
+        ))]
+        {
+            use arboard::SetExtLinux;
+            return instance.set().exclude_from_history().file_list(paths);
+        }
+    }
+    instance.set().file_list(paths)
 }
 
 /// Register undo for both UI and native callers. The UI gets its own response;

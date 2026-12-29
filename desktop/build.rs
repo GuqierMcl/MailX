@@ -225,6 +225,7 @@ fn main() {
             "attachments_save",
             "attachments_reveal",
             "attachments_open",
+            "attachments_copy",
             "attachments_preview_image",
             "emails_preview_body_image",
             "emails_hydrate_body_image",
