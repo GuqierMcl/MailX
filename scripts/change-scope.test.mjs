@@ -12,6 +12,7 @@ describe("changeScope", () => {
     [["website/README.md", "docs/architecture/overview.md"], "site", true, false],
     [["README.md", "docs/architecture/overview.md"], "docs", false, false],
     [["CHANGELOG.md"], "docs", true, false],
+    [["mobile/CHANGELOG.md"], "docs", false, false],
     [["website/src/a.ts", "frontend/src/App.tsx"], "code", true, false],
     [["website/package.json", "bun.lock"], "code", true, false],
     [["frontend/public/favicon.svg"], "code", true, false],

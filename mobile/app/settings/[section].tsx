@@ -14,6 +14,7 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import Constants from "expo-constants";
 import { Stack, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
@@ -69,7 +70,7 @@ import {
 } from "@/features/settings/settings-helpers";
 import { SyncBackupSection } from "@/features/settings/SyncBackupSection";
 import {
-  canAccountSend,
+  accountSupportsSending,
   formatSignatureSingleLinePreview,
   htmlToEditablePlainText,
   plainTextToHtml,
@@ -80,8 +81,17 @@ import { formatMobileError } from "@/lib/errors";
 import { mobileClient } from "@/lib/mobile-client";
 import { useMailxApp } from "@/state/app-context";
 import { useMailxTheme } from "@/theme/theme-context";
+import mobilePackage from "../../package.json";
 
-const APP_VERSION = "0.1.0";
+const APP_VERSION =
+  (Constants.expoConfig?.extra?.mobileVersion as string | undefined) ??
+  Constants.expoConfig?.version ??
+  mobilePackage.version;
+const APP_BUILD_NUMBER =
+  (Constants.expoConfig?.extra?.buildCode as number | undefined) ??
+  Constants.expoConfig?.ios?.buildNumber ??
+  Constants.expoConfig?.android?.versionCode ??
+  null;
 const SWIPE_OPTIONS: SwipeAction[] = [
   "archive",
   "read",
@@ -523,7 +533,7 @@ export default function SettingsSectionScreen() {
   };
 
   const sendableAccounts = useMemo(
-    () => accounts.filter(canAccountSend),
+    () => accounts.filter(accountSupportsSending),
     [accounts],
   );
 
@@ -2439,6 +2449,23 @@ export default function SettingsSectionScreen() {
                   { backgroundColor: palette.surfaceMuted },
                 ]}
               >
+                {APP_BUILD_NUMBER !== null ? (
+                  <View style={styles.infoRow}>
+                    <Text
+                      style={[styles.infoLabel, { color: palette.textMuted }]}
+                    >
+                      {t("settings:mobile.aboutBuildNumber", {
+                        defaultValue: "Build",
+                      })}
+                    </Text>
+                    <Text
+                      selectable
+                      style={[styles.infoValue, { color: palette.text }]}
+                    >
+                      {String(APP_BUILD_NUMBER)}
+                    </Text>
+                  </View>
+                ) : null}
                 <View style={styles.infoRow}>
                   <Text
                     style={[styles.infoLabel, { color: palette.textMuted }]}

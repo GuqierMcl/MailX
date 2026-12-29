@@ -7,6 +7,8 @@ import type {
   Signature,
 } from "@mailx/generated/accounts";
 
+import { isMobileOAuthProviderId } from "@/features/accounts/oauth-helpers";
+
 const FINGERPRINT_IGNORED = /[\s\u0085\u200b\ufeff]/gu;
 
 const EMAIL_LOCAL_RE = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+$/;
@@ -347,9 +349,18 @@ export function mentionsAttachmentWithoutFiles(
   return ATTACHMENT_MENTION_RE.test(text);
 }
 
-export function canAccountSend(account: Account): boolean {
+/**
+ * Whether an account's protocol supports sending mail on mobile (used for
+ * per-account signature bindings even before credentials are entered locally).
+ */
+export function accountSupportsSending(account: Account): boolean {
+  if (
+    account.authentication.kind === "oauth2" &&
+    !isMobileOAuthProviderId(account.providerId)
+  ) {
+    return false;
+  }
   if (!("backend" in account)) {
-    // Standard IMAP/SMTP account
     return true;
   }
   if (account.backend === "local") {
@@ -359,6 +370,55 @@ export function canAccountSend(account: Account): boolean {
     return Boolean(account.smtp);
   }
   return true;
+}
+
+/**
+ * Whether an account is currently ready to send mail from this mobile device
+ * (protocol supports sending, outgoing credentials are configured and trusted,
+ * and any custom proxy credentials are configured and trusted).
+ */
+export function canAccountSend(account: Account): boolean {
+  if (!accountSupportsSending(account)) {
+    return false;
+  }
+  if (
+    account.route.kind === "custom" &&
+    account.route.authentication &&
+    (!account.route.authentication.passwordConfigured ||
+      account.route.authentication.trust !== "trusted")
+  ) {
+    return false;
+  }
+  switch (account.authentication.kind) {
+    case "local":
+      return false;
+    case "oauth2":
+      return (
+        isMobileOAuthProviderId(account.providerId) &&
+        account.authentication.state === "connected" &&
+        account.authentication.smtp.credentialConfigured &&
+        account.authentication.smtp.trust === "trusted"
+      );
+    case "password":
+      return (
+        account.authentication.smtp.passwordConfigured &&
+        account.authentication.smtp.trust === "trusted"
+      );
+    case "ewsNtlm":
+      return (
+        account.authentication.credential.passwordConfigured &&
+        account.authentication.credential.trust === "trusted"
+      );
+    case "pop3":
+      return Boolean(
+        "backend" in account &&
+          account.backend === "pop3" &&
+          account.smtp &&
+          account.authentication.smtp &&
+          account.authentication.smtp.credentialConfigured &&
+          account.authentication.smtp.trust === "trusted",
+      );
+  }
 }
 
 export function buildSenderOptions(

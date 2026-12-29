@@ -14,6 +14,7 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Haptics from "expo-haptics";
+import { useRouter } from "expo-router";
 import {
   Gesture,
   GestureDetector,
@@ -43,6 +44,7 @@ import {
 import { findMobileProvider } from "@/features/accounts/providers";
 import { getAvatarInitial, getTintedAvatarColors } from "@/lib/avatar";
 import { loadDrawerState, saveDrawerState } from "@/lib/drawer-storage";
+import { classifyAccountAttention } from "@/lib/e2ee-sync-helpers";
 import {
   accountFolderIcon,
   accountFolderLabel,
@@ -116,6 +118,7 @@ export function FolderDrawer({
   const { t } = useTranslation();
   const { palette } = useMailxTheme();
   const insets = useSafeAreaInsets();
+  const router = useRouter();
   const queryClient = useQueryClient();
   const { accounts, settings, syncStates, syncQuietNow, scope, setScope } =
     useMailxApp();
@@ -287,9 +290,16 @@ export function FolderDrawer({
   );
   const hasSyncFailure = useMemo(
     () =>
-      remoteAccounts.some((acc) =>
-        Boolean(visibleSyncFailure(syncStates[acc.id], syncQuietNow)),
-      ),
+      remoteAccounts.some((acc) => {
+        const attention = classifyAccountAttention(acc);
+        if (
+          attention.kind === "unsupportedMobileOauth" ||
+          attention.kind === "desktopProtocol"
+        ) {
+          return false;
+        }
+        return Boolean(visibleSyncFailure(syncStates[acc.id], syncQuietNow));
+      }),
     [remoteAccounts, syncStates, syncQuietNow],
   );
   const tags: MailTag[] = tagsQuery.data ?? [];
@@ -1309,10 +1319,24 @@ export function FolderDrawer({
   const renderRemoteAccountSection = (account: Account) => {
     const sync = syncStates[account.id];
     const syncDisplay = resolveMobileAccountSyncDisplay(sync, syncQuietNow);
+    const attention = classifyAccountAttention(account);
+    const isUnsupportedOnMobile =
+      attention.kind === "unsupportedMobileOauth" ||
+      attention.kind === "desktopProtocol";
+    const needsAccountSetup =
+      attention.kind === "oauthReauth" ||
+      attention.kind === "missingPassword" ||
+      attention.kind === "needsSecurityConfirm";
+    const openAccountEdit = () =>
+      closeDrawerThen(() =>
+        router.push(`/accounts/add?editId=${encodeURIComponent(account.id)}`),
+      );
     const ownFolders = allFoldersByAccount.get(account.id) ?? [];
     const tree = partitionedByAccount.get(account.id)?.visible ?? [];
     const isSyncing =
-      syncDisplay.kind === "syncing" || refreshingAccountId === account.id;
+      !isUnsupportedOnMobile &&
+      !needsAccountSetup &&
+      (syncDisplay.kind === "syncing" || refreshingAccountId === account.id);
     const accountUnread = tree.reduce(
       (sum, node) => sum + node.unreadWithChildren,
       0,
@@ -1379,7 +1403,14 @@ export function FolderDrawer({
             )}
             {renderAccountIcon(account, 19)}
             <Text
-              style={[styles.accountName, { color: palette.text }]}
+              style={[
+                styles.accountName,
+                {
+                  color: isUnsupportedOnMobile
+                    ? palette.textSubtle
+                    : palette.text,
+                },
+              ]}
               numberOfLines={1}
             >
               {account.displayName}
@@ -1387,55 +1418,121 @@ export function FolderDrawer({
             {renderBadgeOrDot({ badgeText, active: false })}
           </Pressable>
 
-          <Pressable
-            onPress={() => void handleRefreshAccount(account.id)}
-            hitSlop={6}
-            accessibilityRole="button"
-            accessibilityLabel={t("mail:drawer.refreshAccount", {
-              defaultValue: "Sync account",
-            })}
-            style={({ pressed }) => [
-              styles.accountSyncBtn,
-              pressed ? { backgroundColor: palette.controlBg } : undefined,
-            ]}
-          >
-            {isSyncing ? (
-              <ActivityIndicator
-                size="small"
-                color={palette.primary}
-                style={styles.syncSpinnerScale}
-              />
-            ) : syncDisplay.kind === "stopped" ? (
+          {isUnsupportedOnMobile ? (
+            <Pressable
+              onPress={openAccountEdit}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel={t("accounts:statusUnsupportedMobileOauth", {
+                defaultValue: "Not supported on mobile (OAuth)",
+              })}
+              style={({ pressed }) => [
+                styles.accountSyncBtn,
+                pressed ? { backgroundColor: palette.controlBg } : undefined,
+              ]}
+            >
               <Ionicons
-                name="alert-circle"
+                name="information-circle-outline"
                 size={16}
-                color={palette.destructive}
+                color={palette.textSubtle}
               />
-            ) : syncDisplay.kind === "retrying" ? (
+            </Pressable>
+          ) : needsAccountSetup ? (
+            <Pressable
+              onPress={openAccountEdit}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel={t("accounts:statusOauthReauth", {
+                defaultValue: "Sign-in required",
+              })}
+              style={({ pressed }) => [
+                styles.accountSyncBtn,
+                pressed ? { backgroundColor: palette.controlBg } : undefined,
+              ]}
+            >
               <Ionicons
-                name="alert-circle"
+                name={
+                  attention.kind === "oauthReauth"
+                    ? "key-outline"
+                    : "alert-circle-outline"
+                }
                 size={16}
                 color={palette.warning}
               />
-            ) : (
-              <Ionicons
-                name="refresh-outline"
-                size={15}
-                color={palette.textSubtle}
-              />
-            )}
-          </Pressable>
+            </Pressable>
+          ) : (
+            <Pressable
+              onPress={() => void handleRefreshAccount(account.id)}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel={t("mail:drawer.refreshAccount", {
+                defaultValue: "Sync account",
+              })}
+              style={({ pressed }) => [
+                styles.accountSyncBtn,
+                pressed ? { backgroundColor: palette.controlBg } : undefined,
+              ]}
+            >
+              {isSyncing ? (
+                <ActivityIndicator
+                  size="small"
+                  color={palette.primary}
+                  style={styles.syncSpinnerScale}
+                />
+              ) : syncDisplay.kind === "stopped" ? (
+                <Ionicons
+                  name="alert-circle"
+                  size={16}
+                  color={palette.destructive}
+                />
+              ) : syncDisplay.kind === "retrying" ? (
+                <Ionicons
+                  name="alert-circle"
+                  size={16}
+                  color={palette.warning}
+                />
+              ) : (
+                <Ionicons
+                  name="refresh-outline"
+                  size={15}
+                  color={palette.textSubtle}
+                />
+              )}
+            </Pressable>
+          )}
         </View>
 
         {ownFolders.length === 0 ? (
           <Text style={[styles.emptyFoldersHint, { color: palette.textSubtle }]}>
-            {syncDisplay.kind === "stopped" ||
-            syncDisplay.kind === "retrying" ||
-            sync?.phase === "idle"
-              ? t("mail:nav.noFolders", { defaultValue: "No folders" })
-              : t("mail:nav.syncingFolders", {
-                  defaultValue: "Syncing folders…",
-                })}
+            {attention.kind === "unsupportedMobileOauth"
+              ? t("accounts:statusUnsupportedMobileOauth", {
+                  defaultValue: "Not supported on mobile (OAuth)",
+                })
+              : attention.kind === "desktopProtocol"
+                ? t("accounts:statusDesktopProtocol", {
+                    defaultValue: "Desktop protocol (read-only)",
+                  })
+                : attention.kind === "oauthReauth"
+                  ? t("accounts:statusOauthReauth", {
+                      defaultValue: "Sign-in required",
+                    })
+                  : attention.kind === "missingPassword"
+                    ? t("accounts:statusMissingPassword", {
+                        defaultValue: "Password needed",
+                      })
+                    : attention.kind === "needsSecurityConfirm"
+                      ? t("accounts:statusNeedsSecurityConfirm", {
+                          defaultValue: "Security confirmation needed",
+                        })
+                      : syncDisplay.kind === "stopped" ||
+                          syncDisplay.kind === "retrying" ||
+                          sync?.phase === "idle"
+                        ? t("mail:nav.noFolders", {
+                            defaultValue: "No folders",
+                          })
+                        : t("mail:nav.syncingFolders", {
+                            defaultValue: "Syncing folders…",
+                          })}
           </Text>
         ) : (
           <AnimatedCollapsible open={open} style={styles.accountTreeWrap}>

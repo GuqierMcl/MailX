@@ -22,6 +22,7 @@ const files = changedFiles(gitIn(process.cwd()), `${base}...${head}`);
 const verdict = checkChangelogPrPolicy({
   files,
   isRelease: kind === "release",
+  isMobileRelease: kind === "mobile-release",
   labels,
 });
 

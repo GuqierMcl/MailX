@@ -39,6 +39,7 @@ import {
   SettingsValueRow,
   type SettingsPickerOption,
 } from "@/components/settings/SettingsPrimitives";
+import { isMobileOAuthProviderId } from "@/features/accounts/oauth-helpers";
 import { parseProxyPort } from "@/features/settings/settings-helpers";
 import { formatBytes } from "@/lib/date-groups";
 import {
@@ -96,7 +97,7 @@ export function SyncBackupSection() {
   const { t } = useTranslation();
   const { palette } = useMailxTheme();
   const queryClient = useQueryClient();
-  const { ready, showToast } = useMailxApp();
+  const { ready, accounts, showToast } = useMailxApp();
 
   const statusQuery = useQuery({
     queryKey: ["e2eeSync"],
@@ -2084,19 +2085,69 @@ export function SyncBackupSection() {
           </View>
         ) : null}
 
-        {status.accountsNeedingOauth.length > 0 ? (
-          <View
-            style={[styles.noticeBox, { backgroundColor: palette.warningBg }]}
-          >
-            <Ionicons name="key-outline" size={17} color={palette.warning} />
-            <Text style={[styles.noticeText, { color: palette.warning }]}>
-              {t("settings:mobile.e2ee.accountsNeedingOauthNotice", {
-                count: status.accountsNeedingOauth.length,
-                defaultValue: `${status.accountsNeedingOauth.length} synced OAuth account(s) need local authorization.`,
-              })}
-            </Text>
-          </View>
-        ) : null}
+        {(() => {
+          if (status.accountsNeedingOauth.length === 0) return null;
+          const byId = new Map(accounts.map((acc) => [acc.id, acc]));
+          let reauthMobileOauthCount = 0;
+          let unsupportedCustomOauthCount = 0;
+          for (const accountId of status.accountsNeedingOauth) {
+            const matched = byId.get(accountId);
+            if (!matched || isMobileOAuthProviderId(matched.providerId)) {
+              reauthMobileOauthCount += 1;
+            } else {
+              unsupportedCustomOauthCount += 1;
+            }
+          }
+          return (
+            <>
+              {reauthMobileOauthCount > 0 ? (
+                <View
+                  style={[
+                    styles.noticeBox,
+                    { backgroundColor: palette.warningBg },
+                  ]}
+                >
+                  <Ionicons
+                    name="key-outline"
+                    size={17}
+                    color={palette.warning}
+                  />
+                  <Text style={[styles.noticeText, { color: palette.warning }]}>
+                    {t("settings:mobile.e2ee.accountsNeedingOauthNotice", {
+                      count: reauthMobileOauthCount,
+                      defaultValue: `${reauthMobileOauthCount} synced Microsoft account(s) need sign-in under Accounts.`,
+                    })}
+                  </Text>
+                </View>
+              ) : null}
+              {unsupportedCustomOauthCount > 0 ? (
+                <View
+                  style={[
+                    styles.noticeBox,
+                    { backgroundColor: palette.surfaceMuted },
+                  ]}
+                >
+                  <Ionicons
+                    name="information-circle-outline"
+                    size={17}
+                    color={palette.textMuted}
+                  />
+                  <Text
+                    style={[styles.noticeText, { color: palette.textMuted }]}
+                  >
+                    {t(
+                      "settings:mobile.e2ee.accountsUnsupportedCustomOauthNotice",
+                      {
+                        count: unsupportedCustomOauthCount,
+                        defaultValue: `${unsupportedCustomOauthCount} desktop custom OAuth account(s) are not supported on mobile and remain paused automatically.`,
+                      },
+                    )}
+                  </Text>
+                </View>
+              ) : null}
+            </>
+          );
+        })()}
 
         {status.accountsNeedingSecurityConfirmation.length > 0 ? (
           <View
