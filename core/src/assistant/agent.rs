@@ -727,7 +727,7 @@ async fn run_call(
         return Executed::denied("The user already declined this exact action in this run.");
     }
     let mut confirmation = None;
-    let mut executed = match run_tool(inner, run_id, call, false, &memory.seen).await {
+    let mut executed = match run_tool(inner, run_id, call, false, false, &memory.seen).await {
         Step::Done(done) => done,
         Step::Ask(request) => {
             let action = request.action;
@@ -735,9 +735,11 @@ async fn run_call(
                 return Executed::failed("canceled", "The run was stopped.");
             };
             match tokio::time::timeout(inner.confirmation_timeout(), answer).await {
-                Ok(Ok(true)) => {
+                Ok(Ok(reply)) if reply.approved => {
                     confirmation = Some((action, ConfirmOutcome::Approved));
-                    match run_tool(inner, run_id, call, true, &memory.seen).await {
+                    match run_tool(inner, run_id, call, true, reply.run_rule_now, &memory.seen)
+                        .await
+                    {
                         Step::Done(done) => done,
                         Step::Ask(_) => Executed::declined(),
                     }
@@ -769,15 +771,18 @@ async fn run_tool(
     run_id: &str,
     call: &ToolCallRequest,
     approved: bool,
+    run_rule_now: bool,
     seen: &HashSet<String>,
 ) -> Step {
     let inner = inner.clone();
     let run_id = run_id.to_owned();
     let call = call.clone();
     let seen = seen.clone();
-    tokio::task::spawn_blocking(move || execute(&inner, &run_id, &call, approved, &seen))
-        .await
-        .unwrap_or_else(|_| Step::Done(Executed::failed("internal", "An internal error occurred.")))
+    tokio::task::spawn_blocking(move || {
+        execute(&inner, &run_id, &call, approved, run_rule_now, &seen)
+    })
+    .await
+    .unwrap_or_else(|_| Step::Done(Executed::failed("internal", "An internal error occurred.")))
 }
 
 fn draft_source(inner: &Inner, arguments: &Value, grant: &crate::tools::Grant) -> DraftSource {
@@ -809,6 +814,7 @@ fn execute(
     run_id: &str,
     call: &ToolCallRequest,
     approved: bool,
+    run_rule_now: bool,
     seen: &HashSet<String>,
 ) -> Step {
     let Ok(snapshot) = inner.settings.get() else {
@@ -843,14 +849,20 @@ fn execute(
         if policy::classify(&call.name, &settings, source) == Decision::Ask {
             return match confirm::build(&inner.core, &grant, &call.name, &call.arguments, seen) {
                 Ok(request) => Step::Ask(Box::new(request)),
-                // The record is missing or out of scope: the tool would only
-                // report that, so the model hears it without a question.
-                Err(error) if matches!(error.code, ErrorCode::NotFound | ErrorCode::Validation) => {
-                    Step::Done(Executed::failed(
-                        &code_text(error.code),
-                        "The record was not found.",
-                    ))
-                }
+                // The record is missing, out of scope, invalid, or forbidden:
+                // report the exact category to the model without a question.
+                Err(error) if error.code == ErrorCode::NotFound => Step::Done(Executed::failed(
+                    &code_text(error.code),
+                    "The record was not found.",
+                )),
+                Err(error) if error.code == ErrorCode::Validation => Step::Done(Executed::failed(
+                    &code_text(error.code),
+                    "The input is invalid.",
+                )),
+                Err(error) if error.code == ErrorCode::Forbidden => Step::Done(Executed::failed(
+                    "notPermitted",
+                    "This action is not permitted.",
+                )),
                 Err(_) => Step::Done(Executed::failed(
                     "unavailable",
                     "MailX is temporarily unavailable.",
@@ -869,7 +881,41 @@ fn execute(
         .tools
         .call_traced(&context, &call.name, call.arguments.clone());
     Step::Done(match result {
-        Ok(output) => {
+        Ok(mut output) => {
+            if approved
+                && run_rule_now
+                && call.name == "rules_upsert"
+                && let Some(rule_id) = output
+                    .get("rule")
+                    .and_then(|r| r.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            {
+                let (run_res, _) = inner.tools.call_traced(
+                    &context,
+                    "rules_run",
+                    serde_json::json!({ "ruleId": rule_id }),
+                );
+                match run_res {
+                    Ok(run_out) => {
+                        if let Some(obj) = output.as_object_mut() {
+                            obj.insert(
+                                "appliedNow".to_owned(),
+                                serde_json::json!({
+                                    "matchedCount": run_out.get("matchedCount").cloned().unwrap_or(Value::from(0)),
+                                    "appliedCount": run_out.get("appliedCount").cloned().unwrap_or(Value::from(0)),
+                                    "capped": run_out.get("capped").cloned().unwrap_or(Value::Bool(false)),
+                                }),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        if let Some(obj) = output.as_object_mut() {
+                            obj.insert("appliedNowError".to_owned(), serde_json::json!(error.code));
+                        }
+                    }
+                }
+            }
             let text = serde_json::to_string(&output).unwrap_or_default();
             let text: String = text.chars().take(MAX_RESULT_CHARS).collect();
             let mut addresses = Vec::new();
@@ -1034,6 +1080,21 @@ fn summarize(
         },
         "tags_list" => ToolActivitySummary::Found {
             count: count(output.get("tags")),
+        },
+        "rules_list" => ToolActivitySummary::Found {
+            count: count(output.get("rules")),
+        },
+        "rules_preview" => ToolActivitySummary::Found {
+            count: output
+                .get("totalMatched")
+                .and_then(Value::as_u64)
+                .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
+        },
+        "rules_run" => ToolActivitySummary::Found {
+            count: output
+                .get("appliedCount")
+                .and_then(Value::as_u64)
+                .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
         },
         "draft_list" => ToolActivitySummary::Found {
             count: count(output.get("drafts")),

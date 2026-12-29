@@ -196,6 +196,7 @@ export type ConversationViewProps = {
   onCreateAndApplyTag?: (email: EmailSummary, name: string, color: string) => Promise<void>
   onSelectTag?: (tagId: string) => void
   onCreateRule?: (email: EmailSummary) => void
+  onAiCreateRule?: (email: EmailSummary) => void
   onInspectHeaders?: (email: EmailSummary) => void
   onPrintMessage?: (email: EmailSummary) => void
   onPrintConversation?: (messages: EmailSummary[]) => void
@@ -268,6 +269,7 @@ export function ConversationView({
   onCreateAndApplyTag,
   onSelectTag,
   onCreateRule,
+  onAiCreateRule,
   onInspectHeaders,
   onPrintMessage,
   onPrintConversation,
@@ -713,6 +715,7 @@ export function ConversationView({
           onToggleTag={onToggleTag}
           onCreateAndApplyTag={onCreateAndApplyTag}
           onCreateRule={onCreateRule}
+          onAiCreateRule={onAiCreateRule}
           translation={translation}
           aiSummary={aiSummary}
           actionItems={actionItems ?? undefined}
@@ -883,6 +886,7 @@ export function ConversationView({
                     onOpenTagPicker={tags && onToggleTag && onCreateAndApplyTag ? () => setTagDialogTarget(message) : undefined}
                     onSelectTag={onSelectTag}
                     onCreateRule={onCreateRule}
+                    onAiCreateRule={onAiCreateRule}
                     onViewHeaders={() => {
                       if (onInspectHeaders) onInspectHeaders(message)
                       else setLocalHeadersTarget(message)
@@ -1110,6 +1114,7 @@ function ExpandedCard({
   onOpenTagPicker,
   onSelectTag,
   onCreateRule,
+  onAiCreateRule,
   onViewHeaders,
   onPrint,
 }: {
@@ -1171,6 +1176,7 @@ function ExpandedCard({
   onOpenTagPicker?: () => void
   onSelectTag?: (tagId: string) => void
   onCreateRule?: (email: EmailSummary) => void
+  onAiCreateRule?: (email: EmailSummary) => void
   onViewHeaders?: () => void
   onPrint?: () => void
 }) {
@@ -1265,6 +1271,7 @@ function ExpandedCard({
     onToggleTag: onToggleTag ? (target, tagId, attach) => { void onToggleTag(target, tagId, attach) } : undefined,
     onOpenTagPicker,
     onCreateRule,
+    onAiCreateRule,
     onDelete,
     onRemoveLocal: onRequestRemoveLocal,
     translation: isActive ? translation : undefined,
@@ -1293,6 +1300,7 @@ function ExpandedCard({
     onToggleTag,
     onOpenTagPicker,
     onCreateRule,
+    onAiCreateRule,
     onDelete,
     onRequestRemoveLocal,
     isActive,

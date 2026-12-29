@@ -399,6 +399,27 @@ fn explain_query_plans_pin_expected_indexes_without_analyze() {
             .any(|l| l.contains("outbox_unreconciled_sent")),
         "reconcile_sent_copies plan: {outbox_plan:?}"
     );
+
+    // 11. Manual rule preview / scoped execution -> per-folder messages_by_folder scan
+    //     with zero SCAN m and zero USE TEMP B-TREE FOR ORDER BY.
+    let rule_per_folder_plan = eqp(
+        &storage.db,
+        "SELECT m.id, m.account_id
+         FROM messages m INDEXED BY messages_by_folder
+         WHERE m.folder_id = 'f-inbox' AND m.remote_state = 'present'
+           AND m.account_id = 'a1' AND m.mailbox_source_id = 'src-1'
+         ORDER BY m.received_at DESC, m.id DESC",
+    );
+    assert!(
+        rule_per_folder_plan
+            .iter()
+            .any(|l| l.contains("SEARCH m USING INDEX messages_by_folder"))
+            && !rule_per_folder_plan.iter().any(|l| l.contains("SCAN m"))
+            && !rule_per_folder_plan
+                .iter()
+                .any(|l| l.contains("TEMP B-TREE")),
+        "per-folder manual rule candidates plan: {rule_per_folder_plan:?}"
+    );
 }
 
 #[test]

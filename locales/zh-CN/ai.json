@@ -107,6 +107,8 @@
     "unknownEmail": "邮件",
     "openEmailNamed": "打开邮件：{{subject}}",
     "openFolderNamed": "打开文件夹：{{name}}",
+    "openRuleNamed": "打开规则：{{name}}",
+    "ruleDisabled": "已停用",
     "folderUnread": "{{count}} 封未读",
     "copyCode": "复制代码",
     "codeCopied": "已复制",
@@ -132,6 +134,11 @@
       "mail_flags": { "running": "正在更新标记…", "done_other": "更新了 {{count}} 封的标记" },
       "mail_tags": { "running": "正在更新标签…", "done_other": "更新了 {{count}} 封的标签" },
       "accounts_refresh_sync": { "running": "正在刷新…", "done": "已刷新同步" },
+      "rules_list": { "running": "正在查看收信规则…", "done_other": "查看了 {{count}} 条收信规则" },
+      "rules_preview": { "running": "正在预览规则匹配…", "done_other": "预览匹配了 {{count}} 封邮件" },
+      "rules_upsert": { "running": "正在保存收信规则…", "done": "已保存收信规则" },
+      "rules_delete": { "running": "正在删除收信规则…", "done": "已删除收信规则" },
+      "rules_run": { "running": "正在执行收信规则…", "done_other": "已对 {{count}} 封邮件应用规则" },
       "draft_create": { "running": "正在起草…", "done": "起草了草稿" },
       "draft_reply": { "running": "正在起草回复…", "done": "起草了回复" },
       "draft_update": { "running": "正在修改草稿…", "done": "修改了草稿" },
@@ -161,7 +168,11 @@
         "refresh": "刷新同步？",
         "draftCreate": "新建这份草稿？",
         "draftUpdate": "修改这份草稿？",
-        "draftDelete": "删除这份草稿？"
+        "draftDelete": "删除这份草稿？",
+        "ruleCreate": "新建这条收信规则？",
+        "ruleUpdate": "修改这条收信规则？",
+        "ruleDelete": "删除这条收信规则？",
+        "ruleRun": "立即对现有收件箱执行这条规则？"
       },
       "action": {
         "send": "发送",
@@ -176,7 +187,11 @@
         "refresh": "刷新",
         "draftCreate": "新建",
         "draftUpdate": "修改",
-        "draftDelete": "删除"
+        "draftDelete": "删除",
+        "ruleCreate": "新建规则",
+        "ruleUpdate": "更新规则",
+        "ruleDelete": "删除规则",
+        "ruleRun": "立即执行"
       },
       "field": {
         "from": "发件账号",
@@ -189,7 +204,25 @@
         "scheduledAt": "定时发送",
         "emails": "邮件",
         "draft": "草稿",
-        "change": "变更"
+        "change": "变更",
+        "rule": "规则",
+        "scope": "作用范围",
+        "conditions": "匹配条件",
+        "actions": "执行动作",
+        "newTags": "将新建标签",
+        "matched": "试运行预览"
+      },
+      "ruleMoveToFolder": "移入 {{folder}}",
+      "rulePreviewEmpty": "当前收件箱暂无匹配邮件",
+      "rulePreviewMatched_other": "将匹配当前收件箱中的 {{count}} 封邮件",
+      "rulePreviewCapped": "共匹配 {{total}} 封邮件（单次最多处理最新 {{actionable}} 封）",
+      "ruleRunNow_other": "同时对当前收件箱匹配的 {{count}} 封邮件立即执行",
+      "ruleWarning": {
+        "moveToTrash": "命中邮件将自动移入废纸篓",
+        "muteNotification": "命中邮件将静音，不再弹出新邮件通知",
+        "skipInbox": "命中邮件将跳过收件箱，直接本机归档",
+        "globalAllAccounts": "全局规则会作用于所有邮箱账号",
+        "globalAffectsExcludedAccounts": "全局规则在保存或变更后也会影响未对 AI 开放的账号后续收信（试运行仅统计允许访问的账号）"
       },
       "emailCount_other": "{{count}} 封邮件",
       "andMore": "等共 {{count}} 封",
@@ -228,7 +261,8 @@
           "retrySend": "已同意 · 已重新排队",
           "cancelSend": "已同意 · 已取消发送",
           "organize": "已同意 · 已整理",
-          "draft": "已同意 · 草稿已更新"
+          "draft": "已同意 · 草稿已更新",
+          "rule": "已同意 · 规则已处理"
         },
         "denied": "已取消",
         "expired": "没有回应"
@@ -254,6 +288,7 @@
       "deadline": "这封邮件里有截止日期吗？",
       "keyPoints": "列出这封邮件的要点",
       "explain": "用简单的话解释这封邮件",
+      "createRule": "帮我为这类邮件制定一条自动收信规则",
       "moreFrom": "显示 {{name}} 最近发来的其他邮件"
     },
     "emails": {
@@ -261,6 +296,7 @@
       "needReply": "找出其中需要我回复的",
       "todos": "从这些邮件里整理出待办",
       "common": "这些邮件有什么共同点？",
+      "createRule": "根据这些邮件的共同特征制定一条收信规则",
       "archive": "把这些邮件归档",
       "markRead": "把这些邮件标为已读"
     },
@@ -274,10 +310,11 @@
     }
   },
   "mentions": {
-    "label": "引用联系人、邮件、文件夹或标签",
+    "label": "引用联系人、邮件、文件夹、标签或规则",
     "contact": "联系人",
     "email": "邮件",
     "folder": "文件夹",
-    "tag": "标签"
+    "tag": "标签",
+    "rule": "规则"
   }
 }

@@ -183,6 +183,11 @@ async fn both_audiences_list_their_tools_with_schemas_and_limits() {
             "tags_list",
             "mail_tags",
             "accounts_refresh_sync",
+            "rules_list",
+            "rules_preview",
+            "rules_upsert",
+            "rules_delete",
+            "rules_run",
             "outbox_send",
             "outbox_read",
             "outbox_cancel",
@@ -272,6 +277,8 @@ async fn list_for_hides_tools_the_grant_cannot_use() {
             "templates_list",
             "categories_list",
             "tags_list",
+            "rules_list",
+            "rules_preview",
             "mail_read_attachment",
             "show_in_app",
             "mail_conversation",
@@ -3706,4 +3713,498 @@ async fn draft_reply_on_local_message_respects_account_scope_without_out_of_scop
         .unwrap_err();
     assert_eq!(err.code, ToolErrorCode::NotFound);
     assert_eq!(f.core.draft_list(Some(&out_of_scope)).unwrap().len(), 0);
+}
+
+fn add_folder_for_account(f: &Fx, account_id: &str, name: &str, role: &str) -> String {
+    let folder = Uuid::new_v4().to_string();
+    let source_id: String =
+        f.db.query_row(
+            "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+            [account_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    f.db.execute(
+        "INSERT INTO folders(id, account_id, mailbox_source_id, remote_name, parent_id, name, delimiter, role, selectable, attributes, unread_count, total_count, uid_next, uid_validity, synced_at)
+         SELECT ?1, ?2, ?3, ?4, NULL, ?4, delimiter, ?5, 1, attributes, 0, 0, uid_next, uid_validity, synced_at
+         FROM folders WHERE role = 'inbox' LIMIT 1",
+        params![folder, account_id, source_id, name, role],
+    )
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO folder_sync_cursors(folder_id, uid_validity, window_start, window_capped, backfill_done, highest_uid, updated_at)
+         SELECT ?1, uid_validity, window_start, window_capped, backfill_done, highest_uid, updated_at
+         FROM folder_sync_cursors WHERE folder_id = (SELECT id FROM folders WHERE role = 'inbox' LIMIT 1)",
+        params![folder],
+    )
+    .unwrap();
+    folder
+}
+
+#[tokio::test]
+async fn rules_tools_crud_preview_run_and_two_pass_tag_creation() {
+    let f = fx();
+    f.db.execute(
+        "UPDATE messages SET subject = 'Monthly Invoice #100', from_address = 'billing@vendor.test' WHERE id = ?1",
+        [&f.emails[0]],
+    )
+    .unwrap();
+
+    // Two-pass validation: an invalid folder must NOT leave behind orphan created tags.
+    let err = f
+        .call(
+            &mcp(),
+            "rules_upsert",
+            json!({
+                "name": "Bad Folder Rule",
+                "accountId": f.account,
+                "matchMode": "all",
+                "conditions": [{ "field": "subject", "op": "contains", "values": ["Invoice"] }],
+                "actions": {
+                    "tags": ["OrphanTag"],
+                    "createMissingTags": true,
+                    "moveToFolderId": Uuid::new_v4().to_string()
+                }
+            }),
+        )
+        .unwrap_err();
+    assert_eq!(err.code, ToolErrorCode::InvalidInput);
+    assert!(
+        f.core.list_mail_tags().unwrap().is_empty(),
+        "failed rules_upsert must not create orphan tags"
+    );
+
+    // Dry-run preview on an unsaved draft works without mutating messages.
+    let preview = f
+        .call(
+            &mcp(),
+            "rules_preview",
+            json!({
+                "draft": {
+                    "name": "Invoice Auto-Triage",
+                    "accountId": f.account,
+                    "matchMode": "all",
+                    "conditions": [
+                        { "field": "subject", "op": "contains", "values": ["Invoice"] }
+                    ],
+                    "actions": { "markRead": true }
+                }
+            }),
+        )
+        .unwrap();
+    assert_eq!(preview["totalMatched"], 1);
+    assert_eq!(preview["actionableCount"], 1);
+    assert_eq!(preview["samples"][0]["emailId"], f.emails[0]);
+
+    // Upsert with createMissingTags: true creates the missing tag and saves the rule.
+    let created = f
+        .call(
+            &mcp(),
+            "rules_upsert",
+            json!({
+                "name": "Invoice Auto-Triage",
+                "accountId": f.account,
+                "matchMode": "all",
+                "conditions": [
+                    { "field": "subject", "op": "contains", "values": ["Invoice"] }
+                ],
+                "actions": {
+                    "tags": ["Finance"],
+                    "createMissingTags": true,
+                    "skipInbox": true
+                }
+            }),
+        )
+        .unwrap();
+    let rule_id = created["rule"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["createdTags"].as_array().unwrap().len(), 1);
+    assert_eq!(created["createdTags"][0]["name"], "Finance");
+    let tag_id = created["createdTags"][0]["id"].as_str().unwrap().to_owned();
+
+    // Updating the same rule with case-insensitive tag name reuses the existing tag.
+    let updated = f
+        .call(
+            &mcp(),
+            "rules_upsert",
+            json!({
+                "ruleId": rule_id,
+                "name": "Invoice Auto-Triage Updated",
+                "accountId": f.account,
+                "matchMode": "all",
+                "conditions": [
+                    { "field": "subject", "op": "contains", "values": ["Invoice"] }
+                ],
+                "actions": {
+                    "tags": ["finance"],
+                    "createMissingTags": false,
+                    "skipInbox": true
+                }
+            }),
+        )
+        .unwrap();
+    assert_eq!(updated["rule"]["name"], "Invoice Auto-Triage Updated");
+    assert_eq!(updated["rule"]["actions"]["tagIds"], json!([tag_id]));
+    assert!(updated.get("createdTags").is_none());
+
+    // rules_list returns the saved rule.
+    let listed = f.call(&mcp(), "rules_list", json!({})).unwrap();
+    assert_eq!(listed["rules"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["rules"][0]["id"], rule_id);
+
+    // rules_run applies the rule to the matching Inbox email.
+    let run_outcome = f
+        .call(&mcp(), "rules_run", json!({ "ruleId": rule_id }))
+        .unwrap();
+    assert_eq!(run_outcome["matchedCount"], 1);
+    assert_eq!(run_outcome["appliedCount"], 1);
+    let after = f.core.get_email(&f.emails[0]).unwrap();
+    assert!(after.summary.archived);
+    assert_eq!(after.summary.tag_ids, vec![tag_id]);
+
+    // rules_delete removes the rule.
+    let deleted = f
+        .call(&mcp(), "rules_delete", json!({ "ruleId": rule_id }))
+        .unwrap();
+    assert_eq!(deleted["deleted"], true);
+    assert!(
+        f.call(&mcp(), "rules_list", json!({})).unwrap()["rules"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn rules_tools_enforce_account_scope_on_list_preview_upsert_delete_and_run() {
+    let f = fx();
+    let other_account = f.add_account();
+    let other_inbox = add_folder_for_account(&f, &other_account, "INBOX", "inbox");
+    let other_source: String =
+        f.db.query_row(
+            "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+            [&other_account],
+            |r| r.get(0),
+        )
+        .unwrap();
+    f.db.execute(
+        "UPDATE messages SET subject = 'Scoped Invoice A' WHERE id = ?1",
+        [&f.emails[0]],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE messages SET account_id = ?1, mailbox_source_id = ?2, folder_id = ?3, subject = 'Scoped Invoice B' WHERE id = ?4",
+        params![other_account, other_source, other_inbox, f.emails[1]],
+    )
+    .unwrap();
+
+    // Seed a rule bound to the excluded account and a global rule via unrestricted MCP.
+    let excluded_rule_id = f
+        .call(
+            &mcp(),
+            "rules_upsert",
+            json!({
+                "name": "Other Only Rule",
+                "accountId": other_account,
+                "matchMode": "all",
+                "conditions": [{ "field": "subject", "op": "contains", "values": ["Scoped Invoice"] }],
+                "actions": { "skipInbox": true }
+            }),
+        )
+        .unwrap()["rule"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let global_rule_id = f
+        .call(
+            &mcp(),
+            "rules_upsert",
+            json!({
+                "name": "Global Invoice Rule",
+                "matchMode": "all",
+                "conditions": [{ "field": "subject", "op": "contains", "values": ["Scoped Invoice"] }],
+                "actions": { "skipInbox": true }
+            }),
+        )
+        .unwrap()["rule"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let scoped = with_grant(
+        agent(),
+        Grant::new(
+            AccountScope::Only(vec![f.account.clone()]),
+            [Action::MailRead, Action::MailOrganize, Action::MailMove],
+        ),
+    );
+
+    // rules_list hides excluded-account rule and keeps global rule.
+    let listed = f.call(&scoped, "rules_list", json!({})).unwrap();
+    let ids: Vec<&str> = listed["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec![global_rule_id.as_str()]);
+
+    // Excluded-account rule returns NotFound on preview, upsert, run, delete.
+    assert_eq!(
+        code(f.call(
+            &scoped,
+            "rules_preview",
+            json!({ "ruleId": excluded_rule_id })
+        )),
+        ToolErrorCode::NotFound
+    );
+    assert_eq!(
+        code(f.call(
+            &scoped,
+            "rules_upsert",
+            json!({
+                "ruleId": excluded_rule_id,
+                "name": "Hijack",
+                "accountId": other_account,
+                "matchMode": "all",
+                "conditions": [{ "field": "subject", "op": "contains", "values": ["x"] }],
+                "actions": { "markRead": true }
+            })
+        )),
+        ToolErrorCode::NotFound
+    );
+    assert_eq!(
+        code(f.call(&scoped, "rules_run", json!({ "ruleId": excluded_rule_id }))),
+        ToolErrorCode::NotFound
+    );
+    assert_eq!(
+        code(f.call(
+            &scoped,
+            "rules_delete",
+            json!({ "ruleId": excluded_rule_id })
+        )),
+        ToolErrorCode::NotFound
+    );
+
+    // Global rule preview & run strictly scan/mutate only the allowed account.
+    let preview = f
+        .call(
+            &scoped,
+            "rules_preview",
+            json!({ "ruleId": global_rule_id }),
+        )
+        .unwrap();
+    assert_eq!(preview["totalMatched"], 1);
+    assert_eq!(preview["samples"][0]["emailId"], f.emails[0]);
+
+    let run = f
+        .call(&scoped, "rules_run", json!({ "ruleId": global_rule_id }))
+        .unwrap();
+    assert_eq!(run["matchedCount"], 1);
+    assert_eq!(run["appliedCount"], 1);
+    assert!(f.core.get_email(&f.emails[0]).unwrap().summary.archived);
+    assert!(
+        !f.core.get_email(&f.emails[1]).unwrap().summary.archived,
+        "excluded account message must not be touched by scoped global rule run"
+    );
+
+    // Non-BuiltinAgent (MCP) with AccountScope::Only cannot create, update, or delete global rules.
+    let scoped_mcp = with_grant(
+        mcp(),
+        Grant::new(
+            AccountScope::Only(vec![f.account.clone()]),
+            [Action::MailRead, Action::MailOrganize, Action::MailMove],
+        ),
+    );
+    assert_eq!(
+        code(f.call(
+            &scoped_mcp,
+            "rules_upsert",
+            json!({
+                "name": "MCP Global Attempt",
+                "matchMode": "all",
+                "conditions": [{ "field": "subject", "op": "contains", "values": ["x"] }],
+                "actions": { "markRead": true }
+            })
+        )),
+        ToolErrorCode::NotPermitted
+    );
+    assert_eq!(
+        code(f.call(
+            &scoped_mcp,
+            "rules_upsert",
+            json!({
+                "ruleId": global_rule_id,
+                "name": "MCP Global Rebind",
+                "accountId": f.account,
+                "matchMode": "all",
+                "conditions": [{ "field": "subject", "op": "contains", "values": ["x"] }],
+                "actions": { "markRead": true }
+            })
+        )),
+        ToolErrorCode::NotPermitted
+    );
+    assert_eq!(
+        code(f.call(
+            &scoped_mcp,
+            "rules_delete",
+            json!({ "ruleId": global_rule_id })
+        )),
+        ToolErrorCode::NotPermitted
+    );
+
+    // Empty AccountScope::Only([]) hides global rules across list, preview, run, and delete.
+    let empty_scope = with_grant(
+        agent(),
+        Grant::new(
+            AccountScope::Only(vec![]),
+            [Action::MailRead, Action::MailOrganize],
+        ),
+    );
+    assert!(
+        f.call(&empty_scope, "rules_list", json!({})).unwrap()["rules"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        code(f.call(
+            &empty_scope,
+            "rules_preview",
+            json!({ "ruleId": global_rule_id })
+        )),
+        ToolErrorCode::NotFound
+    );
+    assert_eq!(
+        code(f.call(
+            &empty_scope,
+            "rules_run",
+            json!({ "ruleId": global_rule_id })
+        )),
+        ToolErrorCode::NotFound
+    );
+    assert_eq!(
+        code(f.call(
+            &empty_scope,
+            "rules_delete",
+            json!({ "ruleId": global_rule_id })
+        )),
+        ToolErrorCode::NotFound
+    );
+}
+
+#[tokio::test]
+async fn rules_tools_enforce_move_and_trash_permissions() {
+    let f = fx();
+    let custom_folder = add_folder_for_account(&f, &f.account, "Receipts", "other");
+    let _trash_folder = add_folder_for_account(&f, &f.account, "Trash", "trash");
+
+    // 1. moveToFolderId requires Action::MailMove.
+    let no_move = with_grant(
+        mcp(),
+        Grant::new(AccountScope::All, [Action::MailRead, Action::MailOrganize]),
+    );
+    assert_eq!(
+        code(f.call(
+            &no_move,
+            "rules_upsert",
+            json!({
+                "name": "Move Rule",
+                "accountId": f.account,
+                "matchMode": "all",
+                "conditions": [{ "field": "subject", "op": "contains", "values": ["x"] }],
+                "actions": { "moveToFolderId": custom_folder }
+            })
+        )),
+        ToolErrorCode::NotPermitted
+    );
+
+    // 1b. Read-only rules_preview(draft) succeeds even without Action::MailMove.
+    let read_only = with_grant(mcp(), Grant::new(AccountScope::All, [Action::MailRead]));
+    let draft_preview = f
+        .call(
+            &read_only,
+            "rules_preview",
+            json!({
+                "draft": {
+                    "name": "Move Preview",
+                    "accountId": f.account,
+                    "matchMode": "all",
+                    "conditions": [{ "field": "subject", "op": "contains", "values": ["no-match-zzz-999"] }],
+                    "actions": { "moveToFolderId": custom_folder }
+                }
+            }),
+        )
+        .unwrap();
+    assert_eq!(draft_preview["totalMatched"], 0);
+
+    // 2. MCP moveToTrash requires Action::MailTrash (not in Grant::mcp_default()).
+    assert_eq!(
+        code(f.call(
+            &mcp(),
+            "rules_upsert",
+            json!({
+                "name": "Trash Spam",
+                "matchMode": "all",
+                "conditions": [{ "field": "subject", "op": "contains", "values": ["Spam"] }],
+                "actions": { "moveToTrash": true }
+            })
+        )),
+        ToolErrorCode::NotPermitted
+    );
+
+    // Built-in agent IS allowed to propose moveToTrash (assistant enforces mandatory ConfirmCard).
+    let created = f
+        .call(
+            &agent(),
+            "rules_upsert",
+            json!({
+                "name": "Trash Spam",
+                "matchMode": "all",
+                "conditions": [{ "field": "subject", "op": "contains", "values": ["Spam"] }],
+                "actions": { "moveToTrash": true }
+            }),
+        )
+        .unwrap();
+    let trash_rule_id = created["rule"]["id"].as_str().unwrap().to_owned();
+
+    // MCP without Action::MailTrash cannot update (even disabling moveToTrash), run, or delete a moveToTrash rule.
+    assert_eq!(
+        code(f.call(
+            &mcp(),
+            "rules_upsert",
+            json!({
+                "ruleId": trash_rule_id,
+                "name": "Disable Trash",
+                "matchMode": "all",
+                "conditions": [{ "field": "subject", "op": "contains", "values": ["Spam"] }],
+                "actions": { "moveToTrash": false, "markRead": true }
+            })
+        )),
+        ToolErrorCode::NotPermitted
+    );
+    assert_eq!(
+        code(f.call(&mcp(), "rules_run", json!({ "ruleId": trash_rule_id }))),
+        ToolErrorCode::NotPermitted
+    );
+    assert_eq!(
+        code(f.call(&mcp(), "rules_delete", json!({ "ruleId": trash_rule_id }))),
+        ToolErrorCode::NotPermitted
+    );
+
+    // MCP WITH Action::MailTrash can run, update, and delete a moveToTrash rule.
+    let mut trash_grant = Grant::mcp_default();
+    trash_grant.actions.insert(Action::MailTrash);
+    let mcp_trash = with_grant(mcp(), trash_grant);
+    let run = f
+        .call(&mcp_trash, "rules_run", json!({ "ruleId": trash_rule_id }))
+        .unwrap();
+    assert_eq!(run["matchedCount"], 0);
+    let del = f
+        .call(
+            &mcp_trash,
+            "rules_delete",
+            json!({ "ruleId": trash_rule_id }),
+        )
+        .unwrap();
+    assert_eq!(del["deleted"], true);
 }

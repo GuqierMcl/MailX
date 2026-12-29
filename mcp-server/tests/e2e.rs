@@ -195,7 +195,7 @@ async fn tools_list_and_calls_work_end_to_end() {
             Some(matches!(
                 tool.name.as_ref(),
                 // draft_attachments adds and removes, so it is not destructive.
-                "mailx_draft_delete" | "mailx_outbox_send"
+                "mailx_draft_delete" | "mailx_outbox_send" | "mailx_rules_delete"
             )),
             "{}",
             tool.name

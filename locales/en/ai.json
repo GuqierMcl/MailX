@@ -110,6 +110,8 @@
     "unknownEmail": "Email",
     "openEmailNamed": "Open email: {{subject}}",
     "openFolderNamed": "Open folder: {{name}}",
+    "openRuleNamed": "Open rule: {{name}}",
+    "ruleDisabled": "Disabled",
     "folderUnread": "{{count}} unread",
     "copyCode": "Copy code",
     "codeCopied": "Copied",
@@ -135,6 +137,11 @@
       "mail_flags": { "running": "Updating marks…", "done_one": "Updated marks on {{count}} email", "done_other": "Updated marks on {{count}} emails" },
       "mail_tags": { "running": "Updating tags…", "done_one": "Updated tags on {{count}} email", "done_other": "Updated tags on {{count}} emails" },
       "accounts_refresh_sync": { "running": "Refreshing…", "done": "Refreshed" },
+      "rules_list": { "running": "Looking at incoming rules…", "done_one": "Looked at {{count}} incoming rule", "done_other": "Looked at {{count}} incoming rules" },
+      "rules_preview": { "running": "Previewing rule matches…", "done_one": "Matched {{count}} email in preview", "done_other": "Matched {{count}} emails in preview" },
+      "rules_upsert": { "running": "Saving incoming rule…", "done": "Saved incoming rule" },
+      "rules_delete": { "running": "Deleting incoming rule…", "done": "Deleted incoming rule" },
+      "rules_run": { "running": "Running incoming rule…", "done_one": "Applied rule to {{count}} email", "done_other": "Applied rule to {{count}} emails" },
       "draft_create": { "running": "Writing a draft…", "done": "Wrote a draft" },
       "draft_reply": { "running": "Writing a reply…", "done": "Wrote a reply" },
       "draft_update": { "running": "Editing the draft…", "done": "Edited the draft" },
@@ -164,7 +171,11 @@
         "refresh": "Refresh sync?",
         "draftCreate": "Create this draft?",
         "draftUpdate": "Change this draft?",
-        "draftDelete": "Delete this draft?"
+        "draftDelete": "Delete this draft?",
+        "ruleCreate": "Create this incoming rule?",
+        "ruleUpdate": "Update this incoming rule?",
+        "ruleDelete": "Delete this incoming rule?",
+        "ruleRun": "Run this rule on your existing Inbox now?"
       },
       "action": {
         "send": "Send",
@@ -179,7 +190,11 @@
         "refresh": "Refresh",
         "draftCreate": "Create",
         "draftUpdate": "Change",
-        "draftDelete": "Delete"
+        "draftDelete": "Delete",
+        "ruleCreate": "Create rule",
+        "ruleUpdate": "Update rule",
+        "ruleDelete": "Delete rule",
+        "ruleRun": "Run now"
       },
       "field": {
         "from": "From",
@@ -192,7 +207,27 @@
         "scheduledAt": "Scheduled for",
         "emails": "Emails",
         "draft": "Draft",
-        "change": "Change"
+        "change": "Change",
+        "rule": "Rule",
+        "scope": "Scope",
+        "conditions": "Conditions",
+        "actions": "Actions",
+        "newTags": "New tags to create",
+        "matched": "Dry-run preview"
+      },
+      "ruleMoveToFolder": "Move to {{folder}}",
+      "rulePreviewEmpty": "No matching emails in your current Inbox",
+      "rulePreviewMatched_one": "Matches {{count}} email in your current Inbox",
+      "rulePreviewMatched_other": "Matches {{count}} emails in your current Inbox",
+      "rulePreviewCapped": "Matches {{total}} emails ({{actionable}} newest will be processed per run)",
+      "ruleRunNow_one": "Also apply immediately to {{count}} matching Inbox email",
+      "ruleRunNow_other": "Also apply immediately to {{count}} matching Inbox emails",
+      "ruleWarning": {
+        "moveToTrash": "Matching mail will automatically move to Trash",
+        "muteNotification": "Matching mail will be muted with no new-mail notifications",
+        "skipInbox": "Matching mail will skip Inbox and archive locally",
+        "globalAllAccounts": "This global rule applies to all mail accounts",
+        "globalAffectsExcludedAccounts": "Saving or changing a global rule also affects future incoming mail in accounts excluded from AI (preview only scans allowed accounts)"
       },
       "emailCount_one": "{{count}} email",
       "emailCount_other": "{{count}} emails",
@@ -232,7 +267,8 @@
           "retrySend": "Approved · queued again",
           "cancelSend": "Approved · send cancelled",
           "organize": "Approved · done",
-          "draft": "Approved · draft updated"
+          "draft": "Approved · draft updated",
+          "rule": "Approved · rule updated"
         },
         "denied": "Cancelled",
         "expired": "No answer"
@@ -258,6 +294,7 @@
       "deadline": "Is there a deadline in this email?",
       "keyPoints": "List the key points",
       "explain": "Explain this email in plain words",
+      "createRule": "Create an incoming mail rule for emails like this",
       "moreFrom": "Show other recent mail from {{name}}"
     },
     "emails": {
@@ -266,6 +303,7 @@
       "needReply": "Find the ones that need my reply",
       "todos": "Pull a to-do list from these",
       "common": "What do these emails have in common?",
+      "createRule": "Create an incoming rule based on what these emails share",
       "archive": "Archive these emails",
       "markRead": "Mark these as read"
     },
@@ -279,10 +317,11 @@
     }
   },
   "mentions": {
-    "label": "Reference a contact, email, folder, or tag",
+    "label": "Reference a contact, email, folder, tag, or rule",
     "contact": "Contact",
     "email": "Email",
     "folder": "Folder",
-    "tag": "Tag"
+    "tag": "Tag",
+    "rule": "Rule"
   }
 }

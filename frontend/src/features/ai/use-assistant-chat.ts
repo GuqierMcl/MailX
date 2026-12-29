@@ -24,7 +24,7 @@ export type AssistantChat = {
   /** Stops the reply; what was written stays. */
   stop: () => void
   /** Answers the pending confirmation. */
-  respond: (approved: boolean) => Promise<void>
+  respond: (approved: boolean, options?: { runRuleNow?: boolean }) => Promise<void>
   /** Asks again after a failure: a new reply in place of the failed one. */
   retry: () => Promise<SendResult>
   /** Answers the last message again in place of its reply; refused when that reply changed mail. */
@@ -282,13 +282,15 @@ export function useAssistantChat(client: MailxClient): AssistantChat {
 
   const stop = useCallback(() => latest.current.run.cancel(), [])
 
-  const respond = useCallback(async (approved: boolean) => {
+  const respond = useCallback(async (approved: boolean, options?: { runRuleNow?: boolean }) => {
     const { run: current } = latest.current
     const pending = current.pending
     if (!pending || !current.runId) return
     setAnswers((map) => ({ ...map, [pending.requestId]: approved }))
     try {
-      await client.assistantRespond(current.runId, pending.requestId, approved)
+      await (options
+        ? client.assistantRespond(current.runId, pending.requestId, approved, options)
+        : client.assistantRespond(current.runId, pending.requestId, approved))
     } catch {
       // The request is gone (answered elsewhere, timed out, run over): the run's own events say what became of it.
       setAnswers((map) => Object.fromEntries(Object.entries(map).filter(([id]) => id !== pending.requestId)))

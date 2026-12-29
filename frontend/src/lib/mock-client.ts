@@ -9,6 +9,8 @@ import type {
   AiCatalogProvider,
   AiConnectionState,
   AiContactSignatureResult,
+  AiMailRuleDraftRequest,
+  AiMailRuleDraftResult,
   AiModel,
   AiState,
   EmailListQuery,
@@ -4237,6 +4239,30 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     },
     async runMailRule(): Promise<MailRuleRunOutcome> {
       return { matchedCount: 0, appliedCount: 0, capped: false }
+    },
+    async generateMailRuleDraft(request: AiMailRuleDraftRequest): Promise<AiMailRuleDraftResult> {
+      const instruction = request.instruction.trim()
+      return {
+        needsConsent: false,
+        draft: {
+          name: instruction.slice(0, 40) || 'AI Rule',
+          accountId: request.current?.accountId ?? null,
+          matchMode: request.current?.matchMode ?? 'all',
+          conditions: request.current?.conditions.length
+            ? request.current.conditions
+            : [{ field: 'subject', op: 'contains', values: [instruction || 'newsletter'] }],
+          tagIds: request.current?.tagIds ?? [],
+          newTagNames: request.current?.pendingNewTags ?? [],
+          skipInbox: request.current?.skipInbox ?? true,
+          moveToFolderId: request.current?.moveToFolderId ?? null,
+          markRead: request.current?.markRead ?? true,
+          markStarred: request.current?.markStarred ?? false,
+          muteNotification: request.current?.muteNotification ?? true,
+          moveToTrash: request.current?.moveToTrash ?? false,
+          setCategory: request.current?.setCategory ?? null,
+          stopProcessing: request.current?.stopProcessing ?? true,
+        },
+      }
     },
     async setEmailTags(request: SetEmailTagsRequest, partial = false): Promise<SetEmailTagsOutcome> {
       const addIds = [...new Set(request.addTagIds)]

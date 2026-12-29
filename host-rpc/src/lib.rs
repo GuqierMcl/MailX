@@ -313,13 +313,14 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "tags_update",
     "tags_delete",
     "tags_reorder",
-    // rules (6)
+    // rules (7)
     "rules_list",
     "rules_upsert",
     "rules_delete",
     "rules_reorder",
     "rules_preview",
     "rules_run",
+    "rules_ai_draft",
     // sync (5)
     "sync_states",
     "sync_refresh",
@@ -611,7 +612,7 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         }
 
         "rules_list" | "rules_upsert" | "rules_delete" | "rules_reorder" | "rules_preview"
-        | "rules_run" => Some(RpcDomain::Rules),
+        | "rules_run" | "rules_ai_draft" => Some(RpcDomain::Rules),
 
         "sync_states"
         | "sync_refresh"

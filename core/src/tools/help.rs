@@ -114,6 +114,33 @@ const NOTES: &[(&str, &str)] = &[
          pass createMissing:true to create missing tags in addTags. Local only and atomic across the batch.",
     ),
     (
+        "rules_list",
+        "Lists incoming mail automation rules in execution priority order for permitted accounts (including global \
+         all-account rules). Shows conditions, resolved tags/folders/categories, hit counts and enabled state.",
+    ),
+    (
+        "rules_preview",
+        "Dry-run previews an existing rule (ruleId) or an unsaved rule draft (draft) against existing Inbox mail \
+         in permitted accounts without changing anything. Always run this before rules_upsert to confirm match counts \
+         and sample messages.",
+    ),
+    (
+        "rules_upsert",
+        "Creates a new incoming mail rule (omit ruleId) or updates an existing one (provide ruleId). Supports \
+         From/Recipient/Subject/Attachment conditions and composable actions (tags with optional createMissingTags, \
+         skipInbox, moveToFolderId for single-account rules, setCategory, markRead, markStarred, muteNotification, \
+         moveToTrash). MCP callers need Trash access enabled in Settings for moveToTrash.",
+    ),
+    (
+        "rules_delete",
+        "Deletes an existing incoming mail automation rule by ruleId.",
+    ),
+    (
+        "rules_run",
+        "Manually applies an existing incoming mail automation rule to up to 500 matching Inbox messages in \
+         permitted accounts. MCP callers need Trash access enabled in Settings if the rule moves mail to Trash.",
+    ),
+    (
         "mail_trash",
         "Soft-delete 1 to 50 visible messages outside Trash into each account's Trash folder; only exposed when the \
          user enables Trash access for MCP in Settings. The batch is atomic and queues server moves with an undo \

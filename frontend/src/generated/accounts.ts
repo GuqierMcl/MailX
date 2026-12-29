@@ -2037,7 +2037,7 @@ localOnlyStars: number, };
 
 export type MailChangeSource = "user" | "mcp" | "ai";
 
-export type MailStateChangeKind = "flags" | "archive" | "unarchive" | "undoArchive" | "setAside" | "unsetAside" | "undoSetAside" | "snooze" | "unsnooze" | "undoSnooze" | "snoozeAwakened" | "watchReply" | "unwatchReply" | "undoWatchReply" | "reminderDue" | "reminderDismissed" | "senderRule" | "tags" | "categories";
+export type MailStateChangeKind = "flags" | "archive" | "unarchive" | "undoArchive" | "setAside" | "unsetAside" | "undoSetAside" | "snooze" | "unsnooze" | "undoSnooze" | "snoozeAwakened" | "watchReply" | "unwatchReply" | "undoWatchReply" | "reminderDue" | "reminderDismissed" | "senderRule" | "tags" | "categories" | "rules";
 
 export type MailStateChanged = { accountIds: Array<string>, emailIds: Array<string>, source: MailChangeSource, kind: MailStateChangeKind, changedCount: number,
 /**
@@ -3627,7 +3627,7 @@ export type FlagRestore = { emailId: string, isRead: boolean | null, isStarred: 
 
 export type TagRestore = { emailId: string, addTagIds: Array<string>, removeTagIds: Array<string>, };
 
-export type ConfirmAction = "send" | "cancelSend" | "organize" | "aiDraft" | "userDraft";
+export type ConfirmAction = "send" | "cancelSend" | "organize" | "aiDraft" | "userDraft" | "rule";
 
 export type ConfirmWarning = "newRecipient" | "notInConversation" | "hasAttachments";
 
@@ -3636,6 +3636,12 @@ export type ConfirmAttachment = { fileName: string, size: number, };
 export type OrganizeChange = { "type": "archive" } | { "type": "unarchive" } | { "type": "setAside" } | { "type": "unsetAside" } | { "type": "flags", isRead: boolean | null, isStarred: boolean | null, } | { "type": "tags", add: Array<string>, remove: Array<string>, } | { "type": "refresh" };
 
 export type ConfirmDraftChange = { "type": "create" } | { "type": "update", fields: Array<string>, } | { "type": "delete" } | { "type": "attachmentAdded", fileName: string, } | { "type": "attachmentRemoved", fileName: string, };
+
+export type ConfirmRuleChange = "create" | "update" | "delete" | "run";
+
+export type ConfirmRuleWarning = "moveToTrash" | "muteNotification" | "skipInbox" | "globalAllAccounts" | "globalAffectsExcludedAccounts";
+
+export type ConfirmRuleActions = { tagNames: Array<string>, newTagNames: Array<string>, skipInbox: boolean, folderName?: string, markRead: boolean, markStarred: boolean, muteNotification: boolean, moveToTrash: boolean, categoryId?: MailCategory, categoryName?: string, stopProcessing: boolean, };
 
 export type ConfirmationDetails = { "type": "send", accountName: string, accountAddress: string, to: Array<MailAddress>, cc: Array<MailAddress>, bcc: Array<MailAddress>, subject: string,
 /**
@@ -3653,13 +3659,21 @@ count: number,
 /**
  * Subjects of up to five of them.
  */
-subjects: Array<string>, } | { "type": "draft", subject: string, origin: DraftOrigin, change: ConfirmDraftChange, };
+subjects: Array<string>, } | { "type": "draft", subject: string, origin: DraftOrigin, change: ConfirmDraftChange, } | { "type": "rule", change: ConfirmRuleChange, ruleName: string, scopeAccountName?: string, scopeAccountAddress?: string, matchMode?: MailRuleMatchMode, conditions: Array<MailRuleCondition>, actions: ConfirmRuleActions, previewMatched: number, previewActionable: number, previewCapped: boolean, previewSubjects: Array<string>, canRunNow: boolean, warnings: Array<ConfirmRuleWarning>, };
 
 export type ConfirmationRequest = { action: ConfirmAction,
 /**
  * The tool id, e.g. `outbox_send`.
  */
 tool: string, details: ConfirmationDetails, };
+
+export type AiMailRuleCurrentForm = { name: string, accountId: string | null, matchMode: MailRuleMatchMode, conditions: Array<MailRuleCondition>, tagIds: Array<string>, pendingNewTags: Array<string>, skipInbox: boolean, moveToFolderId: string | null, markRead: boolean, markStarred: boolean, muteNotification: boolean, moveToTrash: boolean, setCategory: MailCategory | null, stopProcessing: boolean, prefillSenderAddress?: string, prefillSenderName?: string, prefillSubject?: string, };
+
+export type AiMailRuleDraftRequest = { instruction: string, current?: AiMailRuleCurrentForm, };
+
+export type AiMailRuleGeneratedDraft = { name: string, accountId: string | null, matchMode: MailRuleMatchMode, conditions: Array<MailRuleCondition>, tagIds: Array<string>, newTagNames: Array<string>, skipInbox: boolean, moveToFolderId: string | null, markRead: boolean, markStarred: boolean, muteNotification: boolean, moveToTrash: boolean, setCategory: MailCategory | null, stopProcessing: boolean, };
+
+export type AiMailRuleDraftResult = { needsConsent: boolean, draft: AiMailRuleGeneratedDraft | null, };
 
 export type PendingConfirmation = { requestId: string, callId: string, request: ConfirmationRequest, };
 

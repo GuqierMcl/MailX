@@ -581,16 +581,73 @@ impl MailxCore {
         &self,
         request: &crate::mail::UpsertMailRuleRequest,
     ) -> Result<crate::mail::MailRule, AppError> {
-        let rule = self.accounts()?.upsert_mail_rule(request)?;
+        self.upsert_mail_rule_with_source(request, MailChangeSource::User)
+    }
+
+    pub(crate) fn validate_mail_rule_draft(
+        &self,
+        request: &crate::mail::UpsertMailRuleRequest,
+        has_pending_new_tags: bool,
+    ) -> Result<(), AppError> {
+        self.read_accounts()?
+            .validate_mail_rule_draft(request, has_pending_new_tags)
+    }
+
+    pub fn upsert_mail_rule_with_source(
+        &self,
+        request: &crate::mail::UpsertMailRuleRequest,
+        source: MailChangeSource,
+    ) -> Result<crate::mail::MailRule, AppError> {
+        self.upsert_mail_rule_with_new_tags(request, &[], source)
+            .map(|(rule, _)| rule)
+    }
+
+    pub(crate) fn upsert_mail_rule_with_new_tags(
+        &self,
+        request: &crate::mail::UpsertMailRuleRequest,
+        new_tag_names: &[String],
+        source: MailChangeSource,
+    ) -> Result<(crate::mail::MailRule, Vec<crate::mail::MailTag>), AppError> {
+        let (rule, created_tags) = self
+            .accounts()?
+            .upsert_mail_rule_with_new_tags(request, new_tag_names)?;
+        for tag in &created_tags {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::MAIL_TAG,
+                &tag.id,
+                false,
+            );
+        }
+        if !created_tags.is_empty() {
+            self.emit_tags_catalog_changed(source);
+        }
         self.notify_e2ee_dirty(
             crate::e2ee_sync::model::record_kinds::MAIL_RULE,
             &rule.id,
             false,
         );
-        Ok(rule)
+        self.events.emit(&CoreEvent::MailStateChanged(
+            crate::events::MailStateChanged {
+                account_ids: Vec::new(),
+                email_ids: Vec::new(),
+                source,
+                kind: MailStateChangeKind::Rules,
+                changed_count: 0,
+                undo_token: None,
+            },
+        ));
+        Ok((rule, created_tags))
     }
 
     pub fn delete_mail_rule(&self, rule_id: &str) -> Result<bool, AppError> {
+        self.delete_mail_rule_with_source(rule_id, MailChangeSource::User)
+    }
+
+    pub fn delete_mail_rule_with_source(
+        &self,
+        rule_id: &str,
+        source: MailChangeSource,
+    ) -> Result<bool, AppError> {
         let deleted = self.accounts()?.delete_mail_rule(rule_id)?;
         if deleted {
             let canonical = uuid::Uuid::parse_str(rule_id)
@@ -601,6 +658,16 @@ impl MailxCore {
                 &canonical,
                 true,
             );
+            self.events.emit(&CoreEvent::MailStateChanged(
+                crate::events::MailStateChanged {
+                    account_ids: Vec::new(),
+                    email_ids: Vec::new(),
+                    source,
+                    kind: MailStateChangeKind::Rules,
+                    changed_count: 0,
+                    undo_token: None,
+                },
+            ));
         }
         Ok(deleted)
     }
@@ -617,6 +684,16 @@ impl MailxCore {
                 false,
             );
         }
+        self.events.emit(&CoreEvent::MailStateChanged(
+            crate::events::MailStateChanged {
+                account_ids: Vec::new(),
+                email_ids: Vec::new(),
+                source: MailChangeSource::User,
+                kind: MailStateChangeKind::Rules,
+                changed_count: 0,
+                undo_token: None,
+            },
+        ));
         Ok(rules)
     }
 
@@ -627,13 +704,31 @@ impl MailxCore {
         self.read_accounts()?.preview_mail_rule(request)
     }
 
+    pub fn preview_mail_rule_scoped(
+        &self,
+        request: &crate::mail::RunMailRuleRequest,
+        allowed_accounts: Option<&[String]>,
+    ) -> Result<crate::mail::MailRulePreview, AppError> {
+        self.read_accounts()?
+            .preview_mail_rule_scoped(request, allowed_accounts)
+    }
+
     pub fn run_mail_rule(
         &self,
         request: &crate::mail::RunMailRuleRequest,
     ) -> Result<crate::mail::MailRuleRunOutcome, AppError> {
-        let (outcome, effects) = self
-            .accounts()?
-            .run_mail_rule(request, chrono::Utc::now())?;
+        self.run_mail_rule_scoped(request, None, MailChangeSource::User)
+    }
+
+    pub fn run_mail_rule_scoped(
+        &self,
+        request: &crate::mail::RunMailRuleRequest,
+        allowed_accounts: Option<&[String]>,
+        source: MailChangeSource,
+    ) -> Result<crate::mail::MailRuleRunOutcome, AppError> {
+        let (outcome, effects) =
+            self.accounts()?
+                .run_mail_rule_scoped(request, allowed_accounts, chrono::Utc::now())?;
         for account_id in &effects.wake_accounts {
             if self.is_pop3(account_id) {
                 self.pop3.start(account_id);
@@ -646,7 +741,7 @@ impl MailxCore {
         } else {
             MailStateChangeKind::Flags
         };
-        self.emit_mail_state(effects.affected, MailChangeSource::User, kind, None);
+        self.emit_mail_state(effects.affected, source, kind, None);
         Ok(outcome)
     }
 

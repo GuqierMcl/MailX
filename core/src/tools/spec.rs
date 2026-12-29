@@ -418,6 +418,7 @@ impl Tools {
         super::mail::register(&mut tools);
         super::drafts::register(&mut tools);
         super::organize::register(&mut tools);
+        super::rules::register(&mut tools);
         super::sending::register(&mut tools);
         super::attachments::register(&mut tools);
         super::ui::register(&mut tools);

@@ -26,6 +26,8 @@ import type {
   AiCatalog,
   AiConsent,
   AiContactSignatureResult,
+  AiMailRuleDraftRequest,
+  AiMailRuleDraftResult,
   AssistantEvent,
   AssistantPurpose,
   CachedEmailActionItems,
@@ -640,6 +642,8 @@ export interface MailxClient {
   previewMailRule(request: RunMailRuleRequest): Promise<MailRulePreview>
   /** Executes a saved or draft incoming mail rule over up to 500 matching Inbox messages. */
   runMailRule(request: RunMailRuleRequest): Promise<MailRuleRunOutcome>
+  /** Generates a structured incoming mail rule form draft from a natural-language prompt. */
+  generateMailRuleDraft(request: AiMailRuleDraftRequest): Promise<AiMailRuleDraftResult>
   /** Marks every cached visible unread message in the given folder subtree, account, archived view, or unified role as read. */
   markScopeRead(scope: MarkReadScope, accountIds?: string[] | null): Promise<MarkScopeReadOutcome>
   /** The first 500 messages a list query matches (same order), for selecting them all. */
@@ -1183,7 +1187,12 @@ export interface MailxClient {
    * Answers the confirmation the run waits on. `conflict` when that request is no longer pending
    * (answered, timed out, canceled, or another request). The request id comes from the `confirm` event.
    */
-  assistantRespond(runId: string, requestId: string, approved: boolean): Promise<void>
+  assistantRespond(
+    runId: string,
+    requestId: string,
+    approved: boolean,
+    options?: { runRuleNow?: boolean },
+  ): Promise<void>
   /** Records the consent to send mail content to the connection the assistant would use now. The only way to set it. */
   assistantGrantConsent(purpose?: AssistantPurpose): Promise<AiConsent>
   /** Takes the consent back and stops every run that is going. */

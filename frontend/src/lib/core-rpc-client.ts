@@ -11,6 +11,8 @@ import type {
   AiCatalog,
   AiConsent,
   AiContactSignatureResult,
+  AiMailRuleDraftRequest,
+  AiMailRuleDraftResult,
   AiModel,
   AiModelRef,
   AiProviderIcon,
@@ -529,6 +531,8 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport, createVe
     reorderMailRules: (ruleIds: string[]) => call<MailRule[]>('rules_reorder', { request: { ruleIds } }),
     previewMailRule: (request: RunMailRuleRequest) => call<MailRulePreview>('rules_preview', { request }),
     runMailRule: (request: RunMailRuleRequest) => call<MailRuleRunOutcome>('rules_run', { request }),
+    generateMailRuleDraft: (request: AiMailRuleDraftRequest) =>
+      call<AiMailRuleDraftResult>('rules_ai_draft', { request }),
     getAvatar: (accountId: string, address: string) =>
       call<AvatarImage | null>('avatars_get', { accountId, address }),
     clearImageCache: () => call<void>('image_cache_clear'),
@@ -859,8 +863,18 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport, createVe
     assistantStart: (request: StartRun) => call<RunSnapshot>('assistant_start', { request }),
     assistantCancel: (runId: string) => call<void>('assistant_cancel', { runId }),
     assistantSnapshot: (runId: string) => call<RunSnapshot>('assistant_snapshot', { runId }),
-    assistantRespond: (runId: string, requestId: string, approved: boolean) =>
-      call<void>('assistant_respond', { runId, requestId, approved }),
+    assistantRespond: (
+      runId: string,
+      requestId: string,
+      approved: boolean,
+      options?: { runRuleNow?: boolean },
+    ) =>
+      call<void>('assistant_respond', {
+        runId,
+        requestId,
+        approved,
+        ...(options?.runRuleNow ? { runRuleNow: true } : {}),
+      }),
     assistantGrantConsent: (purpose?: AssistantPurpose) =>
       purpose
         ? call<AiConsent>('assistant_grant_consent', { purpose })

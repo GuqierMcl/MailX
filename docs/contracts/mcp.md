@@ -107,6 +107,11 @@ stdio 的 stdout 只输出协议消息，诊断写 stderr 且脱敏。取消按�
 | `mailx_mail_folder_create` | `accountId, name, parentId?` | `FolderInfo`（`id, accountId, parentId?, name, role, selectable, unreadCount?, totalCount?`）；在授权账号（IMAP / EWS / Microsoft Graph / 本机文件夹；POP3 不支持）新建文件夹或子文件夹，远端账号需联网同步执行；不暴露删除或清空文件夹能力 | `mail:move` |
 | `mailx_mail_trash` | `emailIds`（1–50 个不同非废纸篓可见邮件 ID） | `batchId, undoUntil`，整批入队移入各账号废纸篓（不含永久删除）；仅当 `mcp.allowTrash` 开启时开放 | `mail:trash` |
 | `mailx_accounts_refresh_sync` | `accountId` | `accountId, accepted, syncStatus, userActionRequired`；只请求正常同步任务刷新，不等待完成 | `mail:sync` |
+| `mailx_rules_list` | `{}` | `rules[]`：授权范围内账号及全局的收信规则列表（含 `id, name, enabled, sortOrder, accountId, matchMode, conditions, actions, stopProcessing, hitCount, lastHitAt, unresolvedFolderName, createdAt, updatedAt`） | `mail:read` |
+| `mailx_rules_preview` | `ruleId` 或 `draft`（二选一），`includeArchived?` | `totalMatched, actionableCount, capped, samples[]`；对授权范围内收件箱执行只读试运行，最多返回 5 条示例 | `mail:read` |
+| `mailx_rules_upsert` | `ruleId?, name, enabled?, accountId?, matchMode, conditions[], actions{tags?, createMissingTags?, skipInbox?, moveToFolderId?, markRead?, markStarred?, muteNotification?, moveToTrash?, setCategory?}, stopProcessing?` | `rule, createdTags?[]`；支持标签 ID 或忽略大小写名称，`createMissingTags: true` 在两阶段校验全部通过后才新建标签；`moveToFolderId` 需 `mail:move`，`moveToTrash: true` 需 `mail:trash`（MCP 需开启 `mcp.allowTrash`） | `mail:organize`（按动作另需 `mail:move` / `mail:trash`） |
+| `mailx_rules_delete` | `ruleId` | `deleted, ruleId`；删除授权范围内规则（不撤回已处理邮件） | `mail:organize` |
+| `mailx_rules_run` | `ruleId, includeArchived?` | `ruleId, matchedCount, appliedCount, capped`；对授权范围内收件箱最新至多 500 封匹配邮件执行规则；含目录移动或移入废纸篓时分别额外校验 `mail:move` / `mail:trash` | `mail:organize`（按动作另需 `mail:move` / `mail:trash`） |
 | `mailx_show_in_app` | `emailId` 或 `draftId`（二选一，仅 MCP） | `opened`；邮件在主窗口打开，草稿只打开 / 聚焦写信窗口，不发送 | `mail:read` |
 | `mailx_outbox_send` | `action: send`：`draftId, expectedRevision, clientMutationId, scheduledAt?`；`action: retry`：`outboxId` | 发送任务；直接入队（可选定时发送） / 唤醒已有 queued 项 | `mail:send` |
 | `mailx_outbox_read` | 带 `outboxId`：查询单个任务；不带：`accountId?, states?[], limit?, cursor?` | 带 `outboxId` 返回 `item`（状态、时间含可选 `scheduledAt`、尝试次数与稳定错误类别）；不带返回 `items[], nextCursor?`，默认 20 / 最大 100，按范围和状态在 SQL 中过滤 | `outbox:read` |

@@ -121,6 +121,7 @@ export type MailReaderPaneProps = {
   onCreateAndApplyTag?: (email: EmailSummary, name: string, color: string) => Promise<void>
   onSelectTag?: (tagId: string) => void
   onCreateRule?: (email: EmailSummary) => void
+  onAiCreateRule?: (email: EmailSummary) => void
   /** Prints one message or a list of expanded conversation messages. */
   onPrintMessages?: (messages: EmailSummary[]) => void
   /** Expanded conversation messages reported by `ConversationView` in display order. */
@@ -208,6 +209,7 @@ export function MailReaderPane({
   onCreateAndApplyTag,
   onSelectTag,
   onCreateRule,
+  onAiCreateRule,
   onPrintMessages,
   expandedThreadMessages,
   onExpandedThreadMessagesChange,
@@ -380,6 +382,7 @@ export function MailReaderPane({
               onToggleTag={onToggleTag}
               onCreateAndApplyTag={onCreateAndApplyTag}
               onCreateRule={onCreateRule}
+              onAiCreateRule={onAiCreateRule}
               translation={translation}
               aiSummary={aiSummary}
               actionItems={actionItems ?? undefined}
@@ -471,6 +474,7 @@ export function MailReaderPane({
                 tags={tags}
                 tagsById={tagsById}
                 onCreateRule={onCreateRule}
+                onAiCreateRule={onAiCreateRule}
                 tagBusy={tagBusy}
                 onToggleTag={onToggleTag}
                 onCreateAndApplyTag={onCreateAndApplyTag}
@@ -552,6 +556,7 @@ export function MailReaderPane({
                 tags={tags}
                 tagsById={tagsById}
                 onCreateRule={onCreateRule}
+                onAiCreateRule={onAiCreateRule}
                 tagBusy={tagBusy}
                 onToggleTag={onToggleTag}
                 onCreateAndApplyTag={onCreateAndApplyTag}

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
 import { render, screen } from '@/test/render'
 import type { ConfirmationRequest } from '@/generated/accounts'
-import { ConfirmCard } from './confirm-card'
+import { ConfirmCard, ConfirmOutcomeLine } from './confirm-card'
 
 const SEND: ConfirmationRequest = {
   action: 'send', tool: 'outbox_send',
@@ -107,5 +107,64 @@ describe('ConfirmCard', () => {
     expect(screen.getByRole('status')).toHaveTextContent('已取消')
     rerender(<ConfirmCard request={SEND} status="closed" onRespond={vi.fn()} />)
     expect(screen.getByRole('status')).toHaveTextContent('已取消')
+  })
+
+  it('renders rule confirmation with preview, amber warnings, and unchecked-by-default runRuleNow option', async () => {
+    const ruleRequest: ConfirmationRequest = {
+      action: 'rule',
+      tool: 'rules_upsert',
+      details: {
+        type: 'rule',
+        change: 'create',
+        ruleName: '自动归档账单',
+        matchMode: 'all',
+        conditions: [{ field: 'subject', op: 'contains', values: ['账单'] }],
+        actions: {
+          tagNames: ['财务'],
+          newTagNames: ['云服务', '账单'],
+          skipInbox: true,
+          markRead: false,
+          markStarred: false,
+          muteNotification: true,
+          moveToTrash: false,
+          categoryId: 'notifications',
+          categoryName: 'Notifications',
+          stopProcessing: true,
+        },
+        previewMatched: 3,
+        previewActionable: 3,
+        previewCapped: false,
+        previewSubjects: ['10月云账单', '11月云账单'],
+        canRunNow: true,
+        warnings: ['skipInbox', 'muteNotification', 'globalAffectsExcludedAccounts'],
+      },
+    }
+    const respond = vi.fn()
+    render(<ConfirmCard request={ruleRequest} status="waiting" onRespond={respond} />)
+    const card = screen.getByRole('group', { name: '新建这条收信规则？' })
+    expect(card).toHaveTextContent('自动归档账单')
+    expect(card).toHaveTextContent('#云服务、#账单')
+    expect(card).toHaveTextContent('分类：通知')
+    expect(card).toHaveTextContent('将匹配当前收件箱中的 3 封邮件')
+    expect(card).toHaveTextContent('10月云账单')
+    expect(card).toHaveTextContent('命中邮件将跳过收件箱，直接本机归档')
+    expect(card).toHaveTextContent('全局规则在保存或变更后也会影响未对 AI 开放的账号后续收信')
+
+    // Checkbox is unchecked by default; approving without checking forwards plain `true`.
+    const runNowCheckbox = screen.getByRole('checkbox', { name: '同时对当前收件箱匹配的 3 封邮件立即执行' })
+    expect(runNowCheckbox).not.toBeChecked()
+    await userEvent.click(screen.getByRole('button', { name: '新建规则' }))
+    expect(respond).toHaveBeenLastCalledWith(true)
+
+    // Checking the box and approving forwards `{ runRuleNow: true }`.
+    await userEvent.click(runNowCheckbox)
+    expect(runNowCheckbox).toBeChecked()
+    await userEvent.click(screen.getByRole('button', { name: '新建规则' }))
+    expect(respond).toHaveBeenLastCalledWith(true, { runRuleNow: true })
+  })
+
+  it('renders saved rule outcome line', () => {
+    render(<ConfirmOutcomeLine outcome={{ callId: 'c1', tool: 'rules_upsert', action: 'rule', outcome: 'approved', at: 0 }} />)
+    expect(screen.getByText('已同意 · 规则已处理')).toBeInTheDocument()
   })
 })

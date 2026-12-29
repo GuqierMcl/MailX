@@ -12,7 +12,7 @@ import {
   FilterHorizontalIcon,
   PlayIcon,
 } from '@hugeicons/core-free-icons'
-import type { Account, MailCategoryDef, MailRule, MailRuleCondition, MailRuleTextOp, MailTag } from '@/generated/accounts'
+import type { Account, MailRule } from '@/generated/accounts'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -31,7 +31,6 @@ import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toast'
 import { formatListTime } from '@/features/mail/format'
-import { categoryDisplayName } from '@/features/mail/category-utils'
 import { useMailCategories } from '@/features/mail/use-mail-categories'
 import { useMailTags } from '@/features/mail/use-mail-tags'
 import { t } from '@/i18n'
@@ -40,59 +39,8 @@ import type { MailxClient } from '@/lib/mailx-client'
 import { ruleKeys } from '@/lib/query-client'
 import { MailRuleDialog, MailRulePreviewDialog } from './mail-rule-dialog'
 import { isLocalContainerAccount, type MailRulePrefill } from './mail-rule-utils'
+import { summarizeRuleActions, summarizeRuleConditions } from './rule-summary'
 import { SettingsGroup, SettingsLoadError } from './settings-layout'
-
-function summarizeCondition(cond: MailRuleCondition): string {
-  if (cond.field === 'attachment') {
-    return cond.hasAttachment
-      ? t('settings:mailRulesSummaryHasAttachment')
-      : t('settings:mailRulesSummaryNoAttachment')
-  }
-  const fieldLabel: Record<'from' | 'recipient' | 'subject', string> = {
-    from: t('settings:mailRulesFieldFrom'),
-    recipient: t('settings:mailRulesFieldRecipient'),
-    subject: t('settings:mailRulesFieldSubject'),
-  }
-  const opLabel: Record<MailRuleTextOp, string> = {
-    contains: t('settings:mailRulesOpContains'),
-    notContains: t('settings:mailRulesOpNotContains'),
-    equals: t('settings:mailRulesOpEquals'),
-    domainEquals: t('settings:mailRulesOpDomainEquals'),
-    startsWith: t('settings:mailRulesOpStartsWith'),
-    endsWith: t('settings:mailRulesOpEndsWith'),
-  }
-  return `${fieldLabel[cond.field]} ${opLabel[cond.op]} ${cond.values.join(' / ')}`
-}
-
-function summarizeActions(
-  rule: MailRule,
-  tagsById: Map<string, MailTag>,
-  categoriesById: ReadonlyMap<string, MailCategoryDef>,
-): string[] {
-  const parts: string[] = []
-  const tagNames = rule.actions.tagIds
-    .map((id) => tagsById.get(id)?.name)
-    .filter((name): name is string => Boolean(name))
-  if (tagNames.length > 0) {
-    parts.push(t('settings:mailRulesSummaryTags', { names: tagNames.join(', ') }))
-  }
-  if (rule.actions.skipInbox) parts.push(t('settings:mailRulesActionSkipInbox'))
-  if (rule.actions.moveToTrash) {
-    parts.push(t('settings:mailRulesDispositionTrash'))
-  } else if (rule.actions.moveToFolderId) {
-    parts.push(t('settings:mailRulesSummaryMoveFolder'))
-  }
-  if (rule.actions.setCategory) {
-    parts.push(t('settings:mailRulesSummaryCategory', {
-      category: categoryDisplayName(rule.actions.setCategory, categoriesById),
-    }))
-  }
-  if (rule.actions.markRead) parts.push(t('settings:mailRulesActionMarkRead'))
-  if (rule.actions.markStarred) parts.push(t('settings:mailRulesActionMarkStarred'))
-  if (rule.actions.muteNotification) parts.push(t('settings:mailRulesActionMuteNotification'))
-  if (rule.stopProcessing) parts.push(t('settings:mailRulesSummaryStop'))
-  return parts
-}
 
 /** Settings → Rules → Incoming rules tab: manages automated filing/tagging rules in priority order. */
 export function IncomingRulesTab({
@@ -250,13 +198,13 @@ export function IncomingRulesTab({
               const scopeLabel = rule.accountId === null
                 ? t('settings:mailRulesScopeAll')
                 : (scopeAccount?.displayName || scopeAccount?.emailAddress || t('settings:mailRulesScopeUnknown'))
-              const condGlue = rule.matchMode === 'all' ? ' · ' : ` ${t('settings:mailRulesOrWord')} `
-              const condSummary = rule.conditions.map(summarizeCondition).join(condGlue)
-              const actionSummary = summarizeActions(rule, tagsById, categoriesById).join(' · ')
+              const condSummary = summarizeRuleConditions(rule.conditions, rule.matchMode)
+              const actionSummary = summarizeRuleActions(rule, tagsById, categoriesById).join(' · ')
 
               return (
                 <li
                   key={rule.id}
+                  data-settings-anchor={`rule:${rule.id}`}
                   className="flex flex-col gap-2 rounded-lg px-2 py-3 sm:flex-row sm:items-start sm:justify-between"
                 >
                   <div className="flex min-w-0 flex-1 flex-col gap-1">

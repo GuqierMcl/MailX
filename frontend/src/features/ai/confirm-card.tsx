@@ -1,16 +1,19 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
 import { Button } from '@/components/ui/button'
-import type { ConfirmationDetails, ConfirmationRequest, MailAddress } from '@/generated/accounts'
+import { Checkbox } from '@/components/ui/checkbox'
+import type { ConfirmRuleActions, ConfirmationDetails, ConfirmationRequest, MailAddress } from '@/generated/accounts'
+import { builtinCategoryDefaultName } from '@/features/mail/category-utils'
 import { formatFullTime, formatSize } from '@/features/mail/format'
+import { summarizeRuleConditions } from '@/features/settings/rule-summary'
 import { cn } from '@/lib/utils'
 import type { ConfirmStatus, SavedOutcome } from './chat-model'
 
 /** Which words the card uses: the action, narrowed by what exactly it changes. */
-type ConfirmKind = 'send' | 'retrySend' | 'cancelSend' | 'archive' | 'unarchive' | 'setAside' | 'unsetAside' | 'flags' | 'tags' | 'refresh' | 'draftCreate' | 'draftUpdate' | 'draftDelete'
+type ConfirmKind = 'send' | 'retrySend' | 'cancelSend' | 'archive' | 'unarchive' | 'setAside' | 'unsetAside' | 'flags' | 'tags' | 'refresh' | 'draftCreate' | 'draftUpdate' | 'draftDelete' | 'ruleCreate' | 'ruleUpdate' | 'ruleDelete' | 'ruleRun'
 
 function confirmKind({ details }: ConfirmationRequest): ConfirmKind {
   switch (details.type) {
@@ -18,14 +21,46 @@ function confirmKind({ details }: ConfirmationRequest): ConfirmKind {
     case 'outbox': return details.retry ? 'retrySend' : 'cancelSend'
     case 'organize': return details.change.type
     case 'draft': return details.change.type === 'create' ? 'draftCreate' : details.change.type === 'delete' ? 'draftDelete' : 'draftUpdate'
+    case 'rule': return details.change === 'create' ? 'ruleCreate' : details.change === 'update' ? 'ruleUpdate' : details.change === 'delete' ? 'ruleDelete' : 'ruleRun'
   }
 }
 
 const address = (value: MailAddress) => value.name?.trim() ? `${value.name.trim()} <${value.address}>` : value.address
 
+function formatRuleActions(actions: ConfirmRuleActions): string {
+  const parts: string[] = []
+  if (actions.tagNames.length > 0) {
+    parts.push(t('settings:mailRulesSummaryTags', { names: actions.tagNames.join(', ') }))
+  }
+  if (actions.skipInbox) parts.push(t('settings:mailRulesActionSkipInbox'))
+  if (actions.moveToTrash) {
+    parts.push(t('settings:mailRulesDispositionTrash'))
+  } else if (actions.folderName) {
+    parts.push(t('ai:chat.confirm.ruleMoveToFolder', { folder: actions.folderName }))
+  }
+  if (actions.categoryId || actions.categoryName) {
+    const isBuiltin = actions.categoryId === 'personal' || actions.categoryId === 'notifications' || actions.categoryId === 'newsletters'
+    const isDefaultFallbackName = !actions.categoryName
+      || (actions.categoryId === 'personal' && actions.categoryName === 'Personal')
+      || (actions.categoryId === 'notifications' && actions.categoryName === 'Notifications')
+      || (actions.categoryId === 'newsletters' && actions.categoryName === 'Newsletters')
+    const categoryLabel = isBuiltin && isDefaultFallbackName && actions.categoryId
+      ? builtinCategoryDefaultName(actions.categoryId)
+      : (actions.categoryName ?? actions.categoryId ?? '')
+    if (categoryLabel) {
+      parts.push(t('settings:mailRulesSummaryCategory', { category: categoryLabel }))
+    }
+  }
+  if (actions.markRead) parts.push(t('settings:mailRulesActionMarkRead'))
+  if (actions.markStarred) parts.push(t('settings:mailRulesActionMarkStarred'))
+  if (actions.muteNotification) parts.push(t('settings:mailRulesActionMuteNotification'))
+  if (actions.stopProcessing) parts.push(t('settings:mailRulesSummaryStop'))
+  return parts.join(' · ')
+}
+
 /** The facts of one request as label/value pairs, from the host's own data. */
 function rows(details: ConfirmationDetails): { label: string; value: string; block?: boolean }[] {
-  const field = (name: 'from' | 'to' | 'cc' | 'bcc' | 'subject' | 'body' | 'attachments' | 'scheduledAt' | 'emails' | 'draft' | 'change') => t(`ai:chat.confirm.field.${name}`)
+  const field = (name: 'from' | 'to' | 'cc' | 'bcc' | 'subject' | 'body' | 'attachments' | 'scheduledAt' | 'emails' | 'draft' | 'change' | 'rule' | 'scope' | 'conditions' | 'actions' | 'newTags' | 'matched') => t(`ai:chat.confirm.field.${name}`)
   switch (details.type) {
     case 'send': return [
       { label: field('from'), value: details.accountName ? `${details.accountName} <${details.accountAddress}>` : details.accountAddress },
@@ -56,6 +91,35 @@ function rows(details: ConfirmationDetails): { label: string; value: string; blo
       { label: field('draft'), value: details.subject.trim() || t('ai:chat.confirm.noSubject') },
       { label: field('change'), value: draftChange(details.change) },
     ]
+    case 'rule': {
+      const scope = details.scopeAccountAddress
+        ? (details.scopeAccountName ? `${details.scopeAccountName} <${details.scopeAccountAddress}>` : details.scopeAccountAddress)
+        : t('settings:mailRulesScopeAll')
+      const condSummary = summarizeRuleConditions(details.conditions, details.matchMode ?? 'all')
+      const actionSummary = formatRuleActions(details.actions)
+      const subjects = details.previewSubjects.map((subject) => subject.trim() || t('ai:chat.confirm.noSubject'))
+      const more = details.previewMatched > subjects.length
+      const matchedSummary = details.previewMatched === 0
+        ? t('ai:chat.confirm.rulePreviewEmpty')
+        : details.previewCapped
+          ? t('ai:chat.confirm.rulePreviewCapped', { total: details.previewMatched, actionable: details.previewActionable })
+          : t('ai:chat.confirm.rulePreviewMatched', { count: details.previewMatched })
+      return [
+        { label: field('rule'), value: details.ruleName },
+        { label: field('scope'), value: scope },
+        ...(condSummary ? [{ label: field('conditions'), value: condSummary }] : []),
+        ...(actionSummary ? [{ label: field('actions'), value: actionSummary }] : []),
+        ...(details.actions.newTagNames.length > 0
+          ? [{ label: field('newTags'), value: details.actions.newTagNames.map((name) => `#${name}`).join(t('ai:chat.confirm.change.separator')) }]
+          : []),
+        ...(details.change !== 'delete'
+          ? [
+              { label: field('matched'), value: matchedSummary },
+              ...(subjects.length > 0 ? [{ label: '', value: subjects.join('\n') + (more ? '\n…' : ''), block: true }] : []),
+            ]
+          : []),
+      ]
+    }
   }
 }
 
@@ -103,7 +167,8 @@ function draftChange(change: Extract<ConfirmationDetails, { type: 'draft' }>['ch
 function approvedText(request: ConfirmationRequest) {
   const key = request.details.type === 'send' ? 'send'
     : request.details.type === 'outbox' ? (request.details.retry ? 'retrySend' : 'cancelSend')
-      : request.details.type === 'organize' ? 'organize' : 'draft'
+      : request.details.type === 'organize' ? 'organize'
+        : request.details.type === 'rule' ? 'rule' : 'draft'
   return t(`ai:chat.confirm.result.approved.${key}`)
 }
 
@@ -115,17 +180,26 @@ function approvedText(request: ConfirmationRequest) {
 export function ConfirmCard({ request, status, onRespond, onAnswered, cardRef }: {
   request: ConfirmationRequest
   status: ConfirmStatus
-  onRespond: (approved: boolean) => void
+  onRespond: (approved: boolean, options?: { runRuleNow?: boolean }) => void
   /** Called after the user answered, to give the focus back to the input. */
   onAnswered?: () => void
   cardRef?: (element: HTMLElement | null) => void
 }) {
-  useTranslation()
+  useTranslation(['ai', 'settings'])
   const waiting = status === 'waiting'
   const kind = confirmKind(request)
   const cancel = useRef<HTMLButtonElement>(null)
+  const [runRuleNow, setRunRuleNow] = useState(false)
+  const [seenRequest, setSeenRequest] = useState(request)
+  if (seenRequest !== request) {
+    setSeenRequest(request)
+    setRunRuleNow(false)
+  }
   const title = t(`ai:chat.confirm.title.${kind}`)
-  const warnings = request.details.type === 'send' ? request.details.warnings : []
+  const sendWarnings = request.details.type === 'send' ? request.details.warnings : []
+  const ruleWarnings = request.details.type === 'rule' ? request.details.warnings : []
+  const canRunNow = request.details.type === 'rule' && request.details.canRunNow
+  const previewActionable = request.details.type === 'rule' ? request.details.previewActionable : 0
 
   // It appears where the user may be typing: take the focus only from nothing, never from a text field.
   useEffect(() => {
@@ -136,7 +210,11 @@ export function ConfirmCard({ request, status, onRespond, onAnswered, cardRef }:
   }, [waiting])
 
   const answer = (approved: boolean) => {
-    onRespond(approved)
+    if (approved && canRunNow && runRuleNow) {
+      onRespond(true, { runRuleNow: true })
+    } else {
+      onRespond(approved)
+    }
     onAnswered?.()
   }
   const result = status === 'approved' ? approvedText(request) : t('ai:chat.confirm.result.denied')
@@ -171,10 +249,20 @@ export function ConfirmCard({ request, status, onRespond, onAnswered, cardRef }:
               </div>
             ))}
           </dl>
-          {warnings.length > 0 && (
+          {(sendWarnings.length > 0 || ruleWarnings.length > 0) && (
             <ul className="mt-3 flex flex-col gap-0.5 text-xs text-amber-600 dark:text-amber-400">
-              {warnings.map((warning) => <li key={warning}>{t(`ai:chat.confirm.warning.${warning}`)}</li>)}
+              {sendWarnings.map((warning) => <li key={warning}>{t(`ai:chat.confirm.warning.${warning}`)}</li>)}
+              {ruleWarnings.map((warning) => <li key={warning}>{t(`ai:chat.confirm.ruleWarning.${warning}`)}</li>)}
             </ul>
+          )}
+          {canRunNow && (
+            <label className="mt-3 flex cursor-pointer items-center gap-2 text-xs text-foreground">
+              <Checkbox
+                checked={runRuleNow}
+                onCheckedChange={(checked) => setRunRuleNow(checked === true)}
+              />
+              <span>{t('ai:chat.confirm.ruleRunNow', { count: previewActionable })}</span>
+            </label>
           )}
           <div className="mt-4 flex justify-end gap-2">
             <Button ref={cancel} type="button" variant="ghost" size="lg" onClick={() => answer(false)}>{t('ai:chat.confirm.cancel')}</Button>
@@ -201,7 +289,10 @@ export function ConfirmCard({ request, status, onRespond, onAnswered, cardRef }:
 /** What a saved confirmation says now: the answer in one line, in the card's own words (the details are not kept). */
 export function ConfirmOutcomeLine({ outcome }: { outcome: SavedOutcome }) {
   useTranslation()
-  const key = outcome.action === 'send' ? 'send' : outcome.action === 'cancelSend' ? 'cancelSend' : outcome.action === 'organize' ? 'organize' : 'draft'
+  const key = outcome.action === 'send' ? 'send'
+    : outcome.action === 'cancelSend' ? 'cancelSend'
+      : outcome.action === 'organize' ? 'organize'
+        : outcome.action === 'rule' ? 'rule' : 'draft'
   const result = outcome.outcome === 'approved' ? t(`ai:chat.confirm.result.approved.${key}`) : outcome.outcome === 'denied' ? t('ai:chat.confirm.result.denied') : t('ai:chat.confirm.result.expired')
   return (
     <p data-slot="confirm-card" data-status={outcome.outcome} className="flex items-center gap-1.5 px-1 py-1.5 text-sm text-muted-foreground">

@@ -193,6 +193,7 @@ fn main() {
             "rules_reorder",
             "rules_preview",
             "rules_run",
+            "rules_ai_draft",
             "contacts_list",
             "contacts_upsert",
             "contacts_delete",

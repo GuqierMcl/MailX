@@ -61,7 +61,7 @@ const SETTINGS_ANCHOR_FLASH_MS = 1800
 const SETTINGS_ANCHOR_WAIT_MS = 4000
 
 /** Where the dialog opens. */
-export type SettingsTarget = { section: SettingsSection; exportTasks?: { jobId?: string }; contactsTab?: ContactsTab; ruleDraft?: MailRulePrefill; appearanceSection?: 'sidebar' }
+export type SettingsTarget = { section: SettingsSection; exportTasks?: { jobId?: string }; contactsTab?: ContactsTab; ruleDraft?: MailRulePrefill; appearanceSection?: 'sidebar'; anchor?: string }
 
 
 
@@ -136,7 +136,11 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
           ? { section: target.appearanceSection, nonce: (prev?.nonce ?? 0) + 1 }
           : undefined
       ))
-      setAnchorJump(null)
+      setAnchorJump((prev) => (
+        target.anchor
+          ? { anchor: target.anchor, nonce: (prev?.nonce ?? 0) + 1 }
+          : null
+      ))
       search.clear()
     }
   }

@@ -7,10 +7,13 @@ use std::{collections::HashSet, path::Path};
 use serde_json::Value;
 
 use super::types::{
-    ConfirmAction, ConfirmAttachment, ConfirmDraftChange, ConfirmWarning, ConfirmationDetails,
-    ConfirmationRequest, OrganizeChange,
+    ConfirmAction, ConfirmAttachment, ConfirmDraftChange, ConfirmRuleActions, ConfirmRuleChange,
+    ConfirmRuleWarning, ConfirmWarning, ConfirmationDetails, ConfirmationRequest, OrganizeChange,
 };
-use crate::{AppError, DraftOrigin, ErrorCode, MailxCore, tools::Grant};
+use crate::{
+    AppError, DraftOrigin, ErrorCode, MailxCore, RunMailRuleRequest,
+    tools::{Grant, rules as rule_tools},
+};
 
 /// Characters of the body shown on a send confirmation.
 pub(crate) const BODY_PREVIEW_CHARS: usize = 300;
@@ -163,6 +166,18 @@ pub(crate) fn build(
                 },
             )
         }
+        "rules_upsert" => (
+            ConfirmAction::Rule,
+            rule_upsert_details(core, grant, arguments)?,
+        ),
+        "rules_delete" => (
+            ConfirmAction::Rule,
+            rule_existing_details(core, grant, arguments, ConfirmRuleChange::Delete)?,
+        ),
+        "rules_run" => (
+            ConfirmAction::Rule,
+            rule_existing_details(core, grant, arguments, ConfirmRuleChange::Run)?,
+        ),
         _ => return Err(AppError::new(ErrorCode::Internal)),
     };
     Ok(ConfirmationRequest {
@@ -343,5 +358,235 @@ fn organize_details(
         change,
         count,
         subjects,
+    })
+}
+
+fn scope_account_info(
+    core: &MailxCore,
+    account_id: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    let Some(acct_id) = account_id else {
+        return (None, None);
+    };
+    let Ok(identities) = core.account_identities() else {
+        return (None, None);
+    };
+    let Some(found) = identities.into_iter().find(|item| item.id == acct_id) else {
+        return (None, None);
+    };
+    let name = found.display_name.trim().to_owned();
+    (
+        (!name.is_empty()).then_some(name),
+        Some(found.email_address),
+    )
+}
+
+fn rule_warnings(
+    actions: &ConfirmRuleActions,
+    touches_global: bool,
+    has_excluded_accounts: bool,
+    change: ConfirmRuleChange,
+) -> Vec<ConfirmRuleWarning> {
+    let mut warnings = Vec::new();
+    if change != ConfirmRuleChange::Delete {
+        if actions.move_to_trash {
+            warnings.push(ConfirmRuleWarning::MoveToTrash);
+        }
+        if actions.mute_notification {
+            warnings.push(ConfirmRuleWarning::MuteNotification);
+        }
+        if actions.skip_inbox {
+            warnings.push(ConfirmRuleWarning::SkipInbox);
+        }
+    }
+    if touches_global && change != ConfirmRuleChange::Run {
+        if has_excluded_accounts {
+            warnings.push(ConfirmRuleWarning::GlobalAffectsExcludedAccounts);
+        } else {
+            warnings.push(ConfirmRuleWarning::GlobalAllAccounts);
+        }
+    }
+    warnings
+}
+
+fn rule_upsert_details(
+    core: &MailxCore,
+    grant: &Grant,
+    arguments: &Value,
+) -> Result<ConfirmationDetails, AppError> {
+    let input: rule_tools::UpsertRuleInput =
+        serde_json::from_value(arguments.clone()).map_err(|_| AppError::validation("request"))?;
+    let prepared = rule_tools::prepare_rule_upsert(core, grant, false, &input, false).map_err(
+        |err| match err.code {
+            crate::tools::ToolErrorCode::NotFound => AppError::new(ErrorCode::NotFound),
+            crate::tools::ToolErrorCode::NotPermitted => AppError::new(ErrorCode::Forbidden),
+            crate::tools::ToolErrorCode::InvalidInput => AppError::validation("request"),
+            _ => AppError::new(ErrorCode::Internal),
+        },
+    )?;
+    let change = if prepared.existing.is_some() {
+        ConfirmRuleChange::Update
+    } else {
+        ConfirmRuleChange::Create
+    };
+    let scoped = rule_tools::scoped_accounts_for(&grant.accounts);
+    let preview = core.preview_mail_rule_scoped(
+        &RunMailRuleRequest {
+            rule_id: None,
+            draft: Some(prepared.preview_draft()),
+            include_archived: false,
+        },
+        scoped.as_deref(),
+    )?;
+    let (scope_account_name, scope_account_address) =
+        scope_account_info(core, prepared.account_id.as_deref());
+    let actions = ConfirmRuleActions {
+        tag_names: prepared.existing_tag_names,
+        new_tag_names: prepared.new_tag_names,
+        skip_inbox: prepared.skip_inbox,
+        folder_name: prepared.move_to_folder_name,
+        mark_read: prepared.mark_read,
+        mark_starred: prepared.mark_starred,
+        mute_notification: prepared.mute_notification,
+        move_to_trash: prepared.move_to_trash,
+        category_id: prepared.set_category,
+        category_name: prepared.set_category_name,
+        stop_processing: prepared.stop_processing,
+    };
+    let touches_global = prepared.account_id.is_none()
+        || prepared
+            .existing
+            .as_ref()
+            .is_some_and(|r| r.account_id.is_none());
+    let has_excluded = matches!(grant.accounts, crate::tools::AccountScope::Only(_));
+    let warnings = rule_warnings(&actions, touches_global, has_excluded, change);
+    Ok(ConfirmationDetails::Rule {
+        change,
+        rule_name: clip(&prepared.name, MAX_SUBJECT_CHARS),
+        scope_account_name,
+        scope_account_address,
+        match_mode: Some(prepared.match_mode),
+        conditions: prepared.conditions,
+        actions,
+        preview_matched: preview.total_matched,
+        preview_actionable: preview.actionable_count,
+        preview_capped: preview.capped,
+        preview_subjects: preview
+            .samples
+            .into_iter()
+            .take(MAX_SUBJECTS)
+            .map(|sample| clip(&sample.subject, MAX_SUBJECT_CHARS))
+            .collect(),
+        can_run_now: preview.actionable_count > 0,
+        warnings,
+    })
+}
+
+fn rule_existing_details(
+    core: &MailxCore,
+    grant: &Grant,
+    arguments: &Value,
+    change: ConfirmRuleChange,
+) -> Result<ConfirmationDetails, AppError> {
+    let id = str_arg(arguments, "ruleId")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::validation("ruleId"))?;
+    let rule =
+        rule_tools::find_visible_rule(core, &grant.accounts, id).map_err(|err| match err.code {
+            crate::tools::ToolErrorCode::NotFound => not_found(),
+            crate::tools::ToolErrorCode::InvalidInput => AppError::validation("ruleId"),
+            crate::tools::ToolErrorCode::NotPermitted => AppError::new(ErrorCode::Forbidden),
+            _ => AppError::new(ErrorCode::Internal),
+        })?;
+    let scoped = rule_tools::scoped_accounts_for(&grant.accounts);
+    let tags_by_id: std::collections::HashMap<String, String> = core
+        .list_mail_tags_for_accounts(scoped.as_deref())?
+        .into_iter()
+        .map(|t| (t.id, t.name))
+        .collect();
+    let tag_names = rule
+        .actions
+        .tag_ids
+        .iter()
+        .filter_map(|tid| tags_by_id.get(tid).cloned())
+        .collect();
+    let category_name = rule.actions.set_category.as_ref().and_then(|cat| {
+        core.find_mail_category_by_id_or_name(cat.as_str())
+            .ok()
+            .flatten()
+            .map(|c| {
+                if c.is_builtin && c.name.trim().is_empty() {
+                    match c.id.as_str() {
+                        "personal" => "Personal".to_owned(),
+                        "notifications" => "Notifications".to_owned(),
+                        "newsletters" => "Newsletters".to_owned(),
+                        _ => c.id.0,
+                    }
+                } else {
+                    c.name
+                }
+            })
+    });
+    let folder_name = rule_tools::resolve_folder_name(core, &rule);
+    let (scope_account_name, scope_account_address) =
+        scope_account_info(core, rule.account_id.as_deref());
+    let actions = ConfirmRuleActions {
+        tag_names,
+        new_tag_names: Vec::new(),
+        skip_inbox: rule.actions.skip_inbox,
+        folder_name,
+        mark_read: rule.actions.mark_read,
+        mark_starred: rule.actions.mark_starred,
+        mute_notification: rule.actions.mute_notification,
+        move_to_trash: rule.actions.move_to_trash,
+        category_id: rule.actions.set_category.clone(),
+        category_name,
+        stop_processing: rule.stop_processing,
+    };
+    let (preview_matched, preview_actionable, preview_capped, preview_subjects) =
+        if change == ConfirmRuleChange::Run {
+            let include_archived = arguments
+                .get("includeArchived")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let preview = core.preview_mail_rule_scoped(
+                &RunMailRuleRequest {
+                    rule_id: Some(rule.id.clone()),
+                    draft: None,
+                    include_archived,
+                },
+                scoped.as_deref(),
+            )?;
+            (
+                preview.total_matched,
+                preview.actionable_count,
+                preview.capped,
+                preview
+                    .samples
+                    .into_iter()
+                    .take(MAX_SUBJECTS)
+                    .map(|sample| clip(&sample.subject, MAX_SUBJECT_CHARS))
+                    .collect(),
+            )
+        } else {
+            (0, 0, false, Vec::new())
+        };
+    let has_excluded = matches!(grant.accounts, crate::tools::AccountScope::Only(_));
+    let warnings = rule_warnings(&actions, rule.account_id.is_none(), has_excluded, change);
+    Ok(ConfirmationDetails::Rule {
+        change,
+        rule_name: clip(&rule.name, MAX_SUBJECT_CHARS),
+        scope_account_name,
+        scope_account_address,
+        match_mode: Some(rule.match_mode),
+        conditions: rule.conditions,
+        actions,
+        preview_matched,
+        preview_actionable,
+        preview_capped,
+        preview_subjects,
+        can_run_now: false,
+        warnings,
     })
 }

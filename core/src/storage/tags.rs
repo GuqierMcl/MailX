@@ -476,6 +476,74 @@ impl Storage {
         })
     }
 
+    /// Creates a new tag inside an existing transaction, or reuses an existing
+    /// case-insensitive match if one already exists. Returns `(tag, created)`.
+    pub(super) fn create_or_reuse_mail_tag_in_tx(
+        tx: &Transaction<'_>,
+        raw_name: &str,
+    ) -> Result<(MailTag, bool), AppError> {
+        let name = validate_tag_name(raw_name)?;
+        let lowered = name.to_lowercase();
+        let existing: Vec<MailTag> = {
+            let mut stmt = tx.prepare_cached(
+                "SELECT id, name, color, sort_order, created_at, updated_at
+                 FROM mail_tags
+                 ORDER BY sort_order ASC, created_at ASC, id ASC",
+            )?;
+            stmt.query_map([], |row| {
+                Ok(MailTag {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    color: row.get(2)?,
+                    sort_order: row.get(3)?,
+                    unread_count: 0,
+                    total_count: 0,
+                    created_at: row.get(4)?,
+                    updated_at: row.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if let Some(found) = existing
+            .iter()
+            .find(|tag| tag.name.to_lowercase() == lowered)
+        {
+            return Ok((found.clone(), false));
+        }
+        let used: HashSet<&str> = existing.iter().map(|tag| tag.color.as_str()).collect();
+        let color = TAG_PRESET_COLORS
+            .iter()
+            .copied()
+            .find(|candidate| !used.contains(candidate))
+            .unwrap_or(TAG_PRESET_COLORS[existing.len() % TAG_PRESET_COLORS.len()])
+            .to_owned();
+        let next_order: i32 = tx.query_row(
+            "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM mail_tags",
+            [],
+            |row| row.get(0),
+        )?;
+        let id = Uuid::new_v4().to_string();
+        let timestamp = now();
+        tx.execute(
+            "INSERT INTO mail_tags (id, name, color, sort_order, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, name, color, next_order, timestamp, timestamp],
+        )?;
+        Ok((
+            MailTag {
+                id,
+                name,
+                color,
+                sort_order: next_order,
+                unread_count: 0,
+                total_count: 0,
+                created_at: timestamp.clone(),
+                updated_at: timestamp,
+            },
+            true,
+        ))
+    }
+
     pub(crate) fn update_mail_tag(
         &mut self,
         request: &UpdateMailTagRequest,

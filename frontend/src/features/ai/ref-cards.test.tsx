@@ -3,13 +3,42 @@ import userEvent from '@testing-library/user-event'
 import { render, screen, waitFor } from '@/test/render'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
-import type { EmailDetail, EmailSummary, Folder } from '@/generated/accounts'
+import type { EmailDetail, EmailSummary, Folder, MailRule } from '@/generated/accounts'
+import * as settingsRequests from '@/features/settings/settings-requests'
 import { ChatEnvContext, type ChatEnv } from './chat-env'
 import { Markdown } from './markdown-view'
 
 const account = exampleAccount({ displayName: '工作邮箱' })
 const MAIL = '3f2b8c1e-5d4a-4c7b-9e10-aa11bb22cc33'
 const FOLDER = '9a8b7c6d-1111-4222-8333-444455556666'
+const RULE = '77777777-8888-4999-8aaa-bbbbbbbbbbbb'
+
+const rule = (over: Partial<MailRule> = {}): MailRule => ({
+  id: RULE,
+  name: '发票自动归档',
+  enabled: true,
+  sortOrder: 0,
+  accountId: account.id,
+  matchMode: 'all',
+  conditions: [{ field: 'subject', op: 'contains', values: ['发票'] }],
+  actions: {
+    tagIds: [],
+    skipInbox: true,
+    moveToFolderId: null,
+    markRead: true,
+    markStarred: false,
+    muteNotification: false,
+    moveToTrash: false,
+    setCategory: null,
+  },
+  stopProcessing: false,
+  hitCount: 0,
+  lastHitAt: null,
+  unresolvedFolderName: null,
+  createdAt: '2026-10-01T00:00:00Z',
+  updatedAt: '2026-10-01T00:00:00Z',
+  ...over,
+})
 
 const summary = (over: Partial<EmailSummary> = {}): EmailSummary => ({
   senderGroup: null, id: MAIL, accountId: account.id, folderId: FOLDER, subject: '第三季度账单', from: { name: '王五', address: 'wang@example.com' }, preview: '',
@@ -21,9 +50,10 @@ const folder = (over: Partial<Folder> = {}): Folder => ({
   id: FOLDER, accountId: account.id, parentId: null, name: 'INBOX', role: 'inbox', selectable: true, countsKnown: true, unreadCount: 4, totalCount: 10, archivedCount: 0, origin: 'remote', archivedUnreadCount: 0, ...over,
 })
 
-function setup(text: string, { email = detail(), folders = [folder()] }: { email?: EmailDetail | Error; folders?: Folder[] } = {}) {
+function setup(text: string, { email = detail(), folders = [folder()], rules = [rule()] }: { email?: EmailDetail | Error; folders?: Folder[]; rules?: MailRule[] } = {}) {
   const client = testClient([account])
   client.getEmail.mockImplementation(async () => { if (email instanceof Error) throw email; return email })
+  client.listMailRules.mockResolvedValue(rules)
   const env: ChatEnv = {
     client, accounts: [account], folders, onOpenEmail: vi.fn(), onOpenDraft: vi.fn(), onOpenFolder: vi.fn(), respond: vi.fn(), retry: vi.fn(), focusInput: vi.fn(),
     undone: new Set(), markUndone: vi.fn(), regenerate: vi.fn(), continueReply: vi.fn(), onEdit: vi.fn(),
@@ -123,5 +153,41 @@ describe('mail and folder references in a reply', () => {
     const { client } = setup('[坏的](mailx://email/a/b)和[另一个](mailx://email/../x)')
     expect(client.getEmail).not.toHaveBeenCalled()
     expect(screen.getByText('坏的和另一个')).toBeInTheDocument()
+  })
+
+  it('draws a 2-line rule card from local data and navigates to Settings incoming rules with anchor', async () => {
+    const reqSpy = vi.spyOn(settingsRequests, 'requestSettings').mockImplementation(() => {})
+    setup(`[随便的标签](mailx://rule/${RULE})`, { rules: [rule({ enabled: false })] })
+    const card = await screen.findByRole('button', { name: '打开规则：发票自动归档' })
+    expect(card).toHaveTextContent('发票自动归档')
+    expect(card).toHaveTextContent('工作邮箱')
+    expect(card).toHaveTextContent('已停用')
+    expect(card).toHaveTextContent('发票')
+    expect(screen.queryByText('随便的标签')).not.toBeInTheDocument()
+
+    await userEvent.click(card)
+    expect(reqSpy).toHaveBeenCalledWith({
+      section: 'contacts',
+      contactsTab: 'incoming',
+      anchor: `rule:${RULE}`,
+    })
+    reqSpy.mockRestore()
+  })
+
+  it('draws a rule chip inline and falls back to plain text when the rule does not exist', async () => {
+    setup(`查看[规则](mailx://rule/${RULE})状态。`)
+    const chip = await screen.findByRole('button', { name: '打开规则：发票自动归档' })
+    expect(chip.closest('p')).toHaveTextContent('查看发票自动归档状态。')
+
+    const { client } = setup(`[已删规则](mailx://rule/${RULE})`, { rules: [] })
+    await waitFor(() => expect(client.listMailRules).toHaveBeenCalled())
+    expect(await screen.findByText('已删规则')).toBeInTheDocument()
+  })
+
+  it('shows unknown account scope instead of All accounts when a single-account rule targets an account outside the active profile', async () => {
+    setup(`[规则](mailx://rule/${RULE})`, { rules: [rule({ accountId: 'other-profile-account' })] })
+    const card = await screen.findByRole('button', { name: '打开规则：发票自动归档' })
+    expect(card).toHaveTextContent('未知账号')
+    expect(card).not.toHaveTextContent('所有账号')
   })
 })

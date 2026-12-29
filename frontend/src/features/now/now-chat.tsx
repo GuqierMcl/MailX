@@ -244,7 +244,7 @@ export function NowChatShell({ client, chat, usable, globalMailScope, service, s
   }, [conversation, pendingId, scroller])
 
   const env = useMemo<ChatEnv | null>(() => chat && {
-    client, onOpenEmail, onOpenDraft, accounts, folders, onOpenFolder: (folder) => onSelectMailbox({ kind: 'folder', folder }), respond: (approved) => { void chat.respond(approved) }, retry,
+    client, onOpenEmail, onOpenDraft, accounts, folders, onOpenFolder: (folder) => onSelectMailbox({ kind: 'folder', folder }), respond: (approved, options) => { void chat.respond(approved, options) }, retry,
     newChat, openSettings,
     regenerate, continueReply, onEdit: editMessage,
     focusInput, undone: chat.undone, markUndone: chat.markUndone,

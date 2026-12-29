@@ -77,12 +77,14 @@ pub use app::{
 };
 pub use app::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
 pub use assistant::{
+    AiMailRuleCurrentForm, AiMailRuleDraftRequest, AiMailRuleDraftResult, AiMailRuleGeneratedDraft,
     Assistant, AssistantEvent, AssistantEventKind, AssistantPurpose, CachedEmailActionItems,
     CachedEmailSummary, ChatContext, ComposeAssistState, ComposeTask, ConfirmAction,
-    ConfirmAttachment, ConfirmDraftChange, ConfirmWarning, ConfirmationDetails,
-    ConfirmationRequest, FinishedReason, FlagRestore, Occasion, OrganizeChange,
-    PendingConfirmation, RewriteStyle, RunKind, RunKindTag, RunReasoning, RunSnapshot, RunState,
-    StartRun, TagRestore, ToolActivity, ToolActivitySummary, ToolStatus, ToolUndo,
+    ConfirmAttachment, ConfirmDraftChange, ConfirmRuleActions, ConfirmRuleChange,
+    ConfirmRuleWarning, ConfirmWarning, ConfirmationDetails, ConfirmationRequest, FinishedReason,
+    FlagRestore, Occasion, OrganizeChange, PendingConfirmation, RewriteStyle, RunKind, RunKindTag,
+    RunReasoning, RunSnapshot, RunState, StartRun, TagRestore, ToolActivity, ToolActivitySummary,
+    ToolStatus, ToolUndo,
 };
 pub use assistant::{
     ChatTurn, ChatTurnConfirmation, ChatTurnReasoning, ChatTurnTool, ConfirmOutcome,

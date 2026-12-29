@@ -170,6 +170,7 @@ export type EmailViewProps = {
   onCreateAndApplyTag?: (email: EmailSummary, name: string, color: string) => Promise<void>
   onSelectTag?: (tagId: string) => void
   onCreateRule?: (email: EmailSummary) => void
+  onAiCreateRule?: (email: EmailSummary) => void
   /** Opens the offline RFC 5322 headers & delivery-source inspector dialog. */
   onInspectHeaders?: (email: EmailSummary) => void
   /** Prints the opened message. */
@@ -243,6 +244,7 @@ export function EmailView({
   onCreateAndApplyTag,
   onSelectTag,
   onCreateRule,
+  onAiCreateRule,
   onInspectHeaders,
   onPrint,
   onViewConversation,
@@ -304,6 +306,7 @@ export function EmailView({
       onToggleTag: onToggleTag ? (target, tagId, attach) => { void onToggleTag(target, tagId, attach) } : undefined,
       onOpenTagPicker: tags && onToggleTag && onCreateAndApplyTag ? () => setTagDialogTarget(displaySummary) : undefined,
       onCreateRule,
+      onAiCreateRule,
       onDelete,
       onRemoveLocal: onRemoveLocal ? () => setConfirmingRemoveTarget(displaySummary) : undefined,
       translation,
@@ -333,6 +336,7 @@ export function EmailView({
     onToggleTag,
     onCreateAndApplyTag,
     onCreateRule,
+    onAiCreateRule,
     onDelete,
     onRemoveLocal,
     translation,
@@ -461,6 +465,7 @@ export function EmailView({
             onToggleTag={onToggleTag}
             onCreateAndApplyTag={onCreateAndApplyTag}
             onCreateRule={onCreateRule}
+            onAiCreateRule={onAiCreateRule}
             translation={translation}
             aiSummary={aiSummary}
             actionItems={externalActionItems !== undefined ? (externalActionItems ?? undefined) : (actionItems ?? undefined)}
