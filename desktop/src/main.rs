@@ -525,6 +525,7 @@ fn main() {
             commands::folders_offline_status,
             commands::folders_offline_estimate,
             commands::folders_offline_download,
+            commands::folders_offline_retry,
             commands::folders_offline_clear,
             commands::folders_offline_clear_all,
             commands::folders_offline_storage,

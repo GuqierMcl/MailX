@@ -96,6 +96,59 @@ fn storage_error() -> AppError {
     AppError::new(ErrorCode::StorageUnavailable)
 }
 
+/// Retries short-lived Windows handle locks from real-time antivirus / indexers
+/// (`ERROR_ACCESS_DENIED = 5`, `ERROR_SHARING_VIOLATION = 32`) while never
+/// retrying deterministic virus rejections (`ERROR_VIRUS_INFECTED = 225`).
+#[cfg(windows)]
+fn is_transient_fs_lock(error: &std::io::Error) -> bool {
+    if error.raw_os_error() == Some(225) {
+        return false;
+    }
+    error.kind() == std::io::ErrorKind::PermissionDenied
+        || matches!(error.raw_os_error(), Some(5 | 32))
+}
+
+#[cfg(not(windows))]
+fn is_transient_fs_lock(_error: &std::io::Error) -> bool {
+    false
+}
+
+fn with_transient_fs_retry<T>(mut op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    const BACKOFF_MS: [u64; 4] = [10, 25, 50, 100];
+    let mut attempt = 0usize;
+    loop {
+        match op() {
+            Ok(value) => return Ok(value),
+            Err(error) if attempt < BACKOFF_MS.len() && is_transient_fs_lock(&error) => {
+                std::thread::sleep(std::time::Duration::from_millis(BACKOFF_MS[attempt]));
+                attempt += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Refreshes the mtime of an already-verified reused blob so retired-blob
+/// pruning keeps its grace window. Returns `true` when the file was touched or
+/// is already fresh enough (`< 60s`), and `false` when an older file could not
+/// be opened for write (letting `BlobStore::put` replace it atomically).
+fn touch_reused_blob(path: &Path, metadata: &fs::Metadata) -> bool {
+    if !metadata.permissions().readonly() {
+        let touched = with_transient_fs_retry(|| {
+            let file = OpenOptions::new().write(true).open(path)?;
+            file.set_modified(SystemTime::now())
+        });
+        if touched.is_ok() {
+            return true;
+        }
+    }
+    metadata
+        .modified()
+        .ok()
+        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+        .is_some_and(|age| age < std::time::Duration::from_secs(60))
+}
+
 fn valid_hash(value: &str) -> bool {
     value.len() == 64
         && value
@@ -192,10 +245,14 @@ impl BlobStore {
         create_directory(&shard)?;
         let destination = shard.join(&reference.sha256);
         match fs::symlink_metadata(&destination) {
-            Ok(_) => {
+            Ok(metadata) => {
                 // Never reuse a corrupt or redirected file as a ready cache.
-                self.read_checked(&reference, MAX_MESSAGE_BYTES, true)?;
-                return Ok(reference);
+                self.read_checked(&reference, MAX_MESSAGE_BYTES)?;
+                if touch_reused_blob(&destination, &metadata) {
+                    return Ok(reference);
+                }
+                // Fall through to atomic `.tmp` + rename replacement so an older
+                // read-only file gets a fresh mtime for retired-blob grace windows.
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return Err(storage_error()),
@@ -210,7 +267,8 @@ impl BlobStore {
             file.write_all(raw).map_err(|_| storage_error())?;
             file.sync_all().map_err(|_| storage_error())?;
             drop(file);
-            fs::rename(&temporary, &destination).map_err(|_| storage_error())?;
+            with_transient_fs_retry(|| fs::rename(&temporary, &destination))
+                .map_err(|_| storage_error())?;
             sync_directory(&shard)?;
             Ok(reference)
         })();
@@ -232,7 +290,7 @@ impl BlobStore {
         limit: usize,
     ) -> Result<Vec<u8>, AppError> {
         let _files = self.files.lock().map_err(|_| storage_error())?;
-        self.read_checked(reference, limit.min(MAX_MESSAGE_BYTES), false)
+        self.read_checked(reference, limit.min(MAX_MESSAGE_BYTES))
     }
 
     /// Best-effort bounded read of a blob's leading bytes (for lazy header inspection
@@ -267,12 +325,7 @@ impl BlobStore {
         Some(prefix)
     }
 
-    fn read_checked(
-        &self,
-        reference: &StoredBlob,
-        limit: usize,
-        reuse: bool,
-    ) -> Result<Vec<u8>, AppError> {
+    fn read_checked(&self, reference: &StoredBlob, limit: usize) -> Result<Vec<u8>, AppError> {
         if !valid_hash(&reference.sha256) || reference.size > limit as u64 {
             return Err(storage_error());
         }
@@ -287,11 +340,7 @@ impl BlobStore {
         {
             return Err(storage_error());
         }
-        let file = OpenOptions::new()
-            .read(true)
-            .write(reuse)
-            .open(&path)
-            .map_err(|_| storage_error())?;
+        let file = with_transient_fs_retry(|| File::open(&path)).map_err(|_| storage_error())?;
         let mut raw = Vec::new();
         (&file)
             .take(limit as u64 + 1)
@@ -301,11 +350,6 @@ impl BlobStore {
             || format!("{:x}", Sha256::digest(&raw)) != reference.sha256
         {
             return Err(storage_error());
-        }
-        if reuse {
-            // A writer can reuse a retired hash before it publishes a DB reference.
-            file.set_modified(SystemTime::now())
-                .map_err(|_| storage_error())?;
         }
         Ok(raw)
     }

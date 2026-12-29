@@ -384,6 +384,8 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport, createVe
       call<FolderOfflineEstimate>('folders_offline_estimate', { folderId }),
     downloadFolderOffline: (folderId: string) =>
       call<FolderOfflineEstimate>('folders_offline_download', { folderId }),
+    retryAccountOffline: (accountId: string) =>
+      call<FolderOfflineStatus[]>('folders_offline_retry', { accountId }),
     clearFolderOfflineCache: (folderId: string) =>
       call<Folder>('folders_offline_clear', { folderId }),
     clearAllOfflineCache: () =>

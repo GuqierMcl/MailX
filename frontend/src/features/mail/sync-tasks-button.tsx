@@ -62,7 +62,9 @@ function groupOfflineTasks(
       bytes += entry.bytes
       estimatedBytes += entry.estimatedBytes
       if (entry.phase === 'downloading') downloading = true
-      if (!pauseReason && entry.pauseReason) pauseReason = entry.pauseReason
+      if (entry.pauseReason && (!pauseReason || (pauseReason === 'syncPaused' && entry.pauseReason !== 'syncPaused'))) {
+        pauseReason = entry.pauseReason
+      }
     }
     const singleFolderName = entries.length === 1
       ? foldersById.get(entries[0].folderId)?.name ?? null
@@ -128,6 +130,7 @@ export function SyncTasksButton({
   const [open, setOpen] = useState(false)
   const [delayElapsed, setDelayElapsed] = useState(false)
   const [busyAccountId, setBusyAccountId] = useState<string | null>(null)
+  const [busyOfflineAccountId, setBusyOfflineAccountId] = useState<string | null>(null)
   const [controlError, setControlError] = useState<string | null>(null)
 
   const foldersById = useMemo(
@@ -174,6 +177,18 @@ export function SyncTasksButton({
       setBusyAccountId((current) => (current === accountId ? null : current))
     }
   }, [client, onTasksChange])
+
+  const retryOffline = useCallback(async (accountId: string) => {
+    setControlError(null)
+    setBusyOfflineAccountId(accountId)
+    try {
+      await client.retryAccountOffline(accountId)
+    } catch (error) {
+      setControlError(errorText(error))
+    } finally {
+      setBusyOfflineAccountId((current) => (current === accountId ? null : current))
+    }
+  }, [client])
 
   const visible = activeCount > 0 && (hasUrgent || open || delayElapsed)
 
@@ -375,6 +390,8 @@ export function SyncTasksButton({
                   default: return null
                 }
               })()
+              const canRetryOffline = task.phase === 'paused' && task.pauseReason !== 'syncPaused'
+              const offlineBusy = busyOfflineAccountId === task.accountId
               return (
                 <div key={`offline:${task.accountId}`} className="flex flex-col gap-1 py-1.5 first:pt-0 last:pb-0">
                   <div className="flex items-center justify-between gap-1.5">
@@ -393,6 +410,27 @@ export function SyncTasksButton({
                           : t('syncTaskKindOffline')}
                       </span>
                     </div>
+                    {canRetryOffline && (
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label={t('syncTaskRetry')}
+                                disabled={offlineBusy}
+                                onClick={() => void retryOffline(task.accountId)}
+                              />
+                            }
+                          >
+                            <HugeiconsIcon icon={RefreshIcon} className="size-3.5" />
+                          </TooltipTrigger>
+                          <TooltipContent side="bottom">{t('syncTaskRetry')}</TooltipContent>
+                        </Tooltip>
+                      </div>
+                    )}
                   </div>
                   {ratio !== null && (
                     <div className="h-1 w-full overflow-hidden rounded-full bg-muted">

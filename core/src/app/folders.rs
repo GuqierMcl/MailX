@@ -735,6 +735,17 @@ impl MailxCore {
         Ok(estimate)
     }
 
+    /// Immediately wakes a paused or idle offline download worker for `account_id`,
+    /// clearing per-message session quarantines and resetting retry backoff.
+    pub async fn retry_account_offline(
+        &self,
+        account_id: &str,
+    ) -> Result<Vec<FolderOfflineStatus>, AppError> {
+        let _ = self.accounts()?.get(account_id)?;
+        self.bodies.retry_offline(account_id, true);
+        self.bodies.offline_statuses().await
+    }
+
     /// Clears one folder's offline cache (also turning off `keep_offline` so
     /// it is not immediately downloaded again).
     pub async fn clear_folder_offline_cache(&self, folder_id: &str) -> Result<Folder, AppError> {

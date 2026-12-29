@@ -3450,10 +3450,14 @@ impl MailxCore {
     /// Asks an account's sync worker to run its next round now.
     pub fn accounts_refresh_sync(&self, account_id: &str) -> Result<(), AppError> {
         let account = self.accounts()?.get(account_id)?;
-        if account.connection.backend() == crate::accounts::backend::MailBackend::Pop3 {
+        let backend = account.connection.backend();
+        if backend == crate::accounts::backend::MailBackend::Pop3 {
             self.pop3.refresh(account_id);
         } else {
             self.sync.refresh(account_id);
+            if backend != crate::accounts::backend::MailBackend::Local {
+                self.bodies.retry_offline(account_id, false);
+            }
         }
         Ok(())
     }
@@ -3502,6 +3506,7 @@ impl MailxCore {
     pub fn notify_network_online(&self) {
         self.sync.notify_network_online();
         self.pop3.notify_network_online();
+        self.bodies.retry_network_paused_offline();
     }
 
     /// Updates the global default sync window used by accounts without a

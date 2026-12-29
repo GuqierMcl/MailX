@@ -1079,3 +1079,26 @@ fn runtime_prune_respects_retirement_age_file_reuse_and_live_references() {
         assert!(has_ticket(&blob.sha256));
     }
 }
+
+#[test]
+fn blob_put_reuses_fresh_readonly_blob_without_failing() {
+    let directory = TempDir::new().unwrap();
+    let blobs = BlobStore::open(directory.path()).unwrap();
+    let raw = b"From: a@example.test\r\nSubject: ReadOnly\r\n\r\nhello";
+    let reference = blobs.put(raw).unwrap();
+    let path = blobs
+        .root
+        .join(&reference.sha256[..2])
+        .join(&reference.sha256);
+
+    let original_perms = fs::metadata(&path).unwrap().permissions();
+    let mut readonly_perms = original_perms.clone();
+    readonly_perms.set_readonly(true);
+    fs::set_permissions(&path, readonly_perms).unwrap();
+
+    let reused = blobs.put(raw);
+
+    fs::set_permissions(&path, original_perms).unwrap();
+
+    assert_eq!(reused.unwrap(), reference);
+}

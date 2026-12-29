@@ -2601,6 +2601,16 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       emitOffline(folder.accountId)
       return estimate
     },
+    async retryAccountOffline(accountId) {
+      if (!accounts.some((row) => row.id === accountId)) throw notFound()
+      for (const [folderId, status] of offlineStatuses.entries()) {
+        if (status.accountId === accountId && status.phase === 'paused' && status.pauseReason !== 'syncPaused') {
+          offlineStatuses.set(folderId, { ...status, phase: 'downloading', pauseReason: undefined })
+        }
+      }
+      emitOffline(accountId)
+      return structuredClone([...offlineStatuses.values()])
+    },
     async clearFolderOfflineCache(folderId) {
       const target = folders.find((row) => row.id === folderId)
       if (!target) throw notFound()

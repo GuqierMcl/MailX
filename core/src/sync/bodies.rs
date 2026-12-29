@@ -128,6 +128,9 @@ struct OfflineWorker {
     /// Set when a wake arrives; the worker checks it under the flights lock
     /// before exiting so a notification can never be lost.
     dirty: Arc<AtomicBool>,
+    /// Set by an explicit user retry (or network recovery) so the worker
+    /// resets backoff counters and per-message attempt budgets immediately.
+    manual_retry: Arc<AtomicBool>,
     abort: AbortHandle,
     pause_reason: Option<crate::mail::OfflinePauseReason>,
 }
@@ -2212,16 +2215,17 @@ async fn run(
                     BodyFetchStage::Store,
                 )
             })?;
-            let rendered = render::render_stored(&raw, &message_id, is_partial).map_err(|_| {
-                (
-                    if authoritative {
-                        BodyFailureCode::Corrupt
-                    } else {
-                        BodyFailureCode::Parse
-                    },
-                    BodyFetchStage::Render,
-                )
-            })?;
+            let rendered =
+                render_stored_catching_panic(&raw, &message_id, is_partial).map_err(|_| {
+                    (
+                        if authoritative {
+                            BodyFailureCode::Corrupt
+                        } else {
+                            BodyFailureCode::Parse
+                        },
+                        BodyFetchStage::Render,
+                    )
+                })?;
             Ok::<_, (BodyFailureCode, BodyFetchStage)>((cached.raw, rendered))
         })
         .await
@@ -2527,13 +2531,14 @@ async fn run(
     let process_started = Instant::now();
     let message_id = token.identity.message_id.clone();
     let Ok(prepared) = tokio::task::spawn_blocking(move || {
-        let rendered =
-            render::render_stored(&raw, &message_id, is_partial).map_err(|error| match error {
+        let rendered = render_stored_catching_panic(&raw, &message_id, is_partial).map_err(
+            |error| match error {
                 render::RenderError::TooLarge => {
                     (BodyFailureCode::TooLarge, BodyFetchStage::Render)
                 }
                 _ => (BodyFailureCode::Parse, BodyFetchStage::Render),
-            })?;
+            },
+        )?;
         let blob = blobs
             .put(&raw)
             .map_err(|_| (BodyFailureCode::Storage, BodyFetchStage::Store))?;
@@ -2605,6 +2610,23 @@ async fn run(
             fail_and_emit(&shared, &token, code, stage, metrics).await
         }
     }
+}
+
+fn catch_render_panic(
+    op: impl FnOnce() -> Result<render::Rendered, render::RenderError>,
+) -> Result<render::Rendered, render::RenderError> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(op)) {
+        Ok(result) => result,
+        Err(_) => Err(render::RenderError::Protocol),
+    }
+}
+
+fn render_stored_catching_panic(
+    raw: &[u8],
+    message_id: &str,
+    is_partial: bool,
+) -> Result<render::Rendered, render::RenderError> {
+    catch_render_panic(|| render::render_stored(raw, message_id, is_partial))
 }
 
 fn clear_offline_quarantined_for_message(shared: &Shared, account_id: &str, message_id: &str) {

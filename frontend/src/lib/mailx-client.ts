@@ -509,6 +509,8 @@ export interface MailxClient {
   estimateFolderOffline(folderId: string): Promise<FolderOfflineEstimate>
   /** One-shot offline download of the folder's currently known messages. */
   downloadFolderOffline(folderId: string): Promise<FolderOfflineEstimate>
+  /** Immediately wakes a paused offline download queue for an account and resets retry backoff. */
+  retryAccountOffline(accountId: string): Promise<FolderOfflineStatus[]>
   /** Clears the folder's offline cache and turns off keep-offline. */
   clearFolderOfflineCache(folderId: string): Promise<Folder>
   /** Clears every pinned offline body and turns off keep-offline everywhere. */

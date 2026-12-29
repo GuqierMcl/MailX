@@ -282,6 +282,63 @@ impl BodyManager {
         self.emit_offline_status_async(account_id.to_owned());
     }
 
+    /// Immediately wakes a paused or idle offline worker for `account_id`,
+    /// resetting retry backoff and (when `clear_quarantined` is true) clearing
+    /// session-quarantined message markers so the user gets a fresh retry pass.
+    pub(crate) fn retry_offline(self: &Arc<Self>, account_id: &str, clear_quarantined: bool) {
+        let (wake, cleared_quarantine) = match self.shared.flights.lock() {
+            Ok(mut flights) => {
+                let cleared =
+                    clear_quarantined && flights.offline_quarantined.remove(account_id).is_some();
+                let wake = flights.offline_workers.get_mut(account_id).map(|worker| {
+                    worker.pause_reason = None;
+                    worker.dirty.store(true, Ordering::SeqCst);
+                    worker.manual_retry.store(true, Ordering::SeqCst);
+                    worker.wake.clone()
+                });
+                (wake, cleared)
+            }
+            Err(_) => return,
+        };
+        if let Some(wake) = wake {
+            wake.notify_one();
+            self.emit_offline_status_async(account_id.to_owned());
+            return;
+        }
+        if clear_quarantined {
+            self.wake_offline(account_id);
+            if cleared_quarantine {
+                self.emit_offline_status_async(account_id.to_owned());
+            }
+        }
+    }
+
+    /// Wakes every offline worker currently paused on a network error after
+    /// OS connectivity returns so it does not sit idle for the full backoff.
+    pub(crate) fn retry_network_paused_offline(self: &Arc<Self>) {
+        let workers: Vec<(String, Arc<tokio::sync::Notify>)> = match self.shared.flights.lock() {
+            Ok(mut flights) => flights
+                .offline_workers
+                .iter_mut()
+                .filter_map(|(account_id, worker)| {
+                    if worker.pause_reason == Some(OfflinePauseReason::Network) {
+                        worker.pause_reason = None;
+                        worker.dirty.store(true, Ordering::SeqCst);
+                        worker.manual_retry.store(true, Ordering::SeqCst);
+                        Some((account_id.clone(), worker.wake.clone()))
+                    } else {
+                        None
+                    }
+                })
+                .collect(),
+            Err(_) => return,
+        };
+        for (account_id, wake) in workers {
+            wake.notify_one();
+            self.emit_offline_status_async(account_id);
+        }
+    }
+
     fn start_offline_worker(self: &Arc<Self>, account_id: String) {
         let Ok(mut flights) = self.shared.flights.lock() else {
             return;
@@ -294,13 +351,15 @@ impl BodyManager {
         let run_id = Uuid::new_v4();
         let wake = Arc::new(tokio::sync::Notify::new());
         let dirty = Arc::new(AtomicBool::new(false));
+        let manual_retry = Arc::new(AtomicBool::new(false));
         let manager = self.clone();
         let account = account_id.clone();
         let wake_task = wake.clone();
         let dirty_task = dirty.clone();
+        let manual_retry_task = manual_retry.clone();
         let job = self.runtime.spawn(async move {
             manager
-                .offline_account_loop(account, wake_task, dirty_task, run_id)
+                .offline_account_loop(account, wake_task, dirty_task, manual_retry_task, run_id)
                 .await;
         });
         flights.offline_workers.insert(
@@ -309,6 +368,7 @@ impl BodyManager {
                 run_id,
                 wake,
                 dirty,
+                manual_retry,
                 abort: job.abort_handle(),
                 pause_reason: None,
             },
@@ -933,6 +993,7 @@ impl BodyManager {
         account_id: String,
         wake: Arc<tokio::sync::Notify>,
         dirty: Arc<AtomicBool>,
+        manual_retry: Arc<AtomicBool>,
         run_id: Uuid,
     ) {
         let _guard = OfflineWorkerGuard {
@@ -942,16 +1003,29 @@ impl BodyManager {
         };
         let mut failures = 0u32;
         let mut consecutive_protocol_failures = 0u32;
+        let mut consecutive_storage_failures = 0u32;
         let mut last_emit: Option<Instant> = None;
         let mut skipped_in_pass: HashSet<String> = HashSet::new();
         let mut protocol_attempts: HashMap<String, (String, u8)> = HashMap::new();
+        let mut storage_attempts: HashMap<String, (String, u8)> = HashMap::new();
         'outer: loop {
-            if dirty.swap(false, Ordering::SeqCst) {
+            if manual_retry.swap(false, Ordering::SeqCst) {
+                failures = 0;
+                consecutive_protocol_failures = 0;
+                consecutive_storage_failures = 0;
+                protocol_attempts.clear();
+                storage_attempts.clear();
+                skipped_in_pass.clear();
+                dirty.store(false, Ordering::SeqCst);
+            } else if dirty.swap(false, Ordering::SeqCst) {
                 skipped_in_pass.clear();
                 // Keep in-progress first-pass counts so background wakes (e.g.
                 // foreground reads or new headers) cannot reset a failing
                 // message's retry budget back to 0.
                 protocol_attempts.retain(|id, (_, count)| {
+                    *count < 2 || self.is_offline_quarantined(&account_id, id)
+                });
+                storage_attempts.retain(|id, (_, count)| {
                     *count < 2 || self.is_offline_quarantined(&account_id, id)
                 });
             }
@@ -997,10 +1071,13 @@ impl BodyManager {
                             Err(_) => break 'folder,
                         };
                     if candidates.is_empty() {
-                        let pending_retry_in_folder =
-                            protocol_attempts.iter().any(|(id, (entry_folder, count))| {
+                        let pending_retry_in_folder = protocol_attempts
+                            .iter()
+                            .chain(storage_attempts.iter())
+                            .any(|(id, (entry_folder, count))| {
                                 entry_folder == &folder.folder_id
                                     && *count < 2
+                                    && skipped_in_pass.contains(id)
                                     && !self.is_offline_quarantined(&account_id, id)
                             });
                         if folder.pin()
@@ -1031,8 +1108,10 @@ impl BodyManager {
                         match outcome {
                             OfflineDownloadOutcome::Ready | OfflineDownloadOutcome::Permanent => {
                                 protocol_attempts.remove(&message_id);
+                                storage_attempts.remove(&message_id);
                                 if matches!(outcome, OfflineDownloadOutcome::Ready) {
                                     consecutive_protocol_failures = 0;
+                                    consecutive_storage_failures = 0;
                                 }
                                 made_progress = true;
                                 failures = 0;
@@ -1042,6 +1121,7 @@ impl BodyManager {
                             }
                             OfflineDownloadOutcome::Quarantined(code) => {
                                 protocol_attempts.remove(&message_id);
+                                storage_attempts.remove(&message_id);
                                 if !self.record_offline_quarantined(
                                     &account_id,
                                     &folder.folder_id,
@@ -1077,16 +1157,77 @@ impl BodyManager {
                                     consecutive_protocol_failures =
                                         consecutive_protocol_failures.saturating_add(1);
                                 }
-                                let cap_exceeded = *count >= 2
+                                let outage = consecutive_protocol_failures >= 3;
+                                let cap_exceeded = !outage
+                                    && *count >= 2
                                     && !self.record_offline_quarantined(
                                         &account_id,
                                         &folder.folder_id,
                                         &message_id,
                                         BodyFailureCode::Protocol,
                                     );
-                                if consecutive_protocol_failures >= 3 || cap_exceeded {
+                                if outage || cap_exceeded {
+                                    if outage {
+                                        // Do not burn per-message retry budgets during a real
+                                        // multi-message outage so healthy mail downloads once
+                                        // connectivity/server recovers.
+                                        protocol_attempts.retain(|id, (_, c)| {
+                                            *c >= 2 || self.is_offline_quarantined(&account_id, id)
+                                        });
+                                        skipped_in_pass.clear();
+                                    }
                                     consecutive_protocol_failures = 0;
                                     let reason = OfflinePauseReason::Protocol;
+                                    let delay = offline_backoff(failures, reason);
+                                    failures = failures.saturating_add(1);
+                                    self.set_offline_pause_state(&account_id, run_id, Some(reason));
+                                    self.emit_offline_status_now(&account_id).await;
+                                    wait_offline_wake(&wake, delay).await;
+                                    self.set_offline_pause_state(&account_id, run_id, None);
+                                    last_emit = None;
+                                    continue 'outer;
+                                }
+                                if *count >= 2 {
+                                    made_progress = true;
+                                }
+                                skipped_in_pass.insert(message_id);
+                                self.maybe_emit_offline_status(&account_id, &mut last_emit)
+                                    .await;
+                                continue;
+                            }
+                            OfflineDownloadOutcome::Transient(BodyFailureCode::Storage) => {
+                                // Isolate single-message storage failures (for example Windows
+                                // Defender quarantining one old spam attachment) so healthy
+                                // messages and other folders keep progressing, while tripping
+                                // an account-wide storage pause when >= 3 distinct messages
+                                // fail consecutively (genuine disk full / read-only / DB outage).
+                                let (_, count) = storage_attempts
+                                    .entry(message_id.clone())
+                                    .or_insert_with(|| (folder.folder_id.clone(), 0));
+                                let first_hit = *count == 0;
+                                *count = count.saturating_add(1);
+                                if first_hit {
+                                    consecutive_storage_failures =
+                                        consecutive_storage_failures.saturating_add(1);
+                                }
+                                let outage = consecutive_storage_failures >= 3;
+                                let cap_exceeded = !outage
+                                    && *count >= 2
+                                    && !self.record_offline_quarantined(
+                                        &account_id,
+                                        &folder.folder_id,
+                                        &message_id,
+                                        BodyFailureCode::Storage,
+                                    );
+                                if outage || cap_exceeded {
+                                    if outage {
+                                        storage_attempts.retain(|id, (_, c)| {
+                                            *c >= 2 || self.is_offline_quarantined(&account_id, id)
+                                        });
+                                        skipped_in_pass.clear();
+                                    }
+                                    consecutive_storage_failures = 0;
+                                    let reason = OfflinePauseReason::Storage;
                                     let delay = offline_backoff(failures, reason);
                                     failures = failures.saturating_add(1);
                                     self.set_offline_pause_state(&account_id, run_id, Some(reason));
@@ -1124,6 +1265,8 @@ impl BodyManager {
                                 continue 'outer;
                             }
                             OfflineDownloadOutcome::Skipped => {
+                                protocol_attempts.remove(&message_id);
+                                storage_attempts.remove(&message_id);
                                 skipped_in_pass.insert(message_id);
                                 continue;
                             }
@@ -1135,17 +1278,29 @@ impl BodyManager {
                     }
                 }
             }
-            // Give any message that hit a first per-message protocol failure one
-            // bounded second pass after all healthy folders have been drained.
-            let retry_protocol: Vec<String> = protocol_attempts
+            // Prune any first-pass retry entries that were not encountered in
+            // this pass (e.g. read in foreground, deleted, moved, paused, or
+            // aged out of `offlineWindow`) so they cannot busy-loop Pass 2.
+            protocol_attempts.retain(|id, (_, count)| {
+                (*count < 2 && skipped_in_pass.contains(id))
+                    || self.is_offline_quarantined(&account_id, id)
+            });
+            storage_attempts.retain(|id, (_, count)| {
+                (*count < 2 && skipped_in_pass.contains(id))
+                    || self.is_offline_quarantined(&account_id, id)
+            });
+            // Give any message that hit a first per-message protocol or storage
+            // failure one bounded second pass after all healthy folders have been drained.
+            let retry_transient: Vec<String> = protocol_attempts
                 .iter()
+                .chain(storage_attempts.iter())
                 .filter(|(id, (_, count))| {
                     *count < 2 && !self.is_offline_quarantined(&account_id, id)
                 })
                 .map(|(id, _)| id.clone())
                 .collect();
-            if !retry_protocol.is_empty() {
-                for id in &retry_protocol {
+            if !retry_transient.is_empty() {
+                for id in &retry_transient {
                     skipped_in_pass.remove(id);
                 }
                 self.emit_offline_status_now(&account_id).await;
@@ -2921,5 +3076,169 @@ mod tests {
             );
         }
         let _ = (target_b, &mut fixture.connections);
+    }
+
+    #[test]
+    fn catch_render_panic_converts_unexpected_parser_panic_to_parse_error() {
+        let result =
+            super::super::catch_render_panic(|| -> Result<_, crate::mail::render::RenderError> {
+                panic!("simulated malformed MIME parser panic");
+            });
+        assert!(matches!(
+            result,
+            Err(crate::mail::render::RenderError::Protocol)
+        ));
+    }
+
+    fn obstruct_blob_path(fixture: &Fixture, raw: &[u8]) -> std::path::PathBuf {
+        use sha2::{Digest, Sha256};
+        let hash = format!("{:x}", Sha256::digest(raw));
+        let blobs_root = fixture
+            .service
+            .lock()
+            .unwrap()
+            .body_blobs()
+            .root_path()
+            .to_path_buf();
+        let shard = blobs_root.join(&hash[..2]);
+        std::fs::create_dir_all(&shard).unwrap();
+        let target = shard.join(&hash);
+        // Write mismatched content at the destination path so `BlobStore::put`
+        // deterministically returns `ErrorCode::StorageUnavailable` for this payload only.
+        std::fs::write(&target, b"blocked").unwrap();
+        target
+    }
+
+    #[tokio::test]
+    async fn single_message_storage_failure_is_quarantined_without_starving_other_folders() {
+        const BLOCKED_RAW: &[u8] =
+            b"From: blocked@example.test\r\nSubject: Blocked\r\n\r\nblocked by scanner";
+        let fixture = fixture(&[Some(BLOCKED_RAW.len() as u32), Some(RAW.len() as u32)]);
+        let (inbox_id, sent_id, archive_id, blocked_inbox_msg, sent_msg, archive_msg) =
+            seed_inbox_sent_archive(&fixture);
+        let good_inbox_msg = fixture.messages[1].clone();
+        let obstruction = obstruct_blob_path(&fixture, BLOCKED_RAW);
+
+        let replies: FolderReplies = Arc::new(Mutex::new(HashMap::from([
+            (("INBOX".into(), 1), Ok(BLOCKED_RAW.to_vec())),
+            (("INBOX".into(), 2), Ok(RAW.to_vec())),
+            (("Sent".into(), 1), Ok(RAW.to_vec())),
+            (("Archive".into(), 1), Ok(RAW.to_vec())),
+        ])));
+
+        fixture.manager.notify_offline(&fixture.account.id);
+        let mut connections = fixture.connections;
+        let replies_for_conn = replies.clone();
+        let conn_task = tokio::spawn(async move {
+            while let Some(request) = connections.recv().await {
+                let (sess, _server) = multi_folder_session(replies_for_conn.clone()).await;
+                let _ = request.send(Ok(sess));
+            }
+        });
+
+        let inbox_status = wait_status_on(&fixture.manager, &inbox_id, |s| {
+            s.phase == FolderOfflinePhase::Complete && s.done == 1 && s.failed == 1
+        })
+        .await;
+        assert_eq!(inbox_status.pause_reason, None);
+        assert_eq!(inbox_status.estimated_bytes, 0);
+        assert_eq!(
+            inbox_status.failure_reasons,
+            vec![OfflineFailureCount {
+                code: BodyFailureCode::Storage,
+                count: 1,
+            }]
+        );
+        wait_status_on(&fixture.manager, &sent_id, |s| {
+            s.phase == FolderOfflinePhase::Complete && s.done == 1
+        })
+        .await;
+        wait_status_on(&fixture.manager, &archive_id, |s| {
+            s.phase == FolderOfflinePhase::Complete && s.done == 1
+        })
+        .await;
+        for ok_id in [&good_inbox_msg, &sent_msg, &archive_msg] {
+            let detail = fixture.service.lock().unwrap().get_email(ok_id).unwrap();
+            assert_eq!(detail.summary.body_state, BodyState::Ready);
+        }
+
+        // Clearing the storage obstruction and invoking manual retry recovers the quarantined email.
+        std::fs::remove_file(&obstruction).unwrap();
+        fixture.manager.retry_offline(&fixture.account.id, true);
+        let recovered = wait_status_on(&fixture.manager, &inbox_id, |s| {
+            s.phase == FolderOfflinePhase::Complete && s.done == 2 && s.failed == 0
+        })
+        .await;
+        assert_eq!(recovered.pause_reason, None);
+        let detail = fixture
+            .service
+            .lock()
+            .unwrap()
+            .get_email(&blocked_inbox_msg)
+            .unwrap();
+        assert_eq!(detail.summary.body_state, BodyState::Ready);
+
+        conn_task.abort();
+    }
+
+    #[tokio::test]
+    async fn consecutive_storage_failures_pause_account_and_manual_retry_resumes_immediately() {
+        const RAW_1: &[u8] = b"From: a@example.test\r\nSubject: One\r\n\r\npayload-1";
+        const RAW_2: &[u8] = b"From: b@example.test\r\nSubject: Two\r\n\r\npayload-2";
+        const RAW_3: &[u8] = b"From: c@example.test\r\nSubject: Three\r\n\r\npayload-3";
+        let fixture = fixture(&[
+            Some(RAW_1.len() as u32),
+            Some(RAW_2.len() as u32),
+            Some(RAW_3.len() as u32),
+        ]);
+        enable_keep_offline(&fixture);
+        let ob1 = obstruct_blob_path(&fixture, RAW_1);
+        let ob2 = obstruct_blob_path(&fixture, RAW_2);
+        let ob3 = obstruct_blob_path(&fixture, RAW_3);
+
+        let replies: FolderReplies = Arc::new(Mutex::new(HashMap::from([
+            (("INBOX".into(), 1), Ok(RAW_1.to_vec())),
+            (("INBOX".into(), 2), Ok(RAW_2.to_vec())),
+            (("INBOX".into(), 3), Ok(RAW_3.to_vec())),
+        ])));
+
+        fixture.manager.notify_offline(&fixture.account.id);
+        let mut connections = fixture.connections;
+        let replies_for_conn = replies.clone();
+        let conn_task = tokio::spawn(async move {
+            while let Some(request) = connections.recv().await {
+                let (sess, _server) = multi_folder_session(replies_for_conn.clone()).await;
+                let _ = request.send(Ok(sess));
+            }
+        });
+
+        let paused = wait_status_on(&fixture.manager, &fixture.target.folder_id, |s| {
+            s.phase == FolderOfflinePhase::Paused
+                && s.pause_reason == Some(OfflinePauseReason::Storage)
+        })
+        .await;
+        assert_eq!(paused.done, 0);
+        // Probe messages must NOT be falsely quarantined during a real multi-message outage.
+        assert_eq!(
+            fixture.manager.offline_quarantined_count_in_folder(
+                &fixture.account.id,
+                &fixture.target.folder_id
+            ),
+            0
+        );
+
+        // Restore storage and trigger manual retry: all 3 messages complete cleanly.
+        std::fs::remove_file(&ob1).unwrap();
+        std::fs::remove_file(&ob2).unwrap();
+        std::fs::remove_file(&ob3).unwrap();
+        fixture.manager.retry_offline(&fixture.account.id, true);
+
+        let complete = wait_status_on(&fixture.manager, &fixture.target.folder_id, |s| {
+            s.phase == FolderOfflinePhase::Complete && s.done == 3 && s.failed == 0
+        })
+        .await;
+        assert_eq!(complete.pause_reason, None);
+
+        conn_task.abort();
     }
 }
