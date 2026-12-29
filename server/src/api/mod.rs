@@ -52,6 +52,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         // Auth & Session
         .route("/api/v1/auth/session", get(auth_session))
         .route("/api/v1/auth/sessions", get(sessions::list))
+        .route("/api/v1/auth/login-alerts/claim", post(sessions::claim))
+        .route("/api/v1/auth/login-alerts/ack", post(sessions::ack))
         .route("/api/v1/auth/login-history", get(sessions::history))
         .route(
             "/api/v1/auth/sessions/{id}",

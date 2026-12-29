@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub(super) fn initialize(tx: &Transaction<'_>) -> rusqlite::Result<()> {
-    // Scope history and summary to structured sign-ins.
+    // Scope all three readers (history, summary and alerts) to structured sign-ins.
     // A connection-local view needs no schema migration and leaves old audit rows intact.
     tx.execute_batch("CREATE TEMP VIEW IF NOT EXISTS web_successful_logins AS
         SELECT id, created_at, action, detail_json FROM audit_log
@@ -216,7 +216,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_audit_entries_never_fill_pages_or_summary() {
+    fn legacy_audit_entries_never_fill_pages_summary_or_alerts() {
         let dir = crate::test_support::instance_dir();
         let store = AuthStore::open(dir.path()).unwrap();
         let current = store.test_owner().validated();
@@ -241,6 +241,7 @@ mod tests {
         let initial = read();
         assert!(initial["events"].as_array().unwrap().is_empty());
         assert!(initial["lastLoginAt"].is_null());
+        assert!(store.claim_login_alert(&current).unwrap()["alert"].is_null());
         {
             let conn = store.lock_conn().unwrap();
             for _ in 0..31 {
@@ -255,6 +256,9 @@ mod tests {
         let page = read();
         assert_eq!(page["events"].as_array().unwrap().len(), 30);
         assert_eq!(page["lastLoginAt"], page["events"][0]["at"]);
+        let alert = store.claim_login_alert(&current).unwrap();
+        assert_eq!(alert["alert"]["count"], 31);
+        assert_eq!(alert["alert"]["id"], page["events"][0]["id"]);
         let last = store
             .login_history(
                 &current,
@@ -307,6 +311,7 @@ mod tests {
             .login_history(&current, HistoryQuery::default())
             .unwrap();
         assert_eq!(page["events"], json!([]));
+        assert!(store.claim_login_alert(&current).unwrap()["alert"].is_null());
         store.revoke_session_cookie(&other.cookie_value).unwrap();
         drop(store);
         for _ in 0..2 {

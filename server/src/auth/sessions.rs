@@ -308,6 +308,7 @@ mod tests {
         assert_ne!(before.0, after.0);
         assert_eq!((before.1, before.2, before.3), (after.1, after.2, after.3));
         assert_eq!(changed.expires_at, old.expires_at);
+        assert!(store.claim_login_alert(&changed.validated()).unwrap()["alert"].is_null());
     }
 
     #[test]

@@ -5027,3 +5027,50 @@ async fn login_history_keeps_authentication_and_reverification_separate() {
     )
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn login_alerts_are_scoped_to_the_browser_and_preserve_concurrent_logins() {
+    const CLAIM: &str = "/api/v1/auth/login-alerts/claim";
+    const ACK: &str = "/api/v1/auth/login-alerts/ack";
+    let h = Harness::new();
+    let a = setup_owner(&h).await;
+    let (b, _) = h.issued_session(login(json!({}))).await;
+    assert!(h.auth_data(b.post(CLAIM, json!({}))).await["alert"].is_null());
+    for input in [json!({"extra": true}), json!([]), json!(null)] {
+        let invalid = h.send(a.post(CLAIM, input)).await;
+        assert_eq!(invalid.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    for (path, input) in [(CLAIM, json!({})), (ACK, json!({"claimId":"stale"}))] {
+        h.assert_auth_error(
+            write("POST", path, &a, Some(&b.csrf), input),
+            StatusCode::FORBIDDEN,
+            "csrf_invalid",
+        )
+        .await;
+    }
+    let (first, second) = tokio::join!(
+        h.auth_data(a.post(CLAIM, json!({}))),
+        h.auth_data(a.post(CLAIM, json!({})))
+    );
+    let (winner, other) = if first["alert"].is_null() {
+        (second, first)
+    } else {
+        (first, second)
+    };
+    assert!(other["alert"].is_null());
+    assert!(other["retryAfter"].as_i64().unwrap() > 0);
+    let id = &winner["alert"]["claimId"];
+    assert!(id.is_string());
+    assert_eq!(winner["alert"]["count"], 1);
+    let _ = h.issued_session(login(json!({}))).await;
+    let _ = h.issued_session(login(json!({}))).await;
+    for (actor, expected) in [(&b, false), (&a, true), (&a, false)] {
+        assert_eq!(
+            h.auth_data(actor.post(ACK, json!({"claimId":id}))).await["acknowledged"],
+            expected
+        );
+    }
+    let next = h.auth_data(a.post(CLAIM, json!({}))).await;
+    assert_eq!(next["alert"]["count"], 2);
+    assert_ne!(winner["alert"]["id"], next["alert"]["id"]);
+}

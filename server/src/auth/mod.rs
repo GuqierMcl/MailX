@@ -1,5 +1,6 @@
 //! Instance authentication, local credentials, OIDC binding, sessions and MCP grants.
 
+mod alerts;
 pub(crate) mod binding;
 pub(crate) mod history;
 mod local;

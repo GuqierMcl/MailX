@@ -224,12 +224,13 @@ impl AppState {
                 .transpose()?
                 .flatten();
             let created = login(auth, previous)?;
-            if let Some(session) = old
-                && let Some(runtime) = lifecycle.ready()
-            {
-                runtime
-                    .body_store
-                    .revoke_sessions(|hash| hash == session.session_hash);
+            if let Some(runtime) = lifecycle.ready() {
+                if let Some(session) = old {
+                    runtime
+                        .body_store
+                        .revoke_sessions(|hash| hash == session.session_hash);
+                }
+                runtime.emit_sse("web-login-created", serde_json::json!({}));
             }
             Ok(created)
         })

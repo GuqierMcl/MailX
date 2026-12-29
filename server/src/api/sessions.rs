@@ -134,3 +134,61 @@ pub(super) async fn history(
         Err(e) => auth_err_response(e),
     }
 }
+
+#[derive(Deserialize)]
+#[serde(try_from = "serde_json::Map<String, serde_json::Value>")]
+pub(super) struct Claim;
+
+// A derived empty struct also accepts an empty JSON array.
+impl TryFrom<serde_json::Map<String, serde_json::Value>> for Claim {
+    type Error = &'static str;
+
+    fn try_from(input: serde_json::Map<String, serde_json::Value>) -> Result<Self, Self::Error> {
+        if !input.is_empty() {
+            return Err("expected an empty object");
+        }
+        Ok(Claim)
+    }
+}
+
+pub(super) async fn claim(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(Claim): Json<Claim>,
+) -> Response {
+    let session = match require_authenticated_session_only(&state, &Method::POST, &headers).await {
+        Ok(s) => s,
+        Err(e) => return *e,
+    };
+    match state
+        .run_auth(move |auth| auth.claim_login_alert(&session))
+        .await
+    {
+        Ok(result) => api_ok(result),
+        Err(e) => auth_err_response(e),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Acknowledge {
+    claim_id: String,
+}
+
+pub(super) async fn ack(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(input): Json<Acknowledge>,
+) -> Response {
+    let session = match require_authenticated_session_only(&state, &Method::POST, &headers).await {
+        Ok(s) => s,
+        Err(e) => return *e,
+    };
+    match state
+        .run_auth(move |auth| auth.acknowledge_login_alert(&session, &input.claim_id))
+        .await
+    {
+        Ok(acknowledged) => api_ok(json!({"acknowledged": acknowledged})),
+        Err(e) => auth_err_response(e),
+    }
+}
