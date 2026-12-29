@@ -32,10 +32,10 @@ type BodyState = "missing" | "fetching" | "ready" | "failed";
 | MailxClient 方法 | Tauri 命令与参数 | 核心入口 | 成功结果 |
 | --- | --- | --- | --- |
 | `listEmails(query)` | `emails_list`，`{ query }` | `MailxCore::list_emails` → `AccountService::list_emails` | `EmailPage` |
-| `getEmail(emailId)` | `emails_get`，`{ emailId }` | `MailxCore::get_email` → `AccountService::get_email` | `EmailDetail` |
+| `getEmail(emailId)` | `emails_get`，`{ emailId }` | `MailxCore::get_email_async` → `MailxCore::get_email` → `AccountService::get_email` | `EmailDetail` |
 | `getConversation(emailId)` | `emails_get_conversation`，`{ emailId }` | `MailxCore::mail_conversation` → `AccountService::mail_conversation` | `ConversationPage { messages, possiblyIncomplete }`，按接收时间升序；支持以 `local-sent:<outboxId>` 为入口，并自动并入同会话未对账的本机已发送副本；无会话的邮件只返回自身；会话只在同一账号内，按 `References` / `In-Reply-To`（含引用同一未缓存根邮件的兄弟邮件，在 `mail.subjectChangeThreading === 'split'` 时同时要求规范化基主题一致）归并并按活动代数做连通分量合并，无线索头部时仅对 30 天内同一对象之间的双向往来（己方与对方各至少一封，≤20 封）按主题兜底，单向通知不成会话；规则或策略变化由 `threading_state` 触发可唤醒的后台分批重建并在完成后发出 `MailStateChanged`；同一 `Message-ID` 的多份副本只列一份（优先打开的那份，其次服务器非已发送副本，其次服务器已发送副本，再次本机已发送副本）；排除垃圾邮件与回收站副本（打开的邮件本身除外）；邮件不存在或不可见返回 `notFound` |
 
-两个命令与账号、文件夹读取使用同一主窗口来源与启动 Ready 准入，参数结构拒绝未知顶层字段。不访问网络，不下载正文，也不改变已读或星标。宿主没有通用 SQL、路径或读凭证参数。
+两个命令与账号、文件夹读取使用同一主窗口来源与启动 Ready 准入，参数结构拒绝未知顶层字段。不访问网络，不下载正文，也不改变已读或星标（对于本地已缓存但 `SANITIZER_VERSION` 过期的含附件或 HTML 邮件，`emails_get` 会先从本地原始 MIME 缓存重建派生元数据再返回，同样不访问网络）。宿主没有通用 SQL、路径或读凭证参数。
 
 ### 查询参数
 

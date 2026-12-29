@@ -1682,7 +1682,7 @@ fn blockquote_type_cite_survives_so_quotes_can_be_recognized() {
     assert!(html.contains(r#"<blockquote type="cite">"#), "{html}");
     assert!(!html.contains("onclick"));
     // Bumped together with the sanitizer change so cached bodies are rebuilt.
-    assert_eq!(SANITIZER_VERSION, 10);
+    assert_eq!(SANITIZER_VERSION, 11);
 }
 
 #[test]
@@ -2248,5 +2248,338 @@ fn unclosed_multipart_alternative_recovers_html_while_preserving_boundaries() {
         )
         .err(),
         Some(RenderError::Protocol)
+    );
+}
+
+fn synthetic_binary_pdf() -> Vec<u8> {
+    let mut pdf = Vec::new();
+    pdf.extend_from_slice(
+        b"%PDF-1.7\n\
+          %\xE2\xE3\xCF\xD3\n\
+          1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+          2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+          3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R >>\nendobj\n\
+          4 0 obj\n<< /Length 512 /Filter /FlateDecode >>\nstream\n",
+    );
+    // High-entropy binary bytes including 0x00, C0 controls, and invalid UTF-8 sequences.
+    for i in 0..512u32 {
+        let byte = ((i.wrapping_mul(197).wrapping_add(37)) & 0xFF) as u8;
+        pdf.push(byte);
+    }
+    pdf.extend_from_slice(
+        b"\nendstream\nendobj\nxref\n0 5\ntrailer\n<< /Root 1 0 R /Size 5 >>\n%%EOF\n",
+    );
+    pdf
+}
+
+#[test]
+fn binary_pdf_attachments_with_missing_or_misdeclared_text_content_type_are_preserved_verbatim() {
+    use std::io::Read;
+
+    let pdf_bytes = synthetic_binary_pdf();
+    let encoded = STANDARD.encode(&pdf_bytes);
+    // Sanity check: lossy UTF-8 decoding would significantly inflate and corrupt this PDF.
+    let lossy = String::from_utf8_lossy(&pdf_bytes);
+    assert!(lossy.len() > pdf_bytes.len());
+
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "missing Content-Type",
+            "Content-Disposition: attachment; filename=\"report.pdf\"\r\nContent-Transfer-Encoding: base64",
+            "application/octet-stream",
+        ),
+        (
+            "empty malformed Content-Type",
+            "Content-Type: ; name=\"report.pdf\"\r\nContent-Disposition: attachment; filename=\"report.pdf\"\r\nContent-Transfer-Encoding: base64",
+            "application/octet-stream",
+        ),
+        (
+            "misdeclared text/plain without charset",
+            "Content-Type: text/plain; name=\"report.pdf\"\r\nContent-Disposition: attachment; filename=\"report.pdf\"\r\nContent-Transfer-Encoding: base64",
+            "text/plain",
+        ),
+        (
+            "misdeclared text/plain with utf-8 charset",
+            "Content-Type: text/plain; charset=\"utf-8\"; name=\"report.pdf\"\r\nContent-Disposition: attachment; filename=\"report.pdf\"\r\nContent-Transfer-Encoding: base64",
+            "text/plain",
+        ),
+        (
+            "misdeclared text/plain with iso-8859-1 charset and pdf filename",
+            "Content-Type: text/plain; charset=\"iso-8859-1\"; name=\"report.pdf\"\r\nContent-Disposition: attachment; filename=\"report.pdf\"\r\nContent-Transfer-Encoding: base64",
+            "text/plain",
+        ),
+        (
+            "misdeclared text/plain with gbk charset and pdf filename",
+            "Content-Type: text/plain; charset=\"gbk\"; name=\"report.pdf\"\r\nContent-Disposition: attachment; filename=\"report.pdf\"\r\nContent-Transfer-Encoding: base64",
+            "text/plain",
+        ),
+        (
+            "misdeclared text/plain with iso-8859-1 charset and generic filename",
+            "Content-Type: text/plain; charset=\"iso-8859-1\"\r\nContent-Disposition: attachment; filename=\"attachment\"\r\nContent-Transfer-Encoding: base64",
+            "text/plain",
+        ),
+    ];
+
+    for (label, headers, expected_mime) in cases {
+        let raw = format!(
+            "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n\
+             --m\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nhello\r\n\
+             --m\r\n{headers}\r\n\r\n{encoded}\r\n\
+             --m--\r\n"
+        );
+        let rendered = render(raw.as_bytes(), "owner").expect(label);
+        let part = rendered
+            .parts
+            .iter()
+            .find(|part| !part.is_inline)
+            .expect(label);
+        assert_eq!(part.size, pdf_bytes.len() as u64, "{label}: size mismatch");
+        assert_eq!(part.mime_type, *expected_mime, "{label}: mime mismatch");
+
+        let single = attachment_content(raw.as_bytes(), part.part_index).expect(label);
+        assert_eq!(single.bytes, pdf_bytes, "{label}: attachment_content");
+
+        let all = attachment_contents(raw.as_bytes()).expect(label);
+        assert_eq!(all.len(), 1, "{label}: attachment_contents count");
+        assert_eq!(all[0].bytes, pdf_bytes, "{label}: attachment_contents");
+
+        let zip_bytes = attachment_archive(
+            raw.as_bytes(),
+            std::collections::HashSet::from([part.part_index]),
+        )
+        .expect(label);
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(zip_bytes)).expect(label);
+        let mut entry_bytes = Vec::new();
+        zip.by_index(0)
+            .expect(label)
+            .read_to_end(&mut entry_bytes)
+            .expect(label);
+        assert_eq!(entry_bytes, pdf_bytes, "{label}: attachment_archive");
+    }
+}
+
+#[test]
+fn raw_transfer_decoding_handles_quoted_printable_raw_8bit_and_nested_rfc822() {
+    // 1. Quoted-printable binary payload (with =3D, literal =AZ, soft break, trailing spaces).
+    let qp_payload = concat!("%PDF-1.7=0A", "=80=FF=00=3D=AZ=\r\n", "tail=20   ");
+    let expected_qp = b"%PDF-1.7\n\x80\xFF\x00==AZtail ";
+    let raw_qp = format!(
+        "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=qp\r\n\r\n\
+         --qp\r\nContent-Type: text/plain\r\n\r\nbody\r\n\
+         --qp\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=\"scan.pdf\"\r\n\
+         Content-Transfer-Encoding: quoted-printable\r\n\r\n{qp_payload}\r\n\
+         --qp--\r\n"
+    );
+    let rendered_qp = render(raw_qp.as_bytes(), "owner").unwrap();
+    let qp_part = rendered_qp.parts.iter().find(|p| !p.is_inline).unwrap();
+    assert_eq!(qp_part.size, expected_qp.len() as u64);
+    assert_eq!(
+        attachment_content(raw_qp.as_bytes(), qp_part.part_index)
+            .unwrap()
+            .bytes,
+        expected_qp
+    );
+
+    // Compare against the exact same QP body declared as application/octet-stream (mail-parser's native binary path).
+    let raw_qp_bin = raw_qp.replace(
+        "Content-Type: text/plain\r\nContent-Disposition: attachment",
+        "Content-Type: application/octet-stream\r\nContent-Disposition: attachment",
+    );
+    let rendered_qp_bin = render(raw_qp_bin.as_bytes(), "owner").unwrap();
+    let qp_bin_part = rendered_qp_bin.parts.iter().find(|p| !p.is_inline).unwrap();
+    assert_eq!(
+        attachment_content(raw_qp.as_bytes(), qp_part.part_index)
+            .unwrap()
+            .bytes,
+        attachment_content(raw_qp_bin.as_bytes(), qp_bin_part.part_index)
+            .unwrap()
+            .bytes
+    );
+
+    // 2. Unencoded raw 8bit binary attachment without Content-Type.
+    let pdf_bytes = synthetic_binary_pdf();
+    let mut raw_8bit = Vec::new();
+    raw_8bit.extend_from_slice(
+        b"MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=rawb\r\n\r\n\
+          --rawb\r\nContent-Type: text/plain\r\n\r\nbody\r\n\
+          --rawb\r\nContent-Disposition: attachment; filename=\"raw.pdf\"\r\n\
+          Content-Transfer-Encoding: 8bit\r\n\r\n",
+    );
+    raw_8bit.extend_from_slice(&pdf_bytes);
+    raw_8bit.extend_from_slice(b"\r\n--rawb--\r\n");
+    let rendered_8bit = render(&raw_8bit, "owner").unwrap();
+    let part_8bit = rendered_8bit.parts.iter().find(|p| !p.is_inline).unwrap();
+    assert_eq!(part_8bit.size, pdf_bytes.len() as u64);
+    assert_eq!(
+        attachment_content(&raw_8bit, part_8bit.part_index)
+            .unwrap()
+            .bytes,
+        pdf_bytes
+    );
+
+    // 3. Nested message/rfc822 (both unencoded and base64-encoded) carrying an untyped binary PDF.
+    let inner_eml = format!(
+        "Subject: inner\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=in\r\n\r\n\
+         --in\r\nContent-Type: text/plain\r\n\r\ninner text\r\n\
+         --in\r\nContent-Disposition: attachment; filename=\"nested.pdf\"\r\n\
+         Content-Transfer-Encoding: base64\r\n\r\n{}\r\n\
+         --in--\r\n",
+        STANDARD.encode(&pdf_bytes)
+    );
+    let outer_unencoded = format!(
+        "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=out\r\n\r\n\
+         --out\r\nContent-Type: text/plain\r\n\r\nouter\r\n\
+         --out\r\nContent-Type: message/rfc822\r\nContent-Disposition: attachment; filename=\"fwd.eml\"\r\n\r\n\
+         {inner_eml}\r\n--out--\r\n"
+    );
+    let rendered_outer = render(outer_unencoded.as_bytes(), "owner").unwrap();
+    let attached_eml = rendered_outer
+        .parts
+        .iter()
+        .find(|p| p.filename.as_deref() == Some("fwd.eml"))
+        .expect("unencoded message/rfc822 part");
+    assert_eq!(attached_eml.size, inner_eml.len() as u64);
+    assert_eq!(
+        attachment_content(outer_unencoded.as_bytes(), attached_eml.part_index)
+            .unwrap()
+            .bytes,
+        inner_eml.as_bytes()
+    );
+    let nested_pdf = rendered_outer
+        .parts
+        .iter()
+        .find(|p| p.filename.as_deref() == Some("nested.pdf"))
+        .expect("nested pdf in unencoded message/rfc822");
+    assert_eq!(nested_pdf.size, pdf_bytes.len() as u64);
+    assert_eq!(
+        attachment_content(outer_unencoded.as_bytes(), nested_pdf.part_index)
+            .unwrap()
+            .bytes,
+        pdf_bytes
+    );
+
+    let outer_b64 = format!(
+        "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=out\r\n\r\n\
+         --out\r\nContent-Type: text/plain\r\n\r\nouter\r\n\
+         --out\r\nContent-Type: message/rfc822\r\nContent-Disposition: attachment; filename=\"fwd.eml\"\r\n\
+         Content-Transfer-Encoding: base64\r\n\r\n{}\r\n--out--\r\n",
+        STANDARD.encode(inner_eml.as_bytes())
+    );
+    let rendered_outer_b64 = render(outer_b64.as_bytes(), "owner").unwrap();
+    let nested_pdf_b64 = rendered_outer_b64
+        .parts
+        .iter()
+        .find(|p| p.filename.as_deref() == Some("nested.pdf"))
+        .expect("nested pdf in base64 message/rfc822");
+    assert_eq!(nested_pdf_b64.size, pdf_bytes.len() as u64);
+    assert_eq!(
+        attachment_content(outer_b64.as_bytes(), nested_pdf_b64.part_index)
+            .unwrap()
+            .bytes,
+        pdf_bytes
+    );
+}
+
+#[test]
+fn unlabelled_non_utf8_text_keeps_raw_bytes_while_explicit_charset_text_converts_to_utf8() {
+    // GBK bytes for "正文": [0xD5, 0xFD, 0xCE, 0xC4]
+    let gbk_bytes = [0xD5u8, 0xFD, 0xCE, 0xC4];
+    let encoded = STANDARD.encode(gbk_bytes);
+    let raw = format!(
+        "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n\
+         --m\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nbody\r\n\
+         --m\r\nContent-Type: text/csv\r\nContent-Disposition: attachment; filename=\"raw.csv\"\r\n\
+         Content-Transfer-Encoding: base64\r\n\r\n{encoded}\r\n\
+         --m\r\nContent-Type: text/plain; charset=gbk\r\nContent-Disposition: attachment; filename=\"note.txt\"\r\n\
+         Content-Transfer-Encoding: base64\r\n\r\n{encoded}\r\n\
+         --m--\r\n"
+    );
+    let rendered = render(raw.as_bytes(), "owner").unwrap();
+    let csv = rendered
+        .parts
+        .iter()
+        .find(|p| p.filename.as_deref() == Some("raw.csv"))
+        .unwrap();
+    assert_eq!(csv.size, gbk_bytes.len() as u64);
+    assert_eq!(
+        attachment_content(raw.as_bytes(), csv.part_index)
+            .unwrap()
+            .bytes,
+        gbk_bytes
+    );
+
+    let note = rendered
+        .parts
+        .iter()
+        .find(|p| p.filename.as_deref() == Some("note.txt"))
+        .unwrap();
+    assert_eq!(note.size, "正文".len() as u64);
+    assert_eq!(
+        attachment_content(raw.as_bytes(), note.part_index)
+            .unwrap()
+            .bytes,
+        "正文".as_bytes()
+    );
+}
+
+#[test]
+fn deferred_pdf_stub_misdeclared_as_text_plain_streams_and_decodes_binary_verbatim() {
+    let pdf_bytes = synthetic_binary_pdf();
+    let encoded = STANDARD.encode(&pdf_bytes);
+    let partial = format!(
+        "From: sender@example.test\r\nSubject: synthetic\r\nMessage-ID: <stub-txt-pdf@example.test>\r\n\
+         MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"outer\"\r\n\r\n\
+         --outer\r\nContent-Type: text/plain; charset=\"utf-8\"\r\nContent-Transfer-Encoding: 8BIT\r\n\r\n\
+         synthetic body\r\n\
+         --outer\r\nContent-Type: text/plain; name=\"big.pdf\"\r\n\
+         Content-Disposition: attachment; filename=\"big.pdf\"\r\n\
+         Content-Transfer-Encoding: BASE64\r\n\
+         X-MailX-Deferred-Attachment: {}\r\n\
+         X-MailX-Section: 2\r\n\r\n\r\n\
+         --outer--\r\n",
+        pdf_bytes.len()
+    );
+    let rendered = render_stored(partial.as_bytes(), "stub-txt-pdf", true).unwrap();
+    let pdf = rendered
+        .parts
+        .iter()
+        .find(|part| part.filename.as_deref() == Some("big.pdf"))
+        .expect("deferred pdf listed");
+    let deferred = deferred_attachment(partial.as_bytes(), pdf.part_index).expect("deferred stub");
+    assert!(!deferred.is_text);
+    assert!(DeferredSectionDecoder::for_deferred(&deferred).is_some());
+    let decoded = decode_deferred_attachment(&deferred, encoded.as_bytes()).unwrap();
+    assert_eq!(decoded, pdf_bytes);
+
+    // A deferred binary file declared as text/plain; charset="gbk" with filename only in
+    // Content-Disposition must keep raw bytes on both streaming and buffered decode paths.
+    let bin_bytes = [0xD5u8, 0xFD, 0xCE, 0xC4]; // valid GBK bytes with no magic/control bytes
+    let bin_encoded = STANDARD.encode(bin_bytes);
+    let partial_gbk_bin = format!(
+        "From: sender@example.test\r\nSubject: synthetic\r\nMessage-ID: <stub-gbk-bin@example.test>\r\n\
+         MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"outer\"\r\n\r\n\
+         --outer\r\nContent-Type: text/plain; charset=\"utf-8\"\r\nContent-Transfer-Encoding: 8BIT\r\n\r\n\
+         synthetic body\r\n\
+         --outer\r\nContent-Type: text/plain; charset=\"gbk\"\r\n\
+         Content-Disposition: attachment; filename=\"data.bin\"\r\n\
+         Content-Transfer-Encoding: BASE64\r\n\
+         X-MailX-Deferred-Attachment: {}\r\n\
+         X-MailX-Section: 2\r\n\r\n\r\n\
+         --outer--\r\n",
+        bin_bytes.len()
+    );
+    let rendered_bin = render_stored(partial_gbk_bin.as_bytes(), "stub-gbk-bin", true).unwrap();
+    let bin_part = rendered_bin
+        .parts
+        .iter()
+        .find(|part| part.filename.as_deref() == Some("data.bin"))
+        .expect("deferred bin listed");
+    let deferred_bin =
+        deferred_attachment(partial_gbk_bin.as_bytes(), bin_part.part_index).expect("deferred bin");
+    assert!(!deferred_bin.is_text);
+    assert!(DeferredSectionDecoder::for_deferred(&deferred_bin).is_some());
+    assert_eq!(
+        decode_deferred_attachment(&deferred_bin, bin_encoded.as_bytes()).unwrap(),
+        bin_bytes
     );
 }

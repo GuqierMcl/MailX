@@ -272,10 +272,8 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
         "emails_get" => Some(
             async {
                 let args: EmailIdArgs = parse_args(payload)?;
-                to_json(
-                    ctx.run_core(move |core| core.get_email(&args.email_id))
-                        .await?,
-                )
+                let core = ctx.core()?;
+                to_json(core.get_email_async(args.email_id).await?)
             }
             .await,
         ),

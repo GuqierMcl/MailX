@@ -2124,6 +2124,100 @@ impl MailxCore {
         Ok(read.finish())
     }
 
+    /// Async detail read used by host RPC (`emails_get`). When a cached body
+    /// with attachments or HTML carries an older `SANITIZER_VERSION` (or a
+    /// local sanitizer rebuild is already in flight), rebuilds `message_bodies`
+    /// and `message_parts` from the local MIME blob first so attachment
+    /// metadata self-heals on first open without flashing `fetching`.
+    pub async fn get_email_async(&self, email_id: String) -> Result<EmailDetail, AppError> {
+        let core = self.clone();
+        let id = email_id.clone();
+        let (detail, needs_refresh) =
+            tokio::task::spawn_blocking(move || -> Result<_, AppError> {
+                let mut detail = core.get_email(&id)?;
+                let mut needs_refresh = false;
+                match detail.summary.body_state {
+                    crate::mail::BodyState::Ready
+                        if !detail.attachments.is_empty()
+                            || detail.body.as_ref().is_some_and(|b| b.has_html) =>
+                    {
+                        let stamp_opt = {
+                            let service = core.read_accounts()?;
+                            match service.body_identity(&id) {
+                                Ok(identity) => Some(service.body_stamp(&identity)?),
+                                Err(_) => None,
+                            }
+                        };
+                        match stamp_opt {
+                            Some(Some((_, version))) => {
+                                needs_refresh = version != crate::mail::render::SANITIZER_VERSION;
+                            }
+                            Some(None) => {
+                                // Another task may have flipped `body_state` to `fetching`
+                                // for a cached rebuild right after `get_email`.
+                                if core.bodies.has_cached_rebuild_in_flight(&id) {
+                                    needs_refresh = true;
+                                } else {
+                                    let latest_stamp = {
+                                        let service = core.read_accounts()?;
+                                        service.body_identity(&id).ok().and_then(|identity| {
+                                            service.body_stamp(&identity).ok().flatten()
+                                        })
+                                    };
+                                    if let Some((_, version)) = latest_stamp {
+                                        if version != crate::mail::render::SANITIZER_VERSION {
+                                            needs_refresh = true;
+                                        } else if let Ok(fresh) = core.get_email(&id) {
+                                            detail = fresh;
+                                        }
+                                    }
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    crate::mail::BodyState::Fetching => {
+                        if core.bodies.has_cached_rebuild_in_flight(&id) {
+                            needs_refresh = true;
+                        } else {
+                            // A cached rebuild may have completed between `get_email` and
+                            // `has_cached_rebuild_in_flight`; re-read if now `Ready`.
+                            let latest_stamp = {
+                                let service = core.read_accounts()?;
+                                service.body_identity(&id).ok().and_then(|identity| {
+                                    service.body_stamp(&identity).ok().flatten()
+                                })
+                            };
+                            if let Some((_, version)) = latest_stamp {
+                                if version != crate::mail::render::SANITIZER_VERSION {
+                                    needs_refresh = true;
+                                } else if let Ok(fresh) = core.get_email(&id) {
+                                    detail = fresh;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                Ok((detail, needs_refresh))
+            })
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        if !needs_refresh {
+            return Ok(detail);
+        }
+        let _ = self.bodies.refresh(email_id.clone()).await;
+        let core = self.clone();
+        match tokio::task::spawn_blocking(move || core.get_email(&email_id))
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?
+        {
+            Ok(refreshed) => Ok(refreshed),
+            Err(error) if error.code == ErrorCode::NotFound => Err(error),
+            Err(_) => Ok(detail),
+        }
+    }
+
     /// Pure offline RFC 5322 header & delivery-source inspection from the
     /// cached raw MIME prefix. Releases the DB read guard before touching disk
     /// and isolates parser errors via [`crate::diagnostics::addon`].

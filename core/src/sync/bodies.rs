@@ -1130,6 +1130,17 @@ impl BodyManager {
         }
     }
 
+    /// Returns `true` while a local cached-body rebuild (`sanitizer_version`
+    /// upgrade) is already in flight for `email_id`.
+    pub(crate) fn has_cached_rebuild_in_flight(&self, email_id: &str) -> bool {
+        self.shared
+            .flights
+            .lock()
+            .ok()
+            .and_then(|flights| flights.messages.get(email_id).map(|flight| flight.cached))
+            .unwrap_or(false)
+    }
+
     /// Protocol reads can rebuild an older sanitizer result but never start a
     /// missing message's network download merely because a URL was requested.
     pub(crate) async fn refresh(&self, id: String) -> Outcome {

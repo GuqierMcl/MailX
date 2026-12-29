@@ -341,7 +341,16 @@ fn mail_read_attachment(
     {
         return Err(ToolError::new(ToolErrorCode::NotPermitted));
     }
-    if meta.size > limit {
+    let stamp_is_current = call
+        .core
+        .read_accounts()
+        .ok()
+        .and_then(|service| {
+            let identity = service.body_identity(&input.email_id).ok()?;
+            service.body_stamp(&identity).ok().flatten()
+        })
+        .is_some_and(|(_, version)| version == crate::mail::render::SANITIZER_VERSION);
+    if stamp_is_current && meta.size > limit {
         return Err(ToolError::new(ToolErrorCode::AttachmentTooLarge));
     }
     let attachment = call

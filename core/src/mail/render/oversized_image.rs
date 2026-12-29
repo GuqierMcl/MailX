@@ -19,7 +19,7 @@ use scraper::{
 use super::blocked_image::{Placeholder, html_qual, push_attr};
 use super::html::{CID_SLOT, PART_SLOT};
 use super::images::{self, OversizedReason};
-use super::{Entity, RenderError, entities, is_referable, normalize_cid, parse, part_bytes};
+use super::{Entity, RenderError, entities, entity_bytes, is_referable, normalize_cid, parse};
 use crate::SupportedLocale;
 
 /// A notice is many times the size of the slot it replaces. A message that
@@ -103,10 +103,10 @@ impl<'e, 'a> Parts<'e, 'a> {
 
     fn reason(&mut self, image: &EmbeddedImage) -> Option<OversizedReason> {
         let entity = self.find(image)?;
-        *self
-            .reasons
-            .entry(entity.index)
-            .or_insert_with(|| images::oversized(part_bytes(entity.part)).map(|(reason, _)| reason))
+        *self.reasons.entry(entity.index).or_insert_with(|| {
+            let bytes = entity_bytes(entity);
+            images::oversized(&bytes).map(|(reason, _)| reason)
+        })
     }
 }
 
@@ -248,10 +248,10 @@ pub(crate) fn oversized_original(
     let entity = Parts::new(&entities)
         .find(image)
         .ok_or(RenderError::MissingPart)?;
-    let bytes = part_bytes(entity.part);
-    let (_, mime_type) = images::oversized(bytes).ok_or(RenderError::InvalidImage)?;
+    let bytes = entity_bytes(entity);
+    let (_, mime_type) = images::oversized(&bytes).ok_or(RenderError::InvalidImage)?;
     Ok(OriginalImage {
-        bytes: bytes.to_vec(),
+        bytes: bytes.into_owned(),
         mime_type,
     })
 }
