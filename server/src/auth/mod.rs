@@ -1,6 +1,7 @@
 //! Instance authentication, local credentials, OIDC binding, sessions and MCP grants.
 
 pub(crate) mod binding;
+pub(crate) mod history;
 mod local;
 mod secrets;
 pub(crate) mod sessions;
@@ -328,6 +329,7 @@ impl AuthStore {
     pub fn ready_check(&self) -> Result<(), String> {
         let conn = self.lock_conn().map_err(|e| e.message())?;
         check_schema(&conn)?;
+        sessions::check_storage(&conn).map_err(|err| format!("check session storage: {err}"))?;
         self.mailbox_initialized(&conn)?;
         self.validate_settings_secrets(&conn)
             .map_err(|e| e.message())?;
@@ -612,6 +614,12 @@ impl AuthStore {
         }
         let now = Utc::now().timestamp();
         if let Some(previous) = previous_cookie {
+            history::record_end(
+                &tx,
+                now,
+                history::End::One(&sha256_hex(previous.trim())),
+                "replaced",
+            )?;
             tx.execute(
                 "DELETE FROM sessions WHERE session_hash = ?1",
                 [sha256_hex(previous.trim())],
@@ -665,7 +673,7 @@ impl AuthStore {
     }
 
     fn issue_session_at(
-        conn: &Connection,
+        conn: &rusqlite::Transaction<'_>,
         login_method: &str,
         now: i64,
         expires_at: i64,
@@ -673,11 +681,7 @@ impl AuthStore {
         let cookie_value = random_url_token(32).map_err(AuthError::Internal)?;
         let csrf_token = random_url_token(32).map_err(AuthError::Internal)?;
         let session_hash = sha256_hex(&cookie_value);
-        conn.execute(
-            "DELETE FROM sessions WHERE expires_at <= ?1",
-            params![now - 3600],
-        )
-        .map_err(|e| AuthError::Internal(e.to_string()))?;
+        history::archive_expired(conn, now).map_err(database_error)?;
         conn.execute(
             INSERT_SESSION_SQL,
             params![session_hash, login_method, csrf_token, expires_at, now],
@@ -780,12 +784,17 @@ impl AuthStore {
         }
         let session_hash = sha256_hex(trimmed);
         let now = Utc::now().timestamp();
-        let conn = self.lock_conn()?;
-        conn.execute(
-            "UPDATE sessions SET revoked_at = ?1 WHERE session_hash = ?2 AND revoked_at IS NULL",
+        let mut conn = self.lock_conn()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(database_error)?;
+        history::record_end(&tx, now, history::End::One(&session_hash), "logout")?;
+        tx.execute(
+            "UPDATE sessions SET revoked_at=?1 WHERE session_hash=?2 AND revoked_at IS NULL",
             params![now, session_hash],
         )
-        .map_err(|e| AuthError::Internal(e.to_string()))?;
+        .map_err(database_error)?;
+        tx.commit().map_err(database_error)?;
         self.session_changes.send_replace(());
         Ok(())
     }
@@ -1060,6 +1069,7 @@ impl AuthStore {
         .map_err(|e| e.to_string())?;
         let recovery_codes = Self::replace_recovery_codes(&tx, now).map_err(|e| e.message())?;
 
+        history::record_end(&tx, now, history::End::All, "reset").map_err(|e| e.message())?;
         tx.execute(
             "UPDATE sessions SET revoked_at = ?1 WHERE revoked_at IS NULL",
             [now],

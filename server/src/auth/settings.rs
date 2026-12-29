@@ -599,6 +599,9 @@ impl AuthStore {
                 runtime
                     .body_store
                     .revoke_sessions(|hash| access_changed || revoked.contains(hash));
+                if !revoked.is_empty() {
+                    runtime.emit_sse("web-session-changed", serde_json::json!({}));
+                }
             }
             self.session_changes.send_replace(());
         }

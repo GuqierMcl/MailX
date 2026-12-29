@@ -1,5 +1,6 @@
 //! Local sign-in and reauthentication use separate rate limits and share single-use factors.
 
+use super::history::{self, End};
 use super::sessions::LoginSource;
 
 use chrono::Utc;
@@ -133,6 +134,7 @@ impl AuthStore {
         now: i64,
         action: &str,
     ) -> Result<CreatedSession, AuthError> {
+        history::record_end(tx, now, End::Others(&session.session_hash), action)?;
         tx.execute(
             "UPDATE sessions SET revoked_at = ?1 WHERE revoked_at IS NULL",
             [now],
@@ -294,9 +296,10 @@ impl AuthStore {
             SESSION_TTL_SECS
         };
         let created = self.with_verified_local_account(
-            email, password, totp_or_recovery, &source.ip, None,
+            email, password, totp_or_recovery, source, None,
             |tx, now| {
                 if let Some(previous) = previous_cookie {
+                    history::record_end(&tx, now, End::One(&sha256_hex(previous.trim())), "replaced")?;
                     tx.execute(
                         "UPDATE sessions SET revoked_at = ?1 WHERE session_hash = ?2 AND revoked_at IS NULL",
                         params![now, sha256_hex(previous.trim())],
@@ -342,7 +345,7 @@ impl AuthStore {
             &session.owner.email,
             &proof.password,
             proof.totp_code.as_deref(),
-            client_ip,
+            &LoginSource::new(client_ip.into(), ""),
             Some(session),
             action,
         )
@@ -353,12 +356,12 @@ impl AuthStore {
         email: &str,
         password: &str,
         code: Option<&str>,
-        client_ip: &str,
+        source: &LoginSource,
         session: Option<&ValidatedSession>,
         action: impl FnOnce(Transaction<'_>, i64) -> Result<T, AuthError>,
     ) -> Result<T, AuthError> {
         let email = normalize_email(email)?;
-        let ip = client_ip.trim();
+        let ip = source.ip.trim();
         let ip_key = session.is_none().then(|| format!("login_ip:{ip}"));
         let (pair_key, account_key) = match session {
             Some(_) => reauth_keys(ip),
@@ -407,6 +410,20 @@ impl AuthStore {
             }
             Self::record_login_failure(&tx, &pair_key, RATE_LIMIT_PAIR_THRESHOLD, now)?;
             Self::record_login_failure(&tx, &account_key, RATE_LIMIT_ACCOUNT_THRESHOLD, now)?;
+            if session.is_none() {
+                let reason = if matches!(err, AuthError::InvalidTotp) {
+                    "factor"
+                } else {
+                    "credentials"
+                };
+                // A diagnostic write must not undo the actual login throttling.
+                let limited = matches!(check_limits(&tx, now), Err(AuthError::RateLimited { .. }));
+                if history::failure(&tx, source, "local", reason, now).is_err()
+                    || (limited && history::failure(&tx, source, "local", "limited", now).is_err())
+                {
+                    eprintln!("[mailx-server:auth] failed to record login failure");
+                }
+            }
             tx.commit().map_err(database_error)?;
             Err(err)
         };

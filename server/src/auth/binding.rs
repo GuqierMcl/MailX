@@ -152,6 +152,12 @@ impl Binding {
         tx: &Transaction<'_>,
         binding: Option<&Self>,
     ) -> Result<HashSet<String>, AuthError> {
+        super::history::record_end(
+            tx,
+            chrono::Utc::now().timestamp(),
+            super::history::End::Oidc,
+            "binding",
+        )?;
         tx.execute("DELETE FROM oidc_binding", [])
             .map_err(database_error)?;
         if let Some(binding) = binding {

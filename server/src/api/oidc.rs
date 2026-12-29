@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::{api_ok, attach_session_cookie, auth_err_response, extract_client_ip};
 use crate::auth::binding::{CandidateInput, Purpose, require_local, require_main_site};
-use crate::auth::oidc::{BINDING_PREFIX, OidcAuthProvider, sanitize_return_to};
+use crate::auth::oidc::{BINDING_PREFIX, OidcAuthProvider, TokenError, sanitize_return_to};
 use crate::auth::settings::InstanceSettings;
 use crate::auth::{
     AuthError, LocalProof, OIDC_TX_TTL_SECS, OidcTxState, ValidatedSession, extract_cookie,
@@ -205,6 +205,8 @@ pub(super) async fn callback(
         None if query.error.as_deref() == Some("access_denied") => {
             redirect_found("/?auth_error=access_denied")
         }
+        // Provider errors consume the transaction but do not establish a credential failure.
+        None if query.error.is_some() => redirect_found(LOGIN_FAILED),
         None => {
             complete_login(
                 &state,
@@ -224,23 +226,40 @@ pub(super) async fn callback(
     response
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum VerificationError {
+    InvalidIdentity,
+    ExpiredTransaction,
+    Unavailable,
+}
+
+fn verified_subject(
+    result: Result<String, TokenError>,
+    expires_at: i64,
+    now: i64,
+) -> Result<String, VerificationError> {
+    // A callback may have been valid when received but expired during the exchange.
+    if now >= expires_at {
+        return Err(VerificationError::ExpiredTransaction);
+    }
+    result.map_err(|error| match error {
+        TokenError::Invalid => VerificationError::InvalidIdentity,
+        TokenError::Unavailable | TokenError::InsufficientScope => VerificationError::Unavailable,
+    })
+}
+
 async fn verify(
     provider: &OidcAuthProvider,
     tx: &OidcTxState,
     code: Option<&str>,
     issuer: Option<&str>,
-) -> Result<String, AuthError> {
+) -> Result<String, VerificationError> {
     if issuer.is_some_and(|iss| iss != provider.issuer()) {
-        return Err(AuthError::InvalidCredentials);
+        return Err(VerificationError::InvalidIdentity);
     }
-    let sub = provider
-        .authenticate(code.ok_or(AuthError::InvalidCredentials)?, tx)
-        .await
-        .map_err(|_| AuthError::OidcUnavailable)?;
-    if Utc::now().timestamp() >= tx.expires_at {
-        return Err(AuthError::InvalidCredentials);
-    }
-    Ok(sub)
+    let code = code.ok_or(VerificationError::Unavailable)?;
+    let result = provider.authenticate(code, tx).await;
+    verified_subject(result, tx.expires_at, Utc::now().timestamp())
 }
 
 async fn complete_binding(
@@ -261,7 +280,15 @@ async fn complete_binding(
         .binding_for(&session)
         .filter(|p| p.id == id)
         .ok_or(AuthError::RevisionConflict)?;
-    let subject = verify(&pending.provider, tx, code, issuer).await?;
+    let subject =
+        verify(&pending.provider, tx, code, issuer)
+            .await
+            .map_err(|error| match error {
+                VerificationError::Unavailable => AuthError::OidcUnavailable,
+                VerificationError::ExpiredTransaction | VerificationError::InvalidIdentity => {
+                    AuthError::InvalidCredentials
+                }
+            })?;
     state
         .run_auth(move |auth| auth.verify_binding(&session, id, subject))
         .await
@@ -279,14 +306,26 @@ async fn complete_login(
     let Some(provider) = snapshot.provider.as_ref() else {
         return redirect_found(LOGIN_FAILED);
     };
-    let Ok(subject) = verify(provider, &tx, code, issuer).await else {
-        return redirect_found(LOGIN_FAILED);
+    let subject = match verify(provider, &tx, code, issuer).await {
+        Ok(subject) => subject,
+        Err(error) => {
+            if error == VerificationError::InvalidIdentity {
+                let _ = state
+                    .run_auth(move |auth| auth.record_oidc_failure(&source))
+                    .await;
+            }
+            return redirect_found(LOGIN_FAILED);
+        }
     };
     let issuer = provider.issuer().to_owned();
     let revision = snapshot.revision;
     let login = state
         .run_login(cookie, move |auth, previous| {
-            auth.login_oidc(&issuer, &subject, revision, &source, previous)
+            let result = auth.login_oidc(&issuer, &subject, revision, &source, previous);
+            if matches!(result, Err(AuthError::InvalidCredentials)) {
+                auth.record_oidc_failure(&source)?;
+            }
+            result
         })
         .await;
     match login {
@@ -296,5 +335,30 @@ async fn complete_login(
             snapshot.values.access.public_origin.starts_with("https://"),
         ),
         Err(_) => redirect_found("/?auth_error=oidc_login_failed"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oidc_transaction_expiry_during_verification_is_not_an_identity_failure() {
+        assert_eq!(
+            verified_subject(Ok("owner".into()), 10, 9).unwrap(),
+            "owner"
+        );
+        assert_eq!(
+            verified_subject(Ok("owner".into()), 10, 10),
+            Err(VerificationError::ExpiredTransaction)
+        );
+        assert_eq!(
+            verified_subject(Err(TokenError::Invalid), 10, 11),
+            Err(VerificationError::ExpiredTransaction)
+        );
+        assert_eq!(
+            verified_subject(Err(TokenError::Unavailable), 10, 9),
+            Err(VerificationError::Unavailable)
+        );
     }
 }

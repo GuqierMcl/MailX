@@ -304,16 +304,20 @@ impl OidcAuthProvider {
         &self,
         code: &str,
         tx: &OidcTxState,
-    ) -> Result<String, String> {
-        let discovery = self.get_discovery().await?;
+    ) -> Result<String, TokenError> {
+        let discovery = self
+            .get_discovery()
+            .await
+            .map_err(|_| TokenError::Unavailable)?;
         let response = self
             .exchange_code(&discovery, code, &tx.code_verifier)
-            .await?;
+            .await
+            .map_err(|_| TokenError::Unavailable)?;
         let token = response
             .id_token
             .as_deref()
             .filter(|s| !s.is_empty())
-            .ok_or("Missing ID token")?;
+            .ok_or(TokenError::Unavailable)?;
         let claims = self.verify_id_token(token, &tx.nonce).await?;
         Ok(claims.sub)
     }
@@ -452,15 +456,12 @@ impl OidcAuthProvider {
         &self,
         raw_jwt: &str,
         expected_nonce: &str,
-    ) -> Result<IdTokenClaims, String> {
-        let payload_bytes = self
-            .signed_payload(raw_jwt, TokenUse::Identity)
-            .await
-            .map_err(|_| "OIDC ID token signature verification failed")?;
+    ) -> Result<IdTokenClaims, TokenError> {
+        let payload_bytes = self.signed_payload(raw_jwt, TokenUse::Identity).await?;
         let claims: IdTokenClaims =
-            serde_json::from_slice(&payload_bytes).map_err(|e| format!("parse JWT claims: {e}"))?;
+            serde_json::from_slice(&payload_bytes).map_err(|_| TokenError::Invalid)?;
         if claims.iss != self.issuer() {
-            return Err("id_token issuer mismatch".to_owned());
+            return Err(TokenError::Invalid);
         }
         if !claims.aud.contains(&self.client.client_id)
             || claims
@@ -470,27 +471,27 @@ impl OidcAuthProvider {
             || (matches!(&claims.aud, JwtAudience::Multiple(aud) if aud.len() > 1)
                 && claims.azp.is_none())
         {
-            return Err("id_token audience mismatch".to_owned());
+            return Err(TokenError::Invalid);
         }
         let now = Utc::now().timestamp();
         if claims.exp <= now.saturating_sub(CLOCK_SKEW_SECS) || claims.exp <= claims.iat {
-            return Err("id_token has expired".to_owned());
+            return Err(TokenError::Invalid);
         }
         let latest = now.saturating_add(CLOCK_SKEW_SECS);
         if claims.iat > latest || claims.nbf.is_some_and(|nbf| nbf > latest) {
-            return Err("id_token is not yet valid".into());
+            return Err(TokenError::Invalid);
         }
         let token_nonce = claims.nonce.as_deref().unwrap_or("");
         if token_nonce.is_empty()
             || !bool::from(token_nonce.as_bytes().ct_eq(expected_nonce.as_bytes()))
         {
-            return Err("id_token nonce mismatch".to_owned());
+            return Err(TokenError::Invalid);
         }
         if claims.sub.trim().is_empty()
             || claims.sub.len() > 255
             || claims.sub.chars().any(char::is_control)
         {
-            return Err("invalid id_token subject".into());
+            return Err(TokenError::Invalid);
         }
         Ok(claims)
     }

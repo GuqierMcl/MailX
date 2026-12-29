@@ -52,6 +52,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         // Auth & Session
         .route("/api/v1/auth/session", get(auth_session))
         .route("/api/v1/auth/sessions", get(sessions::list))
+        .route("/api/v1/auth/login-history", get(sessions::history))
         .route(
             "/api/v1/auth/sessions/{id}",
             axum::routing::patch(sessions::rename),
@@ -803,6 +804,7 @@ async fn auth_logout(
                     runtime
                         .body_store
                         .revoke_sessions(|hash| hash == session.session_hash);
+                    runtime.emit_sse("web-session-changed", json!({}));
                 }
                 Ok(())
             })

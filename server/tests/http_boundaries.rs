@@ -1140,7 +1140,14 @@ async fn readiness_tracks_auth_tables_while_the_mailbox_is_running() {
             .execute_batch(sql)
             .unwrap();
     };
-    for table in ["owner", "sessions", "oidc_binding", "recovery_codes"] {
+    for table in [
+        "owner",
+        "sessions",
+        "oidc_binding",
+        "recovery_codes",
+        "web_session_details",
+        "web_login_failure_buckets",
+    ] {
         let runtime = harness.runtime();
         change_schema(&format!(
             "ALTER TABLE {table} RENAME TO unavailable_{table}"
@@ -1174,6 +1181,8 @@ async fn readiness_tracks_auth_tables_while_the_mailbox_is_running() {
         ("sessions", "csrf_token"),
         ("sessions", "login_method"),
         ("sessions", "created_at"),
+        ("web_session_details", "claim_through"),
+        ("web_login_failure_buckets", "attempts"),
         ("oidc_binding", "subject"),
     ] {
         let field = format!("{table}.{column}");
@@ -2576,7 +2585,7 @@ fn handlers_do_not_call_the_auth_store_directly() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn oidc_callback_only_clears_tx_cookie_when_bound_state_is_consumed() {
-    let (harness, _) = Harness::with_bound_owner().await;
+    let (harness, owner) = Harness::with_bound_owner().await;
     let db = rusqlite::Connection::open(harness.data.path().join(AUTH_DB)).unwrap();
     let seed = |state: &str, browser: &str| {
         db.execute("INSERT INTO oidc_tx_states(state_hash, nonce, code_verifier, return_to, browser_hash, expires_at, created_at)
@@ -2709,6 +2718,35 @@ async fn oidc_callback_only_clears_tx_cookie_when_bound_state_is_consumed() {
     )));
     assert!(!cleared.contains(&mailx_server::auth::oidc_tx_cookie_name("st-live")));
     assert!(consumed("st-err"));
+
+    // Provider outages and cancellation are distinct from an identity mismatch.
+    for (name, query, failures) in [
+        ("provider", "error=server_error", 0),
+        ("temporary", "error=temporarily_unavailable", 0),
+        ("mismatch", "code=valid&iss=wrong", 1),
+    ] {
+        seed(name, "test-browser");
+        let cookie = format!(
+            "{}=test-browser",
+            mailx_server::auth::oidc_tx_cookie_name(name)
+        );
+        let response = send_callback(
+            &format!("/api/v1/auth/oidc/callback?state={name}&{query}"),
+            Some(&cookie),
+        )
+        .await;
+        assert!(consumed(name));
+        assert!(clears_oidc_tx_cookie(&response));
+        assert_eq!(
+            response.headers()[header::LOCATION],
+            "/?auth_error=oidc_verification_failed"
+        );
+        let history = harness
+            .auth_data(get("/api/v1/auth/login-history?method=oidc", Some(&owner)))
+            .await;
+        assert_eq!(history["failedLastWeek"], failures);
+        assert_eq!(history["events"].as_array().unwrap().len(), failures);
+    }
 }
 
 #[tokio::test]
@@ -4951,4 +4989,41 @@ async fn manage_three_browser_sessions_independently() {
         1
     );
     h.assert_signed_out(Some(&c)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn login_history_keeps_authentication_and_reverification_separate() {
+    const HISTORY: &str = "/api/v1/auth/login-history";
+    let h = Harness::new();
+    let owner = setup_owner(&h).await;
+    h.assert_unauthorized(get(HISTORY, None), "unauthenticated")
+        .await;
+    h.assert_unauthorized(
+        owner.post(REVOKE_OTHERS, json!({"password":"bad"})),
+        "invalid_credentials",
+    )
+    .await;
+    for _ in 0..5 {
+        h.assert_unauthorized(login(json!({"password":"bad"})), "invalid_credentials")
+            .await;
+    }
+    h.assert_auth_error(
+        login(json!({"password":"bad"})),
+        StatusCode::TOO_MANY_REQUESTS,
+        "rate_limited",
+    )
+    .await;
+    let history = h.auth_data(get(HISTORY, Some(&owner))).await;
+    assert_eq!(history["failedLastWeek"], 5);
+    assert!(!history.to_string().contains(&owner.csrf));
+    let limited = h
+        .auth_data(get(&format!("{HISTORY}?kind=limited&days=1"), Some(&owner)))
+        .await;
+    assert_eq!(limited["events"].as_array().unwrap().len(), 1);
+    h.assert_auth_error(
+        get(&format!("{HISTORY}?cursor=bad"), Some(&owner)),
+        StatusCode::BAD_REQUEST,
+        "validation",
+    )
+    .await;
 }

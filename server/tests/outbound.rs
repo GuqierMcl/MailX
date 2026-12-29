@@ -1055,6 +1055,14 @@ async fn web_callback_preserves_the_subject_and_checks_the_exact_issuer() {
     let failed = unfinished.callback(&harness, Some(&owner), "secret").await;
     assert_eq!(failed.headers()[LOCATION], "/#oidc-binding-failed");
     assert!(harness.auth_data(owner.post(GET_SETTINGS, json!({}))).await["pendingOidc"].is_null());
+    let history = || {
+        harness.auth_data(support::get(
+            "/api/v1/auth/login-history?method=oidc",
+            Some(&owner),
+        ))
+    };
+    assert_eq!(history().await["failedLastWeek"], 0);
+    let mut failed_attempts = 0;
     for scenario in [
         "other",
         "issuer",
@@ -1073,6 +1081,14 @@ async fn web_callback_preserves_the_subject_and_checks_the_exact_issuer() {
         )
         .await;
         let result = flow.callback(&harness, None, scenario).await;
+        if scenario != "secret" {
+            failed_attempts += 1;
+        }
+        assert_eq!(
+            history().await["failedLastWeek"],
+            failed_attempts,
+            "{scenario}"
+        );
         if scenario == "secret" {
             assert_eq!(result.headers()[LOCATION], "/inbox");
             let mut get = support::get("/api/v1/auth/session", None);

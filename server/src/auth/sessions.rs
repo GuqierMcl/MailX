@@ -6,8 +6,8 @@ use uuid::Uuid;
 #[derive(Default)]
 pub(crate) struct LoginSource {
     pub(crate) ip: String,
-    browser: &'static str,
-    os: &'static str,
+    pub(super) browser: &'static str,
+    pub(super) os: &'static str,
     device_type: &'static str,
 }
 
@@ -78,7 +78,21 @@ pub(crate) fn initialize(conn: &mut Connection) -> rusqlite::Result<()> {
         SELECT s.session_hash,lower(hex(randomblob(16))),s.created_at,(SELECT coalesce(max(id),0) FROM audit_log)
         FROM sessions s WHERE s.revoked_at IS NULL AND s.expires_at > unixepoch()
         AND NOT EXISTS(SELECT 1 FROM web_session_details d WHERE d.session_hash=s.session_hash)", [])?;
+    super::history::initialize(&tx)?;
+    check_storage(&tx)?;
     tx.commit()
+}
+
+// Only require these tables after migration. Pre-upgrade backup inspection
+// must still accept the original authentication schema without writing to it.
+pub(super) fn check_storage(conn: &Connection) -> rusqlite::Result<()> {
+    conn.prepare("SELECT session_hash, public_id, login_at, login_id, browser, os, device_type,
+        login_ip, label, notified_id, claim_id, claim_until, claim_through FROM web_session_details")?;
+    conn.prepare(
+        "SELECT id, window, ip, method, reason, browser, os, first_at, last_at, attempts
+        FROM web_login_failure_buckets",
+    )?;
+    Ok(())
 }
 
 impl AuthStore {
@@ -193,6 +207,7 @@ impl AuthStore {
         target: Option<&str>,
     ) -> Result<HashSet<String>, AuthError> {
         let revoked = self.with_local_proof(session, proof, client_ip, |tx, now| {
+            use super::history::{End, record_end};
             use rusqlite::OptionalExtension;
             let selected = if let Some(id) = target {
                 let hash: String = tx.query_row(
@@ -200,8 +215,10 @@ impl AuthStore {
                      WHERE public_id=?1 AND expires_at>?2 AND session_hash<>?3",
                     params![id, now, session.session_hash], |r| r.get(0),
                 ).optional().map_err(database_error)?.ok_or(AuthError::SessionUnavailable)?;
+                record_end(tx, now, End::One(&hash), "revoked")?;
                 Some(hash)
             } else {
+                record_end(tx, now, End::Others(&session.session_hash), "batch")?;
                 None
             };
             let mut stmt = tx.prepare(

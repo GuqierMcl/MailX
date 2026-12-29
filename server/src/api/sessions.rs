@@ -116,3 +116,21 @@ async fn revoke(
         Err(err) => auth_err_response(err),
     }
 }
+
+pub(super) async fn history(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<crate::auth::history::HistoryQuery>,
+) -> Response {
+    let session = match require_authenticated_session_only(&state, &Method::GET, &headers).await {
+        Ok(s) => s,
+        Err(e) => return *e,
+    };
+    match state
+        .run_auth(move |auth| auth.login_history(&session, query))
+        .await
+    {
+        Ok(items) => api_ok(items),
+        Err(e) => auth_err_response(e),
+    }
+}
