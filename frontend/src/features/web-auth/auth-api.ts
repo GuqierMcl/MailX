@@ -641,3 +641,26 @@ export function revokeSession(id: string, proof: LocalProof, signal: AbortSignal
 export function revokeOtherSessions(proof: LocalProof, signal: AbortSignal) {
   return postRevocation('revoke-others', proof, signal)
 }
+
+export interface LoginEvent extends Pick<BrowserSource, 'browser' | 'os' | 'loginIp'> {
+  id: string
+  loginMethod: WebLoginMethod
+  at: number
+  firstAt: number
+  count: number
+  kind: 'success' | 'failure' | 'limited' | 'ended'
+  reason: string
+  label: string | null
+}
+
+export interface LoginPage {
+  events: LoginEvent[]
+  lastLoginAt: number | null
+  failedLastWeek: number
+  nextCursor: string | null
+}
+
+export function loginHistory(query: Record<string, string>, signal: AbortSignal) {
+  const search = new URLSearchParams(query)
+  return authRequest<LoginPage>('/api/v1/auth/login-history?' + search, { cache: 'no-store', signal })
+}

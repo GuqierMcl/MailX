@@ -49,8 +49,10 @@ function mockServer(initial: AuthSessionResponse) {
   const current = { id: 'a', current: true, browser: 'Safari', os: 'macOS', loginAt: 1000, lastSeenAt: 1001, expiresAt: session.expiresAt, loginMethod: 'local' }
   const other = { ...current, expiresAt: current.expiresAt + 600, id: 'b', current: false, browser: 'Edge', os: 'Windows', loginIp: '203.0.113.25' }
   const listing = vi.fn(async () => success({ serverTime: Math.floor(Date.now() / 1000), sessions: [current, other] }))
+  const history = vi.fn(async () => success({ events: [], lastLoginAt: null, failedLastWeek: 0 }))
   vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
     if (url === '/api/v1/auth/sessions') return listing()
+    if (url.startsWith('/api/v1/auth/login-history?')) return history()
     return fetch(url, init)
   })
   function expectPost(path: string, body: object, csrf: string | null = null) {
@@ -63,7 +65,7 @@ function mockServer(initial: AuthSessionResponse) {
   function receive(data: string | { rotationId: string; event: string }) {
     channel.onmessage?.(new MessageEvent('message', { data }))
   }
-  return { fetch, channel, expectPost, receive, listing }
+  return { fetch, channel, expectPost, receive, listing, history }
 }
 
 function expectRotations(calls: unknown[][], ...events: string[]) {
@@ -1411,6 +1413,20 @@ async function sessionsChanged() {
   await act(async () => { window.dispatchEvent(new Event('mailx:web-sessions-changed')) })
 }
 
+it('refreshes the session list and the summary together on demand and when reconnecting', async () => {
+  const { listing, history } = mockServer(session)
+  render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
+  await screen.findByText('暂无登录记录')
+  history.mockResolvedValueOnce(success({ events: [], lastLoginAt: null, failedLastWeek: 2 }))
+  click('刷新列表')
+  expect(await screen.findByText('近 7 天登录失败 2 次')).toBeVisible()
+  expect(listing).toHaveBeenCalledTimes(2)
+  await act(async () => { window.dispatchEvent(new Event('online')) })
+  expect(screen.getByText('暂无登录记录')).toBeVisible()
+  expect(listing).toHaveBeenCalledTimes(3)
+  expect(history).toHaveBeenCalledTimes(3)
+})
+
 it('keeps proof while other sessions change and signs out the full list at confirmation', async () => {
   const { fetch, listing, expectPost } = mockServer(session)
   listing.mockImplementation(async () => sessionPage(7))
@@ -1595,7 +1611,7 @@ it.each([
   ['single', 'missing count', success({})],
   ['all', 'invalid count', success({ revokedCount: -1 })],
 ] as const)('treats an unconfirmed %s response (%s) as unknown and checks the latest state', async (action, _, response) => {
-  const { fetch, listing, channel } = mockServer(session)
+  const { fetch, listing, history, channel } = mockServer(session)
   render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
   const target = await screen.findByRole('group', { name: 'Edge · Windows' })
   if (action === 'rename') {
@@ -1611,6 +1627,7 @@ it.each([
   if (action === 'rename') expect(screen.getByLabelText('会话备注')).toHaveValue('草稿')
   else expect(screen.getByPlaceholderText('当前本地密码')).toHaveValue('')
   expect(listing).toHaveBeenCalledTimes(2)
+  expect(history).toHaveBeenCalledTimes(2)
   expect(fetch).toHaveBeenCalledTimes(2)
   expect(channel.postMessage).not.toHaveBeenCalled()
 })

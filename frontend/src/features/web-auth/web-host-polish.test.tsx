@@ -253,6 +253,9 @@ describe('Web sidebar bottom account menu and Settings WebAccountPane', () => {
     const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
       const path = String(url).split('?')[0]
       if (path === '/api/v1/auth/sessions') return Response.json({ ok: true, data: { serverTime: 1000, sessions: [] } })
+      if (path === '/api/v1/auth/login-history') {
+        return Response.json({ ok: true, data: { events: [], failedLastWeek: 0, lastLoginAt: null } })
+      }
       return Response.json({ ok: true, data: { totpEnabled: true, remainingRecoveryCodes: 6 } })
     })
 
@@ -274,7 +277,7 @@ describe('Web sidebar bottom account menu and Settings WebAccountPane', () => {
     expect(within(dialog).getByRole('button', { name: '服务端设置' })).toBeInTheDocument()
     expect(within(dialog).queryByText('自定义出站代理')).toBeNull()
     expect(fetch.mock.calls.map(([url]) => String(url).split('?')[0]).sort()).toEqual([
-      '/api/v1/auth/sessions', '/api/v1/auth/totp/status',
+      '/api/v1/auth/login-history', '/api/v1/auth/sessions', '/api/v1/auth/totp/status',
     ])
   })
 })

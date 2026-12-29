@@ -1,4 +1,4 @@
-import { createContext } from 'react'
+import { createContext, type RefObject } from 'react'
 import type { AuthSessionResponse, WebLoginMethod, WebOwner } from './auth-api'
 
 type WebInstanceContextValue = Pick<AuthSessionResponse, 'branding' | 'csrfToken' | 'confirmationOnly'>
@@ -22,3 +22,16 @@ export interface WebSession {
 }
 
 export const WebSessionContext = createContext<WebSession | null>(null)
+
+export interface HistoryAlertTarget {
+  element: HTMLElement
+  review: (id: string) => void
+}
+
+export const HistoryAlertContext = createContext<{
+  accountReview: RefObject<HistoryAlertTarget['review'] | null>
+  target: HistoryAlertTarget | null
+  setTarget: (target: HistoryAlertTarget | null) => void
+  settings: HistoryAlertTarget | null
+  setSettings: (target: HistoryAlertTarget | null) => void
+} | null>(null)

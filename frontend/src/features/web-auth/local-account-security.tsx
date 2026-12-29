@@ -25,6 +25,7 @@ import {
 import { authErrorKey, localPasswordError, type AuthErrorKey } from './auth-errors'
 import { RecoveryCodes, TotpEnrollment } from './totp-enrollment'
 import { WebInstanceSecurityContext, type WebSession } from './web-instance-security-context'
+import { LoginHistory } from './login-history'
 import { ActiveSessions, SessionTarget } from './active-sessions'
 import { useActiveSessions } from './use-active-sessions'
 import { useSessionWrite } from './use-session-write'
@@ -107,6 +108,7 @@ export function WebSessionDetails({ session }: { session: WebSession }) {
       <ActiveSessions key={session.sessionGeneration} session={session} list={list} onRefresh={refresh}
         revoked={revoked?.generation === session.sessionGeneration ? revoked.count : null}
         onRevoke={item => { setTarget(item); setRevoked(null); openAction('revoke') }} />
+      <LoginHistory key={'history-' + session.sessionGeneration} revision={revision} />
       {action && (
         <SecurityDialog
           action={action}
