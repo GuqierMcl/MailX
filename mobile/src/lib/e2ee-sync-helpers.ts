@@ -495,6 +495,7 @@ export interface AccountAttention {
 }
 
 export function classifyAccountAttention(account: Account): AccountAttention {
+  let oauthProtocolBadge = "OAuth";
   if ("backend" in account) {
     switch (account.backend) {
       case "ews":
@@ -502,6 +503,10 @@ export function classifyAccountAttention(account: Account): AccountAttention {
       case "pop3":
         return { kind: "desktopProtocol", protocolBadge: "POP3" };
       case "graph":
+        if (account.authentication.kind === "oauth2") {
+          oauthProtocolBadge = "Graph";
+          break;
+        }
         return { kind: "desktopProtocol", protocolBadge: "Graph" };
       case "local":
         return { kind: "desktopProtocol", protocolBadge: "Local" };
@@ -524,19 +529,19 @@ export function classifyAccountAttention(account: Account): AccountAttention {
       !account.authentication.imap.credentialConfigured ||
       !account.authentication.smtp.credentialConfigured
     ) {
-      return { kind: "oauthReauth", protocolBadge: "OAuth" };
+      return { kind: "oauthReauth", protocolBadge: oauthProtocolBadge };
     }
     if (
       account.authentication.imap.trust === "needsConfirmation" ||
       account.authentication.smtp.trust === "needsConfirmation" ||
       routeNeedsSecurityConfirm
     ) {
-      return { kind: "needsSecurityConfirm", protocolBadge: "OAuth" };
+      return { kind: "needsSecurityConfirm", protocolBadge: oauthProtocolBadge };
     }
     if (routeMissingPassword) {
-      return { kind: "missingPassword", protocolBadge: "OAuth" };
+      return { kind: "missingPassword", protocolBadge: oauthProtocolBadge };
     }
-    return { kind: "ok", protocolBadge: "OAuth" };
+    return { kind: "ok", protocolBadge: oauthProtocolBadge };
   }
 
   if (account.authentication.kind === "password") {

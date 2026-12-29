@@ -95,6 +95,11 @@ fn registration_matches_policy(
         == policy.device_authorization_endpoint
         || (registration.device_authorization_endpoint.is_none()
             && policy.device_authorization_endpoint.is_some());
+    // Persisted rows created before `mobile_redirect_uri` was added deserialize
+    // it as `None` via `#[serde(default)]`; accept `None` when the policy sets
+    // one, while rejecting any mismatched or tampered non-`None` URI.
+    let mobile_redirect_ok = registration.mobile_redirect_uri == policy.mobile_redirect_uri
+        || (registration.mobile_redirect_uri.is_none() && policy.mobile_redirect_uri.is_some());
     registration.id == policy.id
         && registration.client_id == policy.client_id
         && registration.registration_id == policy.registration_id
@@ -102,6 +107,7 @@ fn registration_matches_policy(
         && registration.authorization_endpoint == policy.authorization_endpoint
         && registration.token_endpoint == policy.token_endpoint
         && device_endpoint_ok
+        && mobile_redirect_ok
         && registration
             .scopes
             .iter()
@@ -138,6 +144,7 @@ pub(super) struct TestProviderPolicy {
     allowed_targets: Vec<crate::auth::TokenTarget>,
     mail_policy: crate::auth::MailEndpointPolicy,
     redirect_path: String,
+    mobile_redirect_uri: Option<String>,
     extra_authorize_params: Vec<(String, String)>,
     login_hint: bool,
     requires_client_secret: bool,
@@ -158,6 +165,7 @@ impl From<&ProviderRegistration> for TestProviderPolicy {
             allowed_targets: value.allowed_targets.clone(),
             mail_policy: value.mail_policy.clone(),
             redirect_path: value.redirect_path.clone(),
+            mobile_redirect_uri: value.mobile_redirect_uri.clone(),
             extra_authorize_params: value.extra_authorize_params.clone(),
             login_hint: value.login_hint,
             requires_client_secret: value.requires_client_secret,
@@ -185,6 +193,7 @@ impl TestProviderPolicy {
                     .collect::<std::collections::BTreeSet<_>>()
             && self.resource == value.resource
             && self.redirect_path == value.redirect_path
+            && self.mobile_redirect_uri == value.mobile_redirect_uri
             && self.extra_authorize_params == value.extra_authorize_params
             && self.login_hint == value.login_hint
             && self.requires_client_secret == value.requires_client_secret
@@ -928,6 +937,7 @@ pub(crate) mod tests {
             },
             resource: Some("urn:mail".into()),
             redirect_path: "/callback".into(),
+            mobile_redirect_uri: None,
             extra_authorize_params: vec![],
             login_hint: false,
             requires_client_secret: false,
@@ -2241,5 +2251,26 @@ pub(crate) mod tests {
             service.oauth_send_admission(&account.id, now).unwrap(),
             SendAdmission::Blocked("authorizationRequired")
         ));
+    }
+
+    #[test]
+    fn registration_policy_validates_mobile_redirect_uri() {
+        let policy = crate::providers::oauth::lookup("microsoft-personal")
+            .unwrap()
+            .registration()
+            .clone();
+        assert!(policy.mobile_redirect_uri.is_some());
+        assert!(registration_matches_policy(&policy, &policy));
+
+        // Legacy persisted rows created before `mobile_redirect_uri` existed
+        // deserialize it as `None` and remain valid.
+        let mut legacy = policy.clone();
+        legacy.mobile_redirect_uri = None;
+        assert!(registration_matches_policy(&legacy, &policy));
+
+        // Any tampered non-`None` redirect URI must be rejected.
+        let mut tampered = policy.clone();
+        tampered.mobile_redirect_uri = Some("evil://oauth/callback".into());
+        assert!(!registration_matches_policy(&tampered, &policy));
     }
 }

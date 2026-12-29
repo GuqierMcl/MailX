@@ -553,6 +553,7 @@ fn mock_graph_registration(base_url: &Url) -> ProviderRegistration {
         resource: None,
         allowed_targets: vec![],
         redirect_path: String::new(),
+        mobile_redirect_uri: None,
         extra_authorize_params: vec![],
         login_hint: true,
         requires_client_secret: false,

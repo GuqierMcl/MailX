@@ -438,8 +438,12 @@ export const mobileCatalogZh = {
     smtpPasswordLabel: "发信密码",
     smtpPasswordRequired: "请填写独立的发信 (SMTP) 密码。",
     proxyPasswordRequired: "请重新输入代理密码以在本机确认。",
-    syncedOauthMobileHint:
-      "该 OAuth 账号来自跨设备同步。出于安全要求 OAuth 令牌不会跨设备同步，移动端暂不支持 OAuth 授权登录；你可以在此修改显示资料或从本机移除。",
+    syncedOauthNeedsSignInHint:
+      "该 Microsoft 账号尚未在本机授权或登录已过期（出于安全要求 OAuth 令牌不会跨设备同步）。点击下方重新登录即可启用收发同步。",
+    oauthConnectedMobileHint:
+      "该账号已通过 Microsoft OAuth 2.0 授权连接。如遇权限变更或需要刷新登录，可随时在下方重新授权。",
+    syncedCustomOauthMobileHint:
+      "该账号使用桌面端自定义 OAuth 客户端配置（需要本机回环回调）。移动端暂不支持自定义 OAuth 客户端重新授权，你可在此修改资料、移除，或改用 16 位应用专用密码添加 Gmail。",
     syncedDesktopProtocolHint:
       "该账号使用桌面端配置的非 IMAP 协议（EWS / POP3 / 本地归档），移动端将保留其底层连接配置不被修改；你可以在此编辑资料或从本机移除。",
     syncedPlaintextConfirmHint:
@@ -450,6 +454,36 @@ export const mobileCatalogZh = {
     readonlyProtocolLabel: "协议",
     readonlyEwsUrlLabel: "EWS 地址",
     pop3ReceiveOnly: "仅收信（未配置 SMTP）",
+    oauthSignInSectionTitle: "Microsoft 授权登录",
+    oauthReauthSectionTitle: "Microsoft 重新授权",
+    oauthSignInButton: "使用 Microsoft 登录",
+    oauthReauthorizeButton: "使用 Microsoft 重新登录",
+    oauthOpeningBrowser: "正在打开 Microsoft…",
+    oauthVerifying: "正在验证授权…",
+    oauthDeviceFallbackButton: "改用设备授权码",
+    oauthDeviceFallbackHint:
+      "如果系统授权页无法弹出或受网络限制，可使用设备授权码在任意浏览器中完成登录。",
+    oauthRequestingDeviceCode: "正在获取设备授权码…",
+    oauthDeviceInstructions:
+      "请复制下方授权码，然后在浏览器中打开 {{url}} 并粘贴完成 Microsoft 登录。",
+    oauthCopyCode: "复制授权码",
+    oauthCodeCopied: "已复制授权码",
+    oauthOpenVerifyPage: "打开验证网页",
+    oauthWaitingForApproval: "正在等待浏览器完成授权…",
+    oauthNeedsMailboxPrompt:
+      "Microsoft 登录已通过，但未返回已确认的邮箱地址。请在下方输入你的完整邮箱地址进行验证，无需再次打开浏览器。",
+    oauthConfirmMailboxBtn: "验证邮箱",
+    oauthVerifiedTitle: "已完成授权",
+    oauthChangeAccount: "更换",
+    oauthCreateButton: "添加账号",
+    oauthAdding: "正在添加…",
+    oauthReauthSuccess: "已完成重新授权，正在恢复同步",
+    oauthSwitchToOutlook: "切换到 Outlook",
+    oauthSwitchToM365: "切换到 Microsoft 365",
+    oauthRouteLockedHint: "当前授权会话已绑定此网络路由；如需更改路由请先更换或取消当前授权。",
+    readonlyAuthStatusLabel: "授权状态",
+    oauthStatusConnected: "已授权",
+    oauthStatusNeedsReauth: "需要重新登录",
   },
   settings: {
     title: "设置",
@@ -773,7 +807,7 @@ export const mobileCatalogZh = {
         resetPassphraseAction: "重设口令并解锁",
         passphraseResetDone: "口令已重设并解锁同步",
         accountsNeedingOauthNotice:
-          "有 {{count}} 个同步过来的 OAuth 账号需要在桌面端授权（移动端暂不支持 OAuth 登录）。",
+          "有 {{count}} 个同步过来的 OAuth 账号尚未在本机授权。Microsoft 账号可直接前往「邮箱账号」重新登录，桌面端自定义 OAuth 客户端需在桌面端授权。",
         accountsNeedingSecurityNotice:
           "有 {{count}} 个同步过来的明文账号需前往「邮箱账号」手动确认安全风险后生效。",
         skippedAttachmentsNotice:
@@ -1410,8 +1444,12 @@ export const mobileCatalogEn = {
     smtpPasswordLabel: "SMTP pass",
     smtpPasswordRequired: "Please enter the separate SMTP password.",
     proxyPasswordRequired: "Please re-enter the proxy password to confirm it on this device.",
-    syncedOauthMobileHint:
-      "This OAuth account was synced from another device. OAuth tokens are never synced across devices, and mobile OAuth sign-in is not yet supported. You can edit its display profile or remove it from this device.",
+    syncedOauthNeedsSignInHint:
+      "This Microsoft account needs sign-in on this device (OAuth tokens are never synced across devices). Sign in below to activate mail sync.",
+    oauthConnectedMobileHint:
+      "Connected with Microsoft OAuth 2.0. You can sign in again below whenever you need to refresh permissions.",
+    syncedCustomOauthMobileHint:
+      "This account uses a desktop custom OAuth client (loopback callback). Reauthorizing custom OAuth clients is not supported on mobile; you can edit its profile, remove it, or add Gmail with a 16-character App Password.",
     syncedDesktopProtocolHint:
       "This account uses a desktop-configured protocol (EWS / POP3 / Local). Protocol connection settings are preserved read-only on mobile; you can edit its profile or remove it.",
     syncedPlaintextConfirmHint:
@@ -1422,6 +1460,37 @@ export const mobileCatalogEn = {
     readonlyProtocolLabel: "Protocol",
     readonlyEwsUrlLabel: "EWS URL",
     pop3ReceiveOnly: "Receive-only (no SMTP)",
+    oauthSignInSectionTitle: "Microsoft Sign-In",
+    oauthReauthSectionTitle: "Microsoft Authorization",
+    oauthSignInButton: "Sign in with Microsoft",
+    oauthReauthorizeButton: "Sign in again with Microsoft",
+    oauthOpeningBrowser: "Opening Microsoft…",
+    oauthVerifying: "Verifying…",
+    oauthDeviceFallbackButton: "Use device code",
+    oauthDeviceFallbackHint:
+      "Use a device code in any browser if the system sign-in sheet is unavailable.",
+    oauthRequestingDeviceCode: "Requesting device authorization code…",
+    oauthDeviceInstructions:
+      "Copy the code below, open {{url}} in your browser, and complete Microsoft sign-in.",
+    oauthCopyCode: "Copy code",
+    oauthCodeCopied: "Authorization code copied",
+    oauthOpenVerifyPage: "Open page",
+    oauthWaitingForApproval: "Waiting for authorization to complete…",
+    oauthNeedsMailboxPrompt:
+      "Sign-in succeeded, but Microsoft did not return a confirmed mailbox address. Enter your mailbox address below to verify access without signing in again.",
+    oauthConfirmMailboxBtn: "Verify mailbox",
+    oauthVerifiedTitle: "Signed in",
+    oauthChangeAccount: "Change",
+    oauthCreateButton: "Add account",
+    oauthAdding: "Adding…",
+    oauthReauthSuccess: "Reauthorized successfully, resuming sync",
+    oauthSwitchToOutlook: "Switch to Outlook",
+    oauthSwitchToM365: "Switch to Microsoft 365",
+    oauthRouteLockedHint:
+      "This network route is bound to the active sign-in session. Change or reset sign-in first to edit the route.",
+    readonlyAuthStatusLabel: "Authorization",
+    oauthStatusConnected: "Connected",
+    oauthStatusNeedsReauth: "Sign-in required",
   },
   settings: {
     title: "Settings",
@@ -1759,7 +1828,7 @@ export const mobileCatalogEn = {
         resetPassphraseAction: "Reset passphrase",
         passphraseResetDone: "Passphrase reset and sync unlocked",
         accountsNeedingOauthNotice:
-          "{{count}} synced OAuth account(s) need authorization on desktop (mobile OAuth sign-in is not yet available).",
+          "{{count}} synced OAuth account(s) need sign-in on this device. Open Accounts to reauthorize Microsoft accounts (desktop custom OAuth clients require desktop).",
         accountsNeedingSecurityNotice:
           "{{count}} synced plaintext account(s) require manual security confirmation in Accounts.",
         skippedAttachmentsNotice:

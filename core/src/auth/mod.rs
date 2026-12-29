@@ -172,6 +172,10 @@ pub(crate) struct ProviderRegistration {
     /// the path is fixed by the registration. Empty means no path at all.
     #[serde(default)]
     pub redirect_path: String,
+    /// Custom-scheme redirect URI registered for mobile native auth sessions
+    /// (such as `mailx://oauth/callback`). Never supplied by callers.
+    #[serde(default)]
+    pub mobile_redirect_uri: Option<String>,
     /// Static parameters appended to the authorization request. They come from
     /// reviewed code only and may not replace a parameter the flow sets itself.
     #[serde(default)]
@@ -190,6 +194,42 @@ pub(crate) struct ProviderRegistration {
     #[serde(default)]
     pub omit_refresh_scope: bool,
 }
+/// Validates a registered custom-scheme redirect URI for mobile native auth
+/// sessions (e.g. `mailx://oauth/callback`). Rejects web/unsafe schemes,
+/// embedded credentials, query parameters, fragments, or empty targets.
+fn validate_mobile_redirect_uri(raw: &str) -> Result<Url, OAuthError> {
+    if raw.is_empty() || raw.len() > 256 || raw.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(OAuthError::InvalidRegistration);
+    }
+    let parsed = Url::parse(raw).map_err(|_| OAuthError::InvalidRegistration)?;
+    if matches!(
+        parsed.scheme(),
+        "http" | "https" | "file" | "javascript" | "data" | "about" | "blob"
+    ) {
+        return Err(OAuthError::InvalidRegistration);
+    }
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || (parsed.host().is_none() && (parsed.path().is_empty() || parsed.path() == "/"))
+    {
+        return Err(OAuthError::InvalidRegistration);
+    }
+    Ok(parsed)
+}
+
+/// Compares the redirect target (scheme, host, port, and path) without relying
+/// on `Url::origin()`, which produces opaque non-equal origins for custom
+/// schemes such as `mailx://oauth/callback` under the WHATWG URL standard.
+fn same_redirect_target(a: &Url, b: &Url) -> bool {
+    a.scheme() == b.scheme()
+        && a.host() == b.host()
+        && a.port_or_known_default() == b.port_or_known_default()
+        && a.path() == b.path()
+}
+
 /// Validates a registered provider endpoint (no credentials, query, or fragment).
 fn validate_registered_endpoint(endpoint: &Url) -> Result<(), OAuthError> {
     if endpoint.scheme() == "https"
@@ -424,6 +464,9 @@ impl ProviderRegistration {
             .chain(self.device_authorization_endpoint.iter())
         {
             validate_registered_endpoint(endpoint)?;
+        }
+        if let Some(mobile_redirect_uri) = &self.mobile_redirect_uri {
+            let _ = validate_mobile_redirect_uri(mobile_redirect_uri)?;
         }
         if !(self.redirect_path.is_empty()
             || self.redirect_path.len() <= 128
@@ -756,6 +799,41 @@ impl OAuthSession {
         {
             return Err(OAuthError::InvalidRegistration);
         }
+        Self::begin_with_redirect(
+            provider,
+            client_secret,
+            redirect,
+            redirect_uri.to_owned(),
+            login_hint,
+        )
+    }
+    pub(crate) fn begin_mobile(
+        provider: ProviderRegistration,
+        login_hint: Option<&str>,
+    ) -> Result<(Self, Url), OAuthError> {
+        Self::begin_mobile_with_secret(provider, None, login_hint)
+    }
+    pub(crate) fn begin_mobile_with_secret(
+        provider: ProviderRegistration,
+        client_secret: Option<SecretValue>,
+        login_hint: Option<&str>,
+    ) -> Result<(Self, Url), OAuthError> {
+        provider.validate()?;
+        validate_session_client_secret(&provider, &client_secret)?;
+        let raw_redirect = provider
+            .mobile_redirect_uri
+            .clone()
+            .ok_or(OAuthError::UnsupportedProvider)?;
+        let redirect = validate_mobile_redirect_uri(&raw_redirect)?;
+        Self::begin_with_redirect(provider, client_secret, redirect, raw_redirect, login_hint)
+    }
+    fn begin_with_redirect(
+        provider: ProviderRegistration,
+        client_secret: Option<SecretValue>,
+        redirect: Url,
+        redirect_uri: String,
+        login_hint: Option<&str>,
+    ) -> Result<(Self, Url), OAuthError> {
         let state = oauth2::CsrfToken::new_random();
         let (challenge, verifier) = oauth2::PkceCodeChallenge::new_random_sha256();
         let challenge = challenge.as_str().to_owned();
@@ -764,7 +842,7 @@ impl OAuthSession {
         authorization.query_pairs_mut().extend_pairs([
             ("response_type", "code"),
             ("client_id", &provider.client_id),
-            ("redirect_uri", redirect_uri),
+            ("redirect_uri", &redirect_uri),
             ("scope", &provider.scopes.join(" ")),
             ("state", state.secret()),
             ("code_challenge", &challenge),
@@ -799,7 +877,7 @@ impl OAuthSession {
                 provider,
                 client_secret,
                 redirect,
-                redirect_uri: redirect_uri.to_owned(),
+                redirect_uri,
                 nonce,
                 state,
                 verifier,
@@ -818,8 +896,7 @@ impl OAuthSession {
         if Instant::now() >= self.deadline {
             return Err(OAuthError::ExpiredSession);
         }
-        if callback.origin() != self.redirect.origin()
-            || callback.path() != self.redirect.path()
+        if !same_redirect_target(callback, &self.redirect)
             || callback.fragment().is_some()
             || !callback.username().is_empty()
             || callback.password().is_some()

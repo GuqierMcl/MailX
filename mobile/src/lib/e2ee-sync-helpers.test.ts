@@ -356,5 +356,40 @@ describe("e2ee-sync-helpers", () => {
       kind: "needsSecurityConfirm",
       protocolBadge: null,
     });
+
+    const graphConnected = {
+      ...base,
+      providerId: "microsoft-personal",
+      backend: "graph",
+      authentication: {
+        kind: "oauth2",
+        state: "connected",
+        configuration: {
+          providerId: "microsoft-personal",
+          issuer: "https://login.microsoftonline.com/consumers/v2.0",
+          clientRegistrationId: "ms-graph",
+          authorizationSubject: "sub-1",
+          targetMailboxResource: null,
+        },
+        imap: { id: "1", generation: 1, credentialConfigured: true, trust: "trusted" },
+        smtp: { id: "2", generation: 1, credentialConfigured: true, trust: "trusted" },
+      },
+    } as unknown as Account;
+    expect(classifyAccountAttention(graphConnected)).toEqual({
+      kind: "ok",
+      protocolBadge: "Graph",
+    });
+
+    const graphNeedsReauth = {
+      ...graphConnected,
+      authentication: {
+        ...graphConnected.authentication,
+        state: "needsReauthorization",
+      },
+    } as unknown as Account;
+    expect(classifyAccountAttention(graphNeedsReauth)).toEqual({
+      kind: "oauthReauth",
+      protocolBadge: "Graph",
+    });
   });
 });

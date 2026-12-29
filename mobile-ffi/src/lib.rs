@@ -303,6 +303,24 @@ where
         .map_err(|_| AppError::new(ErrorCode::Internal))
 }
 
+fn teardown_host(host: MobileHost) {
+    if let Ok(mut flush_slot) = host.bg_e2ee_flush.lock()
+        && let Some(handle) = flush_slot.take()
+    {
+        handle.abort();
+    }
+    let core = host.core.clone();
+    let e2ee = host.core.e2ee_sync();
+    let _ = block_on_tokio(host.runtime.handle(), move || {
+        Box::pin(async move {
+            e2ee.flush_on_exit(std::time::Duration::from_secs(3)).await;
+            let _ = core.settle_oauth_authorizations().await;
+        })
+    });
+    commands::prune_backup_exports_in_cache(&host.data_dir);
+    drop(host);
+}
+
 pub(crate) fn init_inner(data_dir: &str) -> Result<MobileHostStatus, AppError> {
     if !secrets::has_callbacks() {
         return Err(AppError::new(ErrorCode::SecretStoreUnavailable));
@@ -318,15 +336,9 @@ pub(crate) fn init_inner(data_dir: &str) -> Result<MobileHostStatus, AppError> {
         return build_host_status(&existing.data_dir, &existing.settings, &existing.core);
     }
 
-    // Drop any previous instance cleanly before opening the new directory lock.
+    // Settle and drop any previous instance cleanly before opening the new directory lock.
     if let Some(previous) = guard.take() {
-        if let Ok(mut flush_slot) = previous.bg_e2ee_flush.lock()
-            && let Some(handle) = flush_slot.take()
-        {
-            handle.abort();
-        }
-        commands::prune_backup_exports_in_cache(&previous.data_dir);
-        drop(previous);
+        teardown_host(previous);
     }
     commands::prune_backup_exports_in_cache(&canonical_dir);
 
@@ -382,19 +394,7 @@ pub(crate) fn shutdown_inner() -> bool {
         guard.take()
     };
     if let Some(host) = taken {
-        if let Ok(mut flush_slot) = host.bg_e2ee_flush.lock()
-            && let Some(handle) = flush_slot.take()
-        {
-            handle.abort();
-        }
-        let e2ee = host.core.e2ee_sync();
-        let _ = block_on_tokio(host.runtime.handle(), move || {
-            Box::pin(async move {
-                e2ee.flush_on_exit(std::time::Duration::from_secs(3)).await;
-            })
-        });
-        commands::prune_backup_exports_in_cache(&host.data_dir);
-        drop(host);
+        teardown_host(host);
         true
     } else {
         false
@@ -2142,6 +2142,53 @@ mod tests {
         );
         assert_eq!(blocked_internal["ok"], false);
         assert_eq!(blocked_internal["error"]["code"], "validation");
+
+        let _ = take_json(mailx_shutdown());
+    }
+
+    #[test]
+    fn mobile_oauth_begin_deliver_and_cancel_roundtrip() {
+        let _guard = test_lock();
+        let _ = take_json(mailx_shutdown());
+        install_test_secrets();
+        let tmp = tempfile::tempdir().unwrap();
+        let init = call_init(tmp.path());
+        assert_eq!(init["ok"], true, "init failed: {init}");
+
+        let started = call_invoke(
+            "accounts_oauth_begin_mobile",
+            Some(json!({
+                "providerId": "microsoft-personal",
+                "route": { "kind": "direct" }
+            })),
+        );
+        assert_eq!(started["ok"], true, "begin_mobile failed: {started}");
+        let session_id = started["data"]["sessionId"].as_str().unwrap().to_owned();
+        let auth_url = started["data"]["authorizationUrl"].as_str().unwrap();
+        assert!(
+            auth_url.contains("redirect_uri=mailx%3A%2F%2Foauth%2Fcallback"),
+            "unexpected authorizationUrl: {auth_url}"
+        );
+        assert!(
+            auth_url.contains("code_challenge_method=S256"),
+            "missing PKCE S256 in authorizationUrl: {auth_url}"
+        );
+
+        let bad_callback = call_invoke(
+            "accounts_oauth_deliver_callback",
+            Some(json!({
+                "sessionId": session_id,
+                "callbackUrl": "not a url"
+            })),
+        );
+        assert_eq!(bad_callback["ok"], false);
+        assert_eq!(bad_callback["error"]["code"], "oauthInvalidResponse");
+
+        let cancelled = call_invoke(
+            "accounts_oauth_cancel",
+            Some(json!({ "sessionId": session_id })),
+        );
+        assert_eq!(cancelled["ok"], true, "cancel failed: {cancelled}");
 
         let _ = take_json(mailx_shutdown());
     }

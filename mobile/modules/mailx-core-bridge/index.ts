@@ -47,6 +47,10 @@ export interface MailxBodyViewProps extends ViewProps {
   onContentHeightChange?: (event: MailxBodyContentHeightEvent) => void;
 }
 
+export type WebAuthSessionResult =
+  | { type: "success"; url: string }
+  | { type: "cancel" };
+
 interface MailxCoreBridgeNativeModule {
   initCore(dataDir?: string | null): Promise<string>;
   shutdownCore(): Promise<string>;
@@ -54,6 +58,11 @@ interface MailxCoreBridgeNativeModule {
   copyToClipboard(text: string): void;
   copySensitiveToClipboard?(text: string): void;
   openExternalUrl(url: string): Promise<boolean>;
+  openWebAuthSession(
+    url: string,
+    callbackScheme: string,
+  ): Promise<WebAuthSessionResult>;
+  cancelWebAuthSession(): void;
   previewFile(path: string): Promise<boolean>;
   shareFile(path: string): Promise<boolean>;
   beginBackgroundDrain(timeoutSeconds: number): Promise<void>;
@@ -98,6 +107,19 @@ export function copySensitiveToClipboard(text: string): void {
 
 export async function openExternalUrl(url: string): Promise<boolean> {
   return nativeModule.openExternalUrl(url);
+}
+
+export async function openWebAuthSession(
+  url: string,
+  callbackScheme = "mailx",
+): Promise<WebAuthSessionResult> {
+  return nativeModule.openWebAuthSession(url, callbackScheme);
+}
+
+export function cancelWebAuthSession(): void {
+  if (typeof nativeModule.cancelWebAuthSession === "function") {
+    nativeModule.cancelWebAuthSession();
+  }
 }
 
 export async function previewFile(path: string): Promise<boolean> {
