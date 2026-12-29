@@ -646,7 +646,11 @@ describe('HttpMailxClient and WebAuthGate', () => {
   })
 
   it('validates local password byte bounds and confirmation after trimming outer whitespace', () => {
-    expect(localPasswordError('   1234567   ')).toBe('webPasswordLength')
+    const padding = '\ufeff\u0085\u3000 '
+    expect(localPasswordError(padding + '密码1' + padding)).toBe('webPasswordLength')
+    expect(localPasswordError(padding + '密码12', '密码12' + padding)).toBeNull()
+    expect(localPasswordError('密'.repeat(85) + 'a' + padding)).toBeNull()
+    expect(localPasswordError('密'.repeat(85) + 'ab' + padding)).toBe('webPasswordLength')
     expect(localPasswordError('  correct horse  ')).toBeNull()
     expect(localPasswordError('  correct horse  ', 'correct horse')).toBeNull()
     expect(localPasswordError('correct horse', 'correct  horse')).toBe('webPasswordMismatch')

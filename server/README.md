@@ -106,7 +106,11 @@ cargo run -p mailx-server --locked -- serve
 
 `recover-access --origin http://127.0.0.1:8080` 在停机并取得实例独占锁后恢复回环访问。两个恢复命令都接受 `--data-dir` 或部署环境中的数据目录，校验有效邮件库快照的迁移记录。操作步骤见[备份与恢复](../docs/guides/zh-CN/self-hosting.md#备份与恢复)。
 
-`init-owner` 在停机且取得实例独占锁后，对空卷或尚未注册主人的实例一次性写入主人邮箱与 Argon2id 密码摘要（`--password-file` 读取首行并裁剪首尾空白，省略时生成并打印仅输出一次的随机初始密码，默认不启用 TOTP），同时可在同一事务内预置主站源（`--public-origin`）与可信代理（`--trusted-proxy`）。实例已有主人时命令返回非零退出码且不覆盖现存配置；容器编排请仅在首次初始化阶段执行（或先判空 `/data/auth/instance.sqlite3`），首次登录后建议立即在「账户与安全」修改密码、启用 TOTP 并按需绑定 OIDC。
+直接运行或使用无参数的 `serve` 启动服务。数据目录优先取 `MAILX_DATA_DIR_FILE` 首行，再取 `MAILX_DATA_DIR`。两者均未配置时，本机使用 `data`，镜像默认设置了 `/data`。`init-owner`、`reset-owner` 和 `recover-access` 优先使用显式指定的 `--data-dir`，后两个命令缺少目录来源时会拒绝执行。
+
+停机后可用 `init-owner --email owner@example.com` 在空卷或待注册实例上创建主人。命令以服务用户读取 `--password-file` 指定文件的 UTF-8 首行，未指定时仅在提交成功后输出一次随机初始密码。Web 和命令行都忽略本地密码首尾的空白和 U+FEFF，创建或修改时按处理后的 UTF-8 长度检查 8 至 256 字节。主人、可选的 `--public-origin`、可重复的 `--trusted-proxy` 和审计记录在同一事务内写入。首次登录后请修改密码、启用 TOTP，按需在网页绑定 OIDC。
+
+自动部署每次启动前均可执行该命令。退出码 `0` 表示创建成功，`3` 表示实例校验通过且主人邮箱一致，此时保留原密码和配置。`1` 表示配置、实例、锁或邮箱不匹配等错误，`2` 表示参数用法错误。只在 `0` 或 `3` 时启动服务。建库后注册仍可能回滚，不能用数据库文件是否存在判断注册状态。详见[离线预置](../docs/guides/zh-CN/self-hosting.md#命令行离线预置主人可选)。
 
 `healthcheck` 按 `MAILX_BIND` 或 `MAILX_BIND_FILE` 访问主监听器的 `/api/v1/healthz`。通配地址使用对应 IPv4 或 IPv6 回环地址。`reset-owner` 仅对已注册且密钥匹配的实例重置主人凭据、TOTP 和恢复码，并撤销全部 Web 会话。请在本机保存一次性输出的临时密码、验证器密钥和 8 个恢复码，添加新的验证器条目后登录网页并修改密码。参数见 `mailx-server --help`。
 

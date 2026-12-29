@@ -49,10 +49,8 @@ impl MasterKeySource {
                 if !path.is_file() {
                     return Err("MAILX_MASTER_KEY_FILE must name a readable key file".into());
                 }
-                Zeroizing::new(
-                    crate::secret_store::read_trimmed_first_line(path)
-                        .map_err(|e| format!("MAILX_MASTER_KEY_FILE: {e}"))?,
-                )
+                crate::secret_store::read_first_line(path)
+                    .map_err(|e| format!("MAILX_MASTER_KEY_FILE: {e}"))?
             }
         };
         parse_key_32(&raw)
@@ -112,6 +110,25 @@ pub(crate) fn parse_data_dir(raw: &str, name: &str) -> Result<PathBuf, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(format!("{name} must name a directory"));
+    }
+    // Recovery must never silently switch from an existing padded directory
+    // to its unpadded neighbour. Inspect the literal path before trimming it.
+    if raw != trimmed {
+        match std::fs::symlink_metadata(raw) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            // Whitespace before a Windows drive letter makes the literal path invalid.
+            #[cfg(windows)]
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidFilename => {}
+            Err(error) => return Err(format!("cannot inspect {name}: {error}")),
+            Ok(_) => {
+                return Err(format!(
+                    "{name} names an existing path with leading or trailing whitespace"
+                ));
+            }
+        }
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(format!("{name} must not contain control characters"));
     }
     Ok(PathBuf::from(trimmed))
 }

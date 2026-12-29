@@ -365,31 +365,22 @@ impl AuthStore {
     pub(super) fn init_owner_settings(
         &self,
         tx: &rusqlite::Transaction<'_>,
-        options: &crate::instance::InitOwnerOptions,
-        body_origin: &str,
-    ) -> Result<InstanceSettings, AuthError> {
+        public_origin: Option<String>,
+        trusted_proxies: Option<Vec<crate::access::IpNet>>,
+    ) -> Result<(), AuthError> {
+        if public_origin.is_none() && trusted_proxies.is_none() {
+            return Ok(());
+        }
         let mut current = InstanceSettings::read(tx, &self.settings_cipher)?;
-        let mut changed = false;
-
-        if let Some(origin) = options.public_origin.as_deref() {
-            current.values.access.public_origin = origin.trim().to_owned();
-            changed = true;
+        let access = &mut current.values.access;
+        if let Some(origin) = public_origin {
+            access.additional_origins.retain(|other| other != &origin);
+            access.public_origin = origin;
         }
-        if !options.trusted_proxies.is_empty() {
-            current.values.access.trusted_proxies.clear();
-            for raw in &options.trusted_proxies {
-                let parsed = crate::access::IpNet::parse(raw)
-                    .map_err(|_| AuthError::InvalidSetting("trustedProxies"))?;
-                current.values.access.trusted_proxies.push(parsed);
-            }
-            changed = true;
+        if let Some(proxies) = trusted_proxies {
+            access.trusted_proxies = proxies;
         }
-        if changed {
-            current.values.access.normalize(body_origin)?;
-            current.persist(tx, &self.settings_cipher)?;
-            current.mcp_revision = current.revision;
-        }
-        Ok(current)
+        current.persist(tx, &self.settings_cipher)
     }
 
     /// reset-owner is the only external settings writer allowed during service.

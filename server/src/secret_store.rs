@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -23,11 +24,25 @@ struct VaultPlaintext {
     secrets: BTreeMap<String, String>,
 }
 
-pub fn read_trimmed_first_line(path: &Path) -> Result<String, String> {
-    let bytes = fs::read(path).map_err(|e| format!("failed to read '{}': {e}", path.display()))?;
-    let text = std::str::from_utf8(&bytes)
-        .map_err(|e| format!("invalid UTF-8 in '{}': {e}", path.display()))?;
-    Ok(text.lines().next().unwrap_or("").trim().to_owned())
+/// Read only the first UTF-8 line. Preserve padding for callers that need to
+/// distinguish a path from a different directory with the same trimmed name.
+pub(crate) fn read_first_line(path: &Path) -> Result<Zeroizing<String>, String> {
+    let mut line = Zeroizing::new(String::new());
+    if cfg!(unix) && path == Path::new("/dev/stdin") {
+        // After dropping container privileges the inherited pipe is still
+        // readable, but the target user may not be allowed to reopen its inode.
+        std::io::stdin().read_line(&mut line)
+    } else {
+        fs::File::open(path).and_then(|file| BufReader::new(file).read_line(&mut line))
+    }
+    .map_err(|e| format!("failed to read '{}': {e}", path.display()))?;
+    if line.ends_with('\n') {
+        line.pop();
+        if line.ends_with('\r') {
+            line.pop();
+        }
+    }
+    Ok(line)
 }
 
 pub struct EncryptedVaultStore {

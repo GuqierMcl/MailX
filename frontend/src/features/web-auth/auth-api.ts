@@ -319,9 +319,10 @@ export type InstanceUpdate =
 async function instanceRpc<T>(csrfToken: string, update?: InstanceUpdate | OidcUpdate | McpUpdate, signal?: AbortSignal) {
   if (!csrfToken || csrfToken !== activeCsrfToken) throw new WebAuthApiError('csrf_invalid', 'Session changed')
   const command = update?.command ?? 'instance_get_settings'
+  const input = update?.input
   const result = await authRequest<T>('/api/v1/rpc/' + command, {
     method: 'POST', cache: 'no-store', redirect: 'error', signal,
-    body: JSON.stringify(update?.input ?? {}),
+    body: JSON.stringify(input && 'proof' in input ? { ...input, proof: localCredentials(input.proof) } : input ?? {}),
   })
   if (csrfToken !== activeCsrfToken) throw new WebAuthApiError('csrf_invalid', 'Session changed')
   return result
@@ -397,8 +398,17 @@ async function sessionPost<T extends AuthSessionResponse | { session: AuthSessio
   }
 }
 
+// Rust uses Unicode White_Space plus U+FEFF. JS \s already includes U+FEFF.
+export function trimLocalPassword(value: string) {
+  return value.replace(/^[\s\u0085]+|[\s\u0085]+$/g, '')
+}
+
+function localCredentials<T extends LocalProof>(input: T) {
+  return { ...input, password: trimLocalPassword(input.password) }
+}
+
 export function prepareLocalOwnerSetup(input: LocalOwnerCredentials): Promise<PreparedTotp> {
-  return authPost('local/setup/prepare', input)
+  return authPost('local/setup/prepare', localCredentials(input))
 }
 
 export function completeLocalOwnerSetup(input: {
@@ -409,7 +419,7 @@ export function completeLocalOwnerSetup(input: {
 }
 
 export function setupLocalOwner(input: LocalOwnerCredentials): Promise<LocalSetupResult> {
-  return sessionPost('local/setup', input)
+  return sessionPost('local/setup', localCredentials(input))
 }
 
 export function loginLocalAccount(input: {
@@ -418,7 +428,7 @@ export function loginLocalAccount(input: {
   rememberMe: boolean
   totpCode?: string
 }): Promise<AuthSessionResponse> {
-  return sessionPost('local/login', input)
+  return sessionPost('local/login', localCredentials(input))
 }
 
 export async function logoutWebSession(): Promise<void> {
@@ -431,7 +441,7 @@ export function fetchTotpStatus(signal?: AbortSignal): Promise<TotpStatusRespons
 }
 
 export function prepareTotpEnable(input: { password: string }): Promise<PreparedTotp> {
-  return authPost('totp/enable/prepare', input)
+  return authPost('totp/enable/prepare', localCredentials(input))
 }
 
 export function completeTotpEnable(input: {
@@ -447,21 +457,21 @@ export interface LocalProof {
 }
 
 export function changeLocalPassword(input: LocalProof & { newPassword: string }): Promise<{ session: AuthSessionResponse }> {
-  return sessionPost('local/password', input)
+  return sessionPost('local/password', { ...localCredentials(input), newPassword: trimLocalPassword(input.newPassword) })
 }
 
 type TotpCredentials = Required<LocalProof>
 
 export function disableTotp(input: TotpCredentials): Promise<{ session: AuthSessionResponse }> {
-  return sessionPost('totp/disable', input)
+  return sessionPost('totp/disable', localCredentials(input))
 }
 
 export function regenerateTotpRecoveryCodes(input: TotpCredentials): Promise<RecoveryCodesResult> {
-  return authPost('totp/recovery-codes/regenerate', input)
+  return authPost('totp/recovery-codes/regenerate', localCredentials(input))
 }
 
 export function revokeOtherSessions(input: LocalProof): Promise<{ revokedCount: number }> {
-  return authPost('sessions/revoke-others', input)
+  return authPost('sessions/revoke-others', localCredentials(input))
 }
 
 export async function listMcpTokens(): Promise<McpTokensListResponse> {

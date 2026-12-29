@@ -13,7 +13,8 @@ export function leaveAccessConfirmation() {
 export function parseAccessOrigin(origin: string) {
   if (!/^https?:\/\/[^\s/?#@\\]+\/?$/i.test(origin) || /:\/?$/.test(origin)) return null
   try {
-    return new URL(origin)
+    const url = new URL(origin)
+    return url.port === '0' ? null : url
   } catch {
     return null
   }

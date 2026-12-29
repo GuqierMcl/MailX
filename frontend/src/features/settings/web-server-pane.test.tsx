@@ -366,7 +366,7 @@ describe('OIDC binding', () => {
     enter('Client ID', provider.clientId)
     enter('登录范围', 'profile email')
     enter('Client Secret', 'client-test-secret')
-    enter('当前本地密码', testPass)
+    enter('当前本地密码', '\u0085' + testPass + '\ufeff')
     enter('6 位动态验证码或一次性恢复码', '123456')
     const begin = screen.getByRole('button', { name: '验证并前往登录' })
     fireEvent.click(begin)
@@ -657,7 +657,10 @@ describe('Server settings', () => {
     render(<WebAuthGate>{() => <WebServerPane />}</WebAuthGate>)
     const primary = await screen.findByLabelText('主站地址')
     const begin = screen.getByRole('button', { name: '验证访问设置' })
-    for (const value of [settings.bodyOrigin, 'https://owner@mx.test', 'https://mx.test/path', 'https://mx.test?q=1', 'https://mx.test#x']) {
+    for (const value of [
+      settings.bodyOrigin, 'https://owner@mx.test', 'https://mx.test/path', 'https://mx.test?q=1',
+      'https://mx.test#x', 'https://mx.test:0', 'http://[::1]:000/',
+    ]) {
       fireEvent.change(primary, { target: { value } })
       fireEvent.click(begin)
       expect(primary).toHaveAttribute('aria-invalid', 'true')

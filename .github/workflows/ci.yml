@@ -467,6 +467,7 @@ jobs:
         run: |
           docker build -t mailx-server:ci-check .
           docker run --rm mailx-server:ci-check --help >/dev/null
+          node docker/test-init-owner.mjs mailx-server:ci-check
 
   # The one check the branch ruleset should require. A matrix job that is skipped
   # reports a single unexpanded name ("Rust (${{ matrix.os }})"), never the three

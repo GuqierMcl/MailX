@@ -4,12 +4,13 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
 use mailx_server::config::ServerConfig;
+use mailx_server::instance::InitOwnerOutcome;
 use mailx_server::state::{AppState, PreparedApp};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -23,6 +24,12 @@ fn main() -> ExitCode {
         Some("init-owner") => run_init_owner(&args[1..]),
         Some("reset-owner") => run_reset_owner(&args[1..]),
         Some("recover-access") => run_recover_access(&args[1..]),
+        Some("serve") if args.len() > 1 => {
+            eprintln!(
+                "serve takes no arguments. Set MAILX_DATA_DIR or MAILX_DATA_DIR_FILE to select the data directory."
+            );
+            ExitCode::from(2)
+        }
         Some("serve") | None => run_server(),
         Some("--help" | "-h") => {
             print_usage();
@@ -43,7 +50,11 @@ fn print_usage() {
   mailx-server healthcheck
   mailx-server init-owner [--data-dir <DIR>] --email <EMAIL> [--display-name <NAME>] [--password-file <FILE>] [--public-origin <ORIGIN>] [--trusted-proxy <IP_OR_CIDR>...]
   mailx-server reset-owner [--data-dir <DIR>] --email <EMAIL>
-  mailx-server recover-access [--data-dir <DIR>] --origin http://127.0.0.1:<PORT>"
+  mailx-server recover-access [--data-dir <DIR>] --origin http://127.0.0.1:<PORT>
+
+Set MAILX_DATA_DIR_FILE or MAILX_DATA_DIR for serve. Maintenance commands prefer --data-dir.
+init-owner exits with 0 on creation, 3 for a verified instance with the same owner email,
+1 on failure (including a different owner email) and 2 for invalid arguments."
     );
 }
 
@@ -84,7 +95,7 @@ fn run_recover_access(args: &[String]) -> ExitCode {
                     && !value.trim().is_empty()
                     && !value.starts_with("--") =>
             {
-                data_dir = Some(PathBuf::from(value.trim()))
+                data_dir = Some(PathBuf::from(value))
             }
             [flag, value] if flag == "--origin" && origin.is_none() => {
                 origin = Some(value.as_str())
@@ -126,7 +137,7 @@ fn run_reset_owner(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         };
         match flag.as_str() {
-            "--data-dir" if data_dir.is_none() => data_dir = Some(PathBuf::from(value.trim())),
+            "--data-dir" if data_dir.is_none() => data_dir = Some(PathBuf::from(value)),
             "--email" if email.is_none() => email = Some(value.as_str()),
             _ => {
                 print_usage();
@@ -184,11 +195,11 @@ fn parse_init_owner_args(
             return Err("invalid argument pair");
         };
         match flag.as_str() {
-            "--data-dir" if data_dir.is_none() => data_dir = Some(PathBuf::from(value.trim())),
+            "--data-dir" if data_dir.is_none() => data_dir = Some(PathBuf::from(value)),
             "--email" if email.is_none() => email = Some(value.clone()),
             "--display-name" if display_name.is_none() => display_name = Some(value.clone()),
             "--password-file" if password_file.is_none() => {
-                password_file = Some(PathBuf::from(value.trim()))
+                password_file = Some(PathBuf::from(value))
             }
             "--public-origin" if public_origin.is_none() => public_origin = Some(value.clone()),
             "--trusted-proxy" => trusted_proxies.push(value.clone()),
@@ -217,15 +228,21 @@ fn run_init_owner(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let email = options.email.trim().to_ascii_lowercase();
-    match mailx_server::instance::init_owner(options) {
-        Ok(generated_password) => {
+    match mailx_server::instance::init_owner(options, prepare_volume) {
+        Ok(InitOwnerOutcome::AlreadyRegistered) => {
+            eprintln!("Owner is already registered with this email. No changes made.");
+            ExitCode::from(3)
+        }
+        Ok(InitOwnerOutcome::Created {
+            email,
+            initial_password,
+        }) => {
             println!("Owner initialized for {email}.");
             println!(
-                "Two-factor authentication is disabled by default; enable TOTP in Account & Security after signing in."
+                "Two-factor authentication is disabled by default. Change the initial password and enable TOTP in Account & Security after signing in."
             );
-            if let Some(initial_password) = generated_password {
-                println!("Initial Password (printed once): {initial_password}");
+            if let Some(password) = initial_password {
+                println!("Initial Password (printed once): {}", password.as_str());
             }
             ExitCode::SUCCESS
         }
@@ -234,6 +251,48 @@ fn run_init_owner(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+// The Docker entrypoint execs this process as the target user. Its short-lived
+// child reads just the validated directory on a private pipe. Waiting for its
+// exit acknowledges preparation and reaps it even when the server is PID 1.
+#[cfg(target_os = "linux")]
+fn prepare_volume(data_dir: &Path) -> Result<(), String> {
+    use rustix::process::{Pid, WaitOptions, waitpid};
+    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+
+    let Some(pid) = std::env::var_os("_MAILX_VOLUME_HELPER_PID") else {
+        return Ok(());
+    };
+    let pid = pid
+        .to_str()
+        .and_then(|value| value.parse::<i32>().ok())
+        .filter(|value| *value > 0)
+        .and_then(Pid::from_raw)
+        .ok_or("Invalid volume helper PID")?;
+    let path = std::path::absolute(data_dir).map_err(|e| e.to_string())?;
+    let path = path
+        .to_str()
+        .filter(|value| !value.chars().any(char::is_control))
+        .ok_or("Invalid volume path")?;
+    let mut pipe = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+        .open("/proc/self/fd/3")
+        .map_err(|e| format!("Cannot open volume helper pipe: {e}"))?;
+    if !pipe.metadata().is_ok_and(|meta| meta.file_type().is_fifo()) {
+        return Err("Invalid volume helper pipe".into());
+    }
+    writeln!(pipe, "{path}").map_err(|e| format!("Cannot request volume preparation: {e}"))?;
+    match rustix::io::retry_on_intr(|| waitpid(Some(pid), WaitOptions::empty())) {
+        Ok(Some((_, status))) if status.exit_status() == Some(0) => Ok(()),
+        _ => Err("Container volume preparation failed".into()),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn prepare_volume(_: &Path) -> Result<(), String> {
+    Ok(())
 }
 
 // Reserve the last second for Tokio within Docker's default ten-second stop window.
@@ -265,7 +324,11 @@ fn run_server() -> ExitCode {
         let config = tokio::select! {
             biased;
             _ = &mut signal => return ExitCode::SUCCESS,
-            result = tokio::task::spawn_blocking(ServerConfig::from_env) => match result {
+            result = tokio::task::spawn_blocking(|| {
+                let config = ServerConfig::from_env()?;
+                prepare_volume(&config.data_dir)?;
+                Ok::<_, String>(config)
+            }) => match result {
                 Ok(Ok(config)) => config,
                 Ok(Err(err)) => {
                     eprintln!("[mailx-server] configuration error (fail-closed): {err}");

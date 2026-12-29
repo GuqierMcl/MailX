@@ -1,13 +1,13 @@
-import { WebAuthApiError } from './auth-api'
+import { trimLocalPassword, WebAuthApiError } from './auth-api'
 
 export type AuthErrorKey = ReturnType<typeof authErrorKey> | ReturnType<typeof authRedirectErrorKey>
   | 'webSetupUnavailable' | 'webPasswordLength' | 'webPasswordMismatch'
 
 export function localPasswordError(password: string, confirmation = password) {
-  const trimmed = password.trim()
+  const trimmed = trimLocalPassword(password)
   const bytes = new TextEncoder().encode(trimmed).length
   if (bytes < 8 || bytes > 256) return 'webPasswordLength'
-  if (trimmed !== confirmation.trim()) return 'webPasswordMismatch'
+  if (trimmed !== trimLocalPassword(confirmation)) return 'webPasswordMismatch'
   return null
 }
 

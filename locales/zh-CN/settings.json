@@ -1341,7 +1341,7 @@
   "webEmailPlaceholder": "邮箱地址",
   "webDisplayNamePlaceholder": "显示名称（可选）",
   "webPasswordPlaceholder": "密码",
-  "webPasswordLength": "密码长度须为 8 至 256 个 UTF-8 字节。",
+  "webPasswordLength": "密码会去掉首尾空白，剩余长度须为 8 至 256 个 UTF-8 字节。",
   "webTotpPlaceholder": "6 位动态验证码或一次性恢复码",
   "webSetupSubmit": "创建主人账号",
   "webSetupEnableTotp": "开启两步验证（推荐）",

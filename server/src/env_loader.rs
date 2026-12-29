@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::secret_store::read_trimmed_first_line;
+use crate::secret_store::read_first_line;
 
 pub fn collect_process_env() -> Result<HashMap<String, String>, String> {
     let raw: HashMap<String, String> = std::env::vars().collect();
@@ -59,9 +59,13 @@ pub fn expand_file_vars(
             return Err("MAILX_DATA_DIR_FILE must name a readable file".into());
         }
         if let Some(path) = vars.get(&key).map(|v| v.trim()).filter(|v| !v.is_empty()) {
-            let value =
-                read_trimmed_first_line(Path::new(path)).map_err(|e| format!("{key}: {e}"))?;
-            vars.insert(name.to_owned(), value);
+            let value = read_first_line(Path::new(path)).map_err(|e| format!("{key}: {e}"))?;
+            let value = if name == "MAILX_DATA_DIR" {
+                value.as_str()
+            } else {
+                value.trim()
+            };
+            vars.insert(name.to_owned(), value.to_owned());
         }
     }
     Ok(vars)

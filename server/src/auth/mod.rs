@@ -29,11 +29,12 @@ use url::Url;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::access::Access;
 #[cfg(test)]
 use crate::access::origin_matches_request_host;
+use crate::access::{Access, IpNet};
 #[cfg(test)]
 use crate::config::ServerConfig;
+use crate::instance::{InitOwnerOptions, InitOwnerOutcome};
 use crate::secret_store::EncryptedVaultStore;
 
 pub const SESSION_COOKIE_NAME: &str = "mailx_web_session";
@@ -1042,52 +1043,48 @@ impl AuthStore {
         Ok((temp_password, totp_secret, otpauth_uri, recovery_codes))
     }
 
-    pub(crate) fn init_owner(
-        &self,
-        options: &crate::instance::InitOwnerOptions,
-        body_origin: &str,
-    ) -> Result<Option<String>, String> {
-        let (normalized_email, clean_name, file_password) =
-            validate_init_owner_options(options, body_origin)?;
-        let (password, generated_password) = match file_password {
-            Some(pw) => (pw, None),
-            None => {
-                let initial = random_url_token(18)?;
-                (Zeroizing::new(initial.clone()), Some(initial))
+    pub(crate) fn init_owner(&self, owner: PreparedInitOwner) -> Result<InitOwnerOutcome, String> {
+        // The instance lock covers this check and the write below. Avoid generating
+        // or hashing credentials on a deployment restart, or while holding SQLite.
+        {
+            let conn = self.lock_conn().map_err(|e| e.message())?;
+            if existing_owner(&conn)? {
+                let email: String = conn
+                    .query_row("SELECT email FROM registered_owner", [], |row| row.get(0))
+                    .map_err(|e| format!("check owner email: {e}"))?;
+                if normalize_email(&email).is_ok_and(|email| email == owner.email) {
+                    return Ok(InitOwnerOutcome::AlreadyRegistered);
+                }
+                return Err("Owner is already registered with a different email. Check the instance or use reset-owner.".into());
             }
+        }
+        let generated = owner.password.is_none();
+        let password = match owner.password {
+            Some(password) => password,
+            None => Zeroizing::new(random_url_token(18)?),
         };
         let password_hash = hash_password_argon2id(&password).map_err(|e| e.message())?;
-        let now = Utc::now().timestamp();
-
         let mut conn = self.lock_conn().map_err(|e| e.message())?;
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
         self.register_owner_tx(
             &tx,
-            &normalized_email,
-            &clean_name,
+            &owner.email,
+            &owner.display_name,
             &password_hash,
             None,
-            now,
+            Utc::now().timestamp(),
         )
-        .map_err(|err| match err {
-            AuthError::SetupUnavailable => {
-                "Owner is already registered. Use reset-owner to rotate credentials.".into()
-            }
-            other => other.message(),
-        })?;
-        let settings = self
-            .init_owner_settings(&tx, options, body_origin)
+        .map_err(|e| e.message())?;
+        self.init_owner_settings(&tx, owner.public_origin, owner.trusted_proxies)
             .map_err(|e| e.message())?;
         record_audit_tx(&tx, "cli_init_owner", "{}").map_err(|e| e.message())?;
         tx.commit().map_err(|e| e.to_string())?;
-        if let Ok(mut pending) = self.pending_setups.lock() {
-            pending.clear();
-        }
-        self.settings.send_replace(Arc::new(settings));
-
-        Ok(generated_password)
+        Ok(InitOwnerOutcome::Created {
+            email: owner.email,
+            initial_password: generated.then_some(password),
+        })
     }
 
     fn encrypt_totp_secret(&self, plaintext: &str) -> Result<String, AuthError> {
@@ -1278,46 +1275,50 @@ pub fn sha256_hex(input: &str) -> String {
     hex::encode(digest)
 }
 
-pub(crate) fn validate_init_owner_options(
-    options: &crate::instance::InitOwnerOptions,
-    body_origin: &str,
-) -> Result<(String, String, Option<Zeroizing<String>>), String> {
-    let normalized_email = normalize_email(&options.email).map_err(|e| e.message())?;
-    let clean_name = normalize_display_name(
-        options.display_name.as_deref().unwrap_or(""),
-        &normalized_email,
-    );
-    let file_password = match options.password_file.as_deref() {
-        Some(path) => {
-            let raw = Zeroizing::new(crate::secret_store::read_trimmed_first_line(path)?);
-            let trimmed = normalize_password(&raw)
-                .map_err(|e| e.message())?
-                .to_owned();
-            Some(Zeroizing::new(trimmed))
-        }
-        None => None,
-    };
-    if options.public_origin.is_some() || !options.trusted_proxies.is_empty() {
-        let mut trusted_proxies = Vec::with_capacity(options.trusted_proxies.len());
-        for raw in &options.trusted_proxies {
-            trusted_proxies.push(
-                crate::access::IpNet::parse(raw)
-                    .map_err(|_| AuthError::InvalidSetting("trustedProxies").message())?,
-            );
-        }
+pub(crate) struct PreparedInitOwner {
+    email: String,
+    display_name: String,
+    password: Option<Zeroizing<String>>,
+    public_origin: Option<String>,
+    trusted_proxies: Option<Vec<IpNet>>,
+}
+
+impl PreparedInitOwner {
+    pub(crate) fn prepare(options: InitOwnerOptions, body_origin: &str) -> Result<Self, String> {
+        let email = normalize_email(&options.email).map_err(|e| e.message())?;
+        let display_name =
+            normalize_display_name(options.display_name.as_deref().unwrap_or(""), &email);
+        let set_origin = options.public_origin.is_some();
+        let set_proxies = !options.trusted_proxies.is_empty();
         let mut access = Access {
-            public_origin: options
-                .public_origin
-                .as_deref()
-                .unwrap_or("")
-                .trim()
-                .to_owned(),
+            public_origin: options.public_origin.unwrap_or_default(),
             additional_origins: Vec::new(),
-            trusted_proxies,
+            trusted_proxies: options
+                .trusted_proxies
+                .iter()
+                .map(|raw| {
+                    IpNet::parse(raw)
+                        .map_err(|_| AuthError::InvalidSetting("trustedProxies").message())
+                })
+                .collect::<Result<_, _>>()?,
         };
         access.normalize(body_origin).map_err(|e| e.message())?;
+        let password = match options.password_file {
+            Some(path) => {
+                let raw = crate::secret_store::read_first_line(&path)?;
+                let normalized = normalize_password(&raw).map_err(|e| e.message())?;
+                Some(Zeroizing::new(normalized.to_owned()))
+            }
+            None => None,
+        };
+        Ok(Self {
+            email,
+            display_name,
+            password,
+            public_origin: set_origin.then_some(access.public_origin),
+            trusted_proxies: set_proxies.then_some(access.trusted_proxies),
+        })
     }
-    Ok((normalized_email, clean_name, file_password))
 }
 
 fn is_email_atext(b: u8) -> bool {
@@ -1387,8 +1388,13 @@ fn normalize_display_name(raw: &str, fallback_email: &str) -> String {
         .to_owned()
 }
 
+// Match the Web client: Unicode White_Space plus the byte order mark.
+fn trim_password(password: &str) -> &str {
+    password.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+}
+
 pub(super) fn normalize_password(password: &str) -> Result<&str, AuthError> {
-    let trimmed = password.trim();
+    let trimmed = trim_password(password);
     if trimmed.len() < 8 || trimmed.len() > 256 {
         return Err(AuthError::Validation(
             "password must be between 8 and 256 bytes".to_owned(),
@@ -1442,11 +1448,9 @@ fn verify_password_argon2id(password: &str, encoded_hash: &str) -> bool {
     let Some(parsed) = parse_owner_hash(encoded_hash, hasher.params()) else {
         return false;
     };
-    let trimmed = password.trim();
-    if hasher.verify_password(trimmed.as_bytes(), &parsed).is_ok() {
-        return true;
-    }
-    password != trimmed && hasher.verify_password(password.as_bytes(), &parsed).is_ok()
+    hasher
+        .verify_password(trim_password(password).as_bytes(), &parsed)
+        .is_ok()
 }
 
 pub fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -2498,103 +2502,73 @@ mod tests {
     }
 
     #[test]
-    fn password_trimming_preserves_internal_spaces_and_supports_legacy_untrimmed_hashes() {
-        assert!(normalize_password("   1234567   ").is_err());
+    fn local_password_length_counts_utf8_bytes_after_unicode_trimming() {
+        let padding = " \u{feff}\u{85}\u{3000}\t";
+        for (password, valid) in [
+            ("密码1".to_owned(), false),
+            ("密码12".to_owned(), true),
+            ("密".repeat(85) + "a", true),
+            ("密".repeat(85) + "ab", false),
+        ] {
+            let padded = format!("{padding}{password}{padding}");
+            assert_eq!(
+                normalize_password(&padded).ok(),
+                valid.then_some(password.as_str())
+            );
+        }
         assert_eq!(
-            normalize_password("  correct horse battery  ").unwrap(),
-            "correct horse battery"
+            normalize_password("  one \u{85} two  ").unwrap(),
+            "one \u{85} two"
         );
+    }
 
+    #[test]
+    fn login_and_reauthentication_never_retry_an_untrimmed_password() {
         let dir = crate::test_support::instance_dir();
         let store = AuthStore::open(dir.path()).unwrap();
+        let email = "owner@example.test";
+        let ip = "127.0.0.1";
         let session = store
             .setup_password_only(&LocalSetupRequest {
-                email: "owner@example.test".into(),
+                email: email.into(),
                 display_name: "Owner".into(),
-                password: "  padded internal passphrase  ".into(),
+                password: " \u{feff}padded internal passphrase\u{85}".into(),
             })
             .unwrap();
-        assert!(
-            store
-                .login_local(
-                    "owner@example.test",
-                    "padded internal passphrase",
-                    None,
-                    "127.0.0.1",
-                    None
-                )
-                .is_ok()
-        );
-        assert!(
-            store
-                .login_local(
-                    "owner@example.test",
-                    "  padded internal passphrase\n",
-                    None,
-                    "127.0.0.1",
-                    None
-                )
-                .is_ok()
-        );
-
-        // Seed a legacy pre-trim Argon2id hash directly and verify backward-compatible sign-in and rotation.
-        let legacy_raw = "  legacy-untrimmed-secret  ";
-        let legacy_hash = hash_password_argon2id(legacy_raw).unwrap();
+        for input in [
+            "padded internal passphrase",
+            "\u{85}padded internal passphrase \u{feff}",
+        ] {
+            store.login_local(email, input, None, ip, None).unwrap();
+        }
+        let raw = "  legacy-untrimmed-secret  ";
         store
             .lock_conn()
             .unwrap()
             .execute(
                 "UPDATE owner SET password_hash = ?1 WHERE id = 1",
-                [legacy_hash],
+                [hash_password_argon2id(raw).unwrap()],
             )
             .unwrap();
-        assert!(
-            store
-                .login_local(
-                    "owner@example.test",
-                    "legacy-untrimmed-secret",
-                    None,
-                    "127.0.0.1",
-                    None
-                )
-                .is_err()
-        );
-        let legacy_login = store
-            .login_local("owner@example.test", legacy_raw, None, "127.0.0.1", None)
-            .unwrap();
-        let rotated = store
-            .change_password(
-                &legacy_login.validated(),
-                &LocalProof {
-                    password: legacy_raw.into(),
-                    totp_code: None,
-                },
-                "  rotated clean secret  ",
-                "127.0.0.1",
-            )
-            .unwrap();
+        for input in [raw, raw.trim()] {
+            assert!(matches!(
+                store.login_local(email, input, None, ip, None),
+                Err(AuthError::InvalidCredentials)
+            ));
+            let proof = LocalProof {
+                password: input.into(),
+                totp_code: None,
+            };
+            assert!(matches!(
+                store.change_password(&session.validated(), &proof, "new password", ip),
+                Err(AuthError::InvalidCredentials)
+            ));
+        }
         assert!(
             store
                 .validate_session(&session.cookie_value)
                 .unwrap()
-                .is_none()
-        );
-        assert!(
-            store
-                .validate_session(&rotated.cookie_value)
-                .unwrap()
                 .is_some()
-        );
-        assert!(
-            store
-                .login_local(
-                    "owner@example.test",
-                    "rotated clean secret",
-                    None,
-                    "127.0.0.1",
-                    None
-                )
-                .is_ok()
         );
     }
 }
