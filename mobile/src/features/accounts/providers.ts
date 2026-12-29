@@ -7,9 +7,11 @@ import icloudMailLogo from "@mailx/provider-assets/icloud-mail.png";
 import larkLogo from "@mailx/provider-assets/lark.png";
 import mail139Logo from "@mailx/provider-assets/mail-139.png";
 import mail189Logo from "@mailx/provider-assets/mail-189.png";
+import microsoftLogo from "@mailx/provider-assets/microsoft.png";
 import netease126Logo from "@mailx/provider-assets/netease-126.png";
 import netease163Logo from "@mailx/provider-assets/netease-163.png";
 import neteaseYeahLogo from "@mailx/provider-assets/netease-yeah.png";
+import outlookLogo from "@mailx/provider-assets/outlook.png";
 import qqmailLogo from "@mailx/provider-assets/qqmail.png";
 import sinaMailLogo from "@mailx/provider-assets/sina-mail.png";
 import yahooMailLogo from "@mailx/provider-assets/yahoo-mail.png";
@@ -21,10 +23,12 @@ export interface MobileProviderServers {
 }
 
 export type MobileProviderCategory = "popular" | "enterprise" | "custom";
+export type MobileProviderAuthMode = "password" | "oauth";
 
 export interface MobileMailProvider {
   id: string | null;
   category: MobileProviderCategory;
+  authMode?: MobileProviderAuthMode;
   nameZh: string;
   nameEn: string;
   domainHint: string;
@@ -191,6 +195,34 @@ export const MOBILE_PROVIDERS: readonly MobileMailProvider[] = [
       "Use your primary @icloud.com/@me.com/@mac.com address and an App-Specific Password from account.apple.com. If auth fails, expand Advanced Settings to adjust the IMAP/SMTP login username.",
   },
   {
+    id: "microsoft-personal",
+    category: "popular",
+    authMode: "oauth",
+    nameZh: "Outlook",
+    nameEn: "Outlook",
+    domainHint: "outlook.com",
+    credentialKind: "password",
+    logo: outlookLogo,
+    helpZh:
+      "适用于 Outlook.com、Hotmail 与 Live 个人邮箱。通过系统安全浏览器页完成 Microsoft OAuth 2.0 授权（不接触账号密码），也可改用设备授权码完成登录。",
+    helpEn:
+      "For personal Outlook.com, Hotmail, and Live mailboxes. Sign in via Microsoft OAuth 2.0 in the system browser without sharing your password, or use a device code instead.",
+  },
+  {
+    id: "microsoft-work",
+    category: "enterprise",
+    authMode: "oauth",
+    nameZh: "Microsoft 365",
+    nameEn: "Microsoft 365",
+    domainHint: "organization",
+    credentialKind: "password",
+    logo: microsoftLogo,
+    helpZh:
+      "适用于 Microsoft 365 / Exchange Online 工作或学校邮箱。通过 Microsoft OAuth 2.0 登录并直连 Microsoft Graph，若受组织策略或网络限制可改用设备授权码登录。",
+    helpEn:
+      "For Microsoft 365 / Exchange Online work or school accounts. Sign in via Microsoft OAuth 2.0 over Microsoft Graph, or use a device code fallback.",
+  },
+  {
     id: "feishu",
     category: "enterprise",
     nameZh: "飞书邮箱",
@@ -308,6 +340,27 @@ export function findMobileProvider(
     MOBILE_PROVIDERS.find((item) => item.id === (providerId ?? null)) ??
     MOBILE_PROVIDERS[MOBILE_PROVIDERS.length - 1]
   );
+}
+
+export function resolveEditAccountId(
+  rawEditId: string | readonly string[] | undefined,
+): string | null {
+  const candidate = Array.isArray(rawEditId) ? rawEditId[0] : rawEditId;
+  if (typeof candidate !== "string") return null;
+  let current = candidate.trim();
+  if (!current) return null;
+  for (let pass = 0; pass < 2; pass += 1) {
+    if (!current.includes("%")) break;
+    try {
+      const decoded = decodeURIComponent(current).trim();
+      if (!decoded) return null;
+      if (decoded === current) break;
+      current = decoded;
+    } catch {
+      break;
+    }
+  }
+  return current || null;
 }
 
 export function groupMobileProviders(

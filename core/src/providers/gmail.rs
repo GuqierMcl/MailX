@@ -148,6 +148,7 @@ pub(crate) fn custom_registration(client_id: &str) -> Result<ProviderRegistratio
         resource: None,
         allowed_targets: vec![],
         redirect_path: String::new(),
+        mobile_redirect_uri: None,
         extra_authorize_params: vec![
             ("access_type".into(), "offline".into()),
             ("prompt".into(), "consent select_account".into()),

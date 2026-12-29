@@ -14,7 +14,7 @@ Pod::Spec.new do |s|
   s.source_files = "**/*.{h,m,mm,swift}"
   s.vendored_frameworks = "MailxMobileFfi.xcframework"
   s.libraries = "resolv"
-  s.frameworks = "Security", "SystemConfiguration", "CoreFoundation", "WebKit", "QuickLook"
+  s.frameworks = "AuthenticationServices", "Security", "SystemConfiguration", "CoreFoundation", "WebKit", "QuickLook"
 
   s.pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',

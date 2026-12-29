@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
@@ -19,8 +20,10 @@ import java.io.File
 import java.lang.ref.WeakReference
 import java.util.Locale
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 private object ModuleEventBridge {
   private val lock = Any()
@@ -52,8 +55,20 @@ private object ModuleEventBridge {
 }
 
 class MailxCoreBridgeModule : Module() {
+  private fun newScalingPool(threads: Int): ExecutorService =
+    ThreadPoolExecutor(
+      threads,
+      threads,
+      30L,
+      TimeUnit.SECONDS,
+      LinkedBlockingQueue(),
+    ).apply {
+      allowCoreThreadTimeOut(true)
+    }
+
   private val mainHandler = Handler(Looper.getMainLooper())
-  private val ioExecutor: ExecutorService = Executors.newFixedThreadPool(4)
+  private val ioExecutor: ExecutorService = newScalingPool(16)
+  private val backgroundRpcExecutor: ExecutorService = newScalingPool(4)
   private val lifecycleLock = Any()
 
   @Volatile
@@ -61,6 +76,91 @@ class MailxCoreBridgeModule : Module() {
 
   @Volatile
   private var platformConfigured: Boolean = false
+
+  private var pendingWebAuthPromise: Promise? = null
+  private var pendingWebAuthScheme: String? = null
+  private var webAuthLaunchedBackground: Boolean = false
+  private var pendingWebAuthCancelRunnable: Runnable? = null
+
+  private companion object {
+    val FORBIDDEN_CALLBACK_SCHEMES = setOf(
+      "http",
+      "https",
+      "file",
+      "javascript",
+      "data",
+      "about",
+      "blob",
+    )
+    val RFC3986_SCHEME_REGEX = Regex("^[a-z][a-z0-9+.-]*$")
+  }
+
+  private fun runOnMain(block: () -> Unit) {
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      block()
+    } else {
+      mainHandler.post(block)
+    }
+  }
+
+  private fun isValidCustomCallbackScheme(scheme: String): Boolean {
+    return scheme !in FORBIDDEN_CALLBACK_SCHEMES && RFC3986_SCHEME_REGEX.matches(scheme)
+  }
+
+  private fun isExpectedOAuthCallbackIntent(intent: Intent?, expectedScheme: String): Boolean {
+    if (intent == null || intent.action != Intent.ACTION_VIEW) return false
+    val uri = intent.data ?: return false
+    if (uri.scheme?.lowercase(Locale.ROOT) != expectedScheme) return false
+    if (uri.host?.lowercase(Locale.ROOT) != "oauth") return false
+    val path = uri.path ?: return false
+    return path == "/callback" || path == "/callback/"
+  }
+
+  private fun clearStaleOAuthCallbackData(intent: Intent?, expectedScheme: String) {
+    if (isExpectedOAuthCallbackIntent(intent, expectedScheme)) {
+      runCatching { intent?.data = null }
+    }
+  }
+
+  private fun clearPendingWebAuthCancel() {
+    pendingWebAuthCancelRunnable?.let { mainHandler.removeCallbacks(it) }
+    pendingWebAuthCancelRunnable = null
+  }
+
+  private fun resolvePendingWebAuthCancel() {
+    clearPendingWebAuthCancel()
+    val promise = pendingWebAuthPromise ?: return
+    pendingWebAuthPromise = null
+    pendingWebAuthScheme = null
+    webAuthLaunchedBackground = false
+    runCatching {
+      promise.resolve(mapOf("type" to "cancel"))
+    }
+  }
+
+  private fun tryConsumeWebAuthIntent(intent: Intent?): Boolean {
+    val promise = pendingWebAuthPromise ?: return false
+    val expectedScheme = pendingWebAuthScheme ?: return false
+    if (!isExpectedOAuthCallbackIntent(intent, expectedScheme)) {
+      return false
+    }
+    val rawUrl = intent?.dataString ?: return false
+    clearPendingWebAuthCancel()
+    pendingWebAuthPromise = null
+    pendingWebAuthScheme = null
+    webAuthLaunchedBackground = false
+    // Clear consumed callback data on both the delivered intent and currentActivity.intent
+    // so future onResume cycles never replay it.
+    runCatching { intent.data = null }
+    val activityIntent = appContext.currentActivity?.intent
+    if (activityIntent != null && activityIntent.dataString == rawUrl) {
+      runCatching { activityIntent.data = null }
+    }
+    runCatching {
+      promise.resolve(mapOf("type" to "success", "url" to rawUrl))
+    }
+    return true
+  }
 
   private fun requireAppContext(): Context {
     return appContext.reactContext?.applicationContext
@@ -94,10 +194,11 @@ class MailxCoreBridgeModule : Module() {
     promise: Promise,
     errorCode: String,
     fallbackMessage: String,
+    executor: ExecutorService = ioExecutor,
     block: () -> Unit,
   ) {
     try {
-      ioExecutor.execute {
+      executor.execute {
         try {
           block()
         } catch (e: Throwable) {
@@ -146,6 +247,7 @@ class MailxCoreBridgeModule : Module() {
     }
 
     OnDestroy {
+      runOnMain { resolvePendingWebAuthCancel() }
       val clearedActive = ModuleEventBridge.detach(this@MailxCoreBridgeModule)
       if (clearedActive) {
         runCatching {
@@ -153,6 +255,40 @@ class MailxCoreBridgeModule : Module() {
         }
       }
       ioExecutor.shutdown()
+      backgroundRpcExecutor.shutdown()
+    }
+
+    OnNewIntent { intent ->
+      runOnMain {
+        if (!tryConsumeWebAuthIntent(intent)) {
+          // Clear orphaned OAuth callback intents so they cannot poison a later session.
+          clearStaleOAuthCallbackData(intent, pendingWebAuthScheme ?: "mailx")
+        }
+      }
+    }
+
+    OnActivityEntersBackground {
+      runOnMain {
+        if (pendingWebAuthPromise != null) {
+          webAuthLaunchedBackground = true
+        }
+      }
+    }
+
+    OnActivityEntersForeground {
+      mainHandler.post {
+        if (tryConsumeWebAuthIntent(appContext.currentActivity?.intent)) {
+          return@post
+        }
+        if (pendingWebAuthPromise != null && webAuthLaunchedBackground) {
+          clearPendingWebAuthCancel()
+          val runnable = Runnable {
+            resolvePendingWebAuthCancel()
+          }
+          pendingWebAuthCancelRunnable = runnable
+          mainHandler.postDelayed(runnable, 550L)
+        }
+      }
     }
 
     AsyncFunction("initCore") { dataDir: String?, promise: Promise ->
@@ -178,7 +314,13 @@ class MailxCoreBridgeModule : Module() {
     }
 
     AsyncFunction("invoke") { command: String, payloadJson: String, promise: Promise ->
-      runOnIo(promise, "MAILX_INVOKE_ERROR", "Failed to invoke MailxCore command") {
+      val executor =
+        if (command == "avatars_get" || command == "emails_request_previews") {
+          backgroundRpcExecutor
+        } else {
+          ioExecutor
+        }
+      runOnIo(promise, "MAILX_INVOKE_ERROR", "Failed to invoke MailxCore command", executor) {
         val result = MailxNativeBridge.nativeInvoke(command, payloadJson)
         promise.resolve(result)
       }
@@ -242,6 +384,56 @@ class MailxCoreBridgeModule : Module() {
           promise.resolve(false)
         }
       }
+    }
+
+    AsyncFunction("openWebAuthSession") { urlString: String, callbackScheme: String, promise: Promise ->
+      val uri = runCatching { Uri.parse(urlString) }.getOrNull()
+      val scheme = uri?.scheme?.lowercase(Locale.US)
+      val normalizedCallbackScheme = callbackScheme.trim().lowercase(Locale.ROOT)
+      if (
+        uri == null ||
+        scheme != "https" ||
+        uri.host.isNullOrBlank() ||
+        !isValidCustomCallbackScheme(normalizedCallbackScheme)
+      ) {
+        promise.reject("ERR_WEB_AUTH_INVALID_ARGS", "Invalid authentication URL or callback scheme", null)
+        return@AsyncFunction
+      }
+      mainHandler.post {
+        resolvePendingWebAuthCancel()
+        clearStaleOAuthCallbackData(appContext.currentActivity?.intent, normalizedCallbackScheme)
+        pendingWebAuthPromise = promise
+        pendingWebAuthScheme = normalizedCallbackScheme
+        webAuthLaunchedBackground = false
+        try {
+          val host = appContext.currentActivity ?: requireAppContext()
+          val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+            val customTabsExtras = Bundle().apply {
+              putBinder("android.support.customtabs.extra.SESSION", null)
+            }
+            putExtras(customTabsExtras)
+            if (host !is android.app.Activity) {
+              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+          }
+          host.startActivity(intent)
+          webAuthLaunchedBackground = true
+        } catch (e: ActivityNotFoundException) {
+          pendingWebAuthPromise = null
+          pendingWebAuthScheme = null
+          webAuthLaunchedBackground = false
+          promise.reject("ERR_WEB_AUTH_NO_BROWSER", "No browser available to complete sign-in", e)
+        } catch (e: Throwable) {
+          pendingWebAuthPromise = null
+          pendingWebAuthScheme = null
+          webAuthLaunchedBackground = false
+          promise.reject("ERR_WEB_AUTH", e.message ?: "Unable to launch web authentication", e)
+        }
+      }
+    }
+
+    Function("cancelWebAuthSession") {
+      mainHandler.post { resolvePendingWebAuthCancel() }
     }
 
     AsyncFunction("previewFile") { path: String, promise: Promise ->

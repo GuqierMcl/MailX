@@ -1,8 +1,13 @@
 import { uuid } from "expo";
 import type {
+  Account,
   AccountSyncState,
   ApiResult,
   AppError,
+  BeginOAuthAccount,
+  BeginOAuthReauthorization,
+  ConfirmOAuthMailbox,
+  CreateOAuthAccount,
   Draft,
   DraftChanged,
   E2eeBackupImportOutcome,
@@ -11,6 +16,7 @@ import type {
   E2eeSyncChanged,
   ErrorCode,
   InlineImage,
+  OAuthSignInResult,
   OutboxChanged,
   VerificationCodeCopyOutcome,
 } from "@mailx/generated/accounts";
@@ -21,15 +27,18 @@ import {
 
 import {
   beginBackgroundDrain,
+  cancelWebAuthSession,
   copySensitiveToClipboard,
   copyToClipboard,
   initCore,
   invokeRaw,
   openExternalUrl,
+  openWebAuthSession,
   previewFile,
   shareFile,
   shutdownCore,
   subscribeCoreEvents,
+  type WebAuthSessionResult,
 } from "../../modules/mailx-core-bridge";
 
 export interface MobileHostStatus {
@@ -76,6 +85,30 @@ export interface MobileInlineImagePreview {
   dataUri: string;
   mediaType: string;
 }
+
+export interface MobileOAuthBrowserStart {
+  sessionId: string;
+  authorizationUrl: string;
+}
+
+export interface MobileOAuthDeviceStart {
+  sessionId: string;
+  verificationUri: string;
+  verificationUriComplete: string | null;
+  userCode: string;
+  expiresInSecs: number;
+  intervalSecs: number;
+}
+
+export type MobileOAuthPollOutcome =
+  | { status: "pending" }
+  | { status: "complete"; result: OAuthSignInResult };
+
+export type MobileOAuthReauthPollOutcome =
+  | { status: "pending" }
+  | { status: "complete"; account: Account };
+
+export type { WebAuthSessionResult };
 
 export type FlagChangeStatus = "unchanged" | "queued" | "localOnly";
 
@@ -201,6 +234,58 @@ export const mobileClient = {
   accountsRemove: coreRpc.removeAccount,
   verifyDraftConnection: coreRpc.verifyDraftConnection,
   verifyAccountConnection: coreRpc.verifyAccountConnection,
+
+  // Mobile OAuth 2.0 (native custom-scheme redirect primary + RFC 8628 device-code fallback)
+  oauthBeginMobile: (input: BeginOAuthAccount) =>
+    rpcCall<MobileOAuthBrowserStart>("accounts_oauth_begin_mobile", {
+      providerId: input.providerId,
+      route: input.route,
+    }),
+  oauthReauthorizeMobile: (input: BeginOAuthReauthorization) =>
+    rpcCall<MobileOAuthBrowserStart>("accounts_oauth_reauthorize_mobile", {
+      providerId: input.providerId,
+      accountId: input.accountId,
+      expectedRevision: input.expectedRevision,
+    }),
+  oauthDeliverCallback: (sessionId: string, callbackUrl: string) =>
+    rpcCall<{ ok: true }>("accounts_oauth_deliver_callback", {
+      sessionId,
+      callbackUrl,
+    }),
+  oauthFinish: (sessionId: string) =>
+    rpcCall<OAuthSignInResult>("accounts_oauth_finish", { sessionId }),
+  oauthReauthorizeFinish: (sessionId: string) =>
+    rpcCall<Account>("accounts_oauth_reauthorize_finish", { sessionId }),
+  oauthBeginDevice: (input: BeginOAuthAccount) =>
+    rpcCall<MobileOAuthDeviceStart>("accounts_oauth_begin_device", {
+      providerId: input.providerId,
+      route: input.route,
+    }),
+  oauthReauthorizeDevice: (input: BeginOAuthReauthorization) =>
+    rpcCall<MobileOAuthDeviceStart>("accounts_oauth_reauthorize_device", {
+      providerId: input.providerId,
+      accountId: input.accountId,
+      expectedRevision: input.expectedRevision,
+    }),
+  oauthPoll: (sessionId: string) =>
+    rpcCall<MobileOAuthPollOutcome>("accounts_oauth_poll", { sessionId }),
+  oauthReauthorizePoll: (sessionId: string) =>
+    rpcCall<MobileOAuthReauthPollOutcome>("accounts_oauth_reauthorize_poll", {
+      sessionId,
+    }),
+  oauthConfirmMailbox: (input: ConfirmOAuthMailbox) =>
+    rpcCall<OAuthSignInResult>("accounts_oauth_confirm_mailbox", {
+      sessionId: input.sessionId,
+      emailAddress: input.emailAddress,
+    }),
+  oauthCreate: (input: CreateOAuthAccount) =>
+    rpcCall<Account>("accounts_oauth_create", {
+      sessionId: input.sessionId,
+      requestId: input.requestId,
+      profile: input.profile,
+    }),
+  oauthCancel: (sessionId: string) =>
+    rpcCall<{ ok: true }>("accounts_oauth_cancel", { sessionId }),
 
   accountsRefreshSync: coreRpc.refreshSync,
   syncStates: coreRpc.listSyncStates,
@@ -381,6 +466,8 @@ export const mobileClient = {
   copyToClipboard,
   copySensitiveToClipboard,
   openExternalUrl,
+  openWebAuthSession,
+  cancelWebAuthSession,
   previewFile,
   shareFile,
   beginBackgroundDrain,

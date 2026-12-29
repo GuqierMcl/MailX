@@ -58,6 +58,7 @@ fn registration(port: u16) -> ProviderRegistration {
         resource: None,
         allowed_targets: vec![],
         redirect_path: "/callback".into(),
+        mobile_redirect_uri: None,
         extra_authorize_params: vec![],
         login_hint: false,
         requires_client_secret: false,
@@ -2356,6 +2357,92 @@ async fn google_scope_echo_and_device_flow_rejection_for_confidential_clients() 
         DeviceCodeSession::begin(device_reg, &NetRoute::default())
             .await
             .err(),
+        Some(OAuthError::UnsupportedProvider)
+    );
+}
+
+#[test]
+fn mobile_redirect_uri_validation_accepts_custom_scheme_and_rejects_unsafe_forms() {
+    let mut valid = registration(1);
+    valid.mobile_redirect_uri = Some("mailx://oauth/callback".into());
+    valid.validate().unwrap();
+
+    for bad in [
+        "",
+        "http://127.0.0.1/callback",
+        "https://example.com/callback",
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+        "data:text/html,hi",
+        "mailx://user@oauth/callback",
+        "mailx://oauth/callback?foo=bar",
+        "mailx://oauth/callback#frag",
+        "mailx://oauth/callback\n",
+        "mailx://",
+        "not a url",
+    ] {
+        let mut reg = registration(1);
+        reg.mobile_redirect_uri = Some(bad.into());
+        assert_eq!(
+            reg.validate().err(),
+            Some(OAuthError::InvalidRegistration),
+            "expected InvalidRegistration for {bad:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn mobile_custom_scheme_session_completes_and_enforces_exact_target() {
+    let (port, task) = server(
+        r#"{"access_token":"m-access","refresh_token":"m-refresh","token_type":"Bearer","expires_in":3600,"scope":"mail"}"#,
+    )
+    .await;
+    let mut reg = registration(port);
+    reg.mobile_redirect_uri = Some("mailx://oauth/callback".into());
+
+    let (session, auth_url) = OAuthSession::begin_mobile(reg.clone(), None).unwrap();
+    let params: std::collections::HashMap<_, _> = auth_url.query_pairs().into_owned().collect();
+    assert_eq!(params["redirect_uri"], "mailx://oauth/callback");
+    assert_eq!(params["code_challenge_method"], "S256");
+
+    let callback = Url::parse(&format!(
+        "mailx://oauth/callback?code=m-code&state={}&session_state=abc",
+        params["state"]
+    ))
+    .unwrap();
+    let signed = session
+        .complete(&callback, &NetRoute::default(), &Identity, None)
+        .await
+        .unwrap();
+    let auth = signed.authorization().unwrap();
+    assert_eq!(auth.tokens.access_token.expose_secret(), "m-access");
+    let body = task.await.unwrap();
+    assert!(body.contains("redirect_uri=mailx%3A%2F%2Foauth%2Fcallback"));
+
+    for bad_callback in [
+        "other://oauth/callback?code=c&state=STATE",
+        "mailx://evil/callback?code=c&state=STATE",
+        "mailx://oauth/other?code=c&state=STATE",
+        "mailx://oauth/callback?code=c&state=STATE#access_token=injected",
+    ] {
+        let (session, auth_url) = OAuthSession::begin_mobile(reg.clone(), None).unwrap();
+        let params: std::collections::HashMap<_, _> = auth_url.query_pairs().into_owned().collect();
+        let url = Url::parse(&bad_callback.replace("STATE", &params["state"])).unwrap();
+        assert_eq!(
+            session
+                .complete(&url, &NetRoute::default(), &Identity, None)
+                .await
+                .err(),
+            Some(OAuthError::InvalidCallback),
+            "expected InvalidCallback for {bad_callback}"
+        );
+    }
+
+    // Registrations without mobile_redirect_uri return UnsupportedProvider.
+    let mut no_mobile = reg;
+    no_mobile.mobile_redirect_uri = None;
+    assert_eq!(
+        OAuthSession::begin_mobile(no_mobile, None).err(),
         Some(OAuthError::UnsupportedProvider)
     );
 }

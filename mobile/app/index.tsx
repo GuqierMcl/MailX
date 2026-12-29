@@ -1287,8 +1287,10 @@ export default function InboxScreen() {
   const leftEdgeSwipeGesture = useMemo(
     () =>
       Gesture.Pan()
-        .activeOffsetX([14, 999])
-        .failOffsetY([-20, 20])
+        .maxPointers(1)
+        .activeOffsetX(18)
+        .failOffsetX(-10)
+        .failOffsetY([-10, 10])
         .onEnd((event) => {
           if (event.translationX > 36 || event.velocityX > 350) {
             runOnJS(openDrawerFromEdge)();
@@ -3465,7 +3467,7 @@ export default function InboxScreen() {
         onOpenAccountSettings={(accountId) =>
           router.push({
             pathname: "/accounts/add",
-            params: { editId: encodeURIComponent(accountId) },
+            params: { editId: accountId },
           })
         }
       />

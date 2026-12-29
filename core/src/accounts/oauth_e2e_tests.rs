@@ -306,6 +306,7 @@ async fn lifecycle(rotating: bool) {
         resource: Some("urn:mail".into()),
         allowed_targets: vec![],
         redirect_path: "/callback".into(),
+        mobile_redirect_uri: None,
         extra_authorize_params: vec![],
         login_hint: false,
         requires_client_secret: false,
@@ -433,6 +434,7 @@ fn pending_fixture(port: u16) -> ProviderRegistration {
         resource: Some("urn:mail".into()),
         allowed_targets: vec![],
         redirect_path: "/callback".into(),
+        mobile_redirect_uri: None,
         extra_authorize_params: vec![],
         login_hint: false,
         requires_client_secret: false,
@@ -750,6 +752,7 @@ fn revoked_manager(token_port: u16, imap: u16, smtp: u16) -> Arc<TokenManager> {
         resource: None,
         allowed_targets: vec![],
         redirect_path: "/callback".into(),
+        mobile_redirect_uri: None,
         extra_authorize_params: vec![],
         login_hint: false,
         requires_client_secret: false,
@@ -1041,6 +1044,7 @@ fn policy_manager(token_port: u16) -> Arc<TokenManager> {
         resource: None,
         allowed_targets: vec![],
         redirect_path: "/callback".into(),
+        mobile_redirect_uri: None,
         extra_authorize_params: vec![],
         login_hint: false,
         requires_client_secret: false,
@@ -1381,6 +1385,7 @@ async fn session_coordinator_device_poll_preserves_pending_session_until_granted
         resource: None,
         allowed_targets: vec![],
         redirect_path: "/callback".into(),
+        mobile_redirect_uri: None,
         extra_authorize_params: vec![],
         login_hint: false,
         requires_client_secret: false,
@@ -1749,4 +1754,55 @@ async fn gmail_custom_oauth_stores_secret_only_in_secret_store_rotates_client_an
         reopened.sync_plan(&account.id),
         Err(crate::accounts::sync_plan::PlanError::CredentialUntrusted)
     ));
+}
+
+#[tokio::test]
+async fn session_coordinator_mobile_redirect_delivers_once_strips_bare_hash_and_rejects_replay() {
+    let (port, _count, oauth_task) = oauth_server(false).await;
+    let mut registration = pending_fixture(port);
+    registration.mobile_redirect_uri = Some("mailx://oauth/callback".into());
+
+    let coordinator = oauth_sessions::SessionCoordinator::default();
+    let start = coordinator
+        .begin_mobile(
+            registration,
+            Arc::new(FixtureIdentity::new(port)),
+            NetRoute::default(),
+            RouteInput::Direct,
+        )
+        .await
+        .unwrap();
+    let authorization = Url::parse(&start.authorization_url).unwrap();
+    let params: std::collections::HashMap<_, _> =
+        authorization.query_pairs().into_owned().collect();
+    assert_eq!(params["redirect_uri"], "mailx://oauth/callback");
+
+    // Oversized callback URLs (> 16 KiB) are rejected before consuming the one-shot sender.
+    let huge = format!("mailx://oauth/callback?pad={}", "a".repeat(17 * 1024));
+    assert_eq!(
+        coordinator.deliver_mobile_redirect(&start.session_id, &huge),
+        Err(OAuthError::InvalidCallback)
+    );
+
+    // Valid callback with a bare trailing `#` is accepted and completes token exchange.
+    let callback_with_trailing_hash = format!(
+        "mailx://oauth/callback?code=fixture-code&state={}#",
+        params["state"]
+    );
+    coordinator
+        .deliver_mobile_redirect(&start.session_id, &callback_with_trailing_hash)
+        .unwrap();
+
+    // Replay on the same session is rejected atomically.
+    assert_eq!(
+        coordinator.deliver_mobile_redirect(&start.session_id, &callback_with_trailing_hash),
+        Err(OAuthError::InvalidCallback)
+    );
+
+    assert_eq!(
+        coordinator.finish(&start.session_id).await.unwrap(),
+        oauth_sessions::SignInState::Verified("lin@example.com".into())
+    );
+    coordinator.created(&start.session_id);
+    oauth_task.abort();
 }

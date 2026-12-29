@@ -12,9 +12,10 @@ use std::time::{Duration, SystemTime};
 
 use mailx_core::secrets::SecretValue;
 use mailx_core::{
-    Activity, AddAttachmentRequest, AiService, AppError, Assistant, Draft, E2eeMergeStrategy,
-    ErrorCode, InlineImage, MAX_BACKUP_FILE_BYTES, MailxCore, SettingsStore,
-    VerificationCodeCopyOutcome,
+    Account, Activity, AddAttachmentRequest, AiService, AppError, Assistant, BeginOAuthAccount,
+    BeginOAuthReauthorization, ConfirmOAuthMailbox, CreateOAuthAccount, Draft, E2eeMergeStrategy,
+    ErrorCode, InlineImage, MAX_BACKUP_FILE_BYTES, MailxCore, OAuthSessionRequest,
+    OAuthSignInResult, SettingsStore, VerificationCodeCopyOutcome,
 };
 use mailx_host_rpc::{BatchIdArgs, EmptyArgs, HostRpcContext, RpcScope, parse_args, to_json};
 use serde::{Deserialize, Serialize};
@@ -208,6 +209,47 @@ struct InlineImagePreviewData {
     data_uri: String,
     media_type: String,
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DeliverOAuthCallbackArgs {
+    session_id: String,
+    callback_url: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MobileOAuthBrowserStart {
+    session_id: String,
+    authorization_url: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MobileOAuthDeviceStart {
+    session_id: String,
+    verification_uri: String,
+    verification_uri_complete: Option<String>,
+    user_code: String,
+    expires_in_secs: u64,
+    interval_secs: u64,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+enum MobileOAuthPollOutcome {
+    Pending,
+    Complete { result: OAuthSignInResult },
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+enum MobileOAuthReauthPollOutcome {
+    Pending,
+    Complete { account: Box<Account> },
+}
+
+const MOBILE_OAUTH_POLL_WAIT: Duration = Duration::from_secs(5);
 
 const MAX_ATTACHMENT_FILES: usize = 100;
 
@@ -849,6 +891,133 @@ pub(crate) fn dispatch(
             let args: BatchIdArgs = parse_args(payload)?;
             host.core.undo_delete(&args.batch_id)?;
             Ok(Value::Null)
+        }
+
+        // Mobile OAuth 2.0 (native custom-scheme redirect primary + RFC 8628 device-code fallback)
+        "accounts_oauth_begin_mobile" => {
+            let args: BeginOAuthAccount = parse_args(payload)?;
+            let core = host.core.clone();
+            let started = crate::block_on_tokio(&host.runtime, move || {
+                Box::pin(async move { core.begin_oauth_account_mobile(args).await })
+            })??;
+            to_json(MobileOAuthBrowserStart {
+                session_id: started.session_id,
+                authorization_url: started.authorization_url,
+            })
+        }
+        "accounts_oauth_reauthorize_mobile" => {
+            let args: BeginOAuthReauthorization = parse_args(payload)?;
+            let core = host.core.clone();
+            let started = crate::block_on_tokio(&host.runtime, move || {
+                Box::pin(async move { core.begin_oauth_reauthorization_mobile(args).await })
+            })??;
+            to_json(MobileOAuthBrowserStart {
+                session_id: started.session_id,
+                authorization_url: started.authorization_url,
+            })
+        }
+        "accounts_oauth_deliver_callback" => {
+            let args: DeliverOAuthCallbackArgs = parse_args(payload)?;
+            host.core
+                .deliver_oauth_mobile_callback(&args.session_id, &args.callback_url)?;
+            Ok(json!({ "ok": true }))
+        }
+        "accounts_oauth_finish" => {
+            let args: OAuthSessionRequest = parse_args(payload)?;
+            let core = host.core.clone();
+            let result = crate::block_on_tokio(&host.runtime, move || {
+                Box::pin(async move { core.finish_oauth_account(args).await })
+            })??;
+            to_json(result)
+        }
+        "accounts_oauth_reauthorize_finish" => {
+            let args: OAuthSessionRequest = parse_args(payload)?;
+            let core = host.core.clone();
+            let account = crate::block_on_tokio(&host.runtime, move || {
+                Box::pin(async move { core.finish_oauth_reauthorization(args).await })
+            })??;
+            to_json(account)
+        }
+        "accounts_oauth_begin_device" => {
+            let args: BeginOAuthAccount = parse_args(payload)?;
+            let core = host.core.clone();
+            let started = crate::block_on_tokio(&host.runtime, move || {
+                Box::pin(async move { core.begin_oauth_account_device(args).await })
+            })??;
+            to_json(MobileOAuthDeviceStart {
+                session_id: started.session_id,
+                verification_uri: started.verification_uri,
+                verification_uri_complete: started.verification_uri_complete,
+                user_code: started.user_code,
+                expires_in_secs: started.expires_in_secs,
+                interval_secs: started.interval_secs,
+            })
+        }
+        "accounts_oauth_reauthorize_device" => {
+            let args: BeginOAuthReauthorization = parse_args(payload)?;
+            let core = host.core.clone();
+            let started = crate::block_on_tokio(&host.runtime, move || {
+                Box::pin(async move { core.begin_oauth_reauthorization_device(args).await })
+            })??;
+            to_json(MobileOAuthDeviceStart {
+                session_id: started.session_id,
+                verification_uri: started.verification_uri,
+                verification_uri_complete: started.verification_uri_complete,
+                user_code: started.user_code,
+                expires_in_secs: started.expires_in_secs,
+                interval_secs: started.interval_secs,
+            })
+        }
+        "accounts_oauth_poll" => {
+            let args: OAuthSessionRequest = parse_args(payload)?;
+            let core = host.core.clone();
+            let polled = crate::block_on_tokio(&host.runtime, move || {
+                Box::pin(async move {
+                    core.poll_finish_oauth_account(args, MOBILE_OAUTH_POLL_WAIT)
+                        .await
+                })
+            })??;
+            to_json(match polled {
+                Some(result) => MobileOAuthPollOutcome::Complete { result },
+                None => MobileOAuthPollOutcome::Pending,
+            })
+        }
+        "accounts_oauth_reauthorize_poll" => {
+            let args: OAuthSessionRequest = parse_args(payload)?;
+            let core = host.core.clone();
+            let polled = crate::block_on_tokio(&host.runtime, move || {
+                Box::pin(async move {
+                    core.poll_finish_oauth_reauthorization(args, MOBILE_OAUTH_POLL_WAIT)
+                        .await
+                })
+            })??;
+            to_json(match polled {
+                Some(account) => MobileOAuthReauthPollOutcome::Complete {
+                    account: Box::new(account),
+                },
+                None => MobileOAuthReauthPollOutcome::Pending,
+            })
+        }
+        "accounts_oauth_confirm_mailbox" => {
+            let args: ConfirmOAuthMailbox = parse_args(payload)?;
+            let core = host.core.clone();
+            let result = crate::block_on_tokio(&host.runtime, move || {
+                Box::pin(async move { core.confirm_oauth_mailbox(args).await })
+            })??;
+            to_json(result)
+        }
+        "accounts_oauth_create" => {
+            let args: CreateOAuthAccount = parse_args(payload)?;
+            let core = host.core.clone();
+            let account = crate::block_on_tokio(&host.runtime, move || {
+                Box::pin(async move { core.create_oauth_account(args).await })
+            })??;
+            to_json(account)
+        }
+        "accounts_oauth_cancel" => {
+            let args: OAuthSessionRequest = parse_args(payload)?;
+            host.core.cancel_oauth_account(args)?;
+            Ok(json!({ "ok": true }))
         }
 
         _ => Err(AppError::validation("command")),

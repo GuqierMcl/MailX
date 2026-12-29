@@ -24,6 +24,8 @@ const BROWSER_WAIT: Duration = Duration::from_secs(300);
 /// After the browser returned: time to give an address and name the account.
 const READY_LIFETIME: Duration = Duration::from_secs(900);
 const MAX_SESSIONS: usize = 8;
+/// Upper bound for mobile custom-scheme callback URLs delivered from native OS.
+const MAX_MOBILE_CALLBACK_BYTES: usize = 16 * 1024;
 /// Typed mailbox addresses tried per session before it is dropped.
 pub(crate) const MAX_MAILBOX_ATTEMPTS: u8 = 5;
 
@@ -89,6 +91,7 @@ struct Entry {
     route: Arc<NetRoute>,
     deadline: Mutex<Instant>,
     state: Mutex<State>,
+    redirect_tx: Mutex<Option<tokio::sync::oneshot::Sender<url::Url>>>,
     abort: tokio::task::AbortHandle,
     /// Held for as long as the session exists, so a signed-in session still
     /// counts against the limit.
@@ -99,6 +102,7 @@ struct PendingEntrySpec {
     verifier: Arc<dyn IdentityVerifier>,
     route: Arc<NetRoute>,
     deadline: Instant,
+    redirect_tx: Option<tokio::sync::oneshot::Sender<url::Url>>,
     permit: tokio::sync::OwnedSemaphorePermit,
 }
 impl Entry {
@@ -163,6 +167,75 @@ impl SessionCoordinator {
             None,
         )
         .await
+    }
+    /// A new account via native mobile custom-scheme redirect (`mailx://oauth/callback`).
+    pub(crate) async fn begin_mobile(
+        &self,
+        registration: ProviderRegistration,
+        verifier: Arc<dyn IdentityVerifier>,
+        route: NetRoute,
+        route_input: RouteInput,
+    ) -> Result<OAuthAuthorizationStart, OAuthError> {
+        self.begin_target_mobile(
+            registration,
+            verifier,
+            route,
+            Kind::Create { route: route_input },
+            None,
+        )
+        .await
+    }
+    /// An existing account via native mobile custom-scheme redirect (`mailx://oauth/callback`).
+    pub(crate) async fn begin_reauthorization_mobile(
+        &self,
+        registration: ProviderRegistration,
+        verifier: Arc<dyn IdentityVerifier>,
+        route: NetRoute,
+        request: CreateAccountRequest,
+        account_id: String,
+        expected_revision: u32,
+    ) -> Result<OAuthAuthorizationStart, OAuthError> {
+        let mailbox = self.prepare_reauthorization_mailbox(&registration, request)?;
+        self.begin_target_mobile(
+            registration,
+            verifier,
+            route,
+            Kind::Reauthorize {
+                account_id,
+                expected_revision,
+            },
+            Some(mailbox),
+        )
+        .await
+    }
+    /// Delivers the OS callback URL received by a mobile auth session.
+    /// Consumes the one-shot channel atomically so replay is rejected.
+    pub(crate) fn deliver_mobile_redirect(
+        &self,
+        session_id: &str,
+        raw_callback_url: &str,
+    ) -> Result<(), OAuthError> {
+        if raw_callback_url.is_empty()
+            || raw_callback_url.len() > MAX_MOBILE_CALLBACK_BYTES
+            || raw_callback_url.chars().any(char::is_control)
+        {
+            return Err(OAuthError::InvalidCallback);
+        }
+        // Some mobile browsers append a bare `#` to custom-scheme redirects;
+        // strip only an empty trailing `#` while preserving any non-empty fragment
+        // so `OAuthSession::complete` still rejects `#access_token=...` payloads.
+        let cleaned = raw_callback_url
+            .strip_suffix('#')
+            .unwrap_or(raw_callback_url);
+        let url = url::Url::parse(cleaned).map_err(|_| OAuthError::InvalidCallback)?;
+        let entry = self.get(session_id)?;
+        let tx = entry
+            .redirect_tx
+            .lock()
+            .map_err(|_| OAuthError::Storage)?
+            .take()
+            .ok_or(OAuthError::InvalidCallback)?;
+        tx.send(url).map_err(|_| OAuthError::ExpiredSession)
     }
     /// A new account via RFC 8628 device authorization flow (remote Web host).
     pub(crate) async fn begin_device(
@@ -305,6 +378,7 @@ impl SessionCoordinator {
             route: spec.route,
             deadline: Mutex::new(spec.deadline),
             state: Mutex::new(State::Waiting(Some(task))),
+            redirect_tx: Mutex::new(spec.redirect_tx),
             abort,
             _permit: spec.permit,
         });
@@ -365,6 +439,54 @@ impl SessionCoordinator {
                 verifier,
                 route,
                 deadline: Instant::now() + BROWSER_WAIT,
+                redirect_tx: None,
+                permit,
+            },
+            task,
+        )?;
+        Ok(OAuthAuthorizationStart {
+            session_id,
+            authorization_url: url.to_string(),
+        })
+    }
+    async fn begin_target_mobile(
+        &self,
+        registration: ProviderRegistration,
+        verifier: Arc<dyn IdentityVerifier>,
+        route: NetRoute,
+        kind: Kind,
+        known_mailbox: Option<String>,
+    ) -> Result<OAuthAuthorizationStart, OAuthError> {
+        let permit = self.reserve_slot()?;
+        let (session, url) = OAuthSession::begin_mobile(registration, known_mailbox.as_deref())?;
+        let session_id = uuid::Uuid::new_v4().to_string();
+        let (tx, rx) = tokio::sync::oneshot::channel::<url::Url>();
+        let route = Arc::new(route);
+        let task_route = route.clone();
+        let task_verifier = verifier.clone();
+        let task = tokio::spawn(async move {
+            tokio::time::timeout(BROWSER_WAIT, async move {
+                let callback = rx.await.map_err(|_| OAuthError::AuthorizationDenied)?;
+                session
+                    .complete(
+                        &callback,
+                        &task_route,
+                        task_verifier.as_ref(),
+                        known_mailbox.as_deref(),
+                    )
+                    .await
+            })
+            .await
+            .map_err(|_| OAuthError::ExpiredSession)?
+        });
+        self.register_entry(
+            session_id.clone(),
+            PendingEntrySpec {
+                kind,
+                verifier,
+                route,
+                deadline: Instant::now() + BROWSER_WAIT,
+                redirect_tx: Some(tx),
                 permit,
             },
             task,
@@ -404,6 +526,7 @@ impl SessionCoordinator {
                 verifier,
                 route,
                 deadline: Instant::now() + Duration::from_secs(prompt.expires_in_secs),
+                redirect_tx: None,
                 permit,
             },
             task,
@@ -452,6 +575,9 @@ impl SessionCoordinator {
         self.closed.store(true, Ordering::SeqCst);
         if let Ok(mut pending) = self.pending.lock() {
             for (_, entry) in pending.drain() {
+                if let Ok(mut tx) = entry.redirect_tx.lock() {
+                    *tx = None;
+                }
                 entry.abort.abort();
             }
         }
@@ -463,6 +589,9 @@ impl SessionCoordinator {
             .map_err(|_| OAuthError::Storage)?
             .remove(session_id)
         {
+            if let Ok(mut tx) = entry.redirect_tx.lock() {
+                *tx = None;
+            }
             entry.abort.abort();
         }
         Ok(())
@@ -750,6 +879,9 @@ impl Drop for SessionCoordinator {
     fn drop(&mut self) {
         if let Ok(mut pending) = self.pending.lock() {
             for (_, entry) in pending.drain() {
+                if let Ok(mut tx) = entry.redirect_tx.lock() {
+                    *tx = None;
+                }
                 entry.abort.abort();
             }
         }

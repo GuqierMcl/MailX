@@ -147,9 +147,10 @@ export default function AccountsScreen() {
                         Haptics.ImpactFeedbackStyle.Light,
                       );
                     }
-                    router.push(
-                      `/accounts/add?editId=${encodeURIComponent(account.id)}`,
-                    );
+                    router.push({
+                      pathname: "/accounts/add",
+                      params: { editId: account.id },
+                    });
                   }}
                   accessibilityRole="button"
                   accessibilityLabel={`${account.displayName}, ${account.emailAddress}`}

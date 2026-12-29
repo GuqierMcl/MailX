@@ -1,4 +1,4 @@
-import React, { useRef } from "react";
+import React, { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import {
   Image,
   Platform,
@@ -9,9 +9,14 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
-import ReanimatedSwipeable, {
-  type SwipeableMethods,
-} from "react-native-gesture-handler/ReanimatedSwipeable";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
+import Animated, {
+  cancelAnimation,
+  runOnJS,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+} from "react-native-reanimated";
 import { useTranslation } from "react-i18next";
 
 import type {
@@ -31,6 +36,17 @@ import {
   HighlightedSnippet,
   HighlightedText,
 } from "@/features/mail/HighlightedText";
+import {
+  computeMailRowSwipeTranslation,
+  MAIL_ROW_SWIPE_ACTIVE_X,
+  MAIL_ROW_SWIPE_COMMIT_OFFSET,
+  MAIL_ROW_SWIPE_DISABLED_FAIL_X,
+  MAIL_ROW_SWIPE_FAIL_Y,
+  nextMailRowSwipeArmedDirection,
+  resolveCommittedMailRowSwipeDirection,
+  type MailRowSwipeArmedDirection,
+  type MailRowSwipeDirection,
+} from "@/lib/mail-row-swipe";
 import { SenderAvatar } from "@/features/mail/SenderAvatar";
 import type { ListVerificationCodesController } from "@/features/mail/useListVerificationCodes";
 import { VerificationCodeChip } from "@/features/mail/VerificationCodeChip";
@@ -153,7 +169,11 @@ export function MailRow({
 }: MailRowProps) {
   const { t, i18n } = useTranslation();
   const { palette } = useMailxTheme();
-  const swipeRef = useRef<SwipeableMethods | null>(null);
+  const translateX = useSharedValue(0);
+  const anchorX = useSharedValue(0);
+  const armedDirection = useSharedValue<MailRowSwipeArmedDirection>(0);
+  const didActivate = useSharedValue(false);
+  const swipeSuppressUntilRef = useRef(0);
 
   const metrics = getMailRowMetrics(listDensity, previewLines);
   const threadGroup = email.threadGroup ?? null;
@@ -319,6 +339,182 @@ export function MailRow({
     );
   };
 
+  const canSwipeLeft = Boolean(effectiveSwipeLeft);
+  const canSwipeRight = Boolean(effectiveSwipeRight);
+  const swipeTargetRef = useRef({
+    email,
+    effectiveSwipeLeft,
+    effectiveSwipeRight,
+    onSwipeAction,
+  });
+  swipeTargetRef.current = {
+    email,
+    effectiveSwipeLeft,
+    effectiveSwipeRight,
+    onSwipeAction,
+  };
+
+  const markSwipeActive = useCallback(() => {
+    swipeSuppressUntilRef.current = Number.POSITIVE_INFINITY;
+  }, []);
+
+  const markSwipeFinished = useCallback(() => {
+    swipeSuppressUntilRef.current = Date.now() + 180;
+  }, []);
+
+  const fireThresholdHaptic = useCallback(() => {
+    if (Platform.OS === "ios") {
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    }
+  }, []);
+
+  const commitSwipe = useCallback((direction: MailRowSwipeDirection) => {
+    const target = swipeTargetRef.current;
+    const action =
+      direction === "right"
+        ? target.effectiveSwipeRight
+        : target.effectiveSwipeLeft;
+    if (!action) return;
+    if (Platform.OS === "ios") {
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    }
+    target.onSwipeAction(target.email, action);
+  }, []);
+
+  useLayoutEffect(() => {
+    cancelAnimation(translateX);
+    translateX.value = 0;
+    anchorX.value = 0;
+    armedDirection.value = 0;
+    didActivate.value = false;
+    swipeSuppressUntilRef.current = 0;
+  }, [
+    anchorX,
+    armedDirection,
+    canSwipeLeft,
+    canSwipeRight,
+    didActivate,
+    email.id,
+    selectionMode,
+    translateX,
+  ]);
+
+  const panGesture = useMemo(() => {
+    let gesture = Gesture.Pan()
+      .maxPointers(1)
+      .failOffsetY([-MAIL_ROW_SWIPE_FAIL_Y, MAIL_ROW_SWIPE_FAIL_Y]);
+
+    if (canSwipeLeft && canSwipeRight) {
+      gesture = gesture.activeOffsetX([
+        -MAIL_ROW_SWIPE_ACTIVE_X,
+        MAIL_ROW_SWIPE_ACTIVE_X,
+      ]);
+    } else if (canSwipeLeft) {
+      gesture = gesture
+        .activeOffsetX(-MAIL_ROW_SWIPE_ACTIVE_X)
+        .failOffsetX(MAIL_ROW_SWIPE_DISABLED_FAIL_X);
+    } else if (canSwipeRight) {
+      gesture = gesture
+        .activeOffsetX(MAIL_ROW_SWIPE_ACTIVE_X)
+        .failOffsetX(-MAIL_ROW_SWIPE_DISABLED_FAIL_X);
+    }
+
+    return gesture
+      .onStart((event) => {
+        cancelAnimation(translateX);
+        anchorX.value = event.translationX;
+        armedDirection.value = 0;
+        didActivate.value = true;
+        runOnJS(markSwipeActive)();
+      })
+      .onUpdate((event) => {
+        const next = computeMailRowSwipeTranslation(
+          event.translationX - anchorX.value,
+          canSwipeLeft,
+          canSwipeRight,
+        );
+        translateX.value = next;
+        const nextArmed = nextMailRowSwipeArmedDirection(
+          next,
+          armedDirection.value,
+        );
+        if (nextArmed !== armedDirection.value) {
+          armedDirection.value = nextArmed;
+          if (nextArmed !== 0) {
+            runOnJS(fireThresholdHaptic)();
+          }
+        }
+      })
+      .onEnd((event) => {
+        const direction = resolveCommittedMailRowSwipeDirection(
+          translateX.value,
+          event.velocityX,
+          canSwipeLeft,
+          canSwipeRight,
+        );
+        if (direction) {
+          runOnJS(commitSwipe)(direction);
+        }
+      })
+      .onFinalize(() => {
+        armedDirection.value = 0;
+        if (translateX.value !== 0) {
+          translateX.value = withSpring(0, {
+            damping: 28,
+            stiffness: 340,
+            mass: 0.8,
+          });
+        }
+        if (didActivate.value) {
+          didActivate.value = false;
+          runOnJS(markSwipeFinished)();
+        }
+      });
+  }, [
+    anchorX,
+    armedDirection,
+    canSwipeLeft,
+    canSwipeRight,
+    commitSwipe,
+    didActivate,
+    fireThresholdHaptic,
+    markSwipeActive,
+    markSwipeFinished,
+    translateX,
+  ]);
+
+  const cardAnimatedStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: translateX.value }],
+  }));
+
+  const leftPaneAnimatedStyle = useAnimatedStyle(() => ({
+    opacity: translateX.value > 0.5 ? 1 : 0,
+  }));
+
+  const rightPaneAnimatedStyle = useAnimatedStyle(() => ({
+    opacity: translateX.value < -0.5 ? 1 : 0,
+  }));
+
+  const leftActionIconAnimatedStyle = useAnimatedStyle(() => {
+    const progress = Math.min(
+      1,
+      Math.max(0, translateX.value / MAIL_ROW_SWIPE_COMMIT_OFFSET),
+    );
+    const scale =
+      0.86 + progress * 0.16 + (armedDirection.value === 1 ? 0.06 : 0);
+    return { transform: [{ scale }] };
+  });
+
+  const rightActionIconAnimatedStyle = useAnimatedStyle(() => {
+    const progress = Math.min(
+      1,
+      Math.max(0, -translateX.value / MAIL_ROW_SWIPE_COMMIT_OFFSET),
+    );
+    const scale =
+      0.86 + progress * 0.16 + (armedDirection.value === -1 ? 0.06 : 0);
+    return { transform: [{ scale }] };
+  });
+
   const renderActionPane = (
     action: SupportedMobileSwipeAction,
     align: "left" | "right",
@@ -378,7 +574,14 @@ export function MailRow({
           },
         ]}
       >
-        <View style={styles.swipeActionInner}>
+        <Animated.View
+          style={[
+            styles.swipeActionInner,
+            align === "left"
+              ? leftActionIconAnimatedStyle
+              : rightActionIconAnimatedStyle,
+          ]}
+        >
           <Ionicons name={iconName} size={20} color={palette.onBrand} />
           <Text
             style={[styles.swipeActionLabel, { color: palette.onBrand }]}
@@ -386,25 +589,21 @@ export function MailRow({
           >
             {label}
           </Text>
-        </View>
+        </Animated.View>
       </View>
     );
-  };
-
-  const triggerSwipe = (action: SupportedMobileSwipeAction) => {
-    if (Platform.OS === "ios") {
-      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    }
-    swipeRef.current?.close();
-    onSwipeAction(email, action);
   };
 
   const pressedBg = palette.rowPressBg;
 
   const rowBody = (
     <Pressable
-      onPress={() => onPress(email)}
+      onPress={() => {
+        if (Date.now() < swipeSuppressUntilRef.current) return;
+        onPress(email);
+      }}
       onLongPress={() => {
+        if (Date.now() < swipeSuppressUntilRef.current) return;
         if (Platform.OS === "ios") {
           void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
         }
@@ -451,6 +650,7 @@ export function MailRow({
       <View style={styles.avatarSlot}>
         <Pressable
           onPress={(ev) => {
+            if (Date.now() < swipeSuppressUntilRef.current) return;
             ev.stopPropagation?.();
             if (Platform.OS === "ios") {
               void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -904,31 +1104,31 @@ export function MailRow({
 
   return (
     <View>
-      <ReanimatedSwipeable
-        ref={swipeRef}
-        friction={2}
-        leftThreshold={68}
-        rightThreshold={68}
-        renderLeftActions={
-          effectiveSwipeRight
-            ? () => renderActionPane(effectiveSwipeRight, "left")
-            : undefined
-        }
-        renderRightActions={
-          effectiveSwipeLeft
-            ? () => renderActionPane(effectiveSwipeLeft, "right")
-            : undefined
-        }
-        onSwipeableOpen={(direction) => {
-          if (direction === "right" && effectiveSwipeRight) {
-            triggerSwipe(effectiveSwipeRight);
-          } else if (direction === "left" && effectiveSwipeLeft) {
-            triggerSwipe(effectiveSwipeLeft);
-          }
-        }}
-      >
-        <View style={{ backgroundColor: palette.surface }}>{rowBody}</View>
-      </ReanimatedSwipeable>
+      <GestureDetector gesture={panGesture} touchAction="pan-y">
+        <View style={styles.swipeContainer}>
+          {effectiveSwipeRight ? (
+            <Animated.View
+              pointerEvents="none"
+              style={[styles.swipeBackdrop, leftPaneAnimatedStyle]}
+            >
+              {renderActionPane(effectiveSwipeRight, "left")}
+            </Animated.View>
+          ) : null}
+          {effectiveSwipeLeft ? (
+            <Animated.View
+              pointerEvents="none"
+              style={[styles.swipeBackdrop, rightPaneAnimatedStyle]}
+            >
+              {renderActionPane(effectiveSwipeLeft, "right")}
+            </Animated.View>
+          ) : null}
+          <Animated.View
+            style={[{ backgroundColor: palette.surface }, cardAnimatedStyle]}
+          >
+            {rowBody}
+          </Animated.View>
+        </View>
+      </GestureDetector>
       {divider}
     </View>
   );
@@ -1167,10 +1367,17 @@ const styles = StyleSheet.create({
     marginRight: 18,
     borderRadius: 1,
   },
+  swipeContainer: {
+    overflow: "hidden",
+    position: "relative",
+  },
+  swipeBackdrop: {
+    ...StyleSheet.absoluteFill,
+  },
   swipeAction: {
+    flex: 1,
     justifyContent: "center",
     paddingHorizontal: 22,
-    minWidth: 96,
   },
   swipeActionInner: {
     alignItems: "center",

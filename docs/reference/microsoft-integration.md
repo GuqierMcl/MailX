@@ -37,7 +37,7 @@ QQ 邮箱、腾讯企业邮等服务商设置里的“Exchange”指 ActiveSync 
 | 授权端点 | 新 Graph 入口统一使用 `https://login.microsoftonline.com/common/oauth2/v2.0/authorize`（新登录按 `id_token` 的 `tid` 自动归类为 `microsoft-personal-graph-v1` 或 `microsoft-work-graph-v1`）；旧版兼容项保留 `/consumers/` 与 `/organizations/` |
 | 令牌端点 | 新 Graph 入口为 `https://login.microsoftonline.com/common/oauth2/v2.0/token`（设备码端点同目录 `/devicecode`）；旧版兼容项保留 `/consumers/` 与 `/organizations/` |
 | 平台 | 移动和桌面应用程序 |
-| 重定向 URI | `http://localhost`、`http://127.0.0.1`；后者只能通过应用清单添加 [S6] |
+| 重定向 URI | `http://localhost`、`http://127.0.0.1`、`mailx://oauth/callback`；其中 `http://127.0.0.1` 只能通过应用清单添加 [S6]，`mailx://oauth/callback` 供移动端原生授权会话（iOS `ASWebAuthenticationSession` / Android Custom Tabs）回调 |
 | 声明的委托权限 | Microsoft Graph：`offline_access`、`openid`、`email`、`profile`、`User.Read`、`Mail.ReadWrite`、`Mail.Send`；旧版兼容另保留 Office 365 Exchange Online 的 `IMAP.AccessAsUser.All`、`SMTP.Send` |
 | 请求的 scope | 新 Graph 注册项：`offline_access openid profile email https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send`；旧版 IMAP 兼容项沿用 `outlook.office.com` 作用域 |
 | 浏览器授权试跑 | 已成功取得授权码回调 |
@@ -45,7 +45,7 @@ QQ 邮箱、腾讯企业邮等服务商设置里的“Exchange”指 ActiveSync 
 
 注册规则对实现的约束：
 
-- 已注册的重定向 URI 是 `http://localhost` 与 `http://127.0.0.1`，**没有路径**，所以注册项的 `redirectPath` 为空，回调地址是 `http://127.0.0.1:{port}`；同时支持个人账号的应用不允许回调地址带查询参数 [S6]。
+- 桌面端已注册的重定向 URI 是 `http://localhost` 与 `http://127.0.0.1`，**没有路径**，所以注册项的 `redirectPath` 为空，回调地址是 `http://127.0.0.1:{port}`；移动端另外注册了自定义 scheme 重定向 `mailx://oauth/callback`（`mobile_redirect_uri`），用于系统授权页回调，并保留 RFC 8628 设备授权码作为兜底。同时支持个人账号的应用不允许回调地址带查询参数 [S6]。
 - 微软建议使用 `127.0.0.1` 而非 `localhost`，避免防火墙或网络设置导致回调失败 [S6]。
 - 应用建在个人 Microsoft 账号的目录中，**按微软规定不能进行发布者验证** [S7]。发布者验证需要以组织身份加入 Microsoft AI Cloud Partner Program 并通过审核，在工作或学校账号的目录中注册应用，并设置经 DNS 验证的自有发布者域名（不能是 `*.onmicrosoft.com`）。将来如需验证，要在组织目录中重新注册，客户端 ID 随之改变，已登录账号需重新登录一次。
 

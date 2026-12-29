@@ -88,6 +88,7 @@
 ## Microsoft Outlook
 
 - 文件：`outlook.svg`，48 × 48 静态 SVG，8,832 字节，直接保存 Microsoft 官方原文件；统一用于浅深主题，透明背景，没有修改路径、渐变或尺寸。用于“Outlook”入口（`microsoft-personal`，Outlook.com、Hotmail、Live 个人邮箱）。
+- 移动端栅格副本：`outlook.png`，48 × 48 RGBA PNG，3,099 字节。因 React Native 端需打包 PNG，由上述官方 `outlook.svg` 经 `@resvg/resvg-js` 按原始 48 × 48 画布忠实栅格解码生成，未裁切、缩放、去背景、改色或重画；原 SVG SHA-256：`81bfb24bb128298a9ed0ea6fe8d9ba8cff703b26d6a7cbd18cc4314cecba8f1f`；本地 PNG SHA-256：`9b17824559ca8f69e4837b7bbd69e3739a1413ecb6ee1d3e92d442982ebe7e86`。
 - 来源页面：Microsoft 365 产品图标，由 Microsoft 的 Fluent UI 文档说明：[`M365ProductIconsImplementation.md`](https://github.com/microsoft/fluentui/blob/master/apps/public-docsite/src/pages/Styles/M365ProductIconsPage/docs/web/M365ProductIconsImplementation.md)（`github.com/microsoft/fluentui`，路径 `apps/public-docsite/src/pages/Styles/M365ProductIconsPage/docs/web/`），其中把网页图标指向 `https://res-1.cdn.office.net/files/fabric-cdn-prod_20251008.001/assets/brand-icons/product/svg/{product}_48x1.svg`。核验日期：2026-11-10。
 - 原图：[`outlook_48x1.svg`](https://res-1.cdn.office.net/files/fabric-cdn-prod_20251008.001/assets/brand-icons/product/svg/outlook_48x1.svg)，`content-type: image/svg+xml`，`last-modified: Thu, 09 Oct 2025 07:37:12 GMT`。本地文件与下载原件字节一致；只含路径与内部渐变，没有脚本、外部资源或字体依赖。
 - 使用条件：依 [Microsoft Fabric Assets License](https://aka.ms/fluentui-assets-license)（`microsoft_fabric_assets_license_agreement_nov_2019.pdf`）第 1(b) 条，可以用这些素材“说明应用与一项或多项 Microsoft 产品和服务集成”；附件 1 允许在不可点击的并列清单中使用图标，旁边须有完整产品名称，图标保持原样、全彩正色版本。MailX 在服务商列表和账号标识里，图标旁边都显示“Outlook”名称，不作改色、反色、裁切或变形，也不让它充当可点击的 Microsoft 标识。许可证条款以原文为准，发布前如需更严格的判断应由权利人确认。
@@ -95,6 +96,7 @@
 ## Microsoft 365（Microsoft 标识）
 
 - 文件：`microsoft.svg`，21 × 21 静态 SVG，343 字节，直接保存 Microsoft 官方原文件（四色方块标识，`<title>MS-SymbolLockup</title>`）；统一用于浅深主题，透明背景，没有修改。用于“Microsoft 365”入口（`microsoft-work`，工作或学校邮箱）。
+- 移动端栅格副本：`microsoft.png`，21 × 21 RGBA PNG，134 字节。因 React Native 端需打包 PNG，由上述官方 `microsoft.svg` 经 `@resvg/resvg-js` 按原始 21 × 21 画布忠实栅格解码生成，未裁切、缩放、去背景、改色或重画；原 SVG SHA-256：`929f48f88c8ca7f3f5d294be47ec4caf51acc28ac25340c19a903125d7ecd84a`；本地 PNG SHA-256：`0d37bcaf143586bcba86dd2fcfac77ec5e38e4cdfdecc3e8ff8eddcfe3c7732c`。
 - 来源页面：Microsoft Learn [Sign in with Microsoft branding guidelines](https://learn.microsoft.com/en-us/entra/identity-platform/howto-add-branding-in-apps)，提供该文件供应用使用，并说明：用户尚未登录时，应称“工作或学校账号”，并用 Microsoft 标识表示这些账号由 Microsoft 管理；不得改动标识。核验日期：2026-11-10。
 - 原图：[`ms-symbollockup_mssymbol_19.svg`](https://learn.microsoft.com/en-us/entra/identity-platform/media/howto-add-branding-in-apps/ms-symbollockup_mssymbol_19.svg)。本地文件与下载原件字节一致，只含四个纯色矩形，没有脚本、外部资源或字体依赖。
 - 此入口表示 Microsoft 工作或学校账号的浏览器登录，采用登录品牌指南指定的 Microsoft 标识。独立的自建 Exchange 入口采用下面的 Exchange 产品图标；两者分别标识云端登录和自建服务器接入。
@@ -165,7 +167,9 @@ QQ 邮箱与网易邮箱的核验日期：2026-10-30；中国移动 139 邮箱�
 | `gmail.svg` | `0a242131424b796a26247a8edd41d66fa294da6d177897526a19b7e81aedfdb8` |
 | `gmail.png` | `00a41522d18e0a708cc1fab65df2537be0debc50dcc43f617ef40104b4a09a1e` |
 | `outlook.svg` | `81bfb24bb128298a9ed0ea6fe8d9ba8cff703b26d6a7cbd18cc4314cecba8f1f` |
+| `outlook.png` | `9b17824559ca8f69e4837b7bbd69e3739a1413ecb6ee1d3e92d442982ebe7e86` |
 | `microsoft.svg` | `929f48f88c8ca7f3f5d294be47ec4caf51acc28ac25340c19a903125d7ecd84a` |
+| `microsoft.png` | `0d37bcaf143586bcba86dd2fcfac77ec5e38e4cdfdecc3e8ff8eddcfe3c7732c` |
 | `exchange.png` | `c5b2dbc1cc27483d5513ed183a5dedac5d59ad101a57593909b24e1048281ebd` |
 | `sina-mail.png` | `dfcbe0e693a306ae1ed64c20bc55c3d5b811155f8462b50729dc5a91a9038ab7` |
 | `feishu.png` | `cfd2b879c472a2674520492c84a0304c537a19964b8a2dcd3562c57de773268b` |

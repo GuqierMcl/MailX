@@ -247,6 +247,99 @@ impl MailxCore {
         .await;
         self.record_oauth_result(crate::diagnostics::OAuthDiagnosticStage::Begin, result)
     }
+    pub async fn begin_oauth_account_mobile(
+        &self,
+        input: BeginOAuthAccount,
+    ) -> Result<OAuthBrowserAuthorization, AppError> {
+        let result = async {
+            if input.custom_client.is_some()
+                || crate::providers::oauth::is_custom_client_provider(&input.provider_id)
+            {
+                return Err(AppError::new(ErrorCode::Unsupported));
+            }
+            let provider = crate::providers::oauth::lookup(&input.provider_id).map_err(error)?;
+            let registration = provider.registration().clone();
+            let verifier = provider.identity_verifier();
+            let default_route = if matches!(input.route, crate::RouteInput::Inherit) {
+                self.resolve_default_net_route(false)?
+            } else {
+                crate::net::NetRoute::default()
+            };
+            let route = crate::accounts::oauth::authorization_route(&input.route, default_route)?;
+            let start = self
+                .oauth_sessions
+                .begin_mobile(registration, verifier, route, input.route)
+                .await
+                .map_err(error)?;
+            Ok(OAuthBrowserAuthorization {
+                session_id: start.session_id,
+                authorization_url: start.authorization_url,
+            })
+        }
+        .await;
+        self.record_oauth_result(crate::diagnostics::OAuthDiagnosticStage::Begin, result)
+    }
+    pub async fn begin_oauth_reauthorization_mobile(
+        &self,
+        input: BeginOAuthReauthorization,
+    ) -> Result<OAuthBrowserAuthorization, AppError> {
+        let result = async {
+            if input.custom_client.is_some()
+                || crate::providers::oauth::is_custom_client_provider(&input.provider_id)
+            {
+                return Err(AppError::new(ErrorCode::Unsupported));
+            }
+            let _ = crate::providers::oauth::lookup(&input.provider_id).map_err(error)?;
+            let (request, route, _, _) = self
+                .prepare_reauth(
+                    &input.account_id,
+                    input.expected_revision,
+                    &input.provider_id,
+                )
+                .await?;
+            let registration_id = match &request.config.authentication {
+                crate::accounts::types::AuthenticationInput::OAuth2 { configuration } => {
+                    configuration.client_registration_id.as_str()
+                }
+                _ => return Err(AppError::new(ErrorCode::Unsupported)),
+            };
+            let provider =
+                crate::providers::oauth::lookup_registration(&input.provider_id, registration_id)
+                    .map_err(error)?;
+            let registration = provider.registration().clone();
+            let verifier = provider.identity_verifier();
+            let start = self
+                .oauth_sessions
+                .begin_reauthorization_mobile(
+                    registration,
+                    verifier,
+                    route,
+                    request,
+                    input.account_id,
+                    input.expected_revision,
+                )
+                .await
+                .map_err(error)?;
+            Ok(OAuthBrowserAuthorization {
+                session_id: start.session_id,
+                authorization_url: start.authorization_url,
+            })
+        }
+        .await;
+        self.record_oauth_result(
+            crate::diagnostics::OAuthDiagnosticStage::ReauthorizeBegin,
+            result,
+        )
+    }
+    pub fn deliver_oauth_mobile_callback(
+        &self,
+        session_id: &str,
+        callback_url: &str,
+    ) -> Result<(), AppError> {
+        self.oauth_sessions
+            .deliver_mobile_redirect(session_id, callback_url)
+            .map_err(error)
+    }
     pub async fn begin_oauth_account_device(
         &self,
         input: BeginOAuthAccount,
