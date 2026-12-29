@@ -350,4 +350,76 @@ describe('subject rows in a sender rule', () => {
     }))
     expect(client.setFlags.mock.calls.flatMap(([ids]) => ids)).toEqual(members.map((item) => item.id))
   })
+
+  it('passes autoGroupSenders when enabled, exempts on ungroup with lossless undo, and enables conversation grouping in contact view', async () => {
+    const client = testClient([account])
+    client.listFolders.mockResolvedValue([inbox])
+    const baseSettings = await client.getSettings()
+    client.getSettings.mockResolvedValue({
+      ...baseSettings,
+      settings: {
+        ...baseSettings.settings,
+        mail: { ...baseSettings.settings.mail, autoGroupSenders: true },
+        appearance: { ...baseSettings.settings.appearance, conversationMode: 'listAndReader' },
+      },
+    })
+    let exempt = false
+    const a1 = email('a1', alice, { receivedAt: '2026-10-18T10:00:00Z', isRead: false })
+    const a2 = email('a2', alice, { receivedAt: '2026-10-18T09:00:00Z', isRead: true })
+    client.listContactAggregations.mockImplementation(async () => (
+      exempt ? [{ address: alice.address, name: alice.name, displayName: alice.name, groupBySubject: false, exempt: true, messageCount: 2, latestReceivedAt: a1.receivedAt, createdAt: a1.receivedAt }] : []
+    ))
+    client.setContactAggregation.mockImplementation(async (_address, aggregated, options) => {
+      if (!aggregated && options?.exempt) {
+        exempt = true
+        return []
+      }
+      if (!aggregated) {
+        const had = exempt
+        exempt = false
+        return had ? [{ address: alice.address, groupBySubject: false, exempt: true }] : []
+      }
+      exempt = false
+      return []
+    })
+    client.listEmails.mockImplementation(async (query) => {
+      if (query.correspondentAddresses?.length) return page([a1, a2])
+      if (query.autoGroupSenders && !exempt) {
+        return page([{ ...a1, senderGroup: { address: alice.address, displayName: alice.name, total: 2, unread: 1 } }])
+      }
+      return page([a1, a2])
+    })
+
+    render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
+    await screen.findByRole('button', { name: /Alice/ })
+    expect(lastQuery(client)).toMatchObject({ groupSenders: true, autoGroupSenders: true })
+
+    // Entering the auto-grouped contact view forwards groupConversations: true
+    // and allows promoting an implicitly auto-grouped contact to subject grouping.
+    await userEvent.click(groupRow())
+    await waitFor(() => expect(lastQuery(client)).toMatchObject({
+      correspondentAddresses: [alice.address],
+      groupConversations: true,
+    }))
+    fireEvent.contextMenu(rows()[0])
+    await userEvent.click(await screen.findByRole('menuitem', { name: '改为按主题分别聚合' }))
+    await waitFor(() =>
+      expect(client.setContactAggregation).toHaveBeenCalledWith(alice.address, true, { groupBySubject: true }),
+    )
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(groupRow()).toBeInTheDocument())
+
+    // Right-clicking to stop grouping creates an exemption and clicking Undo removes it cleanly.
+    fireEvent.contextMenu(groupRow())
+    await userEvent.click(await screen.findByRole('menuitem', { name: '取消聚合此联系人' }))
+    await waitFor(() =>
+      expect(client.setContactAggregation).toHaveBeenCalledWith(alice.address, false, { exempt: true }),
+    )
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /Alice/ })).toHaveLength(2))
+    await userEvent.click(await screen.findByRole('button', { name: '撤销' }))
+    await waitFor(() =>
+      expect(client.setContactAggregation).toHaveBeenLastCalledWith(alice.address, false),
+    )
+    await waitFor(() => expect(groupRow()).toBeInTheDocument())
+  })
 })

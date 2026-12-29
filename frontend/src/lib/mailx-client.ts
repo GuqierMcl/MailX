@@ -720,7 +720,7 @@ export interface MailxClient {
   setContactAggregation(
     address: string,
     aggregated: boolean,
-    options?: { senderName?: string | null; customName?: string | null; groupBySubject?: boolean },
+    options?: { senderName?: string | null; customName?: string | null; groupBySubject?: boolean; exempt?: boolean },
   ): Promise<SavedContactAggregation[]>
   /** Updates or clears the local custom display name of an existing aggregation rule. */
   renameContactAggregation(

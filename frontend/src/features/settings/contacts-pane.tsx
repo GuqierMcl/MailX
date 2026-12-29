@@ -27,8 +27,8 @@ import type { MailxClient } from '@/lib/mailx-client'
 import { contactKeys, mailKeys, ruleKeys } from '@/lib/query-client'
 import { IncomingRulesTab } from './incoming-rules-tab'
 import type { MailRulePrefill } from './mail-rule-utils'
-import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsSaveError } from './settings-layout'
-import { useSettings, useUpdateNotifications } from './settings-queries'
+import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError } from './settings-layout'
+import { useSettings, useUpdateMailSettings, useUpdateNotifications } from './settings-queries'
 
 export type ContactsTab = 'incoming' | 'priority' | 'categories' | 'grouped' | 'muted' | 'blocked'
 
@@ -49,6 +49,7 @@ export function ContactsPane({ client, initialTabRequest, onViewContact, onManag
       : null
   ))
   const [newCategory, setNewCategory] = useState<MailCategory>('notifications')
+  const [groupedAddMode, setGroupedAddMode] = useState<'exempt' | 'group'>('exempt')
   const [draft, setDraft] = useState('')
   const [inputError, setInputError] = useState<string | null>(null)
   const [suggestionsOpen, setSuggestionsOpen] = useState(false)
@@ -76,19 +77,21 @@ export function ContactsPane({ client, initialTabRequest, onViewContact, onManag
     queryFn: () => client.listContactAggregations(),
   })
   const groupMutation = useMutation({
-    mutationFn: ({ address, aggregated, senderName, customName, groupBySubject }: {
+    mutationFn: ({ address, aggregated, senderName, customName, groupBySubject, exempt }: {
       address: string
       aggregated: boolean
       senderName?: string | null
       customName?: string | null
       groupBySubject?: boolean
+      exempt?: boolean
     }) => {
-      const hasOptions = Boolean(senderName || customName) || groupBySubject !== undefined
+      const hasOptions = Boolean(senderName || customName || exempt) || groupBySubject !== undefined
       return hasOptions
         ? client.setContactAggregation(address, aggregated, {
             ...(senderName ? { senderName } : {}),
             ...(customName ? { customName } : {}),
             ...(groupBySubject !== undefined ? { groupBySubject } : {}),
+            ...(exempt ? { exempt: true } : {}),
           })
         : client.setContactAggregation(address, aggregated)
     },
@@ -98,12 +101,13 @@ export function ContactsPane({ client, initialTabRequest, onViewContact, onManag
     },
     onError: (error, variables) => {
       toast.error(
-        variables.aggregated ? t('settings:contactsGroupFailed') : t('settings:contactsUngroupFailed'),
+        variables.aggregated || variables.exempt === false ? t('settings:contactsGroupFailed') : t('settings:contactsUngroupFailed'),
         { description: errorText(error) },
       )
     },
   })
   const settings = useSettings(client)
+  const updateMail = useUpdateMailSettings(client)
   const updateNotifications = useUpdateNotifications(client)
   const contactDirectory = useContactDirectory()
 
@@ -148,7 +152,10 @@ export function ContactsPane({ client, initialTabRequest, onViewContact, onManag
     return <Delayed><div className="flex justify-center p-10"><Spinner className="size-5" /></div></Delayed>
   }
 
-  const ruleList = aggregations.data ?? []
+  const allAggregationRules = aggregations.data ?? []
+  const ruleList = allAggregationRules.filter((rule) => !rule.exempt)
+  const exemptList = allAggregationRules.filter((rule) => rule.exempt)
+  const autoGroupSenders = settings.data?.settings.mail.autoGroupSenders ?? false
   const priorityList = senderRules.priorityRules
   const categorizedList = senderRules.categorizedRules
   const blockedList = senderRules.blockedRules
@@ -190,25 +197,34 @@ export function ContactsPane({ client, initialTabRequest, onViewContact, onManag
     } else if (tab === 'blocked') {
       ok = await senderRules.blockSender(normalized, { silentToast: true })
     } else if (tab === 'grouped') {
-      let preview: ContactSenderPreview
-      setInspectingAddress(true)
-      try {
-        preview = await client.inspectContactAggregation(normalized)
-      } catch (error) {
-        toast.error(t('settings:contactsGroupFailed'), { description: errorText(error) })
-        return
-      } finally {
-        setInspectingAddress(false)
-      }
-      if (preview.distinctSenderCount >= 2 || preview.existingSubRuleCount > 0) {
-        setAddScopePrompt({ address: preview.address, preview })
-        return
-      }
-      try {
-        await groupMutation.mutateAsync({ address: normalized, aggregated: true })
-        ok = true
-      } catch {
-        ok = false
+      if (autoGroupSenders && groupedAddMode === 'exempt') {
+        try {
+          await groupMutation.mutateAsync({ address: normalized, aggregated: false, exempt: true })
+          ok = true
+        } catch {
+          ok = false
+        }
+      } else {
+        let preview: ContactSenderPreview
+        setInspectingAddress(true)
+        try {
+          preview = await client.inspectContactAggregation(normalized)
+        } catch (error) {
+          toast.error(t('settings:contactsGroupFailed'), { description: errorText(error) })
+          return
+        } finally {
+          setInspectingAddress(false)
+        }
+        if (preview.distinctSenderCount >= 2 || preview.existingSubRuleCount > 0) {
+          setAddScopePrompt({ address: preview.address, preview })
+          return
+        }
+        try {
+          await groupMutation.mutateAsync({ address: normalized, aggregated: true })
+          ok = true
+        } catch {
+          ok = false
+        }
       }
     } else {
       const exists = mutedSenders.some((item) => normalizeSenderAddress(item) === normalized)
@@ -291,7 +307,7 @@ export function ContactsPane({ client, initialTabRequest, onViewContact, onManag
           <TabsTrigger value="incoming" className="shrink-0">{tabLabel(t('settings:contactsTabIncoming'), incomingRuleCount)}</TabsTrigger>
           <TabsTrigger value="priority" className="shrink-0">{tabLabel(t('settings:contactsTabPriority'), priorityList.length)}</TabsTrigger>
           <TabsTrigger value="categories" className="shrink-0">{tabLabel(t('settings:contactsTabCategories'), categorizedList.length)}</TabsTrigger>
-          <TabsTrigger value="grouped" className="shrink-0">{tabLabel(t('settings:contactsTabGrouped'), ruleList.length)}</TabsTrigger>
+          <TabsTrigger value="grouped" className="shrink-0">{tabLabel(t('settings:contactsTabGrouped'), ruleList.length + (autoGroupSenders ? exemptList.length : 0))}</TabsTrigger>
           <TabsTrigger value="muted" className="shrink-0">{tabLabel(t('settings:contactsTabMuted'), mutedSenders.length)}</TabsTrigger>
           <TabsTrigger value="blocked" className="shrink-0">{tabLabel(t('settings:contactsTabBlocked'), blockedList.length)}</TabsTrigger>
         </TabsList>
@@ -334,6 +350,25 @@ export function ContactsPane({ client, initialTabRequest, onViewContact, onManag
                   {enabledCategories.map((cat) => (
                     <SelectItem key={cat.id} value={cat.id}>{categoryDisplayName(cat)}</SelectItem>
                   ))}
+                </SelectContent>
+              </Select>
+            )}
+            {tab === 'grouped' && autoGroupSenders && (
+              <Select
+                value={groupedAddMode}
+                items={{
+                  exempt: t('settings:contactsAddModeExempt'),
+                  group: t('settings:contactsAddModeGroup'),
+                }}
+                disabled={busyAdding}
+                onValueChange={(value: 'exempt' | 'group' | null) => { if (value) setGroupedAddMode(value) }}
+              >
+                <SelectTrigger aria-label={t('settings:contactsGroupedTitle')} className="w-32">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="exempt">{t('settings:contactsAddModeExempt')}</SelectItem>
+                  <SelectItem value="group">{t('settings:contactsAddModeGroup')}</SelectItem>
                 </SelectContent>
               </Select>
             )}
@@ -514,11 +549,30 @@ export function ContactsPane({ client, initialTabRequest, onViewContact, onManag
           </SettingsGroup>
         </TabsContent>
 
-        <TabsContent value="grouped" data-settings-anchor="contacts.grouped">
+        <TabsContent value="grouped" data-settings-anchor="contacts.grouped" className="flex flex-col gap-6">
           <SettingsGroup
             title={groupMeta.grouped.title}
             description={ruleList.length > 0 ? groupMeta.grouped.description : undefined}
           >
+            <SettingsRow
+              label={t('settings:autoGroupSenders')}
+              description={t('settings:autoGroupSendersHint')}
+              htmlFor="contacts.autoGroupSenders"
+            >
+              <Switch
+                id="contacts.autoGroupSenders"
+                checked={autoGroupSenders}
+                disabled={!settings.data}
+                onCheckedChange={(next) => {
+                  updateMail.mutate({ autoGroupSenders: next }, {
+                    onSuccess: () => {
+                      void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
+                    },
+                  })
+                }}
+              />
+            </SettingsRow>
+            <SettingsSaveError update={updateMail} fields={['autoGroupSenders']} />
             {aggregations.isError ? (
               <SettingsLoadError
                 message={t('settings:contactsLoadFailed')}
@@ -568,17 +622,76 @@ export function ContactsPane({ client, initialTabRequest, onViewContact, onManag
                       busy={groupMutation.isPending
                         && groupMutation.variables?.address === rule.address
                         && (groupMutation.variables?.senderName ?? null) === (rule.senderName ?? null)}
-                      onAction={() => groupMutation.mutate({
-                        address: rule.address,
-                        senderName: rule.senderName ?? null,
-                        aggregated: false,
-                      })}
+                      onAction={() => {
+                        const hasOtherActiveSubRules = Boolean(rule.senderName) && ruleList.some((other) =>
+                          other.address === rule.address
+                          && Boolean(other.senderName)
+                          && ruleKey(other.address, other.senderName) !== key,
+                        )
+                        const exemptWholeAddress = autoGroupSenders && !hasOtherActiveSubRules
+                        groupMutation.mutate({
+                          address: rule.address,
+                          senderName: exemptWholeAddress ? null : (rule.senderName ?? null),
+                          aggregated: false,
+                          ...(exemptWholeAddress ? { exempt: true } : {}),
+                        })
+                      }}
                     />
                   )
                 })}
               </ul>
             )}
           </SettingsGroup>
+          {(autoGroupSenders || exemptList.length > 0) && (
+            <SettingsGroup
+              title={t('settings:contactsExemptTitle')}
+              description={exemptList.length > 0 ? t('settings:contactsExemptDescription') : undefined}
+            >
+              {exemptList.length === 0 ? (
+                <ContactsEmpty
+                  emptyIcon={UserMultiple02Icon}
+                  emptyTitle={t('settings:contactsExemptEmptyTitle')}
+                  emptyDescription={t('settings:contactsExemptDescription')}
+                />
+              ) : (
+                <ul className="-mx-2 flex flex-col">
+                  {exemptList.map((rule) => {
+                    const label = (!rule.senderName ? contactDirectory.nameFor(rule.address) : null) || effectiveRuleName(rule)
+                    const nameForRow = label === rule.address ? null : label
+                    const key = ruleKey(rule.address, rule.senderName)
+                    const secondaryLine = rule.senderName
+                      ? `${t('settings:contactsScopeSender', { name: rule.senderName })} · ${rule.address}`
+                      : nameForRow
+                        ? rule.address
+                        : null
+                    return (
+                      <ContactRuleRow
+                        key={key}
+                        address={rule.address}
+                        name={nameForRow}
+                        secondaryLine={secondaryLine}
+                        subtitle={countSubtitle(rule.messageCount, rule.latestReceivedAt)}
+                        onViewContact={onViewContact
+                          ? () => onViewContact({ address: rule.address, senderName: rule.senderName ?? null, name: label })
+                          : undefined}
+                        actionLabel={t('settings:contactsRestoreGroup')}
+                        actionAriaLabel={t('settings:contactsRestoreGroupLabel', { name: label })}
+                        busy={groupMutation.isPending
+                          && groupMutation.variables?.address === rule.address
+                          && (groupMutation.variables?.senderName ?? null) === (rule.senderName ?? null)}
+                        onAction={() => groupMutation.mutate({
+                          address: rule.address,
+                          senderName: rule.senderName ?? null,
+                          aggregated: false,
+                          exempt: false,
+                        })}
+                      />
+                    )
+                  })}
+                </ul>
+              )}
+            </SettingsGroup>
+          )}
           {addScopePrompt && (
             <ContactAggregationDialog
               key={`add:${addScopePrompt.address}`}

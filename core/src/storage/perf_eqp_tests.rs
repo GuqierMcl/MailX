@@ -1604,3 +1604,188 @@ fn notification_header_uses_primary_keys_only_without_analyze() {
         "notification_header must not build a temp B-tree: {plan:?}"
     );
 }
+
+#[test]
+fn auto_group_senders_and_contact_conversations_stay_indexed_without_analyze() {
+    let mut f = setup();
+    let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    let mut r1 = make_record(
+        1,
+        "alice@example.test",
+        "Topic 1",
+        "2026-12-28T08:00:00.000Z",
+    );
+    r1.message_id_header = Some("m1@example.test".into());
+    let mut r2 = make_record(
+        2,
+        "alice@example.test",
+        "Re: Topic 1",
+        "2026-12-28T09:00:00.000Z",
+    );
+    r2.message_id_header = Some("m2@example.test".into());
+    r2.in_reply_to = Some("<m1@example.test>".into());
+    let r3 = make_record(3, "bob@example.test", "Solo", &now);
+    f.service
+        .store_message_batch(&f.inbox_target, &[r1, r2, r3], 3)
+        .unwrap();
+
+    // 1. Verify un-ANALYZEd EQP of AutoSenderSiblingSpec winner & grouped probes and batch count.
+    let db = &f.service.storage().db;
+    let winner_plan = eqp(
+        db,
+        "SELECT m.id
+         FROM messages m INDEXED BY messages_by_folder
+         JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+         JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+         WHERE m.remote_state = 'present' AND f.selectable = 1 AND m.folder_id = 'f1'
+           AND (lower(m.from_address) = '' OR NOT EXISTS (
+               SELECT 1
+               FROM messages agm INDEXED BY messages_by_sender
+               JOIN accounts aga ON aga.id = agm.account_id AND aga.mailbox_source_id = agm.mailbox_source_id
+               JOIN folders agf ON agf.id = agm.folder_id AND agf.account_id = agm.account_id AND agf.mailbox_source_id = agm.mailbox_source_id
+               WHERE lower(agm.from_address) = +lower(m.from_address)
+                 AND agm.remote_state = 'present'
+                 AND agf.selectable = 1
+                 AND agf.role = 'inbox'
+                 AND (agm.received_at > m.received_at OR (agm.received_at = m.received_at AND agm.id > m.id))
+           ))
+         ORDER BY m.received_at DESC, m.id DESC LIMIT 51",
+    );
+    assert!(
+        winner_plan
+            .iter()
+            .any(|l| l.contains("SEARCH m USING INDEX messages_by_folder")),
+        "auto-group outer query must drive via messages_by_folder: {winner_plan:?}"
+    );
+    assert!(
+        winner_plan
+            .iter()
+            .any(|l| l.contains("SEARCH agm USING INDEX messages_by_sender (<expr>=?")),
+        "auto-group sibling probe must seek messages_by_sender expression index: {winner_plan:?}"
+    );
+    assert!(
+        !winner_plan
+            .iter()
+            .any(|l| l.contains("SCAN m") || l.contains("SCAN agm") || l.contains("TEMP B-TREE")),
+        "auto-group query must not scan messages or build a temp B-tree: {winner_plan:?}"
+    );
+
+    let batch_count_plan = eqp(
+        db,
+        "SELECT lower(agm.from_address), COUNT(*), SUM(CASE WHEN agm.is_read = 0 THEN 1 ELSE 0 END)
+         FROM messages agm INDEXED BY messages_by_sender
+         JOIN accounts aga ON aga.id = agm.account_id AND aga.mailbox_source_id = agm.mailbox_source_id
+         JOIN folders agf ON agf.id = agm.folder_id AND agf.account_id = agm.account_id AND agf.mailbox_source_id = agm.mailbox_source_id
+         WHERE lower(agm.from_address) IN ('alice@example.test', 'bob@example.test')
+           AND agm.remote_state = 'present'
+           AND agf.selectable = 1
+           AND agf.role = 'inbox'
+         GROUP BY lower(agm.from_address)",
+    );
+    assert!(
+        batch_count_plan
+            .iter()
+            .any(|l| l.contains("SEARCH agm USING INDEX messages_by_sender (<expr>=?)")),
+        "batch count must seek messages_by_sender: {batch_count_plan:?}"
+    );
+    assert!(
+        !batch_count_plan
+            .iter()
+            .any(|l| l.contains("SCAN agm") || l.contains("TEMP B-TREE")),
+        "batch count must not scan messages or build a temp B-tree: {batch_count_plan:?}"
+    );
+
+    let single_count_plan = eqp(
+        db,
+        "SELECT COUNT(*), COALESCE(SUM(CASE WHEN agm.is_read = 0 THEN 1 ELSE 0 END), 0)
+         FROM messages agm INDEXED BY messages_by_sender
+         JOIN accounts aga ON aga.id = agm.account_id AND aga.mailbox_source_id = agm.mailbox_source_id
+         JOIN folders agf ON agf.id = agm.folder_id AND agf.account_id = agm.account_id AND agf.mailbox_source_id = agm.mailbox_source_id
+         WHERE lower(agm.from_address) = 'alice@example.test'
+           AND agm.remote_state = 'present'
+           AND agf.selectable = 1
+           AND agf.role = 'inbox'",
+    );
+    assert!(
+        single_count_plan
+            .iter()
+            .any(|l| l.contains("SEARCH agm USING INDEX messages_by_sender (<expr>=?)")),
+        "single-address count must seek messages_by_sender: {single_count_plan:?}"
+    );
+    assert!(
+        !single_count_plan
+            .iter()
+            .any(|l| l.contains("SCAN agm") || l.contains("TEMP B-TREE")),
+        "single-address count must not scan or build a temp B-tree: {single_count_plan:?}"
+    );
+
+    let corr_member_plan = eqp(
+        db,
+        "SELECT sm.id
+         FROM messages sm INDEXED BY messages_by_conversation
+         JOIN accounts sa ON sa.id = sm.account_id AND sa.mailbox_source_id = sm.mailbox_source_id
+         JOIN folders sf ON sf.id = sm.folder_id AND sf.account_id = sm.account_id AND sf.mailbox_source_id = sm.mailbox_source_id
+         WHERE sm.account_id = 'a1' AND sm.conversation_id = 'c1' AND sm.conversation_id IS NOT NULL
+           AND sm.remote_state = 'present' AND sf.selectable = 1
+           AND (lower(sm.from_address) IN (SELECT value FROM json_each('[\"alice@example.test\"]'))
+             OR ((sf.role = 'sent' OR lower(sm.from_address) IN (SELECT value FROM json_each('[\"me@example.test\"]')))
+                 AND (instr(lower(sm.to_addresses), 'alice@example.test') > 0 OR instr(lower(sm.cc_addresses), 'alice@example.test') > 0 OR instr(sm.to_addresses, '\\u') > 0 OR instr(sm.cc_addresses, '\\u') > 0)
+                 AND (
+                   EXISTS (SELECT 1 FROM json_each(sm.to_addresses) j WHERE lower(json_extract(j.value, '$.address')) IN (SELECT value FROM json_each('[\"alice@example.test\"]')))
+                   OR EXISTS (SELECT 1 FROM json_each(sm.cc_addresses) j WHERE lower(json_extract(j.value, '$.address')) IN (SELECT value FROM json_each('[\"alice@example.test\"]')))
+                 )))",
+    );
+    assert!(
+        corr_member_plan
+            .iter()
+            .any(|l| l.contains("SEARCH sm USING INDEX messages_by_conversation")),
+        "correspondent thread-member query must seek messages_by_conversation: {corr_member_plan:?}"
+    );
+    assert!(
+        !corr_member_plan.iter().any(|l| l.contains("COMPOUND QUERY")
+            || l.contains("SCAN sm")
+            || l.contains("SCAN sf")
+            || l.contains("TEMP B-TREE")),
+        "correspondent thread-member query must avoid compound UNION scans and temp B-trees: {corr_member_plan:?}"
+    );
+
+    // 2. Smoke-execute real list_emails and select_emails with empty and populated contact_aggregations,
+    //    plus correspondent_addresses with group_conversations: true.
+    let auto_query = EmailListQuery {
+        folder_role: Some(FolderRole::Inbox),
+        group_senders: true,
+        auto_group_senders: true,
+        group_conversations: true,
+        ..Default::default()
+    };
+    let page_empty = f.service.list_emails(&auto_query).unwrap();
+    assert_eq!(page_empty.items.len(), 2);
+    let sel_empty = f.service.select_emails(&auto_query).unwrap();
+    assert_eq!(sel_empty.items.len(), 1);
+
+    f.service
+        .set_contact_aggregation_scoped_with_options(
+            "alice@example.test",
+            None,
+            false,
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+    let page_exempt = f.service.list_emails(&auto_query).unwrap();
+    assert_eq!(page_exempt.items.len(), 2);
+    let sel_exempt = f.service.select_emails(&auto_query).unwrap();
+    assert_eq!(sel_exempt.items.len(), 3);
+
+    let corr_conv = f
+        .service
+        .list_emails(&EmailListQuery {
+            correspondent_addresses: vec!["alice@example.test".into()],
+            group_conversations: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(corr_conv.items.len(), 1);
+    assert!(corr_conv.items[0].thread_group.is_some());
+}

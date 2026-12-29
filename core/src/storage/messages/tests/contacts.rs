@@ -2306,3 +2306,337 @@ fn list_collected_contacts_recent_mode_includes_saved_and_orders_by_last_sent_th
     assert_eq!(tie_top_two[0].address, "tie-a@corp.test");
     assert_eq!(tie_top_two[1].address, "tie-b@corp.test");
 }
+
+#[test]
+fn auto_group_senders_collapses_multi_keeps_singletons_respects_exemptions_and_pages_cleanly() {
+    let mut f = setup();
+    put(
+        &mut f,
+        &[
+            from_named(
+                1,
+                Some("Alice"),
+                "alice@example.test",
+                "2026-10-18T08:00:00.000Z",
+                false,
+            ),
+            from_named(
+                2,
+                Some("Alice"),
+                "alice@example.test",
+                "2026-10-18T10:00:00.000Z",
+                true,
+            ),
+            from_named(
+                3,
+                Some("Solo"),
+                "solo@example.test",
+                "2026-10-18T09:00:00.000Z",
+                false,
+            ),
+            from_named(
+                4,
+                Some("Bot A"),
+                "shared@example.test",
+                "2026-10-18T11:00:00.000Z",
+                false,
+            ),
+            from_named(
+                5,
+                Some("Bot B"),
+                "shared@example.test",
+                "2026-10-18T12:00:00.000Z",
+                true,
+            ),
+        ],
+    );
+
+    let auto_query = EmailListQuery {
+        auto_group_senders: true,
+        ..grouped()
+    };
+    let items = rows(&f, &auto_query);
+    assert_eq!(uids(&f, &items), vec![5, 2, 3]);
+    // Multi-sender shared address collapses and uses the address as display_name.
+    assert_eq!(
+        items[0].sender_group,
+        Some(SenderGroup {
+            subject: None,
+            address: "shared@example.test".into(),
+            sender_name: None,
+            display_name: Some("shared@example.test".into()),
+            custom_name: None,
+            total: 2,
+            unread: 1,
+        })
+    );
+    // Single-name multi-message sender collapses using its display name.
+    assert_eq!(
+        items[1].sender_group,
+        Some(SenderGroup {
+            subject: None,
+            address: "alice@example.test".into(),
+            sender_name: None,
+            display_name: Some("Alice".into()),
+            custom_name: None,
+            total: 2,
+            unread: 1,
+        })
+    );
+    // Singleton stays directly readable (no SenderGroup wrapper).
+    assert_eq!(items[2].sender_group, None);
+
+    // Cursor pagination produces the exact same sequence with zero duplicates.
+    let mut paged_ids = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = f
+            .service
+            .list_emails(&EmailListQuery {
+                limit: Some(1),
+                cursor: cursor.clone(),
+                ..auto_query.clone()
+            })
+            .unwrap();
+        paged_ids.extend(page.items.into_iter().map(|i| i.id));
+        if page.next_cursor.is_none() {
+            break;
+        }
+        cursor = page.next_cursor;
+    }
+    let expected_ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
+    assert_eq!(paged_ids, expected_ids);
+
+    // Bulk selection selects only unbundled singletons, skipping auto-collapsed bundles.
+    let selected_all = f.service.select_emails(&auto_query).unwrap();
+    assert_eq!(selected_all.items.len(), 1);
+    assert_eq!(selected_all.items[0].id, items[2].id);
+
+    // Select-unread from the All view also skips hidden unread messages inside bundles.
+    let selected_unread_from_all = f
+        .service
+        .select_emails(&EmailListQuery {
+            unread: Some(true),
+            select_unread_only: Some(true),
+            ..auto_query.clone()
+        })
+        .unwrap();
+    assert_eq!(selected_unread_from_all.items.len(), 1);
+    assert_eq!(selected_unread_from_all.items[0].id, items[2].id);
+
+    // In the Unread tab itself, Alice has only 1 unread message so it is shown and selectable as a singleton.
+    let unread_items = rows(
+        &f,
+        &EmailListQuery {
+            unread: Some(true),
+            ..auto_query.clone()
+        },
+    );
+    assert_eq!(uids(&f, &unread_items), vec![4, 3, 1]);
+    assert!(unread_items.iter().all(|i| i.sender_group.is_none()));
+    let selected_in_unread_tab = f
+        .service
+        .select_emails(&EmailListQuery {
+            unread: Some(true),
+            ..auto_query.clone()
+        })
+        .unwrap();
+    assert_eq!(selected_in_unread_tab.items.len(), 3);
+
+    // Exempting Alice expands her messages flat and returns empty previous rules for undo.
+    let prev = f
+        .service
+        .set_contact_aggregation_scoped_with_options(
+            "alice@example.test",
+            None,
+            false,
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+    assert!(prev.is_empty());
+    let listed_rules = f.service.list_contact_aggregations().unwrap();
+    assert_eq!(listed_rules.len(), 1);
+    assert!(listed_rules[0].exempt);
+    assert!(
+        f.service
+            .rename_contact_aggregation("alice@example.test", None, Some("Nope"))
+            .is_err()
+    );
+    let sub_exempt_err = f
+        .service
+        .set_contact_aggregation_scoped_with_options(
+            "shared@example.test",
+            Some("Bot A"),
+            false,
+            None,
+            None,
+            true,
+        )
+        .unwrap_err();
+    assert_eq!(sub_exempt_err.code, ErrorCode::Validation);
+    assert_eq!(sub_exempt_err.field.as_deref(), Some("senderName"));
+    let after_exempt = rows(&f, &auto_query);
+    assert_eq!(uids(&f, &after_exempt), vec![5, 2, 3, 1]);
+    assert_eq!(after_exempt[1].sender_group, None);
+    assert_eq!(after_exempt[3].sender_group, None);
+
+    // Bulk select now includes Alice's expanded messages plus Solo.
+    let selected_after_exempt = f.service.select_emails(&auto_query).unwrap();
+    assert_eq!(selected_after_exempt.items.len(), 3);
+
+    // Clearing the exemption restores automatic grouping cleanly.
+    let removed = f
+        .service
+        .set_contact_aggregation_scoped_with_options(
+            "alice@example.test",
+            None,
+            false,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+    assert_eq!(removed.len(), 1);
+    assert!(removed[0].exempt);
+    assert_eq!(uids(&f, &rows(&f, &auto_query)), vec![5, 2, 3]);
+}
+
+#[test]
+fn auto_group_senders_coexists_with_conversations_and_contact_view_threads() {
+    let mut f = setup();
+    // Alice has 2 messages: A0 (standalone) at 08:00 and A1 (in conv_1) at 09:00.
+    // Bob replies B1 in conv_1 at 10:00 (newer than A1).
+    // Carol has 1 message C1 (in conv_2) at 11:00 and Dave replies D1 in conv_2 at 12:00.
+    let mut a0 = from_named(
+        1,
+        Some("Alice"),
+        "alice@example.test",
+        "2026-10-18T08:00:00.000Z",
+        false,
+    );
+    a0.subject = "Other topic".into();
+    a0.message_id_header = Some("a0@example.test".into());
+
+    let mut a1 = from_named(
+        2,
+        Some("Alice"),
+        "alice@example.test",
+        "2026-10-18T09:00:00.000Z",
+        false,
+    );
+    a1.subject = "Project".into();
+    a1.message_id_header = Some("a1@example.test".into());
+
+    let mut b1 = from_named(
+        3,
+        Some("Bob"),
+        "bob@example.test",
+        "2026-10-18T10:00:00.000Z",
+        false,
+    );
+    b1.subject = "Re: Project".into();
+    b1.message_id_header = Some("b1@example.test".into());
+    b1.in_reply_to = Some("<a1@example.test>".into());
+
+    let mut c1 = from_named(
+        4,
+        Some("Carol"),
+        "carol@example.test",
+        "2026-10-18T11:00:00.000Z",
+        false,
+    );
+    c1.subject = "Lunch".into();
+    c1.message_id_header = Some("c1@example.test".into());
+
+    let mut d1 = from_named(
+        5,
+        Some("Dave"),
+        "dave@example.test",
+        "2026-10-18T12:00:00.000Z",
+        false,
+    );
+    d1.subject = "Re: Lunch".into();
+    d1.message_id_header = Some("d1@example.test".into());
+    d1.in_reply_to = Some("<c1@example.test>".into());
+
+    put(&mut f, &[a0, a1, b1, c1, d1]);
+
+    // Primary Inbox with BOTH auto_group_senders and group_conversations:
+    // - Alice (>= 2 messages) MUST appear as SenderGroup(total=2) at 09:00 and NOT be swallowed by Bob's reply.
+    // - Bob (singleton) appears at 10:00.
+    // - Carol + Dave (both singletons in conv_2) collapse into ONE ThreadGroup row at 12:00!
+    let combined = rows(
+        &f,
+        &EmailListQuery {
+            auto_group_senders: true,
+            group_conversations: true,
+            ..grouped()
+        },
+    );
+    assert_eq!(uids(&f, &combined), vec![5, 3, 2]);
+    assert!(combined[0].sender_group.is_none());
+    assert_eq!(combined[0].thread_group.as_ref().map(|t| t.total), Some(2));
+    assert!(combined[1].sender_group.is_none());
+    assert_eq!(combined[2].sender_group.as_ref().map(|g| g.total), Some(2));
+    assert!(combined[2].thread_group.is_none());
+
+    // Add a reply from Alice to her own "Project" thread so Alice has a 2-message conversation in contactView.
+    let mut a2 = from_named(
+        6,
+        Some("Alice"),
+        "alice@example.test",
+        "2026-10-18T13:00:00.000Z",
+        false,
+    );
+    a2.subject = "Re: Project".into();
+    a2.message_id_header = Some("a2@example.test".into());
+    a2.in_reply_to = Some("<b1@example.test>".into());
+    a2.references_header = Some("<a1@example.test> <b1@example.test>".into());
+    put(&mut f, &[a2]);
+
+    // Inside Alice's contactView (correspondent_addresses) with group_conversations: true,
+    // Alice's 2 messages in conv_1 collapse into 1 conversation row alongside her standalone A0.
+    let contact_threaded = rows(
+        &f,
+        &EmailListQuery {
+            correspondent_addresses: vec!["alice@example.test".into()],
+            exclude_folder_roles: vec![FolderRole::Junk, FolderRole::Trash],
+            archive: Some(ArchiveScope::Include),
+            snooze: Some(SnoozeScope::Include),
+            set_aside: Some(SetAsideScope::Include),
+            blocked: Some(BlockedScope::Include),
+            group_conversations: true,
+            ..EmailListQuery::default()
+        },
+    );
+    assert_eq!(uids(&f, &contact_threaded), vec![6, 1]);
+    assert!(contact_threaded[0].thread_group.is_some());
+    assert!(contact_threaded[1].thread_group.is_none());
+
+    // Same inside from_address drill-down, while exact_subject drill-down stays ungrouped per message.
+    let from_threaded = rows(
+        &f,
+        &EmailListQuery {
+            folder_role: Some(FolderRole::Inbox),
+            from_address: Some("alice@example.test".into()),
+            group_conversations: true,
+            ..EmailListQuery::default()
+        },
+    );
+    assert_eq!(uids(&f, &from_threaded), vec![6, 1]);
+
+    let exact_subject_flat = rows(
+        &f,
+        &EmailListQuery {
+            folder_role: Some(FolderRole::Inbox),
+            from_address: Some("alice@example.test".into()),
+            exact_subject: Some("Re: Project".into()),
+            group_conversations: true,
+            ..EmailListQuery::default()
+        },
+    );
+    assert_eq!(uids(&f, &exact_subject_flat), vec![6]);
+    assert!(exact_subject_flat[0].thread_group.is_none());
+}

@@ -359,4 +359,54 @@ describe('contacts settings page', () => {
       expect(client.setContactAggregation).toHaveBeenCalledWith('notifications@github.com', true, { customName: 'GitHub 全部', groupBySubject: false }),
     )
   })
+
+  it('toggles automatic sender grouping and manages excluded contacts in the grouped tab', async () => {
+    const { client } = setup([
+      rule('boss@example.com', 'Boss', {
+        displayName: 'Boss',
+        groupBySubject: false,
+        exempt: true,
+        messageCount: 4,
+      }),
+    ])
+    const base = await client.getSettings()
+    let autoGroupSenders = false
+    client.getSettings.mockImplementation(async () => ({
+      ...base,
+      settings: {
+        ...base.settings,
+        mail: { ...base.settings.mail, autoGroupSenders },
+      },
+    }))
+    client.updateSettings.mockImplementation(async (patch) => {
+      if (patch.mail?.autoGroupSenders !== undefined) {
+        autoGroupSenders = Boolean(patch.mail.autoGroupSenders)
+      }
+      return {
+        ...base,
+        settings: {
+          ...base.settings,
+          mail: { ...base.settings.mail, autoGroupSenders },
+        },
+      }
+    })
+
+    await userEvent.click(await screen.findByRole('tab', { name: /邮件聚合/ }))
+    const toggle = await screen.findByRole('switch', { name: '自动聚合同一联系人的邮件' })
+    expect(toggle).not.toBeChecked()
+    await userEvent.click(toggle)
+    await waitFor(() =>
+      expect(client.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ mail: expect.objectContaining({ autoGroupSenders: true }) }),
+      ),
+    )
+
+    // Existing exempted contact is listed under excluded contacts and can be restored.
+    expect(await screen.findByText('不自动聚合的联系人')).toBeInTheDocument()
+    const restoreBtn = screen.getByRole('button', { name: '恢复自动聚合 Boss' })
+    await userEvent.click(restoreBtn)
+    await waitFor(() =>
+      expect(client.setContactAggregation).toHaveBeenCalledWith('boss@example.com', false),
+    )
+  })
 })

@@ -133,6 +133,8 @@ pub struct SetContactAggregationArgs {
     pub custom_name: Option<String>,
     #[serde(default)]
     pub group_by_subject: Option<bool>,
+    #[serde(default)]
+    pub exempt: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -444,12 +446,13 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
                 let args: SetContactAggregationArgs = parse_args(payload)?;
                 let previous = ctx
                     .run_core(move |core| {
-                        core.set_contact_aggregation_with_mode(
+                        core.set_contact_aggregation_with_options(
                             &args.address,
                             args.sender_name.as_deref(),
                             args.aggregated,
                             args.custom_name.as_deref(),
                             args.group_by_subject,
+                            args.exempt.unwrap_or(false),
                         )
                     })
                     .await?;

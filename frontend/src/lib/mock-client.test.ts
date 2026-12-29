@@ -316,6 +316,36 @@ describe('mock mail list, flags, archive, batch selection and overview', () => {
     expect((await client.listContactAggregations()).find((rule) => rule.senderName === 'Alpha')?.groupBySubject).toBe(false)
   })
 
+  it('auto-groups senders with 2+ messages, leaves singletons flat, and supports exemptions', async () => {
+    const [account] = SHOWCASE_DATASET.accounts.map((a) => a.id)
+    const fixtures: Seed[] = [
+      { account, from: { name: 'Alice', address: 'alice@example.com' }, subject: 'First', text: 'a', hoursAgo: 3, read: false },
+      { account, from: { name: 'Alice', address: 'alice@example.com' }, subject: 'Second', text: 'b', hoursAgo: 1, read: true },
+      { account, from: { name: 'Solo', address: 'solo@example.com' }, subject: 'Only one', text: 'c', hoursAgo: 2, read: false },
+    ]
+    const original = SHOWCASE_DATASET.seeds.splice(0, SHOWCASE_DATASET.seeds.length, ...fixtures)
+    let client: ReturnType<typeof createMockClient>
+    try { client = createMockClient({ seed: 'showcase' }) } finally { SHOWCASE_DATASET.seeds.splice(0, SHOWCASE_DATASET.seeds.length, ...original) }
+
+    const autoInbox = emailQuery({ folderRole: 'inbox', groupSenders: true, autoGroupSenders: true, limit: 200 })
+    const grouped = (await client.listEmails(autoInbox)).items
+    expect(grouped).toHaveLength(2)
+    expect(grouped[0].senderGroup).toMatchObject({ address: 'alice@example.com', displayName: 'Alice', total: 2, unread: 1 })
+    expect(grouped[1].senderGroup).toBeNull()
+    expect((await client.selectEmails(autoInbox)).items.map((item) => item.id)).toEqual([grouped[1].id])
+
+    const prev = await client.setContactAggregation('alice@example.com', false, { exempt: true })
+    expect(prev).toEqual([])
+    expect((await client.listContactAggregations()).find((r) => r.address === 'alice@example.com')?.exempt).toBe(true)
+    const expanded = (await client.listEmails(autoInbox)).items
+    expect(expanded).toHaveLength(3)
+    expect(expanded.every((item) => item.senderGroup === null)).toBe(true)
+
+    const removed = await client.setContactAggregation('alice@example.com', false)
+    expect(removed).toEqual([{ address: 'alice@example.com', groupBySubject: false, exempt: true }])
+    expect((await client.listEmails(autoInbox)).items).toHaveLength(2)
+  })
+
   it('loads showcase seed with fictitious demo domains, resolvable assistant cards and default dataset unchanged', async () => {
     expect(await createMockClient().listAccounts()).toHaveLength(2)
     const showcase = createMockClient({ seed: 'showcase' })

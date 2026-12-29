@@ -1155,6 +1155,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     return unique.slice(0, 32)
   }, [contactView, contactsQuery.data])
   const groupConversations = conversationMode === 'listAndReader'
+  const autoGroupSenders = settingsQuery.data?.settings.mail.autoGroupSenders ?? false
   const resurfaceOverdueWatchInInbox = settingsQuery.data?.settings.mail.resurfaceOverdueWatchInInbox ?? true
   const underlyingListQuery = useMemo(() => contactView && !contactView.subject && !contactView.folderGroup ? (
     contactView.senderName
@@ -1175,6 +1176,7 @@ export function Workbench({ client }: { client: MailxClient }) {
           ...searchFieldParams,
           receivedAfter,
           receivedBefore,
+          groupConversations,
           limit: PAGE_SIZE,
         })
       : emailQuery({
@@ -1193,6 +1195,7 @@ export function Workbench({ client }: { client: MailxClient }) {
           ...searchFieldParams,
           receivedAfter,
           receivedBefore,
+          groupConversations,
           limit: PAGE_SIZE,
         })
   ) : blockedView ? emailQuery({
@@ -1255,14 +1258,15 @@ export function Workbench({ client }: { client: MailxClient }) {
     category: activeSearchCategory ?? showingCategoryList ?? (splitInboxScopeActive ? (activeSplitCategoryTab === 'all' ? null : activeSplitCategoryTab) : null),
     focusedInbox: focusedInboxActive,
     groupSenders,
-    groupConversations,
+    ...(groupSenders && autoGroupSenders ? { autoGroupSenders: true } : {}),
+    groupConversations: !contactView?.subject && groupConversations,
     ...(contactView?.subject || contactView?.folderGroup ? {
       fromAddress: contactView.address,
       fromSenderName: contactView.senderName,
       exactSubject: contactView.subject,
     } : {}),
     limit: PAGE_SIZE,
-  }), [contactView, contactViewAddresses, blockedView, tagView, activeTagId, activeSearchTagIds, folderId, folderRole, archivedView, serverArchive, serverAccountIds, snoozedView, setAsideView, reminderFilter, unreadView, starredView, inboxView, groupSenders, showingCategoryList, focusedInboxActive, splitInboxScopeActive, activeSplitCategoryTab, activeSearchCategory, resurfaceOverdueWatchInInbox, selectedAccountId, effectiveFilter, underlyingPriorityFilter, queryText, searchFieldParams, searchHasAttachment, searchUnread, searchStarred, hasActiveSearch, receivedAfter, receivedBefore, workspaceAccountIds, groupConversations])
+  }), [contactView, contactViewAddresses, blockedView, tagView, activeTagId, activeSearchTagIds, folderId, folderRole, archivedView, serverArchive, serverAccountIds, snoozedView, setAsideView, reminderFilter, unreadView, starredView, inboxView, groupSenders, autoGroupSenders, showingCategoryList, focusedInboxActive, splitInboxScopeActive, activeSplitCategoryTab, activeSearchCategory, resurfaceOverdueWatchInInbox, selectedAccountId, effectiveFilter, underlyingPriorityFilter, queryText, searchFieldParams, searchHasAttachment, searchUnread, searchStarred, hasActiveSearch, receivedAfter, receivedBefore, workspaceAccountIds, groupConversations])
   const globalListQuery = useMemo(() => emailQuery({
     accountIds: profileAccountIds,
     archive: 'include',
@@ -2686,7 +2690,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
-  const contactRules = useContactAggregation(client)
+  const contactRules = useContactAggregation(client, { autoGroupSenders })
   const subjectActionBusy = useRef(false)
   const runSubjectAction = async (email: EmailSummary, action: 'read' | 'archive') => {
     if (subjectActionBusy.current || globalSearchActive) return
@@ -5035,6 +5039,19 @@ export function Workbench({ client }: { client: MailxClient }) {
                   checked: conversationMode === 'listAndReader',
                   onChange: (checked) => {
                     updateAppearance.mutate({ conversationMode: checked ? 'listAndReader' : 'readerOnly' }, {
+                      onSuccess: () => {
+                        void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
+                      },
+                      onError: (error) => {
+                        toast.error(t('settings:saveFailed'), { description: errorText(error) })
+                      },
+                    })
+                  },
+                },
+                autoGroupSenders: {
+                  checked: autoGroupSenders,
+                  onChange: (checked) => {
+                    updateMailSettings.mutate({ autoGroupSenders: checked }, {
                       onSuccess: () => {
                         void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
                       },
