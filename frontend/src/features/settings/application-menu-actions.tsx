@@ -40,7 +40,7 @@ export function ApplicationMenuActions({ client }: { client: MailxClient }) {
 export function PreferencesMenuActions() {
   const { snapshot, check, openDialog } = useUpdater()
   useAppMenuCommands({
-    settings: { run: () => requestSettings({ section: 'general' }) },
+    settings: { run: () => requestSettings() },
     aiSettings: { run: () => requestSettings({ section: 'ai' }) },
     signatures: { run: () => requestSettings({ section: 'compose' }) },
     about: { run: () => requestSettings({ section: 'about' }) },

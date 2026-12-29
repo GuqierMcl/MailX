@@ -69,7 +69,7 @@ export type OnboardingStageProps = {
   leaving?: boolean
   webInstanceId?: string | null
   onAccountCreated: (account: Account) => void
-  onOpenSettings: (target: SettingsTarget) => void
+  onOpenSettings: (target?: SettingsTarget) => void
   onComplete: () => void
 }
 
@@ -290,7 +290,7 @@ export function OnboardingStage({
               variant="ghost"
               size="icon-sm"
               aria-label={t('settings:title')}
-              onClick={() => onOpenSettings({ section: 'general' })}
+              onClick={() => onOpenSettings()}
             >
               <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.9} className="size-4" aria-hidden="true" />
             </Button>

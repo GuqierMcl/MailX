@@ -128,7 +128,7 @@ export type CommandPaletteProps = {
   categories?: MailCategoryDef[]
   onOpenAccounts: () => void
   onAddAccount: () => void
-  onOpenSettings: (target: SettingsTarget) => void
+  onOpenSettings: (target?: SettingsTarget) => void
   onCompose: () => void
   onComposeTo?: (recipient: MailAddress) => void
   onComposeToGroup?: (recipients: MailAddress[]) => void
@@ -660,7 +660,7 @@ function PaletteBody({
       icon: mode === 'split' ? Layers01Icon : InboxIcon,
       run: () => updateMailSettings.mutate({ inboxView: mode }),
     })) : []),
-    { id: 'cmd:settings', title: t('mail:openSettings'), keywords: 'settings 偏好', icon: Settings01Icon, run: () => onOpenSettings({ section: 'general' }) },
+    { id: 'cmd:settings', title: t('mail:openSettings'), keywords: 'settings 偏好', icon: Settings01Icon, run: () => onOpenSettings() },
     ...updateCommand,
     { id: 'cmd:accounts', title: t('mail:manageAccounts'), keywords: 'account 账号 邮箱', icon: AtSignIcon, run: onOpenAccounts },
     { id: 'cmd:add-account', title: t('mail:addAccount'), keywords: 'account 新增', icon: UserAdd01Icon, run: onAddAccount },
