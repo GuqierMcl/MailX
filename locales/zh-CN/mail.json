@@ -1091,6 +1091,8 @@
   "classicInboxSubtitle": "按时间平铺展示",
   "inboxGroupConversations": "合并同一对话的邮件",
   "inboxGroupConversationsHint": "在列表中将往来回复折成一行",
+  "inboxAutoGroupSenders": "自动聚合同一联系人的邮件",
+  "inboxAutoGroupSendersHint": "同发件人两封及以上自动合为一行，单封直读",
   "addressCardCategoryLabel": "更改发件人分类",
   "addressCardShowInMainList": "在主列表中显示",
   "addressCardMainListHint": "不再折叠进通知或订阅分组，直接展示在收件箱主列表",

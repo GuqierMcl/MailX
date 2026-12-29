@@ -2222,6 +2222,11 @@ pub struct MailSettings {
     #[serde(default = "default_setting_true")]
     #[ts(as = "Option<bool>", optional)]
     pub resurface_overdue_watch_in_inbox: bool,
+    /// Automatically collapse messages from any non-exempt sender with two or
+    /// more matching messages into one row in Inbox and custom folders.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub auto_group_senders: bool,
 }
 
 impl Default for MailSettings {
@@ -2245,6 +2250,7 @@ impl Default for MailSettings {
             conversation_delete_sent: ConversationDeleteSentPolicy::default(),
             unread_counts_main_list_only: false,
             resurface_overdue_watch_in_inbox: true,
+            auto_group_senders: false,
         }
     }
 }
@@ -3423,6 +3429,7 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                     "markReadOnArchiveOrDelete",
                     "unreadCountsMainListOnly",
                     "resurfaceOverdueWatchInInbox",
+                    "autoGroupSenders",
                 ] {
                     if mail.get(key).is_some_and(|value| !value.is_boolean()) {
                         mail.remove(key);

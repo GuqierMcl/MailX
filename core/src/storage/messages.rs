@@ -621,7 +621,7 @@ macro_rules! local_priority_sql {
 macro_rules! sender_grouped_sql {
     ($m:literal) => {
         concat!(
-            "EXISTS (SELECT 1 FROM contact_aggregations r WHERE r.address = lower(",
+            "EXISTS (SELECT 1 FROM contact_aggregations r WHERE r.exempt = 0 AND r.address = lower(",
             $m,
             ".from_address) AND (r.sender_name_key = '' OR r.sender_name_key = lower(trim(COALESCE(",
             $m,
@@ -1532,6 +1532,16 @@ impl Storage {
         }
         Ok(self
             .db
+            .prepare_cached("SELECT EXISTS (SELECT 1 FROM contact_aggregations WHERE exempt = 0)")?
+            .query_row([], |row| row.get(0))?)
+    }
+
+    fn has_any_contact_aggregation_rows(&self, query: &EmailListQuery) -> Result<bool, AppError> {
+        if !grouping(query) {
+            return Ok(false);
+        }
+        Ok(self
+            .db
             .prepare_cached("SELECT EXISTS (SELECT 1 FROM contact_aggregations)")?
             .query_row([], |row| row.get(0))?)
     }
@@ -1546,6 +1556,7 @@ impl Storage {
         let mut stmt = self.db.prepare_cached(
             "SELECT address, sender_name_key, sender_name, custom_name, group_by_subject
              FROM contact_aggregations
+             WHERE exempt = 0
              ORDER BY address, sender_name_key",
         )?;
         let rows = stmt
@@ -1684,6 +1695,24 @@ impl Storage {
             && !matches!(query.archive, Some(ArchiveScope::Only))
             && !matches!(query.set_aside, Some(SetAsideScope::Only))
             && !matches!(blocked_scope, BlockedScope::Only);
+        let has_auto_grouping = auto_grouping(query);
+        let auto_sender_sibling = if has_auto_grouping {
+            let has_any_rules = self.has_any_contact_aggregation_rows(query)?;
+            Some(AutoSenderSiblingSpec::build(
+                query,
+                &scoped_folders,
+                &code_cutoff,
+                &overlapping_accounts,
+                has_deletions,
+                &own_addresses,
+                focused_main,
+                has_any_rules,
+                has_awakened,
+                &presence,
+            )?)
+        } else {
+            None
+        };
         let has_conv_grouping =
             conversation_grouping(query, &scoped_folders, snooze_scope, blocked_scope);
         let conv_sibling = if has_conv_grouping {
@@ -1696,6 +1725,7 @@ impl Storage {
                 &own_addresses,
                 focused_main,
                 has_grouping,
+                auto_sender_sibling.as_ref(),
                 has_awakened,
                 include_local,
                 &presence,
@@ -1863,12 +1893,22 @@ impl Storage {
         if has_awakened {
             msg_extra_clauses.push(format!("NOT {}", awakened_sql!()));
         }
+        if let Some(auto_spec) = &auto_sender_sibling {
+            auto_spec.push_winner_clause(
+                "m",
+                "m.received_at",
+                &mut msg_extra_clauses,
+                &mut msg_extra_values,
+            );
+        }
         if let Some(sibling) = &conv_sibling {
-            sibling.push_winner_clause(
+            sibling.push_winner_clause_with_auto_bypass(
                 "m.account_id",
                 "m.conversation_id",
                 "m.received_at",
                 "m.id",
+                auto_sender_sibling.as_ref(),
+                "m",
                 &mut msg_extra_clauses,
                 &mut msg_extra_values,
             );
@@ -1962,12 +2002,22 @@ impl Storage {
             if has_grouping {
                 clauses.push(format!("NOT {SENDER_GROUPED}"));
             }
+            if let Some(auto_spec) = &auto_sender_sibling {
+                auto_spec.push_winner_clause(
+                    "m",
+                    AWAKENED_SORT_AT,
+                    &mut clauses,
+                    &mut awakened_values,
+                );
+            }
             if let Some(sibling) = &conv_sibling {
-                sibling.push_winner_clause(
+                sibling.push_winner_clause_with_auto_bypass(
                     "m.account_id",
                     "m.conversation_id",
                     AWAKENED_SORT_AT,
                     "m.id",
+                    auto_sender_sibling.as_ref(),
+                    "m",
                     &mut clauses,
                     &mut awakened_values,
                 );
@@ -2223,9 +2273,6 @@ impl Storage {
         self.attach_snoozes(&mut items)?;
         self.attach_reply_watches(&mut items)?;
         self.attach_tags(&mut items)?;
-        if let Some(sibling) = &conv_sibling {
-            self.attach_thread_groups(sibling, &presence, &mut items)?;
-        }
         if !aggregated.is_empty() {
             let meta_by_key: std::collections::HashMap<(&str, &str), &AggregatedRuleMeta> =
                 aggregated
@@ -2271,6 +2318,12 @@ impl Storage {
                     }
                 }
             }
+        }
+        if let Some(auto_spec) = &auto_sender_sibling {
+            self.attach_auto_sender_groups(auto_spec, &scoped_folders, &mut items)?;
+        }
+        if let Some(sibling) = &conv_sibling {
+            self.attach_thread_groups(sibling, &presence, &mut items)?;
         }
         if let Some(plan) = &plan {
             let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
@@ -2659,6 +2712,159 @@ impl Storage {
             )
         });
         Ok(collected)
+    }
+
+    fn attach_auto_sender_groups(
+        &self,
+        spec: &AutoSenderSiblingSpec,
+        scoped_folders: &[ScopedFolder],
+        items: &mut [EmailSummary],
+    ) -> Result<(), AppError> {
+        let scoped_folder_ids: std::collections::HashSet<&str> = scoped_folders
+            .iter()
+            .map(|folder| folder.id.as_str())
+            .collect();
+        let ruled_addresses: std::collections::HashSet<String> = if spec.has_any_rules {
+            let mut stmt = self
+                .db
+                .prepare_cached("SELECT DISTINCT address FROM contact_aggregations")?;
+            stmt.query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<std::collections::HashSet<String>>>()?
+        } else {
+            std::collections::HashSet::new()
+        };
+
+        let mut candidates: Vec<(usize, String)> = Vec::new();
+        let mut unique_addrs: Vec<String> = Vec::new();
+        let mut seen_addrs: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for (idx, item) in items.iter().enumerate() {
+            if item.sender_group.is_some()
+                || item.category_group.is_some()
+                || item.local_only
+                || item.pending_move
+                || !scoped_folder_ids.contains(item.folder_id.as_str())
+            {
+                continue;
+            }
+            let addr = item.from.address.to_ascii_lowercase();
+            if addr.trim().is_empty() || ruled_addresses.contains(&addr) {
+                continue;
+            }
+            if seen_addrs.insert(addr.clone()) {
+                unique_addrs.push(addr.clone());
+            }
+            candidates.push((idx, addr));
+        }
+        if unique_addrs.is_empty() {
+            return Ok(());
+        }
+
+        let mut counts: std::collections::HashMap<String, (u32, u32)> =
+            std::collections::HashMap::new();
+        if unique_addrs.len() == 1 {
+            let single_addr = unique_addrs.pop().unwrap();
+            let sql = format!(
+                "SELECT COUNT(*),
+                        COALESCE(SUM(CASE WHEN agm.is_read = 0 THEN 1 ELSE 0 END), 0)
+                 FROM messages agm INDEXED BY messages_by_sender
+                 JOIN accounts aga ON aga.id = agm.account_id AND aga.mailbox_source_id = agm.mailbox_source_id
+                 JOIN folders agf ON agf.id = agm.folder_id AND agf.account_id = agm.account_id AND agf.mailbox_source_id = agm.mailbox_source_id
+                 WHERE lower(agm.from_address) = ?
+                   AND agm.remote_state = 'present'
+                   AND agf.selectable = 1{del_guard}{not_moving}
+                   AND {agm_clauses}",
+                del_guard = spec.agm_del_guard,
+                not_moving = spec.agm_not_moving,
+                agm_clauses = spec.agm_clauses_sql,
+            );
+            let mut params: Vec<Value> = Vec::with_capacity(1 + spec.agm_values.len());
+            params.push(single_addr.clone().into());
+            params.extend(spec.agm_values.iter().cloned());
+            let (total, unread): (u32, u32) =
+                self.db
+                    .prepare(&sql)?
+                    .query_row(params_from_iter(params), |row| {
+                        let total = u32::try_from(row.get::<_, i64>(0)?).unwrap_or(u32::MAX);
+                        let unread = u32::try_from(row.get::<_, i64>(1)?).unwrap_or(u32::MAX);
+                        Ok((total, unread))
+                    })?;
+            if total >= 2 {
+                counts.insert(single_addr, (total, unread));
+            }
+        } else {
+            let marks = vec!["?"; unique_addrs.len()].join(",");
+            let sql = format!(
+                "SELECT lower(agm.from_address),
+                        COUNT(*),
+                        SUM(CASE WHEN agm.is_read = 0 THEN 1 ELSE 0 END)
+                 FROM messages agm INDEXED BY messages_by_sender
+                 JOIN accounts aga ON aga.id = agm.account_id AND aga.mailbox_source_id = agm.mailbox_source_id
+                 JOIN folders agf ON agf.id = agm.folder_id AND agf.account_id = agm.account_id AND agf.mailbox_source_id = agm.mailbox_source_id
+                 WHERE lower(agm.from_address) IN ({marks})
+                   AND agm.remote_state = 'present'
+                   AND agf.selectable = 1{del_guard}{not_moving}
+                   AND {agm_clauses}
+                 GROUP BY lower(agm.from_address)",
+                del_guard = spec.agm_del_guard,
+                not_moving = spec.agm_not_moving,
+                agm_clauses = spec.agm_clauses_sql,
+            );
+            let mut params: Vec<Value> =
+                Vec::with_capacity(unique_addrs.len() + spec.agm_values.len());
+            params.extend(unique_addrs.into_iter().map(Value::from));
+            params.extend(spec.agm_values.iter().cloned());
+            let mut stmt = self.db.prepare(&sql)?;
+            for row in stmt.query_map(params_from_iter(params), |row| {
+                let addr: String = row.get(0)?;
+                let total = u32::try_from(row.get::<_, i64>(1)?).unwrap_or(u32::MAX);
+                let unread = u32::try_from(row.get::<_, i64>(2)?).unwrap_or(u32::MAX);
+                Ok((addr, total, unread))
+            })? {
+                let (addr, total, unread) = row?;
+                if total >= 2 {
+                    counts.insert(addr, (total, unread));
+                }
+            }
+        }
+        if counts.is_empty() {
+            return Ok(());
+        }
+
+        let mut multiple_senders: std::collections::HashMap<String, bool> =
+            std::collections::HashMap::new();
+        for (idx, addr) in candidates {
+            let Some(&(total, unread)) = counts.get(&addr) else {
+                continue;
+            };
+            let item = &mut items[idx];
+            let from_name = item
+                .from
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let shared = match multiple_senders.entry(addr.clone()) {
+                std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    *entry.insert(self.address_has_multiple_senders(&addr)?)
+                }
+            };
+            let display_name = if shared {
+                addr.clone()
+            } else {
+                from_name.unwrap_or(&addr).to_owned()
+            };
+            item.sender_group = Some(SenderGroup {
+                subject: None,
+                address: addr,
+                sender_name: None,
+                display_name: Some(display_name),
+                custom_name: None,
+                total,
+                unread,
+            });
+        }
+        Ok(())
     }
 
     fn attach_thread_groups(
@@ -3307,12 +3513,14 @@ impl Storage {
             return Ok(EmailSelection { items, truncated });
         }
         let has_grouping = self.has_aggregated_rules(query)?;
+        let has_auto_grouping = auto_grouping(query);
         let mut values = Vec::new();
         let mut ctes: Vec<String> = Vec::new();
         let mut selectable = format!("NOT {SENDER_GROUPED}");
+        let mut original_query_for_auto: Option<EmailListQuery> = None;
         if has_grouping
             && self.db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM contact_aggregations WHERE group_by_subject = 1)",
+                "SELECT EXISTS(SELECT 1 FROM contact_aggregations WHERE exempt = 0 AND group_by_subject = 1)",
                 [],
                 |row| row.get::<_, bool>(0),
             )?
@@ -3334,6 +3542,7 @@ impl Storage {
                 if focused_main {
                     original.add(&in_main_sql, code_cutoff.clone());
                 }
+                original_query_for_auto = Some(full_query);
             }
             let groups =
                 sender_groups(query, &original, &not_moving, "m.received_at", &mut values)?;
@@ -3341,6 +3550,33 @@ impl Storage {
             selectable =
                 format!("({selectable} OR m.id IN (SELECT id FROM g WHERE grp_key IS NULL))");
         }
+        let auto_sender_select = if has_auto_grouping {
+            let auto_query = if let Some(full) = &original_query_for_auto {
+                full
+            } else if query.select_unread_only == Some(true) && query.unread == Some(true) {
+                let mut full = query.clone();
+                full.unread = None;
+                original_query_for_auto = Some(full);
+                original_query_for_auto.as_ref().unwrap()
+            } else {
+                query
+            };
+            let has_any_rules = self.has_any_contact_aggregation_rows(query)?;
+            Some(AutoSenderSiblingSpec::build(
+                auto_query,
+                &scoped_folders,
+                &code_cutoff,
+                &overlapping_accounts,
+                has_deletions,
+                &own_addresses,
+                focused_main,
+                has_any_rules,
+                false,
+                &presence,
+            )?)
+        } else {
+            None
+        };
         let use_corr_cte = !query.correspondent_addresses.is_empty() && plan.is_none();
         if use_corr_cte {
             let (corr_sql, corr_vals) = build_correspondent_matched_ids_sql(query, &own_addresses)?;
@@ -3395,9 +3631,13 @@ impl Storage {
         };
 
         let mut msg_extra_clauses = stationary_content.clauses.clone();
-        let msg_extra_values = stationary_content.values.clone();
+        let mut msg_extra_values = stationary_content.values.clone();
         if has_grouping {
             msg_extra_clauses.push(selectable.clone());
+        }
+        if let Some(auto_spec) = &auto_sender_select {
+            let grouped = auto_spec.is_grouped_sql("m", false, &mut msg_extra_values);
+            msg_extra_clauses.push(format!("NOT {grouped}"));
         }
         if has_awakened {
             msg_extra_clauses.push(format!("NOT {}", awakened_sql!()));
@@ -3487,6 +3727,10 @@ impl Storage {
             awakened_values.extend(content.values.iter().cloned());
             if has_grouping {
                 clauses.push(selectable.clone());
+            }
+            if let Some(auto_spec) = &auto_sender_select {
+                let grouped = auto_spec.is_grouped_sql("m", false, &mut awakened_values);
+                clauses.push(format!("NOT {grouped}"));
             }
             let clause_sql = clauses.join(" AND ");
             for source in [AWAKENED_MESSAGES_BY_HEADER, AWAKENED_MESSAGES_BY_ID] {
@@ -4623,6 +4867,7 @@ fn sender_groups(
                            ) THEN m.id END AS single_id,
                            NOT m.is_read AS unread_flag, {sort} AS effective_at
                     {RULE_MESSAGES}{not_moving} AND {filters}
+                      AND r.exempt = 0
                       AND lower(m.from_address) = +r.address
                       AND (r.sender_name_key = '' OR +r.sender_name_key = {SENDER_NAME_KEY_SQL})
                 )
@@ -4883,6 +5128,153 @@ fn grouping(query: &EmailListQuery) -> bool {
         && !matches!(query.blocked, Some(BlockedScope::Only))
 }
 
+fn auto_grouping(query: &EmailListQuery) -> bool {
+    grouping(query) && query.auto_group_senders
+}
+
+/// Precomputed sibling-filter SQL and bound values for automatic sender
+/// grouping (`EmailListQuery::auto_group_senders`).
+struct AutoSenderSiblingSpec {
+    agm_clauses_sql: String,
+    agm_values: Vec<Value>,
+    agm_eff_at: &'static str,
+    agm_del_guard: &'static str,
+    agm_not_moving: &'static str,
+    has_moves: bool,
+    has_any_rules: bool,
+}
+
+impl AutoSenderSiblingSpec {
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        query: &EmailListQuery,
+        scoped_folders: &[ScopedFolder],
+        code_cutoff: &str,
+        overlapping_accounts: &[String],
+        has_deletions: bool,
+        own_addresses: &[String],
+        focused_main: bool,
+        has_any_rules: bool,
+        has_awakened: bool,
+        presence: &QueryTablePresence,
+    ) -> Result<Self, AppError> {
+        let (mut agm_content, _, _, _, _) = content_filters_aliased(
+            query,
+            scoped_folders,
+            code_cutoff,
+            overlapping_accounts,
+            has_deletions,
+            own_addresses,
+            QueryAliases::AutoSender,
+            presence,
+        )?;
+        if focused_main {
+            let in_main = presence.cat.in_main_list_sql("agm", "agf");
+            agm_content.add(&in_main, code_cutoff.to_owned());
+        }
+        let agm_scope = ScopeFilter::new_aliased(query, "agf")?;
+        let mut agm_clauses = agm_scope.clauses;
+        let mut agm_values = agm_scope.values;
+        agm_clauses.extend(agm_content.clauses);
+        agm_values.extend(agm_content.values);
+        let agm_eff_at = if has_awakened {
+            "CASE WHEN agf.role = 'inbox' THEN MAX(agm.received_at, COALESCE((SELECT s.awakened_at FROM message_snoozes s WHERE s.account_id = agm.account_id AND s.mailbox_source_id = agm.mailbox_source_id AND s.archive_key = CASE WHEN COALESCE(agm.message_id_header, '') <> '' THEN 'm:' || agm.message_id_header ELSE 'i:' || agm.id END AND s.snoozed_until IS NULL), '')) ELSE agm.received_at END"
+        } else {
+            "agm.received_at"
+        };
+        Ok(Self {
+            agm_clauses_sql: agm_clauses.join(" AND "),
+            agm_values,
+            agm_eff_at,
+            agm_del_guard: if presence.has_deletions {
+                " AND NOT EXISTS (SELECT 1 FROM message_deletions agd WHERE agd.message_id = agm.id)"
+            } else {
+                ""
+            },
+            agm_not_moving: if presence.has_moves {
+                " AND NOT EXISTS (SELECT 1 FROM message_moves agmv WHERE agmv.message_id = agm.id)"
+            } else {
+                ""
+            },
+            has_moves: presence.has_moves,
+            has_any_rules,
+        })
+    }
+
+    fn push_winner_clause(
+        &self,
+        outer_alias: &str,
+        outer_sort_at: &str,
+        clauses: &mut Vec<String>,
+        values: &mut Vec<Value>,
+    ) {
+        let rule_bypass = if self.has_any_rules {
+            format!(
+                " OR EXISTS (SELECT 1 FROM contact_aggregations r WHERE r.address = lower({outer_alias}.from_address))"
+            )
+        } else {
+            String::new()
+        };
+        clauses.push(format!(
+            "(lower({outer_alias}.from_address) = ''{rule_bypass} OR NOT EXISTS (
+                SELECT 1
+                FROM messages agm INDEXED BY messages_by_sender
+                JOIN accounts aga ON aga.id = agm.account_id AND aga.mailbox_source_id = agm.mailbox_source_id
+                JOIN folders agf ON agf.id = agm.folder_id AND agf.account_id = agm.account_id AND agf.mailbox_source_id = agm.mailbox_source_id
+                WHERE lower(agm.from_address) = +lower({outer_alias}.from_address)
+                  AND agm.remote_state = 'present'
+                  AND agf.selectable = 1{del_guard}{not_moving}
+                  AND {agm_clauses}
+                  AND ({agm_eff_at} > {outer_sort_at} OR ({agm_eff_at} = {outer_sort_at} AND agm.id > {outer_alias}.id))
+            ))",
+            del_guard = self.agm_del_guard,
+            not_moving = self.agm_not_moving,
+            agm_clauses = self.agm_clauses_sql,
+            agm_eff_at = self.agm_eff_at,
+        ));
+        values.extend(self.agm_values.iter().cloned());
+    }
+
+    fn is_grouped_sql(
+        &self,
+        alias: &str,
+        check_not_moving: bool,
+        values: &mut Vec<Value>,
+    ) -> String {
+        let not_moving_prefix = if check_not_moving && self.has_moves {
+            format!(
+                "NOT EXISTS (SELECT 1 FROM message_moves mv_ag WHERE mv_ag.message_id = {alias}.id) AND "
+            )
+        } else {
+            String::new()
+        };
+        let no_rule_prefix = if self.has_any_rules {
+            format!(
+                "NOT EXISTS (SELECT 1 FROM contact_aggregations r WHERE r.address = lower({alias}.from_address)) AND "
+            )
+        } else {
+            String::new()
+        };
+        values.extend(self.agm_values.iter().cloned());
+        format!(
+            "({not_moving_prefix}lower({alias}.from_address) <> '' AND {no_rule_prefix}EXISTS (
+                SELECT 1
+                FROM messages agm INDEXED BY messages_by_sender
+                JOIN accounts aga ON aga.id = agm.account_id AND aga.mailbox_source_id = agm.mailbox_source_id
+                JOIN folders agf ON agf.id = agm.folder_id AND agf.account_id = agm.account_id AND agf.mailbox_source_id = agm.mailbox_source_id
+                WHERE lower(agm.from_address) = +lower({alias}.from_address)
+                  AND agm.id <> {alias}.id
+                  AND agm.remote_state = 'present'
+                  AND agf.selectable = 1{del_guard}{not_moving}
+                  AND {agm_clauses}
+            ))",
+            del_guard = self.agm_del_guard,
+            not_moving = self.agm_not_moving,
+            agm_clauses = self.agm_clauses_sql,
+        )
+    }
+}
+
 /// Metadata for one active row in `contact_aggregations` used to enrich
 /// `SenderGroup` rows returned by `list_emails`.
 struct AggregatedRuleMeta {
@@ -4894,7 +5286,7 @@ struct AggregatedRuleMeta {
 }
 
 /// Whether the list collapses conversations into one row each: never in
-/// search, single-sender/contact, snoozed, blocked, or Junk/Trash-only views.
+/// search, exact-subject, snoozed, blocked, or Junk/Trash-only views.
 fn conversation_grouping(
     query: &EmailListQuery,
     scoped_folders: &[ScopedFolder],
@@ -4903,8 +5295,7 @@ fn conversation_grouping(
 ) -> bool {
     query.group_conversations
         && !query.has_text_or_field_queries()
-        && query.from_address.is_none()
-        && query.correspondent_addresses.is_empty()
+        && query.exact_subject.is_none()
         && snooze_scope != SnoozeScope::Only
         && blocked_scope != BlockedScope::Only
         && (scoped_folders.is_empty()
@@ -4937,11 +5328,13 @@ impl ConversationSiblingSpec {
         own_addresses: &[String],
         focused_main: bool,
         has_grouping: bool,
+        auto_sender: Option<&AutoSenderSiblingSpec>,
         has_awakened: bool,
         include_local: bool,
         presence: &QueryTablePresence,
     ) -> Result<Self, AppError> {
-        let (mut sm_content, so_content, _, _, _) = content_filters_aliased(
+        let has_correspondent = !query.correspondent_addresses.is_empty();
+        let (mut sm_content, so_content, _, _, _) = content_filters_aliased_with_skips(
             query,
             scoped_folders,
             code_cutoff,
@@ -4950,7 +5343,15 @@ impl ConversationSiblingSpec {
             own_addresses,
             QueryAliases::Sibling,
             presence,
+            false,
+            has_correspondent,
         )?;
+        if has_correspondent {
+            let (corr_row_sql, corr_row_vals) =
+                build_correspondent_row_predicate_sql(query, own_addresses, "sm", "sf")?;
+            sm_content.clauses.push(corr_row_sql);
+            sm_content.values.extend(corr_row_vals);
+        }
         if focused_main {
             let in_main = presence.cat.in_main_list_sql("sm", "sf");
             sm_content.add(&in_main, code_cutoff.to_owned());
@@ -4967,6 +5368,12 @@ impl ConversationSiblingSpec {
                 "NOT (NOT EXISTS (SELECT 1 FROM message_moves v2 WHERE v2.message_id = sm.id) AND {})",
                 sender_grouped_sql!("sm")
             ));
+        }
+        if let Some(auto_spec) = auto_sender {
+            // Auto-grouped senders (>= 2 messages) render as SenderGroup bundles,
+            // never as ungrouped conversation siblings.
+            let auto_grouped_sm = auto_spec.is_grouped_sql("sm", true, &mut sm_values);
+            sm_clauses.push(format!("NOT {auto_grouped_sm}"));
         }
         let sm_eff_at = if has_awakened {
             "CASE WHEN sf.role = 'inbox' AND NOT EXISTS (SELECT 1 FROM message_moves mv2 WHERE mv2.message_id = sm.id) THEN MAX(sm.received_at, COALESCE((SELECT s.awakened_at FROM message_snoozes s WHERE s.account_id = sm.account_id AND s.mailbox_source_id = sm.mailbox_source_id AND s.archive_key = CASE WHEN COALESCE(sm.message_id_header, '') <> '' THEN 'm:' || sm.message_id_header ELSE 'i:' || sm.id END AND s.snoozed_until IS NULL), '')) ELSE sm.received_at END"
@@ -4999,6 +5406,42 @@ impl ConversationSiblingSpec {
                 || (!scoped_folders.is_empty()
                     && scoped_folders.iter().all(|folder| folder.role == "sent")),
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_winner_clause_with_auto_bypass(
+        &self,
+        outer_acct: &str,
+        outer_conv: &str,
+        outer_sort_at: &str,
+        outer_id: &str,
+        auto_sender: Option<&AutoSenderSiblingSpec>,
+        outer_alias: &str,
+        clauses: &mut Vec<String>,
+        values: &mut Vec<Value>,
+    ) {
+        let Some(auto_spec) = auto_sender else {
+            self.push_winner_clause(
+                outer_acct,
+                outer_conv,
+                outer_sort_at,
+                outer_id,
+                clauses,
+                values,
+            );
+            return;
+        };
+        let auto_grouped = auto_spec.is_grouped_sql(outer_alias, false, values);
+        let mut conv_clauses = Vec::with_capacity(1);
+        self.push_winner_clause(
+            outer_acct,
+            outer_conv,
+            outer_sort_at,
+            outer_id,
+            &mut conv_clauses,
+            values,
+        );
+        clauses.push(format!("({auto_grouped} OR {})", conv_clauses[0]));
     }
 
     fn push_winner_clause(
@@ -5172,6 +5615,7 @@ pub(super) fn indexed_bodies_query(
 enum QueryAliases {
     Main,
     Sibling,
+    AutoSender,
 }
 
 /// Builds the matched message-ID subquery for `correspondent_addresses`,
@@ -5188,6 +5632,50 @@ pub(super) fn json_escaped_address_probe(addr_lower: &str) -> String {
         .and_then(|s| s.strip_suffix('"'))
         .unwrap_or(&encoded)
         .to_ascii_lowercase()
+}
+
+/// Direct per-row correspondent predicate evaluated on an already-narrowed
+/// sibling row `(m_alias, f_alias)` inside `ConversationSiblingSpec` and
+/// `attach_thread_groups`, avoiding re-executing the full 3-branch `UNION`
+/// (`build_correspondent_matched_ids_sql`) per thread row.
+fn build_correspondent_row_predicate_sql(
+    query: &EmailListQuery,
+    own_addresses: &[String],
+    m_alias: &str,
+    f_alias: &str,
+) -> Result<(String, Vec<Value>), AppError> {
+    let addrs_json = serde_json::to_string(&query.correspondent_addresses)
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
+    let own_json =
+        serde_json::to_string(own_addresses).map_err(|_| AppError::new(ErrorCode::Internal))?;
+    let mut vals: Vec<Value> = Vec::new();
+    vals.push(addrs_json.clone().into());
+    vals.push(own_json.into());
+    let mut checks = Vec::with_capacity(query.correspondent_addresses.len() + 1);
+    for addr in &query.correspondent_addresses {
+        let probe = json_escaped_address_probe(addr);
+        checks.push(format!(
+            "(instr(lower({m_alias}.to_addresses), ?) > 0 OR instr(lower({m_alias}.cc_addresses), ?) > 0)"
+        ));
+        vals.push(probe.clone().into());
+        vals.push(probe.into());
+    }
+    checks.push(format!(
+        "(instr({m_alias}.to_addresses, '\\u') > 0 OR instr({m_alias}.cc_addresses, '\\u') > 0)"
+    ));
+    let prefilter = format!("({})", checks.join(" OR "));
+    vals.push(addrs_json.clone().into());
+    vals.push(addrs_json.into());
+    let sql = format!(
+        "(lower({m_alias}.from_address) IN (SELECT value FROM json_each(?))
+          OR (({f_alias}.role = 'sent' OR lower({m_alias}.from_address) IN (SELECT value FROM json_each(?)))
+              AND {prefilter}
+              AND (
+                EXISTS (SELECT 1 FROM json_each({m_alias}.to_addresses) j WHERE lower(json_extract(j.value, '$.address')) IN (SELECT value FROM json_each(?)))
+                OR EXISTS (SELECT 1 FROM json_each({m_alias}.cc_addresses) j WHERE lower(json_extract(j.value, '$.address')) IN (SELECT value FROM json_each(?)))
+              )))"
+    );
+    Ok((sql, vals))
 }
 
 fn build_correspondent_matched_ids_sql(
@@ -5360,11 +5848,13 @@ fn content_filters_aliased_with_skips(
     let (m, f, o, a) = match aliases {
         QueryAliases::Main => ("m", "f", "o", "a"),
         QueryAliases::Sibling => ("sm", "sf", "so", "sa"),
+        QueryAliases::AutoSender => ("agm", "agf", "ago", "aga"),
     };
     let priority = presence.priority_sql(m);
     let local_priority = match aliases {
         QueryAliases::Main => local_priority_sql!("o"),
         QueryAliases::Sibling => local_priority_sql!("so"),
+        QueryAliases::AutoSender => local_priority_sql!("ago"),
     };
     let blocked = presence.blocked_sql(m);
     let effective_category = presence.cat.effective_category_sql(m);

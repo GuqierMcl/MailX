@@ -1884,13 +1884,35 @@ impl MailxCore {
         custom_name: Option<&str>,
         group_by_subject: Option<bool>,
     ) -> Result<Vec<SavedContactAggregation>, AppError> {
-        self.accounts()?.set_contact_aggregation_scoped_with_mode(
+        self.set_contact_aggregation_with_options(
             address,
             sender_name,
             aggregated,
             custom_name,
             group_by_subject,
+            false,
         )
+    }
+
+    /// Sets, exempts, or removes a contact aggregation rule.
+    pub fn set_contact_aggregation_with_options(
+        &self,
+        address: &str,
+        sender_name: Option<&str>,
+        aggregated: bool,
+        custom_name: Option<&str>,
+        group_by_subject: Option<bool>,
+        exempt: bool,
+    ) -> Result<Vec<SavedContactAggregation>, AppError> {
+        self.accounts()?
+            .set_contact_aggregation_scoped_with_options(
+                address,
+                sender_name,
+                aggregated,
+                custom_name,
+                group_by_subject,
+                exempt,
+            )
     }
 
     /// Updates or clears the local custom display name on an existing aggregation rule.

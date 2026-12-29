@@ -230,6 +230,26 @@ impl AccountService {
         custom_name: Option<&str>,
         group_by_subject: Option<bool>,
     ) -> Result<Vec<SavedContactAggregation>, AppError> {
+        self.set_contact_aggregation_scoped_with_options(
+            address,
+            sender_name,
+            aggregated,
+            custom_name,
+            group_by_subject,
+            false,
+        )
+    }
+
+    /// Sets, exempts, or removes a contact aggregation rule.
+    pub fn set_contact_aggregation_scoped_with_options(
+        &mut self,
+        address: &str,
+        sender_name: Option<&str>,
+        aggregated: bool,
+        custom_name: Option<&str>,
+        group_by_subject: Option<bool>,
+        exempt: bool,
+    ) -> Result<Vec<SavedContactAggregation>, AppError> {
         let address = normalize_sender_address(address, "address")?;
         let sender_name = normalize_optional_sender_name(sender_name, "senderName")?;
         let custom_name = if aggregated {
@@ -246,6 +266,7 @@ impl AccountService {
             aggregated,
             custom_name.as_deref(),
             group_by_subject,
+            exempt,
         )
     }
 

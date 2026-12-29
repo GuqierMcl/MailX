@@ -312,7 +312,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           ['appearance', 'security', 'layout', 'notifications', 'compose'].every((key) =>
             typeof value.settings[key as keyof typeof value.settings] === 'object')) {
         // Like the core, fields a stored copy lacks (saved by an older preview) take their defaults.
-        settings = { ...value, settings: { ...value.settings, network: value.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(value.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(value.settings.mail?.offlineWindow as never) ? value.settings.mail!.offlineWindow : ((value.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, markVerificationMailReadAfterCopy: value.settings.mail?.markVerificationMailReadAfterCopy === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', syncInterval: (['seconds30', 'minute1', 'minutes3', 'minutes5', 'minutes15', 'manual'] as const).includes(value.settings.mail?.syncInterval as never) ? value.settings.mail!.syncInterval : 'minute1', detectActionItems: value.settings.mail?.detectActionItems !== false, quickReplyBar: value.settings.mail?.quickReplyBar !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false, autoMarkAsReadDelaySeconds: normalizeAutoMarkAsReadDelay(value.settings.mail?.autoMarkAsReadDelaySeconds), markReadOnArchiveOrDelete: value.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: value.settings.mail?.inboxView === 'simple' || value.settings.mail?.inboxView === 'split' || value.settings.mail?.inboxView === 'focused' ? value.settings.mail.inboxView : ((value.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: value.settings.mail?.unreadCountsMainListOnly === true, subjectChangeThreading: value.settings.mail?.subjectChangeThreading === 'split' ? 'split' : 'keep', conversationDeleteSent: value.settings.mail?.conversationDeleteSent === 'keepSent' || value.settings.mail?.conversationDeleteSent === 'includeSent' ? value.settings.mail.conversationDeleteSent : 'ask', resurfaceOverdueWatchInInbox: value.settings.mail?.resurfaceOverdueWatchInInbox !== false }, notifications: { ...DEFAULT_NOTIFICATIONS, ...value.settings.notifications, scope: value.settings.notifications?.scope ?? (value.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, badge: { ...DEFAULT_BADGE, ...value.settings.badge }, translation: value.settings.translation ?? settings.settings.translation,
+        settings = { ...value, settings: { ...value.settings, network: value.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(value.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(value.settings.mail?.offlineWindow as never) ? value.settings.mail!.offlineWindow : ((value.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, markVerificationMailReadAfterCopy: value.settings.mail?.markVerificationMailReadAfterCopy === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', syncInterval: (['seconds30', 'minute1', 'minutes3', 'minutes5', 'minutes15', 'manual'] as const).includes(value.settings.mail?.syncInterval as never) ? value.settings.mail!.syncInterval : 'minute1', detectActionItems: value.settings.mail?.detectActionItems !== false, quickReplyBar: value.settings.mail?.quickReplyBar !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false, autoMarkAsReadDelaySeconds: normalizeAutoMarkAsReadDelay(value.settings.mail?.autoMarkAsReadDelaySeconds), markReadOnArchiveOrDelete: value.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: value.settings.mail?.inboxView === 'simple' || value.settings.mail?.inboxView === 'split' || value.settings.mail?.inboxView === 'focused' ? value.settings.mail.inboxView : ((value.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: value.settings.mail?.unreadCountsMainListOnly === true, subjectChangeThreading: value.settings.mail?.subjectChangeThreading === 'split' ? 'split' : 'keep', conversationDeleteSent: value.settings.mail?.conversationDeleteSent === 'keepSent' || value.settings.mail?.conversationDeleteSent === 'includeSent' ? value.settings.mail.conversationDeleteSent : 'ask', resurfaceOverdueWatchInInbox: value.settings.mail?.resurfaceOverdueWatchInInbox !== false, autoGroupSenders: value.settings.mail?.autoGroupSenders === true }, notifications: { ...DEFAULT_NOTIFICATIONS, ...value.settings.notifications, scope: value.settings.notifications?.scope ?? (value.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, badge: { ...DEFAULT_BADGE, ...value.settings.badge }, translation: value.settings.translation ?? settings.settings.translation,
           assistant: { ...settings.settings.assistant, ...value.settings.assistant },
           security: {
             remoteImages: value.settings.security?.remoteImages === 'automatic' || value.settings.security?.remoteImages === 'never'
@@ -1532,6 +1532,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     senderName: string | null
     customName: string | null
     groupBySubject: boolean
+    exempt: boolean
     createdAt: string
   }>()
   const savedContacts = new Map<string, Contact>()
@@ -1577,14 +1578,21 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       .sort((a, b) => b.at.localeCompare(a.at))
       .map((entry) => entry.name)
   }
+  const addressHasAnyContactRule = (address: string) => {
+    for (const rule of contactRules.values()) {
+      if (rule.address === address) return true
+    }
+    return false
+  }
   const matchingContactRule = (email: EmailSummary) => {
     if (email.localOnly) return null
     const addr = email.from.address.toLowerCase()
     const addrWide = contactRules.get(`${addr}\t`)
-    if (addrWide) return addrWide
+    if (addrWide) return addrWide.exempt ? null : addrWide
     const sn = normalizeSenderNameKey(email.from.name)
     if (!sn) return null
-    return contactRules.get(`${addr}\t${sn.key}`) ?? null
+    const sub = contactRules.get(`${addr}\t${sn.key}`) ?? null
+    return sub && !sub.exempt ? sub : null
   }
   /** Global exact-address priority/block/category rules. */
   const senderRules = new Map<string, { isPriority: boolean; isBlocked: boolean; categoryOverride: MailCategory | null; showInMainList: boolean; updatedAt: string }>()
@@ -1953,15 +1961,34 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     const foldedRows = focused ? matched.filter((email) => !isInMainListSummary(email, now)) : []
     // Never in a text search, single-sender view, Snoozed due-order view, Set aside view, or Blocked view.
     const grouping = query.groupSenders && !hasSearchTerms && fromAddress == null && snoozeScope !== 'only' && setAsideScope !== 'only' && blockedScope !== 'only'
+    const autoGrouping = grouping && Boolean(query.autoGroupSenders)
     const groupFor = (email: EmailSummary) => {
       if (!grouping) return null
       const rule = matchingContactRule(email)
-      if (!rule) return null
-      const subject = rule.groupBySubject ? trimSubject(email.subject) : null
-      // Invalid exact-subject values must remain individual: a group could not be opened.
-      // eslint-disable-next-line no-control-regex
-      if (subject != null && (!subject.trim() || Array.from(subject).length > 998 || /[\u0000-\u001f\u007f-\u009f]/.test(subject))) return null
-      return { rule, subject, key: JSON.stringify([rule.address, rule.senderNameKey, subject]) }
+      if (rule) {
+        const subject = rule.groupBySubject ? trimSubject(email.subject) : null
+        // Invalid exact-subject values must remain individual: a group could not be opened.
+        // eslint-disable-next-line no-control-regex
+        if (subject != null && (!subject.trim() || Array.from(subject).length > 998 || /[\u0000-\u001f\u007f-\u009f]/.test(subject))) return null
+        return { rule, implicit: false, subject, key: JSON.stringify([rule.address, rule.senderNameKey, subject]) }
+      }
+      if (!autoGrouping || email.localOnly) return null
+      const addr = email.from.address.trim().toLowerCase()
+      if (!addr || addressHasAnyContactRule(addr)) return null
+      return {
+        rule: {
+          address: addr,
+          senderNameKey: '',
+          senderName: null,
+          customName: null,
+          groupBySubject: false,
+          exempt: false,
+          createdAt: '',
+        },
+        implicit: true,
+        subject: null,
+        key: JSON.stringify([addr, '', null]),
+      }
     }
     const groups = new Map<string, { total: number; unread: number }>()
     for (const email of mainRows) {
@@ -1975,7 +2002,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     }
     const collapsedGroupFor = (email: EmailSummary) => {
       const group = groupFor(email)
-      return group && (group.subject == null || groups.get(group.key)!.total > 1) ? group : null
+      if (!group) return null
+      const needsMultiple = group.implicit || group.subject != null
+      return !needsMultiple || groups.get(group.key)!.total > 1 ? group : null
     }
     const shown = new Set<string>()
     const regularItems = mainRows.filter((email) => {
@@ -3012,6 +3041,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           ...(rule.senderName ? { senderName: rule.senderName } : {}),
           ...(rule.customName ? { customName: rule.customName } : {}),
           groupBySubject: rule.groupBySubject,
+          exempt: rule.exempt,
           displayName,
           multiSenderAddress,
           messageCount: own.length,
@@ -3024,8 +3054,14 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         || (a.senderName ?? '').toLowerCase().localeCompare((b.senderName ?? '').toLowerCase()))
     },
     async setContactAggregation(address, aggregated, options): Promise<SavedContactAggregation[]> {
+      if (aggregated && options?.exempt) {
+        throw new MailxClientError({ code: 'validation', message: '', field: 'exempt' })
+      }
       const addr = senderAddress(address, 'address')
       const sender = normalizeSenderNameKey(options?.senderName, 'senderName')
+      if (options?.exempt && sender) {
+        throw new MailxClientError({ code: 'validation', message: '', field: 'senderName' })
+      }
       const customName = aggregated ? normalizeCustomName(options?.customName, 'customName') : null
       const existing = [...contactRules.values()].filter((rule) => rule.address === addr)
       const toSaved = (list: typeof existing): SavedContactAggregation[] =>
@@ -3034,14 +3070,15 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           ...(rule.senderName ? { senderName: rule.senderName } : {}),
           ...(rule.customName ? { customName: rule.customName } : {}),
           groupBySubject: rule.groupBySubject,
+          ...(rule.exempt ? { exempt: true } : {}),
         }))
-      if (!aggregated) {
+      if (!aggregated && !options?.exempt) {
         const targetKey = sender?.key ?? ''
         const removed = existing.filter((rule) => rule.senderNameKey === targetKey)
         contactRules.delete(`${addr}\t${targetKey}`)
         return toSaved(removed)
       }
-      if (!sender) {
+      if (!aggregated && options?.exempt) {
         for (const rule of existing) {
           if (rule.senderNameKey !== '') contactRules.delete(`${addr}\t${rule.senderNameKey}`)
         }
@@ -3050,8 +3087,26 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           address: addr,
           senderNameKey: '',
           senderName: null,
-          customName: customName ?? prev?.customName ?? null,
-          groupBySubject: options?.groupBySubject ?? prev?.groupBySubject ?? false,
+          customName: null,
+          groupBySubject: false,
+          exempt: true,
+          createdAt: prev?.createdAt ?? new Date().toISOString(),
+        })
+        return toSaved(existing)
+      }
+      if (!sender) {
+        for (const rule of existing) {
+          if (rule.senderNameKey !== '') contactRules.delete(`${addr}\t${rule.senderNameKey}`)
+        }
+        const prev = contactRules.get(`${addr}\t`)
+        const prevActive = prev && !prev.exempt ? prev : undefined
+        contactRules.set(`${addr}\t`, {
+          address: addr,
+          senderNameKey: '',
+          senderName: null,
+          customName: customName ?? prevActive?.customName ?? null,
+          groupBySubject: options?.groupBySubject ?? prevActive?.groupBySubject ?? false,
+          exempt: false,
           createdAt: prev?.createdAt ?? new Date().toISOString(),
         })
         return toSaved(existing)
@@ -3059,12 +3114,14 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const affected = existing.filter((rule) => rule.senderNameKey === '' || rule.senderNameKey === sender.key)
       contactRules.delete(`${addr}\t`)
       const prev = contactRules.get(`${addr}\t${sender.key}`)
+      const prevActive = prev && !prev.exempt ? prev : undefined
       contactRules.set(`${addr}\t${sender.key}`, {
         address: addr,
         senderNameKey: sender.key,
         senderName: sender.display,
-        customName: customName ?? prev?.customName ?? null,
-        groupBySubject: options?.groupBySubject ?? prev?.groupBySubject ?? false,
+        customName: customName ?? prevActive?.customName ?? null,
+        groupBySubject: options?.groupBySubject ?? prevActive?.groupBySubject ?? false,
+        exempt: false,
         createdAt: prev?.createdAt ?? new Date().toISOString(),
       })
       return toSaved(affected)
@@ -3075,7 +3132,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const nextCustom = normalizeCustomName(customName, 'customName')
       const key = `${addr}\t${sender?.key ?? ''}`
       const existing = contactRules.get(key)
-      if (!existing) throw new MailxClientError({ code: 'notFound', message: '', field: null })
+      if (!existing || existing.exempt) throw new MailxClientError({ code: 'notFound', message: '', field: null })
       existing.customName = nextCustom
       const all = await this.listContactAggregations()
       const updated = all.find((item) => item.address === addr && (item.senderName?.toLowerCase() ?? '') === (sender?.key ?? ''))
@@ -3086,7 +3143,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const addr = senderAddress(address, 'address')
       const sender = normalizeSenderNameKey(senderName)
       const distinct = addressDistinctSenders(addr).slice(0, 50)
-      const existing = [...contactRules.values()].filter((rule) => rule.address === addr)
+      const existing = [...contactRules.values()].filter((rule) => rule.address === addr && !rule.exempt)
       const hasAddressRule = existing.some((rule) => rule.senderNameKey === '')
       const existingSubRuleCount = existing.filter((rule) => rule.senderNameKey !== '').length
       const [local = '', domain = ''] = addr.split('@')
@@ -6056,7 +6113,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           const next = JSON.parse(event.newValue) as typeof settings
           if (typeof next.revision === 'number' && next.revision > settings.revision &&
               (next.effectiveLocale === 'en' || next.effectiveLocale === 'zh-CN') && next.settings?.general) {
-            settings = { ...next, settings: { ...next.settings, network: next.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(next.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(next.settings.mail?.offlineWindow as never) ? next.settings.mail!.offlineWindow : ((next.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, markVerificationMailReadAfterCopy: next.settings.mail?.markVerificationMailReadAfterCopy === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', syncInterval: (['seconds30', 'minute1', 'minutes3', 'minutes5', 'minutes15', 'manual'] as const).includes(next.settings.mail?.syncInterval as never) ? next.settings.mail!.syncInterval : 'minute1', detectActionItems: next.settings.mail?.detectActionItems !== false, quickReplyBar: next.settings.mail?.quickReplyBar !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false, autoMarkAsReadDelaySeconds: normalizeAutoMarkAsReadDelay(next.settings.mail?.autoMarkAsReadDelaySeconds), markReadOnArchiveOrDelete: next.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: next.settings.mail?.inboxView === 'simple' || next.settings.mail?.inboxView === 'split' || next.settings.mail?.inboxView === 'focused' ? next.settings.mail.inboxView : ((next.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: next.settings.mail?.unreadCountsMainListOnly === true, subjectChangeThreading: next.settings.mail?.subjectChangeThreading === 'split' ? 'split' : 'keep', conversationDeleteSent: next.settings.mail?.conversationDeleteSent === 'keepSent' || next.settings.mail?.conversationDeleteSent === 'includeSent' ? next.settings.mail.conversationDeleteSent : 'ask', resurfaceOverdueWatchInInbox: next.settings.mail?.resurfaceOverdueWatchInInbox !== false }, notifications: { ...DEFAULT_NOTIFICATIONS, ...next.settings.notifications, scope: next.settings.notifications?.scope ?? (next.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, badge: { ...DEFAULT_BADGE, ...next.settings.badge }, now: { ...DEFAULT_NOW, ...next.settings.now }, layout: { ...DEFAULT_LAYOUT, ...next.settings.layout, sidebar: normalizeSidebarSettings(next.settings.layout?.sidebar) } } }
+            settings = { ...next, settings: { ...next.settings, network: next.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(next.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(next.settings.mail?.offlineWindow as never) ? next.settings.mail!.offlineWindow : ((next.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, markVerificationMailReadAfterCopy: next.settings.mail?.markVerificationMailReadAfterCopy === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', syncInterval: (['seconds30', 'minute1', 'minutes3', 'minutes5', 'minutes15', 'manual'] as const).includes(next.settings.mail?.syncInterval as never) ? next.settings.mail!.syncInterval : 'minute1', detectActionItems: next.settings.mail?.detectActionItems !== false, quickReplyBar: next.settings.mail?.quickReplyBar !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false, autoMarkAsReadDelaySeconds: normalizeAutoMarkAsReadDelay(next.settings.mail?.autoMarkAsReadDelaySeconds), markReadOnArchiveOrDelete: next.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: next.settings.mail?.inboxView === 'simple' || next.settings.mail?.inboxView === 'split' || next.settings.mail?.inboxView === 'focused' ? next.settings.mail.inboxView : ((next.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: next.settings.mail?.unreadCountsMainListOnly === true, subjectChangeThreading: next.settings.mail?.subjectChangeThreading === 'split' ? 'split' : 'keep', conversationDeleteSent: next.settings.mail?.conversationDeleteSent === 'keepSent' || next.settings.mail?.conversationDeleteSent === 'includeSent' ? next.settings.mail.conversationDeleteSent : 'ask', resurfaceOverdueWatchInInbox: next.settings.mail?.resurfaceOverdueWatchInInbox !== false, autoGroupSenders: next.settings.mail?.autoGroupSenders === true }, notifications: { ...DEFAULT_NOTIFICATIONS, ...next.settings.notifications, scope: next.settings.notifications?.scope ?? (next.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, badge: { ...DEFAULT_BADGE, ...next.settings.badge }, now: { ...DEFAULT_NOW, ...next.settings.now }, layout: { ...DEFAULT_LAYOUT, ...next.settings.layout, sidebar: normalizeSidebarSettings(next.settings.layout?.sidebar) } } }
             listener({ revision: settings.revision })
           }
         } catch { /* Ignore an invalid preview cache. */ }

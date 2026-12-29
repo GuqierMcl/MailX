@@ -630,6 +630,10 @@ export type ContactAggregation = {
  */
 groupBySubject?: boolean,
 /**
+ * True when this rule exempts the sender from automatic sender grouping.
+ */
+exempt?: boolean,
+/**
  * Normalized (ASCII lowercase) sender address.
  */
 address: string,
@@ -665,6 +669,10 @@ export type SavedContactAggregation = {
  * Split this rule by non-empty exact subject. Off for existing rules.
  */
 groupBySubject?: boolean,
+/**
+ * True when the saved rule was an automatic-grouping exemption.
+ */
+exempt?: boolean,
 /**
  * Normalized (ASCII lowercase) sender address.
  */
@@ -1027,8 +1035,13 @@ correspondentAddresses?: Array<string>,
  */
 groupSenders: boolean,
 /**
+ * Automatically collapse non-exempt senders with two or more in-scope
+ * messages into one `SenderGroup` row when `group_senders` is active.
+ */
+autoGroupSenders?: boolean,
+/**
  * Collapse messages sharing a conversation into one row each. Ignored in
- * search, single-contact, snoozed, blocked, junk, and trash views.
+ * search, exact-subject, snoozed, blocked, junk, and trash views.
  */
 groupConversations?: boolean, receivedAfter: string | null, receivedBefore: string | null, limit: number | null, cursor: string | null, };
 
@@ -1952,7 +1965,12 @@ unreadCountsMainListOnly?: boolean,
 /**
  * Resurface overdue Watch-for-Reply sent messages at the top of Inbox.
  */
-resurfaceOverdueWatchInInbox?: boolean, };
+resurfaceOverdueWatchInInbox?: boolean,
+/**
+ * Automatically collapse messages from any non-exempt sender with two or
+ * more matching messages into one row in Inbox and custom folders.
+ */
+autoGroupSenders?: boolean, };
 
 export type MailProfile = { id: string, name: string, color: string, accountIds: string[], defaultSenderAccountId: string | null, };
 

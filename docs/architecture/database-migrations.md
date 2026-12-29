@@ -394,6 +394,10 @@ frontend/src/features/startup/
 - 新建 STRICT `WITHOUT ROWID` 表 `body_inflight(message_id)` 与单行状态表 `storage_perf_state(id, legacy_fetching_swept)`，使正常启动的正文恢复仅处理在途行（$O(1)$），升级后遗留的 `'fetching'` 行扫描与 `BlobStore` 全量孤儿清理由 `StartupReady` 后的统一后台维护任务异步完成。
 - 新建 STRICT `WITHOUT ROWID` 倒排引用表 `message_thread_refs(account_id, ref_message_id, message_id)`（附按 `message_id` 索引），并为 `threading_state` 新增 `refs_version`、`refs_backfill_done`、`refs_cursor_id` 列；新写入与头刷新实时维护引用关系，历史行由后台分批任务按主键游标补齐，完成后消除对话串接对 `references_header` 的全账号扫描。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 自动发件人聚合豁免标记
+
+`0092_contact_aggregation_exemptions.sql` 做纯 $O(1)$ 结构变更（不触碰或扫描 `messages` 等大表），为配置表 `contact_aggregations` 新增列 `exempt INTEGER NOT NULL DEFAULT 0 CHECK (exempt IN (0, 1))`。已有手动聚合规则默认为 `0`；开启全局「自动聚合同一联系人的邮件」后，用户右键取消聚合的联系人以 `exempt = 1` 记录豁免状态，使这些联系人保持展开显示且可单步撤销或随时恢复。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

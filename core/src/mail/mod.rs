@@ -1035,6 +1035,10 @@ pub struct ContactAggregation {
     #[serde(default)]
     #[ts(as = "Option<bool>", optional)]
     pub group_by_subject: bool,
+    /// True when this rule exempts the sender from automatic sender grouping.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub exempt: bool,
     /// Normalized (ASCII lowercase) sender address.
     pub address: String,
     /// Display name of the newest visible message matching this rule.
@@ -1072,6 +1076,10 @@ pub struct SavedContactAggregation {
     #[serde(default)]
     #[ts(as = "Option<bool>", optional)]
     pub group_by_subject: bool,
+    /// True when the saved rule was an automatic-grouping exemption.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub exempt: bool,
     /// Normalized (ASCII lowercase) sender address.
     pub address: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1434,8 +1442,13 @@ pub struct EmailListQuery {
     /// Collapse messages of aggregated senders into one row each. Ignored in
     /// a text search and together with `from_address`.
     pub group_senders: bool,
+    /// Automatically collapse non-exempt senders with two or more in-scope
+    /// messages into one `SenderGroup` row when `group_senders` is active.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub auto_group_senders: bool,
     /// Collapse messages sharing a conversation into one row each. Ignored in
-    /// search, single-contact, snoozed, blocked, junk, and trash views.
+    /// search, exact-subject, snoozed, blocked, junk, and trash views.
     #[serde(default)]
     #[ts(as = "Option<bool>", optional)]
     pub group_conversations: bool,

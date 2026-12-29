@@ -1159,6 +1159,8 @@
   "classicInboxSubtitle": "Chronological flat list",
   "inboxGroupConversations": "Group messages by conversation",
   "inboxGroupConversationsHint": "Collapse replies into one row in the list",
+  "inboxAutoGroupSenders": "Automatically group mail by sender",
+  "inboxAutoGroupSendersHint": "Collapse 2+ messages from the same sender; single emails open directly",
   "addressCardCategoryLabel": "Change sender category",
   "addressCardShowInMainList": "Show in main list",
   "addressCardMainListHint": "Keep this sender in the main Inbox list instead of folding into Notifications or Newsletters",

@@ -755,6 +755,7 @@ fn mail_search(
             select_unread_only: None,
             correspondent_addresses: Vec::new(),
             group_senders: false,
+            auto_group_senders: false,
             group_conversations: false,
         })
         .map_err(|mut err| {

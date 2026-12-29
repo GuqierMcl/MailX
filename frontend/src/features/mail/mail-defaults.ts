@@ -28,4 +28,5 @@ export const DEFAULT_MAIL_SETTINGS: MailSettings = {
   subjectChangeThreading: 'keep',
   conversationDeleteSent: 'ask',
   resurfaceOverdueWatchInInbox: true,
+  autoGroupSenders: false,
 }

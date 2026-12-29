@@ -339,6 +339,20 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             onCheckedChange={(markReadOnArchiveOrDelete) => updateMail.mutate({ markReadOnArchiveOrDelete })}
           />
         </SettingsRow>
+        <SettingsRow label={t('settings:autoGroupSenders')} description={t('settings:autoGroupSendersHint')} htmlFor="mail.autoGroupSenders" anchor="receiving.autoGroupSenders">
+          <Switch
+            id="mail.autoGroupSenders"
+            checked={settings.data?.settings.mail.autoGroupSenders ?? false}
+            disabled={!settings.data}
+            onCheckedChange={(autoGroupSenders) => {
+              updateMail.mutate({ autoGroupSenders }, {
+                onSuccess: () => {
+                  void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
+                },
+              })
+            }}
+          />
+        </SettingsRow>
         <SettingsRow label={t('settings:conversationMode')} description={t('settings:conversationModeHint')} anchor="receiving.conversationMode">
           <SettingsSegmentedControl
             ariaLabel={t('settings:conversationMode')}
@@ -409,7 +423,7 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             onCheckedChange={(next) => updateAppearance.mutate({ foldQuotedReplies: next })}
           />
         </SettingsRow>
-        <SettingsSaveError update={updateMail} fields={['autoMarkAsRead', 'autoMarkAsReadDelaySeconds', 'markReadOnArchiveOrDelete', 'subjectChangeThreading', 'conversationDeleteSent']} />
+        <SettingsSaveError update={updateMail} fields={['autoMarkAsRead', 'autoMarkAsReadDelaySeconds', 'markReadOnArchiveOrDelete', 'autoGroupSenders', 'subjectChangeThreading', 'conversationDeleteSent']} />
         <SettingsSaveError update={updateAppearance} fields={['conversationMode', 'threadOrder', 'threadExpand', 'collapseLongThreads', 'foldQuotedReplies']} />
       </SettingsGroup>
 
