@@ -54,7 +54,7 @@ docker compose -f compose.example.yaml run --rm --no-deps mailx \
   init-owner --email owner@example.com
 ```
 
-命令会初始化空卷并打印一次性临时密码（也可通过挂载的 `--password-file <路径>` 读取首行密码而不打印临时密码），同时支持在同一事务内按需传入 `--public-origin https://mail.example.com`、可重复的 `--trusted-proxy <IP 或网段>` 以及单主人 OIDC 绑定参数（完整参数见 `mailx-server --help`）。预置完成后再运行 `docker compose -f compose.example.yaml up -d` 启动服务，首次登录后按需更换密码或开启两步验证。实例已有主人时该命令会拒绝执行。
+命令会初始化空卷并生成随机初始密码（仅输出一次；也可通过挂载的 `--password-file <路径>` 读取首行密码并裁剪首尾空白，此时不再打印初始密码），同时支持在同一事务内按需传入 `--public-origin https://mail.example.com` 与可重复的 `--trusted-proxy <IP 或网段>`（完整参数见 `mailx-server --help`）。命令行预置默认不启用两步验证（TOTP），也不直接写入 OIDC 绑定；预置完成后再运行 `docker compose -f compose.example.yaml up -d` 启动服务，首次登录后建议立即在「账户与安全」修改初始密码、开启两步验证，并按需通过网页流程绑定 OIDC 身份。实例已有主人时该命令会返回非零退出码且不会覆盖现存数据，请仅作为首次部署的一次性初始化步骤执行（若在 Kubernetes `initContainers` 等每次 Pod 重启都会运行的编排中使用，请先判断 `/data/auth/instance.sqlite3` 不存在再调用）。
 
 ### 登录与账户安全
 

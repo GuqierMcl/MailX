@@ -4012,3 +4012,354 @@ async fn emails_download_attachment_streams_bytes_without_blocking_runtime_panic
     assert!(body.starts_with(PNG_HEADER));
     assert_eq!(body.len(), 69);
 }
+
+async fn run_cli_init_owner(
+    args: Vec<String>,
+    envs: Vec<(String, String)>,
+) -> std::process::Output {
+    tokio::task::spawn_blocking(move || {
+        let temp_dir = tempfile::tempdir().expect("create init-owner temporary directory");
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_mailx-server"));
+        command.env_clear().arg("init-owner").args(&args);
+        for name in ["TMP", "TEMP", "TMPDIR"] {
+            command.env(name, temp_dir.path());
+        }
+        for (k, v) in &envs {
+            command.env(k, v);
+        }
+        command.output().expect("run init-owner")
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_init_owner_rolls_back_invalid_inputs_provisions_access_survives_restart_and_rejects_reruns()
+ {
+    let https_origin = format!("{}://mail.example.test", "https");
+    let port_zero_origin = format!("{}://mail.example.test:0", "https");
+    let master_key = "ab".repeat(32);
+
+    // 1. Failing CLI attempts on a brand-new empty directory leave it untouched,
+    // and removed --oidc-* flags are rejected with CLI usage exit code 2.
+    let scratch = tempfile::tempdir().unwrap();
+    let fresh_root = scratch.path().join("fresh-vol");
+    let short_pw = scratch.path().join("short.pw");
+    std::fs::write(&short_pw, "   1234567   \n").unwrap();
+
+    let removed_oidc = run_cli_init_owner(
+        vec![
+            "--data-dir".into(),
+            fresh_root.to_string_lossy().into_owned(),
+            "--email".into(),
+            "owner@example.test".into(),
+            "--oidc-issuer".into(),
+            https_origin.clone(),
+        ],
+        vec![("MAILX_MASTER_KEY".into(), master_key.clone())],
+    )
+    .await;
+    assert_eq!(removed_oidc.status.code(), Some(2));
+    assert!(!fresh_root.exists());
+
+    for bad_args in [
+        vec![
+            "--data-dir".into(),
+            fresh_root.to_string_lossy().into_owned(),
+            "--email".into(),
+            "owner@exam_ple.test".into(),
+        ],
+        vec![
+            "--data-dir".into(),
+            fresh_root.to_string_lossy().into_owned(),
+            "--email".into(),
+            "owner@example.test".into(),
+            "--public-origin".into(),
+            port_zero_origin,
+        ],
+        vec![
+            "--data-dir".into(),
+            fresh_root.to_string_lossy().into_owned(),
+            "--email".into(),
+            "owner@example.test".into(),
+            "--password-file".into(),
+            short_pw.to_string_lossy().into_owned(),
+        ],
+    ] {
+        let out = run_cli_init_owner(
+            bad_args,
+            vec![("MAILX_MASTER_KEY".into(), master_key.clone())],
+        )
+        .await;
+        assert_eq!(out.status.code(), Some(1));
+        assert!(!fresh_root.exists());
+    }
+
+    // 2. Retry after failure on an already-created unregistered volume (`setup_state = 'empty'`),
+    // then provision via `--password-file` with outer whitespace + internal spaces, `--public-origin`,
+    // and `--trusted-proxy`, boot `Harness`, verify login & settings, restart, and reject reruns.
+    let (data, config) = Harness::new().stop().await;
+    let empty_snapshot = instance_snapshot(data.path());
+    let failed_proxy = run_cli_init_owner(
+        vec![
+            "--data-dir".into(),
+            data.path().to_string_lossy().into_owned(),
+            "--email".into(),
+            "owner@example.test".into(),
+            "--trusted-proxy".into(),
+            "invalid-cidr".into(),
+        ],
+        vec![
+            ("MAILX_MASTER_KEY".into(), master_key.clone()),
+            ("MAILX_BODY_ORIGIN".into(), BODY_ORIGIN.into()),
+        ],
+    )
+    .await;
+    assert_eq!(failed_proxy.status.code(), Some(1));
+    assert_eq!(instance_snapshot(data.path()), empty_snapshot);
+
+    let pw_file = scratch.path().join("owner.pw");
+    std::fs::write(&pw_file, "  correct horse battery  \nsecond-line-ignored\n").unwrap();
+    let padded_data_dir = format!("  {}  ", data.path().display());
+    let ok_out = run_cli_init_owner(
+        vec![
+            "--data-dir".into(),
+            padded_data_dir,
+            "--email".into(),
+            "  Owner@Example.Test  ".into(),
+            "--display-name".into(),
+            "  Headless Owner  ".into(),
+            "--password-file".into(),
+            pw_file.to_string_lossy().into_owned(),
+            "--public-origin".into(),
+            https_origin.clone(),
+            "--trusted-proxy".into(),
+            "127.0.0.1/32".into(),
+        ],
+        vec![
+            ("MAILX_MASTER_KEY".into(), master_key.clone()),
+            ("MAILX_BODY_ORIGIN".into(), BODY_ORIGIN.into()),
+        ],
+    )
+    .await;
+    assert!(
+        ok_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&ok_out.stdout);
+    assert!(stdout.contains("Owner initialized for owner@example.test."));
+    assert!(stdout.contains("Two-factor authentication is disabled by default"));
+    assert!(!stdout.contains("Initial Password"));
+
+    let harness = Harness::open(data, config);
+    wait_for_ready(&harness.app).await;
+    let anon = harness
+        .auth_data(at_origin(get("/api/v1/auth/session", None), &https_origin))
+        .await;
+    assert_anonymous_session(&anon);
+    assert_eq!(anon["setupRequired"], false);
+    assert_eq!(anon["oidcEnabled"], false);
+    harness
+        .assert_auth_error(
+            at_origin(local_setup_request(SETUP), &https_origin),
+            StatusCode::CONFLICT,
+            "setup_unavailable",
+        )
+        .await;
+
+    // Login succeeds both with trimmed passphrase and outer-whitespace-padded input.
+    let (session, login_dto) = harness
+        .issued_session(at_origin(
+            post_json(
+                LOGIN,
+                json!({
+                    "email": "owner@example.test",
+                    "password": "  correct horse battery\n",
+                }),
+            ),
+            &https_origin,
+        ))
+        .await;
+    assert_eq!(login_dto["owner"]["email"], "owner@example.test");
+    assert_eq!(login_dto["owner"]["displayName"], "Headless Owner");
+    assert_eq!(login_dto["owner"]["totpEnabled"], false);
+    let settings = harness
+        .auth_data(at_origin(
+            session.post(GET_SETTINGS, json!({})),
+            &https_origin,
+        ))
+        .await;
+    assert_eq!(settings["access"]["publicOrigin"], https_origin);
+    assert_eq!(settings["access"]["trustedProxies"], json!(["127.0.0.1"]));
+
+    // Restart server and verify both existing session and fresh local login remain valid.
+    let (data, config) = harness.stop().await;
+    let reopened = Harness::open(data, config);
+    wait_for_ready(&reopened.app).await;
+    let resumed = reopened
+        .auth_data(at_origin(
+            get("/api/v1/auth/session", Some(&session)),
+            &https_origin,
+        ))
+        .await;
+    assert_eq!(resumed["authenticated"], true);
+    assert_eq!(resumed["owner"]["email"], "owner@example.test");
+    let (_, fresh_login) = reopened
+        .issued_session(at_origin(
+            post_json(
+                LOGIN,
+                json!({
+                    "email": "owner@example.test",
+                    "password": "correct horse battery",
+                }),
+            ),
+            &https_origin,
+        ))
+        .await;
+    assert_eq!(fresh_login["authenticated"], true);
+
+    // Stop and verify re-running init-owner on the registered volume fails closed without mutating disk.
+    let (data, config) = reopened.stop().await;
+    let registered_snapshot = instance_snapshot(data.path());
+    let duplicate = run_cli_init_owner(
+        vec![
+            "--data-dir".into(),
+            data.path().to_string_lossy().into_owned(),
+            "--email".into(),
+            "attacker@example.test".into(),
+        ],
+        vec![
+            ("MAILX_MASTER_KEY".into(), master_key.clone()),
+            ("MAILX_BODY_ORIGIN".into(), BODY_ORIGIN.into()),
+        ],
+    )
+    .await;
+    assert_eq!(duplicate.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&duplicate.stderr).contains("Owner is already registered"),
+        "stderr: {}",
+        String::from_utf8_lossy(&duplicate.stderr)
+    );
+    assert_eq!(instance_snapshot(data.path()), registered_snapshot);
+    let after_dup = Harness::open(data, config);
+    wait_for_ready(&after_dup.app).await;
+    let still_valid = after_dup
+        .auth_data(at_origin(
+            get("/api/v1/auth/session", Some(&session)),
+            &https_origin,
+        ))
+        .await;
+    assert_eq!(still_valid["authenticated"], true);
+    assert!(after_dup.state.shutdown().await);
+
+    // 3. Provisioning without `--password-file` prints a random initial password once via MAILX_DATA_DIR,
+    // logs in cleanly over HTTP, and survives a server restart.
+    let gen_data = instance_dir();
+    let gen_dir_str = gen_data.path().to_string_lossy().into_owned();
+    let gen_out = run_cli_init_owner(
+        vec!["--email".into(), "generated@example.test".into()],
+        vec![
+            ("MAILX_DATA_DIR".into(), format!("  {gen_dir_str}  ")),
+            ("MAILX_MASTER_KEY".into(), master_key.clone()),
+            ("MAILX_BODY_ORIGIN".into(), BODY_ORIGIN.into()),
+        ],
+    )
+    .await;
+    assert!(gen_out.status.success());
+    let gen_stdout = String::from_utf8_lossy(&gen_out.stdout);
+    let initial_pw = gen_stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("Initial Password (printed once): "))
+        .expect("printed initial password")
+        .to_owned();
+    assert!(initial_pw.len() >= 16);
+
+    let gen_cfg = ServerConfig::from_lookup(|key| match key {
+        "MAILX_DATA_DIR" => Some(gen_dir_str.clone()),
+        "MAILX_MASTER_KEY" => Some(master_key.clone()),
+        "MAILX_BODY_ORIGIN" => Some(BODY_ORIGIN.to_owned()),
+        _ => None,
+    })
+    .unwrap();
+    let gen_harness = Harness::open(gen_data, gen_cfg);
+    wait_for_ready(&gen_harness.app).await;
+    let (gen_session, _) = gen_harness
+        .issued_session(post_json(
+            LOGIN,
+            json!({
+                "email": "generated@example.test",
+                "password": initial_pw,
+            }),
+        ))
+        .await;
+    let (gen_data, gen_cfg) = gen_harness.stop().await;
+    let gen_reopened = Harness::open(gen_data, gen_cfg);
+    wait_for_ready(&gen_reopened.app).await;
+    let gen_resumed = gen_reopened
+        .auth_data(get("/api/v1/auth/session", Some(&gen_session)))
+        .await;
+    assert_eq!(gen_resumed["authenticated"], true);
+    assert!(gen_reopened.state.shutdown().await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_password_and_email_validation_unifies_trimming_across_web_setup_login_and_change() {
+    let harness = Harness::new();
+    for bad_setup in [
+        json!({
+            "email": "owner@exam_ple.test",
+            "displayName": "Owner",
+            "password": PASSWORD,
+        }),
+        json!({
+            "email": "owner@example.test",
+            "displayName": "Owner",
+            "password": "   1234567   ",
+        }),
+    ] {
+        harness
+            .assert_auth_error(
+                post_json(SETUP, bad_setup),
+                StatusCode::BAD_REQUEST,
+                "validation",
+            )
+            .await;
+    }
+
+    let (owner, _) = harness
+        .issued_session(post_json(
+            SETUP,
+            json!({
+                "email": "owner@example.test",
+                "displayName": "Owner",
+                "password": "  phrase with spaces  ",
+            }),
+        ))
+        .await;
+    wait_for_ready(&harness.app).await;
+
+    harness
+        .assert_unauthorized(
+            login(json!({ "password": "phrase  with  spaces" })),
+            "invalid_credentials",
+        )
+        .await;
+    let (_, clean_login) = harness
+        .issued_session(login(json!({ "password": "phrase with spaces" })))
+        .await;
+    assert_eq!(clean_login["authenticated"], true);
+
+    let (rotated, _) = harness
+        .issued_session(owner.post(
+            CHANGE_PASSWORD,
+            password_change("  phrase with spaces  ", "  next internal secret  "),
+        ))
+        .await;
+    let (_, after_change) = harness
+        .issued_session(login(json!({ "password": "next internal secret" })))
+        .await;
+    assert_eq!(after_change["authenticated"], true);
+    assert_eq!(session_instance_id(&after_change), rotated.instance_id);
+    assert!(harness.state.shutdown().await);
+}

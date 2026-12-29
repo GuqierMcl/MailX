@@ -4,9 +4,10 @@ export type AuthErrorKey = ReturnType<typeof authErrorKey> | ReturnType<typeof a
   | 'webSetupUnavailable' | 'webPasswordLength' | 'webPasswordMismatch'
 
 export function localPasswordError(password: string, confirmation = password) {
-  const bytes = new TextEncoder().encode(password).length
+  const trimmed = password.trim()
+  const bytes = new TextEncoder().encode(trimmed).length
   if (bytes < 8 || bytes > 256) return 'webPasswordLength'
-  if (password !== confirmation) return 'webPasswordMismatch'
+  if (trimmed !== confirmation.trim()) return 'webPasswordMismatch'
   return null
 }
 

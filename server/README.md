@@ -106,7 +106,7 @@ cargo run -p mailx-server --locked -- serve
 
 `recover-access --origin http://127.0.0.1:8080` 在停机并取得实例独占锁后恢复回环访问。两个恢复命令都接受 `--data-dir` 或部署环境中的数据目录，校验有效邮件库快照的迁移记录。操作步骤见[备份与恢复](../docs/guides/zh-CN/self-hosting.md#备份与恢复)。
 
-`init-owner` 在停机且取得实例独占锁后，对空卷或尚未注册主人的实例一次性写入主人邮箱与 Argon2id 密码摘要（`--password-file`，省略时输出一次性随机临时密码），并可在同一事务内预置主站源（`--public-origin`）、可信代理（`--trusted-proxy`）与已验证的 OIDC 主体绑定；实例已有主人时拒绝执行。
+`init-owner` 在停机且取得实例独占锁后，对空卷或尚未注册主人的实例一次性写入主人邮箱与 Argon2id 密码摘要（`--password-file` 读取首行并裁剪首尾空白，省略时生成并打印仅输出一次的随机初始密码，默认不启用 TOTP），同时可在同一事务内预置主站源（`--public-origin`）与可信代理（`--trusted-proxy`）。实例已有主人时命令返回非零退出码且不覆盖现存配置；容器编排请仅在首次初始化阶段执行（或先判空 `/data/auth/instance.sqlite3`），首次登录后建议立即在「账户与安全」修改密码、启用 TOTP 并按需绑定 OIDC。
 
 `healthcheck` 按 `MAILX_BIND` 或 `MAILX_BIND_FILE` 访问主监听器的 `/api/v1/healthz`。通配地址使用对应 IPv4 或 IPv6 回环地址。`reset-owner` 仅对已注册且密钥匹配的实例重置主人凭据、TOTP 和恢复码，并撤销全部 Web 会话。请在本机保存一次性输出的临时密码、验证器密钥和 8 个恢复码，添加新的验证器条目后登录网页并修改密码。参数见 `mailx-server --help`。
 

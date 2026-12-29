@@ -25,10 +25,6 @@ use zeroize::{ZeroizeOnDrop, Zeroizing};
 pub(crate) struct Secret(String);
 
 impl Secret {
-    pub(super) fn new(raw: String) -> Self {
-        Self(raw)
-    }
-
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
@@ -380,6 +376,7 @@ impl AuthStore {
             changed = true;
         }
         if !options.trusted_proxies.is_empty() {
+            current.values.access.trusted_proxies.clear();
             for raw in &options.trusted_proxies {
                 let parsed = crate::access::IpNet::parse(raw)
                     .map_err(|_| AuthError::InvalidSetting("trustedProxies"))?;
@@ -389,65 +386,6 @@ impl AuthStore {
         }
         if changed {
             current.values.access.normalize(body_origin)?;
-        }
-
-        if let Some(oidc) = options.oidc.as_ref() {
-            let callback = callback_url(&current.values.access)
-                .ok_or(AuthError::InvalidSetting("oidcOrigin"))?;
-            let scopes = oidc
-                .scopes
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("openid profile email")
-                .split_ascii_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            let provider_name = oidc
-                .provider_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("SSO")
-                .to_owned();
-            let client = super::binding::OidcClient {
-                issuer: oidc.issuer.trim().to_owned(),
-                client_id: oidc.client_id.trim().to_owned(),
-                provider_name,
-                scopes,
-            };
-            client.validate()?;
-            let subject = oidc.subject.trim().to_owned();
-            if subject.is_empty() || subject.len() > 512 || subject.chars().any(char::is_control) {
-                return Err(AuthError::InvalidSetting("oidcBinding"));
-            }
-            let secret = match oidc.client_secret_file.as_deref() {
-                Some(path) => {
-                    let raw = crate::secret_store::read_trimmed_first_line(path)
-                        .map_err(AuthError::Validation)?;
-                    SecretEdit::Replace {
-                        value: Secret::new(raw),
-                    }
-                    .resolve(None, "clientSecret")?
-                }
-                None => None,
-            };
-            let provider = OidcAuthProvider::new(client.clone(), secret.clone(), callback)
-                .map_err(|_| AuthError::OidcUnavailable)?;
-            let client_secret_set = secret.is_some();
-            current.secrets.oidc = secret;
-            current.oidc = Some(Binding {
-                client,
-                subject,
-                verified: true,
-                client_secret_set,
-            });
-            current.provider = Some(Arc::new(provider));
-            Binding::persist(tx, current.oidc.as_ref())?;
-            changed = true;
-        }
-
-        if changed {
             current.persist(tx, &self.settings_cipher)?;
             current.mcp_revision = current.revision;
         }

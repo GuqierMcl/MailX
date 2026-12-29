@@ -102,7 +102,18 @@ pub(crate) fn normalize_origin(raw: &str, name: &str) -> Result<String, String> 
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
         return Err(format!("{name} must be an http:// or https:// origin"));
     }
+    if parsed.port() == Some(0) {
+        return Err(format!("{name} must not use port 0"));
+    }
     Ok(parsed.origin().ascii_serialization())
+}
+
+pub(crate) fn parse_data_dir(raw: &str, name: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!("{name} must name a directory"));
+    }
+    Ok(PathBuf::from(trimmed))
 }
 
 impl ServerConfig {
@@ -159,11 +170,10 @@ impl ServerConfig {
             String::new()
         };
 
-        let data_dir = get("MAILX_DATA_DIR").unwrap_or_else(|| "data".to_owned());
-        let data_dir = PathBuf::from(data_dir.trim());
-        if data_dir.as_os_str().is_empty() {
-            return Err("MAILX_DATA_DIR must name a directory".into());
-        }
+        let data_dir = match get("MAILX_DATA_DIR") {
+            Some(raw) => parse_data_dir(&raw, "MAILX_DATA_DIR")?,
+            None => PathBuf::from("data"),
+        };
         let static_dir: Option<PathBuf> = get_trimmed("MAILX_STATIC_DIR").map(Into::into);
         let web_branding = crate::web_branding::WebBrandingConfig::from_lookup(&get_trimmed)?;
 
@@ -288,6 +298,16 @@ mod tests {
             "https://b.test?x",
         ] {
             assert!(config(bad).is_err());
+        }
+        for port_zero in [
+            format!("{}://mail-body.example.net:0", "https"),
+            format!("{}://127.0.0.1:0", "http"),
+        ] {
+            assert!(config(&port_zero).is_err(), "{port_zero}");
+            assert!(
+                normalize_origin(&port_zero, "publicOrigin").is_err(),
+                "{port_zero}"
+            );
         }
     }
 }
