@@ -24,11 +24,23 @@ case "$TARGET_GID" in
     ;;
 esac
 
-# Only prepare an empty volume for the service. Existing instances and all
-# maintenance commands are opened by the target user with their original ownership.
-if [ "$#" -eq 0 ] || [ "$1" = serve ]; then
+# Only prepare an empty volume for the service or one-time empty-volume provisioning.
+# Existing instances and recovery commands are opened by the target user with their original ownership.
+if [ "$#" -eq 0 ] || [ "$1" = serve ] || [ "$1" = init-owner ]; then
+  has_cli_data_dir=0
   DATA_DIR="${MAILX_DATA_DIR-/data}"
-  if [ "${MAILX_DATA_DIR_FILE+x}" = x ]; then
+  if [ "${1-}" = init-owner ]; then
+    prev_flag=""
+    for arg in "$@"; do
+      if [ "$prev_flag" = "--data-dir" ]; then
+        DATA_DIR="$arg"
+        has_cli_data_dir=1
+        break
+      fi
+      prev_flag="$arg"
+    done
+  fi
+  if [ "$has_cli_data_dir" = 0 ] && [ "${MAILX_DATA_DIR_FILE+x}" = x ]; then
     case "$MAILX_DATA_DIR_FILE" in
       *[![:space:]]*) ;;
       *) echo "[mailx-server] MAILX_DATA_DIR_FILE must name a readable file." >&2; exit 1 ;;
@@ -47,8 +59,10 @@ if [ "$#" -eq 0 ] || [ "$1" = serve ]; then
   fi
   # Give the server the exact path inspected here, including for a file source.
   DATA_DIR="$normalized"
-  export MAILX_DATA_DIR="$DATA_DIR"
-  unset MAILX_DATA_DIR_FILE
+  if [ "$has_cli_data_dir" = 0 ]; then
+    export MAILX_DATA_DIR="$DATA_DIR"
+    unset MAILX_DATA_DIR_FILE
+  fi
   if [ ! -d "$DATA_DIR" ]; then
     mkdir -p -- "$DATA_DIR"
   fi

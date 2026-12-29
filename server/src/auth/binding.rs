@@ -55,7 +55,7 @@ pub(crate) struct OidcClient {
 }
 
 impl OidcClient {
-    fn validate(&self) -> Result<(), AuthError> {
+    pub(super) fn validate(&self) -> Result<(), AuthError> {
         let invalid = AuthError::InvalidSetting;
         if validated_url(&self.issuer).is_err() || self.issuer.contains('?') {
             return Err(invalid("issuer"));

@@ -27,7 +27,7 @@ MailX Server 是个人单用户自托管实例，当前处于测试阶段。主�
 | 路径 | 职责 |
 | --- | --- |
 | `src/lib.rs` | 库目标入口，向集成测试暴露 `api::router`、`body_server::router`、状态与配置模块 |
-| `src/main.rs` | 二进制入口，处理 `serve`、`healthcheck`、`reset-owner`、`recover-access` 子命令、运行时与信号处理、监听器装配和有序关闭 |
+| `src/main.rs` | 二进制入口，处理 `serve`、`healthcheck`、`init-owner`、`reset-owner`、`recover-access` 子命令、运行时与信号处理、监听器装配和有序关闭 |
 | `src/config.rs` | 从环境变量构造 `ServerConfig`，失败即拒绝启动；`MAILX_*_FILE` 由 `env_loader` 展开 |
 | `src/auth/settings.rs`、`src/api/instance.rs` | 实例配置与修订号、已登录的管理接口、提交后应用设置 |
 | `src/state.rs` | 进程内共享状态：配置、认证库（经 `run_auth` / `run_oauth_auth` 卸载到阻塞线程）、OIDC、实例生命周期、MCP 会话与 OAuth 限流器 |
@@ -105,6 +105,8 @@ cargo run -p mailx-server --locked -- serve
 使用本地密码登录已确认的主站后，可以[绑定一个 OIDC 身份](../docs/guides/zh-CN/self-hosting.md#绑定-oidc-身份)。回调验证与主人确认完成后，新绑定生效。更换或解除绑定会撤销先前的 OIDC 会话。
 
 `recover-access --origin http://127.0.0.1:8080` 在停机并取得实例独占锁后恢复回环访问。两个恢复命令都接受 `--data-dir` 或部署环境中的数据目录，校验有效邮件库快照的迁移记录。操作步骤见[备份与恢复](../docs/guides/zh-CN/self-hosting.md#备份与恢复)。
+
+`init-owner` 在停机且取得实例独占锁后，对空卷或尚未注册主人的实例一次性写入主人邮箱与 Argon2id 密码摘要（`--password-file`，省略时输出一次性随机临时密码），并可在同一事务内预置主站源（`--public-origin`）、可信代理（`--trusted-proxy`）与已验证的 OIDC 主体绑定；实例已有主人时拒绝执行。
 
 `healthcheck` 按 `MAILX_BIND` 或 `MAILX_BIND_FILE` 访问主监听器的 `/api/v1/healthz`。通配地址使用对应 IPv4 或 IPv6 回环地址。`reset-owner` 仅对已注册且密钥匹配的实例重置主人凭据、TOTP 和恢复码，并撤销全部 Web 会话。请在本机保存一次性输出的临时密码、验证器密钥和 8 个恢复码，添加新的验证器条目后登录网页并修改密码。参数见 `mailx-server --help`。
 

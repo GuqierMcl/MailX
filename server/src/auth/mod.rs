@@ -1020,6 +1020,63 @@ impl AuthStore {
         Ok((temp_password, totp_secret, otpauth_uri, recovery_codes))
     }
 
+    pub(crate) fn init_owner(
+        &self,
+        options: &crate::instance::InitOwnerOptions,
+        body_origin: &str,
+    ) -> Result<Option<String>, String> {
+        let normalized_email = normalize_email(&options.email).map_err(|e| e.message())?;
+        let clean_name = normalize_display_name(
+            options.display_name.as_deref().unwrap_or(""),
+            &normalized_email,
+        );
+        let (password, generated_password) = match options.password_file.as_deref() {
+            Some(path) => {
+                let raw = Zeroizing::new(crate::secret_store::read_trimmed_first_line(path)?);
+                validate_password(&raw).map_err(|e| e.message())?;
+                (raw, None)
+            }
+            None => {
+                let temp = random_url_token(18)?;
+                (Zeroizing::new(temp.clone()), Some(temp))
+            }
+        };
+        let password_hash = hash_password_argon2id(&password).map_err(|e| e.message())?;
+        let now = Utc::now().timestamp();
+
+        let mut conn = self.lock_conn().map_err(|e| e.message())?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        if existing_owner(&tx)? {
+            return Err(
+                "Owner is already registered. Use reset-owner to rotate credentials.".into(),
+            );
+        }
+        self.vault.validate_unused()?;
+
+        tx.execute(
+            "INSERT INTO owner (id, email, display_name, password_hash, totp_secret, totp_enabled,
+                                last_totp_step, created_at, updated_at)
+             VALUES (1, ?1, ?2, ?3, NULL, 0, NULL, ?4, ?4)",
+            params![normalized_email, clean_name, password_hash, now],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute(
+            "UPDATE instance SET setup_state = 'registered' WHERE id = 1",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        let settings = self
+            .init_owner_settings(&tx, options, body_origin)
+            .map_err(|e| e.message())?;
+        record_audit_tx(&tx, "cli_init_owner", "{}").map_err(|e| e.message())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        self.settings.send_replace(Arc::new(settings));
+
+        Ok(generated_password)
+    }
+
     fn encrypt_totp_secret(&self, plaintext: &str) -> Result<String, AuthError> {
         let combined = self.totp_cipher.seal(plaintext.as_bytes())?;
         Ok(format!(

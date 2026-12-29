@@ -259,6 +259,51 @@ pub fn reset_owner(
     instance.auth.reset_owner(email, &issuer)
 }
 
+#[derive(Clone, Debug)]
+pub struct InitOidcOptions {
+    pub issuer: String,
+    pub client_id: String,
+    pub subject: String,
+    pub provider_name: Option<String>,
+    pub scopes: Option<String>,
+    pub client_secret_file: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug)]
+pub struct InitOwnerOptions {
+    pub data_dir: Option<PathBuf>,
+    pub email: String,
+    pub display_name: Option<String>,
+    pub password_file: Option<PathBuf>,
+    pub public_origin: Option<String>,
+    pub trusted_proxies: Vec<String>,
+    pub oidc: Option<InitOidcOptions>,
+}
+
+/// Non-interactively initialize the owner, access origin, and optional OIDC binding
+/// on a fresh or unregistered volume while stopped. Fails closed if an owner already exists.
+pub fn init_owner(options: InitOwnerOptions) -> Result<Option<String>, String> {
+    let mut names = vec![
+        "MAILX_MASTER_KEY",
+        "MAILX_BODY_ORIGIN",
+        "MAILX_BODY_BIND",
+        "MAILX_BIND",
+    ];
+    if options.data_dir.is_none() {
+        names.push("MAILX_DATA_DIR");
+    }
+    let vars = crate::env_loader::selected_env(&names)?;
+    let data_dir = options
+        .data_dir
+        .as_deref()
+        .or_else(|| vars.get("MAILX_DATA_DIR").map(|s| Path::new(s.trim())))
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or("Specify --data-dir or MAILX_DATA_DIR for init-owner")?;
+    let config = ServerConfig::from_lookup(|key| vars.get(key).cloned())?;
+    let instance = Instance::open_at(data_dir, &config.master_key, OpenMode::Serve)?;
+    instance.auth.init_owner(&options, &config.body_origin)
+}
+
 fn derive(hkdf: &Hkdf<Sha256>, purpose: &[u8]) -> Result<Zeroizing<[u8; 32]>, String> {
     let mut key = Zeroizing::new([0; 32]);
     hkdf.expand(purpose, &mut *key)
@@ -1476,5 +1521,88 @@ mod tests {
         assert_rejected(&root, "link");
         assert_rejected(&link.join("new"), "link");
         assert_eq!(fs::read_dir(outside).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn init_owner_provisions_empty_volume_with_oidc_and_fails_closed_on_rerun() {
+        let dir = crate::test_support::instance_dir();
+        let root = dir.path().join("fresh-instance");
+        let pw_file = dir.path().join("owner.pw");
+        let secret_file = dir.path().join("oidc.secret");
+        fs::write(&pw_file, "correct-horse-battery-staple\n").unwrap();
+        fs::write(&secret_file, "oidc-client-secret-123\n").unwrap();
+
+        let https_origin = format!("{}://mail.example.test", "https");
+        let https_issuer = format!("{}://idp.example.test", "https");
+
+        // OIDC binding without --public-origin must fail closed without leaving an owner registered.
+        let missing_origin = init_owner(InitOwnerOptions {
+            data_dir: Some(root.clone()),
+            email: "owner@example.test".into(),
+            display_name: Some("Instance Owner".into()),
+            password_file: Some(pw_file.clone()),
+            public_origin: None,
+            trusted_proxies: vec![],
+            oidc: Some(InitOidcOptions {
+                issuer: https_issuer.clone(),
+                client_id: "mailx-web".into(),
+                subject: "sub-owner-1".into(),
+                provider_name: Some("Example SSO".into()),
+                scopes: None,
+                client_secret_file: Some(secret_file.clone()),
+            }),
+        });
+        assert!(missing_origin.is_err());
+
+        // Valid headless initialization with password file, origin, trusted proxy, and OIDC binding.
+        let generated = init_owner(InitOwnerOptions {
+            data_dir: Some(root.clone()),
+            email: "Owner@Example.Test".into(),
+            display_name: Some("Instance Owner".into()),
+            password_file: Some(pw_file),
+            public_origin: Some(https_origin.clone()),
+            trusted_proxies: vec!["10.0.0.0/8".into()],
+            oidc: Some(InitOidcOptions {
+                issuer: https_issuer.clone(),
+                client_id: "mailx-web".into(),
+                subject: "sub-owner-1".into(),
+                provider_name: Some("Example SSO".into()),
+                scopes: Some("openid email profile".into()),
+                client_secret_file: Some(secret_file),
+            }),
+        })
+        .unwrap();
+        assert!(generated.is_none());
+
+        // Re-running init-owner on an already-registered volume must fail closed.
+        let rerun = init_owner(InitOwnerOptions {
+            data_dir: Some(root.clone()),
+            email: "other@example.test".into(),
+            display_name: None,
+            password_file: None,
+            public_origin: None,
+            trusted_proxies: vec![],
+            oidc: None,
+        });
+        assert!(rerun.unwrap_err().contains("Owner is already registered"));
+
+        // Re-opening the instance verifies ready_check, Argon2id hash, settings cipher, and OIDC binding.
+        let reopened = open(&root, OpenMode::Serve).unwrap();
+        assert!(reopened.auth.has_owner().unwrap());
+        let settings = reopened.auth.settings();
+        assert_eq!(settings.values.access.public_origin, https_origin);
+        assert!(
+            settings
+                .values
+                .access
+                .is_trusted_proxy("10.1.2.3".parse().unwrap())
+        );
+        let oidc = settings.oidc.as_ref().expect("verified oidc binding");
+        assert!(oidc.verified);
+        assert!(oidc.client_secret_set);
+        assert_eq!(oidc.client.issuer, https_issuer);
+        assert_eq!(oidc.client.client_id, "mailx-web");
+        assert_eq!(oidc.subject, "sub-owner-1");
+        assert_eq!(oidc.client.provider_name, "Example SSO");
     }
 }

@@ -20,6 +20,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("healthcheck") => run_healthcheck(),
+        Some("init-owner") => run_init_owner(&args[1..]),
         Some("reset-owner") => run_reset_owner(&args[1..]),
         Some("recover-access") => run_recover_access(&args[1..]),
         Some("serve") | None => run_server(),
@@ -40,6 +41,7 @@ fn print_usage() {
         "Usage:
   mailx-server [serve]
   mailx-server healthcheck
+  mailx-server init-owner [--data-dir <DIR>] --email <EMAIL> [--display-name <NAME>] [--password-file <FILE>] [--public-origin <ORIGIN>] [--trusted-proxy <IP_OR_CIDR>...] [--oidc-issuer <URL> --oidc-client-id <ID> --oidc-subject <SUB> [--oidc-provider-name <NAME>] [--oidc-scopes <SCOPES>] [--oidc-client-secret-file <FILE>]]
   mailx-server reset-owner [--data-dir <DIR>] --email <EMAIL>
   mailx-server recover-access [--data-dir <DIR>] --origin http://127.0.0.1:<PORT>"
     );
@@ -153,6 +155,116 @@ fn run_reset_owner(args: &[String]) -> ExitCode {
         }
         Err(err) => {
             eprintln!("reset-owner failed: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn parse_init_owner_args(
+    args: &[String],
+) -> Result<mailx_server::instance::InitOwnerOptions, &'static str> {
+    let mut data_dir = None;
+    let mut email = None;
+    let mut display_name = None;
+    let mut password_file = None;
+    let mut public_origin = None;
+    let mut trusted_proxies = Vec::new();
+    let mut oidc_issuer = None;
+    let mut oidc_client_id = None;
+    let mut oidc_subject = None;
+    let mut oidc_provider_name = None;
+    let mut oidc_scopes = None;
+    let mut oidc_client_secret_file = None;
+
+    let mut iter = args.iter();
+    while let Some(flag) = iter.next() {
+        let Some(value) = iter
+            .next()
+            .filter(|v| !v.trim().is_empty() && !v.starts_with("--"))
+        else {
+            return Err("invalid argument pair");
+        };
+        match flag.as_str() {
+            "--data-dir" if data_dir.is_none() => data_dir = Some(PathBuf::from(value)),
+            "--email" if email.is_none() => email = Some(value.clone()),
+            "--display-name" if display_name.is_none() => display_name = Some(value.clone()),
+            "--password-file" if password_file.is_none() => {
+                password_file = Some(PathBuf::from(value))
+            }
+            "--public-origin" if public_origin.is_none() => public_origin = Some(value.clone()),
+            "--trusted-proxy" => trusted_proxies.push(value.clone()),
+            "--oidc-issuer" if oidc_issuer.is_none() => oidc_issuer = Some(value.clone()),
+            "--oidc-client-id" if oidc_client_id.is_none() => oidc_client_id = Some(value.clone()),
+            "--oidc-subject" if oidc_subject.is_none() => oidc_subject = Some(value.clone()),
+            "--oidc-provider-name" if oidc_provider_name.is_none() => {
+                oidc_provider_name = Some(value.clone())
+            }
+            "--oidc-scopes" if oidc_scopes.is_none() => oidc_scopes = Some(value.clone()),
+            "--oidc-client-secret-file" if oidc_client_secret_file.is_none() => {
+                oidc_client_secret_file = Some(PathBuf::from(value))
+            }
+            _ => return Err("unexpected or duplicate flag"),
+        }
+    }
+    let Some(email) = email else {
+        return Err("--email <EMAIL> is required.");
+    };
+    let any_oidc = oidc_issuer.is_some()
+        || oidc_client_id.is_some()
+        || oidc_subject.is_some()
+        || oidc_provider_name.is_some()
+        || oidc_scopes.is_some()
+        || oidc_client_secret_file.is_some();
+    let oidc = if any_oidc {
+        let (Some(issuer), Some(client_id), Some(subject)) =
+            (oidc_issuer, oidc_client_id, oidc_subject)
+        else {
+            return Err(
+                "--oidc-issuer, --oidc-client-id, and --oidc-subject are all required when configuring OIDC.",
+            );
+        };
+        Some(mailx_server::instance::InitOidcOptions {
+            issuer,
+            client_id,
+            subject,
+            provider_name: oidc_provider_name,
+            scopes: oidc_scopes,
+            client_secret_file: oidc_client_secret_file,
+        })
+    } else {
+        None
+    };
+    Ok(mailx_server::instance::InitOwnerOptions {
+        data_dir,
+        email,
+        display_name,
+        password_file,
+        public_origin,
+        trusted_proxies,
+        oidc,
+    })
+}
+
+fn run_init_owner(args: &[String]) -> ExitCode {
+    let options = match parse_init_owner_args(args) {
+        Ok(opts) => opts,
+        Err(msg) => {
+            eprintln!("{msg}");
+            print_usage();
+            return ExitCode::from(2);
+        }
+    };
+    let email = options.email.clone();
+    match mailx_server::instance::init_owner(options) {
+        Ok(generated_password) => {
+            println!("Owner initialized for {email}.");
+            if let Some(temp_password) = generated_password {
+                println!("Temporary Password (save once): {temp_password}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("init-owner failed: {err}");
             ExitCode::FAILURE
         }
     }

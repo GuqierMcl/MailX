@@ -45,6 +45,17 @@ docker run -d --name mailx --restart unless-stopped \
 
 一个实例供一人使用。主人通过本地密码登录，可添加多个邮箱并使用空间切换视图。容器默认将 32 字节主密钥保存在 `/data/auth/master.key`（权限 `0600`），请与 `/data` 一同备份。 默认只开放主端口，正文在隔离的沙箱内显示。通过「设置 → 服务端」管理访问地址、反代、网络、登录和远程 MCP。页内修改会持久保存。
 
+### 命令行离线预置主人（可选）
+
+在公网反代或自动化部署中，可在首次启动服务并开放端口前，先对空卷执行一次性 `init-owner` 预置主人账号，跳过网页公开注册阶段：
+
+```sh
+docker compose -f compose.example.yaml run --rm --no-deps mailx \
+  init-owner --email owner@example.com
+```
+
+命令会初始化空卷并打印一次性临时密码（也可通过挂载的 `--password-file <路径>` 读取首行密码而不打印临时密码），同时支持在同一事务内按需传入 `--public-origin https://mail.example.com`、可重复的 `--trusted-proxy <IP 或网段>` 以及单主人 OIDC 绑定参数（完整参数见 `mailx-server --help`）。预置完成后再运行 `docker compose -f compose.example.yaml up -d` 启动服务，首次登录后按需更换密码或开启两步验证。实例已有主人时该命令会拒绝执行。
+
 ### 登录与账户安全
 
 登录本地账号时，先输入邮箱和密码。若已启用两步验证，再输入验证器当前显示的 6 位动态验证码或一个未使用的恢复码。

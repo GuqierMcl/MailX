@@ -45,6 +45,17 @@ docker run -d --name mailx --restart unless-stopped \
 
 Each instance has one owner. Sign in with your local password, add multiple mail accounts and switch between Spaces. By default the container stores a 32-byte master key at `/data/auth/master.key` (permissions `0600`). Back it up together with `/data`. The main port serves message bodies in an isolated sandbox by default. Manage access origins, proxies, network permissions, sign-in and remote MCP under **Settings → Server**. Changes persist across restarts.
 
+### Headless owner provisioning (optional)
+
+For public reverse-proxy or automated deployments, you can run `init-owner` once against an empty volume before starting the service and exposing ports, closing the public browser registration window:
+
+```sh
+docker compose -f compose.example.yaml run --rm --no-deps mailx \
+  init-owner --email owner@example.com
+```
+
+The command initializes the empty volume and prints a one-time temporary password (or reads the first line from a mounted `--password-file <path>` without printing one). In the same transaction you can optionally pass `--public-origin https://mail.example.com`, repeatable `--trusted-proxy <IP or CIDR>` flags, and single-owner OIDC binding options (see `mailx-server --help`). Start the service afterwards with `docker compose -f compose.example.yaml up -d`, then sign in to change the temporary password or enable two-factor authentication as needed. The command fails closed if an owner is already registered.
+
 ### Sign-in and account security
 
 To sign in with a local account, enter your email address and password. If two-factor authentication is on, enter the current 6-digit code from your authenticator app or an unused recovery code.
