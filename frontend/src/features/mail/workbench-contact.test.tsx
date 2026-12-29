@@ -5,6 +5,7 @@ import type { EmailDetail, EmailPage, EmailSummary, Folder } from '@/generated/a
 import { exampleAccount, exampleFolderSyncState, exampleSyncState, testClient } from '@/features/accounts/test-fixtures'
 import { Toaster } from '@/components/ui/toast'
 import { withTitleBar } from '@/test/title-bar'
+import { ContactAggregationDialog, RenameAggregationDialog } from './contact-aggregation-dialog'
 import { Workbench } from './workbench'
 
 const account = exampleAccount({ displayName: '工作邮箱' })
@@ -353,3 +354,55 @@ async function setupWithRule() {
   await waitFor(() => expect(rows()).toHaveLength(4))
   return { client }
 }
+
+describe('aggregation dialogs overflow protection', () => {
+  const longSender = `TestBot (@group_${'a'.repeat(80)})`
+  const longAddress = `notifications-${'b'.repeat(48)}@example.com`
+
+  it('applies wrap-anywhere and vertical scroll bounds on ContactAggregationDialog', async () => {
+    render(
+      <ContactAggregationDialog
+        open
+        address={longAddress}
+        senderName={longSender}
+        preview={{
+          address: longAddress,
+          distinctSenderNames: [longSender, 'Bob'],
+          distinctSenderCount: 2,
+          isSharedAddress: true,
+          existingSubRuleCount: 0,
+          hasAddressRule: false,
+        }}
+        onClose={vi.fn()}
+        onConfirm={vi.fn().mockResolvedValue(undefined)}
+      />,
+    )
+    const dialog = await screen.findByRole('dialog', { name: '选择聚合范围' })
+    expect(dialog).toHaveClass('wrap-anywhere', 'max-h-[88vh]', 'overflow-y-auto')
+  })
+
+  it('applies wrap-anywhere and vertical scroll bounds on RenameAggregationDialog and submits cleanly', async () => {
+    const onClose = vi.fn()
+    const onSubmit = vi.fn().mockResolvedValue(undefined)
+    render(
+      <RenameAggregationDialog
+        open
+        address={longAddress}
+        senderName={longSender}
+        initialCustomName={null}
+        defaultName={longSender}
+        onClose={onClose}
+        onSubmit={onSubmit}
+      />,
+    )
+    const dialog = await screen.findByRole('dialog', { name: '编辑聚合显示名称' })
+    expect(dialog).toHaveClass('wrap-anywhere', 'max-h-[88vh]', 'overflow-y-auto')
+    expect(within(dialog).getByText(`聚合范围：${longSender} <${longAddress}>`)).toBeInTheDocument()
+    expect(within(dialog).getByText(`留空保存即恢复默认名称（${longSender}），仅保存在本机。`)).toBeInTheDocument()
+
+    await userEvent.type(within(dialog).getByLabelText('显示名称'), '通知机器人')
+    await userEvent.click(within(dialog).getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith('通知机器人'))
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+})
