@@ -71,7 +71,7 @@ describe('language settings synchronization', () => {
     await userEvent.click(await screen.findByRole('combobox', { name: '语言' }))
     await userEvent.click(await screen.findByRole('option', { name: 'English' }))
     await waitFor(() => expect(i18n.language).toBe('en'))
-    expect(client.updateSettings).toHaveBeenCalledWith({ general: { language: 'en', autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, showMenuBarUnreadCount: false, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true } })
+    expect(client.updateSettings).toHaveBeenCalledWith({ general: { language: 'en', autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, showMenuBarUnreadCount: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true } })
     expect(screen.getByRole('combobox', { name: 'Language' })).toHaveTextContent('English')
     expect(JSON.parse(localStorage.getItem('mailx.language')!)).toEqual({ language: 'en', effectiveLocale: 'en' })
   })

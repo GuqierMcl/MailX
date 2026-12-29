@@ -2296,7 +2296,7 @@ impl Default for GeneralSettings {
             close_behavior: CloseBehavior::Ask,
             release_ui_in_background: false,
             show_menu_bar_icon: true,
-            show_menu_bar_unread_count: false,
+            show_menu_bar_unread_count: true,
             hide_dock_in_background: false,
             silent_start: false,
             single_key_shortcuts: true,

@@ -821,7 +821,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
         serde_json::json!({
             "settings": {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "inherit" } },
-                "general": { "language": "system", "autoUpdate": true, "updateSource": "github", "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "showMenuBarUnreadCount": false, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
+                "general": { "language": "system", "autoUpdate": true, "updateSource": "github", "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "showMenuBarUnreadCount": true, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
                 "network": { "route": { "kind": "system" } },
                 "mail": { "offlineWindow": "off", "autoCopyVerificationCodes": false, "markVerificationMailReadAfterCopy": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "syncInterval": "minute1", "detectActionItems": true, "quickReplyBar": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "autoMarkAsReadDelaySeconds": 0, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false, "subjectChangeThreading": "keep", "conversationDeleteSent": "ask", "resurfaceOverdueWatchInInbox": true, "autoGroupSenders": false },
                 "appearance": {
@@ -2453,7 +2453,7 @@ fn saved_background_preferences_recover_independently() {
                 close_behavior,
                 release_ui_in_background: false,
                 show_menu_bar_icon,
-                show_menu_bar_unread_count: false,
+                show_menu_bar_unread_count: true,
                 hide_dock_in_background: false,
                 silent_start: false,
                 single_key_shortcuts: true,
@@ -2509,17 +2509,17 @@ fn menu_bar_unread_count_defaults_recovers_persists_and_stays_local_on_sync() {
             .unwrap()
             .get()
             .unwrap();
-        assert!(!snapshot.settings.general.show_menu_bar_unread_count);
+        assert!(snapshot.settings.general.show_menu_bar_unread_count);
         assert_eq!(snapshot.settings.general.language, "en");
         assert!(!snapshot.recovered);
     }
 
     let store = SettingsStore::open(directory.path()).unwrap();
     let mut updated = store.get().unwrap().settings;
-    updated.general.show_menu_bar_unread_count = true;
+    updated.general.show_menu_bar_unread_count = false;
     store.update(updated).unwrap();
     assert!(
-        SettingsStore::open(directory.path())
+        !SettingsStore::open(directory.path())
             .unwrap()
             .get()
             .unwrap()
@@ -2530,11 +2530,11 @@ fn menu_bar_unread_count_defaults_recovers_persists_and_stays_local_on_sync() {
 
     let synced = store
         .apply_synced_settings(false, None, |settings| {
-            settings.general.show_menu_bar_unread_count = false;
+            settings.general.show_menu_bar_unread_count = true;
             settings.general.language = "zh-CN".into();
         })
         .unwrap();
-    assert!(synced.settings.general.show_menu_bar_unread_count);
+    assert!(!synced.settings.general.show_menu_bar_unread_count);
     assert_eq!(synced.settings.general.language, "zh-CN");
 }
 
