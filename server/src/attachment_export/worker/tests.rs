@@ -45,6 +45,7 @@ async fn partial_retry_and_cancel_only_affect_unpublished_locations() {
     let access = Access {
         state: state.clone(),
         session: valid,
+        client_ip: "unknown".into(),
     };
     let _ = jobs::retry(
         Extension(access.clone()),
@@ -144,6 +145,7 @@ async fn restart_finishes_journaled_publish_without_rereading_the_message() {
     let access = Access {
         state: state.clone(),
         session: session.validated(),
+        client_ip: "unknown".into(),
     };
     let detail = history::detail(
         Extension(access),
@@ -278,6 +280,7 @@ async fn cancel_preserves_partial_until_restart_and_only_cleans_verified_bytes()
     let access = Access {
         state: state.clone(),
         session: session.validated(),
+        client_ip: "unknown".into(),
     };
     let _ = jobs::cancel(
         Extension(access),
@@ -425,6 +428,7 @@ async fn one_probe_pauses_a_thousand_destinations_but_not_the_healthy_folder() -
     let access = Access {
         state: state.clone(),
         session: session.validated(),
+        client_ip: "unknown".into(),
     };
     let _ = settings::probe(
         Extension(access),

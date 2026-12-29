@@ -729,3 +729,771 @@ async fn attachment_export_boundaries() {
         "changed"
     );
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod exports {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+    async fn call(
+        h: &Harness,
+        s: &Session,
+        method: Method,
+        path: &str,
+        payload: Option<Value>,
+    ) -> Value {
+        let r = h
+            .send(request_json(
+                method,
+                &format!("/api/v1/attachment-exports/{path}"),
+                Some(s),
+                payload,
+            ))
+            .await;
+        let result = body_json(r).await;
+        assert_eq!(result["ok"], true, "{path} {result}");
+        result["data"].clone()
+    }
+    async fn folder(h: &Harness, s: &Session, name: &str) -> Value {
+        call(
+            h,
+            s,
+            Method::POST,
+            "directories",
+            Some(json!({"name":name,"parent":""})),
+        )
+        .await["id"]
+            .clone()
+    }
+    async fn source(h: &Harness, s: &Session) -> Value {
+        named_source(h, s, "invoice.txt").await
+    }
+    async fn named_source(h: &Harness, s: &Session, name: &str) -> Value {
+        let id = create_local_folder(h, s, &format!("Invoices-{}", Uuid::new_v4())).await;
+        let data=b"From: sender@example.test\r\nSubject: Export\r\nMessage-ID: <export@example.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=mix\r\n\r\n--mix\r\nContent-Type: text/plain\r\n\r\nhello\r\n--mix\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=invoice.txt\r\nContent-Transfer-Encoding: base64\r\n\r\nZGF0YQ==\r\n--mix--\r\n";
+        let message = std::str::from_utf8(data)
+            .unwrap()
+            .replace(
+                "<export@example.test>",
+                &format!("<{}@example.test>", Uuid::new_v4()),
+            )
+            .replace("filename=invoice.txt", &format!("filename=\"{name}\""));
+        let response = h
+            .send(multipart_request(
+                &format!("/api/v1/folders/{id}/import"),
+                Some(s),
+                &[("test.eml", message.as_bytes())],
+            ))
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let list = body_json(
+            h.send(request_json(
+                Method::POST,
+                "/api/v1/rpc/emails_list",
+                Some(s),
+                Some(json!({"query":{"folderId":id}})),
+            ))
+            .await,
+        )
+        .await;
+        let email = list["data"]["items"][0]["id"].as_str().unwrap();
+        let detail = body_json(
+            h.send(request_json(
+                Method::GET,
+                &format!("/api/v1/emails/{email}"),
+                Some(s),
+                None,
+            ))
+            .await,
+        )
+        .await;
+        let attachment = detail["data"]["attachments"][0]["id"].as_str().unwrap();
+        json!({"requestId":Uuid::new_v4().to_string(),"revision":1,"emailId":email,"attachmentIds":[attachment]})
+    }
+    async fn wait(h: &Harness, s: &Session, id: &Value) -> Value {
+        let path = format!("jobs/{}", id.as_str().unwrap());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let r = call(h, s, Method::GET, &path, None).await["items"].clone();
+                if r.as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|x| matches!(x["status"].as_str(), Some("done" | "failed" | "cancelled")))
+                {
+                    return r;
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+    #[tokio::test]
+    async fn attachment_export_reclaimed_path_retires_the_old_cleanup_right() {
+        let root = test_support::instance_dir();
+        let h = Harness::with_exports(Some(root.path()));
+        let s = h.register_owner().await;
+        let a = folder(&h, &s, "A").await;
+        let b = folder(&h, &s, "B").await;
+        let mut req = source(&h, &s).await;
+        call(
+            &h,
+            &s,
+            Method::PATCH,
+            "settings",
+            Some(json!({"revision":0,"enabled":true,"folder":a,"independent":false})),
+        )
+        .await;
+        call(&h, &s, Method::POST, "jobs", Some(req.clone())).await;
+        let original = wait(&h, &s, &req["requestId"]).await;
+        let old = &original[0]["location"];
+        let dest = json!({"revision":1,"folder":b,"independent":false});
+        let plan = call(
+            &h,
+            &s,
+            Method::POST,
+            "migrations/preview",
+            Some(dest.clone()),
+        )
+        .await;
+        let migration = Uuid::new_v4().to_string();
+        call(
+            &h,
+            &s,
+            Method::POST,
+            "migrations",
+            Some(json!({"requestId":migration,"destination":dest,"token":plan["token"]})),
+        )
+        .await;
+        let migrated = wait(&h, &s, &json!(migration)).await;
+        let path = root.path().join("A/invoice.txt");
+        let inode = path.metadata().unwrap().ino();
+        let candidates = format!("migrations/{migration}/cleanup-candidates");
+        assert_eq!(
+            call(&h, &s, Method::GET, &candidates, None).await[0]["id"],
+            *old
+        );
+        for (action, expected) in [("hide", 0), ("restore", 1)] {
+            call(
+                &h,
+                &s,
+                Method::POST,
+                "jobs/batch",
+                Some(json!({"action":action,"ids":[migration]})),
+            )
+            .await;
+            assert_eq!(
+                call(&h, &s, Method::GET, &candidates, None)
+                    .await
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                expected
+            );
+        }
+        std::fs::remove_file(&path).unwrap();
+        req["folders"] = json!([a]);
+        req["revision"] = json!(2);
+        req["requestId"] = json!(Uuid::new_v4().to_string());
+        call(&h, &s, Method::POST, "jobs", Some(req.clone())).await;
+        let manual = wait(&h, &s, &req["requestId"]).await;
+        assert_eq!(path.metadata().unwrap().ino(), inode);
+        let fresh = &manual[0]["location"];
+        assert_ne!(*fresh, *old);
+        assert_eq!(
+            call(&h, &s, Method::GET, &candidates, None).await,
+            json!([])
+        );
+        let payload = json!({"ids":[old],"proof":{"password":"correct horse battery"}});
+        let stale = h
+            .send(request_json(
+                Method::POST,
+                &format!("/api/v1/attachment-exports/migrations/{migration}/cleanup"),
+                Some(&s),
+                Some(payload),
+            ))
+            .await;
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
+        let payload = json!({"ids":[migrated[0]["location"]],"last":[],"proof":{"password":"correct horse battery"}});
+        let result = call(&h, &s, Method::POST, "files/delete", Some(payload)).await;
+        assert!(result[0]["error"].is_null());
+        let preview = call(
+            &h,
+            &s,
+            Method::POST,
+            "files/preview-delete",
+            Some(json!({"ids":[fresh]})),
+        )
+        .await;
+        assert_eq!(preview["last"], json!([fresh]));
+        assert_eq!(std::fs::read(path).unwrap(), b"data");
+    }
+
+    #[tokio::test]
+    async fn attachment_export_interrupted_delete_requires_explicit_recovery() {
+        let root = test_support::instance_dir();
+        let h = Harness::with_exports(Some(root.path()));
+        let s = h.register_owner().await;
+        let a = folder(&h, &s, "A").await;
+        let req = source(&h, &s).await;
+        call(
+            &h,
+            &s,
+            Method::PATCH,
+            "settings",
+            Some(json!({"revision":0,"enabled":true,"folder":a,"independent":false})),
+        )
+        .await;
+        call(&h, &s, Method::POST, "jobs", Some(req.clone())).await;
+        let result = wait(&h, &s, &req["requestId"]).await;
+        let id = result[0]["location"].as_i64().unwrap();
+        let original = root.path().join("A/invoice.txt");
+        let name = format!(".mailx-{}", Uuid::new_v4());
+        let held = root.path().join("A").join(&name);
+        let interrupt = || {
+            let db =
+                rusqlite::Connection::open(h.data.path().join("auth/instance.sqlite3")).unwrap();
+            db.execute(
+                "UPDATE attachment_export_locations SET removing=? WHERE id=?",
+                rusqlite::params![name, id],
+            )
+            .unwrap();
+            std::fs::rename(&original, &held).unwrap();
+        };
+        interrupt();
+        let checked = call(&h, &s, Method::POST, "files/verify", Some(json!({"id":id}))).await;
+        assert_eq!(checked["recovery"], "staged");
+        let mut proof = json!({"proof":{"password":"correct horse battery"}});
+        let path = format!("files/{id}/restore");
+        std::fs::write(&original, b"keep").unwrap();
+        assert_eq!(
+            call(&h, &s, Method::POST, &path, Some(proof.clone())).await[0]["error"],
+            "conflict"
+        );
+        assert_eq!(std::fs::read(&original).unwrap(), b"keep");
+        std::fs::remove_file(&original).unwrap();
+        assert!(call(&h, &s, Method::POST, &path, Some(proof.clone())).await[0]["error"].is_null());
+        assert_eq!(std::fs::read(&original).unwrap(), b"data");
+        assert!(!held.exists());
+        interrupt();
+        let preview = call(
+            &h,
+            &s,
+            Method::POST,
+            "files/preview-delete",
+            Some(json!({"ids":[id]})),
+        )
+        .await;
+        assert_eq!(preview["interrupted"], json!([id]));
+        proof["ids"] = json!([id]);
+        proof["last"] = json!([id]);
+        let r = h
+            .send(request_json(
+                Method::POST,
+                "/api/v1/attachment-exports/files/delete",
+                Some(&s),
+                Some(proof.clone()),
+            ))
+            .await;
+        assert_eq!(r.status(), StatusCode::CONFLICT);
+        assert!(held.exists());
+        std::fs::write(&original, b"keep").unwrap();
+        proof["interrupted"] = json!([id]);
+        assert!(
+            call(&h, &s, Method::POST, "files/delete", Some(proof)).await[0]["error"].is_null()
+        );
+        assert_eq!(std::fs::read(original).unwrap(), b"keep");
+        assert!(!held.exists());
+    }
+
+    #[tokio::test]
+    async fn attachment_export_migration() {
+        let root = test_support::instance_dir();
+        let h = Harness::with_exports(Some(root.path()));
+        let s = h.register_owner().await;
+        let old = folder(&h, &s, "old").await;
+        let new = folder(&h, &s, "new").await;
+        call(
+            &h,
+            &s,
+            Method::PATCH,
+            "settings",
+            Some(json!({"revision":0,"enabled":true,"folder":old,"independent":true})),
+        )
+        .await;
+        let req = source(&h, &s).await;
+        call(&h, &s, Method::POST, "jobs", Some(req.clone())).await;
+        let file = wait(&h, &s, &req["requestId"]).await;
+        let id = &file[0]["location"];
+        let destination = json!({"revision":1,"folder":new,"independent":false});
+        let preview = call(
+            &h,
+            &s,
+            Method::POST,
+            "migrations/preview",
+            Some(destination.clone()),
+        )
+        .await;
+        assert_eq!(preview["count"], 1);
+        assert_eq!(preview["bytes"], 4);
+        let apply = json!({"requestId":Uuid::new_v4().to_string(),"destination":destination,"token":preview["token"]});
+        let run = call(&h, &s, Method::POST, "migrations", Some(apply.clone())).await;
+        let result = wait(&h, &s, &run["id"]).await;
+        assert_eq!(result[0]["source"], *id);
+        assert_eq!(result[0]["oldPath"], "old");
+        let original = root.path().join("old/invoice.txt");
+        let migrated = root.path().join("new/invoice.txt");
+        assert_ne!(
+            original.metadata().unwrap().ino(),
+            migrated.metadata().unwrap().ino()
+        );
+        assert_eq!(std::fs::read(&original).unwrap(), b"data");
+        let cleanup = || json!({"ids":[id],"proof":{"password":"correct horse battery"}});
+        let uri = format!("migrations/{}/cleanup", run["id"].as_str().unwrap());
+        std::fs::write(&migrated, b"edit").unwrap();
+        let result = call(&h, &s, Method::POST, &uri, Some(cleanup())).await;
+        assert_eq!(result[0]["error"], "changed");
+        assert!(original.exists());
+        std::fs::write(&migrated, b"data").unwrap();
+        let result = call(&h, &s, Method::POST, &uri, Some(cleanup())).await;
+        assert!(result[0]["error"].is_null(), "{result}");
+        assert!(!original.exists());
+        assert_eq!(std::fs::read(&migrated).unwrap(), b"data");
+        let settings = call(&h, &s, Method::GET, "settings", None).await;
+        assert_eq!(settings["settings"]["folder"]["id"], new);
+    }
+    #[tokio::test]
+    async fn attachment_export_manual_selection_stays_out_of_migration() {
+        let root = test_support::instance_dir();
+        let h = Harness::with_exports(Some(root.path()));
+        let s = h.register_owner().await;
+        let old = folder(&h, &s, "old").await;
+        let new = folder(&h, &s, "new").await;
+        call(
+            &h,
+            &s,
+            Method::PATCH,
+            "settings",
+            Some(json!({"revision":0,"enabled":true,"folder":old,"independent":false})),
+        )
+        .await;
+        let mut req = source(&h, &s).await;
+        req["folders"] = json!([old]);
+        call(&h, &s, Method::POST, "jobs", Some(req.clone())).await;
+        let file = wait(&h, &s, &req["requestId"]).await;
+        let preview = call(
+            &h,
+            &s,
+            Method::POST,
+            "migrations/preview",
+            Some(json!({"revision":1,"folder":new,"independent":false})),
+        )
+        .await;
+        assert_eq!(preview["count"], 0);
+        let other = root.path().join("old/other");
+        std::fs::write(&other, b"unrelated").unwrap();
+        let original = root.path().join("old/invoice.txt");
+        std::fs::remove_file(&original).unwrap();
+        std::os::unix::fs::symlink(&other, &original).unwrap();
+        let remove = || json!({"ids":[file[0]["location"]],"last":[file[0]["location"]],"proof":{"password":"correct horse battery"}});
+        let result = call(&h, &s, Method::POST, "files/delete", Some(remove())).await;
+        assert_eq!(result[0]["error"], "changed");
+        assert_eq!(std::fs::read(&other).unwrap(), b"unrelated");
+        assert!(original.is_symlink());
+        std::fs::remove_file(&original).unwrap();
+        let result = call(&h, &s, Method::POST, "files/delete", Some(remove())).await;
+        assert!(result[0]["error"].is_null());
+        assert_eq!(std::fs::read(&other).unwrap(), b"unrelated");
+    }
+    #[tokio::test]
+    async fn attachment_export_stale_delete_preview_requires_new_confirmation() {
+        let root = test_support::instance_dir();
+        let h = Harness::with_exports(Some(root.path()));
+        let s = h.register_owner().await;
+        let a = folder(&h, &s, "A").await;
+        let b = folder(&h, &s, "B").await;
+        let mut req = source(&h, &s).await;
+        req["folders"] = json!([a, b]);
+        call(
+            &h,
+            &s,
+            Method::PATCH,
+            "settings",
+            Some(json!({"revision":0,"enabled":true,"folder":a,"independent":false})),
+        )
+        .await;
+        call(&h, &s, Method::POST, "jobs", Some(req.clone())).await;
+        let result = wait(&h, &s, &req["requestId"]).await;
+        let a = &result[0]["location"];
+        let b = &result[1]["location"];
+        // Both dialogs opened while the other location was still intact.
+        for id in [a, b] {
+            let preview = call(
+                &h,
+                &s,
+                Method::POST,
+                "files/preview-delete",
+                Some(json!({"ids":[id]})),
+            )
+            .await;
+            assert_eq!(preview["last"], json!([]));
+        }
+        let payload = |id: &Value, last: Value| json!({"ids":[id],"last":last,"proof":{"password":"correct horse battery"}});
+        let first = call(
+            &h,
+            &s,
+            Method::POST,
+            "files/delete",
+            Some(payload(a, json!([]))),
+        )
+        .await;
+        assert!(first[0]["error"].is_null());
+        let stale = h
+            .send(request_json(
+                Method::POST,
+                "/api/v1/attachment-exports/files/delete",
+                Some(&s),
+                Some(payload(b, json!([]))),
+            ))
+            .await;
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
+        assert_eq!(body_json(stale).await["error"]["field"], "review");
+        let survivor = root.path().join("B/invoice.txt");
+        assert_eq!(std::fs::read(&survivor).unwrap(), b"data");
+        let confirmed = call(
+            &h,
+            &s,
+            Method::POST,
+            "files/delete",
+            Some(payload(b, json!([b]))),
+        )
+        .await;
+        assert!(confirmed[0]["error"].is_null());
+        assert!(!survivor.exists());
+    }
+
+    #[tokio::test]
+    async fn attachment_export_independent_policy_and_last_location() {
+        let root = test_support::instance_dir();
+        let h = Harness::with_exports(Some(root.path()));
+        let s = h.register_owner().await;
+        let a = folder(&h, &s, "A").await;
+        let b = folder(&h, &s, "B").await;
+        let mut req = source(&h, &s).await;
+        req["folders"] = json!([a, b]);
+        let settings = |revision, independent| json!({"revision":revision,"enabled":true,"folder":a,"independent":independent});
+        call(&h, &s, Method::PATCH, "settings", Some(settings(0, false))).await;
+        call(&h, &s, Method::POST, "jobs", Some(req.clone())).await;
+        let first = wait(&h, &s, &req["requestId"]).await;
+        let checked = call(
+            &h,
+            &s,
+            Method::POST,
+            "files/verify",
+            Some(json!({"id":first[0]["location"]})),
+        )
+        .await;
+        assert_eq!(checked["shared"], true);
+        let preview = || json!({"ids":[first[0]["location"]]});
+        let result = call(
+            &h,
+            &s,
+            Method::POST,
+            "files/preview-delete",
+            Some(preview()),
+        )
+        .await;
+        assert_eq!(result["last"], json!([]));
+        let name = root.path().join("B/invoice.txt");
+        std::fs::remove_file(&name).unwrap();
+        let result = call(
+            &h,
+            &s,
+            Method::POST,
+            "files/preview-delete",
+            Some(preview()),
+        )
+        .await;
+        assert_eq!(result["last"], preview()["ids"]);
+        std::fs::hard_link(root.path().join("A/invoice.txt"), &name).unwrap();
+        call(&h, &s, Method::PATCH, "settings", Some(settings(1, true))).await;
+        req["requestId"] = json!(Uuid::new_v4().to_string());
+        req["revision"] = json!(2);
+        call(&h, &s, Method::POST, "jobs", Some(req.clone())).await;
+        let result = wait(&h, &s, &req["requestId"]).await;
+        for row in result.as_array().unwrap() {
+            assert_eq!(row["kind"], "copy");
+            assert_eq!(row["name"], "invoice (1).txt");
+        }
+        let a = root.path().join("A/invoice (1).txt");
+        let b = root.path().join("B/invoice (1).txt");
+        assert_eq!(a.metadata().unwrap().nlink(), 1);
+        assert_ne!(a.metadata().unwrap().ino(), b.metadata().unwrap().ino());
+        assert_eq!(name.metadata().unwrap().nlink(), 2);
+        req["requestId"] = json!(Uuid::new_v4().to_string());
+        call(&h, &s, Method::POST, "jobs", Some(req.clone())).await;
+        let result = wait(&h, &s, &req["requestId"]).await;
+        assert_eq!(result[0]["kind"], "existing");
+        assert_eq!(result[1]["kind"], "existing");
+    }
+    #[tokio::test]
+    async fn attachment_export_shelving_preserves_other_failures_and_requires_selected_positions() {
+        let root = test_support::instance_dir();
+        let h = Harness::with_exports(Some(root.path()));
+        let s = h.register_owner().await;
+        let dir = folder(&h, &s, "A").await;
+        let db = rusqlite::Connection::open(h.data.path().join("auth/instance.sqlite3")).unwrap();
+        db.execute(
+            "INSERT INTO attachment_export_jobs VALUES('mixed','x',1,0,NULL)",
+            [],
+        )
+        .unwrap();
+        let publish = |name: &str| {
+            json!({"name":name,"parent":"test","temp":format!(".mailx-{}",Uuid::new_v4()),
+            "stamp":{"identity":"synthetic","size":1,"digest":"test"},"kind":"copy"})
+            .to_string()
+        };
+        let journals = [publish("one.txt"), publish("two.txt")];
+        let writing = json!({"writing":format!(".mailx-{}",Uuid::new_v4()),"identity":"synthetic"})
+            .to_string();
+        db.execute("INSERT INTO attachment_export_items(job,account,email,attachment,base,folder,follow_default,independent,status,error,pending,wake) VALUES
+            ('mixed','m','e','1','x',?1,0,0,'done',NULL,NULL,0),
+            ('mixed','m','e','2','x',?1,0,0,'failed','unverified',?2,0),
+            ('mixed','m','e','3','x',?1,0,0,'failed','full',NULL,0),
+            ('mixed','m','e','4','x',?1,0,0,'waiting',NULL,?4,unixepoch()+3600),
+            ('mixed','m','e','5','x',?1,0,0,'waiting',NULL,?3,unixepoch()+3600)",
+            rusqlite::params![dir.as_str().unwrap(),journals[0],writing,journals[1]]).unwrap();
+        let result = call(&h, &s, Method::GET, "jobs/mixed", None).await;
+        assert_eq!(result["items"][1]["canShelve"], true);
+        assert_eq!(result["items"][3]["canShelve"], true);
+        assert_eq!(result["items"][4]["canShelve"], false);
+        for invalid in [
+            json!({}),
+            json!({"itemIds":[]}),
+            json!({"itemIds":[2,2]}),
+            json!({"itemIds":[2,20]}),
+        ] {
+            let r = h
+                .send(request_json(
+                    Method::POST,
+                    "/api/v1/attachment-exports/jobs/mixed/shelve",
+                    Some(&s),
+                    Some(invalid),
+                ))
+                .await;
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        }
+        let ids = json!({"itemIds":[1,2,3,4,5]});
+        let result = call(&h, &s, Method::POST, "jobs/mixed/shelve", Some(ids)).await;
+        assert_eq!(result, json!({"id":"mixed","changed":2,"skipped":3}));
+        let result = call(&h, &s, Method::GET, "jobs?group=shelved", None).await;
+        assert_eq!(result["items"][0]["shelved"], 2);
+        assert_eq!(result["items"][0]["failed"], 1);
+        assert_eq!(result["attention"], 1);
+        db.execute("UPDATE attachment_export_items SET status='done',pending=NULL,error=NULL WHERE id IN (3,5)",[]).unwrap();
+        db.execute("UPDATE attachment_export_jobs SET finished=1", [])
+            .unwrap();
+        assert_eq!(
+            call(&h, &s, Method::GET, "jobs/summary", None).await["attention"],
+            0
+        );
+        let hide = call(
+            &h,
+            &s,
+            Method::POST,
+            "jobs/batch",
+            Some(json!({"ids":["mixed"],"action":"hide"})),
+        )
+        .await;
+        assert_eq!(hide[0]["changed"], 0);
+        let restored = call(
+            &h,
+            &s,
+            Method::POST,
+            "jobs/mixed/unshelve",
+            Some(json!({"itemIds":[2]})),
+        )
+        .await;
+        assert_eq!(restored["changed"], 1);
+        let result = call(&h, &s, Method::GET, "jobs/mixed", None).await;
+        assert_eq!(result["items"][1]["status"], "failed");
+        assert_eq!(result["items"][1]["error"], "unverified");
+        assert_eq!(result["items"][3]["status"], "shelved");
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM attachment_export_items WHERE pending IN (?,?)",
+                journals,
+                |r| r.get::<_, u32>(0)
+            )
+            .unwrap(),
+            2
+        );
+        assert_eq!(
+            call(&h, &s, Method::GET, "jobs/summary", None).await["attention"],
+            1
+        );
+    }
+    #[tokio::test]
+    async fn attachment_export_original_name_never_becomes_a_path_and_retry_skips_success() {
+        let root = test_support::instance_dir();
+        let h = Harness::with_exports(Some(root.path()));
+        let s = h.register_owner().await;
+        let dest = folder(&h, &s, "docs").await;
+        call(
+            &h,
+            &s,
+            Method::PATCH,
+            "settings",
+            Some(json!({"revision":0,"enabled":true,"folder":dest,"independent":false})),
+        )
+        .await;
+        let req = named_source(&h, &s, "a:b?.txt").await;
+        call(&h, &s, Method::POST, "jobs", Some(req.clone())).await;
+        let result = wait(&h, &s, &req["requestId"]).await;
+        assert_eq!(result[0]["originalName"], "a:b?.txt");
+        let safe = result[0]["base"].as_str().unwrap();
+        assert!(!safe.contains([':', '?']));
+        assert_eq!(
+            std::fs::read(root.path().join("docs").join(safe)).unwrap(),
+            b"data"
+        );
+        for name in ["a%3Ab%3F.txt", safe] {
+            let page = call(&h, &s, Method::GET, &format!("jobs?name={name}"), None).await;
+            assert_eq!(page["items"][0]["id"], req["requestId"]);
+        }
+        let retry = format!("jobs/{}/retry", req["requestId"].as_str().unwrap());
+        let skipped = call(
+            &h,
+            &s,
+            Method::POST,
+            &retry,
+            Some(json!({"itemIds":[result[0]["id"]]})),
+        )
+        .await;
+        assert_eq!(
+            skipped,
+            json!({"id":req["requestId"],"changed":0,"skipped":1})
+        );
+        call(
+            &h,
+            &s,
+            Method::PATCH,
+            "settings",
+            Some(json!({"revision":1,"enabled":false,"folder":dest,"independent":false})),
+        )
+        .await;
+        assert_eq!(
+            h.send(request_json(
+                Method::POST,
+                &format!("/api/v1/attachment-exports/{retry}"),
+                Some(&s),
+                Some(json!({}))
+            ))
+            .await
+            .status(),
+            StatusCode::CONFLICT
+        );
+    }
+    #[tokio::test]
+    async fn attachment_export_queue() {
+        let root = test_support::instance_dir();
+        let h = Harness::with_exports(Some(root.path()));
+        let s = h.register_owner().await;
+        let default = folder(&h, &s, "default").await;
+        let a = folder(&h, &s, "A").await;
+        let b = folder(&h, &s, "B").await;
+        call(
+            &h,
+            &s,
+            Method::PATCH,
+            "settings",
+            Some(json!({"revision":0,"enabled":true,"folder":default,"independent":false})),
+        )
+        .await;
+        let mut req = source(&h, &s).await;
+        req["folders"] = json!([a, b]);
+        for _ in 0..2 {
+            call(&h, &s, Method::POST, "jobs", Some(req.clone())).await;
+        }
+        let result = wait(&h, &s, &req["requestId"]).await;
+        assert_eq!(result[0]["kind"], "copy", "{result}");
+        assert_eq!(result[1]["kind"], "link", "{result}");
+        let page = call(&h, &s, Method::GET, "jobs", None).await;
+        assert_eq!(page["attention"], 0);
+        let jobs = &page["items"];
+        assert_eq!(jobs.as_array().unwrap().len(), 1);
+        assert_eq!(jobs[0]["done"], 2);
+        let file = root.path().join("A/invoice.txt");
+        assert_eq!(std::fs::read(&file).unwrap(), b"data");
+        assert_eq!(file.metadata().unwrap().nlink(), 2);
+        assert_eq!(
+            std::fs::read_dir(root.path().join("default"))
+                .unwrap()
+                .count(),
+            0
+        );
+        req["requestId"] = json!(Uuid::new_v4().to_string());
+        call(&h, &s, Method::POST, "jobs", Some(req.clone())).await;
+        let result = wait(&h, &s, &req["requestId"]).await;
+        assert_eq!(result[1]["kind"], "existing");
+        std::fs::write(&file, b"edit").unwrap();
+        req["requestId"] = json!(Uuid::new_v4().to_string());
+        call(&h, &s, Method::POST, "jobs", Some(req.clone())).await;
+        let result = wait(&h, &s, &req["requestId"]).await;
+        assert_eq!(result[0]["name"], "invoice (1).txt");
+        assert_eq!(std::fs::read(&file).unwrap(), b"edit");
+        let files = call(&h, &s, Method::GET, "files?folder=A&name=invoice", None).await;
+        let rows = files["items"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        let record = &rows[1];
+        assert_eq!(record["checked"], false);
+        assert!(record["problem"].is_null() && record["shared"].is_null());
+        let checked = call(
+            &h,
+            &s,
+            Method::POST,
+            "files/verify",
+            Some(json!({"id":record["id"]})),
+        )
+        .await;
+        assert_eq!(checked["checked"], true);
+        assert_eq!(checked["problem"], "changed");
+        let current = call(
+            &h,
+            &s,
+            Method::POST,
+            "files/verify",
+            Some(json!({"id":rows[0]["id"]})),
+        )
+        .await;
+        assert_eq!(current["shared"], true);
+        assert_eq!(current["id"], rows[0]["id"]);
+        let delete = |password: &str| json!({"ids":[rows[0]["id"],rows[1]["id"]],"last":[],"proof":{"password":password}});
+        let denied = h
+            .send(request_json(
+                Method::POST,
+                "/api/v1/attachment-exports/files/delete",
+                Some(&s),
+                Some(delete("incorrect")),
+            ))
+            .await;
+        assert!(!denied.status().is_success());
+        let other = root.path().join("A/invoice (1).txt");
+        assert!(other.exists());
+        let result = call(
+            &h,
+            &s,
+            Method::POST,
+            "files/delete",
+            Some(delete("correct horse battery")),
+        )
+        .await;
+        assert_eq!(result[0]["error"], Value::Null);
+        assert_eq!(result[1]["error"], "changed");
+        assert!(!other.exists());
+        assert_eq!(std::fs::read(&file).unwrap(), b"edit");
+        assert_eq!(
+            std::fs::read(root.path().join("B/invoice (1).txt")).unwrap(),
+            b"data"
+        );
+    }
+}

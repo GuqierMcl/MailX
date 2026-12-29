@@ -118,6 +118,34 @@ impl OpenDir {
         }
         Ok(file)
     }
+    // Move to a journaled random name before unlinking. A raced substitution
+    // must pass a second identity and content check or be restored intact.
+    pub fn remove(&self, name: &str, stamp: &Stamp, quarantine: &str, staged: bool) -> Result<()> {
+        if !file_component(name) || !temporary(quarantine) {
+            return Err(Failure::Invalid);
+        }
+        if !staged {
+            match self.verify(name, stamp) {
+                Ok(_) => rename(self, name, quarantine)?,
+                Err(Failure::Missing) => return Ok(()),
+                Err(e) => return Err(e),
+            }
+        }
+        if let Err(e) = self.verify(quarantine, stamp) {
+            if !staged {
+                let _ = rename(self, quarantine, name);
+            }
+            return Err(e);
+        }
+        if let Err(e) = fs::unlinkat(&self.handle, quarantine, AtFlags::empty()) {
+            if !staged {
+                let _ = rename(self, quarantine, name);
+            }
+            return Err(e.into());
+        }
+        self.handle.sync_all()?;
+        Ok(())
+    }
     pub fn stage(&self) -> Result<Staged<'_>> {
         let temp = random();
         let file: File = fs::openat(

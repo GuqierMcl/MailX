@@ -4,6 +4,8 @@ mod files;
 mod history;
 mod jobs;
 mod locations;
+mod migration;
+mod removal;
 mod settings;
 mod shelving;
 mod storage;
@@ -102,6 +104,7 @@ pub(crate) struct Service {
     database: InstanceDatabase,
     available: bool,
     worker: Arc<worker::Worker>,
+    verifications: Arc<tokio::sync::Semaphore>,
 }
 impl Service {
     pub(crate) fn new(config: Arc<ServerConfig>, database: InstanceDatabase) -> Self {
@@ -126,6 +129,7 @@ impl Service {
             database,
             available,
             worker: Arc::default(),
+            verifications: Arc::new(tokio::sync::Semaphore::new(2)),
         }
     }
     // Call from blocking workers only. Never hold a DB guard across filesystem operations.
@@ -157,6 +161,7 @@ impl Service {
 struct Access {
     state: Arc<AppState>,
     session: ValidatedSession,
+    client_ip: String,
 }
 impl Access {
     async fn run<T: Serialize + Send + 'static>(
@@ -180,7 +185,20 @@ async fn authenticate(
             Ok(s) => s,
             Err(r) => return *r,
         };
-    request.extensions_mut().insert(Access { state, session });
+    let peer = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|v| v.0);
+    let client_ip = crate::api::extract_client_ip(
+        request.headers(),
+        peer,
+        state.settings().access_for(request.headers()),
+    );
+    request.extensions_mut().insert(Access {
+        client_ip,
+        state,
+        session,
+    });
     next.run(request).await
 }
 pub(crate) fn router(state: Arc<AppState>) -> Router {
@@ -193,10 +211,22 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
             axum::routing::put(settings::favorite).delete(settings::favorite),
         )
         .route("/directories/test", post(settings::probe))
+        .route("/migrations/preview", post(migration::preview))
+        .route("/migrations", post(migration::apply))
+        .route("/migrations/{id}/cleanup", post(migration::cleanup))
+        .route("/files", get(files::list))
+        .route("/files/verify", post(files::verify))
+        .route("/files/preview-delete", post(removal::preview))
+        .route("/files/delete", post(removal::delete))
+        .route("/files/{id}/restore", post(removal::restore))
         .route("/jobs", get(history::list).post(jobs::submit))
         .route("/jobs/summary", get(history::summary))
         .route("/jobs/batch", post(jobs::batch))
         .route("/jobs/{id}", get(history::detail))
+        .route(
+            "/migrations/{id}/cleanup-candidates",
+            get(migration::candidates),
+        )
         .route("/jobs/{id}/cancel", post(jobs::cancel))
         .route("/jobs/{id}/retry", post(jobs::retry))
         .route("/jobs/{id}/shelve", post(shelving::shelve))
