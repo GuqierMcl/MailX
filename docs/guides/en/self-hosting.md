@@ -89,11 +89,37 @@ Local sign-in lasts 12 hours unless you select **Stay signed in on this browser 
 
 If the workspace fails to start after you sign in, you can retry or sign out from the error page.
 
-Open **Settings → Account & Security** to see when your session expires, change your local password, manage two-factor authentication, and sign out other browsers. These controls are available after signing in with either your local password or OIDC.
+Whether you sign in with a local password or OIDC, **Settings** opens to **Account & Security** by default. Here you can see when your session expires, change your local password, manage two-factor authentication, and sign out other browsers.
 
 - Select **Change local password**, enter your current password and type the new password twice. If two-factor authentication is on, enter a fresh code from your app or an unused recovery code. Changing your password signs out all other sessions. Your current session keeps its original expiry time.
 - To **enable two-factor authentication**, enter your current password, scan the new QR code, enter the code from your app, and save the 8 recovery codes. Turning two-factor authentication on or off signs you out of all other browsers and keeps the original expiry time in this browser.
 - To **disable two-factor authentication, regenerate recovery codes, or sign out other sessions**, enter your current password. If two-factor authentication is on, also enter a fresh code from your app or an unused recovery code. Regenerating codes invalidates the entire previous set immediately.
+
+### Review sign-ins and sign out other browsers
+
+Open **Settings → Account & Security → Active sessions**. Your current session appears first, followed by other sessions in order of recent activity. Tabs sharing a sign-in cookie share a session. Copy the sign-in IP or select **Edit name** to label this sign-in with up to 32 characters. Clear the field to remove the name. Signing in again creates a new session. Details unavailable before an upgrade show as unrecorded.
+
+The count next to the heading includes your current session. The list shows up to five sessions by default. For example, if you have eight sessions, select **Show 3 more sessions** at the bottom to see all eight. Select **Show fewer sessions** to return to the first five. Refreshing the list keeps it expanded. Reopening **Account & Security** restores the default view.
+
+Select **Refresh list** to update both the sessions and the sign-in summary. **Sign out other sessions** covers every other session when the server processes your request, including collapsed entries and sessions opened while you were confirming. You stay signed in here. The count in the confirmation updates with the list. The result shows how many sessions actually ended. The button disappears from the list when only your current session remains.
+
+If a session ends while you edit its name, you can still copy your draft. If the connection drops or MailX cannot confirm a name change or sign-out within 10 seconds, check the latest list before trying again. MailX never resubmits the change automatically.
+
+Session times use your local time zone. In a narrow settings panel, select **Details** to see when a session started and when it expires. You can still copy the sign-in IP and check the last activity time with the details collapsed.
+
+If you forgot to sign out on a borrowed computer, open MailX on your phone. Check the time, browser and IP, select **Sign out this session**, then verify your local password and second factor if enabled. If you are unsure which session it is, select **Sign out other sessions**. Previously downloaded content may remain visible. Further access requires signing in again. Remote MCP grants and background mail sync continue working.
+
+When another browser signs in, one visible tab per existing session displays an in-app alert. Sign-ins missed while offline are grouped on return. Select **View sign-in history** in the workspace or **View history** below the heading in Settings. If history is open, the alert appears below the list. When editing a session name or entering a password, close that dialog to see the alert. A new sign-in can come from a familiar device. If you do not recognize it, sign out other sessions, change your local password and check your identity provider account if using OIDC.
+
+**Sign-in history** starts when you install a version with this feature. It covers successful and failed sign-ins, rate limits, sign-outs, revocations and expirations over the last 90 days. Earlier sign-ins are omitted. Existing sessions stay valid and their endings appear in history. **Original sign-in IP** identifies the session that ended. For example, if you use your phone to sign out a borrowed computer, the record shows the IP the computer used to sign in.
+
+Filter by time, event type or method. Failed attempts are grouped by source, method and reason in five-minute intervals. Excess sources appear under “Other sources”. Filters and the seven-day count use the last attempt in each group, so a group can include attempts from just under five minutes before the cutoff. Rate limits, verification for account changes, canceled OIDC sign-ins and provider outages are excluded from failures.
+
+Choose **View all records** to review the last 90 days. Select the failed sign-in count to see only failures from the last seven days. **×N** shows how many attempts a record represents. The count at the bottom refers to records. Use the copy button next to a recorded IP address to copy it.
+
+Records are grouped by local date. The date stays visible as you scroll. The list hides the date heading when all matching records have loaded and are from today. Select **Load more** to see older records or **Reset** to restore the default filters. If there are no matches, you can also select **Clear filters**.
+
+When new records match your filters, select **Show new records** to return to the first page. Your reading position stays in place until you refresh, and your filters stay selected.
 
 ### Access over a local network
 
