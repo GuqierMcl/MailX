@@ -35,9 +35,14 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
+        Self::with_exports(None)
+    }
+
+    fn with_exports(root: Option<&Path>) -> Self {
         let data = test_support::instance_dir();
         let dir = data.path().to_string_lossy().into_owned();
         let cfg = ServerConfig::from_lookup(move |k| match k {
+            "MAILX_EXPORT_DIR" => root.map(|path| path.to_string_lossy().into_owned()),
             "MAILX_DATA_DIR" => Some(dir.clone()),
             "MAILX_MASTER_KEY" => Some("ab".repeat(32)),
             _ => None,
@@ -662,4 +667,65 @@ async fn local_folders_import_rejects_oversized_upload_and_cleans_temp_dirs() {
     let malformed_resp = harness.send(malformed).await;
     assert_eq!(malformed_resp.status(), StatusCode::BAD_REQUEST);
     assert_no_leftover_import_temp_dirs(harness.data.path(), owner.instance_id);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn attachment_export_boundaries() {
+    let root = test_support::instance_dir();
+    let harness = Harness::with_exports(Some(root.path()));
+    let settings = "/api/v1/attachment-exports/settings";
+    let directories = "/api/v1/attachment-exports/directories";
+    assert_eq!(
+        harness
+            .send(request_json(Method::GET, settings, None, None))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let session = harness.register_owner().await;
+    let get = || request_json(Method::GET, settings, Some(&session), None);
+    let initial = body_json(harness.send(get()).await).await;
+    assert_eq!(initial["data"]["mounted"], true);
+    assert_eq!(initial["data"]["settings"]["enabled"], false);
+    let create = |name: &str| {
+        request_json(
+            Method::POST,
+            directories,
+            Some(&session),
+            Some(json!({"parent":"","name":name})),
+        )
+    };
+    let mut denied = create("office");
+    denied.headers_mut().remove("x-csrf-token");
+    assert_eq!(harness.send(denied).await.status(), StatusCode::FORBIDDEN);
+    let mut foreign = create("office");
+    foreign
+        .headers_mut()
+        .insert(header::ORIGIN, "https://other.test".parse().unwrap());
+    assert_eq!(harness.send(foreign).await.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        harness.send(create("../bad")).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    let created = body_json(harness.send(create("office")).await).await;
+    let save = || {
+        request_json(
+            Method::PATCH,
+            settings,
+            Some(&session),
+            Some(
+                json!({"revision":0,"enabled":true,"independent":false,"folder":created["data"]["id"]}),
+            ),
+        )
+    };
+    let response = harness.send(save()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(harness.send(save()).await.status(), StatusCode::CONFLICT);
+    std::fs::rename(root.path().join("office"), root.path().join("retired")).unwrap();
+    std::fs::create_dir(root.path().join("office")).unwrap();
+    assert_eq!(
+        body_json(harness.send(get()).await).await["data"]["problem"],
+        "changed"
+    );
 }

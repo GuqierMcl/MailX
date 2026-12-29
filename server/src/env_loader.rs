@@ -45,6 +45,7 @@ pub fn expand_file_vars(
         "MAILX_BODY_ORIGIN",
         "MAILX_DATA_DIR",
         "MAILX_STATIC_DIR",
+        "MAILX_EXPORT_DIR",
         "MAILX_BRAND_NAME",
         "MAILX_APP_TITLE",
         "MAILX_APP_DESCRIPTION",
@@ -59,6 +60,12 @@ pub fn expand_file_vars(
             return Err("MAILX_DATA_DIR_FILE must name a readable file".into());
         }
         if let Some(path) = vars.get(&key).map(|v| v.trim()).filter(|v| !v.is_empty()) {
+            if name == "MAILX_EXPORT_DIR" {
+                // A lost optional storage configuration must not take the mailbox offline.
+                let value = read_trimmed_first_line(Path::new(path)).unwrap_or_default();
+                vars.insert(name.to_owned(), value);
+                continue;
+            }
             let value =
                 read_trimmed_first_line(Path::new(path)).map_err(|e| format!("{key}: {e}"))?;
             vars.insert(name.to_owned(), value);

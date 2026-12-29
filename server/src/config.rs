@@ -16,6 +16,8 @@ pub struct ServerConfig {
     pub body_origin: String,
     pub separate_body_listener: bool,
     pub data_dir: PathBuf,
+    pub export_dir: Option<PathBuf>,
+    pub external_key_path: Option<PathBuf>,
     pub static_dir: Option<PathBuf>,
     pub web_branding: crate::web_branding::WebBrandingConfig,
     pub(crate) master_key: MasterKeySource,
@@ -175,6 +177,10 @@ impl ServerConfig {
             body_origin,
             separate_body_listener,
             data_dir,
+            export_dir: get("MAILX_EXPORT_DIR")
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| PathBuf::from(s.trim())),
+            external_key_path: get_trimmed("MAILX_MASTER_KEY_FILE").map(Into::into),
             static_dir,
             web_branding,
             master_key,

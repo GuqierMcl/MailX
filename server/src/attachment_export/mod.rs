@@ -1,0 +1,181 @@
+//! Server-only, single-owner export of explicitly selected attachments.
+mod directory;
+mod settings;
+mod storage;
+
+use crate::{
+    api::{api_ok, auth_err_response, require_authenticated_session_only},
+    auth::{AuthError, ValidatedSession},
+    config::ServerConfig,
+    state::{AppState, InstanceDatabase},
+};
+use axum::{
+    Extension, Json, Router,
+    extract::{DefaultBodyLimit, Request, State},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use directory::Directory;
+use http::StatusCode;
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::sync::Arc;
+use uuid::Uuid;
+
+type Result<T> = std::result::Result<T, Failure>;
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+enum Failure {
+    Invalid,
+    Changed,
+    Missing,
+    Offline,
+    Permission,
+    Full,
+    Unsupported,
+    Storage,
+    Conflict,
+    Expired,
+    Source,
+    Busy,
+    Unverified,
+    Review,
+}
+impl IntoResponse for Failure {
+    fn into_response(self) -> Response {
+        let status = match self {
+            Self::Invalid => StatusCode::BAD_REQUEST,
+            Self::Conflict | Self::Changed | Self::Review => StatusCode::CONFLICT,
+            Self::Missing => StatusCode::NOT_FOUND,
+            Self::Expired => return auth_err_response(AuthError::Unauthenticated),
+            Self::Permission => StatusCode::FORBIDDEN,
+            _ => StatusCode::SERVICE_UNAVAILABLE,
+        };
+        let body = json!({
+            "ok": false, "requestId": Uuid::new_v4().to_string(),
+            "error": {"code":"attachment_export","field":self,"message":"Attachment export failed."}
+        });
+        (status, [("Cache-Control", "no-store")], Json(body)).into_response()
+    }
+}
+impl From<rusqlite::Error> for Failure {
+    fn from(_: rusqlite::Error) -> Self {
+        Self::Storage
+    }
+}
+impl From<std::io::Error> for Failure {
+    fn from(err: std::io::Error) -> Self {
+        use std::io::ErrorKind::*;
+        match err.kind() {
+            NotFound => Self::Missing,
+            AlreadyExists => Self::Conflict,
+            PermissionDenied | ReadOnlyFilesystem => Self::Permission,
+            StorageFull | QuotaExceeded => Self::Full,
+            Unsupported => Self::Unsupported,
+            _ => Self::Storage,
+        }
+    }
+}
+impl From<rustix::io::Errno> for Failure {
+    fn from(err: rustix::io::Errno) -> Self {
+        std::io::Error::from(err).into()
+    }
+}
+
+fn prepare(db: &Connection) -> rusqlite::Result<()> {
+    let tx = db.unchecked_transaction()?;
+    tx.execute_batch(include_str!("schema.sql"))?;
+    tx.commit()
+}
+
+#[derive(Clone)]
+pub(crate) struct Service {
+    config: Arc<ServerConfig>,
+    database: InstanceDatabase,
+    available: bool,
+}
+impl Service {
+    pub(crate) fn new(config: Arc<ServerConfig>, database: InstanceDatabase) -> Self {
+        let available = database
+            .with_connection(|conn| prepare(conn).is_ok())
+            .unwrap_or(false);
+        if !available {
+            eprintln!("[mailx-server] attachment export storage unavailable");
+        }
+        Self {
+            config,
+            database,
+            available,
+        }
+    }
+    // Call from blocking workers only. Never hold a DB guard across filesystem operations.
+    fn db<T>(&self, op: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        if !self.available {
+            return Err(Failure::Storage);
+        }
+        self.database
+            .with_connection(op)
+            .map_err(|_| Failure::Storage)?
+    }
+    fn write<T>(
+        &self,
+        session: &ValidatedSession,
+        op: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Result<T> {
+        self.db(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            session
+                .require_current(&tx, chrono::Utc::now().timestamp())
+                .map_err(|_| Failure::Expired)?;
+            let value = op(&tx)?;
+            tx.commit()?;
+            Ok(value)
+        })
+    }
+}
+#[derive(Clone)]
+struct Access {
+    state: Arc<AppState>,
+    session: ValidatedSession,
+}
+impl Access {
+    async fn run<T: Serialize + Send + 'static>(
+        self,
+        op: impl FnOnce(&Service, &ValidatedSession) -> Result<T> + Send + 'static,
+    ) -> Result<Response> {
+        let value = tokio::task::spawn_blocking(move || op(&self.state.exports, &self.session))
+            .await
+            .map_err(|_| Failure::Storage)??;
+        Ok(api_ok(value))
+    }
+}
+async fn authenticate(
+    State(state): State<Arc<AppState>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let session =
+        match require_authenticated_session_only(&state, request.method(), request.headers()).await
+        {
+            Ok(s) => s,
+            Err(r) => return *r,
+        };
+    request.extensions_mut().insert(Access { state, session });
+    next.run(request).await
+}
+pub(crate) fn router(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/settings", get(settings::get).patch(settings::update))
+        .route("/directories", get(settings::browse).post(settings::create))
+        .route("/directories/favorites", get(settings::favorites))
+        .route(
+            "/directories/{id}/favorite",
+            axum::routing::put(settings::favorite).delete(settings::favorite),
+        )
+        .route("/directories/test", post(settings::probe))
+        .layer(DefaultBodyLimit::max(64 * 1024))
+        .layer(middleware::from_fn_with_state(state.clone(), authenticate))
+        .with_state(state)
+}

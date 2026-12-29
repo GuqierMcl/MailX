@@ -71,7 +71,8 @@ COPY --from=rust-builder --chown=10001:10001 /build/target/release/mailx-server 
 COPY --from=frontend-builder --chown=10001:10001 /build/frontend/dist ./static
 COPY --chmod=0755 docker/entrypoint.sh ./entrypoint.sh
 
-ENV MAILX_DATA_DIR=/data \
+ENV MAILX_EXPORT_DIR=/exports \
+    MAILX_DATA_DIR=/data \
     MAILX_STATIC_DIR=/app/static
 
 VOLUME ["/data"]
