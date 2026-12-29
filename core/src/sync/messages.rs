@@ -64,6 +64,15 @@ pub(super) struct FolderMemory {
     /// current `LIST` cycle. Skipped on routine rounds until the next `LIST`
     /// refresh or explicit full reconcile (`reconcile.all`).
     rejected_examine: HashMap<String, SyncFailure>,
+    /// `(uid_validity, max_probed_deficit)` per folder already probed for
+    /// newly-unhidden historical messages, where `deficit = remote_total - local_present`.
+    /// Keying by deficit ensures normal incoming emails do not re-trigger probes
+    /// on servers whose `EXISTS` permanently exceeds searchable messages.
+    history_gap_probed: HashMap<String, (u32, u32)>,
+    /// Pre-round `folders.total_count` baseline `(uid_validity, total)` preserved
+    /// across mid-round failures after `update_folder_counts` commits, so a retry
+    /// round on `Days90`/`Year1` does not lose an `unhidden_jump` signal.
+    unsettled_prev_total: HashMap<String, (u32, u32)>,
 }
 
 impl FolderMemory {
@@ -87,6 +96,10 @@ impl FolderMemory {
         self.remote_counts
             .retain(|id, _| keep.contains(id.as_str()));
         self.rejected_examine
+            .retain(|id, _| keep.contains(id.as_str()));
+        self.history_gap_probed
+            .retain(|id, _| keep.contains(id.as_str()));
+        self.unsettled_prev_total
             .retain(|id, _| keep.contains(id.as_str()));
     }
 
@@ -118,6 +131,64 @@ impl FolderMemory {
 
     pub(super) fn remember_rejected_examine(&mut self, folder_id: String, failure: SyncFailure) {
         self.rejected_examine.insert(folder_id, failure);
+    }
+
+    pub(super) fn can_probe_history_gap(
+        &self,
+        folder_id: &str,
+        uid_validity: u32,
+        deficit: u32,
+    ) -> bool {
+        if deficit == 0 {
+            return false;
+        }
+        match self.history_gap_probed.get(folder_id) {
+            Some(&(prev_uv, prev_deficit)) if prev_uv == uid_validity => deficit > prev_deficit,
+            _ => true,
+        }
+    }
+
+    pub(super) fn record_history_gap_probed(
+        &mut self,
+        folder_id: String,
+        uid_validity: u32,
+        deficit: u32,
+    ) {
+        let next_deficit = match self.history_gap_probed.get(&folder_id) {
+            Some(&(prev_uv, prev_deficit)) if prev_uv == uid_validity => prev_deficit.max(deficit),
+            _ => deficit,
+        };
+        self.history_gap_probed
+            .insert(folder_id, (uid_validity, next_deficit));
+    }
+
+    pub(super) fn effective_prev_total(
+        &mut self,
+        folder_id: &str,
+        uid_validity: u32,
+        stored_total: Option<u32>,
+    ) -> Option<u32> {
+        if let Some(&(prev_uv, baseline)) = self.unsettled_prev_total.get(folder_id)
+            && prev_uv == uid_validity
+        {
+            return Some(baseline);
+        }
+        if let Some(total) = stored_total {
+            self.unsettled_prev_total
+                .insert(folder_id.to_owned(), (uid_validity, total));
+            Some(total)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn clear_unsettled_prev_total(&mut self, folder_id: &str) {
+        self.unsettled_prev_total.remove(folder_id);
+    }
+
+    pub(super) fn reset_generation_history_state(&mut self, folder_id: &str) {
+        self.unsettled_prev_total.remove(folder_id);
+        self.history_gap_probed.remove(folder_id);
     }
 }
 
@@ -416,35 +487,43 @@ pub(super) async fn sync_folder(
     let guard = target.clone();
     let account_id_for_window = account_id.to_owned();
     let today = now.date_naive();
-    let (cursor, role, scheduled) = with_store(shared, token, move |service| {
-        let Some(cursor) = service.ensure_generation(&guard, &window_start)? else {
-            return Ok((None, None, false));
-        };
-        let role = service.folder_role(
-            &guard.account_id,
-            &guard.mailbox_source_id,
-            &guard.folder_id,
-        )?;
-        let mut scheduled = false;
-        if cursor.created {
+    let (cursor, role, scheduled, effective_window, prev_stored_total) =
+        with_store(shared, token, move |service| {
+            let Some(cursor) = service.ensure_generation(&guard, &window_start)? else {
+                return Ok((None, None, false, global_window, None));
+            };
+            let role = service.folder_role(
+                &guard.account_id,
+                &guard.mailbox_source_id,
+                &guard.folder_id,
+            )?;
             let effective = service
                 .get(&account_id_for_window)?
                 .sync_window
                 .unwrap_or(global_window);
-            if effective != crate::settings::SyncWindow::Days30 {
+            let prev_stored_total = service.synced_folder_total_count(&guard.folder_id)?;
+            let mut scheduled = false;
+            if cursor.created && effective != crate::settings::SyncWindow::Days30 {
                 scheduled =
                     service.schedule_account_backfill(&account_id_for_window, effective, today)?;
             }
-        }
-        Ok((Some(cursor), role, scheduled))
-    })
-    .await?;
+            Ok((Some(cursor), role, scheduled, effective, prev_stored_total))
+        })
+        .await?;
     let (Some(cursor), Some(role)) = (cursor, role) else {
         return Err(SyncError::Stale);
     };
     if scheduled {
         shared.emit_backfill_tasks();
     }
+    if cursor.created {
+        memory.reset_generation_history_state(folder_id);
+    }
+    let baseline_prev_total = if cursor.created {
+        None
+    } else {
+        memory.effective_prev_total(folder_id, target.uid_validity, prev_stored_total)
+    };
     // A new generation hides the old messages and resets coverage.
     *changed |= cursor.created;
     let since = NaiveDate::parse_from_str(&cursor.window_start, "%Y-%m-%d")
@@ -603,6 +682,7 @@ pub(super) async fn sync_folder(
         )?;
         persisted_highest_uid = sealed;
     }
+    let mut stored_new_count: usize = 0;
     for batch in plan.fetch.chunks(HEADER_BATCH_SIZE) {
         let headers = session.fetch_headers(batch).await?;
         let fetched: HashSet<u32> = headers.iter().map(|header| header.uid).collect();
@@ -615,6 +695,7 @@ pub(super) async fn sync_folder(
             .iter()
             .map(|header| parse_header(header, now, compatibility))
             .collect();
+        let batch_record_count = records.len();
         let committed_new_uids: Vec<u32> = arrived_after
             .map(|after| {
                 records
@@ -642,6 +723,7 @@ pub(super) async fn sync_folder(
             })
             .await?;
         written(stored_rows, changed)?;
+        stored_new_count = stored_new_count.saturating_add(batch_record_count);
         if !batch_rule_effects.suppress_notification_ids.is_empty() {
             round
                 .rule_effects
@@ -735,14 +817,68 @@ pub(super) async fn sync_folder(
         changed,
     )
     .await?;
+    let remote_total = mailbox.exists.unwrap_or(status.messages);
+    let local_present = u32::try_from(
+        cached
+            .len()
+            .saturating_sub(plan.deleted.len())
+            .saturating_add(stored_new_count),
+    )
+    .unwrap_or(u32::MAX);
+    let deficit = remote_total.saturating_sub(local_present);
+    let hot_fetched = u32::try_from(stored_new_count).unwrap_or(u32::MAX);
+    let desired = effective_window
+        .target_date(today)
+        .map(|date| date.to_string())
+        .unwrap_or_else(|| "all".into());
+    let effective_covered = cursor
+        .history_covered_since
+        .as_deref()
+        .unwrap_or(&cursor.window_start);
+    let unhidden_jump =
+        baseline_prev_total.is_some_and(|prev| remote_total.saturating_sub(prev) > hot_fetched);
+    let all_window_deficit = desired == "all" && deficit > 0;
+    let should_reopen_gap = !cursor.created
+        && !capped
+        && !matches!(role, FolderRole::Junk | FolderRole::Trash)
+        && effective_window != crate::settings::SyncWindow::Days30
+        && matches!(cursor.history_state.as_str(), "idle" | "completed")
+        && !crate::storage::messages::covers_date(&cursor.window_start, &desired)
+        && crate::storage::messages::covers_date(effective_covered, &desired)
+        && deficit > 0
+        && (unhidden_jump || all_window_deficit)
+        && memory.can_probe_history_gap(folder_id, target.uid_validity, deficit);
+    let uid_validity = target.uid_validity;
+    let global_window_at_finish = shared.global_sync_window();
     let guard = target;
-    written(
-        with_store(shared, token, move |service| {
-            service.finish_backfill(&guard, capped)
-        })
-        .await?,
-        &mut transient,
-    )?;
+    let (finish_rows, reopen_outcome) = with_store(shared, token, move |service| {
+        let rows = service.finish_backfill(&guard, capped)?;
+        let outcome = if should_reopen_gap && rows.is_some() {
+            let latest_window = service
+                .get(&guard.account_id)?
+                .sync_window
+                .unwrap_or(global_window_at_finish);
+            service.reopen_folder_backfill_for_unhidden_history(&guard, latest_window, today)?
+        } else {
+            crate::storage::messages::ReopenHistoryOutcome::Ignored
+        };
+        Ok((rows, outcome))
+    })
+    .await?;
+    written(finish_rows, &mut transient)?;
+    memory.clear_unsettled_prev_total(folder_id);
+    if should_reopen_gap {
+        match reopen_outcome {
+            crate::storage::messages::ReopenHistoryOutcome::Reopened => {
+                memory.record_history_gap_probed(folder_id.to_owned(), uid_validity, deficit);
+                shared.emit_backfill_tasks();
+            }
+            crate::storage::messages::ReopenHistoryOutcome::Ignored => {
+                memory.record_history_gap_probed(folder_id.to_owned(), uid_validity, deficit);
+            }
+            crate::storage::messages::ReopenHistoryOutcome::Deferred => {}
+        }
+    }
     *changed |= !cursor.backfill_done || cursor.window_capped != capped;
     reconcile_cached_sent(shared, token, folder_id, changed).await?;
     memory.insert(

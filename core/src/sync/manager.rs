@@ -1544,6 +1544,9 @@ impl SyncManager {
         {
             wake.notify_backfill();
         }
+        if !self.shared.effective_sync_interval(account_id).is_manual() {
+            self.probe_stopped_certificate_online(account_id);
+        }
     }
 
     pub(crate) fn emit_backfill_tasks(&self) {
@@ -4243,7 +4246,32 @@ mod tests {
             "network-online certificate recovery runs in single-shot mode without upfront watcher"
         );
 
-        // 5. Manual-sync accounts stopped on Certificate must not auto-probe on network-online.
+        // 4b. Backfill wake probes a stopped non-serious Certificate worker once,
+        //     but leaves serious certificate errors stopped.
+        let gen4b_revoked =
+            park_stopped_cert(&manager, &account.id, CertificateProblem::Revoked).await;
+        manager.wake_backfill(&account.id);
+        assert_eq!(
+            manager.states().pop().unwrap().generation,
+            gen4b_revoked,
+            "serious certificate problems must not auto-probe on wake_backfill"
+        );
+
+        let gen4b_expired =
+            park_stopped_cert(&manager, &account.id, CertificateProblem::Expired).await;
+        manager.wake_backfill(&account.id);
+        let after_wake_backfill = manager.states().pop().unwrap();
+        assert!(
+            after_wake_backfill.generation > gen4b_expired,
+            "non-serious certificate failure should probe once on wake_backfill"
+        );
+        assert!(
+            !manager.watchers.lock().unwrap().contains_key(&account.id),
+            "wake_backfill certificate recovery runs in single-shot mode without upfront watcher"
+        );
+
+        // 5. Manual-sync accounts stopped on Certificate must not auto-probe on network-online
+        //    or wake_backfill.
         {
             let mut svc = service.lock().unwrap();
             let current = svc.get(&account.id).unwrap();
@@ -4269,6 +4297,12 @@ mod tests {
             manager.states().pop().unwrap().generation,
             gen5,
             "manual-sync account must not auto-probe on network-online"
+        );
+        manager.wake_backfill(&account.id);
+        assert_eq!(
+            manager.states().pop().unwrap().generation,
+            gen5,
+            "manual-sync account must not auto-probe on wake_backfill"
         );
 
         // 6. Side connections (write-back) stay blocked during bounded Certificate retry.

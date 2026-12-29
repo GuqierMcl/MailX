@@ -828,6 +828,13 @@ impl AccountService {
             .folder_has_pending_unread_changes(account_id, folder_id)
     }
 
+    pub(crate) fn synced_folder_total_count(
+        &self,
+        folder_id: &str,
+    ) -> Result<Option<u32>, AppError> {
+        self.storage.synced_folder_total_count(folder_id)
+    }
+
     pub(crate) fn update_folder_counts(
         &mut self,
         account_id: &str,
@@ -943,6 +950,16 @@ impl AccountService {
         validate_uuid(account_id, "accountId")?;
         self.storage
             .schedule_account_backfill(account_id, window, today)
+    }
+
+    pub(crate) fn reopen_folder_backfill_for_unhidden_history(
+        &mut self,
+        target: &SyncTarget,
+        window: crate::settings::SyncWindow,
+        today: chrono::NaiveDate,
+    ) -> Result<crate::storage::messages::ReopenHistoryOutcome, AppError> {
+        self.storage
+            .reopen_folder_backfill_for_unhidden_history(target, window, today)
     }
 
     pub(crate) fn load_older_folder(

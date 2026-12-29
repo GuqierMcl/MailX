@@ -20,6 +20,7 @@ use crate::{
 };
 
 mod backfill;
+pub(crate) use backfill::{ReopenHistoryOutcome, covers_date};
 mod overview;
 mod sent_copies;
 
@@ -973,6 +974,21 @@ impl Storage {
         folder_id: &str,
     ) -> Result<bool, AppError> {
         folder_waiting_unread_writeback(&self.db, account_id, folder_id)
+    }
+
+    pub(crate) fn synced_folder_total_count(
+        &self,
+        folder_id: &str,
+    ) -> Result<Option<u32>, AppError> {
+        let count: Option<i64> = self
+            .db
+            .query_row(
+                "SELECT total_count FROM folders WHERE id = ?1 AND synced_at <> ''",
+                [folder_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(count.and_then(|value| u32::try_from(value).ok()))
     }
 
     pub(crate) fn update_folder_counts(

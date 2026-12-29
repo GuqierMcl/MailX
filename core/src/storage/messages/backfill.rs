@@ -13,6 +13,19 @@ use crate::{
 
 use super::SyncTarget;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReopenHistoryOutcome {
+    /// Cursor was reset to `'running'` for historical gap recovery.
+    Reopened,
+    /// Skipped transiently (e.g. account backfill is currently user-paused
+    /// or effective window is `Days30`); caller must not record the probe
+    /// watermark so resuming or re-expanding can still probe later.
+    Deferred,
+    /// Folder/cursor is ineligible or already running/cancelled; caller
+    /// may record the deficit watermark to avoid repeat checks.
+    Ignored,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BackfillFolderJob {
     pub account_id: String,
@@ -30,7 +43,7 @@ pub(crate) struct BackfillFolderJob {
     pub history_total: Option<u32>,
 }
 
-fn covers_date(covered: &str, desired: &str) -> bool {
+pub(crate) fn covers_date(covered: &str, desired: &str) -> bool {
     if covered == "all" {
         return true;
     }
@@ -222,6 +235,102 @@ impl Storage {
         settle_completed_if_account_idle(&tx, account_id, &source)?;
         tx.commit()?;
         Ok(queued)
+    }
+
+    /// Re-opens historical backfill for one folder whose previous coverage
+    /// already satisfied `window`, when remote `EXISTS` reveals older messages
+    /// outside the hot window (for example after a user relaxes a provider's
+    /// server-side 30-day IMAP limit without changing `UIDVALIDITY`).
+    /// Never overrides an explicit user cancellation where `covered_since` did
+    /// not yet cover `window`.
+    pub(crate) fn reopen_folder_backfill_for_unhidden_history(
+        &mut self,
+        target: &SyncTarget,
+        window: SyncWindow,
+        today: NaiveDate,
+    ) -> Result<ReopenHistoryOutcome, AppError> {
+        if window == SyncWindow::Days30 {
+            return Ok(ReopenHistoryOutcome::Deferred);
+        }
+        let capabilities = self.account_capabilities(&target.account_id)?;
+        if !capabilities.supports_sync || !capabilities.supports_backfill {
+            return Ok(ReopenHistoryOutcome::Ignored);
+        }
+        let desired = window
+            .target_date(today)
+            .map(|date| date.to_string())
+            .unwrap_or_else(|| "all".into());
+        let tx = self.db.transaction()?;
+        if !current_target(&tx, target)? {
+            return Ok(ReopenHistoryOutcome::Deferred);
+        }
+        let row: Option<(String, Option<String>)> = tx
+            .query_row(
+                &format!(
+                    "SELECT c.window_start, c.history_covered_since
+                     FROM folders f
+                     JOIN folder_sync_cursors c ON c.folder_id = f.id
+                     WHERE f.id = ?1 AND f.account_id = ?2 AND f.mailbox_source_id = ?3
+                       AND f.selectable = 1 AND f.origin = 'remote'
+                       AND f.role NOT IN ('junk', 'trash')
+                       AND NOT {}
+                       AND c.uid_validity = ?4
+                       AND c.history_state IN ('idle', 'completed')",
+                    crate::storage::folders::on_demand_sync_folder_sql!("f")
+                ),
+                params![
+                    target.folder_id,
+                    target.account_id,
+                    target.mailbox_source_id,
+                    target.uid_validity
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((window_start, covered_since)) = row else {
+            return Ok(ReopenHistoryOutcome::Ignored);
+        };
+        if covers_date(&window_start, &desired) {
+            return Ok(ReopenHistoryOutcome::Ignored);
+        }
+        let effective_covered = covered_since.as_deref().unwrap_or(&window_start);
+        if !covers_date(effective_covered, &desired) {
+            return Ok(ReopenHistoryOutcome::Ignored);
+        }
+        let has_paused_sibling: bool = tx.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM folders sf
+                JOIN folder_sync_cursors sc ON sc.folder_id = sf.id
+                WHERE sf.account_id = ?1 AND sf.mailbox_source_id = ?2
+                  AND sf.selectable = 1 AND sf.origin = 'remote'
+                  AND sc.history_state = 'paused'
+            )",
+            params![target.account_id, target.mailbox_source_id],
+            |row| row.get(0),
+        )?;
+        if has_paused_sibling {
+            return Ok(ReopenHistoryOutcome::Deferred);
+        }
+        let changed = tx.execute(
+            "UPDATE folder_sync_cursors
+             SET history_covered_since = NULL,
+                 history_target_date = ?2,
+                 history_state = 'running',
+                 history_failure_code = NULL,
+                 history_cursor_before = NULL,
+                 history_fetched = 0,
+                 history_total = NULL,
+                 updated_at = ?3
+             WHERE folder_id = ?1 AND uid_validity = ?4
+               AND history_state IN ('idle', 'completed')",
+            params![target.folder_id, desired, now(), target.uid_validity],
+        )?;
+        tx.commit()?;
+        Ok(if changed > 0 {
+            ReopenHistoryOutcome::Reopened
+        } else {
+            ReopenHistoryOutcome::Ignored
+        })
     }
 
     /// Extends a single folder's history backfill target by `days` earlier than its
