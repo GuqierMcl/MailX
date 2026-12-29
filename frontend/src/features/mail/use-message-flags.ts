@@ -179,7 +179,7 @@ export function useMessageFlags(client: MailxClient) {
       if (outcome === 'localOnly') {
         // Not pending: it is final. Tell the user, once for this change.
         patchEverywhere(queryClient, email.id, (item) => ({ ...item, pendingChanges: false }))
-        if (wanted) toast.info(t(LOCAL_STAR_TITLE), { description: t(LOCAL_STAR_BODY), timeout: 9000 })
+        if (flag === 'starred' && wanted) toast.info(t(LOCAL_STAR_TITLE), { description: t(LOCAL_STAR_BODY), timeout: 9000 })
       }
     } catch (error) {
       refreshCounts()
