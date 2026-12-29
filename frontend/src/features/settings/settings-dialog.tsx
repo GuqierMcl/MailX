@@ -42,6 +42,7 @@ import { SyncBackupPane } from './sync-backup-pane'
 import { AboutPane } from './about-pane'
 import { ShortcutsPane } from './shortcuts-pane'
 import { WebAccountPane } from '@/features/web-auth/web-account-security'
+import { SettingsLoginAlertSlot } from '@/features/web-auth/login-alerts'
 import { WebSessionContext } from '@/features/web-auth/web-instance-security-context'
 import { cn } from '@/lib/utils'
 import { SETTINGS_SEARCH_ENTRIES, type SettingsSearchEntry } from './settings-search-index'
@@ -268,6 +269,7 @@ export function SettingsDialog({ client, target, onClose, onOpenAccounts, onRepl
               )}
               <h2 className="text-lg font-semibold tracking-tight">{sectionName}</h2>
             </header>
+            {webSession && target && <SettingsLoginAlertSlot key={webSession.sessionGeneration} />}
             <SettingsAnchorContext.Provider value={anchorJump}>
             <div ref={mainRef} className="flex min-h-0 flex-1 flex-col overflow-y-auto">
               {section === 'webAccount' && webSession && <WebAccountPane onNavigate={selectSection} />}

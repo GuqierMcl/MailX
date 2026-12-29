@@ -32,6 +32,7 @@ import { SettingsSync } from '@/i18n/settings-sync'
 import { createDesktopLifecycleClient, createPreviewLifecycleClient } from '@/features/lifecycle/lifecycle-client'
 import { LifecycleProvider } from '@/features/lifecycle/lifecycle-provider'
 import { ApplicationMenuActions, PreferencesMenuActions } from '@/features/settings/application-menu-actions'
+import { WebLoginAlerts } from '@/features/web-auth/login-alerts'
 import { McpOAuthConsentPage } from '@/features/web-auth/mcp-oauth-consent-page'
 import { WebAuthGate } from '@/features/web-auth/web-auth-gate'
 import { WebNotificationsSync } from '@/features/notifications/web-notifications'
@@ -174,7 +175,10 @@ function AuthenticatedWorkbench({ client, lifecycle, windowHost, previewLifecycl
       <SettingsSync client={client} />
       {/* Desktop appearance and window controls stay available during local startup. */}
       <AppearanceSync client={client} />
-      {transport === 'http' && <WebNotificationsSync client={client} />}
+      {transport === 'http' && <>
+        <WebNotificationsSync client={client} />
+        <WebLoginAlerts client={client} />
+      </>}
       <LifecycleProvider client={lifecycle}>
         <ApplicationMenuActions client={client} />
         <TitleBarSlotsProvider>

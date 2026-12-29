@@ -99,6 +99,16 @@ export function subscribeWebInitialOpen(client: MailxClient, listener: () => voi
   return httpClientSseHubs.get(client)?.onInitialOpen(listener)
 }
 
+export function subscribeWebSessionEvents(client: MailxClient, onLogin: () => void, onChange: () => void) {
+  const hub = httpClientSseHubs.get(client)
+  const login = hub?.subscribe('web-login-created', onLogin)
+  const change = hub?.subscribe('web-session-changed', onChange)
+  return () => {
+    login?.()
+    change?.()
+  }
+}
+
 export function subscribeWebComposerOpen(listener: (request: WebComposerOpenRequest) => void): () => void {
   webComposerOpenListeners.add(listener)
   return () => {

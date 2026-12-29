@@ -664,3 +664,15 @@ export function loginHistory(query: Record<string, string>, signal: AbortSignal)
   const search = new URLSearchParams(query)
   return authRequest<LoginPage>('/api/v1/auth/login-history?' + search, { cache: 'no-store', signal })
 }
+
+export interface LoginAlert extends Pick<LoginEvent, 'id' | 'at' | 'loginMethod' | 'count' | 'browser' | 'os' | 'loginIp'> {
+  claimId: string
+}
+
+export function claimLoginAlert(signal: AbortSignal) {
+  return authPost<{ alert: LoginAlert | null; retryAfter?: number }>('login-alerts/claim', {}, signal)
+}
+
+export function acknowledgeLoginAlert(claimId: string, signal: AbortSignal) {
+  return authPost<{ acknowledged: boolean }>('login-alerts/ack', { claimId }, signal)
+}
