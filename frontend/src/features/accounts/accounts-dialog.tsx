@@ -514,6 +514,7 @@ function ProfileEditor({ client, account, profiles, onSaved, onPreview, removal 
   const updateNotifications = useUpdateNotifications(client)
   const notifications = settings.data?.settings.notifications
   const isRemoteAccount = account.authentication.kind !== 'local'
+  const supportsOfflineWindow = isRemoteAccount && !('pop3' in account)
   const notificationsOff = notifications ? !notifications.enabled : false
   const notificationsMuted = notifications ? notifications.mutedAccounts.includes(account.id) : false
   const setAccountNotifications = (enabled: boolean) => {
@@ -529,10 +530,11 @@ function ProfileEditor({ client, account, profiles, onSaved, onPreview, removal 
   const [useProviderIcon, setUseProviderIcon] = useState(account.useProviderIcon)
   const [syncWindow, setSyncWindow] = useState(account.syncWindow)
   const [syncInterval, setSyncInterval] = useState(account.syncInterval ?? null)
+  const [offlineWindow, setOfflineWindow] = useState(account.offlineWindow ?? null)
   const [nameError, setNameError] = useState<ClientFailure | null>(null)
   const [senderNameError, setSenderNameError] = useState<ClientFailure | null>(null)
   const [status, setStatus] = useState<SaveStatus>({ kind: 'idle' })
-  const committed = useRef({ displayName: account.displayName, color: account.color, senderName: account.senderName, useProviderIcon: account.useProviderIcon, syncWindow: account.syncWindow, syncInterval: account.syncInterval ?? null })
+  const committed = useRef({ displayName: account.displayName, color: account.color, senderName: account.senderName, useProviderIcon: account.useProviderIcon, syncWindow: account.syncWindow, syncInterval: account.syncInterval ?? null, offlineWindow: account.offlineWindow ?? null })
   const queue = useRef<Promise<void>>(Promise.resolve())
   const typed = useRef(displayName)
   const alive = useRef(true)
@@ -542,7 +544,8 @@ function ProfileEditor({ client, account, profiles, onSaved, onPreview, removal 
     const profile = { ...committed.current, ...patch }
     if (profile.displayName === committed.current.displayName && profile.color === committed.current.color &&
       profile.senderName === committed.current.senderName && profile.useProviderIcon === committed.current.useProviderIcon &&
-      profile.syncWindow === committed.current.syncWindow && profile.syncInterval === committed.current.syncInterval) return
+      profile.syncWindow === committed.current.syncWindow && profile.syncInterval === committed.current.syncInterval &&
+      profile.offlineWindow === committed.current.offlineWindow) return
     committed.current = profile
     if (alive.current) setStatus({ kind: 'saving' })
     queue.current = queue.current.then(async () => {
@@ -681,6 +684,12 @@ function ProfileEditor({ client, account, profiles, onSaved, onPreview, removal 
           setSyncWindow(next)
           save({ syncWindow: next })
         }}
+        offlineWindow={offlineWindow}
+        globalOfflineWindow={settings.data?.settings.mail.offlineWindow ?? 'off'}
+        onOfflineWindowChange={supportsOfflineWindow ? (next) => {
+          setOfflineWindow(next)
+          save({ offlineWindow: next })
+        } : undefined}
         syncInterval={syncInterval}
         globalSyncInterval={settings.data?.settings.mail.syncInterval ?? 'minute1'}
         onSyncIntervalChange={(next) => {

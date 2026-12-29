@@ -2471,6 +2471,7 @@ mod tests {
                     use_provider_icon: account.use_provider_icon,
                     sync_window: account.sync_window,
                     sync_interval: Some(crate::settings::SyncInterval::Manual),
+                    offline_window: account.offline_window,
                 },
             })
             .unwrap();

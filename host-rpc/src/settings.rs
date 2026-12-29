@@ -51,11 +51,14 @@ pub async fn apply_settings_patch<C: HostRpcContext>(
         }
     }
     let sync_patch_for_dirty = patch.clone();
-    let (previous_security, snapshot) = ctx
-        .run_settings(move |store| store.patch_with_previous_security(patch))
+    let (previous_security, previous_mail, snapshot) = ctx
+        .run_settings(move |store| store.patch_with_previous_security_and_mail(patch))
         .await?;
     if let Ok(core) = ctx.core() {
-        core.notify_settings_patch_dirty(&sync_patch_for_dirty);
+        core.notify_settings_patch_dirty_with_previous_mail(
+            &sync_patch_for_dirty,
+            Some(&previous_mail),
+        );
     }
     if changes_security
         && previous_security.remote_images_restricted_by(&snapshot.settings.security)

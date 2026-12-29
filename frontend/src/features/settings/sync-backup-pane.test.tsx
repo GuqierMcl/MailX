@@ -40,11 +40,13 @@ describe('SyncBackupPane', () => {
     expect(screen.queryByRole('button', { name: '立即同步' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '从远端恢复' })).not.toBeInTheDocument()
 
-    // Sensitive credentials and network routes switches MUST default to off.
+    // Sensitive credentials, network routes, and offline cache switches MUST default to off.
     const secretsSwitch = screen.getByRole('switch', { name: /同步敏感凭据/ })
     expect(secretsSwitch).toHaveAttribute('aria-checked', 'false')
     const networkRoutesSwitch = screen.getByRole('switch', { name: /网络与代理设置/ })
     expect(networkRoutesSwitch).toHaveAttribute('aria-checked', 'false')
+    const offlineCacheSwitch = screen.getByRole('switch', { name: /离线缓存范围/ })
+    expect(offlineCacheSwitch).toHaveAttribute('aria-checked', 'false')
 
     // All 7 provider buttons render cleanly when unconfigured.
     for (const label of ['WebDAV', 'S3', 'GitHub', 'Gitee', 'Gitea', 'GitLab', 'CNB']) {
@@ -482,5 +484,27 @@ describe('SyncBackupPane', () => {
       passphrase: 'existing-vault-pass',
       confirmMerge: 'merge',
     })
+  })
+
+  it('toggles offlineCache category independently with default off', async () => {
+    const client = createMockClient()
+    const saveSpy = vi.spyOn(client, 'e2eeSyncSaveConfig')
+    render(<SyncBackupPane client={client} />)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'GitHub' }))
+    await fillNewVaultPassphrase('offline-cat-pass')
+    await userEvent.click(screen.getByRole('button', { name: '保存' }))
+    await dismissFirstRecoveryDialog()
+    await waitFor(() => expect(screen.getByTestId('e2ee-sync-phase-badge')).toHaveTextContent('已就绪'))
+
+    const offlineSwitch = screen.getByRole('switch', { name: /离线缓存范围/ })
+    expect(offlineSwitch).toHaveAttribute('aria-checked', 'false')
+    await userEvent.click(offlineSwitch)
+    await waitFor(() => expect(saveSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        categories: expect.objectContaining({ offlineCache: true }),
+      }),
+    ))
+    await waitFor(() => expect(offlineSwitch).toHaveAttribute('aria-checked', 'true'))
   })
 })

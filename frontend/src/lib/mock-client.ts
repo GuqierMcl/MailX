@@ -245,6 +245,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       organize: true,
       preferences: true,
       networkRoutes: false,
+      offlineCache: false,
     },
     backend: null,
     route: { kind: 'inherit' },
@@ -277,7 +278,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     const timestamp = new Date().toISOString()
     const account: Account = {
       id: 'local', revision: 1, displayName: 'Local Folders', color: null, senderName: null, useProviderIcon: false,
-      syncWindow: null, syncInterval: null, emailAddress: '', providerId: null, mailboxSourceId: 'local',
+      syncWindow: null, syncInterval: null, offlineWindow: null, emailAddress: '', providerId: null, mailboxSourceId: 'local',
       authentication: { kind: 'local' }, route: { kind: 'inherit' }, routeRevision: 1, defaultRouteRevision: null,
       connectionStatus: 'unverified', createdAt: timestamp, updatedAt: timestamp, backend: 'local',
     }
@@ -2234,7 +2235,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (current.revision !== expectedRevision) {
         throw new MailxClientError({ code: 'conflict', message: '配置已被修改，请重新加载后重试。', field: null })
       }
-      const config = { ...connection, displayName: current.displayName, color: current.color, senderName: current.senderName, useProviderIcon: current.useProviderIcon, syncWindow: current.syncWindow, syncInterval: current.syncInterval ?? null }
+      const config = { ...connection, displayName: current.displayName, color: current.color, senderName: current.senderName, useProviderIcon: current.useProviderIcon, syncWindow: current.syncWindow, syncInterval: current.syncInterval ?? null, offlineWindow: current.offlineWindow ?? null }
       accounts[index] = { ...accountFromConfig(accountId, expectedRevision + 1, config), createdAt: current.createdAt }
       return structuredClone(accounts[index])
     },
@@ -2243,7 +2244,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (index < 0) throw notFound()
       const displayName = profile.displayName.trim()
       if (!displayName) throw new MailxClientError({ code: 'validation', message: '请填写账号名称。', field: 'displayName' })
-      accounts[index] = { ...accounts[index], displayName, color: profile.color?.toLowerCase() || null, senderName: profile.senderName?.trim() || null, useProviderIcon: profile.useProviderIcon ?? true, syncWindow: profile.syncWindow ?? null, syncInterval: profile.syncInterval ?? null, updatedAt: new Date().toISOString() }
+      accounts[index] = { ...accounts[index], displayName, color: profile.color?.toLowerCase() || null, senderName: profile.senderName?.trim() || null, useProviderIcon: profile.useProviderIcon ?? true, syncWindow: profile.syncWindow ?? null, syncInterval: profile.syncInterval ?? null, offlineWindow: profile.offlineWindow ?? null, updatedAt: new Date().toISOString() }
       return structuredClone(accounts[index])
     },
     async setAccountIcon({ accountId, icon }) {
@@ -2615,6 +2616,11 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         delete row.keepOffline
       }
       offlineStatuses.clear()
+      for (const account of accounts) {
+        if (account.offlineWindow && account.offlineWindow !== 'off') {
+          account.offlineWindow = null
+        }
+      }
       if (settings.settings.mail.offlineWindow && settings.settings.mail.offlineWindow !== 'off') {
         settings = {
           ...settings,
@@ -6451,7 +6457,7 @@ function createOAuthSessions() {
 }
 
 /** Builds the account like the host: address, backend and route from the session, the rest from the profile. */
-function oauthAccountFromSession(id: string, session: CreateSession, profile: Pick<AccountConfigInput, 'displayName' | 'color' | 'senderName' | 'useProviderIcon'> & { syncWindow?: AccountConfigInput['syncWindow']; syncInterval?: AccountConfigInput['syncInterval'] }): Account {
+function oauthAccountFromSession(id: string, session: CreateSession, profile: Pick<AccountConfigInput, 'displayName' | 'color' | 'senderName' | 'useProviderIcon'> & { syncWindow?: AccountConfigInput['syncWindow']; syncInterval?: AccountConfigInput['syncInterval']; offlineWindow?: AccountConfigInput['offlineWindow'] }): Account {
   const endpoint = (suffix: string) => ({ id: `${id}-${suffix}`, generation: 1, credentialConfigured: true, trust: 'trusted' as const })
   const address = session.mailbox ?? ''
   const { providerId } = session
@@ -6459,7 +6465,7 @@ function oauthAccountFromSession(id: string, session: CreateSession, profile: Pi
   if (providerId === 'gmail') {
     return {
       ...accountFromConfig(id, 1, {
-        ...profile, syncWindow: profile.syncWindow ?? null, syncInterval: profile.syncInterval ?? null, emailAddress: address, providerId, route: session.route,
+        ...profile, syncWindow: profile.syncWindow ?? null, syncInterval: profile.syncInterval ?? null, offlineWindow: profile.offlineWindow ?? null, emailAddress: address, providerId, route: session.route,
         imap: { host: 'imap.gmail.com', port: 993, tls: 'implicit', username: address },
         smtp: { host: 'smtp.gmail.com', port: 465, tls: 'implicit', username: address },
         authentication: { kind: 'oauth2', configuration: { providerId, ...placeholder } },
@@ -6482,7 +6488,7 @@ function oauthAccountFromSession(id: string, session: CreateSession, profile: Pi
   }
   return {
     ...accountFromConfig(id, 1, {
-      ...profile, syncWindow: profile.syncWindow ?? null, syncInterval: profile.syncInterval ?? null, emailAddress: address, providerId, route: session.route,
+      ...profile, syncWindow: profile.syncWindow ?? null, syncInterval: profile.syncInterval ?? null, offlineWindow: profile.offlineWindow ?? null, emailAddress: address, providerId, route: session.route,
       backend: 'graph',
       authentication: { kind: 'oauth2', configuration: { providerId, ...placeholder } },
     }),
@@ -6533,6 +6539,7 @@ function accountFromConfig(id: string, revision: number, config: AccountConfigIn
     useProviderIcon: config.useProviderIcon ?? true,
     syncWindow: config.syncWindow ?? null,
     syncInterval: config.syncInterval ?? null,
+    offlineWindow: config.offlineWindow ?? null,
     senderName: config.senderName?.trim() || null,
     emailAddress: config.emailAddress,
     providerId: config.providerId,
@@ -6559,6 +6566,7 @@ const DEFAULT_ACCOUNTS: Account[] = [
     useProviderIcon: true,
     syncWindow: null,
     syncInterval: null,
+    offlineWindow: null,
     color: '#2563eb',
     senderName: null,
     emailAddress: 'lin.wei@example.com',
@@ -6573,6 +6581,7 @@ const DEFAULT_ACCOUNTS: Account[] = [
     useProviderIcon: true,
     syncWindow: null,
     syncInterval: null,
+    offlineWindow: null,
     color: '#16a34a',
     senderName: null,
     emailAddress: 'linwei.home@example.org',

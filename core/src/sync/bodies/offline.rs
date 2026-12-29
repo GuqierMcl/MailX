@@ -161,8 +161,18 @@ fn build_folder_status(
 struct OfflineRuntimeSnapshot {
     pauses: HashMap<String, Option<OfflinePauseReason>>,
     one_shot: HashMap<String, HashSet<String>>,
-    window: OfflineWindow,
+    global_window: OfflineWindow,
+    account_windows: HashMap<String, OfflineWindow>,
     quarantined: HashMap<String, HashMap<String, (String, BodyFailureCode)>>,
+}
+
+impl OfflineRuntimeSnapshot {
+    fn effective_window(&self, account_id: &str) -> OfflineWindow {
+        self.account_windows
+            .get(account_id)
+            .copied()
+            .unwrap_or(self.global_window)
+    }
 }
 
 impl BodyManager {
@@ -208,7 +218,7 @@ impl BodyManager {
                     worker.wake.notify_one();
                     return;
                 }
-                flights.offline_window.is_enabled()
+                flights.effective_offline_window(account_id).is_enabled()
                     || flights
                         .offline_one_shot
                         .get(account_id)
@@ -413,10 +423,17 @@ impl BodyManager {
             .filter(|(account, _)| account_filter.is_none_or(|wanted| wanted == account.as_str()))
             .map(|(account, entries)| (account.clone(), entries.clone()))
             .collect();
+        let account_windows = flights
+            .account_offline_windows
+            .iter()
+            .filter(|(account, _)| account_filter.is_none_or(|wanted| wanted == account.as_str()))
+            .map(|(account, window)| (account.clone(), *window))
+            .collect();
         OfflineRuntimeSnapshot {
             pauses,
             one_shot,
-            window: flights.offline_window,
+            global_window: flights.offline_window,
+            account_windows,
             quarantined,
         }
     }
@@ -497,18 +514,13 @@ impl BodyManager {
         &self,
         account_filter: Option<&str>,
     ) -> Result<Vec<FolderOfflineStatus>, AppError> {
-        let OfflineRuntimeSnapshot {
-            pauses,
-            one_shot,
-            window,
-            quarantined,
-        } = self.offline_runtime_snapshot(account_filter);
-        let cutoff = window.cutoff_rfc3339(chrono::Utc::now());
+        let snapshot = self.offline_runtime_snapshot(account_filter);
+        let now = chrono::Utc::now();
         let filter = account_filter.map(str::to_owned);
         self.spawn_read(move |service| {
             let mut folders = service.offline_visible_folders(filter.as_deref())?;
             let mut seen: HashSet<String> = folders.iter().map(|f| f.folder_id.clone()).collect();
-            for (account, ids) in &one_shot {
+            for (account, ids) in &snapshot.one_shot {
                 if filter.as_deref().is_some_and(|wanted| wanted != account) {
                     continue;
                 }
@@ -527,7 +539,7 @@ impl BodyManager {
             let fold_quarantined = |spec: &OfflineFolderSpec,
                                     metrics: &mut OfflineFolderMetrics|
              -> Result<(), AppError> {
-                let Some(entries) = quarantined.get(&spec.account_id) else {
+                let Some(entries) = snapshot.quarantined.get(&spec.account_id) else {
                     return Ok(());
                 };
                 let mut extra: HashMap<BodyFailureCode, u32> = HashMap::new();
@@ -566,24 +578,48 @@ impl BodyManager {
             for spec in folders {
                 let mut metrics = service.offline_folder_metrics_scoped(&spec)?;
                 fold_quarantined(&spec, &mut metrics)?;
-                let one = one_shot
+                let one = snapshot
+                    .one_shot
                     .get(&spec.account_id)
                     .is_some_and(|ids| ids.contains(&spec.folder_id));
-                let pause = pauses.get(&spec.account_id).copied().flatten();
+                let pause = snapshot.pauses.get(&spec.account_id).copied().flatten();
                 statuses.push(build_folder_status(&spec, metrics, one, pause));
             }
-            if let Some(cutoff_after) = cutoff {
-                let active_window = service
-                    .offline_window_active_metrics(filter.as_deref(), cutoff_after.as_deref())?;
+            let mut push_active_window = |acct: Option<&str>,
+                                          cutoff_after: Option<&str>|
+             -> Result<(), AppError> {
+                let active_window = service.offline_window_active_metrics(acct, cutoff_after)?;
                 for (spec, mut metrics) in active_window {
                     if seen.contains(&spec.folder_id) {
                         continue;
                     }
                     fold_quarantined(&spec, &mut metrics)?;
-                    let pause = pauses.get(&spec.account_id).copied().flatten();
+                    let pause = snapshot.pauses.get(&spec.account_id).copied().flatten();
                     let status = build_folder_status(&spec, metrics, false, pause);
                     if status.phase != FolderOfflinePhase::Idle {
                         statuses.push(status);
+                    }
+                }
+                Ok(())
+            };
+            if let Some(acct) = filter.as_deref() {
+                if let Some(cutoff_after) = snapshot.effective_window(acct).cutoff_rfc3339(now) {
+                    push_active_window(Some(acct), cutoff_after.as_deref())?;
+                }
+            } else if snapshot.account_windows.is_empty() {
+                if let Some(cutoff_after) = snapshot.global_window.cutoff_rfc3339(now) {
+                    push_active_window(None, cutoff_after.as_deref())?;
+                }
+            } else {
+                for account in service.list()? {
+                    if account.connection.backend() == crate::accounts::backend::MailBackend::Local
+                    {
+                        continue;
+                    }
+                    if let Some(cutoff_after) =
+                        snapshot.effective_window(&account.id).cutoff_rfc3339(now)
+                    {
+                        push_active_window(Some(&account.id), cutoff_after.as_deref())?;
                     }
                 }
             }
@@ -645,7 +681,7 @@ impl BodyManager {
                         .get(account_id)
                         .cloned()
                         .unwrap_or_default(),
-                    flights.offline_window,
+                    flights.effective_offline_window(account_id),
                 )
             })
             .unwrap_or_default();
@@ -723,7 +759,7 @@ impl BodyManager {
                         .offline_one_shot
                         .get(account_id)
                         .is_some_and(|ids| ids.contains(&spec.folder_id)),
-                    flights.offline_window.is_enabled(),
+                    flights.effective_offline_window(account_id).is_enabled(),
                 )
             })
             .unwrap_or((false, false));
@@ -1228,14 +1264,16 @@ impl BodyManager {
         Ok(folder)
     }
 
-    /// Clears every pinned offline body and disables `keep_offline` for all
-    /// folders, cancelling active offline flights and workers first.
+    /// Clears every pinned offline body, disables `keep_offline` for all
+    /// folders, and resets active per-account offline window overrides (`days7`..`all`)
+    /// back to `None` (preserving explicit `Off` overrides). Cancels active offline
+    /// flights and workers first, returning `(summary, reset_account_ids)`.
     pub(crate) async fn clear_all_offline_cache(
         self: &Arc<Self>,
-    ) -> Result<OfflineStorageSummary, AppError> {
+    ) -> Result<(OfflineStorageSummary, Vec<String>), AppError> {
         let service = self.shared.service.upgrade().ok_or_else(internal)?;
         let shared = self.shared.clone();
-        let (summary, accounts) = self
+        let (summary, accounts, reset_account_ids) = self
             .runtime
             .spawn_blocking(move || {
                 let mut service = crate::accounts::lock_service(&service);
@@ -1278,19 +1316,37 @@ impl BodyManager {
                 for (_, worker) in flights.offline_workers.drain() {
                     worker.abort.abort();
                 }
+                for (_, job) in flights.prefetch_accounts.drain() {
+                    job.1.abort();
+                }
+                flights.prefetch_skipped.clear();
+                let prefetch_ids: Vec<String> = flights
+                    .messages
+                    .iter()
+                    .filter(|(_, flight)| flight.interruptible && flight.token.prefetch)
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                for id in prefetch_ids {
+                    super::interrupt_prefetch(&mut service, &mut flights, &id)?;
+                }
                 flights.offline_one_shot.clear();
                 flights.offline_one_shot_failures.clear();
                 flights.offline_quarantined.clear();
+                flights.offline_window = OfflineWindow::Off;
+                let reset_account_ids = service.reset_enabled_account_offline_windows()?;
+                flights
+                    .account_offline_windows
+                    .retain(|_, window| !window.is_enabled());
                 service.offline_clear_all()?;
                 let summary = service.offline_storage_summary()?;
-                Ok::<_, AppError>((summary, accounts))
+                Ok::<_, AppError>((summary, accounts, reset_account_ids))
             })
             .await
             .map_err(|_| internal())??;
         for account in accounts {
             self.emit_offline_status_async(account);
         }
-        Ok(summary)
+        Ok((summary, reset_account_ids))
     }
 }
 
@@ -2096,7 +2152,7 @@ mod tests {
             .unwrap();
         assert_eq!(summary.total_messages, 1);
         assert!(summary.total_bytes > 0);
-        let cleared = fixture.manager.clear_all_offline_cache().await.unwrap();
+        let (cleared, _) = fixture.manager.clear_all_offline_cache().await.unwrap();
         assert_eq!(cleared.total_messages, 0);
         assert_eq!(cleared.total_bytes, 0);
         let (after_zero, _, _, _) = message_flags(&fixture, 0);
@@ -2690,5 +2746,180 @@ mod tests {
         assert_eq!(retried.summary.body_state, BodyState::Ready);
 
         conn_task.abort();
+    }
+
+    #[tokio::test]
+    async fn per_account_offline_window_overrides_global_default_and_isolates_clear_and_cancel() {
+        let mut fixture = fixture(&[Some(RAW.len() as u32)]);
+        let (account_b, target_b, messages_b) = {
+            let mut service = fixture.service.lock().unwrap();
+            let acct_b = crate::sync::bodies::tests::create_account(&mut service, "personal");
+            let (target_b, msgs_b) =
+                crate::sync::bodies::tests::seed(&mut service, &acct_b, &[Some(RAW.len() as u32)]);
+            (acct_b, target_b, msgs_b)
+        };
+        let acct_a = fixture.account.id.clone();
+        let acct_b = account_b.id.clone();
+
+        let set_acct_window = |acct_id: &str, window: Option<OfflineWindow>| {
+            let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            {
+                let mut service = fixture.service.lock().unwrap();
+                service
+                    .storage_mut()
+                    .set_account_offline_window(acct_id, window, &now)
+                    .unwrap();
+            }
+            fixture
+                .manager
+                .set_account_offline_window(acct_id, window)
+                .unwrap();
+        };
+
+        // 1. Global Off + Account A explicit All + Account B inheriting (None):
+        //    only Account A has an enabled offline window and work folders.
+        fixture
+            .manager
+            .set_offline_window(OfflineWindow::Off, 1)
+            .unwrap();
+        set_acct_window(&acct_a, Some(OfflineWindow::All));
+        set_acct_window(&acct_b, None);
+        assert_eq!(
+            fixture
+                .manager
+                .shared
+                .flights
+                .lock()
+                .unwrap()
+                .effective_offline_window(&acct_a),
+            OfflineWindow::All
+        );
+        assert_eq!(
+            fixture
+                .manager
+                .shared
+                .flights
+                .lock()
+                .unwrap()
+                .effective_offline_window(&acct_b),
+            OfflineWindow::Off
+        );
+        let work_a = fixture.manager.offline_work_folders(&acct_a).await.unwrap();
+        let work_b = fixture.manager.offline_work_folders(&acct_b).await.unwrap();
+        assert_eq!(work_a.len(), 1);
+        assert_eq!(work_a[0].folder_id, fixture.target.folder_id);
+        assert!(work_a[0].is_window_only());
+        assert!(work_b.is_empty());
+
+        // 2. Global Days30 + Account A explicit All + Account B explicit Off:
+        //    Account B stays Off and its work folders stay empty.
+        set_acct_window(&acct_b, Some(OfflineWindow::Off));
+        fixture
+            .manager
+            .set_offline_window(OfflineWindow::Days30, 2)
+            .unwrap();
+        assert_eq!(
+            fixture
+                .manager
+                .shared
+                .flights
+                .lock()
+                .unwrap()
+                .effective_offline_window(&acct_a),
+            OfflineWindow::All
+        );
+        assert_eq!(
+            fixture
+                .manager
+                .shared
+                .flights
+                .lock()
+                .unwrap()
+                .effective_offline_window(&acct_b),
+            OfflineWindow::Off
+        );
+        assert!(
+            fixture
+                .manager
+                .offline_work_folders(&acct_b)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // 3. Register an active unjoined window flight on Account A and one on Account B
+        //    (after temporarily enabling Account B via inheritance).
+        set_acct_window(&acct_b, None);
+        let flight_a = super::super::register(
+            fixture.manager.shared.clone(),
+            fixture.manager.runtime.clone(),
+            &fixture.messages[0],
+            ReadMode::Offline { pin: false },
+            Instant::now(),
+        )
+        .unwrap();
+        assert!(flight_a.is_some());
+        let flight_b = super::super::register(
+            fixture.manager.shared.clone(),
+            fixture.manager.runtime.clone(),
+            &messages_b[0],
+            ReadMode::Offline { pin: false },
+            Instant::now(),
+        )
+        .unwrap();
+        assert!(flight_b.is_some());
+
+        // Turning global window Off cancels inheriting Account B's unjoined window flight,
+        // while preserving explicit-override Account A's active flight.
+        fixture
+            .manager
+            .set_offline_window(OfflineWindow::Off, 3)
+            .unwrap();
+        {
+            let flights = fixture.manager.shared.flights.lock().unwrap();
+            assert!(
+                flights.messages.contains_key(&fixture.messages[0]),
+                "explicit override account flight must survive global Off"
+            );
+            assert!(
+                !flights.messages.contains_key(&messages_b[0]),
+                "inheriting account flight must cancel on global Off"
+            );
+        }
+
+        // Turning Account A's override to Some(Off) cancels Account A's unjoined window flight.
+        set_acct_window(&acct_a, Some(OfflineWindow::Off));
+        {
+            let flights = fixture.manager.shared.flights.lock().unwrap();
+            assert!(
+                !flights.messages.contains_key(&fixture.messages[0]),
+                "per-account Off must cancel that account's unjoined window flight"
+            );
+        }
+
+        // 4. clear_all_offline_cache resets enabled overrides (Some(All) -> None) in SQLite &
+        //    BodyManager while preserving explicit Some(Off) overrides.
+        set_acct_window(&acct_a, Some(OfflineWindow::All));
+        set_acct_window(&acct_b, Some(OfflineWindow::Off));
+        let (_, reset_ids) = fixture.manager.clear_all_offline_cache().await.unwrap();
+        assert_eq!(reset_ids, vec![acct_a.clone()]);
+        {
+            let service = fixture.service.lock().unwrap();
+            assert_eq!(service.get(&acct_a).unwrap().offline_window, None);
+            assert_eq!(
+                service.get(&acct_b).unwrap().offline_window,
+                Some(OfflineWindow::Off)
+            );
+        }
+        {
+            let flights = fixture.manager.shared.flights.lock().unwrap();
+            assert_eq!(flights.offline_window, OfflineWindow::Off);
+            assert!(!flights.account_offline_windows.contains_key(&acct_a));
+            assert_eq!(
+                flights.account_offline_windows.get(&acct_b).copied(),
+                Some(OfflineWindow::Off)
+            );
+        }
+        let _ = (target_b, &mut fixture.connections);
     }
 }

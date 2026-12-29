@@ -680,10 +680,21 @@ impl MailxCore {
         match created {
             Ok(Ok(account)) => {
                 self.oauth_sessions.created(&input.session_id);
+                if account.offline_window.is_some() {
+                    let _ = self
+                        .bodies
+                        .set_account_offline_window(&account.id, account.offline_window);
+                }
                 self.sync.restart(&account.id);
                 self.outbox.start(&account.id);
+                self.bodies.notify_offline(&account.id);
                 self.notify_e2ee_dirty(
                     crate::e2ee_sync::model::record_kinds::ACCOUNT,
+                    &account.id,
+                    false,
+                );
+                self.notify_e2ee_dirty(
+                    crate::e2ee_sync::model::record_kinds::ACCOUNT_OFFLINE,
                     &account.id,
                     false,
                 );

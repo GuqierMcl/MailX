@@ -743,12 +743,20 @@ impl MailxCore {
         Ok(folder)
     }
 
-    /// Clears all cached remote bodies (`'pinned'` and `'cache'`) and turns off `keep_offline` everywhere.
+    /// Clears all cached remote bodies (`'pinned'` and `'cache'`), turns off `keep_offline` everywhere,
+    /// and resets active per-account offline window overrides back to `None`.
     pub async fn clear_all_offline_cache(&self) -> Result<OfflineStorageSummary, AppError> {
         let accounts: Vec<String> = self.accounts()?.list()?.into_iter().map(|a| a.id).collect();
-        let summary = self.bodies.clear_all_offline_cache().await?;
+        let (summary, reset_account_ids) = self.bodies.clear_all_offline_cache().await?;
         for account_id in accounts {
             self.sync.notify_folders_changed(&account_id, false);
+        }
+        for account_id in reset_account_ids {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::ACCOUNT_OFFLINE,
+                &account_id,
+                false,
+            );
         }
         Ok(summary)
     }

@@ -4256,6 +4256,7 @@ mod tests {
                     use_provider_icon: current.use_provider_icon,
                     sync_window: current.sync_window,
                     sync_interval: Some(SyncInterval::Manual),
+                    offline_window: current.offline_window,
                 },
             })
             .unwrap();
@@ -4475,6 +4476,7 @@ mod tests {
                 use_provider_icon: true,
                 sync_window: None,
                 sync_interval: None,
+                offline_window: None,
                 email_address: "lin@outlook.com".into(),
                 provider_id: Some(registration.id.clone()),
                 connection,
@@ -5056,6 +5058,7 @@ mod tests {
                     use_provider_icon: manual_profile.use_provider_icon,
                     sync_window: manual_profile.sync_window,
                     sync_interval: Some(SyncInterval::Manual),
+                    offline_window: manual_profile.offline_window,
                 },
             })
             .unwrap();
@@ -5108,6 +5111,7 @@ mod tests {
                     use_provider_icon: true,
                     sync_window: None,
                     sync_interval: Some(SyncInterval::Minute1),
+                    offline_window: None,
                 },
             })
             .unwrap();

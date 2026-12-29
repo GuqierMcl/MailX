@@ -60,6 +60,11 @@ pub struct E2eeSyncCategories {
     /// proxy routes. Never syncs Sync & Backup's own transport route.
     #[serde(default)]
     pub network_routes: bool,
+    /// Explicitly opt-in: syncs global default and per-account background offline
+    /// download windows across devices. Defaults to off so smaller devices do not
+    /// inherit large-disk offline download policies automatically.
+    #[serde(default)]
+    pub offline_cache: bool,
 }
 
 impl Default for E2eeSyncCategories {
@@ -71,6 +76,7 @@ impl Default for E2eeSyncCategories {
             organize: true,
             preferences: true,
             network_routes: false,
+            offline_cache: false,
         }
     }
 }
@@ -958,6 +964,8 @@ pub mod record_kinds {
     pub const PROFILES_KEY: &str = "pref_profiles:singleton";
     pub const PREF_AI: &str = "pref_ai";
     pub const PREF_NETWORK: &str = "pref_network";
+    pub const PREF_OFFLINE: &str = "pref_offline";
+    pub const ACCOUNT_OFFLINE: &str = "account_offline";
     pub const SECRET_ACCOUNT: &str = "secret_account";
     pub const SECRET_IDENTITY_SMTP: &str = "secret_identity_smtp";
     pub const SECRET_AI: &str = "secret_ai";
@@ -993,6 +1001,8 @@ pub mod record_kinds {
                 | PREF_PROFILES
                 | PREF_AI
                 | PREF_NETWORK
+                | PREF_OFFLINE
+                | ACCOUNT_OFFLINE
                 | SECRET_ACCOUNT
                 | SECRET_IDENTITY_SMTP
                 | SECRET_AI
@@ -1027,6 +1037,7 @@ pub mod record_kinds {
                 categories.preferences
             }
             PREF_NETWORK => categories.network_routes,
+            PREF_OFFLINE | ACCOUNT_OFFLINE => categories.offline_cache,
             _ => false,
         }
     }

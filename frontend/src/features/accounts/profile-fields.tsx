@@ -8,7 +8,8 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { SettingsRow } from '@/features/settings/settings-layout'
-import type { AccountIcon, AccountIconInput, SyncInterval, SyncWindow } from '@/generated/accounts'
+import { OFFLINE_WINDOWS, offlineExceedsSync } from '@/features/mail/offline-window'
+import type { AccountIcon, AccountIconInput, OfflineWindow, SyncInterval, SyncWindow } from '@/generated/accounts'
 import { cn } from '@/lib/utils'
 import { ACCOUNT_COLORS } from './account-color'
 import { AccountAvatar } from './account-avatar'
@@ -46,6 +47,9 @@ type ProfileFieldsProps = {
   syncWindow?: SyncWindow | null
   globalSyncWindow?: SyncWindow
   onSyncWindowChange?(value: SyncWindow | null): void
+  offlineWindow?: OfflineWindow | null
+  globalOfflineWindow?: OfflineWindow
+  onOfflineWindowChange?(value: OfflineWindow | null): void
   syncInterval?: SyncInterval | null
   globalSyncInterval?: SyncInterval
   onSyncIntervalChange?(value: SyncInterval | null): void
@@ -57,7 +61,7 @@ const SYNC_INTERVALS: SyncInterval[] = ['seconds30', 'minute1', 'minutes3', 'min
 const FOLLOW_GLOBAL = 'follow'
 
 /** Name and identification color: how the account looks in MailX, nothing more. */
-export function ProfileFields({ layout = 'form', accountId, displayName, color, providerId, useProviderIcon = true, onUseProviderIconChange, icon, iconBusy = false, onIconSelect, nameError, senderName, senderNameError, onSenderNameChange, onSenderNameCommit, onDisplayNameChange, onDisplayNameCommit, onColorChange, onColorPreview, syncWindow, globalSyncWindow, onSyncWindowChange, syncInterval, globalSyncInterval, onSyncIntervalChange, disabled }: ProfileFieldsProps) {
+export function ProfileFields({ layout = 'form', accountId, displayName, color, providerId, useProviderIcon = true, onUseProviderIconChange, icon, iconBusy = false, onIconSelect, nameError, senderName, senderNameError, onSenderNameChange, onSenderNameCommit, onDisplayNameChange, onDisplayNameCommit, onColorChange, onColorPreview, syncWindow, globalSyncWindow, onSyncWindowChange, offlineWindow, globalOfflineWindow, onOfflineWindowChange, syncInterval, globalSyncInterval, onSyncIntervalChange, disabled }: ProfileFieldsProps) {
   useTranslation()
   const customColor = color !== null && !ACCOUNT_COLORS.some((preset) => preset.value === color)
   const choices: { value: string | null; name: string }[] = [{ value: null, name: t('accounts:noColor') }, ...ACCOUNT_COLORS]
@@ -69,6 +73,19 @@ export function ProfileFields({ layout = 'form', accountId, displayName, color, 
     [FOLLOW_GLOBAL]: followLabel,
     ...Object.fromEntries(SYNC_WINDOWS.map((option) => [option, t(`settings:syncWindowOption.${option}`)])),
   }
+  const followOfflineLabel = globalOfflineWindow
+    ? t('accounts:offlineWindowFollowGlobal', { value: t(`settings:offlineWindowOption.${globalOfflineWindow}`) })
+    : t('accounts:offlineWindowFollow')
+  const offlineWindowItems: Record<string, string> = {
+    [FOLLOW_GLOBAL]: followOfflineLabel,
+    ...Object.fromEntries(OFFLINE_WINDOWS.map((option) => [option, t(`settings:offlineWindowOption.${option}`)])),
+  }
+  const effectiveSyncWindow: SyncWindow = syncWindow ?? globalSyncWindow ?? 'days90'
+  const effectiveOfflineWindow: OfflineWindow = offlineWindow ?? globalOfflineWindow ?? 'off'
+  const showOfflineExceedsSync =
+    Boolean(onOfflineWindowChange)
+    && (syncWindow != null || globalSyncWindow != null)
+    && offlineExceedsSync(effectiveOfflineWindow, effectiveSyncWindow)
   const followIntervalLabel = globalSyncInterval
     ? t('accounts:syncIntervalFollowGlobal', { value: t(`settings:syncIntervalOption.${globalSyncInterval}`) })
     : t('accounts:syncIntervalFollow')
@@ -191,6 +208,37 @@ export function ProfileFields({ layout = 'form', accountId, displayName, color, 
               </SelectContent>
             </Select>
           </SettingsRow>
+        )}
+        {onOfflineWindowChange && (
+          <>
+            <SettingsRow label={t('accounts:offlineWindow')} description={t('accounts:offlineWindowHint')} htmlFor="accountOfflineWindow">
+              <Select
+                value={offlineWindow ?? FOLLOW_GLOBAL}
+                items={offlineWindowItems}
+                disabled={disabled}
+                onValueChange={(value) => onOfflineWindowChange(value === FOLLOW_GLOBAL ? null : value as OfflineWindow)}
+              >
+                <SelectTrigger id="accountOfflineWindow" aria-label={t('accounts:offlineWindow')} className="w-56">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={FOLLOW_GLOBAL}>
+                    {followOfflineLabel}
+                  </SelectItem>
+                  {OFFLINE_WINDOWS.map((option) => (
+                    <SelectItem key={option} value={option}>
+                      {offlineWindowItems[option]}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </SettingsRow>
+            {showOfflineExceedsSync && (
+              <p className="pb-2 text-xs leading-relaxed text-muted-foreground">
+                {t('accounts:offlineWindowExceedsSyncHint')}
+              </p>
+            )}
+          </>
         )}
         {onSyncIntervalChange && (
           <SettingsRow label={t('accounts:syncInterval')} description={t('accounts:syncIntervalHint')} htmlFor="accountSyncInterval">

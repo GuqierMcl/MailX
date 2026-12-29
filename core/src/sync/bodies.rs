@@ -177,6 +177,7 @@ struct Flights {
     timing: SessionTiming,
     offline_window: OfflineWindow,
     offline_window_revision: u64,
+    account_offline_windows: HashMap<String, OfflineWindow>,
     prefetch_accounts: HashMap<String, (Uuid, AbortHandle)>,
     prefetch_skipped: HashMap<String, HashSet<String>>,
     offline_workers: HashMap<String, OfflineWorker>,
@@ -222,6 +223,21 @@ impl Flights {
             .entry(account_id.to_owned())
             .or_insert_with(|| Arc::new(Semaphore::new(1)))
             .clone()
+    }
+
+    pub(super) fn effective_offline_window(&self, account_id: &str) -> OfflineWindow {
+        self.account_offline_windows
+            .get(account_id)
+            .copied()
+            .unwrap_or(self.offline_window)
+    }
+
+    pub(super) fn any_offline_window_enabled(&self) -> bool {
+        self.offline_window.is_enabled()
+            || self
+                .account_offline_windows
+                .values()
+                .any(|window| window.is_enabled())
     }
 }
 
@@ -1142,13 +1158,31 @@ impl BodyManager {
             .map_err(|_| internal())?
     }
 
+    /// Seeds initial global and per-account offline window overrides on startup
+    /// before any host-driven settings push arrives.
+    pub(crate) fn seed_offline_windows(
+        &self,
+        global: OfflineWindow,
+        overrides: impl IntoIterator<Item = (String, OfflineWindow)>,
+    ) {
+        if let Ok(mut flights) = self.shared.flights.lock() {
+            if flights.offline_window_revision == 0 {
+                flights.offline_window = global;
+            }
+            flights.account_offline_windows.clear();
+            for (account_id, window) in overrides {
+                flights.account_offline_windows.insert(account_id, window);
+            }
+        }
+    }
+
     pub(crate) fn set_offline_window(
         self: &Arc<Self>,
         window: OfflineWindow,
         revision: u64,
     ) -> Result<bool, AppError> {
         let mut wake_accounts: Vec<String> = Vec::new();
-        let mut cancel_emit_accounts: Vec<String> = Vec::new();
+        let mut emit_accounts: Vec<String> = Vec::new();
         let changed = {
             let service = self.shared.service.upgrade().ok_or_else(internal)?;
             let mut service = crate::accounts::lock_service(&service);
@@ -1159,63 +1193,54 @@ impl BodyManager {
             flights.offline_window_revision = revision;
             let changed = flights.offline_window != window;
             flights.offline_window = window;
+
+            let accounts = service.list()?;
+            flights.account_offline_windows.clear();
+            for account in &accounts {
+                if let Some(override_window) = account.offline_window {
+                    flights
+                        .account_offline_windows
+                        .insert(account.id.clone(), override_window);
+                }
+            }
+
             if !window.is_enabled() {
-                for (_, (_, abort)) in flights.prefetch_accounts.drain() {
-                    abort.abort();
-                }
-                flights.prefetch_skipped.clear();
-                let prefetch_ids: Vec<_> = flights
-                    .messages
-                    .iter()
-                    .filter(|(_, flight)| flight.interruptible && flight.token.prefetch)
-                    .map(|(id, _)| id.clone())
-                    .collect();
-                for id in prefetch_ids {
-                    interrupt_prefetch(&mut service, &mut flights, &id)?;
-                }
-                // Cancel only unjoined window-only offline flights. Any flight
-                // joined by a foreground reader (`!flight.interruptible`) keeps
-                // running so the reader never fails.
-                let window_ids: Vec<_> = flights
-                    .messages
-                    .iter()
-                    .filter(|(_, flight)| {
-                        flight.token.offline && !flight.token.offline_pin.load(Ordering::SeqCst)
-                    })
-                    .map(|(id, _)| id.clone())
-                    .collect();
-                for id in window_ids {
-                    if let Some(flight) = flights.messages.get(&id)
-                        && !flight.interruptible
+                // Cancel only accounts inheriting the global window. Accounts
+                // with an explicit per-account override keep running untouched.
+                for account in &accounts {
+                    if account.offline_window.is_none() {
+                        if cancel_account_window_flights(&mut service, &mut flights, &account.id)? {
+                            emit_accounts.push(account.id.clone());
+                        }
+                    } else if account
+                        .offline_window
+                        .is_some_and(OfflineWindow::is_enabled)
+                        && !flights.offline_workers.contains_key(&account.id)
                     {
-                        flight.token.offline_pin.store(false, Ordering::SeqCst);
+                        wake_accounts.push(account.id.clone());
+                    }
+                }
+            } else {
+                for account in &accounts {
+                    let effective = flights.effective_offline_window(&account.id);
+                    if !effective.is_enabled() {
                         continue;
                     }
-                    if let Some(flight) = flights.messages.remove(&id) {
-                        flight.abort.abort();
-                        flight
-                            .result
-                            .send_replace(Some(FlightOutcome::Err(AppError::new(
-                                ErrorCode::Conflict,
-                            ))));
-                        service.body_reset(&flight.token.identity)?;
+                    if account.offline_window.is_none() {
+                        if changed || !flights.offline_workers.contains_key(&account.id) {
+                            wake_accounts.push(account.id.clone());
+                            if changed {
+                                emit_accounts.push(account.id.clone());
+                            }
+                        }
+                    } else if !flights.offline_workers.contains_key(&account.id) {
+                        wake_accounts.push(account.id.clone());
                     }
                 }
-                for (account_id, worker) in &flights.offline_workers {
-                    worker.dirty.store(true, Ordering::SeqCst);
-                    worker.wake.notify_one();
-                    cancel_emit_accounts.push(account_id.clone());
-                }
-            } else if changed {
-                wake_accounts = service
-                    .list()?
-                    .into_iter()
-                    .map(|account| account.id)
-                    .collect();
             }
             changed
         };
-        for account_id in cancel_emit_accounts {
+        for account_id in emit_accounts {
             self.emit_offline_status_async(account_id);
         }
         for account_id in wake_accounts {
@@ -1224,13 +1249,56 @@ impl BodyManager {
         Ok(changed)
     }
 
+    pub(crate) fn set_account_offline_window(
+        self: &Arc<Self>,
+        account_id: &str,
+        override_window: Option<OfflineWindow>,
+    ) -> Result<(), AppError> {
+        let mut wake = false;
+        let mut emit = false;
+        {
+            let service = self.shared.service.upgrade().ok_or_else(internal)?;
+            let mut service = crate::accounts::lock_service(&service);
+            let mut flights = self.shared.flights.lock().map_err(|_| internal())?;
+            let previous_effective = flights.effective_offline_window(account_id);
+            match override_window {
+                Some(window) => {
+                    flights
+                        .account_offline_windows
+                        .insert(account_id.to_owned(), window);
+                }
+                None => {
+                    flights.account_offline_windows.remove(account_id);
+                }
+            }
+            let next_effective = flights.effective_offline_window(account_id);
+            if !next_effective.is_enabled() {
+                if cancel_account_window_flights(&mut service, &mut flights, account_id)?
+                    || previous_effective.is_enabled()
+                {
+                    emit = true;
+                }
+            } else if next_effective != previous_effective {
+                wake = true;
+                emit = true;
+            }
+        }
+        if emit {
+            self.emit_offline_status_async(account_id.to_owned());
+        }
+        if wake {
+            self.notify_offline(account_id);
+        }
+        Ok(())
+    }
+
     pub(crate) fn prefetch_neighbors(
         self: &Arc<Self>,
         id: String,
         on_cached: impl FnMut(Vec<String>) + Send + 'static,
     ) {
         if !self.shared.flights.lock().is_ok_and(|flights| {
-            flights.offline_window.is_enabled() && !flights.idle_sessions.is_empty()
+            flights.any_offline_window_enabled() && !flights.idle_sessions.is_empty()
         }) {
             return;
         }
@@ -1244,9 +1312,14 @@ impl BodyManager {
             };
             if manager.shared.flights.lock().is_ok_and(|flights| {
                 flights
-                    .idle_sessions
-                    .get(&identity.account_id)
-                    .is_some_and(|idle| idle.selected_matches(&identity, flights.timing.idle_ttl))
+                    .effective_offline_window(&identity.account_id)
+                    .is_enabled()
+                    && flights
+                        .idle_sessions
+                        .get(&identity.account_id)
+                        .is_some_and(|idle| {
+                            idle.selected_matches(&identity, flights.timing.idle_ttl)
+                        })
             }) {
                 manager.start_prefetch(identity.account_id, id, on_cached);
             }
@@ -1262,7 +1335,7 @@ impl BodyManager {
         let Ok(mut flights) = self.shared.flights.lock() else {
             return;
         };
-        if !flights.offline_window.is_enabled()
+        if !flights.effective_offline_window(&account_id).is_enabled()
             || flights.prefetch_accounts.contains_key(&account_id)
         {
             return;
@@ -1439,6 +1512,7 @@ impl BodyManager {
         flights.offline_one_shot.remove(account_id);
         flights.offline_one_shot_failures.remove(account_id);
         flights.offline_quarantined.remove(account_id);
+        flights.account_offline_windows.remove(account_id);
         flights.close_idle(account_id);
         flights.prefetch_skipped.remove(account_id);
         flights.messages.retain(|_, flight| {
@@ -1461,6 +1535,7 @@ impl BodyManager {
         let mut stopped = Vec::new();
         if let Ok(mut flights) = self.shared.flights.lock() {
             flights.offline_window = OfflineWindow::Off;
+            flights.account_offline_windows.clear();
             flights.idle_sessions.clear();
             flights.idle_http.clear();
             flights.prefetch_skipped.clear();
@@ -1529,7 +1604,9 @@ fn register(
             .offline_one_shot
             .get(&identity.account_id)
             .is_some_and(|ids| ids.contains(&identity.folder_id));
-        let window_on = flights.offline_window.is_enabled();
+        let window_on = flights
+            .effective_offline_window(&identity.account_id)
+            .is_enabled();
         let queued = service
             .offline_folder_spec(&identity.folder_id)?
             .is_some_and(|spec| {
@@ -1559,7 +1636,9 @@ fn register(
         _ => false,
     };
     if prefetch {
-        if !flights.offline_window.is_enabled()
+        if !flights
+            .effective_offline_window(&identity.account_id)
+            .is_enabled()
             || flights.messages.values().any(|flight| {
                 !flight.cached && flight.token.identity.account_id == identity.account_id
             })
@@ -1929,6 +2008,68 @@ fn interrupt_prefetch(service: &mut AccountService, flights: &mut Flights, id: &
         service.body_reset(&flight.token.identity)?;
     }
     Ok(())
+}
+
+/// Cancels interruptible neighbor prefetches and unjoined window-only offline
+/// flights belonging to `account_id`. Caller holds `service` then `flights`.
+/// Returns `true` when an active offline worker for `account_id` was woken.
+fn cancel_account_window_flights(
+    service: &mut AccountService,
+    flights: &mut Flights,
+    account_id: &str,
+) -> Result<bool, AppError> {
+    if let Some((_, abort)) = flights.prefetch_accounts.remove(account_id) {
+        abort.abort();
+    }
+    flights.prefetch_skipped.remove(account_id);
+    let prefetch_ids: Vec<_> = flights
+        .messages
+        .iter()
+        .filter(|(_, flight)| {
+            flight.token.identity.account_id == account_id
+                && flight.interruptible
+                && flight.token.prefetch
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in prefetch_ids {
+        interrupt_prefetch(service, flights, &id)?;
+    }
+    // Cancel only unjoined window-only offline flights. Any flight joined by a
+    // foreground reader (`!flight.interruptible`) keeps running so reading
+    // never fails.
+    let window_ids: Vec<_> = flights
+        .messages
+        .iter()
+        .filter(|(_, flight)| {
+            flight.token.identity.account_id == account_id
+                && flight.token.offline
+                && !flight.token.offline_pin.load(Ordering::SeqCst)
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in window_ids {
+        if let Some(flight) = flights.messages.get(&id)
+            && !flight.interruptible
+        {
+            flight.token.offline_pin.store(false, Ordering::SeqCst);
+            continue;
+        }
+        if let Some(flight) = flights.messages.remove(&id) {
+            flight.abort.abort();
+            flight
+                .result
+                .send_replace(Some(FlightOutcome::Err(AppError::new(ErrorCode::Conflict))));
+            service.body_reset(&flight.token.identity)?;
+        }
+    }
+    if let Some(worker) = flights.offline_workers.get(account_id) {
+        worker.dirty.store(true, Ordering::SeqCst);
+        worker.wake.notify_one();
+        Ok(true)
+    } else {
+        Ok(false)
+    }
 }
 
 async fn store<T: Send + 'static>(

@@ -21,8 +21,9 @@ use crate::error::{AppError, ErrorCode};
 use crate::secrets::{SecretStore, SecretValue};
 use crate::settings::{
     AppearanceSettings, AssistantSettings, ComposeSettings, GeneralSettings, MailProfile,
-    MailSettings, NETWORK_PROXY_PASSWORD_SECRET, NetworkSettings, NowSettings, ProfilesSettings,
-    SecuritySettings, ServiceRoute, SettingsStore, TranslationProviderId, TranslationSettings,
+    MailSettings, NETWORK_PROXY_PASSWORD_SECRET, NetworkSettings, NowSettings, OfflineWindow,
+    ProfilesSettings, SecuritySettings, ServiceRoute, SettingsStore, TranslationProviderId,
+    TranslationSettings,
 };
 use crate::storage::bodies::StoredBlob;
 use crate::storage::e2ee_sync::{
@@ -58,6 +59,20 @@ use super::model::{
 };
 
 pub const CURRENT_SCHEMA_VERSION: u16 = 1;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncedPrefOfflinePayload {
+    #[serde(default)]
+    offline_window: OfflineWindow,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncedAccountOfflinePayload {
+    #[serde(default)]
+    offline_window: Option<OfflineWindow>,
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum ProfileTransfer<'a> {
@@ -273,6 +288,9 @@ pub struct ApplyReport {
     pub accounts_changed: bool,
     pub settings_revision: Option<u64>,
     pub affected_account_ids: Vec<String>,
+    /// Accounts whose per-account `offline_window` override changed without
+    /// requiring full mail-sync/outbox worker restarts.
+    pub offline_window_account_ids: Vec<String>,
     /// Record keys whose `e2ee_sync_records` tracking rows were persisted during apply.
     pub applied_keys: HashSet<String>,
     /// True when applying remote records merged duplicate local entities (e.g.
@@ -568,6 +586,28 @@ pub(super) fn collect_local_records(
         }
     }
 
+    if categories.offline_cache {
+        for (local_id, offline_window) in storage.export_account_offline_windows()? {
+            let vault_acct_id = map_account_id(&local_id);
+            if remotely_tombstoned_accounts.contains(&vault_acct_id) {
+                continue;
+            }
+            let payload = SyncedAccountOfflinePayload {
+                offline_window: offline_window.map(|w| match w {
+                    OfflineWindow::Invalid => OfflineWindow::Off,
+                    valid => valid,
+                }),
+            };
+            let bytes =
+                serde_json::to_vec(&payload).map_err(|_| AppError::new(ErrorCode::Internal))?;
+            plain_entries.push((
+                record_kinds::ACCOUNT_OFFLINE.to_owned(),
+                vault_acct_id,
+                bytes,
+            ));
+        }
+    }
+
     // 2. Compose assets (Signatures, Templates & Blobs)
     if categories.compose_assets {
         for sig in storage.export_synced_signatures()? {
@@ -729,8 +769,12 @@ pub(super) fn collect_local_records(
         }
     }
 
-    // 4. Preferences, opt-in Network Routes & AI/Translation/Proxy secrets
-    if categories.preferences || categories.secrets || categories.network_routes {
+    // 4. Preferences, opt-in Network Routes / Offline Cache & AI/Translation/Proxy secrets
+    if categories.preferences
+        || categories.secrets
+        || categories.network_routes
+        || categories.offline_cache
+    {
         let snap = settings.get()?;
         let s = &snap.settings;
         if categories.network_routes {
@@ -738,6 +782,21 @@ pub(super) fn collect_local_records(
                 serde_json::to_vec(&s.network).map_err(|_| AppError::new(ErrorCode::Internal))?;
             plain_entries.push((
                 record_kinds::PREF_NETWORK.to_owned(),
+                "singleton".to_owned(),
+                bytes,
+            ));
+        }
+        if categories.offline_cache {
+            let payload = SyncedPrefOfflinePayload {
+                offline_window: match s.mail.offline_window {
+                    OfflineWindow::Invalid => OfflineWindow::Off,
+                    valid => valid,
+                },
+            };
+            let bytes =
+                serde_json::to_vec(&payload).map_err(|_| AppError::new(ErrorCode::Internal))?;
+            plain_entries.push((
+                record_kinds::PREF_OFFLINE.to_owned(),
                 "singleton".to_owned(),
                 bytes,
             ));
@@ -835,6 +894,12 @@ pub(super) fn collect_local_records(
                 ));
             }
 
+            let mut mail_for_sync = s.mail.clone();
+            // `offline_window` syncs exclusively via the opt-in `PREF_OFFLINE`
+            // record when `categories.offline_cache` is enabled; normalizing it
+            // in `PREF_MAIL` prevents leaking local choices when disabled and
+            // avoids HLC ping-pong between devices with differing opt-in states.
+            mail_for_sync.offline_window = OfflineWindow::Off;
             let pref_items: Vec<(&str, Vec<u8>)> = vec![
                 (
                     record_kinds::PREF_GENERAL,
@@ -847,7 +912,8 @@ pub(super) fn collect_local_records(
                 ),
                 (
                     record_kinds::PREF_MAIL,
-                    serde_json::to_vec(&s.mail).map_err(|_| AppError::new(ErrorCode::Internal))?,
+                    serde_json::to_vec(&mail_for_sync)
+                        .map_err(|_| AppError::new(ErrorCode::Internal))?,
                 ),
                 (
                     record_kinds::PREF_SECURITY,
@@ -1189,6 +1255,7 @@ pub(super) fn apply_remote_winners(
     categories: &E2eeSyncCategories,
     account_aliases: &BTreeMap<String, String>,
     transfer: ProfileTransfer<'_>,
+    remote_has_pref_offline: bool,
 ) -> Result<ApplyReport, AppError> {
     let mut report = apply_remote_winners_inner(
         service,
@@ -1201,6 +1268,7 @@ pub(super) fn apply_remote_winners(
         categories,
         account_aliases,
         transfer,
+        remote_has_pref_offline,
     )?;
 
     if matches!(transfer, ProfileTransfer::Backup) {
@@ -1230,6 +1298,7 @@ pub(super) fn apply_remote_winners(
             categories,
             account_aliases,
             transfer,
+            remote_has_pref_offline,
         )?;
         report.applied_records = report
             .applied_records
@@ -1241,6 +1310,9 @@ pub(super) fn apply_remote_winners(
         report
             .affected_account_ids
             .extend(replay.affected_account_ids);
+        report
+            .offline_window_account_ids
+            .extend(replay.offline_window_account_ids);
         report.applied_keys.extend(replay.applied_keys);
         report.recollect_needed |= replay.recollect_needed;
     }
@@ -1260,6 +1332,7 @@ fn apply_remote_winners_inner(
     categories: &E2eeSyncCategories,
     account_aliases: &BTreeMap<String, String>,
     transfer: ProfileTransfer<'_>,
+    remote_has_pref_offline: bool,
 ) -> Result<ApplyReport, AppError> {
     if winners.is_empty() {
         return Ok(ApplyReport::default());
@@ -1389,6 +1462,7 @@ fn apply_remote_winners_inner(
     let mut pref_now: Option<NowSettings> = None;
     let mut pref_ai: Option<AiSettings> = None;
     let mut pref_network: Option<NetworkSettings> = None;
+    let mut pref_offline: Option<OfflineWindow> = None;
     let mut default_network_secret_changed = false;
 
     for (key, env, plain) in &decrypted {
@@ -1940,6 +2014,48 @@ fn apply_remote_winners_inner(
                 );
                 report.applied_records += 1;
             }
+            record_kinds::PREF_OFFLINE if !env.deleted && categories.offline_cache => {
+                let parsed = serde_json::from_slice::<SyncedPrefOfflinePayload>(plain)
+                    .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                pref_offline = Some(match parsed.offline_window {
+                    OfflineWindow::Invalid => OfflineWindow::Off,
+                    valid => valid,
+                });
+                report.applied_records += 1;
+            }
+            record_kinds::ACCOUNT_OFFLINE if categories.offline_cache => {
+                let target_id = account_id_remap.get(&env.id).unwrap_or(&env.id);
+                if env.deleted {
+                    if service
+                        .storage()
+                        .set_account_offline_window(target_id, None, &now)?
+                    {
+                        report.accounts_changed = true;
+                        report.offline_window_account_ids.push(target_id.clone());
+                    }
+                    report.applied_records += 1;
+                } else {
+                    let parsed = serde_json::from_slice::<SyncedAccountOfflinePayload>(plain)
+                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                    let sanitized = match parsed.offline_window {
+                        Some(OfflineWindow::Invalid) => None,
+                        other => other,
+                    };
+                    if service
+                        .storage()
+                        .set_account_offline_window(target_id, sanitized, &now)?
+                    {
+                        report.accounts_changed = true;
+                        report.offline_window_account_ids.push(target_id.clone());
+                        report.applied_records += 1;
+                    } else {
+                        service
+                            .storage()
+                            .upsert_e2ee_pending(key, &env.kind, &env.hlc, env)?;
+                        applied_ok = false;
+                    }
+                }
+            }
             record_kinds::SECRET_ACCOUNT if categories.secrets => {
                 let target_id = account_id_remap.get(&env.id).unwrap_or(&env.id);
                 let refs = if let Some(cached) = account_secret_refs.get(target_id).cloned() {
@@ -2174,10 +2290,32 @@ fn apply_remote_winners_inner(
         || pref_now.is_some()
         || profiles_changed
         || pref_ai.is_some()
-        || pref_network.is_some();
+        || pref_network.is_some()
+        || pref_offline.is_some();
     if any_pref {
         let sync_routes = categories.network_routes;
-        let snap = settings.apply_synced_settings(sync_routes, |app| {
+        let mut migrated_legacy_offline = false;
+        let synced_offline_window = if !categories.offline_cache {
+            None
+        } else if let Some(explicit) = pref_offline {
+            Some(explicit)
+        } else if let Some(mail) = pref_mail.as_ref() {
+            if remote_has_pref_offline {
+                None
+            } else {
+                let valid = match mail.offline_window {
+                    OfflineWindow::Invalid => OfflineWindow::Off,
+                    valid => valid,
+                };
+                if valid.is_enabled() {
+                    migrated_legacy_offline = true;
+                }
+                Some(valid)
+            }
+        } else {
+            None
+        };
+        let snap = settings.apply_synced_settings(sync_routes, synced_offline_window, |app| {
             if let Some(v) = pref_general {
                 app.general = v;
             }
@@ -2230,6 +2368,9 @@ fn apply_remote_winners_inner(
             }
         })?;
         report.settings_revision = Some(snap.revision);
+        if migrated_legacy_offline {
+            report.recollect_needed = true;
+        }
         let _ = service.set_subject_change_threading(snap.settings.mail.subject_change_threading);
     }
     let network_route_changed = applied_network

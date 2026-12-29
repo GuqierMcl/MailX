@@ -4306,6 +4306,7 @@ export function Workbench({ client }: { client: MailxClient }) {
           useProviderIcon: account.useProviderIcon,
           syncWindow: account.syncWindow,
           syncInterval: account.syncInterval ?? null,
+          offlineWindow: account.offlineWindow ?? null,
         },
       })
       refreshAccounts()

@@ -94,6 +94,7 @@ fn export_backup_bytes_with_vault(
         organize: true,
         preferences: true,
         network_routes: false,
+        offline_cache: true,
     };
     let now_ms = now_utc_ms();
     let no_aliases = BTreeMap::new();
@@ -278,6 +279,13 @@ pub fn preview_backup_bytes(
     preview_remote_document(service, &doc, &dek, false)
 }
 
+pub type BackupImportResult = (
+    E2eeBackupImportOutcome,
+    Option<u64>,
+    Vec<String>,
+    Vec<String>,
+);
+
 #[allow(clippy::too_many_arguments)]
 pub fn import_backup_bytes(
     service: &mut AccountService,
@@ -288,8 +296,12 @@ pub fn import_backup_bytes(
     unlock: VaultUnlock<'_>,
     passphrase_for_snapshot: &str,
     strategy: E2eeMergeStrategy,
-) -> Result<(E2eeBackupImportOutcome, Option<u64>, Vec<String>), AppError> {
+) -> Result<BackupImportResult, AppError> {
     let (doc, dek, blobs) = open_backup_archive(bytes, unlock)?;
+    let remote_has_pref_offline = doc
+        .records
+        .get("pref_offline:singleton")
+        .is_some_and(|env| !env.deleted);
 
     // Save a local pre-restore safety snapshot before mutating local data.
     let _ = write_local_safety_snapshot(
@@ -307,6 +319,7 @@ pub fn import_backup_bytes(
         organize: true,
         preferences: true,
         network_routes: false,
+        offline_cache: true,
     };
 
     // Snapshot existing Cloud Sync tracking rows so importing an offline backup
@@ -468,7 +481,8 @@ pub fn import_backup_bytes(
                             false
                         }
                     }
-                    super::model::record_kinds::SECRET_ACCOUNT => {
+                    super::model::record_kinds::SECRET_ACCOUNT
+                    | super::model::record_kinds::ACCOUNT_OFFLINE => {
                         local_account_ids.contains(&env.id) || skipped_account_ids.contains(&env.id)
                     }
                     super::model::record_kinds::SENDER_IDENTITY => {
@@ -598,6 +612,7 @@ pub fn import_backup_bytes(
         &categories,
         &account_aliases,
         ProfileTransfer::Backup,
+        remote_has_pref_offline,
     )?;
 
     // Restore Cloud Sync's tracking tables so backup-archive ephemeral keys never
@@ -631,6 +646,7 @@ pub fn import_backup_bytes(
         },
         report.settings_revision,
         report.affected_account_ids,
+        report.offline_window_account_ids,
     ))
 }
 

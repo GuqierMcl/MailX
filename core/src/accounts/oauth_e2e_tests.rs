@@ -1544,6 +1544,7 @@ async fn gmail_custom_oauth_stores_secret_only_in_secret_store_rotates_client_an
             use_provider_icon: true,
             sync_window: None,
             sync_interval: None,
+            offline_window: None,
         },
     );
     let auth_a = VerifiedAuthorization {

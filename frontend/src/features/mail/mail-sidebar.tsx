@@ -2427,18 +2427,24 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
           }}
         />
       )}
-      {client && clearingOfflineFolder && (
-        <ClearFolderOfflineDialog
-          folder={clearingOfflineFolder}
-          globalOfflineActive={globalOfflineActive}
-          onClose={() => setClearingOfflineFolder(null)}
-          onConfirm={async () => {
-            await client.clearFolderOfflineCache(clearingOfflineFolder.id)
-            toast.success(t('mail:folderOfflineClearedToast', { name: folderLabel(clearingOfflineFolder) }))
-            onFoldersChanged?.()
-          }}
-        />
-      )}
+      {client && clearingOfflineFolder && (() => {
+        const clearingAccount = accounts.find((account) => account.id === clearingOfflineFolder.accountId)
+        const effectiveOfflineActive = clearingAccount?.offlineWindow != null
+          ? clearingAccount.offlineWindow !== 'off'
+          : globalOfflineActive
+        return (
+          <ClearFolderOfflineDialog
+            folder={clearingOfflineFolder}
+            globalOfflineActive={effectiveOfflineActive}
+            onClose={() => setClearingOfflineFolder(null)}
+            onConfirm={async () => {
+              await client.clearFolderOfflineCache(clearingOfflineFolder.id)
+              toast.success(t('mail:folderOfflineClearedToast', { name: folderLabel(clearingOfflineFolder) }))
+              onFoldersChanged?.()
+            }}
+          />
+        )
+      })()}
     </div>
   )
 }

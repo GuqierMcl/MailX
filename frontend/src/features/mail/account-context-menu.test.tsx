@@ -66,6 +66,7 @@ describe('sidebar account context menu', () => {
         useProviderIcon: work.useProviderIcon,
         syncWindow: work.syncWindow,
         syncInterval: work.syncInterval,
+        offlineWindow: work.offlineWindow,
       },
     }))
 

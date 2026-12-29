@@ -37,6 +37,7 @@ fn mailbox_request(email: &str) -> CreateAccountRequest {
             use_provider_icon: true,
             sync_window: None,
             sync_interval: None,
+            offline_window: None,
             email_address: email.into(),
             provider_id: None,
             connection: MailConnection::ImapSmtp {
@@ -99,7 +100,7 @@ fn recovery_phrase_previews_and_imports_a_backup_without_its_passphrase() {
         preview_backup_bytes(&service, &bytes, VaultUnlock::RecoveryKey(&phrase)).unwrap();
     assert_eq!(preview.remote_account_count, 1);
 
-    let (outcome, _, _) = import_backup_bytes(
+    let (outcome, _, _, _) = import_backup_bytes(
         &mut service,
         &settings,
         &*secrets,

@@ -214,6 +214,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'syncBackup.catOrganize', section: 'syncBackup', labelKey: 'syncBackup.catOrganize', descriptionKey: 'syncBackup.catOrganizeDesc', keywords: 'sync organize rules tags 同步 整理 规则 标签' },
   { id: 'syncBackup.catPreferences', section: 'syncBackup', labelKey: 'syncBackup.catPreferences', descriptionKey: 'syncBackup.catPreferencesDesc', keywords: 'sync preferences settings 同步 偏好 设置' },
   { id: 'syncBackup.catNetworkRoutes', section: 'syncBackup', labelKey: 'syncBackup.catNetworkRoutes', descriptionKey: 'syncBackup.catNetworkRoutesDesc', keywords: 'sync network routes proxy 同步 网络 路由' },
+  { id: 'syncBackup.catOfflineCache', section: 'syncBackup', labelKey: 'syncBackup.catOfflineCache', descriptionKey: 'syncBackup.catOfflineCacheDesc', keywords: 'sync offline cache window 同步 离线 缓存 范围' },
   { id: 'syncBackup.route', section: 'syncBackup', labelKey: 'syncBackup.networkDisclosureTitle', keywords: 'sync backup proxy route 同步 备份 网络 代理' },
 
   // Categories, tags, local folders, offline storage
@@ -223,6 +224,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'offlineStorage.location', section: 'offlineStorage', labelKey: 'storageLocationTitle', descriptionKey: 'storageLocationDescription', keywords: 'storage location data directory 存储 位置 数据 目录', capability: 'storageLocation' },
   { id: 'offlineStorage.total', section: 'offlineStorage', labelKey: 'offlineStorageTotal', descriptionKey: 'offlineStorageMessages', keywords: 'offline storage size 离线 存储 空间' },
   { id: 'offlineStorage.folders', section: 'offlineStorage', labelKey: 'offlineStorageFolders', keywords: 'offline folders clear 离线 文件夹 清除' },
+  { id: 'offlineStorage.syncOfflineCache', section: 'offlineStorage', labelKey: 'syncBackup.catOfflineCache', descriptionKey: 'syncBackup.catOfflineCacheDesc', keywords: 'offline sync cross device cache window 离线 跨设备 同步 缓存 范围' },
 
   // Privacy, encryption
   { id: 'security.remoteImages', section: 'security', labelKey: 'remoteImages', descriptionKey: 'remoteImagesDescription', keywords: 'remote images privacy 网络 图片 隐私' },

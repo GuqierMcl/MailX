@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { Account, AccountRemoval } from '@/generated/accounts'
 import { MailxClientError } from '@/lib/mailx-client'
-import { exampleAccount, exampleSyncState, testClient } from './test-fixtures'
+import { exampleAccount, examplePop3Account, exampleSyncState, testClient } from './test-fixtures'
 import { AccountsDialog } from './accounts-dialog'
 import { i18n } from '@/i18n'
 import { toast } from '@/components/ui/toast'
@@ -77,7 +77,7 @@ describe('accounts dialog', () => {
     fireEvent.change(name, { target: { value: '  新名称 ' } })
     fireEvent.blur(name)
     await waitFor(() => expect(onAccountsChanged).toHaveBeenCalledOnce())
-    expect(client.updateProfile).toHaveBeenCalledWith({ accountId: exampleAccount().id, profile: { displayName: '新名称', color: null, senderName: null, useProviderIcon: true, syncWindow: null, syncInterval: null } })
+    expect(client.updateProfile).toHaveBeenCalledWith({ accountId: exampleAccount().id, profile: { displayName: '新名称', color: null, senderName: null, useProviderIcon: true, syncWindow: null, syncInterval: null, offlineWindow: null } })
     expect(client.updateConnection).not.toHaveBeenCalled()
     expect(await within(dialog).findByText('已保存')).toBeInTheDocument()
   })
@@ -86,7 +86,7 @@ describe('accounts dialog', () => {
     const { client, dialog } = renderDialog()
     await within(dialog).findByLabelText('账号名称')
     await userEvent.click(within(dialog).getByRole('radio', { name: '紫' }))
-    await waitFor(() => expect(client.updateProfile).toHaveBeenCalledWith({ accountId: exampleAccount().id, profile: { displayName: '工作邮箱', color: '#7c3aed', senderName: null, useProviderIcon: true, syncWindow: null, syncInterval: null } }))
+    await waitFor(() => expect(client.updateProfile).toHaveBeenCalledWith({ accountId: exampleAccount().id, profile: { displayName: '工作邮箱', color: '#7c3aed', senderName: null, useProviderIcon: true, syncWindow: null, syncInterval: null, offlineWindow: null } }))
     expect(within(dialog).getByRole('radio', { name: '紫' })).toHaveAttribute('aria-checked', 'true')
   })
 
@@ -99,7 +99,7 @@ describe('accounts dialog', () => {
     await userEvent.click(preference)
     await waitFor(() => expect(client.updateProfile).toHaveBeenCalledWith({
       accountId: first.id,
-      profile: { displayName: first.displayName, color: first.color, senderName: first.senderName, useProviderIcon: false, syncWindow: null, syncInterval: null },
+      profile: { displayName: first.displayName, color: first.color, senderName: first.senderName, useProviderIcon: false, syncWindow: null, syncInterval: null, offlineWindow: null },
     }))
     await userEvent.click(within(dialog).getByRole('button', { name: new RegExp('^' + other.displayName) }))
     const otherPreference = await within(dialog).findByRole('switch', { name: '使用服务商图标' })
@@ -107,7 +107,7 @@ describe('accounts dialog', () => {
     await userEvent.click(otherPreference)
     await waitFor(() => expect(client.updateProfile).toHaveBeenLastCalledWith({
       accountId: other.id,
-      profile: { displayName: other.displayName, color: other.color, senderName: other.senderName, useProviderIcon: true, syncWindow: null, syncInterval: null },
+      profile: { displayName: other.displayName, color: other.color, senderName: other.senderName, useProviderIcon: true, syncWindow: null, syncInterval: null, offlineWindow: null },
     }))
     expect(client.updateConnection).not.toHaveBeenCalled()
   })
@@ -126,14 +126,14 @@ describe('accounts dialog', () => {
     fireEvent.change(field, { target: { value: '  Lin Wei ' } })
     fireEvent.blur(field)
     await waitFor(() => expect(client.updateProfile).toHaveBeenCalledWith({
-      accountId: exampleAccount().id, profile: { displayName: '工作邮箱', color: null, senderName: 'Lin Wei', useProviderIcon: true, syncWindow: null, syncInterval: null },
+      accountId: exampleAccount().id, profile: { displayName: '工作邮箱', color: null, senderName: 'Lin Wei', useProviderIcon: true, syncWindow: null, syncInterval: null, offlineWindow: null },
     }))
     expect(field).toHaveValue('Lin Wei')
 
     fireEvent.change(field, { target: { value: ' ' } })
     fireEvent.keyDown(field, { key: 'Enter' })
     await waitFor(() => expect(client.updateProfile).toHaveBeenLastCalledWith({
-      accountId: exampleAccount().id, profile: { displayName: '工作邮箱', color: null, senderName: null, useProviderIcon: true, syncWindow: null, syncInterval: null },
+      accountId: exampleAccount().id, profile: { displayName: '工作邮箱', color: null, senderName: null, useProviderIcon: true, syncWindow: null, syncInterval: null, offlineWindow: null },
     }))
   })
 
@@ -172,7 +172,7 @@ describe('accounts dialog', () => {
     const { client, dialog } = renderDialog([exampleAccount(), second])
     fireEvent.change(await within(dialog).findByLabelText('账号名称'), { target: { value: '没按回车' } })
     await userEvent.click(within(dialog).getByRole('button', { name: /^个人邮箱/ }))
-    await waitFor(() => expect(client.updateProfile).toHaveBeenCalledWith({ accountId: exampleAccount().id, profile: { displayName: '没按回车', color: null, senderName: null, useProviderIcon: true, syncWindow: null, syncInterval: null } }))
+    await waitFor(() => expect(client.updateProfile).toHaveBeenCalledWith({ accountId: exampleAccount().id, profile: { displayName: '没按回车', color: null, senderName: null, useProviderIcon: true, syncWindow: null, syncInterval: null, offlineWindow: null } }))
     await waitFor(() => expect(client.getAccount).toHaveBeenCalledWith(second.id))
   })
 
@@ -538,7 +538,7 @@ describe('accounts dialog', () => {
     expect(client.updateProfile).not.toHaveBeenCalled()
     fireEvent.change(picker)
     await waitFor(() => expect(client.updateProfile).toHaveBeenCalledOnce())
-    expect(client.updateProfile).toHaveBeenCalledWith({ accountId: exampleAccount().id, profile: { displayName: '工作邮箱', color: '#fde68a', senderName: null, useProviderIcon: true, syncWindow: null, syncInterval: null } })
+    expect(client.updateProfile).toHaveBeenCalledWith({ accountId: exampleAccount().id, profile: { displayName: '工作邮箱', color: '#fde68a', senderName: null, useProviderIcon: true, syncWindow: null, syncInterval: null, offlineWindow: null } })
     // A preset still works and takes the selection from the custom color.
     await userEvent.click(within(dialog).getByRole('radio', { name: '紫' }))
     expect(within(dialog).getByRole('radio', { name: '紫' })).toHaveAttribute('aria-checked', 'true')
@@ -831,7 +831,7 @@ it('saves a per-account sync window override without touching the connection', a
   await userEvent.click(await screen.findByRole('option', { name: '最近 1 年' }))
   await waitFor(() => expect(client.updateProfile).toHaveBeenCalledWith({
     accountId: exampleAccount().id,
-    profile: { displayName: '工作邮箱', color: null, senderName: null, useProviderIcon: true, syncWindow: 'year1', syncInterval: null },
+    profile: { displayName: '工作邮箱', color: null, senderName: null, useProviderIcon: true, syncWindow: 'year1', syncInterval: null, offlineWindow: null },
   }))
   expect(client.updateConnection).not.toHaveBeenCalled()
 })
@@ -844,9 +844,41 @@ it('saves a per-account sync interval override without touching the connection',
   await userEvent.click(await screen.findByRole('option', { name: '每 30 秒' }))
   await waitFor(() => expect(client.updateProfile).toHaveBeenCalledWith({
     accountId: exampleAccount().id,
-    profile: { displayName: '工作邮箱', color: null, senderName: null, useProviderIcon: true, syncWindow: null, syncInterval: 'seconds30' },
+    profile: { displayName: '工作邮箱', color: null, senderName: null, useProviderIcon: true, syncWindow: null, syncInterval: 'seconds30', offlineWindow: null },
   }))
   expect(client.updateConnection).not.toHaveBeenCalled()
+})
+
+it('saves a per-account offline window override, warns when exceeding sync window, and hides it for POP3 accounts', async () => {
+  const imap = exampleAccount()
+  const pop3 = examplePop3Account()
+  const client = testClient([imap, pop3])
+  const { dialog } = renderDialog([imap, pop3], { accountId: imap.id }, client)
+
+  const select = await within(dialog).findByRole('combobox', { name: '提前下载离线邮件' })
+  expect(select).toHaveTextContent(/跟随全局默认/)
+  expect(within(dialog).queryByText(/当前同步范围更短/)).not.toBeInTheDocument()
+
+  await userEvent.click(select)
+  await userEvent.click(await screen.findByRole('option', { name: '全部已同步邮件' }))
+  await waitFor(() => expect(client.updateProfile).toHaveBeenCalledWith({
+    accountId: imap.id,
+    profile: { displayName: '工作邮箱', color: null, senderName: null, useProviderIcon: true, syncWindow: null, syncInterval: null, offlineWindow: 'all' },
+  }))
+  expect(client.updateConnection).not.toHaveBeenCalled()
+  // Default global syncWindow is days90, so 'all' triggers the exceeds-sync-window hint.
+  expect(await within(dialog).findByText(/当前同步范围更短/)).toBeInTheDocument()
+
+  // Widening this account's syncWindow to 'all' clears the hint.
+  const syncSelect = within(dialog).getByRole('combobox', { name: '同步范围' })
+  await userEvent.click(syncSelect)
+  await userEvent.click(await screen.findByRole('option', { name: '全部邮件' }))
+  await waitFor(() => expect(within(dialog).queryByText(/当前同步范围更短/)).not.toBeInTheDocument())
+
+  // Switching to POP3 hides the per-account offline window selector (POP3 downloads full bodies on sync).
+  await userEvent.click(within(dialog).getByRole('button', { name: /^旧邮箱/ }))
+  await within(dialog).findByLabelText('账号名称')
+  await waitFor(() => expect(within(dialog).queryByRole('combobox', { name: '提前下载离线邮件' })).not.toBeInTheDocument())
 })
 
 it('scrolls the detail pane inside an inner container below the close-button clearance', async () => {

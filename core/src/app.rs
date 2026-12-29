@@ -444,6 +444,12 @@ impl MailxCore {
             events.clone(),
         ));
         let initial_mail = initial_settings.mail;
+        bodies.seed_offline_windows(
+            initial_mail.offline_window,
+            accounts
+                .iter()
+                .filter_map(|account| account.offline_window.map(|w| (account.id.clone(), w))),
+        );
         sync.set_global_sync_window(initial_mail.sync_window);
         sync.set_global_sync_interval(initial_mail.sync_interval);
         pop3.set_global_sync_interval(initial_mail.sync_interval);
@@ -504,6 +510,12 @@ impl MailxCore {
         let reconcile_pop3 = Arc::downgrade(&pop3);
         let reconcile_outbox = Arc::downgrade(&outbox);
         let reconcile_bodies = Arc::downgrade(&bodies);
+        let reconcile_settings_store = shared_settings.clone();
+        let reconcile_settings_sync = Arc::downgrade(&sync);
+        let reconcile_settings_pop3 = Arc::downgrade(&pop3);
+        let reconcile_settings_bodies = Arc::downgrade(&bodies);
+        let reconcile_mark_read = mark_read_on_archive_or_delete.clone();
+        let reconcile_unread_main = unread_counts_main_list_only.clone();
         let e2ee_sync = crate::e2ee_sync::CloudSyncManager::new(
             path,
             &service,
@@ -512,7 +524,7 @@ impl MailxCore {
             events.clone(),
             runtime.clone(),
             rethread_notify.clone(),
-            Arc::new(move |affected_ids| {
+            Arc::new(move |affected_ids, offline_window_only_ids| {
                 let (
                     Some(reconcile_service),
                     Some(reconcile_sync),
@@ -532,16 +544,24 @@ impl MailxCore {
                 // Collect affected accounts and release the `AccountService` mutex BEFORE
                 // calling `start_workers`, because `SyncManager::restart` locks the same
                 // non-reentrant `AccountService` mutex internally.
-                let accounts: Vec<Account> = {
+                let (accounts, offline_only_accounts): (Vec<Account>, Vec<Account>) = {
                     let svc = crate::accounts::lock_service(&reconcile_service);
                     let mut seen = std::collections::HashSet::new();
-                    affected_ids
+                    let accounts: Vec<Account> = affected_ids
                         .iter()
                         .filter(|id| seen.insert(id.as_str()))
                         .filter_map(|id| svc.get(id).ok())
-                        .collect()
+                        .collect();
+                    let offline_only_accounts: Vec<Account> = offline_window_only_ids
+                        .iter()
+                        .filter(|id| seen.insert(id.as_str()))
+                        .filter_map(|id| svc.get(id).ok())
+                        .collect();
+                    (accounts, offline_only_accounts)
                 };
                 for account in &accounts {
+                    let _ = reconcile_bodies
+                        .set_account_offline_window(&account.id, account.offline_window);
                     Self::start_workers(
                         &reconcile_sync,
                         &reconcile_pop3,
@@ -549,6 +569,38 @@ impl MailxCore {
                         account,
                     );
                     reconcile_bodies.notify_offline(&account.id);
+                }
+                for account in &offline_only_accounts {
+                    let _ = reconcile_bodies
+                        .set_account_offline_window(&account.id, account.offline_window);
+                }
+            }),
+            Arc::new(move || {
+                let Some(snap) = reconcile_settings_store
+                    .read()
+                    .ok()
+                    .and_then(|store| store.get().ok())
+                else {
+                    return;
+                };
+                let mail = snap.settings.mail;
+                reconcile_mark_read.store(
+                    mail.mark_read_on_archive_or_delete,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                reconcile_unread_main.store(
+                    mail.unread_counts_main_list_only,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                if let Some(sync) = reconcile_settings_sync.upgrade() {
+                    sync.set_global_sync_window(mail.sync_window);
+                    sync.set_global_sync_interval(mail.sync_interval);
+                }
+                if let Some(pop3) = reconcile_settings_pop3.upgrade() {
+                    pop3.set_global_sync_interval(mail.sync_interval);
+                }
+                if let Some(bodies) = reconcile_settings_bodies.upgrade() {
+                    let _ = bodies.set_offline_window(mail.offline_window, snap.revision);
                 }
             }),
         );
@@ -930,6 +982,18 @@ impl MailxCore {
 
     /// Marks the preference groups touched by a `SettingsPatch` dirty.
     pub fn notify_settings_patch_dirty(&self, patch: &crate::SettingsPatch) {
+        self.notify_settings_patch_dirty_with_previous_mail(patch, None);
+    }
+
+    /// Marks the preference groups touched by a `SettingsPatch` dirty, using
+    /// `previous_mail` when available to separate `PREF_OFFLINE` (`offline_window`)
+    /// from general `PREF_MAIL` edits so unrelated mail preference changes do not
+    /// bump `PREF_OFFLINE`'s HLC (and vice versa).
+    pub fn notify_settings_patch_dirty_with_previous_mail(
+        &self,
+        patch: &crate::SettingsPatch,
+        previous_mail: Option<&crate::settings::MailSettings>,
+    ) {
         use crate::e2ee_sync::model::record_kinds;
         if patch.general.is_some() {
             self.notify_e2ee_dirty(record_kinds::PREF_GENERAL, "singleton", false);
@@ -937,8 +1001,26 @@ impl MailxCore {
         if patch.appearance.is_some() {
             self.notify_e2ee_dirty(record_kinds::PREF_APPEARANCE, "singleton", false);
         }
-        if patch.mail.is_some() {
-            self.notify_e2ee_dirty(record_kinds::PREF_MAIL, "singleton", false);
+        if let Some(next_mail) = patch.mail.as_ref() {
+            match previous_mail {
+                Some(prev) => {
+                    let offline_changed = prev.offline_window != next_mail.offline_window;
+                    let mut prev_without_offline = prev.clone();
+                    prev_without_offline.offline_window = crate::settings::OfflineWindow::Off;
+                    let mut next_without_offline = next_mail.clone();
+                    next_without_offline.offline_window = crate::settings::OfflineWindow::Off;
+                    if prev_without_offline != next_without_offline {
+                        self.notify_e2ee_dirty(record_kinds::PREF_MAIL, "singleton", false);
+                    }
+                    if offline_changed {
+                        self.notify_e2ee_dirty(record_kinds::PREF_OFFLINE, "singleton", false);
+                    }
+                }
+                None => {
+                    self.notify_e2ee_dirty(record_kinds::PREF_MAIL, "singleton", false);
+                    self.notify_e2ee_dirty(record_kinds::PREF_OFFLINE, "singleton", false);
+                }
+            }
         }
         if patch.security.is_some() {
             self.notify_e2ee_dirty(record_kinds::PREF_SECURITY, "singleton", false);
@@ -1344,6 +1426,11 @@ impl MailxCore {
     /// Creates an account and starts syncing it.
     pub fn create_account(&self, request: CreateAccountRequest) -> Result<Account, AppError> {
         let account = self.accounts()?.create(request)?;
+        if account.offline_window.is_some() {
+            let _ = self
+                .bodies
+                .set_account_offline_window(&account.id, account.offline_window);
+        }
         Self::start_workers(&self.sync, &self.pop3, &self.outbox, &account);
         self.bodies.notify_offline(&account.id);
         if account.connection.backend() != crate::accounts::backend::MailBackend::Local {
@@ -1354,6 +1441,11 @@ impl MailxCore {
             );
             self.notify_e2ee_dirty(
                 crate::e2ee_sync::model::record_kinds::SECRET_ACCOUNT,
+                &account.id,
+                false,
+            );
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::ACCOUNT_OFFLINE,
                 &account.id,
                 false,
             );
@@ -1387,6 +1479,11 @@ impl MailxCore {
         );
         self.notify_e2ee_dirty(
             crate::e2ee_sync::model::record_kinds::SECRET_ACCOUNT,
+            &removed.account_id,
+            true,
+        );
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::ACCOUNT_OFFLINE,
             &removed.account_id,
             true,
         );
@@ -1486,12 +1583,11 @@ impl MailxCore {
         &self,
         request: UpdateProfileRequest,
     ) -> Result<Account, AppError> {
-        let (account, queued, interval_changed) = {
+        let (account, queued, interval_changed, offline_window_changed) = {
             let mut service = self.accounts()?;
-            let previous_interval = service
-                .get(&request.account_id)
-                .ok()
-                .and_then(|existing| existing.sync_interval);
+            let existing = service.get(&request.account_id).ok();
+            let previous_interval = existing.as_ref().and_then(|acct| acct.sync_interval);
+            let previous_offline_window = existing.as_ref().and_then(|acct| acct.offline_window);
             let account = service.update_profile(request)?;
             let effective = account
                 .sync_window
@@ -1502,7 +1598,8 @@ impl MailxCore {
                 chrono::Utc::now().date_naive(),
             )?;
             let interval_changed = account.sync_interval != previous_interval;
-            (account, queued, interval_changed)
+            let offline_window_changed = account.offline_window != previous_offline_window;
+            (account, queued, interval_changed, offline_window_changed)
         };
         if queued {
             self.sync.wake_backfill(&account.id);
@@ -1515,12 +1612,24 @@ impl MailxCore {
                 self.sync.on_account_sync_interval_changed(&account.id);
             }
         }
+        if offline_window_changed {
+            let _ = self
+                .bodies
+                .set_account_offline_window(&account.id, account.offline_window);
+        }
         if account.connection.backend() != crate::accounts::backend::MailBackend::Local {
             self.notify_e2ee_dirty(
                 crate::e2ee_sync::model::record_kinds::ACCOUNT,
                 &account.id,
                 false,
             );
+            if offline_window_changed {
+                self.notify_e2ee_dirty(
+                    crate::e2ee_sync::model::record_kinds::ACCOUNT_OFFLINE,
+                    &account.id,
+                    false,
+                );
+            }
         }
         Ok(account)
     }

@@ -600,6 +600,7 @@ pub(crate) fn create_test_graph_account(
             use_provider_icon: true,
             sync_window: None,
             sync_interval: None,
+            offline_window: None,
         },
     );
     service

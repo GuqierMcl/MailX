@@ -487,6 +487,7 @@ impl AccountService {
             use_provider_icon: old.account.use_provider_icon,
             sync_window: old.account.sync_window,
             sync_interval: old.account.sync_interval,
+            offline_window: old.account.offline_window,
         };
         let (mut snapshot, writes) = self.build(request.connection, profile, Some(&old))?;
         snapshot.local_folder_source_policy = request.local_folder_source_policy;
@@ -918,6 +919,7 @@ impl AccountService {
             icon: old.and_then(|s| s.account.icon.clone()),
             sync_window: profile.sync_window,
             sync_interval: profile.sync_interval,
+            offline_window: profile.offline_window,
             email_address: config.email_address,
             provider_id: config.provider_id,
             mailbox_source_id: source,
@@ -1257,6 +1259,9 @@ fn validate_profile(profile: &mut AccountProfileInput) -> Result<(), AppError> {
     }
     if profile.sync_interval == Some(crate::settings::SyncInterval::Invalid) {
         return Err(AppError::validation("syncInterval"));
+    }
+    if profile.offline_window == Some(crate::settings::OfflineWindow::Invalid) {
+        return Err(AppError::validation("offlineWindow"));
     }
     Ok(())
 }
@@ -1654,6 +1659,9 @@ fn canonical_config(
     }
     if let Some(sync_interval) = profile.sync_interval {
         canonical["syncInterval"] = serde_json::json!(sync_interval);
+    }
+    if let Some(offline_window) = profile.offline_window {
+        canonical["offlineWindow"] = serde_json::json!(offline_window);
     }
     encode(&canonical)
 }

@@ -536,7 +536,8 @@ mod tests {
                         "composeAssets": true,
                         "organize": true,
                         "preferences": true,
-                        "networkRoutes": false
+                        "networkRoutes": false,
+                        "offlineCache": false
                     },
                     "autoSync": false
                 }
@@ -546,6 +547,7 @@ mod tests {
         .unwrap();
         assert_eq!(ctx.core.e2ee_sync().status().unwrap().pending_changes, 0);
 
+        // With `offlineCache: false`, resetting `offline_window` must NOT dirty `PREF_MAIL`.
         let result = dispatch(&ctx, RpcScope::Main, "folders_offline_clear_all", json!({}))
             .await
             .unwrap();
@@ -554,7 +556,7 @@ mod tests {
 
         let persisted = ctx.store.get().unwrap();
         assert_eq!(persisted.settings.mail.offline_window, OfflineWindow::Off);
-        assert_eq!(ctx.core.e2ee_sync().status().unwrap().pending_changes, 1);
+        assert_eq!(ctx.core.e2ee_sync().status().unwrap().pending_changes, 0);
 
         assert_eq!(ctx.updated.lock().unwrap().len(), 1);
         assert_eq!(
@@ -571,5 +573,49 @@ mod tests {
         assert_eq!(second["totalBytes"], 0);
         assert_eq!(ctx.updated.lock().unwrap().len(), 1);
         assert_eq!(ctx.badge_changes.load(Ordering::SeqCst), 3);
+
+        // With `offlineCache: true`, resetting `offline_window` marks `PREF_OFFLINE` dirty.
+        ctx.store
+            .patch(SettingsPatch {
+                mail: Some(MailSettings {
+                    offline_window: OfflineWindow::Days30,
+                    ..ctx.store.get().unwrap().settings.mail
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        dispatch(
+            &ctx,
+            RpcScope::Main,
+            "e2ee_sync_save_config",
+            json!({
+                "request": {
+                    "backend": {
+                        "kind": "webdav",
+                        "url": "https://dav.example.com/mailx",
+                        "remotePath": "vault.json",
+                        "username": "u",
+                        "password": { "action": "keep" }
+                    },
+                    "categories": {
+                        "accounts": true,
+                        "secrets": false,
+                        "composeAssets": true,
+                        "organize": true,
+                        "preferences": true,
+                        "networkRoutes": false,
+                        "offlineCache": true
+                    },
+                    "autoSync": false
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ctx.core.e2ee_sync().status().unwrap().pending_changes, 0);
+        dispatch(&ctx, RpcScope::Main, "folders_offline_clear_all", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(ctx.core.e2ee_sync().status().unwrap().pending_changes, 1);
     }
 }

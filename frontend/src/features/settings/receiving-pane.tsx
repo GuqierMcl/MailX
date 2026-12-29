@@ -18,6 +18,7 @@ import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
 import { InboxViewCards } from '@/features/mail/inbox-view-picker'
 import { AUTO_MARK_AS_READ_DELAY_SECONDS, normalizeAutoMarkAsReadDelay } from '@/features/mail/mail-defaults'
+import { OFFLINE_WINDOWS, offlineExceedsSync } from '@/features/mail/offline-window'
 import type { SettingsSection } from './settings-dialog'
 import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
 import {
@@ -31,15 +32,7 @@ import {
 
 const SYNC_INTERVALS: SyncInterval[] = ['seconds30', 'minute1', 'minutes3', 'minutes5', 'minutes15', 'manual']
 const SYNC_WINDOWS: SyncWindow[] = ['days30', 'days90', 'year1', 'all']
-const OFFLINE_WINDOWS: OfflineWindow[] = ['off', 'days7', 'days30', 'days90', 'year1', 'all']
 const AUTO_MARK_AS_READ_CHOICES = [...AUTO_MARK_AS_READ_DELAY_SECONDS.map(String), 'off'] as const
-
-function offlineExceedsSync(offline: OfflineWindow, sync: SyncWindow): boolean {
-  if (offline === 'off') return false
-  const offlineRank: Record<OfflineWindow, number> = { off: 0, days7: 1, days30: 2, days90: 3, year1: 4, all: 5 }
-  const syncRank: Record<SyncWindow, number> = { days30: 2, days90: 3, year1: 4, all: 5 }
-  return offlineRank[offline] > syncRank[sync]
-}
 
 function AttachmentDisplayPreview({ mode }: { mode: AttachmentDisplay }) {
   const [open, setOpen] = useState(false)

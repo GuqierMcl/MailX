@@ -242,6 +242,7 @@ describe("e2ee-sync-helpers", () => {
       useProviderIcon: true,
       syncWindow: null,
       syncInterval: null,
+      offlineWindow: null,
       emailAddress: "a@example.com",
       providerId: null,
       mailboxSourceId: "src-1",

@@ -870,6 +870,14 @@ impl Storage {
         Ok(())
     }
 
+    pub(crate) fn clear_e2ee_offline_cache_tracking(&self) -> Result<(), AppError> {
+        self.db.execute(
+            "DELETE FROM e2ee_sync_records WHERE kind IN (?1, ?2)",
+            rusqlite::params![record_kinds::PREF_OFFLINE, record_kinds::ACCOUNT_OFFLINE],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn is_e2ee_blob_remote_present(&self, blob_id: &str) -> Result<bool, AppError> {
         let present: Option<i64> = self
             .db
@@ -948,6 +956,32 @@ impl Storage {
             };
             let secret_refs = account_secret_refs_from_snapshot(&snap);
             out.push((payload, secret_refs));
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn export_account_offline_windows(
+        &self,
+    ) -> Result<Vec<(String, Option<crate::settings::OfflineWindow>)>, AppError> {
+        let mut out = Vec::new();
+        for id in self.account_ids()? {
+            let backend = self.account_backend(&id)?.backend;
+            if backend == MailBackend::Local {
+                continue;
+            }
+            let raw: Option<String> = self.db.query_row(
+                "SELECT offline_window FROM accounts WHERE id = ?1",
+                [&id],
+                |r| r.get(0),
+            )?;
+            let window = raw
+                .as_deref()
+                .map(|value| {
+                    crate::settings::OfflineWindow::from_db_str(value)
+                        .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))
+                })
+                .transpose()?;
+            out.push((id, window));
         }
         Ok(out)
     }

@@ -126,4 +126,9 @@ impl AccountService {
     pub(crate) fn offline_clear_all(&mut self) -> Result<(u64, u32), AppError> {
         self.storage.offline_clear_all()
     }
+
+    pub(crate) fn reset_enabled_account_offline_windows(&self) -> Result<Vec<String>, AppError> {
+        self.storage
+            .reset_enabled_account_offline_windows(&super::now())
+    }
 }
