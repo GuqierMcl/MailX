@@ -12,6 +12,7 @@ MailX Server 是个人单用户自托管实例，当前处于测试阶段。主�
 - 启动并维护实例唯一的常驻 `MailxCore`，管理事件和有序关闭。
 - 主站 API、SSE、静态工作台，以及独立的正文源；
 - 远程 MCP 的传输、令牌校验与 OAuth 授权服务器；
+- 可选的[附件转存](src/attachment_export/mod.rs)，将选中的邮件附件直接写入服务器上指定的目录，与实例数据分开存放。
 - 实例开关、出站策略装配、健康探针与部署配置。
 
 本包不承担：
@@ -73,6 +74,10 @@ MailX Server 是个人单用户自托管实例，当前处于测试阶段。主�
     image-cache/              # 远程图片缓存
     ...                       # 附件与正文 blob，由 core 管理
 ```
+
+附件转存可使用服务器本机磁盘、独立数据盘或已挂载的网络共享目录，无需 NAS。Windows 和 macOS 上的 Docker Desktop、Linux 主机及兼容的 NAS 均可运行 Linux 镜像，将专用可读写目录挂载到容器的 `/exports`。原生 Linux 和 macOS 部署通过 `MAILX_EXPORT_DIR` 指定绝对路径。Windows 原生 Server 暂不提供附件转存。
+
+服务不创建转存根目录，也不调整目录权限。启用前会在所选目录检测读写、目录同步和无覆盖改名。检测失败时保留原设置，普通下载仍可用。正式使用前先试存附件，重新挂载后核对目录和文件标识是否稳定。转存文件需独立备份。记录与恢复见[转存实例表](../docs/architecture/database-migrations.md#自托管实例的附件转存记录)，启用、迁移与清理见[自托管指南](../docs/guides/zh-CN/self-hosting.md#附件转存到服务器目录)。
 
 停机后将整个 `/data` 与主密钥一起备份、恢复。保留所有文件的原名，`<uuid>` 代表实例 UUID。密钥缺失、配对失败或布局无效会阻止启动。服务启动、重试和 `reset-owner` 都核验邮件库中的实例 UUID。邮件库首次打开成功后，实例要求 `mail/mailx-<uuid>.sqlite3` 完整且与认证库配对。容器默认使用 UID/GID 10001。
 

@@ -745,6 +745,36 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 | `/api/v1/emails/{id}/export` | `GET` | `message/rfc822` 原文 `.eml` 附件下载，带 `nosniff`、`private, no-store` 与安全 `Content-Disposition` |
 | `/api/v1/folders/{id}/export` | `GET`，支持本地和可选中的在线文件夹 | `application/mbox` 流式导出正文已完整落盘的邮件。在线文件夹先调用 `folders_export_mbox` 补齐内容，核对跳过项，在返回 `ready` 后发起下载。 |
 
+### 自托管 Web 附件转存
+
+主站 `/api/v1/attachment-exports` 下的实例专属 HTTP 接口。认证、Origin、CSRF 与其他 Web 写操作一致，JSON 请求最多 64 KiB。响应沿用 API 信封，转存业务错误的 `code` 为 `attachment_export`，`field` 为错误类型。下表为相对路径。
+
+Linux 和 macOS 目标提供下表接口，包括在 Windows 宿主机上运行的 Linux 容器。其他目标（含 Windows 原生 Server）只提供经过会话验证的 `GET /settings`，返回 `supported: false`，Web 隐藏转存入口。
+
+支持转存时，`mounted` 表示服务能否打开转存根目录并通过路径检查。本地目录、容器卷和网络共享目录使用同一判断。启用前另行检测所选目录。若目标目录不支持无覆盖改名，检测和启用请求返回 HTTP 503 与 `field: unsupported`，原设置不变。
+
+| 方法和路径 | 输入与结果 |
+| --- | --- |
+| GET、PATCH `/settings` | 读回 `settings, mounted, problem`。修改传 `revision, enabled, folder, independent`，folder 为目录 ID。版本冲突返回 409。 |
+| GET、POST `/directories` | 查询传 `id, name, offset`。空 ID 表示根，名称仅过滤当前层。返回 `items, trail, hasMore`，每页 20 个目录，层级和目录均含 ID 与相对路径。创建传 `parent, name`，限单级目录。转存或删除仍然保留的名称返回 409，文件操作繁忙时返回 `busy`。POST `/directories/test` 传 `id` 测试发布并返回 `hardLinks`。 |
+| GET `/directories/favorites`、PUT 或 DELETE `/directories/{id}/favorite` | 收藏列表返回 `id, path, problem`。增删仅改变当前实例收藏，失效目录可取消收藏。 |
+| POST `/jobs` | `requestId` 为 UUID，另传 `revision, emailId, attachmentIds`。省略 `folders` 跟随默认目录，显式传入时限 1 至 32 个不同目录，最多 1000 个保存位置。同一请求号携带不同内容返回 409，接受后返回 `id`。响应不明时按原请求号读取详情，仅在用户确认后按原号和原参数重试。 |
+| GET `/jobs/summary` | `active` 为未结束任务数，`attention` 为包含等待或失败位置的可见任务数，按任务去重。`latest` 为最新任务 ID，无任务时为 null。 |
+| GET `/jobs` | 可选 `cursor, group, status, hidden, account, folderId, folder, name, migration, since, until`。按创建时间及同秒入队顺序倒序，`group` 可选 `active, attention, finished, shelved`，`hidden=true` 单独查已移出。目录 ID 精确匹配，名称匹配附件原名、安全名或实际目标名。返回 `items, next, hasMore, accounts, attention`，每页 20 个任务，下页传回 `next`。`attention` 统计应用邮箱、目录、文件名、位置状态、日期和类型筛选后仍有等待或失败位置的可见任务数，按任务去重，忽略 `cursor, group, hidden`。`group=attention` 要求同一保存位置同时匹配筛选条件和等待或失败状态。`group=shelved` 同样要求匹配位置已搁置。每个任务统计所有位置，含 `cancelling, shelved, unverified, cancellable, fallback` 等数量。 |
+| GET `/jobs/{id}` | 传可选 `after`（上页末明细 ID）和 `status`，返回 `job, items, hasMore`，每批 50 个位置。明细包含 `id, attachment, originalName, base, name, path, folder, status, kind, error, location, oldPath, oldName, source, cancellable, unverified, canShelve`。`originalName` 仅供展示和检索，邮件未提供原名时使用安全名 `base`。`status` 筛选接受 `queued, running, waiting, done, failed, cancelled, cancelling, shelved, unverified, active, attention`。`kind` 可为 `copy, link, existing, fallback`。待核验重试先核实实际编号目标。 |
+| POST `/jobs/{id}/cancel`、`/jobs/{id}/retry` | JSON 对象 `{}` 操作整个任务，`itemIds` 指定本任务的明细 ID，要求非空且不重复。仅取消尚能安全取消的位置或重排失败位置，返回 `id, changed, skipped`。有效选择无适用项时 `changed` 为 0，停用转存后重试返回 409。已登记写入的位置进入 `cancelling`，核对并清理临时文件后才变为 `cancelled`。 |
+| POST `/jobs/{id}/shelve`、`/jobs/{id}/unshelve` | 必传非空且不重复的 `itemIds`，均须属于本任务。只有带发布记录且处于失败或等待的 `canShelve` 位置可以搁置。搁置保留发布记录，停止自动处理及提醒。恢复到 `failed` 和 `unverified`，由用户手动重试。返回 `id, changed, skipped`。 |
+| POST `/jobs/batch` | `ids` 为 1 至 20 个不同任务 ID，`action` 为 `retry, cancel, hide, restore`。按任务返回 `id, changed, skipped`，重试和取消按位置计数，移出和恢复按任务计数。含未完成、待核验或已搁置位置的任务不可移出。移出保留任务、请求号和文件。 |
+| GET `/migrations/{id}/cleanup-candidates` | 返回该迁移全部符合条件的旧位置 `id, label`，独立于详情翻页。删除时重新核验。 |
+| GET `/files` | 可选 `offset, account, folder, folderId, locationId, name, since, until`，任务和文件时间范围均为 Unix 秒，左闭右开。目录及位置 ID 精确匹配。返回 `items, accounts, hasMore`，每页 20 个位置，只读记录，返回 `checked=false, shared=null`。邮箱选项包含 `id, name, local`。 |
+| POST `/files/verify` | 传 `id`，返回同 GET `/files` 的单个核验结果。`checked=true` 表示检查已执行，结合 `problem` 判断结果。正常位置成功时 `shared` 表示当前硬链接数大于 1。删除中断时 `recovery` 为 `staged, original, missing, blocked` 之一，分别表示已隔离、在原位、两处均缺失和无法确认。 |
+| POST `/migrations/preview`、`/migrations` | 预览传 `revision, folder, independent`，返回有效数量、字节、跳过项与 `token`。提交传 `destination`（同预览参数）、`requestId, token`，核对后原子切换并排队。 |
+| POST `/files/preview-delete` | 传入当前选中的 `ids`，最多 20 个。`last` 列出在所选位置以外无法核实其他完好副本的记录 ID。`interrupted` 列出上次删除中断的记录 ID。 |
+| POST `/files/delete`、`/migrations/{id}/cleanup` | `ids` 为位置 ID 数组，`proof` 包含 `password` 和可选 `totpCode`。普通删除最多 20 项，另传预览的 `last` 和 `interrupted` 数组，后者省略视为空。若出现未经确认的最后位置或中断列表变化，返回 409 和 `field: review`，整批未删除，需重新预览并确认。迁移清理最多 1000 项，仅限本次成功迁移的旧默认位置，新位置必须仍有效。复验后逐项返回 `id, error`。 |
+| POST `/files/{id}/restore` | 仅传新的 `proof`，恢复一个中断位置。复验原位或将隔离文件移回未占用的原名，无文件和身份不符时拒绝。返回包含一项 `id, error` 的数组。 |
+
+SSE 的 `attachment-export` 事件仅触发重查，`settings: true` 提示更新设置和收藏，`files: true` 提示复核保存位置。浏览器在事件流首次接通和重连时补读。在途读取和翻页完成后合并处理期间收到的通知，启动页尚无事件流时轮询设置与任务。
+
 ### 归档（仅本机）
 
 `archiveEmails(emailIds)` 对应 `emails_archive`，`unarchiveEmails(emailIds)` 对应 `emails_unarchive`，参数均为 `{ emailIds }`，返回 `ArchiveOutcome { processedCount, changedCount, undoToken }`（无变化时 undoToken 为 null）；只开放给主窗口。归档**只改本机显示，不向服务器发任何命令**：邮件仍在服务器的 INBOX 里，其他设备和网页版照常显示。命名预留了以后按账号加“同时移到服务器归档文件夹”的策略，前端接口不需要变。

@@ -88,6 +88,7 @@ Recreate the container after changing deployment settings. Server options such a
 | `PUID`, `PGID` | Service UID and GID (default `10001`). Use a matching owner for existing bind mounts. |
 | `MAILX_BIND`, `MAILX_BODY_BIND` | The main listener defaults to `0.0.0.0:8080`. Setting either `MAILX_BODY_BIND` or `MAILX_BODY_ORIGIN` starts a separate body listener, by default on `0.0.0.0:8081`. |
 | `MAILX_BODY_ORIGIN` | The URL the browser uses to reach the separate body origin. Setting just the body listener defaults to `http://127.0.0.1:<body-port>`. Specify a reachable origin for access from another device. |
+| `MAILX_EXPORT_DIR` | Optional attachment export root. Defaults to `/exports` in the Linux container. Use an absolute path for native Linux and macOS deployments. An unreadable configuration file disables exports only. |
 | `MAILX_DATA_DIR`, `MAILX_STATIC_DIR` | Persistent data and built frontend. The image uses `/data` and `/app/static`. A blank data directory value or first line in its file prevents startup. |
 | `MAILX_MASTER_KEY_FILE` or `MAILX_MASTER_KEY` | Optional 32-byte key in hex, Base64, or Base64url. When both are absent, a key is auto-generated and saved to `/data/auth/master.key`. Mount a read-only secret outside `/data` if you want the key stored separately from data. |
 
@@ -145,6 +146,49 @@ Open **Settings → Server** to see the running version, startup status, body or
 A local TUN proxy such as Clash/Mihomo or sing-box resolves IMAP, SMTP and remote-image hosts into its own fake-IP ranges (`198.18.0.0/15`, `2001:2::/48`). MailX accepts those addresses only when the target is given as a hostname: TLS still verifies the certificate for that name, so the mapping cannot redirect the connection to an unverified peer. A target written as a literal fake-IP address is still rejected, and link-local and cloud metadata addresses stay blocked.
 
 Where the proxy offers a SOCKS5 or HTTP CONNECT endpoint, configure it on the account or service instead and let the proxy resolve the name, rather than relying on the fake-IP range.
+
+## Save attachments to a folder on the server
+
+MailX Server saves attachments directly to a folder you specify on the server. On a Linux server, you can use a local folder or a separate data disk without a NAS. You can also use a NAS share mounted on the server. Your phone or computer only needs access to MailX.
+
+- **Docker** — Run the Linux container in Docker Desktop on Windows or macOS, on a Linux host, or on a NAS that supports the image.
+- **Native Server** — On Linux and macOS, set `MAILX_EXPORT_DIR` to the absolute path of a dedicated folder. The native Windows server does not currently offer attachment exports. You can still download attachments in your browser.
+
+For Docker, keep the existing data volume, add this mount under `volumes` in Compose, then recreate the container. This example uses `/srv/mailx-attachments` on a Linux host. Set `source` to an existing dedicated folder on your host. For a network share, mount it on the host first and confirm that you can read and write files.
+
+```yaml
+- type: bind
+  source: /srv/mailx-attachments
+  target: /exports
+  bind:
+    create_host_path: false
+```
+
+**Choose a compatible folder.** Before enabling exports, MailX checks that it can read and write files, flush directory changes to storage, and rename files without replacing existing ones. Some Docker Desktop and NFS mounts fail the rename check even when reads, writes and hard links work. If the check fails, MailX cannot enable exports to that folder. You can still read mail and download attachments. Try a different mount or map a local folder on the host into the container.
+
+**Start with a test attachment.** Check the file name and contents in the destination folder. On SMB, pay particular attention to non-ASCII names.
+
+**If you use a network share**, check the status in **Files** after remounting the share. Some mounts assign new identifiers to unchanged folders or files, so MailX may report a change. Check the mount source and file contents before switching to storage with stable identifiers. If another app edits a file directly on the share, the mount may still show a cached copy. Confirm both sides agree before cleanup.
+
+1. Grant the service user read and write access. Restrict writes to trusted users and give other apps read-only access where possible. Keep instance data, keys and website files separate, including nested mounts. The service leaves root folder creation and ownership to you.
+2. Open **Settings → Server → Configure attachment export** to switch between **Settings**, **Folders**, **Tasks** and **Files**. Turning on exports for the first time or choosing **Set default folder** opens **Folders**. Choose or create a subfolder, select **Set as default** and confirm **Set as default and enable**. Cancelling keeps any new folder and leaves exports off. All mailboxes, Spaces and devices share this default. Export actions stay hidden in messages until you configure the export root and enable exports.
+3. Use **Save on server** for the default folder or **Save to folders…** for multiple destinations. Only selected folders receive files. MailX adds numbers to avoid replacing existing files. Files awaiting verification, set aside or pending removal keep their names. New exports use numbered names even if the original is temporarily missing. MailX also avoids common case and Unicode composition variants of reserved names. Choose a different name for new folders. Jobs continue after you close the page. Open **Tasks** to see results, cancel remaining items or retry failures. Once the default folder is valid, you can turn exports on or off from the card. When you turn exports off, MailX keeps your settings and continues processing accepted tasks. Turn exports back on to submit new tasks or retry failed items.
+4. On the details page, **File storage method** applies to all accounts, Spaces and folders. Your choice is saved immediately and affects only new jobs. The default, **Prefer hard links**, lets multiple names share one file. In-place edits affect every link. Removing one name leaves other links intact. Across filesystems, at a link limit or where links are unsupported, MailX saves a separate copy and reports it in the job. Choose **Always make independent copies** before exporting to keep edits independent. Check job results for read-only storage, insufficient space or unsupported safe renames.
+5. In **Folders**, browse or search the current level, create a subfolder or star a favorite. The default folder appears first. The actions menu lets you test access, copy a relative path or open the folder's tasks and files. Removing a favorite keeps the folder and files. Select the folder again if its identity changes. Changing the default affects future exports. MailX checks previous files and previews migration only when you select **Also migrate existing files**. Only verified files saved through the old default qualify for migration. If more than 1,000 locations qualify, you can only change the default folder. Migration preserves originals and leaves manually filed items in place. Verify the new files before cleaning up old locations in task details.
+6. **Tasks** groups recent exports by date. Filter by mailbox, type, folder, file name, position state or date. You can search for the original attachment name or the saved name. If the sender supplied no file name, MailX generates one. The tab badge counts all tasks that need attention. **Needs attention** in the list counts tasks with waiting or failed positions that match your filters. As you scroll, the toolbar shows the page number and how many tasks are on that page. Selecting tasks reveals the selection count and bulk actions. **Select page** selects up to 20 tasks on the current page. You can also open a task and select individual positions to retry or cancel. Whole-task actions include positions outside the current filter. **Hide tasks** keeps exported files. Restore records under **Hidden** before they expire. MailX clears finished tasks on the next submission after 30 days and keeps unfinished tasks, pending verification records and tasks with locations set aside.
+7. **Files** keeps a separate record of saved locations. Open a file from a folder or a task. Records appear first while MailX checks the files on the current page. Wait for a check to finish before selecting a location. Review each last known copy and any new warnings before removing files. Manage files changed by other apps directly in the destination folder.
+
+### Interruptions and recovery
+
+- If you lose the response to an export, choose **Check again**. If the outcome is still unclear, choose **Retry original request** on the same page. After a reload or a new login, check **Tasks** first to see whether the server accepted your request.
+- If the export root is missing or opening a folder reports a network disconnect or timeout, jobs wait and checks become less frequent. Once the folder is available, you can test access again in **Folders**. For read, write or permission errors, check the destination folder and existing files before retrying failed locations. A cancelled write stays in **Cancelling** until MailX finishes cleaning up temporary files. Once the final save begins, that location can no longer be cancelled.
+- If a file may have been saved but cannot be verified, select its location in task details and choose **Set aside**. MailX keeps the files and records and pauses work and alerts for those locations. Other failures still trigger alerts. After checking the destination folder, open **Set aside**, choose **Restore for review** and retry manually.
+- You can close the dialog while changing the default folder, migrating, cleaning up, restoring or removing files. The server may still be working. Return to attachment exports to see the results. If the outcome is unclear, refresh and check before trying again.
+- After an interrupted removal, open **Files** and check the status. Choose **Restore file** or **Continue removal**. Restoring cannot overwrite an occupied name. If the file is gone, you can only remove its record. Check the destination folder first if MailX cannot confirm the file identity. Removal, restoration and migration cleanup require your local password and second factor if enabled.
+
+A forced shutdown may leave temporary files starting with `.mailx-` in the destination folder, including empty files and hard links to complete files. After a restart, MailX only recovers temporary files whose identities match the job records. If any remain, check the jobs, stop MailX and verify your backup and the origin of each file. Avoid deleting files in bulk by prefix.
+
+Messages and exports have separate lifetimes. The last removal may be irreversible. Snapshots, trash and other links can delay space recovery. Back up the export folder separately. Stop the service before backing up `/data` and its matching master key. Test a restore in an isolated environment first. Verify folder and file identities again after restoring to another disk.
 
 ## Reverse proxy and optional dual-origin hardening
 
