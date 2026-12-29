@@ -1,13 +1,39 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Alert02Icon, CheckmarkCircle02Icon, CloudSyncIcon, Shield01Icon } from '@hugeicons/core-free-icons'
+import {
+  Alert02Icon,
+  CheckmarkCircle02Icon,
+  CloudSyncIcon,
+  Copy01Icon,
+  Edit02Icon,
+  MoreHorizontalIcon,
+  Shield01Icon,
+  Tick02Icon,
+} from '@hugeicons/core-free-icons'
 import { ErrorNotice } from '@/components/error-notice'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { writeClipboardText } from '@/lib/clipboard'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import type {
@@ -405,6 +431,13 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
   const status = statusQuery.data
   const [actionError, setActionError] = useState<unknown>(null)
   const [noticeText, setNoticeText] = useState<string | null>(null)
+  const [switchingProvider, setSwitchingProvider] = useState(false)
+  const [locationCopyState, setLocationCopyState] = useState<'idle' | 'copied'>('idle')
+  const copyTimerRef = useRef<number | null>(null)
+
+  // Destructive confirmation dialogs
+  const [disconnectConfirmOpen, setDisconnectConfirmOpen] = useState(false)
+  const [clearSecretsConfirmOpen, setClearSecretsConfirmOpen] = useState(false)
 
   // One-step provider setup modal state
   const [providerModalKind, setProviderModalKind] = useState<E2eeBackendKind | null>(null)
@@ -412,10 +445,37 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
   const [modalRoute, setModalRoute] = useState<ServiceRoute>({ kind: 'inherit' })
   const [modalRoutePassword, setModalRoutePassword] = useState<SecretUpdate>({ action: 'keep' })
   const [modalRoutePwVersion, setModalRoutePwVersion] = useState(0)
+  const [modalVaultMode, setModalVaultMode] = useState<'create' | 'existing'>('create')
   const [modalPassphrase, setModalPassphrase] = useState('')
   const [modalPassphraseConfirm, setModalPassphraseConfirm] = useState('')
+  const [modalAutoSync, setModalAutoSync] = useState(true)
+  const [modalSyncSecrets, setModalSyncSecrets] = useState(false)
   const [modalError, setModalError] = useState<unknown>(null)
+  const [modalValidationMessage, setModalValidationMessage] = useState<string | null>(null)
   const [modalTestResult, setModalTestResult] = useState<E2eeConnectionTestResult | null>(null)
+
+  const webdavUrlInputRef = useRef<HTMLInputElement | null>(null)
+  const s3EndpointInputRef = useRef<HTMLInputElement | null>(null)
+  const s3BucketInputRef = useRef<HTMLInputElement | null>(null)
+  const repoSlugInputRef = useRef<HTMLInputElement | null>(null)
+  const modalPassphraseInputRef = useRef<HTMLInputElement | null>(null)
+  const modalConfirmPassphraseInputRef = useRef<HTMLInputElement | null>(null)
+  const modalTestSeqRef = useRef(0)
+
+  const invalidateModalTest = () => {
+    modalTestSeqRef.current += 1
+    setModalTestResult(null)
+    setModalValidationMessage(null)
+    setModalError(null)
+  }
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current)
+      }
+    }
+  }, [])
 
   // Dangerous connection confirmation dialog (WebDAV/S3 only)
   const [dangerConfirm, setDangerConfirm] = useState<PendingDangerConfirm | null>(null)
@@ -427,6 +487,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
   const [unlockError, setUnlockError] = useState<unknown>(null)
   const [mergePreview, setMergePreview] = useState<E2eeMergePreview | null>(null)
   const [mergeStrategy, setMergeStrategy] = useState<E2eeMergeStrategy>('merge')
+  const [mergeEnableSecrets, setMergeEnableSecrets] = useState(false)
   const [pendingUnlockPassphrase, setPendingUnlockPassphrase] = useState('')
   const [mergeError, setMergeError] = useState<unknown>(null)
 
@@ -497,24 +558,41 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
   })
 
   const modalTestMutation = useMutation({
-    mutationFn: () =>
-      client.e2eeSyncTestConnection({
+    mutationFn: async () => {
+      const seq = ++modalTestSeqRef.current
+      const result = await client.e2eeSyncTestConnection({
         backend: toBackendInput(modalForm),
         route: modalRoute,
         routePassword: modalRoutePassword,
-      }),
-    onSuccess: (result) => {
+      })
+      return { seq, result }
+    },
+    onSuccess: ({ seq, result }) => {
+      if (seq !== modalTestSeqRef.current) return
       setModalError(null)
+      setModalValidationMessage(null)
       setModalTestResult(result)
-      if (result.remoteVaultExists) {
-        setModalPassphraseConfirm('')
+      if (result.reachable && !result.remoteIncompatibleFormat) {
+        if (result.remoteVaultExists) {
+          setModalVaultMode('existing')
+          setModalPassphraseConfirm('')
+        } else {
+          setModalVaultMode((prev) => {
+            if (prev !== 'create') {
+              queueMicrotask(() => modalConfirmPassphraseInputRef.current?.focus())
+            }
+            return 'create'
+          })
+        }
       }
       if (result.certificateRejected) {
         setCertDraft(result.certificateRejected.sha256)
       }
     },
     onError: (err) => {
+      if (providerModalKind === null) return
       setModalTestResult(null)
+      setModalValidationMessage(null)
       setModalError(err)
     },
   })
@@ -522,15 +600,46 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
   const saveProviderMutation = useMutation({
     mutationFn: async ({
       editingSameUnlocked,
+      vaultMode,
+      autoSync,
+      syncSecrets,
+      hasVerifiedExistingVault,
     }: {
       editingSameUnlocked: boolean
+      vaultMode: 'create' | 'existing'
+      autoSync: boolean
+      syncSecrets: boolean
+      hasVerifiedExistingVault: boolean
     }) => {
       if (!status) throw new Error('status not loaded')
+      if (!editingSameUnlocked && vaultMode === 'existing' && !hasVerifiedExistingVault) {
+        const probe = await client.e2eeSyncTestConnection({
+          backend: toBackendInput(modalForm),
+          route: modalRoute,
+          routePassword: modalRoutePassword,
+        })
+        if (!probe.reachable) {
+          return { kind: 'probeFailed' as const, probe }
+        }
+        if (probe.remoteIncompatibleFormat) {
+          return { kind: 'probeIncompatible' as const, probe }
+        }
+        if (!probe.remoteVaultExists) {
+          return { kind: 'needsCreateConfirm' as const, probe }
+        }
+      }
+
       const wasUnconfigured = status.phase === 'unconfigured' || !status.backend
+      const previousCategories = status.categories
+      const previousRoute = status.route
+      const nextCategories = editingSameUnlocked
+        ? status.categories
+        : { ...status.categories, secrets: syncSecrets }
+      const nextAutoSync = editingSameUnlocked ? status.autoSync : autoSync
       const savedStatus = await client.e2eeSyncSaveConfig({
         backend: toBackendInput(modalForm),
-        categories: status.categories,
-        autoSync: status.autoSync,
+        categories: nextCategories,
+        autoSync: nextAutoSync,
         route: modalRoute,
         routePassword: modalRoutePassword,
       })
@@ -548,10 +657,17 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
         return { kind: 'unlocked' as const, outcome, passphrase: modalPassphrase }
       } catch (err) {
         if (wasUnconfigured) {
-          // Roll back half-saved uninitialized config so closing the modal does not
-          // strand a first-time user in the confusing Locked state for a nonexistent vault.
+          // Roll back half-saved uninitialized config (including categories and route) so closing
+          // the modal never strands a first-time user in Locked or retains partial edits.
           try {
-            const reverted = await client.e2eeSyncDisconnect()
+            let reverted = await client.e2eeSyncDisconnect()
+            reverted = await client.e2eeSyncSaveConfig({
+              backend: null,
+              categories: previousCategories,
+              autoSync: false,
+              route: previousRoute,
+              routePassword: { action: 'keep' },
+            })
             updateCachedStatus(reverted)
           } catch {
             // Preserve the original setup error.
@@ -561,9 +677,28 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
       }
     },
     onSuccess: (result) => {
+      if (result.kind === 'probeFailed' || result.kind === 'probeIncompatible') {
+        setModalError(null)
+        setModalValidationMessage(null)
+        setModalTestResult(result.probe)
+        if (result.probe.certificateRejected) {
+          setCertDraft(result.probe.certificateRejected.sha256)
+        }
+        return
+      }
+      if (result.kind === 'needsCreateConfirm') {
+        setModalError(null)
+        setModalTestResult(result.probe)
+        setModalVaultMode('create')
+        setModalValidationMessage(t('syncBackup.probeEmptyRequiresConfirm'))
+        queueMicrotask(() => modalConfirmPassphraseInputRef.current?.focus())
+        return
+      }
       setModalError(null)
+      setModalValidationMessage(null)
       setActionError(null)
       setProviderModalKind(null)
+      setSwitchingProvider(false)
       setModalPassphrase('')
       setModalPassphraseConfirm('')
       setModalTestResult(null)
@@ -575,6 +710,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
       if (result.outcome.state === 'needsMergeConfirmation') {
         setPendingUnlockPassphrase(result.passphrase)
         setMergeStrategy('merge')
+        setMergeEnableSecrets(false)
         setMergeError(null)
         setMergePreview(result.outcome.preview)
       } else {
@@ -593,13 +729,55 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
       }
     },
     onError: (err) => {
+      setModalValidationMessage(null)
       setModalError(err)
     },
   })
 
   const setupUnlockMutation = useMutation({
-    mutationFn: async ({ pass, strategy }: { pass: string; strategy: E2eeMergeStrategy | null }) =>
-      client.e2eeSyncSetupOrUnlock({ passphrase: pass, confirmMerge: strategy }),
+    mutationFn: async ({
+      pass,
+      strategy,
+      enableSecrets,
+    }: {
+      pass: string
+      strategy: E2eeMergeStrategy | null
+      enableSecrets?: boolean
+    }) => {
+      const enabledSecretsBeforeMerge = Boolean(
+        enableSecrets && status && status.backend && !status.categories.secrets,
+      )
+      const previousCategories = status?.categories
+      if (enabledSecretsBeforeMerge && status?.backend) {
+        const updated = await client.e2eeSyncSaveConfig({
+          backend: toBackendInput(emptyBackendForm(status.backend)),
+          categories: { ...status.categories, secrets: true },
+          autoSync: status.autoSync,
+          route: status.route,
+          routePassword: { action: 'keep' },
+        })
+        updateCachedStatus(updated)
+      }
+      try {
+        return await client.e2eeSyncSetupOrUnlock({ passphrase: pass, confirmMerge: strategy })
+      } catch (err) {
+        if (enabledSecretsBeforeMerge && status?.backend && previousCategories) {
+          try {
+            const reverted = await client.e2eeSyncSaveConfig({
+              backend: toBackendInput(emptyBackendForm(status.backend)),
+              categories: previousCategories,
+              autoSync: status.autoSync,
+              route: status.route,
+              routePassword: { action: 'keep' },
+            })
+            updateCachedStatus(reverted)
+          } catch {
+            // Preserve the original merge error.
+          }
+        }
+        throw err
+      }
+    },
     onSuccess: (outcome, vars) => {
       setActionError(null)
       setUnlockError(null)
@@ -609,11 +787,13 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
         setUnlockPassphrase('')
         setPendingUnlockPassphrase(vars.pass)
         setMergeStrategy('merge')
+        setMergeEnableSecrets(false)
         setMergePreview(outcome.preview)
       } else {
         setUnlockDialogOpen(false)
         setUnlockPassphrase('')
         setMergePreview(null)
+        setMergeEnableSecrets(false)
         setPendingUnlockPassphrase('')
         setNoticeText(t('syncBackup.unlockedNotice'))
         updateCachedStatus(outcome.status)
@@ -678,10 +858,15 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
     mutationFn: () => client.e2eeSyncDisconnect(),
     onSuccess: (next) => {
       setActionError(null)
+      setDisconnectConfirmOpen(false)
+      setSwitchingProvider(false)
       setNoticeText(t('syncBackup.disconnectedNotice'))
       updateCachedStatus(next)
     },
-    onError: (err) => setActionError(err),
+    onError: (err) => {
+      setDisconnectConfirmOpen(false)
+      setActionError(err)
+    },
   })
 
   const changePassMutation = useMutation({
@@ -754,10 +939,14 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
     mutationFn: () => client.e2eeSyncClearRemoteSecrets(),
     onSuccess: (next) => {
       setActionError(null)
+      setClearSecretsConfirmOpen(false)
       setNoticeText(t('syncBackup.remoteSecretsClearedNotice'))
       updateCachedStatus(next)
     },
-    onError: (err) => setActionError(err),
+    onError: (err) => {
+      setClearSecretsConfirmOpen(false)
+      setActionError(err)
+    },
   })
 
   const exportBackupMutation = useMutation({
@@ -882,7 +1071,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
   const normalizeBaseUrl = (value: string, fallback: string) =>
     value.trim().replace(/\/+$/g, '') || fallback
   const isEditingSameUnlockedBackend = (() => {
-    if (!providerModalKind || !status.backend || status.backend.kind !== providerModalKind || !isUnlocked) {
+    if (!status.backend || status.backend.kind !== modalForm.kind || !isUnlocked) {
       return false
     }
     const saved = status.backend
@@ -940,20 +1129,23 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
 
   const openProviderModal = (kind: E2eeBackendKind) => {
     const existingSame = status.backend?.kind === kind ? status.backend : null
+    modalTestSeqRef.current += 1
+    setSwitchingProvider(false)
     setModalForm(emptyBackendForm(existingSame, kind))
     setModalRoute(status.route)
     setModalRoutePassword({ action: 'keep' })
     setModalPassphrase('')
     setModalPassphraseConfirm('')
+    setModalVaultMode(existingSame && status.vaultId ? 'existing' : 'create')
+    setModalAutoSync(existingSame && isUnlocked ? status.autoSync : true)
+    setModalSyncSecrets(status.categories.secrets)
     setModalError(null)
+    setModalValidationMessage(null)
     setModalTestResult(null)
     setProviderModalKind(kind)
   }
 
-  const modalCreatingNewVault =
-    !isEditingSameUnlockedBackend && Boolean(modalTestResult?.reachable && !modalTestResult.remoteVaultExists)
-  const modalJoiningExistingVault =
-    !isEditingSameUnlockedBackend && Boolean(modalTestResult?.reachable && modalTestResult.remoteVaultExists)
+  const modalCreatingNewVault = !isEditingSameUnlockedBackend && modalVaultMode === 'create'
   const modalPassphraseMismatch =
     modalCreatingNewVault &&
     modalPassphraseConfirm.length > 0 &&
@@ -961,8 +1153,96 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
   const modalIsJianguoyun =
     modalForm.kind === 'webdav' && modalForm.webdavUrl.toLowerCase().includes('jianguoyun.com')
 
+  const validateConnectionFields = (): boolean => {
+    if (modalForm.kind === 'webdav' && modalForm.webdavUrl.trim().length === 0) {
+      setModalError(null)
+      setModalValidationMessage(t('syncBackup.validationWebdavUrlRequired'))
+      webdavUrlInputRef.current?.focus()
+      return false
+    }
+    if (modalForm.kind === 's3') {
+      if (modalForm.s3Endpoint.trim().length === 0) {
+        setModalError(null)
+        setModalValidationMessage(t('syncBackup.validationS3EndpointRequired'))
+        s3EndpointInputRef.current?.focus()
+        return false
+      }
+      if (modalForm.s3Bucket.trim().length === 0) {
+        setModalError(null)
+        setModalValidationMessage(t('syncBackup.validationS3BucketRequired'))
+        s3BucketInputRef.current?.focus()
+        return false
+      }
+    }
+    if (modalIsRepoKind && modalForm.repoSlug.trim().length === 0) {
+      setModalError(null)
+      setModalValidationMessage(t('syncBackup.validationRepoRequired'))
+      repoSlugInputRef.current?.focus()
+      return false
+    }
+    setModalValidationMessage(null)
+    return true
+  }
+
+  const handleModalTestClick = () => {
+    if (!validateConnectionFields()) return
+    setModalError(null)
+    modalTestMutation.mutate()
+  }
+
+  const handleModalSaveClick = () => {
+    if (!validateConnectionFields()) return
+    if (!isEditingSameUnlockedBackend) {
+      if (modalPassphrase.length === 0) {
+        setModalError(null)
+        setModalValidationMessage(t('syncBackup.validationPassphraseRequired'))
+        modalPassphraseInputRef.current?.focus()
+        return
+      }
+      if (modalVaultMode === 'create') {
+        if (modalPassphraseConfirm.length === 0) {
+          setModalError(null)
+          setModalValidationMessage(t('syncBackup.validationConfirmPassphraseRequired'))
+          modalConfirmPassphraseInputRef.current?.focus()
+          return
+        }
+        if (modalPassphrase !== modalPassphraseConfirm) {
+          setModalError(null)
+          setModalValidationMessage(t('syncBackup.validationPassphraseMismatch'))
+          modalConfirmPassphraseInputRef.current?.focus()
+          return
+        }
+      } else if (
+        modalTestResult?.reachable &&
+        !modalTestResult.remoteIncompatibleFormat &&
+        !modalTestResult.remoteVaultExists
+      ) {
+        setModalError(null)
+        setModalVaultMode('create')
+        setModalValidationMessage(t('syncBackup.probeEmptyRequiresConfirm'))
+        queueMicrotask(() => modalConfirmPassphraseInputRef.current?.focus())
+        return
+      }
+    }
+    const hasVerifiedExistingVault = Boolean(
+      modalTestResult?.reachable &&
+        !modalTestResult.remoteIncompatibleFormat &&
+        modalTestResult.remoteVaultExists,
+    )
+    setModalError(null)
+    setModalValidationMessage(null)
+    saveProviderMutation.mutate({
+      editingSameUnlocked: isEditingSameUnlockedBackend,
+      vaultMode: modalVaultMode,
+      autoSync: modalAutoSync,
+      syncSecrets: modalSyncSecrets,
+      hasVerifiedExistingVault,
+    })
+  }
+
   const applyDangerConfirm = () => {
     if (!dangerConfirm) return
+    invalidateModalTest()
     if (dangerConfirm.kind === 'http') {
       setModalForm((prev) => ({ ...prev, allowInsecureHttp: true, trustedCert: '' }))
     } else {
@@ -989,12 +1269,15 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
       return {
         provider: 'WebDAV',
         location: `${b.url}${b.remotePath ? ` (${b.remotePath})` : ''}`,
+        copyText: b.url.trim() || null,
       }
     }
     if (b.kind === 's3') {
+      const loc = `${b.bucket}${b.prefix ? `/${b.prefix}` : ''}`
       return {
         provider: 'S3',
-        location: `${b.bucket}${b.prefix ? `/${b.prefix}` : ''}`,
+        location: loc,
+        copyText: loc.trim() || null,
       }
     }
     if (b.kind === 'githubGist' || b.kind === 'gitee') {
@@ -1004,17 +1287,46 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
             ? 'GitHub Gist (gh)'
             : 'GitHub Gist'
           : 'Gitee'
-      const idText = b.gistId.trim() || t('syncBackup.serverAutoCreateGist')
+      const rawId = b.gistId.trim()
+      const idText = rawId || t('syncBackup.serverAutoCreateGist')
       const location = b.filename ? `${idText} (${b.filename})` : idText
-      return { provider, location }
+      return { provider, location, copyText: rawId || null }
     }
     const provider = b.kind === 'gitea' ? 'Gitea' : b.kind === 'gitlab' ? 'GitLab' : 'CNB'
     const filePath = b.filePath || DEFAULT_REPO_FILE_PATH
     return {
       provider,
       location: `${b.repo} (${filePath})`,
+      copyText: b.repo.trim() || null,
     }
   })()
+
+  const handleCopyLocation = async () => {
+    const text = serverSummaryLines?.copyText
+    if (!text) return
+    try {
+      const ok = await writeClipboardText(text)
+      if (!ok) return
+      setLocationCopyState('copied')
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current)
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setLocationCopyState('idle')
+        copyTimerRef.current = null
+      }, 2000)
+    } catch {
+      // Clipboard write is best-effort for location copy.
+    }
+  }
+
+  const isManualOnlyIdle = status.phase === 'idle' && !status.autoSync
+  const phaseBadgeText = isManualOnlyIdle
+    ? t('syncBackup.phase_manualOnly')
+    : t(`syncBackup.phase_${status.phase}`)
+  const phaseBadgeClass = isManualOnlyIdle
+    ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
+    : phaseBadgeStyle(status.phase)
 
   const syncRowDescription = !status.backend
     ? t('syncBackup.syncRowUnconfigured')
@@ -1029,34 +1341,34 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
             : t('syncBackup.syncRowNever')
 
   const modalTitle =
-    providerModalKind === 'webdav'
+    modalForm.kind === 'webdav'
       ? t('syncBackup.modalWebdavTitle')
-      : providerModalKind === 's3'
+      : modalForm.kind === 's3'
         ? t('syncBackup.modalS3Title')
-        : providerModalKind === 'githubGist'
+        : modalForm.kind === 'githubGist'
           ? t('syncBackup.modalGithubTitle')
-          : providerModalKind === 'gitee'
+          : modalForm.kind === 'gitee'
             ? t('syncBackup.modalGiteeTitle')
-            : providerModalKind === 'gitea'
+            : modalForm.kind === 'gitea'
               ? t('syncBackup.modalGiteaTitle')
-              : providerModalKind === 'gitlab'
+              : modalForm.kind === 'gitlab'
                 ? t('syncBackup.modalGitlabTitle')
                 : t('syncBackup.modalCnbTitle')
 
   const modalDesc =
-    providerModalKind === 'webdav'
+    modalForm.kind === 'webdav'
       ? t('syncBackup.modalWebdavDesc')
-      : providerModalKind === 's3'
+      : modalForm.kind === 's3'
         ? t('syncBackup.modalS3Desc')
-        : providerModalKind === 'githubGist'
+        : modalForm.kind === 'githubGist'
           ? githubCliSupported
             ? t('syncBackup.modalGithubDescWithGhCli')
             : t('syncBackup.modalGithubDesc')
-          : providerModalKind === 'gitee'
+          : modalForm.kind === 'gitee'
             ? t('syncBackup.modalGiteeDesc')
-            : providerModalKind === 'gitea'
+            : modalForm.kind === 'gitea'
               ? t('syncBackup.modalGiteaDesc')
-              : providerModalKind === 'gitlab'
+              : modalForm.kind === 'gitlab'
                 ? t('syncBackup.modalGitlabDesc')
                 : t('syncBackup.modalCnbDesc')
 
@@ -1073,40 +1385,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
         </div>
       )}
 
-      {/* Card 1: Encrypted `.mailxbak` Backup File (Desktop native dialogs / Web browser download & upload) */}
-      <SettingsGroup title={t('syncBackup.backupFileSection')}>
-        <SettingsRow
-          label={t('syncBackup.backupAllLabel')}
-          description={t('syncBackup.backupAllDesc')}
-          anchor="syncBackup.backupAll"
-        >
-          <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={exportBackupMutation.isPending}
-              onClick={() => {
-                setExportError(null)
-                setExportDialogOpen(true)
-              }}
-            >
-              {t('syncBackup.exportShortButton')}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={pickBackupMutation.isPending}
-              onClick={() => pickBackupMutation.mutate()}
-            >
-              {t('syncBackup.restoreShortButton')}
-            </Button>
-          </div>
-        </SettingsRow>
-      </SettingsGroup>
-
-      {/* Card 2: Cloud Sync (Server + Auto Sync + Sync / Restore from Remote) */}
+      {/* Card 1: Cloud Sync */}
       <SettingsGroup
         title={t('syncBackup.cloudSyncSection')}
         anchor="syncBackup.cloudSync"
@@ -1115,16 +1394,16 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
             data-testid="e2ee-sync-phase-badge"
             className={cn(
               'inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium',
-              phaseBadgeStyle(status.phase),
+              phaseBadgeClass,
             )}
           >
-            {t(`syncBackup.phase_${status.phase}`)}
+            {phaseBadgeText}
           </span>
         }
       >
-        {/* Row 1: Server (stacked so full vault location & actions never fight the 7 provider buttons) */}
+        {/* Row 1: Bound storage card (configured) or 7-provider selector (unconfigured) */}
         <div data-settings-row="" className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1.5">
+          <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
             <div className="flex min-w-0 flex-1 flex-col gap-1">
               <div className="flex flex-wrap items-center gap-2">
                 <div className="text-sm leading-snug font-medium">{t('syncBackup.serverLabel')}</div>
@@ -1143,9 +1422,32 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                   <p className="text-xs leading-relaxed text-muted-foreground">
                     {t('syncBackup.serverSavedIn', { provider: serverSummaryLines.provider })}
                   </p>
-                  <p className="break-all font-mono text-[11px] leading-relaxed text-muted-foreground/90 select-text">
-                    {serverSummaryLines.location}
-                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <p className="break-all font-mono text-[11px] leading-relaxed text-muted-foreground/90 select-text">
+                      {serverSummaryLines.location}
+                    </p>
+                    {serverSummaryLines.copyText && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        className="h-5 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                        aria-label={t('syncBackup.copyLocation')}
+                        onClick={() => void handleCopyLocation()}
+                      >
+                        <HugeiconsIcon
+                          icon={locationCopyState === 'copied' ? Tick02Icon : Copy01Icon}
+                          strokeWidth={2}
+                          className="size-3"
+                        />
+                        <span>
+                          {locationCopyState === 'copied'
+                            ? t('syncBackup.copiedLocation')
+                            : t('syncBackup.recoveryKeyCopy')}
+                        </span>
+                      </Button>
+                    )}
+                  </div>
                 </>
               ) : (
                 <p className="text-xs leading-relaxed text-muted-foreground">
@@ -1153,85 +1455,185 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                 </p>
               )}
             </div>
-            {serverSummaryLines && (
-              <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-xs">
-                {isUnlocked && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    className="text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline disabled:opacity-50"
-                    onClick={() => {
-                      setChangePassError(null)
-                      setChangePassOpen(true)
-                    }}
-                  >
-                    {t('syncBackup.changePassphrase')}
-                  </button>
-                )}
-                {isUnlocked && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    className="text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline disabled:opacity-50"
-                    onClick={() => {
-                      setRecoveryIsFirstSetup(false)
-                      setRecoveryError(null)
-                      setRecoveryPass('')
-                      setRecoveryWords(null)
-                      setRecoveryCopyState('idle')
-                      setRecoverySaved(false)
-                      setRecoveryOpen(true)
-                    }}
-                  >
-                    {t('syncBackup.recoveryKeyOpen')}
-                  </button>
-                )}
-                {isUnlocked && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    className="text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline disabled:opacity-50"
-                    onClick={() => lockMutation.mutate()}
-                  >
-                    {t('syncBackup.lockDevice')}
-                  </button>
-                )}
-                <button
+
+            {status.backend && (
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Button
                   type="button"
+                  variant="outline"
+                  size="sm"
                   disabled={busy}
-                  className="text-muted-foreground underline-offset-4 transition-colors hover:text-destructive hover:underline disabled:opacity-50"
-                  onClick={() => disconnectMutation.mutate()}
+                  onClick={() => openProviderModal(status.backend!.kind)}
                 >
-                  {t('syncBackup.disconnect')}
-                </button>
+                  <HugeiconsIcon icon={Edit02Icon} strokeWidth={1.75} className="size-3.5" />
+                  <span>{t('syncBackup.editConnection')}</span>
+                </Button>
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    render={
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="icon-sm"
+                        disabled={busy}
+                        aria-label={t('syncBackup.moreServerActions')}
+                      />
+                    }
+                  >
+                    <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={2} className="size-4" />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="min-w-44">
+                    <DropdownMenuItem onClick={() => setSwitchingProvider((prev) => !prev)}>
+                      {t('syncBackup.switchProvider')}
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      variant="destructive"
+                      onClick={() => setDisconnectConfirmOpen(true)}
+                    >
+                      {t('syncBackup.disconnect')}
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </div>
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {PROVIDER_BUTTONS.map(({ kind, key }) => {
-              const active = status.backend?.kind === kind
-              return (
+
+          {!status.backend && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {PROVIDER_BUTTONS.map(({ kind, key }) => (
                 <Button
                   key={kind}
                   type="button"
-                  variant={active ? 'secondary' : 'outline'}
+                  variant="outline"
                   size="sm"
                   disabled={busy}
-                  aria-pressed={active}
-                  className={cn(active && 'ring-1 ring-primary/35')}
                   onClick={() => openProviderModal(kind)}
                 >
                   {t(`syncBackup.${key}`)}
                 </Button>
-              )
-            })}
-          </div>
+              ))}
+            </div>
+          )}
+
+          {status.backend && switchingProvider && (
+            <div
+              data-testid="e2ee-switch-provider-panel"
+              className="flex flex-col gap-2.5 rounded-lg bg-muted/40 p-3"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-xs font-medium text-foreground">
+                    {t('syncBackup.switchProviderTitle')}
+                  </span>
+                  <span className="text-[11px] leading-relaxed text-muted-foreground">
+                    {t('syncBackup.switchProviderHint')}
+                  </span>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setSwitchingProvider(false)}
+                >
+                  {t('syncBackup.cancel')}
+                </Button>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {PROVIDER_BUTTONS.map(({ kind, key }) => {
+                  const active = status.backend?.kind === kind
+                  return (
+                    <Button
+                      key={kind}
+                      type="button"
+                      variant={active ? 'secondary' : 'outline'}
+                      size="sm"
+                      disabled={busy}
+                      aria-pressed={active}
+                      className={cn(active && 'ring-1 ring-primary/35')}
+                      onClick={() => openProviderModal(kind)}
+                    >
+                      {t(`syncBackup.${key}`)}
+                    </Button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
         </div>
 
-        {/* Row 2: Auto sync */}
+        {/* Locked guidance banner when configured but awaiting passphrase */}
+        {status.backend && !isUnlocked && (
+          <div
+            data-settings-row=""
+            data-testid="e2ee-locked-banner"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-amber-500/10 px-3.5 py-3"
+          >
+            <div className="flex min-w-0 flex-1 items-start gap-2.5">
+              <HugeiconsIcon
+                icon={Alert02Icon}
+                strokeWidth={2}
+                className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-300"
+              />
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <span className="text-xs font-medium text-amber-900 dark:text-amber-100">
+                  {t('syncBackup.lockedBannerTitle')}
+                </span>
+                <span className="text-xs leading-relaxed text-amber-800/90 dark:text-amber-200/90">
+                  {t('syncBackup.lockedBannerDesc')}
+                </span>
+              </div>
+            </div>
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={busy}
+                onClick={() => {
+                  setResetPassError(null)
+                  setResetPassOpen(true)
+                }}
+              >
+                {t('syncBackup.recoveryKeyForgot')}
+              </Button>
+              <Button
+                type="button"
+                variant="default"
+                size="sm"
+                disabled={busy}
+                onClick={() => {
+                  setUnlockError(null)
+                  setUnlockPassphrase('')
+                  setUnlockDialogOpen(true)
+                }}
+              >
+                {t('syncBackup.unlockShortButton')}
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {/* Row 2: Auto sync (always rendered so Settings Search anchor `syncBackup.autoSync` stays reachable) */}
         <SettingsRow
           label={t('syncBackup.autoSyncShortLabel')}
-          description={t('syncBackup.autoSyncShortDesc')}
+          description={
+            status.backend && !status.autoSync ? (
+              <span className="flex flex-col gap-1">
+                <span>{t('syncBackup.autoSyncShortDesc')}</span>
+                <span
+                  data-testid="e2ee-autosync-off-reminder"
+                  className="text-amber-700 dark:text-amber-300"
+                >
+                  {status.pendingChanges > 0
+                    ? t('syncBackup.autoSyncOffPendingReminder', { count: status.pendingChanges })
+                    : t('syncBackup.autoSyncOffReminder')}
+                </span>
+              </span>
+            ) : (
+              t('syncBackup.autoSyncShortDesc')
+            )
+          }
           htmlFor="e2ee-auto-sync"
           anchor="syncBackup.autoSync"
         >
@@ -1243,61 +1645,129 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
           />
         </SettingsRow>
 
-        {/* Row 3: Sync actions (Sync now / Restore from remote, or Unlock when locked) */}
-        <SettingsRow
-          label={t('syncBackup.syncRowLabel')}
-          description={syncRowDescription}
-        >
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            {status.backend && !isUnlocked ? (
+        {/* Prominent credentials-sync shortcut banner when connected but secrets sync is still off */}
+        {status.backend && !status.categories.secrets && (
+          <div
+            data-settings-row=""
+            data-testid="e2ee-secrets-off-banner"
+            className="flex flex-wrap items-center justify-between gap-3 py-3"
+          >
+            <div className="flex min-w-0 flex-1 items-start gap-2.5">
+              <HugeiconsIcon
+                icon={Shield01Icon}
+                strokeWidth={1.75}
+                className="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-300"
+              />
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <span className="text-xs font-medium text-foreground">
+                  {t('syncBackup.secretsOffBannerTitle')}
+                </span>
+                <span className="text-xs leading-relaxed text-muted-foreground">
+                  {t('syncBackup.secretsOffBannerDesc')}
+                </span>
+              </div>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() => toggleCategory('secrets', true)}
+            >
+              {t('syncBackup.secretsOffEnableButton')}
+            </Button>
+          </div>
+        )}
+
+        {/* Row 3: Sync actions (Sync now & Restore from remote stay top-level when unlocked) */}
+        {status.backend && isUnlocked && (
+          <SettingsRow
+            label={t('syncBackup.syncRowLabel')}
+            description={syncRowDescription}
+          >
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <Button
+                type="button"
+                variant="default"
+                size="sm"
+                disabled={busy || status.phase === 'syncing'}
+                onClick={() => runNowMutation.mutate()}
+              >
+                <HugeiconsIcon
+                  icon={CloudSyncIcon}
+                  strokeWidth={1.75}
+                  className={cn(
+                    'size-3.5',
+                    status.phase === 'syncing' && 'animate-pulse motion-reduce:animate-none',
+                  )}
+                />
+                <span>{t('syncBackup.syncNow')}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy || status.phase === 'syncing'}
+                onClick={() => {
+                  setRestoreRemoteError(null)
+                  setRestoreRemoteOpen(true)
+                }}
+              >
+                {t('syncBackup.restoreFromRemoteButton')}
+              </Button>
+            </div>
+          </SettingsRow>
+        )}
+
+        {/* Row 4: Encryption key & device security controls (only when unlocked) */}
+        {status.backend && isUnlocked && (
+          <SettingsRow
+            label={t('syncBackup.securityRowLabel')}
+            description={t('syncBackup.securityRowDesc')}
+            wideControl
+          >
+            <div className="flex flex-wrap items-center gap-2">
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 disabled={busy}
                 onClick={() => {
-                  setUnlockError(null)
-                  setUnlockPassphrase('')
-                  setUnlockDialogOpen(true)
+                  setChangePassError(null)
+                  setChangePassOpen(true)
                 }}
               >
-                {t('syncBackup.unlockShortButton')}
+                {t('syncBackup.changePassphrase')}
               </Button>
-            ) : (
-              <>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={!isUnlocked || busy || status.phase === 'syncing'}
-                  onClick={() => runNowMutation.mutate()}
-                >
-                  <HugeiconsIcon
-                    icon={CloudSyncIcon}
-                    strokeWidth={1.75}
-                    className={cn(
-                      'size-3.5',
-                      status.phase === 'syncing' && 'animate-pulse text-sky-600 motion-reduce:animate-none dark:text-sky-400',
-                    )}
-                  />
-                  <span>{t('syncBackup.syncNow')}</span>
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={!isUnlocked || busy || status.phase === 'syncing'}
-                  onClick={() => {
-                    setRestoreRemoteError(null)
-                    setRestoreRemoteOpen(true)
-                  }}
-                >
-                  {t('syncBackup.restoreFromRemoteButton')}
-                </Button>
-              </>
-            )}
-          </div>
-        </SettingsRow>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => {
+                  setRecoveryIsFirstSetup(false)
+                  setRecoveryError(null)
+                  setRecoveryPass('')
+                  setRecoveryWords(null)
+                  setRecoveryCopyState('idle')
+                  setRecoverySaved(false)
+                  setRecoveryOpen(true)
+                }}
+              >
+                {t('syncBackup.recoveryKeyOpen')}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => lockMutation.mutate()}
+              >
+                {t('syncBackup.lockDevice')}
+              </Button>
+            </div>
+          </SettingsRow>
+        )}
 
         {(status.deviceId || status.vaultId || status.remoteUpdatedByDevice || status.remoteAppVersion) && (
           <div
@@ -1364,7 +1834,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
         )}
       </SettingsGroup>
 
-      {/* Card 3: What to Sync (5 Categories) */}
+      {/* Card 2: What to Sync (6 Categories) */}
       <SettingsGroup title={t('syncBackup.categoriesSection')} anchor="syncBackup.categories">
         <p className="py-3 text-xs leading-relaxed text-muted-foreground">
           {t('syncBackup.categoriesBoundaryNote')}
@@ -1397,7 +1867,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                 variant="outline"
                 size="sm"
                 disabled={busy}
-                onClick={() => clearRemoteSecretsMutation.mutate()}
+                onClick={() => setClearSecretsConfirmOpen(true)}
               >
                 {t('syncBackup.clearRemoteSecrets')}
               </Button>
@@ -1468,13 +1938,51 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
         </SettingsRow>
       </SettingsGroup>
 
+      {/* Card 3: Encrypted `.mailxbak` Backup File (Desktop native dialogs / Web browser download & upload) */}
+      <SettingsGroup title={t('syncBackup.backupFileSection')}>
+        <SettingsRow
+          label={t('syncBackup.backupAllLabel')}
+          description={t('syncBackup.backupAllDesc')}
+          anchor="syncBackup.backupAll"
+        >
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={exportBackupMutation.isPending}
+              onClick={() => {
+                setExportError(null)
+                setExportDialogOpen(true)
+              }}
+            >
+              {t('syncBackup.exportShortButton')}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={pickBackupMutation.isPending}
+              onClick={() => pickBackupMutation.mutate()}
+            >
+              {t('syncBackup.restoreShortButton')}
+            </Button>
+          </div>
+        </SettingsRow>
+      </SettingsGroup>
+
       {/* One-Step Cloud Provider Setup Modal */}
       <Dialog
         open={providerModalKind !== null}
-        onOpenChange={(open) => !open && !saveProviderMutation.isPending && setProviderModalKind(null)}
+        onOpenChange={(open) => {
+          if (!open && !saveProviderMutation.isPending) {
+            modalTestSeqRef.current += 1
+            setProviderModalKind(null)
+          }
+        }}
       >
-        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
-          <DialogHeader>
+        <DialogContent className="flex max-h-[min(88vh,780px)] flex-col gap-0 overflow-hidden p-0 wrap-anywhere sm:max-w-lg">
+          <DialogHeader className="shrink-0 border-b border-border/60 px-5 pt-5 pb-3.5 pr-10">
             <div className="flex flex-wrap items-center gap-2">
               <DialogTitle>{modalTitle}</DialogTitle>
               {modalHasDangerousActive && (
@@ -1490,13 +1998,14 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
             <DialogDescription>{modalDesc}</DialogDescription>
           </DialogHeader>
 
-          <div className="flex flex-col gap-3.5">
-            {modalError != null && <ErrorNotice message={errorText(modalError)} />}
+          <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+            <div className="flex flex-col gap-3.5">
 
             {modalForm.kind === 'webdav' && (
               <>
                 <ModalField id="e2ee-webdav-url" label={t('syncBackup.webdavUrlLabel')}>
                   <Input
+                    ref={webdavUrlInputRef}
                     id="e2ee-webdav-url"
                     value={modalForm.webdavUrl}
                     placeholder="https://dav.example.com/dav/"
@@ -1505,6 +2014,8 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                     onChange={(e) => {
                       const nextUrl = e.target.value
                       setModalTestResult(null)
+                      setModalValidationMessage(null)
+                      setModalError(null)
                       setModalForm((prev) => ({
                         ...prev,
                         webdavUrl: nextUrl,
@@ -1556,13 +2067,14 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                           : t('syncBackup.credentialPlaceholder')
                       }
                       autoComplete="off"
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        invalidateModalTest()
                         setModalForm((prev) => ({
                           ...prev,
                           webdavPassword: e.target.value,
                           webdavPasswordDirty: true,
                         }))
-                      }
+                      }}
                     />
                   </ModalField>
                 </div>
@@ -1581,6 +2093,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
               <>
                 <ModalField id="e2ee-s3-endpoint" label={t('syncBackup.s3EndpointLabel')}>
                   <Input
+                    ref={s3EndpointInputRef}
                     id="e2ee-s3-endpoint"
                     value={modalForm.s3Endpoint}
                     placeholder="https://s3.example.com"
@@ -1589,6 +2102,8 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                     onChange={(e) => {
                       const nextUrl = e.target.value
                       setModalTestResult(null)
+                      setModalValidationMessage(null)
+                      setModalError(null)
                       setModalForm((prev) => ({
                         ...prev,
                         s3Endpoint: nextUrl,
@@ -1619,12 +2134,15 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                   </ModalField>
                   <ModalField id="e2ee-s3-bucket" label={t('syncBackup.s3BucketLabel')}>
                     <Input
+                      ref={s3BucketInputRef}
                       id="e2ee-s3-bucket"
                       value={modalForm.s3Bucket}
                       autoComplete="off"
                       spellCheck={false}
                       onChange={(e) => {
                         setModalTestResult(null)
+                        setModalValidationMessage(null)
+                        setModalError(null)
                         setModalForm((prev) => ({ ...prev, s3Bucket: e.target.value }))
                       }}
                     />
@@ -1650,7 +2168,10 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                       value={modalForm.s3AccessKeyId}
                       autoComplete="off"
                       spellCheck={false}
-                      onChange={(e) => setModalForm((prev) => ({ ...prev, s3AccessKeyId: e.target.value }))}
+                      onChange={(e) => {
+                        invalidateModalTest()
+                        setModalForm((prev) => ({ ...prev, s3AccessKeyId: e.target.value }))
+                      }}
                     />
                   </ModalField>
                   <ModalField
@@ -1668,13 +2189,14 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                           : t('syncBackup.credentialPlaceholder')
                       }
                       autoComplete="off"
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        invalidateModalTest()
                         setModalForm((prev) => ({
                           ...prev,
                           s3SecretAccessKey: e.target.value,
                           s3SecretDirty: true,
                         }))
-                      }
+                      }}
                     />
                   </ModalField>
                 </div>
@@ -1685,7 +2207,10 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                   <Switch
                     id="e2ee-s3-path-style"
                     checked={modalForm.s3PathStyle}
-                    onCheckedChange={(checked) => setModalForm((prev) => ({ ...prev, s3PathStyle: checked }))}
+                    onCheckedChange={(checked) => {
+                      invalidateModalTest()
+                      setModalForm((prev) => ({ ...prev, s3PathStyle: checked }))
+                    }}
                   />
                 </div>
               </>
@@ -1716,13 +2241,14 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                           : t('syncBackup.credentialPlaceholder')
                     }
                     autoComplete="off"
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      invalidateModalTest()
                       setModalForm((prev) => ({
                         ...prev,
                         gistToken: e.target.value,
                         gistTokenDirty: true,
                       }))
-                    }
+                    }}
                   />
                   {modalForm.kind === 'githubGist' &&
                     githubCliSupported &&
@@ -1732,13 +2258,14 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                         <button
                           type="button"
                           className="text-[11px] text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline"
-                          onClick={() =>
+                          onClick={() => {
+                            invalidateModalTest()
                             setModalForm((prev) => ({
                               ...prev,
                               gistToken: '',
                               gistTokenDirty: true,
                             }))
-                          }
+                          }}
                         >
                           {t('syncBackup.useGithubCliClearSavedToken')}
                         </button>
@@ -1830,13 +2357,14 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                         : t('syncBackup.credentialPlaceholder')
                     }
                     autoComplete="off"
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      invalidateModalTest()
                       setModalForm((prev) => ({
                         ...prev,
                         repoToken: e.target.value,
                         repoTokenDirty: true,
                       }))
-                    }
+                    }}
                   />
                 </ModalField>
                 <ModalField id="e2ee-repo-server-url" label={t('syncBackup.serverUrlOptionalLabel')}>
@@ -1864,6 +2392,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                 </ModalField>
                 <ModalField id="e2ee-repo-slug" label={t('syncBackup.repoLabel')}>
                   <Input
+                    ref={repoSlugInputRef}
                     id="e2ee-repo-slug"
                     value={modalForm.repoSlug}
                     placeholder={t('syncBackup.repoPlaceholder')}
@@ -1871,6 +2400,8 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                     spellCheck={false}
                     onChange={(e) => {
                       setModalTestResult(null)
+                      setModalValidationMessage(null)
+                      setModalError(null)
                       setModalForm((prev) => ({ ...prev, repoSlug: e.target.value }))
                     }}
                   />
@@ -1909,6 +2440,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                     if (checked) {
                       setDangerConfirm({ kind: 'http' })
                     } else {
+                      invalidateModalTest()
                       setModalForm((prev) => ({ ...prev, allowInsecureHttp: false }))
                     }
                   }}
@@ -1916,43 +2448,54 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
               </div>
             )}
 
-            {modalIsSelfHosted && !modalIsHttpUrl && (
-              <div className="flex items-center justify-between gap-3 rounded-lg bg-muted/40 px-3 py-2.5">
+            {/* Active pinned certificate stays prominently visible when enabled (per dangerous-option rules) */}
+            {modalIsSelfHosted && !modalIsHttpUrl && modalCertPin.length > 0 && (
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2.5">
                 <div className="min-w-0 flex-1">
                   <p className="text-xs font-medium text-foreground">{t('syncBackup.trustedCertLabel')}</p>
                   <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
-                    {modalCertPin
-                      ? t('syncBackup.trustedCertActive', { fingerprint: `${modalCertPin.slice(0, 16)}…` })
-                      : t('syncBackup.trustedCertDescription')}
+                    {t('syncBackup.trustedCertActive', { fingerprint: `${modalCertPin.slice(0, 16)}…` })}
                   </p>
                 </div>
-                {modalCertPin ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setModalForm((prev) => ({ ...prev, trustedCert: '' }))}
-                  >
-                    {t('syncBackup.clearTrustedCert')}
-                  </Button>
-                ) : (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      const fp = modalTestResult?.certificateRejected?.sha256 ?? ''
-                      setCertDraft(fp)
-                      setDangerConfirm({ kind: 'cert', fingerprint: fp })
-                    }}
-                  >
-                    {t('syncBackup.configureTrustedCert')}
-                  </Button>
-                )}
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    invalidateModalTest()
+                    setModalForm((prev) => ({ ...prev, trustedCert: '' }))
+                  }}
+                >
+                  {t('syncBackup.clearTrustedCert')}
+                </Button>
               </div>
             )}
 
-            {/* Sync Passphrase — completed right inside the provider setup modal */}
+            {/* Sync Passphrase — explicit create vs existing vault mode (Scheme A) */}
+            {!isEditingSameUnlockedBackend && (
+              <div className="flex flex-col gap-1.5">
+                <span className="text-xs font-medium text-foreground">
+                  {t('syncBackup.vaultModeLabel')}
+                </span>
+                <SettingsSegmentedControl
+                  ariaLabel={t('syncBackup.vaultModeLabel')}
+                  value={modalVaultMode}
+                  options={[
+                    { value: 'create', label: t('syncBackup.vaultModeCreate') },
+                    { value: 'existing', label: t('syncBackup.vaultModeExisting') },
+                  ]}
+                  onChange={(nextMode) => {
+                    setModalVaultMode(nextMode)
+                    setModalValidationMessage(null)
+                    setModalError(null)
+                    if (nextMode === 'existing') {
+                      setModalPassphraseConfirm('')
+                    }
+                  }}
+                />
+              </div>
+            )}
+
             <ModalField
               id="e2ee-modal-passphrase"
               label={
@@ -1961,14 +2504,15 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                   : t('syncBackup.passphraseLabel')
               }
               hint={
-                modalCreatingNewVault
-                  ? t('syncBackup.modalPassphraseNewHint')
-                  : modalJoiningExistingVault
-                    ? t('syncBackup.modalPassphraseExistingHint')
-                    : t('syncBackup.modalPassphraseHint')
+                isEditingSameUnlockedBackend
+                  ? t('syncBackup.modalPassphraseOptionalHint')
+                  : modalCreatingNewVault
+                    ? t('syncBackup.modalPassphraseNewHint')
+                    : t('syncBackup.modalPassphraseExistingHint')
               }
             >
               <Input
+                ref={modalPassphraseInputRef}
                 id="e2ee-modal-passphrase"
                 type="password"
                 value={modalPassphrase}
@@ -1978,7 +2522,11 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                     : t('syncBackup.passphrasePlaceholder')
                 }
                 autoComplete="off"
-                onChange={(e) => setModalPassphrase(e.target.value)}
+                onChange={(e) => {
+                  setModalPassphrase(e.target.value)
+                  setModalValidationMessage(null)
+                  setModalError(null)
+                }}
               />
             </ModalField>
             {modalCreatingNewVault && (
@@ -1987,22 +2535,73 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                 label={t('syncBackup.confirmPassphraseLabel')}
               >
                 <Input
+                  ref={modalConfirmPassphraseInputRef}
                   id="e2ee-modal-passphrase-confirm"
                   type="password"
                   value={modalPassphraseConfirm}
                   placeholder={t('syncBackup.confirmPassphrasePlaceholder')}
                   autoComplete="off"
-                  onChange={(e) => setModalPassphraseConfirm(e.target.value)}
+                  onChange={(e) => {
+                    setModalPassphraseConfirm(e.target.value)
+                    setModalValidationMessage(null)
+                    setModalError(null)
+                  }}
                 />
-                {modalPassphraseMismatch && (
-                  <p className="text-[11px] text-destructive">
+                {modalPassphraseMismatch ? (
+                  <p role="alert" className="text-[11px] text-destructive">
                     {t('syncBackup.passphraseMismatchHint')}
                   </p>
-                )}
+                ) : modalPassphrase.length > 0 && modalPassphraseConfirm.length === 0 ? (
+                  <p className="text-[11px] text-muted-foreground">
+                    {t('syncBackup.confirmPassphraseRequiredHint')}
+                  </p>
+                ) : null}
               </ModalField>
             )}
 
-            {/* Collapsed Sync-Dedicated Proxy Configuration */}
+            {/* Built-in sync options inside setup/switch modal so users never forget Auto Sync or Secrets */}
+            {!isEditingSameUnlockedBackend && (
+              <div
+                data-testid="e2ee-modal-sync-options"
+                className="flex flex-col gap-3 rounded-xl border border-border/60 bg-muted/30 px-3.5 py-3"
+              >
+                <span className="text-xs font-medium text-foreground">
+                  {t('syncBackup.modalOptionsSectionLabel')}
+                </span>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <label htmlFor="e2ee-modal-auto-sync" className="text-xs font-medium text-foreground">
+                      {t('syncBackup.modalAutoSyncLabel')}
+                    </label>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
+                      {t('syncBackup.modalAutoSyncHint')}
+                    </p>
+                  </div>
+                  <Switch
+                    id="e2ee-modal-auto-sync"
+                    checked={modalAutoSync}
+                    onCheckedChange={setModalAutoSync}
+                  />
+                </div>
+                <div className="flex items-start justify-between gap-3 border-t border-border/50 pt-3">
+                  <div className="min-w-0 flex-1">
+                    <label htmlFor="e2ee-modal-sync-secrets" className="text-xs font-medium text-foreground">
+                      {t('syncBackup.modalSecretsLabel')}
+                    </label>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
+                      {t('syncBackup.modalSecretsHint')}
+                    </p>
+                  </div>
+                  <Switch
+                    id="e2ee-modal-sync-secrets"
+                    checked={modalSyncSecrets}
+                    onCheckedChange={setModalSyncSecrets}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Collapsed Sync-Dedicated Proxy & Optional Self-Signed Certificate Configuration */}
             <SettingsDisclosure
               title={t('syncBackup.networkDisclosureTitle')}
               anchor="syncBackup.route"
@@ -2012,7 +2611,10 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                 idPrefix="e2eeSync"
                 route={modalRoute}
                 networkDescription={t('syncBackup.networkDescription')}
-                onRouteChange={(nextRoute) => setModalRoute(nextRoute)}
+                onRouteChange={(nextRoute) => {
+                  invalidateModalTest()
+                  setModalRoute(nextRoute)
+                }}
                 testResetKey={`${modalRoutePwVersion}`}
                 onTestProxy={(draft) =>
                   client.testNetworkRoute({
@@ -2034,21 +2636,55 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                     hasUsername={hasUsername}
                     configured={status.routePasswordConfigured}
                     onSave={async (value) => {
+                      invalidateModalTest()
                       setModalRoutePassword({ action: 'replace', value })
                       setModalRoutePwVersion((version) => version + 1)
                     }}
                     onRemove={async () => {
+                      invalidateModalTest()
                       setModalRoutePassword({ action: 'replace', value: '' })
                       setModalRoutePwVersion((version) => version + 1)
                     }}
                   />
                 )}
               />
+              {modalIsSelfHosted && !modalIsHttpUrl && modalCertPin.length === 0 && (
+                <SettingsRow
+                  label={t('syncBackup.trustedCertLabel')}
+                  description={t('syncBackup.trustedCertDescription')}
+                >
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      const fp = modalTestResult?.certificateRejected?.sha256 ?? ''
+                      setCertDraft(fp)
+                      setDangerConfirm({ kind: 'cert', fingerprint: fp })
+                    }}
+                  >
+                    {t('syncBackup.configureTrustedCert')}
+                  </Button>
+                </SettingsRow>
+              )}
             </SettingsDisclosure>
+            </div>
+          </div>
 
-            {/* Connection Test Result */}
-            {modalTestResult && (
-              <div className="text-xs">
+          {/* Pinned Footer: status/error feedback always visible right above action buttons */}
+          <div className="flex shrink-0 flex-col gap-3 border-t border-border/60 bg-popover px-5 py-3.5">
+            {(modalValidationMessage !== null || modalError != null) ? (
+              <div data-testid="e2ee-modal-error-banner">
+                <ErrorNotice
+                  message={
+                    modalValidationMessage !== null
+                      ? modalValidationMessage
+                      : errorText(modalError)
+                  }
+                />
+              </div>
+            ) : modalTestResult ? (
+              <div data-testid="e2ee-modal-test-banner" className="text-xs">
                 {modalTestResult.reachable ? (
                   modalTestResult.remoteIncompatibleFormat ? (
                     <div className="flex items-start gap-2 rounded-lg bg-amber-500/10 px-3 py-2 text-amber-800 dark:text-amber-200">
@@ -2061,17 +2697,28 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                       </span>
                     </div>
                   ) : (
-                    <div className="flex items-center gap-2 rounded-lg bg-emerald-500/10 px-3 py-2 text-emerald-700 dark:text-emerald-300">
-                      <HugeiconsIcon icon={CheckmarkCircle02Icon} strokeWidth={2} className="size-4 shrink-0" />
+                    <div className="flex items-start gap-2 rounded-lg bg-emerald-500/10 px-3 py-2 text-emerald-700 dark:text-emerald-300">
+                      <HugeiconsIcon icon={CheckmarkCircle02Icon} strokeWidth={2} className="mt-0.5 size-4 shrink-0" />
                       <span>
                         {modalTestResult.remoteVaultExists
-                          ? modalTestResult.remoteAppVersion
-                            ? t('syncBackup.testReachableExistingWithMeta', {
-                                version: modalTestResult.remoteAppVersion,
-                                time: formatEpochMs(modalTestResult.remoteUpdatedAtMs) ?? '—',
-                              })
-                            : t('syncBackup.testReachableExisting')
-                          : t('syncBackup.testReachableEmpty')}
+                          ? isEditingSameUnlockedBackend
+                            ? modalTestResult.remoteAppVersion
+                              ? t('syncBackup.testReachableExistingWithMeta', {
+                                  version: modalTestResult.remoteAppVersion,
+                                  time: formatEpochMs(modalTestResult.remoteUpdatedAtMs) ?? '—',
+                                })
+                              : t('syncBackup.testReachableExisting')
+                            : modalTestResult.remoteAppVersion
+                              ? t('syncBackup.testReachableExistingWithMetaGuide', {
+                                  version: modalTestResult.remoteAppVersion,
+                                  time: formatEpochMs(modalTestResult.remoteUpdatedAtMs) ?? '—',
+                                })
+                              : t('syncBackup.testReachableExistingGuide')
+                          : isEditingSameUnlockedBackend
+                            ? t('syncBackup.testReachableEmpty')
+                            : modalPassphrase.length > 0 && modalPassphrase === modalPassphraseConfirm
+                              ? t('syncBackup.testReachableEmptyReady')
+                              : t('syncBackup.testReachableEmptyGuide')}
                       </span>
                     </div>
                   )
@@ -2104,50 +2751,42 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                   </div>
                 )}
               </div>
-            )}
-          </div>
+            ) : null}
 
-          <DialogFooter className="sm:justify-between">
-            <Button
-              type="button"
-              variant="outline"
-              disabled={modalTestMutation.isPending || saveProviderMutation.isPending}
-              onClick={() => modalTestMutation.mutate()}
-            >
-              {modalTestMutation.isPending ? t('syncBackup.testing') : t('syncBackup.testConnection')}
-            </Button>
-            <div className="flex items-center gap-2">
+            <DialogFooter className="sm:justify-between">
               <Button
                 type="button"
-                variant="ghost"
-                disabled={saveProviderMutation.isPending}
-                onClick={() => setProviderModalKind(null)}
+                variant="outline"
+                disabled={modalTestMutation.isPending || saveProviderMutation.isPending}
+                onClick={handleModalTestClick}
               >
-                {t('syncBackup.cancel')}
+                {modalTestMutation.isPending ? t('syncBackup.testing') : t('syncBackup.testConnection')}
               </Button>
-              <Button
-                type="button"
-                disabled={
-                  saveProviderMutation.isPending ||
-                  modalTestMutation.isPending ||
-                  (modalIsRepoKind && modalForm.repoSlug.trim().length === 0) ||
-                  (!isEditingSameUnlockedBackend && modalPassphrase.length === 0) ||
-                  (modalCreatingNewVault && modalPassphrase !== modalPassphraseConfirm)
-                }
-                onClick={() =>
-                  saveProviderMutation.mutate({ editingSameUnlocked: isEditingSameUnlockedBackend })
-                }
-              >
-                {saveProviderMutation.isPending ? t('syncBackup.saving') : t('syncBackup.modalSaveButton')}
-              </Button>
-            </div>
-          </DialogFooter>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={saveProviderMutation.isPending}
+                  onClick={() => setProviderModalKind(null)}
+                >
+                  {t('syncBackup.cancel')}
+                </Button>
+                <Button
+                  type="button"
+                  disabled={saveProviderMutation.isPending || modalTestMutation.isPending}
+                  onClick={handleModalSaveClick}
+                >
+                  {saveProviderMutation.isPending ? t('syncBackup.saving') : t('syncBackup.modalSaveButton')}
+                </Button>
+              </div>
+            </DialogFooter>
+          </div>
         </DialogContent>
       </Dialog>
 
       {/* Dangerous Connection Option Confirmation Dialog (WebDAV/S3 only) */}
       <Dialog open={dangerConfirm !== null} onOpenChange={(open) => !open && setDangerConfirm(null)}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="max-h-[88vh] overflow-y-auto wrap-anywhere sm:max-w-md">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-amber-600 dark:text-amber-400">
               <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-5" />
@@ -2203,7 +2842,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
         open={unlockDialogOpen}
         onOpenChange={(open) => !open && !setupUnlockMutation.isPending && setUnlockDialogOpen(false)}
       >
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="max-h-[88vh] overflow-y-auto wrap-anywhere sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{t('syncBackup.unlockDialogTitle')}</DialogTitle>
             <DialogDescription>{t('syncBackup.unlockDialogDesc')}</DialogDescription>
@@ -2258,12 +2897,13 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
         onOpenChange={(open) => {
           if (!open && !setupUnlockMutation.isPending) {
             setMergePreview(null)
+            setMergeEnableSecrets(false)
             setPendingUnlockPassphrase('')
             setMergeError(null)
           }
         }}
       >
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="max-h-[88vh] overflow-y-auto wrap-anywhere sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{t('syncBackup.mergePreviewTitle')}</DialogTitle>
             <DialogDescription>{t('syncBackup.mergePreviewDesc')}</DialogDescription>
@@ -2272,6 +2912,29 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
             <div className="flex flex-col gap-3 text-sm">
               {mergeError != null && <ErrorNotice message={errorText(mergeError)} />}
               <MergePreviewDetails preview={mergePreview} />
+              {mergePreview.hasRemoteSecrets && !status.categories.secrets && (
+                <div
+                  data-testid="e2ee-merge-enable-secrets"
+                  className="flex items-start justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2.5"
+                >
+                  <div className="min-w-0 flex-1">
+                    <label
+                      htmlFor="e2ee-merge-secrets-switch"
+                      className="text-xs font-medium text-foreground"
+                    >
+                      {t('syncBackup.mergeEnableSecretsLabel')}
+                    </label>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
+                      {t('syncBackup.mergeEnableSecretsDesc')}
+                    </p>
+                  </div>
+                  <Switch
+                    id="e2ee-merge-secrets-switch"
+                    checked={mergeEnableSecrets}
+                    onCheckedChange={setMergeEnableSecrets}
+                  />
+                </div>
+              )}
               {mergePreview.duplicateAccountEmails.length > 0 && (
                 <p className="rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
                   {t('syncBackup.previewDuplicates', { emails: mergePreview.duplicateAccountEmails.join('、') })}
@@ -2301,6 +2964,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
               disabled={setupUnlockMutation.isPending}
               onClick={() => {
                 setMergePreview(null)
+                setMergeEnableSecrets(false)
                 setPendingUnlockPassphrase('')
                 setMergeError(null)
               }}
@@ -2314,6 +2978,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
                 setupUnlockMutation.mutate({
                   pass: pendingUnlockPassphrase,
                   strategy: mergeStrategy,
+                  enableSecrets: mergeEnableSecrets,
                 })
               }
             >
@@ -2328,7 +2993,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
         open={restoreRemoteOpen}
         onOpenChange={(open) => !open && !restoreRemoteMutation.isPending && setRestoreRemoteOpen(false)}
       >
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="max-h-[88vh] overflow-y-auto wrap-anywhere sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{t('syncBackup.restoreRemoteDialogTitle')}</DialogTitle>
             <DialogDescription>{t('syncBackup.restoreRemoteDialogDesc')}</DialogDescription>
@@ -2382,34 +3047,48 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
           }
         }}
       >
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="max-h-[88vh] overflow-y-auto wrap-anywhere sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{t('syncBackup.changePassphrase')}</DialogTitle>
             <DialogDescription>{t('syncBackup.changePassphraseDesc')}</DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-3">
             {changePassError != null && <ErrorNotice message={errorText(changePassError)} />}
-            <Input
-              type="password"
-              value={currentPass}
-              placeholder={t('syncBackup.currentPassphrasePlaceholder')}
-              autoComplete="off"
-              onChange={(e) => setCurrentPass(e.target.value)}
-            />
-            <Input
-              type="password"
-              value={nextPass}
-              placeholder={t('syncBackup.newPassphrasePlaceholder')}
-              autoComplete="off"
-              onChange={(e) => setNextPass(e.target.value)}
-            />
-            <Input
-              type="password"
-              value={nextPassConfirm}
-              placeholder={t('syncBackup.confirmPassphrasePlaceholder')}
-              autoComplete="off"
-              onChange={(e) => setNextPassConfirm(e.target.value)}
-            />
+            <ModalField id="e2ee-change-current-pass" label={t('syncBackup.currentPassphraseLabel')}>
+              <Input
+                id="e2ee-change-current-pass"
+                type="password"
+                value={currentPass}
+                placeholder={t('syncBackup.currentPassphrasePlaceholder')}
+                autoComplete="off"
+                onChange={(e) => setCurrentPass(e.target.value)}
+              />
+            </ModalField>
+            <ModalField id="e2ee-change-next-pass" label={t('syncBackup.newPassphraseLabel')}>
+              <Input
+                id="e2ee-change-next-pass"
+                type="password"
+                value={nextPass}
+                placeholder={t('syncBackup.newPassphrasePlaceholder')}
+                autoComplete="off"
+                onChange={(e) => setNextPass(e.target.value)}
+              />
+            </ModalField>
+            <ModalField id="e2ee-change-next-confirm" label={t('syncBackup.confirmNewPassphraseLabel')}>
+              <Input
+                id="e2ee-change-next-confirm"
+                type="password"
+                value={nextPassConfirm}
+                placeholder={t('syncBackup.confirmPassphrasePlaceholder')}
+                autoComplete="off"
+                onChange={(e) => setNextPassConfirm(e.target.value)}
+              />
+              {nextPassConfirm.length > 0 && nextPass !== nextPassConfirm && (
+                <p role="alert" className="text-[11px] text-destructive">
+                  {t('syncBackup.passphraseMismatchHint')}
+                </p>
+              )}
+            </ModalField>
           </div>
           <DialogFooter>
             <Button
@@ -2452,7 +3131,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
           }
         }}
       >
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent className="max-h-[88vh] overflow-y-auto wrap-anywhere sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>
               {recoveryIsFirstSetup
@@ -2595,43 +3274,54 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
           }
         }}
       >
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="max-h-[88vh] overflow-y-auto wrap-anywhere sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{t('syncBackup.resetPassphraseTitle')}</DialogTitle>
             <DialogDescription>{t('syncBackup.resetPassphraseDesc')}</DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-3">
             {resetPassError != null && <ErrorNotice message={errorText(resetPassError)} />}
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              {t('syncBackup.resetPassphraseOriginHint')}
-            </p>
-            <textarea
+            <ModalField
               id="e2ee-reset-recovery-key"
-              aria-label={t('syncBackup.recoveryKey')}
-              value={resetRecoveryKey}
-              placeholder={t('syncBackup.recoveryKeyPlaceholder')}
-              autoComplete="off"
-              spellCheck={false}
-              rows={3}
-              className="w-full resize-none rounded-lg border border-input bg-transparent px-3 py-2 font-mono text-[13px] leading-relaxed outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
-              onChange={(e) => setResetRecoveryKey(e.target.value)}
-            />
-            <Input
-              type="password"
-              value={resetNextPass}
-              aria-label={t('syncBackup.newPassphrasePlaceholder')}
-              placeholder={t('syncBackup.newPassphrasePlaceholder')}
-              autoComplete="off"
-              onChange={(e) => setResetNextPass(e.target.value)}
-            />
-            <Input
-              type="password"
-              value={resetNextPassConfirm}
-              aria-label={t('syncBackup.confirmPassphrasePlaceholder')}
-              placeholder={t('syncBackup.confirmPassphrasePlaceholder')}
-              autoComplete="off"
-              onChange={(e) => setResetNextPassConfirm(e.target.value)}
-            />
+              label={t('syncBackup.recoveryKey')}
+              hint={t('syncBackup.resetPassphraseOriginHint')}
+            >
+              <textarea
+                id="e2ee-reset-recovery-key"
+                value={resetRecoveryKey}
+                placeholder={t('syncBackup.recoveryKeyPlaceholder')}
+                autoComplete="off"
+                spellCheck={false}
+                rows={3}
+                className="w-full resize-none rounded-lg border border-input bg-transparent px-3 py-2 font-mono text-[13px] leading-relaxed outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                onChange={(e) => setResetRecoveryKey(e.target.value)}
+              />
+            </ModalField>
+            <ModalField id="e2ee-reset-next-pass" label={t('syncBackup.newPassphraseLabel')}>
+              <Input
+                id="e2ee-reset-next-pass"
+                type="password"
+                value={resetNextPass}
+                placeholder={t('syncBackup.newPassphrasePlaceholder')}
+                autoComplete="off"
+                onChange={(e) => setResetNextPass(e.target.value)}
+              />
+            </ModalField>
+            <ModalField id="e2ee-reset-next-confirm" label={t('syncBackup.confirmNewPassphraseLabel')}>
+              <Input
+                id="e2ee-reset-next-confirm"
+                type="password"
+                value={resetNextPassConfirm}
+                placeholder={t('syncBackup.confirmPassphrasePlaceholder')}
+                autoComplete="off"
+                onChange={(e) => setResetNextPassConfirm(e.target.value)}
+              />
+              {resetNextPassConfirm.length > 0 && resetNextPass !== resetNextPassConfirm && (
+                <p role="alert" className="text-[11px] text-destructive">
+                  {t('syncBackup.passphraseMismatchHint')}
+                </p>
+              )}
+            </ModalField>
           </div>
           <DialogFooter>
             <Button
@@ -2677,27 +3367,38 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
           }
         }}
       >
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="max-h-[88vh] overflow-y-auto wrap-anywhere sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{t('syncBackup.exportBackupLabel')}</DialogTitle>
             <DialogDescription>{t('syncBackup.exportDialogDesc')}</DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-3">
             {exportError != null && <ErrorNotice message={errorText(exportError)} />}
-            <Input
-              type="password"
-              value={exportPass}
-              placeholder={t('syncBackup.backupPassphrasePlaceholder')}
-              autoComplete="off"
-              onChange={(e) => setExportPass(e.target.value)}
-            />
-            <Input
-              type="password"
-              value={exportPassConfirm}
-              placeholder={t('syncBackup.confirmPassphrasePlaceholder')}
-              autoComplete="off"
-              onChange={(e) => setExportPassConfirm(e.target.value)}
-            />
+            <ModalField id="e2ee-export-pass" label={t('syncBackup.backupPassphraseLabel')}>
+              <Input
+                id="e2ee-export-pass"
+                type="password"
+                value={exportPass}
+                placeholder={t('syncBackup.backupPassphrasePlaceholder')}
+                autoComplete="off"
+                onChange={(e) => setExportPass(e.target.value)}
+              />
+            </ModalField>
+            <ModalField id="e2ee-export-confirm" label={t('syncBackup.confirmBackupPassphraseLabel')}>
+              <Input
+                id="e2ee-export-confirm"
+                type="password"
+                value={exportPassConfirm}
+                placeholder={t('syncBackup.confirmPassphrasePlaceholder')}
+                autoComplete="off"
+                onChange={(e) => setExportPassConfirm(e.target.value)}
+              />
+              {exportPassConfirm.length > 0 && exportPass !== exportPassConfirm && (
+                <p role="alert" className="text-[11px] text-destructive">
+                  {t('syncBackup.passphraseMismatchHint')}
+                </p>
+              )}
+            </ModalField>
             <label className="flex items-start gap-2 text-xs">
               <Checkbox
                 checked={exportIncludeSecrets}
@@ -2748,7 +3449,7 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
           }
         }}
       >
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="max-h-[88vh] overflow-y-auto wrap-anywhere sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{t('syncBackup.importBackupLabel')}</DialogTitle>
             <DialogDescription>
@@ -2852,6 +3553,56 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Disconnect Cloud Sync Confirmation */}
+      <AlertDialog
+        open={disconnectConfirmOpen}
+        onOpenChange={(open) => !open && !disconnectMutation.isPending && setDisconnectConfirmOpen(false)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('syncBackup.disconnectConfirmTitle')}</AlertDialogTitle>
+            <AlertDialogDescription>{t('syncBackup.disconnectConfirmDesc')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={disconnectMutation.isPending}>
+              {t('syncBackup.cancel')}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={disconnectMutation.isPending}
+              onClick={() => disconnectMutation.mutate()}
+            >
+              {t('syncBackup.disconnectConfirmButton')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Clear Cloud Secrets Confirmation */}
+      <AlertDialog
+        open={clearSecretsConfirmOpen}
+        onOpenChange={(open) => !open && !clearRemoteSecretsMutation.isPending && setClearSecretsConfirmOpen(false)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('syncBackup.clearRemoteSecretsConfirmTitle')}</AlertDialogTitle>
+            <AlertDialogDescription>{t('syncBackup.clearRemoteSecretsConfirmDesc')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={clearRemoteSecretsMutation.isPending}>
+              {t('syncBackup.cancel')}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={clearRemoteSecretsMutation.isPending}
+              onClick={() => clearRemoteSecretsMutation.mutate()}
+            >
+              {t('syncBackup.clearRemoteSecretsConfirmButton')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </SettingsPage>
   )
 }
