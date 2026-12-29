@@ -732,6 +732,7 @@ async fn attachment_export_boundaries() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod exports {
+    mod recovery;
     use super::*;
     use std::os::unix::fs::MetadataExt;
     async fn call(

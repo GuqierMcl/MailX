@@ -1,6 +1,8 @@
 use super::*;
 use crate::test_support::instance_dir;
 
+mod interruption;
+
 #[tokio::test]
 async fn partial_retry_and_cancel_only_affect_unpublished_locations() {
     let data = instance_dir();
