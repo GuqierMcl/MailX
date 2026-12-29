@@ -398,6 +398,10 @@ frontend/src/features/startup/
 
 `0092_contact_aggregation_exemptions.sql` 做纯 $O(1)$ 结构变更（不触碰或扫描 `messages` 等大表），为配置表 `contact_aggregations` 新增列 `exempt INTEGER NOT NULL DEFAULT 0 CHECK (exempt IN (0, 1))`。已有手动聚合规则默认为 `0`；开启全局「自动聚合同一联系人的邮件」后，用户右键取消聚合的联系人以 `exempt = 1` 记录豁免状态，使这些联系人保持展开显示且可单步撤销或随时恢复。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 单账号离线缓存时间范围覆盖
+
+`0093_account_offline_window.sql` 做纯 $O(1)$ DDL 结构变更（不触碰或扫描 `messages` 等大表），为 `accounts` 表增加可空列 `offline_window TEXT CHECK (offline_window IS NULL OR offline_window IN ('off', 'days7', 'days30', 'days90', 'year1', 'all'))`。`NULL` 表示跟随全局设置 `mail.offlineWindow`（默认 `off`），单独设置后按账号独立解析后台离线正文下载范围与温热预取资格，并在 E2EE 端到端加密同步中由默认关闭的 `E2eeSyncCategories.offlineCache` 开关控制（经独立记录 `pref_offline` 与 `account_offline` 传输）。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

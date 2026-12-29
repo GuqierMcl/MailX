@@ -39,6 +39,7 @@ fn create_mailbox(service: &mut AccountService) -> Uuid {
                 use_provider_icon: true,
                 sync_window: None,
                 sync_interval: None,
+                offline_window: None,
                 email_address: EMAIL.into(),
                 provider_id: None,
                 connection: MailConnection::ImapSmtp {

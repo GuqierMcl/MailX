@@ -645,13 +645,13 @@ impl Storage {
 
     pub fn load(&self, id: &str) -> Result<Snapshot, AppError> {
         let backend = self.account_backend(id)?.backend;
-        let basic = self.db.query_row("SELECT revision,display_name,email_address,provider_id,mailbox_source_id,created_at,updated_at,color,sender_name,use_provider_icon,sync_window,sync_interval,custom_icon,icon_blob_hash,icon_blob_mime FROM accounts WHERE id=?1", [id], |r| {
-            Ok((r.get::<_, u32>(0)?,r.get::<_, String>(1)?,r.get::<_, String>(2)?,r.get::<_, Option<String>>(3)?,r.get::<_, String>(4)?,r.get::<_, String>(5)?,r.get::<_, String>(6)?,r.get::<_, Option<String>>(7)?,r.get::<_, Option<String>>(8)?,r.get::<_, bool>(9)?,r.get::<_, Option<String>>(10)?,r.get::<_, Option<String>>(11)?,r.get::<_, Option<String>>(12)?,r.get::<_, Option<String>>(13)?,r.get::<_, Option<String>>(14)?))
+        let basic = self.db.query_row("SELECT revision,display_name,email_address,provider_id,mailbox_source_id,created_at,updated_at,color,sender_name,use_provider_icon,sync_window,sync_interval,offline_window,custom_icon,icon_blob_hash,icon_blob_mime FROM accounts WHERE id=?1", [id], |r| {
+            Ok((r.get::<_, u32>(0)?,r.get::<_, String>(1)?,r.get::<_, String>(2)?,r.get::<_, Option<String>>(3)?,r.get::<_, String>(4)?,r.get::<_, String>(5)?,r.get::<_, String>(6)?,r.get::<_, Option<String>>(7)?,r.get::<_, Option<String>>(8)?,r.get::<_, bool>(9)?,r.get::<_, Option<String>>(10)?,r.get::<_, Option<String>>(11)?,r.get::<_, Option<String>>(12)?,r.get::<_, Option<String>>(13)?,r.get::<_, Option<String>>(14)?,r.get::<_, Option<String>>(15)?))
         }).optional()?.ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
         let icon = crate::accounts::icon::decode_icon_columns(
-            basic.12.as_deref(),
             basic.13.as_deref(),
             basic.14.as_deref(),
+            basic.15.as_deref(),
         );
         let sync_window = basic
             .10
@@ -666,6 +666,14 @@ impl Storage {
             .as_deref()
             .map(|value| {
                 crate::settings::SyncInterval::from_db_str(value)
+                    .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))
+            })
+            .transpose()?;
+        let offline_window = basic
+            .12
+            .as_deref()
+            .map(|value| {
+                crate::settings::OfflineWindow::from_db_str(value)
                     .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))
             })
             .transpose()?;
@@ -882,6 +890,7 @@ impl Storage {
                 icon,
                 sync_window,
                 sync_interval,
+                offline_window,
                 email_address: basic.2,
                 provider_id: basic.3,
                 mailbox_source_id: basic.4,
@@ -1017,8 +1026,11 @@ impl Storage {
         let sync_interval = profile
             .sync_interval
             .map(crate::settings::SyncInterval::as_db_str);
+        let offline_window = profile
+            .offline_window
+            .map(crate::settings::OfflineWindow::as_db_str);
         let changed = self.db.execute(
-            "UPDATE accounts SET display_name=?2,color=?3,sender_name=?5,use_provider_icon=?6,sync_window=?7,sync_interval=?8,updated_at=?4 WHERE id=?1",
+            "UPDATE accounts SET display_name=?2,color=?3,sender_name=?5,use_provider_icon=?6,sync_window=?7,sync_interval=?8,offline_window=?9,updated_at=?4 WHERE id=?1",
             params![
                 id,
                 profile.display_name,
@@ -1027,13 +1039,55 @@ impl Storage {
                 profile.sender_name,
                 profile.use_provider_icon,
                 sync_window,
-                sync_interval
+                sync_interval,
+                offline_window
             ],
         )?;
         if changed == 0 {
             return Err(AppError::new(ErrorCode::NotFound));
         }
         Ok(())
+    }
+
+    /// Updates only an account's per-account offline download window override.
+    /// Returns `Ok(false)` when no account with `id` exists locally.
+    pub(crate) fn set_account_offline_window(
+        &self,
+        id: &str,
+        window: Option<crate::settings::OfflineWindow>,
+        updated_at: &str,
+    ) -> Result<bool, AppError> {
+        let value = window.map(crate::settings::OfflineWindow::as_db_str);
+        let changed = self.db.execute(
+            "UPDATE accounts SET offline_window = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, value, updated_at],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Resets every account whose per-account offline window override is active
+    /// (`days7`..`all`) back to `NULL` (follow global `Off`) while preserving
+    /// explicit `off` overrides. Returns the reset account IDs.
+    pub(crate) fn reset_enabled_account_offline_windows(
+        &self,
+        updated_at: &str,
+    ) -> Result<Vec<String>, AppError> {
+        let mut stmt = self.db.prepare(
+            "SELECT id FROM accounts
+             WHERE offline_window IS NOT NULL AND offline_window <> 'off'
+             ORDER BY id",
+        )?;
+        let ids: Vec<String> = stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        if !ids.is_empty() {
+            self.db.execute(
+                "UPDATE accounts SET offline_window = NULL, updated_at = ?1
+                 WHERE offline_window IS NOT NULL AND offline_window <> 'off'",
+                [updated_at],
+            )?;
+        }
+        Ok(ids)
     }
 
     /// Updates only the account's custom icon columns and retires any replaced blob hash.
@@ -1230,8 +1284,11 @@ impl Storage {
                 let sync_interval = account
                     .sync_interval
                     .map(crate::settings::SyncInterval::as_db_str);
+                let offline_window = account
+                    .offline_window
+                    .map(crate::settings::OfflineWindow::as_db_str);
                 let backend = account.connection.backend();
-                tx.execute("INSERT INTO accounts(id,revision,display_name,color,sender_name,use_provider_icon,sync_window,sync_interval,email_address,provider_id,mailbox_source_id,created_at,updated_at,mail_backend,protocol_kind) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",params![account.id,account.revision,account.display_name,account.color,account.sender_name,account.use_provider_icon,sync_window,sync_interval,account.email_address,account.provider_id,account.mailbox_source_id,account.created_at,account.updated_at,backend.legacy_db_str(),backend.as_db_str()])?;
+                tx.execute("INSERT INTO accounts(id,revision,display_name,color,sender_name,use_provider_icon,sync_window,sync_interval,offline_window,email_address,provider_id,mailbox_source_id,created_at,updated_at,mail_backend,protocol_kind) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",params![account.id,account.revision,account.display_name,account.color,account.sender_name,account.use_provider_icon,sync_window,sync_interval,offline_window,account.email_address,account.provider_id,account.mailbox_source_id,account.created_at,account.updated_at,backend.legacy_db_str(),backend.as_db_str()])?;
             } else {
                 let previous_source = &existing.as_ref().unwrap().1;
                 if source_changed {

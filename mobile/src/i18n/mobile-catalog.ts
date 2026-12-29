@@ -733,6 +733,8 @@ export const mobileCatalogZh = {
         catPreferences: "应用偏好设置",
         catNetworkRoutes: "网络代理配置",
         catNetworkRoutesHint: "同步默认与账号代理路由，不含同步自身所用路由。",
+        catOfflineCache: "离线缓存范围",
+        catOfflineCacheHint: "同步全局与各账号提前下载离线邮件范围（默认关闭）。",
         secretsEnableTitle: "开启凭据与 API 密钥同步？",
         secretsEnableBody:
           "邮箱密码与 API 密钥将由你的同步口令端到端加密后再上传，服务端无法读取。OAuth 登录令牌始终不同步。",
@@ -1749,6 +1751,8 @@ export const mobileCatalogEn = {
         catPreferences: "App preferences",
         catNetworkRoutes: "Network proxy routes",
         catNetworkRoutesHint: "Syncs default & account proxy routes; excludes Sync's own route.",
+        catOfflineCache: "Offline cache ranges",
+        catOfflineCacheHint: "Syncs global & per-account offline download ranges (off by default).",
         secretsEnableTitle: "Sync passwords & API keys?",
         secretsEnableBody:
           "Mail passwords and API keys will be end-to-end encrypted with your Sync Passphrase before upload. OAuth tokens are never synced.",

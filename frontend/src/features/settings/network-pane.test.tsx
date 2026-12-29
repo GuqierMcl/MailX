@@ -21,6 +21,7 @@ function configuredSyncStatus(overrides: Partial<E2eeSyncStatus> = {}): E2eeSync
       organize: true,
       preferences: true,
       networkRoutes: false,
+      offlineCache: false,
     },
     backend: {
       kind: 'webdav',

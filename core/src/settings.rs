@@ -2080,6 +2080,29 @@ pub enum OfflineWindow {
 }
 
 impl OfflineWindow {
+    pub fn as_db_str(self) -> &'static str {
+        match self {
+            Self::Off | Self::Invalid => "off",
+            Self::Days7 => "days7",
+            Self::Days30 => "days30",
+            Self::Days90 => "days90",
+            Self::Year1 => "year1",
+            Self::All => "all",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "off" => Some(Self::Off),
+            "days7" => Some(Self::Days7),
+            "days30" => Some(Self::Days30),
+            "days90" => Some(Self::Days90),
+            "year1" => Some(Self::Year1),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
+
     pub fn is_enabled(self) -> bool {
         !matches!(self, Self::Off | Self::Invalid)
     }
@@ -2948,8 +2971,20 @@ impl SettingsStore {
         &self,
         patch: SettingsPatch,
     ) -> Result<(SecuritySettings, SettingsSnapshot), AppError> {
+        let (security, _, snapshot) = self.patch_with_previous_security_and_mail(patch)?;
+        Ok((security, snapshot))
+    }
+
+    /// Atomically applies `patch` under the store lock and returns the prior
+    /// [`SecuritySettings`], prior [`MailSettings`], and the newly persisted
+    /// [`SettingsSnapshot`].
+    pub fn patch_with_previous_security_and_mail(
+        &self,
+        patch: SettingsPatch,
+    ) -> Result<(SecuritySettings, MailSettings, SettingsSnapshot), AppError> {
         let mut state = self.state.lock().map_err(|_| storage_error())?;
         let previous_security = state.settings.security.clone();
+        let previous_mail = state.settings.mail.clone();
         let settings = AppSettings {
             general: match patch.general {
                 // Only the host's native folder picker may change the download
@@ -3010,7 +3045,11 @@ impl SettingsStore {
             stored: true,
             recovered: false,
         };
-        Ok((previous_security, state.snapshot(self.system_locale)))
+        Ok((
+            previous_security,
+            previous_mail,
+            state.snapshot(self.system_locale),
+        ))
     }
 
     /// Removes a deleted account from profiles and clears that sender default.
@@ -3188,9 +3227,12 @@ impl SettingsStore {
     /// Applies cross-device synced preference groups while keeping strictly
     /// device-local settings (`layout`, `mcp`, `notifications`, `badge`,
     /// `general.download_directory`, `translation.route`, `ai.route`) untouched.
+    /// `mail.offline_window` always stays local unless the caller passes an
+    /// authorized `synced_offline_window`.
     pub(crate) fn apply_synced_settings(
         &self,
         sync_network_routes: bool,
+        synced_offline_window: Option<OfflineWindow>,
         mutate: impl FnOnce(&mut AppSettings),
     ) -> Result<SettingsSnapshot, AppError> {
         let mut state = self.state.lock().map_err(|_| storage_error())?;
@@ -3209,6 +3251,7 @@ impl SettingsStore {
         let local_network = state.settings.network.clone();
         let local_translation_route = state.settings.translation.route.clone();
         let local_ai_route = state.settings.ai.route.clone();
+        let local_offline_window = state.settings.mail.offline_window;
 
         mutate(&mut next);
 
@@ -3223,6 +3266,7 @@ impl SettingsStore {
         next.mcp = local_mcp;
         next.notifications = local_notifications;
         next.badge = local_badge;
+        next.mail.offline_window = synced_offline_window.unwrap_or(local_offline_window);
         if !sync_network_routes {
             next.network = local_network;
             next.translation.route = local_translation_route;

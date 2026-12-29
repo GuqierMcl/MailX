@@ -2529,7 +2529,7 @@ fn menu_bar_unread_count_defaults_recovers_persists_and_stays_local_on_sync() {
     );
 
     let synced = store
-        .apply_synced_settings(false, |settings| {
+        .apply_synced_settings(false, None, |settings| {
             settings.general.show_menu_bar_unread_count = false;
             settings.general.language = "zh-CN".into();
         })

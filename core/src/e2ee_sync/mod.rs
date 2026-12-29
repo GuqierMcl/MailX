@@ -135,7 +135,9 @@ impl Drop for SyncingGuard<'_> {
     }
 }
 
-pub(crate) type AccountsReconcileFn = Arc<dyn Fn(&[String]) + Send + Sync>;
+pub(crate) type AccountsReconcileFn = Arc<dyn Fn(&[String], &[String]) + Send + Sync>;
+pub(crate) type SettingsReconcileFn = Arc<dyn Fn() + Send + Sync>;
+type SyncApplyResult = (u32, Option<u64>, Vec<String>, Vec<String>);
 
 /// Optional host-provided resolver (desktop only) that fetches an in-memory
 /// GitHub token for a hostname via the local `gh` CLI without storing it.
@@ -176,6 +178,7 @@ pub struct CloudSyncManager {
     runtime_status: Arc<Mutex<RuntimeStatus>>,
     scheduler: Mutex<Option<CloudSyncScheduler>>,
     on_accounts_reconcile: AccountsReconcileFn,
+    on_settings_reconcile: SettingsReconcileFn,
     rethread_notify: Arc<tokio::sync::Notify>,
     gh_cli_resolver: RwLock<Option<GithubCliTokenResolver>>,
 }
@@ -191,6 +194,7 @@ impl CloudSyncManager {
         runtime: Handle,
         rethread_notify: Arc<tokio::sync::Notify>,
         on_accounts_reconcile: AccountsReconcileFn,
+        on_settings_reconcile: SettingsReconcileFn,
     ) -> Arc<Self> {
         let manager = Arc::new(Self {
             data_dir: data_dir.to_owned(),
@@ -203,6 +207,7 @@ impl CloudSyncManager {
             runtime_status: Arc::new(Mutex::new(RuntimeStatus::default())),
             scheduler: Mutex::new(None),
             on_accounts_reconcile,
+            on_settings_reconcile,
             rethread_notify,
             gh_cli_resolver: RwLock::new(None),
         });
@@ -279,7 +284,9 @@ impl CloudSyncManager {
                     .unwrap_or_else(|| id.to_owned())
             };
             let effective_id: String = match kind {
-                record_kinds::ACCOUNT | record_kinds::SECRET_ACCOUNT => alias(record_id),
+                record_kinds::ACCOUNT
+                | record_kinds::SECRET_ACCOUNT
+                | record_kinds::ACCOUNT_OFFLINE => alias(record_id),
                 record_kinds::SIGNATURE_BINDING | record_kinds::SIGNATURE_REPLY_BINDING => {
                     if let Some(acct) = record_id.strip_prefix("account:") {
                         format!("account:{}", alias(acct))
@@ -1351,6 +1358,31 @@ impl CloudSyncManager {
                 row.skipped_attachments_count = 0;
                 svc.storage().reset_e2ee_vault_tracking()?;
             } else {
+                let newly_enabled_offline_cache = !previous.config.categories.offline_cache
+                    && row.config.categories.offline_cache;
+                let category_newly_enabled = (!previous.config.categories.accounts
+                    && row.config.categories.accounts)
+                    || (!previous.config.categories.secrets && row.config.categories.secrets)
+                    || (!previous.config.categories.compose_assets
+                        && row.config.categories.compose_assets)
+                    || (!previous.config.categories.organize && row.config.categories.organize)
+                    || (!previous.config.categories.preferences
+                        && row.config.categories.preferences)
+                    || (!previous.config.categories.network_routes
+                        && row.config.categories.network_routes)
+                    || newly_enabled_offline_cache;
+                if category_newly_enabled {
+                    // Force the next sync to fetch the remote vault document so
+                    // newly enabled categories pull existing remote records immediately.
+                    row.last_remote_etag = None;
+                    row.last_remote_updated_at = None;
+                }
+                if newly_enabled_offline_cache {
+                    // Treat any unsynced offline-cache values changed while disabled
+                    // as untracked so enabling the category pulls existing remote
+                    // settings instead of clobbering the vault.
+                    svc.storage().clear_e2ee_offline_cache_tracking()?;
+                }
                 svc.storage()
                     .clear_disabled_e2ee_dirty_records(&row.config.categories)?;
             }
@@ -2186,7 +2218,7 @@ impl CloudSyncManager {
             self.emit_status(st, 0, None);
         }
 
-        let result: Result<(u32, Option<u64>, Vec<String>), AppError> = async {
+        let result: Result<SyncApplyResult, AppError> = async {
             let remote_raw = transport
                 .fetch_document()
                 .await
@@ -2258,6 +2290,10 @@ impl CloudSyncManager {
                 }
             }
 
+            let remote_has_pref_offline = doc
+                .records
+                .get("pref_offline:singleton")
+                .is_some_and(|env| !env.deleted);
             let service = self.upgrade_service()?;
             let mut svc = lock_service(&service);
             let report = apply_remote_winners(
@@ -2271,6 +2307,7 @@ impl CloudSyncManager {
                 &categories,
                 &state_row.config.account_id_aliases,
                 ProfileTransfer::Cloud(Some(&doc.records)),
+                remote_has_pref_offline,
             )?;
 
             let is_live_in_remote =
@@ -2462,6 +2499,24 @@ impl CloudSyncManager {
                 }
             }
 
+            let mut offline_window_accounts = report.offline_window_account_ids;
+            if categories.offline_cache {
+                let now = now_rfc3339();
+                for (local_acct_id, _) in svc.storage().export_account_offline_windows()? {
+                    let vault_acct_id = map_acct(&local_acct_id);
+                    let key = format!("{}:{vault_acct_id}", record_kinds::ACCOUNT_OFFLINE);
+                    if !is_live_in_remote(&key) {
+                        if svc
+                            .storage()
+                            .set_account_offline_window(&local_acct_id, None, &now)?
+                        {
+                            offline_window_accounts.push(local_acct_id);
+                        }
+                        svc.storage().delete_e2ee_sync_record(&key)?;
+                    }
+                }
+            }
+
             // Reconcile all enabled-category tracking rows and clear stale pending rows
             // so discarded local edits are never pushed back over the restored state.
             svc.storage()
@@ -2503,24 +2558,27 @@ impl CloudSyncManager {
                 report.applied_records,
                 report.settings_revision,
                 report.affected_account_ids,
+                offline_window_accounts,
             ))
         }
         .await;
 
-        let (applied_records, settings_revision, affected_accounts) = match &result {
-            Ok(tuple) => (tuple.0, tuple.1, tuple.2.clone()),
-            Err(_) => (0, None, Vec::new()),
-        };
+        let (applied_records, settings_revision, affected_accounts, offline_window_accounts) =
+            match &result {
+                Ok(tuple) => (tuple.0, tuple.1, tuple.2.clone(), tuple.3.clone()),
+                Err(_) => (0, None, Vec::new(), Vec::new()),
+            };
 
         drop(syncing_guard);
         if let Ok(mut rt) = self.runtime_status.lock() {
             rt.last_error = result.as_ref().err().cloned();
         }
 
-        if !affected_accounts.is_empty() {
-            (self.on_accounts_reconcile)(&affected_accounts);
+        if !affected_accounts.is_empty() || !offline_window_accounts.is_empty() {
+            (self.on_accounts_reconcile)(&affected_accounts, &offline_window_accounts);
         }
         if settings_revision.is_some() {
+            (self.on_settings_reconcile)();
             self.rethread_notify.notify_one();
         }
 
@@ -2804,13 +2862,15 @@ impl CloudSyncManager {
         ))
         .await;
 
-        let (applied_records, settings_revision, affected_accounts) = match &result {
-            Ok(tuple) => (tuple.0, tuple.1, tuple.2.clone()),
-            Err(_) => (0, None, Vec::new()),
-        };
+        let (applied_records, settings_revision, affected_accounts, offline_window_accounts) =
+            match &result {
+                Ok(tuple) => (tuple.0, tuple.1, tuple.2.clone(), tuple.3.clone()),
+                Err(_) => (0, None, Vec::new(), Vec::new()),
+            };
 
         drop(syncing_guard);
         if settings_revision.is_some() {
+            (self.on_settings_reconcile)();
             self.rethread_notify.notify_one();
         }
         let config_changed = self.config_epoch.load(Ordering::SeqCst) != epoch_start;
@@ -2819,8 +2879,8 @@ impl CloudSyncManager {
                 rt.last_error = result.as_ref().err().cloned();
             }
 
-            if !affected_accounts.is_empty() {
-                (self.on_accounts_reconcile)(&affected_accounts);
+            if !affected_accounts.is_empty() || !offline_window_accounts.is_empty() {
+                (self.on_accounts_reconcile)(&affected_accounts, &offline_window_accounts);
             }
 
             if let Ok(st) = self.status() {
@@ -2839,10 +2899,11 @@ impl CloudSyncManager {
         strategy: E2eeMergeStrategy,
         initial_join: bool,
         epoch_start: u64,
-    ) -> Result<(u32, Option<u64>, Vec<String>), AppError> {
+    ) -> Result<SyncApplyResult, AppError> {
         let mut total_applied = 0u32;
         let mut last_settings_rev = None;
         let mut all_affected_accounts = Vec::new();
+        let mut all_offline_window_accounts = Vec::new();
         let mut last_conflict_etag: Option<String> = None;
 
         for attempt in 0..MAX_CONFLICT_RETRIES {
@@ -2910,6 +2971,24 @@ impl CloudSyncManager {
                 (c, pt)
             };
 
+            let untracked_offline_keys: std::collections::HashSet<String> = if initial_join {
+                std::collections::HashSet::new()
+            } else {
+                collected
+                    .untracked_keys
+                    .iter()
+                    .filter(|k| *k == "pref_offline:singleton" || k.starts_with("account_offline:"))
+                    .cloned()
+                    .collect()
+            };
+            let untracked_for_merge = if initial_join {
+                Some(&collected.untracked_keys)
+            } else if !untracked_offline_keys.is_empty() {
+                Some(&untracked_offline_keys)
+            } else {
+                None
+            };
+
             let (mut merge_out, mut next_hlc) = merge_records(
                 &collected.records,
                 &local_passthrough,
@@ -2919,7 +2998,7 @@ impl CloudSyncManager {
                 now_ms,
                 &collected.updated_hlc,
                 &state_row.device_id,
-                initial_join.then_some(&collected.untracked_keys),
+                untracked_for_merge,
             );
 
             // A previously unavailable mailbox may have arrived even if the
@@ -3051,6 +3130,11 @@ impl CloudSyncManager {
             let mut applied_keys = std::collections::HashSet::new();
             let mut recollect_needed = false;
             if !merge_out.remote_winners.is_empty() {
+                let remote_has_pref_offline = remote_doc.as_ref().is_some_and(|doc| {
+                    doc.records
+                        .get("pref_offline:singleton")
+                        .is_some_and(|env| !env.deleted)
+                });
                 let service = self.upgrade_service()?;
                 let mut svc = lock_service(&service);
                 let report = apply_remote_winners(
@@ -3064,12 +3148,14 @@ impl CloudSyncManager {
                     &state_row.config.categories,
                     &state_row.config.account_id_aliases,
                     ProfileTransfer::Cloud(Some(&merge_out.merged_records)),
+                    remote_has_pref_offline,
                 )?;
                 total_applied = total_applied.saturating_add(report.applied_records);
                 if report.settings_revision.is_some() {
                     last_settings_rev = report.settings_revision;
                 }
                 all_affected_accounts.extend(report.affected_account_ids);
+                all_offline_window_accounts.extend(report.offline_window_account_ids);
                 applied_keys = report.applied_keys;
                 recollect_needed = report.recollect_needed;
             }
@@ -3111,7 +3197,9 @@ impl CloudSyncManager {
                 for key in collected.records.keys() {
                     if let Some(env) = merge_out.merged_records.get(key)
                         && (env.kind == record_kinds::CONTACT
-                            || env.kind == record_kinds::CONTACT_GROUP)
+                            || env.kind == record_kinds::CONTACT_GROUP
+                            || env.kind == record_kinds::PREF_OFFLINE
+                            || env.kind == record_kinds::PREF_MAIL)
                     {
                         applied_keys.remove(key);
                     }
@@ -3208,7 +3296,12 @@ impl CloudSyncManager {
                                 updated_at_ms: Some(next_doc.updated_at_ms),
                             },
                         )?;
-                        return Ok((total_applied, last_settings_rev, all_affected_accounts));
+                        return Ok((
+                            total_applied,
+                            last_settings_rev,
+                            all_affected_accounts,
+                            all_offline_window_accounts,
+                        ));
                     }
                     Err(SyncTransportError::Conflict) if attempt + 1 < MAX_CONFLICT_RETRIES => {
                         last_conflict_etag = remote_etag;
@@ -3257,7 +3350,12 @@ impl CloudSyncManager {
                         payload_hash: collected.payload_hashes.get(key).cloned(),
                     })?;
                 }
-                return Ok((total_applied, last_settings_rev, all_affected_accounts));
+                return Ok((
+                    total_applied,
+                    last_settings_rev,
+                    all_affected_accounts,
+                    all_offline_window_accounts,
+                ));
             }
         }
         Err(AppError::new(ErrorCode::SyncRemoteConflict))
@@ -3575,7 +3673,7 @@ impl CloudSyncManager {
     ) -> Result<E2eeBackupImportOutcome, AppError> {
         let (unlock, snapshot_passphrase) = backup_unlock(passphrase, recovery_key)?;
         let settings = self.settings_store();
-        let (outcome, settings_rev, affected) = {
+        let (outcome, settings_rev, affected, offline_only) = {
             let service = self.upgrade_service()?;
             let mut svc = lock_service(&service);
             import_backup_bytes(
@@ -3589,10 +3687,11 @@ impl CloudSyncManager {
                 strategy,
             )?
         };
-        if !affected.is_empty() {
-            (self.on_accounts_reconcile)(&affected);
+        if !affected.is_empty() || !offline_only.is_empty() {
+            (self.on_accounts_reconcile)(&affected, &offline_only);
         }
         if settings_rev.is_some() {
+            (self.on_settings_reconcile)();
             self.rethread_notify.notify_one();
         }
         if let Ok(st) = self.status() {
@@ -3620,6 +3719,7 @@ mod integration_tests {
                 use_provider_icon: true,
                 sync_window: None,
                 sync_interval: None,
+                offline_window: None,
                 email_address: email.into(),
                 provider_id: None,
                 connection: MailConnection::ImapSmtp {
@@ -3734,6 +3834,7 @@ mod integration_tests {
             organize: false,
             preferences: true,
             network_routes: false,
+            offline_cache: false,
         };
         let collected = collect_local_records(
             &source,
@@ -3796,6 +3897,7 @@ mod integration_tests {
                     &categories,
                     aliases,
                     ProfileTransfer::Cloud(manifest),
+                    false,
                 )
                 .unwrap()
             };
@@ -3872,6 +3974,7 @@ mod integration_tests {
             &categories,
             &no_aliases,
             ProfileTransfer::Cloud(None),
+            false,
         )
         .unwrap();
         assert!(applied_to_source.settings_revision.is_some());
@@ -4027,7 +4130,7 @@ mod integration_tests {
         assert_eq!(preview.remote_rule_count, 1);
         assert!(!preview.has_remote_secrets);
 
-        let (outcome, _, _) = import_backup_bytes(
+        let (outcome, _, _, _) = import_backup_bytes(
             &mut dst_svc,
             &dst_settings,
             &*dst_secrets,
@@ -4730,6 +4833,7 @@ mod integration_tests {
                 use_provider_icon: true,
                 sync_window: None,
                 sync_interval: None,
+                offline_window: None,
             },
         })
         .unwrap();
@@ -6663,6 +6767,7 @@ mod integration_tests {
                     use_provider_icon: true,
                     sync_window: None,
                     sync_interval: None,
+                    offline_window: None,
                     email_address: "corp-pop3@example.test".into(),
                     provider_id: None,
                     connection: MailConnection::Pop3 {
@@ -6714,6 +6819,7 @@ mod integration_tests {
                     use_provider_icon: true,
                     sync_window: None,
                     sync_interval: None,
+                    offline_window: None,
                     email_address: "corp-ews@example.test".into(),
                     provider_id: None,
                     connection: MailConnection::Ews {
@@ -6747,7 +6853,7 @@ mod integration_tests {
             Some(KdfParams::generate_fast_for_test().unwrap()),
         )
         .unwrap();
-        let (outcome, _, _) = import_backup_bytes(
+        let (outcome, _, _, _) = import_backup_bytes(
             &mut dst_svc,
             &dst_settings,
             &*dst_secrets,
@@ -6906,6 +7012,7 @@ mod integration_tests {
                     use_provider_icon: true,
                     sync_window: None,
                     sync_interval: None,
+                    offline_window: None,
                 },
             })
             .unwrap();
@@ -7642,5 +7749,689 @@ mod integration_tests {
         assert_eq!(dst_bindings.len(), 1);
         assert_eq!(dst_bindings[0].account_id, dst_acct.id);
         assert_eq!(dst_bindings[0].tag_ids, vec![dst_tag.id]);
+    }
+
+    #[tokio::test]
+    async fn offline_cache_category_gating_and_backup_roundtrip() {
+        let (addr, server_task) = spawn_mock_webdav().await;
+        let noop_events: Events = Arc::new(|_: &CoreEvent| {});
+        let dir_a = TempDir::new().unwrap();
+        let secrets_a = Arc::new(MemorySecrets::default());
+        let core_a = crate::MailxCore::open(
+            dir_a.path(),
+            secrets_a.clone(),
+            Handle::current(),
+            noop_events.clone(),
+        )
+        .unwrap();
+        let dir_b = TempDir::new().unwrap();
+        let secrets_b = Arc::new(MemorySecrets::default());
+        let core_b = crate::MailxCore::open(
+            dir_b.path(),
+            secrets_b.clone(),
+            Handle::current(),
+            noop_events.clone(),
+        )
+        .unwrap();
+
+        // Device A configures global offline_window = Days90 and account offline_window = Some(All).
+        let mut req_a = make_imap_account_request("offline-sync@example.test", TlsMode::Implicit);
+        req_a.config.offline_window = Some(crate::settings::OfflineWindow::All);
+        let acct_a = core_a.create_account(req_a).unwrap();
+        assert_eq!(
+            acct_a.offline_window,
+            Some(crate::settings::OfflineWindow::All)
+        );
+        let patch_a = crate::settings::SettingsPatch {
+            mail: Some(crate::settings::MailSettings {
+                offline_window: crate::settings::OfflineWindow::Days90,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        core_a
+            .e2ee_sync()
+            .settings_store()
+            .patch(patch_a.clone())
+            .unwrap();
+        core_a.notify_settings_patch_dirty(&patch_a);
+
+        let webdav_backend = || {
+            Some(E2eeBackendConfigInput::Webdav {
+                url: format!("http://{addr}/dav/"),
+                remote_path: "mailx/mailx-sync.v1.json".into(),
+                username: "alice".into(),
+                password: SecretUpdate::Replace {
+                    value: SecretValue::new("dav-pass".into()),
+                },
+                allow_insecure_http: true,
+                trusted_certificate: None,
+            })
+        };
+
+        // Phase 1: Device A enables offline_cache=true and uploads; Device B joins with default offline_cache=false.
+        core_a
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: webdav_backend(),
+                categories: model::E2eeSyncCategories {
+                    offline_cache: true,
+                    ..model::E2eeSyncCategories::default()
+                },
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_a
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("offline-pass-1".into()),
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+
+        // Device B starts with local global offline_window = Days7 and default offline_cache = false.
+        let patch_b1 = crate::settings::SettingsPatch {
+            mail: Some(crate::settings::MailSettings {
+                offline_window: crate::settings::OfflineWindow::Days7,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        core_b
+            .e2ee_sync()
+            .settings_store()
+            .patch(patch_b1.clone())
+            .unwrap();
+        core_b.notify_settings_patch_dirty(&patch_b1);
+        assert!(!model::E2eeSyncCategories::default().offline_cache);
+        core_b
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: webdav_backend(),
+                categories: model::E2eeSyncCategories::default(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_b
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("offline-pass-1".into()),
+                confirm_merge: Some(E2eeMergeStrategy::Merge),
+            })
+            .await
+            .unwrap();
+
+        // Device B must NOT adopt Device A's offline_window while offline_cache=false.
+        assert_eq!(
+            core_b
+                .e2ee_sync()
+                .settings_store()
+                .get()
+                .unwrap()
+                .settings
+                .mail
+                .offline_window,
+            crate::settings::OfflineWindow::Days7
+        );
+        let b_accts = core_b.accounts_list().unwrap();
+        assert_eq!(b_accts.len(), 1);
+        assert_eq!(b_accts[0].offline_window, None);
+
+        // Device B sets its own local per-account offline_window = Some(Off), edits displayName &
+        // sync_window (other PREF_MAIL field), and syncs while offline_cache=false.
+        // This must NOT clobber remote `pref_offline` or `account_offline`.
+        let b_acct = &b_accts[0];
+        core_b
+            .update_account_profile(crate::accounts::types::UpdateProfileRequest {
+                account_id: b_acct.id.clone(),
+                profile: crate::accounts::types::AccountProfileInput {
+                    display_name: "Renamed on B".into(),
+                    color: b_acct.color.clone(),
+                    sender_name: b_acct.sender_name.clone(),
+                    use_provider_icon: b_acct.use_provider_icon,
+                    sync_window: b_acct.sync_window,
+                    sync_interval: b_acct.sync_interval,
+                    offline_window: Some(crate::settings::OfflineWindow::Off),
+                },
+            })
+            .unwrap();
+        let mut b_mail = core_b
+            .e2ee_sync()
+            .settings_store()
+            .get()
+            .unwrap()
+            .settings
+            .mail;
+        b_mail.sync_window = crate::settings::SyncWindow::Days30;
+        let patch_b2 = crate::settings::SettingsPatch {
+            mail: Some(b_mail),
+            ..Default::default()
+        };
+        core_b
+            .e2ee_sync()
+            .settings_store()
+            .patch(patch_b2.clone())
+            .unwrap();
+        core_b.notify_settings_patch_dirty(&patch_b2);
+        core_b.e2ee_sync().run_now().await.unwrap();
+
+        // Device A syncs and receives Device B's rename + sync_window without losing its offline settings.
+        core_a.e2ee_sync().run_now().await.unwrap();
+        assert_eq!(
+            core_a
+                .e2ee_sync()
+                .settings_store()
+                .get()
+                .unwrap()
+                .settings
+                .mail
+                .offline_window,
+            crate::settings::OfflineWindow::Days90
+        );
+        assert_eq!(
+            core_a
+                .e2ee_sync()
+                .settings_store()
+                .get()
+                .unwrap()
+                .settings
+                .mail
+                .sync_window,
+            crate::settings::SyncWindow::Days30
+        );
+        let a_after = core_a.accounts_list().unwrap();
+        assert_eq!(a_after[0].display_name, "Renamed on B");
+        assert_eq!(
+            a_after[0].offline_window,
+            Some(crate::settings::OfflineWindow::All)
+        );
+
+        // Phase 2: Device B enables offline_cache=true and runs run_now() (without remote changing).
+        // Because save_config clears last_remote_etag on false->true category flip, Device B
+        // fetches the remote vault immediately and pulls Device A's global & per-account offline windows.
+        core_b
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: webdav_backend(),
+                categories: model::E2eeSyncCategories {
+                    offline_cache: true,
+                    ..model::E2eeSyncCategories::default()
+                },
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_b.e2ee_sync().run_now().await.unwrap();
+        assert_eq!(
+            core_b
+                .e2ee_sync()
+                .settings_store()
+                .get()
+                .unwrap()
+                .settings
+                .mail
+                .offline_window,
+            crate::settings::OfflineWindow::Days90
+        );
+        let b_after = core_b.accounts_list().unwrap();
+        assert_eq!(
+            b_after[0].offline_window,
+            Some(crate::settings::OfflineWindow::All)
+        );
+
+        // Once offline_cache=true is active and tracked, a subsequent edit on Device B
+        // wins by HLC and propagates back to Device A.
+        let b_tracked = &b_after[0];
+        core_b
+            .update_account_profile(crate::accounts::types::UpdateProfileRequest {
+                account_id: b_tracked.id.clone(),
+                profile: crate::accounts::types::AccountProfileInput {
+                    display_name: b_tracked.display_name.clone(),
+                    color: b_tracked.color.clone(),
+                    sender_name: b_tracked.sender_name.clone(),
+                    use_provider_icon: b_tracked.use_provider_icon,
+                    sync_window: b_tracked.sync_window,
+                    sync_interval: b_tracked.sync_interval,
+                    offline_window: Some(crate::settings::OfflineWindow::Days30),
+                },
+            })
+            .unwrap();
+        core_b.e2ee_sync().run_now().await.unwrap();
+        core_a.e2ee_sync().run_now().await.unwrap();
+        assert_eq!(
+            core_a.accounts_list().unwrap()[0].offline_window,
+            Some(crate::settings::OfflineWindow::Days30)
+        );
+
+        // Phase 3: Local `.mailxbak` backup preserves global & per-account offline windows.
+        let bak = {
+            let service = core_a.e2ee_sync().upgrade_service().unwrap();
+            let svc = lock_service(&service);
+            export_backup_bytes(
+                &svc,
+                &core_a.e2ee_sync().settings_store(),
+                &*secrets_a,
+                "bak-offline-pass",
+                false,
+                E2eeDocumentSource::ManualBackup,
+                Some(KdfParams::generate_fast_for_test().unwrap()),
+            )
+            .unwrap()
+        };
+        let dir_c = TempDir::new().unwrap();
+        let secrets_c = Arc::new(MemorySecrets::default());
+        let mut svc_c = AccountService::open(dir_c.path(), secrets_c.clone()).unwrap();
+        let settings_c = SettingsStore::open(dir_c.path()).unwrap();
+        import_backup_bytes(
+            &mut svc_c,
+            &settings_c,
+            &*secrets_c,
+            dir_c.path(),
+            &bak,
+            VaultUnlock::Passphrase("bak-offline-pass"),
+            "bak-offline-pass",
+            E2eeMergeStrategy::Merge,
+        )
+        .unwrap();
+        assert_eq!(
+            settings_c.get().unwrap().settings.mail.offline_window,
+            crate::settings::OfflineWindow::Days90
+        );
+        let c_accts = svc_c.list().unwrap();
+        assert_eq!(c_accts.len(), 1);
+        assert_eq!(
+            c_accts[0].offline_window,
+            Some(crate::settings::OfflineWindow::Days30)
+        );
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn offline_cache_legacy_pref_mail_restore_and_unrelated_mail_patch() {
+        let (addr, server_task) = spawn_mock_webdav().await;
+        let noop_events: Events = Arc::new(|_: &CoreEvent| {});
+        let webdav_backend = || {
+            Some(E2eeBackendConfigInput::Webdav {
+                url: format!("http://{addr}/dav/"),
+                remote_path: "mailx/mailx-sync.v1.json".into(),
+                username: "alice".into(),
+                password: SecretUpdate::Replace {
+                    value: SecretValue::new("dav-pass".into()),
+                },
+                allow_insecure_http: true,
+                trusted_certificate: None,
+            })
+        };
+        let cats_on = model::E2eeSyncCategories {
+            offline_cache: true,
+            ..model::E2eeSyncCategories::default()
+        };
+
+        let dir_a = TempDir::new().unwrap();
+        let secrets_a = Arc::new(MemorySecrets::default());
+        let core_a = crate::MailxCore::open(
+            dir_a.path(),
+            secrets_a.clone(),
+            Handle::current(),
+            noop_events.clone(),
+        )
+        .unwrap();
+        let dir_b = TempDir::new().unwrap();
+        let secrets_b = Arc::new(MemorySecrets::default());
+        let core_b = crate::MailxCore::open(
+            dir_b.path(),
+            secrets_b.clone(),
+            Handle::current(),
+            noop_events.clone(),
+        )
+        .unwrap();
+
+        // Setup synced vault on A & B with offline_cache=true and one account (no per-account override).
+        core_a
+            .create_account(make_imap_account_request(
+                "offline-review@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        let patch_a1 = crate::settings::SettingsPatch {
+            mail: Some(crate::settings::MailSettings {
+                offline_window: crate::settings::OfflineWindow::Days90,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let (_, prev_a1, _) = core_a
+            .e2ee_sync()
+            .settings_store()
+            .patch_with_previous_security_and_mail(patch_a1.clone())
+            .unwrap();
+        core_a.notify_settings_patch_dirty_with_previous_mail(&patch_a1, Some(&prev_a1));
+
+        core_a
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: webdav_backend(),
+                categories: cats_on.clone(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_a
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("review-pass-1".into()),
+                confirm_merge: None,
+            })
+            .await
+            .unwrap();
+
+        core_b
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: webdav_backend(),
+                categories: cats_on.clone(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_b
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("review-pass-1".into()),
+                confirm_merge: Some(E2eeMergeStrategy::Merge),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            core_b
+                .e2ee_sync()
+                .settings_store()
+                .get()
+                .unwrap()
+                .settings
+                .mail
+                .offline_window,
+            crate::settings::OfflineWindow::Days90
+        );
+
+        // 1. Unrelated MailSettings edit on Device B must NOT clobber Device A's newer offline_window.
+        let mut a_mail = core_a
+            .e2ee_sync()
+            .settings_store()
+            .get()
+            .unwrap()
+            .settings
+            .mail;
+        a_mail.offline_window = crate::settings::OfflineWindow::Year1;
+        let patch_a2 = crate::settings::SettingsPatch {
+            mail: Some(a_mail),
+            ..Default::default()
+        };
+        let (_, prev_a2, _) = core_a
+            .e2ee_sync()
+            .settings_store()
+            .patch_with_previous_security_and_mail(patch_a2.clone())
+            .unwrap();
+        core_a.notify_settings_patch_dirty_with_previous_mail(&patch_a2, Some(&prev_a2));
+        core_a.e2ee_sync().run_now().await.unwrap();
+
+        // Advance time slightly so if Device B erroneously dirtied PREF_OFFLINE, it would beat Device A.
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let mut b_mail = core_b
+            .e2ee_sync()
+            .settings_store()
+            .get()
+            .unwrap()
+            .settings
+            .mail;
+        b_mail.sync_window = crate::settings::SyncWindow::Days30;
+        let patch_b = crate::settings::SettingsPatch {
+            mail: Some(b_mail),
+            ..Default::default()
+        };
+        let (_, prev_b, _) = core_b
+            .e2ee_sync()
+            .settings_store()
+            .patch_with_previous_security_and_mail(patch_b.clone())
+            .unwrap();
+        core_b.notify_settings_patch_dirty_with_previous_mail(&patch_b, Some(&prev_b));
+        core_b.e2ee_sync().run_now().await.unwrap();
+        assert_eq!(
+            core_b
+                .e2ee_sync()
+                .settings_store()
+                .get()
+                .unwrap()
+                .settings
+                .mail
+                .offline_window,
+            crate::settings::OfflineWindow::Year1
+        );
+        core_a.e2ee_sync().run_now().await.unwrap();
+        assert_eq!(
+            core_a
+                .e2ee_sync()
+                .settings_store()
+                .get()
+                .unwrap()
+                .settings
+                .mail
+                .offline_window,
+            crate::settings::OfflineWindow::Year1
+        );
+        assert_eq!(
+            core_a
+                .e2ee_sync()
+                .settings_store()
+                .get()
+                .unwrap()
+                .settings
+                .mail
+                .sync_window,
+            crate::settings::SyncWindow::Days30
+        );
+
+        // 2. restore_from_remote clears local account offline_window overrides absent from remote vault.
+        let b_acct = core_b.accounts_list().unwrap()[0].clone();
+        core_b
+            .update_account_profile(crate::accounts::types::UpdateProfileRequest {
+                account_id: b_acct.id.clone(),
+                profile: crate::accounts::types::AccountProfileInput {
+                    display_name: b_acct.display_name,
+                    color: b_acct.color,
+                    sender_name: b_acct.sender_name,
+                    use_provider_icon: b_acct.use_provider_icon,
+                    sync_window: b_acct.sync_window,
+                    sync_interval: b_acct.sync_interval,
+                    offline_window: Some(crate::settings::OfflineWindow::Off),
+                },
+            })
+            .unwrap();
+        assert_eq!(
+            core_b.accounts_list().unwrap()[0].offline_window,
+            Some(crate::settings::OfflineWindow::Off)
+        );
+        core_b.e2ee_sync().restore_from_remote().await.unwrap();
+        assert_eq!(core_b.accounts_list().unwrap()[0].offline_window, None);
+
+        // 3. Legacy vault containing only `pref_mail` (`offlineWindow: "days90"`) and no `pref_offline`:
+        //    joining with `offline_cache: true` adopts `Days90` AND publishes `pref_offline = Days90`.
+        let (addr_legacy, legacy_server) = spawn_mock_webdav().await;
+        let legacy_backend = || {
+            Some(E2eeBackendConfigInput::Webdav {
+                url: format!("http://{addr_legacy}/dav/"),
+                remote_path: "mailx/mailx-sync.v1.json".into(),
+                username: "alice".into(),
+                password: SecretUpdate::Replace {
+                    value: SecretValue::new("dav-pass".into()),
+                },
+                allow_insecure_http: true,
+                trusted_certificate: None,
+            })
+        };
+        let legacy_vault_id = Uuid::new_v4().to_string();
+        let legacy_dek = VaultDek::generate().unwrap();
+        let kdf = KdfParams::generate_fast_for_test().unwrap();
+        let slot = crypto::wrap_dek_with_passphrase(
+            &legacy_vault_id,
+            SUPPORTED_FORMAT_VERSION,
+            "slot-passphrase-1",
+            "legacy-pass-1",
+            &legacy_dek,
+            kdf,
+        )
+        .unwrap();
+        let legacy_mail = crate::settings::MailSettings {
+            offline_window: crate::settings::OfflineWindow::Days90,
+            ..Default::default()
+        };
+        let legacy_hlc =
+            HlcTimestamp::tick(&HlcTimestamp::zero(), now_utc_ms(), "dev_legacy").encode();
+        let legacy_plain = serde_json::to_vec(&legacy_mail).unwrap();
+        let (nonce_b64, ciphertext_b64) = crypto::encrypt_record(
+            &legacy_dek,
+            &legacy_vault_id,
+            "pref_mail:singleton",
+            record_kinds::PREF_MAIL,
+            "singleton",
+            &legacy_hlc,
+            false,
+            1,
+            &legacy_plain,
+        )
+        .unwrap();
+        let mut legacy_records = BTreeMap::new();
+        legacy_records.insert(
+            "pref_mail:singleton".to_owned(),
+            model::SyncRecordEnvelope {
+                kind: record_kinds::PREF_MAIL.to_owned(),
+                id: "singleton".to_owned(),
+                schema_version: 1,
+                hlc: legacy_hlc,
+                deleted: false,
+                deleted_at_ms: None,
+                nonce_b64,
+                ciphertext_b64,
+            },
+        );
+        let legacy_doc = finalize_document(
+            &legacy_dek,
+            legacy_vault_id,
+            HlcTimestamp::zero().encode(),
+            Some(now_utc_ms()),
+            now_utc_ms(),
+            "dev_legacy".into(),
+            E2eeDocumentSource::CloudSync,
+            vec![slot],
+            legacy_records,
+            BTreeMap::new(),
+        )
+        .unwrap();
+        let legacy_url = format!("http://{addr_legacy}/dav/");
+        let legacy_transport = WebDavTransport::new(
+            &legacy_url,
+            "mailx/mailx-sync.v1.json",
+            "alice".into(),
+            Some(SecretValue::new("dav-pass".into())),
+            crate::net::NetRoute::default(),
+            true,
+            None,
+        )
+        .unwrap();
+        legacy_transport
+            .put_document(
+                serde_json::to_vec(&legacy_doc).unwrap(),
+                PutCondition::CreateNew,
+            )
+            .await
+            .unwrap();
+
+        let dir_c = TempDir::new().unwrap();
+        let secrets_c = Arc::new(MemorySecrets::default());
+        let core_c = crate::MailxCore::open(
+            dir_c.path(),
+            secrets_c,
+            Handle::current(),
+            noop_events.clone(),
+        )
+        .unwrap();
+        core_c
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: legacy_backend(),
+                categories: cats_on.clone(),
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_c
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("legacy-pass-1".into()),
+                confirm_merge: Some(E2eeMergeStrategy::Merge),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            core_c
+                .e2ee_sync()
+                .settings_store()
+                .get()
+                .unwrap()
+                .settings
+                .mail
+                .offline_window,
+            crate::settings::OfflineWindow::Days90
+        );
+
+        // Device D joins after Device C and verifies the vault now carries `pref_offline = Days90`
+        // (not clobbered with `Off`).
+        let dir_d = TempDir::new().unwrap();
+        let secrets_d = Arc::new(MemorySecrets::default());
+        let core_d =
+            crate::MailxCore::open(dir_d.path(), secrets_d, Handle::current(), noop_events)
+                .unwrap();
+        core_d
+            .e2ee_sync()
+            .save_config(E2eeSyncConfigInput {
+                backend: legacy_backend(),
+                categories: cats_on,
+                auto_sync: false,
+                route: ServiceRoute::Direct,
+                route_password: SecretUpdate::Keep,
+            })
+            .unwrap();
+        core_d
+            .e2ee_sync()
+            .setup_or_unlock(E2eeSetupOrUnlockRequest {
+                passphrase: SecretValue::new("legacy-pass-1".into()),
+                confirm_merge: Some(E2eeMergeStrategy::Merge),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            core_d
+                .e2ee_sync()
+                .settings_store()
+                .get()
+                .unwrap()
+                .settings
+                .mail
+                .offline_window,
+            crate::settings::OfflineWindow::Days90
+        );
+
+        legacy_server.abort();
+        server_task.abort();
     }
 }

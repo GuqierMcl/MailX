@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Delete02Icon, Folder01Icon, HardDriveDownloadIcon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
@@ -11,11 +11,14 @@ import { toast } from '@/components/ui/toast'
 import { Button } from '@/components/ui/button'
 import { Delayed } from '@/components/ui/delayed'
 import { Spinner } from '@/components/ui/spinner'
+import { Switch } from '@/components/ui/switch'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { formatSize } from '@/features/mail/format'
+import type { E2eeSyncStatus } from '@/generated/accounts'
 import { supports } from '@/lib/host'
 import { MailxClientError, type MailxClient, type RestoreDefaultMode, type StorageLocationMode, type StorageTargetInspection } from '@/lib/mailx-client'
-import { mailKeys, settingsKeys } from '@/lib/query-client'
+import { e2eeSyncKeys, mailKeys, settingsKeys } from '@/lib/query-client'
+import { backendSummaryToInput } from './route-summary'
 import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow } from './settings-layout'
 import type { SettingsSection } from './settings-dialog'
 
@@ -378,6 +381,8 @@ export function OfflineStoragePane({
         {problem != null && <ErrorNotice message={t('settings:offlineStorageClearFailed')} detail={errorText(problem)} />}
       </SettingsGroup>
 
+      <OfflineCacheCrossDeviceSyncSection client={client} />
+
       {inspection && (
         <Dialog open onOpenChange={(next) => { if (!next && !locationBusy) { setInspection(null); setLocationProblem(null); setLocationProblemSource('other') } }}>
           <DialogContent>
@@ -516,5 +521,63 @@ export function OfflineStoragePane({
         </Dialog>
       )}
     </SettingsPage>
+  )
+}
+
+function OfflineCacheCrossDeviceSyncSection({ client }: { client: MailxClient }) {
+  useTranslation('settings')
+  const queryClient = useQueryClient()
+  const statusQuery = useQuery({
+    queryKey: e2eeSyncKeys.status(),
+    queryFn: () => client.e2eeSyncStatus(),
+  })
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const toggleMutation = useMutation({
+    mutationFn: async (checked: boolean) => {
+      const current = statusQuery.data
+      if (!current) return current
+      return client.e2eeSyncSaveConfig({
+        autoSync: current.autoSync,
+        categories: { ...current.categories, offlineCache: checked },
+        backend: backendSummaryToInput(current.backend),
+        route: current.route,
+        routePassword: { action: 'keep' },
+      })
+    },
+    onSuccess: (next: E2eeSyncStatus | undefined) => {
+      setSaveError(null)
+      if (next) queryClient.setQueryData(e2eeSyncKeys.status(), next)
+    },
+    onError: (error: unknown) => {
+      setSaveError(errorText(error))
+    },
+  })
+
+  const status = statusQuery.data
+  const configured = Boolean(status && status.phase !== 'unconfigured')
+
+  return (
+    <SettingsGroup title={t('settings:networkCrossDeviceTitle')}>
+      <SettingsRow
+        label={t('settings:syncBackup.catOfflineCache')}
+        description={
+          configured
+            ? t('settings:syncBackup.catOfflineCacheDesc')
+            : t('settings:offlineStorageCrossDeviceUnconfigured')
+        }
+        htmlFor="offlineStorage.syncOfflineCache"
+        anchor="offlineStorage.syncOfflineCache"
+      >
+        <Switch
+          id="offlineStorage.syncOfflineCache"
+          checked={status?.categories.offlineCache ?? false}
+          disabled={!configured || toggleMutation.isPending}
+          onCheckedChange={(checked) => toggleMutation.mutate(checked)}
+        />
+      </SettingsRow>
+      {saveError && (
+        <ErrorNotice message={t('settings:saveFailedTitle')} detail={saveError} />
+      )}
+    </SettingsGroup>
   )
 }

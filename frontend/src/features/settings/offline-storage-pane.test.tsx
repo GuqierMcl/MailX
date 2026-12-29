@@ -179,4 +179,55 @@ describe('offline storage settings', () => {
     expect(screen.queryByText('无法切换到所选目录，仍保留当前路径')).toBeNull()
     expect(screen.queryByText(/配置参数无效，请检查标记的字段。/)).toBeNull()
   })
+
+  it('mirrors the opt-in offline cache cross-device sync switch and disables it until cloud sync is configured', async () => {
+    const unconfiguredClient = testClient()
+    unconfiguredClient.getOfflineStorage.mockResolvedValue({ totalBytes: 0, totalMessages: 0, folders: [] })
+    const { unmount } = render(<OfflineStoragePane client={unconfiguredClient} />)
+
+    const disabledSwitch = await screen.findByRole('switch', { name: /离线缓存范围/ })
+    expect(disabledSwitch).toHaveAttribute('aria-disabled', 'true')
+    expect(disabledSwitch).toHaveAttribute('aria-checked', 'false')
+    expect(screen.getByText(/配置并启用云端同步后，可选择是否跨设备同步离线缓存时间范围设置/)).toBeInTheDocument()
+    unmount()
+
+    const configuredClient = testClient()
+    configuredClient.getOfflineStorage.mockResolvedValue({ totalBytes: 0, totalMessages: 0, folders: [] })
+    const baseStatus = {
+      phase: 'idle' as const,
+      autoSync: true,
+      categories: { accounts: true, secrets: false, composeAssets: true, organize: true, preferences: true, networkRoutes: false, offlineCache: false },
+      backend: { kind: 'webdav' as const, url: 'https://dav.example.com', remotePath: 'mailx/mailx-sync.v1.json', username: 'alice', credentialConfigured: true, allowInsecureHttp: false, trustedCertificate: null },
+      route: { kind: 'inherit' as const },
+      routePasswordConfigured: false,
+      deviceId: 'dev_test0001',
+      vaultId: 'vault-1',
+      remoteAppVersion: '0.10.0',
+      remoteUpdatedByDevice: 'dev_test0001',
+      pendingChanges: 0,
+      lastSyncAt: null,
+      lastError: null,
+      accountsNeedingOauth: [],
+      accountsNeedingSecurityConfirmation: [],
+      skippedAttachmentsCount: 0,
+    }
+    configuredClient.e2eeSyncStatus.mockResolvedValue(baseStatus)
+    configuredClient.e2eeSyncSaveConfig.mockImplementation(async (config) => ({
+      ...baseStatus,
+      autoSync: config.autoSync,
+      categories: config.categories,
+    }))
+
+    render(<OfflineStoragePane client={configuredClient} />)
+    const enabledSwitch = await screen.findByRole('switch', { name: /离线缓存范围/ })
+    await waitFor(() => expect(enabledSwitch).not.toHaveAttribute('aria-disabled', 'true'))
+    expect(enabledSwitch).toHaveAttribute('aria-checked', 'false')
+    await userEvent.click(enabledSwitch)
+    await waitFor(() => expect(configuredClient.e2eeSyncSaveConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        categories: expect.objectContaining({ offlineCache: true }),
+      }),
+    ))
+    await waitFor(() => expect(enabledSwitch).toHaveAttribute('aria-checked', 'true'))
+  })
 })

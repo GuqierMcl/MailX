@@ -1936,6 +1936,20 @@ export function SyncBackupPane({ client }: { client: MailxClient }) {
             onCheckedChange={(checked) => toggleCategory('networkRoutes', checked)}
           />
         </SettingsRow>
+
+        <SettingsRow
+          label={t('syncBackup.catOfflineCache')}
+          description={t('syncBackup.catOfflineCacheDesc')}
+          htmlFor="e2ee-cat-offline-cache"
+          anchor="syncBackup.catOfflineCache"
+        >
+          <Switch
+            id="e2ee-cat-offline-cache"
+            checked={status.categories.offlineCache}
+            disabled={busy}
+            onCheckedChange={(checked) => toggleCategory('offlineCache', checked)}
+          />
+        </SettingsRow>
       </SettingsGroup>
 
       {/* Card 3: Encrypted `.mailxbak` Backup File (Desktop native dialogs / Web browser download & upload) */}

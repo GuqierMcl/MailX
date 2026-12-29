@@ -176,7 +176,11 @@ syncWindow: SyncWindow | null,
 /**
  * Optional per-account override of the global mail sync interval.
  */
-syncInterval: SyncInterval | null, };
+syncInterval: SyncInterval | null,
+/**
+ * Optional per-account override of the global offline download window.
+ */
+offlineWindow: OfflineWindow | null, };
 
 export type ConnectionInput = { emailAddress: string, providerId: string | null, authentication: AuthenticationInput, route: RouteInput, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: GraphBackend, } | { backend: LocalBackend, } | { backend: Pop3Backend, pop3: Pop3Connection,
 /**
@@ -205,7 +209,11 @@ syncWindow: SyncWindow | null,
 /**
  * Optional per-account override of the global mail sync interval.
  */
-syncInterval: SyncInterval | null, emailAddress: string, providerId: string | null, authentication: AuthenticationInput, route: RouteInput, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: GraphBackend, } | { backend: LocalBackend, } | { backend: Pop3Backend, pop3: Pop3Connection,
+syncInterval: SyncInterval | null,
+/**
+ * Optional per-account override of the global offline download window.
+ */
+offlineWindow: OfflineWindow | null, emailAddress: string, providerId: string | null, authentication: AuthenticationInput, route: RouteInput, } & ({ backend: EwsBackend, ews: EwsConnectionConfig, } | { backend: GraphBackend, } | { backend: LocalBackend, } | { backend: Pop3Backend, pop3: Pop3Connection,
 /**
  * POP3 accounts may send through an optional SMTP server. Without one
  * the account is receive-only and the outbox never starts.
@@ -307,7 +315,11 @@ syncWindow: SyncWindow | null,
 /**
  * Optional per-account override of the global mail sync interval.
  */
-syncInterval: SyncInterval | null, emailAddress: string, providerId: string | null, mailboxSourceId: string, authentication: AccountAuthenticationSummary, route: RouteConfig, routeRevision: number,
+syncInterval: SyncInterval | null,
+/**
+ * Optional per-account override of the global offline download window.
+ */
+offlineWindow: OfflineWindow | null, emailAddress: string, providerId: string | null, mailboxSourceId: string, authentication: AccountAuthenticationSummary, route: RouteConfig, routeRevision: number,
 /**
  * The initial application default is direct at revision 1.
  */
@@ -3806,7 +3818,13 @@ secrets: boolean, composeAssets: boolean, organize: boolean, preferences: boolea
  * Explicitly opt-in: syncs global default network route and per-feature/account
  * proxy routes. Never syncs Sync & Backup's own transport route.
  */
-networkRoutes: boolean, };
+networkRoutes: boolean,
+/**
+ * Explicitly opt-in: syncs global default and per-account background offline
+ * download windows across devices. Defaults to off so smaller devices do not
+ * inherit large-disk offline download policies automatically.
+ */
+offlineCache: boolean, };
 
 export type E2eeBackendKind = "webdav" | "s3" | "githubGist" | "gitee" | "gitea" | "gitlab" | "cnb";
 

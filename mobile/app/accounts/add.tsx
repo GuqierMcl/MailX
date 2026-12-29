@@ -836,6 +836,7 @@ export default function AddEditAccountScreen() {
           useProviderIcon: true,
           syncWindow: null,
           syncInterval: null,
+          offlineWindow: null,
         },
       });
       setConsumedOAuthSessionId(oauthVerified.sessionId);
@@ -883,6 +884,7 @@ export default function AddEditAccountScreen() {
             useProviderIcon: existing.useProviderIcon,
             syncWindow: existing.syncWindow ?? null,
             syncInterval: existing.syncInterval ?? null,
+            offlineWindow: existing.offlineWindow ?? null,
           },
         });
         showToast(t("accounts:saved", { defaultValue: "Account updated" }));
@@ -916,6 +918,7 @@ export default function AddEditAccountScreen() {
             useProviderIcon: existing.useProviderIcon,
             syncWindow: existing.syncWindow ?? null,
             syncInterval: existing.syncInterval ?? null,
+            offlineWindow: existing.offlineWindow ?? null,
           },
         });
         await mobileClient.accountsUpdateConnection({
@@ -934,6 +937,7 @@ export default function AddEditAccountScreen() {
             useProviderIcon: true,
             syncWindow: null,
             syncInterval: null,
+            offlineWindow: null,
             ...connection,
           },
         });

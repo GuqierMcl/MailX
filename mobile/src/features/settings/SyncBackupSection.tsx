@@ -2248,7 +2248,7 @@ export function SyncBackupSection() {
         </SettingsGroup>
       ) : null}
 
-      {/* 3. Sync Categories (6 explicit switches) */}
+      {/* 3. Sync Categories (7 explicit switches) */}
       {isConfigured ? (
         <SettingsGroup
           title={t("settings:mobile.e2ee.categoriesTitle", {
@@ -2309,6 +2309,18 @@ export function SyncBackupSection() {
             value={status.categories.networkRoutes}
             disabled={busyAction}
             onValueChange={(v) => handleToggleCategory("networkRoutes", v)}
+          />
+          <SettingsSwitchRow
+            label={t("settings:mobile.e2ee.catOfflineCache", {
+              defaultValue: "Offline cache ranges",
+            })}
+            subtitle={t("settings:mobile.e2ee.catOfflineCacheHint", {
+              defaultValue:
+                "Syncs global & per-account offline download ranges (off by default).",
+            })}
+            value={status.categories.offlineCache}
+            disabled={busyAction}
+            onValueChange={(v) => handleToggleCategory("offlineCache", v)}
           />
         </SettingsGroup>
       ) : null}

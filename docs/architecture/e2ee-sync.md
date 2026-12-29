@@ -49,9 +49,9 @@
    - 本机文件路径（导出目录、附件保存目录等）。
 4. **邮件账号的明文连接生效态**：按[网络与安全](network-security.md#用户自定义服务器的危险选项)，IMAP / SMTP / POP3 / 自建 Exchange 的 `none` / `http://`（不加密明文传输）**不能通过同步或导入静默生效**；用户在任一设备亲手确认的加密连接单张证书指纹（`trustedCertificate`）则在端到端加密认证信封内按精确端点同步。详见第 2.3 节。
 
-### 2.2 可同步范围（6 组显式分类开关）
+### 2.2 可同步范围（7 组显式分类开关）
 
-Layer 1 所有核心表均已使用稳定 `TEXT` UUID 或自然键（`address`）为主键，天然适配跨设备记录级同步。用户在「设置 → 同步与备份」中可独立开关以下 6 个分类：
+Layer 1 所有核心表均已使用稳定 `TEXT` UUID 或自然键（`address`）为主键，天然适配跨设备记录级同步。用户在「设置 → 同步与备份」中可独立开关以下 7 个分类：
 
 | 分类开关 | 默认值 | 涵盖的 RecordKind 与底层实体 | 说明 |
 | --- | --- | --- | --- |
@@ -60,7 +60,8 @@ Layer 1 所有核心表均已使用稳定 `TEXT` UUID 或自然键（`address`�
 | **签名与模板**（`composeAssets`） | 开启 | `signature`（`signatures` + `signature_images` 元数据）、`signature_binding`（`account_signatures`、`identity_signatures`）、`signature_reply_binding`（`signature_reply_default`、`account_reply_signatures`、`identity_reply_signatures`）、`template`（`templates` + `template_files` 元数据）、`template_binding`（`template_defaults`、`account_templates`、`identity_templates`） | 内嵌图片与模板附件按内容哈希引用（WebDAV/S3 走独立加密 Blob；Gist/Gitee/Git 后端受体积上限约束） |
 | **标签与发件人规则**（`organize`） | 开启 | `mail_tag`（`mail_tags` 定义）、`sender_rule`（`sender_rules` 优先/屏蔽规则） | 仅同步标签定义与发件人规则，本期不同步 `message_tags` 绑定 |
 | **应用偏好**（`preferences`） | 开启 | 拆分为独立偏好组记录：`pref_general`、`pref_appearance`、`pref_mail`、`pref_security`、`pref_compose`、`pref_profiles`、`pref_translation`、`pref_assistant`、`pref_now`、`pref_ai` | 仅同步跨设备有意义的字段，剔除本机布局、MCP、自启与“首次发送数据同意”以外的机器绑定项 |
-| **网络代理配置**（`networkRoutes`） | 开启 | `pref_network`（默认网络代理路由设置） | 仅同步默认代理配置，始终不同步“同步与备份”自身的专用网络路由 |
+| **网络代理配置**（`networkRoutes`） | **关闭**（需用户显式开启） | `pref_network`（默认网络代理路由设置）及账号/翻译/AI 路由字段 | 始终不同步“同步与备份”自身的专用网络路由 |
+| **离线缓存范围**（`offlineCache`） | **关闭**（需用户显式开启） | `pref_offline`（全局 `mail.offlineWindow`）、`account_offline`（单账号 `accounts.offline_window` 覆盖） | 默认关闭以免大容量主机配置撑满小容量设备；单文件夹 `keep_offline` 与已缓存正文始终仅保存在本机；`.mailxbak` 本地加密备份默认保留以便换机恢复 |
 
 `pref_profiles` 保存分组定义和固定快捷键 `shortcutSlots`。分组 ID 跨设备不变；邮箱成员和默认发件账号通过账号别名映射到本机账号。已删除或本机尚不存在的邮箱不会出现在本机分组中；默认发件账号不可用时回退到自动选择。云同步保留本机的 `activeProfileId`，仅在所选分组已删除时回到“全部账号”。离线 `.mailxbak` 则会保存选中的分组，恢复时选中仍然存在的分组，否则回到“全部账号”。
 

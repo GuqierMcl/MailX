@@ -298,7 +298,7 @@ export function AddAccountFlow({
     try {
       const requestId = pendingRequestId ?? randomUuid()
       if (!pendingRequestId) setPendingRequestId(requestId)
-      const profile = { displayName: name, color, senderName: senderName.trim() || null, useProviderIcon, syncWindow: null, syncInterval: null }
+      const profile = { displayName: name, color, senderName: senderName.trim() || null, useProviderIcon, syncWindow: null, syncInterval: null, offlineWindow: null }
       let saved: Account
       if (step.signedIn) {
         // The address, servers and route come from the host's session, not from this page.
