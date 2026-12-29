@@ -338,12 +338,22 @@ pub(super) async fn backfill_imap_folder(
     } else {
         Some(parse_date_field(&job.history_target_date)?)
     };
-    let upper_str = job
-        .history_covered_since
-        .as_deref()
-        .unwrap_or(&job.window_start);
-    let upper_date = parse_date_field(upper_str)?;
+    // Always search up to `window_start + 1 day` (the exact seam with hot sync's
+    // `SINCE window_start`) and filter out `cached_ids` in memory below. This fills
+    // any intermediate `[history_covered_since .. window_start]` gap left behind if
+    // the server previously hid messages older than 30 days (e.g. NetEase 163/126).
+    let upper_date = parse_date_field(&job.window_start)?;
     let before_date = upper_date + ChronoDuration::days(1);
+    if since_date.is_some_and(|since| since >= before_date) {
+        let guard = target.clone();
+        let covered = job.window_start.clone();
+        with_store(shared, token, move |service| {
+            service.complete_backfill_folder(&guard, &covered)
+        })
+        .await?;
+        shared.emit_backfill_tasks();
+        return Ok(FolderTurn::Completed);
+    }
 
     let mailbox = session.examine(&job.remote_name).await?;
     if mailbox.uid_validity != job.uid_validity {

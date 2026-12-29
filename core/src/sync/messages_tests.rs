@@ -3884,3 +3884,848 @@ async fn interrupted_descending_batches_announce_each_committed_slice_and_seal_c
     assert!(arrivals(&fixture).is_empty());
     assert_eq!(highest_uid(&fixture), 500);
 }
+
+fn commands_with_exists(validity: u32, exists: u32, uids: &[u32]) -> Script {
+    let search = uids
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut script = vec![
+        ("LOGIN ".into(), "{tag} OK authenticated\r\n".into()),
+        (
+            "CAPABILITY".into(),
+            "* CAPABILITY IMAP4rev1\r\n{tag} OK capabilities\r\n".into(),
+        ),
+        (
+            "STATUS ".into(),
+            format!(
+                "* STATUS INBOX (MESSAGES {exists} UNSEEN 0 UIDNEXT 500 UIDVALIDITY {validity})\r\n{{tag}} OK status\r\n"
+            ),
+        ),
+        (
+            "EXAMINE ".into(),
+            format!(
+                "* {exists} EXISTS\r\n* OK [UIDVALIDITY {validity}] generation\r\n* OK [UIDNEXT 500] next\r\n{{tag}} OK [READ-ONLY] examined\r\n"
+            ),
+        ),
+        (
+            "UID SEARCH SINCE ".into(),
+            format!("* SEARCH {search}\r\n{{tag}} OK searched\r\n"),
+        ),
+    ];
+    if exists > 0 || !uids.is_empty() {
+        script.push((
+            "UID SEARCH FLAGGED".into(),
+            "* SEARCH\r\n{tag} OK searched\r\n".into(),
+        ));
+    }
+    script
+}
+
+async fn run_imap_backfill_once(
+    fixture: &Fixture,
+    script: Script,
+) -> super::super::backfill::FolderTurn {
+    let job = fixture
+        .service
+        .lock()
+        .unwrap()
+        .next_backfill_folder(&fixture.account_id, &fixture.source)
+        .unwrap()
+        .expect("backfill job queued");
+    let (client, server) = tokio::io::duplex(64 * 1024);
+    let server = tokio::spawn(serve(server, script));
+    let endpoint = fixture
+        .service
+        .lock()
+        .unwrap()
+        .get(&fixture.account_id)
+        .unwrap()
+        .connection
+        .imap_smtp()
+        .unwrap()
+        .0
+        .clone();
+    let login = ImapLogin {
+        host: endpoint.host,
+        port: 993,
+        tls: crate::accounts::types::TlsMode::Implicit,
+        username: "lin".into(),
+        credential: crate::imap::ProtocolCredential::Password(SecretValue::new(
+            "synthetic-password".into(),
+        )),
+        trusted_certificate: None,
+    };
+    let mut session = imap::test_session(Box::new(client), &login).await.unwrap();
+    let wake = SyncWake::default();
+    let mut did_work = false;
+    let outcome = super::super::backfill::backfill_imap_folder(
+        &fixture.shared,
+        &fixture.token,
+        &wake,
+        &mut session,
+        &job,
+        std::time::Instant::now(),
+        &mut did_work,
+    )
+    .await
+    .unwrap();
+    session.logout().await.unwrap();
+    server.await.unwrap();
+    outcome
+}
+
+#[tokio::test]
+async fn imap_unhidden_server_history_reopens_settled_all_backfill_and_fetches_old_mail() {
+    let fixture = fixture();
+    fixture
+        .shared
+        .set_global_sync_window(crate::settings::SyncWindow::All);
+    let mut memory = FolderMemory::new();
+    let recent_uid = 200u32;
+    let mid_uid = 50u32;
+    let old_uid = 10u32;
+    let mid_date = chrono::Utc::now() - chrono::Duration::days(45);
+    let old_date = chrono::Utc::now() - chrono::Duration::days(400);
+
+    // Round 1: provider initially restricts IMAP visibility to last 30 days
+    // (EXISTS = 1, only UID 200). Hot sync creates generation and schedules All backfill.
+    let mut round1 = commands_with_exists(21, 1, &[recent_uid]);
+    add_headers(&mut round1, &[(recent_uid, "Recent")]);
+    run_with(&fixture, round1, true, &mut memory)
+        .await
+        .0
+        .unwrap();
+
+    // Initial All backfill sees 0 older UIDs (hidden by server) and settles to "all".
+    let empty_backfill: Script = vec![
+        ("LOGIN ".into(), "{tag} OK authenticated\r\n".into()),
+        (
+            "CAPABILITY".into(),
+            "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "EXAMINE ".into(),
+            "* 1 EXISTS\r\n* OK [UIDVALIDITY 21] ok\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID SEARCH BEFORE ".into(),
+            "* SEARCH\r\n{tag} OK\r\n".into(),
+        ),
+        ("LOGOUT".into(), "{tag} OK goodbye\r\n".into()),
+    ];
+    assert!(matches!(
+        run_imap_backfill_once(&fixture, empty_backfill).await,
+        super::super::backfill::FolderTurn::Completed
+    ));
+    assert!(
+        fixture
+            .service
+            .lock()
+            .unwrap()
+            .backfill_tasks()
+            .unwrap()
+            .is_empty()
+    );
+
+    // Round 2: user unlocks "All mail" in provider webmail (same UIDVALIDITY 21,
+    // EXISTS jumps from 1 -> 3 while hot SINCE window still sees only UID 200).
+    let mut round2 = commands_with_exists(21, 3, &[recent_uid]);
+    round2.push((
+        format!("UID FETCH {recent_uid} "),
+        format!("* 1 FETCH (UID {recent_uid} FLAGS (\\Seen))\r\n{{tag}} OK fetched\r\n"),
+    ));
+    run_with(&fixture, round2, true, &mut memory)
+        .await
+        .0
+        .unwrap();
+
+    // Historical deficit must automatically re-open backfill for this folder.
+    let tasks = fixture.service.lock().unwrap().backfill_tasks().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(
+        tasks[0].phase,
+        crate::sync::backfill::BackfillPhase::Running
+    );
+
+    // Backfill searches up to window_start+1d, skips cached UID 200, and fetches 50 & 10.
+    let recovery_backfill: Script = vec![
+        ("LOGIN ".into(), "{tag} OK authenticated\r\n".into()),
+        (
+            "CAPABILITY".into(),
+            "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "EXAMINE ".into(),
+            "* 3 EXISTS\r\n* OK [UIDVALIDITY 21] ok\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID SEARCH BEFORE ".into(),
+            format!("* SEARCH {old_uid} {mid_uid} {recent_uid}\r\n{{tag}} OK\r\n"),
+        ),
+        (
+            format!("UID FETCH {old_uid},{mid_uid} "),
+            header_with(mid_uid, "45 Days Ago", "\\Seen", mid_date)
+                + &header_with(old_uid, "400 Days Ago", "\\Seen", old_date)
+                + "{tag} OK fetched\r\n",
+        ),
+        ("LOGOUT".into(), "{tag} OK goodbye\r\n".into()),
+    ];
+    assert!(matches!(
+        run_imap_backfill_once(&fixture, recovery_backfill).await,
+        super::super::backfill::FolderTurn::Completed
+    ));
+
+    let folder_id = fixture
+        .service
+        .lock()
+        .unwrap()
+        .sync_folders(&fixture.account_id, &fixture.source)
+        .unwrap()[0]
+        .0
+        .clone();
+    let service = fixture.service.lock().unwrap();
+    assert!(service.backfill_tasks().unwrap().is_empty());
+    let page = service
+        .list_emails(&EmailListQuery {
+            folder_id: Some(folder_id),
+            ..EmailListQuery::default()
+        })
+        .unwrap();
+    assert_eq!(page.items.len(), 3);
+    assert!(page.coverage.history_reached_end);
+    assert!(page.items.iter().any(|m| m.subject == "45 Days Ago"));
+    assert!(page.items.iter().any(|m| m.subject == "400 Days Ago"));
+}
+
+#[tokio::test]
+async fn imap_phantom_exists_surplus_probes_at_most_once_and_never_loops() {
+    let fixture = fixture();
+    fixture
+        .shared
+        .set_global_sync_window(crate::settings::SyncWindow::All);
+    let mut memory = FolderMemory::new();
+    let recent_uid = 200u32;
+
+    // Round 1: server reports EXISTS = 5 while only UID 200 exists in search.
+    let mut round1 = commands_with_exists(21, 5, &[recent_uid]);
+    add_headers(&mut round1, &[(recent_uid, "Recent")]);
+    run_with(&fixture, round1, true, &mut memory)
+        .await
+        .0
+        .unwrap();
+
+    // Initial backfill finds nothing and settles to "all".
+    let empty_backfill = || -> Script {
+        vec![
+            ("LOGIN ".into(), "{tag} OK authenticated\r\n".into()),
+            (
+                "CAPABILITY".into(),
+                "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "EXAMINE ".into(),
+                "* 5 EXISTS\r\n* OK [UIDVALIDITY 21] ok\r\n{tag} OK\r\n".into(),
+            ),
+            (
+                "UID SEARCH BEFORE ".into(),
+                "* SEARCH\r\n{tag} OK\r\n".into(),
+            ),
+            ("LOGOUT".into(), "{tag} OK goodbye\r\n".into()),
+        ]
+    };
+    assert!(matches!(
+        run_imap_backfill_once(&fixture, empty_backfill()).await,
+        super::super::backfill::FolderTurn::Completed
+    ));
+
+    // Round 2 (forced full round via memory.clear()): first probe at (21, 5) runs once.
+    memory.clear();
+    let mut round2 = commands_with_exists(21, 5, &[recent_uid]);
+    round2.push((
+        format!("UID FETCH {recent_uid} "),
+        format!("* 1 FETCH (UID {recent_uid} FLAGS (\\Seen))\r\n{{tag}} OK fetched\r\n"),
+    ));
+    run_with(&fixture, round2, true, &mut memory)
+        .await
+        .0
+        .unwrap();
+    assert_eq!(
+        fixture
+            .service
+            .lock()
+            .unwrap()
+            .backfill_tasks()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(matches!(
+        run_imap_backfill_once(&fixture, empty_backfill()).await,
+        super::super::backfill::FolderTurn::Completed
+    ));
+
+    // Round 3 (even after another memory.clear() full reconcile): same (21, deficit=4) must NOT
+    // re-schedule backfill again — zero infinite loop!
+    memory.clear();
+    let mut round3 = commands_with_exists(21, 5, &[recent_uid]);
+    round3.push((
+        format!("UID FETCH {recent_uid} "),
+        format!("* 1 FETCH (UID {recent_uid} FLAGS (\\Seen))\r\n{{tag}} OK fetched\r\n"),
+    ));
+    run_with(&fixture, round3, true, &mut memory)
+        .await
+        .0
+        .unwrap();
+    assert!(
+        fixture
+            .service
+            .lock()
+            .unwrap()
+            .backfill_tasks()
+            .unwrap()
+            .is_empty()
+    );
+
+    // Round 4: a normal new email arrives (EXISTS 5 -> 6, local cached 1 -> 2, deficit stays 4).
+    // Even though EXISTS increased, the unexplained deficit did not grow, so backfill must NOT run.
+    let new_uid = 201u32;
+    let mut round4 = commands_with_exists(21, 6, &[recent_uid, new_uid]);
+    add_headers(&mut round4, &[(new_uid, "Fresh Incoming")]);
+    round4.push((
+        format!("UID FETCH {recent_uid} "),
+        format!("* 1 FETCH (UID {recent_uid} FLAGS (\\Seen))\r\n{{tag}} OK fetched\r\n"),
+    ));
+    run_with(&fixture, round4, true, &mut memory)
+        .await
+        .0
+        .unwrap();
+    assert!(
+        fixture
+            .service
+            .lock()
+            .unwrap()
+            .backfill_tasks()
+            .unwrap()
+            .is_empty()
+    );
+
+    // Round 5: server genuinely unhides 2 older messages (EXISTS 6 -> 8, hot SINCE still [200, 201],
+    // deficit grows 4 -> 6 > 4). Backfill must reopen once for the strictly larger deficit.
+    let mut round5 = commands_with_exists(21, 8, &[recent_uid, new_uid]);
+    round5.push((
+        "UID FETCH ".into(),
+        format!(
+            "* 1 FETCH (UID {recent_uid} FLAGS (\\Seen))\r\n* 2 FETCH (UID {new_uid} FLAGS (\\Seen))\r\n{{tag}} OK fetched\r\n"
+        ),
+    ));
+    run_with(&fixture, round5, true, &mut memory)
+        .await
+        .0
+        .unwrap();
+    assert_eq!(
+        fixture
+            .service
+            .lock()
+            .unwrap()
+            .backfill_tasks()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn imap_expanding_days90_to_all_fills_previously_hidden_30_to_90_day_hole() {
+    let fixture = fixture();
+    fixture
+        .shared
+        .set_global_sync_window(crate::settings::SyncWindow::Days90);
+    let recent_uid = 200u32;
+    let mid_uid = 80u32;
+    let mid_date = chrono::Utc::now() - chrono::Duration::days(45);
+
+    // Round 1: server hides >30d mail while account starts with Days90.
+    let mut round1 = commands_with_exists(21, 1, &[recent_uid]);
+    add_headers(&mut round1, &[(recent_uid, "Recent")]);
+    run(&fixture, round1, true).await.unwrap();
+
+    // Days90 backfill sees 0 mails and advances history_covered_since to 90 days ago.
+    let empty_days90: Script = vec![
+        ("LOGIN ".into(), "{tag} OK authenticated\r\n".into()),
+        (
+            "CAPABILITY".into(),
+            "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "EXAMINE ".into(),
+            "* 1 EXISTS\r\n* OK [UIDVALIDITY 21] ok\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID SEARCH SINCE ".into(),
+            "* SEARCH\r\n{tag} OK\r\n".into(),
+        ),
+        ("LOGOUT".into(), "{tag} OK goodbye\r\n".into()),
+    ];
+    assert!(matches!(
+        run_imap_backfill_once(&fixture, empty_days90).await,
+        super::super::backfill::FolderTurn::Completed
+    ));
+
+    // User unlocks provider webmail and expands MailX sync window from Days90 -> All.
+    let today = chrono::Utc::now().date_naive();
+    let expected_before = (today - chrono::Duration::days(29))
+        .format("%d-%b-%Y")
+        .to_string();
+    assert!(
+        fixture
+            .service
+            .lock()
+            .unwrap()
+            .schedule_account_backfill(&fixture.account_id, crate::settings::SyncWindow::All, today)
+            .unwrap()
+    );
+
+    // Backfill must search BEFORE <window_start + 1d> (not BEFORE <90d ago + 1d>),
+    // catching the 45-day-old UID 80 that sat inside the previously hidden 30..90d range.
+    let expand_backfill: Script = vec![
+        ("LOGIN ".into(), "{tag} OK authenticated\r\n".into()),
+        (
+            "CAPABILITY".into(),
+            "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "EXAMINE ".into(),
+            "* 2 EXISTS\r\n* OK [UIDVALIDITY 21] ok\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            format!("UID SEARCH BEFORE {expected_before}"),
+            format!("* SEARCH {mid_uid}\r\n{{tag}} OK\r\n"),
+        ),
+        (
+            format!("UID FETCH {mid_uid} "),
+            header_with(mid_uid, "Previously Hidden 45d", "\\Seen", mid_date)
+                + "{tag} OK fetched\r\n",
+        ),
+        ("LOGOUT".into(), "{tag} OK goodbye\r\n".into()),
+    ];
+    assert!(matches!(
+        run_imap_backfill_once(&fixture, expand_backfill).await,
+        super::super::backfill::FolderTurn::Completed
+    ));
+
+    let folder_id = fixture
+        .service
+        .lock()
+        .unwrap()
+        .sync_folders(&fixture.account_id, &fixture.source)
+        .unwrap()[0]
+        .0
+        .clone();
+    let service = fixture.service.lock().unwrap();
+    let page = service
+        .list_emails(&EmailListQuery {
+            folder_id: Some(folder_id),
+            ..EmailListQuery::default()
+        })
+        .unwrap();
+    assert_eq!(page.items.len(), 2);
+    assert!(
+        page.items
+            .iter()
+            .any(|m| m.subject == "Previously Hidden 45d")
+    );
+}
+
+#[tokio::test]
+async fn imap_aged_days90_cursor_whose_window_start_covers_target_never_inverts_search_or_regresses_coverage()
+ {
+    let fixture = fixture();
+    fixture
+        .shared
+        .set_global_sync_window(crate::settings::SyncWindow::Days90);
+    let mut memory = FolderMemory::new();
+    let recent_uid = 200u32;
+
+    // Round 1 creates the generation cursor.
+    let mut round1 = commands_with_exists(21, 1, &[recent_uid]);
+    add_headers(&mut round1, &[(recent_uid, "Recent")]);
+    run_with(&fixture, round1, true, &mut memory)
+        .await
+        .0
+        .unwrap();
+
+    // Age the cursor so window_start (120d ago) already covers Days90 (90d ago),
+    // and history_covered_since is even earlier (180d ago).
+    let today = chrono::Utc::now().date_naive();
+    let aged_window_start = (today - chrono::Duration::days(120)).to_string();
+    let prior_covered = (today - chrono::Duration::days(180)).to_string();
+    let days90_target = (today - chrono::Duration::days(90)).to_string();
+    let folder_id = fixture
+        .service
+        .lock()
+        .unwrap()
+        .sync_folders(&fixture.account_id, &fixture.source)
+        .unwrap()[0]
+        .0
+        .clone();
+    {
+        let db =
+            rusqlite::Connection::open(fixture._directory.path().join("mailx.sqlite3")).unwrap();
+        db.execute(
+            "UPDATE folder_sync_cursors
+             SET window_start = ?2,
+                 history_covered_since = ?3,
+                 history_target_date = NULL,
+                 history_state = 'idle'
+             WHERE folder_id = ?1",
+            rusqlite::params![folder_id, aged_window_start, prior_covered],
+        )
+        .unwrap();
+    }
+
+    // Round 2: remote EXISTS jumps 1 -> 5, but hot sync's window_start already covers Days90.
+    // Must NOT reopen backfill or wipe prior_covered.
+    let mut round2 = commands_with_exists(21, 5, &[recent_uid]);
+    round2.push((
+        format!("UID FETCH {recent_uid} "),
+        format!("* 1 FETCH (UID {recent_uid} FLAGS (\\Seen))\r\n{{tag}} OK fetched\r\n"),
+    ));
+    run_with(&fixture, round2, true, &mut memory)
+        .await
+        .0
+        .unwrap();
+    assert!(
+        fixture
+            .service
+            .lock()
+            .unwrap()
+            .backfill_tasks()
+            .unwrap()
+            .is_empty()
+    );
+    let page = fixture
+        .service
+        .lock()
+        .unwrap()
+        .list_emails(&EmailListQuery {
+            folder_id: Some(folder_id.clone()),
+            ..EmailListQuery::default()
+        })
+        .unwrap();
+    assert_eq!(
+        page.coverage.synced_after.as_deref(),
+        Some(prior_covered.as_str())
+    );
+
+    // Defense-in-depth: even if a legacy running cursor has target_date > window_start,
+    // backfill_imap_folder must complete without issuing an inverted UID SEARCH or regressing coverage.
+    {
+        let db =
+            rusqlite::Connection::open(fixture._directory.path().join("mailx.sqlite3")).unwrap();
+        db.execute(
+            "UPDATE folder_sync_cursors
+             SET history_target_date = ?2, history_state = 'running'
+             WHERE folder_id = ?1",
+            rusqlite::params![folder_id, days90_target],
+        )
+        .unwrap();
+    }
+    let no_search_backfill: Script = vec![
+        ("LOGIN ".into(), "{tag} OK authenticated\r\n".into()),
+        (
+            "CAPABILITY".into(),
+            "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n".into(),
+        ),
+        ("LOGOUT".into(), "{tag} OK goodbye\r\n".into()),
+    ];
+    assert!(matches!(
+        run_imap_backfill_once(&fixture, no_search_backfill).await,
+        super::super::backfill::FolderTurn::Completed
+    ));
+    let page_after = fixture
+        .service
+        .lock()
+        .unwrap()
+        .list_emails(&EmailListQuery {
+            folder_id: Some(folder_id),
+            ..EmailListQuery::default()
+        })
+        .unwrap();
+    assert_eq!(
+        page_after.coverage.synced_after.as_deref(),
+        Some(prior_covered.as_str())
+    );
+}
+
+#[tokio::test]
+async fn imap_unhidden_history_respects_user_cancelled_and_paused_backfill() {
+    // Part A: explicit user Cancel must never be overridden by an EXISTS jump.
+    {
+        let fixture = fixture();
+        fixture
+            .shared
+            .set_global_sync_window(crate::settings::SyncWindow::All);
+        let mut memory = FolderMemory::new();
+        let recent_uid = 200u32;
+
+        let mut round1 = commands_with_exists(21, 1, &[recent_uid]);
+        add_headers(&mut round1, &[(recent_uid, "Recent")]);
+        run_with(&fixture, round1, true, &mut memory)
+            .await
+            .0
+            .unwrap();
+        assert_eq!(
+            fixture
+                .service
+                .lock()
+                .unwrap()
+                .backfill_tasks()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            fixture
+                .service
+                .lock()
+                .unwrap()
+                .control_account_backfill(
+                    &fixture.account_id,
+                    crate::sync::backfill::BackfillControlAction::Cancel
+                )
+                .unwrap()
+        );
+        assert!(
+            fixture
+                .service
+                .lock()
+                .unwrap()
+                .backfill_tasks()
+                .unwrap()
+                .is_empty()
+        );
+
+        let mut round2 = commands_with_exists(21, 5, &[recent_uid]);
+        round2.push((
+            format!("UID FETCH {recent_uid} "),
+            format!("* 1 FETCH (UID {recent_uid} FLAGS (\\Seen))\r\n{{tag}} OK fetched\r\n"),
+        ));
+        run_with(&fixture, round2, true, &mut memory)
+            .await
+            .0
+            .unwrap();
+        assert!(
+            fixture
+                .service
+                .lock()
+                .unwrap()
+                .backfill_tasks()
+                .unwrap()
+                .is_empty(),
+            "user-cancelled backfill must not be restarted automatically"
+        );
+    }
+
+    // Part B: a user-paused sibling folder must prevent reopening a completed folder,
+    // and resuming + settling must allow reopening on the next full round (Deferred outcome).
+    {
+        let fixture = fixture();
+        fixture
+            .shared
+            .set_global_sync_window(crate::settings::SyncWindow::All);
+        fixture
+            .service
+            .lock()
+            .unwrap()
+            .store_folders(
+                &fixture.account_id,
+                &fixture.source,
+                &[
+                    FolderRecord {
+                        remote_name: "INBOX".into(),
+                        parent_remote_name: None,
+                        name: "INBOX".into(),
+                        delimiter: Some("/".into()),
+                        role: FolderRole::Inbox,
+                        selectable: true,
+                        attributes: vec![],
+                        status: Some(FolderStatus {
+                            messages: 1,
+                            unseen: 0,
+                            uid_next: Some(500),
+                            uid_validity: Some(21),
+                            highest_modseq: None,
+                        }),
+                    },
+                    FolderRecord {
+                        remote_name: "Sent".into(),
+                        parent_remote_name: None,
+                        name: "Sent".into(),
+                        delimiter: Some("/".into()),
+                        role: FolderRole::Sent,
+                        selectable: true,
+                        attributes: vec![],
+                        status: Some(FolderStatus {
+                            messages: 1,
+                            unseen: 0,
+                            uid_next: Some(500),
+                            uid_validity: Some(22),
+                            highest_modseq: None,
+                        }),
+                    },
+                ],
+            )
+            .unwrap();
+
+        let mut memory = FolderMemory::new();
+        let recent_uid = 200u32;
+        let mut round1 = commands_with_exists(21, 1, &[recent_uid]);
+        add_headers(&mut round1, &[(recent_uid, "Recent")]);
+        run_with(&fixture, round1, true, &mut memory)
+            .await
+            .0
+            .unwrap();
+
+        let targets = fixture
+            .service
+            .lock()
+            .unwrap()
+            .sync_folders(&fixture.account_id, &fixture.source)
+            .unwrap();
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[0].1, "INBOX");
+        let sent_folder_id = targets[1].0.clone();
+        let today = chrono::Utc::now().date_naive();
+        let window_start = (today - chrono::Duration::days(30)).to_string();
+        {
+            let mut service = fixture.service.lock().unwrap();
+            service
+                .ensure_generation(
+                    &crate::storage::messages::SyncTarget {
+                        account_id: fixture.account_id.clone(),
+                        mailbox_source_id: fixture.source.clone(),
+                        folder_id: sent_folder_id,
+                        uid_validity: 22,
+                    },
+                    &window_start,
+                )
+                .unwrap();
+            service
+                .schedule_account_backfill(
+                    &fixture.account_id,
+                    crate::settings::SyncWindow::All,
+                    today,
+                )
+                .unwrap();
+        }
+
+        // Complete INBOX backfill while Sent remains 'running'; INBOX transitions to 'completed'.
+        let empty_backfill = |validity: u32| -> Script {
+            vec![
+                ("LOGIN ".into(), "{tag} OK authenticated\r\n".into()),
+                (
+                    "CAPABILITY".into(),
+                    "* CAPABILITY IMAP4rev1\r\n{tag} OK\r\n".into(),
+                ),
+                (
+                    "EXAMINE ".into(),
+                    format!("* 1 EXISTS\r\n* OK [UIDVALIDITY {validity}] ok\r\n{{tag}} OK\r\n"),
+                ),
+                (
+                    "UID SEARCH BEFORE ".into(),
+                    "* SEARCH\r\n{tag} OK\r\n".into(),
+                ),
+                ("LOGOUT".into(), "{tag} OK goodbye\r\n".into()),
+            ]
+        };
+        assert!(matches!(
+            run_imap_backfill_once(&fixture, empty_backfill(21)).await,
+            super::super::backfill::FolderTurn::Completed
+        ));
+
+        // User pauses the account backfill: Sent becomes 'paused', INBOX stays 'completed'.
+        assert!(
+            fixture
+                .service
+                .lock()
+                .unwrap()
+                .control_account_backfill(
+                    &fixture.account_id,
+                    crate::sync::backfill::BackfillControlAction::Pause
+                )
+                .unwrap()
+        );
+        let paused_tasks = fixture.service.lock().unwrap().backfill_tasks().unwrap();
+        assert_eq!(paused_tasks.len(), 1);
+        assert_eq!(
+            paused_tasks[0].phase,
+            crate::sync::backfill::BackfillPhase::Paused
+        );
+
+        // Round 2: INBOX sees an EXISTS jump (1 -> 4) while Sent is user-paused.
+        // INBOX must NOT flip back to 'running' and unpause the account.
+        let mut round2 = commands_with_exists(21, 4, &[recent_uid]);
+        round2.push((
+            format!("UID FETCH {recent_uid} "),
+            format!("* 1 FETCH (UID {recent_uid} FLAGS (\\Seen))\r\n{{tag}} OK fetched\r\n"),
+        ));
+        run_with(&fixture, round2, true, &mut memory)
+            .await
+            .0
+            .unwrap();
+        let still_paused = fixture.service.lock().unwrap().backfill_tasks().unwrap();
+        assert_eq!(still_paused.len(), 1);
+        assert_eq!(
+            still_paused[0].phase,
+            crate::sync::backfill::BackfillPhase::Paused,
+            "completed folder must not silently unpause a user-paused account backfill"
+        );
+
+        // User resumes and Sent finishes; account settles to idle.
+        assert!(
+            fixture
+                .service
+                .lock()
+                .unwrap()
+                .control_account_backfill(
+                    &fixture.account_id,
+                    crate::sync::backfill::BackfillControlAction::Resume
+                )
+                .unwrap()
+        );
+        assert!(matches!(
+            run_imap_backfill_once(&fixture, empty_backfill(22)).await,
+            super::super::backfill::FolderTurn::Completed
+        ));
+        assert!(
+            fixture
+                .service
+                .lock()
+                .unwrap()
+                .backfill_tasks()
+                .unwrap()
+                .is_empty()
+        );
+
+        // Round 3 (after resume + settle): because Round 2 deferred rather than recording
+        // the deficit watermark, INBOX can now reopen and backfill the unhidden history.
+        memory.clear();
+        let mut round3 = commands_with_exists(21, 4, &[recent_uid]);
+        round3.push((
+            format!("UID FETCH {recent_uid} "),
+            format!("* 1 FETCH (UID {recent_uid} FLAGS (\\Seen))\r\n{{tag}} OK fetched\r\n"),
+        ));
+        run_with(&fixture, round3, true, &mut memory)
+            .await
+            .0
+            .unwrap();
+        let reopened = fixture.service.lock().unwrap().backfill_tasks().unwrap();
+        assert_eq!(reopened.len(), 1);
+        assert_eq!(
+            reopened[0].phase,
+            crate::sync::backfill::BackfillPhase::Running
+        );
+    }
+}
