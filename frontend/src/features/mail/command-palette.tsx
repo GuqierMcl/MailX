@@ -208,6 +208,7 @@ function PaletteBody({
     return preferredScope ?? readSavedSearchScope()
   })
   const [previewOverride, setPreviewOverride] = useState<SearchScopeMode | null>(null)
+  const navSourceRef = useRef<'keyboard' | 'pointer'>('keyboard')
   const inputRef = useRef<HTMLInputElement>(null)
   const shell = useShell()
   const updater = useOptionalUpdater()
@@ -320,7 +321,12 @@ function PaletteBody({
   const handleActiveItemChange = (nextValue: string) => {
     setActiveItem(nextValue)
     if (nextValue === 'search:other-scope' && alternateScope) {
-      setPreviewOverride(alternateScope.mode)
+      // Only keyboard navigation onto the alternate scope row previews it; passing
+      // the pointer across it on the way down to a previewed message must not
+      // trigger a cross-scope refetch or tear down the clicked row.
+      if (navSourceRef.current === 'keyboard') {
+        setPreviewOverride(alternateScope.mode)
+      }
     } else if (!nextValue.startsWith('mail:')) {
       setPreviewOverride(null)
     }
@@ -792,10 +798,30 @@ function PaletteBody({
   const commandGroup = shownCommands.length > 0 && <CommandGroup heading={t('mail:commands')}>{shownCommands.map(entryItem)}</CommandGroup>
 
   return (
-    <Command shouldFilter={false} loop label={t('mail:commandPalette')} value={activeItem} onValueChange={handleActiveItemChange}>
+    <Command
+      shouldFilter={false}
+      loop
+      label={t('mail:commandPalette')}
+      value={activeItem}
+      onValueChange={handleActiveItemChange}
+      onPointerMoveCapture={() => { navSourceRef.current = 'pointer' }}
+      onKeyDownCapture={(event) => {
+        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+        if (
+          event.key === 'ArrowDown'
+          || event.key === 'ArrowUp'
+          || event.key === 'Home'
+          || event.key === 'End'
+          || (event.ctrlKey && ['n', 'p', 'j', 'k'].includes(event.key.toLowerCase()))
+        ) {
+          navSourceRef.current = 'keyboard'
+        }
+      }}
+    >
       <CommandInput
         autoFocus ref={inputRef} maxLength={SEARCH_MAX_CHARS} value={text}
         onValueChange={(value) => {
+          navSourceRef.current = 'keyboard'
           setText(value)
           setPreviewOverride(null)
         }}
@@ -938,7 +964,12 @@ function PaletteBody({
                 ? (email.archived ? t('mail:archivedFolder') : emailFolder ? folderLabel(emailFolder) : null)
                 : null
               return (
-                <CommandItem key={email.id} value={`mail:${email.id}`} disabled={results.isPlaceholderData} onSelect={act(() => onOpenEmail(email, normalizeMailSearch({ ...primary, scope: previewScope.mode })))}>
+                <CommandItem
+                  key={email.id}
+                  value={`mail:${email.id}`}
+                  className={cn(results.isPlaceholderData && 'opacity-60')}
+                  onSelect={act(() => onOpenEmail(email, normalizeMailSearch({ ...primary, scope: previewScope.mode })))}
+                >
                   {emailAccount?.color && <AccountBar color={emailAccount.color} title={emailAccount.displayName} className="h-3.5 w-[2px]" />}
                   <HugeiconsIcon icon={Mail01Icon} strokeWidth={2} />
                   <span className="w-24 shrink-0 truncate font-medium">
