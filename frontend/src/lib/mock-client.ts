@@ -5850,16 +5850,24 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           }
         }
       }
+      const prevBackend = e2eeSyncStatusState.backend
+      const backendLocationChanged =
+        (prevBackend?.kind ?? null) !== (backend?.kind ?? null)
+      if (backendLocationChanged) {
+        e2eeSyncPassphrase = null
+      }
+      const nextVaultId = backendLocationChanged ? null : e2eeSyncStatusState.vaultId
       e2eeSyncStatusState = {
         ...e2eeSyncStatusState,
         backend,
+        vaultId: nextVaultId,
         categories: structuredClone(request.categories),
         autoSync: request.autoSync,
         route: structuredClone(request.route),
         routePasswordConfigured: request.routePassword.action === 'replace'
           ? request.routePassword.value.length > 0
           : e2eeSyncStatusState.routePasswordConfigured,
-        phase: !backend ? 'unconfigured' : e2eeSyncStatusState.vaultId ? e2eeSyncStatusState.phase : 'locked',
+        phase: !backend ? 'unconfigured' : nextVaultId ? e2eeSyncStatusState.phase : 'locked',
       }
       emitE2eeSync(0)
       return structuredClone(e2eeSyncStatusState)
@@ -5993,6 +6001,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       e2eeSyncStatusState = {
         ...e2eeSyncStatusState,
         phase: 'unconfigured',
+        autoSync: false,
         backend: null,
         vaultId: null,
         remoteAppVersion: null,

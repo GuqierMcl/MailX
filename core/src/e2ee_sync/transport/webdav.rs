@@ -242,6 +242,14 @@ impl WebDavTransport {
         Err(SyncTransportError::RedirectBlocked)
     }
 
+    fn is_jianguoyun_root_dir(dir_url: &Url) -> bool {
+        let is_jianguoyun = dir_url.host_str().is_some_and(|host| {
+            let lower = host.to_ascii_lowercase();
+            lower == "dav.jianguoyun.com" || lower.ends_with(".jianguoyun.com")
+        });
+        is_jianguoyun && dir_url.path().trim_matches('/').eq_ignore_ascii_case("dav")
+    }
+
     async fn try_mkcol(&self, dir_url: &Url) -> Result<bool, SyncTransportError> {
         let mkcol = Method::from_bytes(b"MKCOL").expect("valid method");
         let reply = self.send_req(mkcol, dir_url, Vec::new(), None).await?;
@@ -455,6 +463,11 @@ impl SyncTransport for WebDavTransport {
 
     fn test_access(&self) -> BoxFuture<'_, Result<(), SyncTransportError>> {
         Box::pin(async move {
+            let target_dir = self.parent_dirs.last().unwrap_or(&self.base_url);
+            if Self::is_jianguoyun_root_dir(target_dir) {
+                return Err(SyncTransportError::DirectoryMissing);
+            }
+
             let propfind = Method::from_bytes(b"PROPFIND").expect("valid method");
             let headers = vec![(
                 HeaderName::from_bytes(b"depth").expect("valid header"),
@@ -464,14 +477,21 @@ impl SyncTransport for WebDavTransport {
                 .send_req(propfind, &self.base_url, headers, None)
                 .await?;
             match base_reply.status {
-                200..=299 | 404 => {}
+                200..=299 => {}
+                404 | 409 => {
+                    let _ = self.try_mkcol(&self.base_url).await?;
+                    let probe = self.propfind_item(&self.base_url).await?;
+                    if !probe.exists {
+                        return Err(SyncTransportError::DirectoryMissing);
+                    }
+                }
                 401 | 403 => return Err(SyncTransportError::AuthFailed),
                 _ => return Err(SyncTransportError::Unavailable),
             }
 
-            let refused_dir = self.make_folders(false).await?;
-            if let Some(dir_url) = refused_dir {
-                let probe = self.propfind_item(&dir_url).await?;
+            let _ = self.make_folders(false).await?;
+            if let Some(last_parent) = self.parent_dirs.last() {
+                let probe = self.propfind_item(last_parent).await?;
                 if !probe.exists {
                     return Err(SyncTransportError::DirectoryMissing);
                 }
@@ -556,6 +576,10 @@ impl SyncTransport for WebDavTransport {
         condition: PutCondition<'a>,
     ) -> BoxFuture<'a, Result<PutOutcome, SyncTransportError>> {
         Box::pin(async move {
+            let target_dir = self.parent_dirs.last().unwrap_or(&self.base_url);
+            if Self::is_jianguoyun_root_dir(target_dir) {
+                return Err(SyncTransportError::DirectoryMissing);
+            }
             let refused_dir = self.make_folders(false).await?;
             let (payload, content_type) = self.encode_payload(bytes)?;
             let mut headers = Self::conditional_headers(condition);
@@ -613,8 +637,7 @@ impl SyncTransport for WebDavTransport {
                     if refused_dir.is_some() {
                         return Err(SyncTransportError::DirectoryMissing);
                     }
-                    if let Some(parent) = self.parent_dirs.last()
-                        && let Ok(probe) = self.propfind_item(parent).await
+                    if let Ok(probe) = self.propfind_item(target_dir).await
                         && !probe.exists
                     {
                         return Err(SyncTransportError::DirectoryMissing);
@@ -974,5 +997,62 @@ mod tests {
         let probe = transport.probe().await.unwrap();
         assert!(probe.exists);
         assert_eq!(probe.etag.as_deref(), Some("\"jgy-v1\""));
+    }
+
+    #[tokio::test]
+    async fn webdav_test_access_rejects_missing_base_dir_and_jianguoyun_root() {
+        let state = Arc::new(Mutex::new(MockDavState {
+            jianguoyun_mode: true,
+            ..Default::default()
+        }));
+        let base = spawn_mock_dav(state.clone()).await;
+
+        // Flat remote_path under a non-existent base folder whose MKCOL is refused must fail test_access.
+        let missing_base = format!("{base}MissingFolder/");
+        let transport = WebDavTransport::new(
+            &missing_base,
+            "mailx-sync.v1.json",
+            "user@example.com".into(),
+            Some(SecretValue::new("app-password".into())),
+            NetRoute::default(),
+            true,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            transport.test_access().await.unwrap_err(),
+            SyncTransportError::DirectoryMissing
+        );
+        assert_eq!(
+            transport
+                .put_document(br#"{"v":1}"#.to_vec(), PutCondition::CreateNew)
+                .await
+                .unwrap_err(),
+            SyncTransportError::DirectoryMissing
+        );
+
+        // Once the folder exists, test_access succeeds.
+        state
+            .lock()
+            .unwrap()
+            .existing_dirs
+            .insert("/dav/MissingFolder/".to_owned());
+        transport.test_access().await.unwrap();
+
+        // Jianguoyun `/dav/` root with flat filename (no sync folder segment) fails immediately.
+        let jgy_root = WebDavTransport::new(
+            "https://dav.jianguoyun.com/dav/",
+            "mailx-sync.v1.json",
+            "user@example.com".into(),
+            Some(SecretValue::new("app-password".into())),
+            NetRoute::default(),
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            jgy_root.test_access().await.unwrap_err(),
+            SyncTransportError::DirectoryMissing
+        );
     }
 }
