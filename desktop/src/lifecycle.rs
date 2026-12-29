@@ -624,7 +624,7 @@ pub(crate) fn setup(app: &AppHandle) {
                 app.state::<LifecycleState>()
                     .lock()
                     .macos_tray_prefs
-                    .get_or_insert((false, false));
+                    .get_or_insert((false, true));
                 crate::tray::refresh(&app);
             }
         }
