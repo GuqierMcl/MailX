@@ -25,6 +25,7 @@ const options = [...mount, "-e", "PUID=12001", "-e", "PGID=12002",
   "-e", "MAILX_DATA_DIR=/data/ignored", "-e", "MAILX_DATA_DIR_FILE=/data/location",
   "-e", "MAILX_MASTER_KEY_FILE=/data/key"];
 const init = ["init-owner", "--email", email, "--password-file", "/data/password"];
+const restricted = ["--ipc=none", "--read-only", "--cap-drop=CHOWN"];
 
 function inspectVolume(script, input) {
   return docker(["run", "--rm", "-i", ...mount, "--entrypoint", "sh", image, "-euc", script], 0, input);
@@ -60,6 +61,7 @@ async function checkLogin() {
 try {
   inspectVolume(`
     mkdir '/data/test volume'
+    echo /data/unexpected > '/data/location '
     printf '  /data/test volume  \\r\\nignored' > /data/location
     printf '%064d\\n' 1 > /data/key
     printf 'short\\n' > /data/short
@@ -76,6 +78,7 @@ try {
   run([...init, "--data-dir", "/data/missing/../unexpected"], 1);
   run([...init, "--data-dir", "/data/link/subdir"], 1);
   run([...init, "--data-dir", "/data/unexpected", "--trusted-proxy", "invalid"], 1);
+  run(init, 1, ["--cap-drop=CHOWN"]); // This empty mount still needs its owner changed.
   inspectVolume(`
     test "$(stat -c '%u:%g' '/data/test volume')" = '0:0'
     test -z "$(ls -A '/data/test volume')"
@@ -83,22 +86,31 @@ try {
   `);
 
   // An inherited pipe can only be consumed once. A second read would see EOF.
-  run(["init-owner", "--email", email, "--password-file", "/dev/stdin"], 0, [], password + "\n");
+  run(["init-owner", "--email", email, "--password-file", "/dev/stdin"], 0, ["--ipc=none"], password + "\n");
   inspectVolume(`
     cd '/data/test volume'
     test "$(stat -c '%u:%g' .)" = '12001:12002'
     test -f auth/instance.sqlite3 && test ! -e auth/master.key && test ! -e /data/ignored
   `);
   run(init, 3, ["--user", "12001:12002"]);
+  run(init, 3, ["--cap-drop=CHOWN"]);
+  run(init, 1, ["-e", "MAILX_DATA_DIR_FILE=/data/location "]);
+  inspectVolume("test ! -e /data/unexpected");
   run(["init-owner", "--email", "other@example.test"], 1);
   run(init, 1, ["-e", "PUID=12003", "-e", "PGID=12004"]);
   run([...init, "--data-dir", "/data/test volume"], 3, ["-e", "MAILX_DATA_DIR_FILE=/data/missing"]);
-  docker(["run", "-d", "--name", server, "-p", "127.0.0.1::8080", ...options, image]);
+  const serve = ["run", "-d", "--name", server, "-p", "127.0.0.1::8080", ...options];
+  docker([...serve, image]);
   const instance = await checkLogin();
   run(init, 1); // A live server owns the exclusive lock.
   docker(["stop", server]);
   assert.equal(docker(["inspect", "--format", "{{.State.ExitCode}}", server]), "0");
-  run(init, 3);
+  docker(["rm", "-v", server]);
+  run(init, 3, restricted);
+  docker([...serve, ...restricted, image]);
+  assert.equal(await checkLogin(), instance);
+  docker(["stop", server]);
+  assert.equal(docker(["inspect", "--format", "{{.State.ExitCode}}", server]), "0");
   docker(["start", server]);
   assert.equal(await checkLogin(), instance);
   console.log("Owner provisioning, volume ownership, exit codes and restart login passed.");

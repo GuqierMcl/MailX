@@ -55,18 +55,28 @@ pub fn expand_file_vars(
         "MAILX_CUSTOM_OG_IMAGE_URL",
     ] {
         let key = format!("{name}_FILE");
-        if name == "MAILX_DATA_DIR" && vars.get(&key).is_some_and(|path| path.trim().is_empty()) {
-            return Err("MAILX_DATA_DIR_FILE must name a readable file".into());
+        let Some(raw) = vars.get(&key) else {
+            continue;
+        };
+        let data_dir = name == "MAILX_DATA_DIR";
+        let path = if data_dir {
+            crate::config::trim_data_path(raw, &key)?
+        } else {
+            raw.trim()
+        };
+        if path.is_empty() {
+            if data_dir {
+                return Err("MAILX_DATA_DIR_FILE must name a readable file".into());
+            }
+            continue;
         }
-        if let Some(path) = vars.get(&key).map(|v| v.trim()).filter(|v| !v.is_empty()) {
-            let value = read_first_line(Path::new(path)).map_err(|e| format!("{key}: {e}"))?;
-            let value = if name == "MAILX_DATA_DIR" {
-                value.as_str()
-            } else {
-                value.trim()
-            };
-            vars.insert(name.to_owned(), value.to_owned());
-        }
+        let value = read_first_line(Path::new(path)).map_err(|e| format!("{key}: {e}"))?;
+        let value = if data_dir {
+            value.as_str()
+        } else {
+            value.trim()
+        };
+        vars.insert(name.to_owned(), value.to_owned());
     }
     Ok(vars)
 }

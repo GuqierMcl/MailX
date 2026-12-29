@@ -4112,6 +4112,55 @@ fn maintenance_commands_respect_explicit_paths_and_file_precedence() {
 
 #[cfg(unix)]
 #[test]
+fn a_padded_directory_file_name_cannot_redirect_the_server_or_maintenance() {
+    let work = instance_dir();
+    let init = ["init-owner", "--email", "owner@example.test"];
+    let cli = || {
+        let mut command = server_command(work.path());
+        command.env("MAILX_DATA_DIR_FILE", "location ");
+        command
+    };
+    std::fs::write(work.path().join("location "), "original").unwrap();
+    std::fs::write(work.path().join("location"), "neighbour").unwrap();
+    for name in ["original", "neighbour"] {
+        // Explicit CLI paths still bypass the ambiguous file source.
+        let out = cli()
+            .args(init)
+            .args(["--data-dir", name])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+    }
+    let before = instance_snapshot(work.path());
+    // Bound the serve test even if a regression lets it reach the listener.
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    for args in [
+        &["serve"][..],
+        &init,
+        &["reset-owner", "--email", "owner@example.test"],
+        &["recover-access", "--origin", PUBLIC_ORIGIN],
+    ] {
+        let out = cli()
+            .args(args)
+            .env("MAILX_BIND", port.local_addr().unwrap().to_string())
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {err}");
+        assert!(
+            err.contains("MAILX_DATA_DIR_FILE") && err.contains("whitespace"),
+            "{args:?}: {err}"
+        );
+        assert!(out.stdout.is_empty());
+        assert_eq!(instance_snapshot(work.path()), before);
+    }
+    // Padding is harmless only when the literal file name does not exist.
+    std::fs::remove_file(work.path().join("location ")).unwrap();
+    assert_eq!(cli().args(init).output().unwrap().status.code(), Some(3));
+}
+
+#[cfg(unix)]
+#[test]
 fn a_padded_path_cannot_redirect_maintenance_to_a_neighbouring_instance() {
     let work = instance_dir();
     let init = ["init-owner", "--email", "owner@example.test"];
@@ -4148,6 +4197,44 @@ fn a_padded_path_cannot_redirect_maintenance_to_a_neighbouring_instance() {
             assert_eq!(instance_snapshot(work.path()), before);
         }
     }
+}
+
+#[test]
+fn cli_init_owner_distinguishes_a_missing_mail_database_from_an_invalid_path() {
+    let work = instance_dir();
+    let root = work.path().join("data");
+    let init = || {
+        server_command(work.path())
+            .args(["init-owner", "--email", "owner@example.test"])
+            .output()
+            .unwrap()
+    };
+    assert!(init().status.success());
+    let id: String = rusqlite::Connection::open(root.join(AUTH_DB))
+        .unwrap()
+        .query_row("SELECT instance_id FROM instance", [], |row| row.get(0))
+        .unwrap();
+    let database = mail_database(&root, id.parse().unwrap());
+    let check = |expected| {
+        let before = instance_snapshot(&root);
+        let out = init();
+        assert_eq!(
+            out.status.code(),
+            Some(expected),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.stdout.is_empty());
+        assert_eq!(instance_snapshot(&root), before);
+    };
+    check(3);
+    std::fs::create_dir(&database).unwrap();
+    check(1);
+    std::fs::remove_dir(&database).unwrap();
+    std::fs::write(&database, []).unwrap();
+    check(1);
+    std::fs::remove_file(&database).unwrap();
+    check(3);
 }
 
 #[test]

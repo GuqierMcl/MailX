@@ -259,7 +259,7 @@ fn run_init_owner(args: &[String]) -> ExitCode {
 #[cfg(target_os = "linux")]
 fn prepare_volume(data_dir: &Path) -> Result<(), String> {
     use rustix::process::{Pid, WaitOptions, waitpid};
-    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+    use std::os::unix::fs::FileTypeExt;
 
     let Some(pid) = std::env::var_os("_MAILX_VOLUME_HELPER_PID") else {
         return Ok(());
@@ -275,15 +275,20 @@ fn prepare_volume(data_dir: &Path) -> Result<(), String> {
         .to_str()
         .filter(|value| !value.chars().any(char::is_control))
         .ok_or("Invalid volume path")?;
-    let mut pipe = std::fs::OpenOptions::new()
-        .write(true)
-        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
-        .open("/proc/self/fd/3")
-        .map_err(|e| format!("Cannot open volume helper pipe: {e}"))?;
-    if !pipe.metadata().is_ok_and(|meta| meta.file_type().is_fifo()) {
+    if !std::fs::metadata("/proc/self/fd/3").is_ok_and(|meta| meta.file_type().is_fifo()) {
         return Err("Invalid volume helper pipe".into());
     }
-    writeln!(pipe, "{path}").map_err(|e| format!("Cannot request volume preparation: {e}"))?;
+    // The inherited writer works after gosu, but reopening the root-owned
+    // pipe via /proc would fail. Let the shell duplicate fd 3 without unsafe
+    // raw-fd access. The validated path is a positional argument, never code.
+    let sent = std::process::Command::new("/bin/sh")
+        .env_clear()
+        .args(["-c", r#"printf '%s\n' "$1" >&3"#, "mailx-volume", path])
+        .status()
+        .map_err(|e| format!("Cannot request volume preparation: {e}"))?;
+    if !sent.success() {
+        return Err("Cannot request volume preparation".into());
+    }
     match rustix::io::retry_on_intr(|| waitpid(Some(pid), WaitOptions::empty())) {
         Ok(Some((_, status))) if status.exit_status() == Some(0) => Ok(()),
         _ => Err("Container volume preparation failed".into()),

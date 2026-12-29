@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash -p
 set -eu
 unset _MAILX_VOLUME_HELPER_PID
 
@@ -65,8 +65,6 @@ inspect_data_dir_path() {
 # after validation does it write an absolute, single-line path on fd 3. The
 # helper must inspect it independently before using root privileges.
 prepare_volume() {
-  rm -- "$control_dir/request"
-  rmdir -- "$control_dir"
   IFS= read -r data_dir || exit 1
   case "$data_dir" in
     /*) ;;
@@ -93,14 +91,10 @@ prepare_volume() {
 }
 
 if [ "$#" -eq 0 ] || [ "$1" = serve ] || [ "$1" = init-owner ]; then
-  # Both ends open before exec. Invalid invocations close the writer without
-  # sending a path. The FIFO is unlinked immediately and never carries secrets.
-  control_dir="$(mktemp -d /dev/shm/mailx-volume.XXXXXXXX)"
-  mkfifo -m 0600 "$control_dir/request"
-  chown "$TARGET_UID:$TARGET_GID" -- "$control_dir/request"
-  prepare_volume < "$control_dir/request" &
+  # Bash creates an anonymous pipe on Linux. Keep stdin for --password-file
+  # and inherit the writer through gosu without creating or chowning a FIFO.
+  exec 3> >(prepare_volume)
   export _MAILX_VOLUME_HELPER_PID=$!
-  exec 3> "$control_dir/request"
 fi
 
 exec gosu "$TARGET_UID:$TARGET_GID" /app/mailx-server "$@"

@@ -107,12 +107,17 @@ pub(crate) fn normalize_origin(raw: &str, name: &str) -> Result<String, String> 
 }
 
 pub(crate) fn parse_data_dir(raw: &str, name: &str) -> Result<PathBuf, String> {
-    let trimmed = raw.trim();
+    let trimmed = trim_data_path(raw, name)?;
     if trimmed.is_empty() {
         return Err(format!("{name} must name a directory"));
     }
-    // Recovery must never silently switch from an existing padded directory
-    // to its unpadded neighbour. Inspect the literal path before trimming it.
+    Ok(PathBuf::from(trimmed))
+}
+
+// A padded directory or a padded file naming that directory may select a
+// different instance. Only trim if the literal path does not exist.
+pub(crate) fn trim_data_path<'a>(raw: &'a str, name: &str) -> Result<&'a str, String> {
+    let trimmed = raw.trim();
     if raw != trimmed {
         match std::fs::symlink_metadata(raw) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -130,7 +135,7 @@ pub(crate) fn parse_data_dir(raw: &str, name: &str) -> Result<PathBuf, String> {
     if trimmed.chars().any(char::is_control) {
         return Err(format!("{name} must not contain control characters"));
     }
-    Ok(PathBuf::from(trimmed))
+    Ok(trimmed)
 }
 
 impl ServerConfig {

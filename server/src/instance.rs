@@ -103,7 +103,22 @@ impl Instance {
             let recursive =
                 mode != OpenMode::Serve || !initialized || auth_dir.join(JOURNAL).exists();
             check_mail_files(&mail_dir, id, recursive)?;
-            if initialized || (registered && mail_dir.join(bound_database_name(id)).is_file()) {
+            let check_database = match (initialized, registered) {
+                (true, _) => true,
+                (false, false) => false,
+                (false, true) => {
+                    let path = mail_dir.join(bound_database_name(id));
+                    // Only absence permits init-owner to skip validation. Serving and
+                    // recovery must still allow login and repair after a failed first open.
+                    if mode == OpenMode::InitOwner {
+                        path.try_exists()
+                            .map_err(|e| format!("Cannot inspect mail database: {e}"))?
+                    } else {
+                        path.is_file()
+                    }
+                }
+            };
+            if check_database {
                 check_mail_database(&mail_dir, id, lock.is_some(), mode)?;
             }
             id

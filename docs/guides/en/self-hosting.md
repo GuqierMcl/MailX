@@ -101,7 +101,7 @@ Some browsers restrict system notifications. You can still check the unread coun
 
 ### NAS bind mounts and `PUID` / `PGID`
 
-The entrypoint uses `gosu` to run MailX as the service user. Only after that user validates the inputs does the entrypoint create a missing data directory or set ownership of an empty one. For an existing mount, use the numeric UID and GID that already own the data. The default is `10001:10001`.
+The entrypoint uses `gosu` to run MailX as the service user. Only after that user validates the inputs does the entrypoint create a missing data directory or set ownership of an empty one. For an existing mount, use the numeric UID and GID that already own the data. The default is `10001:10001`. If your container drops `CHOWN`, assign the empty directory to the service user before starting it.
 
 ```sh
 docker run -d --name mailx \
@@ -125,7 +125,9 @@ Recreate the container after changing deployment settings. Server options such a
 | `MAILX_DATA_DIR`, `MAILX_STATIC_DIR` | Persistent data and built frontend. The image uses `/data` and `/app/static`. A blank data directory value or first line in its file prevents startup. |
 | `MAILX_MASTER_KEY_FILE` or `MAILX_MASTER_KEY` | Optional 32-byte key in hex, Base64, or Base64url. When both are absent, a key is auto-generated and saved to `/data/auth/master.key`. Mount a read-only secret outside `/data` if you want the key stored separately from data. |
 
-Start the server with `mailx-server` or `mailx-server serve`. The `serve` command takes no extra arguments. The data directory comes from the first line of `MAILX_DATA_DIR_FILE`, then `MAILX_DATA_DIR`, and defaults to `data` in the current directory outside Docker. An explicit `--data-dir` takes precedence for `init-owner`, `reset-owner` and `recover-access`. The last two require a directory argument or environment setting. Internal spaces are fine. Avoid symbolic links, unresolved `..` components and directory names with leading or trailing whitespace.
+Start the server with `mailx-server` or `mailx-server serve`. The `serve` command takes no extra arguments. The data directory comes from the first line of `MAILX_DATA_DIR_FILE`, then `MAILX_DATA_DIR`, and defaults to `data` in the current directory outside Docker. An explicit `--data-dir` takes precedence for `init-owner`, `reset-owner` and `recover-access`. The last two require a directory argument or environment setting. Avoid symbolic links and unresolved `..` components.
+
+Both the data directory and the file named by `MAILX_DATA_DIR_FILE` can contain internal spaces. If the literal path with leading or trailing whitespace exists, MailX stops with an error to avoid selecting the wrong instance. It trims the whitespace only when the literal path does not exist.
 
 ### External master key and branding
 
@@ -249,7 +251,7 @@ mail-body.example.net {
 
 ### Upgrade an existing single-owner instance
 
-Stop the server and back up the entire instance and matching key. If the primary site, an additional origin or the body origin uses port `0`, change it to a real port on the previous version and confirm access before upgrading. The new version cannot open settings that contain port `0` in a saved primary or additional origin, even with `recover-access`. If a directory name includes leading or trailing whitespace, rename it while stopped and update its mount.
+Stop the server and back up the entire instance and matching key. If the primary site, an additional origin or the body origin uses port `0`, change it to a real port on the previous version and confirm access before upgrading. The new version cannot open settings that contain port `0` in a saved primary or additional origin, even with `recover-access`. If the data directory or the file named by `MAILX_DATA_DIR_FILE` has leading or trailing whitespace in its name, rename it while the server is stopped and update the mounts and environment variables.
 
 Use an ASCII owner email address. The part before `@` cannot start or end with a dot or contain consecutive dots. Each domain label can contain letters, digits and hyphens, with no leading or trailing hyphen. If the old address fails these rules or the old password included significant leading or trailing whitespace, update the credentials before upgrading. If you cannot sign in, use `reset-owner` as described below with a valid email address. This revokes all Web sessions and resets two-factor authentication.
 
