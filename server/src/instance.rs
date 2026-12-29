@@ -51,21 +51,24 @@ impl Instance {
     }
 
     fn open_configured(config: &ServerConfig, mode: OpenMode) -> Result<Self, String> {
-        let instance = Self::open_at(&config.data_dir, &config.master_key, mode)?;
-        if instance
-            .auth
-            .settings()
-            .values
-            .access
-            .origins()
-            .any(|origin| origin == config.body_origin)
-        {
-            return Err("The mail body origin must differ from all workbench origins".into());
-        }
-        Ok(instance)
+        Self::open_at_with_body_origin(
+            &config.data_dir,
+            &config.master_key,
+            mode,
+            Some(&config.body_origin),
+        )
     }
 
     fn open_at(root: &Path, source: &MasterKeySource, mode: OpenMode) -> Result<Self, String> {
+        Self::open_at_with_body_origin(root, source, mode, None)
+    }
+
+    fn open_at_with_body_origin(
+        root: &Path,
+        source: &MasterKeySource,
+        mode: OpenMode,
+        body_origin: Option<&str>,
+    ) -> Result<Self, String> {
         let root = std::path::absolute(root).map_err(|e| format!("invalid data directory: {e}"))?;
         check_ancestors(&root)?;
         let fresh = match fs::read_dir(&root) {
@@ -184,7 +187,21 @@ impl Instance {
             Arc::clone(&vault),
             matches!(source, MasterKeySource::Local),
         )?;
+        if let Some(body_origin) = body_origin
+            && auth
+                .settings()
+                .values
+                .access
+                .origins()
+                .any(|origin| origin == body_origin)
+        {
+            return Err("The mail body origin must differ from all workbench origins".into());
+        }
         if mode != OpenMode::ResetOwner {
+            auth.check_ready_pre_migration()?;
+        }
+        if mode == OpenMode::Serve {
+            auth.initialize_sessions()?;
             auth.ready_check()?;
         }
         Ok(Self {
@@ -393,6 +410,7 @@ fn initialize_database(conn: &mut Connection, id: Uuid, master: &[u8; 32]) -> Re
         .map_err(database_error)?;
     let tx = conn.transaction().map_err(database_error)?;
     auth::init_schema(&tx)?;
+    auth::sessions::create_tables(&tx).map_err(database_error)?;
     let check = pairing_mac(master, id).finalize().into_bytes();
     tx.execute(
         "INSERT INTO instance (id, format_version, instance_id, key_check, initialized_at)
@@ -519,6 +537,8 @@ fn check_database_header(path: &Path) -> Result<(), String> {
 
 fn check_database(conn: &Connection) -> Result<(), String> {
     auth::check_schema(conn)?;
+    auth::sessions::check_existing_storage(conn)
+        .map_err(|err| format!("check session storage: {err}"))?;
     let result: String = conn
         .query_row("PRAGMA integrity_check(1)", [], |row| row.get(0))
         .map_err(database_error)?;
@@ -1081,7 +1101,7 @@ mod tests {
             assert!(
                 instance
                     .auth
-                    .complete_owner_setup(&setup.prepare_token, &code)
+                    .complete_owner_setup(&setup.prepare_token, &code, &Default::default())
                     .is_err()
             );
             assert!(!auth::existing_owner(&instance.auth.lock_conn().unwrap()).unwrap());
@@ -1759,5 +1779,116 @@ mod tests {
                 .is_trusted_proxy("10.1.2.3".parse().unwrap())
         );
         assert!(settings.oidc.is_none());
+    }
+
+    #[test]
+    fn init_owner_reruns_never_mutate_pre_upgrade_or_expired_session_databases() {
+        let dir = crate::test_support::instance_dir();
+        let root = dir.path().join("upgraded");
+        let https_origin = format!("{}://mail.example.test", "https");
+        let pw_file = dir.path().join("owner.pw");
+        fs::write(&pw_file, "correct horse battery staple\n").unwrap();
+        let outcome = init_owner(
+            InitOwnerOptions {
+                data_dir: Some(root.clone()),
+                email: "owner@example.test".into(),
+                display_name: None,
+                password_file: Some(pw_file),
+                public_origin: Some(https_origin.clone()),
+                trusted_proxies: vec![],
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert!(matches!(outcome, InitOwnerOutcome::Created { .. }));
+
+        // Simulate a pre-upgrade registered database containing an expired session and an active OIDC session.
+        let db_path = root.join("auth").join(DATABASE);
+        let future = chrono::Utc::now().timestamp() + 3600;
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "DROP TABLE web_session_details;
+                 DROP TABLE web_login_failure_buckets;
+                 INSERT INTO sessions (session_hash, login_method, csrf_token, expires_at, created_at, last_seen_at)
+                 VALUES ('expired-hash', 'local', 'csrf', 1, 1, 1);",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO sessions (session_hash, login_method, csrf_token, expires_at, created_at, last_seen_at)
+                 VALUES ('oidc-hash', 'oidc', 'csrf-oidc', ?1, 1, 1)",
+                [future],
+            )
+            .unwrap();
+        }
+        let before = fs::read(&db_path).unwrap();
+
+        // Matching owner skips cleanly (AlreadyRegistered) without writing to SQLite.
+        let same = init_owner(
+            InitOwnerOptions {
+                data_dir: Some(root.clone()),
+                email: "owner@example.test".into(),
+                display_name: None,
+                password_file: None,
+                public_origin: None,
+                trusted_proxies: vec![],
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert!(matches!(same, InitOwnerOutcome::AlreadyRegistered));
+        assert_eq!(fs::read(&db_path).unwrap(), before);
+
+        // Wrong owner fails closed without writing to SQLite.
+        let wrong = init_owner(
+            InitOwnerOptions {
+                data_dir: Some(root.clone()),
+                email: "other@example.test".into(),
+                display_name: None,
+                password_file: None,
+                public_origin: None,
+                trusted_proxies: vec![],
+            },
+            |_| Ok(()),
+        );
+        assert!(matches!(wrong, Err(err) if err.contains("Owner is already registered")));
+        assert_eq!(fs::read(&db_path).unwrap(), before);
+
+        // Conflicting body_origin fails closed without writing to SQLite.
+        let conflict = Instance::open_at_with_body_origin(
+            &root,
+            &MasterKeySource::Local,
+            OpenMode::InitOwner,
+            Some(&https_origin),
+        );
+        assert!(matches!(conflict, Err(err) if err.contains("mail body origin")));
+        assert_eq!(fs::read(&db_path).unwrap(), before);
+
+        // Rejected recover-access leaves the pre-upgrade database untouched; valid recover-access migrates and archives active OIDC sessions.
+        let body_origin = "http://127.0.0.1:8081";
+        let recover = open(&root, OpenMode::RecoverAccess).unwrap();
+        assert!(
+            recover
+                .auth
+                .recover_access(body_origin.into(), body_origin)
+                .is_err()
+        );
+        drop(recover);
+        assert_eq!(fs::read(&db_path).unwrap(), before);
+
+        let recover = open(&root, OpenMode::RecoverAccess).unwrap();
+        recover
+            .auth
+            .recover_access("http://127.0.0.1:8080".into(), body_origin)
+            .unwrap();
+        drop(recover);
+
+        // Opening Serve completes initialization and passes ready_check.
+        let served = open(&root, OpenMode::Serve).unwrap();
+        served.auth.ready_check().unwrap();
+        assert_eq!(
+            served.auth.settings().values.access.public_origin,
+            "http://127.0.0.1:8080"
+        );
     }
 }

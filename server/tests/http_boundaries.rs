@@ -1140,7 +1140,14 @@ async fn readiness_tracks_auth_tables_while_the_mailbox_is_running() {
             .execute_batch(sql)
             .unwrap();
     };
-    for table in ["owner", "sessions", "oidc_binding", "recovery_codes"] {
+    for table in [
+        "owner",
+        "sessions",
+        "oidc_binding",
+        "recovery_codes",
+        "web_session_details",
+        "web_login_failure_buckets",
+    ] {
         let runtime = harness.runtime();
         change_schema(&format!(
             "ALTER TABLE {table} RENAME TO unavailable_{table}"
@@ -1174,6 +1181,8 @@ async fn readiness_tracks_auth_tables_while_the_mailbox_is_running() {
         ("sessions", "csrf_token"),
         ("sessions", "login_method"),
         ("sessions", "created_at"),
+        ("web_session_details", "claim_through"),
+        ("web_login_failure_buckets", "attempts"),
         ("oidc_binding", "subject"),
     ] {
         let field = format!("{table}.{column}");
@@ -2576,7 +2585,7 @@ fn handlers_do_not_call_the_auth_store_directly() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn oidc_callback_only_clears_tx_cookie_when_bound_state_is_consumed() {
-    let (harness, _) = Harness::with_bound_owner().await;
+    let (harness, owner) = Harness::with_bound_owner().await;
     let db = rusqlite::Connection::open(harness.data.path().join(AUTH_DB)).unwrap();
     let seed = |state: &str, browser: &str| {
         db.execute("INSERT INTO oidc_tx_states(state_hash, nonce, code_verifier, return_to, browser_hash, expires_at, created_at)
@@ -2709,6 +2718,35 @@ async fn oidc_callback_only_clears_tx_cookie_when_bound_state_is_consumed() {
     )));
     assert!(!cleared.contains(&mailx_server::auth::oidc_tx_cookie_name("st-live")));
     assert!(consumed("st-err"));
+
+    // Provider outages and cancellation are distinct from an identity mismatch.
+    for (name, query, failures) in [
+        ("provider", "error=server_error", 0),
+        ("temporary", "error=temporarily_unavailable", 0),
+        ("mismatch", "code=valid&iss=wrong", 1),
+    ] {
+        seed(name, "test-browser");
+        let cookie = format!(
+            "{}=test-browser",
+            mailx_server::auth::oidc_tx_cookie_name(name)
+        );
+        let response = send_callback(
+            &format!("/api/v1/auth/oidc/callback?state={name}&{query}"),
+            Some(&cookie),
+        )
+        .await;
+        assert!(consumed(name));
+        assert!(clears_oidc_tx_cookie(&response));
+        assert_eq!(
+            response.headers()[header::LOCATION],
+            "/?auth_error=oidc_verification_failed"
+        );
+        let history = harness
+            .auth_data(get("/api/v1/auth/login-history?method=oidc", Some(&owner)))
+            .await;
+        assert_eq!(history["failedLastWeek"], failures);
+        assert_eq!(history["events"].as_array().unwrap().len(), failures);
+    }
 }
 
 #[tokio::test]
@@ -4830,4 +4868,209 @@ async fn http_password_and_email_validation_unifies_trimming_across_web_setup_lo
     assert_eq!(after_change["authenticated"], true);
     assert_eq!(session_instance_id(&after_change), rotated.instance_id);
     assert!(harness.state.shutdown().await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manage_three_browser_sessions_independently() {
+    const LIST: &str = "/api/v1/auth/sessions";
+    let h = Harness::configured(&[]);
+    let a = setup_owner(&h).await;
+    let mut req = login(json!({}));
+    req.headers_mut().insert(
+        header::USER_AGENT,
+        "Windows Chrome/130 Edg/128".parse().unwrap(),
+    );
+    req.extensions_mut().insert(axum::extract::ConnectInfo(
+        "127.0.0.1:8080".parse::<std::net::SocketAddr>().unwrap(),
+    ));
+    req.headers_mut()
+        .insert("x-forwarded-for", "2001:db8::a".parse().unwrap());
+    let (b, _) = h.issued_session(req).await;
+    let (c, _) = h.issued_session(login(json!({}))).await;
+    h.assert_unauthorized(get(LIST, None), "unauthenticated")
+        .await;
+    let before = chrono::Utc::now().timestamp();
+    let items = h.auth_data(get(LIST, Some(&a))).await;
+    assert!(
+        (before..=chrono::Utc::now().timestamp()).contains(&items["serverTime"].as_i64().unwrap())
+    );
+    let rows = items["sessions"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["current"], true);
+    assert!(!items.to_string().contains(&b.csrf));
+    assert!(
+        !items
+            .to_string()
+            .contains(&mailx_server::auth::sha256_hex(&b.cookie))
+    );
+    let target = rows.iter().find(|r| r["browser"] == "Edge").unwrap();
+    assert_eq!(target["loginIp"], "2001:db8::a");
+    let path = format!("{LIST}/{}", target["id"].as_str().unwrap());
+    h.assert_auth_error(
+        write("PATCH", &path, &a, Some(&b.csrf), json!({"label":"desk"})),
+        StatusCode::FORBIDDEN,
+        "csrf_invalid",
+    )
+    .await;
+    h.assert_auth_error(
+        write(
+            "PATCH",
+            &path,
+            &a,
+            Some(&a.csrf),
+            json!({"label":"x".repeat(33)}),
+        ),
+        StatusCode::BAD_REQUEST,
+        "validation",
+    )
+    .await;
+    h.auth_data(write(
+        "PATCH",
+        &path,
+        &a,
+        Some(&a.csrf),
+        json!({"label":" desk "}),
+    ))
+    .await;
+    assert_eq!(
+        h.auth_data(get(LIST, Some(&b))).await["sessions"][0]["label"],
+        "desk"
+    );
+    let revoke = format!("{path}/revoke");
+    let valid = json!({"password":PASSWORD});
+    h.assert_auth_error(
+        b.post(&revoke, valid.clone()),
+        StatusCode::CONFLICT,
+        "session_unavailable",
+    )
+    .await;
+    h.assert_unauthorized(
+        a.post(&revoke, json!({"password":"incorrect"})),
+        "invalid_credentials",
+    )
+    .await;
+    let id = import_picture(&h, &b).await;
+    let doc = h
+        .auth_data(b.post(&format!("/api/v1/emails/{id}/body/prepare"), json!({})))
+        .await;
+    let url = format!("/body/{id}/{}", doc["documentToken"].as_str().unwrap());
+    assert_eq!(h.send(get(&url, None)).await.status(), StatusCode::OK);
+    let mut events = h.open_events(&b, None).await;
+    assert_eq!(
+        h.auth_data(a.post(&revoke, valid.clone())).await["revokedCount"],
+        1
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), events.frame())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        h.send(get(&url, None)).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    h.assert_signed_out(Some(&b)).await;
+    h.assert_auth_error(
+        a.post(&revoke, valid.clone()),
+        StatusCode::CONFLICT,
+        "session_unavailable",
+    )
+    .await;
+    assert_eq!(
+        h.auth_data(get(LIST, Some(&c))).await["sessions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        h.auth_data(a.post(REVOKE_OTHERS, valid)).await["revokedCount"],
+        1
+    );
+    h.assert_signed_out(Some(&c)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn login_history_keeps_authentication_and_reverification_separate() {
+    const HISTORY: &str = "/api/v1/auth/login-history";
+    let h = Harness::new();
+    let owner = setup_owner(&h).await;
+    h.assert_unauthorized(get(HISTORY, None), "unauthenticated")
+        .await;
+    h.assert_unauthorized(
+        owner.post(REVOKE_OTHERS, json!({"password":"bad"})),
+        "invalid_credentials",
+    )
+    .await;
+    for _ in 0..5 {
+        h.assert_unauthorized(login(json!({"password":"bad"})), "invalid_credentials")
+            .await;
+    }
+    h.assert_auth_error(
+        login(json!({"password":"bad"})),
+        StatusCode::TOO_MANY_REQUESTS,
+        "rate_limited",
+    )
+    .await;
+    let history = h.auth_data(get(HISTORY, Some(&owner))).await;
+    assert_eq!(history["failedLastWeek"], 5);
+    assert!(!history.to_string().contains(&owner.csrf));
+    let limited = h
+        .auth_data(get(&format!("{HISTORY}?kind=limited&days=1"), Some(&owner)))
+        .await;
+    assert_eq!(limited["events"].as_array().unwrap().len(), 1);
+    h.assert_auth_error(
+        get(&format!("{HISTORY}?cursor=bad"), Some(&owner)),
+        StatusCode::BAD_REQUEST,
+        "validation",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn login_alerts_are_scoped_to_the_browser_and_preserve_concurrent_logins() {
+    const CLAIM: &str = "/api/v1/auth/login-alerts/claim";
+    const ACK: &str = "/api/v1/auth/login-alerts/ack";
+    let h = Harness::new();
+    let a = setup_owner(&h).await;
+    let (b, _) = h.issued_session(login(json!({}))).await;
+    assert!(h.auth_data(b.post(CLAIM, json!({}))).await["alert"].is_null());
+    for input in [json!({"extra": true}), json!([]), json!(null)] {
+        let invalid = h.send(a.post(CLAIM, input)).await;
+        assert_eq!(invalid.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    for (path, input) in [(CLAIM, json!({})), (ACK, json!({"claimId":"stale"}))] {
+        h.assert_auth_error(
+            write("POST", path, &a, Some(&b.csrf), input),
+            StatusCode::FORBIDDEN,
+            "csrf_invalid",
+        )
+        .await;
+    }
+    let (first, second) = tokio::join!(
+        h.auth_data(a.post(CLAIM, json!({}))),
+        h.auth_data(a.post(CLAIM, json!({})))
+    );
+    let (winner, other) = if first["alert"].is_null() {
+        (second, first)
+    } else {
+        (first, second)
+    };
+    assert!(other["alert"].is_null());
+    assert!(other["retryAfter"].as_i64().unwrap() > 0);
+    let id = &winner["alert"]["claimId"];
+    assert!(id.is_string());
+    assert_eq!(winner["alert"]["count"], 1);
+    let _ = h.issued_session(login(json!({}))).await;
+    let _ = h.issued_session(login(json!({}))).await;
+    for (actor, expected) in [(&b, false), (&a, true), (&a, false)] {
+        assert_eq!(
+            h.auth_data(actor.post(ACK, json!({"claimId":id}))).await["acknowledged"],
+            expected
+        );
+    }
+    let next = h.auth_data(a.post(CLAIM, json!({}))).await;
+    assert_eq!(next["alert"]["count"], 2);
+    assert_ne!(winner["alert"]["id"], next["alert"]["id"]);
 }

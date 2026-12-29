@@ -37,6 +37,14 @@ describe('command palette', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   })
 
+  it('opens General from the settings command on desktop', async () => {
+    const { palette } = await openPalette()
+    await userEvent.click(within(palette).getByRole('option', { name: '打开设置' }))
+    const dialog = await screen.findByRole('dialog', { name: '设置' })
+    expect(within(dialog).getByRole('heading', { name: '通用' })).toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: '账户与安全' })).not.toBeInTheDocument()
+  })
+
   it('opens with Cmd+K and starts empty every time', async () => {
     const { input } = await openPalette()
     await userEvent.type(input, '路线图')

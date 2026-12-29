@@ -1,9 +1,13 @@
 //! Instance authentication, local credentials, OIDC binding, sessions and MCP grants.
 
+mod alerts;
 pub(crate) mod binding;
+pub(crate) mod history;
 mod local;
 mod secrets;
+pub(crate) mod sessions;
 pub(crate) use local::LocalProof;
+use sessions::LoginSource;
 pub mod mcp_oauth;
 pub mod oidc;
 pub(crate) mod remote;
@@ -188,6 +192,7 @@ pub(crate) struct OidcTxState {
 pub enum AuthError {
     SetupUnavailable,
     RevisionConflict,
+    SessionUnavailable,
     OidcUnavailable,
     InvalidPrepareToken,
     InvalidCredentials,
@@ -206,6 +211,7 @@ impl AuthError {
         match self {
             Self::SetupUnavailable => "setup_unavailable",
             Self::RevisionConflict => "revision_conflict",
+            Self::SessionUnavailable => "session_unavailable",
             Self::OidcUnavailable => "oidc_unavailable",
             Self::InvalidPrepareToken => "invalid_prepare_token",
             Self::InvalidCredentials => "invalid_credentials",
@@ -223,6 +229,7 @@ impl AuthError {
         match self {
             Self::SetupUnavailable => "Owner registration is unavailable.".to_owned(),
             Self::OidcUnavailable => "The identity provider could not be verified.".into(),
+            Self::SessionUnavailable => "The selected session is no longer available.".into(),
             Self::RevisionConflict => {
                 "Instance settings have changed. Reload and try again.".into()
             }
@@ -320,13 +327,12 @@ impl AuthStore {
         .map_err(|e| format!("check instance state: {e}"))
     }
 
-    pub fn ready_check(&self) -> Result<(), String> {
-        let conn = self.lock_conn().map_err(|e| e.message())?;
-        check_schema(&conn)?;
-        self.mailbox_initialized(&conn)?;
-        self.validate_settings_secrets(&conn)
+    fn check_core_ready(&self, conn: &Connection) -> Result<(), String> {
+        check_schema(conn)?;
+        self.mailbox_initialized(conn)?;
+        self.validate_settings_secrets(conn)
             .map_err(|e| e.message())?;
-        if !existing_owner(&conn)? {
+        if !existing_owner(conn)? {
             return self.vault.validate_unused();
         }
         let (hash, enabled, stored): (String, bool, Option<String>) = conn
@@ -346,6 +352,26 @@ impl AuthStore {
                 .decrypt_totp_secret(&stored)
                 .map_err(|_| "Cannot decrypt owner TOTP. Run reset-owner to restore access.")?;
         }
+        Ok(())
+    }
+
+    pub(crate) fn check_ready_pre_migration(&self) -> Result<(), String> {
+        let conn = self.lock_conn().map_err(|e| e.message())?;
+        self.check_core_ready(&conn)?;
+        sessions::check_existing_storage(&conn)
+            .map_err(|err| format!("check session storage: {err}"))?;
+        Ok(())
+    }
+
+    pub(crate) fn initialize_sessions(&self) -> Result<(), String> {
+        let mut conn = self.lock_conn().map_err(|e| e.message())?;
+        sessions::initialize(&mut conn).map_err(|e| format!("auth database error: {e}"))
+    }
+
+    pub fn ready_check(&self) -> Result<(), String> {
+        let conn = self.lock_conn().map_err(|e| e.message())?;
+        self.check_core_ready(&conn)?;
+        sessions::check_storage(&conn).map_err(|err| format!("check session storage: {err}"))?;
         Ok(())
     }
 
@@ -434,6 +460,7 @@ impl AuthStore {
         &self,
         prepare_token: &str,
         totp_code: &str,
+        source: &LoginSource,
     ) -> Result<(CreatedSession, Vec<String>), AuthError> {
         let trimmed_prepare = prepare_token.trim();
         let trimmed_code = totp_code.trim();
@@ -480,19 +507,21 @@ impl AuthStore {
             &display_name,
             &password_hash,
             Some((&totp_secret, matched_step)),
+            source,
         )
     }
 
     pub(crate) fn setup_password_only(
         &self,
         request: &LocalSetupRequest,
+        source: &LoginSource,
     ) -> Result<CreatedSession, AuthError> {
         self.require_setup_available()?;
         let email = normalize_email(&request.email)?;
         let password = normalize_password(&request.password)?;
         let name = normalize_display_name(&request.display_name, &email);
         let hash = hash_password_argon2id(password)?;
-        let (created, _) = self.create_owner(&email, &name, &hash, None)?;
+        let (created, _) = self.create_owner(&email, &name, &hash, None, source)?;
         Ok(created)
     }
 
@@ -547,6 +576,7 @@ impl AuthStore {
         display_name: &str,
         password_hash: &str,
         enrollment: Option<(&str, i64)>,
+        source: &LoginSource,
     ) -> Result<(CreatedSession, Vec<String>), AuthError> {
         let now = Utc::now().timestamp();
         let result = {
@@ -556,8 +586,14 @@ impl AuthStore {
                 .map_err(|e| AuthError::Internal(e.to_string()))?;
             let codes =
                 self.register_owner_tx(&tx, email, display_name, password_hash, enrollment, now)?;
-            record_audit_tx(&tx, "owner_registered", "{}")?;
-            let session = Self::issue_session_at(&tx, LOCAL_PROVIDER, now, now + SESSION_TTL_SECS)?;
+            let session = Self::issue_login(
+                &tx,
+                LOCAL_PROVIDER,
+                now,
+                now + SESSION_TTL_SECS,
+                "owner_registered",
+                source,
+            )?;
             tx.commit()
                 .map_err(|e| AuthError::Internal(e.to_string()))?;
             (session, codes)
@@ -573,6 +609,7 @@ impl AuthStore {
         issuer: &str,
         subject: &str,
         revision: u32,
+        source: &LoginSource,
         previous_cookie: Option<&str>,
     ) -> Result<CreatedSession, AuthError> {
         let mut conn = self.lock_conn()?;
@@ -596,14 +633,26 @@ impl AuthStore {
         }
         let now = Utc::now().timestamp();
         if let Some(previous) = previous_cookie {
+            history::record_end(
+                &tx,
+                now,
+                history::End::One(&sha256_hex(previous.trim())),
+                "replaced",
+            )?;
             tx.execute(
                 "DELETE FROM sessions WHERE session_hash = ?1",
                 [sha256_hex(previous.trim())],
             )
             .map_err(|e| AuthError::Internal(e.to_string()))?;
         }
-        let session = Self::issue_session_at(&tx, "oidc", now, now + SESSION_TTL_SECS)?;
-        record_audit_tx(&tx, "oidc_login", "{}")?;
+        let session = Self::issue_login(
+            &tx,
+            "oidc",
+            now,
+            now + SESSION_TTL_SECS,
+            "oidc_login",
+            source,
+        )?;
         tx.commit()
             .map_err(|e| AuthError::Internal(e.to_string()))?;
         if previous_cookie.is_some() {
@@ -614,23 +663,36 @@ impl AuthStore {
 
     #[cfg(test)]
     pub(crate) fn test_owner(&self) -> CreatedSession {
-        self.setup_password_only(&LocalSetupRequest {
-            email: "owner@example.test".into(),
-            display_name: "Owner".into(),
-            password: TEST_OWNER_PASSPHRASE.to_owned(),
-        })
+        self.setup_password_only(
+            &LocalSetupRequest {
+                email: "owner@example.test".into(),
+                display_name: "Owner".into(),
+                password: TEST_OWNER_PASSPHRASE.to_owned(),
+            },
+            &LoginSource::default(),
+        )
         .unwrap()
     }
 
     #[cfg(test)]
     fn issue_session(&self) -> Result<CreatedSession, AuthError> {
-        let conn = self.lock_conn()?;
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction().map_err(database_error)?;
         let now = Utc::now().timestamp();
-        Self::issue_session_at(&conn, LOCAL_PROVIDER, now, now + SESSION_TTL_SECS)
+        let created = Self::issue_login(
+            &tx,
+            LOCAL_PROVIDER,
+            now,
+            now + SESSION_TTL_SECS,
+            "local_login",
+            &LoginSource::default(),
+        )?;
+        tx.commit().map_err(database_error)?;
+        Ok(created)
     }
 
     fn issue_session_at(
-        conn: &Connection,
+        conn: &rusqlite::Transaction<'_>,
         login_method: &str,
         now: i64,
         expires_at: i64,
@@ -638,13 +700,7 @@ impl AuthStore {
         let cookie_value = random_url_token(32).map_err(AuthError::Internal)?;
         let csrf_token = random_url_token(32).map_err(AuthError::Internal)?;
         let session_hash = sha256_hex(&cookie_value);
-        conn.execute(
-            "DELETE FROM sessions WHERE expires_at <= ?1",
-            params![now - 3600],
-        )
-        .map_err(|e| AuthError::Internal(e.to_string()))?;
-        conn.execute("DELETE FROM sessions WHERE revoked_at IS NOT NULL", [])
-            .map_err(|e| AuthError::Internal(e.to_string()))?;
+        history::archive_expired(conn, now).map_err(database_error)?;
         conn.execute(
             INSERT_SESSION_SQL,
             params![session_hash, login_method, csrf_token, expires_at, now],
@@ -747,12 +803,17 @@ impl AuthStore {
         }
         let session_hash = sha256_hex(trimmed);
         let now = Utc::now().timestamp();
-        let conn = self.lock_conn()?;
-        conn.execute(
-            "UPDATE sessions SET revoked_at = ?1 WHERE session_hash = ?2 AND revoked_at IS NULL",
+        let mut conn = self.lock_conn()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(database_error)?;
+        history::record_end(&tx, now, history::End::One(&session_hash), "logout")?;
+        tx.execute(
+            "UPDATE sessions SET revoked_at=?1 WHERE session_hash=?2 AND revoked_at IS NULL",
             params![now, session_hash],
         )
-        .map_err(|e| AuthError::Internal(e.to_string()))?;
+        .map_err(database_error)?;
+        tx.commit().map_err(database_error)?;
         self.session_changes.send_replace(());
         Ok(())
     }
@@ -1027,6 +1088,8 @@ impl AuthStore {
         .map_err(|e| e.to_string())?;
         let recovery_codes = Self::replace_recovery_codes(&tx, now).map_err(|e| e.message())?;
 
+        sessions::migrate_active_sessions(&tx).map_err(|e| e.to_string())?;
+        history::record_end(&tx, now, history::End::All, "reset").map_err(|e| e.message())?;
         tx.execute(
             "UPDATE sessions SET revoked_at = ?1 WHERE revoked_at IS NULL",
             [now],
@@ -1068,6 +1131,7 @@ impl AuthStore {
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
+        sessions::create_tables(&tx).map_err(|e| e.to_string())?;
         self.register_owner_tx(
             &tx,
             &owner.email,
@@ -1858,7 +1922,9 @@ mod tests {
         let issuer = "https://issuer.example";
         let subject = "owner|id";
         assert_eq!(
-            store.login_oidc(issuer, subject, 0, None).unwrap_err(),
+            store
+                .login_oidc(issuer, subject, 0, &LoginSource::default(), None)
+                .unwrap_err(),
             AuthError::InvalidCredentials
         );
         assert!(!store.has_owner().unwrap());
@@ -1879,7 +1945,13 @@ mod tests {
         ] {
             assert_eq!(
                 store
-                    .login_oidc(iss, sub, 0, Some(&local.cookie_value))
+                    .login_oidc(
+                        iss,
+                        sub,
+                        0,
+                        &LoginSource::default(),
+                        Some(&local.cookie_value)
+                    )
                     .unwrap_err(),
                 AuthError::InvalidCredentials
             );
@@ -1891,7 +1963,13 @@ mod tests {
             );
         }
         let external = store
-            .login_oidc(issuer, subject, 0, Some(&local.cookie_value))
+            .login_oidc(
+                issuer,
+                subject,
+                0,
+                &LoginSource::default(),
+                Some(&local.cookie_value),
+            )
             .unwrap();
         assert_eq!(local.owner.email, external.owner.email);
         assert_eq!(external.login_method, "oidc");
@@ -1931,7 +2009,7 @@ mod tests {
         let complete = || {
             let code = totp::compute_totp_at(&prepared.totp_secret, Utc::now().timestamp() as u64)
                 .unwrap();
-            store.complete_owner_setup(&prepared.prepare_token, &code)
+            store.complete_owner_setup(&prepared.prepare_token, &code, &LoginSource::default())
         };
         store
             .lock_conn()
@@ -1988,7 +2066,13 @@ mod tests {
             )
             .unwrap();
         store
-            .login_oidc("https://issuer.example.test", "owner", 0, None)
+            .login_oidc(
+                "https://issuer.example.test",
+                "owner",
+                0,
+                &LoginSource::default(),
+                None,
+            )
             .unwrap();
         assert!(store.settings().provider.is_some());
     }
@@ -2007,7 +2091,7 @@ mod tests {
                 email,
                 &old_password,
                 Some(&old_codes[0]),
-                "test",
+                &LoginSource::new("test".into(), ""),
                 None,
                 true,
             )
@@ -2054,7 +2138,11 @@ mod tests {
         let secret = enrollment.totp_secret;
         let confirmation = totp::compute_totp_at(&secret, Utc::now().timestamp() as u64).unwrap();
         let (created, recovery) = store
-            .complete_owner_setup(&enrollment.prepare_token, &confirmation)
+            .complete_owner_setup(
+                &enrollment.prepare_token,
+                &confirmation,
+                &LoginSource::default(),
+            )
             .unwrap();
         assert!(store.has_owner().unwrap());
         assert_eq!(recovery.len(), 8);
@@ -2169,7 +2257,11 @@ mod tests {
         let secret = enrollment.totp_secret;
         let confirmation = totp::compute_totp_at(&secret, Utc::now().timestamp() as u64).unwrap();
         store
-            .complete_owner_setup(&enrollment.prepare_token, &confirmation)
+            .complete_owner_setup(
+                &enrollment.prepare_token,
+                &confirmation,
+                &LoginSource::default(),
+            )
             .unwrap();
 
         // Stored TOTP secret must be AEAD-encrypted at rest.
@@ -2529,11 +2621,14 @@ mod tests {
         let email = "owner@example.test";
         let ip = "127.0.0.1";
         let session = store
-            .setup_password_only(&LocalSetupRequest {
-                email: email.into(),
-                display_name: "Owner".into(),
-                password: " \u{feff}padded internal passphrase\u{85}".into(),
-            })
+            .setup_password_only(
+                &LocalSetupRequest {
+                    email: email.into(),
+                    display_name: "Owner".into(),
+                    password: " \u{feff}padded internal passphrase\u{85}".into(),
+                },
+                &LoginSource::default(),
+            )
             .unwrap();
         for input in [
             "padded internal passphrase",

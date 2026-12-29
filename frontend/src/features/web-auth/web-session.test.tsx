@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@/test/render'
+import { toast } from '@/components/ui/toast'
+import * as clipboard from '@/lib/clipboard'
 import { testClient } from '@/features/accounts/test-fixtures'
 import { hasPendingWebPostSetupOnboarding } from '@/features/onboarding/onboarding-storage'
 import { StartupGate } from '@/features/startup/startup-gate'
@@ -44,7 +46,15 @@ function mockServer(initial: AuthSessionResponse) {
   const channel = { onmessage: null as ((event: MessageEvent) => void) | null, postMessage: vi.fn(), close: vi.fn() }
   vi.stubGlobal('BroadcastChannel', class { constructor() { return channel } })
   const fetch = vi.fn<typeof window.fetch>().mockResolvedValueOnce(success(initial))
-  vi.stubGlobal('fetch', fetch)
+  const current = { id: 'a', current: true, browser: 'Safari', os: 'macOS', loginAt: 1000, lastSeenAt: 1001, expiresAt: session.expiresAt, loginMethod: 'local' }
+  const other = { ...current, expiresAt: current.expiresAt + 600, id: 'b', current: false, browser: 'Edge', os: 'Windows', loginIp: '203.0.113.25' }
+  const listing = vi.fn(async () => success({ serverTime: Math.floor(Date.now() / 1000), sessions: [current, other] }))
+  const history = vi.fn(async () => success({ events: [], lastLoginAt: null, failedLastWeek: 0 }))
+  vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+    if (url === '/api/v1/auth/sessions') return listing()
+    if (url.startsWith('/api/v1/auth/login-history?')) return history()
+    return fetch(url, init)
+  })
   function expectPost(path: string, body: object, csrf: string | null = null) {
     const [url, init] = fetch.mock.calls.at(-1)!
     expect(url).toBe('/api/v1/auth/' + path)
@@ -55,7 +65,7 @@ function mockServer(initial: AuthSessionResponse) {
   function receive(data: string | { rotationId: string; event: string }) {
     channel.onmessage?.(new MessageEvent('message', { data }))
   }
-  return { fetch, channel, expectPost, receive }
+  return { fetch, channel, expectPost, receive, listing, history }
 }
 
 function expectRotations(calls: unknown[][], ...events: string[]) {
@@ -284,7 +294,8 @@ describe('Account security', () => {
     expectPost('local/password', { password: credentials.password, newPassword, totpCode: 'code-2' }, 'after')
     expect(await screen.findByText(/Local password updated/)).toBeVisible()
     expect(screen.getByText('OIDC')).toBeVisible()
-    expect(document.querySelector('time')).toHaveAttribute('datetime', new Date(oidc.expiresAt * 1000).toISOString())
+    const current = await screen.findByRole('group', { name: 'Safari · macOS' })
+    expect(within(current).getByText(/Expires at/).querySelector('time')).toHaveAttribute('datetime', new Date(oidc.expiresAt * 1000).toISOString())
     expect(getActiveCsrfToken()).toBe('rotated')
     expectRotations(channel.postMessage.mock.calls, 'refresh', 'refresh')
   })
@@ -317,7 +328,7 @@ describe('Account security', () => {
     render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
     expect(await screen.findByRole('button', { name: '关闭两步验证' })).toBeVisible()
     expect(screen.getByRole('button', { name: '重新生成恢复码' })).toBeVisible()
-    click('退出其他会话')
+    fireEvent.click(await screen.findByRole('button', { name: '退出其他会话' }))
     expect(screen.getByPlaceholderText('当前本地密码')).toBeRequired()
     expect(screen.getByPlaceholderText(/恢复码/)).toBeRequired()
     enter('当前本地密码', credentials.password)
@@ -565,7 +576,7 @@ describe('Account security', () => {
     expect(screen.getByText(deadline.toLocaleString('zh-CN'))).toBeVisible()
     expect(getActiveCsrfToken()).toBe('disabled')
     expectRotations(channel.postMessage.mock.calls, 'recovery-codes-changed', 'refresh', 'recovery-codes-changed')
-    click('退出其他会话')
+    fireEvent.click(await screen.findByRole('button', { name: '退出其他会话' }))
     expect(screen.queryByPlaceholderText(/恢复码/)).toBeNull()
     enter('当前本地密码', credentials.password)
     fetch.mockResolvedValueOnce(success({ revokedCount: 3 }))
@@ -723,7 +734,7 @@ describe('Account security', () => {
     fetch.mockResolvedValueOnce(success({ totpEnabled: true, remainingRecoveryCodes: 8 }))
     fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }))
     await screen.findByText('剩余可用恢复码：8 个')
-    click('退出其他会话')
+    fireEvent.click(await screen.findByRole('button', { name: '退出其他会话' }))
     enter('当前本地密码', credentials.password)
     enter(/恢复码/, 'code-0')
     fetch.mockResolvedValueOnce(failure('rate_limited', 429))
@@ -1103,7 +1114,8 @@ describe('Session rechecks', () => {
     expect(await screen.findByText('OIDC')).toBeVisible()
     expect(screen.getByText(owner.email)).toBeVisible()
     expect(screen.getByText('本地账号安全')).toBeVisible()
-    expect(screen.queryByText('登录到期时间（本地时间）')).toBeNull()
+    const current = await screen.findByRole('group', { name: 'Safari · macOS' })
+    expect(within(current).queryByText(/到期时间/)).toBeNull()
     expect(discard).not.toHaveBeenCalled()
     fetch.mockResolvedValueOnce(success({ ...signedOut, oidcEnabled: true }))
     fireEvent(document, new Event('visibilitychange'))
@@ -1137,7 +1149,7 @@ describe('Session rechecks', () => {
     const discard = vi.fn()
     render(<WebAuthGate onSessionExpired={discard}>{() => <WebAccountPane />}</WebAuthGate>)
     await screen.findByText(owner.email)
-    click('退出其他会话')
+    fireEvent.click(await screen.findByRole('button', { name: '退出其他会话' }))
     enter('当前本地密码', credentials.password)
     fetch.mockResolvedValueOnce(failure('csrf_invalid', 403))
     fetch.mockResolvedValueOnce(success({ ...session, csrfToken: 'renewed' }))
@@ -1197,4 +1209,439 @@ describe('Session rechecks', () => {
     expect(discard).toHaveBeenCalledOnce()
     expect(screen.getByRole('button', { name: '使用本地账号登录' })).toBeVisible()
   })
+})
+
+it('keeps both list actions above the sessions and locates the current row separately in settings search', async () => {
+  await applyLanguage('zh-CN')
+  mockServer(session)
+  render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
+  const sessions = within(await screen.findByRole('region', { name: '活跃会话' }))
+  const current = await sessions.findByRole('group', { name: 'Safari · macOS' })
+  const heading = sessions.getByRole('heading', { name: '活跃会话' })
+  const header = heading.closest('header')!
+  expect(header).toHaveAttribute('data-settings-anchor', 'webAccount.otherSessions')
+  expect(current.closest('[data-settings-anchor]')).toHaveAttribute('data-settings-anchor', 'webAccount.currentSession')
+  expect(within(header).getByText('2')).toBeVisible()
+  expect(within(header).getByRole('button', { name: '刷新列表' })).toAppearBefore(current)
+  expect(within(header).getByRole('button', { name: '退出其他会话' })).toAppearBefore(current)
+  expect(sessions.queryByText('其他会话')).toBeNull()
+})
+
+it('retains the current-session search highlight through a slow list read and after a retry', async () => {
+  const { listing } = mockServer(session)
+  const first = deferredResponse()
+  listing.mockReturnValueOnce(first.promise)
+  render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
+  const region = await screen.findByRole('region', { name: '活跃会话' })
+  const anchor = region.querySelector('[data-settings-anchor="webAccount.currentSession"]')!
+  expect(anchor).toHaveTextContent('到期时间')
+  anchor.classList.add('settings-anchor-flash')
+  await act(async () => first.resolve(failure('transport', 503)))
+  expect(anchor).toBeInTheDocument()
+  click('刷新列表')
+  const row = await screen.findByRole('group', { name: 'Safari · macOS' })
+  expect(anchor).toContainElement(row)
+  expect(anchor).toHaveClass('settings-anchor-flash')
+  expect(region.querySelectorAll('[data-settings-anchor="webAccount.currentSession"]')).toHaveLength(1)
+})
+
+it('keeps the header usable on a failed read and hides bulk sign-out after retrying with only this session', async () => {
+  await applyLanguage('zh-CN')
+  const { listing } = mockServer(session)
+  const now = Math.floor(Date.now() / 1000)
+  const current = { id: 'a', current: true, browser: 'Safari', os: 'macOS', loginAt: now, lastSeenAt: now, expiresAt: session.expiresAt }
+  listing.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(success({ sessions: [current], serverTime: now }))
+  render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
+  const sessions = within(await screen.findByRole('region', { name: '活跃会话' }))
+  expect(await sessions.findByRole('alert')).toHaveTextContent('暂时无法读取会话')
+  expect(sessions.getByRole('button', { name: '退出其他会话' })).toBeVisible()
+  click('刷新列表')
+  expect(await sessions.findByText('Safari · macOS')).toBeVisible()
+  expect(sessions.queryByRole('alert')).toBeNull()
+  expect(sessions.queryByRole('button', { name: '退出其他会话' })).toBeNull()
+  expect(sessions.getByRole('button', { name: '刷新列表' })).toBeVisible()
+})
+
+function sessionPage(count: number) {
+  const now = Math.floor(Date.now() / 1000)
+  const sessions = Array.from({ length: count }, (_, i) => ({
+    id: String(i), current: i === 0, label: '设备 ' + (i + 1), browser: 'Safari', os: 'macOS',
+    loginAt: now - 600, lastSeenAt: now - i, expiresAt: session.expiresAt, loginMethod: 'local',
+  }))
+  return success({ serverTime: now, sessions })
+}
+
+it('shows the first five sessions but counts every other session in the bulk confirmation', async () => {
+  const { listing } = mockServer(session)
+  listing.mockImplementation(async () => sessionPage(10))
+  render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
+  const region = within(await screen.findByRole('region', { name: '活跃会话' }))
+  const more = await region.findByRole('button', { name: '查看其余 5 个会话' })
+  expect(more).toHaveAttribute('aria-expanded', 'false')
+  expect(region.getByText('10')).toBeVisible()
+  expect(region.getAllByRole('group').map(row => row.getAttribute('aria-label'))).toEqual(['设备 1', '设备 2', '设备 3', '设备 4', '设备 5'])
+  expect(region.getByRole('group', { name: '设备 1' })).toHaveTextContent('当前会话')
+  click('退出其他会话')
+  expect(screen.getByRole('dialog')).toHaveTextContent('当前有 9 个其他会话。')
+  expect(screen.getByRole('dialog')).toHaveTextContent('包括刚刚登录的设备')
+})
+
+it('reveals all remaining sessions, keeps them on refresh and returns focus when collapsed', async () => {
+  const { listing } = mockServer(session)
+  listing.mockImplementation(async () => sessionPage(8))
+  render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
+  const region = within(await screen.findByRole('region', { name: '活跃会话' }))
+  const toggle = await region.findByRole('button', { name: '查看其余 3 个会话' })
+  fireEvent.click(toggle)
+  expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  const firstExtra = region.getByRole('group', { name: '设备 6' })
+  expect(document.getElementById(toggle.getAttribute('aria-controls')!)).toContainElement(firstExtra)
+  expect(firstExtra).toHaveFocus()
+  expect(region.getAllByRole('group')).toHaveLength(8)
+  listing.mockResolvedValueOnce(sessionPage(9))
+  click('刷新列表')
+  expect(await region.findByText('设备 9')).toBeVisible()
+  act(() => { window.dispatchEvent(new Event('mailx:web-sessions-changed')) })
+  await waitFor(() => expect(region.queryByText('设备 9')).toBeNull())
+  expect(region.getByText('设备 8')).toBeVisible()
+  click('收起列表')
+  expect(toggle).toHaveFocus()
+  expect(toggle).toHaveAccessibleName('查看其余 3 个会话')
+  expect(region.getAllByRole('group')).toHaveLength(5)
+  expect(listing).toHaveBeenCalledTimes(3)
+})
+
+it('removes the toggle at five sessions and starts collapsed when another session arrives', async () => {
+  const { listing } = mockServer(session)
+  listing.mockImplementation(async () => sessionPage(6))
+  render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
+  const more = await screen.findByRole('button', { name: '查看其余 1 个会话' })
+  fireEvent.click(more)
+  expect(screen.getByText('设备 6')).toBeVisible()
+  listing.mockResolvedValueOnce(sessionPage(5))
+  click('刷新列表')
+  await waitFor(() => expect(more).not.toBeInTheDocument())
+  expect(screen.getByText('设备 5')).toBeVisible()
+  expect(screen.queryByText('设备 6')).toBeNull()
+  click('刷新列表')
+  expect(await screen.findByRole('button', { name: '查看其余 1 个会话' })).toHaveAttribute('aria-expanded', 'false')
+  expect(screen.queryByText('设备 6')).toBeNull()
+})
+
+it('expands only the selected session and preserves its details across a list refresh', async () => {
+  await applyLanguage('zh-CN')
+  const { listing } = mockServer(session)
+  render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
+  const other = within(await screen.findByRole('group', { name: 'Edge · Windows' }))
+  const current = within(screen.getByRole('group', { name: 'Safari · macOS' }))
+  const toggle = other.getByRole('button', { name: '详情' })
+  const details = document.getElementById(toggle.getAttribute('aria-controls')!)!
+  expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  expect(details).toHaveTextContent('登录时间')
+  expect(details).toHaveTextContent('到期时间')
+  fireEvent.click(toggle)
+  expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  expect(current.getByRole('button', { name: '详情' })).toHaveAttribute('aria-expanded', 'false')
+  expect(current.queryByRole('button', { name: '退出此会话' })).toBeNull()
+  click('刷新列表')
+  await waitFor(() => expect(listing).toHaveBeenCalledTimes(2))
+  fireEvent.click(other.getByRole('button', { name: '收起' }))
+  expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  expect(other.getByText(/203.0.113.25/)).toBeVisible()
+})
+
+it('copies the selected sign-in IP and reports IP-specific success and failure', async () => {
+  await applyLanguage('zh-CN')
+  const copy = vi.spyOn(clipboard, 'writeClipboardText').mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+  const copied = vi.spyOn(toast, 'success').mockReturnValue('copied')
+  const failed = vi.spyOn(toast, 'error').mockReturnValue('failed')
+  mockServer(session)
+  render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
+  const copyButton = await screen.findByRole('button', { name: '复制登录 IP' })
+  fireEvent.click(copyButton)
+  expect(copy).toHaveBeenCalledWith('203.0.113.25')
+  await waitFor(() => expect(copied).toHaveBeenCalledWith('已复制登录 IP'))
+  fireEvent.click(copyButton)
+  await waitFor(() => expect(failed).toHaveBeenCalledWith('无法复制登录 IP，请手动复制。'))
+})
+
+it('edits a selected browser and sends local proof only to the target session', async () => {
+  const { fetch, expectPost } = mockServer(session)
+  render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
+  expect(await screen.findByText('Edge · Windows')).toBeVisible()
+  expect(screen.getAllByRole('button', { name: '退出此会话' })).toHaveLength(1)
+  fireEvent.click(screen.getAllByRole('button', { name: '编辑备注' })[1]!)
+  fireEvent.change(screen.getByLabelText('会话备注'), { target: { value: ' office ' } })
+  fetch.mockResolvedValueOnce(success({ saved: true }))
+  submitDialog()
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(fetch.mock.calls.at(-1)).toMatchObject(['/api/v1/auth/sessions/b', { method: 'PATCH', body: JSON.stringify({ label: 'office' }) }])
+  click('退出此会话')
+  expect(screen.getByRole('dialog')).toHaveTextContent('203.0.113.25')
+  enter('当前本地密码', credentials.password)
+  fetch.mockResolvedValueOnce(success({ revokedCount: 1 }))
+  submitDialog()
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expectPost('sessions/b/revoke', { password: credentials.password }, 'before')
+})
+
+it('refreshes activity while visible and removes expired sessions even before the next refresh', async () => {
+  vi.useFakeTimers()
+  const now = Math.floor(Date.now() / 1000)
+  // Simulate a client clock five minutes ahead of the authenticated server.
+  vi.setSystemTime((now + 300) * 1000)
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+  const { listing } = mockServer(session)
+  const rows = [
+    { id: 'a', current: true, expiresAt: now + 3600, lastSeenAt: now, loginAt: now },
+    { id: 'b', current: false, expiresAt: now + 75, lastSeenAt: now, loginAt: now, browser: 'Edge' },
+  ]
+  listing.mockImplementation(async () => success({ sessions: rows, serverTime: Math.floor(Date.now() / 1000) - 300 }))
+  await act(async () => { render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>) })
+  expect(screen.getByRole('button', { name: '退出此会话' })).toBeVisible()
+  await act(async () => vi.advanceTimersByTimeAsync(60_000))
+  expect(listing).toHaveBeenCalledTimes(2)
+  await act(async () => vi.advanceTimersByTimeAsync(15_000))
+  expect(screen.queryByText(/Edge/)).toBeNull()
+  expect(screen.queryByRole('button', { name: '退出其他会话' })).toBeNull()
+  hidden.mockReturnValue(true)
+  await act(async () => vi.advanceTimersByTimeAsync(60_000))
+  expect(listing).toHaveBeenCalledTimes(2)
+})
+
+async function sessionsChanged() {
+  await act(async () => { window.dispatchEvent(new Event('mailx:web-sessions-changed')) })
+}
+
+it('refreshes the session list and the summary together on demand and when reconnecting', async () => {
+  const { listing, history } = mockServer(session)
+  render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
+  await screen.findByText('暂无登录记录')
+  history.mockResolvedValueOnce(success({ events: [], lastLoginAt: null, failedLastWeek: 2 }))
+  click('刷新列表')
+  expect(await screen.findByText('近 7 天登录失败 2 次')).toBeVisible()
+  expect(listing).toHaveBeenCalledTimes(2)
+  await act(async () => { window.dispatchEvent(new Event('online')) })
+  expect(screen.getByText('暂无登录记录')).toBeVisible()
+  expect(listing).toHaveBeenCalledTimes(3)
+  expect(history).toHaveBeenCalledTimes(3)
+})
+
+it('keeps proof while other sessions change and signs out the full list at confirmation', async () => {
+  const { fetch, listing, expectPost } = mockServer(session)
+  listing.mockImplementation(async () => sessionPage(7))
+  render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
+  fireEvent.click(await screen.findByRole('button', { name: '退出其他会话' }))
+  const dialog = screen.getByRole('dialog')
+  enter('当前本地密码', credentials.password)
+  listing.mockResolvedValueOnce(sessionPage(8))
+  await sessionsChanged()
+  expect(dialog).toHaveTextContent('当前有 7 个其他会话。')
+  listing.mockRejectedValueOnce(new Error('offline'))
+  await sessionsChanged()
+  expect(dialog).not.toHaveTextContent('当前有')
+  expect(within(dialog).getByRole('button', { name: '退出其他会话' })).toBeEnabled()
+  listing.mockResolvedValueOnce(sessionPage(1))
+  await sessionsChanged()
+  expect(dialog).toHaveTextContent('当前没有其他会话')
+  expect(within(dialog).getByRole('button', { name: '退出其他会话' })).toBeDisabled()
+  submitDialog()
+  expect(fetch).toHaveBeenCalledOnce()
+  await sessionsChanged()
+  expect(dialog).toHaveTextContent('当前有 6 个其他会话。')
+  expect(screen.getByPlaceholderText('当前本地密码')).toHaveValue(credentials.password)
+  fetch.mockResolvedValueOnce(success({ revokedCount: 7 }))
+  submitDialog()
+  expect(await screen.findByText('已退出 7 个其他会话。')).toBeVisible()
+  expectPost('sessions/revoke-others', { password: credentials.password }, 'before')
+})
+
+it('allows bulk sign-out without a count if the first list read failed', async () => {
+  const { fetch, listing, expectPost } = mockServer(session)
+  listing.mockRejectedValueOnce(new Error('offline'))
+  render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
+  fireEvent.click(await screen.findByRole('button', { name: '退出其他会话' }))
+  const dialog = screen.getByRole('dialog')
+  expect(dialog).not.toHaveTextContent('当前有')
+  expect(dialog).toHaveTextContent('所有其他会话')
+  enter('当前本地密码', credentials.password)
+  fetch.mockResolvedValueOnce(success({ revokedCount: 2 }))
+  submitDialog()
+  expect(await screen.findByText('已退出 2 个其他会话。')).toBeVisible()
+  expectPost('sessions/revoke-others', { password: credentials.password }, 'before')
+})
+
+it.each(['event', 'conflict'])('preserves a selectable rename draft when a session ends via %s', async reason => {
+  const { fetch, listing } = mockServer(session)
+  render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
+  const row = await screen.findByRole('group', { name: 'Edge · Windows' })
+  fireEvent.click(within(row).getByRole('button', { name: '编辑备注' }))
+  const draft = screen.getByLabelText('会话备注')
+  fireEvent.change(draft, { target: { value: '我的笔记本' } })
+  listing.mockRejectedValueOnce(new Error('offline'))
+  await sessionsChanged()
+  expect(draft).not.toHaveAttribute('readonly')
+  if (reason === 'event') {
+    listing.mockResolvedValueOnce(sessionPage(1))
+    await sessionsChanged()
+  } else {
+    fetch.mockResolvedValueOnce(failure('session_unavailable', 409))
+    submitDialog()
+  }
+  const dialog = within(screen.getByRole('dialog'))
+  expect(await dialog.findByText(/该会话已结束/)).toBeVisible()
+  expect(draft).toHaveValue('我的笔记本')
+  expect(draft).toHaveAttribute('readonly')
+  expect(draft).toBeEnabled()
+  expect(dialog.getByRole('button', { name: '保存' })).toBeDisabled()
+  const before = fetch.mock.calls.length
+  submitDialog()
+  expect(fetch).toHaveBeenCalledTimes(before)
+  fireEvent.click(dialog.getByRole('button', { name: '关闭' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+it.each(['event', 'conflict'])('never turns an ended target into a bulk sign-out after %s', async reason => {
+  const { fetch, listing } = mockServer(session)
+  render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
+  fireEvent.click(await screen.findByRole('button', { name: '退出此会话' }))
+  enter('当前本地密码', credentials.password)
+  if (reason === 'event') {
+    listing.mockResolvedValueOnce(sessionPage(3))
+    await sessionsChanged()
+  } else {
+    fetch.mockResolvedValueOnce(failure('session_unavailable', 409))
+    submitDialog()
+  }
+  const dialog = within(screen.getByRole('dialog'))
+  expect(await dialog.findByText(/该会话已结束，无需再次退出/)).toBeVisible()
+  expect(dialog.queryByPlaceholderText('当前本地密码')).toBeNull()
+  expect(dialog.queryByRole('button', { name: '退出其他会话' })).toBeNull()
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual(reason === 'event' ? ['/api/v1/auth/session']
+    : ['/api/v1/auth/session', '/api/v1/auth/sessions/b/revoke'])
+})
+
+it('waits for sign-out confirmation when the list changes before the response', async () => {
+  const { fetch, listing } = mockServer(session)
+  const write = deferredResponse()
+  render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
+  fireEvent.click(await screen.findByRole('button', { name: '退出此会话' }))
+  enter('当前本地密码', credentials.password)
+  fetch.mockReturnValueOnce(write.promise)
+  submitDialog()
+  listing.mockResolvedValueOnce(sessionPage(1))
+  await sessionsChanged()
+  expect(screen.getByRole('dialog')).not.toHaveTextContent('无需再次退出')
+  await act(async () => write.resolve(success({ revokedCount: 1 })))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.getByText('已退出 1 个其他会话。')).toBeVisible()
+})
+
+it.each(['rename', 'single', 'all'])('bounds a pending %s write, refreshes once and ignores its late result', async action => {
+  vi.useFakeTimers()
+  const { fetch, listing, channel } = mockServer(session)
+  const write = deferredResponse()
+  await act(async () => { render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>) })
+  if (action === 'rename') {
+    fireEvent.click(screen.getAllByRole('button', { name: '编辑备注' })[1]!)
+    fireEvent.change(screen.getByLabelText('会话备注'), { target: { value: '备注草稿' } })
+  } else {
+    click(action === 'single' ? '退出此会话' : '退出其他会话')
+    enter('当前本地密码', credentials.password)
+  }
+  fetch.mockReturnValueOnce(write.promise)
+  submitDialog()
+  await act(async () => vi.advanceTimersByTimeAsync(9999))
+  expect(listing).toHaveBeenCalledOnce()
+  await act(async () => vi.advanceTimersByTimeAsync(1))
+  expect(fetch.mock.calls.at(-1)![1]?.signal?.aborted).toBe(true)
+  expect(screen.getByRole('alert')).toHaveTextContent('暂时无法确认操作结果')
+  if (action === 'rename') expect(screen.getByLabelText('会话备注')).toHaveValue('备注草稿')
+  else expect(screen.getByPlaceholderText('当前本地密码')).toHaveValue('')
+  expect(listing).toHaveBeenCalledTimes(2)
+  await act(async () => write.resolve(success({ saved: true, revokedCount: 1 })))
+  expect(screen.queryByText(/已退出 1 个/)).toBeNull()
+  expect(channel.postMessage).not.toHaveBeenCalled()
+  expect(fetch).toHaveBeenCalledTimes(2)
+  fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+it('clears both proof fields after losing the response without replaying the write', async () => {
+  const { fetch, listing } = mockServer(enabled)
+  fetch.mockResolvedValueOnce(totpStatus('current'))
+  render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
+  fireEvent.click(await screen.findByRole('button', { name: '退出其他会话' }))
+  enter('当前本地密码', credentials.password)
+  enter(/恢复码/, '123456')
+  fetch.mockResolvedValueOnce(new Response('{'))
+  submitDialog()
+  expect(await screen.findByRole('alert')).toHaveTextContent('暂时无法确认操作结果')
+  expect(screen.getByPlaceholderText('当前本地密码')).toHaveValue('')
+  expect(screen.getByPlaceholderText(/恢复码/)).toHaveValue('')
+  expect(listing).toHaveBeenCalledTimes(2)
+  expect(fetch.mock.calls.filter(([url]) => String(url).endsWith('/revoke-others'))).toHaveLength(1)
+})
+
+it('aborts a pending sign-out on session rotation and leaves the next form alone', async () => {
+  const { fetch, receive, channel } = mockServer(session)
+  const write = deferredResponse()
+  render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
+  fireEvent.click(await screen.findByRole('button', { name: '退出此会话' }))
+  enter('当前本地密码', credentials.password)
+  fetch.mockReturnValueOnce(write.promise).mockResolvedValueOnce(success({ ...session, csrfToken: 'rotated' }))
+  submitDialog()
+  const signal = fetch.mock.calls.at(-1)![1]?.signal
+  await act(async () => receive('refresh'))
+  expect(signal?.aborted).toBe(true)
+  expect(screen.queryByRole('dialog')).toBeNull()
+  click('修改本地密码')
+  await act(async () => write.resolve(success({ revokedCount: 1 })))
+  expect(screen.getByRole('dialog')).toHaveTextContent('修改本地密码')
+  expect(screen.queryByText(/已退出 1 个/)).toBeNull()
+  expect(channel.postMessage).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['rename', 'gateway timeout', new Response('Gateway timeout', { status: 504 })],
+  ['single', 'gateway timeout', new Response('Gateway timeout', { status: 504 })],
+  ['all', 'bad gateway', new Response('Bad gateway', { status: 502 })],
+  ['rename', 'no confirmation', success({})],
+  ['rename', 'invalid envelope', Response.json({ data: { saved: true } })],
+  ['single', 'missing count', success({})],
+  ['all', 'invalid count', success({ revokedCount: -1 })],
+] as const)('treats an unconfirmed %s response (%s) as unknown and checks the latest state', async (action, _, response) => {
+  const { fetch, listing, history, channel } = mockServer(session)
+  render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
+  const target = await screen.findByRole('group', { name: 'Edge · Windows' })
+  if (action === 'rename') {
+    fireEvent.click(within(target).getByRole('button', { name: '编辑备注' }))
+    fireEvent.change(screen.getByLabelText('会话备注'), { target: { value: '草稿' } })
+  } else {
+    click(action === 'single' ? '退出此会话' : '退出其他会话')
+    enter('当前本地密码', credentials.password)
+  }
+  fetch.mockResolvedValueOnce(response)
+  submitDialog()
+  expect(await screen.findByRole('alert')).toHaveTextContent('暂时无法确认操作结果')
+  if (action === 'rename') expect(screen.getByLabelText('会话备注')).toHaveValue('草稿')
+  else expect(screen.getByPlaceholderText('当前本地密码')).toHaveValue('')
+  expect(listing).toHaveBeenCalledTimes(2)
+  expect(history).toHaveBeenCalledTimes(2)
+  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(channel.postMessage).not.toHaveBeenCalled()
+})
+
+it.each(['single', 'all'] as const)('trims outer password whitespace before sending %s session revocation', async action => {
+  const { fetch } = mockServer(session)
+  render(<WebAuthGate>{() => <WebAccountPane />}</WebAuthGate>)
+  await screen.findByRole('group', { name: 'Edge · Windows' })
+  click(action === 'single' ? '退出此会话' : '退出其他会话')
+  enter('当前本地密码', ` \ufeff${credentials.password}\u0085 `)
+  fetch.mockResolvedValueOnce(success({ revokedCount: 1 }))
+  submitDialog()
+  await screen.findByText('已退出 1 个其他会话。')
+  const revocationCall = fetch.mock.calls.find(([url]) => String(url).includes('/sessions/'))
+  expect(revocationCall).toBeDefined()
+  expect(JSON.parse(String(revocationCall![1]?.body))).toEqual({ password: credentials.password })
 })

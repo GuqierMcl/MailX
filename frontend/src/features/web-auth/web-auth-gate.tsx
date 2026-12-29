@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
@@ -6,7 +6,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { setPendingWebPostSetupOnboarding } from '@/features/onboarding/onboarding-storage'
 import { randomUuid } from '@/lib/uuid'
-import { WebInstanceSecurityContext, WebSessionContext } from './web-instance-security-context'
+import { HistoryAlertContext, type HistoryAlertTarget, WebInstanceSecurityContext, WebSessionContext } from './web-instance-security-context'
 import {
   loginLocalAccount,
   resolveWebBrandName,
@@ -22,6 +22,13 @@ import { WebServerSetupStage } from './web-server-setup-stage'
 import { InsecureConnectionNotice } from './insecure-connection-notice'
 import { isAccessConfirmation, leaveAccessConfirmation } from './access-confirmation'
 import { consumeOidcReturn, oidcBindingReturn } from './oidc-binding'
+
+export function HistoryAlertProvider({ children }: { children: ReactNode }) {
+  const accountReview = useRef<HistoryAlertTarget['review'] | null>(null)
+  const [target, setTarget] = useState<HistoryAlertTarget | null>(null)
+  const [settings, setSettings] = useState<HistoryAlertTarget | null>(null)
+  return <HistoryAlertContext.Provider value={{ accountReview, target, setTarget, settings, setSettings }}>{children}</HistoryAlertContext.Provider>
+}
 
 export function WebAuthGate({
   children,
@@ -86,7 +93,7 @@ export function WebAuthGate({
           owner, instanceId, sessionGeneration, loginMethod, expiresAt, oidcProviderName,
           updateSession, notifyOtherTabs, onLoggedOut, recoveryCodesInvalidation,
         }}>
-          {children(owner, onLoggedOut, session)}
+          <HistoryAlertProvider>{children(owner, onLoggedOut, session)}</HistoryAlertProvider>
         </WebSessionContext.Provider>
       </WebInstanceSecurityContext.Provider>
     )

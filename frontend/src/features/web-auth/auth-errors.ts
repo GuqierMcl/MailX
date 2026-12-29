@@ -1,7 +1,7 @@
 import { trimLocalPassword, WebAuthApiError } from './auth-api'
 
 export type AuthErrorKey = ReturnType<typeof authErrorKey> | ReturnType<typeof authRedirectErrorKey>
-  | 'webSetupUnavailable' | 'webPasswordLength' | 'webPasswordMismatch'
+  | 'webSetupUnavailable' | 'webPasswordLength' | 'webPasswordMismatch' | 'webSessionWriteUnknown'
 
 export function localPasswordError(password: string, confirmation = password) {
   const trimmed = trimLocalPassword(password)
@@ -27,6 +27,7 @@ export function authErrorKey(error: unknown, step: 'login' | 'security' | 'enrol
     case 'validation': return 'webValidationFailed'
     case 'rate_limited': return 'webRateLimited'
     case 'unauthenticated': return 'webSessionExpired'
+    case 'session_unavailable': return 'webSessionUnavailable'
     case 'csrf_invalid': return 'webSessionChanged'
     default: return 'webRequestFailed'
   }

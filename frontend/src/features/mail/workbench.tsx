@@ -2663,7 +2663,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     })()
   }, [externalMailtoReady])
   useEffect(() => { drainExternalMailto() }, [drainExternalMailto])
-  useSettingsRequests(setSettings)
+  const openSettings = useSettingsRequests(setSettings)
   useDesktopActions((action) => {
     if (typeof action === 'object' && 'mailto' in action) {
       if (pendingExternalMailtoRef.current.length < 8) {
@@ -2674,7 +2674,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       if (document.querySelector(menuModalSelector) || !invokeAppMenuCommand(action.menuCommand)) {
         toast.info(t('appMenu:unavailable'))
       }
-    } else if (action === 'settings') setSettings({ section: 'general' })
+    } else if (action === 'settings') openSettings()
     else if (action === 'compose') void composeNew()
   }, notificationListenerReady)
   const onComposeKeyDown = useEffectEvent((event: KeyboardEvent) => {
@@ -4199,7 +4199,7 @@ export function Workbench({ client }: { client: MailxClient }) {
           leaving={onboardingLeaving}
           webInstanceId={webInstanceId}
           onAccountCreated={() => { refreshAccounts() }}
-          onOpenSettings={setSettings}
+          onOpenSettings={openSettings}
           onComplete={finishOnboarding}
         />
         {dialog}
@@ -4325,7 +4325,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     mailbox: activeMailbox,
     onSelect: selectMailbox,
     onOpenAccounts: (accountId?: string) => setAccountsTarget(accountId ? { accountId } : {}),
-    onOpenSettings: () => setSettings({ section: 'general' }),
+    onOpenSettings: () => openSettings(),
     onOpenWebAccount: () => setSettings({ section: 'webAccount' }),
     onCompose: (intent?: OpenIntent) => void compose.compose(intent),
     composing: compose.busy,
@@ -4774,7 +4774,7 @@ export function Workbench({ client }: { client: MailxClient }) {
           onOpenCategory={openCategoryFromNow}
           onOpenAccounts={() => setAccountsTarget({})}
           onAddAccount={() => setAddingAccount(true)}
-          onOpenSettings={setSettings}
+          onOpenSettings={openSettings}
           translation={mailView && !selecting && !readerHidden && !inlineShown && translation?.available ? translation : null}
         />
         )}</ReaderAddons>

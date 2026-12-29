@@ -404,6 +404,9 @@ fn run_server() -> ExitCode {
         let mut main_rx = shutdown_rx.clone();
         // One check shortly after startup, then hourly; disabled checks do nothing.
         let updater_task = state.updater.spawn_scheduler(shutdown_rx.clone());
+        let history_task = tokio::spawn(maintain_login_history(
+            Arc::clone(&state), shutdown_rx.clone(), Duration::from_secs(3600),
+        ));
 
         let main_app = mailx_server::api::router(Arc::clone(&state))
             .into_make_service_with_connect_info::<SocketAddr>();
@@ -452,12 +455,33 @@ fn run_server() -> ExitCode {
                 eprintln!("[mailx-server] HTTP shutdown deadline reached");
             }
             let mailbox = state.shutdown().await;
-            matches!(http, Ok(true)) && mailbox
+            let history = history_task.await.is_ok();
+            matches!(http, Ok(true)) && mailbox && history
         })
     });
     // Dropping Runtime would wait indefinitely for an in-flight spawn_blocking.
     rt.shutdown_timeout(RUNTIME_LIMIT);
     result
+}
+
+async fn maintain_login_history(
+    state: Arc<AppState>,
+    mut shutdown: watch::Receiver<bool>,
+    period: Duration,
+) {
+    // Opening the instance already prunes once. Keep retention independent
+    // of both mailbox startup and the presence of authenticated traffic.
+    loop {
+        tokio::select! {
+            biased;
+            _ = shutdown.changed() => break,
+            _ = tokio::time::sleep(period) => {
+                if state.run_auth(|auth| auth.prune_login_history()).await.is_err() {
+                    eprintln!("[mailx-server:auth] history cleanup failed");
+                }
+            }
+        }
+    }
 }
 
 // Only the process main thread waits here. A blocked worker or a synchronous
@@ -552,6 +576,46 @@ mod tests {
             (name == "MAILX_DATA_DIR").then(|| data.path().to_string_lossy().into_owned())
         })
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn retention_runs_without_a_browser_or_registered_owner() {
+        let data = crate::test_support::instance_dir();
+        let state = AppState::new(config(&data)).unwrap();
+        let db = rusqlite::Connection::open(data.path().join("auth/instance.sqlite3")).unwrap();
+        db.execute_batch(
+            "INSERT INTO web_login_failure_buckets(window, ip, method, reason, first_at, last_at, attempts)
+             VALUES (0, '192.0.2.1', 'local', 'credentials', 1, 1, 1),
+                    (1, '192.0.2.2', 'local', 'credentials', unixepoch(), unixepoch(), 1);
+             INSERT INTO audit_log(action, detail_json, created_at) VALUES ('local_login', '{}', 1);"
+        ).unwrap();
+        let (stop, receiver) = watch::channel(false);
+        let task = tokio::spawn(maintain_login_history(
+            state,
+            receiver,
+            Duration::from_millis(10),
+        ));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let done: bool = db
+                    .query_row(
+                        "SELECT (SELECT count(*) FROM web_login_failure_buckets) = 1
+                     AND EXISTS (SELECT 1 FROM web_login_failure_buckets WHERE ip='192.0.2.2')
+                     AND NOT EXISTS (SELECT 1 FROM audit_log WHERE created_at=1)",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                if done {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        stop.send(true).unwrap();
+        task.await.unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

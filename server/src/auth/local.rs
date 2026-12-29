@@ -1,6 +1,7 @@
 //! Local sign-in and reauthentication use separate rate limits and share single-use factors.
 
-use std::collections::HashSet;
+use super::history::{self, End};
+use super::sessions::LoginSource;
 
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -133,13 +134,19 @@ impl AuthStore {
         now: i64,
         action: &str,
     ) -> Result<CreatedSession, AuthError> {
+        history::record_end(tx, now, End::Others(&session.session_hash), action)?;
         tx.execute(
             "UPDATE sessions SET revoked_at = ?1 WHERE revoked_at IS NULL",
             [now],
         )
         .map_err(database_error)?;
         super::record_audit_tx(tx, action, "{}")?;
-        Self::issue_session_at(tx, &session.login_method, now, session.expires_at)
+        let created = Self::issue_session_at(tx, &session.login_method, now, session.expires_at)?;
+        tx.execute("UPDATE web_session_details SET session_hash=?1, public_id=?2, claim_id=NULL,claim_until=NULL,claim_through=NULL WHERE session_hash=?3",
+          params![sha256_hex(&created.cookie_value),uuid::Uuid::new_v4().to_string(),session.session_hash]).map_err(database_error)?;
+        tx.execute("DELETE FROM sessions WHERE revoked_at IS NOT NULL", [])
+            .map_err(database_error)?;
+        Ok(created)
     }
 
     pub(crate) fn change_password(
@@ -268,7 +275,7 @@ impl AuthStore {
             email,
             password,
             totp_or_recovery,
-            client_ip,
+            &LoginSource::new(client_ip.into(), ""),
             previous_cookie,
             false,
         )
@@ -279,7 +286,7 @@ impl AuthStore {
         email: &str,
         password: &str,
         totp_or_recovery: Option<&str>,
-        client_ip: &str,
+        source: &LoginSource,
         previous_cookie: Option<&str>,
         remember_me: bool,
     ) -> Result<CreatedSession, AuthError> {
@@ -289,16 +296,16 @@ impl AuthStore {
             SESSION_TTL_SECS
         };
         let created = self.with_verified_local_account(
-            email, password, totp_or_recovery, client_ip, None,
+            email, password, totp_or_recovery, source, None,
             |tx, now| {
                 if let Some(previous) = previous_cookie {
+                    history::record_end(&tx, now, End::One(&sha256_hex(previous.trim())), "replaced")?;
                     tx.execute(
                         "UPDATE sessions SET revoked_at = ?1 WHERE session_hash = ?2 AND revoked_at IS NULL",
                         params![now, sha256_hex(previous.trim())],
                     ).map_err(database_error)?;
                 }
-                super::record_audit_tx(&tx, "local_login", "{}")?;
-                let session = Self::issue_session_at(&tx, LOCAL_PROVIDER, now, now + ttl)?;
+                let session = Self::issue_login(&tx, LOCAL_PROVIDER, now, now + ttl,"local_login",source)?;
                 tx.commit().map_err(database_error)?;
                 Ok(session)
             },
@@ -307,33 +314,6 @@ impl AuthStore {
             self.session_changes.send_replace(());
         }
         Ok(created)
-    }
-
-    pub(crate) fn revoke_other_sessions(
-        &self,
-        session: &ValidatedSession,
-        proof: &LocalProof,
-        client_ip: &str,
-    ) -> Result<HashSet<String>, AuthError> {
-        let revoked = self.with_local_proof(session, proof, client_ip, |tx, now| {
-            let mut statement = tx
-                .prepare(
-                    "UPDATE sessions SET revoked_at = ?1 WHERE session_hash <> ?2
-                     AND revoked_at IS NULL AND expires_at > ?1 RETURNING session_hash",
-                )
-                .map_err(database_error)?;
-            let revoked = statement
-                .query_map(params![now, session.session_hash], |row| row.get(0))
-                .map_err(database_error)?
-                .collect::<rusqlite::Result<HashSet<String>>>()
-                .map_err(database_error)?;
-            super::record_audit_tx(tx, "other_sessions_revoked", "{}")?;
-            Ok(revoked)
-        })?;
-        if !revoked.is_empty() {
-            self.session_changes.send_replace(());
-        }
-        Ok(revoked)
     }
 
     /// Revalidate the active session and consume any required factor in the same
@@ -365,7 +345,7 @@ impl AuthStore {
             &session.owner.email,
             &proof.password,
             proof.totp_code.as_deref(),
-            client_ip,
+            &LoginSource::new(client_ip.into(), ""),
             Some(session),
             action,
         )
@@ -376,12 +356,12 @@ impl AuthStore {
         email: &str,
         password: &str,
         code: Option<&str>,
-        client_ip: &str,
+        source: &LoginSource,
         session: Option<&ValidatedSession>,
         action: impl FnOnce(Transaction<'_>, i64) -> Result<T, AuthError>,
     ) -> Result<T, AuthError> {
         let email = normalize_email(email)?;
-        let ip = client_ip.trim();
+        let ip = source.ip.trim();
         let ip_key = session.is_none().then(|| format!("login_ip:{ip}"));
         let (pair_key, account_key) = match session {
             Some(_) => reauth_keys(ip),
@@ -430,6 +410,20 @@ impl AuthStore {
             }
             Self::record_login_failure(&tx, &pair_key, RATE_LIMIT_PAIR_THRESHOLD, now)?;
             Self::record_login_failure(&tx, &account_key, RATE_LIMIT_ACCOUNT_THRESHOLD, now)?;
+            if session.is_none() {
+                let reason = if matches!(err, AuthError::InvalidTotp) {
+                    "factor"
+                } else {
+                    "credentials"
+                };
+                // A diagnostic write must not undo the actual login throttling.
+                let limited = matches!(check_limits(&tx, now), Err(AuthError::RateLimited { .. }));
+                if history::failure(&tx, source, "local", reason, now).is_err()
+                    || (limited && history::failure(&tx, source, "local", "limited", now).is_err())
+                {
+                    eprintln!("[mailx-server:auth] failed to record login failure");
+                }
+            }
             tx.commit().map_err(database_error)?;
             Err(err)
         };
@@ -507,11 +501,14 @@ mod tests {
     fn password_only_owner(dir: &std::path::Path) -> (AuthStore, CreatedSession) {
         let store = AuthStore::open(dir).unwrap();
         let created = store
-            .setup_password_only(&LocalSetupRequest {
-                email: "owner@example.test".into(),
-                display_name: "Owner".into(),
-                password: PASSWORD.into(),
-            })
+            .setup_password_only(
+                &LocalSetupRequest {
+                    email: "owner@example.test".into(),
+                    display_name: "Owner".into(),
+                    password: PASSWORD.into(),
+                },
+                &Default::default(),
+            )
             .unwrap();
         (store, created)
     }
@@ -526,7 +523,7 @@ mod tests {
                     "owner@example.test",
                     PASSWORD,
                     None,
-                    "test",
+                    &LoginSource::new("test".into(), ""),
                     None,
                     remember,
                 )

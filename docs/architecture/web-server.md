@@ -54,11 +54,24 @@ MailX Server 为个人单用户工作台提供自托管服务。主人可使用�
 | `/totp/enable/complete` | `{prepareToken, totpCode}` | 验证新密钥的动态验证码，启用 TOTP 并签发 8 个恢复码。 |
 | `/totp/disable` | `{password, totpCode}` | 关闭 TOTP，原恢复码失效。 |
 | `/totp/recovery-codes/regenerate` | `{password, totpCode}` | 用 8 个新恢复码替换整组旧码。 |
-| `/sessions/revoke-others` | `{password, totpCode?}` | 撤销除当前会话外的所有 Web 会话。 |
+| `/sessions/{id}/revoke` | `{password, totpCode?}` | 复验后撤销单个其他 Web 会话，返回 `{revokedCount}`。 |
+| `/sessions/revoke-others` | `{password, totpCode?}` | 复验后撤销执行事务时的所有其他 Web 会话，包括确认期间新增的会话。返回实际撤销的 `{revokedCount}`。 |
+| `/login-alerts/claim` | `{}` | 当前会话领取尚未展示的成功登录摘要。无新记录时 `alert` 为 `null`，其他标签页持有领取权时返回 `retryAfter` 秒数。 |
+| `/login-alerts/ack` | `{claimId}` | 仅对本会话匹配的领取批次确认，返回 `{acknowledged}`。 |
 
 准备二维码时仅在内存中暂存注册信息。只有准备响应包含 `totpSecret` 和 `otpauthUri`。两种注册完成后均返回 `{session, recoveryCodes, recoveryCodesVersion}`。`prepareToken` 有效期为 15 分钟，服务重启或连续验证失败 5 次后需重新扫码。初始化和账户安全页的绑定凭据失效时返回 HTTP 403（`invalid_prepare_token`）。待扫码的首次注册请求最多保留 16 个，达到上限时新请求返回 HTTP 429（`rate_limited`），已签发的二维码可继续使用。注册主人时，在同一 SQLite 写事务内复查主人是否已注册、写入凭据并签发会话。提交成功后关闭注册，后续初始化请求返回 HTTP 409（`setup_unavailable`）。
 
 本地登录按客户端 IP、归一化邮箱及两者组合分别限流。通过限流检查后，服务端先用唯一主人的密码摘要校验密码，再比对邮箱。安全复验采用独立的实例和 IP 限额。修改密码、关闭 TOTP、重新生成恢复码和退出其他会话均须核验当前密码。已启用 TOTP 时还须提供新的动态验证码或未使用的恢复码。修改密码或启停 TOTP 后，服务端轮换当前会话 Cookie 和 CSRF 令牌，保留原到期时间，并撤销其他 Web 会话。已使用的恢复码、凭据变更和会话轮换随事务一起提交。事务回滚后可使用原凭据重试。若成功响应在会话 Cookie 已更新后中断，页面重新查询服务器会话。会话到期时若无法确认有效身份，页面退出工作台。
+
+以下接口同样位于 `/api/v1/auth`，要求有效 Web 会话。时间为 Unix 秒。访问认证库无需等待邮箱核心启动。
+
+- `GET /sessions` 返回 `{sessions,serverTime}`。可见的安全页每分钟刷新一次，按服务端时间计算其他会话的到期时间。每项包含独立随机管理标识 `id`、`current`、`label`、`browser`、`os`、`deviceType`、`loginIp`、`loginMethod`、`loginAt`、`lastSeenAt` 和 `expiresAt`。当前会话在首位，其余按最后活动倒序。访问时仍按 `owner_sessions` 复查权限和到期时间。
+- `PATCH /sessions/{id}` 按 POST 的来源和 CSRF 规则校验，接收 `{label}`。去除首尾空白后最多 32 个 Unicode 码点，拒绝控制字符，空字符串清除备注。成功时返回 `{saved:true}`。目标失效或尝试单独撤销当前会话时返回 HTTP 409（`session_unavailable`）。撤销事务同时核验操作者、目标、密码和已启用的第二因素，提交后清理目标正文授权并通知事件流重新检查。
+- `GET /login-history` 接受 `days=1|7|30|90`、`kind=all|success|failure|limited|ended`、`method=all|local|oidc` 和可选 `cursor`。默认最近 90 天和全部类型及方式。返回 `{events,nextCursor,lastLoginAt,failedLastWeek}`，统计独立于筛选。按事件时间和 ID 倒序，每次最多 30 条，下一页原样传回游标。事件含 `id,at,kind,reason,loginMethod,browser,os,loginIp,label,firstAt,count`。同一五分钟内按来源、方式、原因累计失败，最多 64 个明细组，超出部分按方式和原因归入 `*`。进入限流时记事件，登录后的复验错误单独限流。OIDC 计入明确的身份校验失败和未匹配绑定身份的登录，排除取消、登录事务过期、绑定流程和提供方不可用。时间筛选、近七天失败数及清理都按最后一次尝试判断整组归属，边界处最多多计起点前 299 秒内同组的尝试。结束事件的 IP 指向被结束会话的原登录地址。
+- `web-login-created` 和 `web-session-changed` 只通过 SSE 发送空对象。可见工作台在登录事件、首次连接、恢复可见或重连时检查新登录。设置和登录记录弹窗内分别提供可操作的提醒位置。其他模态窗口打开时暂缓领取和显示，关闭后重新检查。浏览器的联网标记不作为访问局域网服务的条件。每次成功登录从自己的审计 ID 开始跟踪，轮换当前凭据保留进度。领取权有效 20 秒，领取与确认请求各限时 10 秒，返回的 `alert` 含 `claimId,id,count,at,loginMethod,browser,os,loginIp`。页面展示后确认至该批最后一条，期间新增记录留给下次领取。确认丢失且领取权被接管时可能再次展示。
+- 首次打开可写实例时在事务中增建 `web_session_details` 和 `web_login_failure_buckets`。仍有效的旧会话保留原期限并从当前审计位置接收提醒。登录历史、最近登录和提醒共用连接级临时视图 `web_successful_logins`，仅识别 `expiresAt` 为数值的结构化注册、本地登录和 OIDC 登录事件。提醒还排除注册。旧版审计行不改写、不补录，升级后实际发生的结束事件独立入账。登录来源沿用可信代理解析，只保存完整 IP 和粗粒度设备分类。读取历史时仅投影登录和结束事件，过期会话在清理前按实际到期时间归档。查询限定 90 天，启动时以及服务运行期间每小时清理一次过期记录，无需浏览器在线。
+
+Web 端的备注、单独退出和批量退出请求限时 10 秒。网络中断、网关超时或响应缺少有效确认时，保留备注草稿，清空复验输入，刷新会话与摘要，不自动重放。登录记录打开期间，由当前筛选下的每页响应和后台首屏检查提供全局统计，暂停安全页单独轮询。从账户页提醒打开记录时复用同一弹窗。首屏重试成功后丢弃早于本次重试的预览，翻页保留新记录提示。
 
 服务端和 Web 静态文件按同一版本部署。自定义客户端按上表提交字段，未声明的字段会触发 HTTP 422。
 

@@ -1,16 +1,22 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
-import { render, screen, waitFor, within } from '@/test/render'
+import { act, render, screen, waitFor, within } from '@/test/render'
+import { withTitleBar } from '@/test/title-bar'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
+import { invokeAppMenuCommand } from '@/features/app-menu/commands'
 import { FloatingComposer } from '@/features/outbox/floating-composer'
 import { MailRail } from '@/features/mail/mail-rail'
 import { MailSidebar } from '@/features/mail/mail-sidebar'
+import { Workbench } from '@/features/mail/workbench'
+import { PreferencesMenuActions } from '@/features/settings/application-menu-actions'
 import { SettingsDialog } from '@/features/settings/settings-dialog'
+import { UpdaterProvider } from '@/features/updater/updater-provider'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { i18n } from '@/i18n'
 import { applyLanguage, cachedLanguage, initializeLanguage } from '@/i18n/locale'
 import { DEFAULT_APPEARANCE, applyAppearance, cachedAppearance } from '@/lib/appearance'
 import { bootInstanceId, instanceStorageKey, setStorageInstance } from '@/lib/instance-storage'
+import { createMockClient } from '@/lib/mock-client'
 import indexHtml from '../../../index.html?raw'
 import bootJs from '../../../public/boot.js?raw'
 import indexCss from '../../index.css?raw'
@@ -249,14 +255,77 @@ describe('Web sidebar bottom account menu and Settings WebAccountPane', () => {
     expect(screen.getByRole('button', { name: '当前 Web 账号：Alice' })).toBeInTheDocument()
   })
 
-  it('shows Web Account & Security pane inside SettingsDialog only for Web sessions', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(
-        JSON.stringify({ ok: true, data: { totpEnabled: true, remainingRecoveryCodes: 6 } }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      ),
-    )
+  function mockSecurityRequests() {
+    return vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+      const path = String(url).split('?')[0]
+      if (path === '/api/v1/auth/sessions') return Response.json({ ok: true, data: { serverTime: 1000, sessions: [] } })
+      if (path === '/api/v1/auth/login-history') {
+        return Response.json({ ok: true, data: { events: [], failedLastWeek: 0, lastLoginAt: null } })
+      }
+      return Response.json({ ok: true, data: { totpEnabled: true, remainingRecoveryCodes: 6 } })
+    })
+  }
 
+  function renderWebWorkbench(client = createMockClient()) {
+    mockSecurityRequests()
+    render(
+      <WebSessionContext.Provider
+        value={{ owner, instanceId, sessionGeneration: 1, updateSession: vi.fn(), notifyOtherTabs: vi.fn(), loginMethod: 'local', onLoggedOut: vi.fn() }}
+      >
+        <UpdaterProvider client={client}>
+          {withTitleBar(<Workbench client={client} />)}
+          <PreferencesMenuActions />
+        </UpdaterProvider>
+      </WebSessionContext.Provider>,
+    )
+  }
+
+  async function expectSettingsPage(name: string) {
+    const dialog = await screen.findByRole('dialog', { name: '设置' })
+    expect(within(dialog).getByRole('heading', { name })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name })).toHaveAttribute('data-active')
+  }
+
+  async function closeSettings() {
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '设置' })).not.toBeInTheDocument())
+  }
+
+  it('opens Account & Security from the welcome gear and keeps the explicit General shortcut', async () => {
+    renderWebWorkbench(createMockClient({ seed: 'empty' }))
+    await screen.findByRole('button', { name: '开始使用' })
+    await userEvent.click(screen.getByRole('button', { name: '设置' }))
+    await expectSettingsPage('账户与安全')
+    await closeSettings()
+    await userEvent.click(screen.getByRole('button', { name: '需要先配置代理或外观？打开设置' }))
+    await expectSettingsPage('通用')
+  })
+
+  it('resets Web settings to Account & Security from the sidebar, palette and menus', async () => {
+    renderWebWorkbench()
+    await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(screen.getByRole('button', { name: '设置' }))
+    await expectSettingsPage('账户与安全')
+    await userEvent.click(screen.getByRole('button', { name: '通用' }))
+    await expectSettingsPage('通用')
+    await closeSettings()
+
+    await userEvent.click(screen.getByRole('button', { name: '搜索邮件' }))
+    await userEvent.click(await screen.findByRole('option', { name: '打开设置' }))
+    await expectSettingsPage('账户与安全')
+    await closeSettings()
+
+    await userEvent.click(screen.getByRole('button', { name: '当前 Web 账号：Alice' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '设置' }))
+    await expectSettingsPage('账户与安全')
+    await closeSettings()
+
+    act(() => { invokeAppMenuCommand('settings') })
+    await expectSettingsPage('账户与安全')
+  })
+
+  it('shows Web Account & Security pane inside SettingsDialog only for Web sessions', async () => {
+    const fetch = mockSecurityRequests()
     const client = testClient()
     render(
       <WebInstanceSecurityContext.Provider value={{ csrfToken: 'current' }}>
@@ -274,7 +343,9 @@ describe('Web sidebar bottom account menu and Settings WebAccountPane', () => {
     expect(await within(dialog).findByText('剩余可用恢复码：6 个')).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: '服务端设置' })).toBeInTheDocument()
     expect(within(dialog).queryByText('自定义出站代理')).toBeNull()
-    expect(globalThis.fetch).toHaveBeenCalledOnce()
+    expect(fetch.mock.calls.map(([url]) => String(url).split('?')[0]).sort()).toEqual([
+      '/api/v1/auth/login-history', '/api/v1/auth/sessions', '/api/v1/auth/totp/status',
+    ])
   })
 })
 

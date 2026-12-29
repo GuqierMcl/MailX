@@ -501,6 +501,7 @@ impl AuthStore {
             trusted_proxies: Vec::new(),
         };
         current.values.access.normalize(body_origin)?;
+        super::sessions::migrate_active_sessions(&tx).map_err(database_error)?;
         current.values.remote_mcp = RemoteMcp::Disabled {};
         current.secrets.introspection = None;
         self.commit_settings(
@@ -599,6 +600,9 @@ impl AuthStore {
                 runtime
                     .body_store
                     .revoke_sessions(|hash| access_changed || revoked.contains(hash));
+                if !revoked.is_empty() {
+                    runtime.emit_sse("web-session-changed", serde_json::json!({}));
+                }
             }
             self.session_changes.send_replace(());
         }
