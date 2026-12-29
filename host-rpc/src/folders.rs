@@ -220,6 +220,13 @@ pub(crate) async fn dispatch<C: HostRpcContext>(
             }
             .await,
         ),
+        "folders_offline_retry" => Some(
+            async {
+                let args: AccountIdArgs = parse_args(payload)?;
+                to_json(ctx.core()?.retry_account_offline(&args.account_id).await?)
+            }
+            .await,
+        ),
         "folders_offline_clear" => Some(
             async {
                 let args: FolderIdArgs = parse_args(payload)?;

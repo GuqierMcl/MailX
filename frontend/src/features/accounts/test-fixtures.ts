@@ -230,6 +230,7 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
       diskFreeBytes: null,
       historyComplete: true,
     })),
+    retryAccountOffline: vi.fn<MailxClient['retryAccountOffline']>().mockResolvedValue([]),
     clearFolderOfflineCache: vi.fn<MailxClient['clearFolderOfflineCache']>().mockImplementation(async (folderId) => ({
       id: folderId,
       accountId: 'acct-1',

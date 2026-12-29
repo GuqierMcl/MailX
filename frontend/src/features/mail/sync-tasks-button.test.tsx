@@ -433,4 +433,111 @@ describe('SyncTasksButton', () => {
     fireEvent.click(screen.getByRole('button', { name: '离线存储' }))
     expect(onOpenOfflineStorage).toHaveBeenCalledTimes(1)
   })
+
+  it('offers manual retry for paused offline downloads except syncPaused', async () => {
+    const account = exampleAccount()
+    const client = testClient([account])
+    client.retryAccountOffline.mockResolvedValue([])
+
+    const { rerender } = render(withTitleBar(
+      <SyncTasksButton
+        client={client}
+        accounts={[account]}
+        tasks={[]}
+        offlineStatuses={{
+          f1: {
+            folderId: 'f1',
+            accountId: account.id,
+            keepOffline: false,
+            windowOnly: true,
+            phase: 'paused',
+            pauseReason: 'storage',
+            done: 9870,
+            total: 9961,
+            failed: 0,
+            bytes: 635_600_000,
+            estimatedBytes: 4_000_000,
+            failureReasons: [],
+          },
+        }}
+        onTasksChange={vi.fn()}
+      />,
+    ))
+
+    fireEvent.click(screen.getByRole('button', { name: '后台任务' }))
+    expect(await screen.findByText('本地存储暂时不可用，稍后会自动重试')).toBeInTheDocument()
+    const retryButton = screen.getByRole('button', { name: '重试' })
+    fireEvent.click(retryButton)
+    await waitFor(() => expect(client.retryAccountOffline).toHaveBeenCalledWith(account.id))
+
+    rerender(withTitleBar(
+      <SyncTasksButton
+        client={client}
+        accounts={[account]}
+        tasks={[]}
+        offlineStatuses={{
+          f1: {
+            folderId: 'f1',
+            accountId: account.id,
+            keepOffline: true,
+            windowOnly: false,
+            phase: 'paused',
+            pauseReason: 'syncPaused',
+            done: 3,
+            total: 10,
+            failed: 0,
+            bytes: 2048,
+            estimatedBytes: 4096,
+            failureReasons: [],
+          },
+        }}
+        onTasksChange={vi.fn()}
+      />,
+    ))
+    expect(screen.getByText('此文件夹已暂停后台同步，离线下载也会暂停')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument()
+
+    // When an account has both a syncPaused folder and a storage-paused folder,
+    // the actionable account-level pause reason takes precedence so Retry stays available.
+    rerender(withTitleBar(
+      <SyncTasksButton
+        client={client}
+        accounts={[account]}
+        tasks={[]}
+        offlineStatuses={{
+          f1: {
+            folderId: 'f1',
+            accountId: account.id,
+            keepOffline: true,
+            windowOnly: false,
+            phase: 'paused',
+            pauseReason: 'syncPaused',
+            done: 3,
+            total: 10,
+            failed: 0,
+            bytes: 2048,
+            estimatedBytes: 4096,
+            failureReasons: [],
+          },
+          f2: {
+            folderId: 'f2',
+            accountId: account.id,
+            keepOffline: false,
+            windowOnly: true,
+            phase: 'paused',
+            pauseReason: 'storage',
+            done: 10,
+            total: 20,
+            failed: 0,
+            bytes: 4096,
+            estimatedBytes: 4096,
+            failureReasons: [],
+          },
+        }}
+        onTasksChange={vi.fn()}
+      />,
+    ))
+    expect(screen.getByText('本地存储暂时不可用，稍后会自动重试')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument()
+  })
 })

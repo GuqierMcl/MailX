@@ -98,6 +98,7 @@ fn main() {
             "folders_offline_status",
             "folders_offline_estimate",
             "folders_offline_download",
+            "folders_offline_retry",
             "folders_offline_clear",
             "folders_offline_clear_all",
             "folders_offline_storage",
