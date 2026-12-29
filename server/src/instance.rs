@@ -1,5 +1,5 @@
 //! Instance creation and recovery share the same layout and key checks.
-//! Only a serving process can claim an empty directory or start a mailbox.
+//! Serving and offline owner initialization can claim an empty directory.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -21,6 +21,7 @@ use crate::secret_store::EncryptedVaultStore;
 
 const DATABASE: &str = "instance.sqlite3";
 const JOURNAL: &str = "instance.sqlite3-journal";
+const MAIL_SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 const KEY_FILE: &str = "master.key";
 const LOCK_FILE: &str = "instance.lock";
 
@@ -33,13 +34,35 @@ pub(crate) struct Instance {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OpenMode {
     Serve,
+    InitOwner,
     ResetOwner,
     RecoverAccess,
 }
 
+impl OpenMode {
+    fn requires_owner(self) -> bool {
+        matches!(self, Self::ResetOwner | Self::RecoverAccess)
+    }
+}
+
 impl Instance {
     pub(crate) fn open(config: &ServerConfig) -> Result<Self, String> {
-        Self::open_at(&config.data_dir, &config.master_key, OpenMode::Serve)
+        Self::open_configured(config, OpenMode::Serve)
+    }
+
+    fn open_configured(config: &ServerConfig, mode: OpenMode) -> Result<Self, String> {
+        let instance = Self::open_at(&config.data_dir, &config.master_key, mode)?;
+        if instance
+            .auth
+            .settings()
+            .values
+            .access
+            .origins()
+            .any(|origin| origin == config.body_origin)
+        {
+            return Err("The mail body origin must differ from all workbench origins".into());
+        }
+        Ok(instance)
     }
 
     fn open_at(root: &Path, source: &MasterKeySource, mode: OpenMode) -> Result<Self, String> {
@@ -50,7 +73,7 @@ impl Instance {
             Err(e) if e.kind() == io::ErrorKind::NotFound => true,
             Err(e) => return Err(format!("cannot inspect '{}': {e}", root.display())),
         };
-        if fresh && mode != OpenMode::Serve {
+        if fresh && mode.requires_owner() {
             return Err(
                 "reset-owner and recover-access require an existing, registered instance".into(),
             );
@@ -66,6 +89,15 @@ impl Instance {
         }
         check_layout(&root, &auth_dir, &mail_dir, fresh)?;
         let lock = open_lock(&auth_dir, fresh, mode)?;
+        if mode == OpenMode::InitOwner {
+            // Login needs a rollback journal, and the first mailbox open needs
+            // to stage a database even when an owner is already registered.
+            for dir in [&auth_dir, &mail_dir] {
+                check_writable_directory(dir)
+                    .map_err(|e| format!("Cannot write to '{}': {e}", dir.display()))?;
+            }
+            check_optional_sidecar(&auth_dir.join(JOURNAL))?;
+        }
         let master = load_key(source, &auth_dir.join(KEY_FILE), fresh)?;
         let id = if fresh {
             Uuid::new_v4()
@@ -81,7 +113,22 @@ impl Instance {
             let recursive =
                 mode != OpenMode::Serve || !initialized || auth_dir.join(JOURNAL).exists();
             check_mail_files(&mail_dir, id, recursive)?;
-            if initialized || (registered && mail_dir.join(bound_database_name(id)).is_file()) {
+            let check_database = match (initialized, registered) {
+                (true, _) => true,
+                (false, false) => false,
+                (false, true) => {
+                    let path = mail_dir.join(bound_database_name(id));
+                    // Only absence permits init-owner to skip validation. Serving and
+                    // recovery must still allow login and repair after a failed first open.
+                    if mode == OpenMode::InitOwner {
+                        path.try_exists()
+                            .map_err(|e| format!("Cannot inspect mail database: {e}"))?
+                    } else {
+                        path.is_file()
+                    }
+                }
+            };
+            if check_database {
                 check_mail_database(&mail_dir, id, lock.is_some(), mode)?;
             }
             id
@@ -110,6 +157,14 @@ impl Instance {
             }
         }
         let mut conn = open_database(&db_path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        // SQLite can fall back to a read-only connection despite READ_WRITE.
+        if mode == OpenMode::InitOwner
+            && conn
+                .is_readonly(rusqlite::MAIN_DB)
+                .map_err(database_error)?
+        {
+            return Err("auth/instance.sqlite3 is read-only. Check the file permissions.".into());
+        }
         conn.pragma_update(None, "synchronous", "FULL")
             .map_err(database_error)?;
         conn.pragma_update(None, "foreign_keys", "ON")
@@ -214,22 +269,12 @@ pub fn recover_access(data_dir: Option<&Path>, origin: &str) -> Result<(), Strin
     {
         return Err("Use an HTTP loopback origin such as http://127.0.0.1:8080".into());
     }
-    let mut names = vec![
-        "MAILX_MASTER_KEY",
-        "MAILX_BODY_ORIGIN",
-        "MAILX_BODY_BIND",
-        "MAILX_BIND",
-    ];
-    if data_dir.is_none() {
-        names.push("MAILX_DATA_DIR");
-    }
-    let vars = crate::env_loader::selected_env(&names)?;
-    let data_dir = data_dir
-        .or_else(|| vars.get("MAILX_DATA_DIR").map(|s| Path::new(s.trim())))
-        .filter(|p| !p.as_os_str().is_empty())
-        .ok_or("Specify --data-dir or MAILX_DATA_DIR for recover-access")?;
-    let config = ServerConfig::from_lookup(|key| vars.get(key).cloned())?;
-    let instance = Instance::open_at(data_dir, &config.master_key, OpenMode::RecoverAccess)?;
+    let config = offline_config(data_dir, OpenMode::RecoverAccess)?;
+    let instance = Instance::open_at(
+        &config.data_dir,
+        &config.master_key,
+        OpenMode::RecoverAccess,
+    )?;
     instance
         .auth
         .recover_access(origin, &config.body_origin)
@@ -242,10 +287,15 @@ pub fn reset_owner(
     email: &str,
 ) -> Result<(String, String, String, Vec<String>), String> {
     let vars = crate::env_loader::recovery_env(data_dir.is_none())?;
-    let data_dir = data_dir
-        .or_else(|| vars.get("MAILX_DATA_DIR").map(|s| Path::new(s.trim())))
-        .filter(|p| !p.as_os_str().is_empty())
-        .ok_or("Specify --data-dir or MAILX_DATA_DIR for reset-owner")?;
+    let data_dir = match data_dir {
+        Some(dir) => normalize_cli_data_dir(dir)?,
+        None => {
+            let raw = vars
+                .get("MAILX_DATA_DIR")
+                .ok_or("Specify --data-dir or MAILX_DATA_DIR for reset-owner")?;
+            crate::config::parse_data_dir(raw, "MAILX_DATA_DIR")?
+        }
+    };
     let source = MasterKeySource::from_lookup(|key| vars.get(key).cloned())?;
     let issuer = match vars
         .get("MAILX_BRAND_NAME")
@@ -255,8 +305,73 @@ pub fn reset_owner(
         Some(raw) => crate::web_branding::validate_plain_text(raw, "MAILX_BRAND_NAME", 128)?,
         None => "MailX".to_owned(),
     };
-    let instance = Instance::open_at(data_dir, &source, OpenMode::ResetOwner)?;
+    let instance = Instance::open_at(&data_dir, &source, OpenMode::ResetOwner)?;
     instance.auth.reset_owner(email, &issuer)
+}
+
+fn normalize_cli_data_dir(raw: &Path) -> Result<PathBuf, String> {
+    if let Some(s) = raw.to_str() {
+        return crate::config::parse_data_dir(s, "--data-dir");
+    }
+    if raw.as_os_str().is_empty() {
+        return Err("--data-dir must name a directory".into());
+    }
+    Ok(raw.to_path_buf())
+}
+
+// Both init-owner and recover-access need the body origin. An explicit directory
+// suppresses reads of the deployment's directory file, which may be unavailable.
+fn offline_config(data_dir: Option<&Path>, mode: OpenMode) -> Result<ServerConfig, String> {
+    let mut names = vec![
+        "MAILX_MASTER_KEY",
+        "MAILX_BODY_ORIGIN",
+        "MAILX_BODY_BIND",
+        "MAILX_BIND",
+    ];
+    if data_dir.is_none() {
+        names.push("MAILX_DATA_DIR");
+    }
+    let vars = crate::env_loader::selected_env(&names)?;
+    if mode == OpenMode::RecoverAccess && data_dir.is_none() && !vars.contains_key("MAILX_DATA_DIR")
+    {
+        return Err("Specify --data-dir or MAILX_DATA_DIR for recover-access".into());
+    }
+    let mut config = ServerConfig::from_lookup(|key| vars.get(key).cloned())?;
+    if let Some(raw) = data_dir {
+        config.data_dir = normalize_cli_data_dir(raw)?;
+    }
+    Ok(config)
+}
+
+#[derive(Clone, Debug)]
+pub struct InitOwnerOptions {
+    pub data_dir: Option<PathBuf>,
+    pub email: String,
+    pub display_name: Option<String>,
+    pub password_file: Option<PathBuf>,
+    pub public_origin: Option<String>,
+    pub trusted_proxies: Vec<String>,
+}
+
+pub enum InitOwnerOutcome {
+    Created {
+        email: String,
+        initial_password: Option<Zeroizing<String>>,
+    },
+    AlreadyRegistered,
+}
+
+/// Validate all inputs before the container entrypoint prepares an empty volume.
+/// The same process retains the validated credentials through registration.
+pub fn init_owner(
+    options: InitOwnerOptions,
+    prepare_volume: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<InitOwnerOutcome, String> {
+    let config = offline_config(options.data_dir.as_deref(), OpenMode::InitOwner)?;
+    let owner = auth::PreparedInitOwner::prepare(options, &config.body_origin)?;
+    prepare_volume(&config.data_dir)?;
+    let instance = Instance::open_configured(&config, OpenMode::InitOwner)?;
+    instance.auth.init_owner(owner)
 }
 
 fn derive(hkdf: &Hkdf<Sha256>, purpose: &[u8]) -> Result<Zeroizing<[u8; 32]>, String> {
@@ -298,7 +413,7 @@ fn preflight(path: &Path, master: &[u8; 32], mode: OpenMode) -> Result<MailboxSt
     let inspect = |conn: &Connection| {
         let (id, initialized) = verify_instance(conn, master)?;
         let owner = auth::existing_owner(conn)?;
-        if !owner && mode != OpenMode::Serve {
+        if !owner && mode.requires_owner() {
             return Err(
                 "Missing owner credentials. Register the owner or restore the instance backup."
                     .into(),
@@ -538,6 +653,46 @@ fn check_layout(root: &Path, auth: &Path, mail: &Path, fresh: bool) -> Result<()
     Ok(())
 }
 
+// Check the running user's permissions without creating probe files in the instance.
+fn check_writable_directory(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{Access, AtFlags, CWD, accessat};
+        accessat(
+            CWD,
+            dir,
+            Access::READ_OK | Access::WRITE_OK | Access::EXEC_OK,
+            AtFlags::EACCESS,
+        )?;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_ADD_FILE: u32 = 0x0002;
+        const FILE_TRAVERSE: u32 = 0x0020;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        File::options()
+            .access_mode(FILE_ADD_FILE | FILE_TRAVERSE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(dir)?;
+    }
+    Ok(())
+}
+
+// Even an empty WAL or SHM can prevent the runtime from opening the database.
+// Request read/write access without creating, truncating or repairing anything.
+fn check_optional_sidecar(path: &Path) -> Result<(), String> {
+    match open_private_file(path, private_options().read(true).write(true)) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!(
+            "Cannot open SQLite sidecar '{}' for reading and writing: {e}",
+            path.display()
+        )),
+    }
+}
+
 fn create_mail_database(mail: &Path, id: Uuid) -> Result<(), String> {
     let database = bound_database_name(id);
     let staged =
@@ -566,9 +721,23 @@ fn check_mail_database(
 ) -> Result<(), String> {
     let database = bound_database_name(id);
     let path = mail.join(&database);
-    let mut file = open_private_file(&path, private_options().read(true)).map_err(|e| {
+    let mut file = open_private_file(
+        &path,
+        private_options()
+            .read(true)
+            .write(mode == OpenMode::InitOwner),
+    )
+    .map_err(|e| {
+        if mode == OpenMode::InitOwner && e.kind() == io::ErrorKind::PermissionDenied {
+            return format!("Cannot open mail/{database} for reading and writing: {e}");
+        }
         format!("Cannot open mail/{database}: {e}. Restore the complete instance backup.")
     })?;
+    if mode == OpenMode::InitOwner {
+        for suffix in MAIL_SIDECARS {
+            check_optional_sidecar(&mail.join(format!("{database}{suffix}")))?;
+        }
+    }
     let mut header = [0; 100];
     file.read_exact(&mut header).map_err(|e| {
         format!("Incomplete mail/{database}: {e}. Restore the complete instance backup.")
@@ -667,7 +836,7 @@ fn check_mail_files(mail: &Path, id: Uuid, recursive: bool) -> Result<(), String
     // Registration can precede the first database. A journal always requires
     // its matching main file, including during offline recovery.
     if !mail.join(&database).is_file() {
-        for suffix in ["-wal", "-shm", "-journal"] {
+        for suffix in MAIL_SIDECARS {
             let name = format!("{database}{suffix}");
             if mail.join(&name).try_exists().map_err(|e| e.to_string())? {
                 return Err(format!(
@@ -1094,6 +1263,7 @@ mod tests {
             let orphan = root.join("mail").join(format!("{database}{suffix}"));
             fs::write(&orphan, b"incomplete").unwrap();
             for mode in [
+                OpenMode::InitOwner,
                 OpenMode::ResetOwner,
                 OpenMode::RecoverAccess,
                 OpenMode::Serve,
@@ -1253,7 +1423,7 @@ mod tests {
         mark_mailbox_initialized(&instance.auth).unwrap();
         validate_mailbox(&mail, &instance.vault, &instance.auth).unwrap();
         drop(instance);
-        for mode in [OpenMode::Serve, OpenMode::ResetOwner] {
+        for mode in [OpenMode::Serve, OpenMode::InitOwner, OpenMode::ResetOwner] {
             drop(open(root, mode).unwrap());
         }
         check_files();
@@ -1270,12 +1440,18 @@ mod tests {
         )
         .unwrap();
         restore(0);
-        assert!(
-            open(root, OpenMode::ResetOwner)
-                .err()
-                .unwrap()
-                .contains("migration history")
-        );
+        for mode in [
+            OpenMode::InitOwner,
+            OpenMode::ResetOwner,
+            OpenMode::RecoverAccess,
+        ] {
+            assert!(
+                open(root, mode)
+                    .err()
+                    .unwrap()
+                    .contains("migration history")
+            );
+        }
         check_files();
         db.execute(
             "UPDATE schema_migrations SET checksum = ?1 WHERE version = 1",
@@ -1384,7 +1560,7 @@ mod tests {
         let journal = database.with_file_name(JOURNAL);
         let vault = root.join("mail/vault.enc");
         let original = fs::read(&vault).unwrap();
-        for mode in [OpenMode::Serve, OpenMode::ResetOwner] {
+        for mode in [OpenMode::Serve, OpenMode::InitOwner, OpenMode::ResetOwner] {
             leave_hot_journal(&database);
             let snapshot = || (fs::read(&database).unwrap(), fs::read(&journal).unwrap());
             let before = snapshot();
@@ -1476,5 +1652,112 @@ mod tests {
         assert_rejected(&root, "link");
         assert_rejected(&link.join("new"), "link");
         assert_eq!(fs::read_dir(outside).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn init_owner_provisions_empty_volume_and_fails_closed_on_invalid_input_or_rerun() {
+        let dir = crate::test_support::instance_dir();
+        let root = dir.path().join("fresh-instance");
+        let padded_root = PathBuf::from(format!("  {}  ", root.display()));
+        let pw_file = dir.path().join("owner.pw");
+        fs::write(&pw_file, b"  correct horse battery staple  \r\n\xff").unwrap();
+
+        let https_origin = format!("{}://mail.example.test", "https");
+        let port_zero_origin = format!("{}://mail.example.test:0", "https");
+
+        // Invalid inputs must fail closed before touching or creating the empty data directory.
+        for invalid in [
+            InitOwnerOptions {
+                data_dir: Some(padded_root.clone()),
+                email: "owner@@example.test".into(),
+                display_name: None,
+                password_file: Some(pw_file.clone()),
+                public_origin: Some(https_origin.clone()),
+                trusted_proxies: vec![],
+            },
+            InitOwnerOptions {
+                data_dir: Some(padded_root.clone()),
+                email: "owner@example.test".into(),
+                display_name: None,
+                password_file: Some(pw_file.clone()),
+                public_origin: Some(port_zero_origin),
+                trusted_proxies: vec![],
+            },
+            InitOwnerOptions {
+                data_dir: Some(padded_root.clone()),
+                email: "owner@example.test".into(),
+                display_name: None,
+                password_file: Some(pw_file.clone()),
+                public_origin: Some(https_origin.clone()),
+                trusted_proxies: vec!["not-a-cidr".into()],
+            },
+        ] {
+            assert!(init_owner(invalid, |_| panic!("invalid inputs prepared a volume")).is_err());
+            assert!(!root.exists());
+        }
+
+        // Valid headless initialization with padded data_dir, padded password file, origin, and trusted proxy.
+        let generated = init_owner(
+            InitOwnerOptions {
+                data_dir: Some(padded_root),
+                email: "  Owner@Example.Test  ".into(),
+                display_name: Some("Instance Owner".into()),
+                password_file: Some(pw_file.clone()),
+                public_origin: Some(https_origin.clone()),
+                trusted_proxies: vec!["10.0.0.0/8".into()],
+            },
+            |target| {
+                assert_eq!(target, root);
+                // A mounted secret can disappear or rotate after preflight.
+                fs::remove_file(&pw_file).unwrap();
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            generated,
+            InitOwnerOutcome::Created {
+                initial_password: None,
+                ..
+            }
+        ));
+
+        // Re-running init-owner on an already-registered volume must fail closed.
+        let rerun = init_owner(
+            InitOwnerOptions {
+                data_dir: Some(root.clone()),
+                email: "other@example.test".into(),
+                display_name: None,
+                password_file: None,
+                public_origin: None,
+                trusted_proxies: vec![],
+            },
+            |_| Ok(()),
+        );
+        assert!(matches!(rerun, Err(err) if err.contains("Owner is already registered")));
+
+        // Re-opening the instance verifies ready_check, trimmed Argon2id password, TOTP disabled, and access settings.
+        let reopened = open(&root, OpenMode::Serve).unwrap();
+        assert!(reopened.auth.has_owner().unwrap());
+        let signed_in = reopened
+            .auth
+            .login_local(
+                "owner@example.test",
+                "correct horse battery staple",
+                None,
+                "127.0.0.1",
+                None,
+            )
+            .unwrap();
+        assert!(!signed_in.owner.totp_enabled);
+        let settings = reopened.auth.settings();
+        assert_eq!(settings.values.access.public_origin, https_origin);
+        assert!(
+            settings
+                .values
+                .access
+                .is_trusted_proxy("10.1.2.3".parse().unwrap())
+        );
+        assert!(settings.oidc.is_none());
     }
 }

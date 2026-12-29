@@ -1364,7 +1364,7 @@
   "webEmailPlaceholder": "Email address",
   "webDisplayNamePlaceholder": "Display name (optional)",
   "webPasswordPlaceholder": "Password",
-  "webPasswordLength": "Your password must be 8 to 256 bytes in UTF-8.",
+  "webPasswordLength": "Leading and trailing whitespace is ignored. Your password must be 8 to 256 bytes in UTF-8 after trimming.",
   "webTotpPlaceholder": "6-digit TOTP code or recovery code",
   "webSetupSubmit": "Create owner account",
   "webSetupEnableTotp": "Enable two-factor authentication (recommended)",

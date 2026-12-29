@@ -149,7 +149,7 @@ impl AuthStore {
         new_password: &str,
         client_ip: &str,
     ) -> Result<CreatedSession, AuthError> {
-        super::validate_password(new_password)?;
+        let new_password = super::normalize_password(new_password)?;
         // Check throttling before either costly hash. The write transaction
         // re-checks the limits and the session before consuming a factor.
         let (pair_key, account_key) = reauth_keys(client_ip);

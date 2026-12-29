@@ -45,7 +45,43 @@ docker run -d --name mailx --restart unless-stopped \
 
 Each instance has one owner. Sign in with your local password, add multiple mail accounts and switch between Spaces. By default the container stores a 32-byte master key at `/data/auth/master.key` (permissions `0600`). Back it up together with `/data`. The main port serves message bodies in an isolated sandbox by default. Manage access origins, proxies, network permissions, sign-in and remote MCP under **Settings → Server**. Changes persist across restarts.
 
+### Headless owner provisioning (optional)
+
+To register before opening any ports, prepare the image and run this command in a trusted terminal before `up`. Use the same volume, master key and service identity as the server. You can use an empty volume or an instance where the database exists but registration has not finished.
+
+```sh
+docker compose -f compose.example.yaml run --rm --no-deps mailx \
+  init-owner --email owner@example.com
+```
+
+Save the randomly generated initial password when the command prints it. It appears only once. For automated deployments, mount a password file readable only by the service user and pass `--password-file <path>`. MailX reads the first UTF-8 line and prints no password. You can set a display name with `--display-name`, specify the primary site with `--public-origin https://mail.example.com` and repeat `--trusted-proxy <IP or CIDR>` for each trusted proxy. An explicit list replaces the default loopback addresses.
+
+| Exit code | Meaning and next step |
+| --- | --- |
+| `0` | The owner was created. Start the server. |
+| `3` | The instance passed validation and the existing owner's email matches. Start the server. The command still validates inputs and reads supplied files. It keeps the existing password and settings without comparing passwords. |
+| `1` | Check for an email mismatch, a running server, invalid configuration, or a problem with the key or volume. Fix the issue before retrying. |
+| `2` | Check the command arguments against `mailx-server --help`. |
+
+If `init-owner` exits with `1` and reports a permissions error, check that the service user can create files in `auth/` and `mail/` and read and write the existing databases and SQLite sidecar files (`-wal`, `-shm`, `-journal`). Fix the mount or permissions and retry on the same volume. Keep the sidecar files. They may contain data that the main database does not yet hold.
+
+Registration can fail after MailX creates `/data/auth/instance.sqlite3`. Use the exit code to decide whether to start the server. In Kubernetes, an init container can run this script each time a Pod is created. Use the same image, volume, key and identity as the server, mount the password file and stop the previous server first.
+
+```sh
+rc=0
+/app/entrypoint.sh init-owner --email owner@example.com \
+  --password-file /run/secrets/mailx_owner_password || rc=$?
+case "$rc" in
+  0|3) exit 0 ;;
+  *) exit "$rc" ;;
+esac
+```
+
+With Compose, run `docker compose -f compose.example.yaml up -d` after exit code `0` or `3`. Command-line provisioning leaves two-factor authentication off. After the first sign-in, change the initial password and enable two-factor authentication in **Settings → Account & Security**. Link an OIDC identity in the browser if needed.
+
 ### Sign-in and account security
+
+MailX ignores leading and trailing whitespace in local owner passwords during setup, sign-in, password changes and identity checks. Internal spaces count. New passwords must be 8 to 256 bytes in UTF-8 after trimming.
 
 To sign in with a local account, enter your email address and password. If two-factor authentication is on, enter the current 6-digit code from your authenticator app or an unused recovery code.
 
@@ -67,7 +103,7 @@ Some browsers restrict system notifications. You can still check the unread coun
 
 ### NAS bind mounts and `PUID` / `PGID`
 
-On an empty volume the entrypoint sets ownership of `/data` and drops privileges with `gosu`. For an existing mount, use the numeric UID and GID that already own the data. The default is `10001:10001`.
+The entrypoint uses `gosu` to run MailX as the service user. Only after that user validates the inputs does the entrypoint create a missing data directory or set ownership of an empty one. For an existing mount, use the numeric UID and GID that already own the data. The default is `10001:10001`. If your container drops `CHOWN`, assign the empty directory to the service user before starting it.
 
 ```sh
 docker run -d --name mailx \
@@ -90,6 +126,10 @@ Recreate the container after changing deployment settings. Server options such a
 | `MAILX_BODY_ORIGIN` | The URL the browser uses to reach the separate body origin. Setting just the body listener defaults to `http://127.0.0.1:<body-port>`. Specify a reachable origin for access from another device. |
 | `MAILX_DATA_DIR`, `MAILX_STATIC_DIR` | Persistent data and built frontend. The image uses `/data` and `/app/static`. A blank data directory value or first line in its file prevents startup. |
 | `MAILX_MASTER_KEY_FILE` or `MAILX_MASTER_KEY` | Optional 32-byte key in hex, Base64, or Base64url. When both are absent, a key is auto-generated and saved to `/data/auth/master.key`. Mount a read-only secret outside `/data` if you want the key stored separately from data. |
+
+Start the server with `mailx-server` or `mailx-server serve`. The `serve` command takes no extra arguments. The data directory comes from the first line of `MAILX_DATA_DIR_FILE`, then `MAILX_DATA_DIR`, and defaults to `data` in the current directory outside Docker. An explicit `--data-dir` takes precedence for `init-owner`, `reset-owner` and `recover-access`. The last two require a directory argument or environment setting. Avoid symbolic links and unresolved `..` components.
+
+Both the data directory and the file named by `MAILX_DATA_DIR_FILE` can contain internal spaces. If the literal path with leading or trailing whitespace exists, MailX stops with an error to avoid selecting the wrong instance. It trims the whitespace only when the literal path does not exist.
 
 ### External master key and branding
 
@@ -210,6 +250,12 @@ mail-body.example.net {
 ```
 
 ## Back up and restore
+
+### Upgrade an existing single-owner instance
+
+Stop the server and back up the entire instance and matching key. If the primary site, an additional origin or the body origin uses port `0`, change it to a real port on the previous version and confirm access before upgrading. The new version cannot open settings that contain port `0` in a saved primary or additional origin, even with `recover-access`. If the data directory or the file named by `MAILX_DATA_DIR_FILE` has leading or trailing whitespace in its name, rename it while the server is stopped and update the mounts and environment variables.
+
+Use an ASCII owner email address. The part before `@` cannot start or end with a dot or contain consecutive dots. Each domain label can contain letters, digits and hyphens, with no leading or trailing hyphen. If the old address fails these rules or the old password included significant leading or trailing whitespace, update the credentials before upgrading. If you cannot sign in, use `reset-owner` as described below with a valid email address. This revokes all Web sessions and resets two-factor authentication.
 
 ### Recover owner access
 

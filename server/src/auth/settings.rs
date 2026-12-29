@@ -362,6 +362,27 @@ impl AuthStore {
         Ok(current)
     }
 
+    pub(super) fn init_owner_settings(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        public_origin: Option<String>,
+        trusted_proxies: Option<Vec<crate::access::IpNet>>,
+    ) -> Result<(), AuthError> {
+        if public_origin.is_none() && trusted_proxies.is_none() {
+            return Ok(());
+        }
+        let mut current = InstanceSettings::read(tx, &self.settings_cipher)?;
+        let access = &mut current.values.access;
+        if let Some(origin) = public_origin {
+            access.additional_origins.retain(|other| other != &origin);
+            access.public_origin = origin;
+        }
+        if let Some(proxies) = trusted_proxies {
+            access.trusted_proxies = proxies;
+        }
+        current.persist(tx, &self.settings_cipher)
+    }
+
     /// reset-owner is the only external settings writer allowed during service.
     pub(crate) fn refresh_after_reset(&self, state: &AppState) -> Result<(), AuthError> {
         let mut conn = self.lock_conn()?;

@@ -8,6 +8,7 @@ import {
   getActiveCsrfToken,
   getActiveWebBodyOrigin,
 } from './auth-api'
+import { localPasswordError } from './auth-errors'
 import { WebAccountPane, WebRemoteMcpOAuthClients } from './web-account-security'
 import { WebSessionContext, type WebSession } from './web-instance-security-context'
 import { McpOAuthConsentPage } from './mcp-oauth-consent-page'
@@ -642,5 +643,16 @@ describe('HttpMailxClient and WebAuthGate', () => {
     expect(await screen.findByText(/请确认内置 OAuth 已开启|Check that built-in OAuth is enabled/)).toBeVisible()
     expect(screen.queryByText('Unknown client_id')).toBeNull()
     expect(screen.getByRole('button', { name: /Back to MailX|返回 MailX/i })).toBeInTheDocument()
+  })
+
+  it('validates local password byte bounds and confirmation after trimming outer whitespace', () => {
+    const padding = '\ufeff\u0085\u3000 '
+    expect(localPasswordError(padding + '密码1' + padding)).toBe('webPasswordLength')
+    expect(localPasswordError(padding + '密码12', '密码12' + padding)).toBeNull()
+    expect(localPasswordError('密'.repeat(85) + 'a' + padding)).toBeNull()
+    expect(localPasswordError('密'.repeat(85) + 'ab' + padding)).toBe('webPasswordLength')
+    expect(localPasswordError('  correct horse  ')).toBeNull()
+    expect(localPasswordError('  correct horse  ', 'correct horse')).toBeNull()
+    expect(localPasswordError('correct horse', 'correct  horse')).toBe('webPasswordMismatch')
   })
 })

@@ -119,7 +119,7 @@ describe('Local sign-in and setup', () => {
     expect(screen.getByRole('button', { name: '使用本地账号登录' })).toAppearBefore(oidc)
     expect(screen.getByRole('checkbox', { name: /保持登录/ })).not.toBeChecked()
     enter(/邮箱/, owner.email)
-    enter(/密码/, credentials.password)
+    enter(/密码/, '\u0085' + credentials.password + '\ufeff')
     fetch.mockResolvedValueOnce(success({ ...session, oidcEnabled: true }))
     click('使用本地账号登录')
     expect(await screen.findByText(owner.email)).toBeVisible()
@@ -154,7 +154,7 @@ describe('Local sign-in and setup', () => {
     expect(screen.getByText(/8 至 256/)).toBeVisible()
     expect(fetch).toHaveBeenCalledOnce()
     const eightByte = '密码12'
-    enter(/密码/, eightByte)
+    enter(/密码/, '\ufeff' + eightByte + '\u0085')
     fetch.mockResolvedValueOnce(success({ session, recoveryCodes: [], recoveryCodesVersion: null }))
     click('创建主人账号')
     expect(await screen.findByText(owner.email)).toBeVisible()
@@ -227,15 +227,15 @@ describe('Account security', () => {
     render(<WebAuthGate onSessionExpired={discard}>{() => <WebAccountPane />}</WebAuthGate>)
     fireEvent.click(await screen.findByRole('button', { name: '修改本地密码' }))
     expect(screen.queryByPlaceholderText(/恢复码/)).toBeNull()
-    enter('当前本地密码', credentials.password)
+    enter('当前本地密码', '\u0085' + credentials.password + '\ufeff')
     for (const value of ['密码1', '密'.repeat(85) + 'ab']) {
       enter('新密码', value)
       enter('确认新密码', value)
       submitDialog()
       expect(screen.getByRole('alert')).toHaveTextContent('8 至 256')
     }
-    const newPassword = '密'.repeat(85) + ' '
-    enter('新密码', newPassword)
+    const newPassword = '密'.repeat(85) + 'a'
+    enter('新密码', '\ufeff' + newPassword + ' \u0085')
     submitDialog()
     expect(screen.getByRole('alert')).toHaveTextContent('两次输入的新密码不一致')
     expect(fetch).toHaveBeenCalledOnce()

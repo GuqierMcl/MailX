@@ -79,14 +79,6 @@ impl AppState {
         let instance = Instance::open(&config)?;
         let auth = Arc::new(instance.auth);
         let settings = auth.settings();
-        if settings
-            .values
-            .access
-            .origins()
-            .any(|origin| origin == config.body_origin)
-        {
-            return Err("The mail body origin must differ from all workbench origins".into());
-        }
         settings.values.network.apply();
         updater.set_enabled(settings.values.update_check_enabled);
         let registered = auth

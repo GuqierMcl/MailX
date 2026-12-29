@@ -4012,3 +4012,822 @@ async fn emails_download_attachment_streams_bytes_without_blocking_runtime_panic
     assert!(body.starts_with(PNG_HEADER));
     assert_eq!(body.len(), 69);
 }
+
+fn server_command(work_dir: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_mailx-server"));
+    command.env_clear().current_dir(work_dir);
+    for name in ["TMP", "TEMP", "TMPDIR"] {
+        command.env(name, work_dir);
+    }
+    command
+}
+
+async fn run_cli_init_owner(
+    args: Vec<String>,
+    envs: Vec<(String, String)>,
+) -> std::process::Output {
+    tokio::task::spawn_blocking(move || {
+        let work = instance_dir();
+        server_command(work.path())
+            .arg("init-owner")
+            .args(args)
+            .envs(envs)
+            .output()
+            .expect("run init-owner")
+    })
+    .await
+    .unwrap()
+}
+
+#[test]
+fn owner_cli_rejects_usage_errors_before_loading_configuration() {
+    let work = instance_dir();
+    for args in [
+        &["serve", "--data-dir", "unexpected"][..],
+        &["serve", "extra"],
+        &["init-owner"],
+        &["init-owner", "--email"],
+        &["init-owner", "--email", "--data-dir", "unexpected"],
+        &["init-owner", "--email", "a@b", "--email", "a@b"],
+        &["init-owner", "--email", "a@b", "--password", "unsupported"],
+    ] {
+        let out = server_command(work.path())
+            .args(args)
+            .env("MAILX_DATA_DIR_FILE", "missing")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(out.stdout.is_empty());
+        if args[0] == "serve" {
+            assert!(String::from_utf8_lossy(&out.stderr).contains("MAILX_DATA_DIR_FILE"));
+        }
+    }
+    assert!(instance_snapshot(work.path()).is_empty());
+}
+
+#[test]
+fn maintenance_commands_respect_explicit_paths_and_file_precedence() {
+    let work = instance_dir();
+    let root = work.path().join("chosen volume");
+    let location = work.path().join("location");
+    let from_file = || {
+        let mut command = server_command(work.path());
+        command
+            .env("MAILX_DATA_DIR", "ignored")
+            .env("MAILX_DATA_DIR_FILE", &location);
+        command
+    };
+    let init = ["init-owner", "--email", "owner@example.test"];
+    // An explicit CLI value takes precedence even when the file cannot be read.
+    let out = from_file()
+        .args(init)
+        .arg("--data-dir")
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    std::fs::write(&location, "  chosen volume  \r\nignored").unwrap();
+    assert_eq!(
+        from_file().args(init).output().unwrap().status.code(),
+        Some(3)
+    );
+    for command in [
+        ["reset-owner", "--email", "owner@example.test"],
+        ["recover-access", "--origin", PUBLIC_ORIGIN],
+    ] {
+        assert_eq!(
+            server_command(work.path())
+                .args(command)
+                .output()
+                .unwrap()
+                .status
+                .code(),
+            Some(1)
+        );
+        assert!(from_file().args(command).output().unwrap().status.success());
+    }
+    assert!(!work.path().join("ignored").exists());
+    assert!(!work.path().join("data").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_padded_directory_file_name_cannot_redirect_the_server_or_maintenance() {
+    let work = instance_dir();
+    let init = ["init-owner", "--email", "owner@example.test"];
+    let cli = || {
+        let mut command = server_command(work.path());
+        command.env("MAILX_DATA_DIR_FILE", "location ");
+        command
+    };
+    std::fs::write(work.path().join("location "), "original").unwrap();
+    std::fs::write(work.path().join("location"), "neighbour").unwrap();
+    for name in ["original", "neighbour"] {
+        // Explicit CLI paths still bypass the ambiguous file source.
+        let out = cli()
+            .args(init)
+            .args(["--data-dir", name])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+    }
+    let before = instance_snapshot(work.path());
+    // Bound the serve test even if a regression lets it reach the listener.
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    for args in [
+        &["serve"][..],
+        &init,
+        &["reset-owner", "--email", "owner@example.test"],
+        &["recover-access", "--origin", PUBLIC_ORIGIN],
+    ] {
+        let out = cli()
+            .args(args)
+            .env("MAILX_BIND", port.local_addr().unwrap().to_string())
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {err}");
+        assert!(
+            err.contains("MAILX_DATA_DIR_FILE") && err.contains("whitespace"),
+            "{args:?}: {err}"
+        );
+        assert!(out.stdout.is_empty());
+        assert_eq!(instance_snapshot(work.path()), before);
+    }
+    // Padding is harmless only when the literal file name does not exist.
+    std::fs::remove_file(work.path().join("location ")).unwrap();
+    assert_eq!(cli().args(init).output().unwrap().status.code(), Some(3));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_padded_path_cannot_redirect_maintenance_to_a_neighbouring_instance() {
+    let work = instance_dir();
+    let init = ["init-owner", "--email", "owner@example.test"];
+    for name in ["volume", "other"] {
+        assert!(
+            server_command(work.path())
+                .args(init)
+                .args(["--data-dir", name])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    std::fs::rename(work.path().join("other"), work.path().join("volume ")).unwrap();
+    std::fs::write(work.path().join("location"), "volume \r\n").unwrap();
+    let before = instance_snapshot(work.path());
+    for command in [
+        init,
+        ["reset-owner", "--email", "owner@example.test"],
+        ["recover-access", "--origin", PUBLIC_ORIGIN],
+    ] {
+        for source in ["--data-dir", "MAILX_DATA_DIR", "MAILX_DATA_DIR_FILE"] {
+            let mut cli = server_command(work.path());
+            cli.args(command);
+            match source {
+                "--data-dir" => cli.args([source, "volume "]),
+                "MAILX_DATA_DIR" => cli.env(source, "volume "),
+                _ => cli.env(source, "location"),
+            };
+            let out = cli.output().unwrap();
+            assert_eq!(out.status.code(), Some(1), "{command:?} {source}");
+            assert!(String::from_utf8_lossy(&out.stderr).contains("whitespace"));
+            assert_eq!(instance_snapshot(work.path()), before);
+        }
+    }
+}
+
+#[test]
+fn cli_init_owner_distinguishes_a_missing_mail_database_from_an_invalid_path() {
+    let work = instance_dir();
+    let root = work.path().join("data");
+    let init = || {
+        server_command(work.path())
+            .args(["init-owner", "--email", "owner@example.test"])
+            .output()
+            .unwrap()
+    };
+    assert!(init().status.success());
+    let id: String = rusqlite::Connection::open(root.join(AUTH_DB))
+        .unwrap()
+        .query_row("SELECT instance_id FROM instance", [], |row| row.get(0))
+        .unwrap();
+    let database = mail_database(&root, id.parse().unwrap());
+    let check = |expected| {
+        let before = instance_snapshot(&root);
+        let out = init();
+        assert_eq!(
+            out.status.code(),
+            Some(expected),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.stdout.is_empty());
+        assert_eq!(instance_snapshot(&root), before);
+    };
+    check(3);
+    std::fs::create_dir(&database).unwrap();
+    check(1);
+    std::fs::remove_dir(&database).unwrap();
+    std::fs::write(&database, []).unwrap();
+    check(1);
+    std::fs::remove_file(&database).unwrap();
+    check(3);
+}
+
+fn provision_stopped_instance(root: &Path) -> std::process::Output {
+    let work = instance_dir();
+    server_command(work.path())
+        .env("MAILX_MASTER_KEY", "ab".repeat(32))
+        .args(["init-owner", "--email", "owner@example.test", "--data-dir"])
+        .arg(root)
+        .output()
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cli_init_owner_checks_write_access_before_registration_and_before_skipping() {
+    // Root can still write through mode 0500. The image test runs as the service user.
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let (data, _) = Harness::new().stop().await;
+    let root = data.path();
+    for expected in [0, 3] {
+        let before = instance_snapshot(root);
+        for name in ["mail", "auth", AUTH_DB] {
+            let path = root.join(name);
+            let original = std::fs::metadata(&path).unwrap().permissions();
+            let mut readonly = original.clone();
+            readonly.set_readonly(true);
+            std::fs::set_permissions(&path, readonly).unwrap();
+            let out = provision_stopped_instance(root);
+            std::fs::set_permissions(&path, original).unwrap();
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(1), "{name}: {err}");
+            assert!(err.contains(name), "{name}: {err}");
+            assert!(out.stdout.is_empty());
+            assert_eq!(instance_snapshot(root), before);
+        }
+        assert_eq!(
+            provision_stopped_instance(root).status.code(),
+            Some(expected)
+        );
+    }
+}
+
+#[tokio::test]
+async fn cli_init_owner_checks_sqlite_sidecars_without_modifying_the_mailbox() {
+    let harness = Harness::new();
+    let owner = setup_owner(&harness).await;
+    let (data, _) = harness.stop().await;
+    let root = data.path();
+    let database = mail_database(root, owner.instance_id);
+    let check = |expected, suffix: &str| {
+        let before = instance_snapshot(root);
+        let out = provision_stopped_instance(root);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(expected), "{suffix}: {err}");
+        assert!(expected == 3 || err.contains(suffix), "{suffix}: {err}");
+        assert!(out.stdout.is_empty());
+        assert_eq!(instance_snapshot(root), before);
+    };
+    for suffix in ["-journal", "-shm", "-wal"] {
+        let path = database.with_extension(format!("sqlite3{suffix}"));
+        std::fs::create_dir(&path).unwrap();
+        check(1, suffix);
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, []).unwrap();
+        check(3, suffix);
+        std::fs::remove_file(path).unwrap();
+    }
+    check(3, "");
+}
+
+#[test]
+fn cli_only_initializes_one_owner_and_validates_before_skipping() {
+    let work = instance_dir();
+    let root = work.path().join("data");
+    let init = || {
+        let mut command = server_command(work.path());
+        command.args([
+            "init-owner",
+            "--email",
+            "Owner@Example.Test",
+            "--public-origin",
+            PUBLIC_ORIGIN,
+        ]);
+        command
+    };
+    let start = || {
+        init()
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let children = [start(), start()];
+    let mut created = 0;
+    for child in children {
+        let output = child.wait_with_output().unwrap();
+        if output.status.success() {
+            created += 1;
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout)
+                    .matches("Initial Password")
+                    .count(),
+                1
+            );
+        } else {
+            assert!(matches!(output.status.code(), Some(1 | 3)));
+            assert!(output.stdout.is_empty());
+        }
+    }
+    assert_eq!(created, 1);
+    let snapshot = instance_snapshot(&root);
+    let assert_code = |out: std::process::Output, code| {
+        assert_eq!(out.status.code(), Some(code));
+        assert!(out.stdout.is_empty());
+        assert_eq!(instance_snapshot(&root), snapshot);
+    };
+    assert_code(init().output().unwrap(), 3);
+    assert_code(
+        init()
+            .args(["--trusted-proxy", "invalid"])
+            .output()
+            .unwrap(),
+        1,
+    );
+    assert_code(
+        init()
+            .args(["--password-file", "missing"])
+            .output()
+            .unwrap(),
+        1,
+    );
+    assert_code(
+        init()
+            .env("MAILX_MASTER_KEY", "ab".repeat(32))
+            .output()
+            .unwrap(),
+        1,
+    );
+    // An existing workbench origin may conflict even if the CLI omits --public-origin.
+    assert_code(
+        server_command(work.path())
+            .args(["init-owner", "--email", "owner@example.test"])
+            .env("MAILX_BIND", "127.0.0.1:9876")
+            .env("MAILX_BODY_ORIGIN", PUBLIC_ORIGIN)
+            .output()
+            .unwrap(),
+        1,
+    );
+    let db = rusqlite::Connection::open(root.join(AUTH_DB)).unwrap();
+    let result: (String, i32, i32) = db
+        .query_row(
+            "SELECT setup_state, (SELECT count(*) FROM audit_log WHERE action = 'cli_init_owner'),
+         (SELECT count(*) FROM sessions) FROM instance",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(result, ("registered".into(), 1, 0));
+    db.execute("UPDATE instance SET setup_state = 'empty'", [])
+        .unwrap();
+    assert_eq!(init().output().unwrap().status.code(), Some(1));
+    db.execute("UPDATE instance SET setup_state = 'registered'", [])
+        .unwrap();
+    db.execute("UPDATE owner SET password_hash = 'damaged'", [])
+        .unwrap();
+    assert_eq!(init().output().unwrap().status.code(), Some(1));
+}
+
+#[tokio::test]
+async fn cli_owner_registration_rolls_back_failed_audit_and_retries_on_the_same_volume() {
+    let harness = Harness::new();
+    let args = vec![
+        "--email".into(),
+        "owner@example.test".into(),
+        "--public-origin".into(),
+        PUBLIC_ORIGIN.into(),
+        "--trusted-proxy".into(),
+        "10.0.0.0/8".into(),
+    ];
+    let env = vec![
+        (
+            "MAILX_DATA_DIR".into(),
+            harness.data.path().to_string_lossy().into_owned(),
+        ),
+        ("MAILX_MASTER_KEY".into(), "ab".repeat(32)),
+    ];
+    let locked = run_cli_init_owner(args.clone(), env.clone()).await;
+    assert_eq!(locked.status.code(), Some(1));
+    assert!(locked.stdout.is_empty());
+    let (data, _) = harness.stop().await;
+    let db = rusqlite::Connection::open(data.path().join(AUTH_DB)).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_init BEFORE INSERT ON audit_log
+        WHEN NEW.action = 'cli_init_owner' BEGIN SELECT RAISE(ABORT, 'test rollback'); END;",
+    )
+    .unwrap();
+    let before = instance_snapshot(data.path());
+    let failed = run_cli_init_owner(args.clone(), env.clone()).await;
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(failed.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("test rollback"));
+    assert_eq!(instance_snapshot(data.path()), before);
+    db.execute_batch("DROP TRIGGER reject_init").unwrap();
+    let retried = run_cli_init_owner(args, env).await;
+    assert!(retried.status.success());
+    let state: (String, i32, String) = db
+        .query_row(
+            "SELECT setup_state, revision, json_extract(config_json, '$.access.publicOrigin')
+         FROM instance JOIN instance_settings USING (id)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(state, ("registered".into(), 1, PUBLIC_ORIGIN.into()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_init_owner_rejects_invalid_inputs_before_creating_a_volume() {
+    let https_origin = format!("{}://mail.example.test", "https");
+    let port_zero_origin = format!("{}://mail.example.test:0", "https");
+    let master_key = "ab".repeat(32);
+    let scratch = tempfile::tempdir().unwrap();
+    let fresh_root = scratch.path().join("fresh-vol");
+    let short_pw = scratch.path().join("short.pw");
+    std::fs::write(&short_pw, "   1234567   \n").unwrap();
+
+    let removed_oidc = run_cli_init_owner(
+        vec![
+            "--data-dir".into(),
+            fresh_root.to_string_lossy().into_owned(),
+            "--email".into(),
+            "owner@example.test".into(),
+            "--oidc-issuer".into(),
+            https_origin.clone(),
+        ],
+        vec![("MAILX_MASTER_KEY".into(), master_key.clone())],
+    )
+    .await;
+    assert_eq!(removed_oidc.status.code(), Some(2));
+    assert!(!fresh_root.exists());
+
+    for bad_args in [
+        vec![
+            "--data-dir".into(),
+            fresh_root.to_string_lossy().into_owned(),
+            "--email".into(),
+            "owner@exam_ple.test".into(),
+        ],
+        vec![
+            "--data-dir".into(),
+            fresh_root.to_string_lossy().into_owned(),
+            "--email".into(),
+            "owner@example.test".into(),
+            "--public-origin".into(),
+            port_zero_origin,
+        ],
+        vec![
+            "--data-dir".into(),
+            fresh_root.to_string_lossy().into_owned(),
+            "--email".into(),
+            "owner@example.test".into(),
+            "--password-file".into(),
+            short_pw.to_string_lossy().into_owned(),
+        ],
+    ] {
+        let out = run_cli_init_owner(
+            bad_args,
+            vec![("MAILX_MASTER_KEY".into(), master_key.clone())],
+        )
+        .await;
+        assert_eq!(out.status.code(), Some(1));
+        assert!(!fresh_root.exists());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_init_owner_provisions_access_and_preserves_existing_sessions_on_reruns() {
+    let scratch = tempfile::tempdir().unwrap();
+    let https_origin = format!("{}://mail.example.test", "https");
+    let master_key = "ab".repeat(32);
+    let (data, config) = Harness::new().stop().await;
+    let empty_snapshot = instance_snapshot(data.path());
+    let failed_proxy = run_cli_init_owner(
+        vec![
+            "--data-dir".into(),
+            data.path().to_string_lossy().into_owned(),
+            "--email".into(),
+            "owner@example.test".into(),
+            "--trusted-proxy".into(),
+            "invalid-cidr".into(),
+        ],
+        vec![
+            ("MAILX_MASTER_KEY".into(), master_key.clone()),
+            ("MAILX_BODY_ORIGIN".into(), BODY_ORIGIN.into()),
+        ],
+    )
+    .await;
+    assert_eq!(failed_proxy.status.code(), Some(1));
+    assert_eq!(instance_snapshot(data.path()), empty_snapshot);
+
+    let pw_file = scratch.path().join("owner.pw");
+    std::fs::write(
+        &pw_file,
+        " \u{feff}correct horse battery\u{85}  \nsecond-line-ignored\n",
+    )
+    .unwrap();
+    let padded_data_dir = format!("  {}  ", data.path().display());
+    let ok_out = run_cli_init_owner(
+        vec![
+            "--data-dir".into(),
+            padded_data_dir,
+            "--email".into(),
+            "  Owner@Example.Test  ".into(),
+            "--display-name".into(),
+            "  Headless Owner  ".into(),
+            "--password-file".into(),
+            pw_file.to_string_lossy().into_owned(),
+            "--public-origin".into(),
+            format!("{https_origin}:443/"),
+            "--trusted-proxy".into(),
+            "127.0.0.1/32".into(),
+            "--trusted-proxy".into(),
+            "127.0.0.1".into(),
+            "--trusted-proxy".into(),
+            "192.0.2.0/24".into(),
+        ],
+        vec![
+            ("MAILX_MASTER_KEY".into(), master_key.clone()),
+            ("MAILX_BODY_ORIGIN".into(), BODY_ORIGIN.into()),
+        ],
+    )
+    .await;
+    assert!(
+        ok_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&ok_out.stdout);
+    assert!(stdout.contains("Owner initialized for owner@example.test."));
+    assert!(stdout.contains("Two-factor authentication is disabled by default"));
+    assert!(!stdout.contains("Initial Password"));
+
+    let harness = Harness::open(data, config);
+    wait_for_ready(&harness.app).await;
+    let anon = harness
+        .auth_data(at_origin(get("/api/v1/auth/session", None), &https_origin))
+        .await;
+    assert_anonymous_session(&anon);
+    assert_eq!(anon["setupRequired"], false);
+    assert_eq!(anon["oidcEnabled"], false);
+    harness
+        .assert_auth_error(
+            at_origin(local_setup_request(SETUP), &https_origin),
+            StatusCode::CONFLICT,
+            "setup_unavailable",
+        )
+        .await;
+
+    // Login succeeds both with trimmed passphrase and outer-whitespace-padded input.
+    let (session, login_dto) = harness
+        .issued_session(at_origin(
+            post_json(
+                LOGIN,
+                json!({
+                    "email": "owner@example.test",
+                    "password": "  correct horse battery\n",
+                }),
+            ),
+            &https_origin,
+        ))
+        .await;
+    assert_eq!(login_dto["owner"]["email"], "owner@example.test");
+    assert_eq!(login_dto["owner"]["displayName"], "Headless Owner");
+    assert_eq!(login_dto["owner"]["totpEnabled"], false);
+    let settings = harness
+        .auth_data(at_origin(
+            session.post(GET_SETTINGS, json!({})),
+            &https_origin,
+        ))
+        .await;
+    assert_eq!(settings["access"]["publicOrigin"], https_origin);
+    assert_eq!(
+        settings["access"]["trustedProxies"],
+        json!(["127.0.0.1", "192.0.2.0/24"])
+    );
+
+    // Restart server and verify both existing session and fresh local login remain valid.
+    let (data, config) = harness.stop().await;
+    let reopened = Harness::open(data, config);
+    wait_for_ready(&reopened.app).await;
+    let resumed = reopened
+        .auth_data(at_origin(
+            get("/api/v1/auth/session", Some(&session)),
+            &https_origin,
+        ))
+        .await;
+    assert_eq!(resumed["authenticated"], true);
+    assert_eq!(resumed["owner"]["email"], "owner@example.test");
+    let (_, fresh_login) = reopened
+        .issued_session(at_origin(
+            post_json(
+                LOGIN,
+                json!({
+                    "email": "owner@example.test",
+                    "password": "correct horse battery",
+                }),
+            ),
+            &https_origin,
+        ))
+        .await;
+    assert_eq!(fresh_login["authenticated"], true);
+
+    // Stop and verify re-running init-owner on the registered volume fails closed without mutating disk.
+    let (data, config) = reopened.stop().await;
+    let registered_snapshot = instance_snapshot(data.path());
+    std::fs::write(&pw_file, "different initial passphrase").unwrap();
+    let same_owner = run_cli_init_owner(
+        vec![
+            "--email".into(),
+            "  OWNER@example.test  ".into(),
+            "--password-file".into(),
+            pw_file.to_string_lossy().into_owned(),
+            "--public-origin".into(),
+            PUBLIC_ORIGIN.into(),
+            "--trusted-proxy".into(),
+            "192.0.2.0/24".into(),
+        ],
+        vec![
+            (
+                "MAILX_DATA_DIR".into(),
+                data.path().to_string_lossy().into_owned(),
+            ),
+            ("MAILX_MASTER_KEY".into(), master_key.clone()),
+        ],
+    )
+    .await;
+    assert_eq!(same_owner.status.code(), Some(3));
+    assert!(same_owner.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&same_owner.stderr).contains("different initial passphrase"));
+    assert_eq!(instance_snapshot(data.path()), registered_snapshot);
+    let duplicate = run_cli_init_owner(
+        vec![
+            "--data-dir".into(),
+            data.path().to_string_lossy().into_owned(),
+            "--email".into(),
+            "attacker@example.test".into(),
+        ],
+        vec![
+            ("MAILX_MASTER_KEY".into(), master_key.clone()),
+            ("MAILX_BODY_ORIGIN".into(), BODY_ORIGIN.into()),
+        ],
+    )
+    .await;
+    assert_eq!(duplicate.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&duplicate.stderr).contains("Owner is already registered"),
+        "stderr: {}",
+        String::from_utf8_lossy(&duplicate.stderr)
+    );
+    assert_eq!(instance_snapshot(data.path()), registered_snapshot);
+    let after_dup = Harness::open(data, config);
+    wait_for_ready(&after_dup.app).await;
+    let still_valid = after_dup
+        .auth_data(at_origin(
+            get("/api/v1/auth/session", Some(&session)),
+            &https_origin,
+        ))
+        .await;
+    assert_eq!(still_valid["authenticated"], true);
+    assert!(after_dup.state.shutdown().await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_generated_password_allows_login_and_keeps_the_session_after_restart() {
+    let master_key = "ab".repeat(32);
+    let gen_data = instance_dir();
+    let gen_dir_str = gen_data.path().to_string_lossy().into_owned();
+    let gen_out = run_cli_init_owner(
+        vec!["--email".into(), "generated@example.test".into()],
+        vec![
+            ("MAILX_DATA_DIR".into(), format!("  {gen_dir_str}  ")),
+            ("MAILX_MASTER_KEY".into(), master_key.clone()),
+            ("MAILX_BODY_ORIGIN".into(), BODY_ORIGIN.into()),
+        ],
+    )
+    .await;
+    assert!(gen_out.status.success());
+    let gen_stdout = String::from_utf8_lossy(&gen_out.stdout);
+    let initial_pw = gen_stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("Initial Password (printed once): "))
+        .expect("printed initial password")
+        .to_owned();
+    assert!(initial_pw.len() >= 16);
+
+    let gen_cfg = ServerConfig::from_lookup(|key| match key {
+        "MAILX_DATA_DIR" => Some(gen_dir_str.clone()),
+        "MAILX_MASTER_KEY" => Some(master_key.clone()),
+        "MAILX_BODY_ORIGIN" => Some(BODY_ORIGIN.to_owned()),
+        _ => None,
+    })
+    .unwrap();
+    let gen_harness = Harness::open(gen_data, gen_cfg);
+    wait_for_ready(&gen_harness.app).await;
+    let (gen_session, _) = gen_harness
+        .issued_session(post_json(
+            LOGIN,
+            json!({
+                "email": "generated@example.test",
+                "password": initial_pw,
+            }),
+        ))
+        .await;
+    let settings = gen_harness
+        .auth_data(gen_session.post(GET_SETTINGS, json!({})))
+        .await;
+    assert_eq!(
+        settings["access"]["trustedProxies"],
+        json!(["127.0.0.0/8", "::1"])
+    );
+    assert_eq!(settings["revision"], 0);
+    let (gen_data, gen_cfg) = gen_harness.stop().await;
+    let gen_reopened = Harness::open(gen_data, gen_cfg);
+    wait_for_ready(&gen_reopened.app).await;
+    let gen_resumed = gen_reopened
+        .auth_data(get("/api/v1/auth/session", Some(&gen_session)))
+        .await;
+    assert_eq!(gen_resumed["authenticated"], true);
+    assert!(gen_reopened.state.shutdown().await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_password_and_email_validation_unifies_trimming_across_web_setup_login_and_change() {
+    let harness = Harness::new();
+    for bad_setup in [
+        json!({
+            "email": "owner@exam_ple.test",
+            "displayName": "Owner",
+            "password": PASSWORD,
+        }),
+        json!({
+            "email": "owner@example.test",
+            "displayName": "Owner",
+            "password": "   1234567   ",
+        }),
+    ] {
+        harness
+            .assert_auth_error(
+                post_json(SETUP, bad_setup),
+                StatusCode::BAD_REQUEST,
+                "validation",
+            )
+            .await;
+    }
+
+    let (owner, _) = harness
+        .issued_session(post_json(
+            SETUP,
+            json!({
+                "email": "owner@example.test",
+                "displayName": "Owner",
+                "password": " \u{feff}phrase with spaces\u{85}  ",
+            }),
+        ))
+        .await;
+    wait_for_ready(&harness.app).await;
+
+    harness
+        .assert_unauthorized(
+            login(json!({ "password": "phrase  with  spaces" })),
+            "invalid_credentials",
+        )
+        .await;
+    let (_, clean_login) = harness
+        .issued_session(login(json!({ "password": "phrase with spaces" })))
+        .await;
+    assert_eq!(clean_login["authenticated"], true);
+
+    let (rotated, _) = harness
+        .issued_session(owner.post(
+            CHANGE_PASSWORD,
+            password_change(
+                "\u{85}phrase with spaces\u{feff}",
+                " \u{feff}next internal secret\u{85} ",
+            ),
+        ))
+        .await;
+    let (_, after_change) = harness
+        .issued_session(login(json!({ "password": "next internal secret" })))
+        .await;
+    assert_eq!(after_change["authenticated"], true);
+    assert_eq!(session_instance_id(&after_change), rotated.instance_id);
+    assert!(harness.state.shutdown().await);
+}

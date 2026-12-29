@@ -49,10 +49,8 @@ impl MasterKeySource {
                 if !path.is_file() {
                     return Err("MAILX_MASTER_KEY_FILE must name a readable key file".into());
                 }
-                Zeroizing::new(
-                    crate::secret_store::read_trimmed_first_line(path)
-                        .map_err(|e| format!("MAILX_MASTER_KEY_FILE: {e}"))?,
-                )
+                crate::secret_store::read_first_line(path)
+                    .map_err(|e| format!("MAILX_MASTER_KEY_FILE: {e}"))?
             }
         };
         parse_key_32(&raw)
@@ -102,7 +100,42 @@ pub(crate) fn normalize_origin(raw: &str, name: &str) -> Result<String, String> 
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
         return Err(format!("{name} must be an http:// or https:// origin"));
     }
+    if parsed.port() == Some(0) {
+        return Err(format!("{name} must not use port 0"));
+    }
     Ok(parsed.origin().ascii_serialization())
+}
+
+pub(crate) fn parse_data_dir(raw: &str, name: &str) -> Result<PathBuf, String> {
+    let trimmed = trim_data_path(raw, name)?;
+    if trimmed.is_empty() {
+        return Err(format!("{name} must name a directory"));
+    }
+    Ok(PathBuf::from(trimmed))
+}
+
+// A padded directory or a padded file naming that directory may select a
+// different instance. Only trim if the literal path does not exist.
+pub(crate) fn trim_data_path<'a>(raw: &'a str, name: &str) -> Result<&'a str, String> {
+    let trimmed = raw.trim();
+    if raw != trimmed {
+        match std::fs::symlink_metadata(raw) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            // Whitespace before a Windows drive letter makes the literal path invalid.
+            #[cfg(windows)]
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidFilename => {}
+            Err(error) => return Err(format!("cannot inspect {name}: {error}")),
+            Ok(_) => {
+                return Err(format!(
+                    "{name} names an existing path with leading or trailing whitespace"
+                ));
+            }
+        }
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(format!("{name} must not contain control characters"));
+    }
+    Ok(trimmed)
 }
 
 impl ServerConfig {
@@ -159,11 +192,10 @@ impl ServerConfig {
             String::new()
         };
 
-        let data_dir = get("MAILX_DATA_DIR").unwrap_or_else(|| "data".to_owned());
-        let data_dir = PathBuf::from(data_dir.trim());
-        if data_dir.as_os_str().is_empty() {
-            return Err("MAILX_DATA_DIR must name a directory".into());
-        }
+        let data_dir = match get("MAILX_DATA_DIR") {
+            Some(raw) => parse_data_dir(&raw, "MAILX_DATA_DIR")?,
+            None => PathBuf::from("data"),
+        };
         let static_dir: Option<PathBuf> = get_trimmed("MAILX_STATIC_DIR").map(Into::into);
         let web_branding = crate::web_branding::WebBrandingConfig::from_lookup(&get_trimmed)?;
 
@@ -288,6 +320,16 @@ mod tests {
             "https://b.test?x",
         ] {
             assert!(config(bad).is_err());
+        }
+        for port_zero in [
+            format!("{}://mail-body.example.net:0", "https"),
+            format!("{}://127.0.0.1:0", "http"),
+        ] {
+            assert!(config(&port_zero).is_err(), "{port_zero}");
+            assert!(
+                normalize_origin(&port_zero, "publicOrigin").is_err(),
+                "{port_zero}"
+            );
         }
     }
 }

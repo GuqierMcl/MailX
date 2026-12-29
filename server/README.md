@@ -27,7 +27,7 @@ MailX Server 是个人单用户自托管实例，当前处于测试阶段。主�
 | 路径 | 职责 |
 | --- | --- |
 | `src/lib.rs` | 库目标入口，向集成测试暴露 `api::router`、`body_server::router`、状态与配置模块 |
-| `src/main.rs` | 二进制入口，处理 `serve`、`healthcheck`、`reset-owner`、`recover-access` 子命令、运行时与信号处理、监听器装配和有序关闭 |
+| `src/main.rs` | 二进制入口，处理 `serve`、`healthcheck`、`init-owner`、`reset-owner`、`recover-access` 子命令、运行时与信号处理、监听器装配和有序关闭 |
 | `src/config.rs` | 从环境变量构造 `ServerConfig`，失败即拒绝启动；`MAILX_*_FILE` 由 `env_loader` 展开 |
 | `src/auth/settings.rs`、`src/api/instance.rs` | 实例配置与修订号、已登录的管理接口、提交后应用设置 |
 | `src/state.rs` | 进程内共享状态：配置、认证库（经 `run_auth` / `run_oauth_auth` 卸载到阻塞线程）、OIDC、实例生命周期、MCP 会话与 OAuth 限流器 |
@@ -105,6 +105,12 @@ cargo run -p mailx-server --locked -- serve
 使用本地密码登录已确认的主站后，可以[绑定一个 OIDC 身份](../docs/guides/zh-CN/self-hosting.md#绑定-oidc-身份)。回调验证与主人确认完成后，新绑定生效。更换或解除绑定会撤销先前的 OIDC 会话。
 
 `recover-access --origin http://127.0.0.1:8080` 在停机并取得实例独占锁后恢复回环访问。两个恢复命令都接受 `--data-dir` 或部署环境中的数据目录，校验有效邮件库快照的迁移记录。操作步骤见[备份与恢复](../docs/guides/zh-CN/self-hosting.md#备份与恢复)。
+
+直接运行或使用无参数的 `serve` 启动服务。数据目录优先取 `MAILX_DATA_DIR_FILE` 首行，再取 `MAILX_DATA_DIR`。两者均未配置时，本机使用 `data`，镜像默认设置了 `/data`。`init-owner`、`reset-owner` 和 `recover-access` 优先使用显式指定的 `--data-dir`，后两个命令缺少目录来源时会拒绝执行。
+
+停机后可用 `init-owner --email owner@example.com` 在空卷或待注册实例上创建主人。命令以服务用户读取 `--password-file` 指定文件的 UTF-8 首行，未指定时仅在提交成功后输出一次随机初始密码。Web 和命令行都忽略本地密码首尾的空白和 U+FEFF，创建或修改时按处理后的 UTF-8 长度检查 8 至 256 字节。主人、可选的 `--public-origin`、可重复的 `--trusted-proxy` 和审计记录在同一事务内写入。首次登录后请修改密码、启用 TOTP，按需在网页绑定 OIDC。
+
+自动部署每次启动前均可执行该命令。退出码 `0` 表示创建成功，`3` 表示实例校验通过且主人邮箱一致，此时保留原密码和配置。`1` 表示配置、实例、锁或邮箱不匹配等错误，`2` 表示参数用法错误。只在 `0` 或 `3` 时启动服务。建库后注册仍可能回滚，不能用数据库文件是否存在判断注册状态。详见[离线预置](../docs/guides/zh-CN/self-hosting.md#命令行离线预置主人可选)。
 
 `healthcheck` 按 `MAILX_BIND` 或 `MAILX_BIND_FILE` 访问主监听器的 `/api/v1/healthz`。通配地址使用对应 IPv4 或 IPv6 回环地址。`reset-owner` 仅对已注册且密钥匹配的实例重置主人凭据、TOTP 和恢复码，并撤销全部 Web 会话。请在本机保存一次性输出的临时密码、验证器密钥和 8 个恢复码，添加新的验证器条目后登录网页并修改密码。参数见 `mailx-server --help`。
 
