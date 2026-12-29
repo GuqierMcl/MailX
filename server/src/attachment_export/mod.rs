@@ -1,7 +1,13 @@
 //! Server-only, single-owner export of explicitly selected attachments.
 mod directory;
+mod files;
+mod history;
+mod jobs;
+mod locations;
 mod settings;
+mod shelving;
 mod storage;
+mod worker;
 
 use crate::{
     api::{api_ok, auth_err_response, require_authenticated_session_only},
@@ -95,11 +101,22 @@ pub(crate) struct Service {
     config: Arc<ServerConfig>,
     database: InstanceDatabase,
     available: bool,
+    worker: Arc<worker::Worker>,
 }
 impl Service {
     pub(crate) fn new(config: Arc<ServerConfig>, database: InstanceDatabase) -> Self {
         let available = database
-            .with_connection(|conn| prepare(conn).is_ok())
+            .with_connection(|conn| {
+                if prepare(conn).is_err() {
+                    return false;
+                }
+                if config.export_dir.is_none() {
+                    let pause = "UPDATE attachment_export_items SET status='waiting',wake=0
+                                 WHERE status IN ('queued','running')";
+                    return conn.execute(pause, []).is_ok();
+                }
+                true
+            })
             .unwrap_or(false);
         if !available {
             eprintln!("[mailx-server] attachment export storage unavailable");
@@ -108,6 +125,7 @@ impl Service {
             config,
             database,
             available,
+            worker: Arc::default(),
         }
     }
     // Call from blocking workers only. Never hold a DB guard across filesystem operations.
@@ -175,6 +193,14 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
             axum::routing::put(settings::favorite).delete(settings::favorite),
         )
         .route("/directories/test", post(settings::probe))
+        .route("/jobs", get(history::list).post(jobs::submit))
+        .route("/jobs/summary", get(history::summary))
+        .route("/jobs/batch", post(jobs::batch))
+        .route("/jobs/{id}", get(history::detail))
+        .route("/jobs/{id}/cancel", post(jobs::cancel))
+        .route("/jobs/{id}/retry", post(jobs::retry))
+        .route("/jobs/{id}/shelve", post(shelving::shelve))
+        .route("/jobs/{id}/unshelve", post(shelving::unshelve))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), authenticate))
         .with_state(state)

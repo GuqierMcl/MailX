@@ -92,7 +92,13 @@ pub(super) async fn update(
             }
             settings.enabled = req.enabled;
             settings.independent = req.independent;
+            let _permit = service
+                .worker
+                .cleanup
+                .try_read()
+                .map_err(|_| Failure::Busy)?;
             service.write(session, |db| settings.save(db))?;
+            drop(_permit);
             if let Some(runtime) = runtime {
                 runtime.emit_sse("attachment-export", json!({"settings":true}));
             }
@@ -151,8 +157,19 @@ pub(super) async fn create(
 ) -> Result<Response> {
     access
         .run(move |service, session| {
+            let _guard = service
+                .worker
+                .exclusive
+                .try_lock()
+                .map_err(|_| Failure::Busy)?;
             let dir = service.directory(&req.parent)?;
-            service.write(session, |_| Ok(()))?;
+            let parent = dir.identity()?;
+            service.write(session, |db| {
+                if locations::Location::reserved(db, &parent, &req.name, None)? {
+                    return Err(Failure::Conflict);
+                }
+                Ok(())
+            })?;
             let child = dir.create(&req.name)?;
             register(service, session, std::slice::from_ref(&child))?;
             Ok(child)
@@ -166,7 +183,14 @@ pub(super) async fn probe(
     access
         .run(move |service, session| {
             let links = service.directory(&req.id)?.probe()?;
-            service.write(session, |_| Ok(()))?;
+            service.write(session, |db| {
+                db.execute(
+                    "DELETE FROM attachment_export_pauses WHERE folder IN ('',?)",
+                    [&req.id],
+                )?;
+                Ok(())
+            })?;
+            service.worker.wake.notify_one();
             Ok(json!({"hardLinks":links}))
         })
         .await

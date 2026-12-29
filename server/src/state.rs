@@ -69,6 +69,8 @@ impl PreparedApp {
         if self.registered {
             self.state.lifecycle.owner_registered(&self.state.auth);
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        self.state.exports.start(Arc::downgrade(&self.state));
         self.state
     }
 }
@@ -168,12 +170,16 @@ impl AppState {
     }
 
     pub fn begin_shutdown(&self) {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        self.exports.stop();
         self.lifecycle.begin_shutdown();
     }
 
     /// Returns true when startup, queued work and OAuth have all settled.
     pub async fn shutdown(&self) -> bool {
         self.begin_shutdown();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        self.exports.drain().await;
         self.lifecycle.shutdown().await
     }
 

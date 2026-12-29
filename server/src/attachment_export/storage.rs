@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io::{self, Seek, Write},
+    io::{self, Read, Seek, Write},
     os::unix::fs::MetadataExt,
 };
 use uuid::Uuid;
@@ -22,6 +22,14 @@ pub(super) struct Stamp {
     pub identity: String,
     pub size: u64,
     pub digest: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct Pending {
+    pub parent: String,
+    pub temp: String,
+    pub name: String,
+    pub stamp: Stamp,
+    pub kind: String,
 }
 /// A temporary name owned by one in-flight write. It is never a published file.
 #[derive(Serialize, Deserialize)]
@@ -125,6 +133,8 @@ impl OpenDir {
             file,
             temp,
             identity,
+            kind: "copy",
+            expected: None,
             hash: Sha256::new(),
         })
     }
@@ -144,6 +154,108 @@ impl OpenDir {
         self.handle.sync_all()?;
         Ok(())
     }
+    pub fn duplicate(
+        &self,
+        source: &OpenDir,
+        name: &str,
+        expected: &Stamp,
+        independent: bool,
+        register: impl FnOnce(&Writing) -> Result<()>,
+        mut check: impl FnMut() -> Result<()>,
+    ) -> Result<Staged<'_>> {
+        let mut file = source.verify(name, expected)?;
+        if !independent {
+            let temp = random();
+            if link(self, source, name, &temp)? {
+                let link = Staged {
+                    dir: self,
+                    file,
+                    temp,
+                    identity: expected.identity.clone(),
+                    kind: "link",
+                    expected: Some(expected.clone()),
+                    hash: Sha256::new(),
+                };
+                register(&link.writing())?;
+                return Ok(link);
+            }
+        }
+        let mut copy = self.stage()?;
+        register(&copy.writing())?;
+        if !independent {
+            copy.kind = "fallback";
+        }
+        let mut buffer = vec![0; 64 * 1024];
+        loop {
+            check()?;
+            let n = file.read(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            copy.write_all(&buffer[..n])?;
+        }
+        if hex::encode(copy.hash.clone().finalize()) != expected.digest {
+            return Err(Failure::Changed);
+        }
+        Ok(copy)
+    }
+    // A journaled rename may already have succeeded when the process stopped.
+    pub fn resume(
+        &self,
+        base: &str,
+        pending: &Pending,
+        try_reserve: impl FnMut(&Pending) -> Result<bool>,
+    ) -> Result<Pending> {
+        if !file_component(base) || !file_component(&pending.name) || !temporary(&pending.temp) {
+            return Err(Failure::Invalid);
+        }
+        match self.verify(&pending.temp, &pending.stamp) {
+            Ok(_) => self.publish_pending(base, pending.clone(), try_reserve),
+            Err(Failure::Missing) => {
+                self.handle.sync_all()?;
+                self.verify(&pending.name, &pending.stamp)?;
+                Ok(pending.clone())
+            }
+            Err(e) => Err(e),
+        }
+    }
+    fn publish_pending(
+        &self,
+        base: &str,
+        mut pending: Pending,
+        mut try_reserve: impl FnMut(&Pending) -> Result<bool>,
+    ) -> Result<Pending> {
+        for n in 0..1000 {
+            if n > 0 {
+                pending.name = match base.rsplit_once('.') {
+                    Some((stem, ext)) => format!("{stem} ({n}).{ext}"),
+                    None => format!("{base} ({n})"),
+                };
+            }
+            if !try_reserve(&pending)? {
+                continue;
+            }
+            match rename(self, &pending.temp, &pending.name) {
+                Err(Failure::Conflict) => continue,
+                Err(error) => {
+                    // A remote filesystem can lose the reply after committing the rename.
+                    // Only retry from scratch when we can still verify the staged file.
+                    self.verify(&pending.temp, &pending.stamp)
+                        .map_err(|_| Failure::Unverified)?;
+                    return Err(error);
+                }
+                Ok(()) => {
+                    // A successful rename is irreversible here. Keep its journal if the
+                    // directory flush or the final verification is inconclusive.
+                    self.handle.sync_all().map_err(|_| Failure::Unverified)?;
+                    self.verify(&pending.name, &pending.stamp)
+                        .map_err(|_| Failure::Unverified)?;
+                    return Ok(pending);
+                }
+            }
+        }
+        Err(Failure::Conflict)
+    }
 }
 
 pub(super) struct Staged<'a> {
@@ -151,7 +263,9 @@ pub(super) struct Staged<'a> {
     file: File,
     temp: String,
     identity: String,
+    kind: &'static str,
     hash: Sha256,
+    expected: Option<Stamp>,
 }
 impl Write for Staged<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
@@ -183,6 +297,53 @@ impl Staged<'_> {
     pub fn digest(&self) -> String {
         hex::encode(self.hash.clone().finalize())
     }
+    pub fn publish(
+        mut self,
+        base: &str,
+        mut try_reserve: impl FnMut(&Pending) -> Result<bool>,
+        restore_write: impl FnOnce(&Writing) -> Result<()>,
+    ) -> Result<Pending> {
+        if !file_component(base) {
+            return Err(Failure::Invalid);
+        }
+        if self.kind != "link" {
+            self.file.sync_all()?;
+        }
+        let stamp = match self.expected.take() {
+            Some(stamp) => stamp,
+            None => Stamp {
+                identity: self.identity.clone(),
+                size: self.file.metadata()?.len(),
+                digest: self.digest(),
+            },
+        };
+        self.dir.verify(&self.temp, &stamp)?;
+        let pending = Pending {
+            parent: self.dir.identity()?,
+            stamp,
+            temp: self.temp.clone(),
+            name: base.into(),
+            kind: self.kind.into(),
+        };
+        let mut reserved = false;
+        let result = self.dir.publish_pending(base, pending, |candidate| {
+            let accepted = try_reserve(candidate)?;
+            reserved |= accepted;
+            Ok(accepted)
+        });
+        // A conflicting name can be a user's hard link to the same source.
+        // Retire the candidate in the journal before removing our temporary
+        // name, otherwise a restart can mistake that link for our rename.
+        if let Err(error) = result.as_ref()
+            && (*error == Failure::Unverified
+                || (reserved && restore_write(&self.writing()).is_err()))
+        {
+            // An inconclusive rename or journal write must retain both names.
+            self.temp.clear();
+            return Err(Failure::Unverified);
+        }
+        result
+    }
 }
 
 #[cfg(test)]
@@ -213,5 +374,120 @@ mod tests {
         drop(stage);
         assert_eq!(std::fs::read(path).unwrap(), b"replacement");
         assert_eq!(std::fs::read(other).unwrap(), b"unrelated");
+    }
+    #[test]
+    fn recovery_skips_a_preexisting_name() {
+        let root = crate::test_support::instance_dir();
+        let dir = OpenDir {
+            handle: File::open(root.path()).unwrap(),
+            info: Directory {
+                id: "root".into(),
+                path: String::new(),
+            },
+        };
+        std::fs::write(root.path().join("a.txt"), b"prior").unwrap();
+        let mut stage = dir.stage().unwrap();
+        stage.write_all(b"fresh").unwrap();
+        let pending = Pending {
+            parent: dir.identity().unwrap(),
+            name: "a.txt".into(),
+            temp: stage.temp.clone(),
+            stamp: inspect(&mut stage.file).unwrap(),
+            kind: "copy".into(),
+        };
+        let saved = dir.resume("a.txt", &pending, |_| Ok(true)).unwrap();
+        assert_eq!(saved.name, "a (1).txt");
+        assert_eq!(std::fs::read(root.path().join("a.txt")).unwrap(), b"prior");
+        assert_eq!(
+            std::fs::read(root.path().join(saved.name)).unwrap(),
+            b"fresh"
+        );
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
+    }
+    #[test]
+    fn independent_copy_stops_before_the_next_chunk() -> Result<()> {
+        let root = crate::test_support::instance_dir();
+        let dir = OpenDir {
+            handle: File::open(root.path())?,
+            info: Directory {
+                id: "root".into(),
+                path: String::new(),
+            },
+        };
+        let mut file = dir.stage()?;
+        file.write_all(&[42; 131072])?;
+        let a = file.publish("large", |_| Ok(true), |_| Ok(()))?;
+        let mut chunks = 0;
+        let result = dir.duplicate(
+            &dir,
+            &a.name,
+            &a.stamp,
+            true,
+            |_| Ok(()),
+            || {
+                chunks += 1;
+                if chunks == 2 {
+                    return Err(Failure::Conflict);
+                }
+                Ok(())
+            },
+        );
+        assert!(matches!(result, Err(Failure::Conflict)));
+        assert_eq!(chunks, 2);
+        assert_eq!(std::fs::read_dir(root.path())?.count(), 1);
+        Ok(())
+    }
+    #[test]
+    fn publish_link_copy_and_recover() {
+        let root = crate::test_support::instance_dir();
+        let dir = OpenDir {
+            handle: File::open(root.path()).unwrap(),
+            info: Directory {
+                id: "root".into(),
+                path: String::new(),
+            },
+        };
+        dir.create("其他").unwrap();
+        let other = dir.child("其他").unwrap();
+        let mut file = dir.stage().unwrap();
+        file.write_all(b"data").unwrap();
+        let a = file.publish("发票.pdf", |_| Ok(true), |_| Ok(())).unwrap();
+        dir.resume(&a.name, &a, |_| Ok(true)).unwrap();
+        let b = dir
+            .stage()
+            .unwrap()
+            .publish(&a.name, |_| Ok(true), |_| Ok(()))
+            .unwrap();
+        assert_eq!(b.name, "发票 (1).pdf");
+        assert_eq!(b.stamp.size, 0);
+        let linked = other
+            .duplicate(&dir, &a.name, &a.stamp, false, |_| Ok(()), || Ok(()))
+            .unwrap()
+            .publish(&a.name, |_| Ok(true), |_| Ok(()))
+            .unwrap();
+        let copy = other
+            .duplicate(&dir, &a.name, &a.stamp, true, |_| Ok(()), || Ok(()))
+            .unwrap()
+            .publish(&a.name, |_| Ok(true), |_| Ok(()))
+            .unwrap();
+        assert_eq!(linked.stamp, a.stamp);
+        assert_ne!(copy.stamp.identity, a.stamp.identity);
+        assert_eq!(copy.stamp.digest, a.stamp.digest);
+        std::fs::remove_file(root.path().join(&a.name)).unwrap();
+        other.verify(&linked.name, &linked.stamp).unwrap();
+        std::fs::write(root.path().join("其他").join(&a.name), b"edit").unwrap();
+        assert_eq!(
+            other.verify(&a.name, &a.stamp).unwrap_err(),
+            Failure::Changed
+        );
+        other.verify(&copy.name, &copy.stamp).unwrap();
+        assert!(
+            dir.stage()
+                .unwrap()
+                .publish("../bad", |_| Ok(true), |_| Ok(()))
+                .is_err()
+        );
+        assert!(fallback(Errno::XDEV) && fallback(Errno::MLINK));
+        assert!(!fallback(Errno::ACCESS) && !fallback(Errno::NOSPC));
     }
 }

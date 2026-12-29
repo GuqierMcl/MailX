@@ -159,6 +159,9 @@ impl Service {
     }
 }
 impl OpenDir {
+    pub fn identity(&self) -> Result<String> {
+        identity(&self.handle)
+    }
     fn require_entry(&self, name: &str) -> Result<()> {
         for entry in fs::Dir::read_from(&self.handle).map_err(lookup_error)? {
             if entry.map_err(lookup_error)?.file_name().to_bytes() == name.as_bytes() {
