@@ -698,6 +698,8 @@ function EmailCardContent({
               setImageDetailsSlot={setImageDetailsSlot}
               attachmentsOverride={decrypted ? toOpenPgpAttachmentSummaries(decrypted) : undefined}
               saveOneAttachment={decrypted ? (attachment, options) => props.client.saveOpenPgpAttachment(summary.id, Number(attachment.id), options) : undefined}
+              openOneAttachment={decrypted && props.client.openOpenPgpAttachment ? (attachment, options) => props.client.openOpenPgpAttachment!(summary.id, Number(attachment.id), options) : undefined}
+              copyOneAttachment={decrypted && props.client.copyOpenPgpAttachment ? (attachment, options) => props.client.copyOpenPgpAttachment!(summary.id, Number(attachment.id), options) : undefined}
               hideAttachmentButton={props.attachmentPosition === 'top'}
               onViewConversation={props.onViewConversation}
               bodyReloadVersion={props.bodyReloadVersion}

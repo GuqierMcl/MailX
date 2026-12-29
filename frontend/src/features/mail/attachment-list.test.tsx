@@ -4,7 +4,9 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { testClient } from '@/features/accounts/test-fixtures'
 import type { AttachmentSummary } from '@/generated/accounts'
-import { MailxClientError, type AttachmentSaveOutcome, type MailxClient } from '@/lib/mailx-client'
+import { MailxClientError, type AttachmentCopyOutcome, type AttachmentSaveOutcome, type MailxClient } from '@/lib/mailx-client'
+import * as hostCapabilities from '@/lib/host/capabilities'
+import { Toaster } from '@/components/ui/toast'
 import { createQueryClient, mailKeys } from '@/lib/query-client'
 import { AttachmentList } from './attachment-list'
 import { classifyAttachmentVisual, isPreviewableImageAttachment, middleTruncateFilename } from './attachment-format'
@@ -665,5 +667,108 @@ describe('attachment list', () => {
     const confirmDialog = await screen.findByRole('alertdialog')
     await userEvent.click(within(confirmDialog).getByRole('button', { name: '生成副本并打开' }))
     await waitFor(() => expect(openOne).toHaveBeenCalledWith(secret, { confirm: true }))
+  })
+
+  it('copies an attachment from both the inline button and the context menu, and omits copy when unavailable', async () => {
+    const copyAttachment = vi.fn().mockResolvedValue({ status: 'copied', fileName: report.filename } satisfies AttachmentCopyOutcome)
+    const copyText = vi.fn().mockResolvedValue(undefined)
+    const client = { ...testClient(), copyAttachment, copyText }
+    const { unmount } = render(<AttachmentList client={client} emailId="mail-1" attachments={[report]} />)
+
+    // Inline copy button triggers host file copy directly.
+    await userEvent.click(screen.getByRole('button', { name: '复制附件 季度报告.pdf' }))
+    await waitFor(() => expect(copyAttachment).toHaveBeenCalledWith('mail-1', report.id, undefined))
+
+    // Context menu offers "复制附件" distinctly from "复制文件名".
+    fireEvent.contextMenu(screen.getByText('季度报告.pdf'))
+    const menu = await screen.findByRole('menu', { name: '附件' })
+    expect(within(menu).getByRole('menuitem', { name: '复制附件' })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: '复制文件名' })).toBeInTheDocument()
+    await userEvent.click(within(menu).getByRole('menuitem', { name: '复制附件' }))
+    await waitFor(() => expect(copyAttachment).toHaveBeenCalledTimes(2))
+
+    unmount()
+
+    // Capability gate hides copy even when client.copyAttachment is defined.
+    const supportsSpy = vi.spyOn(hostCapabilities, 'supports').mockImplementation((cap) => cap !== 'osClipboardFiles')
+    try {
+      const { unmount: unmountBlocked } = render(<AttachmentList client={client} emailId="mail-1" attachments={[report]} />)
+      expect(screen.queryByRole('button', { name: '复制附件 季度报告.pdf' })).not.toBeInTheDocument()
+      fireEvent.contextMenu(screen.getByText('季度报告.pdf'))
+      const blockedMenu = await screen.findByRole('menu', { name: '附件' })
+      expect(within(blockedMenu).queryByRole('menuitem', { name: '复制附件' })).not.toBeInTheDocument()
+      expect(within(blockedMenu).getByRole('menuitem', { name: '复制文件名' })).toBeInTheDocument()
+      unmountBlocked()
+    } finally {
+      supportsSpy.mockRestore()
+    }
+
+    // Web/server-like client without copyAttachment hides both the inline button and menu item.
+    const webLikeClient = { ...testClient(), copyAttachment: undefined, copyText }
+    render(<AttachmentList client={webLikeClient} emailId="mail-1" attachments={[report]} />)
+    expect(screen.queryByRole('button', { name: '复制附件 季度报告.pdf' })).not.toBeInTheDocument()
+    fireEvent.contextMenu(screen.getByText('季度报告.pdf'))
+    const webMenu = await screen.findByRole('menu', { name: '附件' })
+    expect(within(webMenu).queryByRole('menuitem', { name: '复制附件' })).not.toBeInTheDocument()
+    expect(within(webMenu).getByRole('menuitem', { name: '复制文件名' })).toBeInTheDocument()
+  })
+
+  it('confirms decrypted OpenPGP copy, reports inline errors, prevents duplicate clicks, and toasts failures after unmount', async () => {
+    let finishPending!: (outcome: AttachmentCopyOutcome) => void
+    let rejectUnmounted!: (error: Error) => void
+    const copyOne = vi.fn()
+      .mockRejectedValueOnce(new Error('disk full'))
+      .mockResolvedValueOnce({ status: 'confirmationRequired', fileName: 'secret.pdf', decrypted: true } satisfies AttachmentCopyOutcome)
+      .mockResolvedValueOnce({ status: 'copied', fileName: 'secret.pdf' } satisfies AttachmentCopyOutcome)
+      .mockImplementationOnce(() => new Promise<AttachmentCopyOutcome>((resolve) => { finishPending = resolve }))
+      .mockImplementationOnce(() => new Promise<AttachmentCopyOutcome>((_resolve, reject) => { rejectUnmounted = reject }))
+    const secret: AttachmentSummary = {
+      id: '0',
+      filename: 'secret.pdf',
+      mimeType: 'application/pdf',
+      size: 512,
+      isInline: false,
+    }
+    const client = testClient()
+    const { rerender } = render(
+      <>
+        <Toaster />
+        <AttachmentList
+          client={client}
+          emailId="mail-pgp"
+          attachments={[secret]}
+          saveOne={vi.fn()}
+          copyOne={copyOne}
+        />
+      </>,
+    )
+
+    // 1. Rejection while mounted shows inline alert.
+    await userEvent.click(screen.getByRole('button', { name: '复制附件 secret.pdf' }))
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+
+    // 2. Decrypted attachment asks for plaintext copy confirmation before writing.
+    fireEvent.contextMenu(screen.getByText('secret.pdf'))
+    await userEvent.click(within(await screen.findByRole('menu', { name: '附件' })).getByRole('menuitem', { name: '复制附件' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(within(dialog).getByText('确认复制解密附件？')).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: '生成副本并复制' }))
+    await waitFor(() => expect(copyOne).toHaveBeenNthCalledWith(3, secret, { confirm: true }))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+    // 3. Pending copy disables the button and prevents duplicate invocations.
+    const copyBtn = screen.getByRole('button', { name: '复制附件 secret.pdf' })
+    await userEvent.click(copyBtn)
+    expect(copyBtn).toBeDisabled()
+    fireEvent.click(copyBtn)
+    expect(copyOne).toHaveBeenCalledTimes(4)
+    await act(async () => { finishPending({ status: 'copied', fileName: 'secret.pdf' }) })
+    await waitFor(() => expect(copyBtn).toBeEnabled())
+
+    // 4. Unmounting mid-copy (e.g. closing a popover) still surfaces rejection as a toast.
+    await userEvent.click(copyBtn)
+    rerender(<Toaster />)
+    await act(async () => { rejectUnmounted(new Error('network lost')) })
+    expect(await screen.findByRole('alert')).toHaveTextContent('无法复制附件')
   })
 })

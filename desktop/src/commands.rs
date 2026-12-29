@@ -1486,6 +1486,97 @@ pub(crate) async fn attachments_open(
     Ok(respond(result))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AttachmentCopyArgs {
+    email_id: String,
+    #[serde(default)]
+    attachment_id: Option<String>,
+    #[serde(default)]
+    decrypted_index: Option<u32>,
+    #[serde(default)]
+    confirm: bool,
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub(crate) enum AttachmentCopyOutcome {
+    Copied {
+        #[serde(rename = "fileName")]
+        file_name: String,
+    },
+    ConfirmationRequired {
+        #[serde(rename = "fileName")]
+        file_name: String,
+        decrypted: bool,
+    },
+}
+
+/// Stages one attachment as a writable owner-only local copy inside MailX's
+/// managed attachment store and places its file reference on the OS clipboard.
+/// Decrypted OpenPGP attachments require explicit confirmation before writing
+/// a temporary plaintext copy (24-hour retention + clipboard history exclusion).
+#[tauri::command]
+pub(crate) async fn attachments_copy(
+    window: WebviewWindow,
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<AttachmentCopyOutcome>, ()> {
+    use mailx_core::{AttachmentCopyKey, StageRequest, attachment_part_index};
+    let args = authorize(&window, "attachments_copy")
+        .and_then(|_| parse::<AttachmentCopyArgs>(request.body()));
+    let result = async {
+        let args = args?;
+        let core = state.core()?;
+        let (key, decrypted, file) = match (&args.attachment_id, args.decrypted_index) {
+            (Some(attachment_id), None) => {
+                let part = attachment_part_index(&args.email_id, attachment_id)
+                    .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+                let key = AttachmentCopyKey::regular_copy(&args.email_id, part)?;
+                let file = core
+                    .attachment_content(args.email_id.clone(), attachment_id.clone())
+                    .await?;
+                (key, false, file)
+            }
+            (None, Some(index)) => {
+                let key = AttachmentCopyKey::decrypted_copy(&args.email_id, index)?;
+                let file = core
+                    .openpgp_decrypted_attachment(args.email_id.clone(), index)
+                    .await?;
+                (key, true, file)
+            }
+            _ => return Err(AppError::validation("attachmentId")),
+        };
+        if decrypted && !args.confirm {
+            return Ok(AttachmentCopyOutcome::ConfirmationRequired {
+                file_name: file.info.file_name,
+                decrypted: true,
+            });
+        }
+        let store = state.attachment_store()?;
+        let file_name = file.info.file_name;
+        let outcome_name = file_name.clone();
+        let bytes = file.bytes;
+        tauri::async_runtime::spawn_blocking(move || {
+            let staged = store.stage_copy(StageRequest {
+                key: &key,
+                file_name: &file_name,
+                bytes: &bytes,
+                opened_at: mailx_core::unix_now(),
+            })?;
+            crate::verification_codes::write_clipboard_files(&app, &[staged.path], decrypted)
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        Ok(AttachmentCopyOutcome::Copied {
+            file_name: outcome_name,
+        })
+    }
+    .await;
+    Ok(respond(result))
+}
+
 struct ChannelAttachmentSink {
     tx: tokio::sync::mpsc::Sender<Vec<u8>>,
 }

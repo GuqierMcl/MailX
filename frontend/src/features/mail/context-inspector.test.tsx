@@ -100,8 +100,10 @@ describe('Reader Context Inspector (#379)', () => {
       }
     })
     client.getEmailContext.mockResolvedValue(contextSnapshot)
+    const copyAttachment = vi.fn().mockResolvedValue({ status: 'copied', fileName: 'contract.pdf' })
+    const desktopClient = { ...client, copyAttachment }
 
-    render(withTitleBar(<Workbench client={client} />))
+    render(withTitleBar(<Workbench client={desktopClient} />))
     const list = await screen.findByRole('list', { name: '邮件列表' })
     await userEvent.click(within(list).getByText('Q4 Launch Plan'))
     expect(await screen.findByRole('heading', { level: 2, name: 'Q4 Launch Plan' })).toBeInTheDocument()
@@ -118,12 +120,21 @@ describe('Reader Context Inspector (#379)', () => {
     expect(within(inspector).getByText('Contract Draft')).toBeInTheDocument()
     expect(within(inspector).getByText('contract.pdf')).toBeInTheDocument()
 
-    // Right-click a shared attachment to access quick actions including Open source email.
+    // Copy a shared attachment via inline button and context menu.
+    await userEvent.click(within(inspector).getByRole('button', { name: '复制附件' }))
+    await waitFor(() => expect(copyAttachment).toHaveBeenCalledWith(fromSummary.id, `${fromSummary.id}:1`))
+
+    // Right-click a shared attachment to access quick actions including Copy attachment and Open source email.
     fireEvent.contextMenu(within(inspector).getByText('contract.pdf'))
     const attachmentMenu = await screen.findByRole('menu', { name: '附件' })
+    expect(within(attachmentMenu).getByRole('menuitem', { name: '复制附件' })).toBeInTheDocument()
     expect(within(attachmentMenu).getByRole('menuitem', { name: '保存到…' })).toBeInTheDocument()
     expect(within(attachmentMenu).getByRole('menuitem', { name: '复制文件名' })).toBeInTheDocument()
-    await userEvent.click(within(attachmentMenu).getByRole('menuitem', { name: '打开原邮件' }))
+    await userEvent.click(within(attachmentMenu).getByRole('menuitem', { name: '复制附件' }))
+    await waitFor(() => expect(copyAttachment).toHaveBeenCalledTimes(2))
+
+    fireEvent.contextMenu(within(inspector).getByText('contract.pdf'))
+    await userEvent.click(within(await screen.findByRole('menu', { name: '附件' })).getByRole('menuitem', { name: '打开原邮件' }))
     expect(await screen.findByRole('heading', { level: 2, name: 'Contract Draft' })).toBeInTheDocument()
     await userEvent.click(await within(inspector).findByRole('button', { name: /回到锚点邮件：Q4 Launch Plan/ }))
     expect(await screen.findByRole('heading', { level: 2, name: 'Q4 Launch Plan' })).toBeInTheDocument()

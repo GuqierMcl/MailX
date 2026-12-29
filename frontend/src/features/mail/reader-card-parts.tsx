@@ -16,7 +16,7 @@ import type { MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
 import { AddressBoundary, AddressChip, AddressListRow, type AddressActions } from './address-popover'
 import { SelectableAddressList } from './selectable-address-list'
-import { HeaderAttachmentButton, type SaveOneAttachment } from './attachment-list'
+import { HeaderAttachmentButton, type CopyOneAttachment, type OpenOneAttachment, type SaveOneAttachment } from './attachment-list'
 import { PriorityMarkerSlot } from './blocked-sender-banner'
 import type { RespondKind } from './email-menu-actions'
 import { distinctReplyTo, formatFullTime, formatListTime } from './format'
@@ -134,6 +134,8 @@ export function MessageCardHeader({
   setImageDetailsSlot,
   attachmentsOverride,
   saveOneAttachment,
+  openOneAttachment,
+  copyOneAttachment,
   hideAttachmentButton = false,
   compactResponse = false,
   onViewConversation,
@@ -162,6 +164,8 @@ export function MessageCardHeader({
   setImageDetailsSlot: (el: HTMLSpanElement | null) => void
   attachmentsOverride?: AttachmentSummary[]
   saveOneAttachment?: SaveOneAttachment
+  openOneAttachment?: OpenOneAttachment
+  copyOneAttachment?: CopyOneAttachment
   hideAttachmentButton?: boolean
   compactResponse?: boolean
   onViewConversation?: () => void
@@ -298,6 +302,8 @@ export function MessageCardHeader({
                 emailId={summary.id}
                 attachments={headerAttachments}
                 saveOne={saveOneAttachment}
+                openOne={openOneAttachment}
+                copyOne={copyOneAttachment}
               />
             </FailureBoundary>
           )}

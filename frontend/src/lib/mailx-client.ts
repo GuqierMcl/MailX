@@ -355,6 +355,14 @@ export type AttachmentOpenOutcome =
     decrypted: boolean
   }
 
+export type AttachmentCopyOutcome =
+  | { status: 'copied'; fileName: string }
+  | {
+    status: 'confirmationRequired'
+    fileName: string
+    decrypted: boolean
+  }
+
 export type AttachmentSaveOutcome =
   | {
       status: 'saved'
@@ -800,6 +808,10 @@ export interface MailxClient {
   openAttachment?(emailId: string, attachmentId: string, options?: { confirm?: boolean }): Promise<AttachmentOpenOutcome>
   /** Main window. Opens a decrypted OpenPGP attachment with the system default program. */
   openOpenPgpAttachment?(emailId: string, index: number, options?: { confirm?: boolean }): Promise<AttachmentOpenOutcome>
+  /** Main window. Copies a stored attachment to the OS clipboard as a file reference. */
+  copyAttachment?(emailId: string, attachmentId: string, options?: { confirm?: boolean }): Promise<AttachmentCopyOutcome>
+  /** Main window. Copies a decrypted OpenPGP attachment to the OS clipboard as a file reference. */
+  copyOpenPgpAttachment?(emailId: string, index: number, options?: { confirm?: boolean }): Promise<AttachmentCopyOutcome>
   /** Main window. Validated static raster preview (JPEG/PNG) of an image attachment for the lightbox. */
   attachmentImagePreview?(emailId: string, attachmentId: string): Promise<ArrayBuffer>
   /** Main window. Validated raster image bound to an active body document token for the lightbox. */
@@ -1388,6 +1400,18 @@ export function createDesktopClient(): MailxClient {
       }),
     openOpenPgpAttachment: (emailId, index, options) =>
       call<AttachmentOpenOutcome>('attachments_open', {
+        emailId,
+        decryptedIndex: index,
+        confirm: Boolean(options?.confirm),
+      }),
+    copyAttachment: (emailId, attachmentId, options) =>
+      call<AttachmentCopyOutcome>('attachments_copy', {
+        emailId,
+        attachmentId,
+        confirm: Boolean(options?.confirm),
+      }),
+    copyOpenPgpAttachment: (emailId, index, options) =>
+      call<AttachmentCopyOutcome>('attachments_copy', {
         emailId,
         decryptedIndex: index,
         confirm: Boolean(options?.confirm),

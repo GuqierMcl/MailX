@@ -48,6 +48,8 @@ export type AttachmentContextMenuProps = {
   onPreview?: () => void
   onOpen?: () => void
   opening?: boolean
+  onCopy?: () => void
+  copying?: boolean
   directSave?: boolean
   onSave: (prompt?: boolean) => void
   saving?: boolean
@@ -71,6 +73,8 @@ export function AttachmentContextMenu({
   onPreview,
   onOpen,
   opening = false,
+  onCopy,
+  copying = false,
   directSave = false,
   onSave,
   saving = false,
@@ -81,7 +85,7 @@ export function AttachmentContextMenu({
   onOpenSourceEmail,
 }: AttachmentContextMenuProps) {
   useTranslation(['mail', 'contacts'])
-  const hasPrimaryGroup = Boolean(onPreview || onOpen)
+  const hasPrimaryGroup = Boolean(onPreview || onOpen || onCopy)
   const canUseNativeSave = supports('nativeSaveDialog')
   const canReveal = Boolean(revealToken && onReveal && supports('revealInFileManager'))
   const hasUtilityGroup = Boolean(rawFilename || onOpenSourceEmail)
@@ -106,6 +110,12 @@ export function AttachmentContextMenu({
           <ContextMenuItem disabled={opening} onClick={onOpen}>
             <HugeiconsIcon icon={SquareArrowUpRightIcon} />
             {onPreview ? t('mail:openWithDefaultApp') : t('mail:openAttachmentLabel')}
+          </ContextMenuItem>
+        )}
+        {onCopy && (
+          <ContextMenuItem disabled={copying} onClick={onCopy}>
+            <HugeiconsIcon icon={Copy01Icon} />
+            {t('mail:copyAttachmentLabel')}
           </ContextMenuItem>
         )}
         {hasPrimaryGroup && <ContextMenuSeparator />}

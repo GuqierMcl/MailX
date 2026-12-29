@@ -7,6 +7,7 @@ import {
   ArrowLeft01Icon,
   Attachment01Icon,
   Cancel01Icon,
+  Copy01Icon,
   Download04Icon,
   FlashIcon,
   Mail01Icon,
@@ -31,6 +32,7 @@ import { toast } from '@/components/ui/toast'
 import { ContactAvatar } from '@/features/contacts/contact-card-editor'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
+import { supports } from '@/lib/host/capabilities'
 import type { MailxClient } from '@/lib/mailx-client'
 import { contactKeys } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
@@ -244,6 +246,43 @@ export function ContextInspector({
     } catch (error) {
       if (activeEmailIdRef.current !== startedFor) return
       toast.error(t('contacts:attachmentOpenFailed'), { description: errorText(error) })
+    }
+  }
+
+  const [copyingKeys, setCopyingKeys] = useState<ReadonlySet<string>>(() => new Set())
+  const copyingRef = useRef<Set<string>>(new Set())
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+  const canCopyAttachment = Boolean(supports('osClipboardFiles') && client.copyAttachment)
+
+  const copyAttachment = async (item: CorrespondentAttachment) => {
+    if (!canCopyAttachment || !client.copyAttachment) return
+    const key = `${item.emailId}:${item.attachment.id}`
+    if (copyingRef.current.has(key)) return
+    copyingRef.current.add(key)
+    setCopyingKeys((prev) => new Set(prev).add(key))
+    try {
+      const outcome = await client.copyAttachment(item.emailId, item.attachment.id)
+      if (outcome.status === 'copied') {
+        toast.success(t('mail:attachmentCopied'))
+      }
+    } catch (error) {
+      toast.error(t('mail:attachmentCopyFailed'), { description: errorText(error) })
+    } finally {
+      copyingRef.current.delete(key)
+      if (mountedRef.current) {
+        setCopyingKeys((prev) => {
+          if (!prev.has(key)) return prev
+          const next = new Set(prev)
+          next.delete(key)
+          return next
+        })
+      }
     }
   }
 
@@ -524,6 +563,8 @@ export function ContextInspector({
                         rawFilename={item.attachment.filename}
                         onPreview={imgIdx >= 0 ? () => setPreviewIndex(imgIdx) : undefined}
                         onOpen={client.openAttachment ? () => void openAttachment(item) : undefined}
+                        onCopy={canCopyAttachment ? () => void copyAttachment(item) : undefined}
+                        copying={copyingKeys.has(tokenKey)}
                         directSave={directSave}
                         onSave={(prompt) => void saveAttachment(item, prompt)}
                         revealToken={revealTokens[tokenKey] ?? null}
@@ -553,6 +594,16 @@ export function ContextInspector({
                             {client.openAttachment && (
                               <IconButton label={t('contacts:openAttachment')} className="size-6" onClick={() => void openAttachment(item)}>
                                 <HugeiconsIcon icon={SquareArrowUpRightIcon} className="size-3" />
+                              </IconButton>
+                            )}
+                            {canCopyAttachment && (
+                              <IconButton
+                                label={t('mail:copyAttachmentLabel')}
+                                className="size-6"
+                                disabled={copyingKeys.has(tokenKey)}
+                                onClick={() => void copyAttachment(item)}
+                              >
+                                {copyingKeys.has(tokenKey) ? <Spinner className="size-3" aria-label={t('mail:copyingAttachment')} /> : <HugeiconsIcon icon={Copy01Icon} className="size-3" />}
                               </IconButton>
                             )}
                             <IconButton label={t('contacts:saveAttachment')} className="size-6" onClick={() => void saveAttachment(item)}>

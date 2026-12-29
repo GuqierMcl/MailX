@@ -182,6 +182,50 @@ describe('HeaderAttachmentButton', () => {
     expect(await screen.findByRole('dialog', { name: 'photo.png' })).toBeInTheDocument()
     expect(screen.queryByRole('dialog', { name: '附件' })).not.toBeInTheDocument()
   })
+
+  it('supports opening and confirmed copying of decrypted OpenPGP attachments inside HeaderAttachmentButton', async () => {
+    const secret: AttachmentSummary = {
+      id: '3',
+      filename: 'secret.txt',
+      mimeType: 'text/plain',
+      size: 15,
+      isInline: false,
+    }
+    const openOne = vi.fn()
+      .mockResolvedValueOnce({ status: 'confirmationRequired', fileName: 'secret.txt', mimeType: 'text/plain', risk: 'none', decrypted: true })
+      .mockResolvedValueOnce({ status: 'opened', fileName: 'secret.txt' })
+    const copyOne = vi.fn()
+      .mockResolvedValueOnce({ status: 'confirmationRequired', fileName: 'secret.txt', decrypted: true })
+      .mockResolvedValueOnce({ status: 'copied', fileName: 'secret.txt' })
+    render(
+      <HeaderAttachmentButton
+        client={testClient()}
+        emailId="mail-pgp"
+        attachments={[secret]}
+        saveOne={vi.fn()}
+        openOne={openOne}
+        copyOne={copyOne}
+      />,
+    )
+
+    await userEvent.click(screen.getByRole('button', { name: /1 个附件/ }))
+    const popover = await screen.findByRole('dialog', { name: '附件' })
+
+    // Inline copy button triggers confirmation dialog while keeping popover alive.
+    await userEvent.click(within(popover).getByRole('button', { name: '复制附件 secret.txt' }))
+    const copyDialog = await screen.findByRole('alertdialog')
+    expect(within(copyDialog).getByText('确认复制解密附件？')).toBeInTheDocument()
+    await userEvent.click(within(copyDialog).getByRole('button', { name: '生成副本并复制' }))
+    await waitFor(() => expect(copyOne).toHaveBeenLastCalledWith(secret, { confirm: true }))
+
+    // Context menu open also works for decrypted attachments inside the popover.
+    fireEvent.contextMenu(within(popover).getByText('secret.txt'))
+    await userEvent.click(within(await screen.findByRole('menu', { name: '附件' })).getByRole('menuitem', { name: '打开' }))
+    const openDialog = await screen.findByRole('alertdialog')
+    expect(within(openDialog).getByText('确认打开解密附件？')).toBeInTheDocument()
+    await userEvent.click(within(openDialog).getByRole('button', { name: '生成副本并打开' }))
+    await waitFor(() => expect(openOne).toHaveBeenLastCalledWith(secret, { confirm: true }))
+  })
 })
 
 describe('header attachment button in EmailView and ConversationView', () => {
