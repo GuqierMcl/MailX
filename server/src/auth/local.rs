@@ -1,5 +1,6 @@
 //! Local sign-in and reauthentication use separate rate limits and share single-use factors.
 
+use super::sessions::LoginSource;
 use std::collections::HashSet;
 
 use chrono::Utc;
@@ -139,7 +140,12 @@ impl AuthStore {
         )
         .map_err(database_error)?;
         super::record_audit_tx(tx, action, "{}")?;
-        Self::issue_session_at(tx, &session.login_method, now, session.expires_at)
+        let created = Self::issue_session_at(tx, &session.login_method, now, session.expires_at)?;
+        tx.execute("UPDATE web_session_details SET session_hash=?1, public_id=?2, claim_id=NULL,claim_until=NULL,claim_through=NULL WHERE session_hash=?3",
+          params![sha256_hex(&created.cookie_value),uuid::Uuid::new_v4().to_string(),session.session_hash]).map_err(database_error)?;
+        tx.execute("DELETE FROM sessions WHERE revoked_at IS NOT NULL", [])
+            .map_err(database_error)?;
+        Ok(created)
     }
 
     pub(crate) fn change_password(
@@ -268,7 +274,7 @@ impl AuthStore {
             email,
             password,
             totp_or_recovery,
-            client_ip,
+            &LoginSource::new(client_ip.into(), ""),
             previous_cookie,
             false,
         )
@@ -279,7 +285,7 @@ impl AuthStore {
         email: &str,
         password: &str,
         totp_or_recovery: Option<&str>,
-        client_ip: &str,
+        source: &LoginSource,
         previous_cookie: Option<&str>,
         remember_me: bool,
     ) -> Result<CreatedSession, AuthError> {
@@ -289,7 +295,7 @@ impl AuthStore {
             SESSION_TTL_SECS
         };
         let created = self.with_verified_local_account(
-            email, password, totp_or_recovery, client_ip, None,
+            email, password, totp_or_recovery, &source.ip, None,
             |tx, now| {
                 if let Some(previous) = previous_cookie {
                     tx.execute(
@@ -297,8 +303,7 @@ impl AuthStore {
                         params![now, sha256_hex(previous.trim())],
                     ).map_err(database_error)?;
                 }
-                super::record_audit_tx(&tx, "local_login", "{}")?;
-                let session = Self::issue_session_at(&tx, LOCAL_PROVIDER, now, now + ttl)?;
+                let session = Self::issue_login(&tx, LOCAL_PROVIDER, now, now + ttl,"local_login",source)?;
                 tx.commit().map_err(database_error)?;
                 Ok(session)
             },
@@ -507,11 +512,14 @@ mod tests {
     fn password_only_owner(dir: &std::path::Path) -> (AuthStore, CreatedSession) {
         let store = AuthStore::open(dir).unwrap();
         let created = store
-            .setup_password_only(&LocalSetupRequest {
-                email: "owner@example.test".into(),
-                display_name: "Owner".into(),
-                password: PASSWORD.into(),
-            })
+            .setup_password_only(
+                &LocalSetupRequest {
+                    email: "owner@example.test".into(),
+                    display_name: "Owner".into(),
+                    password: PASSWORD.into(),
+                },
+                &Default::default(),
+            )
             .unwrap();
         (store, created)
     }
@@ -526,7 +534,7 @@ mod tests {
                     "owner@example.test",
                     PASSWORD,
                     None,
-                    "test",
+                    &LoginSource::new("test".into(), ""),
                     None,
                     remember,
                 )

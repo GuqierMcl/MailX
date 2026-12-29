@@ -156,6 +156,7 @@ pub(super) async fn callback(
     State(state): State<Arc<AppState>>,
     axum::Extension(snapshot): axum::Extension<Arc<InstanceSettings>>,
     headers: HeaderMap,
+    peer: Option<axum::Extension<axum::extract::ConnectInfo<SocketAddr>>>,
     Query(query): Query<Callback>,
 ) -> Response {
     let Some(raw_state) = query.state else {
@@ -204,7 +205,18 @@ pub(super) async fn callback(
         None if query.error.as_deref() == Some("access_denied") => {
             redirect_found("/?auth_error=access_denied")
         }
-        None => complete_login(&state, &snapshot, tx, cookie, code, query.iss.as_deref()).await,
+        None => {
+            complete_login(
+                &state,
+                &snapshot,
+                tx,
+                cookie,
+                code,
+                query.iss.as_deref(),
+                super::login_source(&headers, peer.map(|p| p.0.0), &snapshot.values.access),
+            )
+            .await
+        }
     };
     if let Ok(value) = header::HeaderValue::from_str(&clear_cookie) {
         response.headers_mut().append(header::SET_COOKIE, value);
@@ -262,6 +274,7 @@ async fn complete_login(
     cookie: Option<String>,
     code: Option<&str>,
     issuer: Option<&str>,
+    source: crate::auth::sessions::LoginSource,
 ) -> Response {
     let Some(provider) = snapshot.provider.as_ref() else {
         return redirect_found(LOGIN_FAILED);
@@ -273,7 +286,7 @@ async fn complete_login(
     let revision = snapshot.revision;
     let login = state
         .run_login(cookie, move |auth, previous| {
-            auth.login_oidc(&issuer, &subject, revision, previous)
+            auth.login_oidc(&issuer, &subject, revision, &source, previous)
         })
         .await;
     match login {

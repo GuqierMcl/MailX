@@ -174,6 +174,7 @@ impl Instance {
         } else if verify_instance(&conn, &master)?.0 != id {
             return Err("Instance changed while opening its database".into());
         }
+        auth::sessions::initialize(&mut conn).map_err(database_error)?;
         let vault = Arc::new(vault);
         let auth = AuthStore::from_instance(
             conn,
@@ -1081,7 +1082,7 @@ mod tests {
             assert!(
                 instance
                     .auth
-                    .complete_owner_setup(&setup.prepare_token, &code)
+                    .complete_owner_setup(&setup.prepare_token, &code, &Default::default())
                     .is_err()
             );
             assert!(!auth::existing_owner(&instance.auth.lock_conn().unwrap()).unwrap());

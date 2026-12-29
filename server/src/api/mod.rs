@@ -864,8 +864,15 @@ async fn auth_local_setup_complete(
     ) {
         return auth_err_response(e);
     }
+    let source = login_source(
+        &headers,
+        peer.as_ref().map(|p| p.0.0),
+        state.settings().access_for(&headers),
+    );
     let (created, recovery_codes) = match state
-        .register_owner(move |auth| auth.complete_owner_setup(&req.prepare_token, &req.totp_code))
+        .register_owner(move |auth| {
+            auth.complete_owner_setup(&req.prepare_token, &req.totp_code, &source)
+        })
         .await
     {
         Ok(res) => res,
@@ -896,8 +903,13 @@ async fn auth_local_setup(
     ) {
         return auth_err_response(e);
     }
+    let source = login_source(
+        &headers,
+        peer.as_ref().map(|p| p.0.0),
+        state.settings().access_for(&headers),
+    );
     let created = match state
-        .register_owner(move |auth| auth.setup_password_only(&req))
+        .register_owner(move |auth| auth.setup_password_only(&req, &source))
         .await
     {
         Ok(created) => created,
@@ -911,6 +923,20 @@ async fn auth_local_setup(
         peer.map(|p| p.0.0),
     )
     .await
+}
+
+fn login_source(
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+    access: &crate::access::Access,
+) -> crate::auth::sessions::LoginSource {
+    crate::auth::sessions::LoginSource::new(
+        extract_client_ip(headers, peer, access),
+        headers
+            .get(header::USER_AGENT)
+            .and_then(|s| s.to_str().ok())
+            .unwrap_or_default(),
+    )
 }
 
 pub(crate) fn extract_client_ip(
@@ -958,7 +984,7 @@ async fn auth_local_login(
         return auth_err_response(e);
     }
     let peer_addr = peer.map(|axum::extract::Extension(ConnectInfo(addr))| addr);
-    let client_ip = extract_client_ip(&headers, peer_addr, access);
+    let source = login_source(&headers, peer_addr, access);
     let prev_cookie = extract_session_cookie(&headers);
 
     let created = match state
@@ -967,7 +993,7 @@ async fn auth_local_login(
                 &req.email,
                 &req.password,
                 req.totp_code.as_deref(),
-                &client_ip,
+                &source,
                 previous,
                 req.remember_me,
             )
