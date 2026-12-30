@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ContextMenu as ContextMenuPrimitive } from '@base-ui/react/context-menu'
-import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual'
+import { defaultRangeExtractor, useVirtualizer, type Range, type Virtualizer } from '@tanstack/react-virtual'
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -48,13 +48,13 @@ import { dateGroupBoundaries, emailDateGroup, formatGroupedListTime, type DateGr
 import { formatListTime, formatScheduledTime } from './format'
 import { effectiveInboxTime } from './snooze-presets'
 import { useMinuteClock } from '@/features/now/visit'
-import { resolveSwipeAction, useInboxSwipe, type InboxSwipe } from './inbox-swipe'
-import { EmailCard, type RowClick, type RowHoverController } from './email-card'
+import { resolveSwipeAction, resolveSwipeVisual, useInboxSwipe, type InboxSwipe, type SwipeVisualCapabilities } from './inbox-swipe'
+import { MemoizedEmailCard, type RowClick, type RowHoverController } from './email-card'
 import { categoryIconElement } from './category-utils'
 import { InboxViewCards } from './inbox-view-picker'
 import { SplitInboxBar, type SplitInboxBarProps } from './split-inbox-bar'
 import { useBodyWarmup } from './use-body-warmup'
-import type { MailDragData } from './folder-dnd'
+import type { MailDragItem } from './folder-dnd'
 import { parseMailSearchHighlights, type SearchHighlightMap } from './search-highlight'
 import type { MailSearchQuery } from './date-search'
 import { hasActiveMailSearch, mailSearchSearchesBody } from './search-operators'
@@ -65,10 +65,10 @@ import { SelectionHeader, type SelectionActions } from './selection-header'
 import { TagDot } from './tag-badge'
 import { escapeBelongsToSomethingElse } from './use-close-on-escape'
 import { useLocalDate } from './use-local-date'
-import { isRowPicked, rowMembers, type ListSelection } from './use-list-selection'
-import { useGaveUpVersion } from './preview-gave-up'
+import { isRowPicked, type ListSelection } from './use-list-selection'
+import { isGivenUp, useGaveUpVersion } from './preview-gave-up'
 import { usePreviewRequests } from './use-preview-requests'
-import type { VerificationCodes, VerificationTarget } from './use-verification-codes'
+import { readyVerificationCode, type VerificationCodes, type VerificationTarget } from './use-verification-codes'
 import type { OpenIntent } from '@/features/outbox/use-compose'
 
 export type ListFilter = 'all' | 'unread' | 'priority'
@@ -1037,9 +1037,43 @@ const LIST_PADDING = 12
 const OVERSCAN = 8
 /** Ask for the next page once the last visible row is this close to the end. */
 const LOAD_MORE_THRESHOLD = 10
+/** Quiet time after the last scroll event before pointer hover resumes. */
+const SCROLL_IDLE_MS = 120
+/** Trailing debounce for verification-code requests while actively scrolling. */
+const CODE_REQUEST_SCROLL_DEBOUNCE_MS = 150
+const EMPTY_DRAG_ITEMS: MailDragItem[] = []
 
-function rootPixels(rem: number) {
-  return rem * (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16)
+function readRootFontSizePx() {
+  if (typeof document === 'undefined') return 16
+  return parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+}
+
+/**
+ * Returns a referentially stable callback that always invokes the latest closure.
+ * Safe to pass as props to memoized children (unlike React's `useEffectEvent`,
+ * which is restricted to Effects).
+ */
+function useStableCallback<Args extends unknown[], R>(fn: (...args: Args) => R): (...args: Args) => R {
+  const ref = useRef(fn)
+  useLayoutEffect(() => { ref.current = fn })
+  return useCallback((...args: Args) => ref.current(...args), [])
+}
+
+function getRowVerificationToken(
+  verification: VerificationCodes | undefined,
+  emailId: string,
+  enabled: boolean,
+): string {
+  if (!enabled || !verification) return ''
+  try {
+    const code = readyVerificationCode(verification.status(emailId))
+    if (!code) return ''
+    const busy = verification.busy(emailId) ? '1' : '0'
+    const copied = verification.copied(emailId, code.recognitionId) ? '1' : '0'
+    return `${code.code}\0${code.recognitionId}\0${busy}\0${copied}`
+  } catch {
+    return 'error'
+  }
 }
 
 const DATE_GROUP_LABELS = {
@@ -1161,6 +1195,7 @@ type VirtualRowsProps = {
 
 function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, stale, selectedId, listDensity, listDividers, showOfflineMarker, previewLines, mailboxLabel, tagIndicator, groupByDate, weekStartsOn, onRequestPreviews, onWarmBody, onPrefetchEmail, verification, onFlag, onArchive, onSnooze, onUnsnooze, onOpenCustomSnooze, canSnooze, onSetAside, onUnsetAside, canSetAside, onWatchReply, onUnwatchReply, onOpenCustomWatchReply, canWatchReply, onDelete, onRemoveLocal, canArchive, onRespond, hasMore, loadingMore, refreshing, loadMoreError, windowCapped, searchHint, searchScopeSwitch, highlightMap, onSelect, onLoadMore, canDragEmails, selection, viewingContact, onOpenSenderGroup, onViewContact, onAggregate, onRenameAggregation, onGroupMode, onSubjectAction, isAggregated, onSetPriority, isPriority, onBlockSender, onUnblockSender, isBlocked, isOwnSender, categories, categoriesById, getSenderCategory, onSetSenderCategory, onCreateCategory, onEditCategory, onOpenCategory, onSwitchCategoryToSplit, onMarkCategoryRead, onArchiveCategory, activeTagId = null, tags, tagsById, onToggleTag, onOpenTagPicker, onCreateRule, onAiCreateRule, canAiCreateRule, onPrint, initialScrollTop, scrollRestore, onScrollOffset, reveal, historyCoverage, hasDateFilter, onDateGroup }: VirtualRowsProps) {
   const { i18n } = useTranslation()
+  const locale = i18n.resolvedLanguage ?? i18n.language ?? 'zh-CN'
   const dates = useDateBoundaries(weekStartsOn)
   const boundaries = groupByDate ? dates : null
   const { rows, indexes: rowIndexes } = useMemo(() => {
@@ -1178,17 +1213,32 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
     }
     return { rows, indexes }
   }, [emails, boundaries])
+  const accountsById = useMemo(
+    () => (accounts ? new Map(accounts.map((account) => [account.id, account])) : null),
+    [accounts],
+  )
   const minuteNow = useMinuteClock()
   const now = useMemo(() => new Date(minuteNow), [minuteNow])
   const viewportRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const searchHintRef = useRef<HTMLDivElement>(null)
+  const searchHintHeightRef = useRef(0)
   const hoveredRowRef = useRef<string | null>(null)
   const pointerRef = useRef<{ x: number; y: number } | null>(null)
+  const isScrollingRef = useRef(false)
+  const scrollIdleTimerRef = useRef<number | null>(null)
+  const pendingCodeRequestRef = useRef<{
+    key: string
+    targets: VerificationTarget[]
+    requestCodes: (targets: VerificationTarget[]) => void
+  } | null>(null)
+  const lastRequestedCodeKeyRef = useRef('')
+  const codeDebounceTimerRef = useRef<number | null>(null)
   const hoverControllers = useRef<Map<string, RowHoverController>>(new Map())
   const dateLayout = groupByDate ? `${weekStartsOn}:${dates.today}` : ''
   const scrollAnchor = useRef<{ layout: string; id: string; index: number; position: number } | null>(null)
   const [focusedId, setFocusedId] = useState<string | null>(null)
+  const [rootFontSizePx, setRootFontSizePx] = useState(readRootFontSizePx)
   const registerHover = useCallback((emailId: string, controller: RowHoverController | null) => {
     if (controller) hoverControllers.current.set(emailId, controller)
     else hoverControllers.current.delete(emailId)
@@ -1198,6 +1248,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
   useLayoutEffect(() => { latestRows.current = { rows, rowIndexes } })
   const onPointerHoverStart = useCallback((emailId: string, point: { x: number; y: number }) => {
     pointerRef.current = point
+    if (isScrollingRef.current) return
     const previous = hoveredRowRef.current
     if (previous && previous !== emailId) hoverControllers.current.get(previous)?.leaveFromShift()
     hoveredRowRef.current = emailId
@@ -1218,10 +1269,13 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
   const menuReturnFocus = useRef<HTMLElement | null>(null)
   // Old rows of the previous mailbox, and selection mode (whose header holds the
   // batch actions), offer no per-message menu.
-  const menuDisabled = stale || Boolean(selection?.active)
+  const selectionActive = Boolean(selection?.active)
+  const menuDisabled = stale || selectionActive
   // Hiding the controlled popup alone would reopen it when the list is enabled again.
   if (menuDisabled && menu?.open) setMenu({ ...menu, open: false })
   const menuOpenId = !menuDisabled && menu?.open ? menu.email.id : null
+  const latestGuards = useRef({ stale, selectionActive, menuOpenId, dateLayout })
+  useLayoutEffect(() => { latestGuards.current = { stale, selectionActive, menuOpenId, dateLayout } })
   const swipeEnabled = Boolean(swipe && (swipe.swipeLeft !== 'none' || swipe.swipeRight !== 'none') && !menuDisabled && !menuOpenId)
   const swipeAction = (email: EmailSummary, side: 'left' | 'right') => swipe && swipeEnabled
     ? resolveSwipeAction(email, side === 'left' ? swipe.swipeLeft : swipe.swipeRight,
@@ -1260,16 +1314,46 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
   )
   const metrics = DENSITY_METRICS[listDensity]
   const emailRem = metrics.baseRem + (previewLines === 'none' ? 0 : metrics.previewGapRem + PREVIEW_ROWS[previewLines])
-  const estimateSize = (index: number) => rootPixels('heading' in rows[index] ? DATE_HEADING_REM : emailRem)
+  const emailPx = Math.round(emailRem * rootFontSizePx)
+  const dateHeadingPx = Math.round(DATE_HEADING_REM * rootFontSizePx)
+  const getScrollElement = useCallback(() => viewportRef.current, [])
+  const getItemKey = useCallback((index: number) => rows[index]!.key, [rows])
+  const estimateSize = useCallback(
+    (index: number) => ('heading' in rows[index]! ? dateHeadingPx : emailPx),
+    [rows, dateHeadingPx, emailPx],
+  )
+  const measureRowElement = useCallback(
+    (
+      element: HTMLDivElement,
+      entry: ResizeObserverEntry | undefined,
+      instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
+    ) => {
+      const index = Number(element.dataset.index)
+      const fallback = () => {
+        const row = rows[index]
+        return row && 'heading' in row ? dateHeadingPx : emailPx
+      }
+      if (entry?.borderBoxSize?.[0]) {
+        return Math.round(entry.borderBoxSize[0].blockSize) || fallback()
+      }
+      if (!entry) {
+        const key = rows[index]?.key
+        const cached = key !== undefined ? instance.itemSizeCache.get(key) : undefined
+        if (typeof cached === 'number' && cached > 0) return cached
+      }
+      return Math.round(element.getBoundingClientRect().height) || fallback()
+    },
+    [rows, dateHeadingPx, emailPx],
+  )
   // The React Compiler cannot memoize the virtualizer, which is fine: nothing here relies on it.
   // eslint-disable-next-line react-hooks/incompatible-library
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
     count: rows.length,
-    getScrollElement: () => viewportRef.current,
-    getItemKey: (index) => rows[index].key,
+    getScrollElement,
+    getItemKey,
     estimateSize,
-    // A row that is not laid out (zero height) keeps the estimate instead of collapsing.
-    measureElement: (element) => element.getBoundingClientRect().height || estimateSize(Number(element.dataset.index)),
+    // Round ResizeObserver and fallback measurements consistently and reuse cached sizes on remount.
+    measureElement: measureRowElement,
     gap: metrics.rowGap,
     paddingStart: LIST_PADDING,
     paddingEnd: LIST_PADDING,
@@ -1278,6 +1362,35 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
     // Coming back to a list: start where the user left it.
     initialOffset: initialScrollTop,
   })
+
+  const hasSearchBanner = Boolean(searchHint || searchScopeSwitch)
+  useLayoutEffect(() => {
+    const node = searchHintRef.current
+    if (!hasSearchBanner || !node) {
+      searchHintHeightRef.current = 0
+      return
+    }
+    searchHintHeightRef.current = node.offsetHeight
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver((entries) => {
+      const height = entries[0]?.borderBoxSize?.[0]?.blockSize ?? node.offsetHeight
+      searchHintHeightRef.current = Math.round(height)
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [hasSearchBanner])
+
+  const updateScrollAnchor = useCallback((offset: number) => {
+    const currentRows = latestRows.current.rows
+    const localOffset = offset - searchHintHeightRef.current
+    const first = virtualizer.getVirtualItemForOffset(Math.max(0, localOffset))
+    let index = first ? first.index + Number(first.end <= localOffset) : 0
+    if (currentRows[index] && 'heading' in currentRows[index]) index++
+    const row = currentRows[index]
+    scrollAnchor.current = row && 'email' in row
+      ? { layout: latestGuards.current.dateLayout, id: row.email.id, index, position: row.position }
+      : null
+  }, [virtualizer])
 
   // Keep the same visible message at the same offset when dates are regrouped.
   useLayoutEffect(() => {
@@ -1291,17 +1404,12 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
       if (index !== undefined && row && 'email' in row) {
         const mailDelta = row.position - previous.position
         const headingDelta = index - previous.index - mailDelta
-        offset += mailDelta * (rootPixels(emailRem) + metrics.rowGap) + headingDelta * (rootPixels(DATE_HEADING_REM) + metrics.rowGap)
+        offset += mailDelta * (emailPx + metrics.rowGap) + headingDelta * (dateHeadingPx + metrics.rowGap)
         virtualizer.scrollToOffset(offset)
       }
     }
-    const localOffset = offset - (searchHintRef.current?.offsetHeight ?? 0)
-    const first = virtualizer.getVirtualItemForOffset(Math.max(0, localOffset))
-    let index = first ? first.index + Number(first.end <= localOffset) : 0
-    if (rows[index] && 'heading' in rows[index]) index++
-    const row = rows[index]
-    scrollAnchor.current = row && 'email' in row ? { layout: dateLayout, id: row.email.id, index, position: row.position } : null
-  })
+    updateScrollAnchor(offset)
+  }, [dateLayout, rows, rowIndexes, emailPx, dateHeadingPx, metrics.rowGap, virtualizer, updateScrollAnchor])
 
   const appliedScrollSeq = useRef<number | null>(null)
   useLayoutEffect(() => {
@@ -1325,8 +1433,8 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
 
   // When a hovered row leaves or moves in the list (delete, archive, mark read in Unread,
   // sync), hand hover to whichever email row shifted under the stationary pointer.
-  const selectionActive = Boolean(selection?.active)
   useLayoutEffect(() => {
+    if (isScrollingRef.current) return
     const previous = hoveredRowRef.current
     if (!previous) return
     if (stale || selectionActive || menuOpenId !== null) {
@@ -1348,39 +1456,95 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
     if (next !== null) hoverControllers.current.get(next)?.enterFromShift()
   }, [rows, rowIndexes, stale, selectionActive, menuOpenId])
 
-  // Report the scroll offset so the caller can come back to it later.
+  const flushPendingCodeRequest = useCallback(() => {
+    if (codeDebounceTimerRef.current !== null) {
+      window.clearTimeout(codeDebounceTimerRef.current)
+      codeDebounceTimerRef.current = null
+    }
+    const pending = pendingCodeRequestRef.current
+    if (!pending) return
+    pendingCodeRequestRef.current = null
+    if (pending.key === lastRequestedCodeKeyRef.current) return
+    lastRequestedCodeKeyRef.current = pending.key
+    pending.requestCodes(pending.targets)
+  }, [])
+
+  // Report the scroll offset, suppress synthetic hover churn while scrolling,
+  // and wake the row resting under the pointer once scrolling goes idle.
   const reportScrollOffset = useEffectEvent((offset: number) => {
     onScrollOffset?.(offset)
   })
   useLayoutEffect(() => {
     const viewport = viewportRef.current
     if (!viewport) return
+    const listNode = listRef.current
     const onScroll = () => {
-      reportScrollOffset(viewport.scrollTop)
+      const top = viewport.scrollTop
+      reportScrollOffset(top)
+      updateScrollAnchor(top)
+      if (!isScrollingRef.current) {
+        isScrollingRef.current = true
+        listRef.current?.setAttribute('data-list-scrolling', '')
+      }
+      bodyWarmup.leave()
       const hovered = hoveredRowRef.current
-      if (hovered && !hoverControllers.current.has(hovered)) hoveredRowRef.current = null
+      if (hovered) {
+        // `leaveFromShift` preserves quick actions on a row holding keyboard focus.
+        // Clearing `hoveredRowRef` ensures scroll-idle wake restores pointer hover on
+        // mouse-clicked rows and re-syncs `pointerHovered` on keyboard-focused rows.
+        hoverControllers.current.get(hovered)?.leaveFromShift()
+        hoveredRowRef.current = null
+      }
+      if (scrollIdleTimerRef.current !== null) window.clearTimeout(scrollIdleTimerRef.current)
+      scrollIdleTimerRef.current = window.setTimeout(() => {
+        scrollIdleTimerRef.current = null
+        isScrollingRef.current = false
+        listRef.current?.removeAttribute('data-list-scrolling')
+        flushPendingCodeRequest()
+        const { stale: isStale, selectionActive: isSelecting, menuOpenId: openMenu } = latestGuards.current
+        const point = pointerRef.current
+        const list = listRef.current
+        if (!point || !list || isStale || isSelecting || openMenu !== null) return
+        if (list.querySelector('[data-dragging]')) return
+        const hitId = emailAtPoint(list, point, latestRows.current.rows)
+        if (!hitId || hitId === hoveredRowRef.current) return
+        if (hoveredRowRef.current) hoverControllers.current.get(hoveredRowRef.current)?.leaveFromShift()
+        hoveredRowRef.current = hitId
+        hoverControllers.current.get(hitId)?.enterFromIdle()
+        const hitIndex = latestRows.current.rowIndexes.get(hitId)
+        const hitRow = hitIndex === undefined ? undefined : latestRows.current.rows[hitIndex]
+        bodyWarmup.hover(hitRow && 'email' in hitRow ? hitRow.email : undefined)
+      }, SCROLL_IDLE_MS)
     }
     viewport.addEventListener('scroll', onScroll, { passive: true })
-    return () => viewport.removeEventListener('scroll', onScroll)
-  }, [])
+    return () => {
+      viewport.removeEventListener('scroll', onScroll)
+      if (scrollIdleTimerRef.current !== null) {
+        window.clearTimeout(scrollIdleTimerRef.current)
+        scrollIdleTimerRef.current = null
+      }
+      isScrollingRef.current = false
+      listNode?.removeAttribute('data-list-scrolling')
+    }
+  }, [bodyWarmup, flushPendingCodeRequest, updateScrollAnchor])
 
   // Row heights follow density, preview setting and root font size (rem), so a change
   // to any of them drops the cached sizes.
   useEffect(() => {
     virtualizer.measure()
-  }, [virtualizer, listDensity, previewLines])
+  }, [virtualizer, listDensity, previewLines, rootFontSizePx])
   useEffect(() => {
     let fontSize = getComputedStyle(document.documentElement).fontSize
     const observer = new MutationObserver(() => {
       const next = getComputedStyle(document.documentElement).fontSize
       if (next !== fontSize) {
         fontSize = next
-        virtualizer.measure()
+        setRootFontSizePx(parseFloat(next) || 16)
       }
     })
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
     return () => observer.disconnect()
-  }, [virtualizer])
+  }, [])
 
   // Load the next page before the user reaches the end. A failed load is retried
   // only by the button, never automatically.
@@ -1403,22 +1567,71 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
   useGaveUpVersion()
   // Unlike mounted overscan/pinned rows, only the actual viewport requests new
   // code recognition. A sender group is never treated as its representative mail.
-  const codeTargetsKey = JSON.stringify(stale || selection?.active ? [] : virtualItems
-    .filter((item) => item.index >= (virtualizer.range?.startIndex ?? 0) && item.index <= (virtualizer.range?.endIndex ?? -1))
-    .flatMap((item) => {
-      const row = rows[item.index]
-      return 'email' in row ? [row.email] : []
-    })
-    .filter((email) => !email.senderGroup && !email.categoryGroup && !email.localOnly)
-    .map((email) => ({ emailId: email.id, bodyState: email.bodyState })))
-  const codeTargets = useMemo(() => JSON.parse(codeTargetsKey) as VerificationTarget[], [codeTargetsKey])
+  const rangeStart = virtualizer.range?.startIndex ?? 0
+  const rangeEnd = virtualizer.range?.endIndex ?? -1
+  const { codeTargets, codeTargetsKey } = useMemo(() => {
+    if (stale || selectionActive || rangeEnd < rangeStart || rows.length === 0) {
+      return { codeTargets: [] as VerificationTarget[], codeTargetsKey: '' }
+    }
+    const targets: VerificationTarget[] = []
+    let key = ''
+    const upper = Math.min(rangeEnd, rows.length - 1)
+    for (let i = Math.max(0, rangeStart); i <= upper; i += 1) {
+      const row = rows[i]
+      if (!row || !('email' in row)) continue
+      const email = row.email
+      if (email.senderGroup || email.categoryGroup || email.localOnly) continue
+      targets.push({ emailId: email.id, bodyState: email.bodyState })
+      key += `${email.id}:${email.bodyState},`
+    }
+    return { codeTargets: targets, codeTargetsKey: key }
+  }, [stale, selectionActive, rangeStart, rangeEnd, rows])
   const requestCodes = verification?.requestVisible
-  useEffect(() => { requestCodes?.(codeTargets) }, [requestCodes, codeTargets])
-  useEffect(() => () => { requestCodes?.([]) }, [requestCodes])
+  useEffect(() => {
+    if (!requestCodes) {
+      pendingCodeRequestRef.current = null
+      if (codeDebounceTimerRef.current !== null) {
+        window.clearTimeout(codeDebounceTimerRef.current)
+        codeDebounceTimerRef.current = null
+      }
+      return
+    }
+    if (!isScrollingRef.current && !virtualizer.isScrolling) {
+      pendingCodeRequestRef.current = null
+      if (codeDebounceTimerRef.current !== null) {
+        window.clearTimeout(codeDebounceTimerRef.current)
+        codeDebounceTimerRef.current = null
+      }
+      if (codeTargetsKey === lastRequestedCodeKeyRef.current) return
+      lastRequestedCodeKeyRef.current = codeTargetsKey
+      requestCodes(codeTargets)
+      return
+    }
+    pendingCodeRequestRef.current = { key: codeTargetsKey, targets: codeTargets, requestCodes }
+    if (codeDebounceTimerRef.current !== null) window.clearTimeout(codeDebounceTimerRef.current)
+    codeDebounceTimerRef.current = window.setTimeout(() => {
+      flushPendingCodeRequest()
+    }, CODE_REQUEST_SCROLL_DEBOUNCE_MS)
+    return () => {
+      if (codeDebounceTimerRef.current !== null) {
+        window.clearTimeout(codeDebounceTimerRef.current)
+        codeDebounceTimerRef.current = null
+      }
+    }
+  }, [requestCodes, codeTargets, codeTargetsKey, flushPendingCodeRequest, virtualizer])
+  useEffect(() => () => {
+    pendingCodeRequestRef.current = null
+    lastRequestedCodeKeyRef.current = ''
+    if (codeDebounceTimerRef.current !== null) {
+      window.clearTimeout(codeDebounceTimerRef.current)
+      codeDebounceTimerRef.current = null
+    }
+    requestCodes?.([])
+  }, [requestCodes])
 
   // Outside selection mode a plain click opens; Cmd/Ctrl or Shift starts picking
   // with only that row. Inside, a click toggles and Shift picks the range.
-  const clickRow = (email: EmailSummary, intent: RowClick) => {
+  const handleRowSelect = useStableCallback((email: EmailSummary, intent: RowClick) => {
     if (email.categoryGroup) {
       if (!selection?.active && email.categoryGroup.category !== 'personal') {
         onOpenCategory?.(email.categoryGroup.category, email)
@@ -1437,7 +1650,35 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
       else onSelect(email)
     } else if (intent.range) selection.extend(email, emails)
     else selection.toggle(email)
-  }
+  })
+  const handleRowFlag = useStableCallback((email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => {
+    onFlag?.(email, flag, wanted)
+  })
+  const handleRowArchive = useStableCallback((email: EmailSummary, archive: boolean) => {
+    onArchive?.(email, archive)
+  })
+  const handleRowUnsnooze = useStableCallback((email: EmailSummary) => {
+    onUnsnooze?.(email)
+  })
+  const handleRowDelete = useStableCallback((email: EmailSummary) => {
+    onDelete?.(email)
+  })
+  const handleRowRemoveLocal = useStableCallback((email: EmailSummary) => {
+    onRemoveLocal?.(email)
+  })
+  const selectedItems = selection?.items
+  const selectedDragItems = useMemo(
+    () => (selectionActive && selectedItems ? selectedItems.filter((pickedItem) => !pickedItem.localOnly) : EMPTY_DRAG_ITEMS),
+    [selectionActive, selectedItems],
+  )
+  const canDragRows = canDragEmails && !stale
+  const stableOnFlag = onFlag ? handleRowFlag : undefined
+  const stableOnArchive = onArchive ? handleRowArchive : undefined
+  const stableOnUnsnooze = onUnsnooze ? handleRowUnsnooze : undefined
+  const stableOnDelete = onDelete ? handleRowDelete : undefined
+  const stableOnRemoveLocal = onRemoveLocal ? handleRowRemoveLocal : undefined
+  const swipeNeedsSnooze = Boolean(swipe && (swipe.swipeLeft === 'snooze' || swipe.swipeRight === 'snooze' || swipe.swipeLeft === 'setAside' || swipe.swipeRight === 'setAside'))
+  const swipeNeedsSetAside = Boolean(swipe && (swipe.swipeLeft === 'setAside' || swipe.swipeRight === 'setAside'))
 
   const isRowHighlighted = (target: Extract<ListRow, { email: EmailSummary }>) => {
     const { email } = target
@@ -1522,15 +1763,15 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
         >
           {virtualItems.map((item) => {
             const row = rows[item.index]
-            const style = { transform: `translateY(${Math.round(item.start)}px)` }
+            const offsetY = Math.round(item.start)
             if ('heading' in row) {
               const group = row.heading
               const label = t(DATE_GROUP_LABELS[group])
               return (
                 <div key={item.key} data-index={item.index} ref={virtualizer.measureElement}
-                  role="presentation" data-slot="email-date-heading" style={style}
+                  role="presentation" data-slot="email-date-heading" style={{ transform: `translateY(${offsetY}px)` }}
                   className="absolute inset-x-7 flex h-5 items-end text-xs font-medium text-muted-foreground">
-                  {onDateGroup && !selection?.active && group !== 'future' ? (
+                  {onDateGroup && !selectionActive && group !== 'future' ? (
                     <button type="button" tabIndex={-1} className="cursor-pointer hover:text-foreground"
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => onDateGroup(group)}>{label}</button>
@@ -1544,60 +1785,80 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
             const dividerHidden = showDivider && nextRow && 'email' in nextRow
               ? isRowHighlighted(row) || isRowHighlighted(nextRow)
               : false
-            const dragData: MailDragData | null = (() => {
-              if (!canDragEmails || stale || email.senderGroup || email.categoryGroup) return null
-              const fromSelection = Boolean(selection?.active && isRowPicked(selection.isSelected, email))
-              const dragItems = fromSelection
-                ? selection!.items.filter((pickedItem) => !pickedItem.localOnly)
-                : rowMembers(email).filter((member) => !member.localOnly)
-              if (dragItems.length === 0) return null
-              return {
-                kind: 'mail-item',
-                email,
-                items: dragItems,
-                label: dragItems.length > 1
-                  ? t('mail:dragEmailsCount', { count: dragItems.length })
-                  : (email.subject || t('mail:noSubject')),
-                fromSelection,
+            const canArchiveRow = Boolean(onArchive && canArchive?.(email))
+            let leftSwipe = undefined
+            let rightSwipe = undefined
+            if (swipe && swipeEnabled) {
+              const canSnoozeRow = swipeNeedsSnooze
+                ? (canSnooze?.(email) ?? canArchive?.(email) ?? false)
+                : false
+              const canSetAsideRow = swipeNeedsSetAside
+                ? (canSetAside?.(email) ?? canSnoozeRow)
+                : false
+              const swipeCaps: SwipeVisualCapabilities = {
+                hasFlag: Boolean(onFlag),
+                hasArchive: Boolean(onArchive),
+                canArchive: canArchiveRow,
+                hasSnooze: Boolean(onOpenCustomSnooze),
+                hasUnsnooze: Boolean(onUnsnooze),
+                canSnooze: canSnoozeRow,
+                hasSetAside: Boolean(onSetAside),
+                hasUnsetAside: Boolean(onUnsetAside),
+                canSetAside: canSetAsideRow,
+                hasDelete: Boolean(onDelete),
               }
-            })()
+              leftSwipe = resolveSwipeVisual(email, swipe.swipeLeft, swipeCaps)
+              rightSwipe = resolveSwipeVisual(email, swipe.swipeRight, swipeCaps)
+            }
+            const isGroupRow = Boolean(email.senderGroup || email.categoryGroup)
+            const canCheckCode = !selectionActive && !isGroupRow && !email.localOnly
+            const verificationToken = getRowVerificationToken(verification, email.id, canCheckCode)
+            const previewGivenUp = email.previewState === 'missing' && email.bodyState !== 'ready' && isGivenUp(email.id)
+            const rowPicked = selection ? isRowPicked(selection.isSelected, email) : false
             return (
               <Fragment key={item.key}>
-                <EmailCard
+                <MemoizedEmailCard
                   ref={virtualizer.measureElement}
                   index={item.index}
                   position={position}
                   count={emails.length}
-                  style={style}
+                  offsetY={offsetY}
+                  locale={locale}
+                  todayStartMs={dates.today}
                   email={email}
-                  dragData={dragData}
+                  canDrag={canDragRows}
+                  selectedDragItems={selectionActive && rowPicked ? selectedDragItems : undefined}
                   timeLabel={snoozedView && (email.snoozedUntil ?? email.watchReplyUntil)
                     ? formatScheduledTime(new Date((email.snoozedUntil ?? email.watchReplyUntil)!), now)
                     : group && boundaries
-                      ? formatGroupedListTime(effectiveInboxTime(email.receivedAt, email.snoozeAwakenedAt ?? email.watchReplyOverdueAt), group, boundaries, i18n.resolvedLanguage ?? 'zh-CN', now)
+                      ? formatGroupedListTime(effectiveInboxTime(email.receivedAt, email.snoozeAwakenedAt ?? email.watchReplyOverdueAt), group, boundaries, locale, now)
                       : formatListTime(email.receivedAt, now)}
                   dateGroupLabel={startsGroup && group ? t(DATE_GROUP_LABELS[group]) : undefined}
                   sentView={sentView}
                   snoozedView={snoozedView}
-                  account={accounts?.find((account) => account.id === email.accountId) ?? null}
-                  selected={!email.senderGroup && !email.categoryGroup && email.id === selectedId}
+                  account={accountsById?.get(email.accountId) ?? null}
+                  selected={!isGroupRow && email.id === selectedId}
                   listDensity={listDensity}
                   previewLines={previewLines}
                   mailboxLabel={mailboxLabel}
                   tagIndicator={tagIndicator}
                   showOfflineMarker={showOfflineMarker}
-                  onFlag={onFlag}
-                  onArchive={onArchive}
-                  onUnsnooze={onUnsnooze}
-                  onDelete={onDelete}
-                  onRemoveLocal={onRemoveLocal}
-                  canArchive={canArchive}
+                  onFlag={stableOnFlag}
+                  onArchive={stableOnArchive}
+                  onUnsnooze={stableOnUnsnooze}
+                  onDelete={stableOnDelete}
+                  onRemoveLocal={stableOnRemoveLocal}
+                  canArchiveRow={canArchiveRow}
                   verification={verification}
+                  verificationToken={verificationToken}
+                  previewGivenUp={previewGivenUp}
                   canSelect={Boolean(selection) && !stale}
-                  selectionMode={selection?.active ?? false}
-                  picked={selection ? isRowPicked(selection.isSelected, email) : false}
-                  swipes={swipeEnabled ? { left: swipeAction(email, 'left'), right: swipeAction(email, 'right') } : undefined}
+                  selectionMode={selectionActive}
+                  picked={rowPicked}
+                  leftSwipe={leftSwipe}
+                  rightSwipe={rightSwipe}
                   menuOpen={email.id === menuOpenId}
+                  isScrollingRef={isScrollingRef}
                   registerHover={registerHover}
                   onPointerHoverStart={onPointerHoverStart}
                   onPointerHoverEnd={onPointerHoverEnd}
@@ -1605,7 +1866,7 @@ function VirtualRows({ swipe, moving, sentView, snoozedView, emails, accounts, s
                   tagsById={tagsById}
                   activeTagId={activeTagId}
                   highlightMap={highlightMap}
-                  onSelect={(intent) => clickRow(email, intent)}
+                  onRowSelect={handleRowSelect}
                 />
                 {showDivider && (
                   <div

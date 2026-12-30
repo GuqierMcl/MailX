@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react'
-import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Copy01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -83,7 +82,6 @@ export function VerificationCodeChip({
   verification: VerificationCodes
   className?: string
 }) {
-  useTranslation()
   const code = readyVerificationCode(verification.status(emailId))
   const armed = useArmedVerificationCode(emailId, code, armDelayMs)
   if (!code) return null

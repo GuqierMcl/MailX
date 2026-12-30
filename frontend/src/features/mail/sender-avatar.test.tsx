@@ -1,3 +1,4 @@
+import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { render, screen, waitFor } from '@/test/render'
 import { describe, expect, it } from 'vitest'
 import { testClient } from '@/features/accounts/test-fixtures'
@@ -48,5 +49,33 @@ describe('sender avatar', () => {
     expect(avatarHue(' A@B.com ')).toBe(avatarHue('a@b.com'))
     expect(new Set(['a@x.io', 'b@x.io', 'c@x.io', 'd@x.io', 'e@x.io'].map(avatarHue)).size).toBeGreaterThan(2)
     expect(avatarHue('a@b.com')).toBeLessThan(360)
+  })
+
+  it('unmounts the avatar query observer immediately when sender avatars are disabled', async () => {
+    const client = testClient()
+    client.getAvatar.mockResolvedValue({ mimeType: 'image/png', data: 'AAAA', kind: 'photo' })
+    let qc!: QueryClient
+    function CaptureClient() {
+      qc = useQueryClient()
+      return null
+    }
+    const { rerender } = render(
+      <AvatarSourceProvider client={client} enabled={true}>
+        <CaptureClient />
+        <SenderAvatar sender={sender} accountId="account-1" />
+      </AvatarSourceProvider>,
+    )
+    await waitFor(() => expect(client.getAvatar).toHaveBeenCalledTimes(1))
+    const query = qc.getQueryCache().find({ queryKey: ['avatar', 'lin@example.com'] })
+    expect(query?.getObserversCount()).toBe(1)
+
+    rerender(
+      <AvatarSourceProvider client={client} enabled={false}>
+        <CaptureClient />
+        <SenderAvatar sender={sender} accountId="account-1" />
+      </AvatarSourceProvider>,
+    )
+    expect(query?.getObserversCount()).toBe(0)
+    expect(screen.getByText('L')).toBeInTheDocument()
   })
 })

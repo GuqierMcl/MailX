@@ -66,6 +66,38 @@ describe('verification code requests', () => {
     rerender(<Harness client={client} onHidden={onHidden} visible={ready} />)
     await waitFor(() => expect(client.getVerificationCode).toHaveBeenCalledTimes(2))
   })
+
+  it('publishes same-millisecond recognition updates without keeping a stale status map', async () => {
+    vi.useFakeTimers({ now: new Date('2026-10-20T00:00:00.000Z'), toFake: ['Date'] })
+    try {
+      const client = testClient()
+      const onHidden = vi.fn()
+      client.getVerificationCode
+        .mockResolvedValueOnce({ emailId: 'otp', state: 'notFound', code: null, recognitionId: null })
+        .mockResolvedValueOnce({ emailId: 'otp', state: 'ready', code: '654321', recognitionId: 'rec-same-ms' })
+      let latestCodes: VerificationCodes | undefined
+      const { rerender } = render(
+        <Harness client={client} onHidden={onHidden} capture={(next) => { latestCodes = next }} />,
+      )
+      await waitFor(() => expect(client.getVerificationCode).toHaveBeenCalledTimes(1))
+      const afterNotFound = latestCodes
+      expect(afterNotFound?.status('otp')).toBeUndefined()
+
+      // Resolve the next query key at the exact same Date.now() millisecond.
+      rerender(
+        <Harness
+          client={client}
+          onHidden={onHidden}
+          visible={[{ emailId: 'otp', bodyState: 'ready' }]}
+          capture={(next) => { latestCodes = next }}
+        />,
+      )
+      await waitFor(() => expect(latestCodes?.status('otp')?.code).toBe('654321'))
+      expect(latestCodes?.status('otp')?.recognitionId).toBe('rec-same-ms')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('shared copy outcomes', () => {

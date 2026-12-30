@@ -1,4 +1,4 @@
-import { createContext, useContext, type ReactNode } from 'react'
+import { createContext, memo, useContext, useMemo, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { MailAddress } from '@/generated/accounts'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
@@ -12,36 +12,49 @@ const AvatarSourceContext = createContext<AvatarSource | null>(null)
 
 /** Lets every `SenderAvatar` below look up real avatars when sender avatars are enabled. */
 export function AvatarSourceProvider({ client, enabled, children }: AvatarSource & { children: ReactNode }) {
-  return <AvatarSourceContext.Provider value={{ client, enabled }}>{children}</AvatarSourceContext.Provider>
+  const value = useMemo(() => ({ client, enabled }), [client, enabled])
+  return <AvatarSourceContext.Provider value={value}>{children}</AvatarSourceContext.Provider>
 }
 
-/** `null` until a real avatar is known; a lookup failure just keeps the generated one. */
-function useAvatar(accountId: string, address: string) {
-  const source = useContext(AvatarSourceContext)
-  const normalized = address.trim().toLowerCase()
+/** Mounted only while sender avatars are enabled, avoiding idle QueryObservers on virtual rows. */
+function FetchedAvatarImage({ client, accountId, normalized }: {
+  client: MailxClient
+  accountId: string
+  normalized: string
+}) {
   const query = useQuery({
     queryKey: ['avatar', normalized],
-    queryFn: () => source!.client.getAvatar(accountId, normalized),
-    enabled: Boolean(source?.enabled) && normalized.includes('@'),
+    queryFn: () => client.getAvatar(accountId, normalized),
     staleTime: 60 * 60 * 1000,
     gcTime: 60 * 60 * 1000,
   })
-  return query.data
-    ? { url: `data:${query.data.mimeType};base64,${query.data.data}`, kind: query.data.kind }
-    : null
+  if (!query.data) return null
+  return (
+    <AvatarImage
+      src={`data:${query.data.mimeType};base64,${query.data.data}`}
+      alt=""
+      className={avatarImageClass(query.data.kind)}
+    />
+  )
 }
 
-/** A stable color per sender, so the same person looks the same everywhere. */
-export function SenderAvatar({ sender, accountId, size = 'default', className }: {
+type SenderAvatarProps = {
   sender: MailAddress
   accountId: string
   size?: 'default' | 'sm' | 'lg'
   className?: string
-}) {
-  const avatar = useAvatar(accountId, sender.address)
+}
+
+/** A stable color per sender, so the same person looks the same everywhere. */
+export const SenderAvatar = memo(function SenderAvatar({ sender, accountId, size = 'default', className }: SenderAvatarProps) {
+  const source = useContext(AvatarSourceContext)
+  const normalized = sender.address.trim().toLowerCase()
+  const fetchEnabled = Boolean(source?.enabled) && normalized.includes('@')
   return (
     <Avatar size={size} className={className}>
-      {avatar && <AvatarImage src={avatar.url} alt="" className={avatarImageClass(avatar.kind)} />}
+      {fetchEnabled && source && (
+        <FetchedAvatarImage client={source.client} accountId={accountId} normalized={normalized} />
+      )}
       <AvatarFallback
         className={cn('text-white')}
         style={{ backgroundColor: `hsl(${avatarHue(sender.address)} 45% 42%)` }}
@@ -50,4 +63,10 @@ export function SenderAvatar({ sender, accountId, size = 'default', className }:
       </AvatarFallback>
     </Avatar>
   )
-}
+}, (prev, next) => (
+  prev.sender.address === next.sender.address
+  && prev.sender.name === next.sender.name
+  && prev.accountId === next.accountId
+  && prev.size === next.size
+  && prev.className === next.className
+))

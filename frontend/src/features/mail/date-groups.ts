@@ -1,5 +1,5 @@
 import type { WeekStartsOn } from '@/generated/accounts'
-import { formatRecentRelativeTime } from './format'
+import { cachedDateTimeFormat, formatRecentRelativeTime } from './format'
 
 export type DateGroup = 'today' | 'yesterday' | 'thisWeek' | 'lastWeek' | 'earlier' | 'future'
 
@@ -51,6 +51,10 @@ export function emailDateGroup(receivedAt: string, bounds: DateGroupBoundaries):
   return 'earlier'
 }
 
+const GROUPED_TIME_OPTIONS: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }
+const GROUPED_MONTH_DAY_OPTIONS: Intl.DateTimeFormatOptions = { month: 'numeric', day: 'numeric' }
+const GROUPED_YEAR_MONTH_DAY_OPTIONS: Intl.DateTimeFormatOptions = { month: 'numeric', day: 'numeric', year: 'numeric' }
+
 export function formatGroupedListTime(receivedAt: string, group: DateGroup, bounds: DateGroupBoundaries, locale: string, now?: Date) {
   const date = new Date(receivedAt)
   if (Number.isNaN(date.getTime())) return ''
@@ -59,11 +63,9 @@ export function formatGroupedListTime(receivedAt: string, group: DateGroup, boun
     if (recent) return recent
   }
   if (group === 'today' || group === 'yesterday') {
-    return date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    return cachedDateTimeFormat(locale, 'grouped-time', GROUPED_TIME_OPTIONS).format(date)
   }
-  return date.toLocaleDateString(locale, {
-    month: 'numeric',
-    day: 'numeric',
-    year: date.getFullYear() === bounds.year ? undefined : 'numeric',
-  })
+  return date.getFullYear() === bounds.year
+    ? cachedDateTimeFormat(locale, 'grouped-month-day', GROUPED_MONTH_DAY_OPTIONS).format(date)
+    : cachedDateTimeFormat(locale, 'grouped-year-month-day', GROUPED_YEAR_MONTH_DAY_OPTIONS).format(date)
 }

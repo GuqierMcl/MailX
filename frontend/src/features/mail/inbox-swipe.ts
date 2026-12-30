@@ -1,8 +1,20 @@
 import { useEffectEvent, useLayoutEffect, type RefObject } from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
-import { AiMagicIcon, Bookmark02Icon, Clock01Icon, InboxIcon, LanguagesIcon } from '@hugeicons/core-free-icons'
+import {
+  AiMagicIcon,
+  Archive03Icon,
+  Bookmark02Icon,
+  Clock01Icon,
+  Delete02Icon,
+  InboxIcon,
+  LanguagesIcon,
+  Mail01Icon,
+  MailOpen01Icon,
+  StarIcon,
+  Unarchive03Icon,
+} from '@hugeicons/core-free-icons'
 import type { EmailSummary, MailSettings, SwipeAction } from '@/generated/accounts'
-import { emailMenuActions, type EmailMenuAction, type EmailMenuCallbacks } from './email-menu-actions'
+import type { EmailMenuAction, EmailMenuCallbacks } from './email-menu-actions'
 
 export type SwipeReaderAction = Extract<SwipeAction, 'summary' | 'aiTranslate'>
 export type InboxSwipe = Pick<MailSettings, 'swipeLeft' | 'swipeRight'> & {
@@ -10,72 +22,160 @@ export type InboxSwipe = Pick<MailSettings, 'swipeLeft' | 'swipeRight'> & {
 }
 
 type ActionLabel = EmailMenuAction['label'] | `settings:swipeOption.${SwipeReaderAction}` | 'mail:snooze' | 'mail:unsnooze' | 'mail:setAside' | 'mail:unsetAside'
-type Action = { label: ActionLabel; icon: IconSvgElement; destructive?: boolean; run: () => void }
+export type SwipeVisual = { readonly label: ActionLabel; readonly icon: IconSvgElement; readonly destructive?: boolean }
+type Action = SwipeVisual & { run: () => void }
 type Side = 'left' | 'right'
-export type SwipeActions = Partial<Record<Side, Action>>
+export type SwipeActions = Partial<Record<Side, SwipeVisual>>
 type TrackpadPhase = { phase: 'begin' | 'hold' | 'resume' | 'end' | 'cancel'; dx?: number }
 
 export type SwipeCallbacks = Omit<EmailMenuCallbacks, 'onSnooze'> & {
   onSnooze?: (email: EmailSummary) => void
 }
 
-export function resolveSwipeAction(email: EmailSummary, choice: SwipeAction, callbacks: SwipeCallbacks, onReaderAction: InboxSwipe['onReaderAction']): Action | undefined {
-  if (email.senderGroup || email.categoryGroup || email.localOnly || choice === 'none') return
-  if (choice === 'summary' || choice === 'aiTranslate') {
-    return {
-      label: choice === 'summary' ? 'settings:swipeOption.summary' : 'settings:swipeOption.aiTranslate',
-      icon: choice === 'summary' ? AiMagicIcon : LanguagesIcon,
-      run: () => onReaderAction(email, choice),
-    }
-  }
+export type SwipeVisualCapabilities = {
+  hasFlag: boolean
+  hasArchive: boolean
+  canArchive: boolean
+  hasSnooze: boolean
+  hasUnsnooze: boolean
+  canSnooze: boolean
+  hasSetAside: boolean
+  hasUnsetAside: boolean
+  canSetAside: boolean
+  hasDelete: boolean
+}
+
+const SWIPE_VISUALS = {
+  summary: Object.freeze<SwipeVisual>({ label: 'settings:swipeOption.summary', icon: AiMagicIcon }),
+  aiTranslate: Object.freeze<SwipeVisual>({ label: 'settings:swipeOption.aiTranslate', icon: LanguagesIcon }),
+  snooze: Object.freeze<SwipeVisual>({ label: 'mail:snooze', icon: Clock01Icon }),
+  unsnooze: Object.freeze<SwipeVisual>({ label: 'mail:unsnooze', icon: Clock01Icon }),
+  setAside: Object.freeze<SwipeVisual>({ label: 'mail:setAside', icon: Bookmark02Icon }),
+  unsetAside: Object.freeze<SwipeVisual>({ label: 'mail:unsetAside', icon: InboxIcon }),
+  read: Object.freeze<SwipeVisual>({ label: 'mail:markRead', icon: MailOpen01Icon }),
+  unread: Object.freeze<SwipeVisual>({ label: 'mail:markUnread', icon: Mail01Icon }),
+  star: Object.freeze<SwipeVisual>({ label: 'mail:star', icon: StarIcon }),
+  unstar: Object.freeze<SwipeVisual>({ label: 'mail:unstar', icon: StarIcon }),
+  archive: Object.freeze<SwipeVisual>({ label: 'mail:archive', icon: Archive03Icon }),
+  unarchive: Object.freeze<SwipeVisual>({ label: 'mail:unarchive', icon: Unarchive03Icon }),
+  delete: Object.freeze<SwipeVisual>({ label: 'mail:delete', icon: Delete02Icon, destructive: true }),
+} as const
+
+type SwipeDescriptorKey = keyof typeof SWIPE_VISUALS
+
+function hasServerMemberOf(email: EmailSummary): boolean {
+  return email.threadGroup && email.threadGroup.members.length > 0
+    ? email.threadGroup.members.some((member) => !member.localOnly)
+    : !email.localOnly
+}
+
+function isRowSetAside(email: EmailSummary): boolean {
+  return email.threadGroup && email.threadGroup.members.length > 0
+    ? email.threadGroup.members.some((member) => Boolean(member.setAside))
+    : Boolean(email.setAside)
+}
+
+/**
+ * Shared O(1) gate matching `emailMenuActions` for `read`/`star`/`archive`/`delete`
+ * as well as swipe-specific `summary`/`aiTranslate`/`snooze`/`setAside`.
+ * Both visual rendering and gesture commit use this exact predicate so
+ * `action.label === row.dataset.swipeLabel` always stays in lockstep.
+ */
+function resolveSwipeKey(
+  email: EmailSummary,
+  choice: SwipeAction,
+  caps: SwipeVisualCapabilities,
+): SwipeDescriptorKey | undefined {
+  if (email.senderGroup || email.categoryGroup || email.localOnly || choice === 'none') return undefined
+  if (choice === 'summary' || choice === 'aiTranslate') return choice
   if (choice === 'snooze') {
-    const canSnooze = callbacks.canSnooze?.(email) ?? callbacks.canArchive?.(email) ?? false
-    if (!canSnooze) return
-    if (email.snoozedUntil && callbacks.onUnsnooze) {
-      return {
-        label: 'mail:unsnooze',
-        icon: Clock01Icon,
-        run: () => callbacks.onUnsnooze?.(email),
-      }
-    }
-    if (callbacks.onSnooze) {
-      return {
-        label: 'mail:snooze',
-        icon: Clock01Icon,
-        run: () => callbacks.onSnooze?.(email),
-      }
-    }
-    return
+    if (!caps.canSnooze) return undefined
+    if (email.snoozedUntil && caps.hasUnsnooze) return 'unsnooze'
+    if (caps.hasSnooze) return 'snooze'
+    return undefined
   }
   if (choice === 'setAside') {
-    const canSetAside = callbacks.canSetAside?.(email) ?? callbacks.canSnooze?.(email) ?? callbacks.canArchive?.(email) ?? false
-    if (!canSetAside) return
-    const rowSetAside = email.threadGroup && email.threadGroup.members.length > 0
-      ? email.threadGroup.members.some((member) => Boolean(member.setAside))
-      : Boolean(email.setAside)
-    if (rowSetAside && callbacks.onUnsetAside) {
-      return {
-        label: 'mail:unsetAside',
-        icon: InboxIcon,
-        run: () => callbacks.onUnsetAside?.(email),
-      }
-    }
-    if (callbacks.onSetAside) {
-      return {
-        label: 'mail:setAside',
-        icon: Bookmark02Icon,
-        run: () => callbacks.onSetAside?.(email),
-      }
-    }
-    return
+    if (!caps.canSetAside) return undefined
+    if (isRowSetAside(email) && caps.hasUnsetAside) return 'unsetAside'
+    if (caps.hasSetAside) return 'setAside'
+    return undefined
   }
-  const kind = {
-    read: email.isRead ? 'unread' : 'read',
-    archive: email.archived ? 'unarchive' : 'archive',
-    star: email.isStarred ? 'unstar' : 'star',
-    delete: 'delete',
-  }[choice]
-  return emailMenuActions(email, { ...callbacks, onSnooze: undefined }).flat().find((action) => action.kind === kind)
+  const hasServerMember = hasServerMemberOf(email)
+  if (!hasServerMember) return undefined
+  if (choice === 'read') {
+    if (!caps.hasFlag) return undefined
+    return email.isRead ? 'unread' : 'read'
+  }
+  if (choice === 'star') {
+    if (!caps.hasFlag) return undefined
+    return email.isStarred ? 'unstar' : 'star'
+  }
+  if (choice === 'archive') {
+    if (!caps.hasArchive || !caps.canArchive) return undefined
+    return email.archived ? 'unarchive' : 'archive'
+  }
+  if (choice === 'delete') {
+    if (!caps.hasDelete) return undefined
+    return 'delete'
+  }
+  return undefined
+}
+
+export function resolveSwipeVisual(
+  email: EmailSummary,
+  choice: SwipeAction,
+  caps: SwipeVisualCapabilities,
+): SwipeVisual | undefined {
+  const key = resolveSwipeKey(email, choice, caps)
+  return key ? SWIPE_VISUALS[key] : undefined
+}
+
+export function resolveSwipeAction(email: EmailSummary, choice: SwipeAction, callbacks: SwipeCallbacks, onReaderAction: InboxSwipe['onReaderAction']): Action | undefined {
+  const canArchive = callbacks.canArchive?.(email) ?? false
+  const canSnooze = callbacks.canSnooze?.(email) ?? callbacks.canArchive?.(email) ?? false
+  const canSetAside = callbacks.canSetAside?.(email) ?? callbacks.canSnooze?.(email) ?? callbacks.canArchive?.(email) ?? false
+  const key = resolveSwipeKey(email, choice, {
+    hasFlag: Boolean(callbacks.onFlag),
+    hasArchive: Boolean(callbacks.onArchive),
+    canArchive,
+    hasSnooze: Boolean(callbacks.onSnooze),
+    hasUnsnooze: Boolean(callbacks.onUnsnooze),
+    canSnooze,
+    hasSetAside: Boolean(callbacks.onSetAside),
+    hasUnsetAside: Boolean(callbacks.onUnsetAside),
+    canSetAside,
+    hasDelete: Boolean(callbacks.onDelete),
+  })
+  if (!key) return undefined
+  const visual = SWIPE_VISUALS[key]
+  switch (key) {
+    case 'summary':
+      return { ...visual, run: () => onReaderAction(email, 'summary') }
+    case 'aiTranslate':
+      return { ...visual, run: () => onReaderAction(email, 'aiTranslate') }
+    case 'snooze':
+      return { ...visual, run: () => callbacks.onSnooze?.(email) }
+    case 'unsnooze':
+      return { ...visual, run: () => callbacks.onUnsnooze?.(email) }
+    case 'setAside':
+      return { ...visual, run: () => callbacks.onSetAside?.(email) }
+    case 'unsetAside':
+      return { ...visual, run: () => callbacks.onUnsetAside?.(email) }
+    case 'read':
+      return { ...visual, run: () => callbacks.onFlag?.(email, 'read', true) }
+    case 'unread':
+      return { ...visual, run: () => callbacks.onFlag?.(email, 'read', false) }
+    case 'star':
+      return { ...visual, run: () => callbacks.onFlag?.(email, 'starred', true) }
+    case 'unstar':
+      return { ...visual, run: () => callbacks.onFlag?.(email, 'starred', false) }
+    case 'archive':
+      return { ...visual, run: () => callbacks.onArchive?.(email, true) }
+    case 'unarchive':
+      return { ...visual, run: () => callbacks.onArchive?.(email, false) }
+    case 'delete':
+      return { ...visual, run: () => callbacks.onDelete?.(email) }
+  }
 }
 
 const COMMIT_DISTANCE = 88

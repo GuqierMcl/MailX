@@ -114,13 +114,15 @@
 | 存储与列表综合基准 | `storage_perf` 基准：在临时磁盘 WAL + FTS5 合成库（多账号、多目录，含 60,200 封邮件）上覆盖单目录与统一收件箱列表、对话模式、标签 / 联系人 / 分类筛选、文件夹未读计数、概览、FTS5 搜索、启动打开与删除级联 | 改动前后在同一台机器上对比各场景耗时与查询计划；大表查询不得出现全表扫描或 `USE TEMP B-TREE` 退化 |
 | 全文搜索 | 标准数据集、≥3 字符的固定中英查询集合 | p95 ≤ 300ms |
 | 打开正文 | `body_open` 基准：从读取邮件详情到正文文档可显示，分已缓存、IMAP 复用连接下载、IMAP 新建连接下载，以及 Microsoft 365 连续下载、首次下载、悬停后首次下载；不含 IPC、React 与 WebView 排版 | 改动前后在同一台机器上对比各类邮件的中位数与波动范围 |
-| 列表滚动 | 5,000 条逻辑列表、虚拟化、记录 60 秒帧时间 | 以 60 FPS 为体验目标，报告掉帧比例 |
+| 列表滚动 | `bench:scroll`（5,000 封合成邮件生产构建 + 本机 Chromium CDP 滚轮与静止指针悬停，采集 `requestAnimationFrame` 帧时间与同步 JS / 排版提交耗时）与 `bench`（Vitest 热路径微基准） | 以 60 FPS 为体验目标，改动前后在同一台机器上对比掉帧比例、帧分位数与单步同步提交耗时 |
 | 内存 | 核心 + 所有 WebView 子进程，初次同步稳定后 5 分钟 | 先建立三平台基线，再定发布预算 |
 | 同步恢复 | 受控网络断开 / 恢复后重新获得一致状态 | 记录数据集、退避等待与完成时间 |
 
 打开正文的基准使用合成邮件与本机模拟的 IMAP、Microsoft Graph 服务器，不访问网络：`cargo bench -p mailx-core --features test-support --bench body_open`。运行参数与各阶段含义见 `core/benches/body_open.rs` 开头；只测下载过程用 `--bench body_fetch`。存储与列表综合基准使用临时磁盘 WAL 数据库，不访问网络：`cargo bench -p mailx-core --features test-support --bench storage_perf`。运行时不要同时编译或跑测试，输出中前后两次 CPU 校准值相差明显时应重测。
 
 涉及 SQLite 大表查询、索引、表结构或外键变更的改动，除必要时对比 `storage_perf` 外，必须在 `core/src/storage/perf_eqp_tests.rs` 维护无 `ANALYZE` 统计信息下的 `EXPLAIN QUERY PLAN` 回归断言（含全库指向 `messages` 的外键索引覆盖与父表删除级联无大表 `SCAN` 的自动化检查，具体红线见[查询计划、索引与读写锁性能规范](../architecture/storage-search.md#8-查询计划索引与读写锁性能规范)）。
+
+虚拟化邮件列表滚动基准使用 5,000 封多账号合成邮件，不访问网络：在真实本机 Chromium（Chrome / Edge，可通过 `MAILX_BENCH_BROWSER` 指定路径，`--headed` 切有头窗口，`--json` 输出结构化结果）上运行生产构建帧时间与排版提交基准使用 `bun run --cwd frontend bench:scroll`；纯 JS / React 热路径微基准使用 `bun run --cwd frontend bench`（`frontend/src/features/mail/email-list-scroll.bench.tsx`）。运行时避免同时编译或跑测试，改动前后应在同一台机器、同一浏览器与电源模式下对比。
 
 启动至少测 20 次并报告分位数，不用一次最快结果；网络服务商与外部模型延迟单列。AI 模型进程资源、Web 进程与浏览器总资源分别报告。原蓝图的冷启动 <300ms、待机 <80MB、容器 <30MB 和镜像 <50MB 保留为探索方向，不作为 README 宣传或硬性验收承诺。
 

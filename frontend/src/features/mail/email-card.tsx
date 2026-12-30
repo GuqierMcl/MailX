@@ -1,9 +1,8 @@
-import type { SwipeActions } from './inbox-swipe'
+import type { SwipeActions, SwipeVisual } from './inbox-swipe'
 import { previewText } from './preview-text'
-import { t } from '@/i18n'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { i18n, t } from '@/i18n'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useDraggable } from '@dnd-kit/react'
-import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Archive03Icon, ArrowRight01Icon, Attachment01Icon, Cancel01Icon, Clock01Icon, Delete02Icon, FlashIcon, Layers01Icon, MailReply01Icon, StarIcon, Tick02Icon, Unarchive03Icon } from '@hugeicons/core-free-icons'
 import type { Account, EmailRecipients, EmailSummary, ListDensity, MailboxLabel, MailCategoryDef, MailTag, PreviewLines, TagIndicatorStyle } from '@/generated/accounts'
@@ -24,7 +23,8 @@ import type { VerificationCodes } from './use-verification-codes'
 import { VerificationCodeChip, VerificationCodeChipSpacer } from './verification-code-chip'
 import type { HighlightTerm, SearchHighlightMap } from './search-highlight'
 import { HighlightText, SnippetText } from './search-highlight-text'
-import { MAIL_DRAG_TYPE, type MailDragData } from './folder-dnd'
+import { MAIL_DRAG_TYPE, type MailDragData, type MailDragItem } from './folder-dnd'
+import { rowMembers } from './use-list-selection'
 
 const PREVIEW_CLAMP: Record<Exclude<PreviewLines, 'none'>, string> = {
   one: 'line-clamp-1',
@@ -91,12 +91,15 @@ const QUICK_ACTION_CLASS = 'size-6 min-h-[24px] min-w-[24px] bg-transparent tran
 
 export type RowHoverController = {
   enterFromShift: () => void
+  enterFromIdle: () => void
   leaveFromShift: () => void
 }
 
 type EmailCardProps = {
   email: EmailSummary
   swipes?: SwipeActions
+  leftSwipe?: SwipeVisual
+  rightSwipe?: SwipeVisual
   sentView: boolean
   account: Account | null
   selected: boolean
@@ -114,7 +117,13 @@ type EmailCardProps = {
   count: number
   timeLabel?: string
   dateGroupLabel?: string
-  style: React.CSSProperties
+  /** Resolved UI locale from the parent list, ensuring memoized cards update on language changes. */
+  locale?: string
+  /** Local midnight timestamp (changes once per day) so inline scheduled badges refresh across midnight. */
+  todayStartMs?: number
+  /** Vertical virtualizer offset in px; avoids allocating inline `style` objects in the list loop. */
+  offsetY?: number
+  style?: React.CSSProperties
   ref: React.Ref<HTMLDivElement>
   onFlag?: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
   onArchive?: (email: EmailSummary, archive: boolean) => void
@@ -123,7 +132,13 @@ type EmailCardProps = {
   onDelete?: (email: EmailSummary) => void
   onRemoveLocal?: (email: EmailSummary) => void
   canArchive?: (email: EmailSummary) => boolean
+  /** Pre-evaluated archive eligibility for this row (avoids unstable `canArchive` closures in memoized lists). */
+  canArchiveRow?: boolean
   verification?: VerificationCodes
+  /** Per-row verification snapshot key so `MemoizedEmailCard` skips re-renders when another row's code resolves. */
+  verificationToken?: string
+  /** True once background preview fetching gave up on this row so `MemoizedEmailCard` drops the loading label. */
+  previewGivenUp?: boolean
   /** Whether this list supports multi-select via clicking the sender avatar. */
   canSelect?: boolean
   /** The list is picking messages: rows toggle instead of opening, and quick actions step aside. */
@@ -132,6 +147,8 @@ type EmailCardProps = {
   picked?: boolean
   /** The list's right-click menu is open for this row: keep the row lit while it is. */
   menuOpen?: boolean
+  /** Shared ref indicating the parent list viewport is actively scrolling (suppresses synthetic pointer hover). */
+  isScrollingRef?: React.RefObject<boolean>
   /** Registers this row's hover controller with the list for shift-under-pointer handoff. */
   registerHover?: (emailId: string, controller: RowHoverController | null) => void
   /** Tells the list this row is now hovered by the pointer at viewport coordinates. */
@@ -147,17 +164,21 @@ type EmailCardProps = {
   /** Pre-parsed search terms to highlight in-place on sender/recipient, subject, and preview. */
   highlightTerms?: readonly HighlightTerm[]
   highlightMap?: SearchHighlightMap
-  /** A click on the row; Cmd/Ctrl asks to toggle it, Shift to pick the range up to it. */
-  /** Optional drag payload for dragging this email (or the active multi-selection) onto sidebar folders. */
+  /** Optional explicit drag payload (direct callers/tests); virtualized lists pass `canDrag` + `selectedDragItems`. */
   dragData?: MailDragData | null
-  onSelect: (intent: RowClick) => void
+  canDrag?: boolean
+  selectedDragItems?: MailDragItem[]
+  /** Stable click handler receiving `(email, intent)` for memoized lists. */
+  onRowSelect?: (email: EmailSummary, intent: RowClick) => void
+  /** A click on the row; Cmd/Ctrl asks to toggle it, Shift to pick the range up to it. */
+  onSelect?: (intent: RowClick) => void
 }
 
 export type RowClick = { toggle: boolean; range: boolean }
 
 /** A message row with its state slot and quick actions kept outside the main link. */
-export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', tagIndicator = 'dotAndName', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onUnsnooze, snoozedView = false, onDelete, onRemoveLocal, canArchive, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, tagsById, categoriesById, activeTagId = null, highlightTerms, highlightMap, dragData = null, onSelect }: EmailCardProps) {
-  useTranslation()
+export function EmailCard({ email, swipes, leftSwipe, rightSwipe, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', tagIndicator = 'dotAndName', index, position = index, count, timeLabel, dateGroupLabel, locale, todayStartMs, offsetY, style, ref, onFlag, onArchive, onUnsnooze, snoozedView = false, onDelete, onRemoveLocal, canArchive, canArchiveRow, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, isScrollingRef, registerHover, onPointerHoverStart, onPointerHoverEnd, tagsById, categoriesById, activeTagId = null, highlightTerms, highlightMap, dragData, canDrag = false, selectedDragItems, onRowSelect, onSelect }: EmailCardProps) {
+  const effectiveLocale = locale ?? i18n.resolvedLanguage ?? i18n.language ?? 'zh-CN'
   const contactDirectory = useContactDirectory()
   const density = ROW_DENSITY[listDensity]
   // While picking messages the opened-message highlight and the quick actions step aside.
@@ -217,7 +238,9 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   const avatarSelectable = canSelect && !isGroup
   const selected = opened && !selectionMode && !isGroup
   const canChangeFlags = !selectionMode && !isGroup && Boolean(onFlag) && hasServerMember
-  const canChangeArchive = !selectionMode && !isGroup && !snoozedView && Boolean(onArchive && hasServerMember && canArchive?.(email))
+  const canChangeArchive = !selectionMode && !isGroup && !snoozedView && Boolean(
+    hasServerMember && (canArchiveRow !== undefined ? canArchiveRow : (onArchive && canArchive?.(email))),
+  )
   const canQuickUnsnooze = !selectionMode && !isGroup && snoozedView && Boolean(
     onUnsnooze
     && hasServerMember
@@ -243,17 +266,60 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   const hideTimer = useRef<number | null>(null)
   const armTimer = useRef<number | null>(null)
   const draggedAt = useRef(0)
+  const fromSelectionDrag = Boolean(selectionMode && picked)
+  const effectiveDragData = useMemo<MailDragData | null>(() => {
+    if (dragData !== undefined) return dragData
+    if (!canDrag || isGroup) return null
+    if (fromSelectionDrag) {
+      if (!selectedDragItems || selectedDragItems.length === 0) return null
+      return {
+        kind: 'mail-item',
+        email,
+        items: selectedDragItems,
+        label: selectedDragItems.length > 1
+          ? t('mail:dragEmailsCount', { count: selectedDragItems.length })
+          : (email.subject || t('mail:noSubject')),
+        fromSelection: true,
+      }
+    }
+    const dragItems = rowMembers(email).filter((member) => !member.localOnly)
+    if (dragItems.length === 0) return null
+    return {
+      kind: 'mail-item',
+      email,
+      items: dragItems,
+      label: dragItems.length > 1
+        ? t('mail:dragEmailsCount', { count: dragItems.length })
+        : (email.subject || t('mail:noSubject')),
+      fromSelection: false,
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `effectiveLocale` refreshes localized drag labels
+  }, [dragData, canDrag, isGroup, fromSelectionDrag, selectedDragItems, email, effectiveLocale])
+  const scheduledNow = useMemo(
+    () => (todayStartMs !== undefined ? new Date(todayStartMs) : undefined),
+    [todayStartMs],
+  )
   const { ref: dragRef, isDragging } = useDraggable<MailDragData>({
     id: `mail-drag:${email.id}`,
     type: MAIL_DRAG_TYPE,
-    data: dragData ?? undefined,
-    disabled: !dragData,
+    data: effectiveDragData ?? undefined,
+    disabled: !effectiveDragData,
   })
-  const setRowNode = (node: HTMLDivElement | null) => {
+  const setRowNode = useCallback((node: HTMLDivElement | null) => {
     rowRef.current = node
     dragRef(node)
     if (typeof ref === 'function') ref(node)
     else if (ref) ref.current = node
+  }, [dragRef, ref])
+  const rowStyle = useMemo<React.CSSProperties | undefined>(() => {
+    if (offsetY === undefined) return style
+    return style ? { ...style, transform: `translateY(${offsetY}px)` } : { transform: `translateY(${offsetY}px)` }
+  }, [offsetY, style])
+  const effectiveLeftSwipe = leftSwipe ?? swipes?.left
+  const effectiveRightSwipe = rightSwipe ?? swipes?.right
+  const triggerSelect = (intent: RowClick) => {
+    if (onRowSelect) onRowSelect(email, intent)
+    else onSelect?.(intent)
   }
   const clearHideTimer = () => {
     if (hideTimer.current !== null) {
@@ -318,6 +384,10 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
       enterFromShift: () => {
         pointerHovered.current = true
         latestHover.current.showActions('shift')
+      },
+      enterFromIdle: () => {
+        pointerHovered.current = true
+        latestHover.current.showActions('enter')
       },
       leaveFromShift: () => {
         pointerHovered.current = false
@@ -424,6 +494,8 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   const categoryPreviewLine = categoryGroup
     ? [email.subject || t('mail:noSubject'), previewText(email)].filter(Boolean).join(' — ')
     : null
+  const rawDateTime = snoozedView && email.snoozedUntil ? email.snoozedUntil : email.receivedAt
+  const fullTimeTitle = useMemo(() => formatFullTime(rawDateTime, effectiveLocale), [rawDateTime, effectiveLocale])
   const hideTime = hasActions && actionsVisible
   return (
     <div
@@ -433,16 +505,22 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
       aria-posinset={position + 1}
       aria-current={selected ? 'true' : undefined}
       data-index={index}
-      data-swipe-id={swipes?.left || swipes?.right ? email.id : undefined}
-      data-swipe-left={swipes?.left?.label}
-      data-swipe-right={swipes?.right?.label}
-      style={style}
+      data-swipe-id={effectiveLeftSwipe || effectiveRightSwipe ? email.id : undefined}
+      data-swipe-left={effectiveLeftSwipe?.label}
+      data-swipe-right={effectiveRightSwipe?.label}
+      style={rowStyle}
       onMouseEnter={(event) => {
-        pointerHovered.current = true
+        const scrolling = Boolean(isScrollingRef?.current)
         onPointerHoverStart?.(email.id, { x: event.clientX, y: event.clientY })
+        if (scrolling) return
+        pointerHovered.current = true
         showActions('enter')
       }}
       onMouseMove={(event) => {
+        if (isScrollingRef?.current) {
+          onPointerHoverStart?.(email.id, { x: event.clientX, y: event.clientY })
+          return
+        }
         if (!pointerHovered.current) {
           pointerHovered.current = true
           onPointerHoverStart?.(email.id, { x: event.clientX, y: event.clientY })
@@ -491,7 +569,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
       }}
       onClick={(event) => {
         if ((event.target as HTMLElement).closest('[data-row-action]')) return
-        onSelect({ toggle: event.metaKey || event.ctrlKey, range: event.shiftKey })
+        triggerSelect({ toggle: event.metaKey || event.ctrlKey, range: event.shiftKey })
       }}
       data-picked={selectionMode && !isGroup && picked ? '' : undefined}
       data-dragging={isDragging ? '' : undefined}
@@ -510,17 +588,22 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
         isDragging && 'opacity-55',
       )}
     >
-      {swipes && (['left', 'right'] as const).map((side) => {
-        const action = swipes[side]
-        return action && (
-          <button key={side} type="button" inert data-row-action data-swipe-hint={side} data-destructive={action.destructive || undefined}
-            className="mail-swipe-hint absolute inset-0 items-center">
-            <span className="flex w-[88px] flex-col items-center gap-0.5 text-xs font-medium">
-              <HugeiconsIcon icon={action.icon} className="size-4" />{t(action.label)}
-            </span>
-          </button>
-        )
-      })}
+      {effectiveLeftSwipe && (
+        <button type="button" inert data-row-action data-swipe-hint="left" data-destructive={effectiveLeftSwipe.destructive || undefined}
+          className="mail-swipe-hint absolute inset-0 items-center">
+          <span className="flex w-[88px] flex-col items-center gap-0.5 text-xs font-medium">
+            <HugeiconsIcon icon={effectiveLeftSwipe.icon} className="size-4" />{t(effectiveLeftSwipe.label)}
+          </span>
+        </button>
+      )}
+      {effectiveRightSwipe && (
+        <button type="button" inert data-row-action data-swipe-hint="right" data-destructive={effectiveRightSwipe.destructive || undefined}
+          className="mail-swipe-hint absolute inset-0 items-center">
+          <span className="flex w-[88px] flex-col items-center gap-0.5 text-xs font-medium">
+            <HugeiconsIcon icon={effectiveRightSwipe.icon} className="size-4" />{t(effectiveRightSwipe.label)}
+          </span>
+        </button>
+      )}
       <div className={cn('mail-row-surface relative flex items-center gap-1 rounded-[inherit] pr-3', mailboxBar && account.color ? 'pl-1.5' : 'pl-1', density.row)}>
         {mailboxBar && account.color && (
           <AccountBar
@@ -549,7 +632,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
               }}
               onClick={(event) => {
                 event.stopPropagation()
-                onSelect({ toggle: true, range: event.shiftKey })
+                triggerSelect({ toggle: true, range: event.shiftKey })
               }}
               className="mail-avatar-select group/avatar-pick relative block cursor-pointer rounded-full outline-none"
             >
@@ -621,6 +704,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
           {mailboxBadge && account && (
             <span
               role="img"
+              data-slot="email-mailbox-badge"
               aria-label={t('mail:mailboxLabel', { name: mailboxName })}
               title={mailboxName}
               className={cn(
@@ -747,7 +831,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
               {email.snoozedUntil && !snoozedView && !isGroup && (
                 <span className="inline-flex shrink-0 items-center gap-1 text-xs text-primary tabular-nums">
                   <HugeiconsIcon icon={Clock01Icon} className="size-3" aria-hidden="true" />
-                  <span>{formatScheduledTime(new Date(email.snoozedUntil))}</span>
+                  <span>{formatScheduledTime(new Date(email.snoozedUntil), scheduledNow)}</span>
                 </span>
               )}
               {email.watchReplyUntil && !email.watchReplyPending && !isGroup && (
@@ -756,7 +840,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                   className="inline-flex shrink-0 items-center gap-1 text-xs text-amber-700/85 dark:text-amber-400/85 tabular-nums"
                 >
                   <HugeiconsIcon icon={MailReply01Icon} className="size-3" aria-hidden="true" />
-                  <span>{formatScheduledTime(new Date(email.watchReplyUntil))}</span>
+                  <span>{formatScheduledTime(new Date(email.watchReplyUntil), scheduledNow)}</span>
                 </span>
               )}
             </div>
@@ -843,8 +927,8 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
             above the `order-3 relative` content column on Windows WebView2 as well as macOS. */}
         <div data-slot="email-top-right" className={cn('absolute right-3 z-10 flex h-6 items-center justify-end', density.actions)}>
           <time
-            dateTime={snoozedView && email.snoozedUntil ? email.snoozedUntil : email.receivedAt}
-            title={formatFullTime(snoozedView && email.snoozedUntil ? email.snoozedUntil : email.receivedAt)}
+            dateTime={rawDateTime}
+            title={fullTimeTitle}
             aria-hidden={hideTime || undefined}
             className={cn(
               'row-backing row-time pointer-events-none relative flex h-full shrink-0 items-center gap-1 pl-1.5 text-xs tabular-nums transition-opacity duration-150 ease-out motion-reduce:transition-none',
@@ -940,3 +1024,34 @@ function HighlightedRecipients({ to, terms }: { to: EmailRecipients; terms?: rea
     </>
   )
 }
+
+/**
+ * Shallow-compares every prop via `Object.is` except `verification` when the parent
+ * supplies a per-row `verificationToken`: that way a verification code resolving for
+ * one email only re-renders that row, while still updating if the verification addon
+ * remounts (`copy` / `reportFailure` identity changes) or any future prop is added.
+ */
+function areEmailCardPropsEqual(prev: EmailCardProps, next: EmailCardProps): boolean {
+  const prevKeys = Object.keys(prev) as Array<keyof EmailCardProps>
+  const nextKeys = Object.keys(next) as Array<keyof EmailCardProps>
+  if (prevKeys.length !== nextKeys.length) return false
+  const useVerificationToken = prev.verificationToken !== undefined || next.verificationToken !== undefined
+  for (const key of prevKeys) {
+    if (!(key in next)) return false
+    if (key === 'verification' && useVerificationToken) {
+      if (
+        Boolean(prev.verification) !== Boolean(next.verification)
+        || prev.verification?.copy !== next.verification?.copy
+        || prev.verification?.reportFailure !== next.verification?.reportFailure
+      ) {
+        return false
+      }
+      continue
+    }
+    if (!Object.is(prev[key], next[key])) return false
+  }
+  return true
+}
+
+/** Memoized row used by `VirtualRows` so scrolling skips re-rendering unchanged cards. */
+export const MemoizedEmailCard = memo(EmailCard, areEmailCardPropsEqual)
