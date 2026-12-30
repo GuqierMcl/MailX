@@ -62,6 +62,7 @@ type CodeActionHandler = Arc<dyn Fn(CodeAction) + Send + Sync>;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
+use mailx_core::diagnostics::{DiagnosticEvent, NewMailNoticeOutcome, account_alias};
 use mailx_core::{
     NewMail, NotificationAction, NotificationSettings, NotificationSound, OutboxChanged,
     OutboxState, ReminderKind, RemindersDue, SnoozeDue, SupportedLocale,
@@ -161,6 +162,37 @@ fn sounds_for(sound: NotificationSound) -> (Option<&'static str>, Option<Notific
         NotificationSound::None => (None, None),
         own => (None, Some(own)),
     }
+}
+
+/// Why [`plan_localized`] keeps `mail` quiet, for the diagnostic log; `None`
+/// when it is announced.
+fn withheld(
+    mail: &NewMail,
+    settings: &NotificationSettings,
+    window_in_front: bool,
+) -> Option<NewMailNoticeOutcome> {
+    if !settings.enabled {
+        Some(NewMailNoticeOutcome::Off)
+    } else if settings.muted_accounts.contains(&mail.account_id) {
+        Some(NewMailNoticeOutcome::AccountMuted)
+    } else if mail.for_delivery(settings).is_none() {
+        Some(NewMailNoticeOutcome::Filtered)
+    } else if window_in_front && !settings.when_focused {
+        Some(NewMailNoticeOutcome::WindowInFront)
+    } else {
+        None
+    }
+}
+
+fn log_notice(app: &AppHandle, mail: &NewMail, outcome: NewMailNoticeOutcome) {
+    crate::diagnostics::record(
+        app,
+        DiagnosticEvent::NewMailNotice {
+            account: account_alias(&mail.account_id),
+            messages: mail.count,
+            outcome,
+        },
+    );
 }
 
 /// Whether and how to announce `mail`, given the settings and whether the main
@@ -475,7 +507,13 @@ pub(crate) fn snooze_due(app: &AppHandle, due: SnoozeDue, accounts: Arc<AccountN
             return;
         };
         let account_id = shown.account_id.clone();
-        accounts.deliver(&account_id, || Some(shown), |shown| show(&app, shown));
+        accounts.deliver(
+            &account_id,
+            || Some(shown),
+            |shown| {
+                show(&app, shown);
+            },
+        );
     });
 }
 
@@ -515,13 +553,14 @@ fn delivery_allowed_by_settings(
     }
 }
 
-pub(crate) fn show(app: &AppHandle, shown: Shown) {
+/// `false` when the system did not take the notification.
+pub(crate) fn show(app: &AppHandle, shown: Shown) -> bool {
     let target = OpenRequest {
         account_id: shown.account_id,
         email_id: shown.email_id,
         outbox_id: shown.outbox_id,
     };
-    if present_with_actions(
+    let submitted = present_with_actions(
         app,
         shown.title,
         shown.body,
@@ -532,10 +571,11 @@ pub(crate) fn show(app: &AppHandle, shown: Shown) {
         DeliveryKind::Mail {
             has_preview: shown.has_preview,
         },
-    ) && let Some(sound) = shown.own_sound
-    {
+    );
+    if submitted && let Some(sound) = shown.own_sound {
         sounds::play(sound);
     }
+    submitted
 }
 
 /// Shows a notification without buttons; a click on it brings MailX forward
@@ -869,7 +909,9 @@ pub(crate) fn send_result(
                     locale,
                 )
             },
-            |shown| show(&app, shown),
+            |shown| {
+                show(&app, shown);
+            },
         );
     });
 }
@@ -1031,6 +1073,43 @@ fn plan_send_result(
 mod tests {
     use super::*;
     use mailx_core::{MailAddress, NewMailMessage};
+
+    #[test]
+    fn the_logged_reason_matches_what_is_kept_quiet() {
+        use NewMailNoticeOutcome as Outcome;
+        let on = NotificationSettings::default();
+        let off = NotificationSettings {
+            enabled: false,
+            ..on.clone()
+        };
+        let muted_account = NotificationSettings {
+            muted_accounts: vec!["a1".into()],
+            ..on.clone()
+        };
+        let arrived = mail(1, &["e1"]);
+        let muted_sender = NotificationSettings {
+            muted_senders: vec![arrived.messages[0].from.address.clone()],
+            ..on.clone()
+        };
+        let in_front = NotificationSettings {
+            when_focused: true,
+            ..on.clone()
+        };
+        for (settings, focused, expected) in [
+            (&on, false, None),
+            (&on, true, Some(Outcome::WindowInFront)),
+            (&in_front, true, None),
+            (&off, false, Some(Outcome::Off)),
+            (&muted_account, false, Some(Outcome::AccountMuted)),
+            (&muted_sender, true, Some(Outcome::Filtered)),
+        ] {
+            assert_eq!(withheld(&arrived, settings, focused), expected);
+            assert_eq!(
+                plan(&arrived, settings, focused).is_none(),
+                expected.is_some()
+            );
+        }
+    }
 
     #[test]
     fn removed_accounts_reject_late_notifications_and_in_flight_settings_lookups() {

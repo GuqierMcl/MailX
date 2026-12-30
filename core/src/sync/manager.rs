@@ -17,7 +17,10 @@ use tokio::time::Instant;
 use ts_rs::TS;
 
 use super::cadence::{Activity, Cadence, FRONT_WAKE_MIN_GAP, FULL_SWEEP_MIN_INTERVAL};
-use super::diagnostics::RoundDiagnostics;
+use super::diagnostics::{
+    AnnouncedMail, PushDiagnostics, RoundDiagnostics, StoredMail, folder_alias, log_new_mail,
+    token_backend,
+};
 use super::idle::{self, IdleControl, IdleHealth};
 use super::{
     backfill::{self, BackfillTurn},
@@ -25,9 +28,10 @@ use super::{
 };
 use crate::accounts::AccountService;
 use crate::accounts::sync_plan::PlanError;
+use crate::diagnostics::ImapLoginChannel;
 use crate::error::{AppError, ErrorCode};
 use crate::events::{CoreEvent, Events, NewMailMessage};
-use crate::imap::{self, ImapError, Session};
+use crate::imap::{ImapError, Session};
 use crate::net::NetError;
 use crate::net::certificate::CertificateProblem;
 use crate::settings::{SyncInterval, SyncWindow};
@@ -90,6 +94,9 @@ pub enum SyncFailureCode {
     Authentication,
     /// An OAuth mailbox must be signed in again. Not retried until then.
     SignInRequired,
+    /// The server is limiting sign-ins or is briefly unavailable. The
+    /// credentials are not in question; retried like a network failure.
+    ServerBusy,
     /// Provider security policy; only an explicit refresh/settings change retries.
     ProviderPolicy,
     /// The saved password was confirmed for other settings and needs re-entry.
@@ -555,31 +562,59 @@ impl Shared {
         }
     }
 
-    /// Tells the host about new mail found in one folder of a current worker.
+    /// Tells the host about new mail found in one folder of a current worker,
+    /// and the diagnostic log how much of what was stored counted as new.
     pub(super) async fn announce(
         self: &Arc<Self>,
         token: &WorkerToken,
+        folder_id: &str,
+        stored: StoredMail,
         arrivals: Vec<NewMailMessage>,
         suppressed_notification_ids: HashSet<String>,
     ) {
-        if arrivals.is_empty() {
+        let log = (stored.total > 0)
+            .then(|| self.events.diagnostics())
+            .flatten();
+        if arrivals.is_empty() && log.is_none() {
             return;
         }
         let id = token.account_id.clone();
-        let account_id = token.account_id.clone();
-        let Ok((inbox_mail, notification_mail)) = with_store(self, token, move |service| {
+        let source = token.source.clone();
+        let folder = folder_id.to_owned();
+        let arrived = arrivals.len();
+        let logged = log.is_some();
+        let Ok((inbox, inbox_mail, notification_mail)) = with_store(self, token, move |service| {
+            let inbox = logged
+                && service
+                    .inbox_folder_ids(&id, &source)
+                    .is_ok_and(|ids| ids.contains(&folder));
+            if arrivals.is_empty() {
+                return Ok((inbox, None, None));
+            }
             let account = service.get(&id)?;
-            service.prepare_inbox_arrivals(
-                &account_id,
+            let (inbox_mail, notification_mail) = service.prepare_inbox_arrivals(
+                &id,
                 account.display_name,
                 arrivals,
                 &suppressed_notification_ids,
-            )
+            )?;
+            Ok((inbox, inbox_mail, notification_mail))
         })
         .await
         else {
             return;
         };
+        if let Some(sink) = log {
+            log_new_mail(
+                &sink,
+                &token.account_id,
+                token_backend(token),
+                folder_alias(folder_id),
+                inbox,
+                stored,
+                AnnouncedMail::new(arrived, inbox_mail.as_ref(), notification_mail.as_ref()),
+            );
+        }
         if let Some(inbox_mail) = inbox_mail {
             self.events.on_inbox_arrivals(&inbox_mail);
         }
@@ -1271,6 +1306,7 @@ impl SyncManager {
                 | SyncFailureCode::Network
                 | SyncFailureCode::Proxy
                 | SyncFailureCode::Timeout
+                | SyncFailureCode::ServerBusy
                 | SyncFailureCode::Authentication,
                 true,
             )) => self.refresh(account_id),
@@ -1778,6 +1814,11 @@ impl SyncManager {
             sync_wake,
             control: control.clone(),
             timing: idle::Timing::default(),
+            diagnostics: self
+                .shared
+                .events
+                .diagnostics()
+                .map(|sink| PushDiagnostics::new(sink, &token)),
         };
         let shared = self.shared.clone();
         let task = if token.is_ews() {
@@ -2145,6 +2186,11 @@ impl WorkerHooks {
                     sync_wake: live.wake.clone(),
                     control: control.clone(),
                     timing: idle::Timing::default(),
+                    diagnostics: live
+                        .shared
+                        .events
+                        .diagnostics()
+                        .map(|sink| PushDiagnostics::new(sink, &live.token)),
                 };
                 let task = if live.token.is_ews() {
                     live.runtime.spawn(super::ews_push::run(
@@ -2806,7 +2852,10 @@ async fn sync_once(
     if shared.policy_blocked(token) {
         return classify(ImapError::ProviderPolicy);
     }
-    let mut session = match imap::open_session(&plan.route, &plan.login).await {
+    let connect = || {
+        super::diagnostics::open_session(&plan, ImapLoginChannel::Sync, shared.events.diagnostics())
+    };
+    let mut session = match connect().await {
         Ok(session) => session,
         Err(error) => return classify(error),
     };
@@ -2856,9 +2905,15 @@ async fn sync_once(
             .collect(),
         None => all_targets,
     };
-    sync_targets(shared, token, targets, session, memory, diagnostics, || {
-        imap::open_session(&plan.route, &plan.login)
-    })
+    sync_targets(
+        shared,
+        token,
+        targets,
+        session,
+        memory,
+        diagnostics,
+        connect,
+    )
     .await
 }
 
@@ -2968,6 +3023,8 @@ where
             shared
                 .announce(
                     token,
+                    &folder_id,
+                    round.stored,
                     round.arrivals,
                     round.rule_effects.suppress_notification_ids,
                 )
@@ -3055,11 +3112,7 @@ where
                             SyncFailureCode::Protocol | SyncFailureCode::FolderUnavailable
                         )
                     {
-                        log.folder_failure(
-                            super::diagnostics::folder_alias(&folder_id),
-                            failure.code,
-                            command.clone(),
-                        );
+                        log.folder_failure(folder_alias(&folder_id), failure.code, command.clone());
                     }
                     let failure = match outcome {
                         Outcome::Transient(failure) => failure,
@@ -3145,6 +3198,9 @@ pub(super) fn classify(error: ImapError) -> Outcome {
             Outcome::Blocked(failure(SyncFailureCode::SignInRequired, None, false))
         }
         ImapError::OAuthRejected => Outcome::OAuthRejected,
+        ImapError::ServerBusy => {
+            Outcome::Transient(failure(SyncFailureCode::ServerBusy, None, true))
+        }
         ImapError::Unsupported(_) => {
             Outcome::Blocked(failure(SyncFailureCode::Unsupported, detail, false))
         }
@@ -3183,6 +3239,7 @@ pub(crate) fn failure(
     let message = match code {
         SyncFailureCode::Authentication => "服务器拒绝了登录，请检查用户名和密码或授权码。",
         SyncFailureCode::SignInRequired => "邮箱登录已过期，请在账号设置中重新登录。",
+        SyncFailureCode::ServerBusy => "邮箱服务器暂时限制登录，稍后自动重试。",
         SyncFailureCode::ProviderPolicy => "服务商安全策略拒绝访问，请按服务商指引处理后手动重试。",
         SyncFailureCode::CredentialUntrusted => {
             "服务器或登录身份已改变，请在账号设置中重新输入密码。"

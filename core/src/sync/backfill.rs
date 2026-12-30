@@ -27,8 +27,9 @@ use super::{
 use crate::{
     AppError, ErrorCode,
     accounts::sync_plan::PlanError,
+    diagnostics::ImapLoginChannel,
     ews::{EwsClient, EwsItem},
-    imap::{self, ImapError, Session},
+    imap::{ImapError, Session},
     storage::{
         ews::UID_VALIDITY as EWS_UID_VALIDITY,
         graph::UID_VALIDITY as GRAPH_UID_VALIDITY,
@@ -248,7 +249,13 @@ async fn run_imap(
     if plan.mailbox_source_id != token.source {
         return BackfillTurn::Done;
     }
-    let mut session = match imap::open_session(&plan.route, &plan.login).await {
+    let opened = super::diagnostics::open_session(
+        &plan,
+        ImapLoginChannel::Backfill,
+        shared.events.diagnostics(),
+    )
+    .await;
+    let mut session = match opened {
         Ok(session) => session,
         Err(error) => {
             if let Some(code) = failure_code_from_error(error.into()) {

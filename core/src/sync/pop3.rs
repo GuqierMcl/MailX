@@ -22,8 +22,10 @@ use chrono::Utc;
 use tokio::{sync::Notify, task::JoinHandle};
 use uuid::Uuid;
 
+use super::diagnostics::{AnnouncedMail, StoredMail, folder_alias, log_new_mail};
 use crate::{
     accounts::{AccountService, backend::MailBackend, lock_service, pop3::Pop3State},
+    diagnostics::DiagnosticBackend,
     events::{CoreEvent, Events, NewMailMessage},
     mail::{BodyFailureCode, MailAddress, render},
     pop3::{self, Pop3Error, Session, identity},
@@ -637,15 +639,23 @@ async fn sync_maildrop(
         !state.policy.initial_sync_completed && state.policy.mark_history_read_on_first_sync;
 
     let quit = session.quit().await;
-    if !arrivals.is_empty() && !settling_history {
-        announce(
-            service,
-            account_id,
-            arrivals,
-            &suppressed_notification_ids,
-            events,
-        );
-    }
+    announce(
+        service,
+        account_id,
+        &state.folder_id,
+        StoredMail {
+            baseline: settling_history,
+            total: stored_ids.len(),
+            ..StoredMail::default()
+        },
+        if settling_history {
+            Vec::new()
+        } else {
+            arrivals
+        },
+        &suppressed_notification_ids,
+        events,
+    );
     let state_changed_count = u32::try_from(stored_ids.len())
         .unwrap_or(u32::MAX)
         .saturating_add(reconciled.reverted)
@@ -1157,10 +1167,17 @@ fn settle_first_sync(
 fn announce(
     service: &Arc<Mutex<AccountService>>,
     account_id: &str,
+    folder_id: &str,
+    stored: StoredMail,
     arrivals: Vec<NewMailMessage>,
     suppressed_notification_ids: &HashSet<String>,
     events: &Events,
 ) {
+    let log = (stored.total > 0).then(|| events.diagnostics()).flatten();
+    if arrivals.is_empty() && log.is_none() {
+        return;
+    }
+    let arrived = arrivals.len();
     let (inbox_mail, notification_mail) = {
         let service = lock_service(service);
         let Ok(account_name) = service.display_name(account_id) else {
@@ -1176,6 +1193,17 @@ fn announce(
             Err(_) => return,
         }
     };
+    if let Some(sink) = log {
+        log_new_mail(
+            &sink,
+            account_id,
+            DiagnosticBackend::Pop3,
+            folder_alias(folder_id),
+            true,
+            stored,
+            AnnouncedMail::new(arrived, inbox_mail.as_ref(), notification_mail.as_ref()),
+        );
+    }
     if let Some(inbox_mail) = inbox_mail {
         events.on_inbox_arrivals(&inbox_mail);
     }

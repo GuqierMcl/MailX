@@ -3,7 +3,7 @@
 use super::*;
 use crate::accounts::sync_plan::tests::{config, connection_update};
 use crate::events::{CoreEvent, NewMail};
-use crate::imap::{FolderStatus, ImapLogin};
+use crate::imap::{self, FolderStatus, ImapLogin};
 use crate::mail::{EmailListQuery, FolderRole};
 use crate::secrets::{SecretValue, test_support::MemorySecrets};
 use crate::sync::cadence::{Activity, Cadence};
@@ -302,6 +302,8 @@ async fn run_with(
         .shared
         .announce(
             &fixture.token,
+            &targets[0].0,
+            round.stored,
             round.arrivals,
             round.rule_effects.suppress_notification_ids,
         )
@@ -2467,20 +2469,84 @@ async fn quiet_background_rounds_keep_configured_interval_without_exponential_ba
     assert_eq!(background(&cadence), Some(Duration::from_secs(60)));
 }
 
+/// Keeps what would go into the diagnostic log.
+#[derive(Default)]
+struct Capture(Arc<Mutex<Vec<crate::diagnostics::DiagnosticEvent>>>);
+
+impl crate::events::EventSink for Capture {
+    fn emit(&self, _: &CoreEvent) {}
+    fn diagnostics(&self) -> Option<crate::diagnostics::DiagnosticSink> {
+        let records = self.0.clone();
+        Some(Arc::new(move |event| records.lock().unwrap().push(event)))
+    }
+}
+
+#[tokio::test]
+async fn the_log_counts_stored_mail_and_what_kept_it_quiet() {
+    use crate::diagnostics::DiagnosticEvent;
+
+    let mut fixture = fixture();
+    let capture = Arc::new(Capture::default());
+    Arc::get_mut(&mut fixture.shared).unwrap().events = capture.clone();
+    let logged = || {
+        std::mem::take(&mut *capture.0.lock().unwrap())
+            .into_iter()
+            .filter(|event| matches!(event, DiagnosticEvent::NewMail { .. }))
+            .map(|event| {
+                let mut value = serde_json::to_value(event).unwrap();
+                let fields = value.as_object_mut().unwrap();
+                assert!(fields.remove("account").unwrap().is_u64());
+                assert!(fields.remove("folder").unwrap().is_u64());
+                value
+            })
+            .collect::<Vec<_>>()
+    };
+    let now = chrono::Utc::now();
+
+    // A first round has nothing to compare with.
+    let mut first = commands(21, &[2, 5]);
+    add_headers(&mut first, &[(2, "Old"), (5, "Older")]);
+    run(&fixture, first, true).await.unwrap();
+    assert_eq!(
+        logged(),
+        [json!({
+            "event": "new_mail", "backend": "imap", "inbox": true, "baseline": true,
+            "stored": 2, "not_newer": 0, "already_read": 0, "too_old": 0, "other": 0,
+            "withheld": 0, "muted": 0, "announced": 0,
+        })]
+    );
+
+    // 4 turns up below the newest known UID; 6 is new, 7 was read on another
+    // device and 8 was sent days ago.
+    let mut second = commands(21, &[2, 4, 5, 6, 7, 8]);
+    second.push(fetched(&[
+        header_with(4, "Out of order", "", now),
+        header_with(6, "Fresh", "", now),
+        header_with(7, "Read on phone", "\\Seen", now),
+        header_with(8, "Stale", "", now - chrono::Duration::days(3)),
+    ]));
+    second.push(flags_of(&[2, 5]));
+    run(&fixture, second, true).await.unwrap();
+    assert_eq!(
+        logged(),
+        [json!({
+            "event": "new_mail", "backend": "imap", "inbox": true, "baseline": false,
+            "stored": 4, "not_newer": 1, "already_read": 1, "too_old": 1, "other": 0,
+            "withheld": 0, "muted": 0, "announced": 1,
+        })]
+    );
+
+    // A round that stores nothing leaves no line.
+    let mut third = commands(21, &[2, 4, 5, 6, 7, 8]);
+    third.push(flags_of(&[2, 4, 5, 6, 7, 8]));
+    run(&fixture, third, true).await.unwrap();
+    assert!(logged().is_empty());
+}
+
 #[tokio::test]
 async fn a_refresh_wakes_a_worker_waiting_out_its_backoff() {
-    use crate::diagnostics::{DiagnosticEvent, DiagnosticSink};
-    use crate::events::EventSink;
+    use crate::diagnostics::{DiagnosticEvent, ImapLoginChannel, ImapLoginReason, ImapLoginStage};
 
-    #[derive(Default)]
-    struct Capture(Arc<Mutex<Vec<DiagnosticEvent>>>);
-    impl EventSink for Capture {
-        fn emit(&self, _: &CoreEvent) {}
-        fn diagnostics(&self) -> Option<DiagnosticSink> {
-            let records = self.0.clone();
-            Some(Arc::new(move |event| records.lock().unwrap().push(event)))
-        }
-    }
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     drop(listener);
@@ -2530,6 +2596,12 @@ async fn a_refresh_wakes_a_worker_waiting_out_its_backoff() {
     let _ = worker.await;
     let records = diagnostics.0.lock().unwrap();
     let [
+        DiagnosticEvent::ImapLoginFailure {
+            account,
+            channel: ImapLoginChannel::Sync,
+            stage: ImapLoginStage::Connect,
+            reason: ImapLoginReason::Network,
+        },
         DiagnosticEvent::SyncFailure {
             context: first,
             code: SyncFailureCode::Network,
@@ -2541,6 +2613,7 @@ async fn a_refresh_wakes_a_worker_waiting_out_its_backoff() {
     else {
         panic!("expected a network failure followed by a retry, got {records:?}")
     };
+    assert_eq!(*account, first.account);
     assert_eq!(first.account, next.account);
     assert_ne!(first.round, next.round);
     assert!(woken.is_ok(), "the worker kept waiting out its backoff");

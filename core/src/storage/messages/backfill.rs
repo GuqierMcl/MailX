@@ -57,6 +57,7 @@ fn failure_code_to_db(code: SyncFailureCode) -> &'static str {
     match code {
         SyncFailureCode::Authentication => "authentication",
         SyncFailureCode::SignInRequired => "signInRequired",
+        SyncFailureCode::ServerBusy => "serverBusy",
         SyncFailureCode::ProviderPolicy => "providerPolicy",
         SyncFailureCode::CredentialUntrusted => "credentialUntrusted",
         SyncFailureCode::CredentialMissing => "credentialMissing",
@@ -77,6 +78,7 @@ fn failure_code_from_db(value: &str) -> SyncFailureCode {
     match value {
         "authentication" => SyncFailureCode::Authentication,
         "signInRequired" => SyncFailureCode::SignInRequired,
+        "serverBusy" => SyncFailureCode::ServerBusy,
         "providerPolicy" => SyncFailureCode::ProviderPolicy,
         "credentialUntrusted" => SyncFailureCode::CredentialUntrusted,
         "credentialMissing" => SyncFailureCode::CredentialMissing,
@@ -732,5 +734,17 @@ impl Storage {
             });
         }
         Ok(tasks)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_busy_server_is_remembered_as_such() {
+        let stored = failure_code_to_db(SyncFailureCode::ServerBusy);
+        assert_eq!(stored, "serverBusy");
+        assert_eq!(failure_code_from_db(stored), SyncFailureCode::ServerBusy);
     }
 }

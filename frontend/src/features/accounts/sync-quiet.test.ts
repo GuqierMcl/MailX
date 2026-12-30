@@ -87,6 +87,14 @@ describe('quiet retryable failures', () => {
     expect(visibleFolderFailure(stopped, NOW)).toEqual(authentication)
   })
 
+  it('waits out a server that is limiting sign-ins, like a network failure', () => {
+    const busy = { code: 'serverBusy' as const, message: '邮箱服务器暂时限制登录，稍后自动重试。', detail: null, willRetry: true }
+    const young = exampleSyncState({ phase: 'failed', failure: busy, failureSince: ago(1_000) })
+    expect(visibleSyncFailure(young, NOW)).toBeNull()
+    const old = exampleSyncState({ phase: 'failed', failure: busy, failureSince: ago(QUIET_FOR_MS) })
+    expect(visibleSyncFailure(old, NOW)).toEqual(busy)
+  })
+
   it('keeps a protocol failure visible at once: it is not weather', () => {
     const sync = exampleSyncState({
       phase: 'failed',

@@ -523,6 +523,7 @@ mod tests {
                 stable_after: Duration::from_secs(60),
                 cleanup: Duration::from_millis(200),
             },
+            diagnostics: None,
         };
         (ctx, health_rx, wake, control)
     }

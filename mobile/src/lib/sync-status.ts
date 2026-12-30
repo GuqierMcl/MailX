@@ -12,7 +12,7 @@ export const QUIET_FOR_MS = 30_000;
 
 /**
  * Retryable failures that typically self-heal (brief network/TLS hiccups,
- * bounded auth retries, or SQLite lock waits during heavy multi-account sync).
+ * a server limiting sign-ins, bounded auth retries, or SQLite lock waits during heavy multi-account sync).
  * Non-retryable (`willRetry: false`) failures always surface immediately.
  */
 const TRANSIENT_CODES = new Set<SyncFailure["code"]>([
@@ -20,6 +20,7 @@ const TRANSIENT_CODES = new Set<SyncFailure["code"]>([
   "proxy",
   "tls",
   "timeout",
+  "serverBusy",
   "authentication",
   "storage",
 ]);

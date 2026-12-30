@@ -3,11 +3,14 @@
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
+use mailx_core::diagnostics::NewMailNoticeOutcome;
 use mailx_core::mail::verification_code::{Candidate, is_candidate_subject};
 use mailx_core::{NewMail, NotificationSettings, SettingsSnapshot, SupportedLocale};
 use tauri::{AppHandle, Manager};
 
-use super::{AccountNotifications, Shown, plan_localized, show, window_in_front};
+use super::{
+    AccountNotifications, Shown, log_notice, plan_localized, show, window_in_front, withheld,
+};
 use crate::state::DesktopState;
 
 const MAX_CODE_NOTICES: usize = 5;
@@ -178,8 +181,11 @@ pub(crate) fn new_mail(app: &AppHandle, mail: NewMail, accounts: Arc<AccountNoti
             let mail = mail.clone();
             tauri::async_runtime::spawn_blocking(move || {
                 let state = app.try_state::<DesktopState>()?;
-                let (settings, locale) = state.notification_settings()?;
-                plan_localized(&mail, &settings, window_in_front(&app), locale)?;
+                let (settings, _) = state.notification_settings()?;
+                if let Some(reason) = withheld(&mail, &settings, window_in_front(&app)) {
+                    log_notice(&app, &mail, reason);
+                    return None;
+                }
                 Some((settings, state.core().ok()))
             })
             .await
@@ -241,7 +247,7 @@ pub(crate) fn new_mail(app: &AppHandle, mail: NewMail, accounts: Arc<AccountNoti
             }
         }
         tauri::async_runtime::spawn_blocking(move || {
-            accounts.deliver(
+            let current = accounts.deliver(
                 &mail.account_id,
                 || {
                     let state = app.try_state::<DesktopState>()?;
@@ -290,6 +296,8 @@ pub(crate) fn new_mail(app: &AppHandle, mail: NewMail, accounts: Arc<AccountNoti
                     let policy = policy.as_ref().unwrap();
                     let deliveries =
                         plan_batch(&mail, &policy.settings, focused, policy.locale, &found);
+                    let mut outcome = withheld(&mail, &policy.settings, focused)
+                        .unwrap_or(NewMailNoticeOutcome::Refused);
                     for delivery in deliveries {
                         let recognition = delivery
                             .shown
@@ -297,10 +305,16 @@ pub(crate) fn new_mail(app: &AppHandle, mail: NewMail, accounts: Arc<AccountNoti
                             .as_ref()
                             .and_then(|id| recognitions.get(id))
                             .cloned();
-                        deliver(&app, delivery, policy.locale, recognition);
+                        if deliver(&app, delivery, policy.locale, recognition) {
+                            outcome = NewMailNoticeOutcome::Submitted;
+                        }
                     }
+                    log_notice(&app, &mail, outcome);
                 },
             );
+            if !current {
+                log_notice(&app, &mail, NewMailNoticeOutcome::Outdated);
+            }
         })
         .await
         .ok();
@@ -379,12 +393,13 @@ fn plan_batch(
     deliveries
 }
 
+/// `false` when the system did not take the notification.
 fn deliver(
     app: &AppHandle,
     delivery: Delivery,
     locale: SupportedLocale,
     recognition: Option<String>,
-) {
+) -> bool {
     #[cfg(any(target_os = "macos", windows))]
     if delivery.code.is_some() {
         let state = app.state::<CodeState>();
@@ -392,8 +407,7 @@ fn deliver(
             && let Some(email_id) = delivery.shown.email_id.clone()
         {
             let Some(recognition_id) = recognition else {
-                show(app, delivery.shown);
-                return;
+                return show(app, delivery.shown);
             };
             let token = state
                 .actions
@@ -471,7 +485,7 @@ fn deliver(
                 if let Some(sound) = delivery.shown.own_sound {
                     super::sounds::play(sound);
                 }
-                return;
+                return true;
             }
             super::remove_open_target(app, &token);
             state
@@ -489,7 +503,7 @@ fn deliver(
         locale,
         recognition,
     );
-    show(app, delivery.shown);
+    show(app, delivery.shown)
 }
 
 pub(crate) fn settings_changed(app: &AppHandle, snapshot: &SettingsSnapshot) {

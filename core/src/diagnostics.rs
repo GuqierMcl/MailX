@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::SyncFailureCode;
 
+/// The opaque, per-launch number an account goes by in the log, for events the
+/// host records itself.
+pub use crate::sync::diagnostics::account_alias;
+
 /// The host owns persistence. Callbacks run inline and should return quickly.
 pub type DiagnosticSink = Arc<dyn Fn(DiagnosticEvent) + Send + Sync>;
 
@@ -97,6 +101,117 @@ pub enum ImapSearchKind {
 pub enum ImapFlagsPhase {
     Initial,
     Retry,
+}
+
+/// Which of an account's IMAP connections was signing in. Each opens its own,
+/// so one can be refused while the others keep working.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImapLoginChannel {
+    /// The regular round that reads folders and headers.
+    Sync,
+    /// Older history, read after a round.
+    Backfill,
+    /// The connection that waits for the server to announce new mail.
+    Push,
+    Body,
+    Preview,
+    WriteBack,
+    SentCopy,
+    /// Reading a verification code for a notification.
+    VerificationCode,
+}
+
+/// How far an IMAP sign-in got before it failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImapLoginStage {
+    /// Preparing the credential, which for OAuth may ask for a new token.
+    Credential,
+    /// Reaching the server, including the proxy and TLS.
+    Connect,
+    /// Waiting for the server's first line.
+    Greeting,
+    Login,
+    /// The questions asked right after the login was accepted.
+    Capabilities,
+}
+
+/// Why an IMAP sign-in failed: a fixed reason, never the server's own text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImapLoginReason {
+    Network,
+    Proxy,
+    Tls,
+    Certificate,
+    Timeout,
+    /// The connection was made, then closed or reset before the sign-in ended.
+    Disconnected,
+    /// The server sent something the client could not use.
+    UnusableReply,
+    Unsupported,
+    ProviderPolicy,
+    // Response codes of a refused login (RFC 3501, RFC 5530).
+    AuthenticationFailed,
+    AuthorizationFailed,
+    Expired,
+    PrivacyRequired,
+    NoPermission,
+    ContactAdmin,
+    Alert,
+    Unavailable,
+    ServerBug,
+    InUse,
+    Limit,
+    OverQuota,
+    /// A response code outside this list.
+    OtherCode,
+    /// No listed code, but wording servers are known to use for throttling.
+    BusyWording,
+    /// Refused without a response code or known wording.
+    NoCode,
+    /// Refused with `BAD` and nothing more specific.
+    BadCommand,
+    /// Turned away with `BYE` instead of a greeting.
+    Goodbye,
+    // The OAuth token could not be prepared.
+    SignInRequired,
+    TokenRateLimited,
+    TokenServerUnavailable,
+    TokenInvalidResponse,
+    TokenOther,
+}
+
+/// How well server push currently covers an account's inbox. Without it new
+/// mail waits for the next regular round.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PushState {
+    Starting,
+    Live,
+    Reconnecting,
+    Unsupported,
+    Disabled,
+}
+
+/// What became of a new-mail notice the core asked the host to show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NewMailNoticeOutcome {
+    /// Handed to the system, which may still hide it (Focus, permissions).
+    Submitted,
+    /// The system did not take it.
+    Refused,
+    /// Notifications are off.
+    Off,
+    AccountMuted,
+    /// Every sender is muted or outside the chosen notification scope.
+    Filtered,
+    /// The main window was in front.
+    WindowInFront,
+    /// The account was removed, or its settings became unreadable, meanwhile.
+    Outdated,
 }
 
 /// The IMAP command of a deletion write-back that failed, as the client built
@@ -420,6 +535,51 @@ pub enum DiagnosticEvent {
     },
     SyncRecovery {
         context: DiagnosticContext,
+    },
+    /// One of an account's IMAP connections could not sign in.
+    ImapLoginFailure {
+        account: u64,
+        channel: ImapLoginChannel,
+        stage: ImapLoginStage,
+        reason: ImapLoginReason,
+    },
+    PushState {
+        account: u64,
+        backend: DiagnosticBackend,
+        state: PushState,
+    },
+    /// One pass over a folder stored mail it did not have. The counts say how
+    /// much of it was announced and what kept the rest quiet; every stored
+    /// message is in exactly one of the counts after `stored`, or in none of
+    /// them when `baseline` is set.
+    NewMail {
+        account: u64,
+        backend: DiagnosticBackend,
+        folder: u64,
+        /// Mail anywhere but the inbox is never announced.
+        inbox: bool,
+        /// A first sync or a rebuilt folder: there is nothing to compare with,
+        /// so all of its mail counts as already there.
+        baseline: bool,
+        stored: usize,
+        /// Not above the newest message known before, so taken for older mail.
+        not_newer: usize,
+        already_read: usize,
+        /// Received too long ago to be news.
+        too_old: usize,
+        /// Outside the inbox, or moved or marked by a rule or by the user.
+        other: usize,
+        /// From a blocked sender, or read before it could be announced.
+        withheld: usize,
+        /// Muted by a rule or by its category.
+        muted: usize,
+        /// Handed to the host, which applies the notification settings.
+        announced: usize,
+    },
+    NewMailNotice {
+        account: u64,
+        messages: u32,
+        outcome: NewMailNoticeOutcome,
     },
     ImapSearch {
         context: DiagnosticContext,

@@ -45,6 +45,8 @@ pub enum ErrorCode {
     Timeout,
     Authentication,
     SignInRequired,
+    /// The mail server is limiting sign-ins for now; trying later can work.
+    ServerBusy,
     ProviderPolicy,
     CredentialUntrusted,
     CredentialMissing,
@@ -249,6 +251,7 @@ impl AppError {
             ErrorCode::Timeout => "连接超时，请稍后重试。",
             ErrorCode::Authentication => "邮箱服务器拒绝了账号登录，请检查密码或授权码。",
             ErrorCode::SignInRequired => "邮箱登录已过期，请在账号设置中重新登录。",
+            ErrorCode::ServerBusy => "邮箱服务器暂时限制登录，请稍后重试。",
             ErrorCode::ProviderPolicy => {
                 "邮箱服务商的安全策略阻止了连接。请先查看官网安全提示，处理后手动重试。"
             }

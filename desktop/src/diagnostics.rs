@@ -623,7 +623,9 @@ impl<'a> Writer<'a> {
         }
         if !matches!(
             event,
-            DiagnosticEvent::SyncFailure { .. } | DiagnosticEvent::SyncRetry { .. }
+            DiagnosticEvent::SyncFailure { .. }
+                | DiagnosticEvent::SyncRetry { .. }
+                | DiagnosticEvent::ImapLoginFailure { .. }
         ) {
             self.write(&event, None);
             return;
@@ -728,6 +730,9 @@ fn same_retry(first: &DiagnosticEvent, next: &DiagnosticEvent) -> bool {
             DiagnosticEvent::SyncRetry { context: a, .. },
             DiagnosticEvent::SyncRetry { context: b, .. },
         ) => a.account == b.account && a.backend == b.backend,
+        (DiagnosticEvent::ImapLoginFailure { .. }, DiagnosticEvent::ImapLoginFailure { .. }) => {
+            first == next
+        }
         _ => false,
     }
 }

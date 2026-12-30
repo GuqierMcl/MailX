@@ -11,11 +11,12 @@ export const QUIET_FOR_MS = 30_000
 
 /**
  * Failures that are weather: they clear on their own, so the interface waits.
+ * A server limiting sign-ins (`serverBusy`) belongs here too.
  * Stopped authentication/certificate failures (`willRetry: false`) still show
  * immediately, while bounded auto-retries on a previously-synced account
  * (`willRetry: true`) wait out the quiet window before surfacing in ambient views.
  */
-const TRANSIENT = new Set<SyncFailure['code']>(['network', 'proxy', 'tls', 'timeout', 'authentication', 'certificate'])
+const TRANSIENT = new Set<SyncFailure['code']>(['network', 'proxy', 'tls', 'timeout', 'serverBusy', 'authentication', 'certificate'])
 
 /** Whether the account will probably recover from this failure unaided. */
 export function isTransientFailure(failure: SyncFailure): boolean {
