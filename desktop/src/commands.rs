@@ -2252,9 +2252,10 @@ struct WindowPerformArgs {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WindowSetThemeArgs {
     theme: WindowTheme,
+    window_translucency: Option<bool>,
 }
 
 /// Lists the font families installed on this machine for the appearance
@@ -2417,7 +2418,7 @@ pub(crate) fn window_set_theme(
     let args = authorize(&window, "window_set_theme")
         .and_then(|_| parse::<WindowSetThemeArgs>(request.body()));
     respond(args.and_then(|args| {
-        window_chrome::set_theme(&window, args.theme)
+        window_chrome::set_theme(&window, args.theme, args.window_translucency)
             .map_err(|_| AppError::new(ErrorCode::Internal))
     }))
 }

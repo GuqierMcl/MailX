@@ -421,6 +421,8 @@
   "previewThree": "3 行",
   "color": "颜色",
   "colorMode": "颜色模式",
+  "windowTranslucency": "毛玻璃效果",
+  "windowTranslucencyHint": "让窗口模式下的侧栏和标题栏透出窗后背景；全屏时或关闭后使用纯色背景。",
   "appIcon": "应用图标",
   "appIconDark": "黑色",
   "appIconLight": "白色",

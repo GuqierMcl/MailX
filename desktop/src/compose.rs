@@ -1118,6 +1118,8 @@ fn open_composer(
     let builder = window_chrome::apply_portable_webview_data_dir(
         app,
         window_chrome::style_builder(
+            app,
+            &label,
             WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
                 .title(composer_title(app, subject))
                 .inner_size(placed.size.0, placed.size.1)

@@ -464,6 +464,14 @@ impl DesktopState {
         Some(self.settings_store().ok()?.get().ok()?.settings.compose)
     }
 
+    /// Reads the already-opened `window_translucency` preference from memory
+    /// without blocking the UI thread on disk I/O.
+    pub(crate) fn cached_window_translucency(&self) -> Option<bool> {
+        let guard = self.0.settings.lock().ok()?;
+        let store = guard.as_ref()?;
+        Some(store.get().ok()?.settings.appearance.window_translucency)
+    }
+
     pub(crate) fn notification_snapshot(&self) -> Option<mailx_core::SettingsSnapshot> {
         self.settings_store().ok()?.get().ok()
     }

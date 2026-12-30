@@ -57,6 +57,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { id: 'appearance.theme', section: 'appearance', labelKey: 'colorMode', keywords: 'theme dark light system color mode 主题 深色 浅色 颜色 模式' },
   { id: 'appearance.appIcon', section: 'appearance', labelKey: 'appIcon', keywords: 'app icon logo 图标' },
   { id: 'appearance.accent', section: 'appearance', labelKey: 'accent', keywords: 'accent color 主题色 强调色 颜色' },
+  { id: 'appearance.windowTranslucency', section: 'appearance', labelKey: 'windowTranslucency', descriptionKey: 'windowTranslucencyHint', keywords: 'macOS glass blur vibrancy transparency 透明 毛玻璃 模糊', capability: 'windowTranslucency' },
   { id: 'appearance.mailTheme', section: 'appearance', labelKey: 'mailDarkMode', descriptionKey: 'mailDarkModeDescription', keywords: 'mail dark mode 邮件 深色 阅读' },
   { id: 'appearance.sidebar.motion', section: 'appearance', labelKey: 'sidebarMotionLabel', descriptionKey: 'sidebarMotionHint', keywords: 'sidebar motion animation 侧边栏 动效 动画' },
   { id: 'appearance.sidebar.folderStyle', section: 'appearance', labelKey: 'sidebarFolderStyleLabel', descriptionKey: 'sidebarFolderStyleHint', keywords: 'sidebar folder style 侧边栏 文件夹 层级 样式' },

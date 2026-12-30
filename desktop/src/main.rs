@@ -91,6 +91,7 @@ fn main() {
         .manage(verification_codes::VerificationCodes::default())
         .manage(compose::InlineComposerDraft::default())
         .manage(compose::ComposerWindowState::default())
+        .manage(window_chrome::WindowMaterialState::default())
         .manage(signatures::StagedSignaturePreviews::default())
         .manage(autostart::StartupIntent::default())
         .manage(mailto::MailtoQueue::from_startup_args(std::env::args()))

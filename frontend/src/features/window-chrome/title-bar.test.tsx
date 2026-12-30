@@ -236,6 +236,33 @@ describe('TitleBar', () => {
     render(<TitleBar host={null} title="MailX" />)
     expect(screen.getByRole('banner').querySelector('[data-window-button]')).toBeNull()
   })
+
+  it('switches a translucent macOS canvas to opaque in full screen and restores it on exit', async () => {
+    const { host, emit } = fakeHost({ platform: 'macos', translucent: true })
+    try {
+      await renderTitleBar(host)
+      await vi.waitFor(() => expect(document.documentElement).toHaveAttribute('data-translucent'))
+
+      emit({ ...normal, fullscreen: true })
+      await vi.waitFor(() => expect(document.documentElement).not.toHaveAttribute('data-translucent'))
+
+      emit({ ...normal, fullscreen: false })
+      await vi.waitFor(() => expect(document.documentElement).toHaveAttribute('data-translucent'))
+    } finally {
+      document.documentElement.removeAttribute('data-translucent')
+    }
+  })
+
+  it('clears pre-boot translucency when mounting directly in macOS full screen', async () => {
+    document.documentElement.setAttribute('data-translucent', '')
+    const { host } = fakeHost({ platform: 'macos', translucent: true, state: { ...normal, fullscreen: true } })
+    try {
+      await renderTitleBar(host)
+      await vi.waitFor(() => expect(document.documentElement).not.toHaveAttribute('data-translucent'))
+    } finally {
+      document.documentElement.removeAttribute('data-translucent')
+    }
+  })
 })
 
 describe('TitleBarActions', () => {

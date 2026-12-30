@@ -22,6 +22,8 @@ afterEach(() => {
   localStorage.clear()
   root().className = ''
   root().removeAttribute('style')
+  delete root().dataset.translucent
+  delete root().dataset.opaqueCanvas
   delete root().dataset.appIcon
 })
 
@@ -60,6 +62,17 @@ describe('font families', () => {
 })
 
 describe('applyAppearance', () => {
+  it('restores an opaque canvas without losing the native material capability', () => {
+    root().dataset.translucent = ''
+    cacheAppearance({ ...DEFAULT_APPEARANCE, windowTranslucency: false })
+    applyAppearance(cachedAppearance())
+    expect(root()).toHaveAttribute('data-opaque-canvas')
+    expect(root()).toHaveAttribute('data-translucent')
+    applyAppearance(DEFAULT_APPEARANCE)
+    expect(root()).not.toHaveAttribute('data-opaque-canvas')
+    expect(root()).toHaveAttribute('data-translucent')
+  })
+
   it('applies the theme, accent, font and clamped interface size, and resets them', () => {
     applyAppearance({ ...DEFAULT_APPEARANCE, theme: 'dark', appIcon: 'light', accentColor: '#facc15', interfaceFont: 'Georgia', interfaceFontSize: 18, mailFontSize: 16 })
     expect(root()).toHaveClass('dark')

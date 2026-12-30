@@ -327,8 +327,7 @@ pub(crate) struct WindowChrome {
     /// Controls drawn by the frontend after the title content.
     trailing: Vec<WindowButton>,
     state: WindowState,
-    /// The window material shows through a transparent webview, so the frontend
-    /// may draw the canvas translucent. Only macOS applies one today.
+    /// Whether this window supports a translucent canvas, independent of user preference.
     translucent: bool,
 }
 
@@ -449,6 +448,8 @@ fn create_main_window_attempt(
     let builder = apply_portable_webview_data_dir(
         app,
         style_builder(
+            app,
+            MAIN_WINDOW,
             WebviewWindowBuilder::from_config(app, &config)?
                 .visible(false)
                 .focused(visible)
@@ -747,29 +748,73 @@ fn watch_page_load(app: &AppHandle, visible: bool, attempt: u32, boot: &Arc<Page
     });
 }
 
+/// Tracks each live window's native material state so `set_theme` skips
+/// redundant `set_effects` calls (which recreate `NSVisualEffectView` on macOS).
+#[derive(Default)]
+pub(crate) struct WindowMaterialState(Mutex<std::collections::HashMap<String, bool>>);
+
+impl WindowMaterialState {
+    pub(crate) fn record(&self, label: &str, enabled: bool) {
+        if let Ok(mut map) = self.0.lock() {
+            map.insert(label.to_owned(), enabled);
+        }
+    }
+
+    pub(crate) fn needs_change(&self, label: &str, enabled: bool) -> bool {
+        self.0.lock().ok().and_then(|map| map.get(label).copied()) != Some(enabled)
+    }
+
+    pub(crate) fn remove(&self, label: &str) {
+        if let Ok(mut map) = self.0.lock() {
+            map.remove(label);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn menu_material() -> WindowEffectsConfig {
+    WindowEffectsConfig {
+        effects: vec![Effect::Menu],
+        state: Some(EffectState::FollowsWindowActiveState),
+        radius: None,
+        color: None,
+        interactive: false,
+    }
+}
+
 /// The platform title bar treatment shared by every window: macOS keeps the
 /// traffic lights over a transparent title bar, other platforms drop system
 /// decorations and the frontend draws the controls.
 pub(crate) fn style_builder<'a, R: tauri::Runtime, M: Manager<R>>(
+    app: &AppHandle<R>,
+    label: &str,
     builder: WebviewWindowBuilder<'a, R, M>,
 ) -> WebviewWindowBuilder<'a, R, M> {
+    let window_translucency = app
+        .try_state::<crate::state::DesktopState>()
+        .and_then(|state| state.cached_window_translucency())
+        .unwrap_or(true);
+    if let Some(materials) = app.try_state::<WindowMaterialState>() {
+        materials.record(label, window_translucency);
+    }
     #[cfg(target_os = "macos")]
-    let builder = builder
-        .title_bar_style(tauri::TitleBarStyle::Overlay)
-        .hidden_title(true)
-        .traffic_light_position(TRAFFIC_LIGHT_POSITION)
-        // No link preview popup on long press; the builder method is macOS-only.
-        .allow_link_preview(false)
-        // The system menu material behind a transparent webview; the frontend
-        // draws the canvas translucent and keeps the islands opaque.
-        .transparent(true)
-        .effects(WindowEffectsConfig {
-            effects: vec![Effect::Menu],
-            state: Some(EffectState::FollowsWindowActiveState),
-            radius: None,
-            color: None,
-            interactive: false,
-        });
+    let builder = {
+        let builder = builder
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true)
+            .traffic_light_position(TRAFFIC_LIGHT_POSITION)
+            // No link preview popup on long press; the builder method is macOS-only.
+            .allow_link_preview(false)
+            // Keep the webview transparent so toggling translucency at runtime works
+            // without recreating the window; the frontend paints an opaque canvas
+            // when translucency is off or while the window is in full screen.
+            .transparent(true);
+        if window_translucency {
+            builder.effects(menu_material())
+        } else {
+            builder
+        }
+    };
     #[cfg(not(target_os = "macos"))]
     let builder = builder.decorations(false);
     builder
@@ -796,7 +841,24 @@ pub(crate) enum WindowTheme {
     Dark,
 }
 
-pub(crate) fn set_theme(window: &WebviewWindow, theme: WindowTheme) -> tauri::Result<()> {
+pub(crate) fn set_theme(
+    window: &WebviewWindow,
+    theme: WindowTheme,
+    window_translucency: Option<bool>,
+) -> tauri::Result<()> {
+    let app = window.app_handle();
+    if let Some(enabled) = window_translucency
+        && app
+            .try_state::<WindowMaterialState>()
+            .is_none_or(|materials| materials.needs_change(window.label(), enabled))
+    {
+        #[cfg(target_os = "macos")]
+        window.set_effects(enabled.then(menu_material))?;
+        if let Some(materials) = app.try_state::<WindowMaterialState>() {
+            materials.record(window.label(), enabled);
+        }
+    }
+
     window.set_theme(match theme {
         WindowTheme::System => None,
         WindowTheme::Light => Some(tauri::Theme::Light),
@@ -911,6 +973,12 @@ pub(crate) fn watch_state(window: &WebviewWindow) {
         let focused = match event {
             WindowEvent::Focused(focused) => Some(*focused),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => None,
+            WindowEvent::Destroyed => {
+                if let Some(materials) = app.try_state::<WindowMaterialState>() {
+                    materials.remove(&label);
+                }
+                return;
+            }
             _ => return,
         };
         let Some(window) = app.get_webview_window(&label) else {
@@ -1320,5 +1388,30 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn window_material_state_skips_matching_updates_and_clears_destroyed_windows() {
+        let state = WindowMaterialState::default();
+        // Unknown windows require an update.
+        assert!(state.needs_change(MAIN_WINDOW, true));
+        assert!(state.needs_change(MAIN_WINDOW, false));
+
+        // Recording the initial material skips redundant calls for the same state.
+        state.record(MAIN_WINDOW, true);
+        assert!(!state.needs_change(MAIN_WINDOW, true));
+        assert!(state.needs_change(MAIN_WINDOW, false));
+
+        // Flipping records the new state and suppresses repeats.
+        state.record(MAIN_WINDOW, false);
+        assert!(!state.needs_change(MAIN_WINDOW, false));
+        assert!(state.needs_change(MAIN_WINDOW, true));
+
+        // Independent composer windows are tracked separately and removed on destroy.
+        state.record("composer-1", false);
+        assert!(!state.needs_change("composer-1", false));
+        state.remove("composer-1");
+        assert!(state.needs_change("composer-1", false));
+        assert!(!state.needs_change(MAIN_WINDOW, false));
     }
 }

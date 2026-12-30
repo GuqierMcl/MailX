@@ -483,6 +483,7 @@ impl<'de> Deserialize<'de> for ThreadExpand {
 pub struct AppearanceSettings {
     pub theme: ThemeMode,
     pub app_icon: AppIcon,
+    pub window_translucency: bool,
     /// `""` or a lowercase `#rrggbb` color.
     pub accent_color: String,
     /// `""` or comma-separated font families, tried in order.
@@ -533,6 +534,7 @@ impl Default for AppearanceSettings {
         Self {
             theme: ThemeMode::default(),
             app_icon: AppIcon::default(),
+            window_translucency: true,
             accent_color: String::new(),
             interface_font: String::new(),
             mail_font: String::new(),
@@ -3476,17 +3478,15 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
             {
                 appearance.remove("listDensity");
             }
-            if appearance
-                .get("listDividers")
-                .is_some_and(|value| !value.is_boolean())
-            {
-                appearance.remove("listDividers");
-            }
-            if appearance
-                .get("collapseLongThreads")
-                .is_some_and(|value| !value.is_boolean())
-            {
-                appearance.remove("collapseLongThreads");
+            for key in [
+                "windowTranslucency",
+                "listDividers",
+                "showOfflineMarker",
+                "collapseLongThreads",
+            ] {
+                if appearance.get(key).is_some_and(|value| !value.is_boolean()) {
+                    appearance.remove(key);
+                }
             }
             if appearance.get("foldQuotedReplies").is_some_and(|value| {
                 matches!(

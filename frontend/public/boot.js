@@ -69,6 +69,9 @@
         var legacy = localStorage.getItem("mailx.theme");
         if (legacy === "light" || legacy === "dark") theme = legacy;
       }
+      if (cachedApp && cachedApp.windowTranslucency === false) {
+        docEl.setAttribute("data-opaque-canvas", "");
+      }
       if (cachedApp && cachedApp.appIcon === "light") {
         appIcon = "light";
       }
